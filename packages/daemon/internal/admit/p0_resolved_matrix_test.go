@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,6 +53,28 @@ func matrixMember(t *testing.T, pool *pgxpool.Pool, root, key, rank string, stan
 		shape(&member)
 	}
 	putIssue(t, pool, member)
+}
+
+type childAdmissionFixture struct {
+	child, parent string
+	revision      int64
+}
+
+func tickWithChildAdmissions(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, children ...childAdmissionFixture) {
+	t.Helper()
+	tick(t, pool, admission, id+"-rank")
+	reads := make(map[string]taskAdmissionRead, len(children))
+	for _, child := range children {
+		if holdsSlot(t, pool, child.child) {
+			t.Fatalf("%s received a slot before admission read its parent binding", child.child)
+		}
+		reads[child.child] = taskAdmissionRead{parent: child.parent, revision: child.revision,
+			facts: dispatch.WorkflowAdmission{Eligible: true}}
+	}
+	ctx := context.WithValue(t.Context(), taskAdmissionReadKey{}, reads)
+	if _, err := applyRankedFact(t, ctx, pool, "controller", id, intake.ControllerTick{}, engineStub{}, admission); err != nil {
+		t.Fatalf("apply %s with the current child admissions: %v", id, err)
+	}
 }
 
 func resolveAsOwn(t *testing.T, pool *pgxpool.Pool, key string) {
@@ -177,6 +200,7 @@ func TestEveryResolvedPriorityUnderARootOfEachPriority(t *testing.T) {
 	p0Holder(t, pool, "LEGION-1", "A", record.P2)
 	p0Holder(t, pool, "LEGION-2", "B", record.P3)
 	var members []string
+	var bindings []childAdmissionFixture
 	want := map[string]record.Priority{}
 	for r, rootPriority := range p0Priorities {
 		root := "LEGION-47" + string(rune('0'+r))
@@ -186,6 +210,7 @@ func TestEveryResolvedPriorityUnderARootOfEachPriority(t *testing.T) {
 			member := root + string(rune('0'+c))
 			matrixMember(t, pool, root, member, "C"+string(rune('a'+r))+string(rune('0'+c)), phase.Admitted, "todo", resolvedTo(resolved))
 			members, want[member] = append(members, member), resolved
+			bindings = append(bindings, childAdmissionFixture{member, root, 2})
 		}
 	}
 	const ownP1 = "LEGION-4709"
@@ -193,8 +218,9 @@ func TestEveryResolvedPriorityUnderARootOfEachPriority(t *testing.T) {
 		issue.Priority, issue.Resolved = record.P1, record.Resolved{Priority: record.P1, Known: true}
 	})
 	members, want[ownP1] = append(members, ownP1), record.P1
+	bindings = append(bindings, childAdmissionFixture{ownP1, "LEGION-470", 2})
 
-	tick(t, pool, admission, "tick")
+	tickWithChildAdmissions(t, pool, admission, "tick", bindings...)
 	tick(t, pool, admission, "rank-after-p0-grants")
 
 	body := stateBody(t, pool)
@@ -359,6 +385,8 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 			const root = "LEGION-100"
 			pool := migratedPool(t)
 			admission := quiet(t, 1)
+			var reads []string
+			admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 			p0Holder(t, pool, "LEGION-1", "A", record.P1)
 			standing := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 				Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B",
@@ -373,8 +401,8 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 			tick(t, pool, admission, "tick")
 
 			assertRowHolders(t, pool, "LEGION-1", root)
-			if got := issue(t, pool, root); got.Phase == phase.Admitted {
-				t.Fatalf("%s stands at admitted after the pass, want its first phase started on the slot it took", root)
+			if !slices.Contains(reads, root) {
+				t.Fatalf("admission asked Dispatch to refresh %v, want the root %s after it took its slot", reads, root)
 			}
 		}},
 		{kind: record.LineFirstPhase, name: "first_phase of a child, in the starting part", run: func(t *testing.T, k p0Kind) {
@@ -386,11 +414,11 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 			matrixMember(t, pool, root, child, "B1", phase.Admitted, "todo", k.shape)
 			assertStandsAs(t, pool, child, record.LineFirstPhase, record.PartStarting, false)
 
-			tick(t, pool, admission, "tick")
+			tickWithChildAdmissions(t, pool, admission, "tick", childAdmissionFixture{child, root, 2})
 
 			assertRowHolders(t, pool, "LEGION-1", child)
-			if got := issue(t, pool, child); got.Phase != phase.Planning {
-				t.Fatalf("%s stands in %s after the pass, want planning: its slot starts its first phase", child, got.Phase)
+			if got := issue(t, pool, child); got.Status != "in_progress" || architectStarts(t, pool, child) != 1 {
+				t.Fatalf("%s after the pass = %+v, want it active with one architect on its own slot", child, got)
 			}
 		}},
 		{kind: record.LineAnswered, name: "answered, holding its row", run: func(t *testing.T, k p0Kind) { answeredP0Root(t, k, true) }},
@@ -531,7 +559,7 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 			})
 		}
 	})
-	t.Run("an older Dispatch's member under a P0 tree root", func(t *testing.T) {
+	t.Run("a member with no priority in its issue row under a P0 tree root", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
 		admission.UseP0Bound(new(1))
@@ -555,6 +583,7 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 		}
 
 		closeTree(t, pool, admission, "holder-closed", "LEGION-1", "A")
+		tickWithChildAdmissions(t, pool, admission, "child-after-free-slot", childAdmissionFixture{"LEGION-971", "LEGION-970", 2})
 		assertRowHolders(t, pool, "LEGION-2", "LEGION-971")
 		if got := p0HoldersNow(t, pool); got != 1 {
 			t.Fatalf("%d P0 holders, want 1: the member with no priority counts against the cap", got)
@@ -935,7 +964,7 @@ func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 		{name: "an older event with no resolved priority"},
 	} {
 		t.Run(older.name, func(t *testing.T) {
-			keeps := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
+			keeps := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, children ...childAdmissionFixture) {
 				t.Helper()
 				if got := issue(t, pool, key).Resolved; got != read {
 					t.Fatalf("the read stored the resolved priority %s for %s, want %s", resolvedName(got), key, resolvedName(read))
@@ -945,7 +974,11 @@ func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 				if got := issue(t, pool, key).Resolved; got != read {
 					t.Fatalf("%s after the event at sequence 4 holds %s, want the read's %s", key, resolvedName(got), resolvedName(read))
 				}
-				tick(t, pool, admission, "next")
+				if len(children) != 0 {
+					tickWithChildAdmissions(t, pool, admission, "next", children...)
+				} else {
+					tick(t, pool, admission, "next")
+				}
 				if !holdsSlot(t, pool, key) {
 					t.Fatalf("%s holds no slot at a full cap after the older event", key)
 				}
@@ -972,7 +1005,7 @@ func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 				if _, err := applyRankedFact(t, context.Background(), pool, "api", "waves/release", child, admission.engine, admission); err != nil {
 					t.Fatalf("apply the released child: %v", err)
 				}
-				keeps(t, pool, admission, "LEGION-501")
+				keeps(t, pool, admission, "LEGION-501", childAdmissionFixture{"LEGION-501", parent, 5})
 			})
 			t.Run("the issue a status write returns", func(t *testing.T) {
 				pool := migratedPool(t)

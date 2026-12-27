@@ -120,6 +120,10 @@ func (startup *startupState) openDatabase() {
 	if appCfg == nil || appCfg.PEM == "" {
 		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}
 	}
+	if err := delivery.ConfigureTaskReadinessRepositories(ctx, database.Pool, mergeWindow); err != nil {
+		slog.Error("dispatch: record the repositories GitHub readiness watches", "error", err)
+		startup.exitBoot()
+	}
 	mergeableReadSince, err := mergeBotReadSince(ctx, database.Pool, mergeWindow, boot.MergeBotModes)
 	if err != nil {
 		slog.Error("dispatch: read the mergeability process-start barrier", "error", err)

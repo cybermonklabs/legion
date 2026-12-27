@@ -81,15 +81,18 @@ func (st *stepping) finishIssueAfterMerge() {
 	if st.s.OwnState != "" || st.s.OutOfWorkflow || aTaskVerifies(st.s.Tasks) {
 		return
 	}
-	mergers, candidate := 0, -1
+	mergers, candidate, waived := 0, -1, -1
 	var waitsOnPassed bool
 	for i, task := range st.s.Tasks {
 		step, at := stepAt(task, task.At)
 		if Merges(task) {
 			mergers++
 			if core.TaskDelivered(true, at && step.Phase == Merging && isDone(task)) {
-				if onMainByOwnPullRequest(task) && task.PullRepo != "" && task.PullNumber > 0 {
+				switch {
+				case onMainByOwnPullRequest(task) && task.PullRepo != "" && task.PullNumber > 0:
 					candidate = i
+				case !onMainByOwnPullRequest(task) && task.UnchangedWork:
+					waived = i
 				}
 				continue
 			}
@@ -105,6 +108,9 @@ func (st *stepping) finishIssueAfterMerge() {
 			waitsOnPassed = true
 		}
 	}
+	if candidate < 0 {
+		candidate = waived
+	}
 	if candidate < 0 || mergers > 1 && waitsOnPassed {
 		return
 	}
@@ -117,17 +123,23 @@ func (st *stepping) finishIssueAfterMerge() {
 		return
 	}
 	for i := len(st.effects) - 1; i >= 0; i-- {
-		take := &st.effects[i]
-		if take.Kind != EffectTakeMerge {
+		settled := &st.effects[i]
+		if settled.Kind != EffectTakeMerge && settled.Kind != EffectFinishUnchanged {
 			continue
 		}
-		if at, ok := taskIndex(st.s.Tasks, take.Step.Task); ok {
-			taken := st.s.Tasks[at]
-			taken.State = TaskVerifying
-			st.s.Tasks = putTask(st.s.Tasks, at, taken)
-			take.MergeEarly = false
-			return
+		at, ok := taskIndex(st.s.Tasks, settled.Step.Task)
+		if !ok {
+			continue
 		}
+		if settled.Kind == EffectFinishUnchanged {
+			candidate, t = at, st.s.Tasks[at]
+			break
+		}
+		taken := st.s.Tasks[at]
+		taken.State = TaskVerifying
+		st.s.Tasks = putTask(st.s.Tasks, at, taken)
+		settled.MergeEarly = false
+		return
 	}
 	t.State = TaskVerifying
 	st.s.Tasks = putTask(st.s.Tasks, candidate, t)

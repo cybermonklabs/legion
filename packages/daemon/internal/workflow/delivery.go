@@ -99,6 +99,6 @@ func (e *Engine) CloseDelivered(ctx context.Context, tx pgx.Tx, key, status stri
 	if stored != nil {
 		issue = *stored
 	}
-	issue.Status = status
+	issue.DispatchStatus = status
 	return e.status(ctx, tx, issue, record.DoneStatus, "")
 }

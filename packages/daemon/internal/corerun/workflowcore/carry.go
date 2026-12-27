@@ -114,6 +114,7 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.RecordDefect(ctx, tx, issue, claim.Role(f.Defect.Role), f.Defect.Head, f.Defect.Why)
 	}},
+	workflow.EffectFinishUnchanged: {early: true, carry: Core.finishUnchanged},
 }
 
 func (c Core) awaitAgent(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
@@ -333,6 +334,20 @@ func (c Core) takeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, s st
 		return queueReady(ctx, issue.Key, s.owe.Step.Task, claim.RoleMerger)
 	}
 	return nil
+}
+
+func (c Core) finishUnchanged(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+	on, err := c.owedOn(ctx, tx, subject, f.Step.Task, f.Step.Place)
+	if err != nil {
+		return err
+	}
+	if !on.line.planned || on.place.Kind != record.PlaceMerge || !claimMove(ctx, f.Step.Task, f.Step.Place) {
+		return fmt.Errorf("finish task %s of %s at place %d without its merge: no matching move to done was saved", f.Step.Task, subject, f.Step.Place)
+	}
+	if err := c.store.MoveTask(ctx, tx, on.line.task.ID, on.place, record.TaskDone); err != nil {
+		return err
+	}
+	return queueReady(ctx, subject, f.Step.Task, claim.Role(f.Step.Role))
 }
 
 func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect, begun record.WaitedStart) error {

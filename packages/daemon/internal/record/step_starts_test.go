@@ -1163,11 +1163,14 @@ func TestAStepStartKeepsItsCommits(t *testing.T) {
 	}
 	begin := func(tx pgx.Tx, commit *string) Run {
 		t.Helper()
+		var start string
+		if commit != nil {
+			start = *commit
+		}
 		run, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 1, implementing1.Task),
-			TaskPlace{Kind: implementing1.Kind, Position: implementing1.Place}, RunStart{Claim: implementer, StartedAt: at,
+			TaskPlace{Kind: implementing1.Kind, Position: implementing1.Place}, RunStart{Claim: implementer, StartedAt: at, StartCommit: start,
 				Record: func(ref StepRef) StepRecord {
-					return StepRecord{ID: fmt.Sprint(ref.Starts()), Task: "a", Step: 1, Kind: "step", Agent: string(implementer), StartedAt: &at,
-						StartCommit: commit}
+					return StepRecord{ID: fmt.Sprint(ref.Starts()), Task: "a", Step: 1, Kind: "step", Agent: string(implementer), StartedAt: &at}
 				}})
 		if err != nil {
 			t.Fatalf("StartRun: %v", err)
@@ -1204,6 +1207,54 @@ func TestAStepStartKeepsItsCommits(t *testing.T) {
 		}
 		if got := read(tx, first.Ref); got != want {
 			t.Fatalf("Run of the first run after the next start = %+v; want it as it ended: %+v", got, want)
+		}
+	})
+}
+
+func TestARunKeepsTheFirstStartItsWorkerObserved(t *testing.T) {
+	t.Parallel()
+	const (
+		handed   = "1111111111111111111111111111111111111111"
+		observed = "4444444444444444444444444444444444444444"
+		later    = "5555555555555555555555555555555555555555"
+	)
+	st := migratedStore(t)
+	store := NewStore()
+	const implementer claim.Token = "legion-legion-legion-1-implementer"
+	at := time.Date(2026, 11, 23, 15, 0, 0, 0, time.UTC)
+	place := TaskPlace{Kind: PlaceStep, Position: 1}
+	inTx(t, st, func(tx pgx.Tx) {
+		task := runTask(t, tx, "LEGION-1", 1, "a")
+		started, err := store.StartRun(t.Context(), tx, task, place, RunStart{Claim: implementer, StartedAt: at, StartCommit: handed,
+			Record: func(ref StepRef) StepRecord {
+				return StepRecord{ID: fmt.Sprint(ref.Starts()), Task: "a", Step: 1, Kind: "step", Agent: string(implementer), StartedAt: &at}
+			}})
+		if err != nil {
+			t.Fatalf("StartRun: %v", err)
+		}
+		after := at.Add(time.Minute)
+		if _, kept, err := store.ObserveRunStart(t.Context(), tx, implementer, 1, "legion/another-branch", observed, after); err != nil || kept {
+			t.Fatalf("ObserveRunStart on another branch = %t, %v; want nothing kept", kept, err)
+		}
+		if _, kept, err := store.ObserveRunStart(t.Context(), tx, implementer, 1, started.Branch, observed, at.Add(-time.Minute)); err != nil || kept {
+			t.Fatalf("ObserveRunStart of an observation from before the run started = %t, %v; want nothing kept", kept, err)
+		}
+		run, kept, err := store.ObserveRunStart(t.Context(), tx, implementer, 1, started.Branch, observed, after)
+		if err != nil || !kept || run.Ref != started.Ref || run.ObservedStartCommit != observed || run.StartCommit != handed {
+			t.Fatalf("ObserveRunStart = %+v, %t, %v; want run %+v keeping %s beside the handed-over %s", run, kept, err, started.Ref, observed, handed)
+		}
+		if _, kept, err := store.ObserveRunStart(t.Context(), tx, implementer, 1, started.Branch, later, after.Add(time.Minute)); err != nil || kept {
+			t.Fatalf("a second ObserveRunStart = %t, %v; want the first observation kept", kept, err)
+		}
+		read, found, err := store.Run(t.Context(), tx, started.Ref)
+		if err != nil || !found || read.ObservedStartCommit != observed {
+			t.Fatalf("Run after a second observation = %+v, %t, %v; want observed start %s", read, found, err, observed)
+		}
+		if _, _, err := store.EndRun(t.Context(), tx, started.Ref, observed); err != nil {
+			t.Fatalf("EndRun: %v", err)
+		}
+		if _, kept, err := store.ObserveRunStart(t.Context(), tx, implementer, 1, started.Branch, later, after); err != nil || kept {
+			t.Fatalf("ObserveRunStart after the run ended = %t, %v; want nothing kept", kept, err)
 		}
 	})
 }

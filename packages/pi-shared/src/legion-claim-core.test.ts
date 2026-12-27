@@ -1,5 +1,14 @@
 import { afterEach, expect, jest, onTestFinished, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -14,7 +23,9 @@ import {
   claimRoleAgainOnBusy,
   claimStandsWithoutHandover,
   type LegionClaimHost,
+  observedWorkspaceHead,
   roleClaimWords,
+  startObservationOf,
 } from "./legion-claim-core";
 import type { ClaimCapability } from "./legion-phase-ops";
 
@@ -890,4 +901,121 @@ test("the daemon's fixture carries the same bound", () => {
   expect(daemonFixture("claim-first-turn-bound.json")).toEqual({
     claimFirstTurnBoundMs: DEFAULT_CLAIM_FIRST_TURN_BOUND_MS,
   });
+});
+
+test("registers with the workspace head it observed once before the first attempt, and the retry after a refused connection sends the same head", async () => {
+  const head = "4".repeat(40);
+  let observations = 0;
+  let attempts = 0;
+  const { host, steps } = claimHost({
+    register: () => {
+      attempts += 1;
+      if (attempts === 1) throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
+      return Response.json(registered);
+    },
+    overrides: {
+      observeWorkspaceHead: async () => {
+        observations += 1;
+        return observations === 1 ? head : "5".repeat(40);
+      },
+    },
+  });
+
+  await bootLegionClaim(host);
+
+  const sent = `claims/register ${JSON.stringify({ ...registration, workspaceHead: head })}`;
+  expect(observations).toBe(1);
+  expect(steps.filter((step) => step.startsWith("claims/register"))).toEqual([sent, sent]);
+});
+
+test("registers with no workspace head where it observed none", async () => {
+  const { host, steps } = claimHost({ overrides: { observeWorkspaceHead: async () => undefined } });
+
+  await bootLegionClaim(host);
+
+  expect(steps[0]).toBe(`claims/register ${JSON.stringify(registration)}`);
+});
+
+test("observes the commit a reused workspace diverged to, the commit a fresh workspace holds, and nothing without a workspace", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "legion-workspace-head-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const git = (cwd: string, ...args: string[]): string =>
+    execFileSync(
+      "git",
+      ["-c", "user.name=Legion", "-c", "user.email=legion@example.com", ...args],
+      {
+        cwd,
+        encoding: "utf8",
+      }
+    ).trim();
+  const origin = path.join(root, "origin");
+  git(root, "init", "--quiet", origin);
+  git(origin, "commit", "--quiet", "--allow-empty", "-m", "handed over");
+  const handed = git(origin, "rev-parse", "HEAD");
+  const fresh = path.join(root, "fresh");
+  const reused = path.join(root, "reused");
+  git(root, "clone", "--quiet", origin, fresh);
+  git(root, "clone", "--quiet", origin, reused);
+  git(reused, "commit", "--quiet", "--allow-empty", "-m", "left from an earlier run");
+  const diverged = git(reused, "rev-parse", "HEAD");
+
+  expect(diverged).not.toBe(handed);
+  expect(await observedWorkspaceHead({ LEGION_WORKSPACE: reused })).toBe(diverged);
+  expect(await observedWorkspaceHead({ LEGION_WORKSPACE: fresh })).toBe(handed);
+  expect(await observedWorkspaceHead({})).toBeUndefined();
+  expect(
+    await observedWorkspaceHead({ LEGION_WORKSPACE: path.join(root, "missing") })
+  ).toBeUndefined();
+});
+
+function paneEnv(root: string, issue: string): Record<string, string | undefined> {
+  return { LEGION_STATE_DIR: root, LEGION_ISSUE: issue, LEGION_ROLE: "implementer" };
+}
+
+function paneFile(root: string, issue: string): string {
+  return path.join(root, "start-observations", `${issue}.implementer.jsonl`);
+}
+
+test("a completion reads every start the claim's working copies kept in its pane file, an earlier run's beside its own, once, whatever its session", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "legion-start-observation-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const earlier = {
+    branch: "legion/LEGION-1/a",
+    head: "1".repeat(40),
+    observedAt: "2026-12-27T06:00:00Z",
+  };
+  const own = { ...earlier, head: "4".repeat(40), observedAt: "2026-12-27T07:00:00Z" };
+  mkdirSync(path.dirname(paneFile(root, "LEGION-1")), { recursive: true });
+  writeFileSync(
+    paneFile(root, "LEGION-1"),
+    `${JSON.stringify(earlier)}\n${JSON.stringify(own)}\nnot json\n`
+  );
+
+  expect(await startObservationOf(paneEnv(root, "LEGION-1"))).toEqual({
+    startObservations: [earlier, own],
+  });
+  appendFileSync(
+    paneFile(root, "LEGION-1"),
+    `${JSON.stringify({ ...own, head: "5".repeat(40), observedAt: "2026-12-27T08:00:00Z" })}\n`
+  );
+  expect(await startObservationOf(paneEnv(root, "LEGION-1"))).toEqual({
+    startObservations: [earlier, own],
+  });
+});
+
+test("a completion of a claim whose working copies kept no start sends none, and reads no file that appears later", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "legion-no-start-observation-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+
+  expect(await startObservationOf(paneEnv(root, "LEGION-2"))).toEqual({});
+  mkdirSync(path.dirname(paneFile(root, "LEGION-2")), { recursive: true });
+  writeFileSync(
+    paneFile(root, "LEGION-2"),
+    `${JSON.stringify({ branch: "legion/LEGION-2/a", head: "4".repeat(40), observedAt: "2026-12-27T07:00:00Z" })}\n`
+  );
+  expect(await startObservationOf(paneEnv(root, "LEGION-2"))).toEqual({});
+  expect(await startObservationOf({})).toEqual({});
+  expect(await startObservationOf({ ...paneEnv(root, "LEGION-2"), LEGION_ISSUE: "../x" })).toEqual(
+    {}
+  );
 });

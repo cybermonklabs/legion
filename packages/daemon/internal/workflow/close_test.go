@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -106,6 +107,75 @@ func TestARootMovedToTriageLingersItsTree(t *testing.T) {
 		t.Fatalf("root in triage: phase=%s lingering=%t, want its tree lingering", rootPhase, lingering)
 	}
 	assertOutboxCount(t, pool, "linger_close", 1)
+}
+
+func TestALeaveKeepsQueuedReportReturnsAndLaunchExecutions(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	mergedRoot(t, rig)
+	root := rig.issue(waitRoot)
+	if root.Lingers() {
+		t.Fatalf("%s already lingers before the backlog move", waitRoot)
+	}
+
+	implementer, err := claim.NewToken("legion", waitRoot, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := rig.now
+	execution := record.TaskLaunchExecution{SourceIssue: waitRoot, Attempt: "fa74d521-e2c9-4def-bacc-1af433861ec9", Launch: 1}
+	execution.Execution.BindingID = "87152cb3-2307-4d69-bc81-048400dba97a"
+	execution.Execution.TeamRun = "5f83409c-69e7-4655-9533-a63495ec9ece"
+	execution.Execution.EndedAt = &now
+	queued := []struct {
+		kind    string
+		payload record.OutboxPayload
+		id      int64
+	}{
+		{kind: "report_return", payload: record.ReturnedReport{
+			Role: claim.RoleImplementer, Claim: implementer, Session: "session-208", Run: execution.Attempt,
+			Launch: 1, Receipt: "c9e04167-967b-4c0d-9cf8-cbe5b7706837", Reason: "The report needs its revision.",
+		}},
+		{kind: "task_launch_execution", payload: execution},
+	}
+	records := record.NewStore()
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		for i := range queued {
+			row, err := record.NewOutboxRow(waitRoot, queued[i].payload, now.Add(24*time.Hour))
+			if err != nil {
+				return err
+			}
+			if _, err := record.DecodeOutboxPayload(row); err != nil {
+				return err
+			}
+			id, err := records.EnqueueID(t.Context(), tx, row)
+			if err != nil {
+				return err
+			}
+			queued[i].id = id
+		}
+		return nil
+	})
+
+	mustTake(t, "Dispatch moves the root to backlog", rig.fact(intake.DispatchIssue{
+		Key: waitRoot, Seq: root.LastDispatchSeq + 1, Type: "issue.updated", Status: "backlog",
+		Title: root.Title, Rank: root.Rank, ResolvedRepo: waitRepo,
+	}))
+	lingering(t, rig.pool, waitRoot)
+
+	for _, row := range queued {
+		t.Run(row.kind, func(t *testing.T) {
+			var kept bool
+			if err := rig.pool.QueryRow(t.Context(), `select exists (
+				select 1 from outbox where id = $1 and issue = $2 and kind = $3
+			)`, row.id, waitRoot, row.kind).Scan(&kept); err != nil {
+				t.Fatalf("read %s row %d: %v", row.kind, row.id, err)
+			}
+			if !kept {
+				t.Errorf("the backlog move dropped the original %s row %d for %s", row.kind, row.id, waitRoot)
+			}
+		})
+	}
 }
 
 func noticeKinds(t *testing.T, pool *pgxpool.Pool, issue string) []record.NoticeKind {

@@ -208,6 +208,9 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	out := &mergewindow.GitHubReadiness{Head: p.Head, BaseRef: p.BaseRef, Base: base,
 		Review: windowReviewDecision(p.ReviewDecision), Conflict: "UNKNOWN", ReadAt: started,
 		NonCandidate: !repo.candidate(p)}
+	if p.ReviewRequests != nil {
+		out.OpenReviewRequests = p.ReviewRequests.TotalCount
+	}
 	merge := p.ReadinessMerge
 	mergeMatches := merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
 		merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
@@ -220,7 +223,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	if out.NonCandidate {
 		return out
 	}
-	ref := repo.trunk
+	ref := windowReadinessRulesRef(p)
 	result, ok := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]
 	if !ok {
 		rulesStarted, err := r.windowClock(ctx)

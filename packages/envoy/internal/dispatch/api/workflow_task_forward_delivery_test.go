@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 			writeHead(t, f.database, repo, pull, reported, "open", f.issue.Key)
 			verifyFixturePullRepository(t, f.database, repo, pull)
 
-			finish := func(task, session, body string) string {
+			finish := func(task, session, body string) (string, string) {
 				t.Helper()
 				attempt := f.take(t, task, f.team)
 				worker := f.worker(t, session)
@@ -46,9 +47,9 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 					"repository": repo, "pull_request": pull, "revision": reported, "readiness_revision": f.launchRevision(t, attempt),
 				}), http.StatusOK)
 				f.reportFor(t, attempt, binding, worker, report.Facts{Summary: "Completed " + task, Verdict: "pass", Commit: reported, Body: body})
-				return attempt
+				return attempt, binding
 			}
-			producer := finish("join", "session-joiner", "")
+			producer, producerBinding := finish("join", "session-joiner", "")
 			finish("review", "session-reviewer", "{}")
 			if tc.releaseProducer {
 				path := "/tasks/join/release/"
@@ -57,10 +58,16 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 				if !slices.Equal(closed.Launches, []workflowstore.LaunchEnd{{Attempt: producer, Number: 1}}) {
 					t.Fatalf("release named the wrong process: %+v", closed)
 				}
-				wantStatus(t, "release after the exact reporting process ends",
-					f.call(t, http.MethodPost, path+"open", f.daemon, map[string]any{
-						"team_run": f.team, "release_id": closed.ReleaseID, "ended": closed.Launches,
-					}), http.StatusOK)
+				open := func(ends []workflowstore.LaunchEnd) *httptest.ResponseRecorder {
+					return f.call(t, http.MethodPost, path+"open", f.daemon, map[string]any{
+						"team_run": f.team, "release_id": closed.ReleaseID, "ended": ends,
+					})
+				}
+				wantStatus(t, "refuse a launch list without the retained process binding",
+					open(closed.Launches), http.StatusConflict)
+				ended := slices.Clone(closed.Launches)
+				ended[0].BindingID = producerBinding
+				wantStatus(t, "release after the exact reporting process ends", open(ended), http.StatusOK)
 				if slot := taskSlotIn(t, f.workflow(t), "join"); slot.Attempt != "" || slot.ClosedAt != nil {
 					t.Fatalf("the fixture did not release the completed work: %+v", slot)
 				}

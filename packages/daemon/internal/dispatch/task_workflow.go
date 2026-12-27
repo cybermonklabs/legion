@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -142,6 +143,12 @@ type WorkflowApprovalInput struct {
 	Name       string `json:"name"`
 	Version    int    `json:"version"`
 	Approved   bool   `json:"approved"`
+}
+
+// PositionalPlan reports whether the selected workflow uses the earlier step-based wire.
+func (s WorkflowSnapshot) PositionalPlan() bool {
+	return s.Plan != nil && len(s.Plan.Tasks) != 0 &&
+		!slices.ContainsFunc(s.Plan.Tasks, func(task WorkflowTask) bool { return task.Role != "" })
 }
 
 type WorkflowAdmission struct {
@@ -300,13 +307,14 @@ type WorkflowCheck struct {
 }
 
 type WorkflowPull struct {
-	Repository string `json:"repository"`
-	Number     int    `json:"number"`
-	Head       string `json:"head"`
-	Merge      string `json:"merge,omitempty"`
-	State      string `json:"state"`
-	Base       string `json:"base"`
-	Protected  bool   `json:"protected"`
+	Repository      string                  `json:"repository"`
+	Number          int                     `json:"number"`
+	Head            string                  `json:"head"`
+	Merge           string                  `json:"merge,omitempty"`
+	State           string                  `json:"state"`
+	Base            string                  `json:"base"`
+	Protected       bool                    `json:"protected"`
+	GitHubReadiness *report.GitHubReadiness `json:"github_readiness,omitempty"`
 }
 
 type PreparedPullCheck struct {

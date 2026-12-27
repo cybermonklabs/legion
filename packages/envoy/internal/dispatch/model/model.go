@@ -4258,6 +4258,7 @@ type PlanTask struct {
 	Attests          []string               `json:"attests,omitempty"`
 	Workspace        *string                `json:"workspace,omitempty" enum:"issue,worktree,pod"`
 	Merges           *bool                  `json:"merges,omitempty"`
+	MergesSeparately *bool                  `json:"merges_separately,omitempty"`
 	Repository       string                 `json:"repository,omitempty"`
 	PullRequest      int                    `json:"pull_request,omitempty"`
 	ChildIssue       string                 `json:"child_issue,omitempty"`

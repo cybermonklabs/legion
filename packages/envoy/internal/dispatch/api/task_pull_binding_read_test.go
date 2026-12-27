@@ -203,6 +203,8 @@ func TestUnplannedWorkflowKeepsOnlyItsAttributedProtectedDelivery(t *testing.T) 
 	other := rig.routeTour.issue(t)
 	recordMerge(t, rig.database, repo, 73, rig.issue.Key, "main")
 	recordMerge(t, rig.database, repo, 74, other.Key, "main")
+	verifyFixturePullRepository(t, rig.database, repo, 73)
+	verifyFixturePullRepository(t, rig.database, repo, 74)
 	current := readOriginalPullWorkflow(t, rig)
 	if current.Plan != nil || len(current.PullRequests) != 1 {
 		t.Fatalf("unplanned workflow should have one original delivery: %+v", current)

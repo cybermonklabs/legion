@@ -203,7 +203,6 @@
 ["TestProjectMemoryRefusals"]	300
 ["TestProjectMemoryUnderKubernetesMustBeInTheOperatorsMounts"]	300
 ["TestProjectProductionCheckIsTheTesterUnlessTheFileTurnsItOff"]	300
-["TestProjectReviewOnGitHubIsApproveAndRefusesCommentUntilTheVerdict"]	300
 ["TestProviderKeysMayNotNameAGhVariableEveryPaneSets"]	300
 ["TestProviderKeysMayNotNameAnAgentSecretsVariable"]	300
 ["TestReadGroupSecretPointer"]	300

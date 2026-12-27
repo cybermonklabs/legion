@@ -313,6 +313,11 @@ func TestAFreshRunGivesAnUnpreparedTaskFromAnEarlierPlanItsImplementer(t *testin
 	if _, err := w.h.store.Pool().Exec(t.Context(), `update issues set generation = 2 where key = 'LEGION-209'`); err != nil {
 		t.Fatalf("record a fresh generation: %v", err)
 	}
+	// b checks a and makes no change of its own, so under the one merge rule (R12) it merges only when marked;
+	// the test is about the implementer an unprepared merging task gets, so its fixture marks b.
+	if _, err := w.h.store.Pool().Exec(t.Context(), `update plan_tasks set merges = true where issue = 'LEGION-209' and generation = 1 and task = 'b'`); err != nil {
+		t.Fatalf("mark b as the task that merges: %v", err)
+	}
 	w.firstStep(t)
 	var previous, current, upstream, steps string
 	if err := w.h.store.Pool().QueryRow(t.Context(), `select old.state, copy.state, upstream.state,

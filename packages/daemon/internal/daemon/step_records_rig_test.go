@@ -1633,13 +1633,14 @@ func countingHello(bootToken string) shimwire.Hello2 {
 }
 
 type stepRecordsGitHub struct {
-	t            *testing.T
-	url          string
-	reviews      githubReviews
-	mu           sync.Mutex
-	pulls        []stepRecordsPull
-	repository   *githubtest.GitRepo
-	servedMerges map[int]string
+	t             *testing.T
+	url           string
+	reviews       githubReviews
+	mu            sync.Mutex
+	pulls         []stepRecordsPull
+	repository    *githubtest.GitRepo
+	servedMerges  map[int]string
+	protectedMain string
 }
 
 type stepRecordsPull struct {
@@ -1742,6 +1743,10 @@ func (g *stepRecordsGitHub) opened(number int) bool {
 }
 
 func (g *stepRecordsGitHub) merged(number int) {
+	g.mergedOnMain(number, "")
+}
+
+func (g *stepRecordsGitHub) mergedOnMain(number int, commit string) {
 	g.t.Helper()
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1754,6 +1759,12 @@ func (g *stepRecordsGitHub) merged(number int) {
 		g.t.Fatalf("GitHub merged pull request #%d, which the walk never opened; it opened %v", number, opened)
 	}
 	pull.merged = true
+	if commit != "" {
+		pull.mergeSHA = commit
+		if pull.repo == "" {
+			g.protectedMain = commit
+		}
+	}
 }
 
 func (g *stepRecordsGitHub) find(number int) *stepRecordsPull {

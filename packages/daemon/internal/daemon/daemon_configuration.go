@@ -207,6 +207,8 @@ type plan struct {
 	secretsLogin            *cipher.Client
 	beforeServingLatched    func(ctx context.Context)
 	checkLaunch             func(context.Context, supervise.Claim) error
+	checkProcessStart       func(context.Context, supervise.Claim) error
+	orderProcessStart       runtime.OrderProcessStart
 	release                 *projectRelease
 	enqueue                 func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
 	holdOutbox              func(record.OutboxRow) bool

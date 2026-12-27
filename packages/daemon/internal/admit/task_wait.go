@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -40,17 +41,44 @@ func currentTaskWaitFacts(ctx context.Context, issue string) (TaskWaitFacts, boo
 	return facts, ok && facts.Issue == issue
 }
 
-func (a *Admission) taskWaitHoldsReturn(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	if facts, ok := currentTaskWaitFacts(ctx, issue); ok {
+func (a *Admission) hasStandingTaskWait(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if read, known := knownTaskAdmission(ctx, issue); known && read.waitKnown {
+		return read.ownsStandingWait, nil
+	}
+	if facts, ok := currentTaskWaitFacts(ctx, issue.Key); ok {
+		return facts.WaitingOn != "", nil
+	}
+	if value, ok := a.taskWaitFacts.Load(issue.Key); ok && value.(TaskWaitFacts).WaitingOn != "" {
+		return true, nil
+	}
+	if a.taskWaitOwned == nil {
+		return false, nil
+	}
+	if read, known := knownTaskAdmission(ctx, issue); known &&
+		(dispatch.NoRouteAtV2(read.err) || dispatch.Missing(read.err)) {
+		return false, nil
+	}
+	native, err := hasTaskCustody(ctx, tx, issue.Key)
+	if native && err == nil {
+		a.readTaskAfterCommit(ctx, issue.Key)
+	}
+	return native, err
+}
+
+func (a *Admission) taskWaitHoldsReturn(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if facts, ok := currentTaskWaitFacts(ctx, issue.Key); ok {
 		return !facts.Runnable, nil
 	}
-	if value, ok := a.taskWaitFacts.Load(issue); ok {
+	if read, known := knownTaskAdmission(ctx, issue); known && read.waitKnown {
+		return read.ownsStandingWait && !read.readyTaskWork, nil
+	}
+	if value, ok := a.taskWaitFacts.Load(issue.Key); ok {
 		return !value.(TaskWaitFacts).Runnable, nil
 	}
 	var standing bool
 	err := tx.QueryRow(ctx, `select exists (
 		select 1 from outbox o join processed_events e on e.source = 'task-wait-deadline' and e.event_id = o.payload->>'id'
-		where o.issue = $1 and o.kind = $2)`, issue, record.OutboxKindWaitDue).Scan(&standing)
+		where o.issue = $1 and o.kind = $2)`, issue.Key, record.OutboxKindWaitDue).Scan(&standing)
 	return standing, err
 }
 

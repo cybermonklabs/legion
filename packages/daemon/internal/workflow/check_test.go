@@ -72,6 +72,41 @@ func childCheckRig(t *testing.T) checkRig {
 	return rig
 }
 
+func nativeChildCheckRig(t *testing.T) checkRig {
+	t.Helper()
+	rig := newCheckRig(t)
+	rig.engine.UseTaskSynchronize()
+	until := rig.clock.now.Add(30 * 24 * time.Hour)
+	seedMergingChild(t, rig.pool, record.Issue{
+		Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot,
+		Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 7,
+		Status: "done", DispatchStatus: "done", Rank: "U", LastDispatchSeq: 1, LingerUntil: &until,
+	})
+	takeMergeAt(t, rig, waitChild, 43, "merge-43", true)
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		child, err := rig.engine.store.Issue(ctx, tx, waitChild)
+		if err != nil {
+			return err
+		}
+		if child == nil || child.Phase != phase.Verifying {
+			t.Fatalf("the child after the merge = %+v, want verifying", child)
+		}
+		return rig.engine.openCheck(ctx, tx, *child, record.Merge{Repo: waitRepo, Number: 43, SHA: "merge-43"}, false)
+	})
+	return rig
+}
+
+func nativeChildVerifiedClose(t *testing.T, rig checkRig) intake.DispatchIssue {
+	t.Helper()
+	check := productionCheck(t, rig.pool, waitChild)
+	if check == nil || check.Open() || check.Outcome != record.CheckRecorded {
+		t.Fatalf("Dispatch needs a standing production pass before verified close, got %+v", check)
+	}
+	close := readLingeringMemberClose(t, 2, rig.clock.now, "verified", false)
+	mustTake(t, "the current verified child close", rig.apply("child-verified-close", close))
+	return close
+}
+
 func (r checkRig) closeChild() {
 	r.apply("child-closed", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"})
 }
@@ -101,13 +136,14 @@ func TestACheckReportWhileTheRootLingersIsRecorded(t *testing.T) {
 
 func TestAPendingReportKeepsTheTesterLiveBetweenLooks(t *testing.T) {
 	t.Parallel()
-	rig := childCheckRig(t)
+	rig := nativeChildCheckRig(t)
 	starts := issueOutboxOf(t, rig.pool, "LEGION-209", "supervise")
 	start := starts[len(starts)-1]
 	if decodeSupervise(t, start).CheckLook != 1 {
 		t.Fatalf("the newest supervise row before the report = %s, want the check's look 1 start", start.payload)
 	}
-	rig.apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending", Summary: "not deployed yet"})
+	wake := checkOpened.Add(time.Hour)
+	rig.apply("pending", intake.CheckReport{Issue: waitChild, Look: 1, Verdict: "pending", Summary: "not deployed yet", WakeAt: &wake})
 	check := productionCheck(t, rig.pool, "LEGION-209")
 	if check == nil || !check.Open() || check.Looks != 1 || check.LookOpen {
 		t.Fatalf("the check after pending = %+v, want it open at look 1 with the look closed", check)
@@ -123,6 +159,12 @@ func TestAPendingReportKeepsTheTesterLiveBetweenLooks(t *testing.T) {
 	if len(retired) != 1 || retired[0].CheckLook != 1 || !retired[0].Reported {
 		t.Fatalf("retired look tasks = %+v, want the reported first look retired without stopping its process", retired)
 	}
+	rig.clock.now = wake
+	rig.apply("next-look", intake.CheckWakeDue{Issue: waitChild, Look: 1, OpenedAt: checkOpened, Reason: "not deployed yet"})
+	mustTake(t, "the second look's pass", rig.apply("pass", intake.CheckReport{
+		Issue: waitChild, Look: 2, OpenedAt: checkOpened, Verdict: "pass", Summary: "deployed",
+	}))
+	nativeChildVerifiedClose(t, rig)
 }
 
 func TestAPassOrFailOfAChildsCheckClosesItAndDeletesItsSandbox(t *testing.T) {
@@ -132,7 +174,7 @@ func TestAPassOrFailOfAChildsCheckClosesItAndDeletesItsSandbox(t *testing.T) {
 		outcome record.CheckOutcome
 	}{{"pass", record.CheckRecorded}, {"fail", record.CheckDefect}} {
 		t.Run(tc.verdict, func(t *testing.T) {
-			rig := childCheckRig(t)
+			rig := nativeChildCheckRig(t)
 			rig.apply("report", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: tc.verdict, Summary: "seen"})
 			check := productionCheck(t, rig.pool, "LEGION-209")
 			if check == nil || check.Open() || check.Outcome != tc.outcome || check.LookOpen || !check.ClosedAt.Equal(checkOpened) {
@@ -145,6 +187,9 @@ func TestAPassOrFailOfAChildsCheckClosesItAndDeletesItsSandbox(t *testing.T) {
 				t.Fatalf("issue suspensions = %+v, want one row of the check's run", got)
 			}
 			assertOutboxCount(t, rig.pool, "linger_close", 0)
+			if tc.verdict == "pass" {
+				nativeChildVerifiedClose(t, rig)
+			}
 		})
 	}
 }
@@ -431,8 +476,14 @@ func TestADoneChildSetDoneAgainKeepsItsChecks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := childCheckRig(t)
+			rig := nativeChildCheckRig(t)
 			rig.apply("report", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pass", Summary: "seen"})
+			close := nativeChildVerifiedClose(t, rig)
+			before := lastOutboxID(t, rig.pool)
+			mustTake(t, "the same verified close again", rig.apply("child-verified-close-replay", close))
+			if got := supervisesSince(t, rig.pool, waitChild, before); len(got) != 0 {
+				t.Fatalf("replaying the verified close queued supervision %+v", got)
+			}
 			if tc.left != "" {
 				if _, err := rig.pool.Exec(context.Background(), "update production_checks set "+tc.left+" where issue = 'LEGION-209'"); err != nil {
 					t.Fatal(err)
@@ -449,9 +500,10 @@ func TestADoneChildSetDoneAgainKeepsItsChecks(t *testing.T) {
 				t.Fatal(err)
 			}
 			suspended := len(issueSuspensions(t, rig.pool, "LEGION-209"))
+			plannerCloses := superviseRequests(t, rig.pool, "issue_close")["LEGION-209/planner"]
 			rig.apply("done-again", intake.DispatchIssue{Key: "LEGION-209", Seq: 4, Type: "issue.updated", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"})
-			if got := superviseRequests(t, rig.pool, "issue_close"); got["LEGION-209/planner"] != 1 {
-				t.Fatalf("issue_close rows = %v, want the second done to have left (one of the planner's)", got)
+			if got := superviseRequests(t, rig.pool, "issue_close"); got["LEGION-209/planner"] != plannerCloses+1 {
+				t.Fatalf("issue_close rows = %v, want the new done after backlog to queue exactly one additional planner close", got)
 			}
 			check := productionCheck(t, rig.pool, "LEGION-209")
 			if check.Open() || check.Outcome != recorded.Outcome || !check.OpenedAt.Equal(recorded.OpenedAt) || check.Looks != recorded.Looks {
@@ -928,6 +980,11 @@ func outboxKindCount(t *testing.T, pool *pgxpool.Pool, issue string, kind record
 
 func takeMergeOf(t *testing.T, rig checkRig, issue string, number int, mergeSHA string) {
 	t.Helper()
+	takeMergeAt(t, rig, issue, number, mergeSHA, false)
+}
+
+func takeMergeAt(t *testing.T, rig checkRig, issue string, number int, mergeSHA string, final bool) {
+	t.Helper()
 	if _, err := rig.pool.Exec(t.Context(), `update pull_requests set state = 'merged', merge_sha = $3 where repo = 'sjawhar/legion' and number = $1 and issue = $2`,
 		number, issue, mergeSHA); err != nil {
 		t.Fatalf("record the merge of #%d: %v", number, err)
@@ -937,7 +994,7 @@ func takeMergeOf(t *testing.T, rig checkRig, issue string, number int, mergeSHA 
 		if err != nil || stored == nil {
 			return fmt.Errorf("read %s: %v", issue, err)
 		}
-		return rig.engine.TakeMerge(ctx, tx, *stored, "default", "sjawhar/legion", number, false)
+		return rig.engine.TakeMerge(ctx, tx, *stored, "default", "sjawhar/legion", number, final)
 	}); err != nil {
 		t.Fatalf("take the merge of #%d for %s: %v", number, issue, err)
 	}

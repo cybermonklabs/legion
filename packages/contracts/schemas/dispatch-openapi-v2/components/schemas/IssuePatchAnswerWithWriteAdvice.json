@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "admission_checked": {
+      "type": "boolean"
+    },
     "advances": {
       "items": {
         "$ref": "#/components/schemas/IssueAdvance"

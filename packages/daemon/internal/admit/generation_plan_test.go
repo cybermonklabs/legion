@@ -650,6 +650,26 @@ func planNotTaken(t *testing.T, pool *pgxpool.Pool, key string) []string {
 func TestReadmissionCarriesPlansWithTwoIndependentMerges(t *testing.T) {
 	t.Parallel()
 	done := record.PlanTask{State: record.TaskDone, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
+	assertKeptHistory := func(t *testing.T, pool *pgxpool.Pool, old *record.StoredPlan) {
+		t.Helper()
+		root := issue(t, pool, pathsRoot)
+		if root.Generation != 2 || root.Phase != phase.Admitted || root.Status != "in_progress" {
+			t.Fatalf("the reopened root = %+v, want it admitted at generation 2", root)
+		}
+		assertPlanUnchanged(t, pool, pathsRoot, 1, old)
+		if copied := storedPlanAt(t, pool, pathsRoot, 2); copied != nil {
+			t.Fatalf("readmission selected a positional copy in generation 2: %+v", copied)
+		}
+		if got := workerStarts(t, pool, pathsRoot); len(got) != 0 {
+			t.Fatalf("reopening started workers without a current Dispatch plan: %v", got)
+		}
+		if starts := architectStartsOf(t, pool, pathsRoot); len(starts) != 1 || starts[0].Generation != root.Generation {
+			t.Fatalf("the reopened root has starts %+v, want one architect of generation %d", starts, root.Generation)
+		}
+		if got := planNotTaken(t, pool, pathsRoot); len(got) != 0 {
+			t.Fatalf("the retained plan was reported not taken: %q", got)
+		}
+	}
 	for _, tc := range []struct {
 		name string
 		a    record.PlanTask
@@ -666,28 +686,13 @@ func TestReadmissionCarriesPlansWithTwoIndependentMerges(t *testing.T) {
 
 			readmitAndOpen(t, pool, admission)
 
-			stored := storedPlanAt(t, pool, pathsRoot, 2)
-			if stored == nil || stored.Version.ArtifactID != old.Version.ArtifactID ||
-				!stored.TaskMerges("a") || !stored.TaskMerges("b") {
-				t.Fatalf("readmission selected %+v, want the prior plan with both tasks due a separate merge", stored)
+			if !old.TaskMerges("a") || !old.TaskMerges("b") {
+				t.Fatalf("the predecessor lacks two tasks that each require their own merge: %+v", old)
 			}
-			for _, id := range []string{"a", "b"} {
-				task, ok := stored.TaskOf(id)
-				if !ok || task.State == record.TaskDone ||
-					task.Place != (record.TaskPlace{}) && task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-					t.Fatalf("task %s resumed as %+v, want the beginning of a new attempt", id, task)
-				}
-			}
-			if got := workerStarts(t, pool, pathsRoot); len(got) == 0 {
-				t.Fatal("no worker started the readmitted plan")
-			}
-			assertPlanUnchanged(t, pool, pathsRoot, 1, old)
-			if got := planNotTaken(t, pool, pathsRoot); len(got) != 0 {
-				t.Fatalf("the readmitted plan was reported not taken: %q", got)
-			}
+			assertKeptHistory(t, pool, old)
 		})
 	}
-	t.Run("a re-admitted root, control: an earlier plan where b needs a is copied from its start", func(t *testing.T) {
+	t.Run("a re-admitted root keeps an earlier dependency without restarting either completed task", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		lingeringRoot(t, pool)
@@ -695,26 +700,11 @@ func TestReadmissionCarriesPlansWithTwoIndependentMerges(t *testing.T) {
 
 		readmitAndOpen(t, pool, admission)
 
-		if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Implementing || got.Hold != nil {
-			t.Fatalf("%s = generation %d in %s (hold %+v), want generation 2 implementing, the first step of task a", pathsRoot, got.Generation, got.Phase, got.Hold)
+		b, found := old.TaskOf("b")
+		if !found || !reflect.DeepEqual(b.Needs, []string{"a"}) {
+			t.Fatalf("the predecessor does not have b depending on a: %+v", old.Tasks)
 		}
-		stored := storedPlanAt(t, pool, pathsRoot, 2)
-		if stored == nil || stored.Version.Source != record.PlanSourceOwner || stored.Version.Version != 1 || stored.Version.GivenBy != architectClaim(t, pathsRoot) {
-			t.Fatalf("the plan of %s at generation 2 = %+v, want version 1 of its owner's plan, copied", pathsRoot, stored)
-		}
-		a, okA := stored.TaskOf("a")
-		b, okB := stored.TaskOf("b")
-		if len(stored.Tasks) != 2 || !okA || !okB || a.State != record.TaskRunning || a.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) ||
-			b.State != record.TaskWaiting || b.Place != (record.TaskPlace{}) || !reflect.DeepEqual(b.Needs, []string{"a"}) {
-			t.Fatalf("the tasks of %s at generation 2 = %+v, want a running at step 1 and b, which needs a, waiting", pathsRoot, stored.Tasks)
-		}
-		if got, want := workerStarts(t, pool, pathsRoot), []string{"implementer/implementing@2"}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("the worker starts of %s = %v, want %v: the first step of task a", pathsRoot, got, want)
-		}
-		assertPlanUnchanged(t, pool, pathsRoot, 1, old)
-		if got := planNotTaken(t, pool, pathsRoot); len(got) != 0 {
-			t.Fatalf("the plan-not-taken notices of %s = %q, want none", pathsRoot, got)
-		}
+		assertKeptHistory(t, pool, old)
 	})
 	for _, drawn := range []bool{false, true} {
 		name := "a carried orphan keeps its run with both independent tasks"

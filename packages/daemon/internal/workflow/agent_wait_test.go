@@ -22,11 +22,12 @@ import (
 )
 
 type keyedTask struct {
-	id    string
-	steps []string
-	needs []string
-	state record.TaskState
-	place record.TaskPlace
+	id           string
+	steps        []string
+	needs        []string
+	state        record.TaskState
+	place        record.TaskPlace
+	doesNotMerge bool
 }
 
 func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...keyedTask) {
@@ -45,7 +46,8 @@ func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	named := record.NameAgents(nil, held, nil, steps)
 	seeded := make([]planTask, len(tasks))
 	for i, task := range tasks {
-		seeded[i] = planTask{id: task.id, steps: task.steps, needs: task.needs, state: task.state, place: task.place}
+		seeded[i] = planTask{id: task.id, steps: task.steps, needs: task.needs, state: task.state, place: task.place,
+			doesNotMerge: task.doesNotMerge}
 		for _, step := range named {
 			if step.Task == task.id {
 				seeded[i].agents = append(seeded[i].agents, step.Agent)
@@ -274,8 +276,8 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 		engine, _ := waitEngine()
 		root := stepRoot(t, pool, phase.Implementing)
 		seedKeyed(t, pool, root.Key, root.Generation,
-			keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-			keyedTask{id: "w", steps: []string{"implementer:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
+			keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1), doesNotMerge: true},
+			keyedTask{id: "w", steps: []string{"implementer:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(2), doesNotMerge: true},
 			keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"m", "w"}, state: record.TaskWaiting})
 		seedTaskPRs(t, pool, root.Key, "m")
 
@@ -686,8 +688,8 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
-			planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskWaiting},
+			planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1), doesNotMerge: true},
+			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskWaiting, doesNotMerge: true},
 			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 		for _, task := range []string{"b", "c"} {
 			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
@@ -720,8 +722,8 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
-			planTask{id: "b", steps: []string{"implementer:k", "reviewer:k"}, agents: []claim.Agent{"k", "k"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskWaiting},
+			planTask{id: "b", steps: []string{"implementer:k", "reviewer:k"}, agents: []claim.Agent{"k", "k"}, state: record.TaskRunning, place: stepPlace(1), doesNotMerge: true},
+			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskWaiting, doesNotMerge: true},
 			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 		for _, task := range []string{"b", "c"} {
 			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
@@ -757,8 +759,8 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
-			planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskWaiting},
+			planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1), doesNotMerge: true},
+			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskWaiting, doesNotMerge: true},
 			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 		for _, task := range []string{"b", "c"} {
 			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))
@@ -796,8 +798,8 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: []string{"tester", "reviewer:k"}, agents: []claim.Agent{"tester", "k"}, state: record.TaskRunning, place: stepPlace(2)},
-			planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskWaiting},
+			planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1), doesNotMerge: true},
+			planTask{id: "c", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskWaiting, doesNotMerge: true},
 			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 		for _, task := range []string{"b", "c"} {
 			seedTaskBranch(t, pool, root.Key, task, claim.TaskBranch(root.Key, task))

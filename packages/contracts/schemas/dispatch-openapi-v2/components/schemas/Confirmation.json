@@ -4,6 +4,9 @@
     "placement": {
       "$ref": "#/components/schemas/Placement"
     },
+    "review_base": {
+      "type": "string"
+    },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"
     }

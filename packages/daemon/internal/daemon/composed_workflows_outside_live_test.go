@@ -135,6 +135,11 @@ type composedOutside struct {
 
 func newComposedOutside(t *testing.T, name string) *composedOutside {
 	t.Helper()
+	return newComposedOutsideWithGitHub(t, name, nil)
+}
+
+func newComposedOutsideWithGitHub(t *testing.T, name string, handle func(http.ResponseWriter, *http.Request) bool) *composedOutside {
+	t.Helper()
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" {
 		dsn := os.Getenv("LEGION_TEST_PG_DSN")
 		if dsn == "" {
@@ -152,6 +157,9 @@ func newComposedOutside(t *testing.T, name string) *composedOutside {
 	pullObservations := &sync.Map{}
 	readPermissions := map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read"}
 	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if handle != nil && handle(w, req) {
+			return
+		}
 		if status := int(sourceAccess.repositoryStatus.Load()); status != 0 && req.Method == http.MethodGet && req.URL.Path == "/repos/"+composedSourceRepo {
 			token := req.Header.Get("Authorization")
 			if token == "Bearer "+composedImplementToken || token == "Bearer "+composedImplementToken+"-read" {
@@ -435,6 +443,12 @@ type composedOutsideSlot struct {
 	Ready             bool   `json:"ready"`
 }
 
+type composedOutsidePull struct {
+	Repository string `json:"repository"`
+	Number     int    `json:"number"`
+	Head       string `json:"head"`
+}
+
 type composedOutsideWorkflow struct {
 	Issue    string                 `json:"issue"`
 	PlanTask *composedOutsideSlot   `json:"plan_task"`
@@ -444,8 +458,9 @@ type composedOutsideWorkflow struct {
 		Version int                         `json:"version"`
 		Tasks   []composedOutsideDefinition `json:"tasks"`
 	} `json:"plan"`
-	Tasks    []composedOutsideSlot `json:"tasks"`
-	Attempts []json.RawMessage     `json:"attempts"`
+	Tasks        []composedOutsideSlot `json:"tasks"`
+	Attempts     []json.RawMessage     `json:"attempts"`
+	PullRequests []composedOutsidePull `json:"pull_requests"`
 }
 
 func (w composedOutsideWorkflow) slot(t *testing.T, id string) composedOutsideSlot {

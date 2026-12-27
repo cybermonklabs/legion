@@ -99,6 +99,8 @@ type Claim struct {
 	ServingCheckLook             CheckLook
 	ServingRetroRun              RetroRun
 	LastStartRow                 int64
+	StartKind                    StartKind
+	StoppedStartRow              int64
 	Start                        StartWork
 	DeliveredRows                []int64
 	Locator                      *runtime.Locator
@@ -380,6 +382,8 @@ type Deps struct {
 	Runtime                 runtime.Runtime
 	Conns                   runtime.Conns
 	Store                   Store
+	CheckProcessStart       func(context.Context, Claim) error
+	OrderProcessStart       runtime.OrderProcessStart
 	Specs                   Specs
 	Clock                   Clock
 	Log                     *slog.Logger
@@ -1093,6 +1097,9 @@ func (m *Machine) startTaskProcess(ctx context.Context, matches func(Claim) bool
 	}
 	starting, started := m.startable(ctx)
 	defer started()
+	if err := m.checkProcessStart(starting); err != nil {
+		return err
+	}
 	charged := m.claim.Budgets.LaunchFailures != 0
 	waited := matches != nil && charged
 	if waited {
@@ -1156,7 +1163,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, matches func(Claim) bool
 		return err
 	}
 	var missing runtime.MissingCheckout
-	if errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) || errors.As(err, &missing) {
+	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) || errors.As(err, &missing) {
 		m.claim.State = StateQueued
 		return errors.Join(err, m.persist(starting))
 	}
@@ -2382,6 +2389,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			}
 		}
 		loc, way, specRepository, err := m.start(starting, token, nil)
+		if errors.Is(err, runtime.ErrProcessStartStopped) {
+			err = errors.Join(ErrLaunchWaits, err)
+		}
 		if !errors.Is(err, runtime.ErrAwaitingPodRound) {
 			m.awaitsPod = nil
 		}
@@ -3071,7 +3081,7 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 }
 
 func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	if err := prepareTaskProcess(ctx, spec); err != nil {
+	if err := m.prepareProcessStart(ctx, &spec); err != nil {
 		return runtime.Locator{}, err
 	}
 	m.sessionFrom = m.claim.Generation
@@ -3083,7 +3093,7 @@ func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 }
 
 func (m *Machine) resumeProcess(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	if err := prepareTaskProcess(ctx, spec); err != nil {
+	if err := m.prepareProcessStart(ctx, &spec); err != nil {
 		return runtime.Locator{}, err
 	}
 	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
@@ -3091,6 +3101,27 @@ func (m *Machine) resumeProcess(ctx context.Context, spec runtime.SpawnSpec) (ru
 		m.claim.SessionRun.RoleType = spec.RoleType
 	}
 	return loc, err
+}
+
+func (m *Machine) prepareProcessStart(ctx context.Context, spec *runtime.SpawnSpec) error {
+	if err := m.checkProcessStart(ctx); err != nil {
+		return err
+	}
+	if !spec.TaskScope && spec.Role == claim.RoleArchitect && m.deps.CheckProcessStart != nil {
+		check, standing := m.deps.CheckProcessStart, m.claim
+		spec.OrderProcessStart = m.deps.OrderProcessStart
+		spec.CheckProcessStart = func(ctx context.Context) error {
+			return check(ctx, standing)
+		}
+	}
+	return prepareTaskProcess(ctx, *spec)
+}
+
+func (m *Machine) checkProcessStart(ctx context.Context) error {
+	if m.deps.CheckProcessStart != nil {
+		return m.deps.CheckProcessStart(ctx, m.claim)
+	}
+	return nil
 }
 
 func (m *Machine) stopPrevious(ctx context.Context) error {

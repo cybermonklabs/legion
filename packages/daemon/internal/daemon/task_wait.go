@@ -38,6 +38,25 @@ func (w *workflowRuntime) scheduleTaskWaits(ctx context.Context, snapshot dispat
 	return nil
 }
 
+func (w *workflowRuntime) ownsStandingAdmissionWait(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
+	team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
+	if err != nil || team == "" {
+		return false, err
+	}
+	for _, taskWait := range snapshot.TaskWaits() {
+		attempt, found := taskAttemptOf(snapshot, taskWait.Attempt)
+		if taskWait.EndedAt != nil || !found || !attempt.Current || attempt.Report != nil ||
+			attempt.TaskKey != taskWait.Task || attempt.TeamRun != team ||
+			attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue || len(attempt.Launches) == 0 {
+			continue
+		}
+		launch := attempt.Launches[len(attempt.Launches)-1]
+		if !launch.Retired && launch.Number == taskWait.Launch && launch.Session == taskWait.Session {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 func taskWaitStanding(snapshot dispatch.WorkflowSnapshot, team string) (string, map[string]bool) {
 	waiting := make(map[string]bool)
 	var reason string

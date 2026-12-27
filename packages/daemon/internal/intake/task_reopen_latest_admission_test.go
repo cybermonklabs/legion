@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -50,6 +51,51 @@ func TestVerifiedCloseRecoveryUsesOnlyTheCurrentAuthorizedAdmission(t *testing.T
 			if err != nil || got.Reopen.Event != 117 || got.Hint.Event != 120 || got.Issue.PersonActor != "latest-admitter" ||
 				len(got.Failures) != 1 || got.Failures[0].Event != 116 {
 				t.Fatalf("recovery returned %+v, %v, want reopen 117, admission 120, and closed result 116", got, err)
+			}
+		})
+	}
+}
+
+func TestFirstRootStartKeepsOnlyTheCurrentReadmission(t *testing.T) {
+	const issue = "ACME-1"
+	for _, tc := range []struct {
+		name       string
+		changes    []string
+		superseded bool
+	}{
+		{name: "title and the daemon's own promotion", changes: []string{
+			`"actor":{"kind":"user","id":"editor"},"payload":{"changed":["title"]}`,
+			`"actor":{"kind":"session","id":"legion-daemon:ACME"},"payload":{"status":"in_progress","changed":["status"]}`,
+		}},
+		{name: "reparented and detached before start", changes: []string{
+			`"payload":{"status":"todo","changed":["parent"],"parent":null}`,
+			`"payload":{"status":"todo","changed":["parent"],"parent":null}`,
+		}, superseded: true},
+		{name: "different actor changes status", changes: []string{
+			`"actor":{"kind":"user","id":"editor"},"payload":{"status":"in_progress","changed":["status"]}`,
+		}, superseded: true},
+		{name: "label removed and re-added", changes: []string{
+			`"payload":{"changed":["labels"],"legion_label_change":"removed"}`,
+			`"payload":{"changed":["labels"],"legion_label_change":"added"}`,
+		}, superseded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+				if key != issue || after != 18 {
+					t.Fatalf("read %s after %d, want %s after 18", key, after, issue)
+				}
+				page := dispatch.EventPage{}
+				for i, change := range tc.changes {
+					seq := after + int64(i) + 1
+					page.Events = append(page.Events, json.RawMessage(fmt.Sprintf(
+						`{"id":%d,"seq":%d,"type":"issue.updated","issue_key":"%s",%s}`, seq+100, seq, issue, change)))
+					page.Last = seq
+				}
+				return page, nil
+			}
+			got, err := TaskRootStartSuperseded(t.Context(), read, issue, 18, 18+int64(len(tc.changes)))
+			if err != nil || got != tc.superseded {
+				t.Fatalf("first root start authority was superseded=%t, %v; want %t", got, err, tc.superseded)
 			}
 		})
 	}

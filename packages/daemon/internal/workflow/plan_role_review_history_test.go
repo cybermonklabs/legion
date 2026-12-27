@@ -139,6 +139,77 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 	}
 }
 
+func TestRetainedPersonApprovalRequiresTheReportedRevision(t *testing.T) {
+	t.Parallel()
+	const approvedHead = "head"
+	for _, tc := range []struct {
+		name, reportHead string
+		wantPhase        phase.Phase
+		wantPlace        record.TaskPlace
+	}{
+		{"a different report revision", "head-before-restart", phase.Reviewing, stepPlace(2)},
+		{"the approved report revision", approvedHead, phase.Accepting, stepPlace(3)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root, reviewer := ownerAtReviewing(t, pool, engine)
+			row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
+			row.Decision = &record.ReviewDecision{State: "approved", Head: approvedHead, ReviewID: 1, Person: true}
+			seedPhase(t, pool, row)
+
+			report := reportOf(claim.RoleReviewer, reviewer, "retained-review")
+			report.Commit = tc.reportHead
+			mustTake(t, "the reviewer's handoff", complete(t, pool, engine, report.HandoffRecord, report))
+			assertWalksAt(t, pool, engine, root.Key, tc.wantPhase, tc.wantPlace)
+			stuck := reviewStuckNotices(t, pool)
+			if tc.wantPhase == phase.Reviewing {
+				if len(stuck) != 1 || !strings.Contains(stuck[0].Reason, "completed its round at "+tc.reportHead) ||
+					!strings.Contains(stuck[0].Reason, "has not read the approved code") {
+					t.Fatalf("the review completed at %s, approval was for %s; want a notice naming the mismatch, got %+v",
+						tc.reportHead, approvedHead, stuck)
+				}
+			} else if len(stuck) != 0 {
+				t.Fatalf("the report and approval both name %s; want no stuck notice, got %+v", approvedHead, stuck)
+			}
+		})
+	}
+}
+
+func TestSettlingRetainedPersonApprovalPreservesTheReport(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	now := stepClock
+	engine.cfg.Clock = func() time.Time { return now }
+	root, reviewer := ownerAtReviewing(t, pool, engine)
+
+	report := reportOf(claim.RoleReviewer, reviewer, "retained-review")
+	report.Commit, report.HandoffVersion, report.Summary = "head", 3, "Reviewed the widget at the pull request head."
+	mustTake(t, "the reviewer's handoff", complete(t, pool, engine, report.HandoffRecord, report))
+	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(2))
+	before := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
+	if before.HandoffRecord != report.HandoffRecord || before.HandoffCommit != report.Commit ||
+		before.HandoffVersion != report.HandoffVersion || before.Summary != report.Summary ||
+		!before.CompletedAt.Equal(now) || before.Decision != nil {
+		t.Fatalf("the pending review row = %+v, want the original handoff %+v completed at %s with no decision", before, report, now)
+	}
+
+	approved := before
+	approved.Decision = &record.ReviewDecision{State: "approved", Head: report.Commit, ReviewID: 1, Person: true}
+	seedPhase(t, pool, approved)
+	now = now.Add(time.Minute)
+	reviewApprovedNow(t, pool, engine, root.Key)
+	assertWalksAt(t, pool, engine, root.Key, phase.Accepting, stepPlace(3))
+	kept := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
+	if kept.HandoffRecord != before.HandoffRecord || kept.HandoffCommit != before.HandoffCommit ||
+		kept.HandoffVersion != before.HandoffVersion || kept.Summary != before.Summary ||
+		!kept.CompletedAt.Equal(before.CompletedAt) {
+		t.Fatalf("settling the retained person approval changed the saved report: before %+v, after %+v", before, kept)
+	}
+}
+
 func TestLegacyReviewHistoryKeepsItsExplicitOwnerAndEntry(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleReviewer, "critic"} {

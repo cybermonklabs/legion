@@ -20,10 +20,20 @@ func TestAnArchitectStopsTheSelectedDispatchTaskBeforeLaunch(t *testing.T) {
 		t.Fatalf("register the typed plan = %d %s, want 200", status, body)
 	}
 	view := func() dispatch.WorkflowSnapshot { return readTypedPlan(t, client, r.key) }
+	selected := func(view dispatch.WorkflowSnapshot) []dispatch.WorkflowTaskSlot {
+		var open []dispatch.WorkflowTaskSlot
+		for _, slot := range view.Tasks {
+			if !slot.Cancelled {
+				open = append(open, slot)
+			}
+		}
+		return open
+	}
 	before := view()
+	open := selected(before)
 	if before.Plan == nil || before.Plan.ArtifactID == nil || *before.Plan.ArtifactID != artifact ||
-		before.Plan.Version == nil || *before.Plan.Version != 1 || len(before.Tasks) != 1 ||
-		before.Tasks[0].ID != task || before.Tasks[0].Attempt != "" || before.Tasks[0].Cancelled {
+		before.Plan.Version == nil || *before.Plan.Version != 1 || len(open) != 1 ||
+		open[0].ID != task || open[0].Attempt != "" {
 		t.Fatalf("the selected workflow = %+v, want the document task selected with no attempt", before)
 	}
 	stop := func(id string) (int, []byte) {
@@ -43,14 +53,14 @@ func TestAnArchitectStopsTheSelectedDispatchTaskBeforeLaunch(t *testing.T) {
 	}
 	if status, body := stop(task); status != http.StatusOK {
 		t.Fatalf("stop of selected Dispatch task %s (key %s, plan %s, no attempt) = %d %s, want 200",
-			task, before.Tasks[0].Key, before.Plan.ID, status, body)
+			task, open[0].Key, before.Plan.ID, status, body)
 	}
 	stopped := view()
-	if !reflect.DeepEqual(stopped.Plan, before.Plan) || len(stopped.Tasks) != 1 {
+	if !reflect.DeepEqual(stopped.Plan, before.Plan) || len(stopped.Tasks) != len(before.Tasks) {
 		t.Fatalf("stopping the selected task changed its plan: %+v", stopped)
 	}
-	slot := stopped.Tasks[0]
-	if slot.Key != before.Tasks[0].Key || slot.Attempt != "" || slot.ClosedAt == nil || slot.ReleaseID == "" || slot.Ready || slot.LaunchReady || slot.Cancelled {
+	slot := typedPlanSlot(t, stopped, task)
+	if slot.Key != open[0].Key || slot.Attempt != "" || slot.ClosedAt == nil || slot.ReleaseID == "" || slot.Ready || slot.LaunchReady || slot.Cancelled {
 		t.Fatalf("stop did not mute exactly the selected unstarted task: %+v", slot)
 	}
 	if status, body := stop(task); status != http.StatusOK {

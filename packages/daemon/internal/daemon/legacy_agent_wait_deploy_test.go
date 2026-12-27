@@ -70,7 +70,15 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	return st
 }
 
-var planColumnMigrations = map[int]bool{20261224115612: true, 20261224115613: true, 20261224115614: true}
+// planColumnMigrations are the migrations an older-schema fixture applies on top of the schema it
+// builds, because this release's record code reads the columns they add. issueStoppedByMigration
+// joins them for issues.stopped_by and the two claim columns; 20261227062810 for
+// step_starts.observed_start_commit (record.Run) and 20261227074556 for
+// pull_requests.dispatch_protected (record.PullRequest).
+var planColumnMigrations = map[int]bool{
+	20261224115612: true, 20261224115613: true, 20261224115614: true, issueStoppedByMigration: true,
+	20261227062810: true, 20261227074556: true,
+}
 
 func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *testing.T) {
 	t.Parallel()

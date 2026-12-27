@@ -124,23 +124,24 @@ func PullRequestOfRunIn(prs []PullRequest, named *RunPullRequest) *PullRequest {
 }
 
 type Run struct {
-	Ref           StepRef
-	Claim         claim.Token
-	Role          claim.Role
-	Entry         RunEntry
-	PlanArtifact  string
-	PlanVersion   int
-	Branch        string
-	PullRequest   *RunPullRequest
-	StartedAt     time.Time
-	Mark          StepRun
-	Kept          StepRecord
-	StartTotals   *StartTotals
-	OwnerTold     OwnerTold
-	NoticeEndedAt time.Time
-	StartCommit   string
-	EndCommit     string
-	Wait          *RunWait
+	Ref                 StepRef
+	Claim               claim.Token
+	Role                claim.Role
+	Entry               RunEntry
+	PlanArtifact        string
+	PlanVersion         int
+	Branch              string
+	PullRequest         *RunPullRequest
+	StartedAt           time.Time
+	Mark                StepRun
+	Kept                StepRecord
+	StartTotals         *StartTotals
+	OwnerTold           OwnerTold
+	NoticeEndedAt       time.Time
+	StartCommit         string
+	ObservedStartCommit string
+	EndCommit           string
+	Wait                *RunWait
 }
 
 func (r Run) ClaimOf(project string) (claim.Token, bool) {
@@ -206,10 +207,11 @@ func (i Issue) RunAt(runs []Run, task string, p phase.Phase) (Run, bool) {
 }
 
 type RunStart struct {
-	Claim     claim.Token
-	StartedAt time.Time
-	Entry     RunEntry
-	Record    func(StepRef) StepRecord
+	Claim       claim.Token
+	StartedAt   time.Time
+	Entry       RunEntry
+	Record      func(StepRef) StepRecord
+	StartCommit string
 
 	PullRequestRead bool
 	PullRequest     *PullRequest
@@ -319,7 +321,7 @@ func queuedStartStandsSQL(row string) string {
 
 var runColumns builtSQL = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
 	entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, started_at, run, record, start_totals,
-	start_commit, end_commit, owner_told_launch, owner_told_session, owner_notice_ended_at, declared_wait,
+	start_commit, observed_start_commit, end_commit, owner_told_launch, owner_told_session, owner_notice_ended_at, declared_wait,
 	given_pull_known, given_pull_repo, given_pull_number, ` + runRole
 
 const runKey = `issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`
@@ -410,7 +412,7 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 		returning `+string(runColumns),
 		task.issue, int64(task.generation), task.id, place.Kind, place.Position, starts, string(start.Claim), at, kept,
 		start.Entry.Entry, storetext.Text(start.Entry.Task), storetext.Text(start.Entry.Given), string(start.Entry.From), start.Entry.MovedBack,
-		branch, prRepo, prNumber, textOf(written.StartCommit), start.Entry.GivenPull.Known, start.Entry.GivenPull.Repo, start.Entry.GivenPull.Number))
+		branch, prRepo, prNumber, start.StartCommit, start.Entry.GivenPull.Known, start.Entry.GivenPull.Repo, start.Entry.GivenPull.Number))
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -721,6 +723,27 @@ func (s *Postgres) EndRun(ctx context.Context, tx pgx.Tx, ref StepRef, endCommit
 	return run, found, nil
 }
 
+// ObserveRunStart keeps commit, observed at observedAt, as the observed start of the one open run
+// that token holds in generation on branch, when that run started at or before observedAt and holds
+// none yet. It answers the run and whether it kept commit.
+func (s *Postgres) ObserveRunStart(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64, branch, commit string, observedAt time.Time) (Run, bool, error) {
+	describe := fmt.Sprintf("keep the observed start of %s's open run at generation %d", token, generation)
+	open, err := queryRuns(ctx, tx, `select `+string(runColumns)+` from step_starts
+		where claim = $1 and generation = $2 and run = 'open' for update`, string(token), int64(generation))
+	if err != nil {
+		return Run{}, false, fmt.Errorf("%s: %w", describe, err)
+	}
+	if len(open) != 1 || open[0].Branch != branch || open[0].ObservedStartCommit != "" || open[0].StartedAt.After(observedAt) {
+		return Run{}, false, nil
+	}
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `update step_starts set observed_start_commit = $7
+		where `+runKey+` and run = 'open' and observed_start_commit = '' returning `+string(runColumns), open[0].Ref.keyArgs(commit)...))
+	if err != nil {
+		return Run{}, false, fmt.Errorf("%s: %w", describe, err)
+	}
+	return run, found, nil
+}
+
 func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, start RunStart) (bool, error) {
 	describe := fmt.Sprintf("open the uncounted step of %s %s/%s/%d", task.issue, task.id, place.Kind, place.Position)
 	if err := startRefusal(task, place, start); err != nil {
@@ -811,7 +834,7 @@ func scanRun(row pgx.Row) (Run, error) {
 	var kept, totals, waiting []byte
 	if err := row.Scan(&run.Ref.task.issue, &generation, &run.Ref.task.id, &run.Ref.kind, &run.Ref.place, &run.Ref.starts, &run.Claim,
 		&run.Entry.Entry, &run.Entry.Task, &run.Entry.Given, &run.Entry.From, &run.Entry.MovedBack, &run.PlanArtifact, &run.PlanVersion,
-		&run.Branch, &repo, &number, &at, &run.Mark, &kept, &totals, &run.StartCommit, &run.EndCommit, &launch, &run.OwnerTold.Session, &ended,
+		&run.Branch, &repo, &number, &at, &run.Mark, &kept, &totals, &run.StartCommit, &run.ObservedStartCommit, &run.EndCommit, &launch, &run.OwnerTold.Session, &ended,
 		&waiting, &run.Entry.GivenPull.Known, &run.Entry.GivenPull.Repo, &run.Entry.GivenPull.Number, &run.Role); err != nil {
 		return Run{}, err
 	}

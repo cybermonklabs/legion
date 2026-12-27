@@ -301,6 +301,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 	keys := make([]string, 0, len(selected.Tasks))
 	slugs := make([]string, 0, len(selected.Tasks))
 	defects := make([]string, 0, len(selected.Tasks))
+	merges := make([]bool, 0, len(selected.Tasks))
 	changed := make([]string, 0, len(selected.Tasks))
 	old := make(map[string]string)
 	if previous.TaskForm() {
@@ -315,6 +316,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 	for _, task := range selected.Tasks {
 		key := task.TaskKey()
 		keys, slugs, defects = append(keys, key), append(slugs, task.ID), append(defects, task.FixesDefect)
+		merges = append(merges, selected.SeparatelyMerges(task))
 		body, err := json.Marshal(task)
 		if err != nil {
 			return err
@@ -327,15 +329,17 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 	for _, task := range selected.generatedTasks() {
 		key := task.key()
 		keys, slugs, defects = append(keys, key), append(slugs, key), append(defects, "")
+		merges = append(merges, false)
 	}
 	_, err := tx.Exec(ctx, `
-		insert into workflow_task_slots (issue_key, task_key, task_id, fixes_defect)
-		select $1, t.key, t.slug, nullif(t.defect, '')::uuid from unnest($2::text[], $3::text[], $4::text[]) t(key, slug, defect)
+		insert into workflow_task_slots (issue_key, task_key, task_id, fixes_defect, merges)
+		select $1, t.key, t.slug, nullif(t.defect, '')::uuid, t.merges
+		from unnest($2::text[], $3::text[], $4::text[], $5::boolean[]) t(key, slug, defect, merges)
 		on conflict (issue_key, task_key) do update set task_id = excluded.task_id, fixes_defect = excluded.fixes_defect,
-			cancelled = false, cancel_reason = null
+			merges = excluded.merges, cancelled = false, cancel_reason = null
 		where workflow_task_slots.task_id <> excluded.task_id or workflow_task_slots.fixes_defect is distinct from excluded.fixes_defect
-			or workflow_task_slots.cancelled or workflow_task_slots.cancel_reason is not null
-	`, issue, keys, slugs, defects)
+			or workflow_task_slots.merges <> excluded.merges or workflow_task_slots.cancelled or workflow_task_slots.cancel_reason is not null
+	`, issue, keys, slugs, defects, merges)
 	if err != nil {
 		return err
 	}

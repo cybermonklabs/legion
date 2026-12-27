@@ -46,6 +46,9 @@
         "array"
       ]
     },
+    "check_admission": {
+      "type": "boolean"
+    },
     "components": {
       "anyOf": [
         {

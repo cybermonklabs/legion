@@ -83,6 +83,7 @@ func (s *server) keyedReplays() map[string]keyedRoute {
 		http.MethodPost + " /api/v1/issues/{key}/comments":         {replay: replayRecovered(s, s.replayComment)},
 		http.MethodPost + " /api/v1/artifacts/{id}/comments":       {replay: replayRecovered(s, s.replayComment)},
 		http.MethodPost + " /api/v1/agents/{session_id}/artifacts": {replay: upload},
+		http.MethodPatch + " /api/v1/issues/{key}":                 {replay: replayRecovered(s, s.replayIssueAdmission)},
 		issueUploadRoute: {replay: upload},
 		http.MethodPost + " /api/v1/projects/{key}/artifacts": {replay: upload},
 		statusChangeRoute: s.statusChangeKeyedRoute(),
@@ -829,7 +830,7 @@ func (s *server) claimRequestKey(
 		if state == keyExpired {
 			if _, err := pool.Exec(ctx, `
 				delete from request_keys
-				where login = $1 and idempotency_key = $2 and created_at < now() - make_interval(secs => $3)
+				where login = $1 and idempotency_key = $2 and `+requestKeyExpired("$3")+`
 			`, login, key, contracts.IdempotencyKeyTTL.Seconds()); err != nil {
 				s.refuseKeyed(w, r, route, fmt.Errorf("expire an idempotency key: %w", err), nil)
 				return claim, true
@@ -870,7 +871,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 		       response is not null, `+recoveryPointRead+`, coalesce((recovery->>'`+pointFinished+`')::boolean, false),
 		       committed_at is not null,
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
-		       created_at < now() - make_interval(secs => $4)
+		       `+requestKeyExpired("$4")+`
 		from request_keys where login = $1 and idempotency_key = $2
 	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
 		&held.digest, &held.method, &held.path, &held.attempt, &held.status, &held.headers,
@@ -1324,7 +1325,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 }
 
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | runReportRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | runReportRecovery | issueAdmissionRecovery
 }
 
 const recoveryPointRead = `recovery || coalesce((
@@ -1486,9 +1487,19 @@ func (a *keyedAnswer) deliver() {
 	_ = deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), a.body.Bytes(), a.recipients)
 }
 
+func requestKeyExpired(lifetime string) string {
+	return `request_keys.created_at < now() - make_interval(secs => ` + lifetime + `)
+		and not exists (
+			select 1 from issues i
+			where i.key = request_keys.recovery->>'admission_issue'
+			  and i.last_seq::text = request_keys.recovery->>'admission_revision'
+			  and i.status = 'in_progress' and i.closed_at is null
+		)`
+}
+
 func sweepRequestKeys(ctx context.Context, pool *store.Pool) error {
 	_, err := pool.Exec(ctx, `
-		delete from request_keys where created_at < now() - make_interval(secs => $1)
+		delete from request_keys where `+requestKeyExpired("$1")+`
 	`, contracts.IdempotencyKeyTTL.Seconds())
 	return err
 }

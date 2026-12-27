@@ -20,8 +20,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"or closed; blockers lists, for an open issue, each rule of the verified close that refuses it now, in the route's order, " +
 			"as {rule, keys, count}, where keys names only what the reader may read and count counts all it found. A delivery blocker " +
 			"lists the IDs of undelivered tasks that merge separately, or else the merged pull requests (owner/repo#N) with no " +
-			"recorded merge commit into the default branch, or nothing when nothing merged and no check can deliver document-only " +
-			"work. A check blocker lists check block IDs, and the generated production check's task key where that check holds " +
+			"recorded merge commit into the default branch from a head that Dispatch confirmed in the same repository, or nothing " +
+			"when nothing merged and no check can deliver document-only work. A check blocker lists check block IDs, and the " +
+			"generated production check's task key where that check holds " +
 			"the close. " + closeVerificationDescription +
 			"Dispatch computes the standing check verdicts and checks their inputs in the snapshot used for the other close facts. " +
 			"Repeated changes give 503 ISSUE_CHECKS_CHANGED. Disposition is " +

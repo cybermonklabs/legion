@@ -3,7 +3,9 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
@@ -42,6 +44,51 @@ func TestUnobservedTaskCloseRequiresTheStoredVerifiedRootClosure(t *testing.T) {
 			closed, err := ReadUnobservedTaskClose(t.Context(), read, issue, 14, 17)
 			if (err != nil) != tc.wantError || (closed.Event == 115) != tc.wantVerified {
 				t.Fatalf("close search returned %+v, %v; want verified=%t and unavailable history=%t", closed, err, tc.wantVerified, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestVerifiedTaskChildClosureRequiresItsStoredStatusEvent(t *testing.T) {
+	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	const verified = `{"id":115,"seq":15,"type":"issue.closed","issue_key":"ACME-2","created_at":"2026-12-10T12:00:00Z","actor":{"kind":"session","id":"legion-daemon:ACME"},"payload":{"key":"ACME-2","parent":"ACME-1","status":"done","closed_at":"2026-12-10T12:00:00Z","close":{"disposition":"verified","request_id":"a45df778-7cbd-44bf-88a8-904d3f019d26"}}}`
+	for _, tc := range []struct {
+		name, event string
+		want        int64
+		wantError   bool
+	}{
+		{"verified child", verified, 115, false},
+		{"ordinary child", strings.Replace(verified, `"verified"`, `"ordinary"`, 1), 0, false},
+		{"cancelled child", strings.Replace(verified, `"verified"`, `"cancelled"`, 1), 0, false},
+		{"different parent", strings.Replace(verified, `"ACME-1"`, `"ACME-3"`, 1), 0, false},
+		{"different actor", strings.Replace(verified, `"legion-daemon:ACME"`, `"legion-daemon:OTHER"`, 1), 0, false},
+		{"different revision", strings.Replace(verified, `"seq":15`, `"seq":14`, 1), 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := dispatch.WorkflowSnapshot{
+				Issue: "ACME-2", Project: "ACME", Revision: 17, Status: "done",
+				Parent: &dispatch.WorkflowTaskReference{Issue: "ACME-1", TaskKey: "default/work"},
+				People: &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{
+					Value: "done", IssueRevision: 17, Changed: &dispatch.WorkflowPeopleSource{
+						EventID: 115, Sequence: 15, At: at, Actor: dispatch.Actor{Kind: "session", ID: "legion-daemon:ACME"},
+					},
+				}},
+			}
+			read := func(_ context.Context, issue string, id int64) (json.RawMessage, bool, error) {
+				if issue != "ACME-2" || id != 115 {
+					t.Fatalf("read %s event %d, want ACME-2 event 115", issue, id)
+				}
+				return json.RawMessage(tc.event), true, nil
+			}
+			observed, err := ReadVerifiedTaskChildClosure(t.Context(), read, snapshot)
+			if observed.Event != tc.want || (err != nil) != tc.wantError {
+				t.Fatalf("close observation = %+v, %v, want event %d and error %t", observed, err, tc.want, tc.wantError)
+			}
+			if tc.want != 0 {
+				fact := observed.Fact.(DispatchIssue)
+				if fact.Seq != 15 || fact.Parent != "ACME-1" || fact.VerifiedCloseAt == nil {
+					t.Fatalf("observed child close does not retain the stored close fact: %+v", fact)
+				}
 			}
 		})
 	}

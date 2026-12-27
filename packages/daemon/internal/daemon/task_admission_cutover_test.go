@@ -134,10 +134,16 @@ func checkAdmissionPastLegacyGate(t *testing.T, withRetainedListing bool) {
 		default:
 			return false
 		}
+		r.board.mu.Lock()
+		status, revision := r.board.issues[key].status, max(2, r.board.lastSeq(key))
+		r.board.mu.Unlock()
+		if status == "" {
+			status = "todo"
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{
-			Issue: key, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
-			Open: true, Status: "todo", Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
+			Issue: key, Project: r.cfg.Project, Revision: revision, Repository: new(liveRepo),
+			Open: true, Status: status, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
 		}); err != nil {
 			t.Errorf("write workflow snapshot for %s: %v", key, err)
 		}
@@ -234,6 +240,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	root, child, closedRoot, waitingChild := r.key(1), r.key(2), r.key(3), r.key(4)
 	unrelated := r.key(5)
 	unbound := r.key(6)
+	unlabelledBound := r.key(7)
 	r.seedRoot(r.rootAt(root, phase.Admitted), record.DesignGate{
 		Step: record.DesignStepSpec, ArtifactID: "approved-spec", LatestVersion: 1,
 		ApprovedVersion: new(1), EverOpened: true,
@@ -249,9 +256,11 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	})
 	r.board.place(unrelated, "in_progress", "", false)
 	r.board.place(unbound, "todo", root, false)
+	r.board.place(unlabelledBound, "todo", root, false)
 	r.board.listing()
 
 	rootRead, childRead, unrelatedRead := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
+	unlabelledBoundRead := make(chan struct{}, 1)
 	signal := func(read chan struct{}) {
 		select {
 		case read <- struct{}{}:
@@ -285,7 +294,8 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 			task := dispatch.WorkflowTaskSlot{ID: taskID, Key: block, Role: "implementer", ReadinessRevision: 2, Ready: true}
 			snapshot := dispatch.WorkflowSnapshot{
 				Issue: child, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
-				Open: true, Status: r.board.statusOf(child), Parent: &dispatch.WorkflowTaskReference{Issue: root, TaskKey: parentTask},
+				Open: true, Status: r.board.statusOf(child), Labeled: true,
+				Parent:    &dispatch.WorkflowTaskReference{Issue: root, TaskKey: parentTask},
 				Admission: dispatch.WorkflowAdmission{Eligible: true}, Plan: plan,
 			}
 			if snapshot.Status == "in_progress" {
@@ -307,7 +317,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 		case cutoverSnapshot(req, waitingChild):
 			answer = dispatch.WorkflowSnapshot{
 				Issue: waitingChild, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
-				Open: true, Status: "todo", Parent: &dispatch.WorkflowTaskReference{Issue: closedRoot, TaskKey: parentTask},
+				Open: true, Status: "todo", Labeled: true, Parent: &dispatch.WorkflowTaskReference{Issue: closedRoot, TaskKey: parentTask},
 				Admission: dispatch.WorkflowAdmission{Eligible: true},
 			}
 		case cutoverSnapshot(req, unbound):
@@ -315,6 +325,10 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 				Issue: unbound, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
 				Open: true, Status: r.board.statusOf(unbound),
 			}
+		case cutoverSnapshot(req, unlabelledBound):
+			answer = dispatch.WorkflowSnapshot{Issue: unlabelledBound, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
+				Open: true, Status: "todo", Parent: &dispatch.WorkflowTaskReference{Issue: root, TaskKey: parentTask}}
+			signal(unlabelledBoundRead)
 		case cutoverSnapshot(req, unrelated):
 			answer = dispatch.WorkflowSnapshot{
 				Issue: unrelated, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
@@ -361,9 +375,10 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 		return len(r.lines("legion workflow prepared the repositories its records name", nil)) != 0
 	})
 	for _, pair := range []struct{ key, parent string }{{child, root}, {waitingChild, closedRoot}} {
-		r.board.place(pair.key, "todo", pair.parent, false)
+		r.board.place(pair.key, "todo", pair.parent, true)
+		r.board.sequence(pair.key, "A1", 2)
 		changed := r.issueUpdated(pair.key, "todo", 2).with(map[string]any{
-			"labels": []string{}, "parent": pair.parent, "changed": []string{"title"},
+			"labels": []string{"legion"}, "parent": pair.parent, "changed": []string{"title"},
 		})
 		r.store(changed)
 		r.publish(changed)
@@ -372,7 +387,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	testwait.Eventually(t, "Dispatch to accept the child's in_progress status", func() bool {
 		return r.board.wrote(child, "in_progress")
 	})
-	changed := r.issueUpdated(child, "in_progress", 3).with(map[string]any{"labels": []string{}, "parent": root})
+	changed := r.issueUpdated(child, "in_progress", 3).with(map[string]any{"labels": []string{"legion"}, "parent": root})
 	r.store(changed)
 	r.publish(changed)
 	unrelatedChanged := r.issueUpdated(unrelated, "in_progress", 2).with(map[string]any{"labels": []string{}})
@@ -392,9 +407,14 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 
 	stored := r.recorded(child)
 	if stored.Key != child || stored.Parent == nil || *stored.Parent != root || stored.Tree != root ||
-		stored.Project != r.cfg.Project || stored.GitHubRepo != liveRepo || stored.HandedOver || stored.Phase != phase.Admitted ||
+		stored.Project != r.cfg.Project || stored.GitHubRepo != liveRepo || !stored.HandedOver || stored.Phase != phase.Admitted ||
 		stored.Status != "in_progress" {
 		t.Fatalf("recorded child %+v, want %s admitted under %s with its original repo, key and label", stored, child, root)
+	}
+	testwait.ReceiveWithin(t, taskCutoverObservation, "the bound unlabelled child's workflow read",
+		"the label control must reach reconciliation", unlabelledBoundRead)
+	if taskAdmissionSlot(t.Context(), t, r, unlabelledBound) || r.board.wrote(unlabelledBound, "in_progress") {
+		t.Fatalf("the bound but unlabelled child %s was admitted", unlabelledBound)
 	}
 	testwait.Eventually(t, "the closed-gate child to be recorded without a slot", func() bool {
 		var found bool
@@ -420,13 +440,16 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	if taskAdmissionSlot(t.Context(), t, r, unbound) || r.board.wrote(unbound, "in_progress") || r.recorded(unbound).Status != "todo" {
 		t.Fatalf("unlabeled child %s with no bound parent task was admitted", unbound)
 	}
-	var starts int
+	var architectStarts, positionalStarts int
 	if err := r.st.Pool().QueryRow(t.Context(), `
-		select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`,
-		child).Scan(&starts); err != nil {
+		select count(*) filter (where payload->>'role' = 'architect' and (payload->>'generation')::bigint = $2),
+		       count(*) filter (where payload->>'role' <> 'architect')
+		from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`,
+		child, stored.Generation).Scan(&architectStarts, &positionalStarts); err != nil {
 		t.Fatal(err)
 	}
-	if starts != 0 {
-		t.Fatalf("admission queued %d legacy starts for %s", starts, child)
+	if architectStarts != 1 || positionalStarts != 0 {
+		t.Fatalf("admission queued %d current architect starts and %d positional workers for %s, want one architect and one separate typed implementation",
+			architectStarts, positionalStarts, child)
 	}
 }

@@ -1,0 +1,5 @@
+kind: Added
+body: 'The daemon writes the pull requests of a positional issue that Dispatch''s workflow snapshot records, with Dispatch''s answer whether each merge is protected, on each read of the snapshot, and gives each change to the workflow core. A task binds only a pull request at its own head. An implementer''s report with no pull request open or merged at its commit is kept and refused as HANDOFF_NO_PULL_REQUEST; the pull request''s later arrival ends the step once. A merge Dispatch records as not protected holds the task at its merge and tells the architect its real state; a later protected merge of the same head is taken once. A planned merge whose whole run history changed nothing, with nothing outstanding and no needed work owed, finishes without a merge. The migration 20261227074556 adds pull_requests.dispatch_protected and carries its way back.'
+time: 2026-12-27T14:34:15Z
+custom:
+    Issue: INFRA-3570

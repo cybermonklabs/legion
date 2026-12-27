@@ -24,6 +24,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 	if request.ProjectRelease {
 		kind, cut = releaseEnd, "the daemon ended the session in its turn: the project release's bound passed"
 	}
+	release := request.Release && !request.ProjectRelease
 	if m.claim.State == StateWorking {
 		if !m.deadTurn() && request.CutsTurn {
 			m.log.Info("supervise: the end cuts the claim's turn off", "reason", reason, "projectRelease", request.ProjectRelease)
@@ -32,7 +33,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 					return fmt.Errorf("take back the task of %s before its end: %w", m.claim.Token, err)
 				}
 			}
-			return m.endNow(ctx, kind)
+			return m.endNow(ctx, kind, release)
 		}
 		if !m.deadTurn() {
 			m.log.Info("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing", "reason", reason)
@@ -50,7 +51,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 	}
 	m.log.Info("supervise: ending the claim's session", "reason", reason, "state", m.claim.State,
 		"process", m.claim.Locator != nil, "projectRelease", request.ProjectRelease)
-	return m.endNow(ctx, kind)
+	return m.endNow(ctx, kind, release)
 }
 
 func (m *Machine) pauseEnded(request RequestEnd) bool {
@@ -74,11 +75,11 @@ func (m *Machine) startCutShort() bool {
 	return m.startStopped && m.launchRecordsNoProcess()
 }
 
-func (m *Machine) endNow(ctx context.Context, kind endKind) error {
+func (m *Machine) endNow(ctx context.Context, kind endKind, release bool) error {
 	if m.claim.Locator == nil {
 		return m.ended(ctx, kind, stopOwed)
 	}
-	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator)}); err != nil {
+	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator), release: release}); err != nil {
 		return fmt.Errorf("end %s: %w", m.claim.Token, err)
 	}
 	return m.ended(ctx, kind, stopMade)
@@ -213,7 +214,7 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 		}
 	case m.claim.State != StateQueued:
 		m.keepWakePlace()
-		if err := m.endNow(ctx, daemonEnd); err != nil {
+		if err := m.endNow(ctx, daemonEnd, false); err != nil {
 			return err
 		}
 	}

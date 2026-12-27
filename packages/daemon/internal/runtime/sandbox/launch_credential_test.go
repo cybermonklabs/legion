@@ -418,3 +418,93 @@ func TestOutsideSpawnKeepsTheSelectedTeamPodAndItsArchitect(t *testing.T) {
 		t.Fatalf("busy slot received another start at generation %d", last.Generation)
 	}
 }
+
+func TestAnArchitectStoppedWhileItsPodPreparesSendsNoStartFrame(t *testing.T) {
+	t.Parallel()
+	stop := errors.New("the architect lost its admission while its pod prepared")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "a stopped issue sends no command", err: stop},
+		{name: "the same eligible issue starts once", want: "start 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, nil)
+			spec := rootSpec(t)
+			g.launcher(spec.Claim)
+			checks := 0
+			spec.CheckProcessStart = func(_ context.Context) error {
+				checks++
+				if len(g.requests()) == 0 || commandsOf(g.sent(spec.Claim)) != "" {
+					t.Error("the check must run after pod provision and before the first launcher command")
+				}
+				return tc.err
+			}
+			_, err := g.r.Spawn(g.ctx, spec)
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("spawn = %v, want %v", err, tc.err)
+			}
+			if got := commandsOf(g.sent(spec.Claim)); got != tc.want || checks != 1 {
+				t.Fatalf("the architect received %q with %d final checks, want %q and one check", got, checks, tc.want)
+			}
+		})
+	}
+}
+
+func TestArchitectStopBeforeAuthenticatedStart(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := rootSpec(t)
+	g.launcher(spec.Claim)
+	var checked, finished bool
+	var revoke func(context.Context) (bool, error)
+	spec.CheckProcessStart = func(context.Context) error {
+		checked = true
+		return nil
+	}
+	spec.OrderProcessStart = func(_ context.Context, issue string, cut func(context.Context) (bool, error)) (runtime.FinishProcessStart, error) {
+		if issue != spec.Issue || !checked || cut == nil {
+			t.Fatalf("the start of %s did not register after its callback", issue)
+		}
+		revoke = cut
+		return func(unknown func(context.Context) error) { finished = unknown == nil }, nil
+	}
+	g.r.launchers.beforeStart = func(ctx context.Context, _ claim.Token) {
+		if revoked, err := revoke(ctx); !revoked || err != nil {
+			t.Fatalf("stop before the authenticated write = %t, %v", revoked, err)
+		}
+	}
+	if _, err := g.r.Spawn(g.ctx, spec); !errors.Is(err, runtime.ErrProcessStartStopped) || !finished {
+		t.Fatalf("spawn = %v, confirmed refusal = %t", err, finished)
+	}
+	if got := commandsOf(g.sent(spec.Claim)); got != "" {
+		t.Fatalf("the launcher received %q for a start that was never issued", got)
+	}
+}
+
+func TestUnansweredArchitectStartNeedsItsGenerationStop(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withTestBootTimeout())
+	spec := rootSpec(t)
+	g.spawn(spec)
+	dropLauncher(t, g, spec.Claim)
+	lost := redial(t, g, spec.Claim, 0, true)
+	spec = nextGeneration(spec, 2)
+	var settle func(context.Context) error
+	spec.OrderProcessStart = func(context.Context, string, func(context.Context) (bool, error)) (runtime.FinishProcessStart, error) {
+		return func(retry func(context.Context) error) { settle = retry }, nil
+	}
+	done := awaitLaunch(t, spawnAsync(g, spec))
+	if got := lost.commands(); got != "start 2" || done.err == nil || settle == nil {
+		t.Fatalf("the disconnected launcher got %q, launch = %v, unresolved = %t", got, done.err, settle != nil)
+	}
+	again := redial(t, g, spec.Claim, 2, false)
+	if err := settle(g.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := again.commands(); got != "stop 2" {
+		t.Fatalf("reconnected launcher got %q, want only the unanswered generation stopped", got)
+	}
+}

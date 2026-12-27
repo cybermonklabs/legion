@@ -214,6 +214,9 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		pull != nil && (pull.State != "open" || !pull.holdsReport(source.Report)) {
 		return nil, false
 	}
+	if !w.reviewReadyForSuccessor(source) || pull != nil && w.NeedsJoinedCarry(source, pull) {
+		return nil, false
+	}
 	included, checks := mergePlanTasks(w.Plan, *task)
 	independent := make(map[string]bool)
 	for _, check := range checks {
@@ -222,7 +225,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 			continue
 		}
 		a := w.TaskResultAttempt(slot)
-		if a == nil || !a.PassStands {
+		if a == nil || !a.PassStands || !w.reviewReadyForSuccessor(a) {
 			return nil, false
 		}
 		if pull != nil && !pull.holdsReport(a.Report) {
@@ -241,6 +244,37 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		}
 	}
 	return inputs, true
+}
+
+func (w *TaskWorkflow) MergeContributors(source *TaskAttempt) map[string]*TaskAttempt {
+	contributors := make(map[string]*TaskAttempt)
+	var collect func(*TaskAttempt)
+	collect = func(attempt *TaskAttempt) {
+		if _, seen := contributors[attempt.TaskKey]; seen {
+			return
+		}
+		contributors[attempt.TaskKey] = attempt
+		for _, edge := range attempt.Inputs {
+			input := w.Attempt(edge.Attempt)
+			if input != nil && !input.Delivered && input.Definition.ProducesWork() && !w.SeparatelyMerges(input.Definition) {
+				collect(input)
+			}
+		}
+	}
+	collect(source)
+	return contributors
+}
+
+func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) bool {
+	if source.Report != nil && pull.HasJoinedApproval(source.Report.ID) && !slices.Contains(pull.carriedReceipts, source.Report.ID) {
+		return true
+	}
+	for _, input := range w.MergeContributors(source) {
+		if input != source && (!input.PassStands || !pull.holdsReport(input.Report)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *TaskWorkflow) missingMergeCheckHead(attempt *TaskAttempt) bool {

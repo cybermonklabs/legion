@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -92,10 +94,16 @@ func TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root",
 		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(11), Actor: alice})
 
-	if got := issue(t, pool, root); got.Phase != phase.Planning || got.Awaiting != nil {
-		t.Fatalf("%s after the approval stands in %s waiting on %+v, want it resumed and promoted to planning in the same pass: the case's premise",
-			root, got.Phase, got.Awaiting)
+	assertResumed(t, pool, "was approved")
+	if !holdsSlot(t, pool, root) {
+		t.Fatal("the approved root lost its slot before the architect start was sent")
 	}
+	resumedRoot := issue(t, pool, root)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := seedIssueAt(t.Context(), tx, record.NewStore(), resumedRoot, phase.Planning); err != nil {
+			t.Fatalf("record a retained running planner before the architect start is lost: %v", err)
+		}
+	})
 	resumed := architectRow(t, pool, root)
 	if resumed.Entry != seededEntry+1 || resumed.EntryAwaiting == nil || resumed.EntryAwaiting.AnsweredBy != record.AnsweredByApproval ||
 		!strings.Contains(resumed.EntryTask, "was approved") {

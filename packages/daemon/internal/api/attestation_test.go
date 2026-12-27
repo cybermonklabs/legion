@@ -31,10 +31,10 @@ const attesterJoinedHead = "0123456789abcdef0123456789abcdef01234567"
 
 func attestationHandoffFixture(t *testing.T, role claim.Role) (*harness, *factRecorder, liveClaim, HandoffCompleteRequest) {
 	t.Helper()
-	return attestationHandoffFixtureForRun(t, role, false)
+	return attestationHandoffFixtureForRun(t, role, false, nil)
 }
 
-func attestationHandoffFixtureForRun(t *testing.T, role claim.Role, late bool) (*harness, *factRecorder, liveClaim, HandoffCompleteRequest) {
+func attestationHandoffFixtureForRun(t *testing.T, role claim.Role, late bool, adjust func(*Options)) (*harness, *factRecorder, liveClaim, HandoffCompleteRequest) {
 	t.Helper()
 	at, stepType, word, verdict := phase.Testing, plan.TypeTesting, "test", "fail"
 	if role == claim.RoleReviewer {
@@ -42,6 +42,9 @@ func attestationHandoffFixtureForRun(t *testing.T, role claim.Role, late bool) (
 	}
 	h, facts := newHandoffHarnessWith(t, newHandoffGitHub(t), nil, nil, func(o *Options) {
 		o.Completions = coreRunner(o.Pool, o.Record, handoffEngine())
+		if adjust != nil {
+			adjust(o)
+		}
 	})
 	const key = "LEGION-211"
 	seedIssueAt(t, h, key, at)
@@ -242,7 +245,7 @@ func TestALateTesterFailureOfMergedWorkReachesTheEndedStepAndDefect(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const key = "LEGION-211"
-			h, facts, tester, req := attestationHandoffFixtureForRun(t, claim.RoleTester, true)
+			h, facts, tester, req := attestationHandoffFixtureForRun(t, claim.RoleTester, true, nil)
 			mergeTaskPullRequests(t, h, key, "a")
 			records := record.NewStore()
 			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {

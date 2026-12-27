@@ -268,6 +268,8 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 				third.Plan.Tasks = append(third.Plan.Tasks, keyed(t, "a", "", steps, "b"))
 				third.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "Review the change."}}
 				mustTake(t, "the version that adds task b", applyFacts(t, pool, engine)(planID(key, generation, 3), third))
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: root.Repo, Number: 43,
+					Branch: claim.TaskBranch(key, "b"), Base: root.DefaultBranch, HeadSHA: stepCommitY, Failing: []string{}})
 				reportsAtEntry(t, pool, engine, "impl-third", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
 				returned := roleEntryRowOf(t, pool, engine, key, "critic")
 				if returned.StepTask != "b" || returned.ReviewedHead != "" || len(returned.Reviews) != 0 ||

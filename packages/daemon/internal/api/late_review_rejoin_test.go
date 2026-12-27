@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"strings"
@@ -11,9 +12,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *testing.T) {
@@ -27,10 +30,9 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 		{name: "control: a not passed again, c keeps waiting", passedAgain: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, _, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer)
+			h, work, reviewer, req := rejoinedReviewFixture(t)
 			lateReviewOfReturnedInput(t, h, key, tc.passedAgain)
-			req.FailedTasks, req.GrantID = []string{"a"}, reviewer.grant(t)
-			completion(t, h.complete(req))
+			takePreCutoverReview(t, work, reviewer, req)
 			if keys := completionKeys(t, h, key); len(keys) != 1 {
 				t.Fatalf("the reviewer's completion keys = %v, want the one completion", keys)
 			}
@@ -76,14 +78,18 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 			}
 
 			req.GrantID = reviewer.grant(t)
-			refused(t, h.complete(req), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+			retry := h.complete(req)
 			if tc.passedAgain {
+				refusedSaying(t, retry, http.StatusConflict, "ATTESTATION_WAITING",
+					"this step started again after it took this completion; the completion its earlier run sent stands; this call recorded nothing")
 				after, reported := lateReviewedTask(t, h, key)
 				if !reported.CompletedAt.Equal(row.CompletedAt) || reported.HandoffRecord != "" ||
 					reported.HandoffCommit != "" || reported.Decision != nil || after.JoinAttempt != c.JoinAttempt ||
 					!maps.Equal(after.JoinedInputs, c.JoinedInputs) {
 					t.Fatalf("the retry left c = %+v and its reviewer's row %+v, want the original completion and queued rejoin unchanged", after, reported)
 				}
+			} else {
+				refused(t, retry, http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 			}
 			if keys := completionKeys(t, h, key); len(keys) != 1 {
 				t.Fatalf("the completion keys after the retry = %v, want the first alone", keys)
@@ -137,6 +143,33 @@ func TestAnImportedLateReviewKeepsItsOriginalHeadAndAttempt(t *testing.T) {
 	if len(staged) != 1 || staged[0].Attempt != attempt || staged[0].Launch != launch || staged[0].Session != reviewer.session ||
 		staged[0].Facts.Commit != attesterJoinedHead || staged[0].Facts.Body != req.Report {
 		t.Fatalf("the original review staged %+v, want %s at launch %d with the saved head and report", staged, attempt, launch)
+	}
+}
+
+func rejoinedReviewFixture(t *testing.T) (*harness, completionWork, liveClaim, HandoffCompleteRequest) {
+	t.Helper()
+	var work completionWork
+	h, _, reviewer, req := attestationHandoffFixtureForRun(t, claim.RoleReviewer, false, func(opts *Options) {
+		work = reportWork(*opts)
+	})
+	req.FailedTasks = []string{"a"}
+	return h, work, reviewer, req
+}
+
+func takePreCutoverReview(t *testing.T, work completionWork, reviewer liveClaim, req HandoffCompleteRequest) {
+	t.Helper()
+	var held supervise.Claim
+	position, err := work.handoffPosition(t.Context(), reviewer.issue, claim.RoleReviewer, reviewer.token, nil, &held, false)
+	if err != nil || position.issue == nil || position.task != "c" || held.ServingEntry(claim.RoleReviewer) != 1 {
+		t.Fatalf("pre-cutover review position = %+v, %v, claim %+v", position, err, held)
+	}
+	key := fmt.Sprintf(`handoff:LEGION-211:%d:1:1:reviewer:reviewing:c:%d:1:%s::failedTasks:["a"]`, position.treeGeneration, position.pass, req.Commit)
+	grant := credential.Grant{Issue: reviewer.issue, Claim: reviewer.token, Role: claim.RoleReviewer}
+	fact := phaseReportFact(position, grant, req, claim.RoleReviewer, 1, 1, "", 0, time.Now().UTC())
+	fact.HandoffRecord, fact.HandoffVersion, fact.Session = "handoff-LEGION-211-review-v1", 1, reviewer.session
+	result, err := work.applyCompletion(t.Context(), key, fact)
+	if err != nil || result.Refusal != nil || result.Duplicate {
+		t.Fatalf("pre-cutover review %s = %+v, %v; want it applied", key, result, err)
 	}
 }
 

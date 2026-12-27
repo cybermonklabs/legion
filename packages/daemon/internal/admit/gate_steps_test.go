@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -26,25 +27,30 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmissionWithSteps(t, 1, steps, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		runningRoot(t, pool)
+		var reads []string
+		admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 
 		applyFact(t, pool, admission, "register-spec", intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root",
 			Version: 3, ApprovedVersion: 3, RequestAsk: "ask-approval", Since: record.EventMark{Seq: 5}})
 
 		assertAdmittedInItsSlot(t, pool, "a registration of the spec step while the criteria step is unregistered")
 		assertNoAwaitingEffects(t, pool, "LEGION-100")
-		if starts := phaseStarts(t, pool, "LEGION-100", claim.RolePlanner, phase.Planning); starts != 0 {
-			t.Fatalf("the root's planner was started %d times with the criteria step unregistered, want none", starts)
+		if len(reads) != 0 {
+			t.Fatalf("the admission pass asked Dispatch to find ready work with the criteria step unregistered: %v", reads)
 		}
 
 		seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, LatestVersion: 1})
 		applyFact(t, pool, admission, "register-criteria", intake.GateRegistered{Issue: "LEGION-100", Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 2})
-		if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Admitted {
-			t.Fatalf("the root = %s with the criteria step registered and closed, want it admitted", got.Phase)
+		if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Admitted || len(reads) != 0 {
+			t.Fatalf("the root = %s with the criteria step closed and Dispatch reads %v, want it waiting at admitted", got.Phase, reads)
 		}
 		applyFact(t, pool, admission, "approve-criteria", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: criteriaDoc,
 			Kind: intake.DispatchArtifactApproved, Version: 2, Actor: alice, Mark: seqMark(11)})
-		if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Planning {
-			t.Fatalf("the root = %s once the criteria step is registered and approved, want planning", got.Phase)
+		if !slices.Contains(reads, "LEGION-100") {
+			t.Fatalf("the approved criteria step did not ask Dispatch to refresh the root's selected work: %v", reads)
+		}
+		if !holdsSlot(t, pool, "LEGION-100") {
+			t.Fatal("the criteria approval released the root's slot")
 		}
 	})
 
@@ -180,16 +186,17 @@ func TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		catchUp bool
-		boots   phase.Phase
 	}{
-		{name: "the boot's catch-up holds the root", catchUp: true, boots: phase.Admitted},
-		{name: "nothing holds the root", boots: phase.Planning},
+		{name: "the boot's catch-up holds the root", catchUp: true},
+		{name: "nothing holds the root"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmissionWithSteps(t, 1, []record.DesignStep{record.DesignStepCriteria},
 				slog.New(slog.NewTextHandler(io.Discard, nil)))
 			seedSlotted(t, pool, "LEGION-100", "A")
+			var reads []string
+			admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 			seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", Step: record.DesignStepSpec,
 				ArtifactID: "artifact-root", LatestVersion: 1})
 			seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", Step: record.DesignStepCriteria,
@@ -202,8 +209,8 @@ func TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached(t *testing.T) {
 				{Key: "LEGION-100", ResolvedRepo: "acme/widgets", Title: "LEGION-100", Status: "in_progress",
 					Rank: "A", HandedOver: handed, LastSeq: 1},
 			}, 1, 1, false)
-			if got := issue(t, pool, "LEGION-100").Phase; got != tc.boots {
-				t.Fatalf("the root after a boot that drops a step = %s, want %s", got, tc.boots)
+			if got := slices.Contains(reads, "LEGION-100"); got == tc.catchUp || !holdsSlot(t, pool, "LEGION-100") {
+				t.Fatalf("on boot with catch-up %t the root's slot and task reads %v did not match its work eligibility", tc.catchUp, reads)
 			}
 			if !tc.catchUp {
 				return
@@ -214,8 +221,8 @@ func TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached(t *testing.T) {
 			admission.ReleaseCatchUp("LEGION-100")
 			applyFact(t, pool, admission, "catch-up-applied", intake.CatchUpApplied{Issue: "LEGION-100", Through: 7})
 
-			if got := issue(t, pool, "LEGION-100").Phase; got != phase.Admitted {
-				t.Fatalf("the root once its catch-up applied version 5 = %s, want it still admitted: no person has approved that version", got)
+			if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Admitted || slices.Contains(reads, got.Key) {
+				t.Fatalf("the root once catch-up applied version 5 = %s with task reads %v, want it awaiting a valid approval", got.Phase, reads)
 			}
 			var gate record.DesignGate
 			inTx(t, pool, func(tx pgx.Tx) {

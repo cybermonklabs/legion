@@ -368,6 +368,49 @@ func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key str
 	return answered, nil
 }
 
+// CheckIssueAdmission checks an active issue or advances a todo issue under the saved reservation key.
+func (c *HTTPClient) CheckIssueAdmission(ctx context.Context, key string, revision int64, reservation string, moveToActive bool) (int64, error) {
+	status := ""
+	requestKey := ""
+	if moveToActive {
+		status = "in_progress"
+		requestKey = "legion:admission:" + reservation
+	}
+	var response struct {
+		issueResponse
+		AdmissionChecked bool `json:"admission_checked"`
+	}
+	err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(key), requestKey, struct {
+		ExpectedSequence int64  `json:"expected_sequence"`
+		CheckAdmission   bool   `json:"check_admission"`
+		Status           string `json:"status,omitempty"`
+		Actor            actor  `json:"actor"`
+	}{revision, true, status, c.actor(key)}, &response)
+	var refusal *Error
+	if !moveToActive && (Missing(err) || errors.As(err, &refusal) && refusal.Code == "ISSUE_CHANGED") {
+		return 0, nil
+	}
+	if moveToActive && VerdictOf(err) == Refused &&
+		errors.As(err, &refusal) && refusal.Code != IdempotencyKeyReused {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if !response.AdmissionChecked {
+		return 0, fmt.Errorf("Dispatch did not confirm admission for %s", key)
+	}
+	issue := response.issue()
+	standing := issue.LastSeq == revision
+	if moveToActive {
+		standing = issue.LastSeq > revision && issue.Status == status
+	}
+	if issue.Key != key || !issue.HandedOver || !standing {
+		return 0, fmt.Errorf("Dispatch admission for %s answered %s at revision %d with status %q", key, issue.Key, issue.LastSeq, issue.Status)
+	}
+	return issue.LastSeq, nil
+}
+
 func (c *HTTPClient) ReleaseClaim(ctx context.Context, key string) error {
 	return c.request(ctx, http.MethodDelete, "/api/v1/issues/"+url.PathEscape(key)+"/claim", daemonWrite{Actor: c.actor(key)}, nil)
 }

@@ -3,6 +3,7 @@ package workflowstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,7 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,9 +38,9 @@ const taskPullRepositoryJoins = `
 // TaskPullHead holds the current recorded head and whether its repository was verified at that revision.
 type TaskPullHead struct {
 	Repository, Head, Branch, Issue, Author string
+	State                                   string
 	EventAt, FactsAt                        *time.Time
 	InRepository                            *bool
-	State                                   string
 	AttributionComplete, Ambiguous          bool
 }
 
@@ -188,13 +191,127 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	defer rows.Close()
 	for rows.Next() {
 		var p TaskPull
+		var readiness *taskPullWindowReadiness
+		var configured, baseCurrent, policyCurrent bool
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
-			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.carriedReceipts); err != nil {
+			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.carriedReceipts, &p.joinedReceipts, &p.landedReceipts,
+			&readiness, &configured, &baseCurrent, &policyCurrent); err != nil {
 			return err
 		}
+		p.GitHubReadiness = readiness.forPull(p, configured, baseCurrent, policyCurrent)
 		w.PullRequests = append(w.PullRequests, p)
 	}
 	return rows.Err()
+}
+
+type taskPullWindowReadiness struct {
+	Head                string                `json:"head"`
+	BaseRef             string                `json:"base_ref"`
+	Review              string                `json:"review"`
+	Conflict            string                `json:"conflict"`
+	NonCandidate        bool                  `json:"non_candidate"`
+	HeadApprovals       int                   `json:"head_approvals"`
+	AllApprovalsCurrent bool                  `json:"all_approvals_current"`
+	OpenReviewRequests  *int                  `json:"open_review_requests"`
+	Rules               *taskPullReviewPolicy `json:"rules"`
+	HeadChecks          *struct {
+		Commit   string          `json:"commit"`
+		Contexts []taskPullCheck `json:"contexts"`
+	} `json:"head_checks"`
+}
+
+type taskPullReviewPolicy struct {
+	Required []string `json:"required"`
+	Checks   struct {
+		Read      bool
+		CheckApps map[string][]int64
+	} `json:"checks"`
+	Reviews *struct {
+		Approvals                                      int
+		CodeOwners, LastPushApproval, ThreadResolution bool
+		RequiredReviewers                              bool
+	} `json:"reviews"`
+}
+
+type taskPullCheck struct {
+	Name  string    `json:"name"`
+	App   int64     `json:"app"`
+	Run   int64     `json:"run"`
+	State string    `json:"state"`
+	At    time.Time `json:"at"`
+}
+
+func (o *taskPullWindowReadiness) forPull(p TaskPull, configured, baseCurrent, policyCurrent bool) *report.GitHubReadiness {
+	if !configured {
+		return nil
+	}
+	if o == nil {
+		return &report.GitHubReadiness{State: report.GitHubReadinessUnknown}
+	}
+	fact := &report.GitHubReadiness{Head: o.Head, State: report.GitHubReadinessUnknown}
+	switch {
+	case o.Head != p.Head || o.BaseRef != p.Base:
+		fact.State = report.GitHubReadinessStale
+	case o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED" ||
+		o.OpenReviewRequests != nil && *o.OpenReviewRequests > 0 || baseCurrent && o.Conflict == "CONFLICTING":
+		fact.State = report.GitHubReadinessNo
+	case !o.NonCandidate && baseCurrent && policyCurrent && o.Conflict == "MERGEABLE" &&
+		o.OpenReviewRequests != nil && *o.OpenReviewRequests == 0 && o.reviewPolicyMet() && o.requiredChecksEnded():
+		fact.State = report.GitHubReadinessYes
+	}
+	return fact
+}
+
+func (o *taskPullWindowReadiness) reviewPolicyMet() bool {
+	if o.Rules == nil || !o.Rules.Checks.Read || o.Rules.Reviews == nil {
+		return false
+	}
+	reviews := o.Rules.Reviews
+	if o.Review == "NONE" {
+		return reviews.Approvals == 0 && !reviews.CodeOwners && !reviews.LastPushApproval &&
+			!reviews.ThreadResolution && !reviews.RequiredReviewers
+	}
+	if (reviews.CodeOwners || reviews.RequiredReviewers || reviews.LastPushApproval) && !o.AllApprovalsCurrent {
+		return false
+	}
+	return o.Review == "APPROVED" && o.HeadApprovals >= max(1, reviews.Approvals)
+}
+
+func (o *taskPullWindowReadiness) requiredChecksEnded() bool {
+	for _, name := range o.Rules.Required {
+		if checknames.DispatchWritten(name) {
+			continue
+		}
+		if o.HeadChecks == nil || o.HeadChecks.Commit != o.Head {
+			return false
+		}
+		pins := o.Rules.Checks.CheckApps[name]
+		type source struct {
+			app    int64
+			status bool
+		}
+		latest := make(map[source]taskPullCheck)
+		for _, check := range o.HeadChecks.Contexts {
+			if check.Name != name || len(pins) != 0 && (check.Run == 0 || !slices.Contains(pins, check.App)) {
+				continue
+			}
+			key := source{check.App, check.Run == 0}
+			if prior, ok := latest[key]; !ok || check.Run > prior.Run || key.status && check.At.After(prior.At) {
+				latest[key] = check
+			}
+		}
+		if len(latest) < max(1, len(pins)) {
+			return false
+		}
+		for _, check := range latest {
+			switch check.State {
+			case "COMPLETED", "SUCCESS", "FAILURE", "ERROR":
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }
 
 const taskPullEvidenceQuery = `
@@ -222,34 +339,175 @@ const taskPullEvidenceQuery = `
 	       array(select c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and proof.own and c.base_ref = h.base_ref and c.head_sha = h.head_sha
-	               and (h.state = 'merged' or h.state = 'open' and r.default_branch = h.base_ref and c.base_sha = r.base_sha))
+	               and not c.joined_withdrawn
+	               and (h.state = 'merged' or h.state = 'open' and r.default_branch = h.base_ref and c.base_sha = r.base_sha)),
+	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
+	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null),
+	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
+	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null
+	               and not c.joined_withdrawn and c.landed_sha = h.merge_commit_sha),
+	       w.github_readiness, watched.repo is not null,
+	       coalesce(w.github_readiness->>'base' = workflow_task_readiness_base_tip(
+	           h.base_ref, tip.sha, tip.observed_at, r.default_branch, r.base_sha, greatest(r.read_at, r.base_moved_at)), false),
+	       coalesce(w.github_readiness#>>'{rules,ref}' =
+	          workflow_task_readiness_policy_ref(h.base_ref, h.head_sha, w.stack_head, w.stack_base, w.stack_base_ref)
+	          and (w.github_readiness#>>'{rules,policy_at}')::timestamptz is not distinct from
+	              (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = w.repo), false)
 	from subjects s cross join lateral (
 		select p.* from pull_request_heads p where lower(p.repo) = s.repo and p.number = s.number
 		order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1
 	) h` + taskPullRepositoryJoins + `
 	cross join lateral (select (` + taskPullRepositoryProof + `) is true as own) proof
 	left join merge_window_repositories r on r.repo = lower(h.repo)
+	left join pull_request_window_facts w on w.repo = lower(h.repo) and w.number = h.number
+	left join workflow_task_readiness_base_tips tip on tip.repo = lower(h.repo) and tip.base_ref = h.base_ref
+	left join workflow_task_readiness_repositories watched on watched.repo = lower(h.repo)
 	where s.bound or h.attribution_complete and (h.issue_key = $1 or not s.needs_issue and h.issue_key is null)
 	order by h.repo, h.number`
 
+func (p *TaskPull) HasJoinedApproval(receipt string) bool {
+	return p != nil && slices.Contains(p.joinedReceipts, receipt)
+}
+
+func (p *TaskPull) JoinedDeliveryOwed(receipt *report.Receipt) bool {
+	return p != nil && p.Protected && receipt != nil &&
+		p.HasJoinedApproval(receipt.ID) && !slices.Contains(p.landedReceipts, receipt.ID)
+}
+
 func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer) error {
 	return readTaskRows(ctx, q, w.Issue, `
-		select p.repo, p.number, p.head_sha, coalesce(p.merge_commit_sha, ''), p.state, p.base_ref,
-		       coalesce(r.default_branch = p.base_ref, false) and p.state = 'merged' and p.merge_commit_sha <> '',
-		       array(select c.receipt_id::text from workflow_task_carried_heads c
-		             where c.issue_key = p.issue_key and c.repository = lower(p.repo) and c.pull_request = p.number
-		               and c.base_ref = p.base_ref and c.head_sha = p.head_sha
-		               and (p.state = 'merged' or p.state = 'open' and r.default_branch = p.base_ref and c.base_sha = r.base_sha))
-		from pull_request_heads p left join merge_window_repositories r on r.repo = lower(p.repo)
-		where p.issue_key = $1 and p.attribution_complete order by p.repo, p.number`, func(row pgx.Rows) error {
+		with subjects as (
+			select distinct lower(repo) as repo, number
+			from pull_request_heads where issue_key = $1 and attribution_complete
+		)
+		select h.repo, h.number, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
+		       coalesce(r.default_branch = h.base_ref, false) and h.state = 'merged' and h.merge_commit_sha <> '',
+		       (`+taskPullRepositoryProof+`) is true,
+		       array(select carried.receipt_id::text from workflow_task_carried_heads carried
+		             where carried.issue_key = h.issue_key and carried.repository = lower(h.repo) and carried.pull_request = h.number
+		               and carried.base_ref = h.base_ref and carried.head_sha = h.head_sha
+		               and (h.state = 'merged' or h.state = 'open' and r.default_branch = h.base_ref and carried.base_sha = r.base_sha))
+		from subjects s cross join lateral (
+			select p.* from pull_request_heads p where lower(p.repo) = s.repo and p.number = s.number
+			order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1
+		) h`+taskPullRepositoryJoins+`
+		left join merge_window_repositories r on r.repo = lower(h.repo)
+		where h.issue_key = $1 and h.attribution_complete order by h.repo, h.number`, func(row pgx.Rows) error {
 		var p TaskPull
-		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected, &p.carriedReceipts); err != nil {
+		var confirmed bool
+		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected, &confirmed, &p.carriedReceipts); err != nil {
 			return err
 		}
+		p.Protected = p.Protected && confirmed && commitid.Valid(p.Head) && !commitid.Zero(p.Head)
 		w.PullRequests = append(w.PullRequests, p)
 		return nil
 	})
 }
+
+// UndeliveredMerge is a selected task that owes a merge and has none. Why names the run whose start
+// commit Dispatch does not hold, where that is what counts its work as changed, and is otherwise
+// empty.
+type UndeliveredMerge struct {
+	Task string
+	Why  string
+}
+
+// UndeliveredPositionalMerges reports the selected positional tasks that owe a merge and have none.
+// A task the Legion daemon's published decision does not merge on its own owes none; a plan without
+// that decision comes from an older daemon. Any other task's work is delivered by a protected merge
+// of a pull attributed to the issue whose head is the commit the task's newest run passed, or the
+// commit the newest run of a task that needs it passed. Work that changed nothing needs no merge
+// only when the task has runs, every one of them observed a start commit equal to its end commit,
+// no pull its runs name and no pull attributed to the issue at one of their commits is unmerged, and
+// the work of every task it needs is delivered. A run's report never stands in for that history.
+func (w *TaskWorkflow) UndeliveredPositionalMerges() []UndeliveredMerge {
+	if w.Plan == nil || w.Plan.TaskForm() {
+		return nil
+	}
+	tasks := make(map[string]PlanTask, len(w.Plan.Tasks))
+	runs := make(map[string][]StepRead, len(w.Plan.Tasks))
+	for _, task := range w.Plan.Tasks {
+		tasks[task.ID] = task
+		var roles []string
+		for _, word := range task.Steps {
+			for _, name := range JoinedSteps(word) {
+				role, _, _ := strings.Cut(name, ":")
+				roles = append(roles, role)
+			}
+		}
+		for _, step := range w.positionalSteps {
+			if step.Generation == w.Plan.Generation && step.Task == task.ID && step.Kind == StepKindStep &&
+				step.madeByDaemonSession() && step.Place >= 1 && step.Place <= len(roles) && step.Role == roles[step.Place-1] {
+				runs[task.ID] = append(runs[task.ID], step)
+			}
+		}
+	}
+	passed := func(id string) (string, bool) {
+		own := runs[id]
+		if len(own) == 0 || !own[len(own)-1].MadeByDaemon() {
+			return "", false
+		}
+		return AcceptedCommit(own[len(own)-1].Step)
+	}
+	merged := func(head string) bool {
+		return slices.ContainsFunc(w.PullRequests, func(pull TaskPull) bool { return pull.Protected && strings.EqualFold(pull.Head, head) })
+	}
+	verdicts := make(map[string]bool, len(w.Plan.Tasks))
+	var delivered func(id string) bool
+	delivered = func(id string) bool {
+		if verdict, held := verdicts[id]; held {
+			return verdict
+		}
+		verdicts[id] = false
+		verdict := unchangedTree(runs[id]) && !w.outstandingPull(runs[id]) &&
+			!slices.ContainsFunc(taskNeeds(tasks[id]), func(need string) bool { return !delivered(need) })
+		if head, done := passed(id); !verdict && done {
+			verdict = merged(head) || slices.ContainsFunc(w.Plan.Tasks, func(other PlanTask) bool {
+				needing, done := passed(other.ID)
+				return done && slices.Contains(taskNeeds(other), id) && merged(needing)
+			})
+		}
+		verdicts[id] = verdict
+		return verdict
+	}
+	var missing []UndeliveredMerge
+	for _, task := range w.Plan.Tasks {
+		if task.MergesSeparately != nil && !*task.MergesSeparately || delivered(task.ID) {
+			continue
+		}
+		owed := UndeliveredMerge{Task: task.ID}
+		if at := slices.IndexFunc(runs[task.ID], func(run StepRead) bool { return !knownCommit(run.StartCommit) }); at >= 0 {
+			run := runs[task.ID][at]
+			owed.Why = fmt.Sprintf("Dispatch holds no start commit for %s's %s step %d, so its work counts as changed.",
+				task.ID, run.Role, run.Place)
+		}
+		missing = append(missing, owed)
+	}
+	return missing
+}
+
+func (w *TaskWorkflow) outstandingPull(runs []StepRead) bool {
+	return slices.ContainsFunc(runs, func(run StepRead) bool {
+		if run.PullRequest != nil {
+			if pull := w.Pull(run.PullRequest.Repo, run.PullRequest.Number); pull == nil || pull.State != "merged" {
+				return true
+			}
+		}
+		return slices.ContainsFunc(w.PullRequests, func(pull TaskPull) bool {
+			return pull.State != "merged" && (strings.EqualFold(pull.Head, run.StartCommit) || strings.EqualFold(pull.Head, run.EndCommit))
+		})
+	})
+}
+
+func unchangedTree(runs []StepRead) bool {
+	return len(runs) > 0 && !slices.ContainsFunc(runs, func(run StepRead) bool {
+		return !knownCommit(run.StartCommit) || !knownCommit(run.EndCommit) || !strings.EqualFold(run.StartCommit, run.EndCommit)
+	})
+}
+
+func knownCommit(id string) bool { return commitid.Valid(id) && !commitid.Zero(id) }
 
 // LegacyMergedPull is the pull assigned before import. Head is empty until the merge is verified.
 type LegacyMergedPull struct {

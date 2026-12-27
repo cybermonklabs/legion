@@ -267,10 +267,14 @@ func (body patchIssueV2Input) isStatusChange() bool {
 }
 
 func (s *server) patchIssueKeyedRoute(r *http.Request) (keyedRoute, bool) {
-	if !v2Body[patchIssueV2Input](r).isStatusChange() {
-		return keyedRoute{}, false
+	body := v2Body[patchIssueV2Input](r)
+	if body.isStatusChange() {
+		return s.statusChangeKeyedRoute(), true
 	}
-	return s.statusChangeKeyedRoute(), true
+	if body.CheckAdmission {
+		return keyedRoute{replay: replayRecovered(s, s.replayIssueAdmission)}, true
+	}
+	return keyedRoute{}, false
 }
 
 func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {

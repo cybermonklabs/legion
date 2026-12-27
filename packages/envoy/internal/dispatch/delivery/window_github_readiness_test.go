@@ -455,7 +455,7 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 			var waiting bool
 			err := pool.QueryRow(deadline, `select exists (select from pg_stat_activity
 				where datname=current_database() and pid<>pg_backend_pid() and state='active' and wait_event_type='Lock'
-				and query like 'select f.number, f.head_sha, v.observation%'
+				and query like '%on conflict (repo, number) do update set updated_at = pull_request_window_facts.updated_at where false%'
 				and cardinality(pg_blocking_pids(pid)) > 0)`).Scan(&waiting)
 			if err != nil || waiting {
 				control <- err

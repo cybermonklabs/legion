@@ -15,6 +15,41 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+func projectAdmissionLinks(ctx context.Context, q store.Queryer, reply []byte) ([]byte, error) {
+	if !viewerHidesRows(ctx) {
+		return reply, nil
+	}
+	var issue model.Issue
+	if err := json.Unmarshal(reply, &issue); err != nil {
+		return nil, fmt.Errorf("read the admission receipt's issue: %w", err)
+	}
+	keys := slices.Concat(issue.BlockedBy, issue.Needs)
+	hidden, err := hiddenIssueKeys(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	if len(hidden) == 0 {
+		return reply, nil
+	}
+	fields := []struct {
+		name string
+		keys []string
+	}{{"blocked_by", issue.BlockedBy}, {"needs", issue.Needs}}
+	for _, field := range fields {
+		start, end, found := topLevelMember(reply, field.name)
+		if !found || !slices.ContainsFunc(field.keys, func(key string) bool { return hidden[key] }) {
+			continue
+		}
+		visible := slices.DeleteFunc(field.keys, func(key string) bool { return hidden[key] })
+		encoded, err := json.Marshal(visible)
+		if err != nil {
+			return nil, err
+		}
+		reply = slices.Concat(reply[:start], encoded, reply[end:])
+	}
+	return reply, nil
+}
+
 func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, bool, error) {
 	route, mounted := mountedRoute(ctx)
 	if !mounted || !viewerHidesRows(ctx) {

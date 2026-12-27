@@ -38,8 +38,8 @@ func TestTaskStopKeepsItsSelectedPassButRefusesItsLaunchUntilRelease(t *testing.
 	reportWork(firstInput, strings.Repeat("a", 40))
 	attempt := f.take(t, "join", f.team)
 	worker := f.worker(t, "session-joiner")
-	receipt := f.reportFor(t, attempt, f.confirmAt(t, attempt, worker, taskWorkflowHead), worker,
-		report.Facts{Summary: "Joined work", Verdict: "pass", Commit: taskWorkflowHead})
+	binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+	receipt := f.reportFor(t, attempt, binding, worker, report.Facts{Summary: "Joined work", Verdict: "pass", Commit: taskWorkflowHead})
 	before := f.workflow(t)
 	if old := taskAttemptIn(t, before, attempt); !old.Current || !old.PassStands || !taskSlotIn(t, before, "review").Ready {
 		t.Fatalf("the accepted report did not supply an eligible review before stop: %+v", old)
@@ -66,8 +66,10 @@ func TestTaskStopKeepsItsSelectedPassButRefusesItsLaunchUntilRelease(t *testing.
 	if dependent := taskAttemptIn(t, f.workflow(t), review); !dependent.PassStands || !slices.Equal(dependent.Independent, []string{"default/join"}) {
 		t.Fatalf("the dependent's accepted pass did not stand on the stopped input: %+v", dependent)
 	}
+	ended := slices.Clone(closed.Launches)
+	ended[0].BindingID = binding
 	wantStatus(t, "complete release only with the exact launch proof", f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon, map[string]any{
-		"team_run": f.team, "release_id": closed.ReleaseID, "ended": closed.Launches,
+		"team_run": f.team, "release_id": closed.ReleaseID, "ended": ended,
 	}), http.StatusOK)
 	path := "/tasks/" + url.PathEscape(slot.Key) + "/release/"
 	untaken := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close the released slot with its accepted result",

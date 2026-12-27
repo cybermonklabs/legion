@@ -232,11 +232,16 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, issue)
 	if exact {
 		spec.ReviewHead = task.Placement.Revision
-		for _, pull := range task.Snapshot.PullRequests {
-			if pull.Number == task.Placement.PullRequest && strings.EqualFold(pull.Repository, task.Placement.Repository) &&
-				commitid.Valid(pull.Base) {
-				spec.ReviewBase = pull.Base
-				break
+		if taskBriefIsReview(task.Definition) {
+			spec.ReviewBase = task.ReviewBase
+		}
+		if spec.ReviewBase == "" {
+			for _, pull := range task.Snapshot.PullRequests {
+				if pull.Number == task.Placement.PullRequest && strings.EqualFold(pull.Repository, task.Placement.Repository) &&
+					commitid.Valid(pull.Base) {
+					spec.ReviewBase = pull.Base
+					break
+				}
 			}
 		}
 	}

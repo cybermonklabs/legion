@@ -1409,6 +1409,7 @@ func sequences() []sequence {
 					s.Rows = append(s.Rows, implementerRow(200))
 					s.MovedAt = 200
 					s.Tasks[0].At = 3
+					s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead = "h2", "h2"
 					s.Runs = append(s.Runs, run(3, Tester, cTester, 1))
 					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 1}}
 					s.LastEffect = 4
@@ -1421,15 +1422,19 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "the implementer's completion with no pull request recorded is held: recorded, and moves nothing",
-			control: "the implementer's completion moves on with no pull request recorded; or it is refused",
+			name:    "the implementer's completion with no pull request recorded is kept and refused by name: recorded, and moves nothing",
+			control: "the implementer's completion moves on with no pull request recorded; or it is applied with no answer; or it records nothing",
 			start:   atImplementing(PullRequest{}),
 			steps: []step{
 				{NewReport(200, implementerReport()), with(atImplementing(PullRequest{}), func(s *State) {
 					s.Applied = []Applied{{Key: "implementer", Report: implBody}}
 					s.Rows = append(s.Rows, implementerRow(200))
 					s.MovedAt = 200
-				}), nil},
+					s.LastEffect = 1
+				}), []Effect{refuse(1, 409, "HANDOFF_NO_PULL_REQUEST", "no pull request of task a is open or merged at this completion's commit h2, "+
+					"so its step has not ended; the report is kept. The step ends when Dispatch records a pull request of task a open or merged at h2: "+
+					"push h2 to its branch and open the pull request, then end this turn. "+
+					"A change that needs no commit ends its step when its report names the commit its work started from.")}},
 			},
 		},
 		{

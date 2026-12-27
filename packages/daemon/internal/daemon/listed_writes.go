@@ -8,10 +8,13 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func (w *workflowRuntime) listedWriteLeftOut(key string, err error, reconcile, level bool) bool {
@@ -37,11 +40,11 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error, reconcile, l
 	return true
 }
 
-func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, error) {
+func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, decides bool) (*intake.StatusChange, error) {
 	if !recorded.Behind(listed.Seq) {
 		return nil, nil
 	}
-	if !record.InWorkflow(recorded) {
+	if !record.InWorkflow(recorded) && !decides {
 		if listed.Status == recorded.Status {
 			return nil, nil
 		}
@@ -55,6 +58,27 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 			recorded.Key, recorded.LastDispatchSeq, err)
 	}
 	return intake.NewestStatusChange(events, listed.Seq)
+}
+
+func (w *workflowRuntime) personsMoveDecide(ctx context.Context, records map[string]*record.Issue, scope []dispatch.IssueSummary) (map[string]bool, error) {
+	var behind []record.Issue
+	for _, summary := range scope {
+		if recorded := records[summary.Key]; recorded != nil && !record.InWorkflow(*recorded) && recorded.Behind(summary.LastSeq) {
+			behind = append(behind, *recorded)
+		}
+	}
+	if len(behind) == 0 {
+		return nil, nil
+	}
+	var decides map[string]bool
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		decides, err = w.engine.PersonsMoveDecideOf(ctx, tx, behind)
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("read whose move decides of the listing's recorded issues out of the workflow: %w", err)
+	}
+	return decides, nil
 }
 
 type listedWriteOwed struct {

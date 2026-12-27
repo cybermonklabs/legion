@@ -479,9 +479,6 @@ func (e startRefusal) Unwrap() error {
 }
 
 func (d *launchers) start(ctx context.Context, token claim.Token, session *launcherSession, command shimwire.LauncherStart) error {
-	if d.beforeStart != nil {
-		d.beforeStart(ctx, token)
-	}
 	answer, _, err := d.requestSession(ctx, session, command, command.ID)
 	if err != nil {
 		return err

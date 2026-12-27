@@ -41,7 +41,10 @@ func (r *projectReleaser) inTaskIssueOrder(ctx context.Context, issue string, ac
 		return act(ctx)
 	}
 	_, err := r.taskWorkflow.taskIssues.engine.Submit(ctx, engine.Task{
-		Name: "release the issue's tasks", Keys: []engine.Key{engine.Issue(issue)}, Root: engine.NoTree(), Open: act,
+		Name: "release the issue's tasks", Keys: []engine.Key{engine.Issue(issue)}, Root: engine.NoTree(),
+		Open: func(ctx context.Context) error {
+			return act(pg.ForConcurrentWorker(ctx))
+		},
 	})
 	return err
 }

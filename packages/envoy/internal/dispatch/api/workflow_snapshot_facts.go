@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -46,18 +47,15 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	}
 	facts := workflowIssueFacts{Children: []workflowChildSnapshot{}, Admission: workflowAdmissionFacts{BlockedBy: []string{}}}
 	var parent *string
+	var blockedBy []string
 	if err := tx.QueryRow(ctx, `
-		select i.status, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`), nullif(i.rank, ''), i.parent_key
+		select i.status, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`), nullif(i.rank, ''), i.parent_key,
+		       `+store.IssueUnmetBlockersOf("i.key")+`
 		from issues i where i.key = $1`, workflow.Issue).
-		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent); err != nil {
+		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &blockedBy); err != nil {
 		return workflowIssueFacts{}, err
 	}
-	blockedBy, err := workflow.UnresolvedAdmissionBlockers(ctx, tx)
-	if err != nil {
-		return workflowIssueFacts{}, err
-	}
-	facts.Admission.Eligible = workflow.Open && (facts.Labeled || parent != nil) && len(blockedBy) == 0 &&
-		(facts.Status == "todo" || slices.Contains(model.IssueStatusesInFlight, facts.Status))
+	facts.Admission.Eligible = workflowAdmissionEligible(workflow.Open, facts.Labeled, facts.Status, blockedBy)
 	visible, err := seenIssueKeys(ctx, tx, blockedBy)
 	if err != nil {
 		return workflowIssueFacts{}, err
@@ -70,6 +68,25 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 		return workflowIssueFacts{}, err
 	}
 	return facts, nil
+}
+
+func workflowAdmissionEligible(open, handedOver bool, status string, blockedBy []string) bool {
+	return open && handedOver && len(blockedBy) == 0 &&
+		(status == "todo" || slices.Contains(model.IssueStatusesInFlight, status))
+}
+
+func checkIssueAdmission(ctx context.Context, tx pgx.Tx, issue model.Issue, writer issueWriter) error {
+	if !writer.provesProjectDaemon(issue.Project) {
+		return errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can check admission for a slot")
+	}
+	var blockedBy []string
+	if err := tx.QueryRow(ctx, `select `+store.IssueUnmetBlockersOf("$1"), issue.Key).Scan(&blockedBy); err != nil {
+		return err
+	}
+	if !workflowAdmissionEligible(issue.ClosedAt == nil, carriesLegion(issue.Labels), issue.Status, blockedBy) {
+		return errorf(apicode.IssueChanged, "the issue no longer qualifies for admission")
+	}
+	return nil
 }
 
 func readWorkflowTaskRoles(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow) error {

@@ -806,7 +806,7 @@ func TestARootReopenedInItsLingerKeepsItsChildren(t *testing.T) {
 	}
 }
 
-func seedFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handler) {
+func seedFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, *workflow.Engine) {
 	t.Helper()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))

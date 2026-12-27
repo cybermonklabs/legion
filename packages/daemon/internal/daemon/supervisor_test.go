@@ -478,70 +478,81 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 	token, _ := claim.NewToken(project, "LEGION-1", claim.RoleImplementer)
 	for _, state := range []supervise.ClaimState{supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady,
 		supervise.StateWorking, supervise.StateIdle} {
-		t.Run(string(state), func(t *testing.T) {
-			store := &outboxClaimStore{}
-			logs := &syncBuffer{}
-			enroller := &recordingEnroller{}
-			sup := newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), slog.New(slog.NewTextHandler(logs, nil)))
-			rt := fake.NewRuntime()
-			sup.deps = supervise.Deps{
-				Runtime: rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-				Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-				Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-				PluginContract: api.DaemonAPIVersion(),
-				Secrets:        enroller,
-				RefreshGate:    supervise.NewRefreshGate(0),
-			}
-			t.Cleanup(sup.stop)
-			enrollment := supervise.Enrollment{ID: "enr-" + string(state), Incarnation: "pod-" + string(state)}
-			stored := supervise.Claim{Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleImplementer,
-				Generation: 1, State: state, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl", PluginContract: api.DaemonAPIVersion(),
-				CapabilityHash: []byte("known-registration-secret"), Enrollment: &enrollment}
-			claims := []supervise.Claim{stored}
-
-			unfinished, err := sup.restore(context.Background(), claims)
-			if err != nil {
-				t.Fatalf("restore: %v", err)
-			}
-
-			if len(unfinished) != 1 || unfinished[0] != token {
-				t.Fatalf("the unfinished launches = %v, want %s", unfinished, token)
-			}
-			m, _ := sup.Machine(token)
-			if c := m.Claim(); c.State != supervise.StateLaunching || c.Locator != nil || len(c.CapabilityHash) != 0 || c.Enrollment != nil {
-				t.Fatalf("restored %+v, want launching with no process, capability or enrollment", c)
-			}
-			store.mu.Lock()
-			written := store.claims[token]
-			store.mu.Unlock()
-			if written.State != supervise.StateLaunching || len(written.CapabilityHash) != 0 || written.Enrollment != nil {
-				t.Fatalf("the store holds %+v, want launching with no capability or enrollment", written)
-			}
-			if claims[0].State != supervise.StateLaunching || len(claims[0].CapabilityHash) != 0 || claims[0].Enrollment != nil {
-				t.Fatalf("the boot's claims hold %+v, want launching with no capability or enrollment for its later passes", claims[0])
-			}
-
-			testwait.Eventually(t, "the stale enrollment to be revoked", func() bool {
-				return slices.Equal(enroller.revocations(), []string{enrollment.ID})
+		for _, taskMode := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/task mode %t", state, taskMode), func(t *testing.T) {
+				relaunchedRestoredLaunch(t, project, token, state, taskMode)
 			})
-			if got := logs.String(); !strings.Contains(got, "restoring a launch the previous daemon did not finish as launching") ||
-				!strings.Contains(got, "stored="+string(state)) {
-				t.Errorf("logged %q, want the repair named with the state it was stored in", got)
-			}
+		}
+	}
+}
 
-			s := &supervision{log: quietLogger(), supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}
-			if refused := s.launchUnfinished(context.Background(), waitingLaunches(unfinished)); len(refused) != 0 {
-				t.Fatalf("the relaunch refused %v", refused)
-			}
+func relaunchedRestoredLaunch(t *testing.T, project string, token claim.Token, state supervise.ClaimState, taskMode bool) {
+	t.Helper()
+	store := &outboxClaimStore{}
+	logs := &syncBuffer{}
+	enroller := &recordingEnroller{}
+	sup := newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), slog.New(slog.NewTextHandler(logs, nil)))
+	rt := fake.NewRuntime()
+	sup.deps = supervise.Deps{
+		Runtime: rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
+		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract: api.DaemonAPIVersion(),
+		Secrets:        enroller,
+		RefreshGate:    supervise.NewRefreshGate(0),
+	}
+	if taskMode {
+		w := &workflowRuntime{}
+		sup.deps.CheckProcessStart, sup.deps.OrderProcessStart = w.checkArchitectProcessStart, w.orderArchitectStart
+	}
+	t.Cleanup(sup.stop)
+	enrollment := supervise.Enrollment{ID: "enr-" + string(state), Incarnation: "pod-" + string(state)}
+	stored := supervise.Claim{Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleImplementer,
+		Generation: 1, State: state, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl", PluginContract: api.DaemonAPIVersion(),
+		CapabilityHash: []byte("known-registration-secret"), Enrollment: &enrollment}
+	claims := []supervise.Claim{stored}
 
-			resumes := rt.CallsOf("Resume")
-			if len(resumes) != 1 || resumes[0].Spec.Generation != 2 || resumes[0].Spec.ResumeSessionFile != "/sessions/impl.jsonl" {
-				t.Fatalf("resumes = %+v, want the same session relaunched once at generation 2", resumes)
-			}
-			if c := m.Claim(); c.State != supervise.StateLaunching || c.Locator == nil || c.Generation != 2 {
-				t.Fatalf("after the relaunch the claim is %s at generation %d with locator %+v, want launching at 2 with a process", c.State, c.Generation, c.Locator)
-			}
-		})
+	unfinished, err := sup.restore(context.Background(), claims)
+	if err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+
+	if len(unfinished) != 1 || unfinished[0] != token {
+		t.Fatalf("the unfinished launches = %v, want %s", unfinished, token)
+	}
+	m, _ := sup.Machine(token)
+	if c := m.Claim(); c.State != supervise.StateLaunching || c.Locator != nil || len(c.CapabilityHash) != 0 || c.Enrollment != nil {
+		t.Fatalf("restored %+v, want launching with no process, capability or enrollment", c)
+	}
+	store.mu.Lock()
+	written := store.claims[token]
+	store.mu.Unlock()
+	if written.State != supervise.StateLaunching || len(written.CapabilityHash) != 0 || written.Enrollment != nil {
+		t.Fatalf("the store holds %+v, want launching with no capability or enrollment", written)
+	}
+	if claims[0].State != supervise.StateLaunching || len(claims[0].CapabilityHash) != 0 || claims[0].Enrollment != nil {
+		t.Fatalf("the boot's claims hold %+v, want launching with no capability or enrollment for its later passes", claims[0])
+	}
+
+	testwait.Eventually(t, "the stale enrollment to be revoked", func() bool {
+		return slices.Equal(enroller.revocations(), []string{enrollment.ID})
+	})
+	if got := logs.String(); !strings.Contains(got, "restoring a launch the previous daemon did not finish as launching") ||
+		!strings.Contains(got, "stored="+string(state)) {
+		t.Errorf("logged %q, want the repair named with the state it was stored in", got)
+	}
+
+	s := &supervision{log: quietLogger(), supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}
+	if refused := s.launchUnfinished(context.Background(), waitingLaunches(unfinished)); len(refused) != 0 {
+		t.Fatalf("the relaunch refused %v", refused)
+	}
+
+	resumes := rt.CallsOf("Resume")
+	if len(resumes) != 1 || resumes[0].Spec.Generation != 2 || resumes[0].Spec.ResumeSessionFile != "/sessions/impl.jsonl" {
+		t.Fatalf("resumes = %+v, want the same session relaunched once at generation 2", resumes)
+	}
+	if c := m.Claim(); c.State != supervise.StateLaunching || c.Locator == nil || c.Generation != 2 {
+		t.Fatalf("after the relaunch the claim is %s at generation %d with locator %+v, want launching at 2 with a process", c.State, c.Generation, c.Locator)
 	}
 }
 

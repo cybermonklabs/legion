@@ -111,10 +111,10 @@ func (r *ownerStepsRig) seedAdmitted(rank string, seq int64) {
 			Title: r.title(), Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: rank, LastDispatchSeq: seq, HandedOver: true,
 		})
-
 	}); err != nil {
 		t.Fatalf("seed %s: %v", r.key, err)
 	}
+	holdSlot(t, r.st.Pool(), r.key)
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, r.key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", r.key, err)
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -259,6 +260,42 @@ func TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart(t *testing.
 	wantEvents(t, "the pass at start", checkStateEventsAfter(t, rig.database, after), stateWant{"k1", eachHeadH1, "no", "fail"})
 	if left := marksOf(t, rig.database, rig.issue); left != 0 {
 		t.Fatalf("the pass at start left %d marks of %s", left, rig.issue)
+	}
+}
+
+func TestWindowReadinessWakeSurvivesAnOlderSettlerDrainingItsMark(t *testing.T) {
+	t.Parallel()
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	settleOwed(t, rig)
+	want := report.TaskGitHubReadinessWake{Repository: ciJobRepository, Number: 70, Head: eachHeadH1}
+	rig.exec(t, `
+		insert into workflow_task_github_readiness_owed (issue_key, repository, number, head, basis, pending)
+		values ($1, $2, $3, $4, '["main", "base", "APPROVED", "MERGEABLE", null]', true)`,
+		rig.issue, want.Repository, want.Number, want.Head)
+	rig.owe(t, rig.issue)
+	rig.exec(t, `delete from check_states_owed where issue_key = $1`, rig.issue)
+
+	after := lastEventID(t, rig.database)
+	rig.settler.hooks.afterCompute = func(issue string) {
+		var count int
+		if err := rig.database.Pool.QueryRow(ctx, `select count(*) from events where issue_key = $1 and id > $2 and type = $3`,
+			issue, after, report.TaskGitHubReadinessChangedEvent).Scan(&count); err != nil || count != 0 {
+			t.Errorf("before the new settler committed: typed wakes = %d, error = %v", count, err)
+		}
+	}
+	rig.settler.pass(ctx)
+
+	var got report.TaskGitHubReadinessWake
+	if err := rig.database.Pool.QueryRow(ctx, `select payload from events where issue_key = $1 and id > $2 and type = $3`,
+		rig.issue, after, report.TaskGitHubReadinessChangedEvent).Scan(&got); err != nil || got != want {
+		t.Fatalf("typed issue wake after settlement = %+v, error = %v, want %+v", got, err, want)
+	}
+	rig.settler.pass(ctx)
+	var count int
+	if err := rig.database.Pool.QueryRow(ctx, `select count(*) from events where issue_key = $1 and id > $2 and type = $3`,
+		rig.issue, after, report.TaskGitHubReadinessChangedEvent).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("typed issue wakes after a second pass = %d, error = %v, want one", count, err)
 	}
 }
 

@@ -1,18 +1,24 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -88,6 +94,98 @@ func TestTaskImportAcknowledgesOnlyTheCurrentDecidedReceipt(t *testing.T) {
 			}
 			if count := applications.Load(); count != wantCount || retired != row.wantApply {
 				t.Fatalf("Dispatch applications = %d and local retired = %t, want %d and %t", count, retired, wantCount, row.wantApply)
+			}
+		})
+	}
+}
+
+func TestAnAcceptedRunReportReachesThePositionalCompleterOnlyForARunTheImportDidNotStage(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		staged       string
+		imported     bool
+		wantComplete bool
+		wantWait     bool
+	}{
+		{name: "an issue with no staged import", wantComplete: true},
+		{name: "a run started after its issue was staged", staged: "another run", wantComplete: true},
+		{name: "a staged run before its import", staged: "this run", wantWait: true},
+		{name: "a staged run after its import", staged: "this run", imported: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const issue = "LEGION-209"
+			ctx := t.Context()
+			pool, records, _, launch := reportLaunchFixture(t, supervise.Claim{Issue: issue, Role: claim.RoleImplementer,
+				Token: mustClaimToken(t, issue, claim.RoleImplementer), Session: "ses-implementer", Generation: 1})
+			if row.staged != "" {
+				staged := launch.Run
+				if row.staged == "another run" {
+					staged = "0b6f1c56-62a4-4f0e-9a0e-55d3f4a7c2e1"
+				}
+				legacy := fmt.Sprintf(`{"runs":[{"task":"work","kind":"step","place":1,"starts":1,"generation":1,"run":"open","record":{"id":%q}}]}`, staged)
+				if _, err := pool.Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+					values ($1, 'LEGION', 'a14636ce-54a0-4696-a656-8022d6d9bc70', 1, '[]', $2::jsonb)`, issue, legacy); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.imported {
+				payload := fmt.Sprintf(`{"import_id":"a14636ce-54a0-4696-a656-8022d6d9bc70","attempts":[{"id":%q,"task":"work",
+					"team_run":"3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab","current":true,
+					"launches":[{"number":%d,"session":%q,"retired":false,"binding_id":%q}]}]}`, launch.Run, launch.Launch, launch.Session, launch.BindingID)
+				if _, err := pool.Exec(ctx, `update task_workflow_imports set payload = $2::jsonb, receipt = '{}'::jsonb, imported_at = now()
+					where issue = $1`, issue, payload); err != nil {
+					t.Fatal(err)
+				}
+			}
+			receipt := report.Receipt{ID: "dd0a9674-2a88-4ecc-a34e-04092bf6c542", Issue: issue, Run: launch.Run, Launch: launch.Launch,
+				Session: launch.Session, Status: report.Accepted, Facts: report.Facts{Summary: "implemented", Commit: "the-head"}}
+			var applications atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				runPath := "/api/v2/issues/" + issue + "/runs/" + launch.Run
+				switch req.Method + " " + req.URL.Path {
+				case "GET " + runPath + "/reports/" + receipt.ID:
+					_ = json.NewEncoder(w).Encode(receipt)
+				case "PUT " + runPath + "/report-applications/" + receipt.ID:
+					applications.Add(1)
+					w.WriteHeader(http.StatusOK)
+				case "GET /api/v2/issues/" + issue + "/workflow":
+					_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Revision: 1, Open: true,
+						Attempts: []dispatch.WorkflowAttempt{{ID: launch.Run, Current: true, Decision: "pass", Report: &receipt,
+							Launches: []dispatch.WorkflowLaunch{{Number: launch.Launch, Session: launch.Session}}}}})
+				default:
+					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(server.Close)
+			var completed []string
+			w := &workflowRuntime{pool: pool, records: records, dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil),
+				dispatchProject: "LEGION", issueLocks: &issuelock.Locks{}, log: quietLogger(),
+				completeReport: func(_ context.Context, got record.ReportLaunch, settled report.Receipt) (string, string, error) {
+					completed = append(completed, got.Run+"/"+settled.ID)
+					return report.Applied, "", nil
+				}}
+			err := w.readRunReport(ctx, issue, record.RunReportRead{Run: launch.Run, Launch: launch.Launch, Receipt: receipt.ID})
+			if row.wantWait != errors.Is(err, wait.ErrWaiting) || !row.wantWait && err != nil {
+				t.Fatalf("reading the accepted report = %v, want a wait for the import %t", err, row.wantWait)
+			}
+			var want []string
+			if row.wantComplete {
+				want = []string{launch.Run + "/" + receipt.ID}
+			}
+			if !slices.Equal(completed, want) {
+				t.Fatalf("the positional completer took %v, want %v", completed, want)
+			}
+			var retired bool
+			if err := pool.QueryRow(ctx, `select retired from workflow_report_launches where run = $1::uuid and launch = $2`,
+				launch.Run, int64(launch.Launch)).Scan(&retired); err != nil {
+				t.Fatal(err)
+			}
+			settled := !row.wantWait
+			if applied := applications.Load() == 1; applied != settled || retired != settled {
+				t.Fatalf("Dispatch applications %d and local retired %t, want the report applied and retired %t", applications.Load(), retired, settled)
 			}
 		})
 	}

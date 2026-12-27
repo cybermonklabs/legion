@@ -333,16 +333,12 @@ func TestARestartNamesThePullRequestItsNewRunRecords(t *testing.T) {
 			t.Fatalf("the restart's run of task a's step 1 starts at %q, want %s, the head of #%d", run.StartCommit, headY, y)
 		}
 	})
-	t.Run("the step's start record starts at that head", func(t *testing.T) {
+	t.Run("the step's start record names no start commit", func(t *testing.T) {
 		if began == nil {
 			t.Fatalf("the todo wrote the step records %+v, want the start of run %d of task a's step 1", added, run.Ref.Starts())
 		}
-		var commit string
 		if began.StartCommit != nil {
-			commit = *began.StartCommit
-		}
-		if commit != headY {
-			t.Fatalf("the start record of the restart's run names the start commit %q, want %s, the head of #%d", commit, headY, y)
+			t.Fatalf("the start record of the restart's run names the start commit %q, want none: the head of #%d is not an observation", *began.StartCommit, y)
 		}
 	})
 	t.Run("the run records the pull request its branch ranks first", func(t *testing.T) {
@@ -415,8 +411,8 @@ func TestAReturnFromChildrenKeepsThePullRequestOfItsSavedStart(t *testing.T) {
 			t.Fatalf("the return's start commit = %q, want %s", run.StartCommit, headX)
 		}
 	})
-	t.Run("the step start records X's head", func(t *testing.T) {
-		startRecordsHead(t, pool, root, run, writes, headX)
+	t.Run("the step start names no start commit", func(t *testing.T) {
+		startRecordNamesNoCommit(t, pool, root, run, writes)
 	})
 	t.Run("the new run records X and the ended run keeps its identity", func(t *testing.T) {
 		seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -448,12 +444,12 @@ func latestStepOneRun(t *testing.T, pool *pgxpool.Pool, key, task string) record
 	return run
 }
 
-func startRecordsHead(t *testing.T, pool *pgxpool.Pool, root record.Issue, run record.Run, writes int, head string) {
+func startRecordNamesNoCommit(t *testing.T, pool *pgxpool.Pool, root record.Issue, run record.Run, writes int) {
 	t.Helper()
 	for _, write := range stepWrites(t, pool, root.Key)[writes:] {
 		if isStart(write) && write.ID == StepID(root.Key, root.Generation, run.Ref.Place(), run.Ref.Starts()) {
-			if write.StartCommit == nil || *write.StartCommit != head {
-				t.Fatalf("the return's step record = %+v, want start commit %s", write, head)
+			if write.StartCommit != nil {
+				t.Fatalf("the return's step record = %+v, want no start commit: the pull request's head is not an observation", write)
 			}
 			return
 		}
@@ -539,7 +535,7 @@ func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *test
 		}
 		return err
 	})
-	startRecordsHead(t, pool, root, run, writes, headX)
+	startRecordNamesNoCommit(t, pool, root, run, writes)
 }
 
 func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t *testing.T) {
@@ -572,8 +568,8 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 					}
 					step := string(role) + ":k"
 					seedKeyed(t, pool, root.Key, root.Generation,
-						keyedTask{id: "x", steps: []string{step}, state: record.TaskWaiting},
-						keyedTask{id: "y", steps: []string{step}, needs: needs, state: record.TaskWaiting},
+						keyedTask{id: "x", steps: []string{step}, state: record.TaskWaiting, doesNotMerge: true},
+						keyedTask{id: "y", steps: []string{step}, needs: needs, state: record.TaskWaiting, doesNotMerge: wait == record.StepWaitJoin},
 						keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 					if wait == record.StepWaitJoin {
 						seedTaskBranch(t, pool, root.Key, "y", claim.TaskBranch(root.Key, "y"))
@@ -781,5 +777,5 @@ func TestAFirstStepHeldOnChildrenKeepsThePullRequestItResolved(t *testing.T) {
 	if start := newestStart(t, pool, root.Key, claim.RoleImplementer); start.Entry != run.Entry.Entry || start.Task != wait.Task {
 		t.Fatalf("the return's queued start = %+v, want its entry %d with the kept bytes %q", start, run.Entry.Entry, wait.Task)
 	}
-	startRecordsHead(t, pool, root, run, writes, headX)
+	startRecordNamesNoCommit(t, pool, root, run, writes)
 }

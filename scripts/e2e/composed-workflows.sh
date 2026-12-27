@@ -75,7 +75,7 @@ else
   for item in "${selected_cases[@]}"; do
     case "$item" in
       readers) readers_case=1 ;;
-      child-wait-defaults|needs|unplanned-takeover|handover|subset) ;;
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge) ;;
       upgrade) upgrade_case=1 ;;
       index|identity|views|disposition)
         refuse_input "case $item is not available in this driver" ;;
@@ -429,7 +429,7 @@ else
     jq -e --arg item "$item" '.case == $item and .complete == true' "$evidence/$item-complete.json" >/dev/null ||
       fail "incomplete case $item"
     case "$item" in
-      child-wait-defaults|needs|unplanned-takeover|handover|subset)
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge)
         jq -e '. as $case |
           ($case.starts | length > 0) and ($case.reports | length > 0) and
           all($case.reports[]; . as $report |

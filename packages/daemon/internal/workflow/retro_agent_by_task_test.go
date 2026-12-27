@@ -26,10 +26,11 @@ func TestTheRetroAfterACloseKeepsItsMergingTasksOwnImplementer(t *testing.T) {
 		"a": {implementation("a", "implementer-2")},
 		"c": {implementation("c", "implementer"), review("c", 2)},
 	}}
-	reviewsAlone := &record.StoredPlan{Tasks: tasks, Steps: map[string][]record.PlanStep{
-		"a": {implementation("a", "implementer-2")},
-		"c": {review("c", 1)},
-	}}
+	reviewsAlone := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "a", DoesNotMerge: true}, {Task: "c", Needs: []string{"a"}, Merges: true}},
+		Steps: map[string][]record.PlanStep{
+			"a": {implementation("a", "implementer-2")},
+			"c": {review("c", 1)},
+		}}
 	one := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "c"}}, Steps: map[string][]record.PlanStep{
 		"c": {implementation("c", "implementer"), review("c", 2)},
 	}}

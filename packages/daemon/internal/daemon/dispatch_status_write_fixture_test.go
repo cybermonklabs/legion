@@ -107,6 +107,7 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 	var write struct {
 		Status           string         `json:"status"`
 		ExpectedSequence int64          `json:"expected_sequence"`
+		CheckAdmission   bool           `json:"check_admission"`
 		Actor            dispatch.Actor `json:"actor"`
 	}
 	if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
@@ -116,6 +117,20 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 	}
 	b.mu.Lock()
 	issue := b.issues[key]
+	if write.Status == "" {
+		if write.ExpectedSequence != b.lastSeq(key) {
+			b.mu.Unlock()
+			answerRefusal(w, http.StatusConflict, "ISSUE_CHANGED", "the issue changed after its admission read")
+			return
+		}
+		answer := b.issueBody(key)
+		answer["admission_checked"] = write.CheckAdmission
+		b.mu.Unlock()
+		if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
+			b.t.Errorf("write the Dispatch admission revision of %s: %v", key, err)
+		}
+		return
+	}
 	retain := b.retainedWrites[key]
 	if retain && write.ExpectedSequence != b.lastSeq(key) {
 		b.mu.Unlock()

@@ -258,12 +258,15 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	ended, worked := endingOf(s, t, stands, row, entry)
 	pr := s.PullRequest
+	var heldForPullRequest bool
 	switch stands {
 	case Planning, Retro:
 		st.moveOn(ti, carried, ended, worked)
 	case Implementing:
-		if appliesImplementation(pr) {
+		if appliesImplementation(pr) || entry.StartCommit != "" && strings.EqualFold(entry.StartCommit, r.Commit) {
 			st.moveOn(ti, carried, ended, worked)
+		} else {
+			heldForPullRequest = true
 		}
 	case Testing, StepPhase:
 		if stands == StepPhase {
@@ -295,7 +298,20 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	st.settleAttestations()
 	st.finishIssueAfterMerge()
+	if heldForPullRequest {
+		st.emit(Effect{Kind: EffectRefuse, Refuse: Refusal{Status: 409, Code: "HANDOFF_NO_PULL_REQUEST", Words: heldForPullRequestWords(s.Issue, t.ID, r.Commit)}})
+	}
 	return st.s, st.effects
+}
+
+func heldForPullRequestWords(issue, task, commit string) string {
+	of := "task " + task
+	if task == "" {
+		of = issue
+	}
+	return fmt.Sprintf("no pull request of %s is open or merged at this completion's commit %s, so its step has not ended; the report is kept. "+
+		"The step ends when Dispatch records a pull request of %s open or merged at %s: push %s to its branch and open the pull request, then end this turn. "+
+		"A change that needs no commit ends its step when its report names the commit its work started from.", of, commit, of, commit, commit)
 }
 
 func (st *stepping) reportEndedStep(entry Run, row Row) {
@@ -445,6 +461,10 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
 	if step.Phase == Merging && takesMergeAtMove(st.s, t) {
 		st.takeMerge(t, step, claim, ended)
+		return
+	}
+	if step.Phase == Merging && finishesUnchanged(st.s, t) {
+		st.finishUnchanged(t, step, ended)
 		return
 	}
 	entry := max(highestEntry(st.s.Runs, step.Role), roleEntry(st.s.Entries, step.Role)) + 1

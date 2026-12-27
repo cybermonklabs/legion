@@ -163,6 +163,8 @@ type Task struct {
 	EndedUnmerged    bool
 	PullRepo         string
 	PullNumber       int64
+	UnchangedWork    bool
+	WorkOutstanding  bool
 }
 
 type LineStep struct {
@@ -189,9 +191,10 @@ type Run struct {
 	Reviewed  string
 	Phase     Phase
 
-	ReviewType bool
-	BeforeWait bool
-	Ended      bool
+	ReviewType  bool
+	BeforeWait  bool
+	Ended       bool
+	StartCommit string
 }
 
 type Row struct {
@@ -450,6 +453,10 @@ const EffectRound EffectKind = "round"
 const EffectTakeMerge EffectKind = "take_merge"
 
 const EffectEnterVerifying EffectKind = "enter_verifying"
+
+// EffectFinishUnchanged finishes a task at its merge without a merge: its whole run history changed nothing
+// and nothing it owes is outstanding. It claims the task's move to done as a take of a merge does.
+const EffectFinishUnchanged EffectKind = "finish_unchanged"
 
 // EffectStartCarriedTask starts a step after its input revisions have been saved.
 // RestartFrom and RestartReason carry a fresh read's instructions; otherwise it uses the saved start.

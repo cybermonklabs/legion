@@ -1,0 +1,40 @@
+-- 20261225183748_issue_stopped_by.up.sql — which stop holds an issue, and what a claim's launch may
+-- still be serving (record.Issue.StoppedBy, supervise.Claim.StartKind, supervise.Claim.StoppedStartRow).
+--
+-- A person's backlog, icebox or triage of a running issue, or the removal of its legion label, stops
+-- the issue and each open issue beneath it. An issue the stop reaches beneath the stopped one keeps
+-- its Dispatch status, so its status cannot say that its work is stopped. issues.stopped_by holds the
+-- key of the issue whose stop left it: the workflow writes it on each open issue a stop reaches, also
+-- one that waits for its tree at done with Dispatch status todo, and clears it when a person, or the
+-- project's controller for an issue that is not a tree root, moves that issue's own status to todo.
+-- Until then the root's resume does not re-enter it, a done root's linger does not hand it over, the
+-- admission does not take it as a queued root, its parent waits children first on it, and an
+-- architect's rerun does not run it again. An empty stop source means no stop holds that issue.
+-- A database upgraded first through 20261225041905 already has this column. Keep its values.
+--
+-- claims.start_kind names the class of start a claim serves, so that a relaunch judges the launch as
+-- the outbox judged the row: ordinary work, a production check look, a checker's wait start or a retro
+-- after a close. The last three run on an issue that is out of the workflow on purpose, so without the
+-- kind a relaunch of one of them would be refused. '' reads as ordinary, which every row this
+-- migration finds is.
+--
+-- claims.stopped_start_row holds the outbox row of the stop that released the claim's session, and 0 a
+-- claim no stop released. A launch is refused while claims.last_start_row is at or below it, that is,
+-- while no start has been handed to the claim since the stop; handing a start over raises
+-- last_start_row past it. This is what refuses a launch that a project pause or a pod park held across
+-- a stop, after the issue's own resume has cleared stopped_by.
+--
+-- An older release ignores the columns it does not use. Keep the columns, stop sources and claim
+-- fences for the next upgrade. Run the way back with every daemon of the database stopped.
+-- A release before both stop migrations refuses a supervise payload with release. Remove that
+-- member only when the other migration is absent.
+--
+-- begin;
+-- update outbox set payload = payload - 'release'
+-- where kind = 'supervise' and payload ? 'release'
+--   and not exists (select from schema_version where version = 20261225041905);
+-- delete from schema_version where version = 20261225183748;
+-- commit;
+alter table issues add column if not exists stopped_by text not null default '';
+alter table claims add column if not exists start_kind text not null default '';
+alter table claims add column if not exists stopped_start_row bigint not null default 0;

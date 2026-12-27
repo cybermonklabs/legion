@@ -325,16 +325,17 @@ func (p LinePart) String() string {
 }
 
 type LineEntry struct {
-	Issue     Issue
-	Kind      LineKind
-	Band      string
-	Priority  Priority
-	Part      LinePart
-	PartPlace int
-	Since     time.Time
-	Holds     bool
-	Waits     []string
-	WaitingOn string
+	Issue         Issue
+	Kind          LineKind
+	Band          string
+	Priority      Priority
+	Part          LinePart
+	PartPlace     int
+	Since         time.Time
+	Holds         bool
+	Waits         []string
+	WaitingOn     string
+	ReadyTaskWork bool
 }
 
 type LineFacts struct {
@@ -356,6 +357,9 @@ type LineFacts struct {
 	Waits        map[string]StartedWait
 	// An empty entry supplies no reason to release a slot. An absent entry uses legacy issue links.
 	TaskIssueWaits      map[string][]string
+	ReadyTaskWork       map[string]bool
+	StoppedIssues       map[string]bool
+	NativeTaskIssues    map[string]bool
 	DeclaredWaits       map[string]RunWait
 	DeclaredWaitReturns map[string]struct{}
 	Rule                SlotRule
@@ -365,11 +369,11 @@ type LineFacts struct {
 }
 
 func (f LineFacts) KeepsSlot(issue Issue) bool {
-	return f.Rule.KeepsSlot(issue)
+	return f.Rule.KeepsSlot(issue) || f.NativeTaskIssues[issue.Key] && InWorkflow(issue)
 }
 
 func (f LineFacts) NeedsSlot(issue, root Issue, live bool) bool {
-	return f.Rule.NeedsSlot(issue, root, live)
+	return !f.StoppedIssues[issue.Key] && live && !root.Lingers() && f.KeepsSlot(issue)
 }
 
 func (f LineFacts) InSlotlessPhase(issue Issue) bool {
@@ -724,7 +728,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		id    int64
 	}
 	var returned []timed
-	releasedForWait := make(map[string]struct{})
+	returnsBeforeFirstWork := make(map[string]struct{})
 	for _, issue := range issues {
 		if issue.Answered() {
 			_, holds := slotted[issue.Key]
@@ -753,9 +757,15 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			if marked {
 				at, id = *issue.ReleasedForWaitAt, 0
 			}
-			releasedForWait[issue.Key] = struct{}{}
+			returnsBeforeFirstWork[issue.Key] = struct{}{}
 			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineWaitingOnIssue,
 				Waits: wait.Issues, WaitingOn: wait.WaitingOn}, at: at, id: id})
+			continue
+		}
+		if !owes && facts.ReadyTaskWork[issue.Key] && !root.AwaitingPerson() &&
+			(issue.Key == issue.Tree || facts.Gates[issue.Tree].Open()) {
+			returnsBeforeFirstWork[issue.Key] = struct{}{}
+			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineReturning, ReadyTaskWork: true}, at: issue.MovedAt})
 			continue
 		}
 		if !owes {
@@ -783,7 +793,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		starting = append(starting, LineEntry{Issue: issue, Kind: LineQueuedRoot, Holds: holds})
 	}
 	for _, issue := range issues {
-		if _, waits := releasedForWait[issue.Key]; waits {
+		if _, returns := returnsBeforeFirstWork[issue.Key]; returns {
 			continue
 		}
 		_, waitingAsRoot := queuedKeys[issue.Key]

@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -685,9 +687,29 @@ func TestUntakenTaskStaysMutedUntilTheExactOpen(t *testing.T) {
 
 func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
-	const repo = "acme/widgets"
+	const repo = mergewindowtest.Repo
 	const pull = 70
 	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
+	h := mergewindowtest.NewHarness(t, rig.database)
+	work := h.Origin.Clone(t)
+	base := h.Origin.SHA("main")
+	a := h.Origin.Commit(t, work, base, "Contribute a", map[string]string{"a.txt": "a\n"})
+	b := h.Origin.Commit(t, work, base, "Contribute b", map[string]string{"b.txt": "b\n"})
+	h.Origin.Git(t, work, "checkout", "--quiet", "--detach", a)
+	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "-m", "Join the two contributions", b)
+	head := h.Origin.Git(t, work, "rev-parse", "HEAD")
+	h.Origin.Git(t, work, "push", "--quiet", "origin", head+":refs/heads/joined")
+	h.Open(pull, rig.issue.Key, head, "joined", "main")
+	verifyFixturePullRepository(t, rig.database, repo, pull)
+	transport := &joinedContentGitTransport{dir: work, env: h.Origin.Environment(), compared: make(map[[2]string]int)}
+	deps := rig.served.deps
+	deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}))
+	owner, repository, _ := strings.Cut(repo, "/")
+	token, _, err := deps.GitHub.RepositoryContentsToken(t.Context(), owner, repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport.contentsToken = token
 	check := func(id string, targets ...string) map[string]any {
 		return map[string]any{"id": id, "role": "reviewer", "needs": []string{"joined"}, "attests": targets}
 	}
@@ -712,25 +734,24 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 		wantStatus(t, "report "+task, rig.submit(t, attempt, binding, worker,
 			report.Facts{Summary: "Finished " + task, Commit: commit, Verdict: verdict, Body: body}), http.StatusOK)
 	}
-	run("a", "owner", "session-a", strings.Repeat("a", 40), "", 0)
-	run("b", "author-b", "session-b", strings.Repeat("b", 40), "", 0)
-	run("joined", "author-j", "session-j", taskWorkflowHead, "pass", pull)
-	writeHead(t, rig.database, repo, pull, taskWorkflowHead, "open", rig.issue.Key)
-	run("a-again", "owner", "session-a-reconnected", taskWorkflowHead, "pass", pull)
-	run("b-reviewed", "reviewer-b", "session-review-b", taskWorkflowHead, "pass", pull)
-	gate := NewGateReader(rig.served.deps, nil)
-	failing, err := gate.ResultsAt(t.Context(), rig.issue.Key, taskWorkflowHead, repo, "", pull)
+	run("a", "owner", "session-a", a, "", 0)
+	run("b", "author-b", "session-b", b, "", 0)
+	run("joined", "author-j", "session-j", head, "pass", pull)
+	run("a-again", "owner", "session-a-reconnected", head, "pass", pull)
+	run("b-reviewed", "reviewer-b", "session-review-b", head, "pass", pull)
+	gate := NewGateReader(deps, h.Evaluator.Worker)
+	failing, err := gate.ResultsAt(t.Context(), rig.issue.Key, head, repo, base, pull)
 	if err != nil || !slices.Contains(failing.Failing, "independent_pass:a") ||
 		slices.Contains(failing.Failing, "independent_pass:b") || slices.Contains(failing.Failing, "independent_pass:joined") {
 		t.Fatalf("merge before an independent pass of A: %+v, err=%v", failing, err)
 	}
-	run("a-aliased", "architect", "session-a-new-runtime", taskWorkflowHead, "pass", pull)
-	aliased, err := gate.ResultsAt(t.Context(), rig.issue.Key, taskWorkflowHead, repo, "", pull)
+	run("a-aliased", "architect", "session-a-new-runtime", head, "pass", pull)
+	aliased, err := gate.ResultsAt(t.Context(), rig.issue.Key, head, repo, base, pull)
 	if err != nil || !slices.Contains(aliased.Failing, "independent_pass:a") {
 		t.Fatalf("the same architect under both historical keys made its own contribution independent: %+v, err=%v", aliased, err)
 	}
-	run("a-reviewed", "reviewer-a", "session-review-a", taskWorkflowHead, "pass", pull)
-	passing, err := gate.ResultsAt(t.Context(), rig.issue.Key, taskWorkflowHead, repo, "", pull)
+	run("a-reviewed", "reviewer-a", "session-review-a", head, "pass", pull)
+	passing, err := gate.ResultsAt(t.Context(), rig.issue.Key, head, repo, base, pull)
 	if err != nil || !passing.Read || len(passing.Failing) != 0 {
 		t.Fatalf("merge with an independent pass for each contribution: %+v, err=%v", passing, err)
 	}

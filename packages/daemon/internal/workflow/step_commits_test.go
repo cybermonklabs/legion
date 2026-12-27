@@ -3,6 +3,7 @@ package workflow
 import (
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -34,6 +35,20 @@ func runRecords(t *testing.T, pool *pgxpool.Pool, place int, starts int64) (star
 	return start, end
 }
 
+func stepRun(t *testing.T, pool *pgxpool.Pool, key string, place int) record.Run {
+	t.Helper()
+	var run record.Run
+	var found bool
+	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+		run, found, err = record.NewStore().LatestRun(t.Context(), tx, key, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: place})
+		return err
+	})
+	if !found {
+		t.Fatalf("step %d of %s has no stored run", place, key)
+	}
+	return run
+}
+
 func TestAPlannerBeforeAnyPullRequestNamesNoStartCommit(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -49,14 +64,17 @@ func TestAPlannerBeforeAnyPullRequestNamesNoStartCommit(t *testing.T) {
 		t.Fatalf("the start of the planner's run = %+v, want one naming no start commit", start)
 	}
 
-	t.Run("a step that starts with an open pull request names its head", func(t *testing.T) {
+	t.Run("a step that starts with an open pull request keeps its head and sends none", func(t *testing.T) {
 		pool := migratedPool(t)
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "planner", "implementer", "reviewer")
 		firstStep(t, pool, returnEngine(), root.Key)
 		start, _ := runRecords(t, pool, 1, 1)
-		if start == nil || commitOf(start.StartCommit) != "head" {
-			t.Fatalf("the start of the planner's run with pull request #42 open = %+v, want it at head", start)
+		if start == nil || start.StartCommit != nil {
+			t.Fatalf("the start of the planner's run with pull request #42 open = %+v, want one naming no start commit", start)
+		}
+		if run := stepRun(t, pool, root.Key, 1); run.StartCommit != "head" || run.ObservedStartCommit != "" {
+			t.Fatalf("the planner's run holds start %q and observed start %q, want the pull request's head and no observation", run.StartCommit, run.ObservedStartCommit)
 		}
 	})
 }
@@ -77,7 +95,10 @@ func TestARunNamesItsStepsCommits(t *testing.T) {
 		t.Fatalf("the end of the implementer's run = %+v, want it at %s, the commit its completion reports", end, ended)
 	}
 	start, _ := runRecords(t, pool, 2, 1)
-	if start == nil || commitOf(start.StartCommit) != "head" {
-		t.Fatalf("the start of the reviewer's run = %+v, want it at head, the pull request's head", start)
+	if start == nil || start.StartCommit != nil {
+		t.Fatalf("the start of the reviewer's run = %+v, want one naming no start commit: the pull request's head is not an observation", start)
+	}
+	if run := stepRun(t, pool, root.Key, 2); run.StartCommit != "head" {
+		t.Fatalf("the reviewer's run holds start %q, want head, the pull request's head", run.StartCommit)
 	}
 }

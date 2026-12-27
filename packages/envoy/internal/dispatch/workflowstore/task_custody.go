@@ -546,24 +546,24 @@ func RecordTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt st
 	return err
 }
 
-func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch) error {
+func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch) (string, error) {
 	if !w.LaunchAllowed(a) {
-		return ErrTaskStale
+		return "", ErrTaskStale
 	}
 	latest := a.LatestLaunch()
 	if a.TaskKey == PlanningTaskKey && w.Plan != nil && (latest == nil || launch.Number != latest.Number) {
-		return ErrTaskStale
+		return "", ErrTaskStale
 	}
 	if latest == nil || launch.Number > latest.Number {
 		want := int64(1)
 		if latest != nil {
 			want = latest.Number + 1
 			if !latest.Retired {
-				return ErrTaskStale
+				return "", ErrTaskStale
 			}
 		}
 		if launch.Number < want {
-			return ErrTaskStale
+			return "", ErrTaskStale
 		}
 		// A seal consumes its exact number. Every number before the requested one must be accounted for.
 		var available bool
@@ -573,34 +573,37 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 			where issue_key = $1 and run_id = $2 and launch between $3 and $4`,
 			w.Issue, a.ID, want, launch.Number).Scan(&available)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if !available {
-			return ErrTaskStale
+			return "", ErrTaskStale
 		}
-		_, err = tx.Exec(ctx, `insert into workflow_run_launches
-			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, readiness_revision)
-			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5, $6, $7, $8)`,
-			w.Issue, a.ID, launch.Number, launch.Session, launch.BindingID, launch.AgentKey, launch.Placement, launch.ReadinessRevision)
-		return err
+		var reviewBase string
+		err = tx.QueryRow(ctx, `insert into workflow_run_launches
+			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, readiness_revision, review_base)
+			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5, $6, $7, $8,
+				(select base_sha from merge_window_repositories where repo = lower($7::jsonb->>'repository')))
+			returning coalesce(review_base, '')`,
+			w.Issue, a.ID, launch.Number, launch.Session, launch.BindingID, launch.AgentKey, launch.Placement, launch.ReadinessRevision).Scan(&reviewBase)
+		return reviewBase, err
 	}
 	if launch.Number != latest.Number || latest.Retired {
-		return ErrTaskStale
+		return "", ErrTaskStale
 	}
 	stored, err := ReadTaskLaunch(ctx, tx, w.Issue, a.ID, launch.Number)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if stored.BindingID != launch.BindingID || *stored.Placement != *launch.Placement ||
 		stored.Session != "" && launch.Session != "" && stored.Session != launch.Session ||
 		stored.AgentKey != "" && launch.AgentKey != "" && stored.AgentKey != launch.AgentKey {
-		return ErrTaskStale
+		return "", ErrTaskStale
 	}
 	if stored.Session == "" && launch.Session != "" {
 		_, err = tx.Exec(ctx, `update workflow_run_launches set session = $4, agent_key = $5
 			where issue_key = $1 and run_id = $2 and launch = $3`, w.Issue, a.ID, launch.Number, launch.Session, launch.AgentKey)
 	}
-	return err
+	return latest.ReviewBase, err
 }
 
 func (w *TaskWorkflow) RecordTaskRoleType(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, launch int64, roleType string) error {

@@ -783,7 +783,7 @@ func TestOnlyTheTaskThatMergesIsToldLegionsRetroAndMerge(t *testing.T) {
 		"a": " Steps: 1 implementer, 2 reviewer.",
 		"b": " Steps: 1 implementer, 2 reviewer.",
 		"c": " Steps: 1 implementer:cd, 2 reviewer:r.",
-		"d": " Steps: 1 implementer:cd, 2 reviewer:r.",
+		"e": " Steps: 1 tester.",
 	} {
 		for place := 1; place <= len(stored.Steps[id]); place++ {
 			lines := stepText(t, stored, id, place)
@@ -791,11 +791,14 @@ func TestOnlyTheTaskThatMergesIsToldLegionsRetroAndMerge(t *testing.T) {
 			lacks(t, fmt.Sprintf("step %d of %s", place, id), lines, retro)
 		}
 	}
-	const merging = " Steps: 1 tester then Legion's retro and merge."
-	holds(t, "step 1 of e", stepText(t, stored, "e", 1), merging)
+	const merging = " Steps: 1 implementer:cd, 2 reviewer:r then Legion's retro and merge."
+	for place := 1; place <= len(stored.Steps["d"]); place++ {
+		holds(t, fmt.Sprintf("step %d of d", place), stepText(t, stored, "d", place), merging)
+	}
 	for _, kind := range []string{record.PlaceRetro, record.PlaceMerge} {
-		if lines := placeText(t, stored, "e", record.TaskPlace{Kind: kind}); lines != " Task: e."+merging {
-			t.Errorf("the task of e at its %s = %q, want %q", kind, lines, " Task: e."+merging)
+		if lines := placeText(t, stored, "d", record.TaskPlace{Kind: kind}); lines != " Task: d."+merging {
+			t.Errorf("the task of d at its %s = %q, want %q: only d merges, since the tester e that needs it takes no merge",
+				kind, lines, " Task: d."+merging)
 		}
 	}
 

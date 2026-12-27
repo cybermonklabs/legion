@@ -845,7 +845,12 @@ role's three generated plugins under `legion/roles/<role>/`, and a per-claim
   and reports ready (`src/legion-claim.ts`, over the claim boot `@sjawhar/pi-legion` shares);
 - serves the `legion` tool: `read_record`, `handoff_complete` and `request_backward_move`, the
   phase ops `@sjawhar/pi-legion`'s tool serves, on the same schema and executor
-  (`src/legion-tool.ts`);
+  (`src/legion-tool.ts`). `handoff_complete` sends, once, the task copies' HEADs that
+  `legion working-copy` kept in the claim's file,
+  `$LEGION_STATE_DIR/start-observations/<LEGION_ISSUE>.<LEGION_ROLE>.jsonl`. Every process of the
+  pane, a subagent's Bash among them, names that file from the pane's own environment, and no
+  session id is part of it, so a cleared or resumed session reads the same file; the daemon keeps
+  as a run's start the first observation on its branch at or after the run began;
 - hands each Envoy delivery to the bridge's socket (`LEGION_CLAUDE_INBOX`), which sends it to
   Claude Code as a user turn (`src/legion-inbox.ts`): the bridge
   starts a turn with it when Claude Code is idle, and sends it as the next user message of the

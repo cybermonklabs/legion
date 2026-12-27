@@ -83,6 +83,7 @@ export interface RegisterInput {
   readonly ompSessionFile: string;
   readonly agentId: string;
   readonly pluginContract: number;
+  readonly workspaceHead?: string;
 }
 
 export type ReadyInput = z.input<typeof LegionReadyRequest>;

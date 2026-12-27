@@ -1,0 +1,15 @@
+-- Keep Dispatch's answer of whether a pull request's merge is protected: merged into its
+-- repository's default branch with a merge commit, at a valid head, in a repository Dispatch
+-- proves is the issue's. The daemon reads each issue's pull requests from Dispatch's workflow
+-- snapshot and writes them here; null marks a row Dispatch never answered for, so the workflow
+-- binds it as before, and only a row Dispatch answered for binds to a task by its head alone.
+-- The release before names each column of pull_requests it reads and writes (record's
+-- pullRequestColumns and PutPullRequest), so it neither reads nor writes this one. A rollback
+-- past this migration loses the answers: that release reads no pull request from Dispatch.
+-- With every daemon sharing the database stopped, the way back is this transaction:
+--
+-- begin;
+-- alter table pull_requests drop column if exists dispatch_protected;
+-- delete from schema_version where version = 20261227074556;
+-- commit;
+alter table pull_requests add column dispatch_protected boolean;

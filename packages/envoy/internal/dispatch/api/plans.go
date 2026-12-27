@@ -40,22 +40,23 @@ type planRecordInput struct {
 }
 
 type planTaskInput struct {
-	ID          string                `json:"id" required:"true"`
-	BlockID     string                `json:"block_id,omitempty"`
-	Steps       []string              `json:"steps,omitempty"`
-	Needs       *[]string             `json:"needs"`
-	Attesters   *[]model.PlanAttester `json:"attesters"`
-	Role        string                `json:"role,omitempty"`
-	Type        string                `json:"type,omitempty"`
-	Agent       string                `json:"agent,omitempty"`
-	Model       string                `json:"model,omitempty"`
-	Attests     []string              `json:"attests,omitempty"`
-	Workspace   *string               `json:"workspace,omitempty" enum:"issue,worktree,pod"`
-	Merges      *bool                 `json:"merges,omitempty"`
-	Repository  string                `json:"repository,omitempty"`
-	PullRequest int                   `json:"pull_request,omitempty"`
-	ChildIssue  string                `json:"child_issue,omitempty"`
-	FixesDefect string                `json:"fixes_defect,omitempty" format:"uuid"`
+	ID               string                `json:"id" required:"true"`
+	BlockID          string                `json:"block_id,omitempty"`
+	Steps            []string              `json:"steps,omitempty"`
+	Needs            *[]string             `json:"needs"`
+	Attesters        *[]model.PlanAttester `json:"attesters"`
+	Role             string                `json:"role,omitempty"`
+	Type             string                `json:"type,omitempty"`
+	Agent            string                `json:"agent,omitempty"`
+	Model            string                `json:"model,omitempty"`
+	Attests          []string              `json:"attests,omitempty"`
+	Workspace        *string               `json:"workspace,omitempty" enum:"issue,worktree,pod"`
+	Merges           *bool                 `json:"merges,omitempty"`
+	MergesSeparately *bool                 `json:"merges_separately,omitempty"`
+	Repository       string                `json:"repository,omitempty"`
+	PullRequest      int                   `json:"pull_request,omitempty"`
+	ChildIssue       string                `json:"child_issue,omitempty"`
+	FixesDefect      string                `json:"fixes_defect,omitempty" format:"uuid"`
 }
 
 type planTaskCancellation struct {
@@ -67,7 +68,7 @@ func (task planTaskInput) definition() workflowstore.PlanTask {
 	return workflowstore.PlanTask{
 		ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
 		Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
-		Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository, PullRequest: task.PullRequest,
+		Workspace: task.Workspace, Merges: task.Merges, MergesSeparately: task.MergesSeparately, Repository: task.Repository, PullRequest: task.PullRequest,
 		ChildIssue: task.ChildIssue, FixesDefect: task.FixesDefect,
 	}
 }
@@ -76,7 +77,7 @@ func planTaskInputOf(task workflowstore.PlanTask) planTaskInput {
 	return planTaskInput{
 		ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
 		Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
-		Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository, PullRequest: task.PullRequest,
+		Workspace: task.Workspace, Merges: task.Merges, MergesSeparately: task.MergesSeparately, Repository: task.Repository, PullRequest: task.PullRequest,
 		ChildIssue: task.ChildIssue, FixesDefect: task.FixesDefect,
 	}
 }
@@ -950,7 +951,7 @@ func planRecord(plan workflowstore.Plan) model.PlanRecord {
 		record.Tasks[index] = model.PlanTask{
 			ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
 			Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
-			Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository, PullRequest: task.PullRequest,
+			Workspace: task.Workspace, Merges: task.Merges, MergesSeparately: task.MergesSeparately, Repository: task.Repository, PullRequest: task.PullRequest,
 			ChildIssue: task.ChildIssue, QualifiedNeeds: task.QualifiedNeeds, DependencyInputs: task.DependencyInputs,
 			FixesDefect: task.FixesDefect, Text: task.Text, Guidance: task.Guidance, RolePrompt: task.RolePrompt,
 		}
