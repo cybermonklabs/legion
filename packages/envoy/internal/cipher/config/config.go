@@ -2603,7 +2603,7 @@ func MintedEntryRules(rules proxyrules.Rules) error {
 			return fmt.Errorf("the profile %s of %s is of kind %s and must have a non-empty allow list, the one list that holds every request of its grant, and it has none", entry.Name, profilesFileSetting, policy.ProxyBlockKindDPoP)
 		}
 		for _, allow := range block.Allow {
-			if allow.PathPrefix == "" || allow.PathPrefix == "/" {
+			if allow.PathPrefix == "/" || allow.PathPrefix == "" && allow.PathExact == "" {
 				return fmt.Errorf("the profile %s of %s is of kind %s and allows %s on the path prefix %q, which is every path of its host: each allow entry names the routes its grant needs", entry.Name, profilesFileSetting, policy.ProxyBlockKindDPoP, allow.Method, allow.PathPrefix)
 			}
 		}
