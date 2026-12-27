@@ -685,4 +685,89 @@ func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
 	requireChildStatusUnchanged(t, rig, before, root, child)
 	requireTaken(t, "the person's own token parks the child", rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, "person-token",
 		map[string]any{"status": "backlog"})), http.StatusOK)
+
+	t.Run("personal bearer names its session but proves only its owner", func(t *testing.T) {
+		child := rig.issue(t, nil, root, "in_progress")
+		path := legionStatusChangePath(child)
+		asPerson := rig.credential(t, "a personal token holding person")
+		before := childStatusSnapshotOf(t, rig, child)
+		for _, body := range []map[string]any{
+			{"status": "done", "actor": nil},
+			{"status": "done", "actor": map[string]any{"kind": "user", "id": brokerTestPerson}},
+		} {
+			requireRefused(t, asPerson.send(t, http.MethodPost, path, body), http.StatusBadRequest, "ACTOR_KIND")
+			requireChildStatusUnchanged(t, rig, before, child)
+		}
+
+		const session = "ses-status-bearer"
+		body := map[string]any{
+			"status": "done",
+			"actor": map[string]any{
+				"kind": "session", "id": session, "owner": "forged-owner",
+				"proven": true, "act": map[string]any{"session": "forged-session", "session_proven": true},
+			},
+		}
+		withoutScope := rig.credential(t, "a personal token holding no scope")
+		requireChildStatusRefusal(t, withoutScope.send(t, http.MethodPost, path, body),
+			"STATUS_WRITE_NOT_PERMITTED", "done")
+		requireChildStatusUnchanged(t, rig, before, child)
+
+		requireTaken(t, "the authorized bearer closes the child",
+			asPerson.send(t, http.MethodPost, path, body), http.StatusOK)
+		(ruleRig{database: rig.database}).requireIssue(t, child, "done", root)
+		actor := latestEventActor(t, rig.database, child, "issue.closed")
+		if actor.Kind != "session" || actor.ID != session || actor.Owner == nil ||
+			*actor.Owner != brokerTestPerson || actor.Proven ||
+			(actor.Act != nil && (actor.Act.SessionProven || actor.Act.Session != session)) {
+			t.Errorf("status event actor = %s, want unproven session %s for the token owner", asJSON(t, actor), session)
+		}
+		t.Logf("authorized personal bearer: status=%d actor=%s", http.StatusOK, asJSON(t, actor))
+	})
+
+	t.Run("signed token proves its session but cannot name a different actor", func(t *testing.T) {
+		child := rig.issue(t, nil, root, "in_progress")
+		path := legionStatusChangePath(child)
+		before := childStatusSnapshotOf(t, rig, child)
+		for _, actor := range []map[string]any{
+			{"kind": "session", "id": "not-the-proved-session"},
+			{"kind": "user", "id": brokerTestPerson},
+		} {
+			response := rig.serve(caller.presenting(t, http.MethodPost, path, "person-token",
+				map[string]any{"status": "done", "actor": actor}))
+			requireRefused(t, response, http.StatusForbidden, "ACTOR_SESSION_MISMATCH")
+			requireChildStatusUnchanged(t, rig, before, child)
+		}
+
+		requireTaken(t, "the status change uses the session proved by the token",
+			rig.serve(caller.presenting(t, http.MethodPost, path, "person-token",
+				map[string]any{"status": "done"})), http.StatusOK)
+		(ruleRig{database: rig.database}).requireIssue(t, child, "done", root)
+		actor := latestEventActor(t, rig.database, child, "issue.closed")
+		if actor.Kind != "session" || actor.ID != brokerTestSession || !actor.Proven ||
+			actor.Owner == nil || *actor.Owner != brokerTestPerson || actor.Act == nil ||
+			actor.Act.Session != brokerTestSession || !actor.Act.SessionProven {
+			t.Errorf("status event actor = %s, want proved session %s for the token owner", asJSON(t, actor), brokerTestSession)
+		}
+		t.Logf("authorized signed token: status=%d actor=%s", http.StatusOK, asJSON(t, actor))
+	})
+
+	t.Run("a signed session with the wrong project or role has no status authority", func(t *testing.T) {
+		child := rig.issue(t, nil, root, "in_progress")
+		path := legionStatusChangePath(child)
+		foreign := rig.brokerCredential(t, "another project's controller", func(answer *ciphertoken.Introspection) {
+			answer.Session = childStatusController
+			answer.Projects = []string{legionOtherProject}
+		})
+		unowned := rig.provenSession(t, "ses-unowned-status-role")
+		before := childStatusSnapshotOf(t, rig, child)
+		for _, credential := range []legionCredential{foreign, unowned} {
+			requireChildStatusRefusal(t, credential.send(t, http.MethodPost, path,
+				map[string]any{"status": "backlog"}), "STATUS_WRITE_NOT_PERMITTED", "backlog")
+			requireChildStatusUnchanged(t, rig, before, child)
+		}
+		controller := rig.provenSession(t, childStatusController)
+		requireTaken(t, "the bound controller parks the same child",
+			controller.send(t, http.MethodPost, path, map[string]any{"status": "backlog"}), http.StatusOK)
+		(ruleRig{database: rig.database}).requireIssue(t, child, "backlog", root)
+	})
 }
