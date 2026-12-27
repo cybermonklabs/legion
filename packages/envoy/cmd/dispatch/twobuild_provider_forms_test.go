@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const providerRollbackRelease = "33478d44e5a1659abba90f437e365a46fa66e3cd"
+const providerRollbackRelease = "5e8059887bc096d81b6c372e959e47a5f677b0d1"
 
 func TestProviderCopiesKeepTheirIdentityAndOrderAcrossBothBuilds(t *testing.T) {
 	build := openPinnedBuild(t, "DISPATCH_PROVIDER_ROLLBACK_BUILD", providerRollbackRelease, "provider rollback", "providerRollbackRelease")
