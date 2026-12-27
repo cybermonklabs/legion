@@ -23,8 +23,12 @@ async function registration(listener: string, session: string): Promise<Registra
 }
 /** The plugin process that the listener lists for a session. It goes on listing one that was killed, as if it still ran. */
 export async function registeredProcess(listener: string, session: string): Promise<string | undefined> {
-  const { status, instance } = await registration(listener, session);
-  assert(status === 200 || status === 404, `The listener answered ${status} for the registration of ${session}`);
+  let last: Registration | undefined;
+  // A listener that has just started is healthy before it serves the registry, and answers 503 until then.
+  const { instance } = await until(`the listener's answer for the registration of ${session}`, async () => {
+    last = await registration(listener, session);
+    return last.status === 200 || last.status === 404 ? last : undefined;
+  }, 30_000, () => last);
   return instance;
 }
 /** Waits until a process other than `ended` has registered. Before that a frame for the session reaches nobody. */
@@ -278,6 +282,14 @@ export class Host {
     return fetch(`${this.url}${path}`, { method: body === undefined ? "GET" : "POST", headers: { "x-host-records-run": this.run, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(90_000) });
   }
   async state(): Promise<Json> { const response = await this.request("/state"); assert(response.ok); return response.json(); }
+  /** Fails with the host's exit code and its last words. In a pod each read costs a `kubectl exec`, so only a local host is asked. */
+  private async assertHostRuns(): Promise<void> {
+    if (this.placement === "pod") return;
+    const { exited } = await this.state();
+    if (exited === null) return;
+    const last = readFileSync(join(this.root, "host-stderr.log"), "utf8").trimEnd().split("\n").slice(-20).join("\n");
+    throw new Error(`The host of ${this.where()} ended with code ${exited}. Last lines of its host-stderr.log:\n${last}`);
+  }
   /**
    * Gives the harness a prompt. The Claude bridge refuses one while a turn runs, and mail can start a turn at any
    * time, so a refused prompt goes again once that turn has ended. Returns the bridge's id of the prompt it took.
@@ -292,7 +304,7 @@ export class Host {
         const rows = jsonl(await this.file("output"));
         const taken = rows.findIndex((row) => row.type === "response" && row.id === id);
         const next = taken < 0 ? undefined : rows[taken + 1];
-        if (next === undefined) return undefined;
+        if (next === undefined) { await this.assertHostRuns(); return undefined; }
         const refused = next.type === "response" && next.id === id;
         assert(!refused || next.code === "session_busy", `The bridge refused a prompt: ${JSON.stringify(next)}`);
         if (!refused) return { started: true };
@@ -441,7 +453,7 @@ export class Host {
     const step = async (work: () => Promise<unknown>): Promise<void> => { try { await work(); } catch (error) { failures.push(error); } };
     if (this.placement === "local") {
       await step(() => this.killExecutables());
-      if (this.localKeeper) for (const name of ["host-output.log", "host-stderr.log"]) await step(async () => {
+      for (const name of ["host-stderr.log", ...(this.localKeeper ? ["host-output.log"] : [])]) await step(async () => {
         const path = join(this.root, name);
         if (existsSync(path)) copyFileSync(path, join(this.dir, `launch-${this.generation}`, name));
       });

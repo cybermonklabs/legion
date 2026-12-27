@@ -31,8 +31,8 @@ export function readRows(path: string, from = 0): RolloutRow[] {
   return rows;
 }
 
-/** Every rollout of a Codex home, oldest first. */
-export function readRollouts(codexHome: string): Rollout[] {
+/** Every rollout of a Codex home, or of one thread of it, oldest first. */
+export function readRollouts(codexHome: string, thread?: string): Rollout[] {
   const found: Rollout[] = [];
   const visit = (directory: string): void => {
     let entries;
@@ -42,7 +42,7 @@ export function readRollouts(codexHome: string): Rollout[] {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) { visit(path); continue; }
       const name = NAME.exec(entry.name);
-      if (!name) continue;
+      if (!name || (thread !== undefined && name[2] !== thread)) continue;
       const rows = readRows(path);
       const meta = rows[0]?.row;
       if (meta?.type !== "session_meta") continue;

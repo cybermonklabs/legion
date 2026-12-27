@@ -24,12 +24,12 @@ async function forgeNextEvent(scenarios: CodexScenarios): Promise<{ eventId: str
   return { eventId, words, additions: { event_id: eventId, source_event_id: String(next), dedupe_key: eventId, source: "agent", source_session: "unprivileged-session", payload: words } };
 }
 
-async function toldNotKnown(scenarios: CodexScenarios, messageId: string): Promise<boolean> {
-  return /not known/i.test(JSON.stringify(await scenarios.relay.messageThread(messageId)));
+async function told(scenarios: CodexScenarios, messageId: string, words: string): Promise<boolean> {
+  return JSON.stringify(await scenarios.relay.messageThread(messageId)).includes(words);
 }
 
 export async function legacyTakeover(scenarios: CodexScenarios, dir: string): Promise<void> {
-  const { relay, install } = scenarios;
+  const { relay, install, model } = scenarios;
   if (install.base === undefined) throw new Refusal("upgrade/legacy-takeover requires --base <40-hex commit>");
   const host = scenarios.host(join(dir, "upgraded"));
   await host.start(install.base);
@@ -89,7 +89,10 @@ export async function legacyTakeover(scenarios: CodexScenarios, dir: string): Pr
   for (const [state, message] of Object.entries(commands)) {
     await until(`the settled ${state} command`, () => host.records().find((row) => row.kind === "completion" && row.payload.identity.person?.id === message.id), 120_000);
     assert.equal(host.shown(`/host-records-${state}-`).length, 0, `The old ${state} command reached the agent`);
-    if (state !== "answered") assert(await toldNotKnown(scenarios, message.id), `Dispatch was not told that the result of the ${state} command is not known`);
+    assert(!model.requests.some(({ whole }) => whole.includes(message.body)), `The old ${state} command reached the model`);
+    // No Codex release runs a person's command, so the result of one that has no record is known.
+    const answer = state === "missing" ? `${message.body} was not run: a Codex session runs only the commands typed at its own terminal; nothing was sent` : `${message.body}: its result is not known.`;
+    if (state !== "answered") assert(await told(scenarios, message.id, answer), `Dispatch was not told of the ${state} command: ${answer}`);
   }
   await scenarios.handled(host, marker("after-the-upgrade"));
   assert.deepEqual([turnsPath, replayPath].map((path) => readFileSync(path, "utf8")), left, "An old writer still changes the base release's files");
@@ -107,20 +110,24 @@ async function broughtTo(scenarios: CodexScenarios, fork: CodexHost, sent: Pick<
 
 /** Holds new mail while an ancestor cannot be read, then shows it once the ancestor is back. */
 async function heldWithoutAncestor(scenarios: CodexScenarios, fork: CodexHost, name: string, damage: () => void, repair: () => void): Promise<void> {
+  const { relay } = scenarios;
   const own = fork.rollouts().map(({ path }) => path);
   const words = marker(`mail-with-a-${name}-ancestor`);
-  damage();
-  let held: Sent | undefined;
+  const since = relay.deliveries.length;
+  const copies = () => relay.deliveries.slice(since).filter((row) => row.session === fork.id && row.data.includes(words));
   try {
-    held = await scenarios.send(fork, words);
+    // A running plugin holds its ancestors open and knows their rows, so only a start can miss one.
+    await fork.kill();
+    const from = fork.events().length;
+    await fork.resume(false, damage);
+    await until("the restarted plugin to read its records", () => fork.events().length > from ? true : undefined);
+    await relay.publish(fork.id, words);
     await Bun.sleep(10_000);
-    scenarios.relay.assertHeld(held.delivery);
+    for (const copy of copies()) relay.assertHeld(copy);
     assert(own.every((path) => !readFileSync(path, "utf8").includes(words)), `Mail showed while its ${name} ancestor could not be read`);
   } finally { repair(); }
-  assert(held);
   await scenarios.shown(fork, words);
-  await scenarios.committed(fork, held.delivery);
-  await scenarios.relay.done(held.delivery);
+  await scenarios.committed(fork, await scenarios.settled(fork, words, since));
   await fork.idle();
 }
 

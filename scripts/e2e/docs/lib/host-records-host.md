@@ -20,6 +20,8 @@ A start waits until the listener lists another plugin process for the session th
 The listener goes on listing a killed process, so its answer alone does not say that the new one runs.
 Each plugin subscribes to the session's relay subject before it registers, so a frame sent after this wait reaches the new process.
 Control readiness, registration, startup-row and endpoint waits use 120-second limits.
+`prompt` fails at once when the local host has ended, with its exit code and the last lines of `host-stderr.log`.
+A pod gets no such check, because each read costs a `kubectl exec`.
 The launcher server gets ten seconds to listen and 180 seconds for a launcher connection.
 `kubectl` defaults to 60 seconds; `kubectlWithin(ms, ...)` also sets a shorter Kubernetes request timeout.
 Pod HTTP GET reads allow 30 seconds and POST operations 90 seconds, with 15 seconds of additional subprocess allowance.
@@ -43,5 +45,5 @@ With `localKeeper`, `stored`, `saveStored` and SQL captures read the isolated da
 It kills run-marked executables, settles local process streams, and removes the selected Sandbox, pod, ConfigMap and Secret when disk deletion is requested.
 Pod logs and cleanup commands are bounded; forced pod deletion has a 140-second command allowance around its 120-second Kubernetes wait.
 All launcher sockets are destroyed and server close has a ten-second limit.
-Local keeper cleanup ends its run-marked processes, copies `host-output.log` and `host-stderr.log` into `launch-<generation>`, and closes launcher sockets.
+Local cleanup copies `host-stderr.log`, and with `localKeeper` also `host-output.log`, into `launch-<generation>`.
 Failures remain visible rather than turning incomplete cleanup into success.

@@ -76,7 +76,7 @@ import {
   prepareManagedCodexHandoff,
   readCodexPhaseNews,
   readManagedCodexHandoff,
-  readManagedCodexHandoffByMessage,
+  readManagedCodexHandoffOfEvent,
   readPreparedCodexHandoffs,
   recordManagedCodexNativeTake,
   releaseCodexHookTake,
@@ -1530,7 +1530,10 @@ function startCodexThreadRuntime(
       known?: CodexInboxItem["identity"],
     ): Promise<CodexInboxItem> => {
       const identity =
-        known ?? (await stores.get(bound.session_id)?.acceptedIdentity(handoff.messageId))
+        known ??
+        (await stores
+          .get(bound.session_id)
+          ?.acceptedIdentity(handoff.messageId, handoff.eventId ?? undefined))
       return {
         content: handoff.content,
         dispatchMessageId: handoff.messageId,
@@ -1692,10 +1695,14 @@ function startCodexThreadRuntime(
       resumeManagedHandoff:
         phaseRole === undefined
           ? undefined
-          : async (inbox, messageId) => {
+          : async (inbox, messageId, eventId) => {
               if (record.session_id !== managedSession || record.codex_home !== bound.codex_home)
                 return
-              const handoff = await readManagedCodexHandoffByMessage(await phaseRole(), messageId)
+              const handoff = await readManagedCodexHandoffOfEvent(
+                await phaseRole(),
+                messageId,
+                eventId,
+              )
               return handoff === null ? undefined : planHandoff(handoff, inbox)
             },
       managedHandoffTaken:

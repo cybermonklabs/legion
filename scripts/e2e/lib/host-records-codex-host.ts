@@ -278,10 +278,16 @@ export class CodexHost {
     await this.launchTerminal(["fork", from]);
     await this.begin(known, waitForRegistration);
   }
-  async resume(waitForRegistration = true): Promise<void> {
+  /** Codex reads its own history before the first prompt, and the plugin reads it after, so `between` can change it for the plugin alone. */
+  async resume(waitForRegistration = true, between?: () => void): Promise<void> {
     assert(this.id !== "", "Cannot resume before a thread id exists");
     const ended = waitForRegistration ? await registeredProcess(this.rig.listener, this.id) : undefined;
     await this.launchTerminal(["resume", this.id]);
+    if (between !== undefined) {
+      // Codex shows its prompt before it has read the conversation, and ends if a file of that is gone.
+      await until("the resumed conversation on the terminal", async () => (await this.screen()).includes("HOST-RECORDS-MODEL-ACK") ? true : undefined);
+      between();
+    }
     const marker = `HOST-RECORDS-CODEX-RESUME-${this.generation}-${randomUUID().slice(0, 8)}`;
     await this.prompt(marker);
     if (waitForRegistration) await this.awaitRegistered(ended);
@@ -387,7 +393,7 @@ export class CodexHost {
     return created;
   }
   rollouts(): Rollout[] {
-    return readRollouts(this.codexHome).filter((rollout) => rollout.thread === this.id);
+    return readRollouts(this.codexHome, this.id).filter((rollout) => rollout.thread === this.id);
   }
   allRollouts(): Rollout[] {
     return readRollouts(this.codexHome);
@@ -408,18 +414,25 @@ export class CodexHost {
   }
   /** Takes the id and the mark out of a card's rows, byte for byte, so a control can show what they decide. */
   hideCard(eventId: string, rollouts: readonly Rollout[] = this.rollouts()): void {
+    const digest = (line: string) => new Bun.CryptoHasher("sha256").update(`${line}\n`).digest("hex");
+    const kept = present(this.recordsPath);
+    let records = kept;
     let hidden = 0;
     for (const { path } of rollouts) {
       const before = readFileSync(path, "utf8");
       const after = before.split("\n").map((line) => {
         if (!line.includes(eventId)) return line;
         hidden += 1;
-        return line.replaceAll(eventId, randomUUID()).replaceAll(/mark: [0-9a-f]{64}/g, `mark: ${"0".repeat(64)}`);
+        const plain = line.replaceAll(eventId, randomUUID()).replaceAll(/mark: [0-9a-f]{64}/g, `mark: ${"0".repeat(64)}`);
+        // Codex never rewrites a row, so the plugin takes no mail while a row that a record names is gone.
+        records = records.replaceAll(digest(line), digest(plain));
+        return plain;
       }).join("\n");
       assert.equal(Buffer.byteLength(after), Buffer.byteLength(before));
       if (after !== before) writeFileSync(path, after);
     }
     assert(hidden > 0, `No rollout row names ${eventId}`);
+    if (records !== kept) writeFileSync(this.recordsPath, records);
     record(join(this.dir, "negative-controls.jsonl"), { at: Date.now(), control: "card-id-hidden", eventId, rows: hidden, files: rollouts.map(({ path }) => basename(path)) });
   }
   shown(words: string): ShownRow[] {

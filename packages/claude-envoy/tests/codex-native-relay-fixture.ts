@@ -302,6 +302,8 @@ const managedCases = {
     "lost add reply does not resubmit the same ordinary handoff",
     "committed Dispatch accept recovers its retained body before handoff journaling",
     "definitely unsent receipt failure retries the same native ID",
+    "a person's Retry of a taken message shows once, as a card",
+    "an accept whose answer a kill lost, and that Dispatch then refuses, shows the message once",
   ],
   admissionRestart: [
     "pinned native pre-admission refusal retries the same native ID",
@@ -361,6 +363,20 @@ async function checkManagedLifecycle(
   const refused = variant === "pinned native pre-admission refusal retries the same native ID"
   const capacity = variant === "pinned native queue capacity refusal retries the same managed ID"
   const failedAdd = unsent || refused || capacity
+  const retried = variant === "a person's Retry of a taken message shows once, as a card"
+  const retryRoute = `/api/v1/messages/${fixtureMessage}/deliveries/2/accept`
+  const retryPosts: unknown[] = []
+  const lostAccept =
+    variant ===
+    "an accept whose answer a kill lost, and that Dispatch then refuses, shows the message once"
+  const alreadyAccepted = () =>
+    Response.json(
+      {
+        code: "ACCEPT_ALREADY_ACCEPTED",
+        error: "attempt 1 of this message was already accepted",
+      },
+      { status: 409 },
+    )
   const staleZero =
     variant === "zero declaration fence does not reuse a stale observation from another generation"
   const zeroRecovery =
@@ -690,12 +706,19 @@ async function checkManagedLifecycle(
             }
             return Response.json(answer, { headers: { "Idempotency-Replayed": "?1" } })
           }
+          // Dispatch keeps a request's key for a time only, and then knows just that the message is taken.
+          if (lostAccept && original !== undefined) return alreadyAccepted()
           accepted.push(body)
-          if (acceptCrash) {
+          if (acceptCrash || lostAccept) {
             acceptCommitted.resolve()
             await releaseAccept.promise
           }
           return Response.json(answer)
+        }
+        case retryRoute: {
+          retryPosts.push(await request.json())
+          // Dispatch takes a message once in all, so it refuses each later attempt.
+          return alreadyAccepted()
         }
         default:
           if (request.method === "DELETE") return new Response(null, { status: 204 })
@@ -905,7 +928,9 @@ async function checkManagedLifecycle(
     return envoy
   }
 
-  function sendOrdinary(seq = 1, reply = "_INBOX.managed-ordinary"): void {
+  function sendOrdinary(seq = 1, reply = "_INBOX.managed-ordinary", attempt = 1): void {
+    const event = attempt === 1 ? "fixture-managed-ordinary" : `fixture-managed-retry-${attempt}`
+    const key = `agent.${threadId}.${fixtureMessage}:steer`
     const words = acceptCrash
       ? "The relay preview has different words from the accepted body."
       : queuedOrdinary
@@ -917,14 +942,14 @@ async function checkManagedLifecycle(
       seq,
       reply,
       payload: JSON.stringify({
-        event_id: "fixture-managed-ordinary",
+        event_id: event,
         source: "dispatch",
-        source_event_id: fixtureMessage,
+        source_event_id: attempt === 1 ? fixtureMessage : event,
         topic: subject,
-        dedupe_key: `agent.${threadId}.${fixtureMessage}:steer`,
+        dedupe_key: attempt === 1 ? key : `${key}:${attempt}`,
         issued_at: at.getTime(),
         payload_summary: words,
-        trace_id: "fixture-managed-ordinary",
+        trace_id: event,
         payload: JSON.stringify({
           event: {
             type: "message.created",
@@ -941,7 +966,7 @@ async function checkManagedLifecycle(
               target: `session:${threadId}`,
             },
           },
-          delivery: { attempt: 1, mode: "steer" },
+          delivery: { attempt, mode: "steer" },
         }),
       }),
     })
@@ -978,14 +1003,12 @@ async function checkManagedLifecycle(
     threadId = thread.id
     transcript = thread.path
     const startTurn = async (text: string) =>
-      z
-        .object({ turn: z.object({ id: z.string() }) })
-        .parse(
-          await native.rpc("turn/start", {
-            threadId,
-            input: [{ type: "text", text, text_elements: [] }],
-          }),
-        ).turn.id
+      z.object({ turn: z.object({ id: z.string() }) }).parse(
+        await native.rpc("turn/start", {
+          threadId,
+          input: [{ type: "text", text, text_elements: [] }],
+        }),
+      ).turn.id
     const completed = (id: string) =>
       until("the real native turn to complete", () => {
         native.check()
@@ -2029,6 +2052,57 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
       expect(acceptPosts[1]).toEqual(acceptPosts[0])
       expect(accepted).toHaveLength(1)
     }
+    const answers = (reply: string) =>
+      hub.published.flatMap(({ subject, payload }) => (subject === reply ? [payload] : []))
+    const cards = () =>
+      managedUserItems(native.frames).filter(({ item }) =>
+        item.content.some(({ text }) => text !== queuedOrdinary && text.includes(queuedOrdinary)),
+      )
+    /** Sends an attempt until it is answered done, as the listener does, and looks for its one card and record. */
+    const handledAsCard = async (seq: number, attempt: number) => {
+      let copies = 1
+      const reply = () => `_INBOX.managed-${seq}-${copies}`
+      sendOrdinary(seq, reply(), attempt)
+      await until("the card's answer", () => {
+        native.check()
+        if (answers(reply()).includes("nak")) {
+          copies += 1
+          sendOrdinary(seq, reply(), attempt)
+        }
+        return answers(reply()).includes("done")
+      })
+      expect(cards()).toHaveLength(1)
+      expect(JSON.stringify(cards())).not.toContain("message not shown")
+      const records = await readFile(join(state, "codex-host-records", `${threadId}.jsonl`), "utf8")
+      const completions = records.split("\n").flatMap((line) => {
+        if (line === "") return []
+        const { kind, payload } = JSON.parse(line)
+        return kind === "completion" && payload.identity.person?.attempt === attempt
+          ? [payload.outcome]
+          : []
+      })
+      expect(completions).toEqual([expect.objectContaining({ kind: "conversation", shown: true })])
+    }
+    if (lostAccept) {
+      if (earlierTurn === undefined) throw new Error("the lost accept needs a held turn")
+      await settled("Dispatch to commit the accept and hold its answer", acceptCommitted.promise)
+      await envoy.stop()
+      releaseAccept.resolve()
+      envoy = await startEnvoy()
+      holdPrompt = undefined
+      heldResponse.resolve()
+      await completed(earlierTurn)
+      await handledAsCard(1, 1)
+      expect(acceptPosts).toHaveLength(2)
+      expect(acceptPosts[1]).toEqual(acceptPosts[0])
+      await handledAsCard(2, 1)
+      expect(
+        managedUserItems(native.frames).filter(({ item }) =>
+          item.content.some(({ text }) => text === queuedOrdinary),
+        ),
+      ).toEqual([])
+      return
+    }
     let entry: string | undefined
     if (busy && !unbound) {
       entry = await until("the real Envoy delivery to enter the in-turn hook inbox", async () => {
@@ -2461,6 +2535,17 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
       })}\n`,
       { mode: 0o600, flag: "wx" },
     )
+    if (retried) {
+      await until("the first attempt's answer", () =>
+        answers("_INBOX.managed-ordinary").includes("done"),
+      )
+      expect(cards()).toEqual([])
+      await handledAsCard(2, 2)
+      expect(retryPosts).toHaveLength(1)
+      await handledAsCard(3, 2)
+      expect(accepted).toHaveLength(1)
+      return
+    }
     if (beforeAdd || lostReply || failedAdd || acceptCrash) {
       if (lostReply || failedAdd || acceptCrash) {
         await until("the replayed managed relay to settle after exact consumption", () =>
