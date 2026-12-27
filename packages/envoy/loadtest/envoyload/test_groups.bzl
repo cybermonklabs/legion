@@ -69,6 +69,7 @@ GROUPS = [
         "TestBuildScheduleResolvesFeasibleProfilesAndRefusesInfeasibleOnes",
     ],
     [
+        "TestADroppedSessionIsNoRecipientOfTheNextStep",
         "TestANormalLoadLeavesNoSessionMessageUnacknowledged",
         "TestASendToASessionTheSystemStoppedRegisteringIsRefusedByTheSystem",
         "TestCarriedSessionWithChangedTopicsRegistersNewFollows",

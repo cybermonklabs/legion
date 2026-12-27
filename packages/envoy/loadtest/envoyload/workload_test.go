@@ -2891,19 +2891,15 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 	}
 }
 
-func TestCarriedSessionWithChangedTopicsRegistersNewFollows(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	defer cancel()
+func startFollowsTestRun(ctx context.Context, t *testing.T, runID string) (*workloadTestRun, *loadWorkload, EffectivePhase) {
+	t.Helper()
 	run := newWorkloadTestRun(ctx, t, nil)
-	const topicA = "notifications.github.example.load.push.branch.carry-old"
-	const topicB = "notifications.github.example.load.push.branch.carry-new"
 	profile := ResolvedProfile{
-		Version: "carry-follows-fixture", Scale: "1",
+		Version: "follows-fixture", Scale: "1",
 		Axes: ProfileAxes{LiveSessions: ScalarAxis{Value: 2}},
 	}
 	phase := EffectivePhase{
-		Name: "carry-follows", Duration: 2 * time.Second, StepDuration: time.Second,
+		Name: "follows", Duration: 2 * time.Second, StepDuration: time.Second,
 		Profiles: []ResolvedProfile{profile, profile},
 	}
 	run.effective.Phases = []EffectivePhase{phase}
@@ -2917,8 +2913,84 @@ func TestCarriedSessionWithChangedTopicsRegistersNewFollows(t *testing.T) {
 	program.Generations[0].Address = net.JoinHostPort(host, strconv.Itoa(ports[0]))
 	run.effective.Run.Programs = []RunProgram{program}
 	run.effective.Run.Sessions = []SessionShare{{MachineID: program.MachineID, Share: 1}}
-	w, _ := startWorkloadTestListeners(ctx, t, run, "load-carry-changed-follows", program)
+	w, _ := startWorkloadTestListeners(ctx, t, run, runID, program)
 	t.Cleanup(w.abandonSessions)
+	return run, w, phase
+}
+
+// The listener keeps the row of a stopped session, so a session that a step drops follows nothing
+// before it stops: the next step's messages reach only that step's sessions, on the listener and in
+// the harness's own count.
+func TestADroppedSessionIsNoRecipientOfTheNextStep(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	run, w, phase := startFollowsTestRun(ctx, t, "load-drop-follows")
+	profile := phase.Profiles[0]
+	const topic = "notifications.github.example.load.push.branch.dropped"
+	step := func(ids ...int) Schedule {
+		schedule := Schedule{
+			Version: profile.Version, Scale: profile.Scale, Seed: 7, Duration: time.Second,
+			Messages: []ProfileMessage{{
+				At: 100 * time.Millisecond, Family: "github",
+				Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: ids}},
+			}},
+			resolved: &resolvedSchedule{messages: []resolvedPublication{{subject: topic}}, sessionTopics: map[int][]string{}},
+		}
+		for _, id := range ids {
+			schedule.Sessions = append(schedule.Sessions, ProfileSession{ID: id, Topics: 1, RegistrationInterval: time.Hour})
+			schedule.resolved.sessionTopics[id] = []string{topic}
+		}
+		return schedule
+	}
+	if err := w.runStep(ctx, phase, 0, profile, step(0, 1), false); err != nil {
+		t.Fatal(err)
+	}
+	before, err := run.rig.js.StreamInfo(bus.Stream, nats.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.runStep(ctx, phase, 1, profile, step(0), true); err != nil {
+		t.Fatal(err)
+	}
+	raw, _, err := w.call(ctx, http.MethodGet, w.clients[run.effective.Run.Programs[0].Generations[0].InstanceID].URL+"/v1/interests/"+scheduleSessionID(1), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row listenerwire.InterestRow
+	if err := json.Unmarshal(raw, &row); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(row.Topics, topic) {
+		t.Errorf("the listener's row of the dropped session still follows %v", row.Topics)
+	}
+	stored := slices.DeleteFunc(w.tracker.StoredAfter(before.State.LastSeq), func(m StoredMessage) bool {
+		return m.Family == "envoy_resume"
+	})
+	if len(stored) != 1 || stored[0].Subject != topic {
+		t.Errorf("beside the stop's resume point the step stored %+v, want its one scheduled message", stored)
+	}
+	var phases []struct {
+		Counts StorageToReceiptSummary `json:"counts"`
+	}
+	if err := json.Unmarshal(workloadRaw(w.phases), &phases); err != nil || len(phases) != 2 {
+		t.Fatalf("phase record = %s (%v), want two steps", workloadRaw(w.phases), err)
+	}
+	for i, want := range []int{2, 1} {
+		if counts := phases[i].Counts; counts.Eligible != want || counts.Delivered != want || counts.Lost != 0 {
+			t.Errorf("step %d counts %d eligible, %d delivered and %d lost, want %d, %d and 0", i, counts.Eligible, counts.Delivered, counts.Lost, want, want)
+		}
+	}
+}
+
+func TestCarriedSessionWithChangedTopicsRegistersNewFollows(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	run, w, phase := startFollowsTestRun(ctx, t, "load-carry-changed-follows")
+	profile, program := phase.Profiles[0], run.effective.Run.Programs[0]
+	const topicA = "notifications.github.example.load.push.branch.carry-old"
+	const topicB = "notifications.github.example.load.push.branch.carry-new"
 	schedule := Schedule{
 		Version: profile.Version, Scale: profile.Scale, Seed: 7, Duration: time.Second,
 		Sessions: []ProfileSession{

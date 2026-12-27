@@ -582,6 +582,7 @@ A transcript slice with no records can be `null`, and a registration's `Topics` 
 
 Sessions carry across the steps and phases of a run.
 A step starts the sessions its schedule adds and stops the ones it drops, at most `drop_concurrency` at a time ("Knobs"), and every drop's stop ends before its window begins, so no window counts one among its session ends.
+A dropped session follows nothing before it stops, because the listener keeps a stopped session's row: its topics would make it a recipient of the next step's messages, and the listener would report wakes for it.
 Each phase's record gives how its step came by its sessions under `sessions`: `carried` from the step before, `started` before its schedule's clock, `dropped`, and `drops_started_at` and `drops_ended_at`.
 The same seed gives the same carried population, since each step's sessions are its schedule's and its listener assignment depends on no population.
 Generic schedules refuse a step that drops a still-held role or its holder.

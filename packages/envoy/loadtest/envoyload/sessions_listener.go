@@ -1004,6 +1004,26 @@ func (s *ListenerSessions) FollowTopics(ctx context.Context, sessionID string, t
 		return err
 	}
 	defer func() { <-sess.turn }()
+	if err := sess.changeTopics(ctx, topics); err != nil {
+		return err
+	}
+	return s.register(ctx, sess)
+}
+
+// UnfollowTopics has a session follow nothing, as one that is about to stop, and registers nothing.
+func (s *ListenerSessions) UnfollowTopics(ctx context.Context, sessionID string) error {
+	sess, err := s.running(sessionID)
+	if err != nil {
+		return err
+	}
+	if err := sess.takeTurn(ctx); err != nil {
+		return err
+	}
+	defer func() { <-sess.turn }()
+	return sess.changeTopics(ctx, nil)
+}
+
+func (sess *listenerSession) changeTopics(ctx context.Context, topics []string) error {
 	sess.mu.Lock()
 	var removed []string
 	for _, topic := range sess.topics {
@@ -1022,7 +1042,7 @@ func (s *ListenerSessions) FollowTopics(ctx context.Context, sessionID string, t
 	sess.mu.Lock()
 	sess.topics = slices.Clone(topics)
 	sess.mu.Unlock()
-	return s.register(ctx, sess)
+	return nil
 }
 
 // SendDirect sends text from from to to through from's listener (POST /v1/messages/send).

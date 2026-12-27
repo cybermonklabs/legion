@@ -14,6 +14,8 @@ body: |-
   not lost to a listener that closes one after 60.
   The hand-back drive finishes behind the reading proxy, so its control ends complete
   with the failed clause it declares.
+  A session that a step drops follows nothing before it stops, so a phase after one
+  with more sessions is not offered their recipients too.
 time: 2026-12-27T13:05:00Z
 custom:
     Issue: harness-short-controls

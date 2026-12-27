@@ -3436,6 +3436,18 @@ func (s *workloadSessions) StopSession(ctx context.Context, id string) error {
 	return stopErr
 }
 
+func (s *workloadSessions) dropSession(ctx context.Context, id string) error {
+	err := retryRefused(ctx, func() error { return s.ListenerSessions.UnfollowTopics(ctx, id) })
+	if err == nil {
+		s.mu.Lock()
+		spec := s.specs[id]
+		spec.Topics = nil
+		s.specs[id] = spec
+		s.mu.Unlock()
+	}
+	return errors.Join(err, s.StopSession(ctx, id))
+}
+
 func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule Schedule) error {
 	concurrency, err := dropConcurrency(s.work.oc.Run.Run.Knobs)
 	if err != nil {
@@ -3483,7 +3495,7 @@ func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule 
 	for range min(concurrency, len(dropped)) {
 		workers.Go(func() {
 			for i := range next {
-				errs[i] = s.StopSession(ctx, dropped[i])
+				errs[i] = s.dropSession(ctx, dropped[i])
 			}
 		})
 	}
