@@ -1,0 +1,12 @@
+# lists-named-before-it-stands: the record names the new context at the read, before a registration stands there.
+--- a/tests/models/follow-lists/lists.qnt
++++ b/tests/models/follow-lists/lists.qnt
+@@ -119,7 +119,7 @@
+       list: h.list.union(given).exclude(h.dropped),
+       dropped: if (up) h.dropped.intersect(heads.get(c).follows) else h.dropped,
+       took: if (move.state != "open" and (up or named.state == "registered" or named.state == "retired")) move.id else h.took,
+-      names: if (up) c else h.names,
++      names: c,
+     }
+     // The limit of an older store: its record can name a context that is not the last one, and what
+     // only the last one follows then ends without a word.

@@ -2218,7 +2218,7 @@
     {
       "id": "follow-lists",
       "kind": "quint",
-      "protocol": "This model covers who holds which topic of a session: the hosts' lists and dropped topics, catch-up's head for the session's context, and the topics that a move to the native path brings, over restarts, retirements, losses, changes of access and two programs.",
+      "protocol": "This model covers who holds which topic of a session: the hosts' lists and dropped topics, catch-up's heads for the two contexts of the session, and the topics that a move to the native path brings, over restarts, retirements, restores, changes of access, lost and older stores, and two programs.",
       "owner": "INFRA-9025",
       "dir": "tests/models/follow-lists",
       "code": [
@@ -2288,6 +2288,46 @@
           ]
         },
         {
+          "name": "lists-old-context-not-read",
+          "patch": "tests/models/follow-lists/faults/lists-old-context-not-read.patch",
+          "violates": "noFollowEndsInSilence",
+          "tests": [
+            "anOlderStoreAndAChangeOfAccessTest"
+          ]
+        },
+        {
+          "name": "lists-joins-any-retired-head",
+          "patch": "tests/models/follow-lists/faults/lists-joins-any-retired-head.patch",
+          "violates": "droppedTopicsStayGone",
+          "tests": [
+            "aReturnToARetiredContextTest"
+          ]
+        },
+        {
+          "name": "lists-named-before-it-stands",
+          "patch": "tests/models/follow-lists/faults/lists-named-before-it-stands.patch",
+          "violates": "droppedTopicsStayGone",
+          "tests": [
+            "aReturnWithAStopTest"
+          ]
+        },
+        {
+          "name": "lists-second-activation-adds",
+          "patch": "tests/models/follow-lists/faults/lists-second-activation-adds.patch",
+          "violates": "droppedTopicsStayGone",
+          "tests": [
+            "aSecondActivationTest"
+          ]
+        },
+        {
+          "name": "lists-mark-without-id",
+          "patch": "tests/models/follow-lists/faults/lists-mark-without-id.patch",
+          "violates": "everyFollowStands",
+          "tests": [
+            "anOlderStoreBeforeASecondMoveTest"
+          ]
+        },
+        {
           "name": "lists-no-dropped",
           "patch": "tests/models/follow-lists/faults/lists-no-dropped.patch",
           "violates": "droppedTopicsStayGone",
@@ -2317,22 +2357,6 @@
           "violates": "noFollowEndsInSilence",
           "tests": [
             "w4RetiredAfterAStopBeforeTheAnswerTest"
-          ]
-        },
-        {
-          "name": "lists-moved-topics-not-given",
-          "patch": "tests/models/follow-lists/faults/lists-moved-topics-not-given.patch",
-          "violates": "noFollowEndsInSilence",
-          "tests": [
-            "w11ChangeOfAccessBeforeTheAnswerTest"
-          ]
-        },
-        {
-          "name": "lists-no-mark-of-the-move",
-          "patch": "tests/models/follow-lists/faults/lists-no-mark-of-the-move.patch",
-          "violates": "droppedTopicsStayGone",
-          "tests": [
-            "aDropBeforeAChangeOfAccessTest"
           ]
         },
         {

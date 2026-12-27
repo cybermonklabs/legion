@@ -1,0 +1,12 @@
+# lists-old-context-not-read: at a change of access the library reads only the context that it goes to.
+--- a/tests/models/follow-lists/lists.qnt
++++ b/tests/models/follow-lists/lists.qnt
+@@ -114,7 +114,7 @@
+     val h = hosts.get(p)
+     val named = heads.get(h.names)
+     val up = heads.get(c).state == "registered"
+-    val given = named.follows.union(if (up) heads.get(c).follows else Set())
++    val given = (if (c == h.names) named.follows else Set()).union(if (up) heads.get(c).follows else Set())
+     val now = {
+       list: h.list.union(given).exclude(h.dropped),
+       dropped: if (up) h.dropped.intersect(heads.get(c).follows) else h.dropped,

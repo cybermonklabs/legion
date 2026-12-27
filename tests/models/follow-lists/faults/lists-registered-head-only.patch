@@ -1,13 +1,12 @@
 # lists-registered-head-only: the library joins only what a registered head holds.
 --- a/tests/models/follow-lists/lists.qnt
 +++ b/tests/models/follow-lists/lists.qnt
-@@ -104,7 +104,8 @@
-   /// What a flagged tail check gives: the follows of a head that is registered or retired, and over
-   /// a head that catch-up does not have, the topics of a move that the session activated.
-   def given(h: Host): Set[str] =
--    if (ctx.state == "registered" or ctx.state == "retired") ctx.follows
-+    if (ctx.state == "registered") ctx.follows
-+    else if (ctx.state == "retired") Set()
-     else if (ctx.state != "lost" and not(h.took) and (move.state == "latched" or move.state == "ended")) move.topics
-     else Set()
- 
+@@ -114,7 +114,7 @@
+     val h = hosts.get(p)
+     val named = heads.get(h.names)
+     val up = heads.get(c).state == "registered"
+-    val given = named.follows.union(if (up) heads.get(c).follows else Set())
++    val given = (if (named.state == "registered") named.follows else Set()).union(if (up) heads.get(c).follows else Set())
+     val now = {
+       list: h.list.union(given).exclude(h.dropped),
+       dropped: if (up) h.dropped.intersect(heads.get(c).follows) else h.dropped,

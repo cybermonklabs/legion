@@ -1,12 +1,12 @@
 # lists-start-joins-nothing: a start does not join what it reads.
 --- a/tests/models/follow-lists/lists.qnt
 +++ b/tests/models/follow-lists/lists.qnt
-@@ -114,7 +114,7 @@
-     val up = ctx.state == "registered"
-     all {
-       hosts' = hosts.setBy(p, h => {
--        list: h.list.union(given(h)).exclude(h.dropped),
-+        list: if (programs.get(p).runs) h.list.union(given(h)).exclude(h.dropped) else h.list,
-         dropped: if (up) h.dropped.intersect(ctx.follows) else h.dropped,
-         took: h.took or (move.state != "open" and ctx.state != "lost"),
-       }),
+@@ -116,7 +116,7 @@
+     val up = heads.get(c).state == "registered"
+     val given = named.follows.union(if (up) heads.get(c).follows else Set())
+     val now = {
+-      list: h.list.union(given).exclude(h.dropped),
++      list: if (programs.get(p).runs) h.list.union(given).exclude(h.dropped) else h.list,
+       dropped: if (up) h.dropped.intersect(heads.get(c).follows) else h.dropped,
+       took: if (move.state != "open" and (up or named.state == "registered" or named.state == "retired")) move.id else h.took,
+       names: if (up) c else h.names,

@@ -1,44 +1,52 @@
 # lists-typescript-today: TypeScript at a6c6d6e5: a start registers the list of the host over any head, joins nothing, and the host never hears what was accepted.
 --- a/tests/models/follow-lists/lists.qnt
 +++ b/tests/models/follow-lists/lists.qnt
-@@ -114,7 +114,7 @@
-     val up = ctx.state == "registered"
-     all {
-       hosts' = hosts.setBy(p, h => {
--        list: h.list.union(given(h)).exclude(h.dropped),
-+        list: h.list,
-         dropped: if (up) h.dropped.intersect(ctx.follows) else h.dropped,
-         took: h.took or (move.state != "open" and ctx.state != "lost"),
-       }),
-@@ -123,7 +123,12 @@
-       keepCatchup, keepChecks,
+@@ -116,7 +116,7 @@
+     val up = heads.get(c).state == "registered"
+     val given = named.follows.union(if (up) heads.get(c).follows else Set())
+     val now = {
+-      list: h.list.union(given).exclude(h.dropped),
++      list: h.list,
+       dropped: if (up) h.dropped.intersect(heads.get(c).follows) else h.dropped,
+       took: if (move.state != "open" and (up or named.state == "registered" or named.state == "retired")) move.id else h.took,
+       names: if (up) c else h.names,
+@@ -140,7 +140,12 @@
+       keepCatchup,
      }
    }
--  action start(p: str): bool = all { not(programs.get(p).runs), move.state != "back", readsHead(p) }
+-  action start(p: str): bool = all { not(programs.get(p).runs), move.state != "back", readsHeads(p, access) }
 +  action start(p: str): bool = all {
 +    not(programs.get(p).runs), move.state != "back",
-+    programs' = programs.set(p, { runs: true, up: false, has: Set(), current: true }),
-+    hosts' = hosts, left' = left,
++    programs' = programs.set(p, { runs: true, up: false, has: Set(), current: true, at: access }),
++    hosts' = hosts, left' = left, older' = older,
 +    keepCatchup, keepChecks,
 +  }
-   action read(p: str): bool = all { programs.get(p).runs, not(programs.get(p).current), readsHead(p) }
- 
-   /// The commit is the newest change, so no other program is current.
-@@ -145,14 +150,14 @@
-     val known = (if (ctx.state != "new") TOPICS else if (h.took) h.list else h.list.union(move.topics))
-       .exclude(h.dropped)
+   /// A running program reads again when something newer committed, in the context where it is, or
+   /// goes to the one that the access gives now.
+   action read(p: str, c: str): bool = {
+@@ -163,8 +168,8 @@
+     val again = open and h.took == move.id
+     val accepted = if (open) move.topics else h.list
+     val now = {
+-      list: if (again) h.list else h.list.union(accepted).exclude(h.dropped),
+-      dropped: if (again) accepted.exclude(h.list) else h.dropped.intersect(accepted),
++      list: h.list,
++      dropped: Set(),
+       took: move.id, names: c,
+     }
+     // The other program still brings what its list or the context that its record names holds. That
+@@ -173,12 +178,12 @@
+       ids.exclude(Set(p)).map(q => hosts.get(q).list.union(heads.get(hosts.get(q).names).follows)).flatten()
+     val gone = due.intersect(heads.get(last).follows).exclude(accepted.union(h.list).union(h.dropped).union(others))
      all {
 -      programs.get(p).runs, programs.get(p).current, not(programs.get(p).up),
-+      programs.get(p).runs, programs.get(p).current or ctx.state == "registered", not(programs.get(p).up),
-       ctx' = { state: "registered", follows: accepted },
-       move' = if (move.state == "open") { ...move, state: "latched" } else move,
-       if (stops) all { event, programs' = after(p, OFF), hosts' = hosts } else all {
++      programs.get(p).runs, programs.get(p).current or heads.get(c).state == "registered", not(programs.get(p).up),
+       heads' = heads.set(c, { state: "registered", follows: accepted }),
+       move' = if (open) { ...move, state: "latched" } else move,
+       if (stops) all { event, programs' = after(p, OFF, c), hosts' = hosts } else all {
          left' = left,
--        programs' = after(p, { runs: true, up: true, has: accepted, current: true }),
-+        programs' = after(p, { runs: true, up: true, has: h.list, current: true }),
-         hosts' = hosts.set(p, {
--          list: h.list.union(accepted).exclude(h.dropped), dropped: h.dropped.intersect(accepted), took: true
-+          list: h.list, dropped: Set(), took: true
-         }),
+-        programs' = after(p, { runs: true, up: true, has: accepted, current: true, at: c }, c),
++        programs' = after(p, { runs: true, up: true, has: h.list, current: true, at: c }, c),
+         hosts' = hosts.set(p, now),
        },
-       silent' = (silent or (not(told) and not(followed.intersect(due).intersect(known).subseteq(accepted)))),
+       last' = if (c == access) c else last,

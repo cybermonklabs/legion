@@ -1,0 +1,12 @@
+# lists-mark-without-id: the mark says that the host took a move in, and not which one, so the topics of a second move end.
+--- a/tests/models/follow-lists/lists.qnt
++++ b/tests/models/follow-lists/lists.qnt
+@@ -160,7 +160,7 @@
+     val h = hosts.get(p)
+     val c = programs.get(p).at
+     val open = move.state == "open"
+-    val again = open and h.took == move.id
++    val again = open and h.took > 0
+     val accepted = if (open) move.topics else h.list
+     val now = {
+       list: if (again) h.list else h.list.union(accepted).exclude(h.dropped),
