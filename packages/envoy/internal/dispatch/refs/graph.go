@@ -1762,7 +1762,7 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 	}
 	storedJoin, storedColumns, visible := visibleStoredKind("block", address, "$2")
 	admitted := visible
-	if reader != nil || scope.placement {
+	if reader != nil {
 		admitted = documentBlockReadable("d", "$2", viewer)
 	}
 	documentAccess := documentReadable("a", "$2", viewer)
