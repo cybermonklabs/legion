@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { hostGate } from "@legion/test-fixtures/host-tools";
+import { hostGate } from "@legion/test-fixtures/host-gate";
 import { createRunJobSteps, postgresFixture, stepPrograms } from "./daemon-go-job-steps-fixture";
 
 const stepGate = hostGate({ programs: stepPrograms });

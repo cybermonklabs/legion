@@ -399,7 +399,7 @@ func presenceRowWindow(t *testing.T) {
 		t.Fatalf("the last answer comes %s after the registration began, past the %s its client waits", last.Sub(bounds.Now()), contracts.ListenerCallTimeout)
 	}
 	p.a.deps.consumers.beforeAnswer = func() { bounds.Set(budgetEnds) }
-	p.a.known.SetRegistrationWriteFault(func(context.Context, string) error {
+	p.a.known.SetRegistrationWriteFault(func(context.Context, string, []byte) error {
 		bounds.Set(recorded)
 		return nil
 	})
