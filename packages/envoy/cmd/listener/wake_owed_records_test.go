@@ -8,6 +8,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -243,6 +244,165 @@ func TestAnOwedWakeChecksItsDeadlineAfterTheRegistryLookup(t *testing.T) {
 			}
 			if left := owedWakesOf(t, h, report); left != 0 {
 				t.Fatalf("after settlement, %d records remain", left)
+			}
+		})
+	}
+}
+
+func TestAnOwedWakeCopyAcknowledgedAfterTheDeadlineIsCountedLost(t *testing.T) {
+	t.Parallel()
+	for _, lane := range []string{"public", "private"} {
+		for _, offset := range []time.Duration{-400 * time.Millisecond, 400 * time.Millisecond} {
+			t.Run(lane+"/"+offset.String(), func(t *testing.T) {
+				t.Parallel()
+				rig := newWakeCopiesRig(t)
+				h := rig.deps.handoff
+				held := wakeRowProjectSubject
+				if lane == "private" {
+					routePrivateWakes(t, h, "ACME")
+					held = owedPrivateLane
+				}
+				_, lost := watchOwedWakes(t, h)
+				const target = "ses_owed_copy_deadline"
+				rig.agentOf(t, target, wakeRowProject)
+				ctx := testwait.Context(t)
+				proxy := testnats.StartProxy(t, rig.url)
+				// The client's own clocks wait until the test gives up, so only the wake's deadline can
+				// end a publish still held at it.
+				through, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1),
+					bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { through.Conn.Close() })
+				direct := h.client
+				h.client = through
+				clk := handoffClock(t, h)
+				deadline := clk.Now().Add(h.bound())
+				report := wakeReport{Kind: wakeKindAgent, Session: target, At: time.Now().UnixMilli()}
+				if err := h.owe(ctx, owedWake{Key: agentWakeID(target, messageKeyOf("copy-deadline")), Report: report}); err != nil {
+					t.Fatal(err)
+				}
+				// On the public lane the shared copy goes first, so the held publish is the second copy's.
+				hold := proxy.Withhold(held, "")
+				defer hold.Release()
+				clk.Set(deadline.Add(-time.Second))
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					h.settleLanded(ctx, target)
+				}()
+				testwait.Receive(t, "the publish of the copy on "+held+" to reach the hold", hold.Held())
+				clk.Set(deadline.Add(offset))
+				// Past the deadline the settlement must not wait for the held publish's acknowledgement.
+				if offset < 0 {
+					hold.Release()
+				}
+				testwait.Receive(t, "the settlement", done)
+				hold.Release()
+				// The broker stores the released publish whether or not the listener still waits for its acknowledgement.
+				copies := testwait.Until(t, "the released copy on "+held, func() (map[string][]wakeCopy, bool) {
+					copies := storedWakeCopies(t, direct, wakeKindAgent, target)
+					return copies, len(copies[held]) == 1
+				})
+				want := map[string]int{held: 1}
+				if lane == "public" {
+					want[bus.LegionWakeTopic] = 1
+				}
+				for subject, n := range want {
+					if len(copies[subject]) != n {
+						t.Errorf("%s holds %d copies, want %d: %v", subject, len(copies[subject]), n, copies)
+					}
+				}
+				if len(copies) != len(want) {
+					t.Errorf("copies on %d subjects, want %d: %v", len(copies), len(want), copies)
+				}
+				var wantLost int64
+				if offset > 0 {
+					wantLost = 1
+				}
+				if got := lost(wakeLostExpiredUnstored); got != wantLost {
+					t.Errorf("a copy acknowledged %s from the deadline counted %d lost_expired_unstored, want %d", offset, got, wantLost)
+				}
+				if left := owedWakesOf(t, h, report); left != 0 {
+					t.Errorf("after settlement, %d records remain", left)
+				}
+			})
+		}
+	}
+}
+
+func TestAPublisherReplaysNoOwedWakeTheDuplicateWindowNoLongerCovers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		window, age time.Duration
+	}{
+		{name: "window_covers"},
+		{name: "window_shrunk", window: time.Second},
+		// The window still holds the stored copy and covers the stream's new age, so only its
+		// comparison with an owed wake's life refuses the replay.
+		{name: "age_and_window_shrunk", window: 2 * time.Hour, age: 2 * time.Hour},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeCopiesRig(t)
+			h := rig.deps.handoff
+			routePrivateWakes(t, h, "ACME")
+			_, lost := watchOwedWakes(t, h)
+			const target = "ses_owed_window_replay"
+			rig.agentOf(t, target, wakeRowProject)
+			ctx := testwait.Context(t)
+			report := wakeReport{Kind: wakeKindAgent, Session: target, At: time.Now().UnixMilli()}
+			if err := h.owe(ctx, owedWake{Key: agentWakeID(target, messageKeyOf("window-replay")), Report: report}); err != nil {
+				t.Fatal(err)
+			}
+			// A publisher that stored the copy and stopped before it deleted the record.
+			key := owedWakeKey(report)
+			value, revision, err := h.owedStore.Get(ctx, key)
+			if err != nil || revision == 0 {
+				t.Fatalf("read the owed record: revision %d, error %v", revision, err)
+			}
+			item, built := h.readOwedRecord(key, value, revision).wake.envelope(h)
+			if !built {
+				t.Fatal("build the owed wake's envelope")
+			}
+			var stored []string
+			if _, err := storeWakeCopies(ctx, clock.Real(), h.client, &item, h.wakeStore().route(projectWake(wakeRowProject)), &stored, time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			published := time.Now()
+			if row.window > 0 {
+				js := rig.harness.client.JS()
+				info, err := js.StreamInfo(bus.Stream, natsgo.Context(ctx))
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg := info.Config
+				cfg.Duplicates = row.window
+				if row.age > 0 {
+					cfg.MaxAge = row.age
+				}
+				if _, err := js.UpdateStream(&cfg, natsgo.Context(ctx)); err != nil {
+					t.Fatal(err)
+				}
+				if row.age == 0 {
+					testwait.Eventually(t, "the stored copy to pass the shrunk duplicate window", func() bool { return time.Since(published) > 2*row.window })
+				}
+			}
+			settleLandedSession(t, h, target)
+			if copies := storedWakeCopies(t, h.client, wakeKindAgent, target); len(copies) != 1 || len(copies[owedPrivateLane]) != 1 {
+				t.Errorf("the stream holds %v, want the first publisher's copy alone", copies)
+			}
+			wantLeft := 0
+			if row.window > 0 {
+				wantLeft = 1
+			}
+			if left := owedWakesOf(t, h, report); left != wantLeft {
+				t.Errorf("%d records remain, want %d", left, wantLeft)
+			}
+			if got := lost(wakeLostExpiredUnstored) + lost(wakeLostExpiredUnresolved); got != 0 {
+				t.Errorf("counted %d lost wakes, want none", got)
 			}
 		})
 	}

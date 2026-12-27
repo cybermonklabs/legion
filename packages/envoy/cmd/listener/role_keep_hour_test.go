@@ -2189,7 +2189,7 @@ func (r *hourRig) keepWakes(role string) []string {
 
 func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 	t.Parallel()
-	t.Run("f a kept copy wakes its role once in each interval of its first forty minutes until it is taken or ends", func(t *testing.T) {
+	t.Run("f a kept copy wakes its role once in each interval until it is taken or its keep ends", func(t *testing.T) {
 		t.Parallel()
 		rig := newHourRig(t)
 		const (
@@ -2232,7 +2232,7 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 			at := rig.now()
 			rig.sweep()
 			for _, role := range []string{routed, laned, taken} {
-				if !waiting[role] || at.Sub(stored[role].stored) > 40*time.Minute {
+				if !waiting[role] || at.After(stored[role].stored.Add(listenerRoleKeepWindow)) {
 					continue
 				}
 				key := wakeKey(role, at)
@@ -2269,8 +2269,8 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 			}
 		}
 
-		if len(expected[routed]) != 8 || len(expected[taken]) != 3 {
-			t.Fatalf("the steps woke role %s %d times and role %s %d times, want once in each of the eight steps of the copy's first forty minutes and in the three before the copy was taken",
+		if len(expected[routed]) != 12 || len(expected[taken]) != 3 {
+			t.Fatalf("the steps woke role %s %d times and role %s %d times, want once in each of the twelve steps inside the copy's keep and in the three before the copy was taken",
 				routed, len(expected[routed]), taken, len(expected[taken]))
 		}
 		for _, role := range []string{routed, laned, taken} {

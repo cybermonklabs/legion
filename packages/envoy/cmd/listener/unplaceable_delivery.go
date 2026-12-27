@@ -169,7 +169,8 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	}
 	if message.canRetryWake() {
 		cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream)
-		sendAgentMessageBack(cfg, message, item, sessionID)
+		cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
+		retryUnstoredWake(cfg, message, item, sessionID, cfg.agentWait())
 		return
 	}
 	wakes.unrecorded(wakeKindAgent)

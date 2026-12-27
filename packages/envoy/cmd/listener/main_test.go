@@ -3234,6 +3234,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
 		keepPublish:           client.PublishStoredAckKeptFor,
 		deferredUnplaceable:   newUnplaceableDeferrals(0),
+		wakeHolds:             newWakeHolds(t.Context()),
 		roleKeepDrains:        newRoleKeepGuards(),
 		followedWakes:         &followedWakeMemo{},
 		now:                   time.Now,

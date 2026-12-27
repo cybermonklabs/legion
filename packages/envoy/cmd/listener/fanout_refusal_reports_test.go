@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -322,4 +323,79 @@ func TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublished
 	rig.relays.setOwned(true)
 	requireFrames(t, standIn.receive(t, 1), item)
 	rig.noneThroughMarker(t, standIn, other)
+}
+
+func TestTheFanoutRefusesALiveFollowerWhoseFollowedWakeWasNotStored(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
+	client, err := bus.ConnectOwningStream([]string{asListenerUser(t, uri)}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the listener's user: %v", err)
+	}
+	t.Cleanup(client.Close)
+	harness := newListenerDeliveryHarnessOn(t, client)
+	lifetime, stop := context.WithCancel(t.Context())
+	t.Cleanup(stop)
+	harness.config.wakeHolds = newWakeHolds(lifetime)
+	run := id.New()
+	topic := "notifications.team.unstored-wake-" + run
+	live := "ses_fanout_live_" + run
+	putWakeFollower(t, harness, "ses_fanout_stopped_"+run, topic, true)
+	if _, err := harness.registry.Upsert(store.Interest{SessionID: live, MachineID: harness.config.machineID}, []string{topic}); err != nil {
+		t.Fatalf("register %s's interest: %v", live, err)
+	}
+	if err := harness.sessions.Put(live, session.SessionEntry{SelfSubscribed: true, MachineID: harness.config.machineID}); err != nil {
+		t.Fatalf("register %s's entry: %v", live, err)
+	}
+	testwait.Eventually(t, "the seeded entry of "+live+" to be readable", func() bool {
+		_, err := harness.sessions.Get(live)
+		return err == nil
+	})
+	handler := durableTestHandler(t, wireTestRoleForwarder(t, harness.config))
+	item := listenerTestEnvelope(topic, "unstored-wake-"+run)
+	item.Payload = `{"delivery":{"mode":"btw"}}`
+	seen := make(chan *natsgo.MsgMetadata, 2)
+	delivery := startEnvelopeDeliveryThrough(t, harness, func(msg *natsgo.Msg) {
+		meta, err := msg.Metadata()
+		if err != nil {
+			t.Errorf("read the delivery's metadata: %v", err)
+			return
+		}
+		if meta.NumDelivered < consumerMaxDeliver {
+			if err := msg.Nak(); err != nil {
+				t.Errorf("send back delivery %d: %v", meta.NumDelivered, err)
+			}
+			return
+		}
+		handler(msg)
+		seen <- meta
+	}, live, item)
+	last := testwait.Receive(t, "the handler to take the stream's last delivery", seen)
+	if last.NumDelivered != consumerMaxDeliver {
+		t.Fatalf("the handler took delivery %d, want the stream's last delivery, %d", last.NumDelivered, consumerMaxDeliver)
+	}
+	if got := storedWakeCount(t, client); got != 0 {
+		t.Fatalf("the stream holds %d wake reports under the denied grant, want none: the follower's refusal must not rest on a stored wake", got)
+	}
+	message, err := delivery.exceptions.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read %s's exception on %s's lane: %v", live, topic, err)
+	}
+	var exception contracts.Envelope
+	if err := json.Unmarshal(message.Data, &exception); err != nil {
+		t.Fatalf("decode the exception on %s: %v", message.Subject, err)
+	}
+	requireFanoutException(t, []contracts.Envelope{exception}, item, live)
+	if logs := harness.logs.String(); !strings.Contains(logs, "listener subscriber does not advertise delivery mode") {
+		t.Fatalf("the fan-out never refused %s:\n%s", live, logs)
+	}
+	if !harness.config.attemptCache.Seen(bus.MsgIDKey(item), live) {
+		t.Fatal("the fan-out published the exception of " + live + " and recorded no attempt for it: every later attempt at the held message raises another")
+	}
+	stop()
+	testwait.Until(t, "the stopping listener's last attempt at the held message", func() (string, bool) {
+		lines := harness.logs.Lines("listener attempt-dedupe skip")
+		return lines, strings.Contains(lines, live)
+	})
+	requireNoException(t, delivery)
 }

@@ -555,7 +555,7 @@ a daemon's dead letter and receipt each carry the key the daemon gave the messag
 the stream may hold is never answered `504`: it is answered `200`, or `503` with code
 `maybe_stored`. A publish that repeats a dedupe key while its first copy is still kept stores
 nothing new, and is answered with that first copy.
-While a kept message has at least 20 minutes of its hour left and no live session holds the
+While a kept message's hour has not ended and no live session holds the
 role, the listener raises the role's wake report again every five minutes, so a released Legion
 role comes back to take it. A sender that keeps its own queue can send `keep: false`.
 With no live holder and no successful handoff, the listener then returns `404` with reason
@@ -1098,8 +1098,10 @@ An entry that is missing or unreadable does not prove that the session is not a 
 The only store for an owed wake is `envoy_owed_wakes`, which keeps the obligation across a listener restart.
 A listener that publishes project wakes refuses startup if its NATS user cannot open that bucket or the notification stream's duplicate window does not cover its positive maximum age.
 The listener acknowledges a source delivery only after storing every copy of a final route or writing the owed record.
-If neither succeeds, the source retries where possible.
-It leaves an exhausted durable delivery unacknowledged so JetStream reports the delivery limit.
+If neither succeeds, the source is sent back while more than five of its 20 deliveries are left.
+Over the last five, the listener holds the message and tries the wake again, so a lasting fault spends one delivery for each listener stop.
+The listener logs `listener holds a message whose wake is neither stored nor owed` for each held delivery.
+A stop on the last delivery, or the source reaching the stream's maximum age, ends the hold: the listener counts the wake lost and leaves the delivery unacknowledged, and at the last delivery JetStream reports the delivery limit.
 
 When a registry entry lands or the shared retry time arrives, the listener resolves the project again and checks the deadline before publishing each missing copy.
 One record per target, kind and topic keeps the newest wake and expires at the notification stream's maximum age measured from the earliest time a wake in the record was owed.
