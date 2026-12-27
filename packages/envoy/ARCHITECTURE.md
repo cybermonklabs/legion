@@ -42,6 +42,12 @@ The three share one module, which pins their dependency versions, and one image;
   A saved answer can quote an uncited model input, so the run must still exist and every input, citation and source post must remain readable under both the acting credential's author rule and project or conversation access before any saved frame is returned.
   The stream resolves access again before each replay batch; the graph selects source access and frame payload in one statement snapshot using the acting credential and the request's resolved viewer.
 
+- A risk, a lens or a finding placed on a block takes its parent, parent version and issue key only from rows its reader may read, in the page as in the whole read.
+  Several readable documents can hold a placed block's old address, and every read names the same one, though the table states no order.
+  A block looked up alone takes a document that moved away before the one at the address, the oldest block row first.
+  A block looked up with others takes the document at the address, or else the oldest moved document that a looked-up address reaches.
+  Rows of one age go by document id.
+
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
