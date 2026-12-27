@@ -25,6 +25,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -228,6 +229,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		"DISPATCH_SERVER_URL":                       revokeOrigin,
 		"DISPATCH_AGENT_SECRETS_URL":                rig.URL,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": accountToken,
+		"DISPATCH_TEST_BROKER_TOKEN_GIVE_UP":        clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
 	}
 	if check := os.Getenv("DISPATCH_REVOKE_TEST_CHECK"); check != "" {
 		t.Logf("DISPATCH_REVOKE_TEST_CHECK=%s: both processes check their sockets every %s (DISPATCH_TEST_CREDENTIAL_CHECK), so the rows' sockets outlive 10 seconds", check, check)

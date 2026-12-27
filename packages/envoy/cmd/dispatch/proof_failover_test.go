@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -420,6 +421,7 @@ func TestAProofSpentBeforeAFailoverIsRefusedAfterIt(t *testing.T) {
 	primary, standby := startFailoverPair(t)
 	rig := startFailoverBroker(t)
 	options := failoverDispatchOptions(t, rig)
+	options.Env["DISPATCH_TEST_BROKER_TOKEN_GIVE_UP"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	before := startDispatchProcessWith(t, primary.url(), options)
 	before.waitHealthy(t)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

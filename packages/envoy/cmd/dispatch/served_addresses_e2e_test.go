@@ -31,6 +31,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -107,11 +108,12 @@ type e2eRig struct {
 	atServed, atCanonical e2eClient
 	agent                 *ciphertokentest.Caller
 	dispatchBin           string
+	brokerTokenGiveUp     string
 }
 
 func newE2ERig(t *testing.T) *e2eRig {
 	t.Helper()
-	rig := &e2eRig{broker: ciphertokentest.NewStubBroker(t), accountToken: writeFile(t, "account-token", e2eAccountToken), agent: ciphertokentest.NewCaller(t)}
+	rig := &e2eRig{broker: ciphertokentest.NewStubBroker(t), accountToken: writeFile(t, "account-token", e2eAccountToken), agent: ciphertokentest.NewCaller(t), brokerTokenGiveUp: clock.DeadlineAt(testwait.GiveUpAt(t)).String()}
 	rig.pool, rig.caPEM, rig.serving = e2eCertificates(t)
 	rig.holds("served-agents", e2eBrokerToken, rig.agent)
 	rig.atServed = e2eClient{id: "dispatch-at-b", secret: e2eRandom(t), callback: e2eServed + "/auth/callback"}
@@ -193,6 +195,7 @@ func (r *e2eRig) settings(client e2eClient) map[string]string {
 		"DISPATCH_SIGNIN_GROUP":                     e2eGroup,
 		"DISPATCH_AGENT_SECRETS_URL":                r.broker.Server.URL,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": r.accountToken,
+		"DISPATCH_TEST_BROKER_TOKEN_GIVE_UP":        r.brokerTokenGiveUp,
 	}
 }
 

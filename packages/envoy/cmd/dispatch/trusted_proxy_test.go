@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const brokerOrigin = "http://dispatch.test"
@@ -131,6 +133,7 @@ func trustedProxyRouter(t *testing.T, env map[string]string) *trustedProxyRig {
 	boot := resolveWith(t, env)
 	boot.AgentSecretsURL = rig.broker.Server.URL
 	boot.AgentSecretsTokenFile = writeFile(t, "account-token", "dispatch-account-token\n")
+	boot.BrokerTokenGiveUp = clock.DeadlineAt(testwait.GiveUpAt(t))
 	database := storetest.Open(t)
 	verifier, err := brokerTokenVerifier(boot, database, brokerOrigin)
 	if err != nil {
