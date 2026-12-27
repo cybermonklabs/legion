@@ -165,6 +165,33 @@ fn send_list(call: &str, to: &str) {
     }
 }
 
+/// Asks for something that this process was born with, by one call.
+fn born_with(call: &str) -> i64 {
+    let mut out = [0u64; 32];
+    let low = [0u64; 2];
+    // Nothing that such a call sets here is more than the process has.
+    let attributes = [48u32, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0];
+    unsafe {
+        match call {
+            "getrlimit" => syscall(SYS_getrlimit, RLIMIT_NPROC, out.as_mut_ptr()),
+            "prlimit64" => syscall(SYS_prlimit64, 0, RLIMIT_NPROC, 0, out.as_mut_ptr()),
+            "setrlimit" => syscall(SYS_setrlimit, RLIMIT_NPROC, low.as_ptr()),
+            "getpriority" => syscall(SYS_getpriority, PRIO_PROCESS, 0),
+            "setpriority" => syscall(SYS_setpriority, PRIO_PROCESS, 0, 5),
+            "ioprio_get" => syscall(SYS_ioprio_get, 1, 0),
+            "ioprio_set" => syscall(SYS_ioprio_set, 1, 0, 3 << 13),
+            "sched_getscheduler" => syscall(SYS_sched_getscheduler, 0),
+            "sched_getparam" => syscall(SYS_sched_getparam, 0, out.as_mut_ptr()),
+            "sched_getattr" => syscall(SYS_sched_getattr, 0, out.as_mut_ptr(), 56, 0),
+            "sched_rr_get_interval" => syscall(SYS_sched_rr_get_interval, 0, out.as_mut_ptr()),
+            "sched_setscheduler" => syscall(SYS_sched_setscheduler, 0, SCHED_BATCH, low.as_ptr()),
+            "sched_setparam" => syscall(SYS_sched_setparam, 0, low.as_ptr()),
+            "sched_setattr" => syscall(SYS_sched_setattr, 0, attributes.as_ptr(), 0),
+            other => panic!("odd: no call named {other}"),
+        }
+    }
+}
+
 /// Asks something about a process.
 fn probe(what: &str, pid: i32) -> i64 {
     let mut out = [0u64; 32];
@@ -198,6 +225,7 @@ fn main() {
     let own = std::env::current_exe().unwrap();
     match s(0) {
         "read" => show(s(1)),
+        "born-with" => println!("{}", born_with(s(1))),
         "look" => println!("{:?}", std::fs::metadata(s(1)).map(|m| (m.len(), m.permissions()))),
         "look-ff" => {
             let p = [s(1).as_bytes(), b"/\xff"].concat();

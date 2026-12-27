@@ -5,7 +5,7 @@ use crate::world::{Call, World};
 use crate::{child, mem};
 use libc::*;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -18,9 +18,9 @@ const SYNC_WAKE_UP: c_ulong = 1;
 const CONTINUE: u32 = 1;
 /// How long a process of the work may still take to end once the first one ended.
 const LINGER: Duration = Duration::from_millis(500);
-/// How long another thread of the recorder may need to say which call it took. After that the call is lost. A busy machine can
-/// keep a thread waiting for some time, and each Python process can lose calls, so this is long. Only a lost call pays it.
-const PATIENCE: Duration = Duration::from_millis(100);
+/// How long the state of another thread may stay unclear before a call counts as lost. Nothing is known to reach it: a thread
+/// that got a call says so with its next instruction, however long the machine keeps it from its processor.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -73,16 +73,38 @@ impl Numbers {
     }
 }
 
+/// A thread that serves the stops, as the others see it.
+#[derive(Default)]
+struct Server {
+    tid: AtomicI32,
+    /// Whether it asks the kernel for a call and has not said yet that it got one.
+    asks: AtomicBool,
+    /// The last call that it got.
+    has: AtomicU64,
+}
+
+impl Server {
+    /// Whether it can have a call of which it has not said anything. The numbers have to be locked, so that it can say nothing
+    /// meanwhile. The kernel gives it a call only after its sleep, and it says so before it can sleep again.
+    fn can_have(&self, id: u64) -> bool {
+        if !self.asks.load(SeqCst) {
+            return self.has.load(SeqCst) == id;
+        }
+        let sleeps = mem::sleeps(self.tid.load(SeqCst));
+        !(sleeps && self.asks.load(SeqCst))
+    }
+}
+
 /// Holds a call until it is known of each call before it that a thread has it, or that it is lost. So the mark that ends a unit
 /// never overtakes the news that the unit lost a call.
-fn settle(all: &Mutex<Numbers>, id: u64, world: &World) {
+fn settle(all: &Mutex<Numbers>, id: u64, world: &World, servers: &[Server]) {
     let mut numbers = all.lock().unwrap();
     numbers.comes(id);
     while let Some((other, since)) = numbers.missing.first_key_value().map(|(other, since)| (*other, *since))
         && other < id
     {
         let matters = world.can_lose();
-        if matters && since.elapsed() < PATIENCE {
+        if matters && since.elapsed() < PATIENCE && servers.iter().any(|one| one.can_have(other)) {
             drop(numbers);
             std::thread::sleep(Duration::from_micros(50));
             numbers = all.lock().unwrap();
@@ -128,29 +150,39 @@ pub fn watch(listener: i32, world: &Arc<World>, threads: usize, hand_over: bool)
     }
     let done = Arc::new(AtomicBool::new(false));
     let numbers = Arc::new(Mutex::new(Numbers::default()));
-    let one = |_| {
-        let (world, done, numbers) = (world.clone(), done.clone(), numbers.clone());
+    let servers: Arc<[Server]> = (0..threads.max(1)).map(|_| Server::default()).collect();
+    let one = |which: usize| {
+        let (world, done, numbers, servers) = (world.clone(), done.clone(), numbers.clone(), servers.clone());
         let (say, said) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
-            let _ = say.send(unsafe { gettid() });
-            serve(listener, &world, &numbers, &done);
+            let tid = unsafe { gettid() };
+            servers[which].tid.store(tid, SeqCst);
+            let _ = say.send(tid);
+            serve(listener, &world, &numbers, &servers, which, &done);
         });
         (said.recv().unwrap_or(0), thread)
     };
-    Watching { listener, threads: (0..threads.max(1)).map(one).collect(), done }
+    Watching { listener, threads: (0..servers.len()).map(one).collect(), done }
 }
 
-fn serve(listener: i32, world: &World, numbers: &Mutex<Numbers>, done: &AtomicBool) {
+fn serve(listener: i32, world: &World, numbers: &Mutex<Numbers>, servers: &[Server], which: usize, done: &AtomicBool) {
+    let me = &servers[which];
     while !done.load(Relaxed) {
         let mut call: Notif = unsafe { std::mem::zeroed() };
-        if unsafe { ioctl(listener, RECV as _, &raw mut call) } != 0 {
+        me.asks.store(true, SeqCst);
+        let got = unsafe { ioctl(listener, RECV as _, &raw mut call) } == 0;
+        if got {
+            me.has.store(call.id, SeqCst);
+        }
+        me.asks.store(false, SeqCst);
+        if !got {
             // EINTR: the end, or nothing. ENOENT: a signal ended the call, which its number tells, or nobody is left.
             if std::io::Error::last_os_error().raw_os_error() == Some(ENOENT) && is_over(listener) {
                 return;
             }
             continue;
         }
-        settle(numbers, call.id, world);
+        settle(numbers, call.id, world, servers);
         world.take(&Call { tid: call.pid.cast_signed(), nr: call.nr, arch: call.arch, args: call.args });
         let answer = Answer { id: call.id, val: 0, error: 0, flags: CONTINUE };
         // ENOENT here: the caller died in the meantime, so its call never ran.
@@ -203,5 +235,40 @@ mod tests {
             numbers.comes(id);
         }
         assert_eq!(numbers.missing.keys().copied().collect::<Vec<_>>(), [73]);
+    }
+
+    #[test]
+    fn only_a_thread_that_sleeps_in_its_question_or_has_said_what_it_got_can_have_no_other_call() {
+        let (server, end) = (Arc::new(Server::default()), Arc::new(AtomicU64::new(0)));
+        let thread = std::thread::spawn({
+            let (server, end) = (server.clone(), end.clone());
+            move || {
+                server.tid.store(unsafe { gettid() }, SeqCst);
+                // It is at work, as one that has just got a call and did not say so.
+                while end.load(SeqCst) == 0 {
+                    std::hint::spin_loop();
+                }
+                // It sleeps, as one that waits for a call.
+                while end.load(SeqCst) == 1 {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
+        });
+        while server.tid.load(SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        server.asks.store(true, SeqCst);
+        assert!((0..100).all(|_| server.can_have(7)), "a thread at work");
+        end.store(1, SeqCst);
+        let by = Instant::now() + Duration::from_secs(10);
+        while server.can_have(7) {
+            assert!(Instant::now() < by, "it sleeps, and still can have it");
+            std::thread::yield_now();
+        }
+        server.asks.store(false, SeqCst);
+        server.has.store(7, SeqCst);
+        assert!(server.can_have(7) && !server.can_have(6), "one that says what it got");
+        end.store(2, SeqCst);
+        thread.join().unwrap();
     }
 }

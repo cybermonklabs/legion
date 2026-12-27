@@ -168,15 +168,42 @@ pub fn cases() -> Vec<Case> {
     let mut unnamed = sh("output to a file that no name leads to", "echo out; echo err >&2", Want::Same);
     unnamed.input = Input::Unnamed;
     all.push(unnamed);
-    for fact in ["hostname", "identity", "limits", "terminal"] {
+    for fact in ["hostname", "identity", "terminal"] {
         let what: &'static str = match fact {
             "hostname" => r#"{"host":"hostname"}"#,
             "identity" => "capabilities ",
-            "limits" => "nice ",
             _ => r#"{"host":"terminal"}"#,
         };
         all.push(has(odd("a fact of the machine or of the process, whole", &["uname"], Want::Same), what));
     }
+    // What the process was born with, where the work asks for it or tries to change it.
+    let limit = r#"{"host":"limit nproc"}"#;
+    for call in ["getrlimit", "prlimit64", "setrlimit"] {
+        all.push(has(odd("a limit by one call", &["born-with", call], Want::Same), limit));
+    }
+    all.push(has(sh("all limits as a text", "cat /proc/self/limits", Want::Same), r#"{"host":"limit locks"}"#));
+    all.push(has(
+        sh("one limit in the state of a process", "wc -l /proc/self/status", Want::Same),
+        r#"{"host":"limit sigpending"}"#,
+    ));
+    let calls = [
+        "getpriority",
+        "setpriority",
+        "ioprio_get",
+        "ioprio_set",
+        "sched_getscheduler",
+        "sched_getparam",
+        "sched_getattr",
+        "sched_rr_get_interval",
+        "sched_setscheduler",
+        "sched_setparam",
+        "sched_setattr",
+    ];
+    for call in calls {
+        let of = odd("the priority by one call", &["born-with", call], Want::Same);
+        all.push(has(of, r#"{"host":"priority"}"#));
+    }
+    all.push(has(sh("the priority as a text", "wc -l /proc/self/stat", Want::Same), r#"{"host":"priority"}"#));
     all
 }
 

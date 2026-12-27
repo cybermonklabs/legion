@@ -42,15 +42,12 @@ const HARMLESS: &[c_long] = &[
     SYS_sigaltstack, SYS_pause, SYS_restart_syscall, SYS_futex, SYS_futex_waitv, SYS_set_robust_list,
     SYS_get_robust_list, SYS_set_tid_address, SYS_rseq, SYS_getpid, SYS_getppid, SYS_gettid,
     SYS_getpgrp, SYS_setpgid, SYS_setsid, SYS_arch_prctl, SYS_personality,
-    // the identity and the limits the process was given (the record holds them from its start)
+    // the identity the process was given (the record holds it from its start)
     SYS_getuid, SYS_geteuid, SYS_getgid, SYS_getegid, SYS_getresuid, SYS_getresgid, SYS_getgroups,
     SYS_setuid, SYS_setgid, SYS_setreuid, SYS_setregid, SYS_setresuid, SYS_setresgid, SYS_setgroups,
-    SYS_setfsuid, SYS_setfsgid, SYS_capset, SYS_getrlimit, SYS_setrlimit,
-    SYS_getrusage, SYS_setpriority, SYS_umask, SYS_ioprio_set,
+    SYS_setfsuid, SYS_setfsgid, SYS_capset, SYS_getrusage, SYS_umask,
     // scheduling
-    SYS_sched_yield, SYS_sched_setaffinity, SYS_sched_setparam,
-    SYS_sched_setscheduler, SYS_sched_get_priority_max, SYS_sched_get_priority_min,
-    SYS_sched_setattr, SYS_getcpu,
+    SYS_sched_yield, SYS_sched_setaffinity, SYS_sched_get_priority_max, SYS_sched_get_priority_min, SYS_getcpu,
     // what a process takes from itself: the right to open files
     SYS_landlock_create_ruleset, SYS_landlock_add_rule, SYS_landlock_restrict_self,
     // how much space is free, through a descriptor: every program that walks a tree asks so for the kind of file system
@@ -84,18 +81,8 @@ const JGT: u16 = 0x25;
 const JSET: u16 = 0x45;
 const RET: u16 = 0x06;
 
-/// Calls that ask about a process, by the place of its number among the arguments. There 0 is the caller itself.
-const OF_A_PROCESS: &[(c_long, u32)] = &[
-    (SYS_getpgid, 0),
-    (SYS_getsid, 0),
-    (SYS_sched_getparam, 0),
-    (SYS_sched_getscheduler, 0),
-    (SYS_sched_getattr, 0),
-    (SYS_sched_rr_get_interval, 0),
-    (SYS_prlimit64, 0),
-    (SYS_getpriority, 1),
-    (SYS_ioprio_get, 1),
-];
+/// Calls whose first argument is the number of the process that they ask about. There 0 is the caller itself.
+const OF_A_PROCESS: &[c_long] = &[SYS_getpgid, SYS_getsid, SYS_prlimit64];
 
 pub struct Filter(Vec<Insn>);
 
@@ -149,8 +136,17 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
             no,
         ],
     );
-    for (call, at) in OF_A_PROCESS {
-        block(&mut p, *call, &[i(LD, 0, 0, 16 + 8 * at), i(JEQ, 0, 1, 0), go, no]);
+    // A limit that is in the record only where the work asks for it.
+    let asked: Vec<u32> = (0u32..).zip(crate::answer::LIMITS).filter(|(_, (_, all))| !all).map(|(at, _)| at).collect();
+    let limits = asked.iter().enumerate().map(|(at, limit)| i(JEQ, (asked.len() - at) as u8, 0, *limit));
+    let limits: Vec<Insn> = limits.chain([go, no]).collect();
+    for call in [SYS_getrlimit, SYS_setrlimit] {
+        block(&mut p, call, &[&[i(LD, 0, 0, 16)], &limits[..]].concat());
+    }
+    for call in OF_A_PROCESS {
+        let of_itself = if *call == SYS_prlimit64 { [&[i(LD, 0, 0, 24)], &limits[..]].concat() } else { vec![go, no] };
+        let to_no = of_itself.len() as u8 - 1;
+        block(&mut p, *call, &[&[i(LD, 0, 0, 16), i(JEQ, 0, to_no, 0)], &of_itself[..]].concat());
     }
     // Go sends this signal to its own threads all the time.
     for (call, at) in [(SYS_tkill, 1), (SYS_tgkill, 2)] {
@@ -261,12 +257,19 @@ mod tests {
         }
         assert_eq!(answer(SYS_io_uring_setup, 0), RET_ERRNO | ENOSYS as u32);
         // About itself, and about another process.
-        for (call, at) in OF_A_PROCESS {
+        for call in OF_A_PROCESS {
             assert_eq!(answer(*call, 0), RET_ALLOW, "call {call}");
-            let mut args = [0; 6];
-            args[*at as usize] = 77;
-            assert_eq!(filter.answer(*call as u32, ARCH_X86_64, args), RET_USER_NOTIF, "call {call}");
+            assert_eq!(answer(*call, 77), RET_USER_NOTIF, "call {call}");
         }
+        // A limit that every record has, and one that only a record has whose work asked for it.
+        for (which, (name, is_in_all)) in (0u64..).zip(crate::answer::LIMITS) {
+            let wants = if is_in_all { RET_ALLOW } else { RET_USER_NOTIF };
+            assert_eq!(answer(SYS_getrlimit, which), wants, "{name}");
+            assert_eq!(answer(SYS_setrlimit, which), wants, "{name}");
+            let of_itself = |pid| filter.answer(SYS_prlimit64 as u32, ARCH_X86_64, [pid, which, 0, 0, 0, 0]);
+            assert_eq!((of_itself(0), of_itself(77)), (wants, RET_USER_NOTIF), "{name}");
+        }
+        assert_eq!(answer(SYS_getpriority, 0), RET_USER_NOTIF);
         for (signal, wants) in [(0, RET_USER_NOTIF), (SIGURG, RET_ALLOW)] {
             assert_eq!(filter.answer(SYS_tgkill as u32, ARCH_X86_64, [1, 1, signal as u64, 0, 0, 0]), wants);
         }

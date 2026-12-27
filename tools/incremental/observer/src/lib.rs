@@ -47,6 +47,8 @@ pub const NEVER_SEEN: &[&str] = &[
     "how much time and memory the work used",
     "the load, the free memory and the number of processes, which come with the total memory",
     "which processors the work may use, beside how many",
+    "the limits that hold for all processes of a user together (processes, waiting signals, message queues), where the work \
+     did not ask for them",
     "how much space is free in a file system, where that was asked through an open file (`fstatfs`)",
     "how wide the terminal is",
     "a signal from outside, and what inotify tells of the files of others",
@@ -136,7 +138,9 @@ pub struct Settings {
     /// one does not make a record incomplete, and every record that has one names it. See also [`PLUG_IN`].
     pub accepted: Vec<String>,
     /// The path at which the work says where a unit begins and ends: it looks at `<mark>/begin/<unit>` and
-    /// `<mark>/end/<unit>`, with the unit's name in the form of [`Mark::name`]. Nothing is ever there.
+    /// `<mark>/end/<unit>`, with the unit's name in the form of [`Mark::name`]. Nothing is ever there. Where the client
+    /// answers for what a program uses to start, the program looks at `<mark>/ready/<unit>` right before the unit's own code
+    /// begins ([`Watched::seen`]).
     pub mark: Option<PathBuf>,
     /// How to watch.
     pub way: Way,
@@ -198,6 +202,9 @@ pub struct Seen {
     pub gaps: Vec<String>,
     /// The gaps that the client accepted and that this record has. They are named and not compared.
     pub accepted: std::collections::BTreeSet<String>,
+    /// The paths that the unit used only while its program started, of those that the client asked for. The questions about
+    /// them are in the lists all the same. Each is named as there, and stands for all below it that the unit used.
+    pub at_start: Vec<String>,
 }
 
 impl Seen {
@@ -288,8 +295,16 @@ impl Watched {
     /// What this unit used. The plug-in must have said that it ended, so that its end mark came before this. `results` are
     /// the paths that the unit was to make: what it asked about one of them before it wrote there is no input. For `parts`
     /// the client answers, with all that is below them: nothing about them is a gap.
-    pub fn seen(&self, unit: &str, results: &[PathBuf], parts: &[PathBuf]) -> Seen {
-        self.world.seen_of(Some(unit), results, parts)
+    ///
+    /// For `starts`, with all below them, it answers only as far as the unit's program used them to start.
+    /// [`Seen::at_start`] says which these are: every use of them that counts for this unit came before the program looked at
+    /// its `ready` mark ([`Settings::mark`]). Only the first such look of a process counts, and only from the process that
+    /// made the begin mark or from one below it. A use is each call that names the file, by this process or by another, also
+    /// one that runs it as a program. A file that was open at the look counts as used later, since a read of it does not
+    /// stop. The pages of a program that it runs from count for nothing: its code is what the client answers for. Where the
+    /// look never came, there are none.
+    pub fn seen(&self, unit: &str, results: &[PathBuf], parts: &[PathBuf], starts: &[PathBuf]) -> Seen {
+        self.world.seen_of(Some(unit), results, parts, starts)
     }
 
     /// Whether some process marked the begin of this unit.
@@ -310,7 +325,7 @@ impl Watched {
 
     /// What belongs to no unit, for a process that marks nothing.
     pub fn whole(&self) -> Seen {
-        self.world.seen_of(None, &[], &[])
+        self.world.seen_of(None, &[], &[], &[])
     }
 
     /// Ends the process and everything that it started, also what left its process group or its session.

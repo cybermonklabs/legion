@@ -187,7 +187,7 @@ impl World {
     pub fn given(&self, env: &[(String, OsString)]) {
         let spans = &mut self.state().spans;
         for name in &self.settings.variables {
-            spans.targets[SHARED].note(Item::Variable(name.clone()));
+            spans.note(SHARED, Item::Variable(name.clone()));
         }
         for (name, _) in env {
             if name != crate::MARK && !self.settings.variables.contains(name) {
@@ -196,8 +196,9 @@ impl World {
             }
         }
         // A process is born with these, and the calls that ask for them bring nothing in, so they never stop.
-        for what in ["identity", "limits", "terminal"] {
-            spans.targets[SHARED].note(Item::Host(what));
+        let limits = answer::LIMITS.iter().filter(|(_, is_in_all)| *is_in_all).map(|(name, _)| *name);
+        for what in ["identity", "terminal"].into_iter().chain(limits) {
+            spans.note(SHARED, Item::Host(what));
         }
     }
 
@@ -220,7 +221,7 @@ impl World {
     fn host(&self, tid: i32, what: &'static str) {
         let mut state = self.state();
         let target = state.spans.target(tid);
-        state.spans.targets[target].note(Item::Host(what));
+        state.spans.note(target, Item::Host(what));
     }
 }
 
@@ -282,7 +283,7 @@ impl World {
         let target = state.spans.target(tid);
         let known = state.places.get(path).copied();
         if let Some(place) = known
-            && state.spans.targets[target].has(&Item::Path(place, kind))
+            && state.spans.has(target, &Item::Path(place, kind))
             // What was shared until now is in records already, and nobody looks at it again at the end of a unit.
             && !(state.spans.is_given(target) && self.is_another_now(&mut state, place))
         {
@@ -321,7 +322,7 @@ impl World {
                 same.push(place);
             }
         }
-        state.spans.targets[target].note(Item::Path(place, kind));
+        state.spans.note(target, Item::Path(place, kind));
         if let Some((kind, what)) = gap {
             state.spans.gap(target, kind, path, what);
         }
@@ -612,7 +613,7 @@ impl World {
         let target = state.spans.target(tid);
         let mut names = vec![path.to_vec(), end.clone()];
         for place in self.settle_file(&mut state, &end) {
-            if state.spans.targets[target].has(&Item::Path(place, FILE)) {
+            if state.spans.has(target, &Item::Path(place, FILE)) {
                 names.push(state.answers[place].path.clone());
             }
             self.close_one(&mut state, place);
@@ -940,8 +941,18 @@ impl World {
             b"root" | b"cwd" | b"exe" => 1,
             b"fd" | b"map_files" => 2,
             name if OF_ITSELF.contains(&name) => {
-                if name == b"status" {
-                    self.host(tid, "cpus");
+                match name {
+                    b"status" => {
+                        self.host(tid, "cpus");
+                        self.host(tid, "limit sigpending");
+                    }
+                    b"stat" => {
+                        self.host(tid, "priority");
+                        self.host(tid, "limit rss");
+                    }
+                    b"sched" => self.host(tid, "priority"),
+                    b"limits" => (0..answer::LIMITS.len() as u64).for_each(|which| self.limit(tid, which)),
+                    _ => {}
                 }
                 return None;
             }
@@ -1237,20 +1248,26 @@ impl World {
             | SYS_pidfd_open
             | SYS_getpgid
             | SYS_getsid
-            | SYS_prlimit64
             | SYS_tkill
             | SYS_tgkill
             | SYS_rt_sigqueueinfo
-            | SYS_rt_tgsigqueueinfo
-            | SYS_sched_getparam
-            | SYS_sched_getscheduler
-            | SYS_sched_getattr
-            | SYS_sched_rr_get_interval => self.process(tid, args[0] as i32),
+            | SYS_rt_tgsigqueueinfo => self.process(tid, args[0] as i32),
+            SYS_getrlimit | SYS_setrlimit => self.limit(tid, args[0]),
+            SYS_prlimit64 => {
+                self.process(tid, args[0] as i32);
+                self.limit(tid, args[1]);
+            }
+            SYS_sched_getparam | SYS_sched_getscheduler | SYS_sched_getattr | SYS_sched_rr_get_interval => {
+                self.priority(tid, args[0], false);
+            }
+            SYS_sched_setparam | SYS_sched_setscheduler | SYS_sched_setattr => self.priority(tid, args[0], true),
             // The first argument says what the second is the number of. For getpriority 0 is a process and 1 a group, and for
             // ioprio_get 1 and 2.
-            SYS_getpriority if args[0] <= 1 => self.process(tid, args[1] as i32),
-            SYS_ioprio_get if [1, 2].contains(&args[0]) => self.process(tid, args[1] as i32),
-            SYS_getpriority | SYS_ioprio_get => {
+            SYS_getpriority | SYS_setpriority if args[0] <= 1 => {
+                self.priority(tid, args[1], call.nr as c_long == SYS_setpriority);
+            }
+            SYS_ioprio_get | SYS_ioprio_set if [1, 2].contains(&args[0]) => self.priority(tid, args[1], false),
+            SYS_getpriority | SYS_setpriority | SYS_ioprio_get | SYS_ioprio_set => {
                 self.gap(tid, "process", "it asks for all processes of a user".to_owned());
             }
             SYS_capget => match mem::words::<1>(tid, args[0]) {
@@ -1422,6 +1439,24 @@ impl World {
         let is_known = who != -1 && self.state().spans.is_known(first);
         if !is_known && (who == -1 || ![Whose::Work, Whose::Client].contains(&mem::whose(first))) {
             self.gap(tid, "process", "it asks for a process that is not the work's".to_owned());
+        }
+    }
+
+    /// A limit is asked for, or the work tries to change it, which another limit can refuse. Those that count for all work
+    /// are noted already.
+    fn limit(&self, tid: i32, which: u64) {
+        if let Some((name, false)) = answer::LIMITS.get(which as u32 as usize) {
+            self.host(tid, name);
+        }
+    }
+
+    /// The priority of a process is asked for, or the work tries to change it, which some limits allow or refuse.
+    fn priority(&self, tid: i32, who: u64, changes: bool) {
+        self.process(tid, who as i32);
+        self.host(tid, "priority");
+        if changes {
+            self.host(tid, "limit nice");
+            self.host(tid, "limit rtprio");
         }
     }
 
@@ -1701,9 +1736,39 @@ impl World {
         self.facts(&items, SHARED, &[]).0
     }
 
+    /// The paths at or below `starts` of which every use that counts for a unit came before its own code began. One is left
+    /// out where something below it was used later, since whoever names a path means all below it too.
+    fn at_start(&self, state: &State, unit: &str, targets: &[usize], starts: &[PathBuf]) -> Vec<Vec<u8>> {
+        let starts: Vec<&[u8]> = starts.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
+        let mut is_early: BTreeMap<&[u8], bool> = BTreeMap::new();
+        for target in targets {
+            let Some((uses, held)) = state.spans.uses(*target, unit) else { return Vec::new() };
+            for (place, is_before) in uses {
+                let had = &state.answers[place];
+                if !starts.iter().any(|at| below(&had.path, at)) {
+                    continue;
+                }
+                // What can not be asked any more can be one of those that were open.
+                let is_open = || match had.stamp {
+                    Some((stamp, _)) => held.contains(&(stamp.dev, stamp.ino)),
+                    None => match answer::stat(&had.path, true) {
+                        Ok(there) => held.contains(&(there.st_dev, there.st_ino)),
+                        Err(_) => !held.is_empty() && had.file != Some(Got::Absent),
+                    },
+                };
+                let is_before = is_before && !is_open();
+                is_early.entry(&had.path).and_modify(|all| *all &= is_before).or_insert(is_before);
+            }
+        }
+        let late: Vec<&[u8]> = is_early.iter().filter(|(_, is_early)| !**is_early).map(|(path, _)| *path).collect();
+        let early = is_early.into_iter().filter(|(path, is_early)| *is_early && !late.iter().any(|at| below(at, path)));
+        early.map(|(path, _)| path.to_vec()).collect()
+    }
+
     /// What a unit used, or what belongs to no unit where none is named. `results` says what that unit was to make, and
-    /// `parts` for which paths, with all below them, the client answers.
-    pub fn seen_of(&self, unit: Option<&str>, results: &[PathBuf], parts: &[PathBuf]) -> Seen {
+    /// `parts` for which paths, with all below them, the client answers. For those in `starts` it does that only as far as
+    /// the unit's program used them to start.
+    pub fn seen_of(&self, unit: Option<&str>, results: &[PathBuf], parts: &[PathBuf], starts: &[PathBuf]) -> Seen {
         let mut seen = Seen::default();
         let mut state = self.state();
         if !state.canary {
@@ -1739,9 +1804,12 @@ impl World {
         let state = self.state();
         let results = self.results(results);
         let parts: Vec<&[u8]> = parts.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
+        let counts: Vec<usize> = shared.iter().copied().chain((target != SHARED).then_some(target)).collect();
+        let at_start = unit.map_or_else(Vec::new, |unit| self.at_start(&state, unit, &counts, starts));
+        seen.at_start = at_start.iter().map(|path| self.named(path)).collect();
         let mut gaps: BTreeMap<Gap, u64> = moved.into_iter().map(|gap| (gap, 1)).collect();
-        for whose in shared.iter().chain((target != SHARED).then_some(&target)) {
-            let one = &state.spans.targets[*whose];
+        for whose in counts {
+            let one = &state.spans.targets[whose];
             // A fact of the machine that the client accepts is not asked again, so the record has to name it.
             let accepted = one.hosts.iter().filter(|what| self.accepts("host", what));
             seen.accepted.extend(accepted.map(|what| format!("host: {what}")));
@@ -1752,7 +1820,7 @@ impl World {
         for (Gap { kind, at, what }, times) in gaps {
             let is_result = results.iter().any(|result| below(&at, result))
                 && state.owned.doer(&at).is_some_and(|by| state.spans.is_own(by, target));
-            if is_result || parts.iter().any(|part| below(&at, part)) {
+            if is_result || parts.iter().any(|part| below(&at, part)) || at_start.contains(&at) {
                 continue;
             }
             let what = match (at.is_empty(), what.is_empty()) {

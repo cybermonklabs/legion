@@ -44,6 +44,8 @@ pub fn settings(root: &Path) -> Settings {
 
 /// Runs a shell line under the recorder and gives what the whole process used.
 pub fn run(root: &Path, settings: &Settings, line: &str) -> (i32, Seen) {
+    // Whoever started this test can have left a descriptor open by accident, and then the record has what that one gives.
+    unsafe { libc::syscall(libc::SYS_close_range, 3, libc::c_int::MAX, 4) };
     let command = [OsString::from("/bin/sh"), OsString::from("-c"), OsString::from(line)];
     let mut env = vec![("PATH".to_owned(), OsString::from("/usr/bin:/bin"))];
     if let Some(mark) = &settings.mark {

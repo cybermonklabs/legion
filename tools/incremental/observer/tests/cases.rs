@@ -802,9 +802,17 @@ const NOT_TRIED: &[(&str, &str)] = &[
 ];
 
 /// Calls that no case can rest on under gVisor. It does not know the first two. A new attribute moves no time of the file
-/// there, so what the record says of the file is the same whether the call was seen or not.
-const NOT_ON_GVISOR: &[&str] =
-    &["SYS_openat2", "SYS_fchmodat2", "SYS_setxattr", "SYS_lsetxattr", "SYS_removexattr", "SYS_lremovexattr"];
+/// there, so what the record says of the file is the same whether the call was seen or not. And it does not say which protocol
+/// a socket has, so the recorder reads the whole table of sockets each time, and never rests on what the last call here tells.
+const NOT_ON_GVISOR: &[&str] = &[
+    "SYS_openat2",
+    "SYS_fchmodat2",
+    "SYS_setxattr",
+    "SYS_lsetxattr",
+    "SYS_removexattr",
+    "SYS_lremovexattr",
+    "SYS_setsockopt",
+];
 
 macro_rules! numbers {
     ($($name:ident)*) => { &[$((stringify!($name), libc::$name)),*] };
@@ -824,7 +832,8 @@ const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_sendto SYS_setitimer SYS_setxattr SYS_socket SYS_stat SYS_statfs SYS_statx SYS_symlink SYS_symlinkat
     SYS_sysinfo SYS_tgkill SYS_timer_settime SYS_tkill SYS_truncate SYS_umount2 SYS_uname SYS_unlink SYS_unlinkat
     SYS_utime SYS_utimensat SYS_utimes SYS_vfork
-    SYS_setsockopt
+    SYS_setsockopt SYS_getrlimit SYS_setrlimit SYS_setpriority SYS_ioprio_set SYS_sched_setattr SYS_sched_setparam
+    SYS_sched_setscheduler
 };
 
 #[test]
