@@ -1,0 +1,15 @@
+Control held-witness-error-ignored: both hold-path callers of the shared settlement step ignore a failed witness write and act on its resolved pair.
+It must fail TestAHeldSessionWaitsForItsWitnessWrite:
+  go -C packages/envoy test -tags natslive -race -parallel 1 -count=1 -timeout 300s -run '^TestAHeldSessionWaitsForItsWitnessWrite$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -2120,7 +2120,7 @@
+ 		return rec, headResolution, err
+ 	}
+-	if err := p.writeWitness(ctx, cls, *rec); err != nil {
++	if err := p.writeWitness(ctx, cls, *rec); err != nil && !p.heldFor(cls.Session) {
+ 		return rec, headWitness, err
+ 	}
+ 	if p.confirms(cls, known, *rec, src.Seq) {
+ 		confirmed, err := p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch())

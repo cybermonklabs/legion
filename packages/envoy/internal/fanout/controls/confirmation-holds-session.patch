@@ -6,15 +6,17 @@ It must fail TestThePartitionCopiesNothingPastAnUnstoredConfirmation:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1500,9 +1500,8 @@
- 					if stop := p.stopped(ctx); stop != nil {
- 						return stop
+@@ -2048,11 +2048,10 @@
+ 						p.held = &heldSource{src: src, head: true}
+ 						return nil
+ 					case headConfirmation:
+-						p.log.Warn("the owner could not settle a registration's confirmation; the source is held and confirmed again on the same revision", "seq", src.Seq, "subject", src.Subject, "revision", rec.Revision, "error", err)
+-						p.held = &heldSource{src: src, head: true}
+-						return nil
++						// Control confirmation-holds-session: an unstored confirmation holds only its session.
++						return p.holdHead(ctx, src, cls, nil, err)
+ 					default:
+ 						return err
  					}
--					p.log.Warn("the owner could not settle a registration's confirmation; the source is held and confirmed again on the same revision", "seq", src.Seq, "subject", src.Subject, "revision", rec.Revision, "error", err)
--					p.held = &heldSource{src: src, head: true}
--					return nil
-+					// Control confirmation-holds-session: an unstored confirmation holds only its session.
-+					return p.holdHead(ctx, src, cls, err)
  				}
- 				rec = confirmed
- 			}
+ 				rec = settled

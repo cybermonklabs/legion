@@ -1,0 +1,14 @@
+Control held-head-source-not-counted: the first head taken by a session hold is not counted in partition 0's stored series.
+It must fail TestAHeldHeadSourceIsCountedOnce:
+  go -C packages/envoy test -tags natslive -race -parallel 1 -count=1 -timeout 300s -run '^TestAHeldHeadSourceIsCountedOnce$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -562,7 +562,6 @@
+ 	if err := p.observeHeld(ctx, src, p.holds[cls.Session]); err != nil {
+ 		return err
+ 	}
+-	p.countStored()
+ 	p.enqueue(&owed{src: src})
+ 	return nil
+ }

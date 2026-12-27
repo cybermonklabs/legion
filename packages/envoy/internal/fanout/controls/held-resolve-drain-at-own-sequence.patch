@@ -1,0 +1,18 @@
+Control held-resolve-drain-at-own-sequence: after confirming a drained registration, apply its head's own sequence instead of the resolver's pair, so a confirmation's registration marker and cut name its later sequence rather than the commit.
+It must fail TestAHeadTheResolverCannotReadHoldsOnlyItsSession:
+  go -C packages/envoy test -tags natslive -race -parallel 1 -count=1 -timeout 300s -run '^TestAHeadTheResolverCannotReadHoldsOnlyItsSession$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -1009,6 +1009,11 @@
+ 			return nil
+ 		}
++		if rec != nil && rec.Resolution != nil && rec.Resolution.Pair != nil {
++			pair := *rec.Resolution.Pair
++			pair.Seq = src.Seq
++			rec.Resolution.Pair = &pair
++		}
+ 		src.Context = rec
+ 	}
+ 	src.ControlStreamID = p.control
+ 	var result protocol.Result

@@ -6,9 +6,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -71,6 +73,379 @@ func TestAnUnavailableContextHoldsOnlyItsSession(t *testing.T) {
 	}
 	w.requireItems(t, "while its context is unavailable", held, ctxN(1))
 	missing.Release()
+}
+
+func TestAHeadTheResolverCannotReadHoldsOnlyItsSession(t *testing.T) {
+	w := startHoldWorld(t, 1, fanouttest.Options{})
+	held := w.sessionIn(t, "ses_held", 0)
+	confirmed := w.sessionIn(t, "ses_confirmed", 0)
+	other := w.sessionIn(t, "ses_other", 0)
+	r := w.run(t, 0, w.options("replica-a"), nil)
+	w.awaitOwned(t, r.Service, "the replica to run partition 0")
+	w.register(t, other, ctxN(1), alpha)
+	w.awaitItems(t, "the other session's registration", other, ctxN(1), registration)
+
+	unreadable := w.unresolvable(t, r, held, ctxN(1))
+	confirmedUnreadable := w.unresolvable(t, r, confirmed, ctxN(1))
+	headContext := w.headsOf(t, held, ctxN(1))
+	cut := headContext.CommitRegistration(alpha)
+	head := headContext.Head()
+	fanouttest.RequireReplaced(t, "the resolver's read of the held commit", unreadable)
+	confirmedCut := w.register(t, confirmed, ctxN(1), alpha)
+	s1, d1, o1 := w.topic(t, alpha), w.directMail(t, held), w.directMail(t, other)
+
+	w.awaitItems(t, "the other session's copies while the resolver cannot read the held commit", other, ctxN(1), registration, copyOf(s1), copyOf(o1))
+	w.awaitCheckpoint(t, 0, o1)
+	value := w.awaitHeldValue(t, held, ctxN(1))
+	source, err := w.ops.Leader(bus.Stream).MessageAt(testnats.Context(t), bus.Stream, cut)
+	if err != nil {
+		t.Fatalf("read the held registration at %d: %v", cut, err)
+	}
+	digest, err := native.TopicDigest(alpha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := listenerwire.FanoutContextState{
+		Status:       listenerwire.FanoutContextStatusRegistered,
+		Change:       head.Change.ID,
+		Revision:     new(fanouttest.SourcedRevision(t, source.Header)),
+		Epoch:        new(uint64(1)),
+		Parts:        new(head.Parts),
+		Accepted:     []string{digest},
+		Follows:      []string{digest},
+		HoldStreamID: w.notifications,
+		HoldSeq:      new(cut),
+		HoldAt:       value.HoldAt,
+	}
+	if value.HoldAt.IsZero() || !reflect.DeepEqual(value, want) {
+		t.Fatalf("the held value is %+v; want the read record without a cut and with its hold position: %+v", value, want)
+	}
+	w.requireItems(t, "while the resolver cannot read its commit", held, ctxN(1))
+
+	fanouttest.RequireReplaced(t, "the resolver's read of the later-confirmed commit", confirmedUnreadable)
+	w.awaitItems(t, "the confirmed registration's drain", confirmed, ctxN(1), registration, copyOf(s1))
+	if got := w.registrationAt(t, confirmed, ctxN(1)); got != confirmedCut {
+		t.Fatalf("the confirmed registration's marker names %d, want its resolved cut %d, not the confirmation's later sequence", got, confirmedCut)
+	}
+	w.awaitUnheldValue(t, confirmed, ctxN(1))
+	if got := w.heldValue(t, confirmed, ctxN(1)); *got.Cut != confirmedCut {
+		t.Fatalf("the drained confirmation's cut is %d, want its resolved pair %d", *got.Cut, confirmedCut)
+	}
+
+	unreadable.Release()
+	w.awaitItems(t, "once the resolver can read the held commit", held, ctxN(1), registration, copyOf(s1), copyOf(d1))
+	if got := w.registrationAt(t, held, ctxN(1)); got != cut {
+		t.Fatalf("the released registration's marker names %d, want its cut %d", got, cut)
+	}
+	w.awaitUnheldValue(t, held, ctxN(1))
+	if got := w.heldValue(t, held, ctxN(1)); *got.Cut != cut {
+		t.Fatalf("the released registration's cut is %d, want %d", *got.Cut, cut)
+	}
+	confirmedUnreadable.Release()
+}
+
+func TestAHeldThirdRowRegistrationStoresItsWitnessBeforeDraining(t *testing.T) {
+	w := startHoldWorld(t, 1, fanouttest.Options{})
+	held := w.sessionIn(t, "ses_witness", 0)
+	other := w.sessionIn(t, "ses_other", 0)
+	first := w.headsOf(t, held, ctxN(1))
+	cut := first.Register(alpha)
+	w.register(t, other, ctxN(1), alpha)
+	r := w.run(t, 0, w.options("replica-a"), nil)
+	w.awaitOwned(t, r.Service, "the replica to run partition 0")
+	w.awaitItems(t, "the first registration", held, ctxN(1), registration)
+	w.awaitItems(t, "the other registration", other, ctxN(1), registration)
+
+	unreadable := w.unresolvable(t, r, held, ctxN(1))
+	head := first.Head()
+	foreignStream, err := native.RegistrationStream("notifications-elsewhere")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := native.ContextRetirementPair{Seq: cut, Stream: foreignStream}
+	head.Registration.ContextRetirementPair = &foreign
+	first.Write(head)
+	fanouttest.RequireReplaced(t, "the resolver's read of the confirmed registration", unreadable)
+	source, direct := w.topic(t, alpha), w.directMail(t, other)
+	w.awaitItems(t, "the other session's copies while the registration cannot resolve", other, ctxN(1), registration, copyOf(source), copyOf(direct))
+	w.awaitCheckpoint(t, 0, direct)
+	w.awaitHeldValue(t, held, ctxN(1))
+	w.requireItems(t, "while the confirmed registration cannot resolve", held, ctxN(1), registration)
+
+	key, err := native.ContextHeadKey(held, contextOf(t, held, ctxN(1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject, err := native.ContextHeadKeySubject(held, contextOf(t, held, ctxN(1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishes := r.proxy.RecordPublishes(mailboxOf(t, held, ctxN(1)))
+	type witnessWrite struct {
+		answer testnats.Answer
+		before []testnats.Publish
+	}
+	written := make(chan witnessWrite, 1)
+	var once sync.Once
+	witness := r.proxy.RewriteAnswers(subject, `"witness":`, func(answer testnats.Answer) testnats.Answer {
+		once.Do(func() { written <- witnessWrite{answer: answer, before: publishes.Publishes()} })
+		return answer
+	})
+	defer witness.Release()
+	unreadable.Release()
+	w.awaitItems(t, "the held registration's drain", held, ctxN(1), registration, copyOf(source))
+	entry, err := w.contexts.Get(testnats.Context(t), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	witnessed, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](entry.Value())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownStream, err := native.RegistrationStream(w.notifications)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := native.ContextRetirementPair{Seq: cut, Stream: ownStream}
+	if witnessed.Registration.Witness == nil || witnessed.Registration.Witness.ContextRetirementPair != want {
+		t.Fatalf("the stored witness is %+v, want the registration's own record %+v", witnessed.Registration.Witness, want)
+	}
+	if witnessed.Registration.ContextRetirementPair == nil || *witnessed.Registration.ContextRetirementPair != foreign ||
+		witnessed.Registration.ID != head.Registration.ID || !slices.Equal(witnessed.Follows, head.Follows) {
+		t.Fatalf("the witness record changed the registration: %+v; want birth pair %+v, id %s and follows %v", witnessed, foreign, head.Registration.ID, head.Follows)
+	}
+	stored := testwait.Receive(t, "the witness write before the drain's first mailbox write", written)
+	var ack jetstream.PubAck
+	if err := json.Unmarshal(stored.answer.Data, &ack); err != nil || ack.Stream != store.ContextRecordsStream || ack.Sequence == 0 {
+		t.Fatalf("the witness write answered %s, %v; want a stored record in %s", stored.answer.Data, err, store.ContextRecordsStream)
+	}
+	if len(stored.before) != 0 {
+		t.Fatalf("the held session published %+v before its witness write was acknowledged; want no mailbox write", stored.before)
+	}
+	w.awaitUnheldValue(t, held, ctxN(1))
+}
+
+func TestAHeldSessionWaitsForItsWitnessWrite(t *testing.T) {
+	w := startHoldWorld(t, 1, fanouttest.Options{})
+	held, other := w.sessionIn(t, "ses_witness", 0), w.sessionIn(t, "ses_other", 0)
+	first := w.headsOf(t, held, ctxN(1))
+	cut := first.Register(alpha)
+	w.register(t, other, ctxN(1), alpha)
+	opts := w.options("replica-a")
+	opts.CheckpointEvery = 100 * time.Millisecond
+	r := w.run(t, 0, opts, nil)
+	w.awaitOwned(t, r.Service, "the replica to run partition 0")
+	w.awaitItems(t, "the first registration", held, ctxN(1), registration)
+	w.awaitItems(t, "the other registration", other, ctxN(1), registration)
+	unreadable := w.unresolvable(t, r, held, ctxN(1))
+	head := first.Head()
+	foreign, err := native.RegistrationStream("notifications-elsewhere")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: cut, Stream: foreign}
+	first.Write(head)
+	fanouttest.RequireReplaced(t, "the resolver's read before the refused witness", unreadable)
+	w.awaitHeldValue(t, held, ctxN(1))
+	writes := w.watchWitnessWrites(t, r, held, ctxN(1))
+	raise := sync.OnceFunc(fanouttest.FillContextRecords(t, w.ops))
+	t.Cleanup(raise)
+	source, direct := w.topic(t, alpha), w.directMail(t, other)
+	unreadable.Release()
+	testwait.Until(t, "the held witness write to be refused", func() (int, bool) {
+		n, _ := writes.refusals(t)
+		return n, n > 0
+	})
+	later := w.directMail(t, other)
+	w.awaitItems(t, "the other session's copies while the held witness write is refused", other, ctxN(1), registration, copyOf(source), copyOf(direct), copyOf(later))
+	testwait.Until(t, "the held witness write to be retried or the session to drain", func() (int, bool) {
+		n, span := writes.refusals(t)
+		return n, !slices.Equal(w.items(t, held, ctxN(1)), []string{registration}) || n >= 3 && span >= 2*opts.CheckpointEvery
+	})
+	if got := w.items(t, held, ctxN(1)); !slices.Equal(got, []string{registration}) {
+		t.Fatalf("a held session drained before its witness was stored: items %v", got)
+	}
+	raise()
+	w.awaitItems(t, "the drain after the witness write succeeds", held, ctxN(1), registration, copyOf(source))
+	w.requireStoredWitness(t, writes, held, ctxN(1), cut)
+	w.awaitUnheldValue(t, held, ctxN(1))
+}
+
+func TestAHeldSessionWaitsForItsConfirmationWrite(t *testing.T) {
+	w := startHoldWorld(t, 1, fanouttest.Options{})
+	held, other := w.sessionIn(t, "ses_confirmation", 0), w.sessionIn(t, "ses_other", 0)
+	first := w.headsOf(t, held, ctxN(1))
+	first.Register(alpha)
+	w.register(t, other, ctxN(1), alpha)
+	r := w.run(t, 0, w.options("replica-a"), nil)
+	w.awaitOwned(t, r.Service, "the replica to run partition 0")
+	w.awaitItems(t, "the first registration", held, ctxN(1), registration)
+	w.awaitItems(t, "the other registration", other, ctxN(1), registration)
+	unreadable := w.unresolvable(t, r, held, ctxN(1))
+	cut := w.replace(t, first, alpha)
+	fanouttest.RequireReplaced(t, "the resolver's read before the refused confirmation", unreadable)
+	w.awaitHeldValue(t, held, ctxN(1))
+	writes := w.watchWitnessWrites(t, r, held, ctxN(1))
+	raise := sync.OnceFunc(fanouttest.FillContextRecords(t, w.ops))
+	t.Cleanup(raise)
+	source, direct := w.topic(t, alpha), w.directMail(t, other)
+	unreadable.Release()
+	testwait.Until(t, "the held confirmation write to be refused", func() (int, bool) {
+		n, _ := writes.refusals(t)
+		return n, n > 0
+	})
+	later := w.directMail(t, other)
+	w.awaitItems(t, "the other session's copies while the held confirmation write is refused", other, ctxN(1), registration, copyOf(source), copyOf(direct), copyOf(later))
+	testwait.Until(t, "the held confirmation write to be retried or the session to drain", func() (int, bool) {
+		n, span := writes.refusals(t)
+		return n, !slices.Equal(w.items(t, held, ctxN(1)), []string{registration}) || n >= 3 && span >= 2*scan.DefaultRetryEvery
+	})
+	if got := w.items(t, held, ctxN(1)); !slices.Equal(got, []string{registration}) {
+		t.Fatalf("a held session drained before its confirmation was stored: items %v", got)
+	}
+	if n, span := writes.refusals(t); n < 3 || span < 2*scan.DefaultRetryEvery {
+		t.Fatalf("the held confirmation was refused %d times across %s, want at least 3 across two retry intervals", n, span)
+	}
+	raise()
+	w.awaitItems(t, "the drain after the confirmation write succeeds", held, ctxN(1), registration, registration, copyOf(source))
+	w.requireStoredWitness(t, writes, held, ctxN(1), cut)
+	key, err := native.ContextHeadKey(held, contextOf(t, held, ctxN(1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := w.contexts.Get(testnats.Context(t), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](entry.Value())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := native.RegistrationStream(w.notifications)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := native.ContextRetirementPair{Seq: cut, Stream: stream}
+	if confirmed.Registration.ContextRetirementPair == nil || *confirmed.Registration.ContextRetirementPair != want ||
+		confirmed.Registration.ID != first.Head().Registration.ID || confirmed.Registration.Identity.Revision == nil {
+		t.Fatalf("the stored confirmation is %+v, want registration %s at %+v with its identity revision", confirmed.Registration, first.Head().Registration.ID, want)
+	}
+	w.awaitUnheldValue(t, held, ctxN(1))
+}
+
+func TestAnUnstoredWitnessHoldsTheWholePartition(t *testing.T) {
+	w := startHoldWorld(t, 1, fanouttest.Options{})
+	held, other := w.sessionIn(t, "ses_witness", 0), w.sessionIn(t, "ses_other", 0)
+	first := w.headsOf(t, held, ctxN(1))
+	cut := first.Register(alpha)
+	w.register(t, other, ctxN(1), alpha)
+	blocked, release := make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	var park atomic.Bool
+	opts := w.options("replica-a")
+	opts.CheckpointEvery = 100 * time.Millisecond
+	opts.HoldHooks.Turn = func(ctx context.Context, _ uint32, _ *scan.Partition) {
+		if park.CompareAndSwap(true, false) {
+			close(blocked)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	}
+	r := w.run(t, 0, opts, nil)
+	w.awaitOwned(t, r.Service, "the replica to run partition 0")
+	w.awaitItems(t, "the first registration", held, ctxN(1), registration)
+	w.awaitItems(t, "the other registration", other, ctxN(1), registration)
+	park.Store(true)
+	testwait.Receive(t, "the owner to wait before deciding the witness-requiring head", blocked)
+	head := first.Head()
+	foreign, err := native.RegistrationStream("notifications-elsewhere")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: cut, Stream: foreign}
+	at := first.Write(head)
+	writes := w.watchWitnessWrites(t, r, held, ctxN(1))
+	raise := sync.OnceFunc(fanouttest.FillContextRecords(t, w.ops))
+	t.Cleanup(raise)
+	source, direct := w.topic(t, alpha), w.directMail(t, other)
+	letGo()
+	testwait.Until(t, "the undecided witness write to be retried or the partition to copy past it", func() (int, bool) {
+		n, span := writes.refusals(t)
+		copied := !slices.Equal(w.items(t, held, ctxN(1)), []string{registration}) ||
+			!slices.Equal(w.items(t, other, ctxN(1)), []string{registration})
+		return n, copied || n >= 3 && span >= 2*opts.CheckpointEvery
+	})
+	if own, elsewhere := w.items(t, held, ctxN(1)), w.items(t, other, ctxN(1)); !slices.Equal(own, []string{registration}) || !slices.Equal(elsewhere, []string{registration}) {
+		t.Fatalf("the partition copied past an unstored witness: head session %v, other session %v", own, elsewhere)
+	}
+	if checkpoint := w.checkpoint(t, 0); checkpoint >= at {
+		t.Fatalf("the partition checkpoint passed an unstored witness: at %d, want below %d", checkpoint, at)
+	}
+	raise()
+	w.awaitItems(t, "the head session's copy after the witness write succeeds", held, ctxN(1), registration, copyOf(source))
+	w.awaitItems(t, "the other session's copies after the witness write succeeds", other, ctxN(1), registration, copyOf(source), copyOf(direct))
+	w.requireStoredWitness(t, writes, held, ctxN(1), cut)
+}
+
+func TestAHeldHeadSourceIsCountedOnce(t *testing.T) {
+	w := startHoldWorld(t, 1, fanouttest.Options{})
+	held := w.sessionIn(t, "ses_counted", 0)
+	other := w.sessionIn(t, "ses_other", 0)
+	w.register(t, other, ctxN(1), alpha)
+	caller := newTurnCaller()
+	opts := w.options("replica-a")
+	opts.AuthorityPassEvery, opts.AuthorityRewriteEvery = 1000*time.Hour, 1000*time.Hour
+	opts.HoldHooks.Turn = caller.turn
+	r := w.run(t, 0, opts, nil)
+	w.awaitOwned(t, r.Service, "the replica to run partition 0")
+	w.awaitItems(t, "the other registration", other, ctxN(1), registration)
+	w.awaitCheckpoint(t, 0, w.lastSeq(t))
+	var before, at uint64
+	caller.call(t, func(_ context.Context, p *scan.Partition) {
+		before, at = p.Counts().Stored, p.State().Applied.Seq
+	})
+
+	unreadable := w.unresolvable(t, r, held, ctxN(1))
+	first := w.headsOf(t, held, ctxN(1))
+	first.CommitRegistration(alpha)
+	fanouttest.RequireReplaced(t, "the resolver's read of the counted head", unreadable)
+	w.register(t, held, ctxN(2), bravo)
+	direct := w.directMail(t, other)
+	w.awaitItems(t, "the other session's copy while head sources are counted", other, ctxN(1), registration, copyOf(direct))
+	w.awaitCheckpoint(t, 0, direct)
+	requireCounted := func() {
+		t.Helper()
+		var counted, through uint64
+		caller.call(t, func(_ context.Context, p *scan.Partition) {
+			counted, through = p.Counts().Stored, p.State().Applied.Seq
+		})
+		if want := before + through - at; counted != want {
+			t.Fatalf("the stored count is %d through %d, want %d: each source since %d counted once, including held heads", counted, through, want, at)
+		}
+	}
+	requireCounted()
+	unreadable.Release()
+	w.awaitItems(t, "the first held context's drain", held, ctxN(1), registration)
+	w.awaitItems(t, "the second held context's drain", held, ctxN(2), registration)
+	w.awaitUnheldValue(t, held, ctxN(1))
+	subject, err := native.ContextSubject(held, contextOf(t, held, ctxN(1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the released registration's confirmation to land", func() (bool, bool) {
+		for _, msg := range w.messagesOn(t, bus.Stream, subject) {
+			head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
+			if err == nil && head.Registration.Witness != nil {
+				return true, true
+			}
+		}
+		return false, false
+	})
+	w.awaitCheckpoint(t, 0, w.directMail(t, other))
+	requireCounted()
 }
 
 // Once the held context's registration resolves, the session's held copies and markers are
@@ -1485,9 +1860,113 @@ func (w *holdWorld) directMail(t *testing.T, sid string) uint64 {
 	return w.publish(t, &natsgo.Msg{Subject: contracts.AgentSubject(project, sid), Data: []byte(`{"test":"direct"}`)})
 }
 
+type witnessWriteAnswer struct {
+	answer testnats.Answer
+	at     time.Time
+	before []testnats.Publish
+}
+
+type witnessWrites struct {
+	mu      sync.Mutex
+	answers []witnessWriteAnswer
+}
+
+func (w *holdWorld) watchWitnessWrites(t *testing.T, r *holdReplica, sid, n string) *witnessWrites {
+	t.Helper()
+	subject, err := native.ContextHeadKeySubject(sid, contextOf(t, sid, n))
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishes := r.proxy.RecordPublishes(mailboxOf(t, sid, n))
+	writes := &witnessWrites{}
+	watch := r.proxy.RewriteAnswers(subject, `"witness":`, func(answer testnats.Answer) testnats.Answer {
+		writes.mu.Lock()
+		defer writes.mu.Unlock()
+		writes.answers = append(writes.answers, witnessWriteAnswer{answer: answer, at: time.Now(), before: publishes.Publishes()})
+		return answer
+	})
+	t.Cleanup(watch.Release)
+	return writes
+}
+
+func (w *witnessWrites) refusals(t *testing.T) (int, time.Duration) {
+	t.Helper()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var first, last time.Time
+	n := 0
+	for _, answer := range w.answers {
+		var response struct {
+			Error *jetstream.APIError `json:"error"`
+		}
+		if err := json.Unmarshal(answer.answer.Data, &response); err != nil {
+			t.Fatalf("decode a witness write's answer %s: %v", answer.answer.Data, err)
+		}
+		if response.Error == nil {
+			continue
+		}
+		if response.Error.Description != "maximum bytes exceeded" {
+			t.Fatalf("a witness write was refused with %q, want the bucket's byte limit", response.Error.Description)
+		}
+		if n == 0 {
+			first = answer.at
+		}
+		last = answer.at
+		n++
+	}
+	return n, last.Sub(first)
+}
+
+func (w *holdWorld) requireStoredWitness(t *testing.T, writes *witnessWrites, sid, n string, cut uint64) {
+	t.Helper()
+	key, err := native.ContextHeadKey(sid, contextOf(t, sid, n))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := w.contexts.Get(testnats.Context(t), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](entry.Value())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := native.RegistrationStream(w.notifications)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := native.ContextRetirementPair{Seq: cut, Stream: stream}
+	if head.Registration.Witness == nil || head.Registration.Witness.ContextRetirementPair != want {
+		t.Fatalf("the recovered witness is %+v, want %+v", head.Registration.Witness, want)
+	}
+	writes.mu.Lock()
+	answers := slices.Clone(writes.answers)
+	writes.mu.Unlock()
+	for _, answer := range answers {
+		var ack jetstream.PubAck
+		if json.Unmarshal(answer.answer.Data, &ack) != nil || ack.Stream != store.ContextRecordsStream || ack.Sequence == 0 {
+			continue
+		}
+		if len(answer.before) != 0 {
+			t.Fatalf("a mailbox write preceded the successful witness acknowledgement: %+v", answer.before)
+		}
+		return
+	}
+	t.Fatal("the witness had no successful write acknowledgement before the copies")
+}
+
 func (w *holdWorld) unavailable(t *testing.T, r *holdReplica, sid, n, topic string) *testnats.ReplacedAnswers {
 	t.Helper()
 	return fanouttest.NoMessageForKey(t, r.proxy, fanouttest.TopicKey(t, sid, contextOf(t, sid, n), topic), testnats.UntilReleased)
+}
+
+func (w *holdWorld) unresolvable(t *testing.T, r *holdReplica, sid, n string) *testnats.ReplacedAnswers {
+	t.Helper()
+	subject, err := native.ContextSubject(sid, contextOf(t, sid, n))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.proxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), `"next_by_subj":"`+subject+`"`, testnats.UntilReleased)
 }
 
 func (w *holdWorld) messagesOn(t *testing.T, stream, subject string) []bus.SubjectMessage {

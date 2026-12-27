@@ -6,7 +6,7 @@ It must fail TestAThirdRowPairOfAConfirmedRegistrationIsWrittenAsItsWitness:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1834,6 +1834,10 @@
+@@ -2145,6 +2145,10 @@
  }
  
  func (p *Partition) writeWitness(ctx context.Context, cls protocol.Classification, rec protocol.ContextRecord) error {

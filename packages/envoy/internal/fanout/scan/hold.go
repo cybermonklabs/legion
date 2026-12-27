@@ -535,12 +535,15 @@ func (p *Partition) Retire(ctx context.Context, sid string) (bool, error) {
 	return true, nil
 }
 
-func (p *Partition) holdHead(ctx context.Context, src protocol.Source, cls protocol.Classification, why error) error {
+func (p *Partition) holdHead(ctx context.Context, src protocol.Source, cls protocol.Classification, rec *protocol.ContextRecord, why error) error {
 	key := protocol.ContextKey{Session: cls.Session, Context: cls.Context}
 	var value *listenerwire.FanoutContextState
 	if _, ok := p.core.Context(key); !ok && !p.heldValue(cls.Session, cls.Context) {
 		v, ok, err := listenerwire.FanoutContextState{}, false, why
-		if !errors.Is(why, store.ErrUnknownEpoch) {
+		if rec != nil {
+			v, ok = store.UnresolvedValueOf(rec)
+			err = nil
+		} else if !errors.Is(why, store.ErrUnknownEpoch) {
 			v, ok, err = p.heads.UnresolvedValue(ctx, src)
 		}
 		if err != nil || !ok {
@@ -559,6 +562,7 @@ func (p *Partition) holdHead(ctx context.Context, src protocol.Source, cls proto
 	if err := p.observeHeld(ctx, src, p.holds[cls.Session]); err != nil {
 		return err
 	}
+	p.countStored()
 	p.enqueue(&owed{src: src})
 	return nil
 }
@@ -688,15 +692,17 @@ func (p *Partition) decideHeldHead(ctx context.Context, src protocol.Source, cls
 			return stop
 		}
 		if _, hydrating := h.causes[protocol.HoldKey{Cause: protocol.HoldHydration, Context: cls.Context}]; hydrating {
+			p.countStored()
 			p.enqueue(&owed{src: src})
 			return nil
 		}
 		if !standing {
-			return p.holdHead(ctx, src, cls, err)
+			return p.holdHead(ctx, src, cls, nil, err)
 		}
 	case rec != nil && rec.IsRegistration() && standing:
 		p.endCause(cls.Session, key, src.Seq)
 	}
+	p.countStored()
 	p.enqueue(&owed{src: src})
 	return nil
 }
@@ -714,13 +720,8 @@ func (p *Partition) resolveHead(ctx context.Context, src protocol.Source) (bool,
 	case err != nil:
 		return false, p.stopped(ctx)
 	}
-	if err := p.heads.Resolve(ctx, p.client, p.clock.Now, src, rec); err != nil {
+	if _, _, err := p.settleHead(ctx, src, cls, known, rec); err != nil {
 		return false, p.stopped(ctx)
-	}
-	if p.confirms(cls, known, *rec, src.Seq) {
-		if _, err := p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch()); err != nil {
-			return false, p.stopped(ctx)
-		}
 	}
 	return true, nil
 }
@@ -994,10 +995,7 @@ func (p *Partition) drainDecide(ctx context.Context, sid string, h *sessionHold,
 		}
 		rec, err := p.heldRecord(ctx, src, known)
 		if err == nil && rec != nil {
-			err = p.heads.Resolve(ctx, p.client, p.clock.Now, src, rec)
-		}
-		if err == nil && rec != nil && p.confirms(cls, known, *rec, src.Seq) {
-			rec, err = p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch())
+			rec, _, err = p.settleHead(ctx, src, cls, known, rec)
 		}
 		switch {
 		case errors.Is(err, store.ErrHeadRefused):

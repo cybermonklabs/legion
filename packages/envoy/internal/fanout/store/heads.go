@@ -869,16 +869,16 @@ func ContextStateValue(st protocol.ContextState, presenceAt time.Time) (listener
 		return listenerwire.FanoutContextState{}, false
 	}
 	value := listenerwire.FanoutContextState{
-		Status:     st.Status,
-		Change:     st.Change,
+		Status:       st.Status,
+		Change:       st.Change,
 		UnknownUntil: st.UnknownUntil,
-		Revision:   new(st.Revision),
-		Epoch:      new(st.Epoch),
-		Parts:      new(st.Parts),
-		Accepted:   slices.Clone(st.Accepted),
-		Follows:    slices.Clone(st.Follows),
-		PresenceAt: presenceAt,
-		AbsenceMs:  uint64(st.Absence / time.Millisecond),
+		Revision:     new(st.Revision),
+		Epoch:        new(st.Epoch),
+		Parts:        new(st.Parts),
+		Accepted:     slices.Clone(st.Accepted),
+		Follows:      slices.Clone(st.Follows),
+		PresenceAt:   presenceAt,
+		AbsenceMs:    uint64(st.Absence / time.Millisecond),
 	}
 	if st.Cut != 0 {
 		cut := st.Cut
@@ -930,16 +930,26 @@ func (h *HeadRecords) UnresolvedValue(ctx context.Context, src protocol.Source) 
 	if errors.Is(err, ErrHeadRefused) {
 		return listenerwire.FanoutContextState{}, false, nil
 	}
-	if err != nil || rec == nil || rec.Head == nil {
+	if err != nil {
 		return listenerwire.FanoutContextState{}, false, err
 	}
+	value, ok := UnresolvedValueOf(rec)
+	return value, ok, nil
+}
+
+// UnresolvedValueOf is the held value of rec's head before its registration takes effect:
+// its status, change, sourced revision and epoch, parts and topics, with no cut.
+// It is false when rec is nil or holds no head.
+func UnresolvedValueOf(rec *protocol.ContextRecord) (listenerwire.FanoutContextState, bool) {
+	if rec == nil || rec.Head == nil {
+		return listenerwire.FanoutContextState{}, false
+	}
 	head := rec.Head
-	at := SourcedHead{Epoch: rec.Epoch, Revision: rec.Revision}
 	value := listenerwire.FanoutContextState{
 		Status:   listenerwire.FanoutContextStatus(head.Status),
 		Change:   head.Change.ID,
-		Revision: new(at.Revision),
-		Epoch:    new(at.Epoch),
+		Revision: new(rec.Revision),
+		Epoch:    new(rec.Epoch),
 		Parts:    new(head.Parts),
 		Accepted: slices.Sorted(slices.Values(head.Registration.Accepted)),
 		Follows:  slices.Sorted(slices.Values(head.Follows)),
@@ -950,7 +960,7 @@ func (h *HeadRecords) UnresolvedValue(ctx context.Context, src protocol.Source) 
 	if value.Follows == nil {
 		value.Follows = []string{}
 	}
-	return value, true, nil
+	return value, true
 }
 
 // headKeyPrefix begins the subject of every head key of envoy_context_records, h.<sid>.<ctx>, and

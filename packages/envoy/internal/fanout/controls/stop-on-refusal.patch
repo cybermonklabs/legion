@@ -18,11 +18,11 @@ It must fail TestARefusedConfirmationReadsTheHeadKeyAgainAndAppliesOnce:
  		written := err
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1545,6 +1545,10 @@
- 			}
- 			if p.confirms(cls, known, *rec, src.Seq) {
- 				confirmed, err := p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch())
-+				if errors.Is(err, bus.ErrWrongLastSequence) {
+@@ -2036,6 +2036,10 @@
+ 		case rec != nil:
+ 			if ours {
+ 				settled, step, err := p.settleHead(ctx, src, cls, known, rec)
++				if step == headConfirmation && errors.Is(err, bus.ErrWrongLastSequence) {
 +					// Control stop-on-refusal: the refusal stops the partition.
 +					return err
 +				}

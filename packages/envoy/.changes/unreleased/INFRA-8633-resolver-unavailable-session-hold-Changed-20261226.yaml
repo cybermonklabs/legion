@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A fan-out owner that reads a head but cannot resolve its registration now holds only that
+  head's session, while other sessions in the partition keep receiving copies. When the core holds
+  no state for that context and its hold has no held value for it yet, the held value preserves the
+  head record already read, without a cut.
+  When resolution succeeds, the session stores any required witness before draining its registration
+  marker and copies in order using the resolved registration pair. Witness and confirmation writes
+  that fail during a session hold keep that session held; outside a session hold, those failures
+  still hold the whole partition. Held head sources are counted once in the stored series.
+time: 2026-12-26T21:00:00Z
+custom:
+  Issue: INFRA-8633

@@ -1,0 +1,16 @@
+Control resolve-failure-holds-partition: a resolver read failure holds the whole partition instead of only the head's session, so the other session receives no copies past the held commit.
+It must fail TestAHeadTheResolverCannotReadHoldsOnlyItsSession:
+  go -C packages/envoy test -tags natslive -race -parallel 1 -count=1 -timeout 300s -run '^TestAHeadTheResolverCannotReadHoldsOnlyItsSession$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -2042,7 +2042,8 @@
+ 					}
+ 					switch step {
+ 					case headResolution:
+-						return p.holdHead(ctx, src, cls, rec, err)
++						p.held = &heldSource{src: src, head: true}
++						return nil
+ 					case headWitness:
+ 						p.log.Warn("the owner could not write a registration's witness before it acts on its pair; the source is held and resolved again", "seq", src.Seq, "subject", src.Subject, "error", err)
+ 						p.held = &heldSource{src: src, head: true}

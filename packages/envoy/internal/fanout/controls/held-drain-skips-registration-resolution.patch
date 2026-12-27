@@ -6,13 +6,15 @@ It must fail TestAHeldRegistrationThatResolvesToItsKeptPairGetsItsEndPhaseMarker
 
 --- a/packages/envoy/internal/fanout/scan/hold.go
 +++ b/packages/envoy/internal/fanout/scan/hold.go
-@@ -703,9 +703,6 @@
- 			known = &st
+@@ -995,7 +995,10 @@
  		}
  		rec, err := p.heldRecord(ctx, src, known)
--		if err == nil && rec != nil {
--			err = p.heads.Resolve(ctx, p.client, p.clock.Now, src, rec)
--		}
- 		if err == nil && rec != nil && p.confirms(cls, known, *rec, src.Seq) {
- 			rec, err = p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch())
+ 		if err == nil && rec != nil {
+-			rec, _, err = p.settleHead(ctx, src, cls, known, rec)
++			err = p.writeWitness(ctx, cls, *rec)
++		}
++		if err == nil && rec != nil && p.confirms(cls, known, *rec, src.Seq) {
++			rec, err = p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch())
  		}
+ 		switch {
+ 		case errors.Is(err, store.ErrHeadRefused):

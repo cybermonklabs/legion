@@ -214,8 +214,8 @@ type readerPositions struct {
 
 // heldSource is the source the core holds for a read, the state before the core took it where it
 // may change it, and the backfill executor of a registration's transfer; or a source the core has
-// not taken (head): a head whose reads the head-record adapter could not make yet, or a source on
-// a writer's lane whose header block could not be read again yet.
+// not taken (head): a head awaiting its registration's witness or confirmation write, or a source
+// on a writer's lane whose header block could not be read again yet.
 type heldSource struct {
 	src      protocol.Source
 	before   *snapshot
@@ -2005,19 +2005,6 @@ func changesState(class protocol.Class) bool {
 	return false
 }
 
-// decide gives src, the partition's next source, to the core: a head's value through the
-// head-record adapter (store.HeadRecords), its registration resolved first where it is a head of a
-// session of this partition (store.HeadRecords.Resolve), confirmed first where the core would
-// apply it as a registration whose position the head records do not hold
-// (store.Owner.ConfirmRegistration), and, where src may change the core's state while an earlier
-// source is unsettled, src may itself be left unsettled or a pending view holds the checkpoint
-// below it, the state before it first, which a checkpoint at the source before it carries. A head
-// of a session of this partition whose reads the bucket does not answer yet holds its session from
-// it (the session hold), and a head of a held session is decided by its hold; a registration whose
-// resolution or confirmation is not settled, and a source the core holds for a read, are held
-// until resolve resolves them; every other is queued with the copies and markers it owes, but
-// those of a held session. A source Config.Omit selects skips the core and the decision hook and
-// is queued with nothing owed.
 func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 	p.positionHydration(src)
 	if p.cfg.Omit != nil && p.cfg.Omit(src.Subject, src.Seq) {
@@ -2044,38 +2031,31 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 				return stop
 			}
 			if ours {
-				return p.holdHead(ctx, src, cls, err)
+				return p.holdHead(ctx, src, cls, nil, err)
 			}
 		case rec != nil:
 			if ours {
-				if err := p.heads.Resolve(ctx, p.client, p.clock.Now, src, rec); err != nil {
-					if stop := p.stopped(ctx); stop != nil {
-						return stop
-					}
-					p.log.Warn("the owner could not resolve a head's registration; the source is held and resolved again", "seq", src.Seq, "subject", src.Subject, "error", err)
-					p.held = &heldSource{src: src, head: true}
-					return nil
-				}
-				if err := p.writeWitness(ctx, cls, *rec); err != nil {
-					if stop := p.stopped(ctx); stop != nil {
-						return stop
-					}
-					p.log.Warn("the owner could not write a registration's witness before it acts on its pair; the source is held and resolved again", "seq", src.Seq, "subject", src.Subject, "error", err)
-					p.held = &heldSource{src: src, head: true}
-					return nil
-				}
-			}
-			if p.confirms(cls, known, *rec, src.Seq) {
-				confirmed, err := p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch())
+				settled, step, err := p.settleHead(ctx, src, cls, known, rec)
 				if err != nil {
 					if stop := p.stopped(ctx); stop != nil {
 						return stop
 					}
-					p.log.Warn("the owner could not settle a registration's confirmation; the source is held and confirmed again on the same revision", "seq", src.Seq, "subject", src.Subject, "revision", rec.Revision, "error", err)
-					p.held = &heldSource{src: src, head: true}
-					return nil
+					switch step {
+					case headResolution:
+						return p.holdHead(ctx, src, cls, rec, err)
+					case headWitness:
+						p.log.Warn("the owner could not write a registration's witness before it acts on its pair; the source is held and resolved again", "seq", src.Seq, "subject", src.Subject, "error", err)
+						p.held = &heldSource{src: src, head: true}
+						return nil
+					case headConfirmation:
+						p.log.Warn("the owner could not settle a registration's confirmation; the source is held and confirmed again on the same revision", "seq", src.Seq, "subject", src.Subject, "revision", rec.Revision, "error", err)
+						p.held = &heldSource{src: src, head: true}
+						return nil
+					default:
+						return err
+					}
 				}
-				rec = confirmed
+				rec = settled
 			}
 			if rec != nil {
 				src.Context = rec
@@ -2103,9 +2083,7 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 	} else if result, err = p.core.Step(src); err != nil {
 		return err
 	}
-	if p.partition == 0 && !p.rebuilding {
-		p.stored.Add(1)
-	}
+	p.countStored()
 	if !p.rebuilding && result.Class == protocol.ClassSenderNotice && result.Unreadable != nil {
 		p.refusedSenderNotices.Add(1)
 	}
@@ -2118,9 +2096,37 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 	return nil
 }
 
+func (p *Partition) countStored() {
+	if p.partition == 0 && !p.rebuilding {
+		p.stored.Add(1)
+	}
+}
+
 func resolutionMarks(rec *protocol.ContextRecord, known *protocol.ContextState) bool {
 	r := rec.Resolution
 	return r != nil && (r.Outcome != listenerwire.CatchupResolutionPair || r.Pair == nil || known == nil || r.Pair.Seq != known.Cut)
+}
+
+type headSettlement uint8
+
+const (
+	headResolution headSettlement = iota
+	headWitness
+	headConfirmation
+)
+
+func (p *Partition) settleHead(ctx context.Context, src protocol.Source, cls protocol.Classification, known *protocol.ContextState, rec *protocol.ContextRecord) (*protocol.ContextRecord, headSettlement, error) {
+	if err := p.heads.Resolve(ctx, p.client, p.clock.Now, src, rec); err != nil {
+		return rec, headResolution, err
+	}
+	if err := p.writeWitness(ctx, cls, *rec); err != nil {
+		return rec, headWitness, err
+	}
+	if p.confirms(cls, known, *rec, src.Seq) {
+		confirmed, err := p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch())
+		return confirmed, headConfirmation, err
+	}
+	return rec, headConfirmation, nil
 }
 
 func (p *Partition) confirms(cls protocol.Classification, known *protocol.ContextState, rec protocol.ContextRecord, seq uint64) bool {

@@ -1,0 +1,17 @@
+Control held-confirmation-error-ignored: both hold-path callers of the shared settlement step act on a registration whose confirmation write failed, instead of keeping the session held.
+It must fail TestAHeldSessionWaitsForItsConfirmationWrite:
+  go -C packages/envoy test -tags natslive -race -parallel 1 -count=1 -timeout 300s -run '^TestAHeldSessionWaitsForItsConfirmationWrite$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -2124,7 +2124,10 @@
+ 	}
+ 	if p.confirms(cls, known, *rec, src.Seq) {
+ 		confirmed, err := p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch())
++		if err != nil && p.heldFor(cls.Session) {
++			return rec, headConfirmation, nil
++		}
+ 		return confirmed, headConfirmation, err
+ 	}
+ 	return rec, headConfirmation, nil
+ }

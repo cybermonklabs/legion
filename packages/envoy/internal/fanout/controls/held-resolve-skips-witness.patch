@@ -1,0 +1,19 @@
+Control held-resolve-skips-witness: a held session resolves and confirms its head without storing the required row 3/4 witness before its drain acts on the pair.
+It must fail TestAHeldThirdRowRegistrationStoresItsWitnessBeforeDraining:
+  go -C packages/envoy test -tags natslive -race -parallel 1 -count=1 -timeout 300s -run '^TestAHeldThirdRowRegistrationStoresItsWitnessBeforeDraining$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -2119,7 +2119,11 @@
+ 	if err := p.heads.Resolve(ctx, p.client, p.clock.Now, src, rec); err != nil {
+ 		return rec, headResolution, err
+ 	}
+-	if err := p.writeWitness(ctx, cls, *rec); err != nil {
++	var err error
++	if !p.heldFor(cls.Session) {
++		err = p.writeWitness(ctx, cls, *rec)
++	}
++	if err != nil {
+ 		return rec, headWitness, err
+ 	}
+ 	if p.confirms(cls, known, *rec, src.Seq) {

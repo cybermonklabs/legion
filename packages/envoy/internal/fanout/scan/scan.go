@@ -72,13 +72,13 @@
 // adapter knows is the one ENVOY_NOTIFICATIONS' source names, by catch-up's rule
 // (store.ReadContextEpoch), which the owner reads at its activation and again at each recovery in
 // place, and its adapter again for a head of an epoch it does not know. A registration the core
-// would apply with no position is confirmed first; a confirmation the head key does not settle yet
-// holds its source, and the partition with it, until it is stored, since it is no head the
-// resolver cannot resolve. A head of a session of the partition whose reads the bucket does not
-// answer yet holds its session (below), not the partition. Where the core holds no state of its
-// context and the owner cannot read the head's value either, as for a head of an epoch catch-up's
-// rule does not give even when read again, the context's value is held, unread: it holds the hold
-// position alone (listenerwire.FanoutContextState), and is written only while it carries one.
+// would apply with no position is confirmed first. Outside a session hold, a witness or
+// confirmation write that fails holds its source, and the partition with it, until it is stored. A
+// head of a session of the partition whose reads the bucket or resolver does not answer yet holds
+// its session (below), not the partition. Where the core holds no state of its context and the
+// owner cannot read the head's value either, as for a head of an epoch catch-up's rule does not
+// give even when read again, the context's value is held, unread: it holds the hold position alone
+// (listenerwire.FanoutContextState), and is written only while it carries one.
 //
 // # Session holds
 //
@@ -107,8 +107,11 @@
 // waiting unsettled; a context whose cause a replacing registration ended copies nothing until that
 // registration; and once retention has passed the held source and the retention marker of its gap
 // is stored in each registered mailbox of the session, the hold position is the first retained
-// source. The session leaves the hold only once the drain has decided every source through the
-// partition's live position and every write it made is stored, when the session's state becomes
+// source. Before the drain acts on a held registration's pair, the owner resolves it, writes its
+// witness where the third or fourth row requires one, then confirms it where needed. A failed
+// witness or confirmation write on a hold path keeps only that session held; in decide it holds
+// the partition. The session leaves the hold only once the drain has decided every source through
+// the partition's live position and every write it made is stored, when the session's state becomes
 // the drain's (protocol.Partition.JoinSession); the hold positions leave the values only in the
 // first checkpoint batch whose state holds that. Causes are not stored: each activation resolves
 // again the head at each stored hold position, through its checkpoint, before its first decision,

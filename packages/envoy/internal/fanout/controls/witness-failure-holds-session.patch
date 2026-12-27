@@ -1,0 +1,17 @@
+Control witness-failure-holds-session: a witness-write failure while deciding a head holds only that session instead of the whole partition, so other sessions receive copies past the unstored witness.
+It must fail TestAnUnstoredWitnessHoldsTheWholePartition:
+  go -C packages/envoy test -tags natslive -race -parallel 1 -count=1 -timeout 300s -run '^TestAnUnstoredWitnessHoldsTheWholePartition$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -2044,9 +2044,7 @@
+ 					case headResolution:
+ 						return p.holdHead(ctx, src, cls, rec, err)
+ 					case headWitness:
+-						p.log.Warn("the owner could not write a registration's witness before it acts on its pair; the source is held and resolved again", "seq", src.Seq, "subject", src.Subject, "error", err)
+-						p.held = &heldSource{src: src, head: true}
+-						return nil
++						return p.holdHead(ctx, src, cls, rec, err)
+ 					case headConfirmation:
+ 						p.log.Warn("the owner could not settle a registration's confirmation; the source is held and confirmed again on the same revision", "seq", src.Seq, "subject", src.Subject, "revision", rec.Revision, "error", err)
+ 						p.held = &heldSource{src: src, head: true}
