@@ -173,8 +173,8 @@ func auditC(root string) (audit, error) {
 			return found, err
 		}
 		if filepath.Ext(file) == ".go" {
-			if src, err = preamble(file, src); err != nil {
-				return found, err
+			if src, err = preamble(src); err != nil {
+				return found, fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
 			}
 		}
 		code, includes, err := cScan(src)

@@ -2,7 +2,6 @@ package keys
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
@@ -978,118 +976,75 @@ func TestACompilerThatStopsAnsweringLeavesNoKeyThoughTheStoreHoldsOne(t *testing
 	}
 }
 
-// The compiler of the build is asked what one file of a dependency reads, and the answer is kept
-// in the store under every input of it. A run that finds the answer there asks nothing: the
-// dependency's own files say the rest, and the module's checksum fixes them. The compiler is
-// asked again where an input differs, and this counts the asking, which is what a run that
-// analyses nothing must not do.
-func TestWhatADependencysCCodeReadsIsAskedAgainOnlyWhereAnInputOfTheAnswerDiffers(t *testing.T) {
+// The preamble of a cgo file is what the compiler is asked about, and it is a function of the
+// file's bytes alone: the same bytes give one value wherever the file is, and one byte of the
+// comment gives another.
+func TestThePreambleOfACgoFileIsAFunctionOfItsBytesAlone(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	cc, calls, outside := filepath.Join(dir, "cc"), filepath.Join(dir, "calls"), filepath.Join(dir, "outside.h")
-	const script = `#!/bin/sh
-case " $* " in
-*" -dM "*) gcc "$@" || exit $?; echo "#define TESTKEYS_MARK %s"; exit 0 ;;
-*" -MT "*) echo asked >> %s ;;
-esac
-exec gcc "$@"
-`
-	compiler := func(mark string) {
-		if err := os.WriteFile(cc, fmt.Appendf(nil, script, mark, calls), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	define := func(value string) {
-		if err := os.WriteFile(outside, []byte("#define VALUE "+value+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	asked := func() int {
-		b, err := os.ReadFile(calls)
-		if err != nil {
-			return 0
-		}
-		return strings.Count(string(b), "\n")
-	}
-	compiler("a")
-	define("1")
-	proxy := t.TempDir()
-	module(t, proxy, "v1.0.0", map[string]string{
-		"third.go": "package third\n\n/*\n#include \"one.h\"\n#include \"" + outside +
-			"\"\nstatic int value(void) { return ONE + VALUE; }\n*/\nimport \"C\"\n\nfunc N() int { return int(C.value()) }\n",
-		"one.h": "#define ONE 1\n"})
-	modcache := t.TempDir()
-	c := newUser(t, proxy, nil)
-	c.set("CGO_ENABLED", "1")
-	c.set("CC", cc)
-	c.set("GOMODCACHE", modcache)
-	e := engine()
-	e.NeedGraph = false
-	run := func(want int, why string) map[string]string {
-		t.Helper()
-		keys := byName(c.run(e))
-		if got := asked(); got != want {
-			t.Fatalf("with %s the compiler had been asked %d times in all, want %d", why, got, want)
-		}
-		return keys
-	}
-	first := run(1, "a first run")
-	for name, key := range first {
-		if len(key) != 64 {
-			t.Fatalf("after the first run %s has no key: %s", name, key)
-		}
-	}
-	if again := run(1, "a run that changes nothing"); !maps.Equal(again, first) {
-		t.Errorf("a run that changes nothing gave other keys than the run before it")
-	}
-	define("2")
-	edited := run(2, "other bytes in the header outside the module")
-	if maps.Equal(edited, first) {
-		t.Errorf("the keys are those of the run before the header's bytes changed")
-	}
-	compiler("b")
-	if again := run(3, "a compiler that defines another macro"); !maps.Equal(again, edited) {
-		t.Errorf("another compiler that reads the same files gave other keys")
-	}
-	c.set("CGO_CFLAGS", "-DTESTKEYS_FLAG=1")
-	run(4, "another flag of the C compile")
-	c.set("CGO_CFLAGS", "")
-	run(4, "the flag taken away again, which is the build the store already holds an answer for")
-	// A module's files are fixed by its checksum, so only this test, which writes in the module
-	// cache that -modcacherw leaves writable, can change the bytes of the file alone.
-	file := filepath.Join(modcache, "example.com", "third@v1.0.0", "third.go")
-	src, err := os.ReadFile(file)
+	const src = "package third\n\n/*\n#include \"one.h\"\nstatic int three(void) { return 3; }\n*/\nimport \"C\"\n\nfunc N() int { return int(C.three()) }\n"
+	first, err := preamble([]byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The module cache keeps a file read-only; -modcacherw leaves the directory writable alone.
-	if err := os.Chmod(file, 0o644); err != nil {
+	if !strings.Contains(string(first), "#include \"one.h\"") {
+		t.Fatalf("the preamble holds no include: %q", first)
+	}
+	again, err := preamble([]byte(src))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(file, bytes.Replace(src, []byte("#include \"one.h\""), []byte("#include \"one.h\"\n#include \"two.h\""), 1), 0o644); err != nil {
+	if string(again) != string(first) {
+		t.Errorf("the same bytes gave %q and then %q", first, again)
+	}
+	other, err := preamble([]byte(strings.Replace(src, "return 3;", "return 4;", 1)))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(modcache, "example.com", "third@v1.0.0", "two.h"), []byte("#define TWO 2\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run(5, "other bytes in the file the compiler reads")
-	if err := os.Remove(outside); err != nil {
-		t.Fatal(err)
-	}
-	for name, key := range run(6, "the header outside the module taken away") {
-		if !strings.Contains(key, "includes "+outside+", which testkeys cannot read") {
-			t.Errorf("without the header outside the module, %s has %q, want no key", name, key)
-		}
-	}
-	define("1")
-	if back := run(7, "the header outside the module written again"); !maps.Equal(back, first) {
-		t.Errorf("with the first header and the first flags the keys are not those of the first run")
+	if string(other) == string(first) {
+		t.Errorf("one changed byte of the comment gave the same preamble %q", other)
 	}
 }
 
-// An answer that names an include the compiler did not find turns on a file appearing where the
-// compiler looked, which no later run would see, so it is asked again on every run.
-func TestAnAnswerAboutAnIncludeTheCompilerDoesNotFindIsNeverStored(t *testing.T) {
+// Nothing the compiler says is kept, so a header that appears where the compiler looked, and one
+// that shadows a header of the module, both reach the key of the next run.
+func TestAHeaderThatAppearsAndShadowsAnothersMovesTheKeyOfTheNextRun(t *testing.T) {
+	t.Parallel()
+	outside := t.TempDir()
+	common, shadow := filepath.Join(outside, "common.h"), filepath.Join(outside, "one.h")
+	if err := os.WriteFile(common, []byte("#include \"one.h\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	proxy := t.TempDir()
+	module(t, proxy, "v1.0.0", map[string]string{
+		"third.go": "package third\n\n/*\n#include \"" + common + "\"\nstatic int value(void) { return ONE; }\n*/\nimport \"C\"\n\nfunc N() int { return int(C.value()) }\n",
+		"one.h":    "#define ONE 1\n"})
+	c := newUser(t, proxy, nil)
+	c.set("CGO_ENABLED", "1")
+	e := engine()
+	e.NeedGraph = false
+	first := byName(c.run(e))
+	if again := byName(c.run(e)); !maps.Equal(again, first) {
+		t.Fatalf("a run that changes nothing gave other keys")
+	}
+	// The compiler looks beside common.h before it looks in the module, so this file takes the
+	// place of the module's one.h with no file of the first answer changing.
+	if err := os.WriteFile(shadow, []byte("#define ONE 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if shadowed := byName(c.run(e)); maps.Equal(shadowed, first) {
+		t.Errorf("a header that appeared and shadowed the module's own left every key as it was")
+	}
+	if err := os.Remove(shadow); err != nil {
+		t.Fatal(err)
+	}
+	if back := byName(c.run(e)); !maps.Equal(back, first) {
+		t.Errorf("with the shadowing header gone the keys are not those of the first run")
+	}
+}
+
+// The compiler is asked on every run, and the file is parsed on the first alone: a later run
+// reads the preamble of unchanged bytes from the store.
+func TestACgoFileIsParsedOnceAndItsCompilerAskedOnEveryRun(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	cc, calls := filepath.Join(dir, "cc"), filepath.Join(dir, "calls")
@@ -1100,14 +1055,6 @@ exec gcc "$@"
 	if err := os.WriteFile(cc, fmt.Appendf(nil, script, calls), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	proxy := t.TempDir()
-	module(t, proxy, "v1.0.0", map[string]string{
-		"third.go": "package third\n\n/*\n#include \"gone/value.h\"\n*/\nimport \"C\"\n\nfunc N() int { return 1 }\n"})
-	c := newUser(t, proxy, nil)
-	c.set("CGO_ENABLED", "1")
-	c.set("CC", cc)
-	e := engine()
-	e.NeedGraph = false
 	asked := func() int {
 		b, err := os.ReadFile(calls)
 		if err != nil {
@@ -1115,35 +1062,36 @@ exec gcc "$@"
 		}
 		return strings.Count(string(b), "\n")
 	}
-	for i := 1; i <= 2; i++ {
-		for name, key := range byName(c.run(e)) {
-			if !strings.Contains(key, "includes gone/value.h, which the compiler does not find") {
-				t.Fatalf("run %d: %s has %q, want no key because the compiler does not find the header", i, name, key)
-			}
-		}
-		if got := asked(); got != i {
-			t.Errorf("after run %d the compiler had been asked %d times, want %d: the answer was stored", i, got, i)
+	const source = "package third\n\n/*\n#include \"one.h\"\nstatic int value(void) { return ONE; }\n*/\nimport \"C\"\n\nfunc N() int { return int(C.value()) }\n"
+	proxy := t.TempDir()
+	module(t, proxy, "v1.0.0", map[string]string{"third.go": source, "one.h": "#define ONE 1\n"})
+	c := newUser(t, proxy, nil)
+	c.set("CGO_ENABLED", "1")
+	c.set("CC", cc)
+	e := engine()
+	e.NeedGraph = false
+	for name, key := range byName(c.run(e)) {
+		if len(key) != 64 {
+			t.Fatalf("after the first run %s has no key: %s", name, key)
 		}
 	}
-}
-
-// The include directories that this process's environment adds are the compiler's to search and
-// no file of a record would show a file appearing in one of them, so with any of them set
-// nothing is stored. This test sets a variable of the process, so it runs alone.
-func TestNoAnswerIsStoredWhileTheEnvironmentAddsIncludeDirectories(t *testing.T) {
-	root := t.TempDir()
-	header := filepath.Join(t.TempDir(), "value.h")
-	if err := os.WriteFile(header, []byte("#define VALUE 1\n"), 0o644); err != nil {
+	if got := asked(); got != 1 {
+		t.Fatalf("the first run asked the compiler %d times, want 1", got)
+	}
+	// Under the file's bytes the store now holds a preamble naming a header no directory of this
+	// build holds. A run that takes the preamble from the store asks the compiler about that and
+	// has no key; a run that parses the file again never sees it.
+	key := store.Key("preamble/v1", "test", hashBytes([]byte(source)))
+	if err := e.Store.Put(context.Background(), key, []byte("#include \"ghost.h\"\n")); err != nil {
 		t.Fatal(err)
 	}
-	c := &compiler{files: map[string]fact{}}
-	pkg := &golist.Package{Root: root}
-	if _, ok := c.record(pkg, "example.com/third@v1.0.0 third.go", "sum", []string{header}, time.Now().Add(time.Hour), nil); !ok {
-		t.Fatal("an answer naming a header this run can read was not stored")
+	for name, got := range byName(c.run(e)) {
+		if !strings.Contains(got, "includes ghost.h, which the compiler does not find") {
+			t.Errorf("%s has %q, want no key: the run parsed the file again rather than reading the preamble of the store", name, got)
+		}
 	}
-	t.Setenv("CPATH", t.TempDir())
-	if _, ok := c.record(pkg, "example.com/third@v1.0.0 third.go", "sum", []string{header}, time.Now().Add(time.Hour), nil); ok {
-		t.Error("an answer was stored while CPATH named a directory the compiler searches")
+	if got := asked(); got != 2 {
+		t.Errorf("after two runs the compiler had been asked %d times, want 2: it is asked on every run", got)
 	}
 }
 
