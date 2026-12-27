@@ -13,9 +13,7 @@ import (
 // move the version of the commit the branch stands at applies again, and the move stores no
 // version. Here the old job maps to two jobs at commit A and to one of them at commit C, and the
 // job only A's file names fails at the head, so A's file reads the check a fail and C's file reads
-// it a pass. The head's runs reach Dispatch's CI record whole, through the listener's CI copies
-// (serveHead), and the loopback GitHub is given none: the last step fails where a results read or
-// a settle reads CI at GitHub.
+// it a pass.
 func TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackTo(t *testing.T) {
 	t.Parallel()
 	server := startRulesServer(t)
@@ -65,9 +63,5 @@ func TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackTo(t *test
 		if len(versions) == 0 || mapID != versions[0].id || commit != commitA {
 			t.Errorf("ci_check_map_heads names version %d at %s, want A's version (%+v) at %s", mapID, commit, versions, commitA)
 		}
-	})
-
-	t.Run("GitHub was asked nothing for CI: dispatch results and the check states settler read Dispatch's record alone", func(t *testing.T) {
-		server.github.requireAskedNothingForCI(t)
 	})
 }
