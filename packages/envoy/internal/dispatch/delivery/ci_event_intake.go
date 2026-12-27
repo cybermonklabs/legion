@@ -1024,10 +1024,7 @@ func (c *CIIntake) attributed(from ciConsumerRead) bool {
 // later. A later read that names another consumer leaves the batch without a known consumer, so
 // the lane keeps nothing and no later delivery is judged against it.
 func (c *CIIntake) keepUnjudged(from ciConsumerRead, messages []bus.CIMessage) {
-	if c.seen != from {
-		c.unjudged, c.unjudgedOf = nil, ciDeliveryFrontier{}
-		return
-	}
+	from = c.seen
 	if from.of.epoch == 0 || !from.covers {
 		return
 	}
