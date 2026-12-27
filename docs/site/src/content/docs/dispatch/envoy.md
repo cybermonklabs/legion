@@ -2295,7 +2295,12 @@ Without the option it refuses, since the setup no longer has a generation of its
 Give `0` only when no destination recorded a generation.
 When you do not know the highest one, do not start the setup: after a guess that is too low, those destinations refuse its role holders.
 
-**After restoring either setup volume, or after an unclean machine stop,** keep sessions away and raise the generation before serving:
+**Never restore `envoy_role_leases` alone.**
+This setup restores `envoy_role_leases` only as part of the whole NATS store (`envoy-single-node_nats-data`).
+Where only `envoy_role_leases` is lost, recreate it empty rather than restoring that bucket by itself.
+Before any step that restores, removes or recreates `envoy_role_leases`, stop the listener and any other old-path program persistently so they stay down while the bucket is absent or moving, and start them again only once the role service answers ready (`/readyz` 200); otherwise the old path can write a claim into the new bucket.
+
+**After restoring either setup volume, or after an unclean machine stop,** keep sessions and any external listeners stopped and raise the generation before serving:
 
 ```sh
 ./single-node.sh stop
@@ -2308,7 +2313,7 @@ docker compose -p envoy-single-node -f /var/lib/envoy-single-node/installation/b
 
 `advance` raises the generation by one and prints it.
 While the printed number is not above every generation that a destination recorded, run it again; each run takes a new recovery id.
-Then start the setup:
+Then start the setup (where recreating an empty `envoy_role_leases`, keep the listener stopped until `provision` recreates the bucket and `role-service` answers `/readyz` 200):
 
 ```sh
 ./single-node.sh start --retained-generation <the highest generation any destination recorded>

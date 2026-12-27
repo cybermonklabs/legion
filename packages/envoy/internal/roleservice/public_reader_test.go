@@ -692,8 +692,14 @@ func TestPublicReaderHoldsBackOnlyAnOperatorsMove(t *testing.T) {
 	if r.store.LastSequence() != sequence {
 		t.Fatal("a repeated prepare wrote again")
 	}
+	answered = false
+	prepare(testRole, first, rolelease.MoverOperator)
+	if r.store.LastSequence() != sequence {
+		t.Fatal("resuming an in-flight prepare without Dispatch wrote again")
+	}
+	refuse("INFRA.architect", second, rolelease.MoverOperator, ErrUnavailable)
+	answered = true
 	refuse(testRole, second, rolelease.MoverOperator, rolelease.ErrConflictingPreparation)
-
 	r.e.cfg.IsPublicProject, r.e.cfg.PublicAnswered = nil, nil
 	prepare("INFRA.planner", second, rolelease.MoverOperator)
 	prepare("INFRA.tester", second, rolelease.MoverFirstUse)

@@ -397,14 +397,12 @@ func (e *Engine) moveGate(ctx context.Context, key string) (rolelease.KeyRead, e
 
 // PrepareMove starts the move of a role with no lease. Behind both move gates, one batch closes the
 // role's CONTROL head and holds the role for activationID; a repeat under the same id answers the
-// value that the first stored. An operator's move answers ErrUnavailable until PublicAnswered, and a
-// first-use move does not wait for it. A refusal and a failed read write nothing.
+// value that the first stored. Beginning an operator's move answers ErrUnavailable until
+// PublicAnswered; resuming an already-begun move under the same id and a first-use move do not wait
+// for it. A refusal and a failed read write nothing.
 func (e *Engine) PrepareMove(ctx context.Context, role, activationID string, mover rolelease.Mover) (rolelease.Activating, error) {
 	if _, err := rolelease.LeaseKey(1, role); err != nil {
 		return rolelease.Activating{}, &RequestError{Status: 400, Message: err.Error()}
-	}
-	if mover == rolelease.MoverOperator && e.cfg.PublicAnswered != nil && !e.cfg.PublicAnswered() {
-		return rolelease.Activating{}, fmt.Errorf("%w: Dispatch has not classified a project since this process started", ErrUnavailable)
 	}
 	ctx, cancel := e.operation(ctx, time.Second)
 	defer cancel()
@@ -431,6 +429,9 @@ func (e *Engine) PrepareMove(ctx context.Context, role, activationID string, mov
 		}
 		if request.Lease, err = lease.Record(); err != nil {
 			return rolelease.Activating{}, unavailableError(err)
+		}
+		if request.Lease.State == rolelease.RecordAbsent && mover == rolelease.MoverOperator && e.cfg.PublicAnswered != nil && !e.cfg.PublicAnswered() {
+			return rolelease.Activating{}, fmt.Errorf("%w: Dispatch has not classified a project since this process started", ErrUnavailable)
 		}
 		route, err := e.legacyRoute(ctx, body.Generation, role, lease)
 		if err != nil {

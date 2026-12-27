@@ -188,6 +188,13 @@ That list opens `GET /api/v2/projects/{key}/public-visibility` and no other rout
 
 ### Restores
 
+Neither setup restores `envoy_role_leases` alone.
+It comes back only with the whole NATS store (`aws:NatsService`'s file system).
+Where only `envoy_role_leases` is lost, recreate it empty rather than restoring that bucket by itself.
+
+Before any step that restores, removes or recreates `envoy_role_leases`, stop `aws:WebhookListener` and any other old-path listener persistently (scale their ECS services to zero desired tasks so ECS does not restart them during the restore or recreation).
+Start them again only after provisioning finishes and `aws:RoleService`'s service is steady and answering ready (`/readyz` 200), or the old path can write a claim into the new bucket.
+
 After any restore of the authority's database (an Aurora snapshot or point-in-time restore of `aws:SecretsBroker`'s cluster) or of the NATS store (`aws:NatsService`'s file system), raise the holder generation before the role service serves again, as on one machine.
 Run `envoy-infra roles generation advance` with a recovery id of its own for that restore, in a run of the provisioning task:
 
