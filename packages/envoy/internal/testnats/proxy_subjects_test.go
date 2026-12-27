@@ -23,8 +23,8 @@ import (
 // that asks it for subjects, rather than answering none as if no client had published.
 func TestTheProxyRecordsEveryPublishedSubjectInOrder(t *testing.T) {
 	t.Parallel()
-	uri := URL(t)
-	proxy := StartProxy(t, uri, ProxyRecordSubjects())
+	server, _ := Start(t)
+	proxy := StartProxy(t, server.URL(), ProxyRecordSubjects())
 	first := connectThroughProxy(t, proxy)
 	second := connectThroughProxy(t, proxy)
 	header := natsgo.Header{"Envoy-Test": []string{"recorded"}}
@@ -60,7 +60,7 @@ func TestTheProxyRecordsEveryPublishedSubjectInOrder(t *testing.T) {
 		t.Fatalf("with nothing published since the last TakeSubjects the proxy recorded %q, want none", got)
 	}
 
-	unrecorded := StartProxy(t, uri)
+	unrecorded := StartProxy(t, server.URL())
 	failed := &fatalRecorder{TB: t}
 	done := make(chan struct{})
 	go func() {
