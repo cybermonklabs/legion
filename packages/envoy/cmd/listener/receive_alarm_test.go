@@ -244,18 +244,18 @@ func TestAHolderWhoseDurableReadTheGrantRefusesNamesItAtOnceAndTriesAgain(t *tes
 // pod that receives. It catches a holder that retries forever and renews its lease, so that no
 // standby ever tries, /healthz answers 200 healthy and no alarm fires.
 func TestAHolderThatCannotPrepareItsDurableAlarmsAndGivesTheLeaseUp(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	t.Parallel()
 	const machineID = "box-stuck"
 	granted, denied := consumerInfoUnansweredNATS(t, machineID)
 	handle, received := recordingHandler()
-	standby := newReceiverRig(t, granted, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
+	standby := newReceiverRig(t, granted, machineID, "pod-b", handle, testReceiveTiming(), patientLeaseTiming())
 	if _, _, err := attemptListenerDurable(context.Background(), standby.client, standby.consumer, durableReceivable, nil, ""); err != nil {
 		t.Fatalf("create the durable: %v", err)
 	}
 	timing := testReceiveTiming()
 	timing.alarmAfter = 15 * time.Second
 	stuckHandle, stuckReceived := recordingHandler()
-	stuck := newReceiverRigVia(t, denied, granted, machineID, "pod-stuck", stuckHandle, timing, testLeaseTiming())
+	stuck := newReceiverRigVia(t, denied, granted, machineID, "pod-stuck", stuckHandle, timing, patientLeaseTiming())
 	stuck.lease.Start(context.Background(), nil)
 	stuck.receiver.Start(nil)
 	stuck.awaitState(t, receivePreparing, 10*time.Second)

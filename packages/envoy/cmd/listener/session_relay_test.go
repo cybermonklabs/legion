@@ -1616,8 +1616,13 @@ func testReplacedRelayReceipt(t *testing.T, sameReceiver, originalFirst bool) {
 		return nil
 	})
 	t.Cleanup(func() { rig.deps.consumers.consumers.SetInfoFault(nil) })
-	rig.subscribe(t, consumerRegistration(sessionID, reconnectEpoch))
-	testwait.Receive(t, "the replacement relay to reach its held consumer read", restarting)
+	registered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answer := httptest.NewRecorder()
+		rig.mux.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, reconnectEpoch))))
+		registered <- answer
+	}()
+	testwait.Receive(t, "the first consumer read after the original relay ended", restarting)
 
 	if originalFirst {
 		standIn.claim(original, claimKey)
@@ -1633,6 +1638,9 @@ func testReplacedRelayReceipt(t *testing.T, sameReceiver, originalFirst bool) {
 		}
 	}
 	letGo()
+	if answer := testwait.Receive(t, "the reconnected session's registration to be answered", registered); answer.Code != http.StatusOK {
+		t.Fatalf("the reconnected session's registration: status %d: %s", answer.Code, answer.Body.String())
+	}
 	replacement := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{replacement}, send.item)
 	if replacement.msg.Reply == original.msg.Reply {
