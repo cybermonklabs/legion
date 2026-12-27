@@ -247,6 +247,20 @@ func TestWaitSettlementUsesConstantSQLForStandingRuns(t *testing.T) {
 	}
 }
 
+func TestSessionNewsEndsADeclaredWaitBeforeItsBlockerCloses(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	run := declareBlockedWait(t, rig, firstBlocker)
+	news := intake.WaitNews{Issue: run.Ref.Issue(), Claim: run.Claim, Session: run.Wait.Session, ID: run.Wait.ID}
+	if !applyWaitFacts(t, rig.pool, rig.engine, "wake-news", news).WaitEnded {
+		t.Fatal("news delivered to the waiting session did not end the wait")
+	}
+	blockerMoves(t, rig, firstBlocker, "done", 2)
+	if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+		t.Fatalf("news already reached the session; got extra starts: %+v", starts)
+	}
+}
+
 func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"CI settlement", "role message", "session message"} {

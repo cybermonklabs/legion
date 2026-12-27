@@ -547,6 +547,7 @@ func answerRetired(answer Answer) bool {
 }
 
 func TestAnAnswerIsRetiredOnceEveryRouteThatWritesItIsRemoved(t *testing.T) {
+	t.Parallel()
 	const removed, live = "POST /legion/v1/claims/release-records", "POST /legion/v1/grants"
 	for _, tc := range []struct {
 		name    string
@@ -1180,6 +1181,7 @@ const architectStallsNoLongerWritten = "engine-timers-removed (20261225053325): 
 	"reader since entryTimesContract takes it as optional (architectStalls: z.array(...).optional() in the contracts' legionIssue)"
 
 func TestEveryOptionalKeyNoLongerWrittenIsDescribedAndUnwritten(t *testing.T) {
+	t.Parallel()
 	records := shapeRecordsOfBuild(t)
 	served := servedShapes(t, callerKinds[0])
 	for exempt := range optionalKeysNoLongerWritten {
