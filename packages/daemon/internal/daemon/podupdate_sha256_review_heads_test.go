@@ -36,7 +36,6 @@ func TestAReviewerWaitingAtA64DigitHeadOpensTheRoundOfAPodBelowTheSHA256ReviewHe
 			group := []supervise.Claim{waiting}
 
 			drift := s.groupDrift(rig.ctx, podUpdateIssue, group, podUpdatePod, nil)
-			waiters := s.waitingRoles(podUpdateIssue, podUpdatePod, group, nil, podPlanRoles{}, nil)
 			since := waitBegan(rt, podUpdateIssue, podUpdatePod, group, nil, podPlanRoles{}, nil)
 
 			if drift.reading != podRead {
@@ -44,18 +43,14 @@ func TestAReviewerWaitingAtA64DigitHeadOpensTheRoundOfAPodBelowTheSHA256ReviewHe
 			}
 			reason := runtime.DriftReason{Kind: runtime.DriftRoles, Text: sha256ReviewHeadsFakeReason(podUpdatePod)}
 			if !tc.waits {
-				if slices.Contains(drift.reasons, reason) || len(waiters) != 0 || !since.IsZero() {
-					t.Fatalf("groupDrift = %+v, waitingRoles = %+v, waitBegan = %s; want no wait over a pod that can prepare the review",
-						drift.reasons, waiters, since)
+				if slices.Contains(drift.reasons, reason) || !since.IsZero() {
+					t.Fatalf("groupDrift = %+v, waitBegan = %s; want no wait over a pod that can prepare the review",
+						drift.reasons, since)
 				}
 				return
 			}
 			if !slices.Contains(drift.reasons, reason) || !drift.reasons.OpensRound() {
 				t.Fatalf("groupDrift = %+v, want the reason %+v, which opens the pod's round", drift.reasons, reason)
-			}
-			want := []podWaiter{{role: claim.RoleReviewer, slot: waiting.Slot(), reviewCommits: true}}
-			if !slices.Equal(waiters, want) {
-				t.Fatalf("waitingRoles = %+v, want %+v", waiters, want)
 			}
 			if !since.Equal(podUpdateStart) {
 				t.Fatalf("waitBegan = %s, want the reviewer's wait since %s", since, podUpdateStart)

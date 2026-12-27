@@ -44,7 +44,7 @@ After replacement the role resumes in its own session on the new image.
 A role on Claude Code, whose plugin is its pod image's own and which no install can move, keeps its pod and its plugin until the pod is next made, and where the floor rises above its pod first, that same round carries it with no operator step ([Contract discipline](contract-discipline.md#contract-discipline)).
 A needed cache that is not ready, a refused replacement, or an unreadable pod can hold a round past its role wait bound.
 The round can also wait while the daemon is still deciding a claim, no role has a process in the pod, or claims record two pods.
-The daemon reports such a round to the controller once as `update-stalled`.
+The daemon logs such a round once, naming the issue, round, pod and reason, and sends the controller no notice.
 
 The daemon-launched controller's pod is in scope for the warning and in no round:
 it has no issue workspace and nothing to push, so `PodDrift` answers nothing for it (`internal/runtime/sandbox/drift.go`).
@@ -80,15 +80,12 @@ A decline of the pod on record — that keep or the decline of a left pod's clos
 a decline read before every such wait began opens the round, whose own read keeps the pod again or replaces it (`podKeepStands`, `waitBegan`).
 A start's wait begins, by the daemon's clock, when the first try of the start that waits ends, which its outbox row records as `awaits_pod_since` (`record.Store.RetryOutbox`), not at the row's `created_at`, so a restart keeps the date:
 a later try of the same wait keeps that moment, a try that ends another way clears it, and a start written over a waiting row carries none of that row's wait, whichever role it starts (`record.Store.EnqueueStart`).
-While a decline holds the round back, the sweeps open no round over the pod until a claim of the issue starts or runs a turn after the read, an hour after a read that failed (`pods.DeclineUnreadRetry`), or the pod moves (`pods.IdleDecline.Stands`), and the sweep tells the project's controller once what each waiting role, a start's or a claim's, waits on and what ends the wait (a `pod-wait-held` notice, `tellWaitHeld`).
+While a decline holds the round back, the sweeps open no round over the pod until a claim of the issue starts or runs a turn after the read, an hour after a read that failed (`pods.DeclineUnreadRetry`), or the pod moves.
 For a decline of a pod no path can read, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
-The sweep alone decides and tells the round of a pod that a claim of the issue records, by its process or by the pod its launch waits on, and of a pod a round is open over, so a start's fence tells nothing of a wait on such a pod (`walkOwnsPod`).
-Where no claim records the pod and no round is open over it, no round can open, and the start's fence tells the project's controller of the wait once, by its row (a `pod-wait-held` notice), where the decline of the pod on record holds it by the rule for a pod no role runs in, over the facts it reads (`podlessWaitNotice`, `workflow.NoRoleDiskHold`); otherwise nothing is told, and the start waits until one of the ends in [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
-That rule keeps the pod after a read that found work that origin does not hold, until a claim of the issue, a stopped claim included, starts or runs a turn after that read, or the pod moves, whatever read failed after it;
-after a read that failed, it keeps the pod while that decline stands, an hour at most (`pods.DeclineUnreadRetry`).
-For the no-reader result and the retained-volume exception, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
-A read or a write of that telling that fails is logged and leaves the wait untold: the row stays a start that waits for its pod, its wait keeps its date, and its next try asks again.
-A project limit on update rounds (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`) that holds back the round a start or a claim waits on is told to the controller once for the issue too (`tellLimitHeldWait`).
+The sweep decides the round of a pod that a claim of the issue records or that already has a round (`walkOwnsPod`).
+If no claim records the pod and no round is open, the start waits for the pod to go.
+A project limit on update rounds (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`) can also hold the round back.
+Neither the wait nor the round limit sends a notice to the controller.
 The launch's replacement ends those roles' processes wherever their turns stood, and that end is the daemon's act, not theirs (LEGION-729);
 a round's replacement runs this same path, but before the round's bound only once no role of the pod is in a turn at all and each role's report since its last turn names no running background work, and at the bound whatever still runs.
 The patch that suspends the pod also names it on the Sandbox, as the `legion.dev/displaced-pod` annotation:

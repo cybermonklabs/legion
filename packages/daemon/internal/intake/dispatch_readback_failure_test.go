@@ -176,6 +176,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
+		seedReadbackOwner(t, r, pair.key)
 		r.run.spec.GiveUpDeliveries, r.run.spec.GiveUpAfter = 2, 0
 		r.feed.fail(errFeedUnanswered)
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
@@ -220,6 +221,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 			t.Parallel()
 			pair := readBackPair(t, "issue-updated")
 			r := newReadBack(t)
+			seedReadbackOwner(t, r, pair.key)
 			r.run.spec.GiveUpDeliveries, r.run.spec.GiveUpAfter = 2, 0
 			r.feed.fail(errFeedUnanswered)
 			first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
@@ -259,6 +261,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
+		seedReadbackOwner(t, r, pair.key)
 		r.feed.fail(errFeedUnanswered)
 		retained := readBackNow.Add(-(notificationStreamMaxAge - 30*time.Second))
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, retained))

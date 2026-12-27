@@ -270,7 +270,19 @@ func intakeRecords(t *testing.T, store *Store, project string, at time.Time) (op
 		}
 		undecodable, _, err := records.RecordUndecodable(ctx, tx, intakeMessage(project, 45), 1, "Envoy envelope payload is not JSON", at)
 		givenUp = append(givenUp, undecodable.ID)
-		return err
+		if err != nil {
+			return err
+		}
+		batch := record.ControllerNotice{Kind: "intake-gave-up", Count: len(givenUp)}
+		for i, id := range givenUp {
+			entry := intakeMessage(project, 42+uint64(i))
+			batch.GiveUps = append(batch.GiveUps, record.NoticeGiveUp{ID: id, Consumer: entry.Consumer, Subject: entry.Subject})
+		}
+		row, err := record.NewOutboxRow(project, batch, at)
+		if err != nil {
+			return err
+		}
+		return records.Enqueue(ctx, tx, row)
 	}); err != nil {
 		t.Fatalf("write %s's intake records: %v", project, err)
 	}
@@ -323,7 +335,6 @@ func TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	registerProjectController(t, store, "LEGION")
 	at := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	tick, err := record.NewOutboxRow("LEGION", record.ControllerNotice{Kind: record.TickNotice}, at)
 	if err != nil {
@@ -407,8 +418,8 @@ func TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 			return err
 		}
 		gave, ok, err := records.GiveUpIntakeMessage(ctx, tx, "LEGION", failure.ID, record.GiveUpBound, failure.LastError, later)
-		if err != nil || !ok || gave.NoticeID == 0 {
-			return fmt.Errorf("the roll forward's give-up = %#v, %t, %v; want it given up and counted in a notice", gave, ok, err)
+		if err != nil || !ok || !gave.GivenUp() || gave.ID != failure.ID {
+			return fmt.Errorf("the roll forward's give-up = %#v, %t, %v; want record %d marked given up", gave, ok, err, failure.ID)
 		}
 		return nil
 	}); err != nil {
@@ -423,7 +434,6 @@ func TestTheIntakeGiveUpWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack(t *te
 	leftBy := func(block string) (notices, failures []string) {
 		store := migratedStore(t)
 		for _, project := range []string{"LEGION", "OTHER"} {
-			registerProjectController(t, store, project)
 			intakeRecords(t, store, project, at)
 		}
 		if _, err := store.Pool().Exec(ctx, block, pgx.QueryExecModeSimpleProtocol); err != nil {

@@ -1,1 +1,1 @@
-{"kind":"workspace-kept","origin":"daemon","class":"wake","key":"legion-outbox:1:1796011200000000"}
+{"kind":"agent-question","role":"tester","reason":"not_answered","question":{"id":"q-legacy","issue":"LEGION-1","session":"ses_tester","asker":"user:operator","ref":"dispatch://LEGION-1/message/legacy-question","text":"Did the review start?"},"origin":"daemon","class":"wake","key":"legion-outbox:1:1796011200000000"}

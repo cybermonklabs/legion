@@ -58,6 +58,40 @@ func TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn(t *testing.T) {
 	}
 }
 
+func TestThePeriodicTurnExpiresOnlyItsProjectsOldControllerNotices(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	w := tickRuntimeIn(t, pool, &tickDispatch{}, "LEGION")
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	cutoff := at.Add(-store.PublishedControllerNoticeRetention)
+	if _, err := pool.Exec(ctx, `insert into published_controller_notices (id, project, issue, payload, published_at)
+		values (1, 'LEGION', 'LEGION-1', '{}'::jsonb, $1),
+		       (2, 'LEGION', 'LEGION-2', '{}'::jsonb, $2),
+		       (3, 'ACME', 'ACME-1', '{}'::jsonb, $1)`, cutoff.Add(-time.Second), cutoff); err != nil {
+		t.Fatal(err)
+	}
+	retained := func() []int64 {
+		t.Helper()
+		rows, err := pool.Query(ctx, "select id from published_controller_notices order by id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	if got := retained(); !slices.Equal(got, []int64{1, 2, 3}) {
+		t.Fatalf("controller notices before the project tick = %v, want [1 2 3]", got)
+	}
+	w.applyReconcileTick(ctx, at)
+	if got := retained(); !slices.Equal(got, []int64{2, 3}) {
+		t.Errorf("controller notices after the project tick = %v, want [2 3]: keep the cutoff row and the other project's row", got)
+	}
+}
+
 func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

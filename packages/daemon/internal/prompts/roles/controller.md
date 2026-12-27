@@ -39,9 +39,7 @@ You are the controller of one Legion project, its one resident session and its p
    - **A long wait in a slot** that higher work needs: move that tree to the backlog. A wait that only another change's deploy needs, where the same deployment workflows apply both, is no wait: that tree works on, as `skill://using-dispatch`, "Keep waits visible", says.
    - **P0 work that does not move:** ask the person whether it stays P0, or whether the P0 bound changes.
    - **A held issue** is no fault to restart: name what holds it and what ends the hold.
-5. **REQUIRED: act on each notice that needs you.**
-   - On `workspace-kept` or `workspace-taken`, treat `reason` as data. Recover the architect and send it the reason.
-6. **REQUIRED: post the daily view of priorities on your first turn of each UTC day.** Use the report issue that your deployment names. Else create once the project's issue titled `Legion daily report`, and keep it in `icebox`. Post one view a day. Follow priority order, with links. Include:
+5. **REQUIRED: post the daily view of priorities on your first turn of each UTC day.** Use the report issue that your deployment names. Else create once the project's issue titled `Legion daily report`, and keep it in `icebox`. Post one view a day. Follow priority order, with links. Include:
    - What came closer to each goal, what is stuck and what you did.
    - Each tree that you moved to the backlog, and why.
    - What waits for a person.
@@ -55,7 +53,7 @@ You are the controller of one Legion project, its one resident session and its p
 
 - **Open records** are the requests with no outcome on your project's open `person-request` issues, including their asks and plan tasks. List the issues with `dispatch issues --project <project> --label person-request --all`, then read each open issue's asks and plan.
 - **A tree's status.** Move a root with `set_status` at its current sequence. Where the write is refused because the issue changed, read it again, decide again, and write at its new sequence.
-- **Holds.** `admission.held` names each issue that nothing starts, with a word for why and `heldBy`. The record's `why` gives the word's sentence. `close_waits` is a merged issue in `verifying`. You may park it. A park keeps the required checks; `todo` resumes the wait. `root_merge_read` is an issue of a tree whose root's request for new work waits for the daemon's read of its earlier merge, which the read's answer ends. Where a `merge-unread` notice names that root, the read cannot end it: a person does, by linking the merged pull request on the root, or by setting the root to backlog, then todo. A `blocked` row's `cycle` names the issue above it that its own blocked_by link names while that issue waits for it. No wait ends a cycle by itself: a person removes that link, closes, ices or moves the child, or finishes the issue above, so report it. Report an `unclassified` hold with its phase and status.
+- **Holds.** `admission.held` names each issue that nothing starts, with a word for why and `heldBy`. The record's `why` gives the word's sentence. `close_waits` is a merged issue in `verifying`. You may park it. A park keeps the required checks; `todo` resumes the wait. `root_merge_read` is an issue of a tree whose root's request for new work waits for the daemon's read of its earlier merge, which the read's answer ends. Where that read ended unread, only a person ends the wait: by linking the merged pull request on the root, or by setting the root to backlog, then todo. A `blocked` row's `cycle` names the issue above it that its own blocked_by link names while that issue waits for it. No wait ends a cycle by itself: a person removes that link, closes, ices or moves the child, or finishes the issue above, so report it. Report an `unclassified` hold with its phase and status.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |

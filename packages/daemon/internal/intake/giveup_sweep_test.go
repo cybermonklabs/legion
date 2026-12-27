@@ -69,6 +69,7 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
+			seedFailureRecipientIssue(t, pool)
 			createWrites(t, pool)
 			js, stream := testJetStream(t)
 			clock := newSweepClock()
@@ -146,6 +147,7 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 //nolint:paralleltest // it stops the consumers between the first failure and the 500 ms nak delay, so its one delivery holds only inside a margin the load of tests beside it can eat.
 func TestASweepGivesUpAFailingMessageTheStreamDeleted(t *testing.T) {
 	pool := migratedPool(t)
+	seedFailureRecipientIssue(t, pool)
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, MaxAge: 3 * time.Second})
 	spec := consumerSpec(&lockedBuffer{})
@@ -171,6 +173,48 @@ func TestASweepGivesUpAFailingMessageTheStreamDeleted(t *testing.T) {
 	if given := waitGivenUp(t, pool, dispatch, sent.Sequence); given.GiveUpReason != record.GiveUpConsumerMovedPast || given.Deliveries != 1 {
 		t.Fatalf("the record = %+v, want it given up at its one delivery because its consumer moved past it", given)
 	}
+	notices := readFailureRecipientNotices(t, pool)
+	if len(notices) != 1 || notices[0].kind != failureRecipientNotice || notices[0].issue != failureRecipientIssue ||
+		notices[0].role != "architect" || notices[0].lane != "notice" {
+		t.Fatalf("notices after sweeping the owned event = %+v, want one to its architect", notices)
+	}
+}
+
+func TestARetainedGitHubFailureDoesNotGuessUsingTheRecordedRepositorySpelling(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedFailureRecipientIssue(t, pool)
+	ctx := testwait.Context(t)
+	records := record.NewStore()
+	at := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Minute)
+	const subject = "notifications.github.acme.typed_tools.stream.86.unwatched"
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: failureRecipientIssue,
+			Repo: "acme/typed.tools", Number: 86, Branch: "legion/CAPTURE-3", HeadSHA: "head", State: record.PullRequestOpen})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	consumer := githubConsumerName("CAPTURE")
+	msg := record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject,
+		StreamSeq: 5, StoredAt: at, EventSource: "envoy", EventID: "unwatched-86",
+		Payload: envelopeJSON(t, "unwatched-86", "envoy", `{"reason":"subscription_ended"}`)}
+	seedFailure(t, pool, msg, 1, 1, at)
+	open, found := intakeRecordOf(t, pool, consumer, msg.StreamSeq)
+	if !found || open.GivenUp() {
+		t.Fatalf("sweep fixture has no open failure: %+v", open)
+	}
+	sweep := failureSweep{spec: consumerSpec(&lockedBuffer{}), pool: testpg.ForProject(pool)}
+	sweep.spec.Clock = clock.Real()
+	if err := sweep.giveUpPassed(ctx, []int64{open.ID}, at.Add(time.Second), msg.StreamSeq); err != nil {
+		t.Fatalf("settle the retained stream failure: %v", err)
+	}
+	given, found := intakeRecordOf(t, pool, consumer, msg.StreamSeq)
+	if !found || given.ID != open.ID || given.GiveUpReason != record.GiveUpConsumerMovedPast {
+		t.Fatalf("settled failure = %+v (found %t); want the original row given up because its consumer moved past", given, found)
+	}
+	if notices := readFailureRecipientNotices(t, pool); len(notices) != 0 {
+		t.Fatalf("sweep notices = %+v; want no guess from the recorded pull request", notices)
+	}
 }
 
 func TestTheSweepGivesUpWithinFiveMinutesOfTheConsumerMovingPast(t *testing.T) {
@@ -183,6 +227,7 @@ func TestTheSweepGivesUpWithinFiveMinutesOfTheConsumerMovingPast(t *testing.T) {
 func TestAFilterChangeDeliversAPendingMessageAgainAndLeavesNoOpenFailure(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	recordPullRequest(t, pool, "CAPTURE-208", 42)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	spec.NakDelay = time.Second

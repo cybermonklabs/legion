@@ -23,6 +23,7 @@ type Client interface {
 	IssueChildren(ctx context.Context, key string) ([]IssueChild, error)
 	IssueResults(ctx context.Context, key string) (IssueResults, error)
 	IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error)
+	ApprovedIssueResults(ctx context.Context, key string) (IssueResults, error)
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
 	SetStatusAtKeyed(ctx context.Context, issue Issue, status, key string) (Issue, error)
 	SetAcceptanceStatus(ctx context.Context, write AcceptanceWrite) (Issue, error)
@@ -265,27 +266,43 @@ type IssueResults struct {
 }
 
 type CheckBlock struct {
-	BlockID         string       `json:"block_id"`
-	ArtifactID      string       `json:"artifact_id"`
-	When            string       `json:"when"`
-	Branches        []string     `json:"branches,omitempty"`
-	CICheck         string       `json:"ci_check,omitempty"`
-	CIRepo          string       `json:"ci_repo,omitempty"`
-	Subject         string       `json:"subject,omitempty"`
-	Program         string       `json:"program,omitempty"`
-	ComparedWith    []CheckBasis `json:"compared_with"`
-	ComparedNothing string       `json:"compared_nothing,omitempty"`
-	PassStands      PassStands   `json:"pass_stands"`
+	BlockID                     string       `json:"block_id"`
+	ArtifactID                  string       `json:"artifact_id"`
+	ApprovedVerificationVersion int          `json:"approved_verification_version,omitempty"`
+	When                        string       `json:"when"`
+	Branches                    []string     `json:"branches,omitempty"`
+	CICheck                     string       `json:"ci_check,omitempty"`
+	CIRepo                      string       `json:"ci_repo,omitempty"`
+	Subject                     string       `json:"subject,omitempty"`
+	Program                     string       `json:"program,omitempty"`
+	ComparedWith                []CheckBasis `json:"compared_with"`
+	ComparedNothing             string       `json:"compared_nothing,omitempty"`
+	PassStands                  PassStands   `json:"pass_stands"`
 }
 
 type CheckBasis struct {
-	Kind        string `json:"kind"`
-	Repo        string `json:"repo,omitempty"`
-	Commit      string `json:"commit,omitempty"`
-	Branch      string `json:"branch,omitempty"`
-	MergeCommit string `json:"merge_commit,omitempty"`
-	PullRequest *int   `json:"pull_request,omitempty"`
-	Merged      bool   `json:"merged,omitempty"`
+	Kind         string       `json:"kind"`
+	Repo         string       `json:"repo,omitempty"`
+	RepositoryID RepositoryID `json:"repository_id,omitempty"`
+	Commit       string       `json:"commit,omitempty"`
+	Branch       string       `json:"branch,omitempty"`
+	MergeCommit  string       `json:"merge_commit,omitempty"`
+	PullRequest  *int         `json:"pull_request,omitempty"`
+	Merged       bool         `json:"merged,omitempty"`
+}
+
+// RepositoryID is zero when the comparison has no usable repository identity.
+type RepositoryID int64
+
+func (id *RepositoryID) UnmarshalJSON(raw []byte) error {
+	value, err := strconv.ParseInt(string(raw), 10, 64)
+	if err != nil || value <= 0 {
+		// An unusable identity must not discard the comparison or its sibling checks.
+		*id = 0
+		return nil
+	}
+	*id = RepositoryID(value)
+	return nil
 }
 
 type PassStands struct {

@@ -553,7 +553,8 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 		case record.ControllerNotice:
 			class, _ := record.ControllerNoticeClass(notice.Kind)
 			if class == record.ClassAlert {
-				t.Fatalf("notice row %d is a %s, an alert, which the daemon sends to its alert route and never to the controller", queued.Row, notice.Kind)
+				t.Fatalf("notice row %d is a %s, an alert kind this release retired: its row is dropped before any decode and reaches no controller",
+					queued.Row, notice.Kind)
 			}
 			key = record.OutboxKey(queued.Row)
 			marked := markedNotice{Notice: record.Notice(notice), Origin: noticeOrigin, Class: class, Key: key}

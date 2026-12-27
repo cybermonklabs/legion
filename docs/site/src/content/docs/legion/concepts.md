@@ -88,7 +88,6 @@ Under `controller: daemon` the daemon launches it and relaunches it when it dies
 cluster or a pane under tmux.
 A person reaches it through Dispatch.
 A person's `legion` label moves a triage issue to `todo` without the controller.
-The controller also receives [late check failures and unread merge outcomes](#what-changes-a-check-and-who-else-closes-an-issue).
 
 The daemon reconciles admission and repairs Dispatch statuses every `controller_wake_interval_seconds` (one hour by default).
 It does not wake the controller for this pass, a triage or `todo` issue, or a released slot.
@@ -1012,7 +1011,8 @@ What the close waits for is in the issue's document `close-wait.md`, and in `leg
 Legion writes the document again whole at each change of the wait, and posts no comment for such
 a change.
 The document's versions are the history, and its last version says that the issue closed and when.
-The daemon sends no notice for this wait.
+For each merge, if a read made at least 24 hours later still finds agreed post-merge checks without a pass, the daemon sends one notice listing them to the issue's architect, not to the controller.
+If the daemon is down at the 24-hour mark, it uses the first qualifying read after it returns.
 The daemon still tells the architect about other terms that hold the close, such as a changed check that needs a person's approval.
 While an agreed check has no pass, that notice does not name the production check, open or closed, and names a production fail only as the reason that fail recorded.
 
@@ -1203,8 +1203,11 @@ its default branch lacks, and no pull request of it is open. Every other held ro
 its workflow or a person.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 A later request for new work can start the next change described below.
-If an agreed check records a `fail` after Legion closed the issue on its checks, the daemon sends the controller one `closed-check-failed` notice.
-The issue stays closed, and the daemon does not open an ask.
+If an agreed check records a `fail` after Legion closed an issue on its checks, the daemon uses that issue's recorded parent links to find the nearest open ancestor whose architect holds the role.
+If it finds one, it sends that architect one notice.
+Otherwise, the notice stays with the issue's own architect and can wait for its next authorized start.
+The closed issue does not reopen.
+If only a person can decide, the ancestor's architect asks on its own open issue; the daemon does not open the question.
 
 **New work on a merged issue.**
 A request for new work on a closed issue whose work merged starts one next change of it, never a
@@ -1230,8 +1233,7 @@ A request of the controller or of an architect ends so when the owner withdraws 
 that the work is done.
 Where the record shows no merge, Legion first looks for one: in the issue's links, in its checks'
 results in Dispatch, and on GitHub.
-Where it finds none, it starts nothing and tells the controller (`merge-unread`).
-The first reconciliation pass of each later UTC day repeats the notice while the request still waits.
+Where it finds none, it starts nothing and tells the issue's architect once (`merge-unread`).
 A person then ends the wait in one of two ways.
 They link the merged pull request to the issue (`dispatch issue-update --external-links`).
 A link counts only in the issue's own repository, or in the one Dispatch resolves it to.
@@ -1346,7 +1348,7 @@ needed, including for a done issue or a lingering tree.
 A message changes no check, look identifier, next-look time, bound or verdict and opens no look.
 At the named time, Legion sends the next look to the role the check records.
 It starts that role if needed. It sends no look to another role.
-If a closed tree or a pod that needs operator action prevents the start, Legion tells the controller once for that check.
+If a closed tree or a pod that needs operator action prevents the start, Legion queues one `production-check-held` notice for that check to the issue's own architect, and none to the controller.
 At each ordinary retry time, Legion checks whether the same condition still holds without opening a look.
 When it clears, the next retry opens a look. The start can use the usual wait for automatic pod replacement.
 The check still tries its last look at its bound.

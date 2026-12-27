@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Each upgraded project's outbox discards old controller copies of escalated holds, worker questions, and worker decisions.
+  The architect's original notice and explicitly addressed messages still go through.
+  A closed child's late check failure goes to the nearest open ancestor reached through recorded parent links whose architect holds the role.
+time: 2026-12-25T07:26:11Z
+custom:
+  Issue: pr12179

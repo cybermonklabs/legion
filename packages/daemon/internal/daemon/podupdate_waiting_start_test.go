@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -212,8 +211,9 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 			if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) > 0 {
 				t.Errorf("the reading ended the round as one over drift that drains: %v", ended)
 			}
-			for _, kept := range rig.launchKeptBecause(claim.RoleImplementer) {
-				if strings.Contains(kept, "keep working under") {
+			for _, line := range loggedLines(t, rig.logs.String(), launchKeptLine) {
+				kept, _ := line["reason"].(string)
+				if line["claim"] == string(rig.tokens[claim.RoleImplementer]) && strings.Contains(kept, "keep working under") {
 					t.Errorf("the launch kept the pod %q, want no keep for drift that drains: a start waits on the pod", kept)
 				}
 			}
@@ -238,7 +238,7 @@ func TestAStartThatBeganToWaitAfterADeclineOpensTheRoundWhateverItsRowsAge(t *te
 	rig.startTried(row, checkerWaits, true)
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.wantPodWaitToldNothing("the round opened")
+	rig.wantNoControllerNotice("the round opened")
 }
 
 func TestAStartsWaitKeepsItsDateAcrossARestart(t *testing.T) {
@@ -357,24 +357,17 @@ func TestSlotAndRoleWaitsAreDatedAndNamed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rt := tc.pod.over(fake.NewRuntime())
-			s := &supervision{runtime: rt, log: quietLogger()}
 			start := tc.start
 			start.Since = since
-			waiting := []record.WaitingStart{start}
-			dated := waitBegan(rt, podUpdateIssue, podUpdatePod, nil, waiting, podPlanRoles{}, nil)
-			named := s.waitingRoles(podUpdateIssue, podUpdatePod, nil, waiting, podPlanRoles{}, nil)
+			dated := waitBegan(rt, podUpdateIssue, podUpdatePod, nil, []record.WaitingStart{start}, podPlanRoles{}, nil)
 			if !tc.want.Any() {
-				if !dated.IsZero() || len(named) != 0 {
-					t.Errorf("waitBegan = %s and waitingRoles = %+v, want neither to read a wait: the pod lacks nothing of %+v", dated, named, start)
+				if !dated.IsZero() {
+					t.Errorf("waitBegan = %s, want no wait read: the pod lacks nothing of %+v", dated, start)
 				}
 				return
 			}
 			if !dated.Equal(since) {
 				t.Errorf("waitBegan = %s, want the start's own %s: the pod lacks %+v of it", dated, since, tc.want)
-			}
-			want := []podWaiter{{role: start.Role, slot: start.Slot, lack: tc.want}}
-			if !slices.Equal(named, want) {
-				t.Errorf("waitingRoles = %+v, want %+v: the wait waitBegan dates, with what the pod lacks of it", named, want)
 			}
 		})
 	}
@@ -516,7 +509,7 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 			if opened.UpdateRound != podUpdateRound || opened.UpdateReasons != reason.Text {
 				t.Fatalf("critic records round %q for %q, want %q for %q", opened.UpdateRound, opened.UpdateReasons, podUpdateRound, reason.Text)
 			}
-			rig.wantPodWaitToldNothing("the review-only wait opened its round")
+			rig.wantNoControllerNotice("the review-only wait opened its round")
 		})
 	}
 }
@@ -550,7 +543,7 @@ func TestAHeldDeliveryToALiveReviewRoleOutdatesAnOlderDecline(t *testing.T) {
 	declineWriters[0].write(rig, rig.clock.Now())
 	rig.sweepsSettled(1)
 	rig.wantNoRound("the decline stands and no delivery waits on the pod")
-	rig.wantPodWaitToldNothing("the decline stands and no delivery waits on the pod")
+	rig.wantNoControllerNotice("the decline stands and no delivery waits on the pod")
 
 	rig.clock.advance(time.Minute)
 	heldAt := rig.clock.Now()
@@ -566,15 +559,11 @@ func TestAHeldDeliveryToALiveReviewRoleOutdatesAnOlderDecline(t *testing.T) {
 	if got := waitBegan(rig.s.runtime, podUpdateIssue, podUpdatePod, group, nil, plans, holds); !got.Equal(heldAt) {
 		t.Errorf("the held delivery's wait began at %s, want %s", got, heldAt)
 	}
-	want := []podWaiter{{role: critic.Role, slot: critic.Slot(), reviewCommits: true, held: true}}
-	if waiters := rig.s.waitingRoles(podUpdateIssue, podUpdatePod, group, nil, plans, holds); !slices.Equal(waiters, want) {
-		t.Errorf("the waits named = %+v, want %+v", waiters, want)
-	}
 	rig.sweepsSettled(1)
 	if opened := rig.claimOf(critic.Role); opened.UpdateRound != podUpdateRound || opened.UpdateReasons != reason.Text {
 		t.Fatalf("the critic records round %q for %q, want %q for %q", opened.UpdateRound, opened.UpdateReasons, podUpdateRound, reason.Text)
 	}
-	rig.wantPodWaitToldNothing("the held delivery opened its round")
+	rig.wantNoControllerNotice("the held delivery opened its round")
 }
 
 func TestAReviewHoldEndsWithItsDeliveryAndANewHoldDatesItsOwnWait(t *testing.T) {
@@ -585,11 +574,7 @@ func TestAReviewHoldEndsWithItsDeliveryAndANewHoldDatesItsOwnWait(t *testing.T) 
 	declineWriters[0].write(rig, rig.clock.Now())
 	rig.sweepsSettled(1)
 	rig.wantNoRound("a decline read after the first hold began")
-	told := rig.wantPodWaitToldOnce("a decline read after the first hold began", critic.Role)
-	lead := podWaitLead(podUpdateIssue, podUpdatePod, []podWaiter{{role: critic.Role, slot: critic.Slot(), reviewCommits: true, held: true}})
-	if !strings.HasPrefix(told, lead) || strings.Contains(told, "cannot start") {
-		t.Errorf("the notice reads %q, want it to open with %q and to say nothing cannot start", told, lead)
-	}
+	rig.wantNoControllerNotice("a decline read after the first hold began")
 
 	(&outbox{supervisor: rig.sup, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).releaseReviewHold(podUpdateIssue, critic.Token, 1)
 	if holds := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod); holds != nil {
@@ -645,35 +630,4 @@ func TestEachReviewHoldEndsWithItsOwnDelivery(t *testing.T) {
 	if holds := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod); holds != nil {
 		t.Fatalf("after the claim's session ended the holds are %+v, want none", holds)
 	}
-}
-
-func TestAPodWaitNoticeNamesTheAgentWhereOneRoleWaitsBothWays(t *testing.T) {
-	t.Parallel()
-	const critic = claim.Role("critic")
-	waiters := []podWaiter{
-		{role: critic, slot: "critic-2", lack: runtime.PodLack{Role: true}},
-		{role: critic, slot: "critic", reviewCommits: true, held: true},
-	}
-	lead := podWaitLead(podUpdateIssue, podUpdatePod, waiters)
-	for _, want := range []string{
-		"critic of the agent critic-2 of " + podUpdateIssue + " cannot start.",
-		"critic of the agent critic of " + podUpdateIssue + " runs in the pod " + podUpdatePod,
-	} {
-		if !strings.Contains(lead, want) {
-			t.Errorf("the notice opens %q, want it to name %q", lead, want)
-		}
-	}
-}
-
-const launchKeptLine = "supervise: a launch goes into the pod of an update round that keeps its pod"
-
-func (r *podUpdateRig) launchKeptBecause(role claim.Role) []string {
-	r.t.Helper()
-	var reasons []string
-	for _, line := range loggedLines(r.t, r.logs.String(), launchKeptLine) {
-		if line["claim"] == string(r.tokens[role]) {
-			reasons = append(reasons, fmt.Sprint(line["reason"]))
-		}
-	}
-	return reasons
 }
