@@ -52,7 +52,6 @@ func openEventStorePostgres(t *testing.T) *store.Store {
 	}
 	storetest.WithTestDeadline(t, database)
 	t.Cleanup(database.Pool.Close)
-	storetest.WithTestDeadline(t, database)
 	if err := database.Migrate(t.Context()); err != nil {
 		t.Fatalf("apply Dispatch's migrations: %v", err)
 	}
