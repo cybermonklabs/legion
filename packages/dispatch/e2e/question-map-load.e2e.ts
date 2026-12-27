@@ -402,6 +402,7 @@ test("question-map requests for each event, by event class, and the entry chunk 
     for (let round = 0; round < shape.repeats; round += 1) {
       for (const name of CLASSES) {
         const from = requests.length;
+        const seenFrom = events.length;
         await openWindow();
         const fromEvent = events.length;
         for (const awaited of await writes[name](round)) {
@@ -409,7 +410,7 @@ test("question-map requests for each event, by event class, and the entry chunk 
         }
         await closeWindow(`${name} of round ${round}`);
         const sent = requests.slice(from);
-        const seen = events.slice(fromEvent);
+        const seen = events.slice(seenFrom);
         const documents: Record<string, number> = {};
         for (const request of sent) {
           const key = label(request.document);
