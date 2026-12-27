@@ -306,6 +306,10 @@ func (w *TaskWorkflow) MergePlanChecks(source PlanTask) []PlanTask {
 	return checks
 }
 
+func (p *Plan) MergePlanTasks(source PlanTask) ([]PlanTask, []PlanTask) {
+	return mergePlanTasks(p, source)
+}
+
 func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 	byID := make(map[string]PlanTask, len(plan.Tasks))
 	for _, task := range plan.Tasks {
@@ -322,6 +326,13 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 		for _, id := range taskNeeds(task) {
 			if input, ok := byID[id]; ok && !workflow.SeparatelyMerges(input) {
 				add(input)
+			}
+		}
+		for _, need := range task.QualifiedNeeds {
+			if need.Issue == plan.Issue {
+				if input := plan.TaskByKey(need.TaskKey); input != nil && !workflow.SeparatelyMerges(*input) {
+					add(*input)
+				}
 			}
 		}
 	}

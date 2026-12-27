@@ -411,6 +411,13 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		} else {
 			eligibility = nil
 		}
+		if err == nil && selected != nil && selected.ID == written.ID && previous.TaskForm() {
+			err = endChangedPlanApprovals(ctx, tx, key, previous, selected)
+		}
+		if err == nil && selected != nil && selected.ID == written.ID && changesTaskPlanGraph(previous, selected.ID, selected.Tasks) {
+			_, err = tx.Exec(ctx, `select check_states_owe($1) where exists (
+				select from workflow_task_attempt_inputs where issue_key = $1 and not attests)`, key)
+		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

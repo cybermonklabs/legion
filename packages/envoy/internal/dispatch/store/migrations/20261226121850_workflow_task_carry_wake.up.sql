@@ -1,3 +1,5 @@
+-- replaces: 20261226121850_workflow_task_carry_wake.up.sql sha256:1b4eddf051a0d25d41184db17f7f8f0b83a13ea44c405e3f7dda3b37cf9b2dcf
+-- replaces: 20261226121850_workflow_task_carry_wake.up.sql sha256:ed1d5ce41edb9153a02d35eeeecfba395e7d9aaee79bccb91dbebcbf50349fa9
 alter table workflow_run_launches add column review_base text;
 alter table workflow_task_carried_heads
   add column joined_scopes jsonb,

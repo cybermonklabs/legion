@@ -1346,7 +1346,16 @@ func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return plan.ReviewWorker(m.claim.Role, commits), nil
+	if !plan.ReviewWorker(m.claim.Role, commits) {
+		return false, nil
+	}
+	c := m.claim
+	if m.deps.TaskProcessHeld == nil || c.Locator == nil ||
+		(c.Pending != nil && c.Pending.TaskLaunch == nil && !c.Pending.Relaunch()) {
+		return true, nil
+	}
+	held, err := m.deps.TaskProcessHeld(ctx, c)
+	return !held && err == nil, err
 }
 
 func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {

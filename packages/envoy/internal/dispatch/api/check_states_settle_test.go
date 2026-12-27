@@ -430,6 +430,31 @@ func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLIS
 	}
 }
 
+func TestJoinedSettlementRetriesAStaleReadWithBackoff(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	settleOwed(t, rig)
+	rig.owe(t, rig.issue)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+
+	for _, round := range []struct {
+		failures int64
+		later    bool
+	}{{failures: 0}, {failures: 1, later: true}} {
+		marks, failures, err := dueMarksOf(ctx, rig.database.Pool, rig.issue)
+		if err != nil || len(marks) != 1 || failures != round.failures {
+			t.Fatalf("stale retry round %d started with marks %v and %d failures: %v", round.failures, marks, failures, err)
+		}
+		if _, err := rig.settler.publish(ctx, rig.issue, marks, failures, checkStatesComputed{recheckJoined: true}); err != nil {
+			t.Fatal(err)
+		}
+		left := marksHeld(t, rig.database, rig.issue)
+		if len(left) != 1 || left[0].id == marks[0] || left[0].failures != failures+1 || (left[0].dueIn > 0) != round.later {
+			t.Fatalf("stale retry round %d left %+v, want one new mark with %d failures and due later=%t", failures, left, failures+1, round.later)
+		}
+	}
+}
+
 // TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater: the loop runs as the server
 // runs it, woken by a hub of its own, and rests with no timer. (a) Once the server's reads of
 // Dispatch's CI record fail, a write marks the issue, whose k3 at H1 was published yes: the loop's

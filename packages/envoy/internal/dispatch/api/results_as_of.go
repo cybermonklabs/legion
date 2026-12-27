@@ -52,6 +52,9 @@ func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]str
 	visitTypedBlocks(tree, "check", texts, trees != nil, func(node *pmdoc.Node, _ string, tree typedBlockTree) {
 		check := docs.CheckBlockOf(node)
 		check.ArtifactID, check.Text, check.Results = artifactID, blockWords(node), []displaymodel.CheckResult{}
+		if check.When == docs.CheckWhenBeforeMerge {
+			check.RequiredWords = requiredCheckWords(node)
+		}
 		checks = append(checks, check)
 		if trees != nil {
 			typedTrees = append(typedTrees, tree)

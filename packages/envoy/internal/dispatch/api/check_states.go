@@ -424,7 +424,11 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 			return false, err
 		}
 		if c.taskGate != nil && len(marks) != 0 {
-			if err := c.taskGate.settleJoinedTaskMerges(ctx, issue); err != nil {
+			err := c.taskGate.settleJoinedTaskMerges(ctx, issue)
+			switch {
+			case errors.Is(err, errReportStale):
+				computed.recheckJoined = true
+			case err != nil:
 				slog.Warn("dispatch: settle joined task evidence", "issue", issue, "error", err)
 				computed.retry = true
 			}
@@ -529,6 +533,7 @@ type checkStatesComputed struct {
 	legacySerialMoved bool
 	heads             []headStates
 	retry             bool
+	recheckJoined     bool
 	expiresAt         time.Time
 }
 
@@ -1135,10 +1140,18 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	if _, err := tx.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
 		return nil, fmt.Errorf("delete the settled marks of %s: %w", issue, err)
 	}
-	if computed.retry {
+	if computed.retry || computed.recheckJoined {
+		delay := c.retryAfter(failures)
+		if computed.recheckJoined && !computed.retry && failures == 0 {
+			delay = 0
+		}
 		if _, err := tx.Exec(ctx, `
-			insert into check_states_owed (issue_key, due_at, failures) values ($1, now() + make_interval(secs => $2), $3)`,
-			issue, c.retryAfter(failures).Seconds(), failures+1); err != nil {
+			with mark as (
+				insert into check_states_owed (issue_key, due_at, failures)
+				values ($1, now() + make_interval(secs => $2), $3) returning due_at
+			)
+			select pg_notify('dispatch_check_states_owed', '') from mark where due_at <= now()`,
+			issue, delay.Seconds(), failures+1); err != nil {
 			return nil, fmt.Errorf("leave a mark of %s to retry its evidence reads: %w", issue, err)
 		}
 	}

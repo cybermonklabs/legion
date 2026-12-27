@@ -1,0 +1,1 @@
+-- The published delivery draft can still read these additive columns and functions after an image rollback.
