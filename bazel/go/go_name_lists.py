@@ -12,10 +12,10 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
 1. Each name of a part's `-test.run` is a test its package declares: a top-level Test, Fuzz or
    Example (TestMain apart) of a _test.go file that a linux/amd64 build compiles under some tag
    set of the listed packages' test files (go_build_tags.compiled_files), so a tagged part's names
-   (the e2e rows) count. A slash-separated selector names its top-level test; verifying its
-   subtests needs the package's selected-case checks and runtime census. An alternative written
-   as a pattern (`TestTable.*`) must match one. A target's args are tokenized as Bazel tokenizes
-   them before its flags are read as Go reads them (bazel_args, read_args).
+   (the e2e rows) count. A slash-separated selector names its top-level test; the subtest names
+   below it are not checked against the source. An alternative written as a pattern
+   (`TestTable.*`) must match one. A target's args are tokenized as Bazel tokenizes them before
+   its flags are read as Go reads them (target_args, read_args).
    So is each name a package's test_groups.bzl can give a group (TEST_GROUPS, group_names): its
    last group, which the package's own `<dir>_test` runs by skipping the others, is in no target's
    `-test.run` or `-test.skip`, so the args alone never show a name of it that no test declares.
@@ -25,28 +25,30 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    `/` (top_levels), must match a Benchmark its package declares, as one of a `-test.run` must
    match a test (`.` matches each): go test runs no benchmark for a name that matches none,
    and passes.
-2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part: that whole file
-   is the plugin-pack part's.
+2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part, whole and not by
+   its subtests: that whole file is the plugin-pack part's.
 3. A test only a plain run covers (race_impossible_tests_of: every test of a `//go:build !race`
    file, and every test whose own body reads raceEnabled) of a package a race target runs (a
    go_test with race = "on") is run by a plain target: one of the package with race not on that
    runs the package's tests with no -test.run (its `<dir>_test`, or a part that runs it whole),
-   or a part of the package whose names match it. A tagged wrapper runs only its tag's tests, so
-   it covers none of these.
-4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
-   run by another Go test target of the package by its `-test.run` and not excluded by its
-   `-test.skip`, or by a model's Go test at the CI depth. Each model Go test's `run` must name
-   declared tests too. A name renamed or dropped from both routes would run nowhere.
-   A slash-selecting part counts as a route for its top-level test, not as proof that every
-   subtest runs; that census belongs to the package's runtime checks.
+   or a part of the package whose names match it whole, with no slash. A tagged wrapper runs only
+   its tag's tests, so it covers none of these.
+4. Each name of a target's `-test.skip` is a test its package declares, and all that it takes, a
+   whole test or a subtest, is run by one other Go test target of the package by its `-test.run`
+   and not excluded by its `-test.skip`, or by a model's Go test at the CI depth. So parts that
+   each run a listed subtest do not cover a skip of the whole test, whose next subtest would run
+   nowhere: the target skips the listed subtests. A subtest that the other target skips in turn
+   needs a target of its own. A race target covers no test that only a plain run covers. Each
+   model Go test's `run` must name declared tests too.
 5. A test a part names by its `-test.run` runs in no other Go test target of the package in the
    same build (run_of: the race setting, the gotags, gc_goopts and x_defs, and the run's
    -test.count, -test.cpu and -test.fuzz): no other part of that build names it, and a target of
    that build that runs the package with no -test.run and hands tests to its parts by a
    `-test.skip` takes it in that skip, every part's names, not only those it hands over by name.
-   Parts may share a top-level test when their slash selectors prove their subtests disjoint.
-   A whole-test selection still overlaps every part of that test. Unresolved regular-expression
-   overlap is treated as duplicate work rather than assumed disjoint.
+   Parts may share a top-level test when their selectors and skips prove their subtests disjoint:
+   each names other subtests, or one runs the whole test and skips the subtests the other names.
+   Unresolved regular-expression overlap is treated as duplicate work rather than assumed
+   disjoint.
    Rule 4 holds the skip to the parts' lists from the other side, so a list dropped from the skip,
    or a name two lists take, runs once, not twice. A part of another build runs a test again on
    purpose (pmdoc's tables without inlining, the stamped merge-order tests, a two-build scenario
@@ -99,7 +101,6 @@ import itertools
 import json
 import os
 import re
-import shlex
 import stat
 import sys
 import tokenize
@@ -110,7 +111,7 @@ from typing import NamedTuple
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
 import bazel_patterns  # noqa: E402
-from bazel_patterns import flag_value, manifest_of  # noqa: E402
+from bazel_patterns import LABEL_VARIABLE, bazel_args, flag_value, manifest_of  # noqa: E402
 from go_build_tags import compiled, compiled_files  # noqa: E402
 
 
@@ -128,10 +129,6 @@ REGISTRY_MAP_TARGETS = frozenset({
     "//tools/moves/registry:registry_fold_test",
     "//tools/moves/registry:registry_format_test",
 })
-
-LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
-
-
 
 GO_TEST_FUNC = re.compile(r"^func ((?:Test|Fuzz|Example)(?:[^\Wa-z]\w*)?)\(", re.M)
 
@@ -967,32 +964,14 @@ def check_model_inner(label, package, data, held, inners, raw):
                     "for a CI Go test in the model manifest")
 
 
-def bazel_args(label: str, args) -> list:
-    """Read Bazel's Bourne-shell quoting without splitting a label expansion's internal space."""
-    words = []
-    for argument in args:
-        if argument and not any(character in argument for character in "'\"\\ \t"):
-            words.append(argument)
-            continue
-        variables = [match[0] for match in LABEL_VARIABLE.finditer(argument)]
-        protected = argument
-        for index, variable in enumerate(variables):
-            protected = protected.replace(variable, f"\x00{index}\x00", 1)
-        lexer = shlex.shlex(protected, posix=True)
-        lexer.whitespace = " \t"
-        lexer.whitespace_split = True
-        lexer.commenters = ""
-        try:
-            tokens = list(lexer)
-        except ValueError as error:
-            problems.append(f"{label}: Bazel cannot tokenize its args: {error}")
-            words.append(argument)
-            continue
-        for token in tokens:
-            for index, variable in enumerate(variables):
-                token = token.replace(f"\x00{index}\x00", variable)
-            words.append(token)
-    return words
+def target_args(label: str, args) -> list:
+    """A target's args as Bazel tokenizes them. Quoting Bazel refuses is a problem of the target, and
+    its words stand as they are written."""
+    try:
+        return bazel_args(args)
+    except ValueError as error:
+        problems.append(f"{label}: Bazel cannot tokenize its args: {error}")
+        return list(args)
 
 
 def go_tests(saved=None, *, graph=None) -> dict:
@@ -1030,7 +1009,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
             if "ci-inner" in tags:
                 inners[label] = test
             else:
-                tests[label] = test._replace(args=bazel_args(label, test.args))
+                tests[label] = test._replace(args=target_args(label, test.args))
         elif rule.get("ruleClass") in ("service_test", "timed_service_test", "service_test_binary"):
             kind = rule["ruleClass"]
             for attr in ("test", "service"):
@@ -1051,7 +1030,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
             continue
         if not held:
             continue
-        args = bazel_args(label, args)
+        args = target_args(label, args)
         named = [at for at, word in enumerate(args)
                  if (variable := LABEL_VARIABLE.fullmatch(word)) and absolute(variable.group(1), package) in held]
         in_env = (variable := LABEL_VARIABLE.fullmatch(wrapped)) and absolute(variable.group(1), package) in held
@@ -1088,7 +1067,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
         if len(held) != 1:
             problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one")
             continue
-        args = bazel_args(label, args)
+        args = target_args(label, args)
         service = rules.get(label, {})
         if kind == "timed_service_test":
             service_label = attributes_of(service).get("service", {}).get("stringValue", "")
@@ -1142,9 +1121,7 @@ def matched(pattern: str, names: set) -> set:
 def select_go_names(names: set, run: str | None, skip: str | None) -> set:
     """Apply a Go target's run and skip patterns to the candidate top-level names."""
     selected = set().union(*(matched(top, names) for top in top_levels(run))) if run else set(names)
-    skipped = set().union(*(matched(levels[0], selected) for levels in selector_levels(skip)
-                            if len(levels) == 1)) if skip else set()
-    return selected - skipped
+    return {name for name in selected if not skipped_selection(name, (), skip)}
 
 
 
@@ -1157,7 +1134,8 @@ NO_TESTS = "^$"
 
 @cache
 def selector_levels(pattern: str) -> tuple:
-    """Split Go testing selectors at slashes and alternatives outside brackets and parentheses."""
+    """Split Go testing selectors at slashes and alternatives outside brackets and parentheses. A
+    list of exact names below the top level gives one selection for each name (exact_names)."""
     selections, levels, start, brackets, parens, i = [], [], 0, 0, 0, 0
     while i < len(pattern):
         character = pattern[i]
@@ -1177,12 +1155,13 @@ def selector_levels(pattern: str) -> tuple:
                 levels = []
         i += 1
     selections.append(tuple(levels + [pattern[start:]]))
-    return tuple(selections)
+    return tuple((top, *names) for top, *below in selections
+                 for names in itertools.product(*map(exact_names, below)))
 
 
 def top_levels(pattern: str) -> list:
-    """The top-level pattern of each alternative of a Go testing selector."""
-    return [levels[0] for levels in selector_levels(pattern)]
+    """The top-level pattern of each alternative of a Go testing selector, each pattern once."""
+    return list(dict.fromkeys(levels[0] for levels in selector_levels(pattern)))
 
 
 @cache
@@ -1212,15 +1191,26 @@ def literal_pattern(pattern: str) -> str | None:
     return "".join(literal)
 
 
+def exact_names(level: str) -> list:
+    """`^one$` and `^two$` for `^(one|two)$`, else the level as it is written."""
+    listed = alternatives(level)
+    if listed == [level]:
+        return [level]
+    names = [f"^{name}$" for name in listed]
+    return names if all(literal_pattern(name) is not None for name in names) else [level]
+
+
 def patterns_overlap(first: str, second: str) -> bool:
     """Only distinct exact names prove two level patterns disjoint."""
     left, right = literal_pattern(first), literal_pattern(second)
     return left is None or right is None or left == right
 
 
-def selections_overlap(first, second) -> bool:
-    """Whether two lists of subtest selectors can run the same case, including a parent selection."""
+def run_same_case(name: str, first, first_skip, second, second_skip) -> bool:
+    """Whether two parts, each given by its selections of the test `name` and its skip, can run the
+    same case of it."""
     return any(all(patterns_overlap(left, right) for left, right in zip(a, b))
+               and not skipped_selection(name, b, first_skip) and not skipped_selection(name, a, second_skip)
                for a in first for b in second)
 
 
@@ -1233,11 +1223,29 @@ def selection_covers(outer, inner) -> bool:
 
 
 def skipped_selection(name: str, selection: tuple, skip: str | None) -> bool:
-    """Whether a skip excludes every case a subtest selection can run."""
-    for levels in selector_levels(skip) if skip else ():
-        if re.search(levels[0], name) and selection_covers(levels[1:], selection):
+    """Whether a skip excludes every case a subtest selection can run. Go reads the first alternative
+    that matches a case, and one deeper than the case leaves it running."""
+    for top, *below in selector_levels(skip) if skip else ():
+        if not re.search(top, name) or not all(map(patterns_overlap, below, selection)):
+            continue
+        if len(below) > len(selection):
+            return False
+        if selection_covers(below, selection):
             return True
     return False
+
+
+def skip_takes_part(name: str, selection: tuple, skip: str | None) -> bool:
+    """Whether a skip no deeper than a subtest selection can exclude a case of it."""
+    return any(re.search(top, name) and len(below) <= len(selection)
+               and all(map(patterns_overlap, below, selection))
+               for top, *below in (selector_levels(skip) if skip else ()))
+
+
+def case_name(name: str, selection: tuple) -> str:
+    """A test's selection for a person to read: `TestA/one`, with a level that is no exact name as it
+    is written."""
+    return "/".join((name, *(literal_pattern(level) or level for level in selection)))
 
 
 def named(pattern: str, have: set) -> list:
@@ -1250,6 +1258,22 @@ def named(pattern: str, have: set) -> list:
         return [(pattern, matched(pattern, have))]
     return [(alternative, {alternative} & have if PLAIN_NAME.fullmatch(alternative)
              else matched(f"^(?:{alternative})$", have)) for alternative in listed]
+
+
+def undeclared(pattern: str, have: set) -> list:
+    """The top-level alternatives of a Go testing selector that name nothing of `have`."""
+    return [alternative for top in top_levels(pattern) for alternative, hit in named(top, have) if not hit]
+
+
+def selections(pattern: str, have: set) -> dict:
+    """What a Go testing selector takes of each test of `have` it names: test -> the levels below it
+    of each alternative, () for the whole test."""
+    found: dict = {}
+    for top, *below in selector_levels(pattern):
+        for _, hit in named(top, have):
+            for name in hit:
+                found.setdefault(name, []).append(tuple(below))
+    return found
 
 
 GO_TEST_BOOL_FLAGS = frozenset({"test.artifacts", "test.benchmem", "test.failfast", "test.fullpath", "test.fuzzworker",
@@ -1395,16 +1419,14 @@ def main() -> str | None:
         if any(flag_value(test.args, flag) is not None for flag in ("-test.run", "-test.skip", "-test.bench"))
     } | {groups.parent.as_posix() for groups in group_files}
     declared, benchmarks = declared_by_package(needed)
-    names_of, selections_of = {}, {}
+    selections_of: dict = {}
 
     for label, (package, args, *_) in sorted(rules.items()):
         bench = flag_value(args, "-test.bench")
-        for top in top_levels(bench) if bench else ():
-            for alternative, hit in named(top, benchmarks[package]):
-                if not hit:
-                    problems.append(f"{label}: its -test.bench names {alternative}, which no _test.go file of "
-                                    f"{package} that a linux/amd64 build compiles declares as a benchmark, so it runs "
-                                    "none: follow the rename, or take the name out of the list")
+        for alternative in undeclared(bench, benchmarks[package]) if bench else ():
+            problems.append(f"{label}: its -test.bench names {alternative}, which no _test.go file of "
+                            f"{package} that a linux/amd64 build compiles declares as a benchmark, so it runs "
+                            "none: follow the rename, or take the name out of the list")
         pattern = flag_value(args, "-test.run")
         if pattern is None:
             continue
@@ -1413,18 +1435,17 @@ def main() -> str | None:
                 problems.append(f"{label}: its -test.run ^$ runs no test, and it gives no -test.bench, so it runs "
                                 "nothing: give it the benchmarks it runs, or a list of its tests")
             continue
-        names_of[label], selections_of[label] = set(), {}
-        for levels in selector_levels(pattern):
-            for alternative, hit in named(levels[0], declared[package]):
-                if not hit:
-                    problems.append(f"{label}: its -test.run names {alternative}, which no _test.go file of {package} "
-                                    "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
-                                    "the name out of the list")
-                skip = flag_value(args, "-test.skip")
-                for name in hit:
-                    if not skipped_selection(name, levels[1:], skip):
-                        names_of[label].add(name)
-                        selections_of[label].setdefault(name, []).append(levels[1:])
+        for alternative in undeclared(pattern, declared[package]):
+            problems.append(f"{label}: its -test.run names {alternative}, which no _test.go file of {package} "
+                            "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
+                            "the name out of the list")
+        skip = flag_value(args, "-test.skip")
+        selections_of[label] = {}
+        for name, found in selections(pattern, declared[package]).items():
+            if kept := [selection for selection in found if not skipped_selection(name, selection, skip)]:
+                selections_of[label][name] = kept
+    whole_of = {label: {name for name, found in selected.items() if () in found}
+                for label, selected in selections_of.items()}
 
     for groups in group_files:
         package = groups.parent.as_posix()
@@ -1440,57 +1461,55 @@ def main() -> str | None:
 
     if PLUGIN_PACK_FILE.is_file():
         whole = {name for _, name in tests_of(go_code_only(PLUGIN_PACK_FILE.read_text()))}
-        for name in sorted(whole - names_of.get(PLUGIN_PACK_TARGET, set())):
+        for name in sorted(whole - whole_of.get(PLUGIN_PACK_TARGET, set())):
             problems.append(f"{PLUGIN_PACK_FILE} declares {name}, which {PLUGIN_PACK_TARGET} does not name: the "
                             "whole file is the plugin-pack part's, so its list names every test of it")
     else:
         problems.append(f"{PLUGIN_PACK_FILE} is gone: follow the plugin-pack tests in this check")
-    model_names: dict = {}
+    model_selections: dict = {}
     for model, name, package, pattern, in_ci in model_tests:
-        for top in top_levels(pattern):
-            for alternative, hit in named(top, declared[package]):
-                if not hit:
-                    problems.append(f"tests/models/manifest.json: {model} go_tests {name} names {alternative}, which "
-                                    f"no _test.go file of {package} that a linux/amd64 build compiles declares")
-                if in_ci:
-                    model_names.setdefault(package, set()).update(hit)
-
-    for label, (package, args, *_) in sorted(rules.items()):
-        pattern = flag_value(args, "-test.skip")
-        if pattern is None:
-            continue
-        elsewhere = set().union(model_names.get(package, set()), *(names for other, names in names_of.items()
-                                  if other != label and rules[other].package == package))
-        for levels in selector_levels(pattern):
-            for alternative, hit in named(levels[0], declared[package]):
-                if not hit:
-                    problems.append(f"{label}: its -test.skip names {alternative}, which no _test.go file of {package} "
-                                    "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
-                                    "the name out of the list")
-                for name in sorted(hit):
-                    covered = name in elsewhere if len(levels) == 1 else (
-                        name in model_names.get(package, set()) or any(
-                            other != label and rules[other].package == package
-                            and any(selection_covers(route, levels[1:]) for route in selected.get(name, []))
-                            for other, selected in selections_of.items()))
-                    if not covered:
-                        problems.append(f"{label}: its -test.skip takes {name}, which no other Go test target of {package} "
-                                        "runs by its -test.run without skipping it and no CI model test runs, so no target "
-                                        "runs it: name it in the part that runs it, or take it out of the skip")
+        for alternative in undeclared(pattern, declared[package]):
+            problems.append(f"tests/models/manifest.json: {model} go_tests {name} names {alternative}, which "
+                            f"no _test.go file of {package} that a linux/amd64 build compiles declares")
+        if in_ci:
+            for test, found in selections(pattern, declared[package]).items():
+                model_selections.setdefault((package, test), []).extend(found)
 
     race = {label for label, test in rules.items() if test.race}
     if not race:
         problems.append('no go_test of //packages/... or //tools/... sets race = "on", so the rule of the tests '
                         "only a plain run covers reads no race target")
-    plain = {label for label, test in rules.items() if not test.race and test.tag is None}
+    plain_only: dict = {}
     for package in sorted({rules[label].package for label in race}):
         try:
-            only_plain = set()
-            for path in sorted(Path(package).glob("*_test.go")):
-                only_plain |= race_impossible_tests_of(path)
+            plain_only[package] = set().union(*map(race_impossible_tests_of, sorted(Path(package).glob("*_test.go"))))
         except ValueError as error:
             problems.append(str(error))
+
+    for label, (package, args, *_) in sorted(rules.items()):
+        pattern = flag_value(args, "-test.skip")
+        if pattern is None:
             continue
+        for alternative in undeclared(pattern, declared[package]):
+            problems.append(f"{label}: its -test.skip names {alternative}, which no _test.go file of {package} "
+                            "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
+                            "the name out of the list")
+        parts = [part for part in selections_of if rules[part].package == package]
+        for name, found in sorted(selections(pattern, declared[package]).items()):
+            routes = [(selection, flag_value(rules[part].args, "-test.skip")) for part in parts
+                      if not (rules[part].race and name in plain_only.get(package, ()))
+                      for selection in selections_of[part].get(name, ())]
+            routes += [(selection, None) for selection in model_selections.get((package, name), ())]
+            for taken in dict.fromkeys(found):
+                if not any(selection_covers(selection, taken) and not skip_takes_part(name, taken, skip)
+                           for selection, skip in routes):
+                    problems.append(f"{label}: its -test.skip takes {case_name(name, taken)}, which no other Go test "
+                                    f"target of {package} runs by its -test.run without skipping it and no CI model "
+                                    "test runs, so all or part of it runs in no target: name all of it in the part "
+                                    "that runs it, or take it out of the skip")
+
+    plain = {label for label, test in rules.items() if not test.race and test.tag is None}
+    for package, only_plain in plain_only.items():
         if not only_plain:
             continue
 
@@ -1503,7 +1522,7 @@ def main() -> str | None:
                 skip = flag_value(rules[label].args, "-test.skip")
                 covered |= select_go_names(only_plain, None, skip)
             else:
-                covered |= names_of.get(label, set())
+                covered |= whole_of.get(label, set())
         race_labels = ", ".join(sorted(label for label in race if rules[label].package == package))
         for name in sorted(only_plain - covered):
             problems.append(f"//{package}: {name} runs only in a plain build (`//go:build !race`, or its body reads "
@@ -1512,35 +1531,35 @@ def main() -> str | None:
 
     parts_of: dict = {}
     for label, test in sorted(rules.items()):
-        if test.tag is None and label in names_of:
+        if test.tag is None and label in selections_of:
             parts_of.setdefault(test.package, []).append(label)
     build_tests = built_tests({(rules[label].package, rules[label].build[0], rules[label].race)
                                for parts in parts_of.values() for label in parts})
-    runs = {label: names_of[label] & build_tests[(rules[label].package, rules[label].build[0], rules[label].race)]
+    runs = {label: selections_of[label].keys() & build_tests[(rules[label].package, rules[label].build[0], rules[label].race)]
             for parts in parts_of.values() for label in parts}
     for package, parts in sorted(parts_of.items()):
         for label, test in sorted(rules.items()):
             skip = flag_value(test.args, "-test.skip")
-            if test.package != package or test.tag is not None or label in names_of or skip is None:
+            if test.package != package or test.tag is not None or label in selections_of or skip is None:
                 continue
             for part in parts:
                 if run_of(rules[part]) != run_of(test):
                     continue
-                skipped = {name for name in runs[part]
-                           if all(skipped_selection(name, selection, skip)
-                                  for selection in selections_of[part][name])}
-                for name in sorted(runs[part] - skipped):
-                    if shared_registry_map_test(package, name, label, part):
+                for name in sorted(runs[part]):
+                    left = [case_name(name, selection) for selection in selections_of[part][name]
+                            if not skipped_selection(name, selection, skip)]
+                    if not left or shared_registry_map_test(package, name, label, part):
                         continue
-                    problems.append(f"{label}: its -test.skip does not take {name}, which {part} runs by its -test.run "
-                                    "in the same build, so CI runs it in both: take it in the skip, or out of the "
-                                    "part's list")
+                    problems.append(f"{label}: its -test.skip does not take {', '.join(left)}, which {part} runs by its "
+                                    "-test.run in the same build, so CI runs it in both: take it in the skip, or out of "
+                                    "the part's list")
         for first, second in itertools.combinations(parts, 2):
             if run_of(rules[first]) == run_of(rules[second]) and not other_servers(rules[first], rules[second]):
                 for name in sorted(runs[first] & runs[second]):
                     if shared_registry_map_test(package, name, first, second):
                         continue
-                    if not selections_overlap(selections_of[first][name], selections_of[second][name]):
+                    if not run_same_case(name, selections_of[first][name], flag_value(rules[first].args, "-test.skip"),
+                                         selections_of[second][name], flag_value(rules[second].args, "-test.skip")):
                         continue
                     problems.append(f"//{package}: {name} is in the -test.run of both {first} and {second}, which "
                                     "run it in the same build, so CI runs it twice: take it out of one of the lists")
