@@ -24,7 +24,7 @@ import (
 // answered ask names its kind; in a row a service writes, a patch's only while the hub's rule holds
 // that service on a listed patched build and a minimum record's only while the rule's own Minimum
 // passes its release, which a row only the listener writes needs only once a minimum is set; and a
-// minimum record's only under its release's page. It fails every trial under a rule no release may
+// minimum record's only under its release's page and on its own release line. It fails every trial under a rule no release may
 // carry, a trial whose outcome differs from its declaration, either way, every declared harm once
 // the run's own nats-server is a patched build the rule lists, by version and commit, or is at or
 // above the rule's minimum or, with none set, a shipped fix's release, and a faulted read that met
@@ -931,6 +931,9 @@ func asRecorded(out Outcome) Outcome {
 	if out.FaultedCalls == nil && !out.WroteNothing {
 		out.FaultedCalls = landedCalls
 	}
+	if out.NATSServer == "" {
+		out.NATSServer = "2.15.4"
+	}
 	if out.HeadRelease == "" {
 		out.HeadRelease = out.NATSServer
 	}
@@ -1040,14 +1043,15 @@ func ruleRows() map[rule]ruleRow {
 	const declined, twoKinds, open, patched, misKeyed = "dispatch://EXAMPLE-1/ask/declined", "dispatch://EXAMPLE-1/ask/two-kinds", "dispatch://EXAMPLE-1/ask/open", "dispatch://EXAMPLE-1/ask/patched", "https://example.invalid/the-fix"
 	const noRead, none = "its write is its first request", "nothing to act on"
 	release := natsversion.HubBuild{Version: "2.15.5", GitCommit: "abc1234"}
-	minimum := asks.ReleasePage(release.Version)
+	minimum, nextLine := asks.ReleasePage(release.Version), asks.ReleasePage("2.16.2")
 	all := []string{"two_holders", "skipped", "lost"}
 	records := map[string]asks.Ask{
 		declined: {Answer: asks.AnswerDecline, Kinds: all},
 		twoKinds: {Answer: asks.AnswerDecline, Kinds: []string{"two_holders", "skipped"}},
 		open:     {Kinds: all},
 		patched:  {Answer: asks.AnswerPatch, Kinds: all},
-		minimum:  {Answer: asks.AnswerMinimum, Kinds: all, Build: release},
+		minimum:  {Answer: asks.AnswerMinimum, Kinds: all, Build: release, Line: "2.15", FirstFixed: release.Version},
+		nextLine: {Answer: asks.AnswerMinimum, Kinds: all, Build: natsversion.HubBuild{Version: "2.16.2"}, Line: "2.16", FirstFixed: "2.16.2"},
 		misKeyed: {Answer: asks.AnswerMinimum, Kinds: all, Build: release},
 	}
 	pair := []natsversion.Service{natsversion.ServiceCatchUp, natsversion.ServiceFanOut}
@@ -1155,6 +1159,13 @@ func ruleRows() map[rule]ruleRow {
 			keeps: []ruleInput{
 				judging(lasting, declared(minimum, fanOut), showsLost, set),
 				judging(lasting, declared(minimum, listener), showsLost, unset),
+			},
+		},
+		ruleMinimumOtherLine: {
+			breaks: judging(lasting, declared(minimum, listener), Outcome{Lost: true, Harm: true, NATSServer: "2.16.1"}, unset),
+			keeps: []ruleInput{
+				judging(lasting, declared(nextLine, listener), Outcome{Lost: true, Harm: true, NATSServer: "2.16.1"}, unset),
+				judging(lasting, declared(minimum, listener), Outcome{Lost: true, Harm: true, NATSServer: "2.15.4"}, unset),
 			},
 		},
 		ruleAskUnanswered: {

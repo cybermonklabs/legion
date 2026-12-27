@@ -161,6 +161,7 @@ const (
 	ruleMinimumPage
 	rulePatchNotHeld
 	ruleMinimumNotPassed
+	ruleMinimumOtherLine
 	ruleAskUnanswered
 	ruleKindUnrecorded
 	ruleNotLanded
@@ -207,6 +208,7 @@ var ruleNames = [ruleCount]string{
 	ruleMinimumPage:       "minimum-page",
 	rulePatchNotHeld:      "patch-not-held",
 	ruleMinimumNotPassed:  "minimum-not-passed",
+	ruleMinimumOtherLine:  "minimum-other-line",
 	ruleAskUnanswered:     "ask-unanswered",
 	ruleKindUnrecorded:    "kind-unrecorded",
 	ruleNotLanded:         "fault-not-landed",
@@ -261,7 +263,8 @@ func (f *finding) Error() string { return f.text }
 // service's check keeps no hub without the fix from serving. A row only the listener writes holds
 // no service, so it needs no rule while no minimum is set; once one is, its declaration against a
 // minimum record fails too where the minimum does not pass the record's release, below it or
-// refused. A rule no release may carry (natsversion.HubRule.Invalid) fails every trial of Envoy's
+// refused. In every row a minimum record answers only for harm on a nats-server of its own release
+// line (asks.Ask.Line), by the release the head links. A rule no release may carry (natsversion.HubRule.Invalid) fails every trial of Envoy's
 // code. And at a build with the fix, by the nats-server the run itself linked (Outcome.NATSServer
 // and Outcome.NATSCommit) and never by a record's release, every declared harm fails: a patched
 // build hub lists, a release at or above hub's Minimum, or, while it has none, at or above the
@@ -324,6 +327,8 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 				add(rulePatchNotHeld, "the case expects %s from Envoy's code under %s in a row %s writes against the ask %q, answered %q, while the hub's rule does not hold %s on a listed patched build", harmText(wanted), run, want.Writer, want.Ask, ask.Answer, want.Writer)
 			case (service || hub.Minimum != "") && ask.Answer == asks.AnswerMinimum && !(natsversion.HubRule{Minimum: hub.Minimum, Refused: hub.Refused}).Passes(ask.Build):
 				add(ruleMinimumNotPassed, "the case expects %s from Envoy's code under %s in a row %s writes against the minimum record %q, whose release %q the hub's rule's minimum %q does not pass", harmText(wanted), run, want.Writer, want.Ask, ask.Build.Version, hub.Minimum)
+			case ask.Answer == asks.AnswerMinimum && ask.Line != window.LineOf(out.HeadRelease):
+				add(ruleMinimumOtherLine, "the case expects %s from Envoy's code under %s against the minimum record %q of release line %q, and the head links nats-server %s, whose harm only its own line's record answers for", harmText(wanted), run, want.Ask, ask.Line, out.HeadRelease)
 			case ask.Answer != asks.AnswerDecline && ask.Answer != asks.AnswerPatch && ask.Answer != asks.AnswerMinimum:
 				add(ruleAskUnanswered, "the case expects %s from Envoy's code under %s against the ask %q, whose record holds no answer of the person's (%q)", harmText(wanted), run, want.Ask, ask.Answer)
 			}
