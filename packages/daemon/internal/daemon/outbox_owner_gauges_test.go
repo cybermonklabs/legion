@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/ownergauge"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -102,6 +103,79 @@ func TestAWaitOrRoutineRefusalClearsTheFirstFailure(t *testing.T) {
 			r.settle(t.Context(), claimGaugeRow(t, r, id, *now), tc.err)
 			assertOutboxAge(t, r, 0)
 		})
+	}
+}
+
+// A row deferred behind another row's GitHub rate limit did not run, so the deferral neither ends
+// the run of failures it was in nor starts one.
+func TestADeferralBehindARateLimitKeepsTheRowsRunOfFailures(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		failed bool
+	}{
+		{"after a failure", true},
+		{"with no failure", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, now, id := outboxGaugeFixture(t)
+			first := *now
+			var failing *time.Time
+			if tc.failed {
+				failing = &first
+			}
+			if _, err := r.pool.Exec(t.Context(), `update outbox set kind = $2, failing_since = $3 where id = $1`,
+				id, string(record.OutboxKindTaskAttestationRead), failing); err != nil {
+				t.Fatal(err)
+			}
+			*now = now.Add(time.Minute)
+			until := now.Add(time.Hour)
+			r.limits = map[githubrest.Budget]rateLimit{githubrest.BudgetCore: {row: id + 1, err: errors.New("API rate limit exceeded"), until: until}}
+			if err := r.runRow(t.Context(), record.OutboxRow{ID: id, Kind: record.OutboxKindTaskAttestationRead}); err != nil {
+				t.Fatal(err)
+			}
+			var since *time.Time
+			var nextAt time.Time
+			if err := r.pool.QueryRow(t.Context(), `select failing_since, next_at from outbox where id = $1`, id).Scan(&since, &nextAt); err != nil {
+				t.Fatal(err)
+			}
+			if !nextAt.Equal(until) {
+				t.Fatalf("the deferred row is due at %v, want %v, the end of the rate limit", nextAt, until)
+			}
+			if (since == nil) != (failing == nil) || since != nil && !since.Equal(first) {
+				t.Fatalf("the deferral left failing_since = %v, want %v", since, failing)
+			}
+			*now = now.Add(time.Minute)
+			want := 0.0
+			if tc.failed {
+				want = now.Sub(first).Seconds()
+			}
+			assertOutboxAge(t, r, want)
+		})
+	}
+}
+
+func TestARetryRefusesADeferralThatRecordsAFailure(t *testing.T) {
+	t.Parallel()
+	r, now, id := outboxGaugeFixture(t)
+	row := claimGaugeRow(t, r, id, *now)
+	failed := *now
+	err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, record.OutboxRetry{
+			NextAt: now.Add(time.Minute), LastError: "effect failed", FailedAt: &failed, Deferred: true,
+		})
+	})
+	if err == nil || !strings.Contains(err.Error(), "a deferral runs no effect, so it records no failure") {
+		t.Fatalf("a deferral naming a failure = %v, want it refused", err)
+	}
+	var since *time.Time
+	var lease string
+	if err := r.pool.QueryRow(t.Context(), `select failing_since, lease_token from outbox where id = $1`, id).Scan(&since, &lease); err != nil {
+		t.Fatal(err)
+	}
+	if since != nil || lease != row.LeaseToken {
+		t.Fatalf("the refused retry left failing_since = %v and lease %q, want no failure and lease %q kept", since, lease, row.LeaseToken)
 	}
 }
 

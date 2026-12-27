@@ -854,18 +854,26 @@ func retryDelay(kind record.OutboxKind, attempts int) time.Duration {
 }
 
 func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error, failedAt *time.Time) error {
-	var awaitsPodAt *time.Time
+	return r.putBack(ctx, row, cause, record.OutboxRetry{NextAt: nextAt, FailedAt: failedAt})
+}
+
+// deferAt puts back a row that runs no effect this time: one deferred behind another row's GitHub
+// rate limit, or held by the test hold. The row keeps its run of failures as it was.
+func (r *outbox) deferAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error) error {
+	return r.putBack(ctx, row, cause, record.OutboxRetry{NextAt: nextAt, Deferred: true})
+}
+
+func (r *outbox) putBack(ctx context.Context, row record.OutboxRow, cause error, retry record.OutboxRetry) error {
 	if errors.Is(cause, runtime.ErrAwaitsPodUpdate) {
 		now := r.now().UTC()
-		awaitsPodAt = &now
+		retry.AwaitsPodAt = &now
 	}
+	retry.LastError = cause.Error()
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, record.OutboxRetry{
-			NextAt: nextAt, LastError: cause.Error(), AwaitsPodAt: awaitsPodAt, FailedAt: failedAt,
-		})
+		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, retry)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
 	}
