@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+	"unsafe"
 )
 
 type holdRow struct {
@@ -225,5 +226,38 @@ func TestHoldTextsStoresEachByteOfAVersionOnce(t *testing.T) {
 				t.Errorf("%d of the %d rows are held, want %d", held, len(c.rows), c.held)
 			}
 		})
+	}
+}
+
+func TestTheTextsOfAStoredVersionShareTheirHolders(t *testing.T) {
+	t.Parallel()
+	list := "- é first\n- second\n- third"
+	var v storedVersion
+	add := func(id, text string) {
+		v.ids, v.texts = append(v.ids, id), append(v.texts, new(strings.Clone(text)))
+	}
+	addStored := func(id, text string, stored *string, heldIn string, start, length int32) {
+		add(id, text)
+		v.storedIDs, v.storedTexts, v.heldIn = append(v.storedIDs, id), append(v.storedTexts, stored), append(v.heldIn, heldIn)
+		v.starts, v.lengths = append(v.starts, start), append(v.lengths, length)
+	}
+	addStored("list", list, &list, "", 0, 0)
+	addStored("first", "é first", nil, "list", 2, 7)
+	addStored("third", "third", nil, "list", 21, 5)
+	addStored("second at the place of the first", "second", nil, "list", 2, 7)
+	add("second with no span", "second")
+	from := uintptr(unsafe.Pointer(unsafe.StringData(list)))
+	rows := v.rows()
+	if len(rows) != len(v.ids) {
+		t.Fatalf("the version has %d rows, want %d", len(rows), len(v.ids))
+	}
+	for index, row := range rows {
+		if row.id != v.ids[index] || row.text != *v.texts[index] {
+			t.Errorf("row %d is %s with the text %q, want %s with %q", index, row.id, row.text, v.ids[index], *v.texts[index])
+		}
+		at := uintptr(unsafe.Pointer(unsafe.StringData(row.text)))
+		if shares, want := at >= from && at < from+uintptr(len(list)), index < 3; shares != want {
+			t.Errorf("the text of row %s lies inside the list's stored text: %t, want %t", row.id, shares, want)
+		}
 	}
 }

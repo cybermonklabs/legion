@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/blocktexttest"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -21,6 +24,10 @@ import (
 const deferredCitationBound = 8
 
 const deferredCitingParagraphs = "\nThe first paragraph that cites it: #q1.\n\nThe second paragraph that cites it: #q1.\n"
+
+const deferredCitationsOfTwoQuestions = "\n:::decision{#d1}\nThe decision's first paragraph cites the first question: #q1.\n\nIts second paragraph cites the next one: #q2.\n:::\n"
+
+const deferredSecondQuestion = "\n:::ask{#q2 urgency=\"med\" multiple=\"false\"}\nWhich way does the second one go?\n\n- Up\n- Down\n:::\n"
 
 const deferredDecisionCitations = "\nThe paragraph that cites it: #q1.\n\n:::decision{#d1}\nThe decision's own paragraph cites it as well: #q1.\n:::\n"
 
@@ -55,19 +62,26 @@ func settleDeferredCitation(t *testing.T, markdown string) deferredCitation {
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A long document", markdown)
-	ask := testwait.Until(t, "the question block q1 to settle into an ask (the ask last listed)", func() (string, bool) {
-		listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?state=all", nil, "alice")
+	return deferredCitation{
+		handler: handler, database: database, documentService: documentService,
+		issueKey: issue.Key, document: issue.PrimaryArtifactID, ask: openedQuestion(t, handler, issue.Key, "q1"),
+	}
+}
+
+func openedQuestion(t *testing.T, handler http.Handler, issueKey, block string) string {
+	t.Helper()
+	return testwait.Until(t, "the question block "+block+" to settle into an ask (the ask last listed)", func() (string, bool) {
+		listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/asks?state=all", nil, "alice")
 		if listed.Code != http.StatusOK {
 			t.Fatalf("list the issue's asks: status=%d body=%s", listed.Code, listed.Body.String())
 		}
 		for _, opened := range decodeBody[[]model.Ask](t, listed) {
-			if opened.BlockID != nil && *opened.BlockID == "q1" {
+			if opened.BlockID != nil && *opened.BlockID == block {
 				return opened.ID, true
 			}
 		}
 		return "", false
 	})
-	return deferredCitation{handler: handler, database: database, documentService: documentService, issueKey: issue.Key, document: issue.PrimaryArtifactID, ask: ask}
 }
 
 func TestALongDocumentsAsksReadCountsEachParagraphCitingAQuestionOnceItOpens(t *testing.T) {
@@ -229,4 +243,59 @@ func TestALongDocumentsAsksReadCountsAParagraphCitingAQuestionInsideADecisionOnc
 	if len(openedUnrowed) != 0 {
 		t.Errorf("once the ask opened, the document's live block nodes %v have no document_blocks row, want every live block node with its row", openedUnrowed)
 	}
+}
+
+func TestALongDocumentsBlockTextsReadTheSameFromTheSpansOnceItsQuestionOpens(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		again bool
+	}{{"one question", false}, {"a second question before the drain", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			// Not parallel: the case cap counts this test's time while its subtests run, so a parallel subtest would add its wait for a slot behind the package's other tests.
+			markdown := deferredCitationDocument(deferredCitationsOfTwoQuestions)
+			rig := settleDeferredCitation(t, markdown)
+			requireTheTablesAgree := func(when string) {
+				t.Helper()
+				t.Log(when)
+				refstest.RequireEveryOldTextHasItsSpan(t, rig.database.Pool)
+				refstest.RequireEverySpanReadsAsTheOldTable(t, rig.database.Pool)
+				refstest.RequireSpansConsistent(t, rig.database.Pool, blocktexttest.Hold)
+			}
+			requireTheTablesAgree("once the first question opened")
+			if c.again {
+				if _, err := replaceDocumentText(rig.database, rig.documentService, rig.document, markdown+deferredSecondQuestion, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+					t.Fatalf("write a version that adds the second question: %v", err)
+				}
+				openedQuestion(t, rig.handler, rig.issueKey, "q2")
+				requireTheTablesAgree("once the second question opened")
+			}
+			drainBlockIndexes(t, rig.database, rig.documentService)
+			requireTheTablesAgree("once the block index drained")
+
+			before := blockTextRows(t, rig.database, refstest.BlockTextsTable)
+			refstest.ApplyContract(t, rig.database.Pool)
+			after := blockTextRows(t, rig.database, "document_block_history")
+			without := func(rows, others []string) string {
+				return strings.Join(slices.DeleteFunc(slices.Clone(rows), func(row string) bool { return slices.Contains(others, row) }), "\n")
+			}
+			if !slices.Equal(after, before) {
+				t.Errorf("after the contract migrations the block history lacks these rows of document_block_texts\n%s\nand holds these others\n%s", without(before, after), without(after, before))
+			}
+		})
+	}
+}
+
+func blockTextRows(t *testing.T, database *store.Store, relation string) []string {
+	t.Helper()
+	var rows []string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select array_agg(artifact_id || ' ' || block_id || '@v' || version || ': ' || coalesce(to_json(text)::text, 'no text') order by artifact_id, block_id, version)
+		from `+relation).Scan(&rows); err != nil {
+		t.Fatalf("read every row of %s: %v", relation, err)
+	}
+	if len(rows) == 0 {
+		t.Fatalf("%s holds no row, so it compares nothing", relation)
+	}
+	return rows
 }

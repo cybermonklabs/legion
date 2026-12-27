@@ -10,7 +10,6 @@ import (
 	"slices"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -380,7 +379,7 @@ func (c *blockTextsCopy) newCopyVersion(number int, keys []copyKey) *copyVersion
 		v.at[key.id] = index
 		ids[index], texts[index] = key.id, key.text
 	}
-	runes := map[string]*runeIndex{}
+	runes := map[string]*refs.RuneIndex{}
 	for index := range v.keys {
 		key := &v.keys[index]
 		if !key.stored {
@@ -397,10 +396,10 @@ func (c *blockTextsCopy) newCopyVersion(number int, keys []copyKey) *copyVersion
 		}
 		holder := runes[key.heldIn]
 		if holder == nil {
-			holder = newRuneIndex(*v.keys[at].own)
+			holder = refs.NewRuneIndex(*v.keys[at].own)
 			runes[key.heldIn] = holder
 		}
-		read := holder.slice(key.start, key.length)
+		read := holder.Slice(key.start, key.length)
 		key.reads = &read
 	}
 	v.form = c.holdTexts(ids, texts)
@@ -557,39 +556,6 @@ func chunkOps(ops []copyOp, rows int, byteCap int64) [][]copyOp {
 	}
 	flush()
 	return chunks
-}
-
-type runeIndex struct {
-	text  string
-	marks []int
-}
-
-const runeIndexStep = 256
-
-func newRuneIndex(text string) *runeIndex {
-	index := &runeIndex{text: text, marks: []int{0}}
-	count := 0
-	for offset := range text {
-		if count > 0 && count%runeIndexStep == 0 {
-			index.marks = append(index.marks, offset)
-		}
-		count++
-	}
-	return index
-}
-
-func (r *runeIndex) offset(n int) int {
-	mark := min(n/runeIndexStep, len(r.marks)-1)
-	at := r.marks[mark]
-	for left := n - mark*runeIndexStep; left > 0 && at < len(r.text); left-- {
-		_, size := utf8.DecodeRuneInString(r.text[at:])
-		at += size
-	}
-	return at
-}
-
-func (r *runeIndex) slice(start, length int) string {
-	return r.text[r.offset(start):r.offset(start+length)]
 }
 
 type copyTick struct {

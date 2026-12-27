@@ -19,6 +19,7 @@ type blockStand struct {
 	owed          bool
 	owedRule      int
 	latestIndexed *int
+	newestText    int
 }
 
 func (s blockStand) admits(version, rule int) bool {
@@ -38,7 +39,7 @@ func (s blockStand) indexedAt(version, rule int) blockStand {
 	if s.latestIndexed != nil && *s.latestIndexed > latest {
 		latest = *s.latestIndexed
 	}
-	stand := blockStand{held: true, version: &version, storeVersion: &version, latestIndexed: &latest}
+	stand := blockStand{held: true, version: &version, storeVersion: &version, latestIndexed: &latest, newestText: s.newestText}
 	if s.owed && s.owedRule > rule {
 		stand.owed, stand.owedRule = true, s.owedRule
 	}

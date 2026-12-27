@@ -206,10 +206,14 @@ type versionRow struct {
 	start, length int32
 }
 
+type storedVersion struct {
+	ids, storedIDs, heldIn []string
+	texts, storedTexts     []*string
+	starts, lengths        []int32
+}
+
 func readVersionRows(ctx context.Context, q store.Queryer, artifactID string, version int) ([]versionRow, error) {
-	var ids, storedIDs, heldIn []string
-	var texts, storedTexts []*string
-	var starts, lengths []int32
+	var v storedVersion
 	if err := q.QueryRow(ctx, `
 		select h.ids, h.texts, s.ids, s.texts, s.held_in, s.starts, s.lengths
 		from (
@@ -220,25 +224,55 @@ func readVersionRows(ctx context.Context, q store.Queryer, artifactID string, ve
 			       array_agg(coalesce(start, 0)) as starts, array_agg(coalesce(length, 0)) as lengths
 			from document_block_spans where artifact_id = $1 and version = $2
 		) s
-	`, artifactID, version).Scan(&ids, &texts, &storedIDs, &storedTexts, &heldIn, &starts, &lengths); err != nil {
+	`, artifactID, version).Scan(&v.ids, &v.texts, &v.storedIDs, &v.storedTexts, &v.heldIn, &v.starts, &v.lengths); err != nil {
 		return nil, fmt.Errorf("read the block texts of version %d of %s: %w", version, artifactID, err)
 	}
-	stored := make(map[string]int, len(storedIDs))
-	for index, id := range storedIDs {
+	return v.rows(), nil
+}
+
+// A pass keeps the rows of every version it reads until Queue writes, and nested blocks each hold
+// the innermost one's text, so a text its version's spans already hold is a piece of the text
+// stored there, not a copy.
+func (v storedVersion) rows() []versionRow {
+	stored := make(map[string]int, len(v.storedIDs))
+	for index, id := range v.storedIDs {
 		stored[id] = index
 	}
-	read := make([]versionRow, 0, len(ids))
-	for index, id := range ids {
-		if texts[index] == nil {
+	holders := make(map[string]*RuneIndex)
+	reads := func(at int) string {
+		if v.heldIn[at] == "" {
+			if v.storedTexts[at] == nil {
+				return ""
+			}
+			return *v.storedTexts[at]
+		}
+		holder, seen := holders[v.heldIn[at]]
+		if !seen {
+			if in, found := stored[v.heldIn[at]]; found && v.storedTexts[in] != nil {
+				holder = NewRuneIndex(*v.storedTexts[in])
+			}
+			holders[v.heldIn[at]] = holder
+		}
+		if holder == nil {
+			return ""
+		}
+		return holder.Slice(int(v.starts[at]), int(v.lengths[at]))
+	}
+	rows := make([]versionRow, 0, len(v.ids))
+	for index, id := range v.ids {
+		if v.texts[index] == nil {
 			continue
 		}
-		row := versionRow{id: id, text: *texts[index]}
+		row := versionRow{id: id, text: *v.texts[index]}
 		if at, found := stored[id]; found {
-			row.stored, row.storedText, row.heldIn, row.start, row.length = true, storedTexts[at], heldIn[at], starts[at], lengths[at]
+			row.stored, row.storedText, row.heldIn, row.start, row.length = true, v.storedTexts[at], v.heldIn[at], v.starts[at], v.lengths[at]
+			if text := reads(at); text == row.text {
+				row.text = text
+			}
 		}
-		read = append(read, row)
+		rows = append(rows, row)
 	}
-	return read, nil
+	return rows
 }
 
 type spanRows struct {
@@ -263,11 +297,35 @@ func recordedVersions(textVersions []int32) []int32 {
 	return slices.Compact(versions)
 }
 
-func (b *BlockIndexing) planSpans() {
-	b.spans = spanRows{}
-	if b.asMain || len(b.textIDs) == 0 {
-		return
+// A version no pass indexed can hold texts too: a pass that writes only the blocks citing a
+// question (PlanQuestionCitations) records theirs and leaves the version unindexed.
+func (b *BlockIndexing) readStoredTexts(ctx context.Context, q store.Queryer, index BlockIndex) error {
+	b.asMain = writesBlockTextsAsMain(ctx)
+	if b.asMain {
+		return nil
 	}
+	newest := index.stand.newestText
+	if latest := index.stand.latestIndexed; latest != nil {
+		newest = max(newest, *latest)
+	}
+	for _, at := range recordedVersions(b.textVersions) {
+		if int(at) > newest {
+			break
+		}
+		rows, err := readVersionRows(ctx, q, b.artifactID, int(at))
+		if err != nil {
+			return err
+		}
+		if b.versionRows == nil {
+			b.versionRows = make(map[int32][]versionRow)
+		}
+		b.versionRows[at] = rows
+	}
+	return nil
+}
+
+func (b *BlockIndexing) planSpans() spanRows {
+	var spans spanRows
 	positions := make([]int, len(b.textVersions))
 	for index := range positions {
 		positions[index] = index
@@ -282,12 +340,13 @@ func (b *BlockIndexing) planSpans() {
 		for end < len(positions) && b.textVersions[positions[end]] == version {
 			end++
 		}
-		b.planVersionSpans(version, positions[start:end])
+		b.planVersionSpans(&spans, version, positions[start:end])
 		start = end
 	}
+	return spans
 }
 
-func (b *BlockIndexing) planVersionSpans(version int32, positions []int) {
+func (b *BlockIndexing) planVersionSpans(spans *spanRows, version int32, positions []int) {
 	versionRows := b.versionRows[version]
 	written := make(map[string]struct{}, len(positions))
 	ids := make([]string, 0, len(positions)+len(versionRows))
@@ -320,19 +379,19 @@ func (b *BlockIndexing) planVersionSpans(version int32, positions []int) {
 		}
 	}
 	for at := range writes {
-		b.spans.add(version, ids[at], texts[at], form[at])
+		spans.add(version, ids[at], texts[at], form[at])
 	}
 	for at, index := range outside {
 		row := &versionRows[index]
 		span := form[writes+at]
 		if !row.stored {
 			if _, holds := holding[row.id]; holds {
-				b.spans.add(version, row.id, &row.text, span)
+				spans.add(version, row.id, &row.text, span)
 			}
 			continue
 		}
 		if !row.storedAs(span) {
-			b.spans.add(version, row.id, &row.text, span)
+			spans.add(version, row.id, &row.text, span)
 		}
 	}
 }
@@ -342,4 +401,38 @@ func (r versionRow) storedAs(span BlockSpan) bool {
 		return r.heldIn == span.HeldIn && int(r.start) == span.Start && int(r.length) == span.Length
 	}
 	return r.heldIn == "" && r.storedText != nil && *r.storedText == r.text
+}
+
+// RuneIndex reads pieces of a text by their place in characters, as Postgres's substr takes them.
+type RuneIndex struct {
+	text  string
+	marks []int
+}
+
+const runeIndexStep = 256
+
+func NewRuneIndex(text string) *RuneIndex {
+	index := &RuneIndex{text: text, marks: []int{0}}
+	count := 0
+	for offset := range text {
+		if count > 0 && count%runeIndexStep == 0 {
+			index.marks = append(index.marks, offset)
+		}
+		count++
+	}
+	return index
+}
+
+func (r *RuneIndex) offset(n int) int {
+	mark := min(n/runeIndexStep, len(r.marks)-1)
+	at := r.marks[mark]
+	for left := n - mark*runeIndexStep; left > 0 && at < len(r.text); left-- {
+		_, size := utf8.DecodeRuneInString(r.text[at:])
+		at += size
+	}
+	return at
+}
+
+func (r *RuneIndex) Slice(start, length int) string {
+	return r.text[r.offset(start):r.offset(start+length)]
 }
