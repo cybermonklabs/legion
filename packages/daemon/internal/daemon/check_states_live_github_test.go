@@ -124,6 +124,7 @@ type statesGitHub struct {
 	listings []time.Time
 	runs     map[string][]statesRun
 	pulls    map[statesPullKey]statesPull
+	pullCI   map[int64]statesPullCI
 	branches map[string]string
 	window   *rankWindowGitHub
 	land     *statesLandGitHub
@@ -169,6 +170,60 @@ func (g *statesGitHub) heldRun(is func(statesRun) bool) (string, statesRun, stri
 	return "", statesRun{}, "", false
 }
 
+type statesPullCI struct {
+	pull statesPull
+	run  statesRun
+}
+
+func (g *statesGitHub) holdPullCI(pull statesPull, run statesRun) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.pullCI == nil {
+		g.pullCI = map[int64]statesPullCI{}
+	}
+	g.pullCI[run.workflowRunID()] = statesPullCI{pull, run}
+}
+
+func (g *statesGitHub) pullCIAnswer(req *http.Request) (int, any, bool) {
+	if req.Method != http.MethodGet {
+		return 0, nil, false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	query := req.URL.Query()
+	runs := []any{}
+	var listing bool
+	for id, entry := range g.pullCI {
+		pull, run := entry.pull, entry.run
+		repo := pull.repository()
+		switch req.URL.Path {
+		case "/repos/" + repo + "/actions/workflows/ci.yaml/runs":
+			if query.Get("event") != "pull_request" {
+				continue
+			}
+			listing = true
+			if query.Get("head_sha") == pull.head && query.Get("page") == "1" {
+				result := statesWorkflowRunObject(pull.head, pull.branch, run)
+				result["path"] = ".github/workflows/ci.yaml"
+				result["created_at"] = run.startedAt
+				result["repository"] = statesRepository(repo)
+				result["html_url"] = fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, id)
+				runs = append(runs, result)
+			}
+		case fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1/jobs", repo, id):
+			job := statesRunObject(pull.head, run)
+			job["run_attempt"] = 1
+			job["check_run_url"] = fmt.Sprintf("%s/repos/%s/check-runs/%d", g.url, repo, run.id)
+			job["html_url"] = fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", repo, id, run.id)
+			return http.StatusOK, map[string]any{"total_count": 1, "jobs": []any{job}}, true
+		}
+	}
+	if listing {
+		return http.StatusOK, map[string]any{"total_count": len(runs), "workflow_runs": runs}, true
+	}
+	return 0, nil, false
+}
+
 func (g *statesGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	arrived := time.Now()
 	body, _ := io.ReadAll(req.Body)
@@ -181,7 +236,10 @@ func (g *statesGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	var status int
 	var answer any
 	handled := false
-	if g.land != nil && maker != statesMakerDaemon {
+	if g.window != nil && maker != statesMakerDaemon && maker != statesMakerNobody {
+		status, answer, handled = g.pullCIAnswer(req)
+	}
+	if !handled && g.land != nil && maker != statesMakerDaemon {
 		status, answer, handled = g.land.answer(req, body)
 	}
 	windowRequest := g.window != nil && maker != statesMakerDaemon &&

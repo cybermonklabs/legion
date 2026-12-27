@@ -58,14 +58,27 @@ func DocOf(checks []Check) Doc {
 	return doc
 }
 
+// ChecksForPR returns the before_merge checks that gate a pull request.
 func ChecksForPR(doc Doc, repo, branch string) []string {
+	return checksForPR(doc, repo, branch, false)
+}
+
+// ChecksForResults returns the before_merge checks that compare with an issue's pull request.
+// A check without a branch selector keeps the head even when another check names the branch.
+func ChecksForResults(doc Doc, repo, branch string) []string {
+	return checksForPR(doc, repo, branch, true)
+}
+
+func checksForPR(doc Doc, repo, branch string, forResults bool) []string {
 	var applicable []string
 	for _, c := range doc.checks {
 		if c.when != docs.CheckWhenBeforeMerge {
 			continue
 		}
 		if !c.valid {
-			applicable = append(applicable, c.id)
+			if !forResults {
+				applicable = append(applicable, c.id)
+			}
 			continue
 		}
 		if c.repo != "" && !strings.EqualFold(c.repo, repo) {
@@ -75,10 +88,8 @@ func ChecksForPR(doc Doc, repo, branch string) []string {
 			if c.branches.Matches(repo, branch) {
 				applicable = append(applicable, c.id)
 			}
-		} else {
-			if !doc.named.Matches(repo, branch) {
-				applicable = append(applicable, c.id)
-			}
+		} else if forResults || !doc.named.Matches(repo, branch) {
+			applicable = append(applicable, c.id)
 		}
 	}
 	return applicable

@@ -531,12 +531,18 @@ func (c *comparisonReader) learnDocs(checks []displaymodel.CheckBlock) {
 	}
 }
 
-func (c *comparisonReader) appliesTo(issueKey, repo, branch string) []string {
+func (c *comparisonReader) checksComparingHead(issueKey, repo, branch string) []string {
 	key := applyKey{issue: issueKey, repo: strings.ToLower(repo), branch: branch}
 	if checks, ok := c.applying[key]; ok {
 		return checks
 	}
-	checks := checkapply.ChecksForPR(c.docs[issueKey], repo, branch)
+	doc := c.docs[issueKey]
+	var checks []string
+	if c.gateHeads != nil {
+		checks = checkapply.ChecksForPR(doc, repo, branch)
+	} else {
+		checks = checkapply.ChecksForResults(doc, repo, branch)
+	}
 	c.applying[key] = checks
 	return checks
 }
