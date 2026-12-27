@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { decideDelivery } from "@legion/envoy-client/host/identity"
+import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity"
+import { decideCommand } from "@legion/envoy-client/host/legacy-takeover"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import {
@@ -66,6 +67,40 @@ test("a Retry of a message that an earlier release showed is a repeat for 72 hou
     retry73h: "unseen",
     same73h: "handled",
   })
+})
+
+test("an older list's id is handled whether its repeat comes as a message or as a comment, and its command does not run", async () => {
+  const f = await setup()
+  const command = "55555555-5555-4555-8555-555555555555"
+  const shownAt = Date.parse("2026-12-24T00:00:00Z")
+  await writeFile(
+    userTurnStateFile(f.stateDirectory, sessionId),
+    JSON.stringify({ handled: [`${message}#1`], commands: [[`${command}#1`, "started"]], rows: [] }),
+  )
+  await recordTakenMessage(f.stateDirectory, { sessionId, messageId: message })
+  const marker = join(takenMessagesDirectory(f.stateDirectory, sessionId), takenMarkerName(message))
+  await utimes(marker, new Date(shownAt), new Date(shownAt))
+  const result = await takeOverClaudeRecords({ ...f, now: () => shownAt })
+  if (result.kind !== "found") throw new Error(JSON.stringify(result))
+  const { value } = result
+  const repeat = (id: string, resource: "message" | "comment"): HandledIdentity => ({
+    sessionId,
+    source: "dispatch",
+    eventId: `evt-${resource}`,
+    dedupeKey: `agent.${sessionId}.${id}:steer`,
+    person: { resource, id, attempt: 1, mode: "steer", target: `session:${sessionId}` },
+  })
+  for (const resource of ["message", "comment"] as const) {
+    for (const now of [shownAt + 1, shownAt + 73 * 3_600_000]) {
+      expect(decideDelivery(value, repeat(message, resource), undefined, now).kind).toBe("handled")
+    }
+    expect(decideCommand(value, repeat(command, resource), shownAt + 1).kind).toBe(
+      "result-not-known",
+    )
+  }
+  const another = repeat("66666666-6666-4666-8666-666666666666", "comment")
+  expect(decideDelivery(value, another, undefined, shownAt + 1).kind).toBe("unseen")
+  expect(decideCommand(value, another, shownAt + 1).kind).toBe("launch")
 })
 
 test("a command an earlier release left queued imports as result not known", async () => {

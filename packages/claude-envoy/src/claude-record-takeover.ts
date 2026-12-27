@@ -7,7 +7,11 @@ import {
   ConsumerDeliverySnapshotSchema,
 } from "@legion/envoy-client/consumer-delivery"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity"
+import {
+  decideDelivery,
+  type HandledIdentity,
+  type PersonIdentity,
+} from "@legion/envoy-client/host/identity"
 import {
   computeLegacyTakeover,
   needsLegacyTakeover,
@@ -74,12 +78,13 @@ export function personIdentity(
   id: string,
   attempt: number,
   mode: "aside" | "steer",
+  resource: PersonIdentity["resource"] = "message",
 ): HandledIdentity {
   return {
     sessionId: binding.sessionId,
     source: "dispatch",
     dedupeKey: `agent.${binding.sessionId}.${id}:${mode}`,
-    person: { resource: "message", id, attempt, mode, target: `session:${binding.sessionId}` },
+    person: { resource, id, attempt, mode, target: `session:${binding.sessionId}` },
   }
 }
 
@@ -235,19 +240,22 @@ export async function takeOverClaudeRecords(options: {
               : { ...evidence, state },
           )
         }
-        people.push({
-          identity,
-          ...(taken.has(id)
-            ? {
-                evidence: {
-                  kind: "take",
-                  source: turnsPath,
-                  fingerprint: turnsSource?.fingerprint ?? "retained-take",
-                  ...(at === undefined ? {} : { takenAt: at }),
-                } as const,
-              }
-            : {}),
-        })
+        // An older list names a person's words by id alone, and a message and a comment never share one.
+        for (const resource of ["message", "comment"] as const) {
+          people.push({
+            identity: personIdentity(binding, id, attempt, mode, resource),
+            ...(taken.has(id)
+              ? {
+                  evidence: {
+                    kind: "take",
+                    source: turnsPath,
+                    fingerprint: turnsSource?.fingerprint ?? "retained-take",
+                    ...(at === undefined ? {} : { takenAt: at }),
+                  } as const,
+                }
+              : {}),
+          })
+        }
       }
     }
     if (missing)

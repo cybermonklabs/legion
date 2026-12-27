@@ -3,7 +3,11 @@ import {
   ConsumerDeliverySnapshotSchema,
 } from "@legion/envoy-client/consumer-delivery";
 import type { LedgerState } from "@legion/envoy-client/delivery-ledger";
-import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity";
+import {
+  decideDelivery,
+  type HandledIdentity,
+  type PersonIdentity,
+} from "@legion/envoy-client/host/identity";
 import {
   computeLegacyTakeover,
   type LegacyTakeoverInput,
@@ -50,13 +54,14 @@ function personIdentity(
   { sessionId }: Binding,
   id: string,
   attempt: number,
-  mode: (typeof MODES)[number]
+  mode: (typeof MODES)[number],
+  resource: PersonIdentity["resource"] = "message"
 ): HandledIdentity {
   return {
     sessionId,
     source: "dispatch",
     dedupeKey: `agent.${sessionId}.${id}:${mode}`,
-    person: { resource: "message", id, attempt, mode, target: `session:${sessionId}` },
+    person: { resource, id, attempt, mode, target: `session:${sessionId}` },
   };
 }
 
@@ -225,11 +230,14 @@ async function takeoverBatch(
         : row !== undefined || settled.has(id)
           ? taken
           : undefined;
-    for (const mode of MODES) {
-      people.push({
-        identity: personIdentity(binding, id, attempt, mode),
-        ...(evidence === undefined ? {} : { evidence }),
-      });
+    // An older entry names a person's words by id alone, and a message and a comment never share one.
+    for (const resource of ["message", "comment"] as const) {
+      for (const mode of MODES) {
+        people.push({
+          identity: personIdentity(binding, id, attempt, mode, resource),
+          ...(evidence === undefined ? {} : { evidence }),
+        });
+      }
     }
   }
 

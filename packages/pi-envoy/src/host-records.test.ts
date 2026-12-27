@@ -322,6 +322,69 @@ describe("a handled message stays handled while its conversation lasts", () => {
     })
   );
 
+  test(
+    "an id that an earlier build recorded is a repeat also where it comes as a comment, 73 hours after it was shown",
+    inRow(async () => {
+      const shownAt = Date.now() - 73 * HOUR;
+      const older = [
+        earlierRow(
+          "custom",
+          {
+            customType: "envoy-dispatch-handled-attempt",
+            data: { attempt: 1, message_id: RECORDED_MESSAGE },
+          },
+          shownAt
+        ),
+        earlierRow(
+          "message",
+          {
+            message: {
+              role: "user",
+              content: [{ type: "text", text: "Where is the dashboard?" }],
+              tag: RECORDED_MESSAGE,
+              timestamp: shownAt,
+            },
+          },
+          shownAt
+        ),
+      ];
+      const comment = (id: string): string => {
+        const direct = JSON.parse(personMail({ event: `comment-${id}`, message: id }));
+        const { event, delivery } = JSON.parse(direct.payload);
+        const { in_reply_to: _, target, ...post } = event.payload;
+        const payload = {
+          event: {
+            ...event,
+            issue_key: "CORE-1",
+            type: "comment.created",
+            payload: {
+              ...post,
+              artifact_id: null,
+              artifact_name: "spec.md",
+              artifact_slug: "spec",
+              ask_id: null,
+              issue_key: "CORE-1",
+              mentions: [],
+              project_key: "CORE",
+              reply_to: null,
+            },
+          },
+          delivery: { ...delivery, comment_id: id, target },
+        };
+        return JSON.stringify({ ...direct, payload: JSON.stringify(payload) });
+      };
+      const host = await bootRecordedHost("older-id-as-comment", new ConfirmedJournal(older));
+      const repeated = host.relay(1, comment(RECORDED_MESSAGE));
+      await settlement(host, repeated);
+      expect(host.settled(repeated)).toEqual(["done"]);
+      expect(host.shown("Where is the dashboard?")).toEqual([]);
+
+      const other = host.relay(2, comment("55555555-5555-4555-8555-555555555555"));
+      await settlement(host, other);
+      expect(host.shown("Where is the dashboard?")).toHaveLength(1);
+    })
+  );
+
   for (const [hours, rows] of [
     [71, 1],
     [73, 2],
