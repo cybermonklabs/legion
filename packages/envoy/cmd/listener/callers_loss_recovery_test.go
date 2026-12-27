@@ -279,7 +279,7 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 		if err != nil {
 			t.Fatalf("open the DPoP proof bucket: %v", err)
 		}
-		store := spentProofs{kv: kv}
+		store := newSpentProofs(kv)
 		var spend proofSpend
 		var used bool
 		listenerLostWhileCut(t, hold, client, "spentProofs.CheckAndSetDPoPProofUsed", "$KV."+bus.DPoPProofBucket+".", false, func() error {
@@ -308,7 +308,7 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 		if err != nil {
 			t.Fatalf("open the DPoP proof bucket: %v", err)
 		}
-		store := spentProofs{kv: kv}
+		store := newSpentProofs(kv)
 		var spend proofSpend
 		if used, err := store.CheckAndSetDPoPProofUsed(withProofSpend(testwait.Context(t), &spend), "jti-release-1", "", "", "", "https://envoy.example/v1/sessions", time.Time{}); err != nil || used || spend.key == "" {
 			t.Fatalf("record the proof before release: used=%v err=%v spend=%+v", used, err, spend)

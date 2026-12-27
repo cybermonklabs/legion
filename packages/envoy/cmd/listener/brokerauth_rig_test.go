@@ -546,14 +546,14 @@ func TestSpentProofsRefuseAProofTheBucketAlreadyHolds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	open := func() spentProofs {
+	open := func() *spentProofs {
 		kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, js, &natsgo.KeyValueConfig{
 			Bucket: bus.DPoPProofBucket, TTL: spentProofRetention, Storage: natsgo.FileStorage, Replicas: 1,
 		})
 		if err != nil {
 			t.Fatalf("open %s: %v", bus.DPoPProofBucket, err)
 		}
-		return spentProofs{kv: kv}
+		return newSpentProofs(kv)
 	}
 	first, second := open(), open()
 	ctx := testwait.Context(t)
@@ -571,7 +571,7 @@ func TestSpentProofsRefuseAProofTheBucketAlreadyHolds(t *testing.T) {
 	if err != nil || used {
 		t.Fatalf("the same jti on another target URI = (%t, %v), want (false, nil)", used, err)
 	}
-	status, err := first.kv.Status()
+	status, err := first.handle.Load().Status()
 	if err != nil {
 		t.Fatalf("read the bucket's status: %v", err)
 	}
