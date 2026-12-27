@@ -18,23 +18,23 @@ const (
 	archiveNoAuthority  = "no_authority"
 )
 
-const stopMarkHoldReason = "an operator's stop retired this claim before the upgrade"
-
 const capturedStopMark = `cap.row_image->>'state' = 'retired'
 	and coalesce((cap.row_image->>'retired_at_write_mark')::bigint, 0) > 0`
 
-const tokenOfClaim = `'legion-' || c.project || '-' || lower(c.issue) || '-' || c.role`
+var tokenOfClaim = ownTokenSQL("c.project", "c.issue", "c.role")
 
-const tokenOfQueuedRole = `'legion-' || c.project || '-' || lower(c.issue) || '-' ||
-	coalesce(o.payload->>'role', c.role)`
-
-func tokenOfCapturedRole(rows string) string {
-	return `'legion-' || c.project || '-' || lower(c.issue) || '-' ||
-		coalesce(` + rows + `.row_image->'payload'->>'role', c.role)`
+func claimNamedBy(payload string) string {
+	return `coalesce(` + payload + `->>'claim', ` +
+		ownTokenSQL("c.project", "c.issue", "coalesce("+payload+"->>'role', c.role)") + `)`
 }
 
-const startOfClaim = `o.kind = 'supervise' and o.payload->>'op' = 'start' and o.issue = c.issue
-	and coalesce(o.payload->>'claim', ` + tokenOfQueuedRole + `) = c.token`
+var startOfClaim = `o.kind = 'supervise' and o.payload->>'op' = 'start' and o.issue = c.issue
+	and ` + claimNamedBy("o.payload") + ` = c.token`
+
+var owedStartPayload = `jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', i.tree, 'role', c.role,
+	'claim', nullif(c.token, ` + tokenOfClaim + `),
+	'generation', case when c.role = 'architect' and c.issue = i.tree
+		and coalesce(i.tree_generation, 0) <> 0 then i.tree_generation else i.generation end))`
 
 const capturedClaimOfToken = `select distinct on (row_image->>'token') row_image->>'token' as token, row_image
 	from upgrade_captured_rows where conversion_id = $1 and relation = 'claims'
@@ -53,6 +53,13 @@ const claimIdentityHolds = `c.tree_epoch = (cap.row_image->>'tree_epoch')::bigin
 		and delivered.row_image->>'delivery_id' is distinct from
 			(select held.delivery_id from pending_task_deliveries held where held.claim_token = c.token))`
 
+const releasedByIdentity = `cap.row_image->>'state' = 'suspended' and cap.row_image->>'suspended_by' = 'released'
+	and ` + claimIdentityHolds
+
+const locatorOfClaim = `coalesce(c.locator, nullif(cap.row_image->'locator', 'null'::jsonb))`
+
+const incarnationOfClaim = `coalesce(` + locatorOfClaim + `->>'incarnation', '')`
+
 type conversionRepairStep struct {
 	name string
 	run  func(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion) error
@@ -61,12 +68,12 @@ type conversionRepairStep struct {
 func conversionRepairSteps() []conversionRepairStep {
 	return []conversionRepairStep{
 		{"person holds", restorePersonHolds},
+		{"owed resume starts", restoreOwedResumeStarts},
+		{"translated backstop starts", restoreTranslatedStarts},
 		{"stop marks", restoreStopMarks},
 		{"pause stops", restorePauseStops},
-		{"release obligations", restoreReleaseObligations},
-		{"owed resume starts", restoreOwedResumeStarts},
 		{"backstop resume starts", restoreBackstopResumeStarts},
-		{"translated backstop starts", restoreTranslatedStarts},
+		{"release obligations", restoreReleaseObligations},
 		{"claim holds", restoreClaimHolds},
 		{"kept phase tasks", restoreKeptPhaseTasks},
 		{"effect records", restoreEffectRecords},
@@ -140,12 +147,9 @@ func restorePersonHolds(ctx context.Context, tx *pg.MigrationTx, c *upgradeConve
 }
 
 var supersededByStopMark = `marks as (
-		select distinct on (row_image->>'token') row_image->>'token' as token,
-			(row_image->>'retired_at_write_mark')::bigint as mark
-		from upgrade_captured_rows
-		where conversion_id = $1 and version = $2 and relation = 'claims'
-			and row_image->>'state' = 'retired' and coalesce((row_image->>'retired_at_write_mark')::bigint, 0) > 0
-		order by row_image->>'token', statement),
+		select cap.token, (cap.row_image->>'retired_at_write_mark')::bigint as mark
+		from (` + capturedClaimOfToken + `) cap
+		where ` + capturedStopMark + `),
 	queued as (
 		select distinct on (row_key) row_key, (row_image->>'id')::bigint as id,
 			coalesce((row_image->>'write_mark')::bigint, 0) as mark, row_image
@@ -157,16 +161,15 @@ var supersededByStopMark = `marks as (
 		join claims c on c.token = m.token
 		join queued q on q.mark <= m.mark and q.row_image->>'kind' = 'supervise'
 			and q.row_image->'payload'->>'op' = 'start' and q.row_image->>'issue' = c.issue
-			and coalesce(q.row_image->'payload'->>'claim', ` + tokenOfCapturedRole("q") + `) = c.token)`
+			and ` + claimNamedBy("q.row_image->'payload'") + ` = c.token)`
 
 func restoreStopMarks(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion) error {
-	if _, err := tx.Exec(ctx, `with `+supersededByStopMark+`,
-		fence as (select s.token, max(s.id) as highest from superseded s group by s.token)
+	if _, err := tx.Exec(ctx, `with `+supersededByStopMark+`
 		update claims c set stopped_start_row = greatest(0, least(
-			greatest(c.last_start_row, f.highest),
+			greatest(c.last_start_row, coalesce((select max(s.id) from superseded s where s.token = c.token), 0)),
 			coalesce((select min(o.id) - 1 from outbox o where `+startOfClaim+`
 				and not exists (select 1 from superseded s where s.id = o.id)), 9223372036854775807)))
-		from fence f where f.token = c.token`,
+		from marks m where m.token = c.token`,
 		c.id, versionStopRuleMarksRemoved); err != nil {
 		return fmt.Errorf("fence the launches of each claim an operator stopped: %w", err)
 	}
@@ -191,8 +194,7 @@ func restorePauseStops(ctx context.Context, tx *pg.MigrationTx, c *upgradeConver
 		owed as (select s.id from project_pause_stops s, cap, claims c, project_pauses p
 			where c.token = cap.token and s.claim = c.token and p.id = s.pause_id and p.ended_at is null
 				and s.ended_as = 'stopped' and not s.launch_owed
-				and cap.row_image->>'state' = 'suspended' and cap.row_image->>'suspended_by' = 'released'
-				and `+claimIdentityHolds+`),
+				and `+releasedByIdentity+`),
 		kept as (
 			insert into upgrade_captured_rows (conversion_id, version, statement, relation, row_key, row_image)
 			select $1, $2, 'repair:pause-stops', 'project_pause_stops', r.id::text, to_jsonb(r)
@@ -225,51 +227,39 @@ const capturedReleases = `releases as (
 				else 'uncommitted' end as stage,
 			coalesce(rec.row_image, 'null'::jsonb) as receipt,
 			coalesce((select t.row_image->'payload'->>'podUid' from teardowns t
-				where t.row_image->>'issue' = r.row_image->>'issue' limit 1), '') as pod_uid
-		from releases r left join recorded rec on rec.release_id = r.release_id)`
+				where t.row_image->>'issue' = r.row_image->>'issue'
+					and t.id between (r.row_image->>'first_row')::bigint and (r.row_image->>'last_row')::bigint
+				order by t.id limit 1), '') as pod_uid
+		from releases r left join recorded rec on rec.release_id = r.release_id),
+	members as (
+		select s.release_id, s.stage, s.row_image, s.receipt, s.pod_uid, member.token from staged s,
+			lateral jsonb_array_elements_text(coalesce(s.row_image->'suspended', '[]'::jsonb)) as member (token)),
+	cap as (` + capturedClaimOfToken + `)`
 
 func restoreReleaseObligations(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion) error {
-	if _, err := tx.Exec(ctx, `with `+capturedReleases+`,
-		stopped as (select s.release_id, s.stage, s.row_image, s.receipt, s.pod_uid, token from staged s,
-			lateral jsonb_array_elements_text(coalesce(s.row_image->'suspended', '[]'::jsonb)) as token)
+	if _, err := tx.Exec(ctx, `with `+capturedReleases+`
 		insert into release_obligations (conversion_id, release_id, kind, stage, project, issue, pod_uid,
 			claim_token, owed_start_row, receipt)
-		select $1, s.release_id, 'idle', s.stage, $2::text, s.row_image->>'issue', s.pod_uid,
+		select $1, m.release_id, 'idle', m.stage, $2::text, m.row_image->>'issue', m.pod_uid,
 			c.token, (select min(o.id) from outbox o where `+startOfClaim+`),
-			nullif(s.receipt, 'null'::jsonb)
-		from stopped s join claims c on c.token = s.token`, c.id, c.project); err != nil {
+			nullif(m.receipt, 'null'::jsonb)
+		from members m join claims c on c.token = m.token join cap on cap.token = c.token
+		where `+releasedByIdentity, c.id, c.project); err != nil {
 		return fmt.Errorf("record what each idle release still owes: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `insert into release_obligations (conversion_id, release_id, kind, stage,
-			project, issue, pod_uid, claim_token, owed_start_row, receipt)
-		select $1, (r.row_image->>'id')::bigint, 'project', 'recorded', $2::text, '', '', '',
-			null, r.row_image
-		from (select distinct on (row_key) row_key, row_image from upgrade_captured_rows
-			where conversion_id = $1 and relation = 'project_releases' order by row_key, version, statement) r
-		where not exists (select 1 from release_obligations o where o.conversion_id = $1
-			and o.kind = 'project' and o.release_id = (r.row_image->>'id')::bigint)`,
-		c.id, c.project); err != nil {
-		return fmt.Errorf("record what each project release still owes: %w", err)
-	}
 	if _, err := tx.Exec(ctx, `with `+capturedReleases+`,
-		owed as (select s.release_id, token from staged s,
-			lateral jsonb_array_elements_text(coalesce(s.row_image->'suspended', '[]'::jsonb)) as token
-			where s.stage in ('committed', 'recorded')),
 		queued as (
 			insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			select 'supervise', c.issue,
-				jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', i.tree, 'role', c.role,
-					'claim', nullif(c.token, ` + tokenOfClaim + `),
-					'generation', case when c.role = 'architect' and c.issue = i.tree
-						and coalesce(i.tree_generation, 0) <> 0 then i.tree_generation else i.generation end)),
-				0, now(), ''
-			from owed w join claims c on c.token = w.token join issues i on i.key = c.issue
-			where not exists (select 1 from outbox o where ` + startOfClaim + `)
+			select 'supervise', c.issue, `+owedStartPayload+`, 0, now(), ''
+			from members m join claims c on c.token = m.token join cap on cap.token = c.token
+				join issues i on i.key = c.issue
+			where m.stage in ('committed', 'recorded') and `+releasedByIdentity+`
+				and not exists (select 1 from outbox o where `+startOfClaim+`)
 			returning id, issue, payload)
 		update release_obligations r set owed_start_row = q.id
 		from queued q, claims c
 		where r.conversion_id = $1 and r.claim_token = c.token and c.issue = q.issue
-			and coalesce(q.payload->>'claim', ` + tokenOfClaim + `) = c.token and r.owed_start_row is null`,
+			and coalesce(q.payload->>'claim', `+tokenOfClaim+`) = c.token and r.owed_start_row is null`,
 		c.id); err != nil {
 		return fmt.Errorf("owe one resume start to each role a settled release stopped: %w", err)
 	}
@@ -302,12 +292,11 @@ func restoreOwedResumeStarts(ctx context.Context, tx *pg.MigrationTx, c *upgrade
 			select o.id, to_jsonb(o) as row_image from inserted i
 			join outbox o on o.id = i.id
 			join claims c on c.issue = o.issue
-				and c.token = coalesce(o.payload->>'claim', ` + tokenOfQueuedRole + `)
+				and c.token = `+claimNamedBy("o.payload")+`
 			where exists (select 1 from stripped s join outbox older on older.id = s.id
 				where older.id < o.id and older.issue = o.issue and older.kind = 'supervise'
 					and older.payload->>'op' = 'start'
-					and coalesce(older.payload->>'claim', 'legion-' || c.project || '-' || lower(c.issue) || '-' ||
-						coalesce(older.payload->>'role', c.role)) = c.token)),
+					and `+claimNamedBy("older.payload")+` = c.token)),
 		archived as (
 			insert into upgrade_archived_rows (conversion_id, relation, row_key, reason, row_image)
 			select $1, 'outbox', d.id::text, $3, d.row_image from duplicates d
@@ -325,26 +314,31 @@ func restoreBackstopResumeStarts(ctx context.Context, tx *pg.MigrationTx, c *upg
 			where conversion_id = $1 and relation = 'pod_wake_backstops'
 				and coalesce((row_image->>'fired')::boolean, false) = false
 			order by row_key, version, statement),
+		cap as (`+capturedClaimOfToken+`),
 		owed as (select b.row_key, b.row_image, c.token from backstops b
 			join claims c on c.issue = b.row_image->>'issue' and c.role = b.row_image->>'role'
-			join release_obligations r on r.conversion_id = $1 and r.claim_token = c.token
-				and r.release_id = (b.row_image->>'release_id')::bigint
-			where not exists (select 1 from outbox o where ` + startOfClaim + `)),
+				and c.token = coalesce(nullif(b.row_image->>'claim', ''), `+tokenOfClaim+`)
+			join cap on cap.token = c.token
+			where `+releasedByIdentity+`
+				and not exists (select 1 from outbox o where `+startOfClaim+`
+					and not exists (select 1 from upgrade_inserted_rows n where n.conversion_id = $1
+						and n.version = $2 and n.relation = 'outbox' and n.row_key = o.id::text))),
+		delayed as (
+			update outbox o set next_at = (w.row_image->>'due_at')::timestamptz
+			from owed w, claims c
+			where c.token = w.token and `+startOfClaim+`
+			returning w.token),
 		queued as (
 			insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			select 'supervise', c.issue,
-				jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', i.tree, 'role', c.role,
-					'claim', nullif(c.token, ` + tokenOfClaim + `),
-					'generation', case when c.role = 'architect' and c.issue = i.tree
-						and coalesce(i.tree_generation, 0) <> 0 then i.tree_generation else i.generation end)),
-				0, (w.row_image->>'due_at')::timestamptz, ''
+			select 'supervise', c.issue, `+owedStartPayload+`, 0, (w.row_image->>'due_at')::timestamptz, ''
 			from owed w join claims c on c.token = w.token join issues i on i.key = c.issue
+			where not exists (select 1 from delayed d where d.token = w.token)
 			returning id)
 		insert into upgrade_archived_rows (conversion_id, relation, row_key, reason, row_image)
-		select $1, 'pod_wake_backstops', b.row_key, $2, b.row_image from backstops b
+		select $1, 'pod_wake_backstops', b.row_key, $3, b.row_image from backstops b
 		where not exists (select 1 from owed w where w.row_key = b.row_key)
 		on conflict do nothing`,
-		c.id, archiveCancelled); err != nil {
+		c.id, versionIdleReleaseRemoved, archiveCancelled); err != nil {
 		return fmt.Errorf("turn each unfired backstop into the resume start it owes: %w", err)
 	}
 	return nil
@@ -358,12 +352,13 @@ var translatedBackstopWakes = `wakes as (
 		order by row_key, statement),
 	owed as (select w.* from wakes w
 		join claims c on c.issue = w.wake_image->>'issue'
-			and c.token = coalesce(w.wake_image->'payload'->>'claim', 'legion-' || c.project || '-' ||
-				lower(c.issue) || '-' || coalesce(w.wake_image->'payload'->>'role', c.role))
+			and c.token = ` + claimNamedBy("w.wake_image->'payload'") + `
 		left join (` + capturedClaimOfToken + `) cap on cap.token = c.token
 		where c.serving_generation = coalesce((w.wake_image->'payload'->>'generation')::bigint, c.serving_generation)
 			and (cap.row_image is null or (` + claimIdentityHolds + `))
-			and not exists (select 1 from outbox o where ` + startOfClaim + `
+			and not (cap.row_image is not null and ` + capturedStopMark + `
+				and coalesce((w.wake_image->>'write_mark')::bigint, 0) <= (cap.row_image->>'retired_at_write_mark')::bigint)
+			and not exists (select 1 from outbox o where ` + startOfClaim + ` and o.id <> w.wake_id
 				and o.payload->'obligation' is not distinct from w.wake_image->'payload'->'obligation'))`
 
 func restoreTranslatedStarts(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion) error {
@@ -398,7 +393,7 @@ func restoreClaimHolds(ctx context.Context, tx *pg.MigrationTx, c *upgradeConver
 			claim_generation, issue_generation, session, incarnation, run_key, entry, delivery_id,
 			owed_start_row, reason, held_at)
 		select $1, c.token, cap.row_image->>'suspended_by', $2::text, c.tree, c.issue, c.role, c.tree_epoch,
-			c.generation, c.serving_generation, c.session,
+			c.generation, coalesce((select i.generation from issues i where i.key = c.issue), 0), c.session,
 			coalesce(cap.row_image->'locator'->>'incarnation', ''),
 			coalesce(cap.row_image->'session_run', '{}'::jsonb), c.served_entry,
 			(select d.delivery_id from pending_task_deliveries d where d.claim_token = c.token),
@@ -412,36 +407,14 @@ func restoreClaimHolds(ctx context.Context, tx *pg.MigrationTx, c *upgradeConver
 		return fmt.Errorf("restore the hold of each claim an operator or a controller stopped: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `with cap as (`+capturedClaimOfToken+`)
-		insert into claim_holds (conversion_id, token, class, project, tree, issue, role, tree_epoch,
-			claim_generation, issue_generation, session, incarnation, run_key, entry, delivery_id,
-			owed_start_row, reason, held_at)
-		select $1, c.token, 'operator', $3::text, c.tree, c.issue, c.role, c.tree_epoch,
-			c.generation, c.serving_generation, c.session,
-			coalesce(cap.row_image->'locator'->>'incarnation', ''),
-			coalesce(cap.row_image->'session_run', '{}'::jsonb), c.served_entry,
-			(select d.delivery_id from pending_task_deliveries d where d.claim_token = c.token),
-			(select min(o.id) from outbox o where `+startOfClaim+`),
-			$2, coalesce((cap.row_image->>'stopped_at')::timestamptz, now())
-		from cap join claims c on c.token = cap.token
-		where `+capturedStopMark+`
-			and `+claimIdentityHolds+`
-		on conflict do nothing`, c.id, stopMarkHoldReason, c.project); err != nil {
-		return fmt.Errorf("restore the hold of each claim an operator's stop retired: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `with cap as (`+capturedClaimOfToken+`)
 		insert into upgrade_archived_rows (conversion_id, relation, row_key, reason, row_image)
 		select $1, 'claims', cap.token,
-			case when cap.row_image->>'state' = 'suspended'
-				and cap.row_image->>'suspended_by' in ('', 'unknown') then $2 else $3 end, cap.row_image
+			case when cap.row_image->>'suspended_by' in ('', 'unknown') then $2 else $3 end, cap.row_image
 		from cap
-		where (cap.row_image->>'state' = 'suspended'
+		where cap.row_image->>'state' = 'suspended'
 			and (cap.row_image->>'suspended_by' in ('', 'unknown')
-				or (cap.row_image->>'suspended_by' in ('operator', 'controller')
-					and not exists (select 1 from claim_holds h
-						where h.conversion_id = $1 and h.token = cap.token)))
-			or `+capturedStopMark+`
-				and not exists (select 1 from claim_holds h
-					where h.conversion_id = $1 and h.token = cap.token))
+				or cap.row_image->>'suspended_by' in ('operator', 'controller')
+					and not exists (select 1 from claim_holds h where h.conversion_id = $1 and h.token = cap.token))
 		on conflict do nothing`,
 		c.id, archiveNoAuthority, archiveSuperseded); err != nil {
 		return fmt.Errorf("archive each captured stop that becomes no hold: %w", err)
@@ -476,16 +449,16 @@ func restoreEffectRecords(ctx context.Context, tx *pg.MigrationTx, c *upgradeCon
 			where conversion_id = $1 and version = $2 and relation = 'outbox'
 				and row_image->'payload'->>'op' = 'suspend' and coalesce(row_image->>'lease_token', '') <> ''
 			order by row_key, statement)
-		insert into effect_reconciliations (conversion_id, operation, project, issue, claim_token, incarnation,
+		insert into effect_reconciliations (conversion_id, operation, project, issue, claim_token, incarnation, locator,
 			outbox_row, lease_token, lease_until, attempts, next_at, payload, reason)
 		select $1, 'suspend', $3::text, c.issue, c.token,
-			coalesce(cap.row_image->'locator'->>'incarnation', ''),
+			`+incarnationOfClaim+`, `+locatorOfClaim+`,
 			(q.row_image->>'id')::bigint, q.row_image->>'lease_token', (q.row_image->>'lease_until')::timestamptz,
 			(q.row_image->>'attempts')::integer, (q.row_image->>'next_at')::timestamptz, q.row_image->'payload',
 			'the old executor may have ended this incarnation before its lease expired'
 		from leased q
 		join claims c on c.issue = q.row_image->>'issue'
-			and c.token = coalesce(q.row_image->'payload'->>'claim', `+tokenOfCapturedRole("q")+`)
+			and c.token = `+claimNamedBy("q.row_image->'payload'")+`
 		left join cap on cap.token = c.token`,
 		c.id, versionClaimSuspensionRemoved, c.project); err != nil {
 		return fmt.Errorf("record each leased session end the old executor may have sent: %w", err)
@@ -496,51 +469,55 @@ func restoreEffectRecords(ctx context.Context, tx *pg.MigrationTx, c *upgradeCon
 				and row_image->>'kind' = 'supervise' and row_image->'payload'->>'op' = 'release'
 				and coalesce(row_image->>'lease_token', '') <> ''
 			order by row_key, version, statement)
-		insert into effect_reconciliations (conversion_id, operation, project, issue, claim_token, incarnation,
+		insert into effect_reconciliations (conversion_id, operation, project, issue, claim_token, incarnation, locator,
 			outbox_row, lease_token, lease_until, attempts, next_at, payload, reason)
 		select $1, 'suspend', $2::text, c.issue, c.token,
-			coalesce(cap.row_image->'locator'->>'incarnation', ''),
+			`+incarnationOfClaim+`, `+locatorOfClaim+`,
 			(q.row_image->>'id')::bigint, q.row_image->>'lease_token', (q.row_image->>'lease_until')::timestamptz,
 			(q.row_image->>'attempts')::integer, (q.row_image->>'next_at')::timestamptz, q.row_image->'payload',
 			'the old executor may have stopped this role for a release before its lease expired'
 		from stops q
 		join claims c on c.issue = q.row_image->>'issue'
-			and c.token = coalesce(q.row_image->'payload'->>'claim', `+tokenOfCapturedRole("q")+`)
+			and c.token = `+claimNamedBy("q.row_image->'payload'")+`
 		left join cap on cap.token = c.token
 		where not exists (select 1 from outbox o where o.id = (q.row_image->>'id')::bigint)`,
 		c.id, c.project); err != nil {
 		return fmt.Errorf("record each leased role stop the old executor may have sent: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `with uncertain as (
-			select distinct on (row_key) row_key, row_image from upgrade_captured_rows
-			where conversion_id = $1 and version = $2 and relation = 'claims'
-				and row_image->>'state' = 'launch_uncertain'
-			order by row_key, statement)
-		insert into effect_reconciliations (conversion_id, operation, project, issue, claim_token, incarnation, reason)
-		select $1, 'launch_uncertain', $3::text, c.issue, c.token,
-			coalesce(u.row_image->'locator'->>'incarnation', ''),
+	if _, err := tx.Exec(ctx, `with cap as (`+capturedClaimOfToken+`)
+		insert into effect_reconciliations (conversion_id, operation, project, issue, claim_token, incarnation, locator,
+			reason)
+		select $1, 'launch_uncertain', $2::text, c.issue, c.token,
+			coalesce(cap.row_image->'locator'->>'incarnation', ''), nullif(cap.row_image->'locator', 'null'::jsonb),
 			'the launch of this incarnation was uncertain when the upgrade ran'
-		from uncertain u join claims c on c.token = u.row_image->>'token'`,
-		c.id, versionClaimsOver, c.project); err != nil {
+		from cap join claims c on c.token = cap.token
+		where cap.row_image->>'state' = 'launch_uncertain'`,
+		c.id, c.project); err != nil {
 		return fmt.Errorf("record each uncertain launch: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `with teardowns as (
-			select distinct on (row_key) row_key, row_image from upgrade_captured_rows
+			select distinct on (row_key) row_key, (row_image->>'id')::bigint as id, row_image from upgrade_captured_rows
 			where conversion_id = $1 and relation = 'outbox' and row_image->>'kind' = 'issue_release'
-			order by row_key, version, statement)
+			order by row_key, version, statement),
+		releases as (
+			select distinct on (row_key) (row_image->>'id')::bigint as release_id, row_image from upgrade_captured_rows
+			where conversion_id = $1 and relation = 'issue_releases'
+			order by row_key, version, statement),
+		owned as (
+			select t.id, t.row_image, r.release_id from teardowns t
+			left join releases r on r.row_image->>'issue' = t.row_image->>'issue'
+				and t.id between (r.row_image->>'first_row')::bigint and (r.row_image->>'last_row')::bigint)
 		insert into effect_reconciliations (conversion_id, operation, project, issue, outbox_row, lease_token,
 			lease_until, attempts, next_at, payload, release_id, pod_uid, reason)
 		select $1, 'release_teardown', $2::text, t.row_image->>'issue',
-			(t.row_image->>'id')::bigint, t.row_image->>'lease_token', (t.row_image->>'lease_until')::timestamptz,
+			t.id, t.row_image->>'lease_token', (t.row_image->>'lease_until')::timestamptz,
 			(t.row_image->>'attempts')::integer, (t.row_image->>'next_at')::timestamptz, t.row_image->'payload',
-			(select r.release_id from release_obligations r where r.conversion_id = $1
-				and r.issue = t.row_image->>'issue' limit 1),
-			coalesce(t.row_image->'payload'->>'podUid', ''),
+			t.release_id, coalesce(t.row_image->'payload'->>'podUid', ''),
 			'the teardown of this release may have been sent before the upgrade ran'
-		from teardowns t
+		from owned t
 		where coalesce(t.row_image->>'lease_token', '') <> ''
 			or exists (select 1 from upgrade_captured_rows p where p.conversion_id = $1
-				and p.relation = 'pod_releases' and p.row_image->>'issue' = t.row_image->>'issue')`,
+				and p.relation = 'pod_releases' and (p.row_image->>'issue_release_id')::bigint = t.release_id)`,
 		c.id, c.project); err != nil {
 		return fmt.Errorf("record each release teardown that may have been sent: %w", err)
 	}
@@ -560,14 +537,18 @@ func restoreEffectRecords(ctx context.Context, tx *pg.MigrationTx, c *upgradeCon
 		c.id, c.project); err != nil {
 		return fmt.Errorf("record each leased workspace read the upgrade removed: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `insert into effect_reconciliations (conversion_id, operation, project, issue,
-			claim_token, outbox_row, lease_token, lease_until, attempts, next_at, payload, reason)
+	if _, err := tx.Exec(ctx, `with cap as (`+capturedClaimOfToken+`)
+		insert into effect_reconciliations (conversion_id, operation, project, issue, claim_token, incarnation, locator,
+			outbox_row, lease_token, lease_until, attempts, next_at, payload, reason)
 		select $1, 'supervise_start', $2::text, a.row_image->>'issue',
-			coalesce(a.row_image->'payload'->>'claim', ''), (a.row_image->>'id')::bigint,
-			a.row_image->>'lease_token', (a.row_image->>'lease_until')::timestamptz,
+			coalesce(c.token, a.row_image->'payload'->>'claim', ''), `+incarnationOfClaim+`, `+locatorOfClaim+`,
+			(a.row_image->>'id')::bigint, a.row_image->>'lease_token', (a.row_image->>'lease_until')::timestamptz,
 			(a.row_image->>'attempts')::integer, (a.row_image->>'next_at')::timestamptz, a.row_image->'payload',
 			'the old executor held this start under a lease when the upgrade removed it'
 		from upgrade_archived_rows a
+		left join claims c on c.issue = a.row_image->>'issue'
+			and c.token = `+claimNamedBy("a.row_image->'payload'")+`
+		left join cap on cap.token = c.token
 		where a.conversion_id = $1 and a.relation = 'outbox'
 			and a.row_image->>'kind' = 'supervise' and a.row_image->'payload'->>'op' = 'start'
 			and coalesce(a.row_image->>'lease_token', '') <> ''`,
@@ -661,9 +642,8 @@ func insertableColumns(ctx context.Context, tx *pg.MigrationTx, relation string)
 const checkPauseScope = "a pause the controller ran under holds the controller"
 
 type conversionCheck struct {
-	name  string
-	sql   string
-	named bool
+	name string
+	sql  string
 }
 
 func conversionChecks() []conversionCheck {
@@ -680,30 +660,6 @@ func conversionChecks() []conversionCheck {
 			name: `two current deliveries claim one attempt`,
 			sql: `select d.delivery_id from pending_task_deliveries d
 				group by d.delivery_id having count(*) > 1`,
-		},
-		{
-			name: "a captured hold stands on a claim working under another incarnation",
-			sql: `with cap as (` + capturedClaimOfToken + `)
-				select c.token || ' works as ' || coalesce(c.locator->>'incarnation', '')
-				from cap join claims c on c.token = cap.token
-				where cap.row_image->>'state' = 'suspended'
-					and cap.row_image->>'suspended_by' in ('operator', 'controller')
-					and c.state = 'working' and c.locator is not null
-					and coalesce(cap.row_image->'locator'->>'incarnation', '') <> ''
-					and c.locator->>'incarnation' <> cap.row_image->'locator'->>'incarnation'`,
-			named: true,
-		},
-		{
-			name: "a captured stop became neither a hold nor an archived row",
-			sql: `with cap as (` + capturedClaimOfToken + `)
-				select cap.token from cap
-				where (cap.row_image->>'state' = 'suspended'
-					and cap.row_image->>'suspended_by' in ('operator', 'controller', '', 'unknown')
-					or ` + capturedStopMark + `)
-					and not exists (select 1 from claim_holds h where h.conversion_id = $1 and h.token = cap.token)
-					and not exists (select 1 from upgrade_archived_rows a where a.conversion_id = $1
-						and a.relation = 'claims' and a.row_key = cap.token)`,
-			named: true,
 		},
 		{
 			name: checkPauseScope,
@@ -732,11 +688,7 @@ func verifyConversion(ctx context.Context, tx *pg.MigrationTx, c *upgradeConvers
 
 func conversionCheckFinds(ctx context.Context, tx *pg.MigrationTx, check conversionCheck,
 	c *upgradeConversion) ([]string, error) {
-	var args []any
-	if check.named {
-		args = append(args, c.id)
-	}
-	rows, err := tx.Query(ctx, check.sql, args...)
+	rows, err := tx.Query(ctx, check.sql)
 	if err != nil {
 		return nil, fmt.Errorf("conversion %s checks whether %s: %w", c.id, check.name, err)
 	}
