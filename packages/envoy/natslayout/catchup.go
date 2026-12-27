@@ -13,12 +13,8 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// catchupTarget is a store or a durable catch-up's storage calls may target: the stream it is on,
-// and a durable's name.
 type catchupTarget struct{ stream, durable string }
 
-// catchupTargets are the targets of catch-up's storage calls by the name a row gives each: its
-// eight stores, a bucket by its stream, and its two durables, each on the stream it reads.
 func catchupTargets() map[string]catchupTarget {
 	targets := map[string]catchupTarget{
 		topology.CatchupRequestsDurable:    {stream: topology.CatchupRequestsStream, durable: topology.CatchupRequestsDurable},
@@ -34,16 +30,10 @@ func catchupTargets() map[string]catchupTarget {
 	return targets
 }
 
-// catchupStores are the stores only catch-up's storage reaches, which the table holds as stores
-// today's clients do not reach.
 func catchupStores() []string {
 	return []string{topology.CatchupRequestsStream, kvStream + native.TransfersBucket, kvStream + topology.SenderBudgetBucket}
 }
 
-// declaredCaptures are the subjects each stream of the table captures as this module declares it,
-// with what in adds to catch-up's target streams: the notification stream's carried subjects, a
-// bucket's keys, an object store's subjects, the subjects topology's table and the intake stores
-// give their streams, and the control store's; none for a stream whose subjects none of them names.
 func declaredCaptures(in Inputs) map[string][]string {
 	captures := map[string][]string{bus.Stream: bus.StreamCarriedSubjects()}
 	for _, st := range stores() {
@@ -71,17 +61,6 @@ func declaredCaptures(in Inputs) map[string][]string {
 	return captures
 }
 
-// checkCatchupStorage refuses catch-up's storage input where its rows or its added captures would
-// carry what no call of catch-up's names, naming the row or the capture. An added capture is
-// refused unless it is a subject of one of catch-up's target streams that is no bucket, when it
-// overlaps a capture of another declared stream, and when it overlaps catch-up's census subject,
-// which stays in the account it is published in, so no row, which lies inside a capture, reaches
-// it. A row is refused with no call or no response type, when its target is none of catch-up's
-// eight stores and two durables, when its call is a direct get of the control store, which sets
-// no allow_direct and which catch-up reads at its leader alone, and when its call does not name
-// its target: a JetStream API request or an acknowledgement whose stream is not its target's, or,
-// for a durable, whose consumer is not the durable (jsNames), and any other call, a put or a
-// stored publish, that no capture of its target's stream holds whole, which no durable's does.
 func checkCatchupStorage(in Inputs) error {
 	targets := catchupTargets()
 	captures := declaredCaptures(in)
@@ -132,12 +111,6 @@ func checkCatchupStorage(in Inputs) error {
 	return nil
 }
 
-// jsNames are the stream and the consumer a JetStream API request or an acknowledgement names, at
-// the tokens nats-server reads them from: an acknowledgement's $JS.ACK.<stream>.<consumer>.…; a
-// direct get's stream; a stream request's stream after its verb, which MSG, LEADER and PEER take
-// two tokens for; and a consumer request's stream and consumer after its verb, which MSG, LEADER
-// and DURABLE take two tokens for. A name is "" where the subject holds none, or where a wildcard
-// before it leaves open which token it is.
 func jsNames(subject string) (stream, consumer string) {
 	tokens := strings.Split(subject, ".")
 	at := func(k int) string {
@@ -171,10 +144,6 @@ func jsNames(subject string) (stream, consumer string) {
 	return "", ""
 }
 
-// catchupResponse is the response the export of a catch-up storage call takes: a stream of
-// responses where its row names one, and otherwise the zero response, nats-server's one answer,
-// which every other single-answer crossing of the declaration takes, so an export another account
-// shares keeps one response.
 func catchupResponse(c CatchupStorageCall) Response {
 	if c.Response == topology.ResponseStream {
 		return streamedResponse

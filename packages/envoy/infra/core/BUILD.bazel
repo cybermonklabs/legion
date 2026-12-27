@@ -256,9 +256,11 @@ go_test(
     })},  # keep
     race = "on",  # keep
     shared_inner = True,
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/testnats",
@@ -292,6 +294,7 @@ go_test(
             anchored(tests),
         ],
         shared = True,
+        tags = ["cpu:4" if name == "layoutlive_push_test" else "cpu:2"],
     )
     for name, tests in _LAYOUTLIVE_PARTS.items()
 ]

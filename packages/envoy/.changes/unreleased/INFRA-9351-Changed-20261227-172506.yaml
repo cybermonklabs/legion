@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The hold's census user, `hold-census`, may also ask each server's JetStream state,
+  `$SYS.REQ.SERVER.PING.JSZ`, beside its `CONNZ`, `ACCOUNTZ` and `KICK` requests, and the auth
+  service admits it into `$SYS` with exactly those four.
+  A clustered hub with a layout step (`accountLayout`) refuses a static user whose publish rules
+  admit catch-up's session subjects, `envoy.catchup.v1.*.session.>`, until they deny them. A hub
+  with no layout step renders as before.
+time: 2026-12-27T17:25:06Z
+custom:
+  Issue: INFRA-9351
