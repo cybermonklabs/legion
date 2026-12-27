@@ -328,12 +328,15 @@ func settleSession(sid int, result *lifetimeResult) error {
 	defer ticker.Stop()
 	empty := 0
 	var uncertainty error
+	recordFailure := func(err error) {
+		if err != nil {
+			result.record(1)
+			uncertainty = errors.Join(uncertainty, err)
+		}
+	}
 	for {
 		members, incomplete, walkErr := sessionMembers(sid, deadline)
-		if walkErr != nil {
-			result.record(1)
-		}
-		uncertainty = errors.Join(uncertainty, walkErr)
+		recordFailure(walkErr)
 		pending := 0
 		for _, member := range members {
 			if member.exited() && member.Parent == os.Getpid() {
@@ -342,26 +345,20 @@ func settleSession(sid int, result *lifetimeResult) error {
 					continue
 				}
 				if err != nil || current.processIdentity != member.processIdentity {
-					result.record(1)
-					uncertainty = errors.Join(uncertainty, fmt.Errorf("cannot establish orphan identity: %d: %v", member.PID, err))
+					recordFailure(fmt.Errorf("cannot establish orphan identity: %d: %v", member.PID, err))
 					continue
 				}
 				var status syscall.WaitStatus
 				pid, err := syscall.Wait4(member.PID, &status, syscall.WNOHANG, nil)
 				if err != nil && !errors.Is(err, syscall.ECHILD) {
-					result.record(1)
-					uncertainty = errors.Join(uncertainty, err)
+					recordFailure(err)
 				}
 				if pid == 0 && err == nil {
 					pending++
 				}
 			} else if !member.exited() {
 				pending++
-				err := signalMember(member, syscall.SIGKILL)
-				if err != nil {
-					result.record(1)
-				}
-				uncertainty = errors.Join(uncertainty, err)
+				recordFailure(signalMember(member, syscall.SIGKILL))
 			}
 		}
 		if pending == 0 && walkErr == nil && !incomplete {
@@ -373,19 +370,11 @@ func settleSession(sid int, result *lifetimeResult) error {
 			return uncertainty
 		}
 		if !time.Now().Before(deadline) {
-			result.record(1)
-			return errors.Join(uncertainty, fmt.Errorf("owned SID %d not observed empty before settlement bound", sid))
+			recordFailure(fmt.Errorf("owned SID %d not observed empty before settlement bound", sid))
+			return uncertainty
 		}
 		<-ticker.C
 	}
-}
-
-func runOwned(cmd *exec.Cmd, limit time.Duration, stopOnCancel bool) (int, error) {
-	var result *lifetimeResult
-	if activeCancellation != nil && !stopOnCancel {
-		result = activeCancellation.result
-	}
-	return runOwnedResult(cmd, limit, stopOnCancel, result)
 }
 
 func waitOwned(cmd *exec.Cmd, done chan<- struct{}, local, result *lifetimeResult) {
@@ -394,7 +383,7 @@ func waitOwned(cmd *exec.Cmd, done chan<- struct{}, local, result *lifetimeResul
 	done <- struct{}{}
 }
 
-func runOwnedResult(cmd *exec.Cmd, limit time.Duration, stopOnCancel bool, result *lifetimeResult) (int, error) {
+func runOwned(cmd *exec.Cmd, limit time.Duration, stopOnCancel bool, result *lifetimeResult) (int, error) {
 	if os.Getenv("LEGION_RETIRE_SESSION") == "1" {
 		return runNested(cmd, limit)
 	}
