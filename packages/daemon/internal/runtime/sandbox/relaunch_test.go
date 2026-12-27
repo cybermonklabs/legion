@@ -216,6 +216,7 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 			podObject(name, "uid-pod-old", "uid-sandbox-kept", labels, runningStatus()),
 		})
 		g.suspendDelay.Store(int64(50 * time.Millisecond))
+		roundDecides(t, g, g.r, testTree, "uid-pod-old")
 		loc := g.spawn(workerSpec(t))
 		expectSteps(t, steps(t, g.writes(), name), "annotate", "create secret", "write template", "run", "evict", "record addresses")
 		if loc.Sandbox.PodUID == "uid-pod-old" || loc.Sandbox.PodUID != string(g.pod(name).UID) {

@@ -189,6 +189,7 @@ func TestReplacementReapsOnlyDatabaseBackedOrEmptySessions(t *testing.T) {
 				}
 			}
 
+			roundDecides(t, g, g.r, testTree, string(g.pod(SandboxName(workerToken)).UID))
 			g.spawn(workerSpec(t))
 
 			if s := g.sandbox(SandboxName(workerToken)); s == nil || s.UID == "uid-sandbox-superseded" {

@@ -126,12 +126,13 @@ func TestALaunchThatCannotReadAKeptPodsTemplateSaysWhatItTook(t *testing.T) {
 	if drifted := driftOf(t, g, r2, loc); len(drifted) == 0 {
 		t.Fatalf("the pod has drifted from nothing, so this case proves nothing")
 	}
+	roundDecides(t, g, r2, testTree, loc.Sandbox.PodUID)
 	forgetPodContainers(t, g, r2, loc.Sandbox.Name)
 	fresh := resumeTester(t, g, r2, loc)
 	if fresh.Sandbox.PodUID == loc.Sandbox.PodUID {
 		t.Fatalf("Resume kept the pod %s, whose stored template says nothing of what it was built with", loc.Sandbox.PodUID)
 	}
-	took.want(t, readTaken(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "stored template", "")
+	took.want(t, readTaken(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "an update round decided", "")
 }
 
 func TestALaunchIntoAPodWithUnboundLaunchersReadsThroughALauncherThatCan(t *testing.T) {

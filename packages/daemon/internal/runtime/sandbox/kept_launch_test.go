@@ -166,6 +166,7 @@ func TestALaunchReplacesTheDriftedPodWhenItsStoredTemplateCannotBeRead(t *testin
 		t.Fatalf("the pod has drifted from nothing, so this case proves nothing")
 	}
 	forgetPodContainers(t, g, r2, loc.Sandbox.Name)
+	roundDecides(t, g, r2, testTree, loc.Sandbox.PodUID)
 	fresh := resumeTester(t, g, r2, loc)
 	if fresh.Sandbox.PodUID == loc.Sandbox.PodUID {
 		t.Fatalf("Resume kept the pod %s, whose stored template says nothing of what it was built with", loc.Sandbox.PodUID)
