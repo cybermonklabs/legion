@@ -24,16 +24,16 @@ const (
 	projectAskListForm = "project=RINB&state=open&include=thread"
 )
 
-type routedRead struct{ pattern, query string }
+type routedRoundTripRead struct{ pattern, query string }
 
 var (
-	routedAskReads = []routedRead{
+	routedAskReads = []routedRoundTripRead{
 		{singleAskRoute, ""},
 		{v2AskRoute, "include=thread"},
 		{issueAsksRoute, "thread=1"},
 		{v2IssueAsksRoute, "include=thread"},
 	}
-	routedListReads = []routedRead{
+	routedListReads = []routedRoundTripRead{
 		{inboxRoute, projectInboxForm},
 		{v2AsksRoute, projectAskListForm},
 	}
@@ -132,7 +132,7 @@ func TestTheListsThatAnswerARouteSendOneCountWithAndWithoutOneAtACut(t *testing.
 	testRoutedRoundTrips(t, true, nil, routedListReads)
 }
 
-func testRoutedRoundTrips(t *testing.T, atCut bool, asks, lists []routedRead) {
+func testRoutedRoundTrips(t *testing.T, atCut bool, asks, lists []routedRoundTripRead) {
 	t.Helper()
 	reads := slices.Concat(asks, lists)
 	table := roundTripTable(t, atCut)
@@ -153,7 +153,7 @@ func testRoutedRoundTrips(t *testing.T, atCut bool, asks, lists []routedRead) {
 			first, second := rig.acquire(t), rig.acquire(t)
 			first.Release()
 			second.Release()
-			measure := func(name, state string, reads []routedRead, holds func(live int) bool) {
+			measure := func(name, state string, reads []routedRoundTripRead, holds func(live int) bool) {
 				t.Run(name, func(t *testing.T) {
 					cut := databaseCut(t, database)
 					names, descriptions := roundTripStatementNames(t, cut)
