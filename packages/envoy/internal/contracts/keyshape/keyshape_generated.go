@@ -14,3 +14,6 @@ const IssueNumberShape = "[1-9][0-9]*"
 
 // IssueKeyShape matches an issue key without anchors.
 const IssueKeyShape = ProjectKeyShape + "-" + IssueNumberShape
+
+// ProjectNumberShape identifies a project followed by decimal digits, without validating an issue number.
+const ProjectNumberShape = "[A-Z][A-Z0-9]{1,9}-[0-9]+"

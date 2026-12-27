@@ -17,6 +17,9 @@ body: |-
   omission contracts without holding the whole answer.
   A check appears under one reachable parent, permanently unprojectable block addresses do not
   cause endless index retries, and generated status comments conceal private-child details.
+  Search SQL and Go conceal those generated lines by the same project-extraction grammar,
+  including zero and leading-zero suffixes; telemetry refuses those noncanonical issue keys
+  before sending a query.
   Every serialized tree occurrence and continuation cursor counts inside each page's byte limit.
   Pages prepare candidates only as they reach admission, stop after the first nonfit and refuse
   oversized display output before constructing its full expanded JSON.

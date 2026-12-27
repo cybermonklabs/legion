@@ -37,6 +37,7 @@ go_library(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/prtext",
         "//packages/envoy/listenerwire",

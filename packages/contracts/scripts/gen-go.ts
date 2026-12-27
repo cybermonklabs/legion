@@ -190,7 +190,11 @@ import {
   STEP_TASK_RULE_WORDS,
   STEP_WRITER_CODE,
 } from "../src/dispatch-tools";
-import { ISSUE_NUMBER_SHAPE, PROJECT_KEY_PATTERN } from "../src/dispatch-tools-constants";
+import {
+  ISSUE_NUMBER_SHAPE,
+  PROJECT_KEY_PATTERN,
+  PROJECT_NUMBER_SHAPE,
+} from "../src/dispatch-tools-constants";
 import { GITHUB_PUSH_FORCED_FIELD, MINTED_DEDUPE_KEY_PATTERN } from "../src/envelope";
 import {
   BUS_UNANSWERED_PREFIX,
@@ -1948,6 +1952,9 @@ const IssueNumberShape = ${JSON.stringify(ISSUE_NUMBER_SHAPE)}
 
 // IssueKeyShape matches an issue key without anchors.
 const IssueKeyShape = ProjectKeyShape + "-" + IssueNumberShape
+
+// ProjectNumberShape identifies a project followed by decimal digits, without validating an issue number.
+const ProjectNumberShape = ${JSON.stringify(PROJECT_NUMBER_SHAPE)}
 `;
 }
 

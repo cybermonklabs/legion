@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -46,6 +47,15 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 	verifier := newBrokerCaller(t)
 	const verifierToken = "key-cases-ci-verification-reader"
 	verification.broker.Says(verifierToken, readOnlyToken(verifier.jkt))
+	statusProjects := map[string]string{
+		"CORE-0":           "CORE",
+		"INFRA-007":        "INFRA",
+		"INFRA-1":          "INFRA",
+		"INFRA-431":        "INFRA",
+		"AB-1":             "AB",
+		"ABCDEFGHIJ-1":     "ABCDEFGHIJ",
+		"INFRA-1234567890": "INFRA",
+	}
 
 	for _, c := range cases {
 		t.Run(c.Input, func(t *testing.T) {
@@ -140,13 +150,32 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 			}
 
 			status := "- " + c.Input + " moved from `todo` to `done` (`include_children`)"
+			wantProject := statusProjects[c.Input]
+			wantStatus := status
+			if wantProject != "" {
+				wantStatus = "- an issue moved (`include_children`)"
+			}
+			var gotProject string
+			goProjected, _ := contracts.RedactDispatchStatusComment(status, func(project string) bool {
+				gotProject = project
+				return project == "TEST"
+			})
+			if gotProject != wantProject {
+				t.Errorf("Go status projection reads project %q from %q, want %q", gotProject, c.Input, wantProject)
+			}
+			if goProjected != wantStatus {
+				t.Errorf("Go status projection of %q = %q, want %q", status, goProjected, wantStatus)
+			}
 			var projected string
 			if err := database.Pool.QueryRow(context.Background(), `select `+searchStatusCommentBodySQL("$1::text", "$2::jsonb", "$3"),
 				status, parentStatusRuleActor, access.VisibilityArgument(model.Viewer{Sees: []string{"TEST"}})).Scan(&projected); err != nil {
 				t.Fatalf("project the status line %q: %v", status, err)
 			}
-			if hidden := projected != status; hidden != c.IssueKey {
-				t.Errorf("the status line %q is hidden from a viewer of TEST alone: %t (%q), want issue_key %t", status, hidden, projected, c.IssueKey)
+			if projected != wantStatus {
+				t.Errorf("SQL status projection of %q = %q, want %q", status, projected, wantStatus)
+			}
+			if projected != goProjected {
+				t.Errorf("status projection of %q differs: SQL %q, Go %q", status, projected, goProjected)
 			}
 		})
 	}
