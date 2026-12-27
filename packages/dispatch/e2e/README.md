@@ -1965,11 +1965,12 @@ grip writes the id it moves into the drag: `priorities`' one drag row, which dra
 priorities table by its grip and reads the order back.
 The engine makes a box that scrolls a Tab stop of its own, holding controls or not, where
 Chromium and WebKit make no stop of a box that holds a control, so these rows read each
-such box's stop: `scroll-box-names`' three rows, the sweep that finds every box that
-scrolls on each scanned page by its computed style, the Tab walk over a wide table, code
-block and Mermaid preview in a document and in a node's words and a wide code block in an ask
-footer, and the Tab walk over a handoff's data in the issue's history ("a handoff whose data
-runs past its box makes no unnamed Tab stop"); and the per-site rows in `issues-table.e2e.ts`
+such box's stop: `scroll-box-names` sweeps every scanned page by its computed style
+in two alternating route groups at each width, retaining a control-holding box check in each group.
+Its other rows sweep an issue's own words at both widths and walk the Tab stops over a wide table,
+code block and Mermaid preview in a document and in a node's words, a wide code block in an ask
+footer, and a handoff's data in the issue's history ("a handoff whose data runs past its box makes
+no unnamed Tab stop"); and the per-site rows in `issues-table.e2e.ts`
 ("the issues table box makes no unnamed Tab stop"), `board.e2e.ts` ("a board lane box that
 draws no card is a Tab stop with a name"), `nav.e2e.ts` ("the sidebar navigation box makes no
 unnamed Tab stop"),
