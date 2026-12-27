@@ -36,16 +36,23 @@ merge_of() {
   printf '%s\n' "$merge"
 }
 
-mkdir -p "$origin/bazel"
+for helper in .github/actions/setup-bazel/action.yml .github/actions/remote-cache-drain/action.yml \
+  bazel/stage-change-base.py bazel/test-inventory.sh .github/scripts/ci-selection-inputs.py \
+  .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
+  mkdir -p "$origin/${helper%/*}"
+  printf 'trusted helper\n' > "$origin/$helper"
+done
+chmod +x "$origin/.github/scripts/ci-oom-kills.sh"
 printf '1.0.0\n' > "$origin/.bazelversion"
 printf 'package()\n' > "$origin/bazel/BUILD.bazel"
 old_base=$(commit 'before the inventory helper')
 
 git -C "$origin" checkout -q -b proposal
 printf 'proposed source\n' > "$origin/proposed.txt"
+helperless_head=$(commit 'the proposed source')
 printf 'echo "the proposed helper ran"\n' > "$origin/bazel/check-inventory.sh"
 printf 'proposed module\n' > "$origin/bazel/size_ratchet.py"
-head=$(commit 'the pull request')
+head=$(commit 'the proposed inventory helper')
 
 git -C "$origin" checkout -q main
 printf '2.0.0\n' > "$origin/.bazelversion"
@@ -53,7 +60,11 @@ cat > "$origin/bazel/check-inventory.sh" <<'SH'
 echo "the trusted helper ran with the $(cat bazel/size_ratchet.py) on the $(cat proposed.txt)"
 SH
 printf 'trusted module\n' > "$origin/bazel/size_ratchet.py"
-new_base=$(commit 'the inventory helper')
+mkdir "$origin/source"
+printf 'top-level source\n' > "$origin/source/proposed.txt"
+source_base=$(commit 'the inventory helper and a top-level source')
+rm -r "$origin/source"
+new_base=$(commit 'no top-level source')
 
 git -C "$origin" checkout -q -b elsewhere "$old_base"
 printf 'echo "a helper from outside the target ran"\n' > "$origin/bazel/check-inventory.sh"
@@ -62,6 +73,9 @@ git -C "$origin" checkout -q main
 
 merge=$(merge_of "$new_base" "$head" 7)
 outside_merge=$(merge_of "$outside" "$head" 8)
+base_lacks_merge=$(merge_of "$old_base" "$head" 9)
+both_lack_merge=$(merge_of "$old_base" "$helperless_head" 10)
+source_merge=$(merge_of "$source_base" "$head" 11)
 
 step_script() {
   python3 -B - "$workflow" "$1" <<'PY'
@@ -79,6 +93,7 @@ PY
 
 checkout() {
   local directory=$1 want=$2
+  rm -rf "$directory"
   git init -q "$directory"
   git -C "$directory" remote add origin "file://$origin"
   git -C "$directory" fetch -q --no-tags --depth=1 --filter=blob:none origin "$want"
@@ -86,7 +101,8 @@ checkout() {
 }
 
 run_job() {
-  local case=$1 number=$2 event_base=$3 tested=$4 root="$work/$1/root" name line status=0
+  local case=$1 number=$2 event_base=$3 tested=$4 root="$work/$1/root" proposed name line status=0
+  proposed=$(git -C "$origin" rev-parse "$tested^2")
   mkdir -p "$work/$case/temp"
   checkout "$root" "$event_base"
   checkout "$root/source" "refs/pull/$number/merge"
@@ -97,18 +113,32 @@ run_job() {
       export GITHUB_EVENT_NAME=pull_request GITHUB_REF="refs/pull/$number/merge" GITHUB_SHA="$tested"
       export GITHUB_BASE_REF=main GITHUB_WORKSPACE="$root" GITHUB_ENV="$work/$case/env"
       export RUNNER_TEMP="$work/$case/temp" BAZEL=/bin/false LEGION_TARGET_BAZEL=/bin/false
-      export PR_HEAD="$head" PR_NUMBER="$number" PR_BASE_REF=main PR_BASE="$event_base" PUSH_HEAD=
+      export PR_HEAD="$proposed" PR_NUMBER="$number" PR_BASE_REF=main PR_BASE="$event_base" PUSH_HEAD=
       while IFS= read -r line; do export "${line?}"; done < "$work/$case/env"
       cd "$root/source"
       exec bash -e "$work/$case/step.sh"
     ) >> "$work/$case/output" 2>&1 || status=$?
     [[ "$status" == 0 ]] || break
   done
+  printf '%s\n' "$tested" > "$work/$case/tested"
   printf '%s\n' "$status" > "$work/$case/status"
   printf '%s\n' "$name" > "$work/$case/last-step"
 }
 
 root_commit() { git -C "$work/$1/root" rev-parse HEAD; }
+tested_tree_kept() {
+  check "source/ still holds the merge commit" "$(is "$(git -C "$work/$1/root/source" rev-parse HEAD)" "$(<"$work/$1/tested")")"
+  check "the tested tree's files and index match its commit" "$(is "$(git -C "$work/$1/root/source" status --porcelain)" '')"
+  check "the tested tree keeps its own proposed.txt" "$(is "$(<"$work/$1/root/source/proposed.txt")" 'proposed source')"
+}
+refused() {
+  local case=$1 reason=$2 event_base=$3
+  check "the job fails" "$(is "$([[ "$(<"$work/$case/status")" != 0 ]] && echo failed)" failed)"
+  check "it stops before the inventory check" "$(is "$(<"$work/$case/last-step")" 'Verify CI helper paths')"
+  check "it says why" "$(contains "$(<"$work/$case/output")" "$reason")"
+  check "the root keeps the event's base" "$(is "$(root_commit "$case")" "$event_base")"
+  tested_tree_kept "$case"
+}
 ran='the trusted helper ran with the trusted module on the proposed source'
 
 echo "case: the event names a base from before the helper"
@@ -117,7 +147,7 @@ check "the job passes" "$(is "$(<"$work/stale/status")" 0)"
 check "the tested base's helpers run on the proposed source" "$(contains "$(<"$work/stale/output")" "$ran")"
 check "the root holds the tested base" "$(is "$(root_commit stale)" "$new_base")"
 check "Bazel's version is the tested base's" "$(is "$(grep '^USE_BAZEL_VERSION=' "$work/stale/env")" USE_BAZEL_VERSION=2.0.0)"
-check "source/ still holds the merge commit" "$(is "$(git -C "$work/stale/root/source" rev-parse HEAD)" "$merge")"
+tested_tree_kept stale
 
 echo "case: the event names the tested base"
 run_job current 7 "$new_base" "$merge"
@@ -127,20 +157,40 @@ check "the root holds the tested base" "$(is "$(root_commit current)" "$new_base
 
 echo "case: the merge commit's first parent is outside the target branch"
 run_job outside 8 "$new_base" "$outside_merge"
-check "the job fails" "$(is "$([[ "$(<"$work/outside/status")" != 0 ]] && echo failed)" failed)"
-check "it stops before the inventory check" "$(is "$(<"$work/outside/last-step")" 'Verify CI helper paths')"
-check "it says why" "$(contains "$(<"$work/outside/output")" 'outside the history of the pull request target')"
-check "the root keeps the event's base" "$(is "$(root_commit outside)" "$new_base")"
+refused outside 'outside the history of the pull request target' "$new_base"
 
-for case in stale current outside; do
+echo "case: the tested base lacks a helper that the pull request adds"
+run_job base-lacks 9 "$old_base" "$base_lacks_merge"
+refused base-lacks "::error::The tested base $old_base does not have the CI helper bazel/check-inventory.sh" "$old_base"
+
+echo "case: the tested base and the pull request both lack a helper"
+run_job both-lack 10 "$old_base" "$both_lack_merge"
+refused both-lack "::error::The tested base $old_base does not have the CI helper bazel/check-inventory.sh" "$old_base"
+
+echo "case: the event's base tracks a top-level source"
+run_job source-event 7 "$source_base" "$merge"
+refused source-event "::error::Commit $source_base tracks a top-level source" "$source_base"
+
+echo "case: the tested base tracks a top-level source"
+run_job source-tested 11 "$old_base" "$source_merge"
+refused source-tested "::error::Commit $source_base tracks a top-level source" "$old_base"
+
+echo "case: the root already holds a tested base that tracks a top-level source"
+run_job source-still 11 "$source_base" "$source_merge"
+check "the job passes" "$(is "$(<"$work/source-still/status")" 0)"
+tested_tree_kept source-still
+
+cases=(stale current outside base-lacks both-lack source-event source-tested source-still)
+for case in "${cases[@]}"; do
   check "no helper from outside the target ran ($case)" \
     "$(is "$(grep -c -E 'the proposed helper ran|a helper from outside the target ran' "$work/$case/output" || true)" 0)"
 done
 
 if (( FAIL > 0 )); then
-  for case in stale current outside; do
+  for case in "${cases[@]}"; do
     printf -- '--- output of %s\n' "$case"
     cat "$work/$case/output"
+    git -C "$work/$case/root/source" status --short
   done
 fi
 summary "the ci job's trusted helpers"

@@ -162,8 +162,17 @@ jobs:
             echo '::error::The inventory comparison revision is outside the history of the pull request target.'
             exit 1
           fi
-          if [[ "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" != "$LEGION_BASE_SHA" ]]; then
+          root_commit=$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)
+          if [[ "$root_commit" != "$LEGION_BASE_SHA" ]]; then
             git -C "$GITHUB_WORKSPACE" -c protocol.version=2 fetch --no-tags --depth=1 --filter=blob:none origin "$LEGION_BASE_SHA"
+            for commit in "$root_commit" "$LEGION_BASE_SHA"; do
+              source_entry=$(git -C "$GITHUB_WORKSPACE" ls-tree "$commit" -- source)
+              if [[ -n "$source_entry" ]]; then
+                printf '::error::Commit %s tracks a top-level source, so moving the trusted checkout from %s to %s would change the tested tree there.\n' \
+                  "$commit" "$root_commit" "$LEGION_BASE_SHA"
+                exit 1
+              fi
+            done
             git -C "$GITHUB_WORKSPACE" checkout --quiet --force --detach "$LEGION_BASE_SHA"
           fi
           bazel_version=$(<"$GITHUB_WORKSPACE/.bazelversion")
@@ -174,13 +183,15 @@ jobs:
             base_entry=$(git ls-tree "$LEGION_BASE_SHA" -- "$path")
             head_entry=$(git ls-tree HEAD -- "$path")
             head_mode=${head_entry%% *}
-            if [[ -z "$head_entry" && -n "$base_entry" ]]; then
-              printf '::error::The pull request removed the CI helper %s.\n' "$path"
+            if [[ -z "$base_entry" ]]; then
+              printf '::error::The tested base %s does not have the CI helper %s.\n' "$LEGION_BASE_SHA" "$path"
               exit 1
             fi
             if [[ -z "$head_entry" ]]; then
-              printf '::notice::Using the target branch copy of %s, which neither comparison tree tracks.\n' "$path"
-            elif [[ "$head_mode" != 100644 && "$head_mode" != 100755 ]]; then
+              printf '::error::The pull request removed the CI helper %s.\n' "$path"
+              exit 1
+            fi
+            if [[ "$head_mode" != 100644 && "$head_mode" != 100755 ]]; then
               printf '::error::The CI helper %s must be a regular file.\n' "$path"
               exit 1
             elif [[ "$path" == .github/scripts/ci-oom-kills.sh && ( "$head_mode" != 100755 || ! -x "$path" ) ]]; then
@@ -293,10 +304,6 @@ jobs:
             rm -f -- "$tree/$path"
           done < "$scratch/checkers"
           tar -C "$GITHUB_WORKSPACE" --null -T "$scratch/trusted-checkers" -cf - | tar -xf - -C "$tree"
-          base_checker=$(git ls-tree "$LEGION_BASE_SHA" -- bazel/check-inventory.sh)
-          head_checker=$(git ls-tree "$TESTED_SHA" -- bazel/check-inventory.sh)
-          args=()
-          if [[ -z "$base_checker" && -z "$head_checker" ]]; then args=(--legacy); fi
           # Both the current and historical Bun checker load this compiler as executable JavaScript.
           cat > "$scratch/inventory-bazel" <<'SH'
           #!/usr/bin/env bash
@@ -314,7 +321,7 @@ jobs:
             cd "$tree"
             export LEGION_INVENTORY_BAZEL="$BAZEL"
             export BAZEL="$scratch/inventory-bazel"
-            exec bash bazel/check-inventory.sh "${args[@]}"
+            exec bash bazel/check-inventory.sh
           )
 
       - name: Select affected targets with bazel-diff
