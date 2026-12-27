@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -81,6 +82,7 @@ type listenerDeliveryHandlerConfig struct {
 	publishDeadLetter          func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
 	publishExpiryNotice        func(ctx context.Context, notice bus.KeptCopyExpiry) error
 	unplaceableRetryWindow     time.Duration
+	wakeStore                  wakeStore
 	consumerHold               time.Duration
 	deferredUnplaceable        *unplaceableDeferrals
 	roleKeepDrains             *roleKeepGuards
@@ -481,7 +483,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		})
 		return roleForward{}, false
 	}
-	role, _ := roleOfLaneTopic(item.Topic)
+	role, _ := roleframe.RoleOfTopic(item.Topic)
 	resolvedAt := cfg.now()
 	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role)
 	if !ok {

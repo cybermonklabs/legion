@@ -85,6 +85,9 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   It creates the stream at that count and limit, and each bucket it opens that it keeps no copy of at that count.
   The operator's `envoy-infra buckets create` makes the copied buckets, with that count when `ENVOY_NATS_REPLICAS` is set for it or `--replicas` says so.
   A listener's start waits for missing required copied buckets, with `/healthz` answering 503 `waiting`.
+  When a successful self-health rebuild leaves only missing required copied buckets, the monitor resets its terminal-repair count and keeps reporting those buckets.
+  A restart cannot recreate a copied bucket, so this state stays degraded without ending the listener.
+  Three consecutive unrepaired terminal faults still terminate it for restart.
   At each `defaultKeepInterval` (`internal/bus/keeper.go`) its keeper restores the replica count, byte limit, discard policy and `envoy_stream_id` where needed, and raises the listener's own buckets to their replica count.
   The keeper never lowers the replica count or the byte limit.
   A concurrent start can write back earlier settings because JetStream's update has no compare-and-swap, so use the same values on each shared listener.
@@ -857,6 +860,8 @@ A new run of the same relay counts none, so a reconnect to the same listener cou
   Where its bind found another process holding the binding, every relay that gain starts counts, the sessions registered through this process before its bind among them, since `/v1` opens before the bind and the holder relays a registration made through any process of its machine.
   At a process's first bind, where it found no holder, a relay counts when the session's consumer was created before the process started, by the server's clock, or has delivered a message, as read from the consumer before the relay starts or recreates it (`PriorCreated`, `PriorSent`).
   At a later rebind of the same process whose read found no other holder, none counts.
+  A health probe that confirms this process's binding after a loss publishes new bind evidence before it resumes relays, even when it makes no bind request.
+  That recovery counts no binding move unless the pending acquisition had already read another holder.
 
 - `other`: a kind outside the list.
 
@@ -1144,7 +1149,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 ## Relay log records
 
-`ENVOY_RELAY_LOG=1` makes the listener write one record at each point of a relay's life and at each bind of the machine's binding.
+`ENVOY_RELAY_LOG=1` makes the listener write one record at each point of a relay's life, at each bind of the machine's binding and when a health probe confirms its recovery after a loss.
 A reader outside the process, such as a load harness, checks each boundary against its own reads of the stream, splits each relay's receipts by it, and applies the `binding` rule to each bind to compare the `binding` series with it.
 Unset or `0`, the default, the listener writes none of these records, and any other value refuses the start, naming the setting (`internal/config`).
 The normal and observation builds write the same records with the same writer.
@@ -1152,12 +1157,12 @@ With the setting off, registration start-cause tracking is disabled; delivery id
 
 Each record is one INFO line whose `msg` is `session relay record`, with an `event` field.
 A relay record carries `machine_id`, `process_id`, `session_id`, `relay_id` and `run_id`, and a bind record carries `machine_id`, `process_id` and `bind_id`.
-The process id is the id of the process's lifetime (`metrics.ProcessIdentity`, 32 hexadecimal digits), made once at the process's start, so two processes of one machine have two; a relay id is new at each relay start, a run id at each run's start, and a bind id at each bind.
+The process id is the id of the process's lifetime (`metrics.ProcessIdentity`, 32 hexadecimal digits), made once at the process's start, so two processes of one machine have two; a relay id is new at each relay start, a run id at each run's start, and a bind id at each bind or confirmed binding recovery.
 So the records of sessions whose events interleave split by listener, process, relay and run.
 
 | `event` | Written when | Payload |
 | --- | --- | --- |
-| `bind` | each successful bind or rebind of the machine's binding, before its gain reaches the relay loop | `bind_id`; `branch`: `holder`, `same` or `none`; `holder_push_bound`, `holder_deliver_subject` and `holder_created`, from the durable info answer that judged, where it names them; `deliver_subject`, this process's own; `process_start`; `read_at`; `read_at_source`: `consumer_info` or `stream_info` |
+| `bind` | each successful bind or rebind of the machine's binding, or a health probe's confirmation of its recovery after a loss, before its gain reaches the relay loop | `bind_id`; `branch`: `holder`, `same` or `none`; `holder_push_bound`, `holder_deliver_subject` and `holder_created`, from the durable info answer that judged, where it names them; `deliver_subject`, this process's own; `process_start`; `read_at`; `read_at_source`: `consumer_info` or `stream_info` |
 | `relay_start` | the relay's first successful consumer start | `cause`: `binding` for a relay a gain made, `registration` for one a registration made, `cache` for one a cache change outside a gain made, or `other`, and where notices combine, `binding` comes before `registration` and `registration` before `cache`; `last_seq`; `move_kind`, on every start: `machine` or `binding`, the kind of the move its judgment counted in `envoy_session_relay_moves_total`, or `none` for a start that counted none; for a start a gain made, `bind_id`, `consumer_created`, `consumer_delivered` and `move_counted`, the inputs and the result of its move judgment |
 | `run_replaced` | a new run replaces a run of the same relay | `cause`: `new_epoch`, `resumed_after_end`, `returning` or `other` |
 | `consumer_recreated` | a successful start recreates the consumer | `last_seq` and the resulting `boundary` |
@@ -1172,7 +1177,8 @@ A run that replaces one whose end was decided for a cause that ends its relay, a
 A bind's branch is `holder` where the bind's read found another process holding the binding, otherwise `same` where this process held the binding before, and otherwise `none`, a first bind that found no holder.
 The `binding` series and the record take the same judgment.
 The holder fields are what the durable's info answer says: that it is push-bound, its deliver subject and the durable's creation time.
-The answer names no process, and processes that bind one durable share its deliver subject, so the record names no holder process: a reader matches the evidence to a process by its own knowledge, such as the `deliver_subject` another process's bind record names.
+The answer names no process.
+Two processes subscribed to the same delivery subject cannot be distinguished by this read, so the record names no holder process: a reader matches the evidence to a process by its own knowledge, such as the `deliver_subject` another process's bind record names.
 
 `process_start` and `read_at` are on the server's clock.
 `process_start` is the timestamp of the stream info answer the listener reads after it connects and before `/v1` opens, the start that the `binding` rule compares consumers' creation with.
@@ -1182,6 +1188,8 @@ In the fresh consumer naming mode the durable's consumer info answer is that of 
 No local time stands in for either.
 
 Each successful bind publishes its values into a holder the listener keeps for its binds, before the bind calls `setOwned(true)`, and the relay loop copies the values of the gain it starts into each relay and run it starts.
+A health probe that confirms the binding after a loss publishes new evidence in the same order.
+Its `read_at` is the server timestamp of the confirming consumer-info answer unless the pending acquisition had already read another holder, whose earlier answer and timestamp it keeps.
 A start record reads that copy, never the process's latest bind.
 A start judges its move once, after it read the session's consumer, and copies the inputs and the result into its record, so a later bind, a cleared session list or the old run's cancel changes neither the record nor the count, and holding the record's line delays neither the relay loop nor the count.
 Relay starts run apart from the bind, so a start that a gain made can be written after a later bind of the same process, and a relay's end after records of later relays.
@@ -1189,7 +1197,17 @@ Join each `relay_start` to its `bind` by `bind_id`, and a relay's records by `re
 
 ### Losing the binding
 
-The initial bind and the self-health monitor's loss and rebound call `sessionRelays.setOwned(bool)`.
+The initial bind and the self-health monitor's loss, rebind and confirmed recovery call `sessionRelays.setOwned(bool)`.
+A health probe disables the relays when a read answers that the durable does not exist, or when two reads `durableProbeConfirm` apart both find it without a push-bound subscription on this listener's subject; a read that gets no answer disables nothing.
+After a loss, a read that confirms a push-bound durable on this listener's subscription subject enables its relays again, whether the rebuild made the binding or a later tick found it already back.
+A read that gives no answer or names a different delivery subject enables nothing.
+
+Two listeners bound to the durable's same delivery subject cannot be distinguished by this read, so recovery can enable both sets of session relays until one stops.
+Both subscriptions can also handle the same durable message.
+If a message of a session awaits acknowledgement, a relay start recreates that session's consumer at its acknowledgement floor and ends the other relay's pull.
+The relays can take that consumer from each other, redelivering waiting messages and changing their arrival order.
+The session's bounded delivery ledger drops repeats by message identity.
+
 A change from owned to not owned also sets a loss latch beside the changed flag: a repeated `false` sets no second loss, and a later `true` does not clear it.
 The relay loop, once it has checked that the listener is not stopping, takes and clears the latch with its batch of notices.
 With the latch set it calls `stopAll` with the binding-lost cause, which ends each relay of the lost binding once, and only then reads the latest ownership and starts the relays of a gain.
@@ -1567,10 +1585,14 @@ or no claim at all. Each listener sweeps at a phase of its own in each five minu
 read from a hash of its host name (in Kubernetes, the pod's name), so its first sweep comes within
 five minutes of its start and two listeners started together do not sweep together. A sweep's
 pass walks the kept copies of every role from where its last completed pass left off. It reads
-the stream's newest sequence as a common bound, then reads the default and keep-time copy
-families through that bound with separate filters, and the head and cursor of each lane it finds.
-An empty copy family costs no stored-message read. Only the stream leader answers these reads. Each
-read loads the file-store block that holds its message. Reading the head of every lane across the
+the stream's newest sequence as a bound, then reads each message under `notifications.envoy.kept.>`
+through that bound, passes over each that is no role copy (a drain cursor, an expiry notice), and
+reads the head and cursor of each lane it finds. It uses one filter for the default and keep-time
+copies because nats-server loads every file-store block from a read's start to its match with the
+stream locked, so a filter of the rarer family would cross hours of the stream in one read. An
+empty kept prefix costs no stored-message read. Only the stream leader answers these reads. A
+read of a lane's head or cursor, and the read back below, loads the block that holds its message.
+Reading the head of every lane across the
 stream's 72 hours would load about the whole stream into the leader's memory. The next pass
 starts at the oldest copy whose cursor has not passed it or whose lane head the sweep could not
 read, and that the stream still holds. A copy at the stream's 72-hour age limit can leave between
@@ -1808,15 +1830,20 @@ when the stream does not give that list - no answer within `roleKeepDrainWindow`
 lost with its connection is sent again within that window) or a stream error - a claim's
 handover drains only the default lane, and a sweep's handover the lanes on which the sweep
 found copies left, and the default lane),
-under the role's guard, each from its own cursor under its own claims, in turns
+under the role's guard, each past its own cursor under its own claims, in turns
 (`handOverKeptLanes`): each pass of a lane runs in turn, and a lane whose next pass must wait - a
 read or a walk that failed, on its own widening pauses, or the default lane under another walk's
 claim, walked again after `bus.KeptRoleClaimWindow` - waits while the role's other
-lanes are walked, so no lane holds another back. A copy
+lanes are walked, so no lane holds another back. A walk reads its lane's head again and starts
+after the cursor. In a sweep, each read of the handover and of the wake after it starts at the next
+copy of the lane that the pass's walk found (`nextKeptCopyOn`): from one copy of a lane to its next,
+nats-server loads every block for an exact subject too. It starts after the cursor where the cursor
+has gone back behind the one the pass judged, where the walk found no such copy, and where the stream
+no longer holds that copy with its stored time. A copy
 that waits for a live holder, and a keep-time lane another walk holds a claim on, end that lane's
 part, the second left to that walk and the sweep. Copies of one lane reach the holder in stream
 order, and two lanes carry no order between them. The sweep reads
-the default lanes and the keep-time lanes with two filters from its one position, keys each lane by
+the default lanes and the keep-time lanes with one filter from its one position, keys each lane by
 role and keep time, and holds that position at the lowest copy any lane still holds unfinished; a
 lane's copies wake their role while 20 minutes of their own keep are left. A copy's kind is its
 owner's: unless it is already an outbox or a Dispatch post copy, a copy with a keep time whose
@@ -1928,7 +1955,7 @@ removal), so a record nothing
 moves costs four writes an hour however many listeners sweep it, and never ages out while a pass
 needs it. A role message is one whose topic is the role's, or whose `role` field names it. A pass,
 the relay, the kept lane's walk and an edge listener's frame rule tell it by one read
-(`readRoleFrame`): past a leading UTF-8 byte order mark, the message's top-level fields are split
+(`roleframe.Read`): past a leading UTF-8 byte order mark, the message's top-level fields are split
 by their brackets and strings, at any depth,
 as the plugins' `JSON.parse` splits them, and only its `topic` and `role` fields are read, each by
 its exact key, the last of a repeated key winning. The plugins read `topic` the same way; they
@@ -2144,9 +2171,11 @@ stream keeps one copy for its duplicate window (`handoverPendingNotice`), saying
 pending, that the messages wait until both records name one principal, and when the handover
 record ends as that pass reads it, and naming no count, sender,
 topic or summary of them. Each pending pass that finds a message a pass would copy on the
-replaced session's subject, or whose check for one runs out of its time, logs `listener held a
-handover: the replaced session has no known-session record` at ERROR and counts
-`envoy_listener_handovers_pending_total` (`handoverPending`); the pass that ends the record tells
+replaced session's subject, or whose check times out or returns `bus.ErrUnreadableSubject`
+while the parent context remains active, logs `listener held a handover: the replaced session
+has no known-session record` at ERROR and counts
+`envoy_listener_handovers_pending_total` (`handoverPending`); other immediate read errors return
+without that alert. The pass that ends the record tells
 and pages nobody. Only a registration creates a known-session record, so a record lost before the
 claim stays absent until the replaced session registers again, and no pending handover copies a
 message or names a successor without a record that shows both sessions register as one principal.
@@ -2506,16 +2535,16 @@ stream captures its lane. Exception topics do not produce further exception even
 ### Wake subjects
 
 The listener reports each wake of a released Legion pod on the shared wake subject, `notifications.legion.wake` (`bus.LegionWakeTopic`), which every Legion daemon reads.
-It stores each report of a known project on that project's wake subject too, `notifications.legion.<project token>.wake` (`contracts.LegionWakeSubject`): the route's role wake (`reportRoleWake`), the sweep's role wake (`publishSweptRoleWake`), the send route's agent wake (`reportAgentWake`), the durable's agent wake (`storeAgentWake`) and the followed-topic wake (`reportFollowedWakes`).
-Every report is stored through one pair publish (`storeWakeCopies`).
+Except under `ENVOY_LISTENER_ROLE=host`, it stores each report of a known project on that project's wake subject too, `notifications.legion.<project token>.wake`.
+The host listener shares its publishing grant with sessions and stores only the shared copy, so a refusal on the project subject cannot make it redeliver work it already woke.
 The shared copy goes first, under the report's key as its stream message id and its dedupe key.
-The project copy goes after it, with stream message id `<key>:<project subject>` (`bus.ForwardMsgID`).
+When the listener stores a project copy, it goes second, with stream message ID `<key>:<project subject>` (`bus.ForwardMsgID`).
 The two copies are one envelope but for its topic, which names the subject that stores the copy, so both carry one event id.
 Where the stream answers that it already held the shared copy, the project copy is the copy the stream holds, read by the sequence its answer names (`STREAM.MSG.GET`, which the listener's grant holds), so the copies match also where two listeners raced to store one keyed report.
-A report counts as stored only once both its copies are stored.
-A copy the stream answers as a duplicate counts as stored, so a retry of the pair stores no second copy of either.
-The route's reports retry the pair until both copies are stored, the grant refuses one, `wakeReportBudget` (5 minutes) ends or the listener stops.
-The durable's agent wake and the followed-topic wake use redelivery of the original message to retry the pair, within that message's delivery limit.
+A report counts as stored only once all its required copies are stored.
+A duplicate answer counts as stored, so a retry does not add another copy.
+The route retries until the stream stores every required copy, the grant refuses a publish, the five-minute budget ends, or the listener stops.
+The durable's agent wake and the followed-topic wake retry when the original message is redelivered, within that message's delivery limit.
 The sweep's role wake makes one attempt and relies on the next sweep to report again.
 The line `legion wake report published`, or `legion wake report was already stored` where the stream held the last copy already, names each subject that stores the report in `subjects`.
 
@@ -2535,7 +2564,7 @@ The listener declares at its start, at 0, the five series that can occur (`wakes
 The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject and the interval (`followedWakeID`).
 An agent wake's key is `legion.wake.agent.<session>.<base>`, where `base` is `bus.MsgIDKey` of the message to the session (`agentWakeID`).
 The send route, a repeat of its send and Dispatch's queued copy use that same rule.
-The send route and every listener's durable therefore store one wake of each message on each subject, without a caller's key occupying the wake of Dispatch's message.
+So the send route and the durable of every listener that decides one message store one agent wake of it on each subject, without a caller's key occupying the wake of Dispatch's message, and a host listener stores its wake on the shared subject alone.
 The route derives the base from the request envelope at each answer that reports a wake: a stored send, a repeat, `404`, the delivery-mode `403`, connected-only `409` and a failed publish.
 A repeat reads no stored copy for its wake key; `requestRecord.held` identifies only the copy returned in its answer.
 The key is never the message's own stream message id (`bus.ForwardMsgID`): the wake subjects and the agent subjects are one stream, which would drop the wake as a duplicate of the message.
@@ -2547,7 +2576,7 @@ The publish route refuses every wake subject to its callers (`bus.IsLegionWakeSu
 
 ### Followed-topic wakes
 
-A shared listener also publishes a `followed_topic` report for a gone session that follows the message's subject, on `notifications.legion.wake` and on the wake subject of the project the session's Legion agent registry entry names ("Wake subjects" above).
+A shared listener also publishes a `followed_topic` report for a gone session that follows the message's subject, on `notifications.legion.wake` and on the wake subject of the project the session's Legion agent registry entry names ("Wake subjects" above); under `ENVOY_LISTENER_ROLE=host` it stores the shared copy alone.
 It finds both gone sessions whose interest rows still name this listener and sessions whose rows the reaper has stopped.
 A session's own publishes and messages on private stream subjects raise no followed-topic wake.
 Edge listeners raise none, and earlier listener releases do not report this wake.
