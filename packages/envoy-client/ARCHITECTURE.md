@@ -39,7 +39,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - Record projection validates an append batch before exposing any of it.
   Adapters commit the bytes before publishing the prepared projection.
   Optional unknown records remain byte-for-byte intact, and unsupported required records or unreadable initialized storage stop handling rather than become an empty history.
-  Startup imports completed legacy effects and replaces follows at each detected older-writer takeover, but ignores legacy lists marked `host_records`.
+  Startup imports completed legacy effects and replaces follows at each detected older-writer takeover.
 
 - A topic that a role left keeps its relay filter open until a frame stored past its saved end time arrives and every owed older frame completes.
   `adoptFollows` restores listener-only topics with follow time 0 so backlog before the start is not hidden, and `setFollowed` never cancels an end or drops an undrained topic; only an actual follow calls `resumeFollows`.

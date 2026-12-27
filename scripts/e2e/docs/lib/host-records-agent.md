@@ -15,7 +15,6 @@ It answers with the screen where that does not happen.
 `/socket` forwards a request to the real inbox or keeper and bounds its answer wait to 30 seconds.
 `/files` exposes only the named transcript, records, adapter/keeper proof events and output files.
 `/control`, `/clear-control` and `/keeper-control` write the production seams' opt-in control files.
-`/signal` accepts only stop and continue signals and requires exactly one run-marked native Claude process.
 `/inbox-sequence` sends the supplied inputs through one real inbox connection and retains the replies for the requested observation window.
 
 The wrapper reports readiness and child exit as JSON lines.

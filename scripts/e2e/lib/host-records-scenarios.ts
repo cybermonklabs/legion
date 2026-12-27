@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { follow, laterAttempts, manyRecords, messageKinds, sideQuestion, streamRestored, twoRoutes } from "./host-records-claude-handled";
 import { Host, type Rig } from "./host-records-host";
@@ -17,7 +17,8 @@ const marker = (name: string) => `HOST-RECORDS-${name}-${randomUUID()}`;
 const identityHas = (record: Json, delivery: Json) => {
   const envelope = JSON.parse(delivery.data);
   const identity = record.payload?.identity;
-  return identity && (identity.eventId === envelope.event_id || identity.person?.id && delivery.data.includes(identity.person.id));
+  // Another source can carry a person's message id, for example in a copy of its keys.
+  return identity?.source === envelope.source && (identity.eventId === envelope.event_id || identity.person?.id && delivery.data.includes(identity.person.id));
 };
 const completions = (raw: string, delivery: Json) => jsonl(raw).filter((row) => row.kind === "completion" && identityHas(row, delivery));
 
@@ -223,7 +224,8 @@ export class Scenarios {
     let target = host;
     if (name === "marked-card-fork") {
       assert.equal(host.placement, "local", "The marked-card fork needs an actual local Claude fork; pod disk replacement uses record-deleted");
-      target = this.host(join(host.dir, "fork"), false, undefined, undefined, host.root);
+      // A person forks a session at a terminal. The bridge of a Legion pane takes no second session id.
+      target = this.host(join(host.dir, "fork"), true, undefined, undefined, host.root);
       target.forkFrom = host.id;
       await target.start();
     } else await host.start(true);
@@ -231,8 +233,9 @@ export class Scenarios {
     await this.relay.replay(delivery, target.id);
     const replay = await this.relay.delivery(target.id, words, floor);
     await this.relay.done(replay);
-    assert.equal(matching(await target.stored("transcript"), target.id, words).length, 1, "A marked complete card was not rebuilt after record loss");
     await target.capture("rebuilt-records");
+    const shown = matching(await target.stored("transcript"), target.id, words).length;
+    assert.equal(shown, 1, `The card of the lost record showed ${shown} times`);
   }
   async burst(host: Host): Promise<void> {
     const busy = marker("busy"); this.model.hold(busy);
@@ -296,7 +299,8 @@ export class Scenarios {
     const control = name === "periodic-save-control";
     if (control) await host.periodicOnly();
     // Periodic saves alone cannot keep up with the peak, so the control sends the lightest part, where only the save path can miss the limit.
-    const p99 = await measureReceipts(this, host, workload, { rate: name.endsWith("10x") ? 10 : 1, quietOnly: control }, (topic) => follow(this, host, topic));
+    const p99 = await measureReceipts(this, host, workload, { quietOnly: control }, (topic) => follow(this, host, topic));
+    assert(JSON.parse(readFileSync(join(host.dir, "receipt-summary.json"), "utf8")).repeatTimes, "The packed plugin logged no hand-over, so nothing says how long a crash can repeat a message");
     if (!control) { assert(p99 <= RECEIPT_LIMIT_MS, `Storage-to-durable-receipt p99 ${p99}ms is over ${RECEIPT_LIMIT_MS}ms`); return; }
     const events = jsonl(await host.file("keeperEvents"));
     writeFileSync(join(host.dir, "keeper-events.jsonl"), events.map((event) => JSON.stringify(event)).join("\n") + "\n");
@@ -309,7 +313,7 @@ export class Scenarios {
       throw new Refusal("upgrade/legacy-takeover requires --base <40-hex commit> packed by host-records-stack.sh");
     }
     const workload = schedule.case === "receipt-time" ? readReceiptWorkload() : undefined;
-    const terminal = ["terminal-retained-handle", "legacy-takeover", "side-question"].includes(schedule.name);
+    const terminal = ["terminal-retained-handle", "legacy-takeover", "side-question", "terminal-save"].includes(schedule.name);
     const host = this.host(dir, terminal);
     host.localKeeper = schedule.case === "startup";
     await host.start(false, schedule.name === "legacy-takeover" ? this.rig.basePlugin : this.rig.plugin);
@@ -364,7 +368,7 @@ export class Scenarios {
           assert.equal(matching(await host.stored("transcript"), host.id, pWords).length, 1, "Retry within 72h handed directly to host was not suppressed");
           break;
         }
-        case "requested-save-1x": case "requested-save-10x": case "periodic-save-control": await this.receipt(host, schedule.name, workload!); break;
+        case "requested-save": case "terminal-save": case "periodic-save-control": await this.receipt(host, schedule.name, workload!); break;
         case "two-losses-quiet-control":
           await expiryLosses(this, host);
           if (this.selection.host === "claude") await lossesTold(host, 2);

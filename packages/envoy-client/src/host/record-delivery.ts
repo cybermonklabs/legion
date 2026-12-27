@@ -19,6 +19,7 @@ import type {
   HostRecord,
   HostRecords,
   ImportedOutcome,
+  RowReference,
   UnconfirmedHostRecords,
   UnconfirmedOutcome,
 } from "./records";
@@ -182,6 +183,14 @@ export function createDeliveryCoordinator(
           await retry(result.reason);
         }
       };
+      const confirm = (store: ConfirmedHostRecords, row: RowReference) =>
+        read(async () => {
+          const result = await store.confirmRow(binding, row);
+          return result.kind === "found" &&
+            (!sameRow(row, result.value.row) || !receiptCoversRow(result.value.receipt, row))
+            ? { kind: "unavailable" as const, reason: "Save confirmation names a different row" }
+            : result;
+        });
       const append = async (record: HostRecord) => {
         for (;;) {
           check();
@@ -269,20 +278,7 @@ export function createDeliveryCoordinator(
                 if (original !== undefined) {
                   const current = await read(() => records.findRow(binding, saved.identity));
                   if (current.kind === "found") {
-                    const confirmedRecords = records;
-                    const confirmed = await read(async () => {
-                      const result = await confirmedRecords.confirmRow(binding, current.value);
-                      if (
-                        result.kind === "found" &&
-                        (!sameRow(current.value, result.value.row) ||
-                          !receiptCoversRow(result.value.receipt, current.value))
-                      )
-                        return {
-                          kind: "unavailable" as const,
-                          reason: "Save confirmation names a different row",
-                        };
-                      return result;
-                    });
+                    const confirmed = await confirm(records, current.value);
                     if (confirmed.kind === "absent") continue;
                     if (!sameRow(original, confirmed.value.row))
                       await append({
@@ -378,21 +374,7 @@ export function createDeliveryCoordinator(
               const row = await read(() => records.findRow(binding, identity));
               if (row.kind === "found") {
                 if (records.capability === "confirmed") {
-                  const confirmedRecords = records;
-                  const confirmed = await read(async () => {
-                    const result = await confirmedRecords.confirmRow(binding, row.value);
-                    if (
-                      result.kind === "found" &&
-                      (!sameRow(row.value, result.value.row) ||
-                        !receiptCoversRow(result.value.receipt, row.value))
-                    ) {
-                      return {
-                        kind: "unavailable" as const,
-                        reason: "Save confirmation names a different row",
-                      };
-                    }
-                    return result;
-                  });
+                  const confirmed = await confirm(records, row.value);
                   if (confirmed.kind === "absent") {
                     await retry("Recovered row changed during confirmation");
                     continue;

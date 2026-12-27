@@ -1,12 +1,17 @@
 import { createHash, randomUUID } from "node:crypto"
 import { constants } from "node:fs"
 import { open, readdir, stat } from "node:fs/promises"
+import { join } from "node:path"
 import {
   type ConsumerDeliverySnapshot,
   ConsumerDeliverySnapshotSchema,
 } from "@legion/envoy-client/consumer-delivery"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity"
+import {
+  decideDelivery,
+  type HandledIdentity,
+  type PersonIdentity,
+} from "@legion/envoy-client/host/identity"
 import {
   computeLegacyTakeover,
   needsLegacyTakeover,
@@ -34,7 +39,12 @@ import {
   readReplayState,
   replayStateFile,
 } from "./replay-state"
-import { readTakenMessages, TAKEN_SUFFIX, takenMessagesDirectory } from "./taken-messages"
+import {
+  readTakenMessages,
+  TAKEN_SUFFIX,
+  takenMarkerName,
+  takenMessagesDirectory,
+} from "./taken-messages"
 import { readUserTurnState, type UserTurnStateFile, userTurnStateFile } from "./user-turn-state"
 
 /** The stream name of a position saved before the session learned its stream. */
@@ -68,12 +78,13 @@ export function personIdentity(
   id: string,
   attempt: number,
   mode: "aside" | "steer",
+  resource: PersonIdentity["resource"] = "message",
 ): HandledIdentity {
   return {
     sessionId: binding.sessionId,
     source: "dispatch",
     dedupeKey: `agent.${binding.sessionId}.${id}:${mode}`,
-    person: { resource: "message", id, attempt, mode, target: `session:${binding.sessionId}` },
+    person: { resource, id, attempt, mode, target: `session:${binding.sessionId}` },
   }
 }
 
@@ -127,10 +138,7 @@ export async function takeOverClaudeRecords(options: {
         ? { handled: [], commands: [], rows: [] }
         : await readUserTurnState(turnsPath)
     if (replaySource !== undefined)
-      sources.push({
-        ...replaySource,
-        ...(replay.host_records === true ? { host_records: true } : {}),
-      })
+      sources.push(replaySource)
     if (turnsSource !== undefined) sources.push(turnsSource)
     const names = await readdir(takesPath).catch((error: unknown) => {
       if (hasErrnoCode(error, "ENOENT")) return []
@@ -141,6 +149,9 @@ export async function takeOverClaudeRecords(options: {
       if (name.endsWith(TAKEN_SUFFIX))
         ids.add(decodeURIComponent(name.slice(0, -TAKEN_SUFFIX.length)))
     const taken = await readTakenMessages(options.stateDirectory, binding.sessionId, ids)
+    const takenAt = new Map<string, number>()
+    for (const id of taken)
+      takenAt.set(id, Math.trunc((await stat(join(takesPath, takenMarkerName(id)))).mtimeMs))
     for (const row of turns.rows) taken.add(row.message_id)
     if (names.length > 0)
       sources.push({
@@ -180,7 +191,7 @@ export async function takeOverClaudeRecords(options: {
     let follows: Parameters<typeof computeLegacyTakeover>[0]["follows"] =
       replaySource === undefined
         ? { kind: "retain" }
-        : { kind: "replace", topics: rememberedTopics(replay.state?.topics), source: replayPath }
+        : { kind: "replace", topics: rememberedTopics(replay.state?.topics) }
     if (unfencedWrite !== undefined) {
       if (options.listenerTopics === undefined)
         return {
@@ -195,8 +206,8 @@ export async function takeOverClaudeRecords(options: {
     }
     const historical = await records.listLegacyRows()
     if (historical.kind === "unavailable") return historical
-    const people: { identity: HandledIdentity; evidence?: LegacyEvidence; source: string }[] = []
-    const commands: (CommandPayload & { source: string })[] = []
+    const people: { identity: HandledIdentity; evidence?: LegacyEvidence }[] = []
+    const commands: CommandPayload[] = []
     const commandStates = new Map(turns.commands)
     for (const key of new Set([...turns.handled, ...commandStates.keys()])) {
       const match = /^(.+)#([1-9][0-9]*)$/.exec(key)
@@ -204,11 +215,12 @@ export async function takeOverClaudeRecords(options: {
       const attempt = Number(match?.[2])
       if (id === undefined || !Number.isSafeInteger(attempt))
         return { kind: "unavailable", reason: "Legacy Dispatch attempt has invalid attribution" }
+      const at = takenAt.get(id)
       for (const mode of ["aside", "steer"] as const) {
         const identity = personIdentity(binding, id, attempt, mode)
         const state = commandStates.get(key)
         if (state !== undefined) {
-          const evidence = { identity, command: "!legacy-command", source: turnsPath }
+          const evidence = { identity, command: "!legacy-command" }
           commands.push(
             state === "answered"
               ? {
@@ -228,19 +240,22 @@ export async function takeOverClaudeRecords(options: {
               : { ...evidence, state },
           )
         }
-        people.push({
-          identity,
-          source: turnsPath,
-          ...(taken.has(id)
-            ? {
-                evidence: {
-                  kind: "take",
-                  source: turnsPath,
-                  fingerprint: turnsSource?.fingerprint ?? "retained-take",
-                } as const,
-              }
-            : {}),
-        })
+        // An older list names a person's words by id alone, and a message and a comment never share one.
+        for (const resource of ["message", "comment"] as const) {
+          people.push({
+            identity: personIdentity(binding, id, attempt, mode, resource),
+            ...(taken.has(id)
+              ? {
+                  evidence: {
+                    kind: "take",
+                    source: turnsPath,
+                    fingerprint: turnsSource?.fingerprint ?? "retained-take",
+                    ...(at === undefined ? {} : { takenAt: at }),
+                  } as const,
+                }
+              : {}),
+          })
+        }
       }
     }
     if (missing)
@@ -315,7 +330,7 @@ export async function takeOverClaudeRecords(options: {
         return { ...record, id: randomUUID() }
       }),
     )
-    if (replay.host_records !== true && replay.consumer !== undefined) {
+    if (replay.consumer !== undefined) {
       imports.splice(Math.max(0, imports.length - 1), 0, {
         format: 1,
         required: true,

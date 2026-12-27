@@ -424,7 +424,13 @@ export interface ModCallResults {
   "session.message":
     | { readonly as: "row"; readonly uuid: string; readonly deny?: undefined }
     | { readonly as: "prompt"; readonly uuid?: undefined; readonly deny?: undefined }
-    | { readonly deny: string; readonly as: "row" | "prompt"; readonly uuid?: undefined }
+    | {
+        readonly deny: string
+        readonly as: "row" | "prompt"
+        readonly uuid?: undefined
+        /** A Stop took the message back before it was written. */
+        readonly withdrawn?: true
+      }
   "session.recorded": { readonly uuid?: string }
   "session.state": ModSessionState
   "session.withdraw": { readonly armed: boolean }
@@ -478,7 +484,8 @@ export interface ModResultsBody {
   readonly results: readonly ModResult[]
 }
 
-export interface ModRowAttribution {
+/** A row that the mod's own `session.append` hook holds until its UUID is saved. */
+interface ModHookedRow {
   readonly token: string
   readonly uuid: string
   readonly door: ModAppendDoor
@@ -486,6 +493,14 @@ export interface ModRowAttribution {
   readonly phase: "before-next" | "after-next"
   readonly wrote?: "message" | "pointer"
 }
+
+/** A note of a person's words, which has no UUID before Claude Code has written it. */
+type ModNote = { readonly token: string; readonly door: "note" } & (
+  | { readonly phase: "before-write" }
+  | { readonly phase: "after-write"; readonly uuid: string }
+)
+
+export type ModRowAttribution = ModHookedRow | ModNote
 
 export interface ModRowAttributionAnswer {
   readonly saved: boolean

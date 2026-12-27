@@ -2,7 +2,7 @@ import type { Schedule } from "./host-records-options";
 import { shellCommand } from "./host-records-pi-commands";
 import { accessChanged, accessChangedRoleMoved, listenerOnlyTopic, roleClaimRefused, roleKept, roleMoved, roleReleased, roleWithoutHolder, sessionSwitch } from "./host-records-pi-follows";
 import { burstNextStep, laterAttempts, manyRecords, messageKinds, modelWaitsForLine, sideQuestion, streamRestored, twoRoutes } from "./host-records-pi-handled";
-import { receiptTime10x, receiptTime1x, reconnectLosses } from "./host-records-pi-receipt";
+import { receiptTime, reconnectLosses } from "./host-records-pi-receipt";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { waitingMail } from "./host-records-pi-startup";
 import { stopTellsTheTruth } from "./host-records-pi-stop";
@@ -49,8 +49,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "stop", name: "stop-not-known-retry", placement: ["local"], run: stopTellsTheTruth },
   { case: "expiry", name: "two-losses-quiet-control", placement: ["local"] },
   { case: "expiry", name: "reconnect-losses", placement: ["local"], run: reconnectLosses },
-  { case: "receipt-time", name: "requested-save-1x", placement: ["local", "pod"], run: receiptTime1x },
-  { case: "receipt-time", name: "requested-save-10x", placement: ["local", "pod"], run: receiptTime10x },
+  { case: "receipt-time", name: "requested-save", placement: ["local", "pod"], run: receiptTime },
   { case: "event-restore", name: "database-restore", placement: ["local"] },
   { case: "rollback", name: "new-old-new", placement: ["pod"], run: newOldNew },
 ];

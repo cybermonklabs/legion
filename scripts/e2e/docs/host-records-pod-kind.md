@@ -59,7 +59,7 @@ Claude pods install the committed pinned Claude npm lockfile into a disposable d
 
 ## Selectors and pod cases
 
-Options are `--host pi|claude`, `--case conformance|handled|lost-record|follows|rollback|receipt-time|all`, optional `--schedule`, `--base-image` and `--evidence-dir`.
+Options are `--host pi|claude`, `--case conformance|handled|upgrade|lost-record|follows|rollback|receipt-time|all`, optional `--schedule`, `--base-image` and `--evidence-dir`.
 Omitting `--host` runs every applicable host for the selected case and schedule.
 Codex has no pod placement and is refused with exit 2.
 Unknown and inapplicable schedules are refused with exit 2 before cluster creation.
@@ -82,7 +82,7 @@ The [access helper](lib/host-records-access.md) describes the credential rotatio
 - `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`.
   Each runs for a session message and for a person's message, and resumes on a new pod and disk.
 
-- `upgrade`: `keeper-blank-line` under `--case all`; `upgrade` is not a standalone pod case selector.
+- `upgrade`: `keeper-blank-line`.
 
 - `lost-record`: `record-deleted`, `quoted-native-line`.
 
@@ -90,7 +90,7 @@ The [access helper](lib/host-records-access.md) describes the credential rotatio
 
 - `rollback`: `new-old-new`.
 
-- `receipt-time`: `requested-save-1x`, `requested-save-10x`, `periodic-save-control` (needs `HOST_RECORDS_WORKLOAD_FILE` described in [host-records-relay](host-records-relay.md)).
+- `receipt-time`: `requested-save`, `periodic-save-control` (needs `HOST_RECORDS_WORKLOAD_FILE` described in [host-records-relay](host-records-relay.md)).
   The control disables requested saves, replays only the quiet part of the window, and must exceed the 2,000 ms limit.
 
 ### Oh My Pi pod schedules
@@ -103,7 +103,7 @@ The [access helper](lib/host-records-access.md) describes the credential rotatio
 
 - `rollback`: `new-old-new`.
 
-- `receipt-time`: `requested-save-1x`, `requested-save-10x` (needs `HOST_RECORDS_WORKLOAD_FILE`).
+- `receipt-time`: `requested-save` (needs `HOST_RECORDS_WORKLOAD_FILE`).
 
 Excluded for Oh My Pi in pods: `lost-record` (Pi records live in the conversation journal) and Claude-specific keeper schedules (`replacement-fence`, `queue-operation-only`, `periodic-save-control`).
 

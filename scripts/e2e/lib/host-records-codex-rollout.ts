@@ -57,6 +57,9 @@ export function readRollouts(codexHome: string): Rollout[] {
   return found.sort((left, right) => left.order < right.order ? -1 : left.order > right.order ? 1 : 0);
 }
 
+/** The list at a session's start names what people wrote before, also what the session took. It brings no message. */
+const REFERENCE_LIST = "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]";
+
 function shown(rollout: Rollout, each: RolloutRow): ShownRow | undefined {
   const { payload, type } = each.row;
   if (type !== "response_item" || payload?.type !== "message") return undefined;
@@ -65,7 +68,8 @@ function shown(rollout: Rollout, each: RolloutRow): ShownRow | undefined {
   const route = payload.role === "user" && kinds.includes("user.text") ? "user"
     : payload.role === "developer" && kinds.includes("hooks.additional_context") ? "hook" : undefined;
   if (route === undefined) return undefined;
-  return { ...each, rollout, route, text: (payload.content ?? []).map((part: Json) => part.text ?? "").join("\n") };
+  const parts: string[] = (payload.content ?? []).map((part: Json) => part.text ?? "");
+  return { ...each, rollout, route, text: parts.filter((part) => route === "user" || !part.startsWith(REFERENCE_LIST)).join("\n") };
 }
 
 /** The rows by which the model was shown `words`: a user message, or a hook's own context. */

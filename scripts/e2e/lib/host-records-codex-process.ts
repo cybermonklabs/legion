@@ -89,6 +89,9 @@ export class QueueWatch {
         if (found.argv[1]?.endsWith("envoy-channel.js")) continue;
         this.seen.add(`${child}:${found.started}`);
         if (found.argv[1] !== "queue") continue;
+        // gVisor lists each thread of a child as one more child.
+        const group = /^Tgid:\s*(\d+)$/m.exec(read(() => readFileSync(`/proc/${child}/status`, "utf8")) ?? "")?.[1];
+        if (group !== undefined && group !== child) continue;
         const frozen = this.freezeNext > 0;
         if (frozen) { this.freezeNext -= 1; signal(found.pid, "SIGSTOP"); }
         const message = found.argv.find((word) => word.startsWith("--message="))?.slice("--message=".length) ?? "";

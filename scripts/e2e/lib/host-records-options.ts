@@ -47,14 +47,14 @@ export const schedules: readonly Schedule[] = [
   { case: "stop", name: "stop-not-known-retry", placement: ["local"] },
   { case: "expiry", name: "two-losses-quiet-control", placement: ["local"] },
   { case: "expiry", name: "reconnect-losses", placement: ["local"] },
-  { case: "receipt-time", name: "requested-save-1x", placement: ["local", "pod"] },
-  { case: "receipt-time", name: "requested-save-10x", placement: ["local", "pod"] },
+  { case: "receipt-time", name: "requested-save", placement: ["local", "pod"] },
+  { case: "receipt-time", name: "terminal-save", placement: ["local"] },
   { case: "receipt-time", name: "periodic-save-control", placement: ["pod"] },
   { case: "event-restore", name: "database-restore", placement: ["local"] },
   { case: "rollback", name: "new-old-new", placement: ["pod"] },
 ];
 const relayCases = ["startup", "conformance", "handled", "outage", "upgrade", "lost-record", "follows", "origin", "stop", "expiry", "receipt-time", "event-restore", "all"];
-const podCases = ["conformance", "handled", "lost-record", "follows", "rollback", "receipt-time", "all"];
+const podCases = ["conformance", "handled", "upgrade", "lost-record", "follows", "rollback", "receipt-time", "all"];
 
 export class Refusal extends Error {}
 

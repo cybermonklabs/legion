@@ -51,7 +51,6 @@ export function needsLegacyTakeover(view: RecordView, current: TakeoverCheckpoin
     return true;
   const bySource = new Map(previous.sources.map((source) => [source.source, source]));
   return current.sources.some((source) => {
-    if (source.host_records === true) return false;
     const old = bySource.get(source.source);
     if (old === undefined || old.incarnation !== source.incarnation) return true;
     if (source.fingerprint !== undefined && source.fingerprint !== old.fingerprint) return true;
@@ -68,16 +67,15 @@ export type LegacyTakeoverInput = {
   readonly now: number;
   readonly checkpoint: TakeoverCheckpoint;
   readonly follows:
-    | { readonly kind: "replace"; readonly topics: readonly string[]; readonly source?: string }
+    | { readonly kind: "replace"; readonly topics: readonly string[] }
     | { readonly kind: "retain" }
     | { readonly kind: "unavailable"; readonly reason: string };
   readonly rows: Iterable<{ readonly content: string; readonly effect: DurableEffect }>;
   readonly people: Iterable<{
     readonly identity: HandledIdentity;
     readonly evidence?: LegacyEvidence;
-    readonly source?: string;
   }>;
-  readonly commands: Iterable<CommandPayload & { readonly source?: string }>;
+  readonly commands: Iterable<CommandPayload>;
 };
 
 export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<readonly HostRecord[]> {
@@ -88,11 +86,6 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
   if (input.follows.kind === "unavailable") return input.follows;
   const records: HostRecord[] = [];
   const imported = new Set<string>();
-  const marked = new Set(
-    checkpoint.sources
-      .filter((source) => source.host_records === true)
-      .map((source) => source.source)
-  );
   const make = <K extends HostRecord["kind"]>(
     kind: K,
     payload: HostRecordPayloads[K]
@@ -130,7 +123,6 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
     if (identity !== undefined) addEvidence(identity, { kind: "conversation", effect: row.effect });
   }
   for (const person of input.people) {
-    if (person.source !== undefined && marked.has(person.source)) continue;
     if (person.identity.person === undefined)
       return { kind: "unavailable", reason: "Legacy person evidence has no exact attribution" };
     if (person.evidence === undefined) {
@@ -140,7 +132,6 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
     }
   }
   for (const command of input.commands) {
-    if (command.source !== undefined && marked.has(command.source)) continue;
     records.push(
       make(
         "command-state",
@@ -148,10 +139,7 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
       )
     );
   }
-  if (
-    input.follows.kind === "replace" &&
-    (input.follows.source === undefined || !marked.has(input.follows.source))
-  )
+  if (input.follows.kind === "replace")
     records.push(
       make("follow-change", {
         operation: "replace",
@@ -161,8 +149,7 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
   const priorSources = new Map(
     view.initialization?.checkpoint.sources.map((source) => [source.source, source])
   );
-  for (const source of checkpoint.sources)
-    if (source.host_records !== true) priorSources.set(source.source, source);
+  for (const source of checkpoint.sources) priorSources.set(source.source, source);
   records.push(
     make("initialization", {
       firstUpgradedAt: now,

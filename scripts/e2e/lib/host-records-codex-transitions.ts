@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { CodexHost } from "./host-records-codex-host";
 import { NatsGate } from "./host-records-codex-nats";
 import type { Rollout } from "./host-records-codex-rollout";
-import { deleteRecords, dispatchDatabase, laterAttempt, marker, type CodexScenarios, type Sent } from "./host-records-codex-scenarios";
+import { deleteRecords, dispatchDatabase, marker, type CodexScenarios, type Sent } from "./host-records-codex-scenarios";
 import { Refusal } from "./host-records-options";
 import { command, jsonl, record, until, type Json } from "./host-records-runtime";
 import { newEventsAfterRestore } from "./host-records-transitions";
@@ -80,7 +80,7 @@ export async function legacyTakeover(scenarios: CodexScenarios, dir: string): Pr
   await host.resume();
   await scenarios.shown(host, backlog);
   for (const sent of [card, person]) { await scenarios.repeated(host, sent); await scenarios.handed(host, sent.delivery.data, sent.words, 1); }
-  await scenarios.handed(host, laterAttempt(person, 2), person.words, 1);
+  await scenarios.handed(host, relay.laterAttempt(person.delivery.data, 2), person.words, 1);
   await scenarios.shown(host, genuine);
   assert.equal(JSON.parse((await relay.delivery(host.id, genuine)).data).event_id, forged.eventId, "Another Dispatch event took the forged id");
   const [attempt] = await scenarios.shown(host, attempted);

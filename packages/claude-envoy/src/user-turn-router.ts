@@ -44,7 +44,13 @@ import { rememberBounded } from "./bounded-set"
 import { ChangedWordsError, type ClaudeRecordRuntime } from "./claude-record-delivery"
 import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
-import { ComposerSendRefused, type ModSession, PromptDropped } from "./mod-session"
+import {
+  ComposerSendRefused,
+  MessageWithdrawn,
+  type ModSession,
+  NoteRefused,
+  PromptDropped,
+} from "./mod-session"
 import type { TakenMessage } from "./taken-messages"
 import type { UserTurnState } from "./user-turn-state"
 
@@ -59,6 +65,9 @@ export const COMMAND_WAITING_VARIABLE = "CLAUDE_ENVOY_COMMAND_WAITING_MS"
 const AWAITED_ROWS_MAX = 16
 
 const ANSWERED_DELIVERIES_MAX = 64
+
+/** How long a failed append's row can still come, since Claude Code stores its rows a moment after it makes them. */
+const LATE_ROW_MS = 2_000
 
 export function commandStillRunning(command: string): string {
   return `${command} is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply.`
@@ -207,6 +216,7 @@ export interface UserTurnRouterOptions {
   readonly warn: (text: string) => void
   readonly commandWaitingMs?: number
   readonly records?: ClaudeRecordRuntime
+  readonly lateRowMs?: number
 }
 
 type PersonWriteOutcome = ChannelNotificationOutcome | "withdrawn" | "refused"
@@ -456,6 +466,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           })
         } catch (error) {
           forgetRow(expected)
+          if (error instanceof MessageWithdrawn) {
+            return { outcome: "withdrawn", reason: error.message }
+          }
           if (!(error instanceof ComposerSendRefused)) throw error
           try {
             await post(delivery, { error: error.message })
@@ -867,12 +880,19 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                 return await sending
               }
               start()
+              let attempted = false
               try {
                 await session.deliver({
                   text: acceptedTurn.body,
                   messageId: delivery.id,
                   content: blocks,
                   eventId: rendered.envelope?.event_id ?? delivery.id,
+                  attempt: async () => {
+                    checked()
+                    await runtime.attempt(identity, acceptedTurn.body)
+                    attempted = true
+                    checked()
+                  },
                   attribute: async (row) => {
                     checked()
                     await runtime.attribute(identity, row, acceptedTurn.body)
@@ -881,16 +901,33 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                   recordRecovered: (row) => runtime.attribute(identity, row, acceptedTurn.body),
                 })
               } catch (error) {
+                if (error instanceof MessageWithdrawn) {
+                  admit()
+                  return { outcome: "withdrawn", reason: error.message }
+                }
                 // The mod has the request and can still write the row, so the row decides.
                 if (error instanceof ModRequestUnansweredError) {
                   admit()
                   return "taken"
                 }
-                if (!(error instanceof ComposerSendRefused || error instanceof PromptDropped))
+                if (error instanceof ComposerSendRefused || error instanceof PromptDropped) {
+                  admit()
+                  await postFinal({ error: error.message })
+                  return "refused"
+                }
+                if (!attempted) throw error
+                if (error instanceof NoteRefused) {
+                  await runtime.attemptRefused(identity)
                   throw error
+                }
+                const late = AbortSignal.timeout(options.lateRowMs ?? LATE_ROW_MS)
+                const isWritten = await runtime.row(identity, checked, late).then(
+                  () => true,
+                  () => !late.aborted,
+                )
+                if (!isWritten) throw error
                 admit()
-                await postFinal({ error: error.message })
-                return "refused"
+                return "taken"
               }
               admit()
               return "taken"

@@ -218,6 +218,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       if (prepared.kind !== "found") return prepared
       let secret = previous?.secret
       for (const raw of pending) {
+        if (!raw.includes("file-metadata")) continue
         const record = JSON.parse(raw) as { kind: string; payload?: { secret?: unknown } }
         if (record.kind !== "file-metadata") continue
         const value = record.payload?.secret

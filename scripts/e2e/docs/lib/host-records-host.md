@@ -16,6 +16,9 @@ They create a gVisor Sandbox with disposable disk, agent/DSN ConfigMap and optio
 The launcher handshake must name the run token and a pod UID present in the isolated cluster.
 Resume obtains saved transcript or journal state from SQL rather than retaining the previous pod's disk.
 
+A start waits until the listener lists another plugin process for the session than before it (`registeredProcess`, `newRegistration`), by the registration's `client_instance_id`.
+The listener goes on listing a killed process, so its answer alone does not say that the new one runs.
+Each plugin subscribes to the session's relay subject before it registers, so a frame sent after this wait reaches the new process.
 Control readiness, registration, startup-row and endpoint waits use 120-second limits.
 The launcher server gets ten seconds to listen and 180 seconds for a launcher connection.
 `kubectl` defaults to 60 seconds; `kubectlWithin(ms, ...)` also sets a shorter Kubernetes request timeout.

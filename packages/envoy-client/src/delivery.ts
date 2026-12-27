@@ -1384,7 +1384,6 @@ export function renderInbound(
   const rendered = {
     ...(toReader ? { to: `you (${sessionID})` } : {}),
     from: senderLabel(envelope),
-    ...(envelope.source_session === undefined ? {} : { source_session: envelope.source_session }),
     at,
     id: envelope.event_id ?? "unknown",
     ...(envelope.kept_at === undefined ? {} : { kept_at: inboundTimestamp(envelope.kept_at) }),

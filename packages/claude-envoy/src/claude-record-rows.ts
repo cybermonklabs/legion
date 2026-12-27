@@ -29,6 +29,10 @@ export interface ParsedClaudeRecordRow {
   readonly card?: { readonly identity: HandledIdentity }
   /** The mark of any Envoy card, also of one that prints no identity, such as a gap notice. */
   readonly mark?: string
+  /** When Claude Code made the row. A fork's copy keeps the time of its source. */
+  readonly at?: number
+  /** The same time, only where this plugin appended the row as a note. */
+  readonly noteAt?: number
 }
 
 export function parseClaudeRecordRow(
@@ -75,12 +79,23 @@ export function parseClaudeRecordRow(
   const content = text.startsWith(prefix) ? text.slice(prefix.length) : text
   const identity = identityFromCard({ sessionId, journalId: sessionId }, content)
   const mark = readCardMark(content)
+  const { origin, timestamp } = value
+  const at = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN
+  const isOwnNote =
+    value["type"] === "user" &&
+    value["isMeta"] === true &&
+    object(origin) &&
+    origin["kind"] === "plugin" &&
+    origin["name"] === MOD_PLUGIN_NAME &&
+    Number.isFinite(at)
   return {
     uuid,
     inputUuid,
     text,
     ...(identity === undefined ? {} : { card: { identity } }),
     ...(mark === undefined ? {} : { mark }),
+    ...(Number.isFinite(at) ? { at } : {}),
+    ...(isOwnNote ? { noteAt: at } : {}),
   }
 }
 

@@ -13,11 +13,8 @@ const COUNTED_MIN = 100;
 const QUIET_REPEATS_MAX = 15;
 const MINUTE_MS = 60_000;
 const WINDOW_MS = 10 * MINUTE_MS;
-const BURST_SIZE = 16;
-const BURST_EVERY_MS = 30_000;
 const PUBLISH_MS = 30_000;
 const SETTLE_MS = 30 * MINUTE_MS;
-const RETENTION_NS = 72 * 3_600 * 1_000_000_000;
 const EVENTS_PER_ISSUE = 1_000_000;
 const PROJECT = "REPLY";
 const REPOSITORY = "acme/widgets";
@@ -26,10 +23,10 @@ const QUIET_BASIS = "The archived stream copy keeps no quiet flag. For 2026-12-2
 
 type Route = "single" | "issue-old" | "issue-project";
 type Copy = { offsetMs: number; sizeBytes: number; source: string; kind: string; event: number; route: Route };
-export type ReceiptWorkload = { source: Json; copies: readonly Copy[]; factor: number };
-export type ReceiptPart = { origin: "window" | "quiet"; fromMs: number; toMs: number; bursts: boolean };
+export type ReceiptWorkload = { source: Json; copies: readonly Copy[] };
+export type ReceiptPart = { origin: "window" | "quiet"; fromMs: number; toMs: number };
 type Target = { session: string; issue: string; number: number };
-export type ReplayEvent = { id: string; number: number; at: number; kind: string; origin: ReceiptPart["origin"] | "burst"; copies: number };
+export type ReplayEvent = { id: string; number: number; at: number; kind: string; origin: ReceiptPart["origin"]; copies: number };
 export type ReplayMessage = { offsetMs: number; event: ReplayEvent; subject: string; data: string };
 type Envelope = (target: Target, event: ReplayEvent, route: Route, text: string, quiet: boolean) => Json;
 type Payload = (target: Target, event: ReplayEvent, text: string, quiet: boolean) => Json;
@@ -96,7 +93,6 @@ const KINDS: Readonly<Record<string, { readonly quiet: boolean; readonly envelop
   })) },
   "agent:message": { quiet: false, envelope: sessionMessage },
 };
-const BURST_KIND = "agent:message";
 const shows = (event: ReplayEvent): boolean => !KINDS[event.kind]!.quiet;
 
 function need(held: unknown, what: string): asserts held {
@@ -106,7 +102,7 @@ const positive = (value: unknown): value is number => Number.isSafeInteger(value
 const said = (value: unknown): value is string => typeof value === "string" && value !== "";
 const dated = (value: unknown): value is string => said(value) && Number.isFinite(Date.parse(value));
 
-/** Reads the measured window, and refuses one that does not say how it was read or how much the production stream holds. */
+/** Reads the measured window, and refuses one that does not say how it was read. */
 export function readReceiptWorkload(): ReceiptWorkload {
   const file = process.env.HOST_RECORDS_WORKLOAD_FILE;
   if (!file) throw new Refusal("HOST_RECORDS_WORKLOAD_FILE must name the measured ten-minute replay: source and events[{offsetMs, sizeBytes, source, kind, event, route}]");
@@ -117,10 +113,6 @@ export function readReceiptWorkload(): ReceiptWorkload {
   need(source && said(source.query) && said(source.document) && said(source.pairing), "source.query, source.document and source.pairing");
   need(Array.isArray(source.limits) && source.limits.length > 0 && source.limits.every(said), "source.limits");
   need(Array.isArray(source.window) && source.window.length === 2 && source.window.every(dated) && Date.parse(source.window[1]) - Date.parse(source.window[0]) === WINDOW_MS, "ten-minute source.window");
-  need(positive(source.referenceDayMessages), "source.referenceDayMessages");
-  const held = source.retained72h as Json | undefined;
-  need(held && positive(held.messages) && positive(held.firstSequence) && positive(held.lastSequence) && held.messages <= held.lastSequence - held.firstSequence + 1 &&
-    dated(held.capturedAt) && dated(held.firstTime) && dated(held.lastTime) && Date.parse(held.firstTime) <= Date.parse(held.lastTime) && held.maxAgeNs === RETENTION_NS, "source.retained72h, read from the production stream at the start of the proof");
 
   need(Array.isArray(workload.events) && workload.events.length > 0 && workload.events.every((copy: Json) => Number.isFinite(copy?.offsetMs) && copy.offsetMs >= 0 && copy.offsetMs < WINDOW_MS &&
     positive(copy.sizeBytes) && said(copy.source) && said(copy.kind) && Number.isSafeInteger(copy.event)), "events[{offsetMs, sizeBytes, source, kind, event, route}] within the window");
@@ -141,14 +133,14 @@ export function readReceiptWorkload(): ReceiptWorkload {
   need(Number.isSafeInteger(source.peakMinuteIndex) && byMinute[source.peakMinuteIndex] !== undefined, "source.peakMinuteIndex");
   const quiet = source.quietWindowMs;
   need(Array.isArray(quiet) && quiet.length === 2 && quiet[0] >= 0 && quiet[0] < quiet[1] && quiet[1] <= WINDOW_MS, "source.quietWindowMs");
-  return { source, copies, factor: Math.max(1, held.messages / (3 * source.referenceDayMessages)) };
+  return { source, copies };
 }
 
 /** Makes the messages of a replay. Both copies of one issue event carry one event id, and no other two messages do. */
 export class ReceiptReplay {
   readonly events = new Map<string, ReplayEvent>();
   readonly target: Target;
-  constructor(readonly workload: ReceiptWorkload, readonly rate: 1 | 10, session: string, issue: string) {
+  constructor(readonly workload: ReceiptWorkload, session: string, issue: string) {
     this.target = { session, issue, number: Number(issue.split("-")[1]) };
   }
   get topics(): string[] {
@@ -162,39 +154,16 @@ export class ReceiptReplay {
       if (!starts.has(event)) starts.set(event, offsetMs);
       return starts.get(event)! >= part.fromMs && starts.get(event)! < part.toMs;
     });
-    const expansions = this.expansions(copies);
-    const generated = new Map<number, ReplayEvent[]>();
-    const burstsEnd = part.bursts ? part.toMs - part.fromMs : 0;
-    let burst = 0;
+    const made = new Map<number, ReplayEvent>();
     for (const copy of copies) {
       const offsetMs = copy.offsetMs - part.fromMs;
-      for (; burst < burstsEnd && burst <= offsetMs; burst += BURST_EVERY_MS) yield* this.burst(burst, epoch);
-      let events = generated.get(copy.event);
-      if (events === undefined) {
-        events = Array.from({ length: expansions.get(copy.event)! }, () => this.event(`${copy.source}:${copy.kind}`, part.origin, copy.route === "single" ? 1 : 2, epoch + offsetMs));
-        generated.set(copy.event, events);
+      let event = made.get(copy.event);
+      if (event === undefined) {
+        event = this.event(`${copy.source}:${copy.kind}`, part.origin, copy.route === "single" ? 1 : 2, epoch + offsetMs);
+        made.set(copy.event, event);
       }
-      for (const event of events) yield this.message(event, offsetMs, copy.route, copy.sizeBytes);
+      yield this.message(event, offsetMs, copy.route, copy.sizeBytes);
     }
-    for (; burst < burstsEnd; burst += BURST_EVERY_MS) yield* this.burst(burst, epoch);
-  }
-  private expansions(copies: readonly Copy[]): Map<number, number> {
-    const { referenceDayMessages, retained72h } = this.workload.source;
-    const denominator = 3 * referenceDayMessages;
-    const numerator = this.rate * Math.max(retained72h.messages, denominator);
-    const seen = { single: 0, paired: 0 };
-    const counts = new Map<number, number>();
-    for (const { event, route } of copies) {
-      if (counts.has(event)) continue;
-      const form = route === "single" ? "single" : "paired";
-      const before = Math.ceil(seen[form] * numerator / denominator);
-      seen[form] += 1;
-      counts.set(event, Math.ceil(seen[form] * numerator / denominator) - before);
-    }
-    return counts;
-  }
-  private *burst(offsetMs: number, epoch: number): Generator<ReplayMessage, void> {
-    for (let sent = 0; sent < BURST_SIZE; sent += 1) yield this.message(this.event(BURST_KIND, "burst", 1, epoch + offsetMs), offsetMs, "single", 0);
   }
   private event(kind: string, origin: ReplayEvent["origin"], copies: number, at: number): ReplayEvent {
     assert(this.events.size < EVENTS_PER_ISSUE, "The replay needs more event numbers than its issue has");
@@ -285,6 +254,24 @@ function p99(values: readonly number[]): number {
   return values.toSorted((left, right) => left - right)[Math.ceil(values.length * 0.99) - 1]!;
 }
 
+type Spread = { count: number; medianMs: number; p99Ms: number; longestMs: number };
+function spread(values: readonly number[]): Spread | undefined {
+  if (values.length === 0) return undefined;
+  const sorted = values.toSorted((left, right) => left - right);
+  return { count: sorted.length, medianMs: sorted[Math.ceil(sorted.length / 2) - 1]!, p99Ms: p99(sorted), longestMs: sorted.at(-1)! };
+}
+/** The time in which a crash can bring a message a second time: from its hand-over, and from its line, until the line is saved. */
+export function repeatTimes(saved: { readonly handed: ReadonlyMap<string, number>; readonly lines: ReadonlyMap<string, number>; readonly confirmed: ReadonlyMap<string, number> }, turns: readonly ReceiptTurn[]) {
+  const running = (at: number): boolean => turns.findLast((turn) => turn.at <= at)?.running === true;
+  const free: number[] = [], busy: number[] = [], line: number[] = [];
+  for (const [id, savedAt] of saved.confirmed) {
+    const handedAt = saved.handed.get(id), lineAt = saved.lines.get(id);
+    if (handedAt !== undefined) (running(handedAt) ? busy : free).push(savedAt - handedAt);
+    if (lineAt !== undefined) line.push(savedAt - lineAt);
+  }
+  return { handOverToSaved: { free: spread(free), busy: spread(busy) }, lineToSaved: spread(line) };
+}
+
 /** The event ids that the header lines of a shown card name. */
 export function cardEvents(content: string): Set<string> {
   return new Set([...content.matchAll(/^[ \t]*id: "?([\w-]+)"?[ \t]*$/gm)].map((match) => match[1]!));
@@ -293,6 +280,8 @@ export function cardEvents(content: string): Set<string> {
 async function readSaved(host: Host, events: ReadonlyMap<string, ReplayEvent>) {
   const records = new Map<string, string>();
   const completions = new Map<string, number>(), cards = new Map<string, number>(), receipts = new Map<string, number>();
+  const handed = new Map<string, number>(), lines = new Map<string, number>(), confirmed = new Map<string, number>();
+  const first = (times: Map<string, number>, id: string | undefined, at: number): void => { if (id !== undefined && events.has(id) && !times.has(id)) times.set(id, at); };
   const tally = (counts: Map<string, number>, id: string): void => { counts.set(id, (counts.get(id) ?? 0) + 1); };
   const read = async (name: string, save: (file: string) => Promise<void>, visit: (row: Json) => void): Promise<void> => {
     const file = join(host.dir, `receipt-${name}.partial.jsonl`);
@@ -306,6 +295,8 @@ async function readSaved(host: Host, events: ReadonlyMap<string, ReplayEvent>) {
     tally(completions, id);
   });
   await read("events", (file) => host.saveFile("events", file), (event) => {
+    if (event.operation === "hand-over") first(handed, event.identity?.eventId, event.at);
+    if (event.operation === "after-confirmRow") first(confirmed, event.identity?.eventId, event.at);
     if (event.operation !== "after-append") return;
     for (const record of event.recordIds ?? []) {
       const id = records.get(record);
@@ -313,21 +304,21 @@ async function readSaved(host: Host, events: ReadonlyMap<string, ReplayEvent>) {
     }
   });
   await read("transcript", (file) => host.saveStored("transcript", file), (row) => {
-    if (eligible(row, host.id)) for (const id of cardEvents(rowText(row))) if (events.has(id)) tally(cards, id);
+    if (eligible(row, host.id)) for (const id of cardEvents(rowText(row))) if (events.has(id)) { tally(cards, id); first(lines, id, Date.parse(row.timestamp)); }
   });
-  return { completions, cards, receipts };
+  return { completions, cards, receipts, handed, lines, confirmed };
 }
 
 /**
  * Replays the measured window against a started host, and gives the p99 from storage to durable receipt. It throws when
  * the host lost, repeated or never caught up with the load. The caller compares the p99 with the limit.
  */
-export async function measureReceipts(scenarios: { readonly model: Model; readonly relay: Relay }, host: Host, workload: ReceiptWorkload, run: { readonly rate: 1 | 10; readonly quietOnly?: boolean }, follow: (topic: string) => Promise<void>): Promise<number> {
+export async function measureReceipts(scenarios: { readonly model: Model; readonly relay: Relay }, host: Host, workload: ReceiptWorkload, run: { readonly quietOnly?: boolean }, follow: (topic: string) => Promise<void>): Promise<number> {
   const { model, relay } = scenarios;
-  const { source, factor } = workload;
+  const { source } = workload;
   const quietOnly = run.quietOnly === true;
   host.receiptEvidence = true;
-  const replay = new ReceiptReplay(workload, run.rate, host.id, await relay.ensureIssue(PROJECT, "Receipt replay"));
+  const replay = new ReceiptReplay(workload, host.id, await relay.ensureIssue(PROJECT, "Receipt replay"));
   for (const topic of replay.topics) await follow(topic);
 
   const arrivals = new Arrivals(host.id, replay.events);
@@ -365,12 +356,12 @@ export async function measureReceipts(scenarios: { readonly model: Model; readon
     check();
   };
   try {
-    if (!quietOnly) await play({ origin: "window", fromMs: 0, toMs: WINDOW_MS, bursts: true });
+    if (!quietOnly) await play({ origin: "window", fromMs: 0, toMs: WINDOW_MS });
     // An answer follows its receipt, so judging by answers never counts a message that the receipts would leave out.
     const judged = () => classifyReceipts(arrivals.inStreamOrder(), arrivals.turns, (row) => row.answerAt, quietOnly ? started : peakEnd);
     for (let seen = judged(); seen.counted.length < COUNTED_MIN || seen.currentAt === undefined; seen = judged()) {
       if (quietRepeats === QUIET_REPEATS_MAX) throw new Error(`After ${quietRepeats} repeats of the quiet window, ${seen.counted.length} messages count (at least ${COUNTED_MIN} must), and the host ${seen.currentAt === undefined ? "never became current again after the peak minute" : "is current"}`);
-      await play({ origin: "quiet", fromMs: source.quietWindowMs[0], toMs: source.quietWindowMs[1], bursts: !quietOnly });
+      await play({ origin: "quiet", fromMs: source.quietWindowMs[0], toMs: source.quietWindowMs[1] });
       quietRepeats += 1;
     }
     await until("each replayed message to reach the host and settle", () => {
@@ -383,7 +374,7 @@ export async function measureReceipts(scenarios: { readonly model: Model; readon
     await writeJsonlFile(join(host.dir, "receipt-turns.jsonl"), arrivals.turns);
   }
 
-  const { completions, cards, receipts } = await readSaved(host, replay.events);
+  const { completions, cards, receipts, ...repeat } = await readSaved(host, replay.events);
   // The second copy of an event adds no record. Where the first copy's receipt came before it was stored, its own answer is its receipt.
   const receiptOf = (row: ReceiptRow): number | undefined => {
     const saved = receipts.get(row.eventId);
@@ -410,14 +401,15 @@ export async function measureReceipts(scenarios: { readonly model: Model; readon
   const result = counted.length === 0 ? undefined : p99(counted.map(({ storedAt, receiptAt }) => receiptAt - storedAt));
   writeFileSync(join(host.dir, "receipt-summary.json"), JSON.stringify({
     source, quietKinds: Object.keys(KINDS).filter((kind) => KINDS[kind]!.quiet), quietBasis: QUIET_BASIS,
-    rate: run.rate, factor, quietOnly, placement: host.placement, storage: host.placement === "pod" ? "sql" : "file",
-    requestedWindowCopies: quietOnly ? 0 : workload.copies.length * run.rate * factor, window: made("window"), quiet: { repeats: quietRepeats, ...made("quiet") }, bursts: { size: BURST_SIZE, everyMs: BURST_EVERY_MS, ...made("burst") },
+    quietOnly, placement: host.placement, storage: host.placement === "pod" ? "sql" : "file",
+    window: made("window"), quiet: { repeats: quietRepeats, ...made("quiet") },
     startedAt: new Date(started).toISOString(), playedMs: played, published, storedByMinute, storedLater, maxLaunchLagMs, maxPublishMs, redelivered: arrivals.redelivered, unplannedFrames: arrivals.unplanned,
     counted: counted.length, countedMinimum: COUNTED_MIN, busy: samples.filter(({ busy }) => busy).length, waited: samples.filter(({ busy, waited }) => !busy && waited).length,
     p99StorageToReceiptMs: result, limitMs: RECEIPT_LIMIT_MS,
     p99StorageToHostMs: counted.length === 0 ? undefined : p99(counted.map(({ storedAt, hostAt }) => hostAt - storedAt)), p99HostToReceiptMs: counted.length === 0 ? undefined : p99(counted.map(({ hostAt, receiptAt }) => receiptAt - hostAt)),
     currentAfterPeakMs: quietOnly || currentAt === undefined ? undefined : currentAt - peakEnd, peakMinuteMaxStorageToReceiptMs,
     unrecordedEvents: unrecorded.length, misshownEvents: misshown.length,
+    ...(repeat.handed.size === 0 ? {} : { repeatTimes: repeatTimes(repeat, arrivals.turns) }),
   }, null, 2));
 
   const some = (wrong: readonly ReplayEvent[], counts: ReadonlyMap<string, number>): string => wrong.slice(0, 5).map(({ id, kind }) => `${kind} ${id}: ${counts.get(id) ?? 0}`).join(", ");

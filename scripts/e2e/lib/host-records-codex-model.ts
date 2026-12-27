@@ -70,12 +70,14 @@ export class CodexModel {
     if (side) return say(`HOST-RECORDS-SIDE-ANSWER-${side[1]}-run-${number}`);
     const step = plan(latest);
     const called = `call_${step?.key}`, searched = `search_${step?.key}`;
-    if (step === undefined || input.some((item) => item.call_id === called)) return say("HOST-RECORDS-MODEL-ACK");
+    // A fork brings its source's calls along, so only a call since the newest user message answers that message.
+    const since = input.slice(input.findLastIndex((item) => item.role === "user") + 1);
+    if (step === undefined || since.some((item) => item.call_id === called)) return say("HOST-RECORDS-MODEL-ACK");
     const tool = [...listed(body.tools), ...input.flatMap((item) => item.type === "tool_search_output" ? listed(item.tools) : [])]
       .find(({ name }) => name === step.tool || name.endsWith(`__${step.tool}`));
     if (tool) return { type: "function_call", ...tool, id: `fc_${number}`, call_id: called, arguments: JSON.stringify(step.args) };
     const searchable = Array.isArray(body.tools) && body.tools.some((item: Json) => item.type === "tool_search");
-    if (searchable && !input.some((item) => item.call_id === searched)) {
+    if (searchable && !since.some((item) => item.call_id === searched)) {
       return { type: "tool_search_call", id: `ts_${number}`, call_id: searched, execution: "client", status: "completed", arguments: { query: `envoy ${step.tool}`, limit: 20 } };
     }
     return say(`HOST-RECORDS-TOOL-NOT-OFFERED ${step.tool}`);

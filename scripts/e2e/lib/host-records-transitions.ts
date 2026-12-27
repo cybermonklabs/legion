@@ -154,79 +154,71 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     await scenarios.relay.done(btwLate);
     assert.equal(matching(await term.stored("transcript"), term.id, btwWords).length, 0, "A late btw after kill showed a row on Claude Code");
 
-    // Deterministic late Stop on terminal via mod-before-next hold.
-    const termBusy = tag("stop-term-busy");
-    scenarios.model.hold(termBusy);
-    const termTurnFloor = scenarios.relay.turns.length;
-    await term.prompt(termBusy);
-    const termTurn = await until("the terminal running turn id", () =>
-      scenarios.relay.turns.slice(termTurnFloor).find((row) => row.session === term.id && row.frame.kind === "turn" && row.frame.running === true && row.frame.stoppable === true)
-    );
-    await until("the terminal busy turn model request", () => scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(termBusy)) ? true : undefined);
-    const fromEvents = jsonl(await term.file("events")).length;
-    await term.control("mod-before-next", "hold");
-    const lateWords = tag("stop-late-not-known");
-    const lateFloor = scenarios.relay.deliveries.length;
-    const lateSent = await scenarios.relay.person(term.id, lateWords, "steer");
-    const lateDelivery = await scenarios.relay.delivery(term.id, lateWords, lateFloor);
-    await until("the terminal mod-before-next boundary", async () =>
-      jsonl(await term.file("events")).slice(fromEvents).find((event) => event.operation === "mod-before-next" && event.dispatchMessageId === lateSent.id)
-    , 60_000);
-    const stoppedLate = await scenarios.relay.interrupt(term.id, termTurn.frame.turnId);
-    scenarios.model.release(termBusy);
-    assert.equal(stoppedLate.outcome, "stopped", `Late Stop did not stop the terminal turn: ${JSON.stringify(stoppedLate)}`);
+    /** Stops the terminal's running turn once a person's message has come to the point that `reached` finds. */
+    const stopTurnAt = async (name: string, control: [operation: string, action: string], reached: (event: Json, sent: Json) => boolean) => {
+      const busy = tag(`stop-term-busy-${name}`);
+      scenarios.model.hold(busy);
+      const turnFloor = scenarios.relay.turns.length;
+      await term.prompt(busy);
+      const turn = await until("the terminal running turn id", () =>
+        scenarios.relay.turns.slice(turnFloor).find((row) => row.session === term.id && row.frame.kind === "turn" && row.frame.running === true && row.frame.stoppable === true)
+      );
+      await until("the terminal busy turn model request", () => scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(busy)) ? true : undefined);
+      const from = jsonl(await term.file("events")).length;
+      await term.control(...control);
+      const words = tag(`stop-${name}`);
+      const sent = await scenarios.relay.person(term.id, words, "steer");
+      const delivery = await scenarios.relay.delivery(term.id, sent.id);
+      await until(`the terminal's ${control[0]} boundary (${name})`, async () => jsonl(await term.file("events")).slice(from).find((event) => reached(event, sent)), 60_000);
+      const stopped = await scenarios.relay.interrupt(term.id, turn.frame.turnId);
+      scenarios.model.release(busy);
+      assert.equal(stopped.outcome, "stopped", `The Stop (${name}) did not stop the terminal turn: ${JSON.stringify(stopped)}`);
+      // The note that tells the agent of a withdrawal quotes the message, and is no row of it.
+      const rows = async (): Promise<Json[]> => matching(await term.stored("transcript"), term.id, words).filter((row) => !rowText(row).startsWith("The person withdrew "));
+      const outcomes = async (): Promise<string[]> => jsonl(await term.stored("records")).flatMap((row) => row.kind === "completion" && row.payload.identity.person?.id === sent.id ? [row.payload.outcome.kind] : []);
+      return { sent, delivery, stopped, rows, outcomes };
+    };
+    const atStep = (operation: string) => (event: Json, sent: Json): boolean => event.operation === operation && event.dispatchMessageId === sent.id;
 
-    // Assert real stop-not-known completion + Dispatch "not known" answer + 0 transcript rows BEFORE releasing the hold.
-    const stopRecord = await until("the terminal stop-not-known completion record", async () =>
-      jsonl(await term.stored("records")).find((row) => row.kind === "completion" && row.payload?.identity?.person?.id === lateSent.id && row.payload?.outcome?.kind === "stop-not-known")
-    , 60_000);
-    await scenarios.relay.done(lateDelivery);
-    assert.equal(matching(await term.stored("transcript"), term.id, lateWords).length, 0, "A row already existed before releasing the late-Stop gate");
-    const thread = await scenarios.relay.messageThread(lateSent.id);
-    assert(threadHasText(thread, /not known/i), `Dispatch has no not-known answer for ${lateSent.id}`);
-
-    // Same attempt replay stays suppressed; a new Retry attempt runs once while unseen.
-    const sameAttemptReplay = await scenarios.relay.deliverDirectly(term.id, lateDelivery.data);
-    await scenarios.relay.done(sameAttemptReplay);
-    assert.equal(matching(await term.stored("transcript"), term.id, lateWords).length, 0, "Same attempt ran after stop-not-known");
-
-    // Release gate: late row completes and records display-confirmed referencing the original stop-not-known completion without rerunning.
+    // A Stop while the note waits between its save and its write: the mod takes it back, so it is certain that it did not run.
+    const unwritten = await stopTurnAt("before-write", ["mod-before-write", "hold"], atStep("mod-before-write"));
+    assert(unwritten.stopped.withdrawn?.includes(unwritten.sent.id), `The Stop did not withdraw the unwritten note: ${JSON.stringify(unwritten.stopped)}`);
+    await scenarios.relay.done(unwritten.delivery);
+    assert.deepEqual(await unwritten.outcomes(), ["withdrawn"], "The records do not hold the withdrawal of the unwritten note");
+    assert.equal((await unwritten.rows()).length, 0, "A row existed before the held write was released");
+    await scenarios.relay.done(await scenarios.relay.deliverDirectly(term.id, unwritten.delivery.data));
     await term.clearControl();
-    await scenarios.shown(term, lateWords, 1);
-    const displayConfirmed = await until("the late-row display-confirmed record", async () =>
-      jsonl(await term.stored("records")).find((row) => row.kind === "display-confirmed" && row.payload?.completionId === stopRecord.id)
-    , 60_000);
-    record(join(host.dir, "stop-late-verdict.jsonl"), { lateMessageId: lateSent.id, stopCompletionId: stopRecord.id, displayConfirmedId: displayConfirmed.id });
 
-    // Separate Retry-while-unseen check after a second stop-not-known (before any late row arrives).
-    const retryWords = tag("stop-not-known-retry-attempt");
-    const retryBusy = tag("stop-term-busy-2");
-    scenarios.model.hold(retryBusy);
-    const termTurnFloor2 = scenarios.relay.turns.length;
-    await term.prompt(retryBusy);
-    const termTurn2 = await until("the second terminal running turn id", () =>
-      scenarios.relay.turns.slice(termTurnFloor2).find((row) => row.session === term.id && row.frame.kind === "turn" && row.frame.running === true && row.frame.stoppable === true)
-    );
-    await until("the second terminal busy turn model request", () => scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(retryBusy)) ? true : undefined);
-    const fromEvents2 = jsonl(await term.file("events")).length;
-    await term.control("mod-before-next", "hold");
-    const retrySrcFloor = scenarios.relay.deliveries.length;
-    const retrySent = await scenarios.relay.person(term.id, retryWords, "steer");
-    const retryDeliverySource = await scenarios.relay.delivery(term.id, retryWords, retrySrcFloor);
-    await until("the second mod-before-next boundary", async () =>
-      jsonl(await term.file("events")).slice(fromEvents2).find((event) => event.operation === "mod-before-next" && event.dispatchMessageId === retrySent.id)
-    , 60_000);
-    await scenarios.relay.interrupt(term.id, termTurn2.frame.turnId);
-    scenarios.model.release(retryBusy);
-    await until("the second stop-not-known completion", async () =>
-      jsonl(await term.stored("records")).find((row) => row.kind === "completion" && row.payload?.identity?.person?.id === retrySent.id && row.payload?.outcome?.kind === "stop-not-known")
-    , 60_000);
+    // A Stop between the note's row and the save of its UUID: the row is durable, so the message is handled, and it shows once.
+    const unnamed = await stopTurnAt("after-write", ["mod-row-written", "hold"], atStep("mod-row-written"));
+    assert.equal((await unwritten.rows()).length, 0, "The mod wrote a note that a Stop had taken back");
+    assert.equal((await unnamed.rows()).length, 1);
+    scenarios.relay.assertHeld(unnamed.delivery);
+    await term.clearControl();
+    await scenarios.relay.done(unnamed.delivery);
+    assert.deepEqual(await unnamed.outcomes(), ["conversation"]);
+    await scenarios.relay.done(await scenarios.relay.deliverDirectly(term.id, unnamed.delivery.data));
+    assert.equal((await unnamed.rows()).length, 1, "A note that was written before the Stop showed again");
+
+    // A Stop while the records cannot be saved: Dispatch says that the outcome is not known, and only a Retry runs the message, once.
+    const unsaved = await stopTurnAt("not-known-retry-attempt", ["append", "unavailable"], (event) => event.operation === "append");
+    assert(!unsaved.stopped.withdrawn?.includes(unsaved.sent.id), "The Stop named a withdrawal that the terminal could not save");
+    await until("Dispatch to say that the terminal message's outcome is not known", async () => threadHasText(await scenarios.relay.messageThread(unsaved.sent.id), /not known/i) ? true : undefined, 60_000);
+    await term.clearControl();
+    await scenarios.relay.done(unsaved.delivery);
+    assert.equal((await unsaved.outcomes()).at(-1), "stop-not-known");
+    await term.capture("stop-terminal-before-restart");
     await term.kill();
     rmSync(join(term.root, "proof", "control.json"), { force: true });
     await term.start(true);
-    const { delivery: retryDelivery } = await scenarios.relay.retryDirectly(term.id, retrySent.id, retryDeliverySource, "steer");
-    await scenarios.shown(term, retryWords, 1);
-    await scenarios.relay.done(retryDelivery);
+    for (const { delivery } of [unwritten, unnamed, unsaved]) await scenarios.relay.done(await scenarios.relay.deliverDirectly(term.id, delivery.data));
+    assert.deepEqual([(await unwritten.rows()).length, (await unnamed.rows()).length, (await unsaved.rows()).length], [0, 1, 0], "A stopped message changed the conversation after the restart");
+    for (const { sent, delivery, rows } of [unwritten, unsaved]) {
+      const { delivery: retry } = await scenarios.relay.retryDirectly(term.id, sent.id, delivery, "steer");
+      await scenarios.relay.done(retry);
+      assert.equal((await rows()).length, 1, "A Retry of a stopped message did not run once");
+    }
+    record(join(host.dir, "stop-terminal-verdict.jsonl"), { unwritten: unwritten.sent.id, unnamed: unnamed.sent.id, unsaved: unsaved.sent.id });
     await term.capture("stop-terminal-final");
   } finally {
     stopTermWatch();
@@ -236,11 +228,11 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
 export async function legacyTakeover(scenarios: Scenarios, host: Host): Promise<void> {
   if (!scenarios.rig.basePlugin) throw new Refusal("upgrade/legacy-takeover requires --base <40-hex commit> packed by host-records-stack.sh");
 
-  // Install a real slash command probe so any pre-upgrade command execution is immediately visible in model requests.
+  // Claude Code lists every command to the model with its description, so only the body may hold the marker.
   const probeMarker = `HOST-RECORDS-LEGACY-CMD-RAN-${randomUUID()}`;
   const commandsDir = join(host.root, "config", "commands");
   mkdirSync(commandsDir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(commandsDir, "hr-probe.md"), `Respond with the exact text ${probeMarker}.\n`, { mode: 0o600 });
+  writeFileSync(join(commandsDir, "hr-probe.md"), `---\ndescription: The probe of the upgrade proof.\n---\nRespond with the exact text ${probeMarker}.\n`, { mode: 0o600 });
 
   // Drive the real --base plugin: follow a topic, receive an ordinary card and a handled person message.
   const topic = `notifications.team.host-records-upgrade-${randomUUID()}`;
@@ -343,9 +335,11 @@ export async function legacyTakeover(scenarios: Scenarios, host: Host): Promise<
       jsonl(await host.stored("records")).find((row) => row.kind === "completion" && row.payload?.identity?.person?.id === cmd.id)
     , 90_000);
   }
-  const cmdRan = scenarios.model.requests.slice(modelFloor).some((row) => JSON.stringify(row).includes(probeMarker));
-  record(join(host.dir, "negative-controls.jsonl"), { name: "pre-upgrade-command-must-not-run", probeMarker, executed: cmdRan });
-  assert.equal(cmdRan, false, "A pre-upgrade command executed after upgrade");
+  const probeRan = (): boolean => scenarios.model.requests.slice(modelFloor).some((row) => JSON.stringify(row).includes(probeMarker));
+  assert.equal(probeRan(), false, "A pre-upgrade command executed after upgrade");
+  await scenarios.relay.person(host.id, "/hr-probe after-upgrade", "steer");
+  await until("a command sent after the upgrade to run", () => probeRan() ? true : undefined);
+  record(join(host.dir, "negative-controls.jsonl"), { name: "a-command-sent-after-the-upgrade-runs", probeMarker, executed: true });
   for (const cmd of [queuedCmdSent, startedCmdSent, missingCmdSent]) {
     const thread = await scenarios.relay.messageThread(cmd.id);
     assert(threadHasText(thread, /not known/i), `Pre-upgrade command ${cmd.id} did not answer result-not-known on Dispatch`);
