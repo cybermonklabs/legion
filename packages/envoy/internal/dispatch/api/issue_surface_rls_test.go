@@ -506,6 +506,109 @@ func TestIssueAdvancesKeepHiddenInheritanceUnderRLS(t *testing.T) {
 	}
 }
 
+// TestInheritedValuesBelowAHiddenAncestorAreWhatAMemberReads compares the lists and the map as an
+// outsider with those of a member, who is sent the statements that climb every ancestor. The lists of
+// /api/v2 name no goal stated above a hidden issue, so it compares the goals of /api/v1 alone.
+func TestInheritedValuesBelowAHiddenAncestorAreWhatAMemberReads(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	for _, goal := range []string{"far-goal", "near-goal"} {
+		createTestPriority(t, rig.handler, map[string]any{"id": goal, "title": goal, "description": "Keep inheritance."}, brokerTestPerson)
+	}
+	file := func(project, title string, fields map[string]any) string { return rig.issue(t, project, title, fields) }
+	hiddenTop := file(privateTestProject, "Violet harbour", map[string]any{"priority": 1, "advances": []string{"far-goal"}})
+	hiddenParent := file(privateTestProject, "Violet mooring", map[string]any{"parent": hiddenTop})
+	hiddenBare := file(privateTestProject, "Violet shoal", nil)
+	below := file(brokerTestProject, "Below a hidden parent", map[string]any{"parent": hiddenParent})
+	leaf := file(brokerTestProject, "Below a visible parent of that", map[string]any{"parent": below})
+	file(brokerTestProject, "States a goal beside it", map[string]any{"parent": hiddenParent, "advances": []string{"near-goal"}})
+	file(brokerTestProject, "States the hidden goal again", map[string]any{"parent": hiddenParent, "advances": []string{"far-goal"}})
+	own := file(brokerTestProject, "Has a priority of its own", map[string]any{"parent": hiddenParent, "priority": 2})
+	file(brokerTestProject, "Takes that priority", map[string]any{"parent": own})
+	bare := file(brokerTestProject, "Inherits no priority", map[string]any{"parent": hiddenBare})
+	free := file(brokerTestProject, "Has no parent", nil)
+	visibleTop := file(brokerTestProject, "A visible origin", map[string]any{"priority": 3, "advances": []string{"near-goal"}})
+	file(brokerTestProject, "Below the visible origin", map[string]any{"parent": visibleTop})
+	closed := file(brokerTestProject, "Closed below a hidden parent", map[string]any{"parent": hiddenParent})
+	requireTaken(t, "close it", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+closed, map[string]any{"status": "done"}), http.StatusOK)
+	cut := databaseCut(t, rig.database)
+	awaitDatabasePast(t, rig.database, cut.Time())
+	asOfWrite(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+hiddenTop, map[string]any{"priority": 0}, brokerTestPerson)
+	asOfWrite(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+hiddenBare, map[string]any{"priority": 2}, brokerTestPerson)
+	rig.makePrivate(t)
+
+	read := func(path, person string) []displaymodel.IssueSummary {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, person)
+		requireTaken(t, path+" as "+person, response, http.StatusOK)
+		if person == "bob" && strings.Contains(response.Body.String(), privateTestProject+"-") {
+			t.Errorf("%s names a hidden issue: %s", path, response.Body)
+		}
+		switch {
+		case strings.HasPrefix(path, "/api/v2/"):
+			return decodeBody[page[displaymodel.IssueSummary]](t, response).Items
+		case strings.Contains(path, "limit="):
+			return decodeBody[displaymodel.IssueSummaryPage](t, response).Issues
+		}
+		return decodeBody[[]displaymodel.IssueSummary](t, response)
+	}
+	values := func(path, person string) string {
+		rows := read(path, person)
+		lines := make([]string, 0, len(rows))
+		for _, row := range rows {
+			if row.PriorityFrom != nil && strings.HasPrefix(*row.PriorityFrom, privateTestProject) {
+				row.PriorityFrom = nil
+			}
+			if strings.HasPrefix(path, "/api/v2/") {
+				row.Advances = nil
+			}
+			lines = append(lines, row.Key+" "+jsonOf([]any{row.Priority, row.ResolvedPriority, row.PriorityFrom, row.Advances, row.AdvancesRevision}))
+		}
+		return strings.Join(lines, "\n")
+	}
+	keysOf := func(rows []displaymodel.IssueSummary) []string {
+		var keys []string
+		for _, row := range rows {
+			keys = append(keys, row.Key)
+		}
+		slices.Sort(keys)
+		return keys
+	}
+	const project = "?project=" + brokerTestProject
+	var paths []string
+	for _, query := range []string{"", "&order=rank", "&open=true", "&priority=none", "&priority=0", "&priority=1", "&priority=2&priority=none", "&advances=far-goal", "&advances=any"} {
+		paths = append(paths, "/api/v1/issues"+project+query, "/api/v1/issues"+project+query+"&limit=3&offset=1")
+	}
+	for _, path := range slices.Clone(paths) {
+		paths = append(paths, withAsOf(t, path, cut))
+	}
+	for _, query := range []string{"", "&sort=rank", "&priority=none", "&priority=0", "&limit=3&offset=1&priority=none"} {
+		paths = append(paths, "/api/v2/issues"+project+query)
+	}
+	for _, path := range paths {
+		if got, want := values(path, "bob"), values(path, brokerTestPerson); got != want {
+			t.Errorf("%s answers an outsider\n%s\nand a member\n%s", path, got, want)
+		}
+	}
+	for path, want := range map[string][]string{
+		"/api/v1/issues" + project + "&priority=none":               {free},
+		"/api/v2/issues" + project + "&priority=none":               {free},
+		withAsOf(t, "/api/v1/issues"+project+"&priority=none", cut): {bare, free},
+	} {
+		if slices.Sort(want); !slices.Equal(keysOf(read(path, "bob")), want) {
+			t.Errorf("%s answers %v, want %v", path, keysOf(read(path, "bob")), want)
+		}
+	}
+
+	for _, version := range []string{"v1", "v2"} {
+		response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+version+"/issues/"+below+"/map", nil, "bob")
+		requireTaken(t, "read the map below a hidden parent", response, http.StatusOK)
+		if body := response.Body.String(); !strings.Contains(body, leaf) || !strings.Contains(body, `"resolved_priority":0`) || strings.Contains(body, privateTestProject+"-") {
+			t.Errorf("the %s map loses the priority of %s from above its hidden ancestor, or names that: %s", version, leaf, body)
+		}
+	}
+}
+
 func TestIssueMapLinksHaveTwoVisibleEnds(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
