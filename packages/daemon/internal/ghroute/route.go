@@ -504,6 +504,7 @@ func readHelp(ctx context.Context, gh string, env, path []string, bound time.Dur
 		cmd := exec.Command(gh, argv...)
 		cmd.Env = childEnv
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		cmd.WaitDelay = procgroup.WaitDelayNow()
 		if err := RunWaited(ctx, "gh's help read", cmd); err != nil {
 			if errors.As(err, new(*NotStarted)) {
 				return "", err

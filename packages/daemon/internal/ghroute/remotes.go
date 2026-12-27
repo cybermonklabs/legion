@@ -256,6 +256,7 @@ func gitLines(ctx context.Context, dir string, env []string, args ...string) ([]
 		cmd.Dir = dir
 		cmd.Env = append(env[:len(env):len(env)], "LC_ALL=C")
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		cmd.WaitDelay = procgroup.WaitDelayNow()
 		if err = RunWaited(ctx, "git "+args[0], cmd); errors.As(err, new(*NotStarted)) {
 			return nil, err
 		}
@@ -268,9 +269,9 @@ func gitLines(ctx context.Context, dir string, env []string, args ...string) ([]
 		cmd.Env = append(env[:len(env):len(env)], "LC_ALL=C")
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		err = cmd.Run()
-		if errors.Is(err, exec.ErrWaitDelay) {
-			return nil, fmt.Errorf("git %s exited, but something it started still held its output %s later, so what was read may be cut short", strings.Join(args, " "), procgroup.WaitDelayNow())
-		}
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return nil, fmt.Errorf("git %s exited, but something it started still held its output %s later, so what was read may be cut short", strings.Join(args, " "), procgroup.WaitDelayNow())
 	}
 	end := procgroup.Ended(err)
 	switch {

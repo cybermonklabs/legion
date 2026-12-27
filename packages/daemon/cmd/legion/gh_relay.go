@@ -48,10 +48,10 @@ func ghRoutedEnviron(environ []string) []string {
 }
 
 type ghRelays struct {
-	stderr io.Writer
-	cache  *ghRelayCache
-	call   *ghCallRecord
-	writes *ghKeyedWrites
+	stderr   io.Writer
+	cache    *ghRelayCache
+	call     *ghCallRecord
+	writes   *ghKeyedWrites
 	deadline time.Time
 
 	mu       sync.Mutex
@@ -239,7 +239,7 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	}
 	write := r.owner.writes.prepare(r, upstream)
 	defer write.done()
-	if write.recover(r, w, upstream) {
+	if write.recover(r, w, upstream, &answered) {
 		return
 	}
 	cache := r.owner.cache.request(upstream, r.owner.call.cacheError)
@@ -305,6 +305,7 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		if err := controller.Flush(); err != nil {
 			panic(http.ErrAbortHandler)
 		}
+		answered = true
 		write.answered(upstream.Context(), response.StatusCode)
 	}
 	if capture != nil && !streaming {
@@ -377,7 +378,11 @@ func (r *ghRelay) failed(request *http.Request, err error) {
 		return
 	}
 	if tlstimeout.IsTimeout(err) {
-		ghTLSTimeouts(r.owner.stderr).RecordContext(request.Context(), request.URL.Host, tlstimeout.HandshakeTimeout)
+		ctx := request.Context()
+		if !r.owner.deadline.IsZero() {
+			ctx = context.WithoutCancel(ctx)
+		}
+		ghTLSTimeouts(r.owner.stderr).RecordContext(ctx, request.URL.Host, tlstimeout.HandshakeTimeout)
 	}
 	if r.kind == ghKindGuardRead {
 		return
@@ -459,11 +464,14 @@ func (r *ghRelays) noteSpent(request *http.Request, answered bool) {
 		return
 	}
 	r.spent = true
-	outcome := "so gh's answer is incomplete"
-	if request.Method != http.MethodGet && request.Method != http.MethodHead {
-		outcome = "so gh's answer is incomplete, and the write it sent may or may not have taken effect"
+	outcome := "a read, so gh's answer is incomplete"
+	switch {
+	case request.Method == http.MethodPost && request.URL.Path == "/graphql":
+		outcome = "a GraphQL request; if it was a mutation it may or may not have taken effect"
+	case request.Method != http.MethodGet && request.Method != http.MethodHead:
+		outcome = "a write, so gh's answer is incomplete, and it may or may not have taken effect"
 	}
-	r.failures = append(r.failures, fmt.Sprintf("legion gh: %s passed during a request to %s, %s", ghDeadlineVar, request.Host, outcome))
+	r.failures = append(r.failures, fmt.Sprintf("legion gh: %s passed during a request to %s: %s", ghDeadlineVar, request.Host, outcome))
 }
 
 func (r *ghRelays) reportFailures() {

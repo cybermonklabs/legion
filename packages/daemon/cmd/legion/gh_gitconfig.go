@@ -24,6 +24,7 @@ func ghRepoGitConfigRefusal(ctx context.Context, env []string) error {
 		cmd := exec.Command("git", args...)
 		cmd.Env = append(slices.Clone(env), "LC_ALL=C")
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		cmd.WaitDelay = procgroup.WaitDelayNow()
 		if err = ghroute.RunWaited(ctx, "the read of the repository's git configuration", cmd); errors.As(err, new(*ghroute.NotStarted)) {
 			return err
 		}
@@ -35,9 +36,9 @@ func ghRepoGitConfigRefusal(ctx context.Context, env []string) error {
 		cmd.Env = append(slices.Clone(env), "LC_ALL=C")
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		err = cmd.Run()
-		if errors.Is(err, exec.ErrWaitDelay) {
-			return fmt.Errorf("cannot read the repository's git configuration: git exited, but something it started still held its output %s later, so what was read may be cut short, and gh's git would read it whole, so it sends nothing", procgroup.WaitDelayNow())
-		}
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return fmt.Errorf("cannot read the repository's git configuration: git exited, but something it started still held its output %s later, so what was read may be cut short, and gh's git would read it whole, so it sends nothing", procgroup.WaitDelayNow())
 	}
 	var exit *exec.ExitError
 	switch {
