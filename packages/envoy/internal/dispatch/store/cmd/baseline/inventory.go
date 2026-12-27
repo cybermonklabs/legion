@@ -46,6 +46,9 @@ func runInventory(args []string, stdout, stderr io.Writer) int {
 	} else {
 		set, err = store.EmbeddedMigrations()
 	}
+	if err == nil {
+		err = pgmigrate.CheckDeferredSupersedes(set, store.DeferredIndexVersion)
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "inventory: no answer: the set refused: %v\n", err)
 		return exitNoAnswer
@@ -200,18 +203,25 @@ func writeHighestCut(line func(string, ...any), ordinary []pgmigrate.Migration, 
 	}
 	var last, blocking *pgmigrate.Migration
 	var pairEnd int
+	var held []string
 	for i := range ordinary {
 		if m := &ordinary[i]; versions[m.Version] && !refused[m.Version] {
 			if next, ok := pgmigrate.SupersededBy(ordinary, *m); ok {
 				pairEnd = max(pairEnd, next.Version)
+				held = append(held, fmt.Sprintf("%s (superseded by %s)", m.Name, next.Name))
 			}
 			if m.Version >= pairEnd {
 				last = m
+				held = nil
 			}
 			continue
 		}
 		blocking = &ordinary[i]
 		break
+	}
+	note := ""
+	if len(held) > 0 {
+		note = "; cut held below " + strings.Join(held, ", ")
 	}
 	switch {
 	case blocking == nil && last == nil:
@@ -219,9 +229,9 @@ func writeHighestCut(line func(string, ...any), ordinary []pgmigrate.Migration, 
 	case blocking == nil:
 		line("every ordinary file qualifies, through version %d", last.Version)
 	case last == nil:
-		line("no cut is eligible: version %d is the first ordinary file this table lacks or refuses", blocking.Version)
+		line("no cut is eligible: version %d is the first ordinary file this table lacks or refuses%s", blocking.Version, note)
 	default:
-		line("the highest eligible cut is version %d; version %d is the first ordinary file this table lacks or refuses", last.Version, blocking.Version)
+		line("the highest eligible cut is version %d; version %d is the first ordinary file this table lacks or refuses%s", last.Version, blocking.Version, note)
 	}
 }
 
