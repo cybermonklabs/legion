@@ -3,6 +3,7 @@ body: |-
   The broker's judge clients, startup aggregate and access-account reads now share one constructor-owned IO clock, so startup cannot receive a different clock.
   Access-account startup reads retain that clock when no Dispatch reader is configured.
   Admitted judge reads can stop waiting for another token trade or invalidation when their own parent ends, without ending the other call's trade.
+  A judge read whose parent ends still forgets the token the server refused without clearing a newer token.
   Nil-clock production timeouts and credential lifetimes are unchanged.
 custom:
   Issue: INFRA-8088

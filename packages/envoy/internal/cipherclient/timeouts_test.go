@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
@@ -46,6 +47,28 @@ func (b *senderHeldBody) Read([]byte) (int, error) {
 
 func (b *senderHeldBody) Close() error {
 	b.closed.Store(true)
+	return nil
+}
+
+type senderObservedBody struct {
+	io.Reader
+	ctx              context.Context
+	read             bool
+	closed           bool
+	endedBeforeClose error
+}
+
+func (b *senderObservedBody) Read(p []byte) (int, error) {
+	if err := b.ctx.Err(); err != nil {
+		return 0, err
+	}
+	b.read = true
+	return b.Reader.Read(p)
+}
+
+func (b *senderObservedBody) Close() error {
+	b.closed = true
+	b.endedBeforeClose = b.ctx.Err()
 	return nil
 }
 
@@ -148,31 +171,38 @@ func TestOrdinaryAndNilInjectedSendersKeepTheProductionDeadline(t *testing.T) {
 	t.Parallel()
 	for _, injected := range []bool{false, true} {
 		t.Run(map[bool]string{false: "New", true: "NewWithTimeouts nil"}[injected], func(t *testing.T) {
-			var sent context.Context
-			started := time.Now()
-			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				_ = r.Body.Close()
-				sent = r.Context()
-				deadline, ok := sent.Deadline()
-				if !ok || deadline.Before(started.Add(30*time.Second)) || deadline.After(time.Now().Add(30*time.Second)) {
-					t.Errorf("sender's deadline is %s, present=%t; want its 30s production bound", deadline, ok)
+			synctest.Test(t, func(t *testing.T) {
+				var sent context.Context
+				var body *senderObservedBody
+				started := time.Now()
+				transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					_ = r.Body.Close()
+					sent = r.Context()
+					deadline, ok := sent.Deadline()
+					if !ok || !deadline.Equal(started.Add(30*time.Second)) {
+						t.Errorf("sender's deadline is %s, present=%t; want its 30s production bound", deadline, ok)
+					}
+					body = &senderObservedBody{ctx: sent, Reader: strings.NewReader(`{}`)}
+					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body, Request: r}, nil
+				})
+				cfg := Config{BrokerURL: cipheraddr.New("https://broker.example"), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: transport}}
+				client, err := New(cfg)
+				if injected {
+					client, err = NewWithTimeouts(cfg, nil)
 				}
-				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := client.send(context.Background(), nil); err != nil {
+					t.Fatal(err)
+				}
+				if body == nil || !body.read || !body.closed || body.endedBeforeClose != nil {
+					t.Fatalf("sender response body = %+v; want read and closed before cancellation", body)
+				}
+				if sent == nil || sent.Err() != context.Canceled {
+					t.Fatalf("sender context was not released after the body: %v", sent)
+				}
 			})
-			cfg := Config{BrokerURL: cipheraddr.New("https://broker.example"), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: transport}}
-			client, err := New(cfg)
-			if injected {
-				client, err = NewWithTimeouts(cfg, nil)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, _, err := client.send(context.Background(), nil); err != nil {
-				t.Fatal(err)
-			}
-			if sent == nil || sent.Err() != context.Canceled {
-				t.Fatalf("sender context was not released after the body: %v", sent)
-			}
 		})
 	}
 }

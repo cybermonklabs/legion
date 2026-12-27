@@ -346,8 +346,16 @@ func (c *Client) live() *Token {
 func (c *Client) Drop(token *Token) { c.drop(context.Background(), token) }
 
 func (c *Client) drop(ctx context.Context, token *Token) {
-	if token == nil || c.lock(ctx) != nil {
+	if token == nil {
 		return
+	}
+	if c.lock(ctx) != nil {
+		for {
+			held := c.held.Load()
+			if held == nil || held.AccessToken != token.AccessToken || c.held.CompareAndSwap(held, nil) {
+				return
+			}
+		}
 	}
 	defer c.unlock()
 	if held := c.held.Load(); held != nil && held.AccessToken == token.AccessToken {
