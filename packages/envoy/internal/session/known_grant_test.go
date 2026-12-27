@@ -96,6 +96,8 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 // takes no wait of its own, so it waits the context's. That wait is this row's subject, so the
 // store is opened with no open wait of the test's. Once the grant has arrived, a retry opens this
 // store too, whose first open drew no answer.
+// The gate asks its context for nothing (askedContext), so one that waits on it for a while and then
+// answers nil fails the row too, with no limit on its time.
 // If this test fails because it is brittle, delete it.
 func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T) {
 	t.Parallel()
@@ -145,6 +147,16 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 		t.Fatalf("the store logged %d WARN lines over a lookup that drew no answer, want the one that names its bucket:\n%s", warnings, unanswered.String())
 	}
 	cacheReady(t, "WaitForCacheReady over a bucket that is not open to answer while the store's clock is held", counted)
+	idle := &askedContext{Context: t.Context(), asked: make(chan struct{})}
+	err = counted.WaitForCacheReady(idle)
+	select {
+	case <-idle.asked:
+		t.Fatalf("WaitForCacheReady over a bucket that is not open asked its context for Done, then answered %v: want nil from a gate that waits for nothing", err)
+	default:
+	}
+	if err != nil {
+		t.Fatalf("WaitForCacheReady over a bucket that is not open, asked again: %v, want nil", err)
+	}
 	if sent := refused.after(t, counting); !slices.Equal(sent, []string{knownLookupSubject}) {
 		t.Fatalf("the open and the cache gate sent %q, want the bucket's lookup %s once and nothing else: the listener's start waits here before it opens /v1, and each request the server drops costs it the whole %s wait",
 			sent, knownLookupSubject, knownBucketOpenWait)

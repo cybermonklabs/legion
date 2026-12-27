@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The known-session store's test over a bucket that its user may not open now fails if
+  `WaitForCacheReady` waits on its context there, also where that wait ends after a while and the
+  gate then answers nil.
+time: 2026-12-27T18:30:00Z
+custom:
+    Issue: INFRA-8445
