@@ -21,6 +21,7 @@ type Template struct {
 	prefix     string
 	initialize func(context.Context, string) error
 	prepared   string
+	digest     func() (string, error)
 	dropSlots  chan struct{}
 
 	once     sync.Once
@@ -159,8 +160,8 @@ func (s *Template) makeSpares() {
 	}
 }
 
-func (s *Template) MainPrepared(prefix, name string, load func(context.Context, string) error, run func() int) int {
-	s.prepared = name
+func (s *Template) MainPrepared(prefix, name string, digest func() (string, error), load func(context.Context, string) error, run func() int) int {
+	s.prepared, s.digest = name, digest
 	return s.Main(prefix, load, run)
 }
 
@@ -247,7 +248,27 @@ func (s *Template) prepare(dsn string) error {
 		return fmt.Errorf("open the admin pool: %w", err)
 	}
 	s.admin = admin
-	if s.borrowed != "" {
+	if s.prepared != "" {
+		digest, err := s.digest()
+		if err != nil {
+			return fmt.Errorf("identify prepared template %s: %w", s.prepared, err)
+		}
+		var current bool
+		err = admin.QueryRow(ctx, `select exists (
+			select from pg_database
+			where datname = $1 and datconnlimit <> -2 and datallowconn = $2
+				and shobj_description(oid, 'pg_database') = $3
+		)`, s.prepared, s.borrowed == "", digest).Scan(&current)
+		if err != nil {
+			return fmt.Errorf("read the Bazel snapshot's template %s: %w", s.prepared, err)
+		}
+		if !current || (s.borrowed != "" && s.borrowed != s.prepared) {
+			return fmt.Errorf("Bazel snapshot has no current template %s", s.prepared)
+		}
+		if s.borrowed != "" {
+			return nil
+		}
+	} else if s.borrowed != "" {
 		var immutable bool
 		if err := admin.QueryRow(ctx, "select not datallowconn from pg_database where datname = $1", s.borrowed).Scan(&immutable); err != nil {
 			return fmt.Errorf("read prepared template %s: %w", s.borrowed, err)

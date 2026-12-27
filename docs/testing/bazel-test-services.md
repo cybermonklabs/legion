@@ -52,15 +52,19 @@ Its report names each call it converts, pins or refuses, and why.
 
 `bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 16 and PgBouncer archives.
 The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale data, lists only those locales when it initializes its catalog, and uses the pinned UTC timezone.
-Dispatch Go targets that clone the current `storetest.Open` database select `postgres_dispatch`.
+`postgres_dispatch` supplies a prepared `storetest.Open` template to the Dispatch tests that select it.
+Other callers, such as `api_access_cases_test`, select plain `postgres` and build the template on that server.
 The Dispatch event-store proof clones the prepared PostgreSQL database and still checks the ClickHouse migrations that remain when it starts.
 The `PostgresSnapshot` action builds the template from the embedded migrations and the test's PostgreSQL distribution, then archives the stopped cluster.
 It builds on the Bazel host and records GNU libc and PostgreSQL's libc collation version as inputs, so hosts with matching inputs can share the cached archive.
-Every shard unpacks the same archive into its own writable directory, and `storetest` refuses an absent or stale template instead of migrating a replacement.
+Each target that selects the snapshot unpacks it into its own writable directory.
+Dispatch checks the template fingerprint before running tests, even with lazy template setup, and refuses an absent or stale template instead of migrating a replacement.
 The Dispatch autovacuum and `pg_stat_statements` variants use the same archive with their own startup settings.
 Tests of an empty cluster and native Go runs do not require the archive; a test that clones `template1` still gets an empty database.
-The daemon's main and sandbox suites select `postgres_daemon` to restore their own migrated schema and claim indexes.
-Each test process still reads the SQL catalog from that server before cloning the template.
+`daemon_test` and `sandbox_postgres_test` select `postgres_daemon`; the other sandbox shards start no PostgreSQL server.
+On the first request for a template or clone, the daemon fixture checks the restored database's fingerprint against its embedded migrations and claim-index definitions.
+It refuses a missing or stale template without migrating it.
+The owner loads the SQL catalog before cloning and closes the template to connections; a borrower checks the closed template and loads the catalog from its clone.
 `bazel/seaweedfs:weed` supplies checksum-pinned SeaweedFS.
 Cipher's `storetest` can read `BROKER_TEST_POSTGRES` as the runfiles path of `//bazel/postgres:bin_postgres`, with `//bazel/postgres:postgres` in `data`.
 Without that variable, its own-server helper keeps the host `pg_config`/`PATH` lookup.
