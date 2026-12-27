@@ -143,6 +143,13 @@ type callerAnswer struct {
 	NamedCaller                                     string
 }
 
+func (reply callerReply) withCaller() string {
+	if reply.caller == "" {
+		return reply.String()
+	}
+	return reply.String() + ", naming " + reply.caller
+}
+
 func (answer callerAnswer) naming(got callerAnswer) callerAnswer {
 	answer.NamedCaller = got.NamedCaller
 	switch {

@@ -321,7 +321,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		key := request.Header.Get(contracts.IdempotencyKeyHeader)
 		switch reply := w.send(t, mount, request); {
 		case reply != want:
-			run.fail(passGate, "%s: on an ask the caller does not see it was answered %s, and on one nobody holds (%s) %s", where, want, missing.target, reply)
+			run.fail(passGate, "%s: on an ask the caller does not see it was answered %s, and on one nobody holds (%s) %s", where, want.withCaller(), missing.target, reply.withCaller())
 		case keyedMethod(mount.route) && !w.keyless(t, reply, key):
 			run.fail(passGate, "%s: on an ask nobody holds (%s) it was answered %s and left a row under the key its request sent", where, missing.target, reply)
 		default:
@@ -397,7 +397,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 	case ran > 0:
 		run.fail(passGate, "%s: the base answered %s, %s, and the handler ran %d times through the route's own chain", where, want, refusal, ran)
 	case reply != want:
-		run.fail(passGate, "%s: the base answered %s, %s, and the route's own chain answered %s", where, want, refusal, reply)
+		run.fail(passGate, "%s: the base answered %s, %s, and the route's own chain answered %s", where, want.withCaller(), refusal, reply.withCaller())
 	}
 	run.count(passGate, "refused by "+refusal)
 	if !early {
@@ -414,7 +414,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		switch {
 		case ran > 0 || answer != want:
 			run.fail(passMalformed, "%s with %s (%s %s): answered %s and ran its handler %d times, want %s, %s",
-				where, spoil.name, spoiled.method, spoiled.target, answer, ran, want, refusal)
+				where, spoil.name, spoiled.method, spoiled.target, answer.withCaller(), ran, want.withCaller(), refusal)
 		case keyedMethod(mount.route) && !w.keyless(t, answer, key):
 			run.fail(passMalformed, "%s with %s (%s %s): answered %s and left a row under the key its request sent", where, spoil.name, spoiled.method, spoiled.target, answer)
 		}

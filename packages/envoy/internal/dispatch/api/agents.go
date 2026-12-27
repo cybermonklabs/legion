@@ -358,8 +358,6 @@ func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewe
 
 var ownedPodSessionsStatement = ownedPodSessionsSelect("$1", "$2", "$3")
 
-// Concatenating an empty object forces PostgreSQL to detoast projects once per statement rather
-// than re-reading its TOAST pages for each pod binding.
 func ownedPodSessionsSelect(ids, owners, person string) string {
 	return `select listed.id
 	from unnest(` + ids + `::text[], ` + owners + `::text[]) as listed (id, pod_owner)
