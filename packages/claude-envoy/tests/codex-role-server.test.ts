@@ -488,7 +488,13 @@ test("the Codex attachment deadline cancels an outstanding Envoy role request", 
   expect(held).toEqual([])
 })
 
-async function checkQueuedOutcome(response: "accepted" | "retry" | "permanent"): Promise<void> {
+type OutcomeRefusal = {
+  readonly status: number
+  readonly body: object
+  readonly keepsLifecycle?: true
+}
+
+async function checkQueuedOutcome(response: "accepted" | "retry" | "permanent" | OutcomeRefusal): Promise<void> {
   useRowGuard(10_000)
   const home = scratch()
   const marker = join(home, "thread.json")
@@ -537,6 +543,9 @@ printf '%s' "$6" > "$CODEX_HOME/queued"
           return Response.json({ task: "Check the implementation run.", deliveryId: "outbox:42" })
         case "/legion/v1/claims/turn-outcome":
           outcomes.push(await request.json())
+          if (typeof response === "object" && outcomes.length === 1) {
+            return Response.json(response.body, { status: response.status })
+          }
           if (response === "permanent" || (response === "retry" && outcomes.length === 1)) {
             return Response.json(
               { code: "UNAVAILABLE", error: "fixture refused the report" },
@@ -637,6 +646,34 @@ printf '%s' "$6" > "$CODEX_HOME/queued"
         expect(progress.text()).toBe(priorEvents)
         lifecycle.stdin.write(`${JSON.stringify(failed)}\n`)
         await lifecycle.stdin.flush()
+        if (typeof response === "object") {
+          if (response.keepsLifecycle === true) {
+            const handled = `${priorEvents}handled\n`
+            await until("the lifecycle to acknowledge the turn after the daemon refuses its outcome", () =>
+              lifecycle.exitCode !== null || progress.text() === handled,
+            )
+            expect(progress.text()).toBe(handled)
+            expect(outcomes).toEqual([refusal])
+            lifecycle.stdin.write(
+              `${JSON.stringify({ event: "turn-started" })}\n` +
+                `${JSON.stringify({ event: "turn-ended", outcome: { sequence: 3 } })}\n`,
+            )
+            await lifecycle.stdin.flush()
+            await lifecycle.stdin.end()
+            expect(await settled("the lifecycle to exit after reporting a later event", lifecycle.exited)).toBe(0)
+            expect(await progress.ended).toBe(`${handled}handled\nhandled\n`)
+            expect(outcomes).toEqual([refusal, { ...capability, sequence: 3, outcome: "clean", unprompted: true }])
+          } else {
+            await until("the lifecycle to exit or acknowledge the unrelated refusal", () =>
+              lifecycle.exitCode !== null || progress.text() !== priorEvents,
+            )
+            expect(progress.text()).toBe(priorEvents)
+            expect(await settled("the lifecycle to exit after an unrelated refusal", lifecycle.exited)).not.toBe(0)
+            expect(await progress.ended).toBe(priorEvents)
+            expect(outcomes).toEqual([refusal])
+          }
+          return
+        }
         if (response === "permanent") {
           await until("the lifecycle to exit or acknowledge the rejected outcome", () =>
             lifecycle.exitCode !== null || progress.text() !== priorEvents,
@@ -714,6 +751,22 @@ test("Codex queued outcome retries the same carried refusal before acknowledging
 test("Codex queued outcome exits without acknowledging a carried refusal after three rejected attempts", () =>
   checkQueuedOutcome("permanent"),
 )
+
+// The authenticated daemon route sends a plain error for these two contract refusals.
+const stalePluginOutcome = "pi-legion speaks daemon API contract 426; this daemon requires 427: the daemon is relaunching this process onto the current plugin"
+const missingPluginOutcome = "pi-legion registered no daemon API contract; this daemon requires 427: the daemon is relaunching this process onto the current plugin"
+for (const { name, ...refusal } of [
+  { name: "a stale plugin", status: 409, body: { error: stalePluginOutcome }, keepsLifecycle: true },
+  { name: "a missing plugin contract", status: 409, body: { error: missingPluginOutcome }, keepsLifecycle: true },
+  { name: "a wrong secret", status: 403, body: { error: "Invalid session secret" } },
+  { name: "an absent route", status: 404, body: { error: "not found" } },
+  { name: "a stale generation", status: 409, body: { error: "Stale generation" } },
+  { name: "a malformed refusal", status: 409, body: { message: stalePluginOutcome } },
+  { name: "another conflict", status: 409, body: { error: `another conflict: ${stalePluginOutcome}` } },
+] as const) {
+  const action = "keepsLifecycle" in refusal ? "continues" : "stops"
+  test(`Codex queued outcome ${action} on ${name}`, () => checkQueuedOutcome(refusal))
+}
 
 async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> {
   useRowGuard(7_000)
