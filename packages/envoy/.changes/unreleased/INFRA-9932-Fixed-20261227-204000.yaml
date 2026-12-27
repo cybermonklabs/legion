@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The telemetry volume test gives its reads as `legion_dispatch_reader` 40 seconds, in its own store
+  alone. A slow machine no longer stops one of them at production's limit of 5 seconds, which is
+  unchanged. Its three 30-day reads are each held to a tenth of the bytes of the live view, and no
+  longer to 10 seconds, which that limit never let them reach.
+time: 2026-12-27T20:40:00Z
+custom:
+  Issue: INFRA-9932
