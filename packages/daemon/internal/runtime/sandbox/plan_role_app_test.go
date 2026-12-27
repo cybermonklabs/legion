@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -157,8 +156,8 @@ func TestAFailedPlanReadOfTheAppASlotHoldsIsAnErrorAndNoWaitForTheRound(t *testi
 				}
 				return
 			}
-			if errors.Is(err, runtime.ErrAwaitsPodUpdate) || err == nil || !strings.Contains(err.Error(), "the store is down") {
-				t.Fatalf("Spawn of generation 2 = %v, want the failed read's error, which is not runtime.ErrAwaitsPodUpdate", err)
+			if err == nil || !strings.Contains(err.Error(), "the store is down") {
+				t.Fatalf("Spawn of generation 2 = %v, want the failed read's error", err)
 			}
 			if start := lastStart(t, g, coder); start.Generation != first.Generation {
 				t.Errorf("the failed launch sent the coder's launcher generation %d's start, want generation %d's alone", start.Generation, first.Generation)

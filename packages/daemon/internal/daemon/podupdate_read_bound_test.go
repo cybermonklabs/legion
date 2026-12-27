@@ -96,7 +96,7 @@ func TestRoundWaitsForASlowWorkspaceReadAndKeepsUncommittedWork(t *testing.T) {
 			if read.err != nil {
 				t.Fatalf("the slow workspace read failed: %v", read.err)
 			}
-			if kept := roundKeeps("image", read); kept != dirty {
+			if kept := !read.clean(); kept != dirty {
 				t.Fatalf("the round keeps the pod = %t for dirty=%t, want %t", kept, dirty, dirty)
 			}
 		})

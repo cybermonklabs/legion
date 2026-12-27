@@ -183,39 +183,6 @@ func TestPodUpdateALaterOpenOfTheSameRoundKeepsTheTermsItOpenedWith(t *testing.T
 	h.wantPrompts(0)
 }
 
-func TestPodUpdateARestateWritesTheOpenRoundsReasonsAgain(t *testing.T) {
-	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
-	h.reach(StateReady)
-	h.openUpdate(testRound, testReasons)
-	settled := len(h.store.history())
-	marked := runtime.BreakingDrift + testReasons
-
-	h.advance(time.Minute)
-	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: marked, Restate: true})
-	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: marked, Restate: true})
-
-	c := h.wantRound(testRound)
-	if c.UpdateReasons != marked {
-		t.Errorf("UpdateReasons = %q, want them written again as %q", c.UpdateReasons, marked)
-	}
-	if c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(epoch) {
-		t.Errorf("UpdateOpenedAt = %v, want the first post's %v: a restate keeps the round's clock", c.UpdateOpenedAt, epoch)
-	}
-	if got := len(h.store.history()); got != settled+1 {
-		t.Errorf("two restates of the open round wrote the claim %d times, want once", got-settled)
-	}
-	if stored := h.store.load(h.token); stored.UpdateReasons != marked {
-		t.Errorf("stored reasons = %q, want %q", stored.UpdateReasons, marked)
-	}
-	h.wantPrompts(0)
-
-	h.must(PodUpdateOpen{Claim: h.token, Round: "pod:another", Reasons: marked, Restate: true})
-	if c := h.wantRound(testRound); c.UpdateReasons != marked {
-		t.Errorf("a restate of another round moved this claim to round %q for %q, want it left in %q", c.UpdateRound, c.UpdateReasons, testRound)
-	}
-}
-
 func TestPodUpdateKeepsTheRepositoryItsRoundOpenedWithUntilTheRoundEnds(t *testing.T) {
 	t.Parallel()
 	const second = "pod:1f0b4c8d-7e21-4a55-8c3b-9d2e6f0a4b13"
@@ -650,29 +617,14 @@ func TestUpdateTaskComposesRoundReasonsAndUTCDeadline(t *testing.T) {
 	const round = "round-marker"
 	const reason = `reason-marker "quoted"`
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
-	breakingReason := runtime.BreakingDrift + reason
-	ordinary := UpdateTask(round, reason, endsAt)
-	breaking := UpdateTask(round, breakingReason, endsAt)
-	for _, tc := range []struct {
-		name, reasons, text string
-	}{
-		{name: "ordinary", reasons: reason, text: ordinary},
-		{name: "breaking", reasons: breakingReason, text: breaking},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			for _, marker := range []string{round, tc.reasons, endsAt.UTC().Format(time.RFC3339)} {
-				if !strings.Contains(tc.text, marker) {
-					t.Errorf("the composed %s task lacks input %q:\n%s", tc.name, marker, tc.text)
-				}
-			}
-			if strings.Contains(tc.text, "%!") {
-				t.Errorf("the composed %s task contains a formatting error:\n%s", tc.name, tc.text)
-			}
-		})
+	text := UpdateTask(round, reason, endsAt)
+	for _, marker := range []string{round, reason, endsAt.UTC().Format(time.RFC3339)} {
+		if !strings.Contains(text, marker) {
+			t.Errorf("the composed task lacks input %q:\n%s", marker, text)
+		}
 	}
-	if strings.ReplaceAll(ordinary, reason, "<reasons>") == strings.ReplaceAll(breaking, breakingReason, "<reasons>") {
-		t.Fatal("ordinary and breaking drifts compose the same task after normalizing their reasons")
+	if strings.Contains(text, "%!") {
+		t.Errorf("the composed task contains a formatting error:\n%s", text)
 	}
 }
 

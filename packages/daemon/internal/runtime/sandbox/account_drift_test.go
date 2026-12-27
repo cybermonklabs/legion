@@ -116,11 +116,13 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherServiceAccount(t *test
 	if err := cacheSweeper(t, r2).SweepRepositoryCaches(g.ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, loc := range []runtime.Locator{issue, controller} {
-		want := "sandbox runtime: " + loc.Sandbox.Name + " runs as ServiceAccount " + defaultServiceAccount +
-			", the configured ServiceAccount is " + otherAccount + "; its agents hold that identity until the pod is replaced" +
-			" — by its update round where a round covers the pod, by the next launch of one of its roles where none does"
-		if !strings.Contains(logs.String(), want) || warnings(loc.Sandbox.Name) != 1 {
+	for _, tc := range []struct {
+		loc  runtime.Locator
+		held string
+	}{{issue, "until the pod ends"}, {controller, "until the next launch of its role replaces the pod"}} {
+		want := "sandbox runtime: " + tc.loc.Sandbox.Name + " runs as ServiceAccount " + defaultServiceAccount +
+			", the configured ServiceAccount is " + otherAccount + "; its agents hold that identity " + tc.held
+		if !strings.Contains(logs.String(), want) || warnings(tc.loc.Sandbox.Name) != 1 {
 			t.Errorf("the boot reconciliation logged %q, want one warning %q", logs.String(), want)
 		}
 	}

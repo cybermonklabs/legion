@@ -98,8 +98,7 @@ Give the account the two Cloud SQL roles above and no other role.
 
 For the GKE federated-principal setup described here, set `impersonate_service_account` in the same change that turns `cloudsql-iam` on.
 A pod keeps the session flags it was created with for its whole life.
-A role launched again into an issue pod whose update round is still open keeps that pod's flags.
-So until the round replaces the pod, the role signs in as those flags say.
+A role that already runs in an issue pod keeps that pod's flags, and signs in as they say, until its next start: a start that finds the pod under another session store replaces the pod.
 The controller's pod has no update round, so the next launch into it replaces it when its flags differ from the configured ones.
 
 A refused impersonation, such as a missing grant or a disabled API, fails the proof dial.
@@ -172,7 +171,7 @@ Turn `writer_audience` on in this order:
 
 2. Set `writer_audience`, and restart the daemon on the file.
    A pod keeps the session flags it was created with, and a writer audience added is a moved session store.
-   So each pod takes the writer token when it is replaced: an issue pod by its update round, and the controller's pod at the next launch into it.
+   So each pod takes the writer token when it is replaced, at the next launch into it, the controller's pod included.
 
 3. When every pod shows the writer setting, remove the account's grant to the pods' own principals, the controller's account's included where it has one.
    A pod shows it when its launcher container's command carries `--session-writer-audience`, and its proxy's start line ends `with the launcher's writer token`.
@@ -186,8 +185,7 @@ So turn `writer_audience` off on this release first, and roll back below it only
    The grant comes first, because a pod created without the member impersonates the account with the pod's own credentials, and Google refuses them without the grant.
    Keep the writer pool, its provider and the account's grant to the pool's principal until step 2 is done: until its replacement, a pod that carries the fifth flag still exchanges the writer token, and each new generation in it proves a dial with that token.
    This release reads the fifth flag of every pod (`sessionProxyFlagsIn`, `internal/runtime/sandbox/addresses.go`), so each pod that carries it holds a moved session store.
-   An issue pod is replaced by its update round, whose workers can still answer it, since this release names `agentExecutable` in every Oh My Pi start.
-   The controller's pod is replaced at the next launch into it, whatever that launch installs (`movedInPod` in `addresses.go`, and `replace` in `internal/runtime/sandbox/relaunch.go`).
+   Each such pod is replaced at the next launch into it: an issue pod by the start of one of its roles (`podFault`, `internal/runtime/sandbox/podfault.go`), and the controller's pod whatever that launch installs (`movedInPod` in `addresses.go`, and `replace` in `internal/runtime/sandbox/relaunch.go`).
 
 2. When no pod's launcher command carries `--session-writer-audience`, roll back the daemon and the worker image together, with the file that no longer names the member.
    This prints nothing then:
@@ -204,7 +202,7 @@ A Claude Code start into such a pod is admitted: the launcher matches no agent's
   The controller stays down until its Sandbox is deleted (`kubectl -n <namespace> delete sandbox <name>`), and the next launch then makes a new one.
 
 - An issue role's claim on Oh My Pi fails the same way, and a failed claim of the role that works the issue's phase holds the issue.
-  The pod's update round asks no failed claim, and the replacement of the pod restarts none.
+  The replacement of the pod restarts no failed claim.
   So each such claim needs a retry once its pod is replaced: `legion claims retry --operator-token-file <file> --claim <token>`, or `--failed` in place of `--claim` for every failed claim.
 
 `postgres` holds the whole connection URL, password and all, in one providers-Secret key.
@@ -344,7 +342,7 @@ The variables are a generation's, but the store a pod was created under is the p
 the providers volume's session item under `postgres`, and under `cloudsql-iam` the session-proxy flags the pod's launcher container carries: three, a fourth when `impersonate_service_account` is set, and a fifth when `writer_audience` is set (`sessionStoreInPod`).
 A pod that holds another session store than a pod created now would holds a move (`movedSessionStore`, `internal/runtime/sandbox/addresses.go`)
 — one created before this release, under a deployment whose sessions were still files, one created under the other kind or another key, or, under `cloudsql-iam`, a changed instance, database or login, a service account named, dropped or changed, or a writer audience named, dropped or changed
-— and the pod is replaced: an issue pod by its update round, and the controller's pod at the next launch into it ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+— and the pod is replaced at the next launch into it: an issue pod by the start of one of its roles ("A start that its pod cannot run", [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), and the controller's pod by its own.
 Under `postgres` the image probe's container is told `OMP_SESSION_SQL_DSN_FILE` too, so `legion probe-image`, which reads the providers directory as the shim does, never exports the URL into Oh My Pi's environment;
 under `cloudsql-iam` the probe's pod mounts no session key and is told no pointer at all (`sessionDSNPointer`, `manifest.go`).
 

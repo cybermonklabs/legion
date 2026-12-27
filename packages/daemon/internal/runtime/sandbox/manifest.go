@@ -223,6 +223,7 @@ type launch struct {
 	virtual          *Virtual
 	roles            []claim.Role
 	agentRoles       map[claim.Agent]claim.Role
+	slotsUnread      error
 	workspace        string
 	taskBranches     []string
 	secrets          map[string]string

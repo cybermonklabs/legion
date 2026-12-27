@@ -188,8 +188,16 @@ func TestAWaitForAPodRoundBeganAtTheRefusalThatFirstNamedItsPod(t *testing.T) {
 	h.wantCalls("Resume", 2)
 	wantWait(first, began, "at a retry refused for the same pod,")
 
-	h.rt.OnResume = refusing(other)
+	h.rt.OnResume = func(context.Context) error { return fmt.Errorf("the session is not there yet: %w", ErrLaunchWaits) }
 	h.advance(podRoundRetry)
 	h.wantCalls("Resume", 3)
-	wantWait(other, began.Add(2*podRoundRetry), "at a retry refused for another pod,")
+	h.rt.OnResume = refusing(first)
+	h.advance(podRoundRetry)
+	h.wantCalls("Resume", 4)
+	wantWait(first, began, "at a retry refused for the same pod after one that ended in another error,")
+
+	h.rt.OnResume = refusing(other)
+	h.advance(podRoundRetry)
+	h.wantCalls("Resume", 5)
+	wantWait(other, began.Add(4*podRoundRetry), "at a retry refused for another pod,")
 }

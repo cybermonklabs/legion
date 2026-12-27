@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Under Kubernetes a role that cannot start in its issue's pod gets a new pod from its own start, where it waited for an update round before.
+  The start waits until no other agent of the pod is in a turn, for 30 minutes at most, and while the repository cache, the plan's roles or the issue's claims are not ready to be used.
+  It asks no role to push and reads no workspace, so work that no role pushed goes with the pod unless its disk is a kept volume.
+  One warning names the issue, the pod, the role, the fault and the other agents before the pod goes.
+  The controller gets no `pod-wait-held` notice any more.
+time: 2026-12-27T16:01:00Z
+custom:
+  Issue: INFRA-8862

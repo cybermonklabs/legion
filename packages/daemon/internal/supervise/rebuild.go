@@ -201,7 +201,11 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {
 		m.previous, m.stopUnconfirmed = nil, false
 	}
+	awaits := m.awaitsPod
 	m.build(row, doubtEventRefusedWrite)
+	if row.UnfinishedLaunch() {
+		m.awaitsPod = awaits
+	}
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {
 		m.previous = process
 		if err := m.stopPrevious(ctx); err != nil {

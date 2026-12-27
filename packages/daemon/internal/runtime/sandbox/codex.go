@@ -64,29 +64,26 @@ func (r *Runtime) codexInputs(l launch) (codexInputs, error) {
 	return codexInputs{home: home, work: work, base: base, model: model, legion: r.tools.Legion, writableRoots: writableRoots}, nil
 }
 
-func (r *Runtime) checkCodexPodIdentity(l launch, pod *corev1.Pod) error {
+func (r *Runtime) codexPodGap(l launch, s *sandbox, pod *corev1.Pod) string {
 	if !l.runsCodex() {
-		return nil
+		return ""
+	}
+	if _, otherImage := imageDrift(pod, r.image); otherImage || !ownsKeptVolume(s) {
+		return "Codex needs the configured worker image and a kept issue volume"
 	}
 	mounts, _ := roleMounts(pod.Spec, l.spec.Role)
 	_, accountChanged := accountDrift(pod, l.kind.serviceAccount(r))
 	_, wantGateway := codexProjectionAt(r.pod.VolumeMounts, r.pod.Volumes, runtime.CodexPodTokenFile)
 	_, gateway := codexProjectionAt(mounts, pod.Spec.Volumes, runtime.CodexPodTokenFile)
-	var reason string
 	switch {
 	case accountChanged:
-		reason = "uses a different ServiceAccount for the Codex role's projected identity"
+		return "it uses a different ServiceAccount for the Codex role's projected identity"
 	case !r.podCarriesCodexBroker(l, pod.Spec, mounts):
-		reason = "lacks the configured projected Codex broker identity"
+		return "it lacks the configured projected Codex broker identity"
 	case wantGateway == nil || gateway == nil || gateway.Audience != wantGateway.Audience:
-		reason = "lacks the configured projected Codex model gateway token"
-	default:
-		return nil
+		return "it lacks the configured projected Codex model gateway token"
 	}
-	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
-		Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
-		Reason: fmt.Sprintf("pod %s %s; replace the pod before starting Codex", pod.Name, reason),
-	})
+	return ""
 }
 
 func (r *Runtime) podCarriesCodexBroker(l launch, pod corev1.PodSpec, mounts []corev1.VolumeMount) bool {

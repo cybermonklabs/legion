@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"fmt"
 	"slices"
 	"time"
 
@@ -17,11 +16,6 @@ const (
 	limitPodUpdateOpenRounds      podUpdateLimit = "pod_update_max_open_rounds"
 	limitPodUpdateRoundsPerMinute podUpdateLimit = "pod_update_rounds_per_minute"
 )
-
-type podUpdateHeld struct {
-	issue string
-	limit podUpdateLimit
-}
 
 type podUpdateAllowance struct {
 	left    int
@@ -42,7 +36,6 @@ type podUpdateSweep struct {
 	budget   podUpdateAllowance
 	inFlight map[string]podUpdateOpening
 	ended    map[string]string
-	waiting  []podUpdateHeld
 	inRound  []string
 }
 
@@ -51,19 +44,14 @@ type podUpdateOpening struct {
 	reasons string
 }
 
-func (sweep *podUpdateSweep) holds(issue string) (podUpdateLimit, int, bool) {
-	var limit podUpdateLimit
-	var set int
+func (sweep *podUpdateSweep) holds() (podUpdateLimit, int, bool) {
 	switch {
 	case sweep.slots.exhausted():
-		limit, set = limitPodUpdateOpenRounds, sweep.slots.set
+		return limitPodUpdateOpenRounds, sweep.slots.set, true
 	case sweep.budget.exhausted():
-		limit, set = limitPodUpdateRoundsPerMinute, sweep.budget.set
-	default:
-		return "", 0, false
+		return limitPodUpdateRoundsPerMinute, sweep.budget.set, true
 	}
-	sweep.waiting = append(sweep.waiting, podUpdateHeld{issue: issue, limit: limit})
-	return limit, set, true
+	return "", 0, false
 }
 
 func (sweep *podUpdateSweep) charge(issue string) {
@@ -79,14 +67,6 @@ func (sweep *podUpdateSweep) reposts(issue, round string) (podUpdateOpening, boo
 	}
 	sweep.inRound = append(sweep.inRound, issue)
 	return opening, true
-}
-
-func (sweep podUpdateSweep) held() []string {
-	named := make([]string, len(sweep.waiting))
-	for i, h := range sweep.waiting {
-		named[i] = fmt.Sprintf("%s (%s)", h.issue, h.limit)
-	}
-	return named
 }
 
 func (sweep podUpdateSweep) asEnded(issue string, group []supervise.Claim) []supervise.Claim {
@@ -161,14 +141,6 @@ func (s *supervision) recordPodUpdateSweep(issues []string, byIssue map[string][
 	for _, issue := range issues {
 		if inRound[issue] || holdsOpenRound(sweep.asEnded(issue, byIssue[issue])) {
 			rounds.InRound = append(rounds.InRound, issue)
-		}
-	}
-	for _, held := range sweep.waiting {
-		switch held.limit {
-		case limitPodUpdateOpenRounds:
-			rounds.WaitingOnMaxOpenRounds = append(rounds.WaitingOnMaxOpenRounds, held.issue)
-		case limitPodUpdateRoundsPerMinute:
-			rounds.WaitingOnRoundsPerMinute = append(rounds.WaitingOnRoundsPerMinute, held.issue)
 		}
 	}
 	s.podUpdateRoundsMu.Lock()

@@ -3,18 +3,15 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func agentClaimToken(t *testing.T, issue string, agent claim.Agent) claim.Token {
@@ -26,50 +23,23 @@ func agentClaimToken(t *testing.T, issue string, agent claim.Agent) claim.Token 
 	return token
 }
 
-func TestAStartOfAnAgentWhosePodLacksItsSlotWaits(t *testing.T) {
-	t.Parallel()
-	lacks := map[claim.Role]string{"implementer-2": "pod-1"}
-	runner, sup, rt, issue := podWaitRunner(t, lacks)
-	implementer, second := agentClaimToken(t, issue.Key, "implementer"), agentClaimToken(t, issue.Key, "implementer-2")
-	start := func(id int64, token claim.Token) error {
-		row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Claim: token, Task: "Build it.", Generation: issue.Generation}, time.Now())
-		row.ID = id
-		return runner.execute(context.Background(), row)
+func superviseRowRunner(t *testing.T) (*outbox, *supervisor, *fake.Runtime, record.Issue) {
+	t.Helper()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+	putOutboxIssue(t, pool, records, issue)
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	st := outboxTreeStore(t, pool, issue.Key)
+	sup.store = st
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		now: time.Now,
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
-	if err := start(97, implementer); err != nil {
-		t.Fatalf("the start of %s = %v, want it to create its claim", implementer, err)
-	}
-	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the implementer's spawn", func() bool { return len(rt.CallsOf("Spawn")) == 1 })
-
-	err := start(98, second)
-	if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
-		t.Errorf("the start of %s = %v, want a wait that is runtime.ErrAwaitsPodUpdate", second, err)
-	}
-	if err == nil || !strings.HasPrefix(err.Error(), pods.StartWaitsForPodPrefix) || !strings.Contains(err.Error(), "without implementer-2, the slot of the claim's agent") {
-		t.Errorf("the start's text = %v, want it to begin %q and name the slot implementer-2", err, pods.StartWaitsForPodPrefix)
-	}
-	if _, found := sup.Machine(second); found {
-		t.Errorf("the start made the claim %s, want none while it waits", second)
-	}
-	if spawns, resumes, suspends := rt.CallsOf("Spawn"), rt.CallsOf("Resume"), rt.CallsOf("Stop"); len(spawns) != 1 || len(resumes)+len(suspends) > 0 {
-		t.Errorf("the runtime was asked %d spawns, %d resumes and %d suspends, want the implementer's one spawn alone", len(spawns), len(resumes), len(suspends))
-	}
-	if _, found := sup.Machine(implementer); !found {
-		t.Errorf("the claim %s is gone, want it running beside the wait", implementer)
-	}
-
-	delete(lacks, "implementer-2")
-	if err := start(98, second); err != nil {
-		t.Fatalf("the start of %s once its pod holds its slot = %v, want it to create its claim", second, err)
-	}
-	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the spawn of implementer-2", func() bool {
-		for _, call := range rt.CallsOf("Spawn") {
-			if call.Spec.Claim == second {
-				return true
-			}
-		}
-		return false
-	})
+	return runner, sup, rt, issue
 }
 
 func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
@@ -85,7 +55,7 @@ func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			runner, sup, rt, issue := podWaitRunner(t, nil)
+			runner, sup, rt, issue := superviseRowRunner(t)
 			foreign, err := claim.AgentToken("other", issue.Key, "implementer-2")
 			if err != nil {
 				t.Fatal(err)

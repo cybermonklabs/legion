@@ -66,6 +66,9 @@ func relaunchSentence(ended EndedWork, task bool) string {
 		said = append(said, "Before you do any of that work again, check what it already did.", "Then continue the task.")
 	} else {
 		said = append(said, "Before you start any of that work again, check what it already did.")
+		if turn {
+			said = append(said, "Then go on with what the interrupted turn was asked to do.")
+		}
 	}
 	return strings.Join(said, " ")
 }
