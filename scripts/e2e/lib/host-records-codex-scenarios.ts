@@ -285,8 +285,11 @@ export class CodexScenarios {
     await this.context.stackCommand("listener-start");
     await host.resume();
     const fresh = await this.handled(host, marker("after-the-restore"));
+    const sequence = (sent: { delivery: Json }): number => Number([sent.delivery.headers["Envoy-Stream-Seq"]].flat()[0]);
     const again = this.relay.deliveries.slice(since).filter((row) => row.session === host.id && row.data.includes(words));
-    record(join(host.dir, "nats-restore.jsonl"), { at: Date.now(), stream: ack.stream, sequence: ack.seq, eventId: envelope.event_id, backup: backup.state, restored: restored.state, deliveredAgain: again.length });
+    record(join(host.dir, "nats-restore.jsonl"), { at: Date.now(), stream: ack.stream, sequence: ack.seq, eventId: envelope.event_id, backup: backup.state, restored: restored.state, deliveredAgain: again.length, lost: sequence(later), fresh: sequence(fresh) });
+    assert(again.length > 0, "The restored stream did not deliver the unanswered message again");
+    assert(sequence(fresh) <= sequence(later), "The restored stream reused no sequence of a handled message, so this run proves nothing about sequences");
     for (const sent of [{ words, delivery }, later]) await this.handed(host, sent.delivery.data, sent.words, 1);
     assert.equal(host.shown(fresh.words).length, 1);
     await host.capture("nats-restored");
