@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    Daemon alerts publish with the origin `legion`. Configure alert receivers to
+    accept this origin before upgrading the daemon.
+time: 2026-12-26T23:25:32Z
+custom:
+    Issue: legion-alert-origin
