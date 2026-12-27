@@ -6,6 +6,7 @@
   "evidence": ["feedback-only: dispatch://INFRA-9882/comment/bd47da77-9b2b-42e3-a273-a2ef670115f1", "feedback-only: dispatch://INFRA-9882/comment/593211e5-46c3-4ff0-9575-a944813d5d1d; the preflight records the exact source-built components and one direct earlier-server comment response"],
   "cases": [
     {"reader": "alice", "case": "missing"},
+    {"reader": "alice", "case": "missing"},
     {"reader": "alice", "case": "malformed", "exception": "missing"},
     {"reader": "alice", "case": "transport", "exception": "missing"},
     {"reader": "alice", "case": "silent-decode", "exception": "missing"},
