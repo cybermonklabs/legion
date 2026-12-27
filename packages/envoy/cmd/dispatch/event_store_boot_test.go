@@ -178,12 +178,17 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 }
 
 func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
+	mark := func(step string) { t.Logf("T2-TIME %s %s", time.Now().UTC().Format("15:04:05.000"), step) }
+	mark("test start")
 	options := telemetrytest.EnvOptions()
 	options.WithoutCI = true
 	store := telemetrytest.Start(t, options)
+	mark("store started")
 	databaseURL := telemetrytest.DispatchDatabaseURL(t)
 	first := bootEventStoreDispatch(t, databaseURL, store.NATSURL, eventStoreSettings(store.URL))
+	mark("first boot healthy")
 	store.StartReader(t)
+	mark("reader answers /ping")
 	store.GrantReaders(t)
 
 	jobs, err := telemetrytest.LoadCase(filepath.Join(eventStoreCases, "ci-job"))
@@ -203,6 +208,7 @@ func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
 		absent, _ := failedCIConnects(t, store.ReaderLog(t), time.Now().UTC())
 		return absent, absent > 0
 	})
+	mark("reader failed a CI connect")
 	store.ProvisionCI(t)
 	appeared := time.Now().UTC()
 	jobs.PublishOnce(t, store, telemetrytest.Direct)
@@ -214,9 +220,11 @@ func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
 		n := storeCount(t, store, ciRows)
 		return n, n > 0
 	})
+	mark("CI rows read")
 	read := time.Since(appeared).Round(time.Second)
 	store.Settle(t)
 	jobs.Check(t, store)
+	mark("CI case checked")
 	later := storeCount(t, store, "SELECT uptime()")
 	if later < uptime {
 		t.Errorf("step 3: ClickHouse's uptime went from %d s to %d s: the server restarted", uptime, later)
@@ -227,6 +235,7 @@ func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
 	default:
 	}
 	t.Logf("step 3: a CI publish before the stream existed got no stream response; the reader read the CI case %s after the stream appeared, ClickHouse's uptime went from %d s to %d s and Dispatch kept pid %d", read, uptime, later, pid)
+	mark("step 3 checked")
 
 	project := uniqueProjectKey(t, "ES")
 	first.createProject(t, project, "Event store")
@@ -235,9 +244,11 @@ func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
 	awaitEveryEventPublished(t, database)
 	store.Settle(t)
 	requireOneRowPerEvent(t, store, database, project)
+	mark("one row per event")
 	sender := &dispatchSender{process: first, database: database, issue: issue, sent: map[string][]telemetrytest.Message{}, ids: map[string][]string{}}
 	moves := sender.statusCase(t, project, "in_progress", model.IssueStatusTriage, "in_progress")
 	moves.DeliverTwice(t, store, sender.send)
+	mark("status moves delivered twice")
 	inProgress := "FROM events.dispatch_events FINAL WHERE " + inProgressEvents(project, issue)
 	owners := storeCount(t, store, "SELECT count() "+inProgress)
 	ids := store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(arraySort(groupArray(toString(event_id))), ' ') "+inProgress)
@@ -248,10 +259,12 @@ func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
 	awaitEveryEventPublished(t, database)
 	store.Settle(t)
 	requireRecordRows(t, store, database, project, issue)
+	mark("record rows")
 
 	if wait := time.Until(appeared.Add(eventStoreQuietAfter + time.Second)); wait > 0 {
 		testwait.Span(t, wait, "the reader retries its CI input's connect in Redpanda Connect's own process, which no state of this test reaches: a failed connect later than eventStoreQuietAfter past the CI stream's appearance reaches the reader's log only within this span")
 	}
+	mark("quiet span ended")
 	absent, late := failedCIConnects(t, store.ReaderLog(t), appeared)
 	t.Logf("step 6: the reader logged %d failed connects of its CI input while the CI stream was absent", absent)
 	if late != "" {
@@ -272,18 +285,25 @@ func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
 	}
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
+	mark("Dispatch exited")
 }
 
 func TestDispatchBootsWhileItsEventStoreRefuses(t *testing.T) {
+	mark := func(step string) { t.Logf("T3-TIME %s %s", time.Now().UTC().Format("15:04:05.000"), step) }
+	mark("test start")
 	natsURL := telemetrytest.EnvOptions().NATSURL
 	if natsURL == "" {
 		t.Fatal("TELEMETRY_NATS_URL is unset: run bazel test <the test's target>, whose nats_event_store service starts one and sets it")
 	}
 	telemetrytest.ProvisionNotifications(t, natsURL)
+	mark("notifications provisioned")
 	databaseURL := telemetrytest.DispatchDatabaseURL(t)
 	third := bootEventStoreDispatch(t, databaseURL, natsURL, eventStoreSettings("http://"+testport.Refused(t)))
+	mark("boot healthy")
 	third.awaitLog(t, "level=ERROR", telemetry.FailedLine)
+	mark("failed line logged")
 	requireAPIAnswers(t, third, "step 5")
+	mark("API answered")
 	if failed := third.logLines("level=ERROR", telemetry.FailedLine); len(failed) != 1 {
 		t.Errorf("step 5: the boot whose ClickHouse refuses wrote %d ERROR lines %q, want one: it tries again after %s:\n%s", len(failed), telemetry.FailedLine, telemetry.RetryInterval, strings.Join(failed, "\n"))
 	}
