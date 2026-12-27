@@ -92,7 +92,7 @@ A GKE build or grade worker cannot run this proof: those workers reject privileg
 Do not run kind, Docker, the driver builds or the proof in a shared issue pod.
 `LEGION_E2E_IMAGE` names, by digest, the worker image built from the tested commit.
 Where it is unset, the script resolves the checkout's worker image by digest, from its `test-<full commit SHA>` tag or else its `sha-<12 hex of HEAD>` tag (`lib/kind-sandbox.sh`), and fails naming the commit if neither resolves.
-To publish a missing test image, run `gh workflow run release.yaml --repo cybermonklabs/legion --ref <branch>` on a non-main branch pinned to that commit.
+To publish a missing test image, run `gh workflow run release.yaml --repo cybermonklabs/legion --ref main -f source_commit=<full-commit-sha>` with that commit.
 Its successful run triggers the test-image publisher; this route also builds the Envoy and loadtest images.
 The image's own `legion version` is checked against that head before the builds, and its output is retained as `worker-image-version.txt`.
 An older compatible image or a merge-ref image is not accepted.
