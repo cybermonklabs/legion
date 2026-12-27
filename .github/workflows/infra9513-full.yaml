@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [suite]
+        part: [suite, others, controls]
     steps:
       - name: Free runner build space
         run: |

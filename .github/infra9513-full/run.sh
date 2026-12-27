@@ -23,6 +23,11 @@ common=(--config=ci --jobs=64 --keep_going "--sandbox_writable_path=/sys/fs/cgro
 proof=(--remote_download_minimal "--test_timeout=60,300,900,4200" --nocache_test_results --runs_per_test=1 --flaky_test_attempts=1 --nozip_undeclared_test_outputs)
 status=0
 note() { printf '%s=%s\n' "$1" "$2" | tee -a "$out/steps.txt"; [[ $2 == 0 ]] || status=1; }
+selected=0
+for module in packages/envoy packages/daemon packages/envoy/infra; do
+  go -C "$module" list -m github.com/nats-io/nats-server/v2 || selected=1
+done > "$out/server-selected.txt" 2>&1
+note server_selected "$selected"
 images() {
   local image
   for image in "$@"; do
