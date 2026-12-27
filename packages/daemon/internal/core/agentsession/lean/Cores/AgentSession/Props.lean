@@ -24,13 +24,75 @@ def Event.isRecovered : Event → Bool
   | .recovered .. => true
   | _ => false
 
+/-- A starting or running turn blocked by a stop or hold has a standing cancel. -/
 def StopInvariant (s : State) : Prop :=
   s.stops ≠ [] ∨ s.held ≠ [] →
     s.cancel ≠ .none ∨ s.phase = .idle ∨ s.phase = .ending
 
+/-- `stopInv`: the start of every session holds `StopInvariant`, and every step keeps it. -/
 def StopInv (st : State → Event → State × List Effect) : Prop :=
   StopInvariant (default : State) ∧
     ∀ s e, StopInvariant s → StopInvariant (st s e).1
+
+/-- A stop or a hold is pending. -/
+def Stopping (s : State) : Prop := s.stops ≠ [] ∨ s.held ≠ []
+
+/-- `stopAfterWork`: a `CompleteStop r ins` comes only from a state where the stop `r` is
+completing with `settled = ins`, every stop's children are recorded, the turn is idle, no call is
+open, no compaction runs, no incarnation waits for evidence, no child is still stopping, and every
+settled input is below `r`. -/
+def StopAfterWork (st : State → Event → State × List Effect) : Prop :=
+  ∀ s e r ins, StopInvariant s → .completeStop r ins ∈ (st s e).2 →
+    (∃ x ∈ (st s e).1.stops, x.seq = r ∧ x.completing = true ∧ x.settled = ins) ∧
+    (∀ x ∈ (st s e).1.stops, x.asked = true) ∧ (st s e).1.phase = .idle ∧
+    anyOpen (st s e).1.calls = false ∧ (st s e).1.compacting = false ∧
+    (st s e).1.awaitingEvidence = [] ∧ (st s e).1.awaiting = [] ∧ ∀ q ∈ ins, q < r
+
+/-- `refusedStopRetries`: after `CompleteRefused r` while the stop `r` is completing, the stop is
+pending and not completing, its settled inputs wait again, and nothing is emitted (the driver's
+`RetryStops` tries again). -/
+def RefusedStopRetries (st : State → Event → State × List Effect) : Prop :=
+  ∀ s r x, s.lost = false → x ∈ s.stops → x.seq = r → x.completing = true →
+    (st s (.completeRefused r)).2 = [] ∧
+    (∃ y ∈ (st s (.completeRefused r)).1.stops, y.seq = r) ∧
+    (∀ y ∈ (st s (.completeRefused r)).1.stops, y.seq = r → y.completing = false) ∧
+    ∀ q ∈ x.settled, q ∈ (st s (.completeRefused r)).1.waiting
+
+/-- `noStaleEvidence`: a report whose cutoff is below the incarnation's last start, or a report of
+one generation for a lost incarnation, leaves the incarnation waiting. -/
+def NoStaleEvidence (st : State → Event → State × List Effect) : Prop :=
+  ∀ s w q i g c sc, w ∈ s.awaitingEvidence → w.incarnation = i →
+    (c < w.lastStarted ∨ (w.lost = true ∧ sc = .generation)) →
+    ∃ w' ∈ (st s (.processesEnded q i g c sc)).1.awaitingEvidence, w'.incarnation = i
+
+/-- `noWorkWhileStopping`: a step after which a stop or a hold is pending runs no call and calls
+no model, and starts a turn only as `Recovered` restarting the current one. -/
+def NoWorkWhileStopping (st : State → Event → State × List Effect) : Prop :=
+  ∀ s e, StopInvariant s → Stopping (st s e).1 →
+    (∀ id, .runTool id ∉ (st s e).2) ∧ (∀ t k, .callModel t k ∉ (st s e).2) ∧
+    ∀ t ins, .startTurn t ins ∈ (st s e).2 → e.isRecovered = true ∧ t = s.turn
+
+/-- `noCompactWhileStopping`: a step after which a stop or a hold is pending asks for no
+compaction. -/
+def NoCompactWhileStopping (st : State → Event → State × List Effect) : Prop :=
+  ∀ s e, Stopping (st s e).1 → ∀ m b, .compact m b ∉ (st s e).2
+
+/-- `inputStartsIdleSession`: a wake input of an idle session with nothing pending starts a turn
+that holds it. -/
+def InputStartsIdleSession (st : State → Event → State × List Effect) : Prop :=
+  ∀ s q, s.lost = false → s.phase = .idle → s.stops = [] → s.held = [] → s.seq < q →
+    ∃ t ins, (st s (.input q true)).2 = [.startTurn t ins] ∧ q ∈ ins
+
+/-- `continuesAfterStop`: an idle session with waiting inputs starts a turn holding them when its
+only pending stop completes with no hold left, or when its only hold is released with no stop
+left; releasing one of two distinct holds starts nothing. -/
+def ContinuesAfterStop (st : State → Event → State × List Effect) : Prop :=
+  (∀ s q r, s.lost = false → s.phase = .idle → s.waiting ≠ [] → s.stops = [r] → s.held = [] →
+    s.seq < q → ∃ t ins, (st s (.stopComplete q r.seq)).2 = [.startTurn t ins] ∧ s.waiting <:+ ins) ∧
+  (∀ s q o, s.lost = false → s.phase = .idle → s.waiting ≠ [] → s.stops = [] → s.held = [o] →
+    s.seq < q → ∃ t ins, (st s (.holdReleased q o)).2 = [.startTurn t ins] ∧ s.waiting <:+ ins) ∧
+  (∀ s q o₁ o₂, s.held = [o₁, o₂] → o₁ ≠ o₂ →
+    ∀ t ins, .startTurn t ins ∉ (st s (.holdReleased q o₁)).2)
 
 /-- The inputs held by the turn, the waiting list and pending stop settlements. -/
 def pending (s : State) : List Int64 :=
@@ -161,13 +223,13 @@ def LimitKillsRunning (st : State → Event → State × List Effect) : Prop :=
     (st s (.limitReached s.turn)).1 = s) ∧
   (∀ (s : State) (r : Bool), s.lost = false → (s.phase = .starting ∨ s.phase = .running) →
     s.cancel = .none →
-    (∃ ks, .applyCancel s.turn ks (failedCompactionCode r) ∈ (st s (.compactFailed r)).2) ∧
-    (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s (.compactFailed r)).2) ∧
-    (∀ id, .runTool id ∉ (st s (.compactFailed r)).2) ∧
-    (st s (.compactFailed r)).1.cancel ≠ .none ∧
-    (st s (.compactFailed r)).1.code = failedCompactionCode r ∧
+    (∃ ks, .applyCancel s.turn ks (failedCompactionCode r) ∈ (st s (.compactFailed r false)).2) ∧
+    (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s (.compactFailed r false)).2) ∧
+    (∀ id, .runTool id ∉ (st s (.compactFailed r false)).2) ∧
+    (st s (.compactFailed r false)).1.cancel ≠ .none ∧
+    (st s (.compactFailed r false)).1.code = failedCompactionCode r ∧
     (s.phase = .running → (∀ c ∈ s.calls, c.status = .done) →
-      ∃ ins, .endTurn (failedCompactionCode r) ins "" ∈ (st s (.compactFailed r)).2)) ∧
+      ∃ ins, .endTurn (failedCompactionCode r) ins "" ∈ (st s (.compactFailed r false)).2)) ∧
   (∀ (s : State) (q : Int64) (code : TurnCode), s.lost = false → s.seq < q → s.phase ≠ .idle →
     s.cancel ≠ .cancelled →
     (st s (.cancelApplied q s.turn code)).1.cancel = .cancelled ∧

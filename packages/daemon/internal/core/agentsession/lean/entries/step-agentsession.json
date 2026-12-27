@@ -370,6 +370,30 @@
       "refutes": "TestAxiomOutputRequiresEachTheorem"
     },
     {
+      "id": "go-complete-before-children",
+      "kind": "go",
+      "test": "TestStopWaitsForEvidenceAndHolds",
+      "refutes": "TestStopWaitsForEvidenceAndHolds"
+    },
+    {
+      "id": "go-complete-unasked",
+      "kind": "go",
+      "test": "TestStopWaitsForEvidenceAndHolds",
+      "refutes": "TestStopWaitsForEvidenceAndHolds"
+    },
+    {
+      "id": "go-start-while-held",
+      "kind": "go",
+      "test": "TestStopWaitsForEvidenceAndHolds",
+      "refutes": "TestStopWaitsForEvidenceAndHolds"
+    },
+    {
+      "id": "go-stale-report-counts",
+      "kind": "go",
+      "test": "TestStopWaitsForEvidenceAndHolds",
+      "refutes": "TestStopWaitsForEvidenceAndHolds"
+    },
+    {
       "id": "go-accept-ignores-expiry",
       "kind": "go",
       "test": "TestRulesAgreeWithLean/an_Accept_that_ignores_expiry",

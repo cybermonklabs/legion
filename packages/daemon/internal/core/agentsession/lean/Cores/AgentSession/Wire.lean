@@ -212,20 +212,30 @@ instance : Wire Event where
     | .reply q t k r c f u => tag 3 <| Wire.put q <| Wire.put t <| Wire.put k <| Wire.put r <|
         Wire.put c <| Wire.put f <| Wire.put u rest
     | .toolPlanned q c e => tag 4 <| Wire.put q <| Wire.put c <| Wire.put e rest
-    | .toolStarted q c => tag 5 <| Wire.put q <| Wire.put c rest
+    | .toolStarted q c i => tag 5 <| Wire.put q <| Wire.put c <| Wire.put i rest
     | .toolResult q c st => tag 6 <| Wire.put q <| Wire.put c <| Wire.put st rest
     | .cancelRequested q => tag 7 <| Wire.put q rest
     | .cancelApplied q t c => tag 8 <| Wire.put q <| Wire.put t <| Wire.put c rest
     | .turnEnded q t c => tag 9 <| Wire.put q <| Wire.put t <| Wire.put c rest
     | .checkpoint q c => tag 10 <| Wire.put q <| Wire.put c rest
-    | .sessionEnded q c => tag 11 <| Wire.put q <| Wire.put c rest
-    | .childEndPublished q => tag 12 <| Wire.put q rest
     | .leaseLost => tag 13 rest
     | .recovered l x m => tag 14 <| Wire.put l <| Wire.put x <| Wire.put m rest
     | .contextFull m => tag 15 <| Wire.put m rest
-    | .compactFailed r => tag 16 <| Wire.put r rest
-    | .closeRequested q => tag 17 <| Wire.put q rest
+    | .compactFailed r s => tag 16 <| Wire.put r <| Wire.put s rest
     | .limitReached t => tag 18 <| Wire.put t rest
+    | .stopRequested q o => tag 19 <| Wire.put q <| Wire.put o rest
+    | .childrenStopping q r c => tag 20 <| Wire.put q <| Wire.put r <| Wire.put c rest
+    | .childStopped q c r => tag 21 <| Wire.put q <| Wire.put c <| Wire.put r rest
+    | .stopComplete q r => tag 22 <| Wire.put q <| Wire.put r rest
+    | .holdSet q o => tag 23 <| Wire.put q <| Wire.put o rest
+    | .holdReleased q o => tag 24 <| Wire.put q <| Wire.put o rest
+    | .processesEnded q i g c sc => tag 25 <| Wire.put q <| Wire.put i <| Wire.put g <|
+        Wire.put c <| Wire.put sc rest
+    | .processesLost q i => tag 26 <| Wire.put q <| Wire.put i rest
+    | .callsFenced q i => tag 27 <| Wire.put q <| Wire.put i rest
+    | .evidenceAsked q r u => tag 28 <| Wire.put q <| Wire.put r <| Wire.put u rest
+    | .completeRefused r => tag 29 <| Wire.put r rest
+    | .retryStops => tag 30 rest
   get bs := match Wire.get (α := Int64) bs with
     | some (i, bs) =>
       if i = 0 then do
@@ -256,7 +266,8 @@ instance : Wire Event where
       else if i = 5 then do
         let (q, bs) ← Wire.get bs
         let (c, bs) ← Wire.get bs
-        pure (.toolStarted q c, bs)
+        let (n, bs) ← Wire.get bs
+        pure (.toolStarted q c n, bs)
       else if i = 6 then do
         let (q, bs) ← Wire.get bs
         let (c, bs) ← Wire.get bs
@@ -279,13 +290,6 @@ instance : Wire Event where
         let (q, bs) ← Wire.get bs
         let (c, bs) ← Wire.get bs
         pure (.checkpoint q c, bs)
-      else if i = 11 then do
-        let (q, bs) ← Wire.get bs
-        let (c, bs) ← Wire.get bs
-        pure (.sessionEnded q c, bs)
-      else if i = 12 then do
-        let (q, bs) ← Wire.get bs
-        pure (.childEndPublished q, bs)
       else if i = 13 then pure (.leaseLost, bs)
       else if i = 14 then do
         let (l, bs) ← Wire.get bs
@@ -297,13 +301,61 @@ instance : Wire Event where
         pure (.contextFull m, bs)
       else if i = 16 then do
         let (r, bs) ← Wire.get bs
-        pure (.compactFailed r, bs)
-      else if i = 17 then do
-        let (q, bs) ← Wire.get bs
-        pure (.closeRequested q, bs)
+        let (s, bs) ← Wire.get bs
+        pure (.compactFailed r s, bs)
       else if i = 18 then do
         let (t, bs) ← Wire.get bs
         pure (.limitReached t, bs)
+      else if i = 19 then do
+        let (q, bs) ← Wire.get bs
+        let (o, bs) ← Wire.get bs
+        pure (.stopRequested q o, bs)
+      else if i = 20 then do
+        let (q, bs) ← Wire.get bs
+        let (r, bs) ← Wire.get bs
+        let (c, bs) ← Wire.get bs
+        pure (.childrenStopping q r c, bs)
+      else if i = 21 then do
+        let (q, bs) ← Wire.get bs
+        let (c, bs) ← Wire.get bs
+        let (r, bs) ← Wire.get bs
+        pure (.childStopped q c r, bs)
+      else if i = 22 then do
+        let (q, bs) ← Wire.get bs
+        let (r, bs) ← Wire.get bs
+        pure (.stopComplete q r, bs)
+      else if i = 23 then do
+        let (q, bs) ← Wire.get bs
+        let (o, bs) ← Wire.get bs
+        pure (.holdSet q o, bs)
+      else if i = 24 then do
+        let (q, bs) ← Wire.get bs
+        let (o, bs) ← Wire.get bs
+        pure (.holdReleased q o, bs)
+      else if i = 25 then do
+        let (q, bs) ← Wire.get bs
+        let (n, bs) ← Wire.get bs
+        let (g, bs) ← Wire.get bs
+        let (c, bs) ← Wire.get bs
+        let (sc, bs) ← Wire.get bs
+        pure (.processesEnded q n g c sc, bs)
+      else if i = 26 then do
+        let (q, bs) ← Wire.get bs
+        let (n, bs) ← Wire.get bs
+        pure (.processesLost q n, bs)
+      else if i = 27 then do
+        let (q, bs) ← Wire.get bs
+        let (n, bs) ← Wire.get bs
+        pure (.callsFenced q n, bs)
+      else if i = 28 then do
+        let (q, bs) ← Wire.get bs
+        let (r, bs) ← Wire.get bs
+        let (u, bs) ← Wire.get bs
+        pure (.evidenceAsked q r u, bs)
+      else if i = 29 then do
+        let (r, bs) ← Wire.get bs
+        pure (.completeRefused r, bs)
+      else if i = 30 then pure (.retryStops, bs)
       else none
     | none => none
   get_put x rest := by cases x <;> simp [tag, bind, Option.bind]
@@ -320,9 +372,9 @@ instance : Wire Effect where
     | .attach c => tag 7 <| Wire.put c rest
     | .endTurn c i b => tag 8 <| Wire.put c <| Wire.put i <| Wire.put b rest
     | .compact m b => tag 9 <| Wire.put m <| Wire.put b rest
-    | .endSession c => tag 10 <| Wire.put c rest
-    | .publishChildEnd p => tag 11 <| Wire.put p rest
     | .compactSkipped r => tag 12 <| Wire.put r rest
+    | .endProcesses r i => tag 13 <| Wire.put r <| Wire.put i rest
+    | .completeStop r s => tag 14 <| Wire.put r <| Wire.put s rest
   get bs := match Wire.get (α := Int64) bs with
     | some (i, bs) =>
       if i = 0 then do
@@ -363,15 +415,17 @@ instance : Wire Effect where
         let (m, bs) ← Wire.get bs
         let (b, bs) ← Wire.get bs
         pure (.compact m b, bs)
-      else if i = 10 then do
-        let (c, bs) ← Wire.get bs
-        pure (.endSession c, bs)
-      else if i = 11 then do
-        let (p, bs) ← Wire.get bs
-        pure (.publishChildEnd p, bs)
       else if i = 12 then do
         let (r, bs) ← Wire.get bs
         pure (.compactSkipped r, bs)
+      else if i = 13 then do
+        let (r, bs) ← Wire.get bs
+        let (n, bs) ← Wire.get bs
+        pure (.endProcesses r n, bs)
+      else if i = 14 then do
+        let (r, bs) ← Wire.get bs
+        let (s, bs) ← Wire.get bs
+        pure (.completeStop r s, bs)
       else none
     | none => none
   get_put x rest := by cases x <;> simp [tag, bind, Option.bind]
@@ -447,21 +501,35 @@ instance : Mark Event where
         (Mark.mark (p + 4) r) (Mark.mark (p + 5) c) (Mark.mark (p + 6) f) (Mark.mark (p + 7) u)
     | .toolPlanned q c e =>
       .toolPlanned (Mark.mark (p + 1) q) (Mark.mark (p + 2) c) (Mark.mark (p + 3) e)
-    | .toolStarted q c => .toolStarted (Mark.mark (p + 1) q) (Mark.mark (p + 2) c)
+    | .toolStarted q c i =>
+      .toolStarted (Mark.mark (p + 1) q) (Mark.mark (p + 2) c) (Mark.mark (p + 3) i)
     | .toolResult q c st => .toolResult (Mark.mark (p + 1) q) (Mark.mark (p + 2) c) (Mark.mark (p + 3) st)
     | .cancelRequested q => .cancelRequested (Mark.mark (p + 1) q)
     | .cancelApplied q t c =>
       .cancelApplied (Mark.mark (p + 1) q) (Mark.mark (p + 2) t) (Mark.mark (p + 3) c)
     | .turnEnded q t c => .turnEnded (Mark.mark (p + 1) q) (Mark.mark (p + 2) t) (Mark.mark (p + 3) c)
     | .checkpoint q c => .checkpoint (Mark.mark (p + 1) q) (Mark.mark (p + 2) c)
-    | .sessionEnded q c => .sessionEnded (Mark.mark (p + 1) q) (Mark.mark (p + 2) c)
-    | .childEndPublished q => .childEndPublished (Mark.mark (p + 1) q)
     | .leaseLost => .leaseLost
     | .recovered l x m => .recovered (Mark.mark (p + 1) l) (Mark.mark (p + 2) x) (Mark.mark (p + 3) m)
     | .contextFull m => .contextFull (Mark.mark (p + 1) m)
-    | .compactFailed r => .compactFailed (Mark.mark (p + 1) r)
-    | .closeRequested q => .closeRequested (Mark.mark (p + 1) q)
+    | .compactFailed r s => .compactFailed (Mark.mark (p + 1) r) (Mark.mark (p + 2) s)
     | .limitReached t => .limitReached (Mark.mark (p + 1) t)
+    | .stopRequested q o => .stopRequested (Mark.mark (p + 1) q) (Mark.mark (p + 2) o)
+    | .childrenStopping q r c =>
+      .childrenStopping (Mark.mark (p + 1) q) (Mark.mark (p + 2) r) (Mark.mark (p + 3) c)
+    | .childStopped q c r =>
+      .childStopped (Mark.mark (p + 1) q) (Mark.mark (p + 2) c) (Mark.mark (p + 3) r)
+    | .stopComplete q r => .stopComplete (Mark.mark (p + 1) q) (Mark.mark (p + 2) r)
+    | .holdSet q o => .holdSet (Mark.mark (p + 1) q) (Mark.mark (p + 2) o)
+    | .holdReleased q o => .holdReleased (Mark.mark (p + 1) q) (Mark.mark (p + 2) o)
+    | .processesEnded q i g c sc => .processesEnded (Mark.mark (p + 1) q) (Mark.mark (p + 2) i)
+        (Mark.mark (p + 3) g) (Mark.mark (p + 4) c) (Mark.mark (p + 5) sc)
+    | .processesLost q i => .processesLost (Mark.mark (p + 1) q) (Mark.mark (p + 2) i)
+    | .callsFenced q i => .callsFenced (Mark.mark (p + 1) q) (Mark.mark (p + 2) i)
+    | .evidenceAsked q r u =>
+      .evidenceAsked (Mark.mark (p + 1) q) (Mark.mark (p + 2) r) (Mark.mark (p + 3) u)
+    | .completeRefused r => .completeRefused (Mark.mark (p + 1) r)
+    | .retryStops => .retryStops
 
 instance : Mark Effect where
   mark p
@@ -475,9 +543,9 @@ instance : Mark Effect where
     | .attach c => .attach (Mark.mark (p + 1) c)
     | .endTurn c i b => .endTurn (Mark.mark (p + 1) c) (Mark.mark (p + 2) i) (Mark.mark (p + 3) b)
     | .compact m b => .compact (Mark.mark (p + 1) m) (Mark.mark (p + 2) b)
-    | .endSession c => .endSession (Mark.mark (p + 1) c)
-    | .publishChildEnd a => .publishChildEnd (Mark.mark (p + 1) a)
     | .compactSkipped r => .compactSkipped (Mark.mark (p + 1) r)
+    | .endProcesses r i => .endProcesses (Mark.mark (p + 1) r) (Mark.mark (p + 2) i)
+    | .completeStop r s => .completeStop (Mark.mark (p + 1) r) (Mark.mark (p + 2) s)
 
 /-! ## Each instance's law, by name -/
 

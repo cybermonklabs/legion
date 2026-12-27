@@ -141,7 +141,7 @@ inductive Event where
   | leaseLost
   | recovered (live exited missing : List String)
   | contextFull (method : String)
-  | compactFailed (historyRefused : Bool)
+  | compactFailed (historyRefused stopping : Bool)
   | limitReached (turn : Int64)
   | stopRequested (seq : Int64) (origins : List String)
   | childrenStopping (seq request : Int64) (children : List ChildAsk)
