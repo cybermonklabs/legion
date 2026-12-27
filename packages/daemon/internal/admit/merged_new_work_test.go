@@ -778,10 +778,12 @@ func TestAMergedChildsReopenLeavesItsWorkingParentAsItStoodThroughAReload(t *tes
 
 	mnwMoves(t, pool, admission, place.move)
 	mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), record.RequesterPerson)
+	spPass(t, pool, admission)
 	stands("after its merged child reopened through requestDoor, RouteRequest and StartNextChange")
 
 	reloaded := quiet(t, 4)
 	tick(t, pool, reloaded, "after-reload")
+	spPass(t, pool, reloaded)
 	if got := issue(t, pool, mnwChild); got.Generation != 2 || got.NextChange != 2 {
 		t.Fatalf("%s after a reload = generation %d, next change %d; want its next change 2 kept: the record carries it", mnwChild,
 			got.Generation, got.NextChange)
