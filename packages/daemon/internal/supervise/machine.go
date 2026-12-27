@@ -2874,7 +2874,7 @@ type AbandonedSession struct {
 	NoHandover  bool         `json:"noHandover,omitempty"`
 }
 
-func (a AbandonedSession) Tells() bool { return a.Session != "" && !a.Told }
+func (a AbandonedSession) Tells() bool { return a.Session != "" && !a.Told && !a.NoHandover }
 
 func (a AbandonedSession) OfAnotherAgent(agent plan.AgentID) bool {
 	return otherAgent(a.Agent, agent)

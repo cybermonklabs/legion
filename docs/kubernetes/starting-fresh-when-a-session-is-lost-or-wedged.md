@@ -96,6 +96,7 @@ The controller's `forget_session` clears a session without starting anything.
 Use it when an old session must not run again and its unread messages must not reach the agent that takes its place.
 It names the claim and the exact session it expects, and it takes only a claim that runs nothing: queued or failed, with no process, no start on its way, no task held and no stop left unconfirmed.
 The daemon then records the session as left behind and marks its message handover off (`noHandover` in `claims.abandoned_session`), so the claim's next start begins a new session and no registration of the claim names the old one in `replaces`.
+The new session's first task is the task alone: it does not name the old session or point to the old handoff records, though the first task after an ordinary fresh session does both.
 A fresh session always starts the agent, and its registration takes over the old session's unread messages.
 A forget keeps the old session's transcript, the claim's session names and its launch budgets, asks the secrets broker nothing, and is not a release of names: `legion claims release-names` still does that, with its own checks.
 The daemon answers only once the change is stored.
@@ -104,5 +105,5 @@ Where the store does not say whether the write landed, it answers `FORGET_UNCONF
 The same request sent again answers the receipt once the change is stored, and not before.
 A request sent again after the claim runs a newer session answers the same receipt and leaves that session alone, until an ordinary fresh session replaces the record.
 A daemon from before this operation answers `404`, and the tool does nothing else in its place.
-An earlier release than the one that added this operation does not know the mark, and drops it the next time it writes the claim, so a rollback turns the handover on again: read the claim after a rollback and do not rely on an earlier forget.
+An earlier release than the one that added this operation does not know the mark, and drops it the next time it writes the claim, so a rollback turns the handover on again and lets the next first task name the old session: read the claim after a rollback and do not rely on an earlier forget.
 A relaunch the daemon makes of a controller whose session is older than `controller_session_max_age_hours` (72 by default, `0` off) starts a fresh session instead of resuming it, and the daemon stops no live controller for its age.

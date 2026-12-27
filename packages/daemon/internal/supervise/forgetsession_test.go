@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -27,6 +28,11 @@ func stoppedHarness(t *testing.T, h *harness) *harness {
 func (h *harness) registerNewer() {
 	h.t.Helper()
 	h.launch()
+	h.joinNewer()
+}
+
+func (h *harness) joinNewer() {
+	h.t.Helper()
 	h.connect()
 	h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: newerSession, SessionFile: newerSessionFile,
 		CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
@@ -120,6 +126,46 @@ func TestTheStartAfterAForgetSpawnsANewSessionAndKeepsTheOldOnesHandoverOff(t *t
 	c := h.store.load(h.token)
 	if c.Session != newerSession || c.Abandoned.Session != session || !c.Abandoned.NoHandover {
 		t.Fatalf("the started claim records %q, abandoned %+v; want %s, and %s with no handover", c.Session, c.Abandoned, newerSession, session)
+	}
+
+	if lost := h.specs.last(t).SessionLost; lost != "" {
+		t.Fatalf("the launch after the forget is told its session was lost (%s), which names the one left behind", lost)
+	}
+
+	h.must(RequestReady{Claim: h.token, Generation: h.generation(), Session: newerSession})
+	for _, task := range []string{"the first task", "the next task"} {
+		sent := len(h.prompts())
+		h.must(RequestDeliver{Claim: h.token, Task: task})
+		if got := h.wantPrompts(sent + 1)[sent].Message; got != task {
+			t.Fatalf("after the forget %s reads %q, want the task alone, with nothing of the session left behind", task, got)
+		}
+		h.must(StreamTurnStart{Claim: h.token})
+		h.must(StreamTurnEnd{Claim: h.token})
+	}
+	if a := h.store.load(h.token).Abandoned; a.Session != session || a.SessionFile != sessionFile || !a.NoHandover || !a.Released.IsZero() {
+		t.Fatalf("after its tasks the claim abandoned %+v; want %s kept with its file, no handover, and its names not released", a, session)
+	}
+}
+
+func TestAnInterruptionOfTheSessionAfterAForgetIsStillToldToIt(t *testing.T) {
+	t.Parallel()
+	h := stoppedHarness(t, newHarness(t))
+	if _, err := h.m.ForgetSession(h.ctx, AskedByController, session); err != nil {
+		t.Fatal(err)
+	}
+	h.registerNewer()
+	h.must(RequestReady{Claim: h.token, Generation: h.generation(), Session: newerSession})
+	sent := len(h.prompts())
+	h.must(RequestDeliver{Claim: h.token, Task: "the first task"})
+	h.must(StreamTurnStart{Claim: h.token})
+
+	h.observe(runtime.Gone)
+	h.wantState(StateLaunching)
+	h.joinNewer()
+	h.must(RequestReady{Claim: h.token, Generation: h.generation(), Session: newerSession})
+
+	if got, want := h.wantPrompts(sent + 2)[sent+1].Message, interruptedTask(h.claim().EndedWork.Cause)+"the first task"; got != want {
+		t.Fatalf("the interrupted task was sent again as %q, want %q", got, want)
 	}
 }
 

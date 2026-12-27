@@ -1056,7 +1056,7 @@ export function createLegionTool(deps: {
         "If `phaseNotRestarted` names an admission wait, a claim that failed to start keeps that state until a slot opens. " +
         "If it reports a refusal after Legion ended the old session, read the resulting claim state in `read_state`.\n" +
         "- `forget_session (claim, expected_session)`: Clear the recorded session of an agent that runs nothing, without starting it. " +
-        "The agent's next start begins a new session, and no later registration takes over the old session's unread messages. " +
+        "The agent's next start begins a new session that is not told of the old one, and no later registration takes over the old session's unread messages. " +
         "Use it only when that session must not run again and its messages must not reach the agent that replaces it. " +
         "To replace a session and start the agent at once, use `fresh_session`, which keeps the message handover.\n" +
         "  - Legion keeps the old session's transcript and names. It refuses, with `FORGET_REFUSED`, a claim that runs, starts, holds a task or records another session.\n" +
