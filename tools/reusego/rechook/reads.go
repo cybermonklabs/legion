@@ -49,6 +49,7 @@ var unheldSeen seenSet
 // A relative path is noted once for each directory that the process was in so far (Moved). An os.Root that
 // was opened before the process moved still reads from the first directory, and the logger gives its name as
 // if from the present one. A name too many costs a run, and a name too few would keep a test wrongly.
+// So where one test moves the process, the relative looks of each later test have one more name.
 //
 // Go's own test logger (internal/testlog) reports each such look that the os package makes, and only
 // code of the standard library can ask it to. So this package has no caller in it: whoever compiles it
