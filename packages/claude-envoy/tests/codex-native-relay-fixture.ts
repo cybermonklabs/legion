@@ -300,8 +300,10 @@ const managedCases = {
   admission: [
     "no-wait handoff survives Envoy restart and interruption before add",
     "lost add reply does not resubmit the same ordinary handoff",
-    "committed Dispatch accept recovers its retained body before handoff journaling",
     "definitely unsent receipt failure retries the same native ID",
+  ],
+  accept: [
+    "committed Dispatch accept recovers its retained body before handoff journaling",
     "a person's Retry of a taken message shows once, as a card",
     "an accept whose answer a kill lost, and that Dispatch then refuses, shows the message once",
   ],
