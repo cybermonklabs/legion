@@ -63,7 +63,7 @@ function bodyMemberProblem(value: Json): DispatchWriteLine["bodyIncomplete"] {
 }
 
 const isText = (value: unknown): value is string =>
-  typeof value === "string" && value.trim() !== "";
+  typeof value === "string" && /\P{White_Space}/u.test(value);
 
 const EDIT_READBACK_CUT = /(?:^|\n\n)(cut [0-9]+ characters in [0-9]+ blocks)$/;
 
