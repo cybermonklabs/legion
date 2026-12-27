@@ -32,14 +32,20 @@
 //
 // The id-draw rule: online event writers draw each event id through the insert's column default;
 // no event row takes its id any other way. RaiseIDs alone may move events_id_seq while a server
-// runs, and only upward when it stands more than 1,000 below the database's clock in milliseconds.
-// Raisers serialize on a transaction advisory lock so none writes an older clock over a newer one,
-// and the sequence itself takes no lock. The horizon needs only that the sequence never move
-// backwards: a forward jump is indistinguishable from rolled-back draws, and the 1,000 margin keeps
-// concurrent draws between the read and setval from overtaking the new value unless more than 1,000
-// ids are drawn within one statement. Nothing else may draw an event id or move the sequence. Two
-// tests check the migrations for the conditions below, and for no others; semantic review covers
-// every other route outside that default and RaiseIDs.
+// runs, and only upward when it stands more than 60,000 below the database's clock in milliseconds.
+// Raisers serialize on a transaction advisory lock so none writes an older clock over a newer one.
+// The horizon needs only that the sequence never move backwards: a forward jump is
+// indistinguishable from rolled-back draws.
+//
+// No id repeats after a restore as long as Dispatch draws at most 500 ids in any one second,
+// rolled-back draws included, and never 60,000 while one raise runs; at least three minutes lie
+// between the last start before the backup and the start after the restore; more than a second
+// lies between the last start of all and that start; every time is read on the database's clock,
+// which does not go back; and the first process that writes after the restore runs this build.
+//
+// Nothing else may draw an event id or move the sequence. Two tests check the migrations for the
+// conditions below, and for no others; semantic review covers every other route outside that
+// default and RaiseIDs.
 //
 // store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault reads the migrations the store runs,
 // each *.up.sql but a migration baseline (below). It fails when it reads none, and otherwise
@@ -173,7 +179,7 @@
 //
 // Four writers move events_id_seq on purpose, outside these checks. RaiseIDs raises events_id_seq
 // to the database's clock in milliseconds before a server or command writes events, serialized with
-// other raisers by an advisory lock and moving only upward past a 1,000 margin. The offline
+// other raisers by an advisory lock and moving only upward past a 60,000 margin. The offline
 // seed copies events with explicit ids and setvals events_id_seq past them
 // (packages/envoy/cmd/dispatch-seed/write_events.go), into an empty database it migrated, which
 // no server is expected to serve while it runs; the seed does not enforce that. The E2E reset

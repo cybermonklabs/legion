@@ -576,20 +576,6 @@ func TestASinceAboveTheHeadStartsAtTheRelaysPublishedCursor(t *testing.T) {
 	}
 }
 
-// TestTheEventFeedResumesAfterTheEventLogIsResetBeneathTheReader: the browser suite empties the event
-// log between its scenarios (e2e/reset.ts deletes its rows and restarts its ids; this test truncates
-// it with `restart identity`, which does the same), so the next row's id is 1 again. The relay
-// notices, ends every open subscription (ended, behind), and the page
-// subscribes again -- and a page only ever raises its cursor, never lowers it, so it comes back
-// naming a since above the new log's head. Without the clamp, catch-up (`id > since`) matches
-// nothing and the live loop drops every event of the new log for ever, because they all sit at or
-// below that stale since: a reader silent for good, on a socket that stays open and heartbeats, with
-// nothing logged and nothing failed.
-//
-// The assertion is the frame of an event committed after the reset, whose id is below the pre-reset
-// head this subscription resumed from. It can reach the page only through a since the subscription
-// clamped to the head it resolved; an unclamped since drops it, and the only frame this page then
-// ever sees is a heartbeat.
 func TestTheEventFeedResumesAfterTheEventLogIsResetBeneathTheReader(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)

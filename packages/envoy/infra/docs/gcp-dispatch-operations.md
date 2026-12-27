@@ -305,9 +305,8 @@ deleting the Cloud SQL instance deletes its backups. A teardown therefore takes 
 
 Stop every Dispatch process before restoring the database.
 Restore it, then start Dispatch on a build that raises event ids at start.
-Each start raises the event sequence to the database's clock in milliseconds when it stands more than a second behind, above every lost event id, so NATS and readers do not treat new events as duplicates.
-This requires fewer than 500 event ids a second drawn on average since the last start, including rolled-back transactions, and at least two seconds between that start and the start after the restore, on a database clock that does not go back.
-The first process that writes after the restore must run a build with this change.
+Each start raises the event sequence to the database's clock in milliseconds when it stands more than sixty seconds behind, above every lost event id, so NATS and readers do not treat new events as duplicates.
+No id repeats after a restore as long as Dispatch draws at most 500 ids in any one second, rolled-back draws included, and never 60,000 while one raise runs; at least three minutes lie between the last start before the backup and the start after the restore; more than a second lies between the last start of all and that start; every time is read on the database's clock, which does not go back; and the first process that writes after the restore runs this build.
 The same rule applies to repeated restores, including another restore of the same backup.
 
 ### Checking migration versions before an image update

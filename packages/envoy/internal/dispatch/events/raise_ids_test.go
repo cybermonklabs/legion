@@ -52,17 +52,32 @@ func TestRaiseIDsRaisesAnUnusedSequenceToTheDatabaseClock(t *testing.T) {
 	}
 }
 
-func TestRaiseIDsRaisesASequenceJustOutsideTheMargin(t *testing.T) {
+func TestRaiseIDsHonorsTheMarginBoundary(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	before := readClockMillis(t, database)
-	sequenceSQL(t, database, `select setval('public.events_id_seq', $1, true)`, before-1001)
-	if err := RaiseIDs(t.Context(), database.Pool); err != nil {
-		t.Fatal(err)
-	}
-	value, called := readSequence(t, database)
-	if value < before || !called {
-		t.Fatalf("sequence = %d (called %t), want at least %d and called", value, called, before)
+	sequenceSQL(t, database, `create schema raise_ids_clock;
+		create function raise_ids_clock.clock_timestamp() returns timestamptz language sql as
+		$$ select timestamptz '2027-01-15 08:00:00+00' $$`)
+	pool := storetest.Traced(t, database.Pool, nil, map[string]string{"search_path": "raise_ids_clock, pg_catalog, public"})
+	const clock = int64(1_800_000_000_000)
+	for _, row := range []struct {
+		behind int64
+		raised bool
+	}{{60_001, true}, {60_000, false}} {
+		for _, called := range []bool{false, true} {
+			before := clock - row.behind
+			sequenceSQL(t, database, `select setval('public.events_id_seq', $1, $2)`, before, called)
+			if err := RaiseIDs(t.Context(), pool); err != nil {
+				t.Fatal(err)
+			}
+			want, wantCalled := before, called
+			if row.raised {
+				want, wantCalled = clock, true
+			}
+			if value, gotCalled := readSequence(t, database); value != want || gotCalled != wantCalled {
+				t.Errorf("%d behind, called %t: sequence = %d (called %t), want %d (called %t)", row.behind, called, value, gotCalled, want, wantCalled)
+			}
+		}
 	}
 }
 
@@ -227,7 +242,7 @@ func TestTwoUnlockedRaisesCanMoveTheSequenceBack(t *testing.T) {
 			from public.events_id_seq
 		), waited as materialized (
 			select last_value, millis, pg_advisory_xact_lock(7351, 1) from snap
-		) select millis, setval('public.events_id_seq', millis, true) from waited where last_value < millis - 1000`).Scan(&millis, &set)
+		) select millis, setval('public.events_id_seq', millis, true) from waited where last_value < millis - 60000`).Scan(&millis, &set)
 		ended <- result{millis: millis, err: err}
 	}()
 	storetest.WaitForLockWaiters(t, hold, 1)

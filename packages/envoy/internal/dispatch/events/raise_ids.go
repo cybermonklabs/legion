@@ -9,6 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// A draw cannot pass the new value unless 60,000 ids are drawn within that one statement.
+const raiseIDsMargin = 60_000
+
 func lockEventIDs(ctx context.Context, tx pgx.Tx) error {
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-event-ids'))`); err != nil {
 		return fmt.Errorf("lock the event id raise: %w", err)
@@ -17,8 +20,8 @@ func lockEventIDs(ctx context.Context, tx pgx.Tx) error {
 }
 
 // RaiseIDs raises the event sequence to the database's clock in milliseconds when it stands more
-// than a second behind, before a process writes events. Raisers serialize on an advisory lock so
-// none writes an older clock over a newer one, and the sequence itself takes no lock.
+// than sixty seconds behind, before a process writes events. Raisers serialize on an advisory lock
+// so none writes an older clock over a newer one, and event writers need not wait for the raise.
 func RaiseIDs(ctx context.Context, pool *store.Pool) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -30,7 +33,7 @@ func RaiseIDs(ctx context.Context, pool *store.Pool) error {
 	}
 	if _, err := tx.Exec(ctx, `select setval('public.events_id_seq', c.millis, true)
 		from public.events_id_seq, (select (extract(epoch from clock_timestamp()) * 1000)::bigint as millis) c
-		where last_value < c.millis - 1000`); err != nil {
+		where last_value < c.millis - $1`, raiseIDsMargin); err != nil {
 		return fmt.Errorf("raise event ids to the database clock: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

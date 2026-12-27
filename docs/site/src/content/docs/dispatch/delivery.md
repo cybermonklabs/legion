@@ -141,8 +141,9 @@ Dispatch answers a delivery view with:
   frame sent.
 
 An events subscription first receives `events_start` with the decimal id it starts after and
-`replay_complete`, then `event` frames with their id and event. A page that has no cursor adopts
-`events_start.since`, so the next subscription resumes without a gap. `replay_complete` is true
+`replay_complete`, then `event` frames with their id and event. A page that has no cursor or whose
+replay is incomplete adopts `events_start.since`, even when it is lower than its old cursor, so the
+next subscription resumes without a gap. `replay_complete` is true
 when the subscription resumed from 0 or from an event the log still holds, and the replay is
 within its bounds: Dispatch replays every event after it, so the page refreshes only what those
 events change. It is false with no resume, for a resume whose event the log does not hold (a log

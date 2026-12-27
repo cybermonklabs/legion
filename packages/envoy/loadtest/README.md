@@ -403,7 +403,7 @@ value but `--heap-samples` and `--replay`, which take none.
 | `--schedule` | none | The load over the window, `<factor>x:<duration>,...` (Load schedule and recovery, below). |
 | `--recovery-ref-p99` | the last three recovery windows | Only with a `--schedule` that has a drop: the reference request p99, in ms, of the recovery criterion (Load schedule and recovery, below). |
 | `--live-resume` | `0` | `1`: each live socket reconnects as the dashboard does, subscribing with `resume: {since: <last id>}`, and its reconnects are measured (The restart scenario, below). |
-| `--live-stale` | `0` | Of the `--live` sockets, how many reconnect once at the restart with `since` the event 12,600 rows below the newest. Needs `--live-resume 1`, `--restart-at` and an event log of at least 12,600 rows (`stack.sh seed --min-events 13000`). |
+| `--live-stale` | `0` | Of the `--live` sockets, how many reconnect once at the restart with `since` the event 12,600 rows below the newest. Needs `--live-resume 1`, `--restart-at` and an event log of at least 12,601 rows (`stack.sh seed --min-events 13000`). |
 | `--restart-at` | none | A Go duration into the window, less than `--duration`: `stack.sh restart-dispatch` runs then. |
 | `--mention-frac` | `0` | The share of comment writes (`comment`, `anchored`, `reply`) that mention `--mentions` live sessions, 0 to 1. |
 | `--mentions` | `3` | The sessions each such comment mentions: 1 to 10, and fewer than `--sessions`. |
@@ -1100,7 +1100,7 @@ The seed content does not depend on the clock. Each issue's text comes from a ge
 its project and number.
 
 **The event-log extension.** A stale socket of the restart scenario resumes 12,600 events behind
-the head, so the log has to hold at least that many. The issue and comment seed writes 10,004
+the head, so the log has to hold at least 12,601 rows. The issue and comment seed writes 10,004
 events, and the reference seed one more per target version and source document. `--min-events N`
 clones `comment.created` events, as test data, until the log holds N rows: the seed's comment
 events in id order, from the first one again when more are needed, each clone a new row on its
@@ -3034,7 +3034,7 @@ events per second. They do it at their first reconnect that starts after `stack.
 restart-dispatch` has begun, and resume from their last id at every other reconnect.
 The cursor is counted in rows because each start of Dispatch raises the event ids to the database's
 clock, so a distance of ids can cover a handful of rows. `loadgen run` refuses
-`-live-stale` when the event log holds fewer than 12,600 rows; `stack.sh seed --min-events 13000`
+`-live-stale` when the event log holds fewer than 12,601 rows; `stack.sh seed --min-events 13000`
 gives it more (The seed, above).
 
 ### The refetch

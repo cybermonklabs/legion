@@ -149,8 +149,8 @@ func checkStaleBacklog(ctx context.Context, pgURL string) error {
 	if err := conn.QueryRow(ctx, `select count(*) from events`).Scan(&rows); err != nil {
 		return fmt.Errorf("-live-stale: count the event log: %w", err)
 	}
-	if rows < staleBacklog {
-		return fmt.Errorf("-live-stale: the event log holds %d rows, fewer than the %d a stale socket goes back over; extend the seed with stack.sh seed --min-events 13000", rows, staleBacklog)
+	if rows <= staleBacklog {
+		return fmt.Errorf("-live-stale: the event log holds %d rows; more than %d are needed to resume with %d rows above the cursor; extend the seed with stack.sh seed --min-events 13000", rows, staleBacklog, staleBacklog)
 	}
 	return nil
 }
