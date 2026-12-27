@@ -19,6 +19,11 @@ SIM_PARTS = {
     "sweep": 8,
 }
 
+# The most schedules one sweep part holds (the sweep's 35 over its 8 parts), so all of them start
+# at once.
+# keep
+SIM_SWEEP_PARALLEL = 5
+
 # keep
 SIM_PART_TESTS = [
     (
@@ -133,7 +138,7 @@ go_test(
             anchored([test]),
             "-sim-part-index=%d" % part,
             "-sim-part-count=%d" % count,
-        ],
+        ] + (["-test.parallel=%d" % SIM_SWEEP_PARALLEL] if kind == "sweep" else []),
         data = [":quint_replay_traces"] if kind == "quint" else None,
         env = {"LEGION_TEST_SIM_TRACES": "$(rlocationpath :quint_replay_traces)"} if kind == "quint" else {},
         services = ["postgres"],

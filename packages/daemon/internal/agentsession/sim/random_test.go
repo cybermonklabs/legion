@@ -836,7 +836,9 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	return out
 }
 
-func sweep(t *testing.T, db *database) {
+// sweep starts a part's schedules together, each on a database of its own, so a schedule need not
+// wait for the part's earlier schedules to finish.
+func sweep(t *testing.T) {
 	total := 0
 	for _, shape := range sweepShapes {
 		total += 1 + 2*shape.writes
@@ -844,26 +846,33 @@ func sweep(t *testing.T, db *database) {
 	part, stride := schedulePart(t, total)
 	offset := 0
 	for _, shape := range sweepShapes {
+		shapeOffset := offset
 		t.Run(shape.name, func(t *testing.T) {
-			if offset%stride == part {
-				if !t.Run("baseline", func(t *testing.T) {
-					if got := runPlan(t, db, shape.plan).faultWrites; got != int64(shape.writes) {
+			t.Parallel()
+			if shapeOffset%stride == part {
+				t.Run("baseline", func(t *testing.T) {
+					t.Parallel()
+					if got := runPlan(t, openDatabase(t, simLease), shape.plan).faultWrites; got != int64(shape.writes) {
 						t.Fatalf("%s: the fault holder made %d fenced writes, want %d", shape.name, got, shape.writes)
 					}
-				}) {
-					return
-				}
+				})
 			}
 			for n := 1; n <= shape.writes; n++ {
-				if (offset+2*n-1)%stride == part {
+				if (shapeOffset+2*n-1)%stride == part {
 					p := shape.plan
 					p.name, p.killBefore = fmt.Sprintf("%s-kill-before-%d", shape.name, n), n
-					t.Run(p.name, func(t *testing.T) { runPlan(t, db, p) })
+					t.Run(p.name, func(t *testing.T) {
+						t.Parallel()
+						runPlan(t, openDatabase(t, simLease), p)
+					})
 				}
-				if (offset+2*n)%stride == part {
+				if (shapeOffset+2*n)%stride == part {
 					p := shape.plan
 					p.name, p.killAfter = fmt.Sprintf("%s-kill-after-%d", shape.name, n), n
-					t.Run(p.name, func(t *testing.T) { runPlan(t, db, p) })
+					t.Run(p.name, func(t *testing.T) {
+						t.Parallel()
+						runPlan(t, openDatabase(t, simLease), p)
+					})
 				}
 			}
 		})

@@ -54,7 +54,7 @@ func testSimulationSaved(t *testing.T) {
 }
 
 func testSimulationSweep(t *testing.T) {
-	sweep(t, openDatabase(t, simLease))
+	sweep(t)
 }
 
 func testSimulationRandom(t *testing.T) {

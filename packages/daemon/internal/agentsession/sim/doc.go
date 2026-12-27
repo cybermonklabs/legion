@@ -27,7 +27,9 @@
 // the core to internal/core/agentsession/leancopy/testdata/schedules, which the Lean comparison runs.
 // Bazel runs the four groups in disjoint sim_quint_*, sim_saved_*, sim_sweep_* and
 // sim_random_* targets. Each target selects a distinct top-level test in sim_parts_test.go.
-// The Quint targets share one generated sample; every trace in that sample is replayed once.
+// The Quint targets share one generated sample; every trace in that sample is replayed once. Each
+// sim_sweep_* target starts its schedules together, each on a database of its own on the target's
+// Postgres server, so a schedule need not wait for the target's earlier schedules to finish.
 // Native Go's TestSimulation runs all four groups unless the caller selects a part.
 //
 // Each fake tool appends its token to a journal outside the harness, so a test counts real runs.
