@@ -16,6 +16,7 @@ import {
 } from "./api";
 import { seedDeliverySettings } from "./delivery-seed";
 import { blockId } from "./editor";
+import { uploadFixture } from "./file-kinds";
 import { awaitFact } from "./local-instance-support";
 import { sql } from "./psql";
 import type { ReviewSeed, SeededReadMarks } from "./review-routes";
@@ -599,6 +600,8 @@ export async function seedReviewRoutes({
   const workspace = await seedWorkspace({ boundMs, signal });
   await setLiveSessions(reviewSessions);
   const issue = workspace.issues.workflow;
+  const csv = await uploadFixture(issue, "metrics.csv");
+  if (csv.slug !== "metrics-csv") throw new Error(`seedReviewRoutes: unexpected CSV slug ${csv.slug}`);
 
   await sql(
     `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`

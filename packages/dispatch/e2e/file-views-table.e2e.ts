@@ -184,3 +184,33 @@ test("table views follow each surface and selected version", async ({ browser })
     ).toBeVisible();
   });
 });
+
+function watchTableDraw(): void {
+  const observer = new MutationObserver(() => {
+    if (document.querySelector("[data-file-view-drawn]") === null) return;
+    Reflect.set(window, "tableMarkerHadRow", document.querySelector("[data-file-table-row]") !== null);
+    observer.disconnect();
+  });
+  observer.observe(document, { attributes: true, childList: true, subtree: true });
+}
+
+// SLOW(>=2s): observes the first rendered row as the table's draw marker appears.
+test("the table draw marker appears only after a row is mounted", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Table draw marker" });
+  const file = await uploadFixture(issue.key, "metrics.csv");
+  await withAlice(browser, async (page) => {
+    const control = await page.context().newPage();
+    await control.evaluate(watchTableDraw);
+    await control.evaluate(() => {
+      const marker = document.createElement("div");
+      marker.setAttribute("data-file-view-drawn", "");
+      document.body.append(marker);
+    });
+    await expect.poll(() => control.evaluate(() => Reflect.get(window, "tableMarkerHadRow"))).toBe(false);
+    await control.close();
+    await page.addInitScript(watchTableDraw);
+    await page.goto(filePage(issue.key, file.slug));
+    await expect.poll(() => page.evaluate(() => Reflect.get(window, "tableMarkerHadRow"))).toBe(true);
+  });
+});
