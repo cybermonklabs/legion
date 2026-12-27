@@ -230,11 +230,16 @@ func (s *server) resumeDefinition(ctx context.Context, id, person string) error 
 	if s.deps.RewriteDefine == nil {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("claim a stopped Define: %w", err)
+	}
+	claiming, cancel := context.WithTimeout(s.postContext(), runHeartbeatLapse)
+	defer cancel()
 	run := definitionRun{id: id, person: person, model: s.deps.RewriteDefine.config.Model}
 	var ended bool
 	// A single update either takes the next attempt or ends a run that is
 	// out of time or attempts. An older worker cannot write past this claim.
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.deps.Store.Pool.QueryRow(claiming, `
 		update definitions d set heartbeat_at = now(), draft = null, first_text_at = null,
 			attempts = case when d.attempts < $3 and d.started_at + $4::interval > now() then d.attempts + 1 else d.attempts end,
 			failure = case when d.attempts >= $3 or d.started_at + $4::interval <= now() then $5 end,

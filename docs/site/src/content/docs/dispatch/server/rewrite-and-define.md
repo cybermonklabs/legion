@@ -56,6 +56,8 @@ A read from an older server without a state cannot finish a request that was alr
 A keyed repeat reads the same definition.
 It does not create a second row or use.
 A repeat, the stream, or the delivery sweep can claim a stopped run and start a new attempt.
+The claim does not end with the request that makes it, so an attempt that is counted is also run when the page closes or drops its stream at that moment.
+It ends with the server's own stop, or after 15 s without the database's answer.
 A worker's claim expires after 15 s without a heartbeat.
 The worker can no longer change the definition once a new worker claims it.
 Before it sends another model call, the worker checks that the person can still read the subject and that it is in the same project.
