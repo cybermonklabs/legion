@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -94,7 +95,8 @@ func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Inte
 const interestRecordWriter = "interest_record"
 
 func (r *Registry) createInterestHead(ctx context.Context, kv bus.KeyValue, sessionID string, head []byte) (uint64, error) {
-	revision, err := bus.CreateIfAbsentKeepingRead(ctx, r.subjectGuard(kv), "KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+sessionID, interestRecordWriter, func(ctx context.Context) (uint64, error) {
+	api := bus.JetStreamAPI{Requests: cmp.Or[bus.Requester](r.interestRequests, bus.ConnRequester{Conn: kv.Conn()}), Unreadable: r.subjectGuard.Unreadable}
+	revision, err := bus.CreateIfAbsentKeepingRead(ctx, api, "KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+sessionID, interestRecordWriter, func(ctx context.Context) (uint64, error) {
 		return kv.UpdateWithin(ctx, sessionID, head, 0)
 	})
 	if errors.Is(err, bus.ErrSubjectExists) || errors.Is(err, bus.ErrChangedSinceRead) {

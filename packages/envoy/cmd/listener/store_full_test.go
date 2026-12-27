@@ -262,45 +262,10 @@ func TestALegionAgentWriteAFullBucketRefusesIsAnsweredFull(t *testing.T) {
 	met := metrics.New()
 	client := setupPublishTestClient(t, bus.WithStoreFullRefusals(bus.RegisterStoreFullRefusals(met)))
 	l := newLegionListener(t, client)
-	stream := "KV_" + bus.LegionAgentBucket
-	info, err := client.JS().StreamInfo(stream)
-	if err != nil {
-		t.Fatalf("read %s: %v", stream, err)
-	}
-	config := info.Config
-	config.MaxBytes, config.Discard = int64(info.State.Bytes)+4<<10, nats.DiscardNew
-	if _, err := client.JS().UpdateStream(&config); err != nil {
-		t.Fatalf("give %s a small byte limit: %v", stream, err)
-	}
-	raw, err := client.JS().KeyValue(bus.LegionAgentBucket)
-	if err != nil {
-		t.Fatalf("open %s: %v", bus.LegionAgentBucket, err)
-	}
-	for i := 0; ; i++ {
-		if _, err := raw.Put(fmt.Sprintf("fill.%04d", i), []byte{1}); err != nil {
-			break
-		}
-		if i == 1<<10 {
-			t.Fatalf("%s took %d puts, want it full", bus.LegionAgentBucket, i)
-		}
-	}
+	stream := fillBucket(t, client, bus.LegionAgentBucket)
 	counts := func() (bucket, all int) {
 		t.Helper()
-		for _, line := range strings.Split(string(met.Text(bus.StoreFullRefusalsMetric)), "\n") {
-			series, value, found := strings.Cut(line, " ")
-			if !found || !strings.HasPrefix(series, bus.StoreFullRefusalsMetric+"{") {
-				continue
-			}
-			n, err := strconv.Atoi(value)
-			if err != nil {
-				t.Fatalf("read %s: %v", line, err)
-			}
-			all += n
-			if strings.Contains(series, fmt.Sprintf(`store=%q`, stream)) {
-				bucket += n
-			}
-		}
-		return bucket, all
+		return storeFullCounts(t, met, stream)
 	}
 	if bucket, all := counts(); bucket != 0 || all != 0 {
 		t.Fatalf("before the write %s counts %d under %s and %d in all, want none", bus.StoreFullRefusalsMetric, bucket, stream, all)
@@ -318,4 +283,77 @@ func TestALegionAgentWriteAFullBucketRefusesIsAnsweredFull(t *testing.T) {
 	if bucket, all := counts(); bucket != 1 || all != 1 {
 		t.Fatalf("after the write %s counts %d under %s and %d in all, want 1 for both", bus.StoreFullRefusalsMetric, bucket, stream, all)
 	}
+}
+
+func TestARoleClaimAFullBucketRefusesIsAnsweredFullAndNotWritten(t *testing.T) {
+	t.Parallel()
+	met := metrics.New()
+	client := setupPublishTestClient(t, bus.WithStoreFullRefusals(bus.RegisterStoreFullRefusals(met)))
+	rig := newSessionConsumerRigOn(t, client, testnats.URL(t))
+	const claimant, role = "ses_full_roles_claimant", "full-roles-claim"
+	rig.subscribe(t, consumerRegistration(claimant, "epoch-1"))
+	stream := fillBucket(t, client, bus.RoleClaimBucket)
+
+	recorder := postRoleClaim(rig.mux, claimant, role, "", false)
+
+	var answer listenerwire.APIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode the claim's answer %s: %v", recorder.Body.String(), err)
+	}
+	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" || answer.Code != listenerwire.CodeRoleClaimNotWritten {
+		t.Fatalf("the claim into the full role bucket = %d (Retry-After %q) %+v, want 503 with Retry-After: 1 and code %q",
+			recorder.Code, recorder.Header().Get("Retry-After"), answer, listenerwire.CodeRoleClaimNotWritten)
+	}
+	if !strings.HasPrefix(answer.Error, streamFullPrefix) || !strings.Contains(answer.Error, "bucket "+bus.RoleClaimBucket+" is full") {
+		t.Fatalf("the claim into the full role bucket says %q, want an error that opens with %q and names the full bucket", answer.Error, streamFullPrefix)
+	}
+	if bucket, all := storeFullCounts(t, met, stream); bucket != 1 || all != 1 {
+		t.Fatalf("after the claim %s counts %d under %s and %d in all, want 1 for both", bus.StoreFullRefusalsMetric, bucket, stream, all)
+	}
+}
+
+func fillBucket(t *testing.T, client *bus.Client, bucket string) (stream string) {
+	t.Helper()
+	stream = "KV_" + bucket
+	info, err := client.JS().StreamInfo(stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", stream, err)
+	}
+	config := info.Config
+	config.MaxBytes, config.Discard = int64(info.State.Bytes)+4<<10, nats.DiscardNew
+	if _, err := client.JS().UpdateStream(&config); err != nil {
+		t.Fatalf("give %s a small byte limit: %v", stream, err)
+	}
+	raw, err := client.JS().KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", bucket, err)
+	}
+	for i := 0; ; i++ {
+		if _, err := raw.Put(fmt.Sprintf("fill.%04d", i), []byte{1}); err != nil {
+			break
+		}
+		if i == 1<<10 {
+			t.Fatalf("%s took %d puts, want it full", bucket, i)
+		}
+	}
+	return stream
+}
+
+func storeFullCounts(t *testing.T, met *metrics.Registry, stream string) (bucket, all int) {
+	t.Helper()
+	for _, line := range strings.Split(string(met.Text(bus.StoreFullRefusalsMetric)), "\n") {
+		series, value, found := strings.Cut(line, " ")
+		if !found || !strings.HasPrefix(series, bus.StoreFullRefusalsMetric+"{") {
+			continue
+		}
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			t.Fatalf("read %s: %v", line, err)
+		}
+		all += n
+		if strings.Contains(series, fmt.Sprintf(`store=%q`, stream)) {
+			bucket += n
+		}
+	}
+	return bucket, all
 }

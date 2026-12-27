@@ -283,7 +283,7 @@ func (s spentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _,
 	revision, _, err := bus.BoundedOn(ctx, s.kv, func() (uint64, error) {
 		return s.kv.CreateWithin(ctx, key, nil)
 	})
-	err = bus.ExpectedEmptyRefusal("KV_"+s.kv.Bucket(), "$KV."+s.kv.Bucket()+"."+key, err)
+	err = s.kv.ExpectedEmptyRefusal(key, err)
 	if bus.IsCASConflict(err) {
 		return true, nil
 	}

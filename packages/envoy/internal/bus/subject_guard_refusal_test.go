@@ -31,9 +31,7 @@ func requireWriteUnknown(t *testing.T, err error) {
 	}
 }
 
-func guardedAPI(requests interface {
-	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
-}, prefix, stream string) (JetStreamAPI, *metrics.Registry) {
+func guardedAPI(requests Requester, prefix, stream string) (JetStreamAPI, *metrics.Registry) {
 	registry := metrics.New()
 	api := JetStreamAPI{Requests: requests, Prefix: prefix, Unreadable: RegisterUnreadableSubjects(registry, UnreadableSeries{Stream: stream, Writer: guardWriter})}
 	return api, registry
@@ -291,7 +289,7 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 		_, url, js := lonelyStream(t, nats.StreamConfig{Name: stream, Subjects: []string{subject}, Storage: nats.FileStorage, AllowMsgTTL: true})
 		marker := nats.NewMsg(subject)
 		marker.Header.Set(kvOperationHeader, kvDeleteMarker)
-		marker.Header.Set(nats.MsgTTLHdr, "2s")
+		marker.Header.Set(nats.MsgTTLHdr, "10s")
 		placed, err := js.PublishMsg(marker)
 		if err != nil {
 			t.Fatalf("store a delete marker with a TTL: %v", err)
@@ -428,4 +426,96 @@ func TestExpectEmptyGuardKeepingItsReadReadsAgainAfterAWrongLastSequence(t *test
 			}
 		})
 	}
+}
+
+func TestExpectEmptyGuardKeepingItsReadWritesNothingOverAMarker(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_guard_kept_marker"
+	stream := "KV_" + bucket
+	js, kv, api := lonelyBucket(t, bucket)
+	for name, remove := range map[string]func(key string) error{
+		"deleted": func(key string) error { return kv.Delete(key) },
+		"purged":  func(key string) error { return kv.Purge(key) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			subject := "$KV." + bucket + "." + name
+			put(t, kv, name)
+			if err := remove(name); err != nil {
+				t.Fatalf("remove %s: %v", name, err)
+			}
+			marker := lastSequence(t, js, stream, subject)
+			var wrote []uint64
+			write := publishAt(js, subject, "created", &wrote)
+			_, err := CreateIfAbsentKeepingRead(testwait.Context(t), api, stream, subject, guardWriter, func(ctx context.Context) (*nats.PubAck, error) {
+				return write(ctx, 0)
+			})
+			if !errors.Is(err, ErrChangedSinceRead) || errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrUnreadableSubject) || IsCASConflict(err) {
+				t.Fatalf("answered %v, want ErrChangedSinceRead alone: the key was removed after the writer read it", err)
+			}
+			if len(wrote) > 0 {
+				t.Fatalf("wrote at expected sequences %v, want no write over the marker", wrote)
+			}
+			if got := lastSequence(t, js, stream, subject); got != marker {
+				t.Fatalf("the key's last sequence is %d, want %d, its marker's", got, marker)
+			}
+		})
+	}
+}
+
+func TestExpectEmptyGuardKeepsItsAttemptDispositionWhenAReadFails(t *testing.T) {
+	t.Parallel()
+	const stream, subject = "GUARD_FAILED_READ", "guard.failed.read"
+	const (
+		absent = `{"total":0,"state":{"messages":0},"cluster":{"leader":"n1"}}`
+		listed = `{"total":1,"state":{"messages":1,"subjects":{"guard.failed.read":1}},"cluster":{"leader":"n1"}}`
+		failed = `{"error":{"code":503,"err_code":10008,"description":"guard read unavailable"}}`
+	)
+	for _, row := range []struct {
+		name    string
+		answers []string
+		refusal error
+		writes  int
+	}{
+		{name: "initial INFO", answers: []string{failed}},
+		{name: "initial GET", answers: []string{listed, failed}},
+		{
+			name: "10164 then INFO", answers: []string{absent, failed}, writes: 1,
+			refusal: &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant, Description: "wrong last sequence"},
+		},
+		{
+			name: "10071 above zero then GET", answers: []string{absent, listed, failed}, writes: 1,
+			refusal: &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 7"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requests := &scriptedRequests{answers: row.answers}
+			writes := 0
+			_, err := CreateIfAbsentKeepingRead(t.Context(), JetStreamAPI{Requests: requests}, stream, subject, guardWriter, func(context.Context) (uint64, error) {
+				writes++
+				return 0, row.refusal
+			})
+			var notApplied *GuardedWriteNotAppliedError
+			var cause *jetstream.APIError
+			if !errors.As(err, &notApplied) || !errors.As(err, &cause) || cause.Code != 503 ||
+				cause.Description != "guard read unavailable" || IsCASConflict(err) {
+				t.Errorf("failed guard answered %v, want the read's unavailable cause with a not-applied attempt and no CAS conflict", err)
+			}
+			if writes != row.writes || len(requests.sent) != len(row.answers) {
+				t.Errorf("the guard sent %d writes and %d reads, want %d and %d", writes, len(requests.sent), row.writes, len(row.answers))
+			}
+		})
+	}
+
+	t.Run("an unanswered write may still apply", func(t *testing.T) {
+		requests := &scriptedRequests{answers: []string{absent}}
+		unanswered := errors.New("the write's acknowledgement was lost")
+		_, err := CreateIfAbsentKeepingRead(t.Context(), JetStreamAPI{Requests: requests}, stream, subject, guardWriter, func(context.Context) (uint64, error) {
+			return 0, unanswered
+		})
+		var notApplied *GuardedWriteNotAppliedError
+		if !errors.Is(err, unanswered) || errors.As(err, &notApplied) {
+			t.Errorf("an unanswered write answered %v, want its original uncertainty without a not-applied disposition", err)
+		}
+	})
 }
