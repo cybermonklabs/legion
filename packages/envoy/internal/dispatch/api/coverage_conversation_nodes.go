@@ -86,24 +86,24 @@ func conversationServingCounts(ctx context.Context, q queryer, who model.Actor, 
 		owned as (`+graphstore.CurrentTupleRead(
 		`t.to_id,t.from_id`, `t.from_id,t.asserted`,
 		`t.kind='of_issue' and t.to_kind='issue' and t.to_id = any($2) and t.from_kind='check'`)+`),
-		settled as materialized (
-			select n.kind,n.id,n.visibility,n.made_by
-			from graph_nodes n
-			where n.kind='check' and n.state='settled'
-			  and n.id=any(array(select from_id from owned where asserted))
-			  and n.id=any(array(select from_id from serving where asserted))
-		),
-		check_parents as (`+refs.CurrentConversationParentsSQL("settled")+`),
-		visible_checks as (
-			select ck.id from settled ck
-			left join check_parents source on source.kind=ck.kind and source.id=ck.id
-			where `+refs.VisibleConversationSourceRow(graphstore.KindCheck, "ck", "source", "$3")+`
+		visible_checks as materialized (
+			select ck.id
+			from graph_nodes ck
+			left join lateral (`+refs.CurrentFarEndSQL(`'check'`, `ck.id`, graphstore.TuplePartOf)+`) source on true
+			where ck.kind='check' and ck.state='settled'
+			  and ck.id=any(array(select from_id from owned where asserted))
+			  and ck.id=any(array(select from_id from serving where asserted))
+			  and `+refs.VisibleConversationSourceRow(graphstore.KindCheck, "ck", "source", "$3")+`
 		),
 		plan_tasks as materialized (
 			select p.artifact_id,p.block_id,p.position,($4 and a.issue_key=$5 and `+aliasedPlanRole+`) as own_plan
 			from artifacts a
 			join document_blocks p on p.artifact_id=a.id
-			join graph_nodes n on n.kind='block' and n.id=p.node_id
+			join lateral (
+				select g.kind,g.id,g.visibility,g.made_by,g.state from graph_nodes g
+				where g.kind='block' and g.id=p.node_id
+				limit 1
+			) n on true
 			where a.issue_key = any($2) and p.type='plan_task' and n.state not in ('gone','proposed')
 				and `+refs.VisibleKindRow(refs.BlockNodeKind, "n", "$3")+`
 		),
@@ -139,7 +139,8 @@ func conversationServingCounts(ctx context.Context, q queryer, who model.Actor, 
 		select id,kind,total from (
 			select serving.to_id as id,'check' as kind,count(*) as total,null::integer as position
 			from serving
-			where serving.asserted and serving.from_id=any(array(select id from visible_checks))
+			join visible_checks ck on ck.id=serving.from_id
+			where serving.asserted
 			group by serving.to_id
 			union all
 			select to_id,'plan_task',count(*),null::integer from plan_links

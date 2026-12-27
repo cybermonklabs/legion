@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -187,27 +188,32 @@ func conversationPostParents(ctx context.Context, q store.Queryer, who model.Act
 	for i, post := range posts {
 		kinds[i], ids[i] = post.Kind, post.ID
 	}
+	// Do not plan the other post tables or their visibility predicates when
+	// all the requested parents are the same kind.
+	var sources []string
+	for _, kind := range [...]string{graphstore.KindComment, graphstore.KindMessage, graphstore.KindAsk} {
+		if !slices.Contains(kinds, kind) {
+			continue
+		}
+		table := kind + "s"
+		removed := "post.deleted_at is not null"
+		if kind == graphstore.KindAsk {
+			removed = "post.state='retracted'"
+		}
+		sources = append(sources, `select p.kind,p.id,owner.key,post.id is null or `+removed+`
+			from posts p
+			left join `+table+` post on post.id=p.uuid
+			left join issues owner on owner.key=post.issue_key
+			where p.kind='`+kind+`'
+			  and (post.issue_key is null or `+access.ProjectClause("owner.project_key", "(select arg from viewer)")+`)
+			  and `+VisibleKind(kind, "p.id", "$3"))
+	}
 	rows, err := q.Query(ctx, `with viewer as materialized (select `+viewerSQL+` as arg),
 		posts as materialized (
 			select kind,id,case when pg_input_is_valid(id,'uuid') then id::uuid end as uuid
 			from unnest($1::text[], $2::text[]) p(kind,id)
 		)
-		select p.kind, p.id, owner.key, coalesce(record.removed,true)
-		from posts p
-		left join lateral (
-			select issue_key,deleted_at is not null as removed from comments where p.kind='comment' and id=p.uuid
-			union all
-			select issue_key,deleted_at is not null from messages where p.kind='message' and id=p.uuid
-			union all
-			select issue_key,state='retracted' from asks where p.kind='ask' and id=p.uuid
-		) record on true
-		left join issues owner on owner.key=record.issue_key
-		where (record.issue_key is null or `+access.ProjectClause("owner.project_key", "(select arg from viewer)")+`)
-		  and case p.kind
-			when 'comment' then `+VisibleKind("comment", "p.id", "$3")+`
-			when 'message' then `+VisibleKind("message", "p.id", "$3")+`
-			when 'ask' then `+VisibleKind("ask", "p.id", "$3")+`
-		  end`, kinds, ids, VisibilityArg(who), argument)
+		`+strings.Join(sources, " union all "), kinds, ids, VisibilityArg(who), argument)
 	if err != nil {
 		return nil, err
 	}
