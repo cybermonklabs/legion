@@ -102,6 +102,17 @@ In a shared role container the launcher checks `--version` in an isolated
 namespace with the role credentials hidden. The serving generation keeps
 its boot token and activity report until the launcher confirms it stopped.
 The replacement waits for the daemon to record its new token before starting.
+Stopping the role cancels a pending fetch. `harness-runtime --fetch` checks
+the image minimum and executable digest but never runs the client. Before
+execution, the worker checks the reported version and logs the release and
+digest, including on cache hits. Operators manage retention in a standalone
+cache directory. The bundled image uses its installed client until a release
+is selected. Only runtime-only images provide the `harness-defaults/runtime`
+marker for a downloaded default.
+
+A fresh prepared Claude Code launch waits for the session title to be
+seeded. A resume waits for the initialization reply. The bridge signals
+completion only to its authenticated worker shim, not as a client ready event.
 
 Claude Code's initialization reply does not identify the conversation it loaded.
 Before accepting a prepared resume or saving changes to the session store, the

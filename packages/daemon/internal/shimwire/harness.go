@@ -13,6 +13,7 @@ const (
 	PreparedHarnessFD                = 3
 	RoleInitHarnessFD                = 4
 	PreparedHarnessFDVariable        = "LEGION_HARNESS_PREPARED_FD"
+	ClaudeInitialized                = "legion_claude_initialized"
 	HarnessReadyDir                  = ".harness-ready"
 	HarnessConfigFileVariable        = "LEGION_HARNESS_CONFIG_FILE"
 	ClaudeRuntimeExecutable          = "/opt/legion/bin/claude-runtime"

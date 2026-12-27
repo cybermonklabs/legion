@@ -2,10 +2,13 @@ package claudebridge
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const (
@@ -50,16 +53,36 @@ func (b *bridge) writeControl(id, subtype string) {
 		"request": map[string]string{"subtype": subtype}})
 }
 
+func (b *bridge) preparedResume() bool {
+	return b.cfg.PreparedHarness != nil && !b.cfg.Seed
+}
+
+func (b *bridge) initialized() {
+	// The bridge completed its startup exchange. This private receipt is
+	// not a ready frame from the agent and must not trigger a totals query.
+	b.emitRaw(map[string]any{"type": shimwire.ClaudeInitialized})
+}
+
+func (b *bridge) initializeExpired() {
+	if b.preparedResume() {
+		b.startupErr = fmt.Errorf("Claude Code did not initialize the resumed session within %v", initializeTimeout)
+		return
+	}
+	b.initializeBound = nil
+	b.log.Printf("no response to initialize within %v; releasing held input", initializeTimeout)
+	b.releaseStartup()
+}
+
 func (b *bridge) controlResponse(id, subtype string) {
 	switch {
 	case id == initializeID && b.initializeBound != nil && !b.claudeExited && (subtype == "success" || subtype == "error"):
 		b.log.Printf("initialize control response: %s", subtype)
-		if b.cfg.PreparedHarness != nil {
+		if b.preparedResume() {
 			if subtype != "success" {
 				b.startupErr = errors.New("Claude Code refused to initialize the resumed session")
 				return
 			}
-			b.emitRaw(map[string]any{"type": "ready"})
+			b.initialized()
 		}
 		b.initializeBound = nil
 		b.releaseStartup()

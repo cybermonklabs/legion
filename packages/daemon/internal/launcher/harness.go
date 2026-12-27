@@ -26,14 +26,17 @@ func processExecutable(proc string, pid int) string {
 
 const maxExecutableSize = 512 << 20
 
-func runtimeOMP() (*shimwire.HarnessIdentity, error) {
-	if _, err := os.Stat(filepath.Join(harnessDefaults, "runtime")); err != nil {
+func runtimeOMP(defaults string) (*shimwire.HarnessIdentity, error) {
+	if defaults == "" {
+		defaults = harnessDefaults
+	}
+	if _, err := os.Stat(filepath.Join(defaults, "runtime")); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	return imageHarness(harnessDefaults, "omp")
+	return imageHarness(defaults, "omp")
 }
 
 func imageHarness(dir, tool string) (*shimwire.HarnessIdentity, error) {
@@ -262,7 +265,7 @@ func withoutHarnessSelection(env []string) []string {
 	})
 }
 
-func (p *preparedHarness) checkStart(command shimwire.LauncherStart) error {
+func (p *preparedHarness) checkStart(command shimwire.LauncherStart, defaults string) error {
 	if p == nil || command.PreparedHarness != p.request.ID || command.Generation != p.request.Generation {
 		return errors.New("the launcher holds no matching harness preparation for this generation")
 	}
@@ -280,7 +283,7 @@ func (p *preparedHarness) checkStart(command shimwire.LauncherStart) error {
 		return err
 	}
 	if want == (shimwire.HarnessIdentity{}) && tool == "omp" && command.AgentExecutable == shimwire.DefaultOMPExecutable {
-		defaultOMP, err := runtimeOMP()
+		defaultOMP, err := runtimeOMP(defaults)
 		if err != nil {
 			return err
 		}

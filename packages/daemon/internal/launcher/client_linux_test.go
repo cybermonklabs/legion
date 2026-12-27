@@ -24,7 +24,84 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestRuntimeOnlyAdvertisesAndChecksItsOwnDefault(t *testing.T) {
+	t.Parallel()
+	staged := t.TempDir()
+	want := shimwire.HarnessIdentity{Tool: "omp", Version: "18.1.0", SHA256: strings.Repeat("c", 64)}
+	if err := os.WriteFile(filepath.Join(staged, "omp"), []byte(want.Version+" "+want.SHA256), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := runtimeOMP(staged); err != nil || h != nil {
+		t.Fatal("an installed worker advertised a download", h, err)
+	}
+	if err := os.WriteFile(filepath.Join(staged, "runtime"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	g := newSessionRig(t, Config{harnessDefaults: staged})
+	if h := g.hello.DefaultOMP; h == nil || *h != want {
+		t.Fatal("the handshake did not identify the runtime default", h)
+	}
+	p := preparedHarness{request: shimwire.LauncherPrepareHarness{ID: "default", Generation: 1, Harness: want}}
+	cmd := shimwire.LauncherStart{Generation: 1, PreparedHarness: "default", AgentExecutable: shimwire.DefaultOMPExecutable}
+	if err := p.checkStart(cmd, staged); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staged, "omp"), []byte("18.1.1 "+want.SHA256), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.checkStart(cmd, staged); err == nil {
+		t.Fatal("a changed default was accepted")
+	}
+}
+
+func TestAbsentAgentRefusesBeforeStarting(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	cmd := shimwire.LauncherStart{ID: "absent", Generation: 1, Argv: []string{"/bin/true"}, AgentExecutable: filepath.Join(t.TempDir(), "not-installed")}
+	if result := g.start(cmd); result.OK || !strings.Contains(result.Error, "resolve the agent") {
+		t.Fatalf("unresolvable agent: %+v", result)
+	}
+}
+
+func TestRunningRoleStopCancelsStalledPreparation(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "min-omp"), []byte("1.0.0"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	entered, cancelled := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-r.Context().Done()
+		close(cancelled)
+	}))
+	defer server.Close()
+	defer server.CloseClientConnections()
+	g := newSessionRig(t, Config{harnessDefaults: root})
+	if result := g.start(shimwire.LauncherStart{ID: "old", Generation: 1, Argv: []string{"/bin/sleep", "60"}, Files: map[string]string{"boot": "current"}}); !result.OK {
+		t.Fatal(result)
+	}
+	h := shimwire.HarnessIdentity{Tool: "omp", Version: "1.2.3", SHA256: strings.Repeat("a", 64)}
+	g.send(shimwire.LauncherPrepareHarness{ID: "download", Generation: 2, Harness: h, Env: append(h.Environment(), "LEGION_HARNESS_CACHE_DIR="+root, "LEGION_HARNESS_CACHE_URL="+server.URL)})
+	testwait.Receive(t, "publisher request", entered)
+	if got, err := os.ReadFile(filepath.Join(g.generationDir(1), "boot")); err != nil || string(got) != "current" {
+		t.Fatal("preparation discarded the incumbent's credentials")
+	}
+	g.send(shimwire.LauncherStop{ID: "stop", Generation: 1, GraceMs: 1000})
+	testwait.Receive(t, "stopping a running role to cancel the pending download", cancelled)
+	if reply := g.reply().(shimwire.LauncherPrepareHarnessResult); reply.OK || reply.ID != "download" {
+		t.Fatal(reply)
+	}
+	if reply := g.reply().(shimwire.LauncherStopResult); !reply.OK || reply.ID != "stop" {
+		t.Fatal(reply)
+	}
+	if _, err := os.Lstat(g.generationDir(1)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("retired credentials left behind: %v", err)
+	}
+}
 
 func TestCancelledClientFetchDoesNotWaitForAnotherPublisher(t *testing.T) {
 	t.Parallel()

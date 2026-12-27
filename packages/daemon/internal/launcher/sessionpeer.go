@@ -74,7 +74,7 @@ type sessionPeer struct {
 
 func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*sessionPeer, error) {
 	p := &sessionPeer{m: m, generation: command.Generation, launcher: os.Getpid(), proc: cmp.Or(m.cfg.peerProc, peerProc)}
-	agent, err := resolveAgentExecutable(command, env)
+	agent, err := resolveAgentExecutable(command, env, m.cfg.harnessDefaults)
 	if err != nil {
 		return nil, err
 	}
@@ -90,13 +90,13 @@ func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*
 	return p, nil
 }
 
-func resolveAgentExecutable(command shimwire.LauncherStart, env []string) (string, error) {
+func resolveAgentExecutable(command shimwire.LauncherStart, env []string, defaults string) (string, error) {
 	if shimwire.EnvValue(env, claudelaunch.SessionVariable) != "" {
 		return "", nil
 	}
 	digest := shimwire.EnvValue(env, "LEGION_HARNESS_OMP_SHA256")
 	if digest == "" && command.AgentExecutable == shimwire.DefaultOMPExecutable {
-		installed, err := runtimeOMP()
+		installed, err := runtimeOMP(defaults)
 		if err != nil {
 			return "", err
 		}

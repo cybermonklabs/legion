@@ -341,7 +341,7 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopClose()
 	writer := shimwire.NewWriter(conn)
-	defaultOMP, err := runtimeOMP()
+	defaultOMP, err := runtimeOMP(m.cfg.harnessDefaults)
 	if err != nil {
 		return false, fmt.Errorf("read the runtime image's default harness: %w", err)
 	}
@@ -405,14 +405,7 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 		switch command := next.frame.(type) {
 		case shimwire.LauncherPrepareHarness:
 			m.prepared.close()
-			preparing, cancel := context.WithCancel(ctx)
-			go func() {
-				select {
-				case <-commands.ended:
-					cancel()
-				case <-preparing.Done():
-				}
-			}()
+			preparing, cancel := commands.beginPreparation(ctx)
 			m.prepared, answer = m.prepareHarness(preparing, command, defaultOMP)
 			cancel()
 		case shimwire.LauncherDiscardHarness:
@@ -498,12 +491,30 @@ type commandQueue struct {
 	frames          []readCommand
 	ready           chan struct{}
 	starts          map[uint64][]chan struct{}
+	preparing       context.CancelFunc
 	credentialReady chan shimwire.LauncherCredentialReady
 	ended           chan struct{}
 }
 
 func newCommandQueue() *commandQueue {
 	return &commandQueue{ready: make(chan struct{}, 1), starts: map[uint64][]chan struct{}{}, ended: make(chan struct{})}
+}
+
+// Preparation and stop share one command loop. Cancel a fetch on a stop
+// even when the reader queued both frames before the loop saw either.
+func (q *commandQueue) beginPreparation(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	q.mu.Lock()
+	for _, queued := range q.frames {
+		stop, ok := queued.frame.(shimwire.LauncherStop)
+		if queued.err != nil || ok && stop.Validate() == nil {
+			cancel()
+			break
+		}
+	}
+	q.preparing = cancel
+	q.mu.Unlock()
+	return ctx, func() { q.mu.Lock(); q.preparing = nil; q.mu.Unlock(); cancel() }
 }
 
 func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame)) {
@@ -531,10 +542,16 @@ func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame
 			if command.Validate() != nil {
 				break
 			}
+			if q.preparing != nil {
+				q.preparing()
+			}
 			for _, stopped := range q.starts[command.Generation] {
 				close(stopped)
 			}
 			delete(q.starts, command.Generation)
+		}
+		if err != nil && q.preparing != nil {
+			q.preparing()
 		}
 		q.frames = append(q.frames, next)
 		q.mu.Unlock()
@@ -977,7 +994,7 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 		prepared = nil
 	}
 	if command.PreparedHarness != "" {
-		if err := prepared.checkStart(command); err != nil {
+		if err := prepared.checkStart(command, m.cfg.harnessDefaults); err != nil {
 			return refuse(err)
 		}
 	} else {
@@ -1051,8 +1068,8 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 	if err := keeper.openForStart(ctx, sessions, prepared == nil); err != nil {
 		return abandon(err)
 	}
-	confirmClaude := prepared != nil && resume.claude != "" && command.ResumeFile != ""
-	if confirmClaude {
+	preparedClaude := prepared != nil && resume.claude != ""
+	if preparedClaude && command.ResumeFile != "" {
 		if keeper == nil {
 			return abandon(errors.New("the prepared Claude Code resume has no transcript keeper"))
 		}
@@ -1092,7 +1109,13 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 	if prepared != nil {
 		process.cmd.ExtraFiles = append(process.cmd.ExtraFiles, prepared.file)
 	}
-	agent, _ := resolveAgentExecutable(command, env)
+	var agent string
+	if command.AgentExecutable != "" {
+		agent, err = resolveAgentExecutable(command, env, m.cfg.harnessDefaults)
+		if err != nil {
+			return abandon(err)
+		}
+	}
 	if m.childStarting != nil {
 		m.childStarting(mark)
 	}
@@ -1218,7 +1241,7 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 	m.mu.Unlock()
 	go keeper.run()
 	go m.wait(process.cmd, active)
-	if confirmClaude || command.AwaitCredential || recovery != nil || prepared != nil && prepared.resume != (harnessResume{}) {
+	if preparedClaude || command.AwaitCredential || recovery != nil || prepared != nil && prepared.resume != (harnessResume{}) {
 		if err := m.awaitHarness(ctx, active, mark, command.AgentExecutable != "" || resume.claude != ""); err != nil {
 			select {
 			case <-active.done:
@@ -1432,7 +1455,9 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		m.child = nil
 		m.lastExit = &exit
 	}
-	_ = rolefile.RemoveTree(active.dir)
+	if err := rolefile.RemoveTree(active.dir); err != nil {
+		m.logf("launcher: cannot clear credentials for generation %d: %v", active.generation, err)
+	}
 	close(active.done)
 	m.mu.Unlock()
 	_ = m.state()

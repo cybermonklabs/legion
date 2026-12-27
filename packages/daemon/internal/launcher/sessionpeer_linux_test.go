@@ -544,6 +544,9 @@ func recoverStoppedHarness(t *testing.T, fault string) {
 		t.Fatalf("recovery credential: %q, %v", data, err)
 	}
 	g.stop(3)
+	if _, err := os.Lstat(g.generationDir(3)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the successfully recovered generation left private files after exit: %v", err)
+	}
 	if result := g.start(start(4, got.Recovery.ID, prior)); result.OK {
 		t.Fatal("the recovery was usable twice")
 	}

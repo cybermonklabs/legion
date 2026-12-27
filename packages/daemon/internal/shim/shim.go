@@ -593,12 +593,15 @@ func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, si
 		switch f.Type {
 		case "message_end":
 			s.totals.call(f.JSON)
-		case "ready":
+		case "ready", shimwire.ClaudeInitialized:
 			if path := s.cfg.HarnessReadyPath; path != "" {
 				if err := os.Mkdir(path, 0o700); err != nil {
 					s.log.Printf("[worker-shim] cannot signal harness readiness: %v", err)
 				}
 				s.cfg.HarnessReadyPath = ""
+			}
+			if f.Type == shimwire.ClaudeInitialized {
+				return
 			}
 			if id := s.totals.askReady(); id != "" {
 				s.askHarness(id)

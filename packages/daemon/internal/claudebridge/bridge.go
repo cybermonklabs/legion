@@ -272,13 +272,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		case <-b.stopBound():
 			b.answerStop("not_taken", nil, nil)
 		case <-initialize:
-			if cfg.PreparedHarness != nil {
-				b.startupErr = fmt.Errorf("Claude Code did not initialize the resumed session within %v", initializeTimeout)
-				continue
-			}
-			b.initializeBound = nil
-			b.log.Printf("no response to initialize within %v; releasing held input", initializeTimeout)
-			b.releaseStartup()
+			b.initializeExpired()
 		case <-claudeSettled:
 		case <-b.toShim.wrote:
 			b.toShim.written()
@@ -535,7 +529,7 @@ func (b *bridge) fromClaude(line []byte) {
 	case "control_response":
 		b.controlResponse(head.Response.RequestID, head.Response.Subtype)
 	case "result":
-		if b.cfg.PreparedHarness != nil && b.initializeBound != nil && head.IsError {
+		if b.preparedResume() && b.initializeBound != nil && head.IsError {
 			b.startupErr = errors.New("Claude Code could not resume the recorded session")
 			return
 		}
@@ -697,9 +691,16 @@ func answerAll(deliveries []delivery, err error) {
 func (b *bridge) result(res resultLine) {
 	if b.seeding {
 		b.seeding = false
+		if b.cfg.PreparedHarness != nil && res.isError {
+			b.startupErr = errors.New("Claude Code could not seed the fresh session")
+			return
+		}
 		if res.isError {
 			b.log.Printf("the session's seed failed (%s: %s); the claim registers no transcript until one is written", res.subtype, strings.Join(res.errors, "; "))
 		} else {
+			if b.cfg.PreparedHarness != nil {
+				b.initialized()
+			}
 			b.log.Printf("seeded session %s as %q", b.cfg.SessionID, b.cfg.Title)
 		}
 		b.releaseStartup()

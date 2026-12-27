@@ -50,6 +50,9 @@ func RunClient(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if args[1] == "--fetch" {
+		if err := checkImageMinimum(harnessDefaults, h); err != nil {
+			return err
+		}
 		path, err := fetchClient(ctx, h, env, stderr)
 		if err != nil {
 			return err
@@ -79,6 +82,7 @@ func RunClient(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		env = append(shimwire.WithoutEnv(env, "DISABLE_AUTOUPDATER"), "DISABLE_AUTOUPDATER=1")
 	}
 	unix.CloseOnExec(int(client.Fd()))
+	fmt.Fprintf(stderr, "legion: executing %s %s, executable SHA-256 %s\n", h.Tool, h.Version, h.SHA256)
 	return unix.Exec(fmt.Sprintf("/proc/self/fd/%d", client.Fd()), append([]string{h.Tool}, args[2:]...), env)
 }
 
@@ -117,12 +121,16 @@ func (m *manager) prepareClient(ctx context.Context, h shimwire.HarnessIdentity,
 	return prepareClient(ctx, h, env, stderr, cmp.Or(m.cfg.harnessDefaults, harnessDefaults), check)
 }
 
-func prepareClient(ctx context.Context, h shimwire.HarnessIdentity, env []string, stderr io.Writer, defaults string, check func(context.Context, *os.File, shimwire.HarnessIdentity) error) (*os.File, os.FileInfo, error) {
+func checkImageMinimum(defaults string, h shimwire.HarnessIdentity) error {
 	floor, err := os.ReadFile(filepath.Join(defaults, "min-"+h.Tool))
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	if err := checkMinimum(h, strings.TrimSpace(string(floor))); err != nil {
+	return checkMinimum(h, strings.TrimSpace(string(floor)))
+}
+
+func prepareClient(ctx context.Context, h shimwire.HarnessIdentity, env []string, stderr io.Writer, defaults string, check func(context.Context, *os.File, shimwire.HarnessIdentity) error) (*os.File, os.FileInfo, error) {
+	if err := checkImageMinimum(defaults, h); err != nil {
 		return nil, nil, err
 	}
 	path, err := fetchClient(ctx, h, env, stderr)
@@ -182,8 +190,11 @@ func (m *manager) verifyIsolatedClient(ctx context.Context, file *os.File, h shi
 	if err := errors.Join(ctx.Err(), waitErr, err); err != nil {
 		return fmt.Errorf("run the isolated %s version check: %w", h.Tool, err)
 	}
-	if status := parseStatus(raw); status == nil || !status.Exited() || status.ExitStatus() != 0 || output.over() {
-		return fmt.Errorf("the isolated %s version check did not complete successfully", h.Tool)
+	if output.over() {
+		return fmt.Errorf("the isolated %s version exceeds 4096 bytes", h.Tool)
+	}
+	if status := parseStatus(raw); status == nil || !status.Exited() || status.ExitStatus() != 0 {
+		return fmt.Errorf("the isolated %s version check failed (private scratch limit: 1 MiB)", h.Tool)
 	}
 	return checkReportedVersion(h, output.buf.Bytes())
 }

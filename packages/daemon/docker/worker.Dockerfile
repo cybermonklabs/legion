@@ -1007,7 +1007,15 @@ RUN --mount=type=bind,source=.omp-pin,target=/tmp/omp-pin \
     cd /tmp/claude-verification; \
     cp /tmp/claude-lock/package*.json .; \
     PATH="/opt/node/bin:$PATH" npm ci --ignore-scripts --omit=dev --no-audit --no-fund --cache "$PWD/cache"; \
-    claude="$(/opt/node/bin/node -p 'require("./package.json").dependencies["@anthropic-ai/claude-code"]')"; \
+    claude="$(/opt/node/bin/node -e ' \
+      const version = require("./package.json").dependencies["@anthropic-ai/claude-code"]; \
+      const semver = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/; \
+      for (const v of [version,process.env.CLAUDE_MIN_VERSION]) \
+        if (!semver.test(v)) throw Error("expected an exact Claude Code version, got "+v); \
+      for (const v of process.argv.slice(1)) \
+        if (!semver.test(v.replace(/-sami\.[0-9]{8}-[0-9]{6}$/, ""))) throw Error("expected an exact Oh My Pi version, got "+v); \
+      process.stdout.write(version);' -- "${pin##*@}" "$OMP_MIN_VERSION")"; \
+    umask 022; \
     install -d -m 0755 /opt/legion/harness-defaults; \
     hash="$(sha256sum /opt/omp/bin/omp)"; \
     printf '%s %s\n' "${pin##*@}" "${hash%% *}" > /opt/legion/harness-defaults/omp; \
