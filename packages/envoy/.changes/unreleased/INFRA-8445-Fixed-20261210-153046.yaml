@@ -5,12 +5,11 @@ body: |-
   the connection-loss tests' reads from the bucket stream's leader, and every delete-marker read,
   write and delete acknowledgement and registry read these tests make, no longer end at the 10 s
   defaults. The connection-loss tests' registry no longer expires its records after a minute. The
-  connection-loss tests keep their reconnect and completion bounds, and the late-write test keeps
-  its cancelled caller and its 500 ms window. The package's NATS test fixture (`setupNATS`) takes
-  bus connect options for this. The late-write test now waits until each goroutine that wrote the
-  abandoned registration has returned before it counts that registration's writes, so a write
-  made again after its refusal by one of those goroutines, or within the following 500 ms window
-  from any goroutine, fails the test.
+  late-write test keeps its cancelled caller and its 500 ms window. The package's NATS test
+  fixture (`setupNATS`) takes bus connect options for this. The late-write test now waits until
+  each goroutine that wrote the abandoned registration has returned before it counts that
+  registration's writes, so a write made again after its refusal by one of those goroutines, or
+  within the following 500 ms window from any goroutine, fails the test.
 time: 2026-12-10T15:30:46Z
 custom:
   Issue: INFRA-8445
