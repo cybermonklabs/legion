@@ -27,6 +27,9 @@ The App configuration below uses `agent-secrets`; `provider_keys` can still read
 Every project uses the rebuilt role prompts, per-role skill rows, task agents and controller input policy.
 The loader refuses `projects.<KEY>.role_profile` as an unknown key of the project: remove it from each project before you upgrade.
 
+The boot checks the store before it applies the migrations of this release, and refuses an upgrade that would lose why work was stopped: the daemon logs one error line naming the precheck's status, its error code, each check and each finding, changes no schema and exits non-zero, so the daemon already running keeps serving.
+Read the store the same way before you stop that daemon with `legion store precheck --postgres-dsn-file <file> --project <KEY>`, which exits 0 when the upgrade is clean and 2 when it is refused.
+
 The controller keeps each person's request in an open Dispatch record on one issue of its project, which carries the label `person-request`: an issue filed for new work, or the existing issue the request is about, with a task in that issue's plan or an ask on it where the request needs one.
 It closes a record by closing an issue filed for it, or by taking the label off an existing issue.
 The controller reads these records from Dispatch itself. The plugin does not add them to model requests, including after compaction, restart or recovery from a stuck tool.

@@ -57,7 +57,8 @@ func (e *UpgradeRefusedError) CheckLines() []string {
 	return lines
 }
 
-// FindingLines names each finding's migration, condition, row count and issues, for the same line.
+// FindingLines names each finding's migration, condition, row count, issues and projects, for the
+// same line.
 func (e *UpgradeRefusedError) FindingLines() []string {
 	lines := make([]string, 0, len(e.Result.Findings))
 	for _, finding := range e.Result.Findings {
@@ -66,6 +67,9 @@ func (e *UpgradeRefusedError) FindingLines() []string {
 			" rows " + strconv.FormatInt(finding.Rows, 10)
 		if len(finding.Issues) > 0 {
 			line += " issues " + strings.Join(finding.Issues, " ")
+		}
+		if len(finding.Projects) > 0 {
+			line += " projects " + strings.Join(finding.Projects, " ")
 		}
 		lines = append(lines, line)
 	}
