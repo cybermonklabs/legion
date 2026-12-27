@@ -14,9 +14,11 @@ body: |-
   the installation whose token signs it, as the newest answer of any caller in the process names it,
   less the repair's own requests of that window whose cost the window has not shown; the rise one
   answer reports pays for one request, and a request GitHub may have charged with no such rise to
-  show it counts until GitHub answers for a window after the reset; once that leaves the 30% kept or
-  less, the pass sends nothing more for the installation. A read GitHub refuses with a rate limit,
-  403 or 429, REST or GraphQL, and its body read or not, now reaches the repair as that limit, stops
+  show it counts until GitHub answers for a window after the reset, or until the window has reset
+  and the repair has not sent for or read it in an hour, as after GitHub replaces the installation;
+  once that leaves the 30% kept or less, the pass sends nothing more for the installation. A read
+  GitHub refuses with a rate limit, 403 or 429, REST or GraphQL, and its body read or not, now
+  reaches the repair as that limit, stops
   the installation's reads for the pass and releases its claim, so its receipt stays owed; a status
   query GitHub answered with the requested status, though it spent the last of the budget, is read.
   The scan mints a repository's token, when it must, before its first read, and each planned read
