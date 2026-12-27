@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 func pressedAs(t *testing.T, handler http.Handler, method, target string, body any, caller string, pressed *string, key string) *httptest.ResponseRecorder {
@@ -164,9 +165,13 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 				Code string `json:"code"`
 			}
 			_ = json.Unmarshal(refused.Body.Bytes(), &refusal)
-			if refused.Code != http.StatusConflict || refusal.Code != contracts.DispatchLoginChanged {
-				t.Errorf("%s %s pressed by bob and sent as %s: status=%d body=%.200s, want 409 %s",
-					route.Method, route.Pattern, caller, refused.Code, refused.Body.String(), contracts.DispatchLoginChanged)
+			status, code := http.StatusConflict, contracts.DispatchLoginChanged
+			if caller == "agent-token" && route.Caller.Kind == callerBrowserSignIn {
+				status, code = http.StatusForbidden, apicode.BrowserSignInRequired.Name()
+			}
+			if refused.Code != status || refusal.Code != code {
+				t.Errorf("%s %s pressed by bob and sent as %s: status=%d body=%.200s, want %d %s",
+					route.Method, route.Pattern, caller, refused.Code, refused.Body.String(), status, code)
 			}
 		}
 	}
