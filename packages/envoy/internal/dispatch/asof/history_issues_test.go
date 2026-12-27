@@ -474,6 +474,7 @@ func issuesRules() []historyRuleRow {
 				{name: "as written", vary: nothing, want: "1|TRACK|alice|09:00:00"},
 				{name: "changed with no event", vary: func(w world) {
 					w.exec(`insert into projects (key, name, default_assignee, created_at) values ('MOVED', 'MOVED', 'carol', '2026-11-10T08:00:00Z')`)
+					w.exec(`alter table issues disable trigger issues_key_has_project_prefix`)
 					w.exec(`update issues set number = 7, project_key = 'MOVED', created_by = '{"kind":"user","id":"bob"}',
 						created_at = '2026-11-10T09:15:00Z' where key = $1`, trackedIssue)
 				}, want: "7|MOVED|bob|09:15:00"},
