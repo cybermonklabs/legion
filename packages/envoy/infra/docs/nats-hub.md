@@ -2264,12 +2264,16 @@ seconds of it.
 ### The session listener
 
 The session listener runs in a workload of its own, the Deployment `<n>-listener`, and in no host
-pod. One pod runs it, as its `machineId`, and no input changes that count.
+pod. The Deployment has one replica, which runs as its `machineId`, and no input changes that
+count. A rolling update runs a second pod beside it for a short time.
 Two copies share the one durable `listener-<machine id>`: the second stands by and
 takes the durable over within seconds of the first pod's stop (the delivery lease,
 `cmd/listener/README.md`). With a listener build without the delivery lease, whose `/healthz`
 carries no `role`, the second instead waits 135 seconds to bind the durable, then exits, and is
 restarted again and again.
+The durable allows 200 deliveries of a message (`MaxDeliver`). The listener itself makes the 20th
+delivery, or a later one, the last try once its receive term is five minutes old
+(`cmd/listener/README.md`, "The delivery lease").
 The module's README lists the five objects the listener's name carries
 ([The session listener](../README.md#the-session-listener)).
 
@@ -2359,6 +2363,10 @@ With `ENVOY_CONSUMER_NAMES=fresh` the pod also waits for an admitted selection, 
 It answers 200 to the active pod and to a standby; and 503 while its NATS is down, which takes the
 pod out of the Service. No probe restarts it then, but its own self-health monitor ends the process
 once NATS has been down for 20 checks, about 10 minutes.
+A pod that has been ready also answers 503 while its role lane has no valid subscription, while a
+watcher of a copied bucket has stopped, and while the NATS grant refuses its durable. The active pod
+answers 503 too while its subscription is not valid, or the durable is gone or not bound to it
+(`cmd/listener/README.md`, "Readiness: `/healthz`").
 Only the first reads gate: a later read of a copy, after a reconnect, keeps a pod that has been
 ready in the Service while `GET /v1/sessions` and `GET /v1/interests/` answer their own 503
 `refilling`.

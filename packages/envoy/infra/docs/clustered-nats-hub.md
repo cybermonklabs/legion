@@ -328,7 +328,7 @@ one per zone, held hard, with `minDomains` the lesser of `replicas` and 3. With
 
 ### The session listener
 
-The Deployment `<n>-listener` runs Envoy's session listener as a workload of its own, in one pod,
+The Deployment `<n>-listener` runs Envoy's session listener as a workload of its own, at one replica,
 rolled with `maxUnavailable: 0` and `maxSurge: 1`, or recreated with `pulumi.com/skipAwait: "true"`
 under `<l>.replaceUnderHold: true` (below). The listener is declared once, as `listener`
 or as `tailnet.listener`, and the hub renders the same objects either way but for the listener

@@ -80,8 +80,8 @@ It publishes to:
   (`bus.ListenerLeaseKey`): each byte other than `-`, `/`, `_`, `=`, a letter or a digit, the `%`
   of each of `<m>`'s escapes among them, is written as `/` and two upper-case hex digits, so the
   durable `listener-host%2Eexample` is `listener-host/252Eexample` there.
-  No listener of this release opens the bucket yet: the listener of dispatch://INFRA-557 and
-  dispatch://INFRA-6344 will, and the grant is shaped to its calls:
+  The listener opens the bucket for its lease alone. It writes and reads no hand-back mark and no
+  ledger key: their two entries below are for a listener that will. The calls:
   - `$JS.API.STREAM.INFO.KV_envoy_listener`: the open's lookups and its read of a found bucket,
     the copy and leader waits, the read of an age raise and the keeper's raise;
   - `$JS.API.STREAM.CREATE.KV_envoy_listener`: the create of an absent bucket;
@@ -123,8 +123,7 @@ It publishes to:
 - for the bucket `envoy_last_seen` (for every session's last-seen record), the five subjects that
   the calls of a listener that opens the bucket send, and no wider one (`natsgrant.LastSeen`),
   the same for every machine.
-  No listener of this release opens this bucket yet either; the same listener of
-  dispatch://INFRA-557 and dispatch://INFRA-6344 will:
+  No listener opens this bucket yet. The entry holds the calls of the one that will:
   - `$JS.API.STREAM.INFO.KV_envoy_last_seen`: the open's lookups and its read of a found bucket,
     the copy and leader waits, the read of an age raise and the keeper's raise;
   - `$JS.API.STREAM.CREATE.KV_envoy_last_seen`: the create of an absent bucket;

@@ -1566,6 +1566,10 @@ with `ENVOY_EDGE_PROJECTS` set, an edge listener, opens no delivery lease whatev
 always run one per machine id: a second one, a rolling update's surge pod included, can deliver a
 message twice.
 
+In production, keep one replica per machine id until the listener's image meets the conditions of
+[Replicas and graceful shutdown](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#replicas-and-graceful-shutdown).
+A rollout can still run a second pod for a short time.
+
 `GET /healthz` needs no credential, and answers within 5 seconds:
 
 | Answer | Meaning |

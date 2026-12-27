@@ -4,6 +4,7 @@ The listener takes webhooks in, serves the `/v1` API, and delivers the events of
 Any number of listener processes may run for one machine id, in Kubernetes as pods of one Deployment:
 one of them, the active pod, delivers what the machine's durable consumer `listener-<machine id>` carries;
 every other is a standby that serves everything else and takes over delivery when the active pod stops or is lost.
+A production Deployment keeps one replica per machine id until its image meets the conditions of `packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "Replicas and graceful shutdown".
 This file holds how those pods share one machine id.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
@@ -586,7 +587,12 @@ The old build can also resume its session relays when its link returns; it has n
 During that overlap a session message can arrive once more with the same id, within 30 s of the returning link.
 The session drops the repeat by its id.
 The two-build check still requires every durable message once, every session message present and first arrivals in stream order; an allowed same-id repeat can arrive after a later message.
-A relay restart that is cut between its delete and its create leaves the session without messages until its next registration, up to 90 s.
+
+A relay restart that is cut between its delete and its create leaves the session with no consumer, and so without messages, until its next registration, up to 90 s.
+That registration creates the consumer after the session's resume point, so the messages stored meanwhile arrive late.
+A session that registers without a resume point can lose them, and a message below the resume point that never reached the session is lost.
+In the first roll, an old build whose link returns can leave a session like that:
+its relays run until its self-health check finds the durable gone, up to 30 s later, and that check can end a restart between its delete and its create.
 
 An unreleased record stays in the bucket for 20 minutes.
 Its `subscribed` and `stale_binding` fields, rather than its expiration, identify a binding that a leased holder may have left.

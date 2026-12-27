@@ -1219,6 +1219,13 @@ Without a reconnect, the active holder can correct another build's policy withou
 For an unbound durable under another build's policy, the holder proves a subscription on a new deliver subject before moving the durable to it while correcting the policy.
 The [two-build rules](../cmd/listener/README.md#two-builds-of-the-listener) describe the wait for outstanding messages and the fallback when NATS still refuses that move after 10 s and the durable stays unbound.
 
+The durable's read cannot tell two subscribers on one deliver subject apart.
+With the delivery lease only its holder receives, so two listeners can receive there only where one of them has no lease: a second pod without the lease grant or a second edge pod, once a connection comes back, or an older build on a subject the holder fell back to.
+Both then handle the durable's messages, and both relay.
+A relay start that finds a message awaiting acknowledgement makes the session's consumer again at its acknowledgement floor, which ends the other relay's pull.
+So the two can take the consumer from each other, send waiting messages again and change their arrival order.
+The session drops a repeat by its identity.
+
 A change from owned to not owned also sets a loss latch beside the changed flag: a repeated `false` sets no second loss, and a later `true` does not clear it.
 The relay loop, once it has checked that the listener is not stopping, takes and clears the latch with its batch of notices.
 With the latch set it calls `stopAll` with the term-ended cause, reported as `binding_lost` in relay events. It ends the old relays before starting the relays of the latest gain.
