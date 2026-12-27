@@ -55,6 +55,7 @@ func TestRequestStatementsSearchIssuesByIndexUnderRLS(t *testing.T) {
 		{"the probe of a related term", relatedProbeSQL, []any{"SRCH", words, "SRCH-1", (*string)(nil)}},
 		{"the related-item check's keyword search", relatedKeywordQuery, related},
 		{"the workflow changes of a day", workflowChangesStatement, []any{day, day.AddDate(0, 0, 1), access.VisibilityArgument(viewer)}},
+		{"the project of a workflow record", `select ` + workflowRecordProjectSQL + ` from events e left join issues i on i.key = e.issue_key where e.id = $1`, []any{int64(1)}},
 		{"the root of an ask's issue", `select ` + historyRoot("coalesce(a.issue_key, ar.issue_key)") + ` from asks a left join artifacts ar on ar.id = a.artifact_id`, nil},
 		{"an issue at a past time", `select ` + asof.IssueAtCut("(entry.kept->>'issue_key')", "now()") + ` from (select $1::jsonb as kept offset 0) entry`, []any{`{"issue_key":"SRCH-1"}`}},
 	} {

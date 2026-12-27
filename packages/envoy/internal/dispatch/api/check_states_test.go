@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +36,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -42,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -92,11 +95,22 @@ func (g *gitHubTrap) logged() []string {
 	return slices.Clone(g.requests)
 }
 
+type settlerServerOptions struct {
+	ciRecords         delivery.CIRecords
+	currentHeadExpiry bool
+}
+
 func newSettlerServer(t *testing.T, database *store.Store) (*server, *gitHubTrap) {
+	t.Helper()
+	return newSettlerServerWith(t, database, settlerServerOptions{})
+}
+
+func newSettlerServerWith(t *testing.T, database *store.Store, options settlerServerOptions) (*server, *gitHubTrap) {
 	t.Helper()
 	trap, base := newGitHubTrap(t)
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: database, app: &auth.AppConfig{ClientID: "Iv1.check-states", PEM: fixtureAppPEM(t)}, githubAPIBase: base,
+		stagedCI: options.ciRecords != nil, ciRecords: options.ciRecords, checkStatesCurrentHeadExpiry: options.currentHeadExpiry,
 	})
 	return served, trap
 }
@@ -113,6 +127,7 @@ type checkStatesRig struct {
 	served       *server
 	github       *gitHubTrap
 	ci           *ciRecordRig
+	listener     *listenerCIRig
 	issue        string
 	verification string
 	callers      *store.LeaseCallers
@@ -121,18 +136,28 @@ type checkStatesRig struct {
 
 type checkStatesRigOptions struct {
 	deferBlockIndexBlocks int
+	currentHeadExpiry     bool
+	ciVerify              bool
+	noSummaryLoop         bool
 }
 
 func newCheckStatesRig(t *testing.T, verification string) *checkStatesRig {
 	t.Helper()
-	return newCheckStatesRigWith(t, verification, checkStatesRigOptions{})
+	return newCheckStatesRigOf(t, verification, checkStatesRigOptions{}, settlerServerOptions{}, nil)
 }
 
 func newCheckStatesRigWith(t *testing.T, verification string, options checkStatesRigOptions) *checkStatesRig {
 	t.Helper()
+	listener := newListenerCIRigOf(t, options.ciVerify)
+	listener.reader = listener.open(listener.conn)
+	return newCheckStatesRigOf(t, verification, options, settlerServerOptions{ciRecords: listener.reader, currentHeadExpiry: options.currentHeadExpiry}, listener)
+}
+
+func newCheckStatesRigOf(t *testing.T, verification string, options checkStatesRigOptions, settler settlerServerOptions, listener *listenerCIRig) *checkStatesRig {
+	t.Helper()
 	ci := newCIRecordRig(t)
 	handler, database, _ := newTestServer(t, testServerOptions{ciRecord: ci, deferBlockIndexBlocks: options.deferBlockIndexBlocks})
-	served, trap := newSettlerServer(t, database)
+	served, trap := newSettlerServerWith(t, database, settler)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": ciJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", ciJobProject, response.Code, response.Body.String())
@@ -142,7 +167,7 @@ func newCheckStatesRigWith(t *testing.T, verification string, options checkState
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
 	}
-	r := &checkStatesRig{handler: handler, database: database, served: served, github: trap, ci: ci, callers: callers}
+	r := &checkStatesRig{handler: handler, database: database, served: served, github: trap, ci: ci, listener: listener, callers: callers}
 	r.issue = r.fileIssue(t, "A change in several pull requests")
 	if verification != "" {
 		r.verification = r.upload(t, r.issue, verification)
@@ -170,7 +195,11 @@ func (r *checkStatesRig) settlerOf(t *testing.T, deps Deps, caller string, hooks
 func (r *checkStatesRig) countedSettler(t *testing.T, caller string) (*checkStatesSettler, *statementCounter) {
 	t.Helper()
 	counter := &statementCounter{}
-	served, _ := newSettlerServer(t, storetest.TracedStore(t, r.database, counter))
+	var options settlerServerOptions
+	if r.listener != nil {
+		options.ciRecords = r.listener.reader
+	}
+	served, _ := newSettlerServerWith(t, storetest.TracedStore(t, r.database, counter), options)
 	return r.settlerOf(t, served.deps, caller, checkStatesHooks{}), counter
 }
 
@@ -619,4 +648,13 @@ func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 	})
 	testcleanup.Add(t, stop)
 	return stop
+}
+
+func (r *listenerCIRig) revision(owner, repo string, number int, sha string) uint64 {
+	r.t.Helper()
+	entry, err := r.bucket().Get(testnats.Context(r.t), cistore.Key(owner, repo, strconv.Itoa(number), sha))
+	if err != nil {
+		r.t.Fatalf("read the record of %s/%s#%d at %.7s: %v", owner, repo, number, sha, err)
+	}
+	return entry.Revision()
 }
