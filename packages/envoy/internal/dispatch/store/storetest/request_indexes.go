@@ -194,6 +194,7 @@ var indexExceptions = []indexException{
 	{table: "project_privacy_preparations", function: "dispatch_search_coverage", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "project_privacy_preparations", function: "dispatch_every_search_item_readable", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "projects", function: "dispatch_search_items", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "dispatch_search_builtin_candidates", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_items_terms", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_comment_search_keys", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_term_counts", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},

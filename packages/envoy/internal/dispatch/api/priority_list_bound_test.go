@@ -101,9 +101,13 @@ func (request priorityListRequest) listed(t *testing.T, target string, answer *h
 
 const priorityListProbeBlocks = 3
 
+// viewerProjectsReads is how often one policy's dispatch_viewer_projects() reads projects: for whether one is private,
+// and for their keys.
 const viewerProjectsReads = 2
 
-var viewerProjectsPlan = regexp.MustCompile(`project_key = ANY \(\((InitPlan \d+)\)\.col1\)`)
+var viewerProjectsPlan = regexp.MustCompile(`(?:= ANY \(|<@ )\((InitPlan \d+)\)\.col1`)
+
+var initPlanName = regexp.MustCompile(`InitPlan \d+`)
 
 type relationShape struct {
 	full   int
@@ -121,7 +125,7 @@ var priorityListShapes = map[bool]map[string]relationShape{
 		"priority_tuples":               {full: 1},
 		"issue_links":                   {full: 1},
 		"priority_nodes":                {full: 2},
-		"projects":                      {full: 1 + viewerProjectsReads},
+		"projects":                      {full: 1},
 		"delivery_rank_issue_revisions": {probes: 1},
 	},
 	true: {
@@ -132,7 +136,7 @@ var priorityListShapes = map[bool]map[string]relationShape{
 		"priority_tuples":               {full: 1},
 		"issue_links":                   {full: 1},
 		"priority_nodes":                {full: 3, probes: 1},
-		"projects":                      {full: viewerProjectsReads, probes: 1},
+		"projects":                      {probes: 1},
 		"delivery_rank_issue_revisions": {probes: 1},
 	},
 }
@@ -159,7 +163,7 @@ func (request priorityListRequest) rows() int {
 
 func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, shape map[string]relationShape, rows int) []string {
 	t.Helper()
-	touched, scanned := c.tableBlocks(t, reading)
+	touched, scanned, viewerLists := c.tableBlocks(t, reading)
 	named := map[string]bool{}
 	for table := range touched {
 		named[table] = true
@@ -178,6 +182,9 @@ func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, sh
 	for _, table := range tables {
 		row := shape[table]
 		bound := int64(row.full)*pages[table] + int64((row.ranges+row.probes)*priorityListProbeBlocks*rows)
+		if table == "projects" {
+			bound += int64(viewerLists*viewerProjectsReads) * pages[table]
+		}
 		widest := int64(0)
 		for _, index := range row.walks {
 			widest = max(widest, pages[index])
@@ -194,7 +201,10 @@ func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, sh
 	return over
 }
 
-func (c listCorpus) tableBlocks(t *testing.T, reading forcedPlanReading) (map[string]float64, float64) {
+// tableBlocks answers the blocks a plan reads of each table, their sum, and how many policies list the viewer's
+// projects. PostgreSQL shows what a function reads on the node that calls it, which names no table. It shows an
+// InitPlan below the node that owns it, and counts the InitPlan's blocks in the node that first asks for its value too.
+func (c listCorpus) tableBlocks(t *testing.T, reading forcedPlanReading) (map[string]float64, float64, int) {
 	t.Helper()
 	touched, scanned := map[string]float64{}, 0.0
 	indexes := []string{}
@@ -204,15 +214,19 @@ func (c listCorpus) tableBlocks(t *testing.T, reading forcedPlanReading) (map[st
 		}
 	}
 	tableOf := c.indexTables(t, indexes)
-	viewerProjects := map[string]bool{}
+	viewerProjects, initPlans := map[string]bool{}, map[string]float64{}
+	conditions := func(node analyzedNode) string { return node.Filter + " " + node.IndexCond + " " + node.OneTimeFilter }
 	for _, node := range reading.top.everyNode() {
-		for _, named := range viewerProjectsPlan.FindAllStringSubmatch(node.Filter+node.IndexCond, -1) {
+		for _, named := range viewerProjectsPlan.FindAllStringSubmatch(conditions(node), -1) {
 			viewerProjects[named[1]] = true
+		}
+		if name := initPlanName.FindString(node.SubplanName); name != "" {
+			initPlans[name] = node.SharedHitBlocks + node.SharedReadBlocks
 		}
 	}
 	for _, node := range reading.top.everyNode() {
 		table := node.RelationName
-		if viewerProjects[node.SubplanName] {
+		if node.NodeType == "Result" && viewerProjects[node.SubplanName] || strings.Contains(node.OneTimeFilter, "dispatch_projects_cover_all(") {
 			table = "projects"
 		}
 		if table == "" && node.IndexName != "" {
@@ -221,14 +235,17 @@ func (c listCorpus) tableBlocks(t *testing.T, reading forcedPlanReading) (map[st
 		if table == "" {
 			continue
 		}
-		own := node.SharedHitBlocks + node.SharedReadBlocks
-		for _, child := range node.Plans {
-			own -= child.SharedHitBlocks + child.SharedReadBlocks
+		own := ownBuffers(node)
+		for _, name := range initPlanName.FindAllString(conditions(node), -1) {
+			if !slices.ContainsFunc(node.Plans, func(child analyzedNode) bool { return child.SubplanName == name }) {
+				own -= initPlans[name]
+				delete(initPlans, name)
+			}
 		}
 		touched[table] += own
 		scanned += own
 	}
-	return touched, scanned
+	return touched, scanned, len(viewerProjects)
 }
 
 func (c listCorpus) pagesOf(t *testing.T, names []string) map[string]int64 {
@@ -362,7 +379,7 @@ func TestAPriorityListAnswersWhileAWriterHoldsItsTables(t *testing.T) {
 
 func (c listCorpus) planTables(t *testing.T, reading forcedPlanReading) []string {
 	t.Helper()
-	touched, _ := c.tableBlocks(t, reading)
+	touched, _, _ := c.tableBlocks(t, reading)
 	return slices.Sorted(maps.Keys(touched))
 }
 

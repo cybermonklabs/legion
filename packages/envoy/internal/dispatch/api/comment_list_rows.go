@@ -257,6 +257,15 @@ func (s *server) buildCommentList(ctx context.Context, who model.Actor, owner ow
 	return newCommentList(basis.commentListStamp, basis.createdAt, rows, nil), nil
 }
 
+// commentListMoved is the error of a list whose reader sees other projects in the update's snapshot than when its basis
+// was read. The key, the entity tag and the kept rows belong to the sight before, so the read starts again under ctx,
+// which carries the snapshot's viewer.
+type commentListMoved struct{ ctx context.Context }
+
+func (commentListMoved) Error() string {
+	return "the projects that the reader sees changed while the comment list was read"
+}
+
 func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *commentList, owner owner, filter string, trees bool, basis commentListBasis) (*commentList, error) {
 	_, value, err := commentOwnerColumn(owner)
 	if err != nil {
@@ -271,13 +280,11 @@ func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	snapshot, _, err := snapshotViewerOf(ctx, tx)
-	if err != nil {
+	if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
 		return nil, err
 	}
-	if listAnswerSight(snapshot) != basis.sight {
-		_ = tx.Rollback(ctx)
-		return s.buildCommentList(ctx, who, owner, filter, trees, basis)
+	if listAnswerSight(ctx) != basis.sight {
+		return nil, commentListMoved{ctx: ctx}
 	}
 	var now commentListStamp
 	var marked commentListMarkColumns

@@ -35,8 +35,9 @@ func TestFallbackKeyReadsItsFallbackOnlyWhereThePrimaryIsNull(t *testing.T) {
 			form = CastableUUID("k.fallback_id")
 		}
 		var got string
-		err := database.Pool.QueryRow(t.Context(), "select coalesce("+FallbackKey("k.primary_id", form)+"::text, '') from (values ($1::uuid, $2::text)) k(primary_id, fallback_id)",
-			row.primary, row.fallback).Scan(&got)
+		// The fence makes the row like a stored one. PostgreSQL would cast a bound value while it plans, before any check of it.
+		err := database.Pool.QueryRow(t.Context(), "select coalesce("+FallbackKey("k.primary_id", form)+`::text, '')
+			from (select * from (values ($1::uuid, $2::text)) bound(primary_id, fallback_id) offset 0) k`, row.primary, row.fallback).Scan(&got)
 		if row.fails {
 			if !ReadSQLState(err).Is(pgerrcode.InvalidTextRepresentation) {
 				t.Errorf("%s gives %q (%v), want the refusal of a malformed id", row.name, got, err)

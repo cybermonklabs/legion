@@ -82,7 +82,9 @@ The three share one module, which pins their dependency versions, and one image;
   Migration registration selects installed contracts for fills and child propagation; it does not establish catalog completeness or permit a project to become private.
   A key-fill transaction has half PostgreSQL's deadlock timeout for its locks, writes and commit.
   Crowded blocks are split into committed row-offset parts, with durable counts and a block cursor that advances only after the block finishes; a restart repeats its unfinished block.
-  A row that cannot fit alone returns an error rather than dropping the transaction bound or skipping propagation.
+  A row that cannot fit alone returns an error rather than dropping the transaction bound; the fill then goes on with each table that takes no keys from that row's table.
+  So a row that the fill writes must not carry many others: it passes over a table whose own fill has not begun, and in its own table the fill carries the keys on itself, in bounded pages.
+  `TestNoRowOfTheKeyFillCarriesManyOthers` holds every other link of the class list to one row.
   Before its first block, the fill of a table commits a mark, `key_fills.started_at`, and then waits until every transaction that could have missed the mark has ended.
   So a trigger that reads no mark may leave the rows of that table to its fill, and every later start of the fill waits again.
   A row takes its keys from a parent that stands already, and a later change of the parent's keys reaches the row.
@@ -228,6 +230,8 @@ The three share one module, which pins their dependency versions, and one image;
   A policy admits the projects that `dispatch_viewer_projects()` names: the installed list, and for an open viewer every project while none is private or being made private in the statement's snapshot, which is also when the server skips its own hidden-row checks.
   `dispatch_privacy_active()` alone answers whether a project is private or being made private, and it runs as its owner, because the policy on `projects` hides a private project from exactly the caller who may not see it.
   A repeatable-read handler refreshes authoritative grants in that same snapshot and replaces all five transaction-local viewer settings before protected reads.
+  The handler shows names by the viewer of that snapshot too, never by the gate's, and an answer's last redaction takes the viewer of the last snapshot that the request opened.
+  So a project that the caller loses after the gate gives no name, and a change in one that they gain is not passed over by a cursor.
   Inbox response projection uses authorization facts returned by the page's own database statement, including historical reads, rather than the request's earlier grants.
   A post-commit write receipt resolves its captured event IDs in a fresh current-reader snapshot, so newly granted projects are visible and revoked events stay withheld.
   Ordinary reads and repeatable-read snapshots use raw viewer projects; an admitted project-listed write retains its listed-project hold only inside its read-committed write transaction.
@@ -240,7 +244,9 @@ The three share one module, which pins their dependency versions, and one image;
   A table whose policy admits `dispatch_app` to no row gives that role no `SELECT`, `INSERT`, `UPDATE` or `DELETE` either, so a request that names it fails instead of reading nothing, and the right is never granted back.
   PostgreSQL applies a partitioned table's policy only to a statement that names that table, so each partition carries the same policy and revoke from the transaction that makes it.
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
-  Row protection relies on a project's key never changing and a project never being deleted, because a credential naming a nonexistent project places an otherwise unplaced row outside any project; any future project rename or deletion must settle writes carrying the old project name.
+
+- Row protection relies on a project's key never changing and a project never being deleted, because a credential naming a nonexistent project places an otherwise unplaced row outside any project; any future project rename or deletion must settle writes carrying the old project name.
+  An agent's conversation counts a project's name only while the project exists, so a deletion would also open what the deleted project had closed.
 
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   Historical candidate bounds apply the item's owner rule before limiting rows; a stored keyword version's project label does not establish ownership of a conversation file.

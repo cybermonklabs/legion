@@ -90,7 +90,9 @@ func (h *deliveryHub) renewReaderLocked(g *hubGeneration, sub *deliverySub, view
 	sub.caller, sub.readerEpoch = reader, epoch
 	if spec.key == view.spec.key {
 		view.spec.reader, view.spec.readerEpoch = &reader, epoch
-		if view.body != nil && !view.dirty {
+		// Who sees every row may have the last read as it is. For another reader, what marked the view since can have
+		// hidden a part of it.
+		if view.body != nil && (!view.dirty || viewerSeesEveryRow(viewer)) {
 			h.answerLocked(g, sub)
 		}
 		return

@@ -2938,6 +2938,7 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 		       '{"kind":"user","id":"person-0"}'::jsonb, lpad(u.number::text, 8, '0')
 		from unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::text[], $6::text[], $7::smallint[])
 		     as u(key, project, number, status, parent, route, priority)
+		where u.key = any($8::text[])
 	`, keys, projects, numbers, statuses, parents, routes, priorities); err != nil {
 		t.Fatalf("write the fixture's issues: %v", err)
 	}
@@ -2965,7 +2966,8 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 	return f
 }
 
-// writeChangedAfterIssues runs insert, which writes the issues keys names, with the two triggers of
+// writeChangedAfterIssues runs insert once for every 500 keys, which are its last argument, so that no
+// statement comes near the 30 s that a statement of the server may take. It writes the issues with the two triggers of
 // issues off that fill issue_resolved and priority_members an issue at a time, half of the insert's
 // time, and fills both tables through the functions those triggers call, as issuelistseed's Scale
 // does. The other triggers of issues run as they do for any insert.
@@ -2983,7 +2985,9 @@ func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []
 		}
 	}
 	exec(`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert`)
-	exec(insert, arguments...)
+	for batch := range slices.Chunk(keys, 500) {
+		exec(insert, append(slices.Clone(arguments), batch)...)
+	}
 	exec(`set constraints all immediate`)
 	exec(`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert`)
 	for batch := range slices.Chunk(keys, 500) {

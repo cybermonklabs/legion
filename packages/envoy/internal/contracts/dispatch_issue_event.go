@@ -439,6 +439,14 @@ func dispatchArtifactActorHidden(raw json.RawMessage, source string, sees func(s
 	if len(raw) == 0 {
 		return false, nil
 	}
+	actor, err := decodeDispatchActor(raw)
+	if err != nil {
+		return false, err
+	}
+	return actor.HiddenFrom(source, sees), nil
+}
+
+func decodeDispatchActor(raw json.RawMessage) (DispatchWorkflowActor, error) {
 	var fields struct {
 		Kind    string `json:"kind"`
 		ID      string `json:"id"`
@@ -448,10 +456,9 @@ func dispatchArtifactActorHidden(raw json.RawMessage, source string, sees func(s
 		} `json:"act"`
 	}
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		return false, err
+		return DispatchWorkflowActor{}, err
 	}
-	actor := DispatchWorkflowActor{Kind: fields.Kind, ID: fields.ID, Project: fields.Project, ActingSession: fields.Act.Session}
-	return actor.HiddenFrom(source, sees), nil
+	return DispatchWorkflowActor{Kind: fields.Kind, ID: fields.ID, Project: fields.Project, ActingSession: fields.Act.Session}, nil
 }
 
 func hiddenDispatchIssueKey(value json.RawMessage, sees func(project string) bool) bool {

@@ -506,7 +506,7 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (askThreadParts
 		parts.followers = append(parts.followers, follower)
 	}
 	if row.Reach.Held() {
-		_, reach, err := scanAskReach(row.Reach)
+		_, reach, err := scanAskReach(ctx, row.Reach)
 		if err != nil {
 			return askThreadParts{}, err
 		}

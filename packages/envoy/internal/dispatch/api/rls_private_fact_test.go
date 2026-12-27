@@ -12,8 +12,8 @@ import (
 
 // TestTheInboxAndItsCountsNameNoHiddenRequester: both reads ask inside their own statement whether a project is
 // private, and the policy on projects hides the private one from the caller who may not see it. The control asks with
-// that caller's rights: the policies still hold back the hidden question, but the requester of a readable approval is
-// named.
+// that caller's rights: the statement then names the requester of a readable approval, and the answers still do not,
+// since each route holds the sessions that it names to the caller once more.
 func TestTheInboxAndItsCountsNameNoHiddenRequester(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -68,11 +68,26 @@ func TestTheInboxAndItsCountsNameNoHiddenRequester(t *testing.T) {
 			t.Errorf("%s: the Inbox of %s misses the readable approval, or its showing the hidden question is not %t: %s", when, person, questionShown, body)
 		}
 	}
+	named := func() bool {
+		t.Helper()
+		request := withPerson(brokerRequest(t, http.MethodGet, "/api/v1/me/asks/by-session", nil, "", ""), outsider)
+		rows, err := rig.served.readInboxCountRows(request.WithContext(rig.asCaller(t, model.BrowserActor(outsider))), inboxCountRowsOfSessions, "", outsider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(rows, func(row inboxCountRow) bool { return row.Author.ID == requester })
+	}
 	both := []string{hidden, readable}
 	slices.Sort(both)
 	require("asked as the owner", outsider, nil, false)
 	require("asked as the owner", brokerTestPerson, both, true)
+	if named() {
+		t.Error("asked as the owner, the counts' statement names the hidden requester")
+	}
 
 	seedExec(t, rig.database, "ask what is private with the caller's rights", `alter function public.dispatch_privacy_active() security invoker`)
-	require("asked with the caller's rights", outsider, []string{readable}, false)
+	if !named() {
+		t.Error("asked with the caller's rights, the counts' statement names no requester, so nothing here shows what the owner's rights are for")
+	}
+	require("asked with the caller's rights", outsider, nil, false)
 }

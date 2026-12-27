@@ -417,6 +417,11 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		seedHiddenReads(t, tour, f)
 		seenChild = createdIssue(t, "file SEEN's child of HIDDEN's issue", f.rig.asPerson(t, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": sightSeen, "title": "Cross-project child", "parent": f.hidden.issue, "force": true})).Key
+		requireTaken(t, "give HIDDEN's issue the priority that its child inherits",
+			f.rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+f.hidden.issue, map[string]any{"priority": 1}), http.StatusOK)
+		seedLaunchPad(t, f.rig.database, sightSeen, 904)
+		requireTaken(t, "show the child in SEEN's architecture",
+			patchComponents(t, f.rig.handler, seenChild, map[string]any{"mode": "explicit", "ids": []string{"pad"}}), http.StatusOK)
 		reportIssue = createdIssue(t, "file HIDDEN's issue for the report walk", f.rig.asPerson(t, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": sightHidden, "title": "Private report for the sight walk", "force": true})).Key
 	})

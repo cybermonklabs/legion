@@ -736,6 +736,61 @@ func TestAKeyedFollowerWriteRefusesAHiddenAndAnUnknownSessionAlike(t *testing.T)
 	}
 }
 
+// TestAKeyedFollowRepeatFollowsWhatItsCallerSeesNow: the kept answer of a follow names the followed session. So once that
+// session is hidden from the writer, the repeat answers as a new follow of it does, and writes nothing.
+func TestAKeyedFollowRepeatFollowsWhatItsCallerSeesNow(t *testing.T) {
+	t.Parallel()
+	for _, writer := range followerReaders {
+		t.Run(writer.login, func(t *testing.T) {
+			t.Parallel()
+			rig := newFollowerRig(t, writer)
+			issue := rig.issue(t, brokerTestProject, "Follows repeated under their keys", nil)
+			ask := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Ship?"}))
+			root := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A thread."}))
+			follow := func(session, key string) *httptest.ResponseRecorder {
+				return keyedRequest(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/followers/"+session, nil, writer.login, key+session)
+			}
+			requireKept := func(when, session string, first map[string]any) {
+				t.Helper()
+				repeat := follow(session, "first-")
+				requireTaken(t, when+", repeat the follow of "+session, repeat, http.StatusOK)
+				if got := followOf(t, repeat); !replayed(repeat) || !reflect.DeepEqual(got, first) {
+					t.Errorf("%s, the repeat answers %v, replayed=%t, want the kept %v", when, got, replayed(repeat), first)
+				}
+			}
+			seedMember(t, rig.database, rig.deps, writer.login, writer.kind, privateTestProject)
+			first := map[string]map[string]any{}
+			for _, session := range []string{hiddenFollower, shownFollower} {
+				response := follow(session, "first-")
+				requireTaken(t, "follow "+session+" while it is visible", response, http.StatusOK)
+				first[session] = followOf(t, response)
+				requireKept("while it is visible", session, first[session])
+			}
+
+			accessWrite(t, rig.database, "take the writer off the private project", func(tx pgx.Tx) error {
+				_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, privateTestProject,
+					access.PrincipalPerson, writer.login, model.Actor{Kind: "user", ID: brokerTestPerson})
+				return err
+			})
+			before := followerStoredState(t, rig, issue, ask, root)
+			anew := follow(hiddenFollower, "anew-")
+			if anew.Code != http.StatusBadRequest || responseCode(t, anew) != "FOLLOWER_INPUT" {
+				t.Fatalf("a new follow of the hidden session: %d %s, want 400 FOLLOWER_INPUT", anew.Code, anew.Body)
+			}
+			if differences := answerDifferences(follow(hiddenFollower, "first-"), anew, strings.NewReplacer("anew-", "first-")); len(differences) > 0 {
+				t.Errorf("the repeat for the hidden session differs from a new follow: %s", strings.Join(differences, "; "))
+			}
+			requireKept("while the other one is hidden", shownFollower, first[shownFollower])
+			if after := followerStoredState(t, rig, issue, ask, root); after != before {
+				t.Error("a repeat changed follower rows, events, sessions, nodes or tuples")
+			}
+
+			seedMember(t, rig.database, rig.deps, writer.login, writer.kind, privateTestProject)
+			requireKept("once it is visible again", hiddenFollower, first[hiddenFollower])
+		})
+	}
+}
+
 func TestAFollowerAddWaitsForASilentListener(t *testing.T) {
 	t.Parallel()
 	var silent atomic.Bool
@@ -785,6 +840,24 @@ func TestAFollowerAddWaitsForASilentListener(t *testing.T) {
 	}
 	for _, session := range []string{seenHiddenLive, seenNever} {
 		requireTaken(t, "add "+session+" again under its key", add(session), http.StatusBadRequest)
+	}
+
+	inside := func() *httptest.ResponseRecorder {
+		return keyedRequest(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/followers/"+seenLiveOnly, nil, brokerTestPerson, "silent-inside")
+	}
+	requireTaken(t, "add the live session as one who sees every project", inside(), http.StatusOK)
+	silent.Store(true)
+	expireStoredRoster(t, rig.served)
+	if repeat := add(seenLiveOnly); repeat.Code != http.StatusServiceUnavailable || responseCode(t, repeat) != "ENVOY_UNAVAILABLE" {
+		t.Errorf("the outsider's repeat while the listener is silent again: %d %s, want 503 ENVOY_UNAVAILABLE", repeat.Code, repeat.Body)
+	}
+	if repeat := inside(); repeat.Code != http.StatusOK || !replayed(repeat) {
+		t.Errorf("the repeat of one who sees every project: %d %s, replayed=%t, want the kept 200", repeat.Code, repeat.Body, replayed(repeat))
+	}
+	silent.Store(false)
+	expireStoredRoster(t, rig.served)
+	if repeat := add(seenLiveOnly); repeat.Code != http.StatusOK || !replayed(repeat) {
+		t.Errorf("the outsider's repeat once the listener answers: %d %s, replayed=%t, want the kept 200", repeat.Code, repeat.Body, replayed(repeat))
 	}
 }
 

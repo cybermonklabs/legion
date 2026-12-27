@@ -147,6 +147,7 @@ var stampStates = map[string][]string{
 		`in_reply_to = '` + movedMessage + `', replies_to_quote = null, replies_to_block = null`,
 	},
 	"comments":                {`issue_key = null`},
+	"comment_list_marks":      {`issue_key = null`},
 	"comment_watermarks":      {`issue_key = null`},
 	"asks":                    {`issue_key = null`},
 	"artifacts":               {fileOfASession + `, created_by = '{"kind":"user","id":"dave","project":"SEEDB"}'`, fileOfASession + ` then id = '` + movedHandoff + `'`},
@@ -213,6 +214,11 @@ const copiedOnce = "the row keeps the protection that it copied when it was writ
 
 // stampUnmoved explains each column that the expected keys read and that no written value moves them through.
 var stampUnmoved = map[string]string{
+	"check_results.carried_from":            copiedOnce,
+	"check_results.check_block_id":          copiedOnce,
+	"check_results.created_at":              copiedOnce,
+	"check_results.event_seq":               copiedOnce,
+	"check_results.id":                      copiedOnce,
 	"doc_checkpoints.artifact_id":           copiedOnce,
 	"doc_snapshots.artifact_id":             copiedOnce,
 	"doc_updates.artifact_id":               copiedOnce,

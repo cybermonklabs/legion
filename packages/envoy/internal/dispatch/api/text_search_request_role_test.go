@@ -121,7 +121,7 @@ func newWordsWorld(t *testing.T, hidden bool) (*store.Store, *server) {
 			t.Fatalf("%d messages of HOME hold a quote of VAULT (%v), want the three hidden replies", copies, err)
 		}
 		seedExec(t, database, "an edit that the counts have not taken in", `update messages set body = 'Echidna gnomon noted.' where id = $1`, wordsEdited)
-		seedExec(t, database, "a delete that the counts have not taken in", `delete from messages where id = $1`, wordsDeleted)
+		seedExec(t, database, "a delete that the counts have not taken in", `update messages set body = '', deleted_at = now(), deleted_by = $2 where id = $1`, wordsDeleted, wordsAuthor)
 	}
 	seedExec(t, database, "VAULT becomes private", `update projects set visibility = 'private' where key = 'VAULT'`)
 	seedExec(t, database, "the end of the key fills", `insert into key_fills (table_name, started_at, done_at)

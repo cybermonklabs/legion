@@ -867,7 +867,8 @@ const issueSearchFunction = "dispatch_issue_search_keys"
 func TestTheIssueKeywordArmFindsItsIssuesThroughTheSearchFunction(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "The astrolabe measures altitude.\n")
+	issue := createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "The astrolabe measures altitude.\n")
+	seedCommentsOverTime(t, database, issue.Key)
 	ctx := context.Background()
 
 	relatedArguments := append([]any{

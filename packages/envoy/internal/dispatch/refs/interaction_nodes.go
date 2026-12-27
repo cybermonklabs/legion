@@ -41,7 +41,7 @@ var interactionNodesStatements = sync.OnceValue(func() interactionStatements {
 		bare: held + `)
 				or not (select public.dispatch_request_role())
 				or ((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project())))`,
-		viewed: held + ` and ` + shortCardStoredReadable("going_requests", "r", "$5") + `))`,
+		viewed: held + ` and ` + access.StoredRowReadable("going_requests", "r", "$5") + `))`,
 	}
 })
 

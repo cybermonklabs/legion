@@ -43,13 +43,20 @@ func (l RowSecurityList) keyFills() []keyFill {
 			return
 		}
 		seen[name] = true
+		// A source in a loop whose own changes stamp name again comes after it. One row of the loop would otherwise carry
+		// all the others along.
+		later := func(source string) bool {
+			return l.changeStamps(source, name) && slices.Contains(l.takesKeysFrom(source), name)
+		}
 		for _, parent := range table.edges() {
-			if parent.Copy {
+			if parent.Copy && !later(parent.Table) {
 				add(parent.Table)
 			}
 		}
 		for _, parent := range table.edges() {
-			add(parent.Table)
+			if !later(parent.Table) {
+				add(parent.Table)
+			}
 		}
 		if name == "search_opened_hits" {
 			add("search_records")
@@ -88,7 +95,17 @@ const (
 	keyFillTransactionSetting = `select set_config('transaction_timeout',
 		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 500))::bigint)::text, true)`
 	keyFillRoomToGrow = `select clock_timestamp() - transaction_timestamp() < current_setting('transaction_timeout')::interval / 2`
+	// keyFillTable is the setting that names the table whose fill a transaction runs. A row that such a fill writes passes
+	// its keys on to no other row of that table: the fill does this itself, in transactions of their own.
+	keyFillTable = "dispatch.key_fill"
 )
+
+// keyFillRanOut are the errors after which a fill tries the same rows again in smaller parts.
+var keyFillRanOut = []string{pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, "25P04"}
+
+func keyFillTableSetting(table string) string {
+	return "set local " + keyFillTable + " = '" + table + "'"
+}
 
 // FillKeys gives the rows stored before their table had key columns what they belong to.
 // It commits batches of blocks, or parts of a block that does not fit, and records each batch's
@@ -133,13 +150,60 @@ func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
 	return done, nil
 }
 
+// fillKeys goes on after a table that the database refuses to finish, but leaves out each table that takes keys from it.
 func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecurityList, fills []keyFill) error {
+	var failed []error
+	held := map[string]bool{}
 	for _, fill := range fills {
-		if err := s.fillTable(ctx, log, classes, fill); err != nil {
-			return fmt.Errorf("fill the keys of %s: %w", fill.table, err)
+		if held[fill.table] {
+			continue
+		}
+		err := s.fillTable(ctx, log, classes, fill)
+		if err == nil {
+			continue
+		}
+		failed = append(failed, fmt.Errorf("fill the keys of %s: %w", fill.table, err))
+		if ctx.Err() != nil || errors.Is(err, ErrKeyFillsGone) || ReadSQLState(err).PgError() == nil {
+			break
+		}
+		held[fill.table] = true
+		classes.holdDependents(held)
+		log.Error("dispatch: the key fill goes on without a table that it could not finish and the tables that take keys from it",
+			"error", err, "table", fill.table, "left_out", slices.Sorted(maps.Keys(held)))
+	}
+	return errors.Join(failed...)
+}
+
+// changeStamps is whether each change of a row of source stamps the rows of name that take keys from it.
+func (l RowSecurityList) changeStamps(source, name string) bool {
+	return slices.ContainsFunc(l[source].Changes, func(changed RowSecurityParent) bool { return changed.Table == name })
+}
+
+// takesKeysFrom are the tables that the fill of name reads keys in.
+func (l RowSecurityList) takesKeysFrom(name string) []string {
+	var tables []string
+	for _, edge := range l[name].edges() {
+		tables = append(tables, edge.Table)
+	}
+	if l[name].Writer || l[name].Recipient != "" {
+		tables = append(tables, "agent_sessions")
+	}
+	if name == "search_opened_hits" {
+		tables = append(tables, "search_records")
+	}
+	return tables
+}
+
+// holdDependents adds to held each table that takes keys from a table in it, directly or through another one.
+func (l RowSecurityList) holdDependents(held map[string]bool) {
+	for grown := true; grown; {
+		grown = false
+		for name := range l {
+			if !held[name] && slices.ContainsFunc(l.takesKeysFrom(name), func(source string) bool { return held[source] }) {
+				held[name], grown = true, true
+			}
 		}
 	}
-	return nil
 }
 
 func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecurityList, fill keyFill) error {
@@ -150,12 +214,20 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	if fill.over == "" {
 		fill.over = fill.table
 	}
+	var follow followerStatements
+	var followed bool
 	if fill.statement == "" {
 		var err error
+		if follow, followed, err = classes.followers(fill.table); err != nil {
+			return err
+		}
 		if fill.statement, err = classes.fillStatement(fill.table); err != nil {
 			return err
 		}
 	}
+	// changed are the rows that the last batch gave other keys, and passed is where it ended.
+	var changed []string
+	var passed string
 	if done, err := s.prepareKeyFill(ctx, fill, progress); err != nil || done {
 		return err
 	}
@@ -194,7 +266,12 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			return place, progressRowGone(ErrKeyFillsGone, err)
 		},
 		run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
-			err = tx.QueryRow(ctx, fill.statement, first, past).Scan(&stale)
+			if !followed {
+				err = tx.QueryRow(ctx, fill.statement, first, past).Scan(&stale)
+				return stale, err
+			}
+			passed = past
+			err = tx.QueryRow(ctx, follow.walk, first, past).Scan(&stale, &changed)
 			return stale, err
 		},
 		save: func(ctx context.Context, tx pgx.Tx, reached blockPlace) error {
@@ -209,6 +286,12 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			}
 			return nil
 		},
+		after: func(ctx context.Context) error {
+			reached := changed
+			changed = nil
+			return s.fillFollowers(ctx, fill, progress, follow, reached, passed)
+		},
+		settings: "; " + keyFillTableSetting(fill.table),
 	})
 }
 
@@ -266,6 +349,8 @@ type blockStep struct {
 	blocks, rows int64
 	place        blockPlace
 	row          int64
+	// first is where the last batch began.
+	first string
 }
 
 type blockSpan struct {
@@ -336,12 +421,21 @@ type blockWalk struct {
 	run       func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error)
 	save      func(context.Context, pgx.Tx, blockPlace) error
 	committed func(blockPlace)
+	// after runs once a batch has committed, before the next one.
+	after func(context.Context) error
+	// settings are statements, each with its semicolon before it, that each batch runs first.
+	settings string
 }
 
 func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 	step := blockStep{blocks: keyFillBlocks}
 	for {
 		done, err := s.walkAttempt(ctx, walk, &step)
+		if err == nil && walk.after != nil {
+			if err := walk.after(ctx); err != nil {
+				return err
+			}
+		}
 		switch {
 		case err == nil && done:
 			return nil
@@ -352,12 +446,9 @@ func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 			if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
 				return err
 			}
-		case ReadSQLState(err).Is(pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, "25P04"):
+		case ReadSQLState(err).Is(keyFillRanOut...):
 			if !step.shrink() {
-				if ReadSQLState(err).Is("25P04") {
-					return fmt.Errorf("one row of %s could not finish within half the server's deadlock_timeout: %w", walk.over, err)
-				}
-				return err
+				return unfinishedRow(walk.over, s.rowAt(ctx, walk.over, step.first), err)
 			}
 			if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
 				return err
@@ -375,7 +466,7 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, keyFillSettings); err != nil {
+	if _, err := tx.Exec(ctx, keyFillSettings+walk.settings); err != nil {
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, `set local transaction_timeout = 0`); err != nil {
@@ -420,6 +511,7 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 		}
 	}
 	if blocks > 0 || !leaf {
+		step.first = span.first
 		stale, err := walk.run(ctx, tx, span.first, span.past)
 		if err != nil {
 			return false, err

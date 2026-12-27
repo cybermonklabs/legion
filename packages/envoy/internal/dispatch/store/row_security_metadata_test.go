@@ -244,8 +244,8 @@ func TestTheGraphsTuplesAreFilledAfterEveryOtherTable(t *testing.T) {
 	}
 }
 
-// copiesFilledTooEarly are the copy edges of classes whose source is filled after the copy. Such a copy keeps no keys for
-// good: a later change of the source's keys does not reach it, and its own fill has ended by then.
+// copiesFilledTooEarly are the copy edges of classes whose source is filled after the copy and does not stamp it again.
+// Such a copy keeps no keys for good: a later change of the source's keys does not reach it, and its own fill has ended by then.
 func copiesFilledTooEarly(classes RowSecurityList) []string {
 	place := map[string]int{}
 	for index, fill := range classes.keyFills() {
@@ -259,7 +259,7 @@ func copiesFilledTooEarly(classes RowSecurityList) []string {
 		}
 		for _, source := range classes[name].edges() {
 			from, sourceFilled := place[source.Table]
-			if source.Copy && sourceFilled && source.Table != name && from > at {
+			if source.Copy && sourceFilled && source.Table != name && from > at && !classes.changeStamps(source.Table, name) {
 				early = append(early, name+" before "+source.Table)
 			}
 		}

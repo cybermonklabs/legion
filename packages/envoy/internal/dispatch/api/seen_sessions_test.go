@@ -132,6 +132,7 @@ func (reads *seenSessionReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn,
 		routeRosterQuery:          "live list",
 		sessionIsStoredStatement:  "stored row",
 		sessionFillEndedStatement: "session fill",
+		everyProjectStatement:     "every project",
 	}[data.SQL]
 	if name != "" {
 		reads.mu.Lock()
@@ -218,9 +219,9 @@ func TestAListAsksForTheLiveAgentsOnlyWhereAnIDHasNoRow(t *testing.T) {
 	full, limited := model.BrowserActor(followerReaders[0].login), model.BrowserActor(followerReaders[1].login)
 	require("a list while nothing is private", full, everySeenSession, slices.Clone(everySeenSession))
 	rig.makePrivate(t)
-	require("a list for a member of the hidden project", model.BrowserActor(brokerTestPerson), everySeenSession, slices.Clone(everySeenSession))
+	require("a list for a member of every project", model.BrowserActor(brokerTestPerson), everySeenSession, slices.Clone(everySeenSession), "listed sessions", "every project")
 	require("a list of stored sessions", full, []string{seenPlaced, seenUnplaced, seenHidden}, []string{seenPlaced, seenUnplaced}, "listed sessions")
-	require("a list with ids without a row", full, everySeenSession, []string{seenPlaced, seenUnplaced, seenLiveOnly}, "listed sessions", "live list")
+	require("a list with ids without a row", full, everySeenSession, []string{seenPlaced, seenUnplaced, seenLiveOnly}, "listed sessions", "every project", "live list")
 	require("a list for a limited member", limited, everySeenSession, []string{seenPlaced}, "listed sessions")
 	unrecorded := model.Actor{Kind: "session", ID: seenNever, Owner: &followerReaders[0].login,
 		Credential: &model.Credential{Session: seenNever, Projects: []string{brokerTestProject}}}

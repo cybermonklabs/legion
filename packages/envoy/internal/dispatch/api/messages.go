@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -1121,37 +1120,23 @@ var agentConversationPage = agentConversationRootsCTE + `
 	order by moved desc, id desc
 	limit $7 offset $8`
 
-func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error) {
-	caller, ok := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
-	if !ok {
-		return nil, errNoRequestViewer
-	}
-	if caller.err != nil {
-		return nil, caller.err
-	}
-	_, viewer, err := snapshotViewerOf(withRequestViewer(ctx, caller.actor), q)
-	if err != nil {
-		return nil, err
-	}
-	return access.VisibilityArgument(viewer), nil
-}
-
 func (s *server) agentConversations(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
-	read, err := s.sessionToRead(ctx, session)
-	if err != nil {
-		return nil, 0, err
-	}
-	var seen *bool
-	if viewerHidesRows(ctx) {
-		seen = new(read == session)
-	}
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, 0, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := conversationVisibility(ctx, tx); err != nil {
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
 		return nil, 0, err
+	}
+	read, err := sessionReadBy(ctx, tx, viewer, session)
+	if err != nil {
+		return nil, 0, err
+	}
+	var seen *bool
+	if !viewerSeesEveryRow(viewer) {
+		seen = new(read == session)
 	}
 	statement := agentConversationWindow
 	args := append(unreadDirectRepliesArgs(actor.ID, &session), seen, read)

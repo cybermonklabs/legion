@@ -57,7 +57,7 @@ func (w *actorAnswer) decide(status int) {
 		return
 	}
 	lazy, carried := w.request.Context().Value(requestViewerKey{}).(*lazyViewer)
-	if !carried || lazy.read.Load() && lazy.err == nil && viewerSeesEveryRow(lazy.viewer) {
+	if !carried || lazy.hidesNothing() {
 		return
 	}
 	w.status = status
@@ -128,7 +128,7 @@ func (w *actorAnswer) finish() {
 	if w.held == nil {
 		return
 	}
-	ctx := w.request.Context()
+	ctx := withAnswerViewer(w.request.Context())
 	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried && !lazy.read.Load() &&
 		w.server.deps.System != nil && (contracts.MayNameDispatchSession(w.held.Bytes()) || len(namedPosts(w.held.Bytes())) > 0) {
 		// A failed resolution leaves a viewer who sees no project, so the answer still hides.

@@ -386,7 +386,11 @@ func TestADirectThreadRefusesAHiddenParticipantAsAnUnknownOne(t *testing.T) {
 		send := func(session string) string {
 			return f.direct(t, session, map[string]any{"body": "From " + reader.login + ".", "delivery": "btw"}, reader.login)
 		}
-		outsiders = append(outsiders, outsider{reader, mintPersonalToken(t, rig.handler, reader.login, "threads", []string{}).Token, send(readHidden), send(readShown)})
+		var lists []string
+		if reader.kind == "restricted" {
+			lists = []string{reader.project}
+		}
+		outsiders = append(outsiders, outsider{reader, mintPersonalToken(t, rig.handler, reader.login, "threads", []string{}, lists...).Token, send(readHidden), send(readShown)})
 	}
 	alike := strings.NewReplacer(readUnknown, readHidden)
 	for _, reader := range outsiders {

@@ -109,6 +109,7 @@ Each item below names a status and code, then its meaning.
   Before replaying a successful reversal, Dispatch checks that the person still owns the run and can see those targets for each row in the saved receipt.
   If all rows still pass, Dispatch replays the receipt unchanged, including an empty receipt.
   If a saved row cannot be verified against the recorded reversal or any of its targets is hidden, Dispatch answers `404 GOING_RUN_NOT_FOUND` without sending the saved receipt or its replay header.
+  Before replaying a successful follow of an ask, Dispatch checks that the caller could still add that session, and otherwise answers as a new follow does: `400 FOLLOWER_INPUT`, or `503` while the Envoy listener does not answer for a session that only its list could show.
   The replay checks leave the key and the original write unchanged.
   A handler whose refusal can quote a row outside its path, such as another project's session, document or issue, records that row once with `noteRefusalItem` ([`refusal_items.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/refusal_items.go)), where it has resolved the row and the caller may see it, so that a repeat does not give the refusal's text to a caller who can no longer read the row.
 

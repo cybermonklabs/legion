@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -115,12 +116,21 @@ func contendedDocument(t *testing.T, rig *privateProjectRig, issue, token, parag
 	browser := openRigRoom(t, server, document, http.Header{"X-Dispatch-User": {brokerTestPerson}}, "the person in the browser")
 	person := &syncedPeer{conn: browser, doc: browser.Doc}
 	person.barrier(t)
-	rig.served.deps.Docs = contendedDocs{API: rig.served.deps.Docs, artifact: document, contend: func() {
+	documents := rig.served.deps.Docs
+	rig.served.deps.Docs = contendedDocs{API: documents, artifact: document, contend: func() {
 		person.edit(t, func(tree *pmdoc.Node) error {
 			tree.Children = tree.Children[:len(tree.Children)-1]
 			return nil
 		})
-		person.barrier(t)
+		// A room answers a peer only once its edit is stored, and that waits for the request this runs inside. So the
+		// room's own text says when the deletion has arrived.
+		testwait.Until(t, "the room to hold the person's deletion (its text)", func() (string, bool) {
+			text, err := documents.Text(store.WithSystemWork(t.Context()), document)
+			if err != nil {
+				t.Fatalf("read the room of the contended document: %v", err)
+			}
+			return text, text == "Stays.\n"
+		})
 	}}
 	return document
 }
@@ -301,10 +311,13 @@ func TestTheRefusalOfAGoneApprovedVersionTellsNothingOfAHiddenDocument(t *testin
 		if root.Key != document.root {
 			t.Fatalf("issue %d of %s is %s, and the server's spec root is %s", index+1, privateTestProject, root.Key, document.root)
 		}
-		approved := root.PrimaryArtifactID
+		var approved string
 		if document.name == "terms.md" {
 			uploadFormDocument(t, rig.handler, root.Key, document.name, termsMd(termLine("gale", "A strong wind.")))
 			approved = uploadFormDocument(t, rig.handler, root.Key, document.name, termsMd(termLine("gale", "A very strong wind."))).ID
+		} else {
+			// The form reads the design of each issue under the root, and never the root's own.
+			approved = file(privateTestProject, map[string]any{"parent": root.Key}).PrimaryArtifactID
 		}
 		approveFormDocument(t, rig.handler, approved)
 		document.judged = file(brokerTestProject, map[string]any{"parent": root.Key}).PrimaryArtifactID

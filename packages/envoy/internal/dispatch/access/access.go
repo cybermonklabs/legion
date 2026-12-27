@@ -163,6 +163,21 @@ func ViewerFlag(viewerParam, flag string) string {
 // viewer that names no person, so an equality with it is null and passes no row.
 func ViewerPerson(viewerParam string) string { return "(" + viewerParam + "::jsonb->>'person')" }
 
+// StoredRowReadable is the rule of the row policy of table, as the row aliased alias holds its keys, for the viewer that
+// viewerParam binds and not for the viewer of the connection. It does not pass the server's own viewer (all), and it can
+// be null, so it stands only where a null keeps the row out.
+func StoredRowReadable(table, alias, viewerParam string) string {
+	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
+		Projects: "array(select jsonb_array_elements_text(" + viewerParam + "::jsonb->'sees'))",
+		Open:     ViewerFlag(viewerParam, "open"),
+		Parties:  "array_remove(array['person:' || " + ViewerPerson(viewerParam) + "], null)",
+	})
+	if err != nil {
+		panic(err)
+	}
+	return predicate
+}
+
 // visibilityArgument is the visibility argument's shape: an empty person or session is null, so
 // a comparison with it is null and passes no row, and sees and lists are never null.
 type visibilityArgument struct {
@@ -282,7 +297,8 @@ func sessionClauseFunctionBody() string {
 }
 
 // SessionContentClause passes a complete transcript only when the viewer covers every project
-// any credential used with it could read. A limited viewer must also be the person that the
+// any credential used with it could read. A name that no project has counts from the moment on
+// which a project takes it. A limited viewer must also be the person that the
 // session's complete history names as its only one. Proof of the session itself opens no content,
 // because another person can have used it.
 func SessionContentClause(sessionExpr, viewerParam string) string {
@@ -292,6 +308,8 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "private")))
 }
 
+// The function runs as the tables' owner: a project hidden from its caller would else look like one that does not exist,
+// and stop closing the transcript. The offset keeps PostgreSQL from reading every project for a few names.
 func sessionContentFunctionBody() string {
 	return `select coalesce((
 		select (coalesce(($2->>'open')::boolean, false)
@@ -299,7 +317,8 @@ func sessionContentFunctionBody() string {
 			and (held.project_key is null or ($2->'sees') ? held.project_key)
 			and not exists (
 				select from unnest(held.target_project_keys) project(key)
-				where not coalesce(($2->'sees') ? project.key, false))
+				where not coalesce(($2->'sees') ? project.key, false)
+					and exists (select from public.projects known where known.key = project.key offset 0))
 		from public.agent_sessions held where held.id = $1
 	), false)`
 }

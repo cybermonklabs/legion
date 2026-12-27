@@ -330,6 +330,11 @@ var (
 	commandReachQuery  = reachStatement(true)
 )
 
+// Reader gives who makes an after read and the session that its statements read for them, both as tx has them, the
+// snapshot of the read. The next position is past every event of that snapshot, so a change that an older view of the
+// caller hid would never reach a caller who has just gained its project.
+type Reader func(ctx context.Context, tx pgx.Tx, session string) (viewer model.Viewer, read string, err error)
+
 // Changes is session's after read: what changed in its answers since the read that took the
 // position after, up to horizon upTo, an event id at or below which every event is final. Each item
 // an event after after.ID names (touchedQuery), and each item of an event at or below it that the
@@ -346,7 +351,7 @@ var (
 // read renders, and one that more than maxAfterEvents events follow up to upTo (checkCursor). It
 // reads in one repeatable-read snapshot, which every event at or below upTo is in, so the next
 // position's Unsettled names each publication this read did not see settled.
-func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, since time.Time, commandOutcomes bool) (Change, error) {
+func Changes(ctx context.Context, pool *store.Pool, reader Reader, session string, after Position, upTo int64, since time.Time, commandOutcomes bool) (Change, error) {
 	upTo = max(upTo, after.ID)
 	var change Change
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -357,14 +362,18 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 		if change.Next, err = PositionAt(ctx, tx, upTo); err != nil {
 			return err
 		}
-		touched, err := readTouched(ctx, tx, session, after, upTo, since)
+		viewer, read, err := reader(ctx, tx, session)
+		if err != nil {
+			return err
+		}
+		touched, err := readTouched(ctx, tx, read, after, upTo, since)
 		if err != nil {
 			return err
 		}
 		if touched.empty() {
 			return nil
 		}
-		change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, session, since, touched, commandOutcomes)
+		change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, read, since, touched, commandOutcomes)
 		return err
 	})
 	if err != nil {

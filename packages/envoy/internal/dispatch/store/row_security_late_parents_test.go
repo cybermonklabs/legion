@@ -35,7 +35,7 @@ var judgedEdges = []judgedEdge{
 		why:     "the stamp refuses a row whose named parent is missing",
 	},
 	{
-		children: []string{"comment_watermarks", "issue_component_members"},
+		children: []string{"comment_list_marks", "comment_watermarks", "issue_component_members"},
 		parents:  []string{"artifacts", "issues"},
 		why:      "the comment or the component choice that the row belongs to names the same document or issue by a foreign key",
 	},

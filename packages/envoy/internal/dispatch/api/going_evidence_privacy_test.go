@@ -65,13 +65,14 @@ func TestGoingReplayMountedSurfacesKeepCompleteEvidenceAndCredentialRestrictions
 		}
 		return question.ID
 	}
-	read := func(t *testing.T, id string, want bool) {
+	stream := func(id string) string { return "/api/v2/going-requests/" + id + "/stream" }
+	graph := func(id string) []string {
+		address := "references?from=" + url.QueryEscape("dispatch://interaction/"+id)
+		return []string{"/api/v1/" + address, "/api/v2/" + address}
+	}
+	readAt := func(t *testing.T, want bool, targets ...string) {
 		t.Helper()
-		for _, target := range []string{
-			"/api/v2/going-requests/" + id + "/stream",
-			"/api/v1/references?from=" + url.QueryEscape("dispatch://interaction/"+id),
-			"/api/v2/references?from=" + url.QueryEscape("dispatch://interaction/"+id),
-		} {
+		for _, target := range targets {
 			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "bob")
 			if !want && response.Code == http.StatusNotFound {
 				continue
@@ -82,6 +83,10 @@ func TestGoingReplayMountedSurfacesKeepCompleteEvidenceAndCredentialRestrictions
 				t.Fatalf("%s readable=%t: %s", target, want, body)
 			}
 		}
+	}
+	read := func(t *testing.T, id string, want bool) {
+		t.Helper()
+		readAt(t, want, append(graph(id), stream(id))...)
 	}
 	for _, one := range []struct{ arm, kind, id string }{
 		{"source", "issue", issue.Key}, {"source", "document", issue.PrimaryArtifactID},
@@ -100,11 +105,24 @@ func TestGoingReplayMountedSurfacesKeepCompleteEvidenceAndCredentialRestrictions
 			read(t, id, true)
 		})
 	}
+	createTestProject(t, handler, "VAULT")
 	for _, one := range []struct{ kind, id string }{
 		{"unknown", issue.Key}, {"document", "bad-uuid"}, {"issue", "EVID-404"},
 	} {
 		t.Run("denied/"+one.kind+"/"+one.id, func(t *testing.T) {
-			read(t, run(t, "source", one.kind, one.id), false)
+			t.Cleanup(func() {
+				seedExec(t, database, "make every project public again", `update projects set visibility = 'public' where key = 'VAULT'`)
+				seedMember(t, database, deps, "bob", "full", "")
+			})
+			id := run(t, "source", one.kind, one.id)
+			// The graph asks for the sources only of a reader from whom something can be hidden. The stream always asks.
+			readAt(t, false, stream(id))
+			readAt(t, true, graph(id)...)
+			seedMember(t, database, deps, "bob", "restricted", "EVID")
+			read(t, id, false)
+			seedMember(t, database, deps, "bob", "full", "")
+			seedExec(t, database, "another project is private", `update projects set owner = 'alice', visibility = 'private' where key = 'VAULT'`)
+			read(t, id, false)
 		})
 	}
 	t.Run("source free", func(t *testing.T) {

@@ -538,15 +538,7 @@ func searchPlanNeutral(test string) string {
 const searchAccessTestMarker = "/* access test */ "
 
 func searchStoredReadable(table, alias string) string {
-	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
-		Projects: `array(select jsonb_array_elements_text(` + searchViewer + `::jsonb->'sees'))`,
-		Open:     access.ViewerFlag(searchViewer, "open"),
-		Parties:  `array_remove(array['person:' || (` + access.ViewerPerson(searchViewer) + `)], null)`,
-	})
-	if err != nil {
-		panic(err)
-	}
-	return searchPlanNeutral(`(` + access.ViewerFlag(searchViewer, "all") + ` or (` + predicate + `))`)
+	return searchPlanNeutral(`(` + access.ViewerFlag(searchViewer, "all") + ` or (` + access.StoredRowReadable(table, alias, searchViewer) + `))`)
 }
 
 func searchLabelReadable(label string, unlabelledPasses bool) string {
@@ -1659,7 +1651,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	trace.take(origin, parameters)
 	defer func() { trace.settle(ctx, response, err) }()
 	// The record and the answer's filters keep the author that the request sent.
-	if parameters.author, err = s.sessionReadBy(ctx, parameters.viewer, parameters.author); err != nil {
+	if parameters.author, err = sessionReadBy(ctx, s.deps.Store.Pool, parameters.viewer, parameters.author); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	if parameters.versions == nil {

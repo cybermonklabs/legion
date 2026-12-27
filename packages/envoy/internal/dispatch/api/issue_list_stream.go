@@ -64,7 +64,7 @@ func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing st
 
 	stream := &issueStream{
 		s: s, w: w, r: r, line: line, listing: listing, arguments: arguments, routeStatus: routeStatus,
-		roster: s.routeRosterOrUnknown(ctx),
+		roster: s.shownRosterOrUnknown(ctx),
 		now:    s.clock().Now(),
 	}
 	stream.targets = stream.row.targets()

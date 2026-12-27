@@ -114,17 +114,21 @@ var followerEvents = map[string]bool{
 var (
 	referencesChangedMember = []byte(`"references_changed"`)
 	askSessionsMember       = []byte(`"ask_sessions"`)
+	suppressedRouteMember   = []byte(`"suppressed_route_session_id"`)
 )
 
+// eventFollowers are the followers that an event's payload names, and the session that a comment's route reached, which
+// the payload keeps for the outbox.
 type eventFollowers struct {
-	SessionID string   `json:"session_id"`
-	Sessions  []string `json:"ask_sessions"`
+	SessionID       string   `json:"session_id"`
+	Sessions        []string `json:"ask_sessions"`
+	SuppressedRoute string   `json:"suppressed_route_session_id"`
 }
 
 func eventFollowersOf(event model.Event) (eventFollowers, error) {
 	raw, _ := event.Payload.(json.RawMessage)
 	var followers eventFollowers
-	if !followerEvents[event.Type] && !bytes.Contains(raw, askSessionsMember) {
+	if !followerEvents[event.Type] && !bytes.Contains(raw, askSessionsMember) && !bytes.Contains(raw, suppressedRouteMember) {
 		return followers, nil
 	}
 	err := json.Unmarshal(raw, &followers)
@@ -298,15 +302,30 @@ func eventSessions(event model.Event) ([]string, error) {
 			}
 		}
 		return sessions, nil
+	case model.StepRecordedEventType:
+		raw, _ := event.Payload.(json.RawMessage)
+		var step struct {
+			Session string `json:"session"`
+		}
+		if err := json.Unmarshal(raw, &step); err != nil {
+			return nil, err
+		}
+		if step.Session == "" {
+			return nil, nil
+		}
+		return []string{step.Session}, nil
 	default:
 		followers, err := eventFollowersOf(event)
 		if err != nil {
 			return nil, err
 		}
-		if followers.SessionID != "" {
-			return append(followers.Sessions, followers.SessionID), nil
+		sessions := followers.Sessions
+		for _, session := range [...]string{followers.SessionID, followers.SuppressedRoute} {
+			if session != "" {
+				sessions = append(sessions, session)
+			}
 		}
-		return followers.Sessions, nil
+		return sessions, nil
 	}
 }
 
@@ -400,6 +419,11 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 			}
 		}
 		if event.Type == model.StepRecordedEventType {
+			var session string
+			if json.Unmarshal(fields["session"], &session) == nil && session != "" && !reader.sessions[session] {
+				fields["session"] = json.RawMessage(`""`)
+				changed = true
+			}
 			if rawPR, present := fields["pull_request"]; present && !bytes.Equal(bytes.TrimSpace(rawPR), []byte("null")) {
 				var number *int
 				if err := json.Unmarshal(rawPR, &number); err != nil {
@@ -467,6 +491,10 @@ func (reader eventReader) projectFollowers(event *model.Event, fields map[string
 	changed := false
 	if followers.SessionID != "" && !reader.sessions[followers.SessionID] {
 		delete(fields, "session_id")
+		changed = true
+	}
+	if followers.SuppressedRoute != "" && !reader.sessions[followers.SuppressedRoute] {
+		delete(fields, "suppressed_route_session_id")
 		changed = true
 	}
 	sessions := slices.DeleteFunc(slices.Clone(followers.Sessions), func(session string) bool {

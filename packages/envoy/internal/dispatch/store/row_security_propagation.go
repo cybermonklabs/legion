@@ -36,15 +36,18 @@ var lookupHints = []struct {
 	{regexp.MustCompile(`^p\.kind = t\.to_kind and p\.id = t\.to_id$`), `t.to_kind <> 'value'`},
 }
 
+// lookupCondition puts the hints of an edge before its condition, because PostgreSQL can check conditions in the order in
+// which they are written.
 func lookupCondition(edges []RowSecurityParent) string {
 	conditions := make([]string, len(edges))
 	for index, edge := range edges {
-		conditions[index] = edge.On
+		var terms []string
 		for _, hint := range lookupHints {
 			if found := hint.on.FindStringSubmatchIndex(edge.On); found != nil {
-				conditions[index] += " and " + string(hint.on.ExpandString(nil, hint.hint, edge.On, found))
+				terms = append(terms, string(hint.on.ExpandString(nil, hint.hint, edge.On, found)))
 			}
 		}
+		conditions[index] = strings.Join(append(terms, edge.On), " and ")
 	}
 	if len(conditions) == 1 {
 		return conditions[0]
@@ -267,15 +270,31 @@ func (l RowSecurityList) propagationWrite(step propagationStep, changed, row str
 	return taken + restamp(step.table, row, step.on) + "\n", err
 }
 
-// withoutUnfilledChain leaves the rows without keys out of a table's step to its own rows. Each of them would pass its
-// first keys on in turn, so one transaction would have to stamp a whole chain of answers. The table's fill gives them
-// theirs from the keys that this change leaves, because it is done only after a pass that gave no row any keys.
-func (l RowSecurityList) withoutUnfilledChain(step propagationStep) string {
+// withoutUnfilled leaves the rows without keys out of on, a condition of step. A table's fill gives them theirs from the
+// keys that this change leaves, because it is done only after a pass that gave no row any keys. Without this, a message
+// would stamp a whole chain of answers in one transaction, and a session that the fill records would stamp each of its
+// old events.
+func (l RowSecurityList) withoutUnfilled(step propagationStep, on string) string {
 	row := "t"
 	if step.above {
 		row = "p"
 	}
-	return "(" + step.on + ") and not (" + l.unfilledRow(step.table, row) + ")"
+	return "(" + on + ") and not (" + l.unfilledRow(step.table, row) + ")"
+}
+
+// keysRead are the key columns of parent whose change can change the rows of step. A row that takes its home alone from
+// parent reads none of parent's targets.
+func (l RowSecurityList) keysRead(parent string, step propagationStep) []string {
+	columns := l.KeyColumns(parent)
+	above, below := l[parent], l[step.table]
+	takes := func(edge RowSecurityParent) bool { return edge.Table == parent && !edge.Copy }
+	if step.above || above.TargetOnly || !above.HasTargets() || slices.ContainsFunc(below.Targets, takes) ||
+		slices.ContainsFunc(below.Parents, func(edge RowSecurityParent) bool { return takes(edge) && edge.Second }) {
+		return columns
+	}
+	return slices.DeleteFunc(columns, func(column string) bool {
+		return slices.Contains([]string{above.TargetColumn(), "target_owner_required", "target_parties"}, column)
+	})
 }
 
 // propagationGuard lets an update's statements for one step run only where they can find a row that has to change: for the
@@ -342,7 +361,7 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 		if err != nil {
 			return "", err
 		}
-		stepChanged := slices.Clone(keyColumns)
+		stepChanged := l.keysRead(parent, step)
 		for _, column := range joins {
 			if !slices.Contains(passed, column) {
 				passed = append(passed, column)
@@ -387,6 +406,9 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 		if step.inserted != "" {
 			onInsert := step
 			onInsert.on = step.inserted
+			if parent == "agent_sessions" {
+				onInsert.on = l.withoutUnfilled(step, step.inserted)
+			}
 			write, err := l.propagationWrite(onInsert, "tg_op = 'INSERT'", "new", installed)
 			if err != nil {
 				return "", err
@@ -394,12 +416,15 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 			inserted.WriteString(insertGuard(step.inserted, write))
 		}
 		if step.table == parent {
-			step.on = l.withoutUnfilledChain(step)
+			step.on = l.withoutUnfilled(step, step.on)
 		}
 		for _, row := range []string{"new", "old"} {
 			write, err := l.propagationWrite(step, changed, row, installed)
 			if err != nil {
 				return "", err
+			}
+			if step.table == parent {
+				write = "if current_setting('" + keyFillTable + "', true) is distinct from '" + parent + "' then\n" + write + "end if;\n"
 			}
 			updated.WriteString(propagationGuard(step, row, write, len(passed)))
 		}

@@ -200,8 +200,9 @@ func TestASharedDeliveryViewSplitsWhenAProjectTurnsPrivate(t *testing.T) {
 		if !strings.Contains(string(opened[login].Body), title) {
 			t.Fatalf("%s's timeline lacks the title while VAULT is public: %s", login, opened[login].Body)
 		}
+		// The event feed marks every view when it arrives, and a page that joins a marked view waits for its next read.
+		hub.settlePastQuiet(t)
 	}
-	hub.settle(t)
 
 	epoch := rig.served.socketAccess.Epoch()
 	makeMessageProjectPrivate(t, rig.served.deps)
@@ -215,6 +216,44 @@ func TestASharedDeliveryViewSplitsWhenAProjectTurnsPrivate(t *testing.T) {
 	hub.passQuiet(t)
 	for held = opened[alice].Body; !strings.Contains(string(held), renamed); {
 		held = applyLiveDelta(t, deliveryLiveTimeline, held, nextTimelineDelta(t, clients[alice], "timeline"))
+	}
+}
+
+// TestAPublicPageGetsTheReadThatAnAccessChangeOvertook: every project is public, and while a view is read for a page, an
+// access change ends the page's epoch and a change marks the view again. The page is sent that read at once, on a clock
+// that nobody moves. Control: let renewReaderLocked answer from an unmarked view alone, and the page gets no snapshot.
+func TestAPublicPageGetsTheReadThatAnAccessChangeOvertook(t *testing.T) {
+	t.Parallel()
+	const alice = "alice"
+	database := storetest.Open(t)
+	seedPeople(t, database, alice)
+	gate := storetest.NewStatementGate()
+	database = tracePublicSocketStore(t, database, gate)
+	now := time.Now().UTC()
+	clock := clocktest.New(now)
+	rig := newLiveSocketRig(t, testServerOptions{store: database, clock: clock}, nil)
+	hub := rig.hubOnClock(clock).hub
+	createPlainIssue(t, rig.handler, "OPEN")
+	seedHubSettings(t, database)
+	upsertPR(t, database, hubPR(1, now.Add(-time.Hour)))
+
+	overtaken := make(chan struct{})
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return strings.Contains(query.SQL, "pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)")
+	}, func(context.Context, *pgx.Conn) {
+		rig.served.socketAccess.Invalidate()
+		hub.mu.Lock()
+		hub.dirtyAllLocked(hub.generation, now, deliveryMarkFeed)
+		hub.mu.Unlock()
+		close(overtaken)
+	})
+	client := rig.dialBuild(t, "dev", asUser(alice))
+	client.send(t, deliverySubscribe("timeline", timelineRange(now.Add(-48*time.Hour), now, "")))
+	client.snapshot(t, "timeline")
+	select {
+	case <-overtaken:
+	default:
+		t.Fatal("the page was sent its snapshot before the access change, so this proves nothing")
 	}
 }
 

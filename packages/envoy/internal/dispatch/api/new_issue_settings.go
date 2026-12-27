@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,16 @@ func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if set.Session != "" {
+		shown, err := s.shownSessions(r.Context(), []string{set.Session})
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !shown(set.Session) {
+			set.Session = ""
+		}
 	}
 	WriteJSON(w, http.StatusOK, set)
 }
@@ -147,27 +158,83 @@ func (s *server) putNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	_, err = tx.Exec(r.Context(), `
-		insert into new_issue_settings (singleton, label, session, updated_by)
-		values (true, $1, $2, $3)
-		on conflict (singleton) do update set label = excluded.label, session = excluded.session,
-			updated_by = excluded.updated_by, updated_at = now()
-	`, set.Label, set.Session, by)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
+	if err := s.saveNewIssueSettings(r.Context(), set, by); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, set)
+}
+
+// saveNewIssueSettings stores set. A save without a session leaves the configured one where the caller may not see it:
+// the read showed them none, so they cannot mean to clear it. The caller's answer holds set itself, and so does not
+// tell that a session stayed.
+func (s *server) saveNewIssueSettings(ctx context.Context, set newIssueSettings, by []byte) error {
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	if set.Session != "" {
+		_, err := s.writeNewIssueSettings(ctx, set, by, false, nil)
+		return err
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return err
+	}
+	if viewerSeesEveryRow(viewer) {
+		_, err := s.writeNewIssueSettings(ctx, set, by, false, nil)
+		return err
+	}
+	// Each further turn follows another save that has committed between the read and the write.
+	for {
+		var stored *string
+		configured := s.deps.NewIssueSession
+		err := pool.QueryRow(ctx, `select session from new_issue_settings where singleton`).Scan(&stored)
+		switch {
+		case err == nil:
+			configured = *stored
+		case !errors.Is(err, pgx.ErrNoRows):
+			return fmt.Errorf("read the configured new-issue session: %w", err)
+		}
+		save := set
+		if configured != "" {
+			shown, err := s.shownSessions(ctx, []string{configured})
+			if err != nil {
+				return err
+			}
+			if !shown(configured) {
+				save.Session = configured
+			}
+		}
+		written, err := s.writeNewIssueSettings(ctx, save, by, true, stored)
+		if err != nil || written {
+			return err
+		}
+	}
+}
+
+// writeNewIssueSettings stores set. Where the caller has judged the stored session, null for no stored row, it writes
+// only while that is still the one, and says whether it did.
+func (s *server) writeNewIssueSettings(ctx context.Context, set newIssueSettings, by []byte, judged bool, stored *string) (bool, error) {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
+		insert into new_issue_settings (singleton, label, session, updated_by)
+		values (true, $1, $2, $3)
+		on conflict (singleton) do update set label = excluded.label, session = excluded.session,
+			updated_by = excluded.updated_by, updated_at = now()
+		where not $4::boolean or new_issue_settings.session = $5::text
+	`, set.Label, set.Session, by, judged, stored)
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	return true, tx.Commit(ctx)
 }
 
 func (s *server) deleteNewIssueSettings(w http.ResponseWriter, r *http.Request) {

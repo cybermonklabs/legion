@@ -334,6 +334,59 @@ func TestABroadcastCountsOnlyTheAnswersItsReaderSees(t *testing.T) {
 	requireReplies(t, sender, 1)
 }
 
+// TestAMessageNamesNoBroadcastThatItsReaderCannotSee: one broadcast went to a visible and to a hidden session, so it is
+// hidden from whoever does not see both. The visible session's message stays, and its broadcast's id beside a broadcast
+// that answers as missing would tell of the hidden recipient. A broadcast to the visible session alone keeps its name.
+func TestAMessageNamesNoBroadcastThatItsReaderCannotSee(t *testing.T) {
+	t.Parallel()
+	rig, _ := newHiddenReadsRig(t)
+	type sentTo struct{ broadcast, message string }
+	send := func(sessions ...string) sentTo {
+		t.Helper()
+		response := postBroadcast(t, rig.handler, map[string]any{"body": "Status?", "delivery": "btw", "session_ids": sessions}, brokerTestPerson)
+		requireTaken(t, "send the broadcast", response, http.StatusCreated)
+		sent := decodeBody[broadcastResponse](t, response)
+		if len(sent.Recipients) != len(sessions) || sent.Recipients[0].SessionID != readShown {
+			t.Fatalf("the broadcast went to %+v, want %v", sent.Recipients, sessions)
+		}
+		return sentTo{sent.ID, sent.Recipients[0].Message.ID}
+	}
+	mixed, alone := send(readShown, readHidden), send(readShown)
+	rig.makePrivate(t)
+	settleServed(t, rig.served)
+	named := func(broadcast string) string { return `"broadcast_id":"` + broadcast + `"` }
+	for _, version := range []string{"v1", "v2"} {
+		read := func(login, path string, status int) string {
+			t.Helper()
+			response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+version+path, nil, login)
+			requireTaken(t, "GET /api/"+version+path+" as "+login, response, status)
+			return response.Body.String()
+		}
+		if body := read(brokerTestPerson, "/messages/"+mixed.message, http.StatusOK); !strings.Contains(body, named(mixed.broadcast)) {
+			t.Errorf("%s: who sees both sessions reads the message without its broadcast: %s", version, body)
+		}
+		for _, reader := range followerReaders {
+			if body := read(reader.login, "/messages/"+mixed.message, http.StatusOK); strings.Contains(body, mixed.broadcast) || !strings.Contains(body, `"broadcast_id":null`) {
+				t.Errorf("%s: %s reads the message with a broadcast that they cannot see: %s", version, reader.login, body)
+			}
+			if body := read(reader.login, "/messages/"+alone.message, http.StatusOK); !strings.Contains(body, named(alone.broadcast)) {
+				t.Errorf("%s: %s reads the message without the broadcast that they see: %s", version, reader.login, body)
+			}
+			if hidden, missing := read(reader.login, "/broadcasts/"+mixed.broadcast, http.StatusNotFound), read(reader.login, "/broadcasts/"+missingResult, http.StatusNotFound); hidden != missing {
+				t.Errorf("%s: %s reads the hidden broadcast as %s, and a missing one as %s", version, reader.login, hidden, missing)
+			}
+		}
+	}
+	const log = "/api/v1/events/log?after=0&limit=1000"
+	for login, sees := range map[string]bool{brokerTestPerson: true, followerReaders[0].login: false} {
+		response := dispatchRequest(t, rig.handler, http.MethodGet, log, nil, login)
+		requireTaken(t, "read the event log as "+login, response, http.StatusOK)
+		if strings.Contains(response.Body.String(), mixed.broadcast) != sees {
+			t.Errorf("%s finds the broadcast in the event log, want it there: %t: %s", login, sees, response.Body)
+		}
+	}
+}
+
 func TestNamedPostsAreFoundOnlyInTheirMembers(t *testing.T) {
 	t.Parallel()
 	const quoted = `"` + missingResult + `"`
@@ -342,6 +395,7 @@ func TestNamedPostsAreFoundOnlyInTheirMembers(t *testing.T) {
 		want    int
 	}{
 		"at any depth":     {`[{"in_reply_to":` + quoted + `},{"message":{"in_reply_to" : ` + quoted + `}}]`, 2},
+		"a broadcast":      {`{"message":{"broadcast_id":` + quoted + `}}`, 1},
 		"both members":     {`{"deliveries":[{"reply_id":` + quoted + `}],"in_reply_to":` + quoted + `,"replies":[{"reply_id":` + quoted + `}]}`, 3},
 		"null":             {`{"in_reply_to":null,"reply_id":null}`, 0},
 		"no post id":       {`{"in_reply_to":"b1","reply_id":""}`, 0},

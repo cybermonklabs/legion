@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -34,9 +33,9 @@ const sessionIsStoredStatement = `select exists (select from public.agent_sessio
 
 // sessionIsStored tells a hidden session from an id that Dispatch has never seen. So a request may
 // turn on its answer only where it claims the id as its own, or where both answer alike.
-func (s *server) sessionIsStored(ctx context.Context, sessionID string) (bool, error) {
+func sessionIsStored(ctx context.Context, q store.Queryer, sessionID string) (bool, error) {
 	var stored bool
-	if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerRecordsSessionUse, func(q store.Queryer) error {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerRecordsSessionUse, func(q store.Queryer) error {
 		return q.QueryRow(ctx, sessionIsStoredStatement, sessionID).Scan(&stored)
 	}); err != nil {
 		return false, fmt.Errorf("read whether the session %s is stored: %w", sessionID, err)
@@ -75,16 +74,17 @@ func (s *server) sessionToRead(ctx context.Context, session string) (string, err
 	if err != nil {
 		return "", err
 	}
-	return s.sessionReadBy(ctx, viewer, session)
+	return sessionReadBy(ctx, s.deps.Store.Pool, viewer, session)
 }
 
-// sessionReadBy is sessionToRead for a viewer that the caller already holds.
-func (s *server) sessionReadBy(ctx context.Context, viewer model.Viewer, session string) (string, error) {
+// sessionReadBy is sessionToRead for a viewer that the caller already holds. It runs on q, so a read that opens a
+// snapshot asks it there, with the viewer of that snapshot.
+func sessionReadBy(ctx context.Context, q store.Queryer, viewer model.Viewer, session string) (string, error) {
 	if session == "" || session == viewer.Session {
 		return session, nil
 	}
 	ctx = asof.WithoutCut(ctx)
-	seen, err := s.projectVisibleSessions(ctx, []string{session}, viewer)
+	seen, _, err := sessionRows(ctx, q, []string{session}, viewer)
 	if err != nil {
 		return "", err
 	}
@@ -93,7 +93,7 @@ func (s *server) sessionReadBy(ctx context.Context, viewer model.Viewer, session
 	}
 	if !viewer.Open {
 		// The session list shows a limited member no id without a row, and a person's login is one.
-		stored, err := s.sessionIsStored(ctx, session)
+		stored, err := sessionIsStored(ctx, q, session)
 		if err != nil {
 			return "", err
 		}
@@ -133,26 +133,16 @@ func (s *server) sessionFillEnded(ctx context.Context) (bool, error) {
 // does not answer, such ids fail it: answer that error with writeEnvoyError. Call it with no
 // transaction open.
 func (s *server) seenSessions(ctx context.Context, ids []string) (map[string]bool, error) {
-	seen, silence, err := s.seenSessionsOrSilence(ctx, ids)
-	if err = cmp.Or(err, silence); err != nil {
-		return nil, err
-	}
-	return seen, nil
-}
-
-// seenSessionsOrSilence is seenSessions for a caller that takes an id as unseen while the listener does not answer:
-// silence is why it did not, and seen then lacks each id that only the live list could show.
-func (s *server) seenSessionsOrSilence(ctx context.Context, ids []string) (seen map[string]bool, silence, err error) {
 	ctx = asof.WithoutCut(ctx)
 	viewer, err := s.requestViewer(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	stored, err := storedSessions(ctx, s.deps.Store.Pool, ids, viewer)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	seen = make(map[string]bool, len(ids))
+	seen := make(map[string]bool, len(ids))
 	for _, id := range stored {
 		seen[id] = true
 	}
@@ -161,61 +151,77 @@ func (s *server) seenSessionsOrSilence(ctx context.Context, ids []string) (seen 
 	}
 	rest := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return seen[id] })
 	if len(rest) == 0 {
-		return seen, nil, nil
+		return seen, nil
 	}
 	if viewerSeesEveryRow(viewer) {
 		ended, err := s.sessionFillEnded(ctx)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if !ended {
 			for _, id := range rest {
 				seen[id] = true
 			}
-			return seen, nil, nil
+			return seen, nil
 		}
 	}
 	if s.deps.Envoy == nil {
-		return seen, nil, nil
+		return seen, nil
 	}
 	listed, err := s.projectVisibleSessions(ctx, rest, viewer)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	roster, err := s.readRouteRoster(ctx)
 	switch {
 	case err != nil:
-		return nil, nil, err
+		return nil, err
 	case !roster.answered && roster.reason == model.RouteReasonRefilling:
-		return seen, &envoy.RefillingError{RetryAfter: roster.retryAfter}, nil
+		return nil, &envoy.RefillingError{RetryAfter: roster.retryAfter}
 	case !roster.answered:
-		return seen, roster.err, nil
+		return nil, roster.err
 	}
 	for _, id := range rest {
 		if _, live := roster.entries[id]; live && listed[id] {
 			seen[id] = true
 		}
 	}
-	return seen, nil, nil
+	return seen, nil
+}
+
+var everyProjectStatement = `select ` + access.EveryProjectClause("$1")
+
+// seesEveryProject is wider than viewerSeesEveryRow, which is false for every person while a project is private.
+func (s *server) seesEveryProject(ctx context.Context, viewer model.Viewer) (bool, error) {
+	var every bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, everyProjectStatement, access.VisibilityArgument(viewer)).Scan(&every); err != nil {
+		return false, fmt.Errorf("read whether the caller sees every project: %w", err)
+	}
+	return every, nil
 }
 
 // sessionsInList says which of ids a list that holds bare session ids shows to viewer: a session with a stored row that
-// viewer sees, an id without one that GET /agents lists for viewer, and viewer's own session. The rule of GET /agents
-// alone passes every id without a row to a full member, and such an id can be an agent of a project that is hidden from
-// them, whose use was not recorded (recordSessionUse).
+// viewer sees, and viewer's own session. An id without a row shows to a viewer who sees every project, and to another
+// one where GET /agents lists it for them. The rule of GET /agents alone passes every id without a row to a full
+// member, and such an id can be an agent of a project that is hidden from them, whose use was not recorded
+// (recordSessionUse).
 //
-// It costs one statement. Where an id has no row, it costs one more for the stored copy of the live list, and a call to
-// the listener where that copy is older than routeRosterTTL. While the listener does not answer, the list leaves such an
-// id out and does not fail. Call it with no transaction open.
+// It costs one statement, and none for a viewer who sees every row. Where an id has no row, it costs one more that asks
+// whether viewer sees every project. For a viewer who does not, it also costs the read of the stored copy of the live
+// list, and a call to the listener where that copy is older than routeRosterTTL. While the listener does not answer, the
+// list leaves such an id out and does not fail. Call it with no transaction open.
 func (s *server) sessionsInList(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
 	ctx = asof.WithoutCut(ctx)
-	seen, unrecorded, err := s.sessionRows(ctx, ids, viewer)
+	seen, unrecorded, err := sessionRows(ctx, s.deps.Store.Pool, ids, viewer)
 	if err != nil {
 		return nil, err
 	}
 	unrecorded = slices.DeleteFunc(unrecorded, func(id string) bool { return id == viewer.Session })
 	if len(unrecorded) == 0 {
 		return seen, nil
+	}
+	if every, err := s.seesEveryProject(ctx, viewer); err != nil || every {
+		return seen, err
 	}
 	roster := s.routeRosterOrUnknown(ctx)
 	for _, id := range unrecorded {

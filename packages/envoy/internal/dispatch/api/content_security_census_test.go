@@ -133,17 +133,23 @@ func contentCensusSend(f *sightFixture, route apiRoute, call sightCall, login, b
 	return response
 }
 
+// The two lists repeat the project that the caller asked for, whether or not it exists (sightKnownLeaks).
 func contentHeldMarkers(markers []string, route apiRoute, call sightCall, body string) []string {
-	if route.Method == http.MethodGet && strings.HasSuffix(route.Pattern, "/related-check-stats") {
+	if route.Method == http.MethodGet && (strings.HasSuffix(route.Pattern, "/related-check-stats") || route.Pattern == "/api/v1/near-copy-checks") {
 		target, err := url.Parse(call.target)
 		if err == nil {
 			var answer map[string]json.RawMessage
 			var projects []string
-			if json.Unmarshal([]byte(body), &answer) == nil && json.Unmarshal(answer["project"], &projects) == nil &&
-				slices.Equal(projects, target.Query()["project"]) {
-				delete(answer, "project")
-				if encoded, err := json.Marshal(answer); err == nil {
-					body = string(encoded)
+			if json.Unmarshal([]byte(body), &answer) == nil {
+				if json.Unmarshal(answer["project"], &projects) != nil {
+					projects = make([]string, 1)
+					err = json.Unmarshal(answer["project"], &projects[0])
+				}
+				if err == nil && slices.Equal(projects, target.Query()["project"]) {
+					delete(answer, "project")
+					if encoded, err := json.Marshal(answer); err == nil {
+						body = string(encoded)
+					}
 				}
 			}
 		}

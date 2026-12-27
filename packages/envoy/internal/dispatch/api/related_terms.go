@@ -484,21 +484,21 @@ select p.lexeme from probe p cross join own
                   and a.issue_key is distinct from $3 and a.id is distinct from $4::uuid`) + `
     or ` + relatedProbeArm("dispatch_comment_search_keys", "comments",
 	`join comments c on c.id = matched.id
-                left join issues i on i.key = c.issue_key
+                left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
                 left join artifacts a on a.id = c.artifact_id`,
 	`coalesce(i.project_key, a.project_key) = $1
                   and c.issue_key is distinct from $3 and ($4::uuid is null or c.artifact_id is distinct from $4::uuid)`) + `
     or exists (select from status_texts s where s.search @@ p.tq)
     or ` + relatedProbeArm("dispatch_ask_search_keys", "asks",
 	`join asks k on k.id = matched.id
-                left join issues i on i.key = k.issue_key
+                left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
                 left join artifacts a on a.id = `+store.FallbackKey("k.artifact_id", "k.block_artifact_id"),
 	`coalesce(i.project_key, a.project_key) = $1
                   and k.issue_key is distinct from $3
                   and ($4::uuid is null or coalesce(k.artifact_id, k.block_artifact_id) is distinct from $4::uuid)`) + `
     or ` + relatedProbeArm("dispatch_message_search_keys", "messages",
 	`join messages m on m.id = matched.id
-                left join issues i on i.key = m.issue_key`,
+                left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true`,
 	`i.project_key = $1 and m.issue_key <> $3`)
 
 var (

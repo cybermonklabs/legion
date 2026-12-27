@@ -302,13 +302,13 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 }
 
 func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
-	seen, _, err := s.sessionRows(ctx, ids, viewer)
+	seen, _, err := sessionRows(ctx, s.deps.Store.Pool, ids, viewer)
 	return seen, err
 }
 
 // sessionRows holds ids to the rule of GET /agents: seen is each that viewer may see, and unrecorded those of them that
 // have no stored row. For a viewer who sees every row it reads nothing and names none unrecorded.
-func (s *server) sessionRows(ctx context.Context, ids []string, viewer model.Viewer) (seen map[string]bool, unrecorded []string, err error) {
+func sessionRows(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (seen map[string]bool, unrecorded []string, err error) {
 	seen = make(map[string]bool, len(ids))
 	if viewerSeesEveryRow(viewer) || len(ids) == 0 {
 		for _, id := range ids {
@@ -316,7 +316,7 @@ func (s *server) sessionRows(ctx context.Context, ids []string, viewer model.Vie
 		}
 		return seen, nil, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
+	rows, err := q.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, nil, fmt.Errorf("query the sessions the caller sees: %w", err)
 	}

@@ -389,9 +389,8 @@ func (s *server) seesFollower(ctx context.Context, caller followerCaller, sessio
 	case !follow && viewerSeesEveryRow(viewer):
 		return true, nil
 	case !follow:
-		// While the listener is silent, a list leaves out each id that only the live list could show. The removal answers
-		// as the list does, so it takes that id as one that does not follow.
-		seen, _, err := s.seenSessionsOrSilence(ctx, []string{sessionID})
+		// A removal answers as the list does, so it takes an id that the list leaves out as one that does not follow.
+		seen, err := s.sessionsInList(ctx, []string{sessionID}, viewer)
 		return seen[sessionID], err
 	case !itself:
 		seen, err := s.seenSessions(ctx, []string{sessionID})
@@ -402,7 +401,7 @@ func (s *server) seesFollower(ctx context.Context, caller followerCaller, sessio
 	if err != nil || seen[sessionID] {
 		return seen[sessionID], err
 	}
-	stored, err := s.sessionIsStored(ctx, sessionID)
+	stored, err := sessionIsStored(ctx, s.deps.Store.Pool, sessionID)
 	return err == nil && !stored, err
 }
 
@@ -415,6 +414,11 @@ func (s *server) readFollowerCaller(w http.ResponseWriter, r *http.Request) (fol
 	caller := followerCaller{actor: actor.Recorded(), human: human}
 	if human {
 		return caller, true
+	}
+	if !credentialProvesSession(actor) {
+		// The first use of a session that the body names takes its projects from the credential. A session that the
+		// credential proves goes without it, so its follow is stored with no act.
+		caller.actor = actor
 	}
 	var input actorInput
 	caller.person = s.callerHoldsScope(r, model.ScopePerson)

@@ -22,9 +22,9 @@ const (
 	quotedUUIDSize = len(`"00000000-0000-0000-0000-000000000000"`)
 )
 
-// postMembers each name one post by its id: the message that an answer answers, and the answer that
-// a delivery got.
-var postMembers = [...][]byte{[]byte(`"in_reply_to"`), []byte(`"reply_id"`)}
+// postMembers each name one post by its id: the message that an answer answers, the answer that a
+// delivery got, and the broadcast that sent a message.
+var postMembers = [...][]byte{[]byte(`"in_reply_to"`), []byte(`"reply_id"`), []byte(`"broadcast_id"`)}
 
 type namedPost struct {
 	id         string
@@ -83,7 +83,8 @@ func blankPosts(encoded []byte, named []namedPost, readable map[string]bool) ([]
 
 // hideNamedPosts blanks the posts that encoded names and ctx's viewer may not read. An answer that
 // quotes nothing follows its own writer, so a reader can see it without the message it answers, and
-// that message without the answer.
+// that message without the answer. A broadcast is hidden whole while one of its recipients is, so a
+// message to another of them stays without it.
 func (s *server) hideNamedPosts(ctx context.Context, encoded []byte) ([]byte, bool, error) {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {
@@ -107,10 +108,12 @@ func (s *server) hideNamedPosts(ctx context.Context, encoded []byte) ([]byte, bo
 
 type askedPostsKey struct{}
 
-// askedPosts keeps what a request has read about posts. The events of a page are projected before
+// askedPosts keeps what a request has read about posts for one viewer. The events of a page are projected before
 // the page is written, and its answer names the same posts again.
 type askedPosts struct {
 	mu       sync.Mutex
+	sees     []string
+	open     bool
 	readable map[string]bool
 }
 
@@ -118,7 +121,9 @@ type askedPosts struct {
 const readablePostsStatement = `
 	select id::text from messages where id = any($1::uuid[])
 	union all
-	select id::text from comments where id = any($1::uuid[])`
+	select id::text from comments where id = any($1::uuid[])
+	union all
+	select id::text from broadcasts where id = any($1::uuid[])`
 
 func (s *server) readablePosts(ctx context.Context, viewer model.Viewer, ids []string) (map[string]bool, error) {
 	asked, _ := ctx.Value(askedPostsKey{}).(*askedPosts)
@@ -127,6 +132,9 @@ func (s *server) readablePosts(ctx context.Context, viewer model.Viewer, ids []s
 	}
 	asked.mu.Lock()
 	defer asked.mu.Unlock()
+	if asked.open != viewer.Open || !slices.Equal(asked.sees, viewer.Sees) {
+		asked.sees, asked.open, asked.readable = viewer.Sees, viewer.Open, nil
+	}
 	slices.Sort(ids)
 	ids = slices.DeleteFunc(slices.Compact(ids), func(id string) bool {
 		_, known := asked.readable[id]

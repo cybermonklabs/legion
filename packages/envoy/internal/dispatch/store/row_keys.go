@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -152,14 +153,83 @@ func (l RowSecurityList) copyKeysBelow(parent string, row map[string]any, copyTo
 }
 
 func (l RowSecurityList) fillStatement(name string) (string, error) {
-	unfilled := l.unfilledRow(name, "t")
+	return l.keyStatement(name, l.fillRows(name), false)
+}
+
+// fillRows are the rows of name that its fill compares with their sources: those that have no keys, and those whose keys
+// follow another row of the table. The fill gives a row its keys without passing them on to such a row.
+func (l RowSecurityList) fillRows(name string) string {
+	compared := "(" + l.unfilledRow(name, "t") + ")"
 	if l.everyProjectTables()[name] {
-		unfilled = "(" + unfilled + ") or (" + everyProjectRow(l[name], "t") + ")"
+		compared += " or (" + everyProjectRow(l[name], "t") + ")"
 	}
-	return l.keyStatement(name, `select t.ctid as row_place, t.* from public.`+name+` t where `+unfilled, false)
+	_, follows := l.ownSources(name)
+	for _, on := range follows {
+		compared += " or exists (select from public." + name + " p where " + on + ")"
+	}
+	return `select t.ctid as row_place, t.* from public.` + name + ` t where ` + compared
+}
+
+// ownSources are the conditions by which a row of name, t, takes keys from another row of the table, p: waits where it
+// copies them once and has none until then, and follows where each change of p reaches it.
+func (l RowSecurityList) ownSources(name string) (waits, follows []string) {
+	for _, edge := range l[name].edges() {
+		if edge.Table == name && !slices.Contains(waits, edge.On) {
+			waits = append(waits, edge.On)
+		}
+	}
+	for _, changed := range l[name].Changes {
+		if changed.Table == name {
+			follows = append(follows, rowAlias.ReplaceAllStringFunc(changed.On, func(alias string) string {
+				return map[string]string{"p.": "t.", "t.": "p."}[alias]
+			}))
+		}
+	}
+	return waits, follows
+}
+
+var rowAlias = regexp.MustCompile(`\b[pt]\.`)
+
+// followerStatements carry the keys of rows of a table on to the rows that take them from those.
+type followerStatements struct {
+	// walk is the table's fill statement, and fill the same for the rows $3. Both answer the ids of the rows that they
+	// changed beside their count.
+	walk, fill string
+	// next answers, by id after $3, the ids of up to $4 rows that take keys from the rows $1 and stand before $2.
+	next string
+}
+
+// followers answers false for a table in which no row takes keys from another.
+func (l RowSecurityList) followers(name string) (statements followerStatements, found bool, err error) {
+	waits, follows := l.ownSources(name)
+	conditions := slices.Clone(follows)
+	for _, on := range waits {
+		conditions = append(conditions, "("+on+") and ("+l.unfilledRow(name, "t")+")")
+	}
+	if len(conditions) == 0 {
+		return followerStatements{}, false, nil
+	}
+	const returning, answer = "returning held.id::text", "(select count(*) from stale), array(select id from changed)"
+	if statements.walk, err = l.keyStatementAnswering(name, l.fillRows(name), false, returning, answer); err != nil {
+		return followerStatements{}, false, err
+	}
+	rows := "select t.ctid as row_place, t.* from public." + name + " t where t.id = any($3::uuid[])"
+	if statements.fill, err = l.keyStatementAnswering(name, rows, false, returning, answer); err != nil {
+		return followerStatements{}, false, err
+	}
+	for index, on := range conditions {
+		conditions[index] = "select t.id from public." + name + " p join public." + name + " t on " + on +
+			" where p.id = any($1::uuid[]) and t.ctid < $2::tid and t.id > $3::uuid"
+	}
+	statements.next = "select array(select id::text from (" + strings.Join(conditions, " union ") + ") following order by following.id limit $4)"
+	return statements, true, nil
 }
 
 func (l RowSecurityList) keyStatement(name, rows string, copying bool) (string, error) {
+	return l.keyStatementAnswering(name, rows, copying, "", "count(*) from stale")
+}
+
+func (l RowSecurityList) keyStatementAnswering(name, rows string, copying bool, returning, answer string) (string, error) {
 	keys, err := l.keysOfRow(name, copying)
 	if err != nil {
 		return "", err
@@ -186,8 +256,9 @@ func (l RowSecurityList) keyStatement(name, rows string, copying bool) (string, 
 			update public.` + name + ` held set ` + strings.Join(assignments, ", ") + `
 			from stale
 			where held.ctid = stale.row_place
+			` + returning + `
 		)
-		select count(*) from stale`, nil
+		select ` + answer, nil
 }
 
 func everyProjectRow(table RowSecurityTable, row string) string {

@@ -193,6 +193,7 @@ func TestNoContentCallerUsesTheRetiredSessionTables(t *testing.T) {
 			values ('storage-cutover-session', 'CUTOVER', true, 'cutover-person', array['CUTOVER'])`); err != nil {
 			t.Fatal(err)
 		}
+		storetest.CompleteSessionHistory(t, database)
 		request := storetest.Request(t, database)
 		for _, row := range []struct {
 			name, person string

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A read that finds a project private which was still open when the request came in no longer names an issue or an agent session of that project. This holds for every answer, and for the list of an issue's comments also when the list itself belongs to that project.
+  An agent's `answers?after=` read by a person who has just been given a project now holds what changed there. Before, the cursor could pass over it.
+time: 2026-12-27T20:05:00Z
+custom:
+  Issue: INFRA-10019

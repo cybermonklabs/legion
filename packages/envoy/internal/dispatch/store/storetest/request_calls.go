@@ -422,6 +422,7 @@ const (
 	catalogueNothingPrepared = `update public.project_privacy_preparations set state = 'cancelled'`
 	catalogueHiddenMessage   = `update public.messages set target_owner_required = true where id = '` + catalogueMessageID + `'`
 	catalogueLimitedViewer   = `select set_config('dispatch.viewer_open', 'false', true)`
+	catalogueUnseenProject   = `insert into public.projects (key, name, default_assignee, visibility) values ('CATUNSEEN', 'catalogue unseen', 'a', 'private') on conflict do nothing`
 
 	catalogueSearch = `public.dispatch_search_items('condition_words', '', 'catalogueword'::tsquery, null, null, null, null, null, null, null, 100, null, null, null)`
 )
@@ -599,6 +600,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueTree},
 		Calls: ownerCalls(`select * from public.dispatch_read_display_trees(-1, array['\xca7a']::bytea[], array[1]::smallint[])`),
 	},
+	"dispatch_search_builtin_candidates": {
+		Rows:   catalogueSearched,
+		Calls:  ownerCalls(`select * from public.dispatch_search_builtin_candidates('catalogueword', null, ''::tsquery, null, null, null, null, null, null, null)`),
+		Tables: catalogueSearchedTables,
+	},
 	"dispatch_search_condition_words": {
 		Rows:   catalogueSearched,
 		Calls:  ownerCalls(`select * from public.dispatch_search_condition_words('catalogueword'::tsquery, 100, interval '1 minute', null)`),
@@ -632,7 +638,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			catalogueHiddenMessage, catalogueTermCounts, catalogueTermTotals, catalogueKeyFills, catalogueQueuedComment,
 		},
 		Calls: []OwnerFunctionCall{
-			{Setup: []string{catalogueLimitedViewer}, SQL: `select * from public.dispatch_search_term_counts('CAT', array['catalogueword'])`},
+			{Setup: []string{catalogueLimitedViewer, catalogueUnseenProject}, SQL: `select * from public.dispatch_search_term_counts('CAT', array['catalogueword'])`},
 		},
 	},
 	"dispatch_session_ask_keys": {
@@ -701,9 +707,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows: []string{
 			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
 			`insert into public.agent_sessions (id, project_key, placed_by_broker, person) values ('cat-session', 'CAT', true, 'a') on conflict do nothing`,
+			`insert into public.agent_sessions (id, target_project_keys) values ('cat-token', '{CAT}') on conflict do nothing`,
 		},
 		Calls: []OwnerFunctionCall{
 			{SQL: `select public.session_content_visible($1, $2::jsonb)`, Args: []any{"cat-session", `{"open":true,"sees":["CAT"],"person":"a"}`}},
+			{SQL: `select public.session_content_visible($1, $2::jsonb)`, Args: []any{"cat-token", `{"open":true,"sees":[],"person":"a"}`}},
 		},
 	},
 	"session_title_readable": {

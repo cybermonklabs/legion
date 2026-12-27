@@ -74,6 +74,11 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 		}
 		if page == nil {
 			answer, err := s.commentListAnswer(r.Context(), who, owner, artifactFilter, name, trees, basis)
+			var moved commentListMoved
+			if errors.As(err, &moved) {
+				s.answerCommentListAgain(w, r.WithContext(moved.ctx), who, owner, artifactFilter, name)
+				return
+			}
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -112,6 +117,19 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 		return
 	}
 	s.writeListAnswer(w, key, encoded, basis.keeps())
+}
+
+// answerCommentListAgain answers for the viewer that r carries now, from the route's gate on, since the caller may have
+// lost the issue or the document of the list itself.
+func (s *server) answerCommentListAgain(w http.ResponseWriter, r *http.Request, who model.Actor, owner owner, artifactFilter, name string) {
+	w.Header().Del("ETag")
+	again := func(w http.ResponseWriter, r *http.Request) {
+		s.answerCommentList(w, r, who, owner, artifactFilter, name)
+	}
+	if route, mounted := mountedRoute(r.Context()); mounted {
+		again = s.holdToSight(*route, again)
+	}
+	again(w, r)
 }
 
 type commentListBasis struct {
@@ -354,10 +372,10 @@ func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Acto
 	var replies []model.Comment
 	var blocks displaymodel.ItemBlocks
 	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if _, err := conversationVisibility(ctx, tx); err != nil {
+		var err error
+		if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
 			return err
 		}
-		var err error
 		if comment, replies, err = s.readCommentThreadRows(ctx, tx, who, id); err != nil {
 			return err
 		}

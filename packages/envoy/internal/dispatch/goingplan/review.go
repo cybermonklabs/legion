@@ -32,7 +32,12 @@ func SameValue(a, b json.RawMessage) bool {
 
 func SameBefore(a, b Observation) bool {
 	return a.Item == b.Item && a.Issue == b.Issue && !b.Deleted &&
-		reflect.DeepEqual(a.Claim, b.Claim) && SameValue(a.Before, b.Before)
+		sameHolder(a.Claim, b.Claim) && SameValue(a.Before, b.Before)
+}
+
+// sameHolder leaves Project out: a row that an older build stored has none.
+func sameHolder(a, b *Holder) bool {
+	return a == b || a != nil && b != nil && a.Kind == b.Kind && a.ID == b.ID
 }
 
 func (r Row) Change() agentwire.PlanChange {
