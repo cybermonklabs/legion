@@ -84,7 +84,7 @@ func TestWhatEachStateAllowsAnEnd(t *testing.T) {
 		plant func(*testing.T, *zeroWorld)
 		want  int
 	}{
-		{"wake-key and every store read, whatever the marks-on read answers", zeroOptions{marks: true, wake: true, ends: true, object: http.StatusForbidden}, nil, 1},
+		{"wake-key and every store read, whatever the marks-on read answers", zeroOptions{marks: true, wake: true, ends: true, reconciled: true, object: http.StatusForbidden}, nil, 1},
 
 		{"envoy_fanout's ends-identity missing", zeroOptions{marks: true, wake: true, ends: true, object: http.StatusOK},
 			func(t *testing.T, w *zeroWorld) { w.deleteKey(t, native.FanoutBucket, native.EndsIdentityKey) }, 2},
