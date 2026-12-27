@@ -35,6 +35,7 @@ jobs:
           set -euo pipefail
           # Some tests select manual release fixtures explicitly, so //... alone is not enough.
           bazel fetch --config=ci \
+            --repo=@dispatch_base_release_source \
             --repo=@dispatch_composed_source \
             --repo=@dispatch_first_rollout_release_source \
             --repo=@dispatch_owner_source \

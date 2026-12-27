@@ -549,6 +549,7 @@ go_test(
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/dashboard",
+        "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/displaymodel",
@@ -1171,6 +1172,51 @@ dispatch_build_test(
         "x86_64",
     ],
     tools = ["bun"],
+)
+
+_BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"
+
+# keep
+go_binary(
+    name = "dispatch_test_basebuild_head",
+    basename = "dispatch",
+    embed = [":dispatch_lib"],
+    gotags = [SERVER_TAG],
+    race = "off",
+    x_defs = {"main.buildCommit": _BASEBUILD_HEAD_STAMP},
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_basebuild_test",
+    size = "small",
+    base = "//packages/envoy/scripts:dispatch_base_release",
+    data = [":dispatch_test_basebuild_head"],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "ENVOY_TEST_BINARIES": json.encode({
+            "binaries": [{
+                "flags": [
+                    "-tags",
+                    SERVER_TAG,
+                    "-ldflags",
+                    "-X main.buildCommit=" + _BASEBUILD_HEAD_STAMP,
+                ],
+                "path": "$(rlocationpath :dispatch_test_basebuild_head)",
+            }],
+            "command": "envoy-dispatch",
+        }),
+    },
+    inner = ":dispatch_basebuild_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "resources:memory:2700",
+        "x86_64",
+    ],
+    test = "TestNoReadReachesTheDecisionsDocument",
+    tools = ["jq"],
 )
 
 # keep

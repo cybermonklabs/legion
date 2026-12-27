@@ -201,3 +201,41 @@ func TestTheSweepTakesTheLensesOnADocumentAnotherBuildStatedGone(t *testing.T) {
 		return fmt.Sprintf("after the orphan sweep, %s answers %s to %s, want 404", read, status, login)
 	}, removed.readers()...)
 }
+
+// An older build that removed a document and made another one under its name left the lenses of the first on the
+// address of the second. The row that a lens recorded says which of the two it was written on.
+func TestTheSweepTakesTheLensesOfADocumentWhoseAddressAnotherRowTook(t *testing.T) {
+	t.Parallel()
+	const name = "Notes made again.md"
+	removed := newLensedDocument(t, name)
+	settle := removed.settle
+	removeAsTheReleaseBefore(t, settle.database, removed.document)
+	second := emptyDocument(t, settle.handler, settle.issue.Key, name)
+	if second.ID == removed.document.ID || second.RefKey != removed.document.RefKey {
+		t.Fatalf("the second document is row %s at %s and the first was row %s at %s; the test's premise is two rows at one address",
+			second.ID, second.RefKey, removed.document.ID, removed.document.RefKey)
+	}
+	kept := settle.invoke(t, "alice's trade-off analysis of the second document", settle.asAlice, map[string]any{"on": removed.address, "kind": "trade-off"})
+	if got := recordedArtifactID(t, settle.database, kept); got != second.ID {
+		t.Fatalf("the lens %s records the row %s, want %s, the row at %s when it was written", kept.Address, got, second.ID, removed.address)
+	}
+	for _, node := range removed.stood() {
+		if state := storedNodeOf(t, settle.database, node).State; state != graphstore.StateLive {
+			t.Fatalf("%s reads %s before the sweep, want live: the test's premise is a lens that outlived its document", node, state)
+		}
+	}
+	sweepAsTheTick(t, settle.database)
+	for _, node := range removed.stood() {
+		if state := storedNodeOf(t, settle.database, node).State; state != graphstore.StateGone {
+			t.Errorf("after the sweep, %s reads %s, want gone: it stood on the row %s, which is removed", node, state, removed.document.ID)
+		}
+	}
+	for _, node := range []string{removed.address, kept.Address} {
+		if state := storedNodeOf(t, settle.database, node).State; state != graphstore.StateLive {
+			t.Errorf("after the sweep, %s reads %s, want live: it belongs to the row %s, which stands", node, state, second.ID)
+		}
+	}
+	requireReadsAsALensNobodyWrote(t, func(read, status, login string) string {
+		return fmt.Sprintf("after the sweep, %s answers %s to %s, want 404", read, status, login)
+	}, removed.readers()...)
+}

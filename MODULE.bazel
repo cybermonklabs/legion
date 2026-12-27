@@ -555,6 +555,10 @@ dispatch_build_pins(
 
 dispatch_release_sources = use_extension("//bazel:dispatch_release_sources.bzl", "dispatch_release_sources")
 dispatch_release_sources.release(
+    name = "dispatch_base_release_source",
+    pin = "BASE_COMMIT",
+)
+dispatch_release_sources.release(
     name = "dispatch_first_rollout_release_source",
     pin = "FIRST_ROLLOUT_COMMIT",
 )
@@ -573,6 +577,7 @@ dispatch_release_sources.release(
 )
 use_repo(
     dispatch_release_sources,
+    "dispatch_base_release_source",
     "dispatch_composed_source",
     "dispatch_first_rollout_release_source",
     "dispatch_owner_source",

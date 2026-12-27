@@ -218,7 +218,7 @@ func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 
 const protocolZeroRefusal = " refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in docs/site/src/content/docs/dispatch/server/processes.md)"
 
-func requireOwnerLockRefusal(t *testing.T, p *dispatchProcess, want ...string) {
+func requireOwnerLockRefusal(t *testing.T, p *dispatchProcess, sqlState string, want ...string) {
 	t.Helper()
 	output := p.Output.String()
 	if strings.Contains(output, p.listeningLine()) {
@@ -232,15 +232,15 @@ func requireOwnerLockRefusal(t *testing.T, p *dispatchProcess, want ...string) {
 			t.Errorf("the refused boot did not log %q:\n%s", part, output)
 		}
 	}
-	if !store.TextNamesSQLState(output, pgerrcode.CheckViolation) {
-		t.Errorf("the refused boot did not log SQLSTATE %s:\n%s", pgerrcode.CheckViolation, output)
+	if sqlState != "" && !store.TextNamesSQLState(output, sqlState) {
+		t.Errorf("the refused boot did not log SQLSTATE %s:\n%s", sqlState, output)
 	}
 }
 
 func requirePublishRefusal(t *testing.T, p *dispatchProcess) {
 	t.Helper()
 	testwait.Receive(t, "the protocol-0 build to exit once its dashboard publish is refused", p.Exited)
-	requireOwnerLockRefusal(t, p, "dispatch: publish dashboard assets", "dashboard_builds"+protocolZeroRefusal)
+	requireOwnerLockRefusal(t, p, pgerrcode.CheckViolation, "dispatch: publish dashboard assets", "dashboard_builds"+protocolZeroRefusal)
 }
 
 func startProtocolZeroBuild(t *testing.T, builds *twoBuilds, legacy previousBuild, webDist string) *dispatchProcess {
@@ -366,7 +366,7 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsRegistration(t *testing.T) {
 			return readWith(false, refused.Output), false
 		}
 	})
-	requireOwnerLockRefusal(t, refused, "dispatch: register this server process", "server_processes"+protocolZeroRefusal)
+	requireOwnerLockRefusal(t, refused, pgerrcode.CheckViolation, "dispatch: register this server process", "server_processes"+protocolZeroRefusal)
 
 	var registered int
 	if err := builds.database.Pool.QueryRow(ctx, `select count(*) from server_processes where owner_lock_protocol = 0`).Scan(&registered); err != nil {
@@ -375,4 +375,75 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsRegistration(t *testing.T) {
 	if registered != 0 {
 		t.Errorf("server_processes holds %d rows at protocol 0, want none", registered)
 	}
+}
+
+func TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild(t *testing.T) {
+	t.Parallel()
+	legacy := openFirstRolloutBuild(t)
+	url := storetest.Empty(t)
+	_, nats := multiprocessNATS(t)
+	dispatchSlots.reserve(t, 2)
+	previousOptions := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: legacy.path("web")}
+	previous := legacy.executable().start(t, url, previousOptions)
+	waitTwoBuildHealthy(t, previous)
+
+	ctx := context.Background()
+	database, err := store.Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(database.Pool.Close)
+	var instance, dashboardBuild string
+	if err := database.Pool.QueryRow(ctx, `select instance::text, dashboard_build from server_processes`).Scan(&instance, &dashboardBuild); err != nil {
+		t.Fatalf("read the protocol-0 process registered on its own schema: %v", err)
+	}
+	if dashboardBuild == "" {
+		t.Fatal("the protocol-0 process registered without a dashboard build")
+	}
+
+	current := currentTwoBuildExecutable(t)
+	currentOptions := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey}
+	refused := current.start(t, url, currentOptions)
+	testwait.Until(t, "this build's boot to exit once the migration's guard refuses it", func() (withOutput[bool], bool) {
+		select {
+		case <-refused.Exited:
+			return readWith(true, refused.Output), true
+		default:
+			if refused.logged(refused.listeningLine()) {
+				t.Fatalf("this build served beside the protocol-0 build:\n%s", refused.Output.String())
+			}
+			return readWith(false, refused.Output), false
+		}
+	})
+	requireOwnerLockRefusal(t, refused, "",
+		"dispatch: migrate database",
+		"cannot retire the owner lock gate: builds at owner-lock protocol 0 can still return.",
+		"server_processes instance "+instance)
+	if protocol := registeredOwnerLockProtocol(t, database, previous, "protocol-0 build"); protocol != 0 {
+		t.Fatalf("after the failed migration the only registered process is at protocol %d, want 0", protocol)
+	}
+	project := uniqueProjectKey(t, "OLD")
+	previous.createProject(t, project, "Protocol zero before the migration")
+	issue, _ := previous.createIssueIn(t, project, "Written by the only serving build", "A spec.\n")
+	var committed bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, issue).Scan(&committed); err != nil || !committed {
+		t.Fatalf("read the protocol-0 build's committed issue %s: present %t, err %v", issue, committed, err)
+	}
+
+	stop(t, previous)
+	aged, err := database.Pool.Exec(ctx, `update dashboard_builds
+		set last_live_at = now() - interval '61 minutes', last_started_at = now() - interval '62 minutes'
+		where build = $1 and last_live_at is not null`, dashboardBuild)
+	if err != nil || aged.RowsAffected() != 1 {
+		t.Fatalf("age the dashboard build %q stamped by deregistration: updated %d rows, err %v", dashboardBuild, aged.RowsAffected(), err)
+	}
+	if err := upgradeFromAnOlderRelease(ctx, database); err != nil {
+		t.Fatalf("take the protocol-0 build's data to this release: %v", err)
+	}
+	serving := current.start(t, url, currentOptions)
+	waitTwoBuildHealthy(t, serving)
+	if protocol := registeredOwnerLockProtocol(t, database, serving, "current build"); protocol != store.OwnerLockProtocol {
+		t.Fatalf("after the migration the only registered process is at protocol %d, want %d", protocol, store.OwnerLockProtocol)
+	}
+	requirePublishRefusal(t, legacy.executable().start(t, url, previousOptions))
 }

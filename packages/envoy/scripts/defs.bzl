@@ -1,13 +1,15 @@
 """The two-build scenarios of Dispatch's server tests, and the earlier builds they run beside this tree.
 
 dispatch_build_test: one scenario as a test of its own. A scenario runs some tests of one Go
-package, compiled with a build tag (twobuild), against earlier builds of Dispatch: the previous
-release, the first-rollout build, which dispatch-build-pins.txt pins by its commit, or this tree's
-own. Each build is a Bazel output the test reads from its runfiles.
+package, compiled with a build tag (twobuild, basebuild), against earlier builds of Dispatch: the
+previous release, a build dispatch-build-pins.txt pins by its commit (the first-rollout build, the
+base release, the keyed-write rollback build, the rank-first build) or this tree's own. Each build
+is a Bazel output the test reads from its runfiles.
 
 The public test runs packages/envoy/scripts/dispatch-build-test.sh, which exports each build's
-runfiles path and runs the inner test binary through //bazel/go:wrapper.sh, the Go test runner,
-over the tag's tests (wrapper.sh --tagged). The inner is
+runfiles path and runs the inner test binary through //bazel/go:wrapper.sh, the Go test runner:
+over the tag's tests (wrapper.sh --tagged), or over one named test, which
+require-one-go-test-pass.sh then requires to have passed alone (wrapper.sh --check). The inner is
 the go_test of the package compiled with the tag, which go_tagged_inner (//bazel/go:defs.bzl)
 writes, tagged ci-inner and manual, so only a public test runs it. With services, the runner runs
 under a rules_itest service_test that starts the servers first (bazel/go/services.bzl), in the
@@ -48,6 +50,8 @@ load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
 
 _RUNNER = "//packages/envoy/scripts:dispatch-build-test.sh"
 
+_CHECK = "//packages/envoy/scripts:require_one_go_test_pass"
+
 _TAGGED_TESTS = "//tools/tagged-tests"
 
 _WRAPPER = "//bazel/go:wrapper.sh"
@@ -58,8 +62,10 @@ def _is_label(value):
 def dispatch_build_test(
         name,
         inner,
-        builds,
-        tag,
+        builds = {},
+        base = None,
+        tag = None,
+        test = None,
         deadline = None,
         data = [],
         declare = {},
@@ -76,8 +82,13 @@ def dispatch_build_test(
       inner: the go_test the scenario runs, a go_tagged_inner of this package compiled with the
         scenario's build tag; several scenarios may share one.
       builds: each variable the tests read a build's directory from, mapped to its Bazel label.
+      base: the label of a base release the target holds (dispatch_release_build), whose server
+        the runner links as $TMPDIR/base-dispatch, with TMPDIR a directory of the test's own, where
+        baseRelease reads it.
       tag: run the tests of the package's files constrained by `//go:build <tag>` alone, the names
         //tools/tagged-tests prints at test time.
+      test: run the one top-level test of this name, and fail unless it passed, alone, in the
+        run's own events. Exactly one of tag and test.
       deadline: seconds for service startup and the test run.
       data: files the tests read beyond the inner test's own data.
       case_caps: the Go case cap fragment for this scenario, if any.
@@ -90,9 +101,13 @@ def dispatch_build_test(
       tools: runtime tools that with-tools.sh readies before the runner.
       **kwargs: passed to sh_test (timeout, size and env among them).
     """
-    if not builds:
-        fail("%s: a two-build scenario runs at least one earlier build (builds)" % name)
-    held = []
+    if (tag == None) == (test == None):
+        fail("%s: give tag (the tag's tests) or test (one named test), exactly one" % name)
+    if not builds and not base:
+        fail("%s: a two-build scenario runs at least one earlier build (builds, base)" % name)
+    if base != None and not _is_label(base):
+        fail("%s: base is the label of a base release the target holds, not %r" % (name, base))
+    held = [base] if base else []
     for variable, build in builds.items():
         if not _is_label(build):
             fail("%s: %s must name a declared build label, not %r" % (name, variable, build))
@@ -110,9 +125,17 @@ def dispatch_build_test(
         label, path = (file, "") if type(file) == "string" else file
         runner_args += ["--declare", "%s=$(rlocationpath %s)%s" % (variable, label, "/" + path if path else "")]
         files.append(label)
+    if base:
+        runner_args += ["--base-build", "$(rlocationpath %s)" % base]
     runner_args += ["--wrapper", "$(rootpath %s)" % _WRAPPER]
-    runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name()]
-    runner_tools = [_WRAPPER, _TAGGED_TESTS]
+    runner_tools = [_WRAPPER]
+    inner_args = []
+    if tag:
+        runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name()]
+        runner_tools.append(_TAGGED_TESTS)
+    else:
+        runner_args += ["--check", "$(rootpath %s)" % _CHECK, "--test", test]
+        runner_tools.append(_CHECK)
     runner_args += ["$(rootpath %s)" % inner] + list(args)
 
     for label in data + held + files + runner_tools + [inner, _RUNNER] + _inner_data(inner):

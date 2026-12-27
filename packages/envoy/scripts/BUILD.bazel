@@ -646,6 +646,7 @@ sh_binary(
         ),
     )
     for build, pin in [
+        ("base", "BASE_COMMIT"),
         ("first_rollout", "FIRST_ROLLOUT_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
     ]

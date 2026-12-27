@@ -11,6 +11,7 @@
 ["TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms"]	120
 ["TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds"]	120
 ["TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair"]	120
+["TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild"]	120
 ["TestAReadOnlyPersonalTokenWritesThroughNeitherBuild"]	120
 ["TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt"]	120
 ["TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration"]	120
@@ -20,6 +21,7 @@
 ["TestEveryVersionThePreviousReleaseWroteReadsBackTheSame"]	120
 ["TestForwardRepairDeniesDispatchPublishWithListenerGrant"]	120
 ["TestForwardRepairTransitionThroughBrokerCallout"]	120
+["TestIncludeParentPatchAcrossTwoBuilds"]	120
 ["TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement"]	120
 ["TestRoleHoldersAcrossBuilds"]	120
 ["TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe"]	120

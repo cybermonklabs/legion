@@ -4,6 +4,14 @@ DISPATCH_CI_ARCHIVE_ROOT = "https://github.com/cybermonklabs/legion/releases/dow
 DISPATCH_CI_ARCHIVE_FLOOR = "0fde2dcff6e4eb08a172d6fe7309151dabe011b1"
 
 DISPATCH_CI_ARCHIVES = {
+    "dispatch_base_release_source": struct(
+        commit = "62110c253b58ea2c852b60b85a7cd371f4951eac",
+        variant = "without-pi-shared",
+        sha256 = {
+            "linux-amd64": "396d1a9fbb6ced3f16ac32cf3e62a1fef4f3964f2492507df6ee593e7b8198a2",
+            "linux-arm64": "c9aad7318a0352b5528f94873965943535909101e12f0b42121f5d09dba45ccc",
+        },
+    ),
     "dispatch_composed_source": struct(
         commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
         variant = "without-pi-shared",
