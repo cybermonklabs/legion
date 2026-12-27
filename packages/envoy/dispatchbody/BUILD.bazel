@@ -2,10 +2,14 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "dispatchbody",
-    srcs = ["dispatchbody.go"],
+    srcs = [
+        "dispatchbody.go",
+        "notice.go",
+    ],
     importpath = "github.com/sjawhar/envoy/dispatchbody",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -17,6 +21,10 @@ go_library(
 go_test(
     name = "dispatchbody_test",
     size = "small",
-    srcs = ["dispatchbody_test.go"],
+    srcs = [
+        "dispatchbody_test.go",
+        "notice_test.go",
+    ],
     embed = [":dispatchbody"],
+    deps = ["//packages/envoy/internal/dispatch/itemblocks"],
 )

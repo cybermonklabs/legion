@@ -469,8 +469,9 @@ type mnwCountedDispatch struct {
 	reads map[string]int
 }
 
-func newMNWCountedDispatch(base, token string) *mnwCountedDispatch {
-	return &mnwCountedDispatch{Client: dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), reads: map[string]int{}}
+func newMNWCountedDispatch(t *testing.T, base string) *mnwCountedDispatch {
+	t.Helper()
+	return &mnwCountedDispatch{Client: dispatch.New(base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, mnwProject, nil)), reads: map[string]int{}}
 }
 
 func (d *mnwCountedDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {

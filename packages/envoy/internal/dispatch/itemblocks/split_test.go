@@ -47,6 +47,22 @@ func TestSplitFallsBackToBlankLines(t *testing.T) {
 	}
 	assertSplit(t, body, []typed{{"text", "<div>\nx\n</div>"}, {"text", "Next."}})
 	assertSplit(t, "\n\n<div>x</div>\n \t\n\n  indented\nline  \n\n", []typed{{"text", "<div>x</div>"}, {"text", "  indented\nline  "}})
+	source := strings.Repeat("x\n\n", 32769)
+	want := make([]Block, 32769)
+	for index := range want {
+		want[index] = Block{Type: "text", Text: "x", Hash: Hash("x"), From: 3 * index, To: 3*index + 1}
+	}
+	for range 3 {
+		got := Split(source)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatal("a repeated fallback changed block text, types, hashes or offsets")
+		}
+		got[0] = Block{Type: "changed", Text: "changed", From: -1, To: -1}
+	}
+	if got := Split(source + "\n\nLast."); got[len(got)-1].Text != "Last." {
+		t.Fatal("a changed body reused the earlier fallback")
+	}
+	assertSplit(t, "# Heading\n\nNext.", []typed{{"heading", "# Heading"}, {"paragraph", "Next."}})
 }
 
 func TestSplitReadsCRLFBodies(t *testing.T) {

@@ -11,6 +11,7 @@ case	request	reader	verdict	slice
 2	GET /api/v1/comments/{id}	bob	hidden	E1
 2	GET /api/v1/messages/{id}	bob	hidden	E1
 2	POST /api/v1/issues/{key}/comments	bob	hidden	E1
+2	POST /api/v2/issues/{key}/notice-comments	bob	hidden	E1
 2a	GET /api/v1/issues/{key} (a query the read refuses)	bob	hidden	E1
 2a	POST /api/v1/issues/{key}/comments (an empty object)	bob	hidden	E1
 2a	POST /api/v1/issues/{key}/comments (malformed JSON)	bob	hidden	E1
