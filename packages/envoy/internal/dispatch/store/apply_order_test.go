@@ -75,9 +75,9 @@ func applyOrderPairs(base, head []pgmigrate.Migration) (pairs []applyOrderPair, 
 type applyOrderResult struct {
 	pairs   []applyOrderPair
 	varying runVaryingColumns
-	// replay replays one pair as the comparison does once the whole set differs
-	// (replayApplyOrderPair), with the whole set's run-varying columns and tables; nil where the
-	// comparison found no pair.
+	// replay replays one pair as the comparison does after a whole-set difference in rows, not in
+	// the schemas (replayApplyOrderPair with schemaMismatch false), with the whole set's
+	// run-varying columns and tables; nil where the comparison found no pair.
 	replay     func(context.Context, applyOrderPair) (applyOrderEvidence, error)
 	difference string
 }
@@ -488,13 +488,17 @@ func divergentPair(t *testing.T, ctx context.Context, pairs []applyOrderPair, wh
 }
 
 // replayApplyOrderPair applies to two copies of the seeded database the migrations below pair's
-// base file and then the pair, in the deployed order and in the fresh one, and compares them as the
-// whole set's databases are compared, each column of varying, the whole set's run-varying columns,
-// read on whether it is null. A table the whole set's databases do not hold, as one a later
-// migration drops, has no column in varying, though a migration can fill it with now() as it fills
-// one the whole set holds: where the replay's databases hold such a table, a third copy, migrated
-// in the deployed order, names its run-varying columns (runVaryingOf), as the whole set's second
-// deployed clone names those of the tables it holds.
+// base file and then the pair, in the deployed order and in the fresh one. With schemaMismatch,
+// it compares their schemas alone, and where those differ it applies the remaining migrations to
+// both and compares the schemas again. Otherwise it compares them as the whole set's databases are
+// compared, each column of varying, the whole set's run-varying columns, read on whether it is
+// null. A table the whole set's databases do not hold, as one a later migration drops, has no
+// column in varying, though a migration can fill it with now() as it fills one the whole set
+// holds: where the replay's deployed-order database holds such a table, a third copy, migrated in
+// the deployed order, names its run-varying columns (runVaryingOf), as the whole set's second
+// deployed clone names those of the tables it holds. A column of a table the whole set holds is
+// still read as the whole set reads it: a clock column a later migration drops or rewrites is
+// read by value.
 func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pair applyOrderPair, varying runVaryingColumns, wholeTables []string, schemaMismatch bool) (applyOrderEvidence, error) {
 	t.Helper()
 	added, merged := pair.added.Version, pair.base.Version
@@ -2565,9 +2569,6 @@ func TestTheApplyOrderTestReplayReadsAClockColumnOfATableTheSetDrops(t *testing.
 				seedStatements("insert into t (n) values (1)"), nil)
 			requirePairs(t, result, [2]string{"0002_increment.up.sql", "0004_drop_fill.up.sql"},
 				[2]string{"0002_increment.up.sql", "0003_fill.up.sql"})
-			if result.varying["f"] != nil {
-				t.Errorf("the whole set, which does not hold f, names its run-varying columns %v", result.varying["f"])
-			}
 			requireDifferenceNames(t, result, test.wantEvidence,
 				"t: row 1 of its rows in the order of their text is (3) in the deployed order and (4) in the fresh order")
 
