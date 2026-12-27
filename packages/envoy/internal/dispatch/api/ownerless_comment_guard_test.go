@@ -397,19 +397,23 @@ func TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing(t *testing.
 // message's id, held and released with no copy, is answered exactly as an id no row holds. The
 // state write under the project-naming token is refused 403 PROJECT_SCOPE before it reads its
 // body. A write the walk sends with no body sends an empty object under a person's token, which
-// its route reads. After every send of the walk, each row of the post's tables that names the post
-// or the reply reads as before, and no event the walk appended names either. With the later
-// build's copy of a message committed just after the first run's read, a read of the message's id
-// is refused 403 THREAD_FORBIDDEN by the read just around the handler; a keyed write held at its
-// body until the copy commits claims no key before its 403; and a keyed write whose copy commits
-// just after the second run's read is refused with no Idempotency-Key named on it and no row in
-// request_keys.
+// its route reads, and on the two followers routes also under the followed session's own token,
+// whose body the route's caller rule reads first. No refused write leaves a follower of the copy.
+// After every send of the walk, each row of the post's tables that names the post or the reply
+// reads as before, and no event the walk appended names either. With the later build's copy of a
+// message committed just after the first run's read, a read of the message's id is refused 403
+// THREAD_FORBIDDEN by the read just around the handler; a keyed write held at its body until the
+// copy commits claims no key before its 403; and a keyed write whose copy commits just after the
+// second run's read is refused with no Idempotency-Key named on it and no row in request_keys. A
+// repeat whose key's first request is in flight, held at its body until that request has answered
+// and the copy has committed, is refused so too and replays nothing.
 func TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]func(*testing.T){
 		"a read whose copy commits after the first run":         readOfAMessagesIDWhoseCopyCommitsAfterTheFirstRun,
 		"a keyed write held at its body":                        keyedWriteHeldAtItsBody,
 		"a keyed write whose copy commits after the second run": keyedWriteWhoseCopyCommitsAfterTheSecondRun,
+		"a repeat of a key in flight held at its body":          repeatOfAKeyInFlightHeldAtItsBody,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -459,10 +463,15 @@ type heldBody struct {
 
 func serveHeld(t *testing.T, handler http.Handler, request *http.Request) (*heldBody, <-chan *httptest.ResponseRecorder) {
 	t.Helper()
+	request.Header.Set("Expect", "100-continue")
+	return serveHeldUnannounced(t, handler, request)
+}
+
+func serveHeldUnannounced(t *testing.T, handler http.Handler, request *http.Request) (*heldBody, <-chan *httptest.ResponseRecorder) {
+	t.Helper()
 	body := &heldBody{reached: make(chan struct{}), release: make(chan struct{}), rest: request.Body}
 	testcleanup.Add(t, body.free)
 	request.Body = io.NopCloser(body)
-	request.Header.Set("Expect", "100-continue")
 	served := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answer := httptest.NewRecorder()
