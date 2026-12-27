@@ -73,7 +73,7 @@ func TestADeliveryClaimMovesTheCommentListsValidator(t *testing.T) {
 		t.Fatalf("open the claim's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := openCommentDeliveryAttempt(ctx, tx, comment, ResolvedMention{Target: "session:s1", Delivery: "steer"}, nil); err != nil {
+	if _, err := openCommentDeliveryAttempt(ctx, tx, comment, ResolvedMention{Target: "session:s1", Delivery: "steer"}, false, nil); err != nil {
 		t.Fatalf("claim the delivery attempt: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

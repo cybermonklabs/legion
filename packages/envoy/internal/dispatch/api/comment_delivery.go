@@ -293,9 +293,20 @@ type claimedCommentDelivery struct {
 }
 
 func openCommentDeliveryAttempt(
-	ctx context.Context, tx pgx.Tx, comment model.Comment, target ResolvedMention, requester []byte,
+	ctx context.Context, tx pgx.Tx, comment model.Comment, target ResolvedMention, active bool, requester []byte,
 ) (attemptClaim, error) {
 	var claim attemptClaim
+	if active {
+		if err := tx.QueryRow(ctx, `
+			insert into comment_deliveries (comment_id, target, attempt, post_attempt, delivery, state, claimed_at, requested_by)
+			select $1, $2, p.comment_attempt, p.post_attempt, $3, 'pending', now(), $4
+			from public.reserve_post_attempt($1, $2) p
+			returning attempt, claimed_at
+		`, comment.ID, target.Target, target.Delivery, requester).Scan(&claim.attempt, &claim.claimedAt); err != nil {
+			return attemptClaim{}, err
+		}
+		return claim, nil
+	}
 	if err := tx.QueryRow(ctx, `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, requested_by)
 		values (
@@ -327,6 +338,10 @@ func (s *server) claimCommentDeliveryAttempt(
 	if err != nil {
 		return claimedCommentDelivery{}, err
 	}
+	active, err := store.EnterPostAttemptWrite(ctx, tx, []string{stored.ID})
+	if err != nil {
+		return claimedCommentDelivery{}, err
+	}
 	if stored.DeletedAt != nil {
 		return claimedCommentDelivery{}, deletedPostError(refs.ItemComment)
 	}
@@ -353,7 +368,7 @@ func (s *server) claimCommentDeliveryAttempt(
 			return claimedCommentDelivery{}, err
 		}
 	default:
-		if claimed.attemptClaim, err = openCommentDeliveryAttempt(ctx, tx, stored, target, requester); err != nil {
+		if claimed.attemptClaim, err = openCommentDeliveryAttempt(ctx, tx, stored, target, active, requester); err != nil {
 			return claimedCommentDelivery{}, err
 		}
 	}
