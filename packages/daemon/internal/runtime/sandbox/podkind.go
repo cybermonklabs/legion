@@ -124,12 +124,14 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	if err == nil {
 		err = r.takeAgentSlots(reading, l, planned)
 	}
+	l.slotsUnread = err
 	if err != nil {
-		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan or the App of a role the plan names; its pod gets no slot of a plan agent that no unretired claim of the issue holds, and its update round adds that slot once they read again",
+		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan or the App of a role the plan names; its pod gets no slot of a plan agent that no unretired claim of the issue holds, and this launch replaces no live pod until they read again",
 			"claim", l.spec.Claim, "err", err)
 	}
 	if err := r.takeClaimSlots(ctx, l); err != nil {
-		r.log.Warn("sandbox runtime: a launch cannot read its issue's claims, or the App of a role some of them hold; its pod keeps the slots of its plan's agents and gets no slot of a claim it could not resolve, whose start waits for the pod's update round",
+		l.slotsUnread = errors.Join(l.slotsUnread, err)
+		r.log.Warn("sandbox runtime: a launch cannot read its issue's claims, or the App of a role some of them hold; its pod keeps the slots of its plan's agents and gets no slot of a claim it could not resolve, and this launch replaces no live pod until they read again",
 			"claim", l.spec.Claim, "err", err)
 	}
 	l.roles = slices.Clone(l.roles)
@@ -137,9 +139,11 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 		l.roles = append(l.roles, launcherOf(agent))
 	}
 	if own := l.slot(); !slices.Contains(l.roles, launcherOf(own)) {
-		if names, err := r.namesApp(reading, l.spec.Issue, l.spec.Role); err != nil || names {
+		names, err := r.namesApp(reading, l.spec.Issue, l.spec.Role)
+		if err != nil || names {
 			l.roles = append(l.roles, launcherOf(own))
 		}
+		l.slotsUnread = errors.Join(l.slotsUnread, err)
 	}
 }
 

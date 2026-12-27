@@ -586,14 +586,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		}
 		return nil
 	}
-	reviews, err := m.reviewsRecordedHead(ctx)
-	if err != nil {
-		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the task waits", "delivery", p.ID, "error", err)
-		return nil
-	}
-	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim, reviews, PendingTaskHold) != nil {
-		return nil
-	}
 	if holds, err := m.reviewHeadHolds(ctx, false); err != nil {
 		m.logStoreFailure(ctx, err, slog.LevelWarn, reviewTaskHeadUnread, "delivery", p.ID)
 		return nil
@@ -1161,9 +1153,6 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 		m.askConfirmed = ""
 	}
 	m.claim, m.unsaved = retired, false
-	if m.deps.DeliveryHoldEnds != nil {
-		m.deps.DeliveryHoldEnds(m.claim, PendingTaskHold)
-	}
 	if err == nil {
 		m.confirmWork(writtenWork)
 	}

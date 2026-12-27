@@ -498,22 +498,23 @@ func TestTheRoundReadsThePodAClaimsLaunchWaitsOn(t *testing.T) {
 		})
 	}
 
-	t.Run("the drift is read through the awaited pod", func(t *testing.T) {
+	t.Run("the pod is read through the claim that waits on it", func(t *testing.T) {
 		waiting := waitingOn(t, claim.RoleImplementer, podUpdatePod, "", true)
 		rt := fake.NewRuntime()
-		rt.ScriptPodDrift(waiting.Token, runtime.DriftReason{Kind: runtime.DriftExchangeIdentity, Text: strings.TrimPrefix(podUpdateExchangeDrift, runtime.BreakingDrift)})
 		s := &supervision{runtime: rt, log: quietLogger()}
-		drift := s.groupDrift(context.Background(), podUpdateIssue, []supervise.Claim{waiting}, podUpdatePod, nil)
-		if drift.reading != podRead || drift.reasons.String() != podUpdateExchangeDrift {
-			t.Fatalf("groupDrift = %q, reading %d; want %q, podRead", drift.reasons, drift.reading, podUpdateExchangeDrift)
+		read := func() podReading {
+			return s.readRoundPod(context.Background(), podUpdateIssue, []supervise.Claim{waiting})
+		}
+		if got := read(); got != podRead {
+			t.Fatalf("readRoundPod = %d, want podRead", got)
 		}
 		asked := rt.CallsOf("PodDrift")
 		if len(asked) != 1 || asked[0].Pod.Claim != waiting.Token || !reflect.DeepEqual(asked[0].Pod.Locator, waiting.AwaitsPod) {
 			t.Fatalf("PodDrift was asked %+v, want the waiting claim's awaited pod %+v once", asked, waiting.AwaitsPod)
 		}
 		rt.ScriptPodGone(waiting.Token, true)
-		if drift := s.groupDrift(context.Background(), podUpdateIssue, []supervise.Claim{waiting}, podUpdatePod, nil); drift.reading != podGone {
-			t.Fatalf("groupDrift of an awaited pod that is gone reads %d, want podGone", drift.reading)
+		if got := read(); got != podGone {
+			t.Fatalf("readRoundPod of an awaited pod that is gone = %d, want podGone", got)
 		}
 	})
 }

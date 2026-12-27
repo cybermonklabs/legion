@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `legion` tool's `replace_pod` text no longer names rounds that the daemon opens by itself, or the `pod-wait-held` notice.
+time: 2026-12-27T16:02:00Z
+custom:
+  Issue: INFRA-8862

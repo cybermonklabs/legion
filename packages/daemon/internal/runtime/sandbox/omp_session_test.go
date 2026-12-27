@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -379,28 +378,22 @@ func TestAKeptPodWithoutTheExchangeIdentityKeepsItsOhMyPiArgv(t *testing.T) {
 	}
 }
 
-func TestSessionEvidenceWaitsForAKeptPodWithoutExchangeIdentity(t *testing.T) {
+func TestAStartReplacesAKeptPodWithoutExchangeIdentityWhereSessionEvidenceIsCaptured(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(enrolledWith(keptBrokerURL)))
 	spec := workerSpec(t)
 	loc := g.spawn(spec)
+	holder := &podHolder{}
 	r2 := secondRuntime(t, g, func(o *Options) {
 		o.AgentSecrets = &AgentSecrets{URL: keptBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
 		o.CaptureSessionEvidence = true
+		holder.hold(o)
 	})()
 	g.connectRunning(workerToken, loc.Sandbox.Generation)
 	g.eventually("the old pod's launcher to report its child", func() bool {
 		state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
-	before := len(startsSent(g, workerToken, 0))
-	_, err := r2.Resume(g.ctx, &loc, resumeAt(spec, resumeSession, recordedSessionID))
-	var awaiting *runtime.AwaitingPodRound
-	if !errors.As(err, &awaiting) || !errors.Is(err, runtime.ErrAwaitingPodRound) ||
-		awaiting.Pod.Sandbox == nil || awaiting.Pod.Sandbox.PodUID != loc.Sandbox.PodUID {
-		t.Fatalf("Resume = %v, want an update-round wait naming the old pod", err)
-	}
-	if after := len(startsSent(g, workerToken, 0)); after != before {
-		t.Fatalf("the old pod received %d new starts instead of waiting", after-before)
-	}
+	holder.wantReplacedOnceFree(t, g, r2, loc, resumeAt(spec, resumeSession, recordedSessionID),
+		"it carries no exchange identity", "capture_session_evidence needs a named Oh My Pi session")
 }

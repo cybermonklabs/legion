@@ -649,13 +649,12 @@ next refresh.
 Under `runtime: kubernetes` the bundle is each role's Secret, and each role of a pod projects the
 directories of its bundle as they were at the pod's creation.
 An issue launch names the owners for which its slot can use credentials in the pod it starts
-in. A new installation of the slot's App does not open an update round. The next pod mounts
-the new owner's files. If the slot changes Apps and lacks an owner of its new App, an update
-round replaces the pod. A pod made under narrowed credentials also opens a round if its slot
-lacks an owner of its current App.
-The controller has no update round. The daemon replaces its pod at the next launch when the
-review App gains an owner that the pod lacks.
-An uninstall opens no round and replaces no pod: the next bundle holds no directory for the
+in. A new installation of the slot's App, or another App for the slot, replaces no running pod: a
+role there has no token for an owner that the pod does not mount. The next pod mounts the new
+owner's files.
+The daemon replaces the controller's pod at its next launch when the review App gains an owner
+that the pod lacks.
+An uninstall replaces no pod: the next bundle holds no directory for the
 account, a pane loses its directory at the next refresh, and a running pod keeps one that the
 daemon refreshes no more.
 The one exception is the account that holds the role's own issue repository: that directory cannot
@@ -1060,7 +1059,7 @@ What each part is for:
   mode, so moving a mode to `off`
   gives every new unit no arm and takes nothing from a unit already running.
   Under `runtime: kubernetes` each overlay must be a file one of the operator's pod mounts
-  carries. A mount added for it opens no update round and replaces no issue pod: a role's
+  carries. A mount added for it replaces no issue pod: a role's
   overlays are drift that drains.
   Until each issue pod is next made, a role started in a kept pod is told only the arm's files that pod holds, and a unit whose pod lacks some of them runs outside the arm, which the launch's one warning names in `notCarried`; the issue's next pod mounts the files ([Operator configuration](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/operator-configuration.md#operator-configuration)).
   Before you turn one on, write its [pre-registration](#pre-registering-an-experiment).
@@ -1412,7 +1411,7 @@ What each part is for:
   decimals allowed. The merge puts the issue in `verifying`, and the issue closes when its checks
   pass, as [the close](/legion/legion/concepts/#the-close) says),
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
-  `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
+  `pod_update_rounds_per_minute` (how many rounds the controller's `replace_pod` may open a minute), each a positive integer whose
   absent key is no limit at all, `stalled_tree_notice_hours` (6: how long a tree the daemon runs
   may be quiet — no issue of it moving and no agent of it stepping — before the project's
   controller is told once about that tree, decimals allowed; a tree with a role at work is never
@@ -1570,7 +1569,7 @@ What each part is for:
   only the overlays every role names, so a deployment that turns fallback on for some roles alone
   records `capabilities.decided.model-fallback`. Only loading is per role: every role of a pod, and every pane
   under tmux, can read every role's overlay file, so never put a secret in one.
-  Adding the mount to a running deployment replaces no issue pod: that drift drains, so no update round opens, and until an issue pod is next made its roles are told the entries the pod was made with that it holds, and run without the new file; the issue's next pod mounts it.
+  Adding the mount to a running deployment replaces no issue pod: until an issue pod is next made its roles are told the entries the pod was made with that it holds, and run without the new file; the issue's next pod mounts it.
   The controller's pod, which
   no round covers, is still replaced for a moved mount of a file its own `role_config_files`
   names: at the restart a running controller is reported stale at the boot's re-adoption and
@@ -1859,7 +1858,7 @@ Those lines are Oh My Pi's model roles, not Legion's: every session of Legion's 
 on another model family than the implementer, say), name under that role in `role_config_files` an
 overlay that sets its own `modelRoles.default`: that role's `PI_CONFIG_FILES` names it after the
 operator's overlays, so its `default` outranks theirs for that role alone.
-Under Kubernetes the file must be in an operator mount, and an issue pod made before that mount has drifted: a role's overlays are drift that drains, so the pod opens no update round for it and no launch replaces it, its roles keep running in it on the overlays it holds, and the role stays on its old model until the pod is next made, when the issue's next pod mounts the file; the controller's pod alone is replaced for it, at the restart where the controller runs and otherwise at its next launch (the `role_config_files` item above, and `docs/kubernetes/operator-configuration.md`, "Rolling it out").
+Under Kubernetes the file must be in an operator mount, and an issue pod made before that mount is not replaced for it: its roles keep running in it on the overlays it holds, and the role stays on its old model until the pod is next made, when the issue's next pod mounts the file; the controller's pod alone is replaced for it, at the restart where the controller runs and otherwise at its next launch (the `role_config_files` item above, and `docs/kubernetes/operator-configuration.md`, "Rolling it out").
 A role that names no model runs on the `default` line.
 A role whose plan block or repository file names a `model` uses that model instead of the `default` line.
 
@@ -2086,10 +2085,9 @@ Closing the terminal leaves the project without one, and the daemon logs
    flight when counting started. A hook counts from the first move back after the upgrade.
 4. **Running agents carry on.** The restarted daemon re-adopts every running pod and its session. A
    pod keeps the image it started with until it is replaced.
-   A new image opens no update round and replaces no issue pod: an issue pod on another image keeps working, and a launch into it keeps it.
-   The issue's next pod, made after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round that drift of a kind that breaks opens, runs the new image, and each agent comes back on it in its own session.
-   A release whose daemon can no longer serve an older pod raises the floor, and the round
-   that the floor opens replaces each pod below it (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md` in the repository,
+   No new image and no other change of a release replaces a running issue pod: it keeps working, and a launch into it keeps it unless the pod cannot run the role that starts.
+   The issue's next pod, made after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by the controller's `replace_pod`, runs the new image, and each agent comes back on it in its own session.
+   A release that can no longer work with an older pod says which issues need a new one (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md` in the repository,
    "Pinning a release that drops what a running pod still uses"). At a release that moves the
    daemon API contract, the daemon moves its own controller (`controller: daemon`) for you where it
    knows a plugin pair to install: it relaunches the controller at once onto the release's plugins,

@@ -777,16 +777,11 @@ func retryDelay(kind record.OutboxKind, attempts int) time.Duration {
 }
 
 func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error) error {
-	var awaitsPodAt *time.Time
-	if errors.Is(cause, runtime.ErrAwaitsPodUpdate) {
-		now := r.now().UTC()
-		awaitsPodAt = &now
-	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
+		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), nil)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
 	}
@@ -2355,7 +2350,7 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return err
 	}
-	if current := view.UpdateRound; !found || current != payload.Round {
+	if current := view.UpdateRound; !found || current != payload.Round || unrequestedRound(view.Claim) {
 		r.updateAskLeftRound(row, payload, token, current)
 		return nil
 	}
@@ -2802,7 +2797,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			payload.Role, payload.Claim = check.Role, worker
 		}
 	}
-	token, targetSlot, err := claim.ResolveSlot(r.project, row.Issue, payload.Role, payload.Claim)
+	token, _, err := claim.ResolveSlot(r.project, row.Issue, payload.Role, payload.Claim)
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
@@ -3017,9 +3012,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		news, finished, err := r.startNewsOf(ctx, row, issue, payload, roleRun, machine, found, token)
 		if err != nil || finished {
-			return err
-		}
-		if held, err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role, check); err != nil || held {
 			return err
 		}
 		if err := r.stopElsewhere(ctx, issue); err != nil {
@@ -4263,170 +4255,6 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 	return wait.Errorf("%s waits for Dispatch to show the approval of each gated document standing: %s", what, strings.Join(held, "; "))
 }
 
-func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role, check *record.ProductionCheck) (bool, error) {
-	pod, made, err := r.missingStartPodRole(ctx, issue, slot, role)
-	if err != nil {
-		if row.AwaitsPodSince == nil {
-			return false, err
-		}
-		r.log.Warn("outbox start that waits for its pod could not read whether its plan defines the role of its step; it keeps its wait, and its next try reads the plan again",
-			"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "error", err)
-		return false, wait.Errorf("%w", heldPodWait(row.LastError))
-	}
-	if made == "" {
-		return false, nil
-	}
-	told := row.AwaitsPodSince != nil && strings.HasPrefix(row.LastError, startWaitToldPrefix)
-	mayHoldCheck := check != nil && !record.InWorkflow(issue)
-	if !told || mayHoldCheck {
-		notice, holdCheck, err := r.podlessWaitNotice(ctx, issue.Key, role, pod, made, mayHoldCheck)
-		if err == nil && notice.Kind != "" {
-			if holdCheck {
-				return true, r.endUnreportedCheckLook(ctx, row, *check, notice.Reason, true)
-			}
-			if !told {
-				err = r.enqueueNotice(ctx, issue.Key, notice.Kind, notice)
-				told = err == nil
-			}
-		}
-		if err != nil {
-			r.log.Warn("outbox could not handle the pod wait; the next start attempt tries again",
-				"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "pod", pod, "made", made, "error", err)
-		}
-	}
-	prefix := pods.StartWaitsForPodPrefix
-	if told {
-		prefix = startWaitToldPrefix
-	}
-	return false, wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
-}
-
-func (r *outbox) missingStartPodRole(ctx context.Context, issue record.Issue, slot claim.Agent, role claim.Role) (pod, made string, err error) {
-	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
-	if !ok {
-		return "", "", nil
-	}
-	judged := role
-	if runtime.OtherSlot(slot, role) {
-		_, defined, err := planRoleOnPool(r.pool).of(ctx, issue.Key, role)
-		if err != nil {
-			return "", "", fmt.Errorf("start %s of %s: read whether its plan defines the role %s: %w", role, issue.Key, role, err)
-		}
-		judged = runtime.JudgedRole(defined, slot, role)
-	}
-	pod, lack := podRoles.PodLacks(issue.Key, slot, judged)
-	if !lack.Any() {
-		return "", "", nil
-	}
-	return pod, podMade(runtime.JudgedLack(lack, judged, role), slot, role), nil
-}
-
-type heldPodWait string
-
-func (w heldPodWait) Error() string { return string(w) }
-
-func (heldPodWait) Unwrap() error { return runtime.ErrAwaitsPodUpdate }
-
-func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
-	if lack.Slot {
-		return "without " + lack.Names(slot, role)
-	}
-	return "before the issue's plan named " + string(role)
-}
-
-type podStartWait struct {
-	decline workflow.IdleHold
-}
-
-func (w podStartWait) holdsCheck(mayHoldCheck bool) bool {
-	return mayHoldCheck && (w.decline == workflow.IdleHoldUnownedUnpushedWork || w.decline == workflow.IdleHoldUnownedWorkspaceNoReader)
-}
-
-func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string, mayHoldCheck bool) (
-	record.ControllerNotice, bool, error,
-) {
-	w, err := r.readPodStartWait(ctx, issue, role, pod)
-	if err != nil || w.decline == workflow.IdleHoldNone {
-		return record.ControllerNotice{}, false, err
-	}
-	holdCheck := w.holdsCheck(mayHoldCheck)
-	reason := podWaitDeclinedWords(issue, pod, role, made, w.decline, holdCheck)
-	return record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: reason}, holdCheck, nil
-}
-
-func (r *outbox) readPodStartWait(ctx context.Context, issue string, role claim.Role, pod string) (podStartWait, error) {
-	claims, err := r.supervisor.IssueClaims(ctx, issue)
-	if err != nil {
-		return podStartWait{}, fmt.Errorf("read the claims of %s for the wait of its %s: %w", issue, role, err)
-	}
-	_, byIssue := r.supervisor.podUpdateGroups(claims)
-	if ownership, _ := walkOwnsPod(byIssue[issue]); ownership != walkOwnsNoPod {
-		return podStartWait{}, nil
-	}
-	declined, err := r.supervisor.store.IdleDeclineOf(ctx, r.project, issue)
-	if err != nil {
-		return podStartWait{}, fmt.Errorf("read the decline of the pod of %s for the wait of its %s: %w", issue, role, err)
-	}
-	return podStartWait{decline: r.podlessDeclineHold(issue, pod, claims, declined)}, nil
-}
-
-func (r *outbox) podlessDeclineHold(issue, pod string, claims []supervise.Claim, declined pods.IdleDecline) workflow.IdleHold {
-	var ofIssue []supervise.Claim
-	for _, c := range claims {
-		if c.Issue == issue {
-			ofIssue = append(ofIssue, c)
-		}
-	}
-	now := r.now().UTC()
-	view := declineView(issue, pod, ofIssue)
-	view.Declined = declined
-	hold := workflow.NoRoleDiskHold(view, now)
-	if (workflow.IdleDecision{Hold: hold}).TurnsOnKeptVolume() {
-		volumes, ok := r.supervisor.deps.Runtime.(runtime.IssueVolumeReader)
-		view.KeptVolume = ok && volumes.IssueKeepsVolume(issue, now)
-		hold = workflow.NoRoleDiskHold(view, now)
-	}
-	return hold
-}
-
-const startWaitToldPrefix = pods.StartWaitsForPodPrefix + "the controller is told: "
-
-func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold workflow.IdleHold, holdCheck bool) string {
-	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
-		return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. "+
-			"No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
-			"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. "+
-			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice. %s",
-			role, issue, pod, issue, made, noReaderRules)
-	}
-	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
-	ends := "Have a role push that work first."
-	if !holdCheck {
-		ends = fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. %s", issue, ends)
-	}
-	then := "Then the daemon reads the workspace again before it releases the pod. " +
-		fmt.Sprintf("If no role of %s runs, start one in this pod, for example with `legion claims deliver`, which starts a role whose session ended, or `legion claims retry` for a failed or stopped one.", issue)
-	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
-		found = "The last read of its workspace failed."
-		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)
-	}
-	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. %s "+
-		"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. %s %s You are told this once.",
-		role, issue, pod, issue, made, found, ends, then)
-}
-
-func (r *outbox) enqueueNotice(ctx context.Context, issue string, kind record.NoticeKind, payload record.OutboxPayload) error {
-	row, err := record.NewOutboxRow(issue, payload, r.now().UTC())
-	if err != nil {
-		return fmt.Errorf("queue the %s notice of %s: %w", kind, issue, err)
-	}
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, row) }); err != nil {
-		return fmt.Errorf("queue the %s notice of %s: %w", kind, issue, err)
-	}
-	r.wake(issue, payload.OutboxKind())
-	return nil
-}
-
 func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (
 	check *record.ProductionCheck, worker claim.Token, why string, err error,
 ) {
@@ -4661,9 +4489,7 @@ func (r *outbox) checkHoldCleared(ctx context.Context, key string, payload recor
 	now := r.now().UTC()
 	var check *record.ProductionCheck
 	var issue *record.Issue
-	var worker claim.Token
 	var blocked bool
-	_, checksPods := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		check, err = r.records.ProductionCheckAt(ctx, tx, key, payload.OpenedAt)
@@ -4683,32 +4509,12 @@ func (r *outbox) checkHoldCleared(ctx context.Context, key string, payload recor
 			return err
 		}
 		blocked = !found || life.CleanupStarted
-		if !blocked && checksPods {
-			worker, err = record.CheckWorker(ctx, r.records, tx, key, issue.Project, *check)
-		}
-		return err
+		return nil
 	}); err != nil {
 		return false, fmt.Errorf("recheck the start hold of %s's production check: %w", key, err)
 	}
 	if issue == nil {
 		return false, nil
-	}
-	if !blocked && checksPods {
-		_, slot, err := claim.ResolveSlot(r.project, key, check.Role, worker)
-		if err != nil {
-			return false, err
-		}
-		pod, made, err := r.missingStartPodRole(ctx, *issue, slot, check.Role)
-		if err != nil {
-			return false, err
-		}
-		if made != "" {
-			w, err := r.readPodStartWait(ctx, key, check.Role, pod)
-			if err != nil {
-				return false, err
-			}
-			blocked = w.holdsCheck(!record.InWorkflow(*issue))
-		}
 	}
 	if !blocked {
 		return true, nil

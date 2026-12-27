@@ -43,16 +43,16 @@ func TestAReviewersLaunchKeepsThePodUntilItsGeneralReplacement(t *testing.T) {
 	}
 }
 
-func TestAReviewOfA64DigitHeadWaitsForAPodMadeAtTheSHA256ReviewHeadsEntry(t *testing.T) {
+func TestAReviewOfA64DigitHeadReplacesAPodMadeBeforeTheSHA256ReviewHeadsEntry(t *testing.T) {
 	t.Parallel()
 	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, SHA256ReviewHeads: 245}
 	for _, tc := range []struct {
 		recorded string
 		digits   int
-		waits    bool
+		replaces bool
 	}{
 		{recorded: "240", digits: 40},
-		{recorded: "240", digits: 64, waits: true},
+		{recorded: "240", digits: 64, replaces: true},
 		{recorded: "245", digits: 40},
 		{recorded: "245", digits: 64},
 	} {
@@ -62,22 +62,15 @@ func TestAReviewOfA64DigitHeadWaitsForAPodMadeAtTheSHA256ReviewHeadsEntry(t *tes
 			g.launcher(otherToken)
 			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 			reviewer.ReviewHead, reviewer.ReviewBase = strings.Repeat("a", tc.digits), strings.Repeat("b", tc.digits)
+			g.readyCache(r2, reviewer.Repository)
 
 			started, err := r2.Spawn(g.ctx, reviewer)
 
-			if !tc.waits {
-				if err != nil || started.Sandbox.PodUID != loc.Sandbox.PodUID {
-					t.Fatalf("the reviewer's launch at a %d-digit head into a pod recorded at %s = %+v, %v; want it started in pod %s",
-						tc.digits, tc.recorded, started, err, loc.Sandbox.PodUID)
-				}
-				return
+			if err != nil {
+				t.Fatalf("the reviewer's launch: %v", err)
 			}
-			var refusal *runtime.AwaitingPodRound
-			if !errors.As(err, &refusal) || refusal.Pod.Sandbox == nil || refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID ||
-				!strings.Contains(refusal.Reason, "64-digit") || !strings.Contains(refusal.Reason, "contract 245") ||
-				!strings.Contains(refusal.Reason, "contract 240") {
-				t.Fatalf("the reviewer's launch at a 64-digit head into a pod recorded at 240 = %+v, %v; want a wait for pod %s's round that names the 64-digit head and both contracts",
-					started, err, loc.Sandbox.PodUID)
+			if replaced := started.Sandbox.PodUID != loc.Sandbox.PodUID; replaced != tc.replaces {
+				t.Fatalf("the reviewer's launch at a %d-digit head into a pod recorded at %s replaced it %t, want %t", tc.digits, tc.recorded, replaced, tc.replaces)
 			}
 		})
 	}
@@ -319,7 +312,7 @@ func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 	}
 }
 
-func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
+func TestAPlanReviewRoleReplacesAPodWithoutTheReviewCommitsCapability(t *testing.T) {
 	t.Parallel()
 	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, ReviewRoles: 245}
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
@@ -332,7 +325,11 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	g := newRig(t, nil, withOptions(options))
 	g.store.plan(testTree, map[claim.Agent]claim.Role{"critic": "critic", "prober": "prober"})
 	loc := g.spawn(workerSpec(t))
-	r := restartedOver(t, g, loc, options)
+	holder := &podHolder{}
+	r := restartedOver(t, g, loc, func(o *Options) {
+		options(o)
+		holder.hold(o)
+	})
 	holdContract(t, g, r, loc.Sandbox.Name, "240")
 	specOf := func(role claim.Role) runtime.SpawnSpec {
 		token, err := claim.NewToken(testProject, testTree, role)
@@ -384,16 +381,22 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	}
 	for _, ordinary := range []claim.Role{claim.RoleReviewer, claim.RoleTester, claim.RoleImplementer} {
 		control := launchOf(t, r, testSpec(t, otherToken, ordinary, testTree))
-		if err := r.reviewRoleAwaitsCommits(control, s, g.pod(loc.Sandbox.Name)); err != nil {
-			t.Errorf("%s above the unchanged floor waited: %v", ordinary, err)
+		if gap := r.reviewCommitsGap(control, s); gap != "" {
+			t.Errorf("%s above the unchanged floor cannot run in the pod: %s", ordinary, gap)
 		}
 	}
 	r.contracts.ReviewRoles = 240
 	if started, err := r.Spawn(g.ctx, specOf("critic")); err != nil || started.Sandbox == nil || started.Sandbox.PodUID != loc.Sandbox.PodUID {
 		t.Fatalf("the plan's critic at the capability did not start in the kept pod: %+v, %v", started, err)
 	}
-}
 
+	r.contracts.ReviewRoles = 245
+	g.readyCache(r, specOf("critic").Repository)
+	holder.free()
+	if started, err := r.Spawn(g.ctx, nextGeneration(specOf("critic"), 2)); err != nil || started.Sandbox.PodUID == loc.Sandbox.PodUID {
+		t.Errorf("the critic's start once no turn holds the pod = %+v, %v; want it in a new pod", started, err)
+	}
+}
 func TestAReviewRolesRecordedCommitsCountInItsStartFrame(t *testing.T) {
 	t.Parallel()
 	r, err := configure(testOptions())

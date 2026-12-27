@@ -90,57 +90,18 @@ An Oh My Pi role in such a pod runs under a session id the daemon chose, as a Cl
 The worker image's half of this is daemon API contract 275, so the boot gate and `legion probe-image` refuse a worker image built from an earlier contract.
 
 **The transition file.**
-A pod's volumes are fixed when the pod is created, so a pod built before the setting carries no exchange identity, and its roles have nothing to trade until its update round replaces it.
+A pod's volumes are fixed when the pod is created, so a pod built before the setting carries no exchange identity, and its roles have nothing to trade until the issue's next pod.
 `dispatch_token_transition_file` names a file that holds the shared Dispatch token for those roles, and the loader takes it only beside `dispatch_token_broker: true`.
 The daemon reads the file at boot and never calls Dispatch with it.
 A launch into such a live pod carries the transition token as every launch carried the shared token before: as `DISPATCH_TOKEN` in its start command, which its role reads through `DISPATCH_TOKEN_FILE`, and with no `DISPATCH_TOKEN_BROKER`.
 A launch into a pod that carries the exchange identity never carries it, with the file named or not.
-A launch never replaces such a pod.
-A launch that needs the exchange identity waits for the pod's update round (`awaitsPodRound`).
-The drift breaks the pod (`exchange_identity`).
-An update limit or an unready cache the replacement needs can hold back the round's opening.
-When the round replaces the pod, ordinary workspace reads do not keep it.
-With the transition file named, and with `envoy_token_file` named too, the exchange identity's drift is of a kind that drains (`exchange_identity_served`): no launch into the pod is refused, so its roles keep working under the drift, and no update round opens for it; the pod keeps working until it is next made ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
-A daemon that holds no Envoy bearer (no `envoy_token_file`) refuses a launch into a pod that carries no exchange identity whatever transition file Dispatch has, since its role would hold no credential for the listener ([The daemon's own Envoy credential](the-daemons-own-envoy-credential-no-envoy_token_file.md#the-daemons-own-envoy-credential-no-envoy_token_file)), so there that pod's drift breaks (`exchange_identity`) and a round replaces it.
-A pod whose exchange token differs from the one a pod built now projects only in its lifetime still trades (`carriesExchangeIdentity`), and its drift drains too, with the file named or not.
-
-With no transition file named, a launch into a live pod that carries no exchange identity is refused before anything of the pod is touched: `pod <name> carries no exchange identity and dispatch_token_transition_file is not set; its update round replaces it` (`runtime.ErrAwaitingPodRound`).
-The supervisor charges the claim nothing.
-It logs `supervise: this start waits for its pod's update round; trying it again every minute, charging nothing` at Warn at the first refusal, and starts the same launch again every minute until the pod it finds carries the identity.
-An update round can take hours, so a project at work names the transition file for the move.
-
-While the claim waits, it records no process, and its machine keeps the refused pod in the daemon's memory (`supervise.Claim.AwaitsPod`).
-The pod-update sweep reads that pod as the claim's pod, as it reads the pod of a claim with a process (`podLocator`, `groupPod`).
-So the update round opens over that pod even when no process of the issue runs in it.
-Without that pod, a waiting claim that is its issue's only claim would get no round and would wait for ever.
-The daemon records the round on the claim, with a session or without one (`postedClaims`).
-The round asks the claim nothing and waits on no answer of it, because no process of the claim can answer (`waitingClaims`).
-Where no claim records a process in the pod, the daemon replaces the pod through the waiting claim when the round ends (`podProcess`).
-The claim's next try, within a minute, starts in the new pod, which carries the exchange identity.
-
-A waiting claim's work may be on the pod's disk if one of its agents registered a session there, even if that process has since died or the claim has lost its session.
-It may also be there if an earlier pod mounted the same kept volume and the claim has a session or a pod in its set ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), `workOnRoundPod`).
-So where such a claim had not answered the round, the daemon names it as having lost what it did not push, with a session now or with none.
-A waiting claim whose work cannot be on the pod's disk is named nothing: a role that never ran an agent and is refused for the pod with no session, one that a project's pause stopped and that never ran an agent, and, where the store does not mark the pod's disk as holding work from before the pod, one whose session an agent registered in another pod only.
-The replacement's Info line, `supervise: the pod of this update round is replaced and the round is over`, names under `waitingOnThePodNotWaitedFor` each waiting claim that had not answered and whose work may be on the pod's disk, whether or not it records the round (`unwaitedOnThePod`).
-The architect's `workspace-taken` notice names such a claim only where it records the round, and who reads the workspace before the replacement turns on whether a process of another claim runs in the pod (`lostWaitingClaims`):
-
-- Where no claim records a process in the pod, the sweep replaces the pod through the waiting claim, or the claim's own next try replaces it first where nothing holds the pod (`roundPodEndsAtLaunch`).
-  No role process runs in the pod, so the pod's launcher reads the workspace before either replacement (`readPodWorkspace`), and never the waiting claim.
-  Where the replacement is made over a read that found work or failed, the notice names each member of the round that had not answered and whose work may be on the pod's disk, such a claim among them (`lostClaims`).
-  That holds where a claim's own try replaced the pod, of that claim and of any other member: by the next sweep such a member can record a process in the new pod, and a session once its new agent registers there, and the notice names it only where its work may be on the disk of the pod that went.
-  Where no member is left to name, as where the sweep replaces the pod through a waiting claim with no session that is its issue's only claim, the notice names no role.
-
-- Where a process of another claim runs in the pod, the claim's next try cannot replace the pod, since a launch keeps a pod that a claim records a process in (`keepAtLaunch`).
-  The sweep replaces the pod through that process, which reads the workspace first.
-  Where the replacement is made over a read that found work or failed, the notice names that claim beside the claims the round did not wait for (`notAskedToPush`).
-
-With no transition file named, the drift of a pod that carries no exchange identity breaks the pod (`awaitsPodRound`): every launch into it is refused, so a keep of the pod could leave a waiting claim that is its issue's only claim with no way to run again.
-Its round replaces the pod after the read of its workspace whatever the read finds, but for an unused disk that a project's pause holds ([Pausing a project](pausing-a-project.md#pausing-a-project)), and tells the issue's architect what the read found ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
-
-Where the pod goes before its round is over, the daemon's comment on the issue that the pod went names such a claim by the same rule, with the other members that had not answered and whose work may be on the pod's disk (`lostClaims`).
-That holds where the pod is recreated from the issue's Sandbox without the exchange identity, and the runtime refuses each claim's retry again for the pod in its place: a role that never ran an agent and is refused for the pod that went with no session is named for it nothing, whatever pod it waits on by then.
-Where the work of no member that had not answered may be on the pod's disk, the end logs `supervise: the pod of this issue's update round is gone, and each member of the round that had not answered ran no worker in that pod; nothing was lost and the round is over`, naming those members under `ranNoWorkerInPod`, and writes nothing on the issue.
+With no transition file named, a role that starts in such a pod would have no credential for Dispatch, so its start replaces the pod and runs the role in the new one, which carries the identity ("A start that its pod cannot run", [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+A start that waits to replace the pod names the reason in the claim's `lastStartFailure`: `pod <name> cannot run <role> (it carries no exchange identity and dispatch_token_transition_file is not set), and the start waits to replace it: …`.
+The other roles of the pod keep the credential they were started with, and are started again in the new pod.
+So a project that turns the setting on with no transition file replaces each running issue pod once, at the next start of one of its roles; a project that wants no replacement names the transition file for the move.
+With the transition file named, and with `envoy_token_file` named too, the pod is kept and its roles keep working.
+A daemon that holds no Envoy bearer (no `envoy_token_file`) replaces such a pod at a start whatever transition file Dispatch has, since the role would hold no credential for the listener ([The daemon's own Envoy credential](the-daemons-own-envoy-credential-no-envoy_token_file.md#the-daemons-own-envoy-credential-no-envoy_token_file)).
+A pod whose exchange token differs from the one a pod built now projects only in its lifetime still trades (`carriesExchangeIdentity`), and is kept with the file named or not.
 
 The set of pods each claim's agents registered in is in memory only ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 After a daemon restart, a claim's machine reads no pod of it from the stored claim.
@@ -149,11 +110,7 @@ A stored claim whose registered agent runs in a pod always shows the session tha
 So after a restart the daemon errs towards naming a role, never towards hiding a loss.
 Where the stored claim shows no session, the machine knows the claim registered nowhere before the restart, and the ends name it for no pod it has not registered in since, unless that pod's disk holds work from before the pod and the claim has a session or a pod by the end.
 
-The daemon keeps the waiting pod in memory only.
-After a daemon restart, the claim gets the pod back only at its next refused launch (`startWaitsForPodRound`).
-The restarted daemon starts that launch after the boot's orphan sweep, at the turn its wake pacing gives the claim (`relaunchUnfinished`).
-In a restart of many pods, that launch can come more than a minute after the boot.
-A sweep before it does not find the pod through that claim.
+The daemon keeps the pod that a start waits to replace, and when the wait began, in memory only (`startWaitsForPodRound`), so a daemon restart begins the wait again.
 
 Each launch that carries the transition token logs `sandbox: a launch into a pod with no exchange identity carries the transition Dispatch token` at Warn, naming the claim, the pod, `transitionLaunches` and `liveLaunchesWithDispatchToken`.
 Under the setting the daemon also logs `sandbox: live launches carrying a Dispatch token`, with its `count`, each time that number moves.

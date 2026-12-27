@@ -462,11 +462,12 @@ func TestALaunchReplacesAPodStillInWorkspaceInitForAnotherRepository(t *testing.
 		renamed  bool
 		started  bool
 		replaces bool
+		warns    bool
 	}{
-		{name: "in workspace-init, the issue's repository moved", repo: func(ghrepo.Repository) ghrepo.Repository { return moved }, replaces: true},
+		{name: "in workspace-init, the issue's repository moved", repo: func(ghrepo.Repository) ghrepo.Repository { return moved }, replaces: true, warns: true},
 		{name: "in workspace-init, the same repository", repo: func(r ghrepo.Repository) ghrepo.Repository { return r }},
 		{name: "in workspace-init, the other name of a configured rename", repo: func(ghrepo.Repository) ghrepo.Repository { return moved }, renamed: true},
-		{name: "past workspace-init, the issue's repository moved", repo: func(ghrepo.Repository) ghrepo.Repository { return moved }, started: true},
+		{name: "past workspace-init, the issue's repository moved", repo: func(ghrepo.Repository) ghrepo.Repository { return moved }, started: true, replaces: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -499,13 +500,16 @@ func TestALaunchReplacesAPodStillInWorkspaceInitForAnotherRepository(t *testing.
 			next := spec
 			next.Generation = 2
 			next.Repository = tc.repo(spec.Repository)
+			if tc.started {
+				g.readyCache(g.r, next.Repository)
+			}
 			loc := g.spawn(next)
 			if replaced := loc.Sandbox.PodUID != string(before); replaced != tc.replaces {
 				t.Fatalf("the next try launched in pod %s, the earlier pod being %s: replaced %t, want %t", loc.Sandbox.PodUID, before, replaced, tc.replaces)
 			}
 			said := strings.Contains(logs.String(), stillInitAnotherRepositoryWarning)
-			if said != tc.replaces {
-				t.Errorf("the next try logged %q; want the replacement's warning said %t", logs.String(), tc.replaces)
+			if said != tc.warns {
+				t.Errorf("the next try logged %q; want the warning of a pod still in workspace-init said %t", logs.String(), tc.warns)
 			}
 			if !tc.replaces {
 				return
@@ -515,6 +519,9 @@ func TestALaunchReplacesAPodStillInWorkspaceInitForAnotherRepository(t *testing.
 			}
 			if want := "http://" + CacheSandboxName(testProject, moved) + "." + testNamespace + ".svc:8418"; g.initEnv(name)["LEGION_REPOSITORY_CACHE_URL"] != want {
 				t.Errorf("the new pod's workspace-init is told LEGION_REPOSITORY_CACHE_URL=%q, want %q", g.initEnv(name)["LEGION_REPOSITORY_CACHE_URL"], want)
+			}
+			if !tc.warns {
+				return
 			}
 			if displaced := g.sandbox(name).Annotations[displacedAnnotation]; displaced == string(before) {
 				t.Errorf("the Sandbox names the pod no role ran in, %s, displaced", before)

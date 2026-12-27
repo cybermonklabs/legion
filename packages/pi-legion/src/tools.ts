@@ -996,13 +996,11 @@ export function createLegionTool(deps: {
         "At the bound Legion stops waiting for these conditions. It still checks the workspace before replacement.\n" +
         "  - Use this response's `reasons`, even if `opened` is false and the round was already open. " +
         "The round normally keeps the pod if the read fails or finds work that no branch or tag on origin holds. " +
-        "If the reasons start with `[breaks the pod]`, an ordinary read can fail or find work and the round can still replace the pod. " +
         "A valid `confirm_pod_release` can also allow replacement when no reader can read the pod. Preserve work rather than relying on a failed read.\n" +
         "  - An unready repository cache that the replacement needs can hold the round past its bound. " +
         "A replacement that reuses a complete checkout of the same repository on its kept volume need not wait for the cache pod to finish cloning. " +
         "Legion still checks the cache resources needed for provisioning. " +
-        "Legion sends the issue's architect one `update-stalled` notice if an open round remains blocked past its bound. " +
-        "A `pod-wait-held` notice can instead report that an automatic round has not opened because its cache is not ready.\n" +
+        "Legion sends the issue's architect one `update-stalled` notice if an open round remains blocked past its bound.\n" +
         "  - The result gives `round`, `reasons` and `opened`. If `opened` is false, the request returned an existing round. " +
         "Read the same issue again with `read_state`. While any claim's `updateRound` matches `round`, the round is still open. " +
         "An unchanged pod UID at that point means only that replacement has not happened yet. Do not retry just because the bound passed. " +

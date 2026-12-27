@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -49,93 +48,42 @@ func podBuiltBeforeCoder(t *testing.T, g *rig) runtime.Locator {
 		t.Fatal(err)
 	}
 	g.store.plan(testTree, map[claim.Agent]claim.Role{"coder": "coder"})
+	g.readyCache(g.r, coderSpec(t).Repository)
 	return loc
 }
 
-func TestALaunchOfARoleItsPodWasBuiltWithoutWritesNothingAndWaits(t *testing.T) {
+func TestALaunchOfARoleItsPodWasBuiltWithoutReplacesThePodOnceNoEarlierTurnHoldsIt(t *testing.T) {
 	t.Parallel()
-	g := planRig(t, withOptions(brokered))
-	loc := podBuiltBeforeCoder(t, g)
-	g.clearActions()
-
-	_, err := g.r.Spawn(refusalContext(t, g), coderSpec(t))
-	if !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
-		t.Errorf("coder's launch = %v, want an error that is runtime.ErrAwaitsPodUpdate", err)
-	}
-	refusal := wantRefusalNamesPod(t, "launch", err, loc)
-	if writes := g.writes(); len(writes) > 0 {
-		t.Errorf("coder's launch wrote %v, want nothing written", writes)
-	}
-	pod := g.pod(loc.Sandbox.Name)
-	if pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
-		t.Errorf("the issue's pod is %v, want the pod %s kept", pod, loc.Sandbox.PodUID)
-	}
-	if s := g.sandbox(loc.Sandbox.Name); s == nil || s.mode() == modeSuspended {
-		t.Errorf("the issue's Sandbox is %v, want it kept running", s)
-	}
-	if uid, lack := g.r.PodLacks(testTree, "coder", "coder"); !lack.Role || uid != loc.Sandbox.PodUID {
-		t.Errorf("PodLacks(coder).Role = %q, %v; want %q, true", uid, lack.Role, loc.Sandbox.PodUID)
-	}
-	if uid, lack := g.r.PodLacks(testTree, claim.Agent(claim.RoleTester), claim.RoleTester); lack.Role {
-		t.Errorf("PodLacks(tester).Role = %q, true; want false: the pod was built with the tester", uid)
-	}
-	if refusal != nil {
-		drifted := driftReasonsOf(t, g, g.r, refusal.Pod)
-		if !slices.Equal(drifted.Kinds(), []runtime.DriftKind{runtime.DriftRoles}) {
-			t.Errorf("PodDrift of the pod the refusal names, read for coder = %+v, want one reason of the kind %q", drifted, runtime.DriftRoles)
-		}
+	for name, resumes := range map[string]bool{"a first start": false, "a resume": true} {
+		t.Run(name, func(t *testing.T) {
+			holder := &podHolder{}
+			g := planRig(t, withOptions(brokered), withOptions(holder.hold))
+			loc := podBuiltBeforeCoder(t, g)
+			spec := coderSpec(t)
+			if resumes {
+				spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-coder-g2", resumeSession
+			}
+			holder.wantReplacedOnceFree(t, g, g.r, loc, spec, "it was built without coder")
+			if uid, lack := g.r.PodLacks(testTree, "coder", "coder"); lack.Any() {
+				t.Errorf("PodLacks(coder) of the new pod = %q, %+v; want it to lack nothing", uid, lack)
+			}
+			if uid, lack := g.r.PodLacks(testTree, claim.Agent(claim.RoleTester), claim.RoleTester); lack.Role {
+				t.Errorf("PodLacks(tester).Role of the new pod = %q, true; want the pod to hold every role of the old one", uid)
+			}
+		})
 	}
 }
 
-func TestALaunchOfASecondImplementerIntoAPodWithoutItsSlotWaits(t *testing.T) {
+func TestALaunchOfASecondImplementerIntoAPodWithoutItsSlotReplacesThePod(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil, withOptions(brokered))
+	holder := &podHolder{}
+	g := newRig(t, nil, withOptions(brokered), withOptions(holder.hold))
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
-	g.clearActions()
-
-	_, err := g.r.Spawn(refusalContext(t, g), testSpec(t, secondImplementer, claim.RoleImplementer, testTree))
-	if !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
-		t.Errorf("the launch of implementer-2 = %v, want an error that is runtime.ErrAwaitsPodUpdate", err)
+	holder.wantReplacedOnceFree(t, g, g.r, loc, testSpec(t, secondImplementer, claim.RoleImplementer, testTree),
+		"implementer-2, the slot of the claim's agent")
+	if uid, lack := g.r.PodLacks(testTree, "implementer-2", claim.RoleImplementer); lack.Any() {
+		t.Errorf("PodLacks(implementer-2) of the new pod = %q, %+v; want it to lack nothing", uid, lack)
 	}
-	if err == nil || !strings.Contains(err.Error(), "implementer-2, the slot of the claim's agent") {
-		t.Errorf("the refusal = %v, want it to name the slot implementer-2 the pod lacks", err)
-	}
-	var refusal *runtime.AwaitingPodRound
-	if !errors.As(err, &refusal) || !errors.Is(err, runtime.ErrAwaitingPodRound) || refusal.Pod.Claim != secondImplementer ||
-		refusal.Pod.Sandbox == nil || refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID || refusal.Pod.Sandbox.Name != loc.Sandbox.Name {
-		t.Errorf("the launch of implementer-2 names the pod %+v, want implementer-2's locator in the live pod %s of %s", err, loc.Sandbox.PodUID, loc.Sandbox.Name)
-	}
-	if writes := g.writes(); len(writes) > 0 {
-		t.Errorf("the launch of implementer-2 wrote %v, want nothing written", writes)
-	}
-	pod := g.pod(loc.Sandbox.Name)
-	if pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
-		t.Errorf("the issue's pod is %v, want the pod %s kept", pod, loc.Sandbox.PodUID)
-	}
-	if s := g.sandbox(loc.Sandbox.Name); s == nil || s.mode() == modeSuspended {
-		t.Errorf("the issue's Sandbox is %v, want it kept running", s)
-	}
-	if uid, lack := g.r.PodLacks(testTree, "implementer-2", claim.RoleImplementer); !lack.Slot || uid != loc.Sandbox.PodUID {
-		t.Errorf("PodLacks(implementer-2).Slot = %q, %v; want %q, true", uid, lack.Slot, loc.Sandbox.PodUID)
-	}
-	if uid, lack := g.r.PodLacks(testTree, claim.Agent(claim.RoleImplementer), claim.RoleImplementer); lack.Role {
-		t.Errorf("PodLacks(implementer).Role = %q, true; want false: the pod holds the role implementer", uid)
-	}
-}
-
-func wantRefusalNamesPod(t *testing.T, what string, err error, loc runtime.Locator) *runtime.AwaitingPodRound {
-	t.Helper()
-	var refusal *runtime.AwaitingPodRound
-	if !errors.As(err, &refusal) || !errors.Is(err, runtime.ErrAwaitingPodRound) {
-		t.Errorf("coder's %s = %v, want a wait that names its pod (runtime.AwaitingPodRound)", what, err)
-		return nil
-	}
-	if refusal.Pod.Claim != coderToken || refusal.Pod.Sandbox == nil || refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID ||
-		refusal.Pod.Sandbox.Name != loc.Sandbox.Name {
-		t.Errorf("coder's %s names the pod %+v, want coder's locator in the live pod %s of %s",
-			what, refusal.Pod, loc.Sandbox.PodUID, loc.Sandbox.Name)
-	}
-	return refusal
 }
 
 func TestABuiltinRoleLaunchesIntoAPodBuiltBeforeAnAgentOfThePlan(t *testing.T) {
@@ -183,30 +131,6 @@ func TestAPodBuiltBeforeARoleDriftsOnItsRoles(t *testing.T) {
 		if strings.HasPrefix(reason, "roles ") {
 			t.Errorf("the drift of a pod built with every role names %q, want no roles reason", reason)
 		}
-	}
-}
-
-func TestALaunchTheSupervisorMakesIntoAPodBuiltWithoutItsRoleIsRefusedNamingThePodAndTheRole(t *testing.T) {
-	t.Parallel()
-	g := planRig(t)
-	loc := podBuiltBeforeCoder(t, g)
-	g.clearActions()
-
-	spec := coderSpec(t)
-	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-coder-g2", resumeSession
-	_, err := g.r.Resume(refusalContext(t, g), nil, spec)
-	if !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
-		t.Errorf("coder's resume = %v, want an error that is runtime.ErrAwaitsPodUpdate", err)
-	}
-	wantRefusalNamesPod(t, "resume", err, loc)
-	if err == nil || !strings.Contains(err.Error(), loc.Sandbox.PodUID) || !strings.Contains(err.Error(), "coder") {
-		t.Errorf("coder's resume = %v, want its text to name the pod %s and coder", err, loc.Sandbox.PodUID)
-	}
-	if writes := g.writes(); len(writes) > 0 {
-		t.Errorf("coder's resume wrote %v, want nothing written", writes)
-	}
-	if pod := g.pod(loc.Sandbox.Name); pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
-		t.Errorf("the issue's pod is %v, want the pod %s kept", pod, loc.Sandbox.PodUID)
 	}
 }
 
@@ -321,10 +245,11 @@ func TestALaunchOfARoleOfThePlanIntoAKeptPodNeedsItsSlotAlone(t *testing.T) {
 			spec := testSpec(t, deploymentImplementer, "coder", testTree)
 			spec.PlanRole = tc.planRole
 			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-coder-g2", resumeSession
+			g.readyCache(g.r, spec.Repository)
 			kept, err := g.r.Resume(g.ctx, &loc, spec)
 			if !tc.planRole {
-				if !errors.Is(err, runtime.ErrAwaitsPodUpdate) || !strings.Contains(err.Error(), "coder, the role of its step") {
-					t.Errorf("the launch = %v, want a wait that is runtime.ErrAwaitsPodUpdate naming coder as the role of its step", err)
+				if err != nil || kept.Sandbox.PodUID == loc.Sandbox.PodUID {
+					t.Errorf("the launch = %+v, %v; want it in a new pod, since the kept one was built without the role of its step", kept, err)
 				}
 				return
 			}
@@ -338,33 +263,15 @@ func TestALaunchOfARoleOfThePlanIntoAKeptPodNeedsItsSlotAlone(t *testing.T) {
 	}
 }
 
-func TestALaunchOfARoleOfThePlanIntoAKeptPodWithoutItsSlotNamesTheSlot(t *testing.T) {
+func TestALaunchOfARoleOfThePlanIntoAKeptPodWithoutItsSlotReplacesThePod(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil, withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planOfTheRigsIssue))
+	holder := &podHolder{}
+	g := newRig(t, nil, withOptions(holder.hold), withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planOfTheRigsIssue))
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
-	g.clearActions()
 	spec := testSpec(t, secondImplementer, "coder", testTree)
 	spec.PlanRole = true
-	_, err := g.r.Spawn(refusalContext(t, g), spec)
-	if !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
-		t.Fatalf("the launch of the plan's coder in implementer-2 = %v, want ErrAwaitsPodUpdate", err)
-	}
-	if text := err.Error(); !strings.Contains(text, "implementer-2, the slot of the claim's agent") || strings.Contains(text, "the role of its step") {
-		t.Errorf("the refusal = %v, want the agent's slot implementer-2 and no role of its step", err)
-	}
-	var refusal *runtime.AwaitingPodRound
-	if !errors.As(err, &refusal) || refusal.Pod.Claim != secondImplementer || refusal.Pod.Sandbox == nil ||
-		refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID || refusal.Pod.Sandbox.Name != loc.Sandbox.Name {
-		t.Errorf("the launch names %+v, want implementer-2's locator in the kept pod %s", err, loc.Sandbox.PodUID)
-	}
-	if writes := g.writes(); len(writes) > 0 {
-		t.Errorf("the launch wrote %v, want no write", writes)
-	}
-	if pod := g.pod(loc.Sandbox.Name); pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
-		t.Errorf("the issue's pod is %v, want the kept pod %s", pod, loc.Sandbox.PodUID)
-	}
+	holder.wantReplacedOnceFree(t, g, g.r, loc, spec, "implementer-2, the slot of the claim's agent")
 }
-
 func TestTheRefreshOfAPodBuiltBeforeARoleReadsNoSecretOfThatRole(t *testing.T) {
 	t.Parallel()
 	g := planRig(t)

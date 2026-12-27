@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const podWaitRigRole = claim.Role("checker")
@@ -85,52 +84,18 @@ func (r *idleWakeRig) livePodUID(issue idleRigIssue) string {
 	return uid
 }
 
-func (r *idleWakeRig) checkerStartTried(issue idleRigIssue) bool {
-	r.t.Helper()
-	var untried bool
-	if err := r.pool.QueryRow(context.Background(), `select exists (select 1 from outbox where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'role' = $2 and attempts = 0)`, issue.key, string(podWaitRigRole)).Scan(&untried); err != nil {
-		r.t.Fatal(err)
-	}
-	return !untried
-}
-
-func TestAPodBuiltBeforeARoleIsKeptWhileItsStartWaits(t *testing.T) {
+func TestTheStartOfARoleItsPodWasBuiltWithoutReplacesThePod(t *testing.T) {
 	t.Parallel()
-	kept := func(t *testing.T, rig *idleWakeRig, issue idleRigIssue, uid string) {
-		t.Helper()
-		for tick := range 3 {
-			var now string
-			var names []string
-			var claimed bool
-			testwait.Holds(2*idleRigTick, testwait.Poll, func() bool {
-				now = rig.podUID(issue)
-				names = rig.startWaitsForPod(issue)
-				claimed = rig.claimOf(issue, podWaitRigRole)
-				return now != uid || !slices.Contains(names, string(podWaitRigRole)) || claimed
-			})
-			if now != uid {
-				t.Errorf("tick %d: the pod of %s is %q, want the pod %q kept", tick, issue.key, now, uid)
-			}
-			if !slices.Contains(names, string(podWaitRigRole)) {
-				t.Errorf("tick %d: the served issue %s names %v as waiting for its pod, want the checker", tick, issue.key, names)
-			}
-			if claimed {
-				t.Errorf("tick %d: a claim of the checker on %s exists, want none while its start waits", tick, issue.key)
-			}
-		}
-	}
-
-	t.Run("AStoppedRolesWorkStaysWhileTheStartWaits", func(t *testing.T) {
-		rig := newIdleWakeRig(t, nil, "a")
-		issue := rig.issue("a")
-		rig.stopRole(issue)
-		uid := rig.livePodUID(issue)
-		rig.defineCheckerOverAStoppedRole(issue)
-		rig.startChecker(issue)
-		idleRigEventually(t, "the first try of the checker's start on "+issue.key, func() bool {
-			return rig.checkerStartTried(issue)
-		})
-		kept(t, rig, issue, uid)
+	rig := newIdleWakeRig(t, nil, "a")
+	issue := rig.issue("a")
+	rig.stopRole(issue)
+	uid := rig.livePodUID(issue)
+	rig.defineCheckerOverAStoppedRole(issue)
+	rig.startChecker(issue)
+	idleRigEventually(t, "the checker's start on "+issue.key+" to replace the pod "+uid, func() bool {
+		return rig.claimOf(issue, podWaitRigRole) && rig.podUID(issue) != "" && rig.podUID(issue) != uid
 	})
+	if names := rig.startWaitsForPod(issue); len(names) != 0 {
+		t.Errorf("the served issue %s names %v as starts that wait for its pod, want none: the start replaced it", issue.key, names)
+	}
 }

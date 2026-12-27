@@ -65,7 +65,7 @@ var ErrProjectReleased = errors.New("the project release holds every pod of the 
 
 var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
 
-var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
+var ErrAwaitingPodRound = errors.New("the launch waits until it may replace its pod")
 
 type AwaitingPodRound struct {
 	Pod    Locator
@@ -168,19 +168,6 @@ type CallerPod struct {
 	UID        string
 	Issue      string
 	Controller bool
-}
-
-var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, and only its update round or its release replaces it")
-
-func AwaitsPodUpdate(pod Locator, issue, lacks string) error {
-	uid := ""
-	if pod.Sandbox != nil {
-		uid = pod.Sandbox.PodUID
-	}
-	return fmt.Errorf("%w: %w", ErrAwaitsPodUpdate, &AwaitingPodRound{
-		Pod:    pod,
-		Reason: fmt.Sprintf("the pod %s of %s, built without %s", uid, issue, lacks),
-	})
 }
 
 type PodLack struct {
@@ -486,6 +473,17 @@ type MemoryGuardKilled func(ctx context.Context, issue string, token claim.Token
 type ControllerMemoryGuardKilled func(ctx context.Context, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error
 
 type VolumeReported func(ctx context.Context, issue, podUID string, report shimwire.LauncherVolumeReport) error
+
+// PodTaking is the daemon's answer to a launch that cannot run in its issue's pod.
+type PodTaking struct {
+	// Held says why the launch has to leave the pod for now, and is empty once it may replace it.
+	Held string
+	// Ends names each other agent whose process ends with the pod.
+	Ends []string
+}
+
+// StartTakesPod asks whether the launch of token may replace the pod podUID, which it cannot run in.
+type StartTakesPod func(token claim.Token, podUID string) PodTaking
 
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error)
 

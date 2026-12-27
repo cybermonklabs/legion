@@ -1,15 +1,12 @@
 package sandbox
 
 import (
-	"errors"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -124,100 +121,22 @@ func TestAPodWithTheExchangeIdentityNeverGetsTheTransitionToken(t *testing.T) {
 	wantNoDispatchToken(t, "the launch that kept its pod", lastStart(t, g, workerToken))
 }
 
-func TestAKeptPodWithNoTransitionFileWaitsForItsRound(t *testing.T) {
+func TestAStartReplacesAKeptPodWithNoExchangeIdentityAndNoTransitionFile(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(builtBeforeTheBroker))
 	loc := g.spawn(workerSpec(t))
-	r2 := restartedOver(t, g, loc, dispatchBroker(""))
-	starts := func() int {
-		n := 0
-		for _, frame := range g.sent(workerToken) {
-			if _, ok := frame.(shimwire.LauncherStart); ok {
-				n++
-			}
-		}
-		return n
-	}
-	before := starts()
-	g.clearActions()
+	holder := &podHolder{}
+	r2 := restartedOver(t, g, loc, func(o *Options) {
+		dispatchBroker("")(o)
+		holder.hold(o)
+	})
 	spec := workerSpec(t)
 	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
-	_, err := r2.Resume(g.ctx, &loc, spec)
-	if !errors.Is(err, runtime.ErrAwaitingPodRound) {
-		t.Fatalf("Resume = %v, want runtime.ErrAwaitingPodRound", err)
-	}
-	for _, want := range []string{"pod " + loc.Sandbox.Name + " carries no exchange identity", "dispatch_token_transition_file is not set", "its update round replaces it"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the refusal %q does not say %q", err, want)
-		}
-	}
-	if after := starts(); after != before {
-		t.Errorf("the pod's launcher was sent %d start commands by the refused launch, want none", after-before)
-	}
-	if writes := g.writes(); len(writes) > 0 {
-		t.Errorf("the refused launch wrote %+v, want nothing of the pod touched", writes)
-	}
-	if pod := g.pod(loc.Sandbox.Name); pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
-		t.Errorf("the pod after the refusal is %v, want %s still running", pod, loc.Sandbox.PodUID)
-	}
-	var refusal *runtime.AwaitingPodRound
-	if !errors.As(err, &refusal) {
-		t.Fatalf("the refusal %v names no pod by a locator, want a runtime.AwaitingPodRound", err)
-	}
-	want := runtime.Locator{
-		Runtime: runtime.RuntimeSandbox, Claim: workerToken, Incarnation: runtime.SandboxIncarnation(loc.Sandbox.PodUID, spec.Generation),
-		Sandbox: &runtime.SandboxLocator{
-			Namespace: loc.Sandbox.Namespace, Name: loc.Sandbox.Name, PodUID: loc.Sandbox.PodUID,
-			Container: loc.Sandbox.Container, Generation: spec.Generation,
-		},
-	}
-	if !reflect.DeepEqual(refusal.Pod, want) {
-		t.Fatalf("the refusal names the pod as %+v (%+v), want %+v (%+v): the locator of the claim's process in the kept pod at this launch's generation",
-			refusal.Pod, refusal.Pod.Sandbox, want, want.Sandbox)
-	}
-	if err := r2.checkLocator(refusal.Pod); err != nil {
-		t.Fatalf("the runtime refuses the locator its own refusal named: %v", err)
-	}
-	identity := runtime.DriftReason{Kind: runtime.DriftExchangeIdentity,
-		Text: (movedAddress{agentSecretsExchangeVolume, "(unset)", enrollmentName(exchangeTokenProjection(r2.agentSecrets))}).String()}
-	if drifted := driftReasonsOf(t, g, r2, refusal.Pod); !slices.Contains(drifted, identity) {
-		t.Errorf("PodDrift through the refusal's locator = %+v, want %+v among it: the identity the pod lacks is the drift its round is opened for, of the kind that breaks the pod",
-			drifted, identity)
-	}
-}
-
-func TestTheRoundReplacesThePodItsRefusalNamesAndTheNextLaunchTradesTheIdentity(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil, withOptions(builtBeforeTheBroker))
-	loc := g.spawn(workerSpec(t))
-	r2 := restartedOver(t, g, loc, dispatchBroker(""))
-	spec := workerSpec(t)
-	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
-	_, err := r2.Resume(g.ctx, &loc, spec)
-	var refusal *runtime.AwaitingPodRound
-	if !errors.As(err, &refusal) {
-		t.Fatalf("Resume = %v, want a runtime.AwaitingPodRound naming the kept pod", err)
-	}
-
-	if err := r2.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &refusal.Pod}, stillDue); err != nil {
-		t.Fatalf("ReplacePod through the refusal's locator: %v", err)
-	}
-	spec.Generation, spec.BootToken = 3, "boot-tester-g3"
-	next, err := r2.Resume(g.ctx, &loc, spec)
-	if err != nil {
-		t.Fatalf("the launch after the round: %v", err)
-	}
-	if next.Sandbox.PodUID == loc.Sandbox.PodUID {
-		t.Fatalf("the launch after the round kept pod %s, which the round replaced", loc.Sandbox.PodUID)
-	}
+	holder.wantReplacedOnceFree(t, g, r2, loc, spec, "it carries no exchange identity", "dispatch_token_transition_file is not set")
 	if found := exchangeTokenVolumes(g.pod(loc.Sandbox.Name).Spec, testExchangeAudience); len(found) != 1 {
-		t.Fatalf("the pod in the replaced one's place projects %+v for the exchange, want its one token", found)
+		t.Fatalf("the new pod projects %+v for the exchange, want its one token", found)
 	}
-	start := lastStart(t, g, workerToken)
-	if start.Generation != 3 {
-		t.Fatalf("the last start is of generation %d, want the launch after the round's 3", start.Generation)
-	}
-	wantNoDispatchToken(t, "the launch after the round", start)
+	wantNoDispatchToken(t, "the launch into the new pod", lastStart(t, g, workerToken))
 }
 
 func TestTheControllerLaunchCarriesNoDispatchToken(t *testing.T) {

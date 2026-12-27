@@ -125,6 +125,7 @@ type Runtime struct {
 	contracts                                Contracts
 	volumeTrim                               *shimwire.LauncherVolumeTrim
 	roundPodEnds                             runtime.RoundPodEnds
+	startTakesPod                            runtime.StartTakesPod
 	launchTakes                              runtime.LaunchTakes
 	launchTook                               runtime.LaunchTook
 	launchMarkRefused                        func(ctx context.Context, target runtime.GatewayClassTarget)
@@ -388,7 +389,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		busyBackoff: opts.BusyBackoff, markRowBound: markRowAttemptBound, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup), plugins: opts.Plugins,
-		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
+		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds, startTakesPod: opts.StartTakesPod,
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused,
 		launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
@@ -1200,9 +1201,9 @@ func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 	}
 	kind, err := podKindOf(u.GetLabels())
 	covered := err == nil && roundCovers(kind)
-	keeps := "its next launch that installs no plugin replaces the pod"
+	keeps, held := "its next launch that installs no plugin replaces the pod", "until the next launch of its role replaces the pod"
 	if covered {
-		keeps = "the pod keeps it until it is next made, unless the floor rises above the pod's contract"
+		keeps, held = "the pod keeps it until it is next made", "until the pod ends"
 	}
 	if other, drifted := imageDrift(pod, r.image); drifted {
 		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs image %s, the configured image is %s; its agents call this daemon as the older release, and %s", u.GetName(), other, r.image, keeps),
@@ -1211,8 +1212,8 @@ func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 	if kind, err := podKindOf(u.GetLabels()); err == nil {
 		configured := kind.serviceAccount(r)
 		if account, drifted := accountDrift(pod, configured); drifted {
-			r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs as ServiceAccount %s, the configured ServiceAccount is %s; its agents hold that identity until the pod is replaced — by its update round where a round covers the pod, by the next launch of one of its roles where none does",
-				u.GetName(), account, serviceAccountOr(configured)),
+			r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs as ServiceAccount %s, the configured ServiceAccount is %s; its agents hold that identity %s",
+				u.GetName(), account, serviceAccountOr(configured), held),
 				"sandbox", u.GetName(), "pod", pod.UID)
 		}
 	}

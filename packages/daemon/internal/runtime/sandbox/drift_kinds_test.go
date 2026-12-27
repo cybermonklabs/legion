@@ -230,10 +230,11 @@ func TestAStartKeepsAnIssuePodWithDrainingDrift(t *testing.T) {
 func TestSessionEvidenceDrainsOldPodsButWaitsForAKeptPodWithoutExchangeIdentity(t *testing.T) {
 	t.Parallel()
 	tc := facetCases()["the exchange identity"]
-	served := tc.now
+	served, holder := tc.now, &podHolder{}
 	tc.now = func(o *Options) {
 		served(o)
 		o.CaptureSessionEvidence = true
+		holder.hold(o)
 	}
 	g, r2, loc := tc.staged(t)
 	ageBy(t, g, r2, loc.Sandbox.Name, 30*24*time.Hour)

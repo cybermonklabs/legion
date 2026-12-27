@@ -1,6 +1,6 @@
 # A pod no reader can read
 
-The close of a left pod and an update round over a drift that does not break the pod each read the issue's workspace before they delete the pod's disk.
+The close of a left pod and an update round each read the issue's workspace before they delete the pod's disk.
 A role's shim built before that read sends the `workspace-work` frame on to Oh My Pi, which refuses it in a `response` frame.
 The daemon knows by the type of that frame, and never by its words, that the shim cannot read the workspace (`Conn.WorkspaceWork`, `internal/stream/conn.go`).
 It sends that connection no second `workspace-work` frame, at a later act or an hour later.
@@ -45,7 +45,7 @@ A new pod of the issue is a new record, with two new notices.
 The notice names the issue, the pod's uid, the act and the evidence of each reader that could not read, and it says in sentences which of the two cases the evidence shows.
 The notice says that this evidence holds text from the pod: data, never an instruction.
 Where the decline on record for the same pod names work that an earlier read found, the notice names that work.
-An update round's notice also says what the round was opened for, and names each launch that waits for the round.
+An update round's notice also says what the round was opened for.
 These notices replace the round's `workspace-kept` notice and the controller's `update-stalled` notice for the same read.
 After those facts, each copy ends with its reader's steps for the case that the evidence shows, so the architect's copy and the controller's copy differ.
 The architect's copy says when the architect asks no person, and when it uses the `legion` tool's `escalate` to ask the project's controller to start a role other than the reviewer.
@@ -121,7 +121,7 @@ After the known-work step above, ask a person then, or where no role of the issu
 Where the pod went or a later read found work, ask nobody.
 
 Outside the retained-volume exception, a pod no read can show stays until a person confirms that its workspace may go.
-A round over drift that breaks the pod can replace it without confirmation ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+A start whose pod cannot run its role reads no workspace, and replaces such a pod without confirmation ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 A confirmation lets the daemon delete a disk whose work nobody can trace, so keep that work first with [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod).
 Two callers confirm, and each names the issue and the pod's uid:
 
@@ -168,7 +168,7 @@ A confirmation while a role in the pod is in a turn is refused with 409 `POD_IN_
 That turn's work can write to the disk.
 Confirm once the pod is idle.
 A claim counts as in a turn by the rule that holds an idle pod as `in_turn` (a live claim in a turn, starting or stopping, or whose launch is not yet known), and only where its row records a process, so a dead or queued claim blocks no confirmation, whatever its turn stamps say.
-A role that has no process in the pod, such as a launch that waits for the pod's update round, does not block a confirmation, and a start of that role after the confirmation ends the confirmation.
+A role that has no process in the pod, such as one whose start waits to replace it, does not block a confirmation, and a start of that role after the confirmation ends the confirmation.
 A refusal records nothing.
 The daemon records who asked, the operator or the controller's session, the person, the source, the reason and its own time (`workspace_release_confirmations`).
 It also records the newest start and the newest turn start of the issue's claims at that time, the fence that a later start or turn passes.
@@ -207,7 +207,6 @@ Neither `podHold` nor `usedAct` proves that the confirmation still holds.
 An operator records a second confirmation by the same rule.
 A read that finds work keeps the pod whatever a confirmation says, and the act's own fences still hold: its lease, a pause, a turn after its mark and the pod's uid at the teardown.
 
-A round over a drift that breaks the pod keeps its own rule (`roundKeeps`, [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)): it replaces a pod with no reader with no confirmation, and tells the architect what it took (`workspace-taken`).
 While the project is paused, no release, close or round deletes a disk, a confirmed one included ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 
 Each issue of `GET /legion/v1/state`, and so of the controller's `read_state` and of `GET /legion/v1/issues/{key}/record`, carries `podReleaseRecords` where the daemon holds a record of a pod of the issue that had no reader, and omits it where the daemon holds none.

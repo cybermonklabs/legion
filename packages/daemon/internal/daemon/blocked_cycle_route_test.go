@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -107,4 +108,15 @@ func TestABlockedByCycleInARunningTreeIsServedAsACycle(t *testing.T) {
 	if old := servedBlockedRows(t, rig, below, "LEGION-300"); !maps.EqualFunc(old, want, maps.Equal) {
 		t.Errorf("a caller at contract %d is served admission.blocked = %v, want %v: the same rows with no cycle", below, old, want)
 	}
+}
+
+func contractEntryNumber(t *testing.T, slug string) int {
+	t.Helper()
+	for _, entry := range api.NumberedEntries() {
+		if entry.Slug == slug {
+			return entry.Number
+		}
+	}
+	t.Fatalf("this build registers no contract entry %s", slug)
+	return 0
 }

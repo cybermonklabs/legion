@@ -32,6 +32,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+const olderPodWait = "the issue's pod was built without a slot or role this launch needs, and only its update round or its release replaces it"
+
 var populatedReadAt = time.Date(2126, 9, 22, 9, 18, 0, 0, time.UTC)
 
 func at(day, hour, minute, second int) time.Time {
@@ -505,16 +507,16 @@ func populatedOutbox(s *seeding) populatedRows {
 		return err
 	})
 	tried240 := s.lease(checker240, at(22, 8, 36, 10), time.Minute)
-	waits240 := fmt.Errorf("%s%s of %s: the pod %s was built before the issue's plan named %s; its update round or its release replaces it: %w",
-		pods.StartWaitsForPodPrefix, populatedChecker, "LEGION-240", "legion-legion-legion-240", populatedChecker, runtime.ErrAwaitsPodUpdate)
+	waits240 := fmt.Errorf("%s%s of %s: the pod %s was built before the issue's plan named %s; its update round or its release replaces it: %s",
+		pods.StartWaitsForPodPrefix, populatedChecker, "LEGION-240", "legion-legion-legion-240", populatedChecker, olderPodWait)
 	waited240 := at(22, 8, 36, 10)
 	s.in("the wait of LEGION-240's checker for its pod", func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.RetryOutbox(ctx, tx, tried240.ID, tried240.LeaseToken, at(22, 9, 36, 10), waits240.Error(), &waited240)
 	})
 	checker220 := s.enqueue("LEGION-220", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: "checker", Generation: 1}, at(22, 9, 17, 40))
 	tried220 := s.lease(checker220, at(22, 9, 17, 41), time.Minute)
-	waits220 := fmt.Errorf("%s%s of %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, "checker", "LEGION-220",
-		"legion-legion-legion-220", runtime.ErrAwaitsPodUpdate)
+	waits220 := fmt.Errorf("%s%s of %s, in the pod %s: %s", pods.StartWaitsForPodPrefix, "checker", "LEGION-220",
+		"legion-legion-legion-220", olderPodWait)
 	waited220 := at(22, 9, 17, 41)
 	s.in("the wait of LEGION-220's checker for its pod", func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.RetryOutbox(ctx, tx, tried220.ID, tried220.LeaseToken, at(22, 9, 18, 41), waits220.Error(), &waited220)

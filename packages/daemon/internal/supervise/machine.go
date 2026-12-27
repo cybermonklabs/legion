@@ -371,8 +371,6 @@ type Timeouts struct {
 	ClaimWrite            time.Duration
 }
 
-const PendingTaskHold = "the claim's pending task"
-
 type Deps struct {
 	Runtime                 runtime.Runtime
 	Conns                   runtime.Conns
@@ -396,8 +394,6 @@ type Deps struct {
 	Registrar               Registrar
 	Registered              func(ctx context.Context, c Claim)
 	RoleCommits             plan.RoleCommits
-	DeliveryWaits           func(c Claim, reviews bool, source string) error
-	DeliveryHoldEnds        func(c Claim, source string)
 	ReviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
 	CommentReviews          bool
 	FirstMessageKeepEnds    func(ctx context.Context, c Claim) (time.Time, error)
@@ -1974,7 +1970,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			}
 		}
 		loc, way, specRepository, err := m.start(starting, token)
-		if !errors.Is(err, runtime.ErrAwaitingPodRound) {
+		if err == nil {
 			m.awaitsPod = nil
 		}
 		m.claim.LeakCheckCause = ""
@@ -2275,7 +2271,7 @@ func (m *Machine) startWaitsForRelease(ctx context.Context, cause error, charged
 
 const podRoundRetry = time.Minute
 
-const podRoundWaitLine = "supervise: this start waits for its pod's update round; trying it again every minute, charging nothing"
+const podRoundWaitLine = "supervise: this start cannot run in its issue's pod and waits until it may replace it; trying it again every minute, charging nothing"
 
 func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charged, exempt, waiting bool) error {
 	err := errors.Join(cause, m.stopPrevious(ctx))

@@ -35,6 +35,7 @@ type Call struct {
 	Tree         string
 	Issue        string
 	PodUID       string
+	Ends         []string
 	Token        claim.Token
 	MergedHeads  []string
 	GatewayClass runtime.GatewayClassTarget
@@ -63,6 +64,7 @@ type Runtime struct {
 	RefuseLookupByID      bool
 	RefuseRunningPrevious bool
 	RoundPodEnds          runtime.RoundPodEnds
+	StartTakesPod         runtime.StartTakesPod
 
 	mu                    sync.Mutex
 	pending               *sync.Cond
@@ -88,6 +90,7 @@ type Runtime struct {
 	onRead                func()
 	took                  map[string]bool
 	roundTook             map[string]bool
+	unfit                 map[string]map[claim.Token]string
 	replaced              map[string]string
 	built                 int
 	sandboxGone           map[string]bool
@@ -506,7 +509,7 @@ func (r *Runtime) launchInto(ctx context.Context, spec runtime.SpawnSpec, loc ru
 	if !live {
 		pod = r.buildIn(pod)
 	}
-	ends := r.RoundPodEnds
+	ends, takes, fault := r.RoundPodEnds, r.StartTakesPod, r.unfit[pod][spec.Claim]
 	r.mu.Unlock()
 	if live && ends != nil {
 		over, err := ends(ctx, spec.Claim, pod, spec.Repository)
@@ -518,9 +521,23 @@ func (r *Runtime) launchInto(ctx context.Context, spec runtime.SpawnSpec, loc ru
 			r.calls = append(r.calls, Call{Method: "ReplaceRoundPodAtLaunch", Spec: spec, PodUID: pod})
 			r.replaced[pod] = ""
 			r.roundTook[pod] = true
-			pod = r.buildIn(pod)
+			pod, fault = r.buildIn(pod), ""
 			r.mu.Unlock()
 		}
+	}
+	if live && fault != "" {
+		taking := takes(spec.Claim, pod)
+		if taking.Held != "" {
+			in := *loc.Sandbox
+			in.PodUID = pod
+			loc.Sandbox = &in
+			return runtime.Locator{}, &runtime.AwaitingPodRound{Pod: loc, Reason: fault + "; " + taking.Held}
+		}
+		r.mu.Lock()
+		r.calls = append(r.calls, Call{Method: "StartReplacesPod", Spec: spec, PodUID: pod, Ends: taking.Ends})
+		r.replaced[pod] = ""
+		pod = r.buildIn(pod)
+		r.mu.Unlock()
 	}
 	if pod == loc.Sandbox.PodUID {
 		return loc, nil
@@ -532,6 +549,19 @@ func (r *Runtime) launchInto(ctx context.Context, spec runtime.SpawnSpec, loc ru
 	in.PodUID = pod
 	loc.Sandbox, loc.Incarnation = &in, runtime.SandboxIncarnation(pod, in.Generation)
 	return loc, nil
+}
+
+// CannotRunIn makes pod one that the launches of token cannot run in, for the reason fault.
+func (r *Runtime) CannotRunIn(pod string, token claim.Token, fault string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.unfit == nil {
+		r.unfit = map[string]map[claim.Token]string{}
+	}
+	if r.unfit[pod] == nil {
+		r.unfit[pod] = map[claim.Token]string{}
+	}
+	r.unfit[pod][token] = fault
 }
 
 func (r *Runtime) podNow(pod string) (string, bool) {

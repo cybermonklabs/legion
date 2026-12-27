@@ -65,12 +65,6 @@ type supervision struct {
 	podUpdateRounds         api.PodUpdateRounds
 	podUpdateEndedMu        sync.Mutex
 	podUpdateEnded          map[string]string
-	podWaitHeldTold         map[string]podWaitHeld
-	podOpeningHolds         map[string]*podOpeningHold
-	podUpdateBootMu         sync.Mutex
-	podUpdateBootSwept      bool
-	podUpdateBootRounds     map[string]bool
-	podUpdateRestated       map[string]string
 	podUpdateLaunchMu       sync.Mutex
 	podUpdateLaunchReplaced map[string]*launchRound
 	reportStore             capabilityReportStore
@@ -79,22 +73,21 @@ type supervision struct {
 	backstopMu              sync.Mutex
 	backstopOwed            map[claim.Token]stallNoticeOwed
 
-	cancel         context.CancelFunc
-	confirmMu      sync.Mutex
-	confirmClosed  bool
-	draining       context.Context
-	endDrain       context.CancelFunc
-	decided        *api.RouteDecisions
-	stopping       context.Context
-	beginStop      context.CancelFunc
-	stopBy         time.Time
-	drainBy        time.Time
-	haltOnce       sync.Once
-	wg             sync.WaitGroup
-	stopOnce       sync.Once
-	sessionStops   *sessionStopsInFlight
-	endConfirming  context.CancelFunc
-	reviewRolePods *reviewRolePods
+	cancel        context.CancelFunc
+	confirmMu     sync.Mutex
+	confirmClosed bool
+	draining      context.Context
+	endDrain      context.CancelFunc
+	decided       *api.RouteDecisions
+	stopping      context.Context
+	beginStop     context.CancelFunc
+	stopBy        time.Time
+	drainBy       time.Time
+	haltOnce      sync.Once
+	wg            sync.WaitGroup
+	stopOnce      sync.Once
+	sessionStops  *sessionStopsInFlight
+	endConfirming context.CancelFunc
 }
 
 func shimAddress(bound, advertiseHost string) (string, error) {
@@ -281,7 +274,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	}
 	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
 	sup.deps.PromptAnswersReached = supervisionOf.promptAnswersReached
-	supervisionOf.holdReviewDeliveries(sup)
 	p.release.unmarked = sup.sendHeldTasks
 	return supervisionOf, nil
 }
@@ -291,14 +283,6 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 	return &supervision{
 		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
 		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),
-		reviewRolePods: newReviewRolePods(rt, p.clock.Now, log),
-	}
-}
-
-func (s *supervision) holdReviewDeliveries(sup *supervisor) {
-	sup.deps.DeliveryWaits, sup.reviewHolds = s.reviewRolePods.waits, s.reviewRolePods
-	sup.deps.DeliveryHoldEnds = func(c supervise.Claim, source string) {
-		s.reviewRolePods.release(c.Issue, c.Token, source)
 	}
 }
 

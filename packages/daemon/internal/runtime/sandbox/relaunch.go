@@ -154,9 +154,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// issue keeps; a launch whose own bound or caller ended is failed instead.
 	guest := live && poolGuestSpec(pod.Spec)
 	if guest {
-		if err := r.checkCodexPodIdentity(l, pod); err != nil {
-			return runtime.Locator{}, err
-		}
 		if err := r.completeAdoption(bounded, &l, s, pod); err != nil {
 			if bounded.Err() != nil {
 				return fail("complete its warm pod's adoption", err)
@@ -169,16 +166,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// A pod still before its launchers (beforeLaunchers) whose workspace-init fills a clone of
 	// another repository than this launch's is not live for it either: the issue's repository moved
 	// while the pod set up. No launcher of such a pod has run since its init containers last began,
-	// so no role's process runs in it and none an update round could ask first; kept, it would go
+	// so no role's process runs in it and no turn holds it (takePod); kept, it would go
 	// on filling the clone of a repository the issue no longer names, from that repository's cache,
 	// which may never become ready. It is replaced as a pod that never started is, naming nothing
 	// displaced and with a reason of its own (notLive), and the pod in its place is built from this
 	// launch, so it fills the issue's repository from that repository's cache. The two names of a
-	// configured rename are one repository (r.renames), as the daemon's own repository drift reads
-	// them. A pod past its launchers whose repository moved is its update round's to replace
-	// (podupdate's repositoryReason), since its roles' work is on its disk. IssuePodContract and
-	// livePod do not read this rule: they know no launch's repository, so for such a pod they answer
-	// as for a live one until a launch replaces it.
+	// configured rename are one repository (r.renames). A pod past its launchers whose repository
+	// moved is a pod that cannot run the role (podFault). IssuePodContract and livePod do not read
+	// this rule: they know no launch's repository, so for such a pod they answer as for a live one
+	// until a launch replaces it.
 	notLive := "the pod was not live"
 	if live && beforeLaunchers(pod) && !l.spec.Repository.IsZero() {
 		if from, named := fetchRepository(pod); named && !r.renames.Same(from.String(), l.spec.Repository.String()) {
@@ -224,15 +220,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if covered {
 		took = forced
 	}
-	if !replace && l.runsCodex() {
-		_, otherImage := imageDrift(pod, r.image)
-		if !ownsKeptVolume(s) || otherImage {
-			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
-				Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
-				Reason: fmt.Sprintf("pod %s needs the configured worker image and a kept issue volume before Codex can start", pod.Name),
-			})
-		}
-	}
 	slot, _ := spec.Claim.Slot()
 	var lacks runtime.PodLack
 	if !replace {
@@ -275,19 +262,27 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			replace, kind = true, roundReplacement
 		}
 	}
-	if !replace {
-		if lacks.Any() {
-			namesApp, err := r.namesApp(bounded, spec.Issue, spec.Role)
-			if err != nil {
-				return runtime.Locator{}, fmt.Errorf("launch %s: read the App of its role: %w", spec.Claim, err)
-			}
-			if !namesApp {
-				return runtime.Locator{}, fmt.Errorf("launch %s: the pod %s of %s was built without %s, the role of its step, which neither Legion nor the issue's plan defines",
-					spec.Claim, pod.UID, spec.Issue, spec.Role)
-			}
-			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim,
-				runtime.AwaitsPodUpdate(r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation), spec.Issue, lacks.Names(slot, spec.Role)))
+	if !replace && lacks.Any() {
+		namesApp, err := r.namesApp(bounded, spec.Issue, spec.Role)
+		if err != nil {
+			l.slotsUnread = errors.Join(l.slotsUnread, err)
+		} else if !namesApp {
+			return runtime.Locator{}, fmt.Errorf("launch %s: the pod %s of %s was built without %s, the role of its step, which neither Legion nor the issue's plan defines",
+				spec.Claim, pod.UID, spec.Issue, spec.Role)
 		}
+	}
+	if !replace && covered {
+		if fault := r.podFault(&l, s, pod, lacks.Names(slot, spec.Role)); fault != "" {
+			ends, err := r.takePod(bounded, l, pod, fault)
+			if err != nil {
+				return runtime.Locator{}, err
+			}
+			r.log.Warn("sandbox runtime: this start replaces the issue's pod, because the pod cannot run its role",
+				"issue", spec.Issue, "pod", pod.Name, "uid", pod.UID, "claim", spec.Claim, "role", spec.Role, "fault", fault, "ends", ends)
+			replace = true
+		}
+	}
+	if !replace {
 		kept, readable := r.keptBy(s, string(pod.UID), l)
 		if !readable {
 			replace = true
@@ -299,22 +294,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			if err := l.keepWorkspace(); err != nil {
 				return fail("locate the workspace its kept pod was built with", err)
 			}
-		}
-	}
-	if !replace {
-		if err := r.checkCodexPodIdentity(l, pod); err != nil {
-			return runtime.Locator{}, err
-		}
-		if err := r.reviewRoleAwaitsCommits(l, s, pod); err != nil {
-			return runtime.Locator{}, err
-		}
-	}
-	if !replace && covered {
-		if _, moved := r.movedSessionStore(pod); moved {
-			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
-				Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
-				Reason: fmt.Sprintf("pod %s uses a different session store; its update round replaces it", pod.Name),
-			})
 		}
 	}
 	if err := r.dispatchCredential(&l, pod); err != nil {
@@ -709,9 +688,9 @@ func (r *Runtime) listenerAwaitsPodRound(trades bool) bool {
 	return r.listenerBroker && !trades
 }
 
-func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod) error {
+func (r *Runtime) reviewCommitsGap(l launch, s *sandbox) string {
 	if !l.reviewRole() {
-		return nil
+		return ""
 	}
 	made := templateContract(s.Spec.PodTemplate.Metadata.Annotations)
 	reason, below := r.contracts.ReviewRolesGap(made, l.spec.Role)
@@ -719,12 +698,9 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 		reason, below = r.contracts.SHA256ReviewHeadsGap(made)
 	}
 	if !below {
-		return nil
+		return ""
 	}
-	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
-		Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
-		Reason: fmt.Sprintf("%s. Pod %s lacks this capability. Its update round replaces the pod", reason.Text, l.name),
-	})
+	return "it cannot prepare the review's commits: " + reason.Text
 }
 
 func (r *Runtime) resumeDirectoryUnknown(l launch, s *sandbox, pod *corev1.Pod) error {
@@ -757,7 +733,7 @@ func (r *Runtime) listenerCredential(l *launch, pod *corev1.Pod) error {
 func (r *Runtime) awaitingPodRound(l *launch, pod *corev1.Pod, missing string) error {
 	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
 		Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
-		Reason: fmt.Sprintf("pod %s carries no exchange identity and %s; its update round replaces it", l.name, missing),
+		Reason: fmt.Sprintf("pod %s carries no exchange identity and %s", l.name, missing),
 	})
 }
 

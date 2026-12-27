@@ -29,7 +29,6 @@ var _ api.Supervisor = (*supervisor)(nil)
 type supervisor struct {
 	ctx             context.Context
 	deps            supervise.Deps
-	reviewHolds     *reviewRolePods
 	store           *store.Store
 	project         string
 	dispatchProject string

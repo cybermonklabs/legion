@@ -84,7 +84,7 @@ Where the class's reclaim policy is `Delete`, the disk goes with the claim.
 
 - A launch into a Sandbox of the other disk shape.
   A claim template cannot change, so a change of `keep_volume`, of the issue's sandbox, of `microvm.storage_class` or of `issue_volume` needs a new Sandbox.
-  Each of these changes is in the pod's shape record as drift that drains, so it opens no update round, and the pod keeps its volume until it ends.
+  No running pod is replaced for any of these changes, and the pod keeps its volume until it ends.
   The launch after that end replaces the Sandbox, and the new pod gets a new, empty volume.
   A launch that replaces the pod for another reason replaces such a Sandbox at the same time.
 
@@ -207,7 +207,7 @@ An agent that resumes on a kept volume is told `LEGION_WORKSPACE_RECREATED=false
 A workspace's directory names its repository, `/legion/workspaces/<owner>/<name>/<issue key lowercased>` (`workspace.Location`), and so does its clone.
 So after a correction of the issue's repository, the next pod clones the new repository and provisions a new workspace beside the old one, and no role works in the old workspace again.
 The old clone and workspace stay on the volume, with the work that no role pushed, until a reset or the issue's close deletes the volume.
-Where the pod of the old repository was still running, the update round that replaces it asks each role to push its work first ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+A running pod of the old repository is replaced at the next start of one of its roles, or by a move of the issue to `backlog` and then `todo`, and nothing asks its roles to push first ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 
 **What an agent plants.**
 On a kept volume, what an agent plants reaches the issue's next pod and its agents.
