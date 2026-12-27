@@ -61,8 +61,13 @@ func firstDifference(t testing.TB, step stepFunc, r run, seen map[string]int) (i
 			}
 			if seen != nil {
 				seen[fmt.Sprintf("%T", e)]++
-				if cf, ok := e.(agentsession.CompactFailed); ok && cf.HistoryRefused && len(effects) > 0 {
-					seen[stoppedByRefusedRepair]++
+				if cf, ok := e.(agentsession.CompactFailed); ok {
+					if cf.HistoryRefused && len(effects) > 0 {
+						seen[stoppedByRefusedRepair]++
+					}
+					if cf.Interrupted {
+						seen[clearedByInterruption]++
+					}
 				}
 				for _, effect := range effects {
 					seen[fmt.Sprintf("%T", effect)]++
@@ -145,7 +150,7 @@ var stepTypes = []any{
 	agentsession.ChildrenStopping{}, agentsession.ChildStopped{}, agentsession.StopComplete{},
 	agentsession.HoldSet{}, agentsession.HoldReleased{}, agentsession.ProcessesEnded{},
 	agentsession.ProcessesLost{}, agentsession.CallsFenced{}, agentsession.EvidenceAsked{},
-	agentsession.CompleteRefused{}, agentsession.RetryStops{},
+	agentsession.CompleteRefused{}, agentsession.RetryStops{}, agentsession.LaunchReserved{},
 	agentsession.StartTurn{}, agentsession.CallModel{}, agentsession.PlanTool{}, agentsession.RunTool{},
 	agentsession.KillTool{}, agentsession.ApplyCancel{}, agentsession.MarkMayHaveRun{}, agentsession.Attach{},
 	agentsession.CompactSkipped{}, agentsession.EndTurn{}, agentsession.Compact{},
@@ -153,6 +158,8 @@ var stepTypes = []any{
 }
 
 const stoppedByRefusedRepair = "CompactFailed{HistoryRefused} stopping a turn"
+
+const clearedByInterruption = "CompactFailed{Interrupted} retiring a compaction on takeover"
 
 func TestStepAgreesWithLean(t *testing.T) {
 	requireLean(t)
@@ -180,8 +187,10 @@ func TestStepAgreesWithLean(t *testing.T) {
 			t.Errorf("no run or schedule reached %s, so the comparison says nothing of it", name)
 		}
 	}
-	if seen[stoppedByRefusedRepair] == 0 {
-		t.Errorf("no run or schedule reached %s, so the comparison says nothing of its code", stoppedByRefusedRepair)
+	for _, reached := range []string{stoppedByRefusedRepair, clearedByInterruption} {
+		if seen[reached] == 0 {
+			t.Errorf("no run or schedule reached %s, so the comparison says nothing of its code", reached)
+		}
 	}
 	t.Logf("compared %d runs and %d saved schedules; events and effects answered alike: %v", len(all), len(saved), seen)
 	for _, f := range plantedFaults() {

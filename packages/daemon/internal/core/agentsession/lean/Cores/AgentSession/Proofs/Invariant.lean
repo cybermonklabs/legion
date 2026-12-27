@@ -209,7 +209,7 @@ private theorem toolStarted_inv (s : State) (id : String) (q : Int64) (i : Incar
     (h : StopInvariant s) : StopInvariant (toolStarted s id q i) := by
   unfold toolStarted
   dsimp only
-  split <;> split <;> simpa [StopInvariant] using h
+  split <;> split <;> simpa [StopInvariant, noteIncarnation] using h
 
 
 private theorem toolPlanned_inv (s : State) (id : String) (ends : Bool) (h : StopInvariant s) :
@@ -385,6 +385,8 @@ theorem stopInv : StopInv step := by
       split <;> simpa [StopInvariant] using hs
     | completeRefused request => exact completeRefused_inv s request h
     | retryStops => exact tryComplete_inv s h
+    | launchReserved q i =>
+      exact fresh_inv s q _ h (by intro s' hs; simpa [StopInvariant, noteIncarnation] using hs)
 
 example :
     let events : List Event := [.input 1 true, .turnStarted 2 1, .stopRequested 3 []]

@@ -314,8 +314,11 @@ func (g *gen) answer(e agentsession.Effect) {
 			g.add(agentsession.ToolResult{Seq: g.nextSeq(), Call: e.Call, Status: agentsession.ResultNotStarted})
 			return
 		}
-		g.add(agentsession.ToolStarted{Seq: g.nextSeq(), Call: e.Call,
-			Incarnation: agentsession.Incarnation{Executor: "executor", ID: "incarnation"}})
+		incarnation := agentsession.Incarnation{Executor: "executor", ID: "incarnation"}
+		if g.src.intn(3) == 0 {
+			g.add(agentsession.LaunchReserved{Seq: g.nextSeq(), Incarnation: incarnation})
+		}
+		g.add(agentsession.ToolStarted{Seq: g.nextSeq(), Call: e.Call, Incarnation: incarnation})
 		if g.src.intn(4) != 0 {
 			g.owed = append(g.owed, agentsession.Attach{Call: e.Call})
 		}
@@ -365,6 +368,14 @@ func (g *gen) answer(e agentsession.Effect) {
 func (g *gen) restart() {
 	g.manualActive = false
 	g.owed = nil
+	if g.valid && g.s.Compacting {
+		g.nextSeq()
+		if len(g.s.Stops) > 0 || len(g.s.Held) > 0 {
+			g.add(agentsession.CompactFailed{Stopping: true})
+		} else {
+			g.add(agentsession.CompactFailed{Interrupted: true})
+		}
+	}
 	var r agentsession.Recovered
 	for _, c := range g.s.Calls {
 		if c.Status == agentsession.Done || (g.valid && c.Status != agentsession.Started) {

@@ -38,6 +38,7 @@ const (
 	tagEvidenceAsked
 	tagCompleteRefused
 	tagRetryStops
+	tagLaunchReserved
 )
 func PutEvent(w *leancodec.Writer, e agentsession.Event) {
 	switch e := e.(type) {
@@ -107,6 +108,7 @@ func PutEvent(w *leancodec.Writer, e agentsession.Event) {
 		w.Int64(tagCompactFailed)
 		w.Bool(e.HistoryRefused)
 		w.Bool(e.Stopping)
+		w.Bool(e.Interrupted)
 	case agentsession.LimitReached:
 		w.Int64(tagLimitReached)
 		w.Int64(e.Turn)
@@ -135,6 +137,8 @@ func PutEvent(w *leancodec.Writer, e agentsession.Event) {
 		w.Int64(tagCompleteRefused); w.Int64(e.Request)
 	case agentsession.RetryStops:
 		w.Int64(tagRetryStops)
+	case agentsession.LaunchReserved:
+		w.Int64(tagLaunchReserved); w.Int64(e.Seq); putIncarnation(w, e.Incarnation)
 	default:
 		panic(fmt.Sprintf("leancopy: no encoding of the event %T", e))
 	}
@@ -174,7 +178,7 @@ func GetEvent(r *leancodec.Reader) agentsession.Event {
 	case tagContextFull:
 		return agentsession.ContextFull{Method: r.String()}
 	case tagCompactFailed:
-		return agentsession.CompactFailed{HistoryRefused: r.Bool(), Stopping: r.Bool()}
+		return agentsession.CompactFailed{HistoryRefused: r.Bool(), Stopping: r.Bool(), Interrupted: r.Bool()}
 	case tagLimitReached:
 		return agentsession.LimitReached{Turn: r.Int64()}
 	case tagStopRequested:
@@ -201,6 +205,8 @@ func GetEvent(r *leancodec.Reader) agentsession.Event {
 		return agentsession.CompleteRefused{Request: r.Int64()}
 	case tagRetryStops:
 		return agentsession.RetryStops{}
+	case tagLaunchReserved:
+		return agentsession.LaunchReserved{Seq: r.Int64(), Incarnation: getIncarnation(r)}
 	}
 	return nil
 }
@@ -240,7 +246,8 @@ func MarkEvent(p int64, e agentsession.Event) agentsession.Event {
 		return agentsession.ContextFull{Method: ms(p+1, e.Method)}
 	case agentsession.CompactFailed:
 		return agentsession.CompactFailed{HistoryRefused: leancodec.MarkBool(p+1, e.HistoryRefused),
-			Stopping: leancodec.MarkBool(p+2, e.Stopping)}
+			Stopping: leancodec.MarkBool(p+2, e.Stopping),
+			Interrupted: leancodec.MarkBool(p+3, e.Interrupted)}
 	case agentsession.LimitReached:
 		return agentsession.LimitReached{Turn: mi(p+1, e.Turn)}
 	case agentsession.StopRequested:
@@ -265,6 +272,8 @@ func MarkEvent(p int64, e agentsession.Event) agentsession.Event {
 		return agentsession.EvidenceAsked{Seq: mi(p+1, e.Seq), Request: mi(p+2, e.Request), Unresolved: leancodec.MarkList(p+3, e.Unresolved, markIncarnation)}
 	case agentsession.CompleteRefused:
 		return agentsession.CompleteRefused{Request: mi(p+1, e.Request)}
+	case agentsession.LaunchReserved:
+		return agentsession.LaunchReserved{Seq: mi(p+1, e.Seq), Incarnation: markIncarnation(p+2, e.Incarnation)}
 	}
 	return e
 }

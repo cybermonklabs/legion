@@ -1,0 +1,10 @@
+input 1 wake
+turn_started 2 1
+reply 3 1 1 2 more none "call" executor
+tool_planned 4 "call"
+launch_reserved 5 "executor" "incarnation"
+tool_started 6 "call" "executor" "incarnation"
+context_full "shake"
+compact_failed interrupted
+recovered live "call" exited missing
+tool_result 7 "call" ok

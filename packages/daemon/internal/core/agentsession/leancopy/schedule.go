@@ -98,6 +98,8 @@ func FormatEvent(e agentsession.Event) string {
 		return fmt.Sprintf("complete_refused %d", e.Request)
 	case agentsession.RetryStops:
 		return "retry_stops"
+	case agentsession.LaunchReserved:
+		return fmt.Sprintf("launch_reserved %d %s %s", e.Seq, q(e.Incarnation.Executor), q(e.Incarnation.ID))
 	case agentsession.LeaseLost:
 		return "lease_lost"
 	case agentsession.Recovered:
@@ -121,6 +123,9 @@ func FormatEvent(e agentsession.Event) string {
 		}
 		if e.Stopping {
 			line += " stopping"
+		}
+		if e.Interrupted {
+			line += " interrupted"
 		}
 		return line
 	}
@@ -237,6 +242,8 @@ func ParseEvent(line string) (agentsession.Event, error) {
 		e = agentsession.CompleteRefused{Request: p.int()}
 	case "retry_stops":
 		e = agentsession.RetryStops{}
+	case "launch_reserved":
+		e = agentsession.LaunchReserved{Seq: p.int(), Incarnation: agentsession.Incarnation{Executor: p.str(), ID: p.str()}}
 	case "lease_lost":
 		e = agentsession.LeaseLost{}
 	case "recovered":
@@ -259,6 +266,10 @@ func ParseEvent(line string) (agentsession.Event, error) {
 		if p.more() && p.toks[0].text == "stopping" {
 			p.word("stopping")
 			cf.Stopping = true
+		}
+		if p.more() && p.toks[0].text == "interrupted" {
+			p.word("interrupted")
+			cf.Interrupted = true
 		}
 		e = cf
 	default:
