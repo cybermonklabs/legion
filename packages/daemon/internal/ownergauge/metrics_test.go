@@ -68,6 +68,8 @@ func samples(t *testing.T, body string) map[string]float64 {
 	return read
 }
 
+// The sample names and label values are the external contract, so the test writes them out rather
+// than reading the constants the handler prints.
 func loopSample(loop string) string {
 	return `owner_loop_last_run_timestamp_seconds{deployment="test-daemon",loop="` + loop + `",owner="legion-test"}`
 }
@@ -120,39 +122,39 @@ func TestTheListenerServesOnlyMetrics(t *testing.T) {
 	RanResume()
 	RanTimer()
 	assertSamples("a scrape before the first sweep", scrape("/metrics", http.StatusOK), map[string]float64{
-		failuresSample:         0,
-		loopSample(resumeLoop): float64(loopClock.Unix()),
-		loopSample(timerLoop):  float64(loopClock.Unix()),
+		failuresSample:       0,
+		loopSample("resume"): float64(loopClock.Unix()),
+		loopSample("timer"):  float64(loopClock.Unix()),
 	})
 
 	swept := loopClock.Add(time.Minute)
 	g.OutboxRan(swept, 240)
 	assertSamples("a scrape after the first sweep", scrape("/metrics", http.StatusOK), map[string]float64{
-		failuresSample:         0,
-		ageSample:              240,
-		loopSample(resumeLoop): float64(loopClock.Unix()),
-		loopSample(timerLoop):  float64(loopClock.Unix()),
-		loopSample(outboxLoop): float64(swept.Unix()),
+		failuresSample:       0,
+		ageSample:            240,
+		loopSample("resume"): float64(loopClock.Unix()),
+		loopSample("timer"):  float64(loopClock.Unix()),
+		loopSample("outbox"): float64(swept.Unix()),
 	})
 
 	loopClock = loopClock.Add(2 * time.Minute)
 	RanResume()
 	RanTimer()
 	assertSamples("a scrape after a second pass of each loop", scrape("/metrics", http.StatusOK), map[string]float64{
-		failuresSample:         0,
-		ageSample:              240,
-		loopSample(resumeLoop): float64(loopClock.Unix()),
-		loopSample(timerLoop):  float64(loopClock.Unix()),
-		loopSample(outboxLoop): float64(swept.Unix()),
+		failuresSample:       0,
+		ageSample:            240,
+		loopSample("resume"): float64(loopClock.Unix()),
+		loopSample("timer"):  float64(loopClock.Unix()),
+		loopSample("outbox"): float64(swept.Unix()),
 	})
 
 	g.OutboxAgeReadFailed()
 	assertSamples("a scrape after a failed age read", scrape("/metrics", http.StatusOK), map[string]float64{
-		failuresSample:         1,
-		ageSample:              240,
-		loopSample(resumeLoop): float64(loopClock.Unix()),
-		loopSample(timerLoop):  float64(loopClock.Unix()),
-		loopSample(outboxLoop): float64(swept.Unix()),
+		failuresSample:       1,
+		ageSample:            240,
+		loopSample("resume"): float64(loopClock.Unix()),
+		loopSample("timer"):  float64(loopClock.Unix()),
+		loopSample("outbox"): float64(swept.Unix()),
 	})
 
 	scrape("/healthz", http.StatusNotFound)

@@ -1,8 +1,8 @@
 kind: Added
 body: >-
   A migration gives the outbox the time a lifecycle row first failed, the time a hold released it, and the
-  slot grant its lease runs under, and the daemon reads the age of the oldest overdue lifecycle row from
-  them. A row keeps its first failure time through retries and while a later attempt holds its lease.
+  slot grant its lease runs under. A row keeps its first failure time through retries and while a later
+  attempt holds its lease. No runtime this release ships reads the age of the oldest overdue row from them.
 time: 2026-12-23T07:26:44Z
 custom:
   Issue: INFRA-9380

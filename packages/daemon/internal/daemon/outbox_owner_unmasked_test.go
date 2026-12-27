@@ -459,3 +459,47 @@ func TestClearingTheBindingOfAStartLeasedBeforeTheGrantRecordStartsItsClock(t *t
 		})
 	}
 }
+
+// A lease that is live when the clear's transaction starts and expired by the time the clear runs
+// must not hand the gauge the grant that lease ran under: no slot is left, so the row ages from
+// the clear. The transaction waits once, because only a clock that moves inside it tells the
+// transaction's start time apart from the moment the clear reads.
+func TestALeaseThatExpiresDuringTheClearTransactionDoesNotSetTheOverdueAge(t *testing.T) {
+	t.Parallel()
+	r, now, id := boundStartGaugeFixture(t)
+	var began, cleared time.Time
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `select now()`).Scan(&began); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update outbox set lease_token = 'crossing',
+			lease_until = clock_timestamp() + interval '200 milliseconds',
+			lease_slot_admitted_at = now() - interval '30 minutes' where id = $1`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `select pg_sleep(0.5)`); err != nil {
+			return err
+		}
+		if err := r.records.ClearSlotBinding(ctx, tx, "LEGION-208"); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&cleared)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var liveAtStart, expiredAtClear, slotless bool
+	if err := r.pool.QueryRow(t.Context(), `select outbox.lease_until > $2, outbox.lease_until < $3,
+		not exists (select 1 from slots where slots.issue = outbox.issue) from outbox where id = $1`, id, began, cleared).
+		Scan(&liveAtStart, &expiredAtClear, &slotless); err != nil {
+		t.Fatal(err)
+	}
+	if !liveAtStart || !expiredAtClear || !slotless {
+		t.Fatalf("the crossing lease: live at the transaction's start = %t, expired at the clear = %t, no current slot = %t; want all three",
+			liveAtStart, expiredAtClear, slotless)
+	}
+	floor := unmaskedFloor(t, r, id, began)
+	for _, elapsed := range []time.Duration{0, 20 * time.Second} {
+		*now = floor.Add(elapsed)
+		assertOutboxAge(t, r, elapsed.Seconds())
+	}
+}

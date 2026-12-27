@@ -168,3 +168,48 @@ func TestTheStateLanesListReadsOnlyItsHeadOverABacklog(t *testing.T) {
 		}
 	})
 }
+
+// The overdue gauge's hold_released_at must stay out of the pick order: a row is picked by the
+// time it is due, and a stamp written when a pause or a slot mark released it would otherwise
+// reorder the queue behind the gauge's back.
+func TestTheHoldReleaseTimeDoesNotChangePickOrder(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	queue := func(issue string, due time.Time) int64 {
+		t.Helper()
+		var id int64
+		must(t, st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, next_at, attempts, last_error)
+			values ('wait_due', $1, '{}'::jsonb, $2, 0, '') returning id`, issue, due).Scan(&id))
+		return id
+	}
+	first := queue("LEGION-208", now.Add(-time.Hour))
+	second := queue("LEGION-209", now.Add(-time.Minute))
+	later, earlier := now, now.Add(-time.Minute)
+	for _, stamps := range []struct {
+		name          string
+		first, second *time.Time
+	}{
+		{"neither stamped", nil, nil},
+		{"the first stamped after the second", &later, &earlier},
+		{"the first stamped before the second", &earlier, &later},
+		{"only the first stamped", &later, nil},
+		{"only the second stamped", nil, &later},
+	} {
+		if _, err := st.Pool().Exec(ctx, `update outbox set hold_released_at = case id when $1 then $3::timestamptz else $4::timestamptz end
+			where id in ($1, $2)`, first, second, stamps.first, stamps.second); err != nil {
+			t.Fatal(err)
+		}
+		var rows []OutboxRow
+		inTx(t, st, func(tx pgx.Tx) {
+			var err error
+			rows, err = records.DueRows(ctx, tx, "LEGION", "", nil, now)
+			must(t, err)
+		})
+		if len(rows) != 2 || rows[0].ID != first || rows[1].ID != second {
+			t.Errorf("%s: due rows = %v; want row %d, due first, before row %d", stamps.name, rows, first, second)
+		}
+	}
+}

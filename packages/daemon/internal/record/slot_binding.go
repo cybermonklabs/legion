@@ -42,9 +42,10 @@ func (s *Postgres) ClearSlotBinding(ctx context.Context, tx pgx.Tx, issue string
 	return s.clearSlotBindings(ctx, tx, clearedIssue, issue)
 }
 
-// A start whose grant no record names ages from the unmark, or from its stale due time. The
-// unmark time is the database's clock and the gauge reads the daemon's, so that age is off by
-// their skew, and never below zero.
+// A start whose grant no record names ages from the unmark: the statement takes one clock reading
+// and uses it both to decide whether the lease is still live and to stamp the release. The unmark
+// time is the database's clock and the gauge reads the daemon's, so that age is off by their skew,
+// and never below zero.
 func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) error {
 	var cleared bool
 	err := tx.QueryRow(ctx, `with unmarked_at as (
