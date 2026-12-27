@@ -259,7 +259,11 @@ func (issuePod) disk(r *Runtime, l launch) ([]volumeClaimTemplate, corev1.Volume
 			ClaimName: IssueClaimName(l.spec.Claim),
 		}}
 	}
-	return nil, ephemeralDisk(r.diskSpec(l))
+	disk := r.diskSpec(l)
+	if l.blockWork() != nil {
+		disk.VolumeMode = new(corev1.PersistentVolumeBlock)
+	}
+	return nil, ephemeralDisk(disk)
 }
 
 func ephemeralDisk(spec corev1.PersistentVolumeClaimSpec) corev1.VolumeSource {
