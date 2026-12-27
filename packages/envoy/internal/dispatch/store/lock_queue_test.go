@@ -44,6 +44,7 @@ func singleConnection(t *testing.T, s *Store) (*Store, uint32) {
 		locking:                        s.locking,
 	}
 	one.textTreeVersions.Store(s.textTreeVersions.Load())
+	one.ranking.Store(s.ranking.Load())
 	return one, pid
 }
 
