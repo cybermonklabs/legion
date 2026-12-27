@@ -69,12 +69,13 @@ def _ended_by_any(found):
     return set().union(*outcomes.ended_names(found).values())
 
 
-def _judge(test, label, view):
+def _judge(test, label, view, answers):
     """One expected test in one run: a (kind, detail) for each run number that did not end it, the
     results of those that did, and the other target that ended it where this one skipped it.
 
     A skip ends nothing. It is no problem only where the declaration of the skip names another
-    target, and that target ended the test in this run."""
+    target, and that target ended the test in this run. `answers` holds the targets of the run
+    that can answer so: those whose result no cache served."""
     name = test["name"]
     problems, results, elsewhere = [], [], None
     for number, names in sorted(view[label].items()):
@@ -92,7 +93,7 @@ def _judge(test, label, view):
                 problems.append(("undeclared-skip", f"{name}: reported skipped and the inventory "
                                                     "gives it no conditional entry"))
             named = (test.get("conditional") or {}).get("runs_in") or ()
-            elsewhere = outcomes.ended_in(name, label, named, view)
+            elsewhere = outcomes.ended_in(name, label, named, answers)
             if elsewhere is None:
                 reason = (f"{', '.join(named)}, which its declaration names, did not end it in "
                           "this run" if named else "its declaration names no target that runs it")
@@ -214,17 +215,24 @@ def _against_reference(findings, expected, known, run, view):
                      run=run, label=label)
 
 
-def _reference_holds(findings, compared, run, view):
+def _reference_holds(findings, compared, reference, view):
     """The targets this reference holds to their names, each judged by the rule the run under test
     is judged by: a reference that did not end an expected test is no unchanged run with nothing
     left out. One that ended nothing of a target holds it to nothing, which is said once and not
-    for each of its names."""
-    held = set()
+    for each of its names.
+
+    A reference is evidence for the names a target computes, as the run of the inventory is, so it
+    must have passed: two runs that failed at one place name the same short list."""
+    held, run = set(), reference.get("run")
+    rows = {row["label"]: row for row in reference.get("targets", ())}
+    answers = outcomes.fresh(rows.values(), view)
     for target, _ in compared:
         label = target["label"]
         if label not in view:
             continue
-        judged = [_judge(test, label, view) for test in target["tests"]]
+        for line in outcomes.unpassed(rows[label]):
+            _finding(findings, "reference-incomplete", line, run=run, label=label)
+        judged = [_judge(test, label, view, answers) for test in target["tests"]]
         if not any(results or elsewhere for _, results, elsewhere in judged):
             continue
         held.add(label)
@@ -408,7 +416,7 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
         _reference_problems(findings, reference, view, commit, observed_runs)
         _against_reference(findings, expected, known, run, view)
         _writer_problems(findings, compared, reference, "reference")
-        held |= _reference_holds(findings, compared, run, view)
+        held |= _reference_holds(findings, compared, reference, view)
     _reference_agreement(findings, references, views)
     if references:
         for target, _ in compared:
@@ -430,6 +438,7 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
         _writer_problems(findings, compared, observation, "observation")
         view = _read(observation, reporting)
         observed_targets = {entry["label"]: entry for entry in observation.get("targets", [])}
+        answers = outcomes.fresh(observed_targets.values(), view)
         for label in sorted(set(observed_targets) - known):
             _finding(findings, "unexpected-target",
                      "the run reports it and the inventory does not account for it",
@@ -452,7 +461,7 @@ def compare(inventory, observations, *, require_uncached=False, references=(), s
             for test in tests:
                 name = test["name"]
                 counts["tests"] += 1
-                problems, results, elsewhere = _judge(test, label, view)
+                problems, results, elsewhere = _judge(test, label, view, answers)
                 for kind, detail in problems:
                     _finding(findings, kind, detail, run=run, label=label)
                 ran_here = [found for found, ended in baselines if name in ended.get(label, ())]

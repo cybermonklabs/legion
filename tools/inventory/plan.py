@@ -9,6 +9,8 @@ executable in its implementation, so `bazel query` does not hold it, and the ent
 the configured graph, which `collect.sh` asks with the flags of the run it serves.
 """
 
+import posixpath
+import re
 import shlex
 from pathlib import Path
 
@@ -75,10 +77,23 @@ def name_filter(words, arguments):
     return found[0][0]
 
 
+_BUN_TEST_FILE = re.compile(r"[._](?:test|spec)\.[cm]?[jt]sx?$")
+
+
+def _named(path, directory, words):
+    """Whether the Bun command names this file itself, and not a directory or a part of its path."""
+    includes, _, _ = bun_timeouts.track_words(words)
+    return any(posixpath.normpath(posixpath.join(directory, word)) == path for word in includes)
+
+
 def bun_section(graph, label, files, root):
     """The Bun command's directory, its name filter and the tracked repository files it runs. A
     runner that runs `bun run <script>` names its command only in the package.json of its
-    directory, so the manifests are read from the tree rather than left empty."""
+    directory, so the manifests are read from the tree rather than left empty.
+
+    Bun runs the test files it finds under the words of the command, and it finds those the rule
+    gives the test: two targets can split a directory by their `srcs` under one command. A file
+    whose name is no test file's runs only where the command names it in full."""
     runner = bun_timeouts.expanded_bun_runner(graph, label)
     manifests = {}
     for path in files:
@@ -88,10 +103,14 @@ def bun_section(graph, label, files, root):
             except OSError:
                 continue
     directory, words = bun_timeouts.runner_command(graph, runner, manifests)
+    given = {held.removeprefix("//").replace(":", "/").lstrip("/")
+             for held in graph.closure([label], graph.dependencies)}
     return {
         "directory": directory,
         "filter": name_filter(words, set(graph.values(runner, "args"))),
-        "files": sorted(path for path in files if bun_timeouts.applies(path, directory, words)),
+        "files": sorted(path for path in files if path in given
+                        and bun_timeouts.applies(path, directory, words)
+                        and (_BUN_TEST_FILE.search(path) or _named(path, directory, words))),
     }
 
 
@@ -190,7 +209,7 @@ def entry(graph, label, architecture, files, root, executables=None):
 
 
 def plan(graph, files, *, targets=(), architecture="amd64", root=Path("."), executables=None,
-         unread=()):
+         unread=(), commit=None):
     """The plan: one entry for each public test target, the exclusions with their reasons, the
     public targets a `--target` selection left out, and what could not be read. A plan with no
     target is UNKNOWN.
@@ -221,6 +240,7 @@ def plan(graph, files, *, targets=(), architecture="amd64", root=Path("."), exec
         unknown.append("the plan names no target: nothing was enumerated")
     return {
         "schema": SCHEMA,
+        "commit": commit,
         "targets": entries,
         "excluded": excluded,
         "restricted": restricted,

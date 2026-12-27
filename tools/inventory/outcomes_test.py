@@ -118,6 +118,36 @@ class OutcomesTests(unittest.TestCase):
         self.assertIn("TestA", line)
 
 
+class EvidenceTests(unittest.TestCase):
+    """What a run must be to say which names a target computes: each action that stands passed."""
+
+    def lines(self, actions, rows=()):
+        return outcomes.unpassed({"label": "//p:t", "actions": actions, "tests": list(rows)})
+
+    def test_a_run_whose_last_attempts_passed_is_evidence(self):
+        failed = {**action(attempt=1), "status": "FAILED"}
+        self.assertEqual(self.lines([failed, action(attempt=2), action(shard=2)],
+                                    [row("TestA", "fail"), row("TestA", "pass", attempt=2),
+                                     row("TestB", "skip", shard=2)]), [])
+
+    def test_an_action_that_did_not_pass_is_named_whatever_its_report_says(self):
+        for status in ("FAILED", "TIMEOUT", None):
+            line, = self.lines([action(), {**action(run=2), "status": status}],
+                               [row("TestA", "pass"), row("TestA", "pass", run=2)])
+            self.assertIn(f"run 2 shard 1 attempt 1 ended {status}, so", line)
+
+    def test_a_failed_or_unfinished_test_is_named_whatever_the_action_says(self):
+        for result in ("fail", "unfinished"):
+            line, = self.lines([action()], [row("TestA", result), row("TestB", "pass")])
+            self.assertIn("(TestA)", line)
+
+    def test_a_result_that_no_cache_served_is_the_only_answer_for_a_skip(self):
+        view = {"//p:a": {1: {}}, "//p:b": {1: {}}, "//p:c": {1: {}}}
+        targets = [{"label": "//p:a", "cached": False}, {"label": "//p:b", "cached": True},
+                   {"label": "//p:c"}]
+        self.assertEqual(list(outcomes.fresh(targets, view)), ["//p:a"])
+
+
 class EndedInTests(unittest.TestCase):
     """The other target a skip's declaration names is a witness only where it ended the test."""
 
