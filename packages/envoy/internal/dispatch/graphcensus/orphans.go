@@ -113,6 +113,7 @@ var staleLenses = `
 	where stale.kind = '` + graphstore.KindLens + `' and stale.state <> '` + graphstore.StateGone + `'
 	  and stale.attributes->>'` + graphstore.AttributeArtifactID + `' is not null
 	  and ` + refs.StaleSQL(`'`+graphstore.KindLens+`'`, `stale.id`) + `
+	  and exists (select 1 from issues i where i.key = split_part(split_part(placed.to_id, '#', 1), '/', 1))
 	order by stale.id`
 
 func readStaleLenses(ctx context.Context, tx pgx.Tx) (lenses []graphstore.Node, issues []string, err error) {

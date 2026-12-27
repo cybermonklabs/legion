@@ -289,6 +289,82 @@ func TestTheStaleLensSweepTakesTheStoreLockOrder(t *testing.T) {
 	}
 }
 
+func TestTheStaleLensSweepTakesNoOwnerLockOfAKeyNoIssueHas(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const (
+		standing = "00000000-0000-4000-8000-0000000005c1"
+		keyless  = "00000000-0000-4000-8000-0000000005c2"
+		missing  = "ORPH-2"
+		address  = missing + "/notes-md"
+	)
+	seedOrphan(t, database, "notes-md", standing)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	at := time.Now().UTC()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ('ORPH-2', 'ORPH', 2, 'Two', '{"kind":"user","id":"alice"}', 'V')
+		`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			values ('ORPH-2', 'ORPH', 'notes-md', 'notes-md', 'doc', '{"kind":"user","id":"alice"}')
+		`); err != nil {
+			return err
+		}
+		if err := graphstore.Write(ctx, tx, []graphstore.Node{
+			graphstore.IssueNode(missing, "ORPH", alice, at),
+			graphstore.ArtifactNode(address, "ORPH", "", alice, at),
+			{Kind: graphstore.KindLens, ID: keyless, Supertag: graphstore.KindLens,
+				Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "ORPH",
+				MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
+		}, []graphstore.Tuple{{FromKind: graphstore.KindLens, FromID: keyless,
+			Kind: graphstore.TuplePartOf, ToKind: graphstore.KindArtifact, ToID: address,
+			At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true}}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `delete from artifacts where ref_key = $1`, address); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `delete from issues where key = $1`, missing)
+		return err
+	}); err != nil {
+		t.Fatalf("seed a stale lens on %s and delete the issue %s: %v", address, missing, err)
+	}
+	hold := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: missing + "'s owner lock"}, store.IssueOwner(missing))
+	sweeper := storetest.SingleConnection(t, database)
+	var pid uint32
+	if err := sweeper.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the sweep's backend: %v", err)
+	}
+	type sweep struct {
+		stated int
+		err    error
+	}
+	swept := make(chan sweep, 1)
+	go func() {
+		stated, err := StateStaleLensesGone(ctx, sweeper)
+		swept <- sweep{stated, err}
+	}()
+	answer, early := storetest.WaitForQueuedBehind(t, hold.Tx, pid, swept)
+	if !early {
+		hold.Release()
+		t.Fatalf("the stale lens sweep queued behind %s, want it to leave the lens on %s, whose issue no row holds, and take no lock of that key", hold.Name, address)
+	}
+	hold.Release()
+	if answer.err != nil || answer.stated != 1 {
+		t.Fatalf("the sweep stated %d nodes gone (%v), want the lens of %s/notes-md alone", answer.stated, answer.err, orphanIssue)
+	}
+	for _, lens := range []struct{ id, want string }{{standing, graphstore.StateGone}, {keyless, graphstore.StateLive}} {
+		node, _, err := graphstore.ReadAnyNode(ctx, database.Pool, graphstore.KindLens, lens.id)
+		if err != nil || node.State != lens.want {
+			t.Errorf("after the sweep the lens %s is %+v (%v), want it %s", lens.id, node, err, lens.want)
+		}
+	}
+}
+
 func TestTheObjectPassStopsAtItsBatchBound(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
