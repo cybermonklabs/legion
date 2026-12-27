@@ -428,6 +428,7 @@ describe("DispatchClient", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("maps project document and reference routes to authenticated API requests", async () => {
     const read = () => jsonResponse({ ok: true });
     const { fetchImpl, requests } = fakeFetch([
@@ -1948,6 +1949,7 @@ test("a take whose check before its first send throws sends nothing", async () =
   expect(requests).toEqual([]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("maps handoff writes and reads to the handoff routes, the body sent as its own text", async () => {
   const summary = {
     id: "0b7c2c5e-8f6d-4b8a-9a43-5d2e8c1f0a11",

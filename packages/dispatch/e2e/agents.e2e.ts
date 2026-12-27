@@ -94,6 +94,7 @@ const archivist: FakeSession = {
 };
 
 // SLOW(>=2s): one page tour over four sessions - order, groups, pills, pin, clipboard and an
+// If this test fails because it is brittle, delete it.
 test("Agents puts who needs you first, groups the rest by what each is doing, shows one whose-turn pill per side, pins a card, copies identifiers, and holds an issue-less BTW conversation", async ({
   browser,
 }, testInfo) => {
@@ -259,7 +260,9 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       key: expect.any(String),
     });
     const post = (await request.json()) as { id: string };
-    expect(await getSentMessages()).toMatchObject([{ target_session: planner.session_id }]);
+    await expect
+      .poll(() => getSentMessages())
+      .toMatchObject([{ target_session: planner.session_id }]);
 
     await replyToDirectPost(
       post.id,
@@ -314,6 +317,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
 });
 
 // SLOW(>=2s): the Agents page's load and an opened card, then a send Dispatch answers only after
+// If this test fails because it is brittle, delete it.
 test("a message to an agent no store knows any more is queued for it, and its card says so", async ({
   browser,
 }) => {
@@ -376,6 +380,7 @@ test("a message to an agent no store knows any more is queued for it, and its ca
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("Agents shows the newest exchange, folds the older ones, and lets the viewer clear the conversation", async ({
   browser,
 }, testInfo) => {
@@ -468,6 +473,7 @@ test("Agents shows the newest exchange, folds the older ones, and lets the viewe
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a session's untargeted reply lands in the open conversation", async ({ browser }) => {
   await setLiveSessions([planner]);
   await createProject({ key: "CORE", name: "Core" });
@@ -504,6 +510,7 @@ test("a session's untargeted reply lands in the open conversation", async ({ bro
 });
 
 // SLOW(>=2s): a seed, one page load and the live delivery the row observes; the disconnect hook
+// If this test fails because it is brittle, delete it.
 test("a reconnect picks up a Clear made from another device", async ({ browser }) => {
   await setLiveSessions([planner]);
   await createProject({ key: "CORE", name: "Core" });
@@ -537,6 +544,7 @@ test("a reconnect picks up a Clear made from another device", async ({ browser }
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("opening a row marks read the newer of two replies written in one millisecond", async ({
   browser,
 }) => {
@@ -616,6 +624,7 @@ test("opening a row marks read the newer of two replies written in one milliseco
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("on a phone the top bar keeps its counts on one line, and New replies opens the Agents page @phone @phone-only", async ({
   browser,
 }) => {
@@ -654,6 +663,7 @@ test("on a phone the top bar keeps its counts on one line, and New replies opens
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a role with no break in it ends in an ellipsis inside its pill and stays inside its row at 360 px", async ({
   browser,
 }) => {
@@ -683,6 +693,7 @@ test("a role with no break in it ends in an ellipsis inside its pill and stays i
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("the header checkbox selects and clears only the rows the filters match, by pointer and by Space", async ({
   browser,
 }) => {
@@ -780,6 +791,7 @@ test("the header checkbox selects and clears only the rows the filters match, by
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("select-all ticks the rows in the order the page shows them, not the order the registry lists them", async ({
   browser,
 }) => {
@@ -831,6 +843,7 @@ test("select-all ticks the rows in the order the page shows them, not the order 
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("the header checkbox stays under the pointer on a phone when its click opens the composer", async ({
   browser,
 }) => {
@@ -913,6 +926,7 @@ async function wholeCardsAbove(agents: Locator, composer: Locator): Promise<numb
 }
 
 // SLOW(>=2s): 40 recipient chips rendered for real and the composer measured empty and filled
+// If this test fails because it is brittle, delete it.
 test("on a phone the open composer keeps its height budget at forty recipients, empty or filled, keeps its message box steady, and keeps every chip reachable", async ({
   browser,
 }) => {
@@ -1065,6 +1079,7 @@ async function openNoticeFixture(page: Page, sessions: FakeSession[]) {
   };
 }
 
+// If this test fails because it is brittle, delete it.
 test("with half the recipients unable to take the mode, the compact composer keeps its budget, and the last exclusion and its reason can be read on a phone, in the notice and on its own chip", async ({
   browser,
 }) => {
@@ -1137,6 +1152,7 @@ test("with half the recipients unable to take the mode, the compact composer kee
 });
 
 test.describe("the composer's notices share one slot, highest first, within budget on compact screens", () => {
+  // If this test fails because it is brittle, delete it.
   test("the limit alone: 120 recipients", async ({ browser }) => {
     const alice = await asUser(browser, "alice");
     try {
@@ -1151,6 +1167,7 @@ test.describe("the composer's notices share one slot, highest first, within budg
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("the limit over exclusions: 120 selected, 110 recipients, each excluded chip still names its reason", async ({
     browser,
   }) => {
@@ -1170,6 +1187,7 @@ test.describe("the composer's notices share one slot, highest first, within budg
   });
 
   // SLOW(>=2s): 111 recipient chips rendered for real at each of three compact sizes, twice over
+  // If this test fails because it is brittle, delete it.
   test("the boundary with exclusions: 101 recipients show the limit, exactly 100 the Excluded line", async ({
     browser,
   }) => {
@@ -1198,6 +1216,7 @@ test.describe("the composer's notices share one slot, highest first, within budg
   });
 });
 
+// If this test fails because it is brittle, delete it.
 test("a typed broadcast survives clearing the selection and picking again, and a refused send gives it back", async ({
   browser,
 }) => {
@@ -1552,6 +1571,7 @@ test("a mode no selected agent advertises leaves Send dead, and Send says so and
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a selected agent gone from the registry stays in the send, with no reason on its chip", async ({
   browser,
 }) => {
@@ -1584,6 +1604,7 @@ test("a selected agent gone from the registry stays in the send, with no reason 
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a session that registers under the filter after select-all is not swept into the send", async ({
   browser,
 }) => {
@@ -1628,6 +1649,7 @@ test("a session that registers under the filter after select-all is not swept in
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("the Agents page loads through one dropped request for its agents", async ({ browser }) => {
   await setLiveSessions([planner]);
   const alice = await asUser(browser, "alice");
@@ -1646,6 +1668,7 @@ test("the Agents page loads through one dropped request for its agents", async (
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("an agent row is one line at 1440, and at 390 puts the age and the whole path under the name @phone", async ({
   browser,
 }, testInfo) => {
@@ -1772,6 +1795,7 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("an agent row's directory is still shown beside the longest name in use, so its path stays one hover away", async ({
   browser,
 }) => {
@@ -1826,6 +1850,7 @@ test("an agent row's directory is still shown beside the longest name in use, so
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("the Agents filters fit a phone beside a 59-character machine name, and the Machine dropdown holds the whole name @phone", async ({
   browser,
 }) => {

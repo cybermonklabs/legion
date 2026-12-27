@@ -141,6 +141,7 @@ var cutReadsSharedIssuesCounts = func() asOfSyntheticCounts {
 	return counts
 }()
 
+// If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

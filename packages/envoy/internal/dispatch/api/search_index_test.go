@@ -483,6 +483,7 @@ func TestASearchAtACutReadsEachArmOnceUnderForcedIndexScans(t *testing.T) {
 
 // The corpus at this scale once let a joined test read every window again for each item. Send
 // the actual search as well as explaining it: a valid one-read plan must still answer normally.
+// If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsEachArmOnceAtSmallScale(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

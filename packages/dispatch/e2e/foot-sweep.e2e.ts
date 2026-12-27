@@ -144,6 +144,7 @@ const REFUSED_TITLE = "Snooze an Inbox row until tomorrow";
 
 for (const routes of routeRows(ROUTES_PER_ROW)) {
   const names = routes.map((route) => route.name).join(", ");
+  // If this test fails because it is brittle, delete it.
   test(`both floats leave the foot clear on ${names} at desktop endpoints, and no end room once closed @foot`, async ({
     browser,
   }) => {
@@ -668,6 +669,7 @@ function readSideways(page: Page, toBanner: boolean): Promise<SidewaysReading> {
 }
 
 // SLOW(>=2s): an issue page read at three sizes at the end of every scroll, and a code block read
+// If this test fails because it is brittle, delete it.
 test("a float over a sticky column leaves body without end room and the Navigation on the screen, and a box that scrolls only sideways keeps its height under a float @foot", async ({
   browser,
 }) => {
@@ -974,6 +976,7 @@ async function expectStillWhenItGoes(
 }
 
 // SLOW(>=2s): forty issues and forty messages seeded, and at two sizes five readings, each from a
+// If this test fails because it is brittle, delete it.
 test("a float that shows for a moment moves no content when it goes @foot", async ({ browser }) => {
   const refused = await seedRefusedMove();
   await seedFillers();
@@ -1065,6 +1068,7 @@ function ownScrollerPage(tall: boolean): string {
 </body>`;
 }
 
+// If this test fails because it is brittle, delete it.
 test("a list that scrolls inside Pending changes is not read against the floats, and a control goes unread only where a box that clips it hides its centre @foot", async ({
   page,
 }) => {

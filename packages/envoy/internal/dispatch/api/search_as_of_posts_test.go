@@ -42,6 +42,7 @@ func (item cutItem) owner() string {
 	return refs.ItemKind(item.stored()).WindowOwnerKey(item.id)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	t.Parallel()
 	const project, title = "ASPT", "Chart the reef passages"

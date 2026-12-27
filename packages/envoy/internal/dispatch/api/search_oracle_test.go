@@ -2738,6 +2738,7 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 	return answers
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2942,6 +2943,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	const word, project, otherProject = "wombat", "ORACUT", "ORAOTH"

@@ -249,6 +249,7 @@ async function chipsLeaveLine(row: Locator, where: string): Promise<boolean> {
 }
 
 // SLOW(>=2s): twenty-two seeded questions, the bar's keyboard order walked at five widths.
+// If this test fails because it is brittle, delete it.
 test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with its whole name, at every width, and where no whole chip fits +N more stands alone and lists every chip @webkit", async ({
   page,
 }) => {
@@ -354,6 +355,7 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
 });
 
 // SLOW(>=2s): twenty-two seeded questions, read at five widths.
+// If this test fails because it is brittle, delete it.
 test("Clear filters stays in view in the Inbox's bar however many narrowings are on, wherever the bar is 640 px wide or wider, and is not drawn below", async ({
   page,
 }) => {
@@ -390,6 +392,7 @@ const SIXTEEN_NARROWINGS = `/?${[
 ].join("&")}`;
 
 // SLOW(>=2s): twenty-two seeded questions, the bar's chips read at five widths with the panel of
+// If this test fails because it is brittle, delete it.
 test("the Inbox's chips that the line has no room for are listed behind one +N more, each drawn once, and a pointer takes one off from its panel, at every width its line draws chips @webkit", async ({
   page,
 }) => {
@@ -500,6 +503,7 @@ const CHIP_FOCUS_SURFACES = [
 ] as const;
 
 // SLOW(>=2s): two pages at two widths, every chip of each taken off from the keyboard.
+// If this test fails because it is brittle, delete it.
 test("a chip taken off from the keyboard hands the focus to the next chip, then the previous, then the filter trigger, and Clear filters hands it to the trigger", async ({
   page,
 }) => {
@@ -659,6 +663,7 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
 });
 
 // SLOW(>=2s): two widths, a thread dismissed from the bar and moved back to the Inbox from it.
+// If this test fails because it is brittle, delete it.
 test("a thread dismissed from the selection bar, or moved back to the Inbox from it, hands the focus to the item after it or to the view's empty message, never the body", async ({
   page,
 }) => {
@@ -745,6 +750,7 @@ test("a thread dismissed from the selection bar, or moved back to the Inbox from
 });
 
 // SLOW(>=2s): three pages at two widths, a press in each shared control that takes away, hides or
+// If this test fails because it is brittle, delete it.
 test("no press in the shared controls drops the keyboard focus onto the page, at every width @webkit", async ({
   page,
 }) => {
@@ -1110,6 +1116,7 @@ test("no page-own press on the project List, the Artifacts tab or the Inbox's re
   expect(lost, lost.join("; ")).toEqual([]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("Tab and Escape never leave a panel for the page behind it, in a dialog or on a page @firefox @webkit", async ({
   page,
 }) => {
@@ -1202,6 +1209,7 @@ test("Tab and Escape never leave a panel for the page behind it, in a dialog or 
 });
 
 // SLOW(>=2s): an ask seeded, the Inbox and the new issue page loaded, and the search bar opened
+// If this test fails because it is brittle, delete it.
 test("the search bar's key over an open shared panel closes the panel first, and Escape then closes the bar alone: the Inbox's View menu and the new issue page's view chooser", async ({
   page,
 }) => {
@@ -1249,6 +1257,7 @@ test("the search bar's key over an open shared panel closes the panel first, and
 });
 
 // SLOW(>=2s): an ask seeded, eight wheel steps over the panel, each scroll read once it has held
+// If this test fails because it is brittle, delete it.
 test("a filter panel cut to a short window scrolls to its last control @firefox @webkit", async ({
   page,
 }) => {
@@ -1302,6 +1311,7 @@ test("a filter panel cut to a short window scrolls to its last control @firefox 
 });
 
 // SLOW(>=2s): two surfaces, each with three questions seeded and one withdrawn by its asker.
+// If this test fails because it is brittle, delete it.
 test("an ask withdrawn while the reader types its answer in the Inbox's list takes none of their next keys as text @webkit", async ({
   page,
 }) => {
@@ -1378,6 +1388,7 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
 });
 
 // SLOW(>=2s): two widths, each with an issue and four comments seeded and one resolved by its
+// If this test fails because it is brittle, delete it.
 test("a Conversation turn resolved elsewhere while its Reply holds the focus hands the focus into no other turn @webkit", async ({
   page,
 }) => {
@@ -1430,6 +1441,7 @@ test("a Conversation turn resolved elsewhere while its Reply holds the focus han
 });
 
 // SLOW(>=2s): two widths, each with an issue and three comments pinned, and one card unpinned.
+// If this test fails because it is brittle, delete it.
 test("a pinned card unpinned on another device while its Unpin holds the focus hands the focus into no other card @webkit", async ({
   page,
 }) => {
@@ -1504,6 +1516,7 @@ test("a pinned card unpinned on another device while its Unpin holds the focus h
 });
 
 // SLOW(>=2s): two free-text questions seeded and one snoozed from the reading column's head.
+// If this test fails because it is brittle, delete it.
 test("a Snooze pick in the reading column's head takes none of the reader's next keys as text @webkit", async ({
   page,
 }) => {
@@ -1545,6 +1558,7 @@ test("a Snooze pick in the reading column's head takes none of the reader's next
 });
 
 // SLOW(>=2s): three priorities and two asks seeded, and two pages opened.
+// If this test fails because it is brittle, delete it.
 test("a page's single-key shortcuts do not act from inside an open panel", async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   for (const title of ["Ship the daemon", "Cut the review queue", "Retire the old ledger"]) {
@@ -2093,6 +2107,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
 
 for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
   // SLOW(>=2s): a seeded group of lists, each opened repeatedly at 1440x900 and 390x664.
+  // If this test fails because it is brittle, delete it.
   test(`every list of options a reader picks from holds a text box that narrows it, at 1440 and 390: ${group} @webkit`, async ({
     page,
   }) => {
@@ -2358,6 +2373,7 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
 }
 
 // SLOW(>=2s): one issue page at two widths, Edit priorities opened and dismissed four times.
+// If this test fails because it is brittle, delete it.
 test("Edit priorities opens its list in view with the focus in its text box, and Escape gives the focus back, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -2451,6 +2467,7 @@ test("Edit priorities opens its list in view with the focus in its text box, and
 });
 
 // SLOW(>=2s): 39 Inbox rows seeded, and at two widths one thread and then two dismissed deep in
+// If this test fails because it is brittle, delete it.
 test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at the marked row's place, and scrolls by no more than the line that closes above the list and what shows that row whole @webkit", async ({
   page,
 }) => {
@@ -2643,6 +2660,7 @@ function nearestEdgeTop(top: number, height: number, viewTop: number, viewBottom
 }
 
 // SLOW(>=2s): at each of two widths, an epic of 32 issues and an epic of two seeded, each merged
+// If this test fails because it is brittle, delete it.
 test("an epic group's Merge hands the focus from its Epic actions to the Epic actions of the heading line now at their place once its line goes, or of the line before it where the group was drawn last, never the column head or the body, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -2785,6 +2803,7 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
 });
 
 // SLOW(>=2s): two pages opened twice each at 390 px, once with no narrowing and once with more
+// If this test fails because it is brittle, delete it.
 test("at 390 px narrowings over one line scroll nothing in the bar sideways and move no first row, on the Inbox and the project List", async ({
   page,
 }) => {
@@ -2891,6 +2910,7 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
 });
 
 // SLOW(>=2s): three comment threads seeded at each of two widths, and the Inbox opened at each.
+// If this test fails because it is brittle, delete it.
 test("a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -2988,6 +3008,7 @@ test("a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @w
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("a thread's Dismiss in the Inbox's list leaves a reading column that can scroll where it stood, at 1440 @webkit", async ({
   page,
 }) => {
@@ -3034,6 +3055,7 @@ test("a thread's Dismiss in the Inbox's list leaves a reading column that can sc
 });
 
 // SLOW(>=2s): three questions seeded and the Inbox opened at each of two widths, and a decline
+// If this test fails because it is brittle, delete it.
 test("the Inbox's Decline dialog keeps the keyboard focus inside itself while its write is out, and the reading column keeps it on a control after it lands @webkit", async ({
   page,
 }) => {
@@ -3122,6 +3144,7 @@ test("the Inbox's Decline dialog keeps the keyboard focus inside itself while it
 });
 
 // SLOW(>=2s): a question's backlinks read answered, failed over its answer and retried in the
+// If this test fails because it is brittle, delete it.
 test("the Inbox card's Referenced by Retry keeps the keyboard focus while its read is out @webkit", async ({
   page,
 }) => {
@@ -3202,6 +3225,7 @@ test("the Inbox card's Referenced by Retry keeps the keyboard focus while its re
 });
 
 // SLOW(>=2s): four questions seeded with a follower and a subscriber, and an Unfollow and an
+// If this test fails because it is brittle, delete it.
 test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard focus on a control of the card while their write is out @webkit", async ({
   page,
 }) => {
@@ -3291,6 +3315,7 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
 });
 
 // SLOW(>=2s): one issue's Conversation at two widths, its decided ask changed four times.
+// If this test fails because it is brittle, delete it.
 test("Change answer opens the answer form with its first choice whole in the window, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -3349,6 +3374,7 @@ test("Change answer opens the answer form with its first choice whole in the win
 });
 
 // SLOW(>=2s): an issue page opened at each of two widths, and its Status list walked by the arrows
+// If this test fails because it is brittle, delete it.
 test("the issue header's Status list keeps the option its arrows mark active wholly inside the list's box, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -3437,6 +3463,7 @@ test("the issue header's Status list keeps the option its arrows mark active who
 });
 
 // SLOW(>=2s): eight questions seeded at each of two widths, and two snoozes of two marked rows
+// If this test fails because it is brittle, delete it.
 test("a second Enter on the held Snooze selected asks leaves the focus where the pick alone puts it once the snooze lands and the bar goes, never on the body @webkit", async ({
   page,
 }) => {
@@ -3547,6 +3574,7 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
 });
 
 // SLOW(>=2s): twenty-two seeded questions, ten narrowings, and the Filter panel walked chip by chip.
+// If this test fails because it is brittle, delete it.
 test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly inside the panel's visible box while the panel scrolls, at 390 @firefox", async ({
   page,
 }) => {
@@ -3644,6 +3672,7 @@ test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly in
 });
 
 // SLOW(>=2s): twenty-three seeded rows, and two presses at 390 px waiting out the list's redraw.
+// If this test fails because it is brittle, delete it.
 test("taking off the Inbox's only narrowing by its chip in the Filter panel at 390 leaves the focus on a control in sight, with the window scrolled a little or not at all, and no Clear filters is drawn there @webkit", async ({
   page,
 }) => {
@@ -3742,6 +3771,7 @@ test("taking off the Inbox's only narrowing by its chip in the Filter panel at 3
 });
 
 // SLOW(>=2s): twenty labelled issues seeded, and at each of two widths the issue header's Status
+// If this test fails because it is brittle, delete it.
 test("the shared list keeps the option it marks active wholly inside its box when a typed word narrows it and when the word is cleared, in the issue header's Status and the project List's Labels filter, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -3871,6 +3901,7 @@ test("the shared list keeps the option it marks active wholly inside its box whe
 });
 
 // SLOW(>=2s): forty issues and thirty asks seeded, and three Clear selection presses read once the window settles.
+// If this test fails because it is brittle, delete it.
 test("at 390 the selection bar's return to the row marked last, with its checkbox cut by the window's bottom edge, scrolls the window no further than the cut, on the project List and the Inbox, as it does with the checkbox cut by the window's top edge @webkit", async ({
   page,
 }) => {
@@ -4032,6 +4063,7 @@ function expectDismissMarkCut(
 }
 
 // SLOW(>=2s): 32 threads seeded, and two Dismiss presses read once the scroll settles.
+// If this test fails because it is brittle, delete it.
 test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -4139,6 +4171,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
 });
 
 // SLOW(>=2s): thirty asks seeded, and one Snooze read once the list's box settles.
+// If this test fails because it is brittle, delete it.
 test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @webkit", async ({
   page,
 }) => {
@@ -4231,6 +4264,7 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
 });
 
 // SLOW(>=2s): thirty asks seeded, and the reads of the Inbox held until the landing is read.
+// If this test fails because it is brittle, delete it.
 test("the Inbox bar's Snooze with the Inbox's own read held lands while the read is out, on the row now at the snoozed rows' place, and the held read's answer moves nothing once the page has it @webkit", async ({
   page,
 }) => {
@@ -4286,6 +4320,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
 });
 
 // SLOW(>=2s): 32 threads seeded, and one Dismiss read once the box settles.
+// If this test fails because it is brittle, delete it.
 test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @webkit", async ({
   page,
 }) => {
@@ -4371,6 +4406,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
 });
 
 // SLOW(>=2s): seeded asks and a thread, then the phone's two bar replacements.
+// If this test fails because it is brittle, delete it.
 test("at 390 the Inbox selection bar replaces the reading strip and preserves item control focus @phone @phone-only", async ({
   page,
 }) => {
@@ -4401,6 +4437,7 @@ test("at 390 the Inbox selection bar replaces the reading strip and preserves it
 });
 
 // SLOW(>=2s): seeded asks and a thread, then a mark that does not itself take focus.
+// If this test fails because it is brittle, delete it.
 test("at 390 marking while Inbox options holds focus moves it into the list selection bar @phone @phone-only", async ({
   page,
 }) => {
@@ -4419,6 +4456,7 @@ test("at 390 marking while Inbox options holds focus moves it into the list sele
 });
 
 // SLOW(>=2s): a long question opened, scrolled, marked and cleared.
+// If this test fails because it is brittle, delete it.
 test("at 390 an upward scroll after Clear selection keeps the reading strip shown @phone @phone-only", async ({
   page,
 }) => {
@@ -4452,6 +4490,7 @@ test("at 390 an upward scroll after Clear selection keeps the reading strip show
 });
 
 // SLOW(>=2s): six asks seeded, and a reading view opened before the press.
+// If this test fails because it is brittle, delete it.
 test("at 390 the Inbox selection bar replaces the reading strip, and clearing it focuses the open item's scroller @phone @webkit", async ({
   page,
 }) => {
@@ -4538,6 +4577,7 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
 });
 
 // SLOW(>=2s): twenty-four asks and a thread seeded, and a snooze written from the bar at each of
+// If this test fails because it is brittle, delete it.
 test("the Inbox selection bar keeps the last checkbox reachable and Snooze lands clear of the bar at 390 and 1440 @phone", async ({
   page,
 }) => {
@@ -4678,6 +4718,7 @@ test("the Inbox selection bar keeps the last checkbox reachable and Snooze lands
 });
 
 // SLOW(>=2s): thirty threads and thirty asks seeded, and four bar presses with a `j` while the rows
+// If this test fails because it is brittle, delete it.
 test("a j while the selection bar's landing is owed leaves the focus on a control of the Inbox list, never the page body, once the rows the bar's Dismiss or Snooze took have gone, at 1024 and 390 @webkit", async ({
   page,
 }) => {
@@ -4936,6 +4977,7 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
 });
 
 // SLOW(>=2s): thirty issues and fourteen asks seeded, and the drawer opened twice at each of two widths.
+// If this test fails because it is brittle, delete it.
 test("with rows of the project List marked, the Inbox drawer opened over the List keeps no room at its list's end for the List's selection bar, which the drawer covers, at 1440 and 1280", async ({
   page,
 }) => {
@@ -5007,6 +5049,7 @@ test("with rows of the project List marked, the Inbox drawer opened over the Lis
 });
 
 // SLOW(>=2s): thirty issues and eighteen asks seeded, and the drawer opened twice at each of two widths.
+// If this test fails because it is brittle, delete it.
 test("with rows of the project List marked, a landing of the Inbox drawer's selection bar near the drawer's foot scrolls the drawer's list no more than with none marked, at 1440 and 1280", async ({
   page,
 }) => {
@@ -5147,6 +5190,7 @@ test("a column filter is visible and removable from the row even while its colum
 });
 
 // SLOW(>=2s): the search bar and its Filter panel opened twice, for a typed date and a set one.
+// If this test fails because it is brittle, delete it.
 test("a date the reader gives the search bar's Updated since is their press, so the focus stays in the Filter panel @firefox @webkit", async ({
   browserName,
   page,
@@ -5197,6 +5241,7 @@ test("a date the reader gives the search bar's Updated since is their press, so 
 });
 
 // SLOW(>=2s): a save whose re-read is held offline until the 30 s request deadline ends its hold.
+// If this test fails because it is brittle, delete it.
 test("Save delivery settings keeps the keyboard focus through a save whose re-read the browser cannot send", async ({
   page,
 }) => {

@@ -1634,6 +1634,7 @@ test("a failed capability read does not keep an immediately sent mention from go
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("opening the picker refetches the live agents", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner, worker]);

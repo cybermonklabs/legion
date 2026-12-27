@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)

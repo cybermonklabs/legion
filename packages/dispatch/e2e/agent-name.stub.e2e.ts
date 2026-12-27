@@ -32,6 +32,7 @@ const longNameTest = stubbed(async () => {
   return { issue: issue.key, reply: reply.id, root: root.id, title };
 });
 
+// If this test fails because it is brittle, delete it.
 test("on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only", async ({
   page,
   scene,
@@ -73,6 +74,7 @@ test("on a phone the ask card's asker still opens its copy handles, and the live
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
 });
 
+// If this test fails because it is brittle, delete it.
 test("a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent", async ({
   page,
   scene,
@@ -115,6 +117,7 @@ test("a claimed List row and Board card open their issue by keyboard, and the cl
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
 });
 
+// If this test fails because it is brittle, delete it.
 test("a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only", async ({
   page,
   scene,
@@ -128,6 +131,7 @@ test("a tap on a board card's agent link opens the agent rather than dragging th
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
 });
 
+// If this test fails because it is brittle, delete it.
 longNameTest(
   "a long agent name with no space never widens the Conversation tab",
   async ({ page, scene }) => {

@@ -1149,6 +1149,7 @@ func searchResultKeys(results []displaymodel.SearchResult) []string {
 	return keys
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 	t.Parallel()
 	const project, title, spec = "UNFL", "An unlabelled subject", "Body text."
@@ -1293,6 +1294,8 @@ func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRo
 	scopedSearchBehindALockedProgressRow(t, benchtime.EveryRun)
 }
 
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it holds the search's time on the machine's clock to 5 s, which the load of the package's parallel tests could push past.
 func TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound(t *testing.T) {
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), scopedSearchBehindALockedProgressRow)

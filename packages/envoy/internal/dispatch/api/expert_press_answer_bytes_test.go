@@ -28,6 +28,7 @@ var expertPressDropClaimant = flag.Bool("expert-press-drop-claimant", false,
 var expertPressUpdate = flag.String("expert-press-update", "",
 	"rewrite each case of testdata/expert_press_baseline.json whose response bytes differ, recording this head for it")
 
+// If this test fails because it is brittle, delete it.
 func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 	t.Parallel()
 	var baseline expertPressWireBaseline

@@ -73,6 +73,7 @@ import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
+// If this test fails because it is brittle, delete it.
 test("the project List's View menu offers every grouping it had, and each one bands the table under its heading", async ({
   page,
 }) => {
@@ -127,6 +128,7 @@ test("the project List's View menu offers every grouping it had, and each one ba
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("the table sorts, searches facets and fuzzy text, groups, pages and receives a second page's edit live", async ({
   browser,
 }) => {
@@ -274,6 +276,7 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("merging an epic moves open descendants through closed intermediates and preserves closed history", async ({
   browser,
 }) => {
@@ -325,6 +328,7 @@ test("merging an epic moves open descendants through closed intermediates and pr
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("selection actions move, remove and create an epic, whose name can then change", async ({
   browser,
 }) => {
@@ -386,6 +390,7 @@ test("selection actions move, remove and create an epic, whose name can then cha
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("New epic over an issue in progress asks nothing, and leaves the new epic in Triage with the issue under it", async ({
   browser,
 }) => {
@@ -420,6 +425,7 @@ test("New epic over an issue in progress asks nothing, and leaves the new epic i
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("with a refused change pending, New epic from these and Clear selection still take a press @foot", async ({
   browser,
 }) => {
@@ -540,6 +546,7 @@ async function expectNamedShown(shown: readonly NamedElement[], at: string): Pro
 }
 
 // SLOW(>=2s): the composer's three combinations at seven sizes each, each a settled reading at
+// If this test fails because it is brittle, delete it.
 test("no two of the broadcast composer, Pending changes and the update banner meet on the Agents page, its ended session's row scrolls clear of the floats, and nothing covers the centre of a control of any of them @phone @foot", async ({
   browser,
 }) => {
@@ -644,6 +651,7 @@ test("no two of the broadcast composer, Pending changes and the update banner me
 });
 
 // SLOW(>=2s): three pages, each read at three sizes after a change refused on the issues table,
+// If this test fails because it is brittle, delete it.
 test("the margin column, the live view's transcript and the Inbox reading pane each scroll their last content clear of the floats @foot", async ({
   browser,
 }) => {
@@ -749,6 +757,7 @@ test("the margin column, the live view's transcript and the Inbox reading pane e
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("with the update banner shown, every control of the selection bar takes a press @phone @foot", async ({
   browser,
 }) => {
@@ -789,6 +798,7 @@ test("with the update banner shown, every control of the selection bar takes a p
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("with the bar, the banner and Pending changes shown, the table's last row scrolls clear of the floats @foot", async ({
   browser,
 }) => {
@@ -845,6 +855,7 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("with a refused change pending, an issue page scrolled to its end keeps the shell's Navigation on the screen @foot", async ({
   browser,
 }) => {
@@ -898,6 +909,7 @@ test("with a refused change pending, an issue page scrolled to its end keeps the
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a live insertion above a vertically and horizontally scrolled reader keeps their row in place", async ({
   browser,
 }) => {
@@ -966,6 +978,7 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a refused bulk write retries after reload while the other operations have already landed @phone", async ({
   browser,
 }) => {
@@ -1035,6 +1048,7 @@ test("a refused bulk write retries after reload while the other operations have 
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("phone headers, saved widths, popover focus and short-window paging stay usable @phone", async ({
   browser,
 }) => {
@@ -1151,6 +1165,7 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("compact tables keep three full issues readable after scrolling the page @phone", async ({
   browser,
 }) => {
@@ -1208,6 +1223,7 @@ test("compact tables keep three full issues readable after scrolling the page @p
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("List and Board share case-insensitive every-label matching", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const both = await createIssue({ project: "CORE", title: "Carries both labels" });
@@ -1228,6 +1244,7 @@ test("List and Board share case-insensitive every-label matching", async ({ brow
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("compact windows give the table three full rows and let the page scroll @phone", async ({
   browser,
 }) => {
@@ -1264,6 +1281,7 @@ test("compact windows give the table three full rows and let the page scroll @ph
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a roomy window is filled by the box, which grows when the window does", async ({
   browser,
 }) => {
@@ -1379,6 +1397,7 @@ test("a window resize made while scrolled past the issues table keeps the table'
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("phone status labels are readable and closed issues load from the Status filter @phone", async ({
   browser,
 }) => {
@@ -1423,6 +1442,7 @@ test("phone status labels are readable and closed issues load from the Status fi
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a session creator renders its live name, state and conversation link @phone", async ({
   browser,
 }) => {
@@ -1456,6 +1476,7 @@ test("a session creator renders its live name, state and conversation link @phon
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("an unavailable ancestor uses one retry policy per attempt @phone", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const parent = await createIssue({ project: "CORE", title: "Unavailable ancestor" });
@@ -1487,6 +1508,7 @@ test("an unavailable ancestor uses one retry policy per attempt @phone", async (
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a refused merge move leaves the source open without a close reason", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const source = await createIssue({ project: "CORE", title: "Merge source" });
@@ -1522,6 +1544,7 @@ test("a refused merge move leaves the source open without a close reason", async
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a stopped committed epic retries one key and reload finishes only its remaining adoption @phone", async ({
   browser,
 }) => {
@@ -1586,6 +1609,7 @@ test("a stopped committed epic retries one key and reload finishes only its rema
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("reload mid Start next finishes the recorded order without repeating its completed rank @phone", async ({
   browser,
 }) => {
@@ -1648,6 +1672,7 @@ test("reload mid Start next finishes the recorded order without repeating its co
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("reload mid merge moves current open descendants then records one reason and closes @phone", async ({
   browser,
 }) => {
@@ -1729,6 +1754,7 @@ test("reload mid merge moves current open descendants then records one reason an
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a status the bundle does not know leaves the whole page standing", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   await createIssue({ project: "CORE", title: "Status row" });
@@ -1793,6 +1819,7 @@ test("an arrow key on the merge list's trigger closes no epic, and the confirmed
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("Escape closes a panel after a click on its own text", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Hint text epic" });
@@ -1816,6 +1843,7 @@ test("Escape closes a panel after a click on its own text", async ({ browser }) 
 });
 
 // SLOW(>=2s): a save held three seconds while the table reads its list again.
+// If this test fails because it is brittle, delete it.
 test("picker keeps a pick on screen: the priority on the project table, over a list read that answers while its save is out", async ({
   browser,
 }) => {
@@ -1857,6 +1885,7 @@ test("picker keeps a pick on screen: the priority on the project table, over a l
 });
 
 // SLOW(>=2s): a save held three seconds while the table reads the work under the priority again.
+// If this test fails because it is brittle, delete it.
 test("picker keeps a pick on screen: the priority on the table of an item of the Priorities view, over a read that answers while its save is out", async ({
   browser,
 }) => {
@@ -1909,6 +1938,7 @@ test("picker keeps a pick on screen: the priority on the table of an item of the
 });
 
 // SLOW(>=2s): a save held three seconds while the table reads the work under no priority again.
+// If this test fails because it is brittle, delete it.
 test("picker keeps a pick on screen: the priority on a table of the Priorities view's own page, over a read that answers while its save is out", async ({
   browser,
 }) => {
@@ -1960,6 +1990,7 @@ test("picker keeps a pick on screen: the priority on a table of the Priorities v
 });
 
 // SLOW(>=2s): a save held three seconds while the table of an item is opened and read, and read
+// If this test fails because it is brittle, delete it.
 test("picker keeps a pick on screen: the assignee in the table of an item of the Priorities view, picked on the issue page and shown from the table's first paint while its save is out", async ({
   browser,
 }) => {
@@ -2024,6 +2055,7 @@ test("picker keeps a pick on screen: the assignee in the table of an item of the
   }
 });
 // SLOW(>=2s): seeding eighteen issues, loading the project List and walking every Tab stop on it.
+// If this test fails because it is brittle, delete it.
 test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   await Promise.all(

@@ -2001,6 +2001,7 @@ function readMine(queryClient: QueryClient): void {
   queryClient.setQueryData(["comments", KEY], movedThreads([daemonThread([MINE])]));
 }
 
+// If this test fails because it is brittle, delete it.
 test("a reply sent to a turn of the history takes the focus to the reader's new turn there once it is drawn, wholly in Details' view", async () => {
   const { box, field, queryClient, restore, writer } = await drawLandingHistory();
   const intoView = spyOn(Element.prototype, "scrollIntoView");

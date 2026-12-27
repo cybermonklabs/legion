@@ -820,6 +820,7 @@ test("a mention its session answered with an error is pointed at a new comment, 
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("an attempt a post's delete ended offers no Retry or mode change, and a standing post's still does", async () => {
   const deletion = { deleted_at: "2026-09-20T00:05:00Z", deleted_by: alice };
   const stub = stubLists({

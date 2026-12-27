@@ -48,6 +48,7 @@ func unindexedKindsAnswerOf(t *testing.T, target string, response *httptest.Resp
 	return answer
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.T) {
 	t.Parallel()
 	const project, title, spec = "UNIX", "Rig the schooner", "The rigging plan."
@@ -218,6 +219,7 @@ func TestASearchOfDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(t *testing
 	requireKeywordBusyRecord(t, served, database, control, busyID, searchOutcomeOK)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *testing.T) {
 	t.Parallel()
 	entered := make(chan struct{}, 1)

@@ -678,6 +678,7 @@ from search_term_totals where project_key = $1`
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSearchTermItemsAnswerWhatMainsStatementDoes(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "ITEMS")

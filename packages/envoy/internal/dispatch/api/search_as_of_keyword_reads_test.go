@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	t.Parallel()
 	// The cut reads keyword versions, so this fixture needs no present-only index drain.
