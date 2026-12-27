@@ -1156,20 +1156,16 @@ func (s *server) adoptReleasedChildren(w http.ResponseWriter, r *http.Request, t
 	return true
 }
 
-// releaseReadings is what the release read of each recorded child it releases, for the copy of
-// Dispatch the admission judges from: the status, the parent and Dispatch's own eligibility. A child
-// the release writes todo enters the copy at todo, so that no admission pass between this entry and
-// the write reads the status the write replaces. A child the daemon has not recorded enters the copy
-// with its record, from the write's answer or the read of a child already todo, so that no pass holds
-// its parent on a child it has no record of. A child whose record stands in another tree is adopted
-// into this one from the same reading; adoptChildren passes over every other child, which it reads
-// as already in the tree.
+// releaseReadings is what the release read of each child it releases, for the copy of Dispatch the
+// admission judges from: the status, the parent and Dispatch's own eligibility. A child the release
+// writes todo enters the copy at todo, in the adoption that comes before the write, so that no
+// admission pass between this entry and the write reads the status the write replaces: a parent
+// waits on the child at todo, recorded or not, and never at the read status. A child whose record
+// stands in another tree is adopted into this one from the same reading; adoptChildren passes over
+// every other child, which it reads as already in the tree or not recorded at all.
 func releaseReadings(children []releasedChild) []intake.AdoptedChild {
 	readings := make([]intake.AdoptedChild, 0, len(children))
 	for _, child := range children {
-		if child.before == nil {
-			continue
-		}
 		reading := intake.AdoptedChild{Issue: child.view.Key, Parent: intake.ObservedIssue(child.view).Parent,
 			Status: child.view.Status, Seq: child.view.LastSeq}
 		reading.Eligible = child.view.Eligible

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -91,7 +92,12 @@ func TestAPassDuringAReleasesWriteReadsARecordedChildAtTheStatusTheReleaseWrites
 	}
 }
 
-func TestAPassDuringAReleasesWriteHoldsNoParentOnAChildTheDaemonHasNotRecorded(t *testing.T) {
+// The parent-waits e2e test (parent_waits_live_test.go:219-235) requires, after an architect releases a
+// child the daemon has not recorded, that the parent's worker is told the issue waits in
+// awaiting_children on the child at todo, that the parent waits on it, and that the child is recorded
+// in the parent's tree. A pass that runs while the release's write is held judges the parent on the
+// status the write sets, never on the one it replaces (the lead's ruling of 2026-12-27, release side 2).
+func TestAPassDuringAReleasesWriteHoldsTheParentOnAnUnrecordedChildAtTheStatusTheReleaseWrites(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-219"
 	a := newAdoptionHarness(t, 2)
@@ -101,11 +107,25 @@ func TestAPassDuringAReleasesWriteHoldsNoParentOnAChildTheDaemonHasNotRecorded(t
 	if window.recorded {
 		t.Fatalf("%s was recorded before its release's write: this case needs a child the daemon has not recorded", child)
 	}
-	if window.copied != "" {
-		t.Fatalf("while the release's write of %s was held, the copy of Dispatch showed it at %q, want no row: the daemon holds no record of it yet", child, window.copied)
+	atTodo := 0
+	for _, payload := range window.named {
+		if strings.Contains(payload, child+" (backlog)") {
+			t.Fatalf("a row queued while the release's write was held names %s at backlog, the status the write replaces: %s; want the parent told it waits on %s (todo), "+
+				"as parent_waits_live_test.go:219-235 requires (the lead's ruling of 2026-12-27, release side 2)", child, payload, child)
+		}
+		if strings.Contains(payload, child+" (todo)") {
+			atTodo++
+		}
 	}
-	if len(window.named) != 0 {
-		t.Fatalf("while the release's write of %s was held, the pass queued rows that name it: %v; want none, since the daemon holds no record of it", child, window.named)
+	if atTodo == 0 {
+		t.Fatalf("no row queued while the release's write was held names %s (todo); want %s told it waits in awaiting_children on %s (todo), "+
+			"as parent_waits_live_test.go:219-235 requires (the lead's ruling of 2026-12-27, release side 2); rows: %v", child, adoptionTree, child, window.named)
+	}
+	if parent := a.record(adoptionTree); parent.ChildrenWait == nil || !slices.Contains(parent.ChildrenWait.Children, child) {
+		t.Fatalf("%s after the release waits on %+v, want it in awaiting_children on %s, as parent_waits_live_test.go:219-235 requires", adoptionTree, parent.ChildrenWait, child)
+	}
+	if got := a.record(child); got.Tree != adoptionTree {
+		t.Fatalf("%s after the release is recorded in the tree of %q, want %s's, as parent_waits_live_test.go:219-235 requires", child, got.Tree, adoptionTree)
 	}
 }
 
