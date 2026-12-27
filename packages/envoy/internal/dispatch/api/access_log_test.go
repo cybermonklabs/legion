@@ -1792,6 +1792,7 @@ func TestAContinuedListNamesItsPageOnTheAccessLine(t *testing.T) {
 	later, token := nextTargetOf(t, first)
 	rows := []request{
 		{"a later page", later, http.StatusOK, accesslog.ContinuationLater},
+		{"a later page beside advances=any, refused PAGE_TOKEN_FILTERS", later + "&advances=any", http.StatusBadRequest, accesslog.ContinuationLater},
 		{"page_token beside offset=x, which the decoder refuses", list + "&offset=x&page_token=" + token.Encode(), http.StatusBadRequest, accesslog.ContinuationLater},
 		{"continuation=true beside offset=5, refused PAGE_TOKEN_OFFSET", list + "&continuation=true&offset=5", http.StatusBadRequest, accesslog.ContinuationFirst},
 		{"continuation=false beside offset=250", list + "&continuation=false&offset=250", http.StatusOK, ""},
@@ -1810,6 +1811,10 @@ func TestAContinuedListNamesItsPageOnTheAccessLine(t *testing.T) {
 	}
 	for index, row := range sent {
 		line := lines[index]
+		form, _ := horizontest.Field(line, "advances_form")
+		if want := map[bool]string{true: "keyword"}[strings.Contains(row.target, "advances=")]; form != want {
+			t.Errorf("%s: access-log line %q names advances_form %q, want %q", row.name, line, form, want)
+		}
 		switch {
 		case row.want == "" && strings.Contains(line, " continuation="):
 			t.Errorf("%s: access-log line %q names a continuation, want none", row.name, line)

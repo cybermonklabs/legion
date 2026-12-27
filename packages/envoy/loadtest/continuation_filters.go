@@ -27,16 +27,17 @@ type continuationFilter struct {
 	Query string `json:"query"`
 	Value string `json:"value,omitempty"`
 
-	compared bool
-	dirtied  bool
-	counted  bool
-	narrows  bool
+	compared   bool
+	dirtied    bool
+	mayBeShort bool
+	narrows    bool
+	keepsTenth bool
 }
 
 func (f continuationFilter) with(other continuationFilter) continuationFilter {
 	return continuationFilter{
 		Name: f.Name + "-" + other.Name, Query: f.Query + "&" + other.Query,
-		Value: strings.Trim(f.Value+", "+other.Value, ", "), counted: true,
+		Value: strings.Trim(f.Value+", "+other.Value, ", "),
 	}
 }
 
@@ -107,8 +108,8 @@ func (r *continuationCost) planFilteredGroups(ctx context.Context) error {
 	priorityNone := continuationFilter{Name: "priority-none", Query: "priority=none"}
 	noHolder := continuationFilter{Name: "route-no-holder", Query: "route_status=no_holder"}
 	pinned := continuationFilter{Name: "pinned", Query: "pinned=true"}
-	ancestor := continuationFilter{Name: "ancestor", Query: "ancestor=" + url.QueryEscape(values.Subtree.Root), Value: values.Subtree.Root, counted: true}
-	named := continuationFilter{Name: "key", Query: url.Values{"key": values.Keys}.Encode(), Value: strconv.Itoa(len(values.Keys)) + " keys", counted: true}
+	ancestor := continuationFilter{Name: "ancestor", Query: "ancestor=" + url.QueryEscape(values.Subtree.Root), Value: values.Subtree.Root}
+	named := continuationFilter{Name: "key", Query: url.Values{"key": values.Keys}.Encode(), Value: strconv.Itoa(len(values.Keys)) + " keys"}
 
 	filters := []continuationFilter{
 		{Name: "open", Query: "open=true"},
@@ -129,20 +130,20 @@ func (r *continuationCost) planFilteredGroups(ctx context.Context) error {
 			window := windowFilter(w.key, w.times[i])
 			window.Name = w.name + suffix
 			labelled := window.with(label)
-			window.dirtied, labelled.compared, labelled.dirtied, labelled.counted = true, true, true, false
+			window.dirtied, labelled.compared, labelled.dirtied = true, true, true
 			filters = append(filters, window, labelled)
 		}
 	}
 	own := advances.with(continuationFilter{Name: "own", Query: "own=true"})
 	updatedTo, closedTo := windowFilter("updated_to", values.Updated[1]), windowFilter("closed_to", values.ClosedMedian)
-	updatedTo.Name, updatedTo.counted, closedTo.Name, closedTo.counted = "updated-to", true, "closed-to", true
+	updatedTo.Name, closedTo.Name = "updated-to", "closed-to"
 	filters = append(filters, noHolder, updatedTo, closedTo, own,
-		continuationFilter{Name: "q", Query: "q=" + continuationTitleWord, Value: continuationTitleWord, counted: true},
-		continuationFilter{Name: "open-asks", Query: "open_asks=true", counted: true},
-		continuationFilter{Name: "unread", Query: "unread=true", counted: true, narrows: true},
-		continuationFilter{Name: "claim-takeable", Query: "claim=takeable", counted: true},
-		continuationFilter{Name: "claim-unclaimed", Query: "claim=unclaimed", counted: true, narrows: true},
-		continuationFilter{Name: "roots", Query: "roots=true", counted: true})
+		continuationFilter{Name: "q", Query: "q=" + url.QueryEscape(r.titleWord), Value: r.titleWord, keepsTenth: true},
+		continuationFilter{Name: "open-asks", Query: "open_asks=true"},
+		continuationFilter{Name: "unread", Query: "unread=true", narrows: true},
+		continuationFilter{Name: "claim-takeable", Query: "claim=takeable"},
+		continuationFilter{Name: "claim-unclaimed", Query: "claim=unclaimed", narrows: true},
+		continuationFilter{Name: "roots", Query: "roots=true"})
 
 	plan := func(list continuationList, sort string, filter continuationFilter, limit, listTotal int) {
 		r.plans = append(r.plans, filteredPlan{
@@ -156,7 +157,7 @@ func (r *continuationCost) planFilteredGroups(ctx context.Context) error {
 	for _, list := range r.summary.Lists {
 		for _, sort := range []string{"status", "rank"} {
 			for _, filter := range filters {
-				filter.counted = filter.counted || filter.Name == noHolder.Name && list.Name == continuationIssues.Name
+				filter.mayBeShort = filter.Name == noHolder.Name && list.Name != continuationIssues.Name
 				plan(list.continuationList, sort, filter, continuationLimit, list.FirstTotal)
 			}
 		}
@@ -225,11 +226,8 @@ type continuationCounted struct {
 }
 
 func (r *continuationCost) countFilteredGroups(ctx context.Context) error {
-	var short, whole []string
+	var short, refused []string
 	for _, p := range r.plans {
-		if !p.filter.counted {
-			continue
-		}
 		target, err := withoutContinuation(p.target)
 		if err != nil {
 			return err
@@ -243,16 +241,18 @@ func (r *continuationCost) countFilteredGroups(ctx context.Context) error {
 		}
 		r.summary.Counted = append(r.summary.Counted, continuationCounted{Form: p.form, Keys: page.Total, Limit: p.limit})
 		fmt.Printf("continuation-cost: %s holds %d keys at limit %d\n", p.form, page.Total, p.limit)
-		switch {
-		case page.Total <= p.limit:
+		if page.Total <= p.limit && !p.filter.mayBeShort {
 			short = append(short, fmt.Sprintf("%s holds %d keys, no more than its limit of %d", p.form, page.Total, p.limit))
-		case p.filter.narrows && page.Total >= p.listTotal:
-			whole = append(whole, fmt.Sprintf("%s holds %d keys, no fewer than the %d of its list with no filter", p.form, page.Total, p.listTotal))
+		}
+		if p.filter.narrows && page.Total >= p.listTotal {
+			refused = append(refused, fmt.Sprintf("%s holds %d keys, no fewer than the %d of its list with no filter", p.form, page.Total, p.listTotal))
+		}
+		if p.filter.keepsTenth && page.Total*10 < p.listTotal {
+			refused = append(refused, fmt.Sprintf("%s holds %d keys, fewer than one in ten of the %d of its list with no filter", p.form, page.Total, p.listTotal))
 		}
 	}
-	refused := whole
 	if r.summary.ExpectTotal > 0 {
-		refused = slices.Concat(short, whole)
+		refused = slices.Concat(short, refused)
 	} else {
 		r.summary.Short = short
 	}

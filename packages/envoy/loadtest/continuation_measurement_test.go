@@ -125,8 +125,8 @@ func TestContinuationPeakSamplingIncludesTheLimitedCaller(t *testing.T) {
 	if cost.requests != want || len(db.sampled) == 0 || db.sampled[len(db.sampled)-1] != want/continuationSizeEvery*continuationSizeEvery {
 		t.Fatalf("sampled %v with count %d after %d HTTP requests, want shared count %d", db.sampled, cost.requests, db.requests, want)
 	}
-	if cost.limited.sent != 101 {
-		t.Fatalf("limited caller sent %d requests, want its count and both 50-page groups", cost.limited.sent)
+	if cost.limited.sent != 103 {
+		t.Fatalf("limited caller sent %d requests, want the count of its issues, the count of each group's keys and both 50-page groups", cost.limited.sent)
 	}
 	for i, sent := range db.sampled {
 		if sent != (i+1)*continuationSizeEvery {

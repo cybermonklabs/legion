@@ -152,6 +152,7 @@ type continuationCost struct {
 	pgLogDir    string
 	checkpoints *checkpointPoll
 	project     string
+	titleWord   string
 	summary     continuationCostSummary
 	plans       []filteredPlan
 	sizes       []continuationSizes
@@ -740,6 +741,7 @@ func runContinuationCost(args []string) error {
 	node := fs.String("node", "", "the node the run's pod runs on (the Job's spec.nodeName), which summary.json and report.md name")
 	limitedFile := fs.String("limited-token-file", "", "file holding the bearer of a caller who may read only the project's list, whose priority= and priority=none filtered groups the run times")
 	limitedCaller := fs.String("limited-caller", "", "with -limited-token-file, that caller's login")
+	titleWord := fs.String("title-word", continuationTitleWord, "the word of the q= groups, which must keep at least one in ten of each list's issues")
 	pgLogDir := fs.String("pg-log-dir", "", "the stack's PostgreSQL log directory, whose checkpoint lines the judge reads to name each group a checkpoint fell in")
 	pollCheckpoints := fs.Bool("checkpoint-poll", false, "for a database whose PostgreSQL log is not on this machine: sample pg_control_checkpoint() every 2 s on a connection of its own and report possible group overlap, not exact checkpoint intervals")
 	if err := parseArgs(fs, args); err != nil {
@@ -768,6 +770,9 @@ func runContinuationCost(args []string) error {
 	); err != nil {
 		return err
 	}
+	if strings.TrimSpace(*titleWord) == "" {
+		return errors.New("-title-word is empty, and q= of no word filters nothing")
+	}
 	if (*limitedFile == "") != (*limitedCaller == "") {
 		return errors.New("-limited-token-file and -limited-caller come together")
 	}
@@ -792,7 +797,7 @@ func runContinuationCost(args []string) error {
 	defer closeContinuationConnection(conn)
 	db := continuationDB{conn: conn}
 	cost := &continuationCost{
-		client: newContinuationClient(baseURL, token), db: db, sleep: time.Sleep, out: *out, log: *logPath, pgLogDir: *pgLogDir, project: *project,
+		client: newContinuationClient(baseURL, token), db: db, sleep: time.Sleep, out: *out, log: *logPath, pgLogDir: *pgLogDir, project: *project, titleWord: *titleWord,
 		gate: &quietGate{
 			read: db.active, now: time.Now, out: os.Stdout, bound: *quietWait,
 			sleep: func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) },

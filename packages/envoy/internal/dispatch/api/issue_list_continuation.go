@@ -62,51 +62,57 @@ func (row issueContinuationRow) arguments() []any {
 }
 
 type continuedFirstPage struct {
-	items   []issueListItemV2
 	total   int
 	expires *time.Time
 }
 
 func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, owner string) {
 	ctx := r.Context()
-	var roster routeRoster
-	switch {
-	case read.known != nil:
-		roster = *read.known
-	case read.routeStatus != "":
-		var ok bool
-		if roster, ok = s.resolveRosterForListing(w, r, read.routeStatus); !ok {
-			return
-		}
-	}
 	row := newIssueContinuationRow(r, owner)
 	var page continuedFirstPage
-	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
-		var err error
-		page, err = readContinuedFirstPage(ctx, tx, read, roster, row)
-		return err
-	})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	items := page.items
+	var items []issueListItemV2
+	var ok bool
 	if read.routeStatus == "" {
-		var ok bool
-		if items, ok = s.enrichIssueListV2(w, r, items, read.known); !ok {
+		err := s.inContinuationSnapshot(ctx, func(tx pgx.Tx) error {
+			var pageKeys []string
+			var err error
+			if page, pageKeys, err = keepContinuedList(ctx, tx, read, row); err != nil {
+				return err
+			}
+			items, err = readFirstPageItems(ctx, tx, read, pageKeys)
+			return err
+		})
+		if err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
+		items, ok = s.enrichIssueListV2(w, r, items, read.known)
 	} else {
-		now := s.clock().Now()
-		for i := range items {
-			roster.judge(&items[i].IssueSummary, now)
-		}
+		items, ok = s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inContinuationSnapshot,
+			func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+				return readContinuedRouteCandidates(ctx, tx, read)
+			},
+			func(tx pgx.Tx, candidates []v2IssueRouteCandidate, roster routeRoster) ([]issueListItemV2, error) {
+				var pageKeys []string
+				var err error
+				if page, pageKeys, err = keepRouteStatusList(ctx, tx, read, candidates, roster, row); err != nil {
+					return nil, err
+				}
+				return readFirstPageItems(ctx, tx, read, pageKeys)
+			})
+	}
+	if !ok {
+		return
 	}
 	if page.expires != nil {
 		token := continuation.Token{ID: row.id, Place: uint32(len(items)), Expires: *page.expires}
 		w.Header().Add("Link", continuation.NextLink(r.URL.EscapedPath(), v2QueryValues(r), token.Encode()))
 	}
 	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, page.total, read.page))
+}
+
+func (s *server) inContinuationSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, read)
 }
 
 type keyStatementSettings struct{ set, restore string }
@@ -170,13 +176,17 @@ func settingsAroundKeyStatement(read v2IssueListRead) *keyStatementSettings {
 }
 
 func sendKeyStatement(ctx context.Context, tx pgx.Tx, read v2IssueListRead, arguments []any, scan func(pgx.BatchResults) error) error {
+	text, err := v2IssueListText(read.continued)
+	if err != nil {
+		return err
+	}
 	settings := settingsAroundKeyStatement(read)
 	batch := &pgx.Batch{}
 	batch.Queue(issueContinuationTransactionStatement)
 	if settings != nil {
 		batch.Queue(settings.set)
 	}
-	batch.Queue(v2IssueListBuiltByKey[read.continued], arguments...)
+	batch.Queue(text, arguments...)
 	if settings != nil {
 		batch.Queue(settings.restore)
 	}
@@ -208,31 +218,19 @@ func readKeyStatementBatch(results pgx.BatchResults, settings bool, scan func(pg
 	return nil
 }
 
-func readContinuedFirstPage(ctx context.Context, tx pgx.Tx, read v2IssueListRead, roster routeRoster, row issueContinuationRow) (continuedFirstPage, error) {
-	var page continuedFirstPage
-	var pageKeys []string
-	var err error
-	if read.routeStatus == "" {
-		page, pageKeys, err = keepContinuedList(ctx, tx, read, row)
-	} else {
-		page, pageKeys, err = keepRouteStatusList(ctx, tx, read, roster, row)
-	}
-	if err != nil {
-		return continuedFirstPage{}, err
-	}
+func readFirstPageItems(ctx context.Context, tx pgx.Tx, read v2IssueListRead, pageKeys []string) ([]issueListItemV2, error) {
 	if len(pageKeys) == 0 {
-		return page, nil
+		return nil, nil
 	}
 	summaries, err := readPageSummaries(ctx, tx, read.viewer, read.moved, pageKeys, v2OrderStatus)
 	if err != nil {
-		return continuedFirstPage{}, err
+		return nil, err
 	}
 	items, ok := inKeptOrder(summaries, pageKeys)
 	if !ok {
-		return continuedFirstPage{}, errFirstPageKeysUnread
+		return nil, errFirstPageKeysUnread
 	}
-	page.items = items
-	return page, nil
+	return items, nil
 }
 
 func keepContinuedList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, row issueContinuationRow) (continuedFirstPage, []string, error) {
@@ -252,25 +250,29 @@ func keepContinuedList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, row
 	return page, pageKeys, nil
 }
 
-func keepRouteStatusList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, roster routeRoster, row issueContinuationRow) (continuedFirstPage, []string, error) {
+func readContinuedRouteCandidates(ctx context.Context, tx pgx.Tx, read v2IssueListRead) ([]v2IssueRouteCandidate, error) {
 	var candidates []v2IssueRouteCandidate
-	if err := sendKeyStatement(ctx, tx, read, read.arguments(true, 0, 0), func(results pgx.BatchResults) error {
+	err := sendKeyStatement(ctx, tx, read, read.arguments(true, 0, 0), func(results pgx.BatchResults) error {
 		rows, err := results.Query()
 		if err != nil {
 			return err
 		}
 		candidates, err = collectIssueRouteCandidatesV2(rows, false)
 		return err
-	}); err != nil {
-		return continuedFirstPage{}, nil, err
-	}
+	})
+	return candidates, err
+}
+
+func keepRouteStatusList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, candidates []v2IssueRouteCandidate, roster routeRoster, row issueContinuationRow) (continuedFirstPage, []string, error) {
 	kept := routeCandidateKeys(keptRouteCandidates(candidates, roster, read.routeStatus, 0))
 	page := continuedFirstPage{total: len(kept)}
 	pageKeys := pageOf(kept, read.page).Items
 	if len(kept) > len(pageKeys) {
-		var err error
-		if page.expires, err = keepIssueList(ctx, tx, v2IssueListBuiltByKey[v2IssueListTextKey{continued: true, keptKeys: true}],
-			append([]any{kept, read.viewer}, row.arguments()...)); err != nil {
+		text, err := v2IssueListText(v2IssueListTextKey{continued: true, keptKeys: true})
+		if err != nil {
+			return continuedFirstPage{}, nil, err
+		}
+		if page.expires, err = keepIssueList(ctx, tx, text, append([]any{kept, read.viewer}, row.arguments()...)); err != nil {
 			return continuedFirstPage{}, nil, err
 		}
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
@@ -2518,6 +2519,36 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 				{"sort=status, where the first page sent none", "status=done&status=todo&sort=status"},
 			} {
 				refused(t, 14, query.label+" on "+route.name, member, route.path+"?"+query.query+"&limit=5&page_token="+token, http.StatusBadRequest, apicode.PageTokenFilters)
+			}
+		}
+	})
+
+	t.Run("a token's refusal comes before a filter's", func(t *testing.T) {
+		named := make([]string, contracts.MaxIssuePageLimit+1)
+		for i := range named {
+			named[i] = fmt.Sprintf("key=PA-%d", i+1)
+		}
+		for _, route := range routes {
+			list := firstPage(t, member, route.path, "limit=40")
+			expired := list.token
+			expired.Expires = list.token.Expires.Add(-2 * continuation.Life)
+			for _, filter := range []struct {
+				label, query string
+				code         apicode.Code
+			}{
+				{"closed_from later than closed_to", "closed_from=2026-12-02T00:00:00Z&closed_to=2026-12-01T00:00:00Z", apicode.InvalidClosedWindow},
+				{"updated_from later than updated_to", "updated_from=2026-12-02T00:00:00Z&updated_to=2026-12-01T00:00:00Z", apicode.InvalidQuery},
+				{"q of 201 characters", "q=" + strings.Repeat("a", 201), apicode.InvalidQuery},
+				{"a blank advances", "advances=%20", apicode.InvalidAdvances},
+				{"one key too many", strings.Join(named, "&"), apicode.InvalidQuery},
+			} {
+				first := dispatchRequest(t, handler, http.MethodGet, route.path+"?"+filter.query, nil, member)
+				if code := responseCode(t, first); first.Code != http.StatusBadRequest || code != filter.code.Name() {
+					t.Errorf("control: %s on %s without a token answers %d %s, want 400 %s", filter.label, route.name, first.Code, code, filter.code.Name())
+				}
+				beside := route.path + "?limit=40&" + filter.query + "&page_token="
+				refused(t, 7, filter.label+" beside an expired token on "+route.name, member, beside+expired.Encode(), http.StatusGone, apicode.PageTokenExpired)
+				refused(t, 14, filter.label+" beside a live token on "+route.name, member, beside+list.token.Encode(), http.StatusBadRequest, apicode.PageTokenFilters)
 			}
 		}
 	})

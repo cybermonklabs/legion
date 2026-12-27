@@ -1012,7 +1012,7 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 | `stack.sh stop [NAME...]` | Stops `dispatch`, `envoy_proxy`, `listener`, `nats`, `proxy` and `postgres`, or only the named ones. |
 | `stack.sh status` | Prints this root's ports and the `stack.json` that records them, each process's pid and ports, and the seed's migration, build commit, counts and event extension. |
 | `stack.sh build-info` | Prints the commit of the Dispatch checkout (`LOADTEST_DISPATCH_SRC`) and `true` or `false` for uncommitted changes in its tree, as `<commit> <dirty>`. `run-step.sh` records them in `meta.json`. |
-| `stack.sh loadgen ARGS...` | Runs `$LOADTEST_ROOT/bin/loadgen` in its own place (`exec`), so a signal to it reaches `loadgen`, with the stack's environment, from the root, with `LOADTEST_STACK_SH` (this script's path), the run's `LOADTEST_LOCK_TOKEN`, and, under `LOADTEST_SERVER_CPUS`, that list's CPU count as `LOADTEST_SERVER_CPU_COUNT` (`common.sh` `server_cpu_count`, the count Dispatch's `GOMAXPROCS` defaults to), without which `loadgen run` refuses a server list. `run-step.sh` and `run-series.sh` call `loadgen` this way, and so do the continuation Job's cost and write phases. |
+| `stack.sh loadgen ARGS...` | Runs `$LOADTEST_ROOT/bin/loadgen` in its own place (`exec`), so a signal to it reaches `loadgen`, with the stack's environment, from the root, with `LOADTEST_STACK_SH` (this script's path), the run's `LOADTEST_LOCK_TOKEN`, and, under `LOADTEST_SERVER_CPUS`, that list's CPU count as `LOADTEST_SERVER_CPU_COUNT` (`common.sh` `server_cpu_count`, the count Dispatch's `GOMAXPROCS` defaults to), without which `loadgen run` refuses a server list. `run-step.sh` and `run-series.sh` call `loadgen` this way, and so does the continuation Job's cost run. |
 
 When a build supports `migrate`, the stack runs it on the target database before starting Dispatch, with output in the Dispatch log.
 A failed migration stops the command without starting Dispatch.
@@ -1299,10 +1299,10 @@ reseed with `stack.sh seed --force --corpus issue-lists` when `LOADTEST_ISSUE_LI
 [INFRA-7641](dispatch://INFRA-7641)'s cost run times the continued `/api/v2` lists over a seed at
 ten times production's 17,844 issues of 2026-12-03, whose largest list must hold exactly the
 corpus's issues, so its last page lies in a known chunk. `stack.sh seed --corpus issue-list-scale`
-writes, on the database the seed builds, in this order (`common.sh` `seed_writes`;
-`common.test.sh` holds it):
+writes, on the database the seed builds, in this order (`common.sh` `seed_writes`):
 
-1. Dispatch starts on the new database, and its own boot migrates it.
+1. Dispatch starts on the new database, which the build migrates: `envoy-dispatch migrate` before
+   it starts, on a build with the migrate step, or its own boot on an older build.
 2. `loadgen seed-issue-lists --issues "$LOADTEST_ISSUE_LIST_ISSUES"`: the issue list's corpus at
    `issuelistseed.ProductionAt(n)`, production's 25 projects `P01` to `P25` with each project's
    issues, open issues, trees and priority lists scaled from 17,502 to n, the projects' sizes
@@ -5367,12 +5367,14 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    time another write. It plans the filtered groups of step 5, choosing their values from the
    database, and, with a limited caller, counts the issues that caller may and may not read (the
    largest list's `total` as each caller reads it; `limited_caller`), stopping unless it may read
-   fewer than it may not. It then counts the keys of each group of the Board's filters,
-   `updated_to`, `closed_to`, `own=true`, `key=` and `ancestor=`, and of `route_status=no_holder`
-   on the largest list and beside another filter (`counted_before_timing`). With `-expect-total`,
-   the seed's run, it stops where one holds no more keys than its limit, whose first pages would
-   make no continuation; on a copy of production's data it names those groups (`groups_too_small`)
-   and goes on. It stops on either where `unread=true` or `claim=unclaimed` keeps the whole list.
+   fewer than it may not. It then counts the keys of every filtered group, the limited caller's
+   two among them (`counted_before_timing`). With `-expect-total`, the seed's run, it stops where
+   one holds no more keys than its limit, whose first pages would make no continuation, but for
+   `route_status=no_holder` on the one project's list, which holds 233 keys of the seed; on a copy
+   of production's data it names those groups (`groups_too_small`) and goes on. It stops on either
+   where `unread=true` or `claim=unclaimed` keeps the whole list, or where `q=` keeps fewer than
+   one in ten of its list's issues, since a rare word would time a short list. `-title-word` sets
+   that word (`Cursor` by default), and `CONTINUATION_TITLE_WORD` sets it for a Job.
 2. The quiet gate, before the first timed request: the run waits until the database Dispatch serves
    is quiet, that is until 30 reads in a row, 1 s apart, see no backend of that database but the
    run's own `active` in `pg_stat_activity`; a read that sees one starts the count again. After the
@@ -5442,8 +5444,8 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    each page whose block number, the first part of the row's `ctid`, is a multiple of 10
    (`continuationDirtyStatement`); runs `analyze public.issues`; reads `relpages` and
    `relallvisible` and keeps them in `issues_visibility` under the group's name with the rows
-   updated; and ends the run with no verdict, a harness failure naming the shares, unless 9% to
-   12% of the pages are not all-visible. Then it waits through the gate (5 quiet reads in a row),
+   updated; and ends the run with no verdict, a harness failure naming the shares, unless the
+   update dirtied 9% to 12% of the pages and at least 9% are then not all-visible. Then it waits through the gate (5 quiet reads in a row),
    sends the group between two readings of `pg_stat_wal`, and puts autovacuum back as the
    migration set it (`alter table public.issues reset (autovacuum_enabled)`), also when the group
    or a statement of it failed. After the last
@@ -5474,7 +5476,7 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    closed issue, and of the times that keep one in two and one in ten of all issues (`closed`,
    `closed50`, `closed10`), each alone and with that `label=`; `updated_to` of the time that keeps
    one in two issues and `closed_to` of the time that keeps one in two closed ones;
-   `route_status=no_holder`; and the Board's filters, `q=Cursor`, `open_asks=true`, `unread=true`,
+   `route_status=no_holder`; and the Board's filters, `q=` of the run's word, `open_asks=true`, `unread=true`,
    `claim=takeable`, `claim=unclaimed` and `roots=true`.
    Then both lists with no filter in `sort=-status` and `sort=-rank`; `ancestor=` of the root of
    the largest subtree on the largest list and on its root's project's list
@@ -5488,8 +5490,9 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    A first page that does not answer within the client's 2 minutes counts against its group, which
    stops at its second, so a form that never answers costs the run 4 minutes. Each group names its
    caller, its limit, the keys its list holds (the largest `total` its first pages answered) and
-   each `total` they answered (`totals`), its first pages sent, unanswered, that made a
-   continuation, and that answered more keys than its limit and made none (`unlinked`).
+   each `total` they answered (`totals`), the keys counted before the timing
+   (`keys_before_timing`), and its first pages sent, unanswered, that made a continuation, and that
+   made none though the count or their own `total` is above its limit (`unlinked`).
    Right after each group of a time window, and of a filter that a list without
    `continuation=true` reads by walking the parent chain, the run sends its request once without
    `continuation=true` (`total-<form>`) and keeps that `total` (`total_without_continuation`): the
@@ -5567,8 +5570,9 @@ bounded deadlines, because cancelling a query can close its original connection.
 It ignores SIGPIPE, so the end of the reader of its output does not end it before it puts them back.
 SIGKILL or a database outage can prevent restoration; the run must use a disposable database.
 
-Table-size samples use one request counter across the full and limited callers, including the
-limited caller's count and filtered requests.
+Table-size samples use one request counter across the full and limited callers, their filtered
+requests among them. It starts after the preflight, the choice of the filters' values and the
+counts before the timing, the limited caller's among them.
 When counters are supplied, the judge requires both the second- and last-page window for each
 of the largest and project lists, each settled (its last two readings before and after its
 request agree) and each with a row read of both tables, which every later page reads; partial,
@@ -5596,11 +5600,11 @@ lines do not account for the first pages it sent (`summary.json`'s `filtered_gro
 `unanswered`), naming both counts: each answered first page has exactly one line, and a first page
 the client gave up on at its two minutes has one or none, since the server writes a line when its
 handler ends. It fails a filtered group whose first pages answered more than one `total`, naming
-each, and for each first page that answered more keys than the group's limit and made no
-continuation. It holds each filtered group where a first page answered more keys than its limit, or
-did not answer, to the same p95 and p99, and fails it for each first page that did not answer; a
-filtered group whose first pages all answered one page or fewer is shown and judged by nothing but
-its total (`addFilteredGroups`). It fails a group whose request without `continuation=true`, where
+each, and for each first page that made no continuation of a list that holds more keys than the
+group's limit, by the count before the timing or by the page's own `total`. It holds each such
+group, and each with a first page that did not answer, to the same p95 and p99, and fails it for
+each first page that did not answer; a group counted at one page or fewer, whose first pages all
+answered as few, is shown and judged by nothing but its total (`addFilteredGroups`). It fails a group whose request without `continuation=true`, where
 the run sent one, answered another `total`, or none, and the
 whole verdict where a reading of `issue_list_times` holds other than one row for each issue
 (`requireIssueListTimes`). `continuation-judge` alone reads no
@@ -5632,7 +5636,8 @@ INFRA-7548's; `cost`, `negative-control` and `copy` are timed (a CPU request equ
 16 with `theorem.dev/cpu-qos: "guaranteed"`, no `runtimeClassName`, 32 GiB, an 8-hour deadline for
 `cost`, a 5-hour one for `negative-control` and a 6-hour one for `copy`), and `tests` runs on Spot
 under gVisor.
-`cost` and `negative-control` run on `build-nosandbox-c4d`, C4D first, with PostgreSQL's data
+`cost` and `negative-control` run on `build-timing-c4d-highcpu-32`, whose one machine is a C4D of 32
+CPUs and which waits for one rather than take another family, with PostgreSQL's data
 directory and WAL on a 200Gi `build-scratch` claim mounted at `/pgdata`: network-attached SSD,
 Hyperdisk Balanced on C4D, since a first page extends `issue_continuation_keys` and flushes the WAL
 inside its key statement, so the disk's sync time is the page's own cost, and the builds namespace

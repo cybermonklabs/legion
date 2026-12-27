@@ -331,7 +331,7 @@ func continuationPostgres(t *testing.T) (string, string) {
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
-	options := fmt.Sprintf("-h 127.0.0.1 -p %d -c unix_socket_directories='' -c max_replication_slots=10 -c wal_level=replica", port)
+	options := fmt.Sprintf("-h 127.0.0.1 -p %d -c unix_socket_directories=''", port)
 	run("pg_ctl", "-D", data, "-l", filepath.Join(dir, "postgres.log"), "-o", options, "-w", "start")
 	t.Cleanup(func() { run("pg_ctl", "-D", data, "-m", "immediate", "-w", "stop") })
 	if err := os.WriteFile(filepath.Join(data, "pg_hba.conf"), []byte("host all copy_credential 127.0.0.1/32 scram-sha-256\nhost all all 127.0.0.1/32 trust\nlocal all all trust\n"), 0o600); err != nil {
@@ -720,14 +720,12 @@ wait "$sleeper"
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, phase := range []string{"cost", "writes"} {
-		t.Run(phase, func(t *testing.T) {
-			out, err, work := runContinuationShell(t, "", "", `
+	out, err, work := runContinuationShell(t, "", "", `
 export LOADTEST_ROOT=$work/root
 lt=`+shellword.Word(lt)+`
 mkdir -p "$LOADTEST_ROOT/bin" "$LOADTEST_ROOT/tmp" "$LOADTEST_ROOT/home"
 cp `+shellword.Word(filepath.Join(tools, "loadgen"))+` "$LOADTEST_ROOT/bin/loadgen"
-copy_logs() { cp -- "$out/`+phase+`.log" "$TEST_WORK/archived.log"; }
+copy_logs() { cp -- "$out/cost.log" "$TEST_WORK/archived.log"; }
 tee() { sleep 0.5; command tee "$@"; }
 set_end_traps
 trap on_stop TERM INT
@@ -735,23 +733,63 @@ trap on_stop TERM INT
   until [ -f "$out/ready" ]; do sleep 0.01; done
   kill -TERM "$$"
 ) &
-logged_runner `+phase+` continuation-`+phase+`
+logged_runner cost continuation-cost
 `)
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != 143 {
-				t.Fatalf("shutdown exited %v, want 143:\n%s", err, out)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 143 {
+		t.Fatalf("shutdown exited %v, want 143:\n%s", err, out)
+	}
+	cleaned, err := os.ReadFile(filepath.Join(work, "cleaned"))
+	if err != nil || string(cleaned) != "continuation-cost\n" {
+		t.Fatalf("runner cleanup did not finish before shutdown: %q (%v)\n%s", cleaned, err, out)
+	}
+	archived, err := os.ReadFile(filepath.Join(work, "archived.log"))
+	if err != nil || !strings.Contains(string(archived), "loadgen cleaned up continuation-cost") {
+		t.Errorf("the log the run's end archived holds %q (%v), want loadgen's last line", archived, err)
+	}
+	path, err := os.ReadFile(filepath.Join(work, "path"))
+	if root, _ := filepath.EvalSymlinks(filepath.Join(work, "root")); err != nil || !strings.Contains(string(path), root+"/bin:") {
+		t.Errorf("loadgen ran with PATH %q (%v), want stack.sh's, which leads with %s/bin", path, err, root)
+	}
+}
+
+// TestContinuationRunnerGivesNoPassToATestBinaryThatExitsNonzero holds run_tests and run_built_test to
+// the exit of the binary beside its tests' lines: named tests that all print PASS before the binary
+// exits 1, as a TestMain that fails its own check does, are no pass and no failure; an exit of 0 is a
+// pass; and a named test that fails is a failure.
+func TestContinuationRunnerGivesNoPassToATestBinaryThatExitsNonzero(t *testing.T) {
+	t.Parallel()
+	const names = `printf -- '--- %s: %s (0.00s)\n' PASS "$built_test" PASS "${built_test}Part2" "$last" "${built_test}Part3"`
+	for _, c := range []struct{ name, last, exit, tests, built string }{
+		{"every test passes and the binary exits 0", "PASS", "0", "skipped=0 failed=0", "PASS"},
+		{"every test passes and the binary exits 1", "PASS", "1", "skipped=1 failed=0", "PASS lines and an exit of 1"},
+		{"a test fails", "FAIL", "1", "skipped=1 failed=1", "FAIL"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			out, err, _ := runContinuationShell(t, "", "", `
+upload() { :; }
+start_test_pg() { :; }
+stop_test_pg() { :; }
+last=`+c.last+` test_db=unused test_timeout=1m verdicts=$out/verdicts.tsv src=$work/src
+export built_test last
+mkdir -p "$src/packages/envoy"
+printf '#!/usr/bin/env bash\n%s\nexit `+c.exit+`\n' `+shellword.Word(names)+` >"$work/tests"
+chmod +x "$work/tests"
+go() { "$work/tests"; }
+declare -a rows=() failed=() skipped=()
+run_tests "$work/tests" "$work" api "${built_tests[@]}"
+verdicts_of
+run_built_test
+printf 'tests: skipped=%s failed=%s\nbuilt: %s\n' "${#skipped[@]}" "${#failed[@]}" "$built_verdict"
+`)
+			if err != nil {
+				t.Fatalf("the functions ended with %v:\n%s", err, out)
 			}
-			cleaned, err := os.ReadFile(filepath.Join(work, "cleaned"))
-			if err != nil || string(cleaned) != "continuation-"+phase+"\n" {
-				t.Fatalf("runner cleanup did not finish before shutdown: %q (%v)\n%s", cleaned, err, out)
-			}
-			archived, err := os.ReadFile(filepath.Join(work, "archived.log"))
-			if err != nil || !strings.Contains(string(archived), "loadgen cleaned up continuation-"+phase) {
-				t.Errorf("the log the run's end archived holds %q (%v), want loadgen's last line", archived, err)
-			}
-			path, err := os.ReadFile(filepath.Join(work, "path"))
-			if root, _ := filepath.EvalSymlinks(filepath.Join(work, "root")); err != nil || !strings.Contains(string(path), root+"/bin:") {
-				t.Errorf("loadgen ran with PATH %q (%v), want stack.sh's, which leads with %s/bin", path, err, root)
+			for _, want := range []string{"tests: " + c.tests + "\n", "built: " + c.built + "\n"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("the run says\n%s\nwant %q", out, want)
+				}
 			}
 		})
 	}

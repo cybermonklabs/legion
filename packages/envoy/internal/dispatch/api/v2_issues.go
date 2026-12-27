@@ -574,19 +574,34 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 	s.answerIssueListV2(w, r, viewer, []string{key}, nil, filters, requestKeyLogin(caller, human))
 }
 
+func (s *server) issueListLoginV2(w http.ResponseWriter, r *http.Request, filters issueFiltersV2) (login string, ok bool) {
+	if !filters.Pinned && !filters.Unread {
+		return "", true
+	}
+	actor, ok := s.actingPersonWithCredential(w, r)
+	return actor.ID, ok
+}
+
 func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, refKeys []string, filters issueFiltersV2, owner string) {
+	if filters.PageToken != nil {
+		if _, ok := s.issueListLoginV2(w, r, filters); !ok {
+			return
+		}
+		// The token's own refusals come before a filter's, which its digest of the filters answers.
+		if advances, noAdvances, anyAdvances, err := parseAdvancesFilter(filters.Advances); err == nil {
+			accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
+		}
+		s.answerLaterIssueListV2(w, r, viewer, filters, owner)
+		return
+	}
 	q, fits := filters.Text()
 	if !fits {
 		writeError(w, r, apicode.InvalidQuery, "q must be at most 200 characters")
 		return
 	}
-	login := ""
-	if filters.Pinned || filters.Unread {
-		actor, ok := s.actingPersonWithCredential(w, r)
-		if !ok {
-			return
-		}
-		login = actor.ID
+	login, ok := s.issueListLoginV2(w, r, filters)
+	if !ok {
+		return
 	}
 	if err := checkV2KeyBound(filters.Key); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -630,10 +645,6 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
-	if filters.PageToken != nil {
-		s.answerLaterIssueListV2(w, r, viewer, filters, owner)
-		return
-	}
 	routeStatus := filters.RouteStatus
 	takeable := filters.Claim == "takeable"
 	unclaimed := filters.Claim == "unclaimed"

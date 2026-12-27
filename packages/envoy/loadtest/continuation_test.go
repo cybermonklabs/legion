@@ -617,7 +617,7 @@ func TestTheContinuationJudgeHoldsEachFilteredGroupOfMoreThanAPage(t *testing.T)
 	for form, want := range map[string]string{
 		"filtered-issues-status-label":           "p95 320 ms",
 		"filtered-issues-status-key":             "p95 320 ms",
-		"filtered-issues-status-advances":        "1 of its first pages answered more keys than a page and made no continuation",
+		"filtered-issues-status-advances":        "1 of its first pages made no continuation of a list that holds more keys than a page",
 		"filtered-project-rank-label":            "its first pages answer 2 totals: 250, 251",
 		"filtered-limited-priority-none":         "2 of its first pages did not answer within 2m0s",
 		"filtered-issues-rank-updated":           "its first pages answer a total of 160597 and the same request without continuation=true 160596",
@@ -687,10 +687,60 @@ func TestTheContinuationFilteredGroupKeepsEachTotalItsFirstPagesAnswered(t *test
 	}
 	verdict.addFilteredGroups(judgedLines(t, log.String()), []continuationFilteredGroup{g})
 	failures := strings.Join(continuationGroupOf(t, verdict, form).Failures, "; ")
-	for _, want := range []string{"its first pages answer 2 totals: 250, 600", "2 of its first pages answered more keys than a page and made no continuation", "p95 320 ms"} {
+	for _, want := range []string{"its first pages answer 2 totals: 250, 600", "2 of its first pages made no continuation of a list that holds more keys than a page", "p95 320 ms"} {
 		if !strings.Contains(failures, want) {
 			t.Errorf("the group fails with %q, want a failure naming %q", failures, want)
 		}
+	}
+}
+
+// TestAGroupCountedAboveItsLimitIsJudgedWhateverItsFirstPagesAnswer holds a filtered group to the
+// count taken before the timing: its 50 first pages answer the keys of one page and no continuation
+// and take 320 ms. Counted above its limit, the group fails for the continuations it did not make and
+// for its latency, as does its window's dirty group, which has no count of its own. Counted at its
+// limit it passes, as a small list on a copy of production's data does.
+func TestAGroupCountedAboveItsLimitIsJudgedWhateverItsFirstPagesAnswer(t *testing.T) {
+	const form = "filtered-issues-status-key"
+	template := strings.SplitN(string(readContinuationFixture(t, "access-log.txt")), "\n", 2)[0]
+	for _, c := range []struct {
+		name, form string
+		counted    int
+		want       []string
+	}{
+		{"counted above its limit", form, 250, []string{"50 of its first pages made no continuation of a list that holds more keys than a page", "p95 320 ms"}},
+		{"the dirty group of a form counted above its limit", form + continuationDirtySuffix, 250, []string{"50 of its first pages made no continuation of a list that holds more keys than a page", "p95 320 ms"}},
+		{"counted at its limit", form, 50, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fake := newFakeContinuationLists(map[string]int{"/api/v2/issues": 600})
+			fake.keeps = func(url.Values, int) int { return 50 }
+			var calls []string
+			cost := issuesCost(t, &fakeWindowDB{calls: &calls, pages: []relationVisibility{{Pages: 10_000, AllVisible: 9_950}}}, fake)
+			cost.summary.Counted = []continuationCounted{{Form: form, Keys: c.counted, Limit: continuationSmallLimit}}
+			named := continuationFilter{Name: "key", Query: "key=P01-1"}
+			plan := filteredPlan{form: c.form, target: filteredTarget(continuationIssues, "status", named, continuationSmallLimit), caller: "person-0", client: cost.client, limit: continuationSmallLimit, filter: named}
+			if err := cost.sendFilteredGroup(context.Background(), plan); err != nil {
+				t.Fatalf("the filtered group failed: %v", err)
+			}
+			var log strings.Builder
+			for range continuationFilteredRequests {
+				log.WriteString(withFields(template, map[string]string{"user_agent": continuationAgent + c.form, "elapsed_ms": "320", "status": "200"}) + "\n")
+			}
+			verdict, err := judgeContinuationLines(nil, continuationByForm)
+			if err != nil {
+				t.Fatal(err)
+			}
+			verdict.addFilteredGroups(judgedLines(t, log.String()), cost.summary.FilteredGroups)
+			failures := continuationGroupOf(t, verdict, c.form).Failures
+			if len(c.want) == 0 && len(failures) > 0 {
+				t.Errorf("the group fails with %q, want a pass", failures)
+			}
+			for _, want := range c.want {
+				if !strings.Contains(strings.Join(failures, "; "), want) {
+					t.Errorf("the group fails with %q, want a failure naming %q", failures, want)
+				}
+			}
+		})
 	}
 }
 
@@ -1176,7 +1226,7 @@ func issuesCost(t *testing.T, db *fakeWindowDB, fake *fakeContinuationLists) *co
 		return read(ctx)
 	}
 	return &continuationCost{
-		client: newContinuationClient(server.URL, "test-bearer-not-a-secret"), db: db, gate: gate, sleep: func(time.Duration) {}, out: t.TempDir(),
+		client: newContinuationClient(server.URL, "test-bearer-not-a-secret"), db: db, gate: gate, sleep: func(time.Duration) {}, out: t.TempDir(), titleWord: continuationTitleWord,
 		summary: continuationCostSummary{Started: start.UTC(), BaseURL: server.URL, Caller: "person-0", QuietWaitBoundSeconds: int64(defaultQuietWait / time.Second)},
 	}
 }
@@ -2166,6 +2216,30 @@ func TestTheContinuationCostRefusesAGroupThatWouldTimeNothingBeforeAnyTiming(t *
 		}, []string{"filtered-issues-status-pinned-priority holds 5 keys, no more than its limit of 5", "filtered-issues-status-pinned-advances holds 5 keys"}},
 		{"unread= of the whole list", false, true, func(_ url.Values, total int) int { return total },
 			[]string{"filtered-project-status-unread holds 500 keys, no fewer than the 500 of its list with no filter", "filtered-issues-rank-claim-unclaimed holds 600 keys"}},
+		{"label= of one page", false, false, func(query url.Values, total int) int {
+			if query.Has("label") {
+				return 250
+			}
+			return keepsFewerUnreadAndUnclaimed(query, total)
+		}, []string{"filtered-issues-status-label holds 250 keys, no more than its limit of 250", "filtered-project-rank-closed10-label holds 250 keys"}},
+		{"route_status=no_holder of one page, which the one project's list may hold", false, false, func(query url.Values, total int) int {
+			if query.Get("route_status") == "no_holder" && query.Get("limit") == "250" {
+				return 233
+			}
+			return keepsFewerUnreadAndUnclaimed(query, total)
+		}, []string{"filtered-issues-status-route-no-holder holds 233 keys, no more than its limit of 250"}},
+		{"q= of fewer than one in ten", false, true, func(query url.Values, total int) int {
+			if query.Has("q") {
+				return 59
+			}
+			return keepsFewerUnreadAndUnclaimed(query, total)
+		}, []string{"filtered-issues-status-q holds 59 keys, fewer than one in ten of the 600 of its list with no filter"}},
+		{"q= of one in ten", false, false, func(query url.Values, total int) int {
+			if query.Has("q") {
+				return 60
+			}
+			return keepsFewerUnreadAndUnclaimed(query, total)
+		}, []string{"filtered-issues-status-q holds 60 keys, no more than its limit of 250"}},
 		{"keys not lz4", true, true, keepsFewerUnreadAndUnclaimed, []string{"issue_continuation_keys.keys is compressed by pglz, not lz4"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -2183,6 +2257,9 @@ func TestTheContinuationCostRefusesAGroupThatWouldTimeNothingBeforeAnyTiming(t *
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("the run ended with %v, want it to name %q", err, want)
 				}
+			}
+			if strings.Contains(err.Error(), "filtered-project-status-route-no-holder") {
+				t.Errorf("the run ended with %v, which refuses the one group that may be short", err)
 			}
 			if slices.Contains(calls, "request:first-issues") {
 				t.Error("the refused run sent a timed first page")

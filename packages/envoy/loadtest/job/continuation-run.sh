@@ -165,6 +165,8 @@
 #   CONTINUATION_ISSUES      cost and negative-control: the seed's issues, 178440
 #   CONTINUATION_SQL_BEFORE, CONTINUATION_SQL_AFTER  cost and negative-control, optional: the SQL
 #                            hooks' files (above), each a gs://<bucket>/<object> URI; else empty
+#   CONTINUATION_TITLE_WORD  cost, negative-control and copy, optional: the word of the q= groups, which
+#                            must keep at least one in ten of each list's issues; else empty, for Cursor
 #   CONTINUATION_API_TESTS, CONTINUATION_CMD_TESTS  tests: the tests of each package, by name
 #   CONTINUATION_COPY_CALLER copy: the caller's login; CONTINUATION_DATABASE_URL, from the copy's
 #                            Secret, its database's URL, which this script never prints
@@ -274,8 +276,6 @@ on_exit() {
 set_end_traps() {
   trap 'err_line=$LINENO err_cmd=$BASH_COMMAND' ERR
   trap on_exit EXIT
-
-  trap 'exit 143' TERM INT
 }
 
 upload() {
@@ -290,16 +290,6 @@ logged() {
   shift
   "$@" 2>&1 | tee "$out/$name.log"
   return "${PIPESTATUS[0]}"
-}
-
-fetch_commit() {
-  git -C "$src" cat-file -e "$1^{commit}" 2>/dev/null && return 0
-  local try
-  for try in 1 2 3 4 5; do
-    git -C "$src" fetch -q --depth 1 origin "$1" && return 0
-    sleep $((try * 10))
-  done
-  fail "could not fetch $1 from $(git -C "$src" remote get-url origin)"
 }
 
 cgroup_reading() {
@@ -425,6 +415,7 @@ continuation_healthz=1800
 built_test=TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer
 built_tests=("$built_test" "${built_test}Part2" "${built_test}Part3")
 test_name='^Test[A-Za-z0-9_]+$'
+title_word_form='^[A-Za-z0-9_-]+$'
 api_rel=packages/envoy/internal/dispatch/api
 cmd_rel=packages/envoy/cmd/dispatch
 
@@ -433,7 +424,7 @@ usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' 
 render_mode() {
   case $1 in
     cost | negative-control)
-      class=build-nosandbox-c4d disk=network deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi
+      class=build-timing-c4d-highcpu-32 disk=network deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi
       [ "$1" != cost ] || deadline=28800
       ;;
     copy)
@@ -488,6 +479,8 @@ render() {
       *) refused+=("$hook applies to cost and negative-control alone, not to $mode") ;;
     esac
   done
+  [[ -z ${CONTINUATION_TITLE_WORD:-} || ( $mode != tests && $CONTINUATION_TITLE_WORD =~ $title_word_form ) ]] ||
+    refused+=("CONTINUATION_TITLE_WORD='$CONTINUATION_TITLE_WORD' is not one word for the q= groups of cost, negative-control or copy")
   if ((${#refused[@]} > 0)); then
     printf 'continuation-run: render: %s\n' "${refused[@]}" >&2
     return 2
@@ -502,6 +495,7 @@ render() {
       CONTINUATION_DEADLINE=$deadline CONTINUATION_CPU_REQUEST=$cpu_request CONTINUATION_CPU_LIMIT=$cpu_limit \
       CONTINUATION_MEMORY=$memory CONTINUATION_ISSUES=$issues CONTINUATION_API_TESTS=$api CONTINUATION_CMD_TESTS=$cmd \
       CONTINUATION_SQL_BEFORE=$sql_before CONTINUATION_SQL_AFTER=$sql_after \
+      CONTINUATION_TITLE_WORD=${CONTINUATION_TITLE_WORD:-} \
       CONTINUATION_COPY_CALLER=$caller CONTINUATION_COPY_SECRET=${CONTINUATION_COPY_SECRET:-} \
       CONTINUATION_COPY_SECRET_KEY=${CONTINUATION_COPY_SECRET_KEY:-} \
       yq '(.. | select(tag == "!!str" and test("\$\{[A-Z_]+\}"))) |= envsubst(nu) |
@@ -750,6 +744,7 @@ run_tests() {
   for t in "$@"; do
     printf '%s\t%s\t%s\n' "$name" "$t" "$(test_verdict "$out/$name.test.log" "$t")" >>"$verdicts"
   done
+  ((rc == 0)) || skipped+=("$name: the test binary exited $rc")
   note "$name: the test binary exited $rc; $(awk -F '\t' -v n="$name" '$1 == n { printf "%s %s; ", $2, $3 }' "$verdicts")"
 }
 
@@ -836,6 +831,7 @@ run_built_test() {
     note "$name: $verdict (go test exited $rc)"
     [ "$verdict" = PASS ] || [ "$built_verdict" = FAIL ] || built_verdict=$verdict
   done
+  ((rc == 0)) || [ "$built_verdict" != PASS ] || built_verdict="PASS lines and an exit of $rc"
   stop_test_pg
 }
 
@@ -847,7 +843,7 @@ measure_cost() {
   syncer=$!
   cost_rc=0
   logged_runner cost continuation-cost -url "$url" -pg-file "$pgfile" -token-file "$tokenfile" \
-    -caller "$caller" -log "$log" -out "$out/cost" -node "$node" "$@" || cost_rc=$?
+    -caller "$caller" -log "$log" -out "$out/cost" -node "$node" ${title_word:+-title-word "$title_word"} "$@" || cost_rc=$?
   stop_syncer
   gcloud storage rsync --quiet "$out/cost" "$bucket/cost" >/dev/null || fail "could not copy $out/cost to $bucket/cost"
   gzip -1 -c "$log" >"$out/dispatch.log.gz"
@@ -1320,6 +1316,7 @@ api_tests=${CONTINUATION_API_TESTS:-}
 cmd_tests=${CONTINUATION_CMD_TESTS:-}
 sql_before=${CONTINUATION_SQL_BEFORE:-}
 sql_after=${CONTINUATION_SQL_AFTER:-}
+title_word=${CONTINUATION_TITLE_WORD:-}
 caller=${CONTINUATION_COPY_CALLER:-}
 cpus=${CONTINUATION_CPUS:-}
 node=${CONTINUATION_NODE:-}
@@ -1348,6 +1345,7 @@ case $mode in
     ;;
   *) [ -z "$sql_before$sql_after" ] || fail "CONTINUATION_SQL_BEFORE and CONTINUATION_SQL_AFTER apply to cost and negative-control alone, not to $mode" ;;
 esac
+[[ -z $title_word || $title_word =~ $title_word_form ]] || fail "CONTINUATION_TITLE_WORD='$title_word' is not one word"
 src=$(git -C "$job_dir" rev-parse --show-toplevel) || fail "this script's directory $job_dir is in no git tree"
 [ "$(git -C "$src" rev-parse HEAD)" = "$head_commit" ] || fail "the tree $src is at $(git -C "$src" rev-parse HEAD), not $head_commit"
 if [ ! -x "$pg_bin/postgres" ] || [ ! -x "$pg_bin/psql" ]; then fail "the image has no PostgreSQL 18 in $pg_bin"; fi

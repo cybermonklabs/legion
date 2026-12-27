@@ -8,9 +8,9 @@
 --
 -- Why project_key and status are included. A first page of GET /api/v2/issues with
 -- continuation=true and sort=rank or sort=-rank reads the keys of the whole list in that order
--- through one key statement (issuePlainIndexContinuedV2Query), whose generic plan tests the
--- reader's access clause on project_key and the request's project and status filters on each issue.
--- With the key columns alone, that plan reads the heap row of every issue, and the statement takes
+-- through one key statement (issuePlainIndexContinuedV2Query), which tests the reader's access
+-- clause on project_key and the request's project and status filters on each issue. With the key
+-- columns alone, its plan reads the heap row of every issue, and the statement takes
 -- about twice as long as in the status order, which issues_list_order serves by an index-only scan
 -- with the same two columns included. With them in the entry it reads the list by an index-only
 -- scan too, within the read limits at ten times production's issues. A page of the one board order

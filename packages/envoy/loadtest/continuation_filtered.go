@@ -23,6 +23,7 @@ type continuationFilteredGroup struct {
 	Caller        string             `json:"caller"`
 	Pages         relationVisibility `json:"issues_pages_at_start"`
 	Limit         int                `json:"limit"`
+	Counted       int                `json:"keys_before_timing"`
 	Keys          int                `json:"keys"`
 	Totals        []int              `json:"totals,omitempty"`
 	Sent          int                `json:"sent"`
@@ -34,7 +35,17 @@ type continuationFilteredGroup struct {
 }
 
 func (g continuationFilteredGroup) judged() bool {
-	return g.Keys > g.Limit || g.Unanswered > 0
+	return g.Counted > g.Limit || g.Keys > g.Limit || g.Unanswered > 0
+}
+
+func (s *continuationCostSummary) countedKeys(form string) int {
+	form = strings.TrimSuffix(form, continuationDirtySuffix)
+	for _, counted := range s.Counted {
+		if counted.Form == form {
+			return counted.Keys
+		}
+	}
+	return 0
 }
 
 type continuationLimitedCaller struct {
@@ -60,7 +71,7 @@ func (r *continuationCost) sendFilteredGroup(ctx context.Context, p filteredPlan
 	if err != nil {
 		return fmt.Errorf("before %s: %w", p.form, err)
 	}
-	g := continuationFilteredGroup{Form: p.form, Target: p.target, Caller: p.caller, Pages: pages, Limit: p.limit}
+	g := continuationFilteredGroup{Form: p.form, Target: p.target, Caller: p.caller, Pages: pages, Limit: p.limit, Counted: r.summary.countedKeys(p.form)}
 	for range continuationFilteredRequests {
 		page, err := p.client.get(ctx, p.target, p.form)
 		var timeout net.Error
@@ -84,13 +95,13 @@ func (r *continuationCost) sendFilteredGroup(ctx context.Context, p filteredPlan
 			switch {
 			case page.Next != "":
 				g.Continuations++
-			case page.Total > p.limit:
+			case page.Total > p.limit || g.Counted > p.limit:
 				g.Unlinked++
 			}
 		}
 	}
 	slices.Sort(g.Totals)
-	fmt.Printf("continuation-cost: %s: %d first pages, %d unanswered, %d made a continuation, %d answered more keys than a page and made none, totals %v\n",
+	fmt.Printf("continuation-cost: %s: %d first pages, %d unanswered, %d made a continuation, %d made none of a list that holds more keys than a page, totals %v\n",
 		g.Form, g.Sent, g.Unanswered, g.Continuations, g.Unlinked, g.Totals)
 	if p.filter.compared {
 		if err := r.readPlainTotal(ctx, p, &g); err != nil {
@@ -150,7 +161,7 @@ func (v *continuationVerdict) addFilteredGroups(lines []accessLine, groups []con
 			g.Failures = append(g.Failures, fmt.Sprintf("its first pages answer %d totals: %s", len(fg.Totals), strings.Join(totals, ", ")))
 		}
 		if fg.Unlinked > 0 {
-			g.Failures = append(g.Failures, fmt.Sprintf("%d of its first pages answered more keys than a page and made no continuation", fg.Unlinked))
+			g.Failures = append(g.Failures, fmt.Sprintf("%d of its first pages made no continuation of a list that holds more keys than a page", fg.Unlinked))
 		}
 		if fg.judged() {
 			g.judgeLatency()

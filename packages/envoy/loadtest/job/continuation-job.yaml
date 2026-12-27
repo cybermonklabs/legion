@@ -19,6 +19,8 @@
 #                              cost and negative-control, optional: the gs:// URI of the SQL file run
 #                              on the seeded template before the timed phases and of the one run on
 #                              dispatch after them (the script's header, "The SQL hooks"); else empty
+#   ${CONTINUATION_TITLE_WORD}  cost, negative-control and copy, optional: the word of the q= groups;
+#                              else empty, for the harness's own
 #   ${CONTINUATION_API_TESTS}  tests: the internal/dispatch/api tests to run, by name, space-separated
 #   ${CONTINUATION_CMD_TESTS}  tests: the cmd/dispatch tests to run, likewise
 #   ${CONTINUATION_COPY_CALLER}  copy: the login of the caller the copy's instructions name; else empty
@@ -113,16 +115,15 @@ spec:
         runAsNonRoot: true
         fsGroup: 1000
       activeDeadlineSeconds: ${CONTINUATION_DEADLINE}   # equal to the Job's
-      # A TERM first waits for the running loadgen's own cleanup (at most 25 s), then the run's end
-      # restores the copy's settings and drops a disposable index under bounds of their own and
-      # copies the logs; a SIGKILL before then leaves the copy's ALTER SYSTEM settings changed.
+      # A TERM first waits for the running loadgen's own cleanup (at most 25 s), which puts the
+      # autovacuum of issues back, then the run's end drops a disposable index on the copy under a
+      # bound of its own and copies the logs; a SIGKILL before then can leave the copy with either.
       terminationGracePeriodSeconds: 120
       nodeSelector:
-        # The mode's (the render's table): build-nosandbox-c4d, on demand and without gVisor, C4D
-        # first, for cost and negative-control, whose data directory the render puts on a
+        # The mode's (the render's table): build-timing-c4d-highcpu-32, on demand, without gVisor and
+        # C4D alone, for cost and negative-control, whose data directory the render puts on a
         # build-scratch claim of its own; the on-demand class default for copy; each cannot resume
-        # and one
-        # rerun from scratch would cost the whole run. The Spot class spot for tests
+        # and one rerun from scratch would cost the whole run. The Spot class spot for tests
         # (references/sizing.md, "Which class").
         cloud.google.com/compute-class: ${CONTINUATION_CLASS}
       volumes:
@@ -159,6 +160,8 @@ spec:
               value: "${CONTINUATION_SQL_BEFORE}"
             - name: CONTINUATION_SQL_AFTER
               value: "${CONTINUATION_SQL_AFTER}"
+            - name: CONTINUATION_TITLE_WORD
+              value: "${CONTINUATION_TITLE_WORD}"
             - name: CONTINUATION_API_TESTS
               value: "${CONTINUATION_API_TESTS}"
             - name: CONTINUATION_CMD_TESTS
