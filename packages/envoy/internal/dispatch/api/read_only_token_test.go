@@ -208,6 +208,10 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 		if token.personal {
 			return readWalkNoSession
 		}
+	case callerNamedSession:
+		if !token.personal {
+			return readWalkRuleRefusal
+		}
 	}
 	probe := &v2Request{}
 	for _, rule := range route.Authorities {
