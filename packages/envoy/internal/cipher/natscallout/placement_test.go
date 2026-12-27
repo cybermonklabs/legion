@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -402,19 +403,20 @@ const kickSubject = "$SYS.REQ.SERVER.NSERVER.KICK"
 // holdCensusGrant is the hold census user's grant, written by hand apart from natsgrant.HoldCensus,
 // which Decide answers with, so the test holds that builder to it.
 var holdCensusGrant = natsgrant.Permissions{
-	Publish:   []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.*.KICK"},
+	Publish:   []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"},
 	Subscribe: []string{"_INBOX_envoy._hold_census.>"},
 }
 
 // The hold's census user is admitted only while the hold row reads held, with no step tag and at
 // each step alike, into the system account alone, with exactly the census's grant
-// (holdCensusGrant): CONNZ and ACCOUNTZ of every server, the KICK of a connection, and its own
+// (holdCensusGrant): CONNZ, ACCOUNTZ and JSZ of every server, the KICK of a connection, and its own
 // inbox, under the operator entry's one name. While the row reads released or prepare, or cannot be
 // read, the census user is refused operator_user_not_held, and no answer to the operator entry
 // holds the census's KICK (kick-outside-hold). On a server, the census user so admitted sits in
-// $SYS, asks CONNZ and is answered, may send a KICK, is refused an LDM, which its grant does not
-// name, and once the row reads released its connect gets an authorization violation that the auth
-// service counts as operator_user_not_held (live).
+// $SYS, asks CONNZ and is answered, asks JSZ with stream detail and is answered by every server, the
+// one this test runs, may send a KICK, is refused an LDM, which its grant does not name, and once
+// the row reads released its connect gets an authorization violation that the auth service counts
+// as operator_user_not_held (live).
 func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 	t.Parallel()
 	tagged := [][]string{nil, {firstHoldTag}, {containmentTag}, {natsgrant.PrivateProjectsServerTag}}
@@ -474,6 +476,13 @@ func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 		answer, err := census.Request(natsgrant.HoldCensusConnz, []byte(`{}`), 10*time.Second)
 		require.NoError(t, err, "the census user's CONNZ was not answered")
 		require.Contains(t, string(answer.Data), `"connections"`)
+		answer, err = census.Request(natsgrant.HoldCensusJsz, []byte(`{"streams": true}`), 10*time.Second)
+		require.NoError(t, err, "the census user's JSZ was not answered")
+		var jsz server.ServerAPIJszResponse
+		require.NoError(t, json.Unmarshal(answer.Data, &jsz))
+		require.Nil(t, jsz.Error, "%s", answer.Data)
+		require.Equal(t, census.ConnectedServerId(), jsz.Server.ID, "the server that answered the JSZ")
+		require.NotNil(t, jsz.Data, "%s", answer.Data)
 		kick := strings.Replace(natsgrant.HoldCensusKick, "*", census.ConnectedServerId(), 1)
 		_, err = census.Request(kick, []byte(`{"cid":4294967295}`), 10*time.Second)
 		require.NoError(t, err, "the census user's KICK was not answered")
@@ -537,15 +546,17 @@ func with(grant natsgrant.Permissions, publish, subscribe []string) natsgrant.Pe
 // The guard admits a grant that names a system subject only as the hold census's exact grant
 // (natsgrant.IsHoldCensus) placed in the system account, and places nothing else there. It
 // refuses the census's grant in any other account, the callout account included, whether that is
-// the configured account or a step's CLIENTS, and the census's grant with anything added: a $NRG
-// or a reply-inbox subscribe, any $SYS subscribe, or another system request. It refuses the PING
-// requests' wildcard form, the census's literals or its KICK in another kind's grant, and another
-// kind placed in $SYS.
+// the configured account or a step's CLIENTS, the census's grant without its JSZ, and the census's
+// grant with anything added: a $NRG or a reply-inbox subscribe, any $SYS subscribe, or another
+// system request. It refuses the PING requests' wildcard form, the census's literals or its KICK in
+// another kind's grant, and another kind placed in $SYS.
 func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 	t.Parallel()
 	census := natsgrant.HoldCensus()
 	pingWildcard := census
 	pingWildcard.Publish = []string{"$SYS.REQ.SERVER.PING.*", natsgrant.HoldCensusKick}
+	withoutJsz := census
+	withoutJsz.Publish = []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.*.KICK"}
 	for _, row := range []struct {
 		name string
 		// account is the decision's; "" places it in the configured callout account.
@@ -562,6 +573,7 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 		{"sys-subscribe", "$SYS", with(census, nil, []string{"$SYS.ACCOUNT.>"}), false},
 		{"ldm", "$SYS", with(census, []string{"$SYS.REQ.SERVER.*.LDM"}, nil), false},
 		{"ping-wildcard", "$SYS", pingWildcard, false},
+		{"without-jsz", "$SYS", withoutJsz, false},
 		{"ping-in-another-kind", "$SYS", with(natsgrant.JSRead(), []string{natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz}, nil), false},
 		{"kick-in-another-kind", "$SYS", with(natsgrant.Listener("example-hub"), []string{natsgrant.HoldCensusKick}, nil), false},
 		{"another-kind-in-sys", "$SYS", natsgrant.Daemon(), false},

@@ -223,26 +223,31 @@ func TestEveryHeldEntryIsAttributed(t *testing.T) {
 	require.False(t, attributed("$JS.API.STREAM.PURGE.*"), "an unlisted wildcard over the stream token reads as attributed")
 }
 
-// The hold's census grant is exactly the two PING requests and the KICK pattern, with its own
+// The hold's census grant is exactly the three PING requests and the KICK pattern, with its own
 // inbox under the reply root, and IsHoldCensus takes it.
 func TestHoldCensusIsItsExactGrant(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, "_INBOX_envoy._hold_census", natsgrant.HoldCensusInbox)
 	require.Equal(t, "$SYS.REQ.SERVER.PING.CONNZ", natsgrant.HoldCensusConnz)
 	require.Equal(t, "$SYS.REQ.SERVER.PING.ACCOUNTZ", natsgrant.HoldCensusAccountz)
+	require.Equal(t, "$SYS.REQ.SERVER.PING.JSZ", natsgrant.HoldCensusJsz)
 	require.Equal(t, "$SYS.REQ.SERVER.*.KICK", natsgrant.HoldCensusKick)
 	require.Equal(t, natsgrant.Permissions{
-		Publish:   []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.*.KICK"},
+		Publish:   []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"},
 		Subscribe: []string{"_INBOX_envoy._hold_census.>"},
 	}, natsgrant.HoldCensus())
 	require.True(t, natsgrant.IsHoldCensus(natsgrant.HoldCensus()))
 	require.True(t, natsserver.SubjectMatchesFilter(natsgrant.HoldCensusInbox+".x", natsgrant.ReplyRoot+".>"))
 }
 
-// A grant that is the census's with anything added, or with a deny, is not the census's grant.
+// A grant that is the census's with anything added, without its JSZ, or with a deny, is not the
+// census's grant.
 func TestIsHoldCensusRefusesAnAddedSubject(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(*natsgrant.Permissions){
+		"without-jsz": func(p *natsgrant.Permissions) {
+			p.Publish = []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.*.KICK"}
+		},
 		"nrg-subscribe":         func(p *natsgrant.Permissions) { p.Subscribe = append(p.Subscribe, "$NRG.>") },
 		"inbox-subscribe":       func(p *natsgrant.Permissions) { p.Subscribe = append(p.Subscribe, "_INBOX.>") },
 		"ldm-publish":           func(p *natsgrant.Permissions) { p.Publish = append(p.Publish, "$SYS.REQ.SERVER.*.LDM") },
