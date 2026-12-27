@@ -1,6 +1,5 @@
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:guard_inputs.bzl", "go_guard_inputs")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -464,7 +463,6 @@ go_test(
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
-        "//packages/envoy/testguardinputs",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testwait",
         "@com_github_google_uuid//:uuid",
@@ -483,7 +481,6 @@ go_test(
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//semaphore",
-        "@org_golang_x_tools//go/cfg",
     ],
 )
 
@@ -775,46 +772,6 @@ go_coverage_test_binary(
     memory = 8500,
 )
 
-go_guard_inputs(
-    name = "api_write_guard_inputs",
-    testonly = True,
-    srcs = [
-        ":commands_go_srcs",
-        "//:go_work",
-        "//packages/envoy:go_tree",
-        "//packages/envoy:tree",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "api_write_guards_test",
-    size = "small",
-    timeout = "short",
-    of = "api_norace_test",
-    args = [
-        "-test.run",
-        anchored([
-            "TestNoCallLeavesPostgresInsideAWriteTransaction",
-            "TestTheExternalCallCheckSeesWhatItGuards",
-        ]),
-    ],
-    data = [
-        ":api_write_guard_inputs",
-        ":commands_go_srcs",
-        "//:go_work",
-        "//packages/envoy:go_tree",
-        "//packages/envoy:tree",
-    ],
-    deadline = 60,
-    env = _API_ENV | {
-        "DISPATCH_GUARD_INPUTS": "$(rlocationpath :api_write_guard_inputs)",
-    },
-    services = [],
-    shared = True,
-    tags = ["resources:memory:1750"],
-)
-
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -865,12 +822,6 @@ filegroup(
     name = "search_origin_baselines",
     srcs = glob(["testdata/search_task_origins/**"]),
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
-)
-
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = ["//packages/envoy/cmd/dispatch"],
 )
 
 # keep

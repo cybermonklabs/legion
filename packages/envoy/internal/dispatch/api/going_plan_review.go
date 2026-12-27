@@ -65,7 +65,7 @@ func (s *server) goingReplayReader(w http.ResponseWriter, r *http.Request) (stri
 		return "", nil, false
 	}
 	if signIn.kind == goingGrantSignIn {
-		if err := s.goingSignInStands(ctx, pool, signIn, true, s.goingMembershipRecorded); err != nil {
+		if err := s.goingSignInStands(ctx, pool, signIn, true, currentGoingMembership); err != nil {
 			var ended goingGrantEnded
 			if errors.As(err, &ended) {
 				writeError(w, r, apicode.OAuthScopeRequired, "sign in yourself to review or undo a command run")
@@ -269,7 +269,7 @@ func (s *server) keepGoingReviewOn(ctx context.Context, id string, person model.
 
 func (s *server) confirmGoingSignInOn(ctx context.Context, q queryer, grant goingGrant) error {
 	if grant.kind == goingGrantSignIn {
-		if err := s.goingSignInStands(ctx, q, grant, true, s.goingMembershipRecorded); err != nil {
+		if err := s.goingSignInStands(ctx, q, grant, true, currentGoingMembership); err != nil {
 			return errorf(apicode.GoingPlanChanged, "your sign-in ended")
 		}
 	}

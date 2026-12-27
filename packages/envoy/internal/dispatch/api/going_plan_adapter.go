@@ -62,7 +62,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		plan *goingplan.Plan
 	)
 	err := goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
-		caller, refused := a.authorizeCallOn(ctx, goingGrantCheck{q: tx, held: true}, a.s.goingMembershipRecorded, request)
+		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
 			return 0, refused
 		}
@@ -87,7 +87,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		}
 		return 0, nil
 	}, func(tx pgx.Tx) error {
-		caller, refused := a.authorizeCallOn(ctx, goingGrantCheck{q: tx, held: true}, a.s.goingMembershipRecorded, request)
+		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
 			return refused
 		}

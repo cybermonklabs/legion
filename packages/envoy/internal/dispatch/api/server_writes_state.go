@@ -13,7 +13,6 @@ import (
 type serverWriteState struct {
 	afterIssueLoad                                         func(ctx context.Context, key string)
 	afterControllerAdmitted                                func(ctx context.Context)
-	beforeGoingMembershipRecheck                           func(ctx context.Context, login string)
 	unguardedReplacements                                  *metrics.Counter
 	documentRepairs                                        *metrics.Counter
 	unguardedFileReplacements                              *metrics.Counter

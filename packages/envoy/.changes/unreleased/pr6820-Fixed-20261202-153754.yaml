@@ -11,8 +11,9 @@ body: |-
   its before-commit steps, so those writes cannot mark the caller's request key.
   A write that appends events takes the locks of the issues, documents and projects of those
   events before it writes or locks a row, so it holds no transaction id while it waits for
-  another writer. It takes no lock of an issue that it creates. This covers the Inbox marks, the architecture and spec sources, the
-  architecture importer, deploy records, merge groups, stack lending and the pull request intake.
+  another writer. It takes no lock of an issue that it creates. This covers the Inbox marks, the
+  architecture and spec sources, the architecture importer, deploy records, merge groups, stack
+  lending and the pull request intake.
   Each database session that Dispatch opens now holds one shared advisory lock, `request-key-holder`,
   and has the setting `dispatch.request_key_holder` on, so an operator can tell the sessions of an
   older build in `pg_locks`. The new command `envoy-dispatch carries <version>...` says whether an
@@ -20,42 +21,17 @@ body: |-
   Migration `20261226053908_owner_lock_gate_contract` drops the two functions and the table that
   the retired owner-lock gate kept for earlier builds. It waits up to five minutes for the
   transactions that are open when it starts, and refuses without a change if one remains.
-  Dispatch's write-guard tests use declared, cacheable package metadata and compiler exports
-  instead of compiling dependencies during each test run. The tests retain their whole-program
-  source analysis and planted controls.
-  Captured PostgreSQL exchanges retain statement-to-connection attribution when compared with a
-  fresh recorder, without changing the observed exchanges. Migration lock-wait tests use the
-  store's recorded backend identity instead of bypassing the transaction's statement record.
-  Command apply and reversal retain per-run exclusion without holding a write transaction across
-  external preparation. Their canonical writes stay on the lock-owning session, so losing it
-  prevents commit rather than allowing the request to continue through another connection.
-  Short-card holds use the store's class-aware driver while retaining background holds' token
-  fences and renewal deadlines. Returning from a scoped session lock joins a running retirement
-  watcher before finalizing its connection.
+  These no longer hold a transaction open while Dispatch asks another service: a command's plan,
+  its approval and its apply ask who holds a claim first, the merge window reads the CI records
+  first, a push goes to the browser's push service between two transactions, a build's
+  announcement is published before its rows are marked, and a write's answer names its recipients
+  after its handler has returned. A sign-out no longer waits for a push that is being sent.
+  The apply and the reversal of a command's plan exclude each other for the whole run, and their
+  writes stay on the session that holds the lock, so a lost session ends the write.
+  A membership that turns an hour old during a transaction no longer counts as confirmed in it.
+  A pull request's kept row no longer takes the issue of a second spelling of its repository
+  without an event. An answer that Dispatch kept for a key keeps the client's `Vary` names.
   A `SELECT ... INTO`, which creates a table, counts as a write.
-  Session-lock cleanup accepts typed registry unlocks instead of arbitrary SQL strings.
-  The keyed-write analyzer separately checks every registry unlock statement and rejects
-  writing, unreadable or missing unlock definitions without exempting their callers.
-  Registry lock-order recording gives every take its ordinary registry row and includes
-  spec-terms restoration and decision-step paths. Readiness wait proofs retain the registry tracer.
-  Registry release provenance applies only to a direct send of the registry row's unlock field.
-  The advisory-lock analyzer permits bare function-name case labels only in the SQL classifier;
-  executable SQL text and the same names elsewhere remain checked.
-  Keyed-create proofs declare their expected event sequence independently and require delivery to
-  subscribed consumers, including relay receipts, while excluding setup events from each scenario.
-  The settler's CI reader lists stored keys without creating temporary consumers, reads matching
-  values from the leader and folds them in revision order. Its scan retains the watch-pattern
-  preflight and reader-clock bound; leader reads recognize the pinned watcher's expiry markers.
-  Merge-window evaluator passes require an explicit reserved lease pool instead of falling back
-  to the request pool. Label-removal, pruning and publication-read statements use complete
-  compile-time SQL.
-  The delivery-audit runner refuses text transaction controls, transaction-mode changes and
-  unreadable SQL before each send, preserving CSV from earlier statements.
-  Independent raw-handle guards classify transfers, direct sends and unrecognized uses separately.
-  Handler-reached opaque raw-handle transfers and raw transaction begins cannot be excused by
-  retry reasons. Ordinary write guards retain their own refusal checks independently of the audit.
-  Guard sender classification distinguishes SQL senders from result readers; reserved-lease
-  provenance checks the pool's construction, and raw assertions retain their known origins.
 time: 2026-12-02T15:37:54Z
 custom:
     Issue: pr6820

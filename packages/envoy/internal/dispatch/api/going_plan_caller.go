@@ -129,7 +129,7 @@ func (a *AgentListener) callApprovedRowOn(ctx context.Context, request agentwire
 		}
 	}
 	pool := a.s.deps.Store.Pool
-	caller, refused := a.authorizeCallOn(ctx, goingGrantCheck{q: pool}, a.s.goingMembershipRecorded, request)
+	caller, refused := a.authorizeCallOn(ctx, pool, request, false)
 	if refused != nil {
 		return none, refused
 	}
@@ -258,7 +258,7 @@ func (a *AgentListener) callApprovedRowOn(ctx context.Context, request agentwire
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
-		current, refused := a.authorizeCallOn(ctx, goingGrantCheck{q: tx, held: true}, a.s.goingMembershipRecorded, request)
+		current, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
 			return refused
 		}
@@ -346,7 +346,7 @@ func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallR
 	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
 		return err
 	}
-	if _, refusal := a.authorizeCallOn(ctx, goingGrantCheck{q: tx, held: true}, a.s.goingMembershipRecorded, req); refusal != nil {
+	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
 		return refusal
 	}
 	lease, err := goingrun.ReadLease(ctx, tx, req.Run, req.LeaseToken)
@@ -371,7 +371,7 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
 		return goingWorkerError(agentwire.CallCall, req.Run, err)
 	}
-	if _, refusal := a.authorizeCallOn(ctx, goingGrantCheck{q: tx, held: true}, a.s.goingMembershipRecorded, req); refusal != nil {
+	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
 		return refusal
 	}
 	plan.State = "waiting"
@@ -384,7 +384,7 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 		err = goingrun.PlanFrame(ctx, tx, req.Run, plan.Number, plan.State)
 	}
 	if err == nil {
-		if _, refusal := a.authorizeCallOn(ctx, goingGrantCheck{q: tx, held: true}, a.s.goingMembershipRecorded, req); refusal != nil {
+		if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
 			return refusal
 		}
 		err = goingrun.ResumePlan(ctx, tx, req.Run, "waiting")
@@ -422,7 +422,7 @@ func (s *server) renewGoingApproval(ctx context.Context, run string, plan int, l
 	if err != nil || approval.kind != goingGrantSignIn {
 		return err
 	}
-	return s.goingSignInStands(ctx, pool, approval, true, s.goingMembershipConfirmed)
+	return s.goingSignInStands(ctx, pool, approval, true, refreshGoingMembership)
 }
 
 func readGoingApproval(ctx context.Context, q queryer, run string, plan int, login string, pendingRow *int) (goingGrant, error) {

@@ -182,11 +182,13 @@ func (readBack askReadBack) read(ctx context.Context, q queryer, id string) erro
 	return readBack(ctx, q, id)
 }
 
-func (readBack askReadBack) forCommit(id string) func(context.Context, pgx.Tx) error {
+func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id string) error {
 	if readBack == nil {
-		return nil
+		return ledger.Commit(ctx)
 	}
-	return func(ctx context.Context, tx pgx.Tx) error { return readBack(ctx, tx, id) }
+	return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return readBack(ctx, tx, id)
+	})
 }
 
 func (s *server) openAsk(
@@ -413,7 +415,7 @@ func (s *server) openAsk(
 	}
 	ask.WaitingOnPerson = waitingOnPerson
 	appended = append(appended, event)
-	if err := ledger.CommitReading(r.Context(), readBack.forCommit(ask.ID)); err != nil {
+	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
@@ -575,7 +577,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if err := ledger.CommitReading(r.Context(), readBack.forCommit(ask.ID)); err != nil {
+	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}

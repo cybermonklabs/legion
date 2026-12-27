@@ -58,6 +58,12 @@ func (l *lastContext) note(ctx context.Context) context.Context {
 	return ctx
 }
 
+func (l *lastContext) read() context.Context {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.ctx
+}
+
 func (l *lastContext) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
 	return l.note(ctx)
 }
@@ -378,7 +384,7 @@ func TestALaterTransactionOnACreatesContextLocksItsIssue(t *testing.T) {
 	if places[len(places)-1] == len(rig.sent.Statements())-1 {
 		t.Fatal("the create's handler sent nothing after its commit, so this holds no context that it goes on with")
 	}
-	later := context.WithoutCancel(rig.last.ctx)
+	later := context.WithoutCancel(rig.last.read())
 	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: key + "'s owner lock"}, store.IssueOwner(key))
 	tx, err := rig.database.Pool.Begin(later)
 	if err != nil {

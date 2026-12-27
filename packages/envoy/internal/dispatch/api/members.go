@@ -63,11 +63,6 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.RestrictedMemberUnavailable, "making a person a restricted member is not yet available in this release")
 		return
 	}
-	viewer, err := s.callerViewer(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	ctx := r.Context()
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -79,7 +74,7 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 	var owns *access.MemberOwns
 	switch {
 	case errors.As(err, &owns):
-		writeMemberOwns(w, r, viewer, owns)
+		s.writeMemberOwns(w, r, owns)
 		return
 	case errors.Is(err, access.ErrPrincipalInput), errors.Is(err, access.ErrMemberKindInput):
 		writeError(w, r, apicode.MemberInput, err.Error())
@@ -98,7 +93,12 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, member)
 }
 
-func writeMemberOwns(w http.ResponseWriter, r *http.Request, viewer model.Viewer, owns *access.MemberOwns) {
+func (s *server) writeMemberOwns(w http.ResponseWriter, r *http.Request, owns *access.MemberOwns) {
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	writeError(w, r, apicode.MemberOwns, owns.Message(func(project string) bool {
 		return viewerReads(viewer, project)
 	}))
