@@ -17,13 +17,20 @@ func TestADeclarationsUnseenOperationsAreItsOwnCalls(t *testing.T) {
 import (
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	run "os/exec"
 
 	"golang.org/x/sys/unix"
 )
 
-func Clean() string { return fmt.Sprint(net.JoinHostPort("h", "1")) }
+func Clean() string { return fmt.Sprint("h", "1") }
+
+func Names() string { return fmt.Sprint(net.JoinHostPort("h", "1")) }
+
+func Holds() *http.Client { return http.DefaultClient }
+
+func Through() (net.Conn, error) { return (&net.Dialer{}).Dial("tcp", "h:1") }
 
 func Reads() ([]byte, error) { return os.ReadFile("a") }
 
@@ -47,7 +54,12 @@ var Unseen = func() []string { return os.Environ() }
 		t.Fatal(err)
 	}
 	want := map[string][]string{
-		"Clean":       nil,
+		"Clean": nil,
+		// A declaration that names a network package at all is read as dialling, because the
+		// call can be on a value it holds and no reading of one declaration resolves that.
+		"Names":       {UnseenDial},
+		"Holds":       {UnseenDial},
+		"Through":     {UnseenDial},
 		"Reads":       nil,
 		"Environment": {UnseenOS},
 		"Starts":      {UnseenProgram},
