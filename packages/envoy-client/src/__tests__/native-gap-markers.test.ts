@@ -767,7 +767,25 @@ const SUCCEEDED = (["a copy follows", "no copy follows", "the host waits"] as co
 
     for (const { run, user, ended } of SUCCEEDED) {
       test(`a successor is told of each unread gap marker of the session it follows, of every kind, and its progress passes a marker only after the host's answer, while its own mail goes on (${run})`, async () => {
-        const { host, clock } = await begin(user, hostDirectory());
+        const gate = connectionGate();
+        let waiting = run === "the host waits";
+        const { host, clock } = await begin(user, hostDirectory(), {
+          gate,
+          handed: (stand) => ({
+            ...stand,
+            async reportGap(gap) {
+              if (
+                gap.mailbox === "session" &&
+                gap.subject === sessionMailboxSubject(ended.sid, ended.ctx)
+              ) {
+                if (waiting) stand.answerReports(["wait"]);
+              } else if (gap.kind === "context_unknown") {
+                gate.hold("tail");
+              }
+              return stand.reportGap(gap);
+            },
+          }),
+        });
         await activated(user, clock);
         const stored = await storeEachKind(ended, user.ctx);
         const copy =
@@ -779,7 +797,6 @@ const SUCCEEDED = (["a copy follows", "no copy follows", "the host waits"] as co
           State: "gone",
         };
         await service.chains.set(user.sid, [row]);
-        if (run === "the host waits") host.answerReports(["wait"]);
         const beat = () => {
           const due = clock.pending().find((timer) => timer.ms === periods.heartbeatMs);
           if (due === undefined) throw new Error("no heartbeat is armed");
@@ -793,28 +810,64 @@ const SUCCEEDED = (["a copy follows", "no copy follows", "the host waits"] as co
         };
         const before = await place();
         beat();
+        let waited = 0;
         if (run === "the host waits") {
-          const retry = await until("the host's retry armed", () =>
+          await until("the host's retry armed", () =>
             clock.pending().find((timer) => timer.ms === periods.hostRetryMs)
           );
           await requestsAnswered(clock, periods);
+          const tails = service.requestsOf("tail", user).length;
+          beat();
+          await until(
+            "the heartbeat while the host waits answered",
+            () => service.requestsOf("tail", user)[tails]?.answer !== undefined
+          );
+          await requestsAnswered(clock, periods);
+          const progress = [
+            ...service
+              .requestsOf("tail", user)
+              .flatMap(
+                ({ body }) =>
+                  decodeCatchup("CatchupTailRequest", JSON.stringify(body)).progress ?? []
+              ),
+            ...service
+              .requestsOf("inherited", user)
+              .flatMap(
+                ({ body }) =>
+                  decodeCatchup("CatchupInheritedRequest", JSON.stringify(body)).progress
+              ),
+          ];
+          for (const reported of progress) {
+            if (reported.session === ended.sid) {
+              expect(reported.last_seq).toBeLessThan(BigInt(stored[0] ?? 0));
+            }
+          }
           const kept = await predecessorProgressOf(harness, user, ended.sid);
           expect(kept?.progress.progress ?? 0).toBeLessThan(stored[0] ?? 0);
+          waited = host.reports().length;
+          waiting = false;
+          const retry = clock.pending().find((timer) => timer.ms === periods.hostRetryMs);
+          if (retry === undefined) throw new Error("no host retry is armed");
           clock.advance(retry.dueAt - clock.now());
         }
         const reports = await kindReports(user.sid, ended, user.ctx, stored);
-        const waited = run === "the host waits" ? [reports[0]] : [];
-        await until("each marker told", () => host.reports().length === waited.length + 4);
-        expect(host.reports()).toEqual([...waited, ...reports]);
+        await until("each marker told", () => host.reports().length === waited + 4);
+        expect(host.reports()).toEqual([
+          ...Array.from({ length: waited }, () => reports[0]),
+          ...reports,
+        ]);
+        await requestsAnswered(clock, periods, 1);
+        const tails = service.requestsOf("tail", user).length;
+        expect(await place()).toEqual(before);
+        const own = await store(user, "the successor's own mail", 9);
+        expect(gate.held("tail")).toEqual([]);
+        await until("the successor's own mail", () => shown(host, user.sid).includes(own.digest));
+        expect(service.requestsOf("tail", user)).toHaveLength(tails);
         await until("the copy behind them", () =>
           copy === undefined ? true : shown(host, user.sid).includes(copy.digest)
         );
         await requestsAnswered(clock, periods);
-        const tails = service.requestsOf("tail", user).length;
-        expect(await place()).toEqual(before);
-        const own = await store(user, "the successor's own mail", 9);
-        await until("the successor's own mail", () => shown(host, user.sid).includes(own.digest));
-        expect(service.requestsOf("tail", user)).toHaveLength(tails);
+        gate.release("tail");
         beat();
         await until("the progress past them", async () => {
           const kept = await predecessorProgressOf(harness, user, ended.sid);

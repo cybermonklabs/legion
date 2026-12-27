@@ -308,8 +308,8 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
     expect([kept, restoredA1.seq]).toEqual([1, 2]);
     const sid = context.user.sid;
     const b2 = await storeCopy(cluster, harness, sibling.user, direct(sid, BRAVO, "B2"));
-    await storeMarker(context, true);
-    return { identity, b2 };
+    const marker = await storeMarker(context, true);
+    return { identity, b2, marker };
   }
 
   /** `started`'s host gets `b2` from its `from`th event on, besides A1 again, which it answers
@@ -505,6 +505,7 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
     expect(replaced[0]).toMatchObject({ mailbox_seq: 0, read_seq: 0, accounted_seq: 0 });
     expect(replaced[0]?.accounted_at).toBeUndefined();
     await takenLive(context, before.started, direct(sid, ALPHA, "A5"));
+    expect(activatedBefore(run.watch.writes, run.identity, again.marker)).toEqual([]);
   }
 
   test("(1) O's registration marker, which the restore kept below restored_through, activates nothing, and fan-out's rebuild stores it again above restored_through and then a rebuild_complete: O reads its merged view, a sibling's rebuilt copy included, handles no live copy before the stored-again marker and activates there; the new identity voids its watermark", async () => {
@@ -1152,10 +1153,21 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
   test("(r2) first run: ENVOY_MAILBOXES was restored under a new identity while the session was stopped, keeping its marker below restored_through, and the rebuild stores an owed sibling copy and then its marker again above it: after the restart the host gets the sibling copy and the context activates at the marker stored again", async () => {
     const { started, a1, first } = await activatedPast(R2);
     await started.session.close();
-    const { b2 } = await restoredWhileStopped(R2, W2, a1);
+    const { identity, b2, marker } = await restoredWhileStopped(R2, W2, a1);
     const from = started.host.events().length;
-    const again = await startAgain(R2, started);
-    await siblingThenLive(R2, again, from, first, b2);
+    const reads = catchup.requestsOf("catchup", R2.user).length;
+    const watch = await watchPosition(harness, R2.user);
+    try {
+      const again = await startAgain(R2, started);
+      await siblingThenLive(R2, again, from, first, b2);
+      expect(catchup.requestsOf("catchup", R2.user)[reads]?.request).toMatchObject({
+        mailbox_stream_id: identity,
+        read_seq: 0,
+      });
+      expect(activatedBefore(watch.writes, identity, marker)).toEqual([]);
+    } finally {
+      watch.stop();
+    }
   });
 
   // The gate holds every catch-up read of the second session on its own connection, so no read
@@ -1197,6 +1209,8 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
         p.registration_stream === pair.registration_stream &&
         p.read_seq >= first.seq
     );
+    const beforeRestart = await readPosition(harness, R3.user);
+    expect(beforeRestart?.position.activated).toBeUndefined();
     await started.session.close();
     const b2 = await storeCopy(cluster, harness, W3R.user, direct(sid, BRAVO, "B2"));
     await storeMarker(R3);
