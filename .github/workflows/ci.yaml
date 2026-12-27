@@ -372,7 +372,43 @@ jobs:
           printf 'GOROOT=%s\n' "$(go env GOROOT)" >> "$GITHUB_ENV"
 
       - name: Locate Bazel test reports
-        run: '"${BAZEL:-bazel}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"'
+        run: |
+          set -euo pipefail
+          info=$("${BAZEL:-bazel}" info --config=ci bazel-testlogs local_resources)
+          testlogs=
+          detected_ram=
+          while IFS= read -r line; do
+            case "$line" in
+              'bazel-testlogs: '*) testlogs=${line#*: } ;;
+              'local_resources: RAM='*) detected_ram=${line#*=}; detected_ram=${detected_ram%%MB,*} ;;
+            esac
+          done <<< "$info"
+          printf '%s\n' "${testlogs:?Bazel did not report the testlogs path}" > "$RUNNER_TEMP/testlogs-path"
+
+          # Bazel info truncates fractional MiB, but the HOST_RAM converter rounds up.
+          host_ram=UNKNOWN
+          if pages=$(getconf _PHYS_PAGES) && page_size=$(getconf PAGE_SIZE) &&
+            [[ $pages =~ ^[1-9][0-9]*$ && $page_size =~ ^[1-9][0-9]*$ ]]; then
+            host_bytes=$((pages * page_size))
+            # The JVM can report the cgroup's limit instead of the machine's memory.
+            if read -r cgroup < /proc/self/cgroup && [[ $cgroup == '0::/' ]] &&
+              read -r limit < /sys/fs/cgroup/memory.max && [[ $limit =~ ^[1-9][0-9]*$ ]] &&
+              (( limit < host_bytes )); then
+              host_bytes=$limit
+            fi
+            if [[ $detected_ram == "$((host_bytes / 1048576))" ]]; then
+              host_ram=$(((host_bytes + 1048575) / 1048576))
+            fi
+          fi
+          memory_setting=$(awk '$1 == "build:ci" && $2 ~ /^--local_resources=memory=/ {print $2}' .bazelrc)
+          budget=UNKNOWN
+          if [[ $memory_setting == '--local_resources=memory=HOST_RAM*0.5' && $host_ram != UNKNOWN ]]; then
+            budget="$((host_ram / 2)).$((host_ram % 2 * 5))"
+          elif [[ $memory_setting =~ ^--local_resources=memory=([0-9]+)$ ]]; then
+            budget=${BASH_REMATCH[1]}
+          fi
+          printf 'Bazel HOST_RAM=%s MiB (info RAM=%s MiB); local memory budget=%s MiB\n' \
+            "$host_ram" "${detected_ram:-UNKNOWN}" "$budget"
 
       - name: Start isolated test Docker
         id: test-docker
