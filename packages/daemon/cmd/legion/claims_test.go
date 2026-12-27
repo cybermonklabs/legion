@@ -1254,7 +1254,7 @@ func TestClaimLineNamesTheCallAClaimIsIn(t *testing.T) {
 
 	var out bytes.Buffer
 	writeClaimLine(&out, controller)
-	want := "legion-legion-controller controller  working - 2 0 - - \"bash toolu_ctl_4 since 2026-11-07T04:15:09Z\" -\n"
+	want := "legion-legion-controller controller  working - 2 0 - - \"bash toolu_ctl_4 since 2026-11-07T04:15:09Z\"\n"
 	if out.String() != want {
 		t.Fatalf("claim line = %q, want %q", out.String(), want)
 	}

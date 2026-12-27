@@ -1088,7 +1088,7 @@ func TestLegionGhLetsOnlyTheRateLimitReadBypassTheGuard(t *testing.T) {
 		wantReads int
 	}{
 		{"the GET", []string{"api", "rate_limit"}, 0, 0},
-		{"a POST whose field names a private host", []string{"api", "rate_limit", "--method", "POST", "-f", "note=" + leakguardtest.RulesHost}, 2, 0},
+		{"a POST whose field names a private host", []string{"api", "rate_limit", "--method", "POST", "-f", "note=" + leakguardtest.RulesHost}, 2, 1},
 		{"another endpoint's GET while the visibility read fails", []string{"api", "repos/acme/widgets/pulls"}, 2, 1},
 		{"another endpoint's write while the visibility read fails", []string{"api", "repos/acme/widgets/issues", "--method", "POST"}, 2, 1},
 	} {

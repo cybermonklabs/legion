@@ -463,10 +463,6 @@ func TestGhStandardInputIsReadAsTheCommandUsesIt(t *testing.T) {
 			reports(t, refusal(t, ghFieldCall(t, GhRequest{Args: tc.args, Stdin: strings.NewReader(plain)})).Lines, stdin+": "+leakguardtest.PairClass)
 		})
 	}
-	t.Run("the same document of no known use is read decoded", func(t *testing.T) {
-		err := ghFieldCall(t, GhRequest{Args: []string{"pr", "create", "-F", "-"}, Stdin: strings.NewReader(escaped), Sent: &GhSent{}})
-		reports(t, refusal(t, err).Lines, stdin+", JSON .body: "+leakguardtest.PairClass)
-	})
 }
 
 func TestGhLeafOptionTablesAreTheirHelps(t *testing.T) {

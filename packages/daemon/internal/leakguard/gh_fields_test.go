@@ -130,14 +130,12 @@ func TestGhJSONReadsOneFieldAtATime(t *testing.T) {
 		})
 		reports(t, refusal(t, err).Lines, "the gh call's standard input: "+leakguardtest.PairClass)
 	})
-	t.Run("standard input nothing names is read raw", func(t *testing.T) {
-		err := ghFieldCall(t, GhRequest{Args: []string{"api", endpoint, "--input", "-"}, Stdin: strings.NewReader(apart), Sent: &GhSent{}})
-		reports(t, refusal(t, err).Lines, "the gh call's standard input: "+leakguardtest.PairClass)
-	})
-	t.Run("standard input nothing names is read decoded", func(t *testing.T) {
-		escaped := `{"body":"the ` + strings.Replace(leakguardtest.PairName, "l", `\u006c`, 1) + ` and the ` + leakguardtest.PairWord + `"}`
-		err := ghFieldCall(t, GhRequest{Args: []string{"api", endpoint, "--input", "-"}, Stdin: strings.NewReader(escaped), Sent: &GhSent{}})
-		reports(t, refusal(t, err).Lines, "the gh call's standard input, JSON .body: "+leakguardtest.PairClass)
+	t.Run("standard input nothing names is not read", func(t *testing.T) {
+		stdin := strings.NewReader(apart)
+		cleared(t, ghFieldCall(t, GhRequest{Args: []string{"api", endpoint, "--input", "-"}, Stdin: stdin, Sent: &GhSent{}}))
+		if left := stdin.Len(); left != len(apart) {
+			t.Errorf("the guard read %d bytes of the standard input its caller's parse names no use of, want none", len(apart)-left)
+		}
 	})
 }
 
