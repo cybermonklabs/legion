@@ -84,7 +84,7 @@ func TestProbeTwoReadableHolders(t *testing.T) {
 	s.indexedDocument("ACME-900", "beside-md", s.at(1), "A note beside.\n")
 	var holders []probeHolder
 	number := 0
-	for _, order := range []string{"moved, reused", "moved, indexed again, reused", "moved, reused, indexed again"} {
+	for _, order := range []string{"moved, reused", "moved, indexed again, reused", "moved, reused, indexed again", "moved, indexed again, reused, indexed again"} {
 		for _, movedFirst := range []bool{false, true} {
 			number++
 			from, to := fmt.Sprintf("ACME-%d", 900+2*number), fmt.Sprintf("ACME-%d", 901+2*number)
@@ -97,17 +97,33 @@ func TestProbeTwoReadableHolders(t *testing.T) {
 			}
 			s.indexedDocumentWithID(moved, from, "two-md", 1, "A note that moved.\n")
 			s.moveDocument(moved, to)
-			if order == "moved, indexed again, reused" {
+			if order == "moved, indexed again, reused" || order == "moved, indexed again, reused, indexed again" {
 				s.indexedBlockLinks(moved, 2, s.at(2), "A note that moved, indexed again.\n")
 			}
 			s.indexedDocumentWithID(reused, from, "two-md", 3, "A note at the reused address.\n")
 			if order == "moved, reused, indexed again" {
 				s.indexedBlockLinks(moved, 2, s.at(4), "A note that moved, indexed again.\n")
 			}
+			if order == "moved, indexed again, reused, indexed again" {
+				s.indexedBlockLinks(moved, 3, s.at(4), "A note that moved, indexed a third time.\n")
+			}
 			holders = append(holders, probeHolder{"[" + order + "; " + ids + "; from " + from + " to " + to + "]", from + "/two-md#b1"})
 		}
 	}
 	lists := s.probeHolders(holders, "ACME-900/beside-md#b1", 500)
 	s.commit()
+	rows, err := database.Pool.Query(context.Background(), `
+		select d.node_id, a.ref_key, d.ctid::text, d.xmin::text, d.created_at, d.changed_at, d.changed_version, coalesce(d.node_address, '')
+		from document_blocks d join artifacts a on a.id = d.artifact_id where d.node_id like '%/two-md#b1' order by d.node_id, a.ref_key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		values, err := rows.Values()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("ROW %v", values)
+	}
 	logProbes(t, database, lists)
 }
