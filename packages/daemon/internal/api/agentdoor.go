@@ -27,6 +27,7 @@ type agentAction struct {
 	did                  string
 	refusesATurn         bool
 	controllerPassesHold bool
+	runnerExitClearance  bool
 	checksStepStanding   bool
 	startsTheAgent       bool
 	cutsTheTurn          string
@@ -42,6 +43,7 @@ type claimTarget struct {
 	role    claim.Role
 	by      supervise.SuspendSource
 	request *http.Request
+	runnerClearanceOnly bool
 }
 
 func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentAction) (claimTarget, bool) {
@@ -112,6 +114,7 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		s.writeFailure(w, r, http.StatusNotFound, "NO_CLAIM", "no claim "+string(token))
 		return claimTarget{}, false
 	}
+	var runnerClearanceOnly bool
 	if req.Claim != "" || !op.controllerPassesHold {
 		view := m.View()
 		if claimOnly && (view.Project != s.project || view.Issue != req.Issue || view.Role != role) {
@@ -126,13 +129,16 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		}
 		if !op.controllerPassesHold {
 			if err := view.HeldAgainst(by); err != nil {
-				s.refuseHold(w, r, token, op, by, err, nothingChanged)
-				release()
-				return claimTarget{}, false
+				if !op.runnerExitClearance || view.State != supervise.StateSuspended || view.SuspendedBy != supervise.SuspendedByOperator {
+					s.refuseHold(w, r, token, op, by, err, nothingChanged)
+					release()
+					return claimTarget{}, false
+				}
+				runnerClearanceOnly = true
 			}
 		}
 	}
-	return claimTarget{machine: m, release: release, token: token, issue: req.Issue, role: role, by: by, request: request}, true
+	return claimTarget{machine: m, release: release, token: token, issue: req.Issue, role: role, by: by, request: request, runnerClearanceOnly: runnerClearanceOnly}, true
 }
 
 func (s *server) validateLegacyAgentRequest(w http.ResponseWriter, r *http.Request, op agentAction, req ClaimRequest, role claim.Role) bool {

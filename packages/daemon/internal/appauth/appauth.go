@@ -589,6 +589,26 @@ func (m *Manager) InstalledOwners(ctx context.Context, role AppRole) ([]string, 
 	}
 }
 
+// readBundleOwners lists the owners available to a read bundle. A token_command lists them
+// through its read profile, not the ordinary bundle's owner-wide write profile.
+func (m *Manager) readBundleOwners(ctx context.Context, role AppRole) ([]string, error) {
+	role = m.entryRole(role)
+	app, err := m.app(role)
+	if err != nil {
+		return nil, err
+	}
+	if app.TokenCommand == "" {
+		return m.InstalledOwners(ctx, role)
+	}
+	bounded, cancel := context.WithTimeout(ctx, installationReadLimit)
+	defer cancel()
+	released, err := m.runTokenCommand(bounded, app, mintRequest{role: role, read: true})
+	if err != nil {
+		return nil, err
+	}
+	return slices.Sorted(maps.Keys(released)), nil
+}
+
 func (m *Manager) BootInstalledOwners(ctx context.Context, role AppRole) ([]string, error) {
 	role = m.entryRole(role)
 	client := m.appOperations[role]

@@ -459,7 +459,7 @@ func (r *rig) conversation(session string, token claim.Token, minute int) string
 	}
 	started := testNow.Add(time.Duration(minute) * time.Minute)
 	if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{
-		Session: session, Project: project, Issue: "LEGION-9", Role: claim.RoleTester, Token: token,
+		Session: session, Project: r.cfg.Project, Issue: "LEGION-9", Role: claim.RoleTester, Token: token,
 		Harness: runtime.BackendOmp, Location: path, StartedAt: started, RecordedAt: started,
 	}); err != nil {
 		r.t.Fatal(err)

@@ -25,6 +25,7 @@ import (
 type credentials struct {
 	dispatch http.RoundTripper
 	listener listenerCredential
+	answers  *answerDelegations
 }
 
 type brokerRenewalHooks struct {
@@ -46,6 +47,9 @@ func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, relea
 		return credentials{}, err
 	}
 	settled := credentials{dispatch: dispatchTransport, listener: listener}
+	if cfg.Answers != nil && cfg.DispatchTokenBroker {
+		settled.answers = newAnswerDelegations(brokerClient, getenv(cipherclient.BrokerURLVar), cfg.DispatchURL, cfg.EnvoyURL, log)
+	}
 	if brokerClient != nil {
 		var renewal brokerRenewalHooks
 		if len(hooks) > 0 {

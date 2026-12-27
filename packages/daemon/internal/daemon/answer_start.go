@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/answerrunner"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -37,11 +38,11 @@ const (
 )
 
 // answerLaunchOptions lets tests shorten the runner wait and provide an executable relay. Zero
-// values use the full boot wait and this legion executable.
+// values use the full boot wait and the installed legion executable.
 type answerLaunchOptions struct {
 	// runnerWait bounds waitForAnswerRunner. It is answerRunnerWait in production.
 	runnerWait time.Duration
-	// legion is the executable that implements answer-relay, normally os.Executable.
+	// legion is the executable that implements answer-relay, installed beside legiond.
 	legion string
 }
 
@@ -58,7 +59,7 @@ func (o answerLaunchOptions) starter(ctx context.Context, cfg config.Answers, lo
 	}
 	legion := o.legion
 	if legion == "" {
-		legion, err = os.Executable()
+		legion, err = clikit.Sibling("legion")
 		if err != nil {
 			return nil, "", fmt.Errorf("resolve the executable for answer-relay: %w", err)
 		}

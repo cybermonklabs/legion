@@ -17,6 +17,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
     visibility = ["//packages/daemon/internal/api:__pkg__"],  # keep
     deps = [
+        "//packages/daemon/internal/answerrunner",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/bootprobe",

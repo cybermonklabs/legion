@@ -342,6 +342,9 @@ func (p *projectPause) Resumed(ctx context.Context, ended store.Pause) {
 		r.wakeUnfinished(ctx)
 	}
 	p.applyResumePass(ctx, ended)
+	if a := p.workflow.answers; a != nil && a.loop != nil {
+		a.loop.Poke()
+	}
 }
 
 func (p *projectPause) resumeOwedSpawns(ctx context.Context, ended store.Pause) {

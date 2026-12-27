@@ -519,6 +519,16 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		if row.Kind == record.OutboxKindRoleMessage {
 			follow = func(ctx context.Context, tx pgx.Tx) error { return r.expediteNextRoleMessage(ctx, tx, row) }
 		}
+		if row.Kind == record.OutboxKindAgentMessage {
+			// The one follow-up of a refused message for a released agent is the person's decision
+			// it carries, which would otherwise reach nobody (passRefusedDecision). It is passed in
+			// a transaction of its own before the finish, as at the row's other undelivered ends,
+			// and marked by the decision's id, so a run whose finish does not commit passes nothing
+			// again.
+			if err := r.passRefusedDecision(ctx, row); err != nil {
+				return err
+			}
+		}
 		return r.endRefused(ctx, row, follow, told, false)
 	}
 	payload, err := record.DecodeOutboxPayload(row)
@@ -1010,6 +1020,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.mergeQueueRead(ctx, row, value)
 	case record.MergeQueueRemoval:
 		return r.mergeQueueRemoval(ctx, row, value)
+	case record.AgentMessage:
+		return r.agentMessage(ctx, row, value)
 	case record.DesignNewsReconcile:
 		return r.designChanges(ctx, row)
 	case record.ConflictConfirm:

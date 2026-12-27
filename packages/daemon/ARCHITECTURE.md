@@ -17,6 +17,12 @@ A fact passes through one pipeline:
 
 - Clients carry the daemon's own writes out to other services, among them Dispatch, the Envoy listener and GitHub.
 
+- A stopped Oh My Pi session can answer from its own file or PostgreSQL conversation without launching a tree worker.
+  `internal/daemon/answers.go` connects the handoff consumer to the answer loop after the host probe.
+  A pod needs the answer runner socket and a matching Oh My Pi release.
+  The daemon records a runner write before it starts and will not launch a worker on that claim without evidence of exit or explicit controller clearance.
+  A delegated reply uses the stopped session's identity; a refusal never falls back to the daemon's credentials.
+
 ## Invariants
 
 - A delivered event's fact that intake applies goes through `intake.ApplyFact`, which commits the event's processed mark, and what the fact changes or keeps, in one transaction before the message is acknowledged: delivery is at-least-once and unordered across topics.

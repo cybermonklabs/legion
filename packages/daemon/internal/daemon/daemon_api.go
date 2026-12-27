@@ -75,6 +75,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		architectStalls = workflow.admission
 		replayRecords := workflow.consumers.Records()
 		replayRecords.Held = workflow.admission.HoldsIssue
+		if workflow.answers != nil {
+			replayRecords.Handoff = workflow.answers.loop.Receive
+		}
 		replays, err := intake.NewGiveUps(replayRecords, workflow.handlers...)
 		if err != nil {
 			return fmt.Errorf("build the replay of the intake's give-ups: %w", err)
@@ -175,6 +178,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		PodReleases:             st,
 		IssuePods:               issuePods,
 	})
+	if workflow != nil && workflow.answers != nil && workflow.answers.reviewReady != nil {
+		workflow.answers.reviews = server.Handler.(api.StoppedApprovalSubmitter)
+		close(workflow.answers.reviewReady)
+	}
 
 	group, serving := errgroup.WithContext(ctx)
 	serverStarted := make(chan struct{})

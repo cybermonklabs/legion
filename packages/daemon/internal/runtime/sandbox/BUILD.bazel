@@ -19,6 +19,7 @@ go_library(
         "gitorigin.go",
         "install.go",
         "issue_suspend.go",
+        "launch_overlays.go",
         "launcher.go",
         "launcher_auth.go",
         "leak_check.go",

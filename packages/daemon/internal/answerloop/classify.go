@@ -368,6 +368,7 @@ func readOrigin(h intake.Handoff, followed bool) (Origin, error) {
 		o.Kind, o.CommentID, o.Target, o.Attempt = KindMention, p.ID, event.Delivery.Target, event.Delivery.Attempt
 		if p.ReplyTo != nil {
 			o.Thread = *p.ReplyTo
+			o.MayAskNothing = true
 		}
 		if p.AskID != nil {
 			o.AskID = *p.AskID

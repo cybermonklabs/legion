@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"maps"
@@ -106,6 +107,12 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	for _, rename := range cfg.RepositoryRenames.Pairs() {
 		_, _ = fmt.Fprintf(stdout, "repository rename: %s and %s are one repository wherever the daemon compares a name; keep the pair configured for as long as any record names %s\n",
 			rename.From, rename.To, rename.From)
+	}
+	answerStatus := daemon.CheckAnswerStatus(context.Background(), cfg, os.LookupEnv)
+	for _, format := range []func() (string, bool){answerStatus.AnswersOMPLine, answerStatus.AnswersMemoryLine, answerStatus.AnswersToolsLine} {
+		if line, ok := format(); ok {
+			_, _ = fmt.Fprintln(stdout, line)
+		}
 	}
 	deployment := daemon.Deployment(cfg)
 	for _, gap := range deployment.OpenFromConfiguration() {

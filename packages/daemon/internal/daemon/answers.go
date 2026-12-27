@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
@@ -93,7 +93,7 @@ func (w *workflowRuntime) checkAnswersHost(ctx context.Context, cfg config.Confi
 	}
 	w.answers = &answering{host: status.host, start: start, reviewReady: make(chan struct{})}
 	declared := experiment.DeclaredVariants(cfg.ExperimentsDeclared())
-	for _, u := range answerchains.UnreadableRoles(answerOperatorOverlays(cfg), cfg.RoleConfigFiles, cfg.OverlayRoles(), declared) {
+	for _, u := range answerchains.UnreadableRoles(answerOperatorOverlays(cfg), cfg.RoleConfigFiles, config.RoleConfigRoles, declared) {
 		w.log.Warn(answerChainsUnreadable, "role", u.Role, "file", u.File, "why", u.Err.Error(), "line", answerchains.BootLine(u))
 	}
 }
@@ -226,7 +226,7 @@ func (w *workflowRuntime) answersLoop(cfg config.Config, p plan, s *supervision,
 	}
 	if cfg.DispatchTokenBroker {
 		loop.ReplyDispatch = func(session string) answerloop.Dispatch {
-			return dispatch.New(cfg.DispatchURL, p.answerDelegations.transport(session), dispatch.Logs(w.log))
+			return dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), p.answerDelegations.transport(session), dispatch.Logs(w.log))
 		}
 		if cfg.ListenerPresentsBrokerToken() {
 			loop.ReplyEnvoy = func(session string) answerloop.Envoy {
@@ -269,9 +269,9 @@ func (w *workflowRuntime) answersLoop(cfg config.Config, p plan, s *supervision,
 // (plan.privateNameRules). A deployment that names no rule file hands the host none, and the
 // loop's guard runs no private-name rule, as no role's does.
 func (w *workflowRuntime) answersTools(ctx context.Context, cfg config.Config, p plan, rt runtime.Runtime, st *store.Store, environ []string) (ghTools, func(), error) {
-	legion, err := os.Executable()
+	legion, err := clikit.Sibling("legion")
 	if err != nil {
-		return ghTools{}, nil, fmt.Errorf("resolve this daemon's executable for the gh tool's wrapper: %w", err)
+		return ghTools{}, nil, fmt.Errorf("resolve legion for the gh tool's wrapper: %w", err)
 	}
 	// environ is the daemon's own environment, which the guard runs the check and its own
 	// visibility read in (ghtool.Host), and which a tmux daemon's check is resolved in.
@@ -635,40 +635,6 @@ func (p controllerPassOn) PassOn(ctx context.Context, q store.AnswerQuestion, re
 			"claim", q.Token, "reason", reason, "asker", origin.Asker, "ref", origin.Ref)
 	}
 	return nil
-}
-
-// questionsForController is the project's questions passed to the controller in the
-// api.QuestionsForControllerWindow before now, newest first, at most api.QuestionsForControllerLimit,
-// read through tx, each with who asked and where as its recorded hand-off says, and every gh write
-// its recorded calls ran (ghtool.Writes). It reads what the state lists of a question and no more
-// (store.PassedQuestionsTx, store.AnswerToolCallArgsTx): never a reply, and never a call's result.
-// A hand-off that no longer reads names no asker and no ref; the question is listed all the same.
-func questionsForController(ctx context.Context, tx pgx.Tx, st *store.Store, project string, now time.Time) ([]api.QuestionForController, error) {
-	passed, err := st.PassedQuestionsTx(ctx, tx, project, now.Add(-api.QuestionsForControllerWindow), api.QuestionsForControllerLimit)
-	if err != nil || len(passed) == 0 {
-		return nil, err
-	}
-	ids := make([]string, len(passed))
-	for i, p := range passed {
-		ids[i] = p.ID
-	}
-	calls, err := store.AnswerToolCallArgsTx(ctx, tx, ids)
-	if err != nil {
-		return nil, err
-	}
-	questions := make([]api.QuestionForController, len(passed))
-	for i, p := range passed {
-		questions[i] = api.QuestionForController{
-			ID: p.ID, Issue: p.Issue, Role: p.Role, Session: p.Session, Reason: p.PassReason, PassedAt: p.PassedAt.UTC(),
-			Writes: ghtool.Writes(calls[p.ID]),
-		}
-		if h, err := intake.DecodeHandoff(p.Handoff); err == nil {
-			if origin, err := answerloop.ReadOrigin(h); err == nil {
-				questions[i].Asker, questions[i].Ref = origin.Asker, origin.Ref
-			}
-		}
-	}
-	return questions, nil
 }
 
 // decisionPassedSource is the processed_events source the daemon marks a decision passed on under,
