@@ -679,7 +679,7 @@ test.each(["replayed", "expired"] as const)("keeps an unconfirmed Mute (%s)", as
         const expired = writes.rows().find((write) => write.key === key);
         if (expired === undefined)
           throw new Error("the expired Mute is missing from Pending changes");
-        expect(expired).toMatchObject({ refusal: expect.any(SendExpiredError), status: "refused" });
+        expect(expired.status === "refused" && expired.refusal).toBeInstanceOf(SendExpiredError);
         expect(pending.getByText(/expired/i)).toBeVisible();
         expect(pending.queryByRole("button", { name: /^Retry$/ })).toBeNull();
         act(() => writes.retry(expired.id));
