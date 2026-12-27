@@ -319,7 +319,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	if found {
 		var held []StagingLeft
 		for _, left := range group.LeftOut {
-			if left.Reason != LeftOutHeld && left.Reason != LeftOutDraft {
+			if left.Reason != LeftOutHeld && left.Reason != LeftOutDraft && left.Reason != LeftOutFromFork {
 				continue
 			}
 			if m, member := memberNumber(s.Members, left.Number); member {
@@ -574,7 +574,7 @@ func (b *Bot) endMode(s Staging) string {
 	return b.Modes.Of(s.Repo)
 }
 func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string) (bool, error) {
-	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", s.ID, after+1), Reason: reason}))
+	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+1), Reason: reason}))
 }
 func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, works []string, reason string) (bool, error) {
 	works = slices.Clone(works)

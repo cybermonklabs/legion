@@ -10,11 +10,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -390,12 +391,34 @@ func (r *failingGateCIRead) Read(ctx context.Context, repo, head string) (cieven
 	return r.store.Read(ctx, repo, head)
 }
 
-func ciGateStaging(t *testing.T, eventCI bool, github *githubapp.Client) (*stagingRig, *failingGateCIRead) {
-	t.Helper()
-	return ciGateStagingWithMembers(t, eventCI, github, 1)
+func (r *failingGateCIRead) Head(_ context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	if owner+"/"+repo != stagingRepo || sha != ciGateHead {
+		return cistore.State{}, false, nil
+	}
+	if r.unavailable.Load() {
+		r.failures.Add(1)
+		return cistore.State{}, false, errors.New("the listener's CI record read failed")
+	}
+	const suite, started, completed = "80", "2026-12-01T09:00:00Z", "2026-12-01T09:05:00Z"
+	return cistore.State{
+		Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true,
+		Checks: map[string]cistore.Check{ciGateRun: {
+			Name: ciGateRun, CheckRunID: 81, AppID: contracts.GithubActionsAppID, SuiteID: suite,
+			Status: "completed", Conclusion: "success", StartedAt: started, CompletedAt: completed, ObservedAt: completed,
+		}},
+		SuiteFacts: map[string]cistore.SuiteFacts{suite: {
+			Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: suite,
+			Attempts: []cistore.Attempt{{Number: 1, StartedAt: started}},
+		}},
+	}, true, nil
 }
 
-func ciGateStagingWithMembers(t *testing.T, eventCI bool, github *githubapp.Client, members int) (*stagingRig, *failingGateCIRead) {
+func ciGateStaging(t *testing.T, eventCI bool) (*stagingRig, *failingGateCIRead) {
+	t.Helper()
+	return ciGateStagingWithMembers(t, eventCI, 1)
+}
+
+func ciGateStagingWithMembers(t *testing.T, eventCI bool, members int) (*stagingRig, *failingGateCIRead) {
 	t.Helper()
 	requireDatabaseInCI(t)
 	r := newStagingRig(t)
@@ -411,7 +434,7 @@ func ciGateStagingWithMembers(t *testing.T, eventCI bool, github *githubapp.Clie
 	pr.Head, pr.FactsHead, pr.ChecksHead = ciGateHead, ciGateHead, ciGateHead
 	pr.StoredHeadRef = pr.HeadRef
 	pr.Approvals[0].Commit = ciGateHead
-	pr.EventCIEvidence = eventCI
+	snapshot.EventCIEvidence = eventCI
 	pr.SuccessfulChecks = append(pr.SuccessfulChecks, ciGateRun)
 	evaluation.Admissions[members-1].Head = ciGateHead
 
@@ -475,7 +498,7 @@ func ciGateStagingWithMembers(t *testing.T, eventCI bool, github *githubapp.Clie
 	evidence := &failingGateCIRead{store: cievents.StoreReader{Queryer: r.p}}
 	r.b.Results = api.NewGateReader(api.Deps{
 		Store: db, Docs: documents, Attributor: delivery.NewAttributor(),
-		StagedCI: true, CIEvidence: evidence, GitHub: github,
+		StagedCI: true, CIEvidence: evidence, CIRecords: evidence,
 	}, nil).ResultsAt
 	return r, evidence
 }
@@ -494,7 +517,7 @@ func TestMergeBotBlocksLandingWhenTheCIReadFails(t *testing.T) {
 	for _, mode := range []struct {
 		name  string
 		event bool
-	}{{"legacy", false}, {"stored", true}} {
+	}{{"listener record", false}, {"stored record", true}} {
 		t.Run(mode.name, func(t *testing.T) {
 			for _, fail := range []bool{false, true} {
 				t.Run(fmt.Sprintf("read_failed=%t", fail), func(t *testing.T) {
@@ -508,21 +531,8 @@ func TestMergeBotBlocksLandingWhenTheCIReadFails(t *testing.T) {
 func testMergeBotLandingCIRead(t *testing.T, eventCI, fail bool) {
 	t.Helper()
 	var serverLanding atomic.Pointer[landingGitHub]
-	var networkDown atomic.Bool
-	var failedReads atomic.Int32
 	endpoint := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /repos/" + stagingRepo + "/commits/" + ciGateHead + "/check-runs":
-			if eventCI || r.Header.Get("Authorization") != "Bearer ci-read-token" {
-				t.Error("unexpected GitHub CI read in stored mode or without the CI read token")
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
-			if networkDown.Load() {
-				failedReads.Add(1)
-				panic(http.ErrAbortHandler)
-			}
-			_, _ = fmt.Fprintf(w, `{"total_count":1,"check_runs":[{"id":81,"name":%q,"status":"completed","conclusion":"success"}]}`, ciGateRun)
 		case "PUT /repos/" + stagingRepo + "/pulls/1/merge":
 			if r.Header.Get("Authorization") != "Bearer stack-placeholder-"+brokertokens.GITHUB_MERGE_BOT_LAND {
 				t.Error("the squash request did not use the merge grant")
@@ -556,17 +566,7 @@ func testMergeBotLandingCIRead(t *testing.T, eventCI, fail bool) {
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
-	github, err := githubapp.NewRepositoryReader(endpoint, func(_ context.Context, owner, repo string) (string, int64, time.Time, error) {
-		if owner+"/"+repo != stagingRepo {
-			return "", 0, time.Time{}, fmt.Errorf("a CI token was requested for %s/%s", owner, repo)
-		}
-		return "ci-read-token", 7, time.Now().Add(time.Hour), nil
-	})
-	if err != nil {
-		t.Fatalf("create the GitHub client: %v", err)
-	}
-
-	r, evidence := ciGateStaging(t, eventCI, github)
+	r, evidence := ciGateStaging(t, eventCI)
 	_, landing := passedLanding(t, r)
 	serverLanding.Store(landing)
 	_, pem := githubtest.Key(t)
@@ -576,11 +576,7 @@ func testMergeBotLandingCIRead(t *testing.T, eventCI, fail bool) {
 	}
 	r.b.Writes = ciGateLandWrites{LandWrites: mergebotgithub.NewLandWrites(writer, r.p, stackGrants{}), landing: landing}
 	if fail {
-		if eventCI {
-			evidence.unavailable.Store(true)
-		} else {
-			networkDown.Store(true)
-		}
+		evidence.unavailable.Store(true)
 	}
 	r.step(t)
 
@@ -593,9 +589,9 @@ func testMergeBotLandingCIRead(t *testing.T, eventCI, fail bool) {
 	if merges := landing.merges(); len(merges) != 0 || landing.check(ciGateHead) == "success" {
 		t.Fatalf("the bot authorized a merge after the CI read became unavailable at %s: merges=%v check=%q", ciGateHead, merges, landing.check(ciGateHead))
 	}
-	if evidence.failures.Load()+failedReads.Load() == 0 || !strings.Contains(landingFailure(t, r), mergebot.LeftOutFactIssueResults) {
-		t.Fatalf("the final gate did not block on the failed CI read: stored read failures=%d GitHub read failures=%d landing failure=%q logs=%s",
-			evidence.failures.Load(), failedReads.Load(), landingFailure(t, r), r.logs.String())
+	if evidence.failures.Load() == 0 || !strings.Contains(landingFailure(t, r), mergebot.LeftOutFactIssueResults) {
+		t.Fatalf("the final gate did not block on the failed CI read: failed reads=%d landing failure=%q logs=%s",
+			evidence.failures.Load(), landingFailure(t, r), r.logs.String())
 	}
 }
 
@@ -606,7 +602,7 @@ func TestMergeBotRereadsCIForTheNextLandingUnit(t *testing.T) {
 		fail bool
 	}{{"CI stays readable", false}, {"CI fails after the first squash", true}} {
 		t.Run(scenario.name, func(t *testing.T) {
-			r, evidence := ciGateStagingWithMembers(t, true, nil, 2)
+			r, evidence := ciGateStagingWithMembers(t, true, 2)
 			_, g := passedLanding(t, r)
 			staging := r.first(t)
 			if units := mergebot.StagingUnits(staging.Members); len(units) != 2 || len(units[0]) != 1 || len(units[1]) != 1 ||

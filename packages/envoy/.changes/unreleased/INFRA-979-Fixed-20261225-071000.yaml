@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  `events.stage_stats` and `events.issue_type_summaries` read, of each stored visit and segment,
+  only the fields they count. Each joined a project's whole `visits` and `segments` arrays, and
+  ClickHouse read every field of every element, so a read grew with every visit and segment the
+  project's issues ever had: after the history loads of 2026-12-25, Dispatch's Legion board read
+  of INFRA's last 7 days failed at `legion_dispatch_reader`'s 200 MB (Code 307 at 192 MiB). Each
+  view now joins the subcolumns of the fields it names, and gives the same rows; on a local store
+  of one project's 3,000 issues, `stage_stats` reads 20 MB where it read 175 MB, and
+  `issue_type_summaries` 27 MB where it failed past 200 MB. Migration
+  `20261225071000_stage_stats_window` makes the two views again; their columns do not change.
+time: 2026-12-25T07:10:00Z
+custom:
+    Issue: INFRA-979

@@ -15,10 +15,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -530,7 +532,7 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 			t.Fatalf("legacy serving configuration not in effect: serving=%t, err=%v", eventServing, err)
 		}
 		rig.settler = rig.settlerOf(t, deps, "legacy CI without a bus", checkStatesHooks{})
-		if rig.settler.legacyCI != nil {
+		if rig.settler.ciRecords != nil {
 			t.Fatal("the fixture unexpectedly provided a legacy reader")
 		}
 		rig.owe(t, rig.issue)
@@ -564,6 +566,153 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		wantCISuccess(t, "CI passed on recovery", recovered, eachHeadH1)
 		wantQuiet(t, "the recovered check made the head ready", recovered, false)
 	})
+}
+
+func TestEachKindOfCIChangePublishesTheNewStateInLegacyMode(t *testing.T) {
+	t.Parallel()
+	for _, ended := range []struct {
+		conclusion, state, reason string
+		roles                     []string
+	}{
+		{"success", "yes", "", []string{ciResultRole}},
+		{"cancelled", "no", "no_result", []string{}},
+	} {
+		t.Run("CI settled "+ended.conclusion+" through check_states_owe", func(t *testing.T) {
+			t.Parallel()
+			rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{})
+			owner, name, _ := strings.Cut(ciJobRepository, "/")
+			rig.listener.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "in_progress", "", "")
+			writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+			started := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
+			if len(started) != 1 || started[0].state() != "no" || started[0].Payload.CICase != ciCaseNotCompleted {
+				t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", eventLines(started), ciCaseNotCompleted)
+			}
+			wantQuiet(t, "k3 at H1 while its run goes on", started, true)
+			rig.listener.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", ended.conclusion, time.Now().UTC().Format(time.RFC3339))
+			rig.owe(t, rig.issue)
+			events := settleOwed(t, rig)
+			wantEvents(t, "k3's run concluded", events, stateWant{"k3", eachHeadH1, ended.state, ended.reason})
+			if !slices.Equal(events[0].Payload.Roles, ended.roles) || events[0].Payload.CICase != ended.conclusion {
+				t.Fatalf("k3 at H1 once its run concluded: roles %v, ci_case %q, want %v and %s", events[0].Payload.Roles, events[0].Payload.CICase, ended.roles, ended.conclusion)
+			}
+			wantQuiet(t, "k3's run concluded", events, false)
+		})
+	}
+	t.Run("CI settled ambiguous through check_states_owe", func(t *testing.T) {
+		t.Parallel()
+		rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{})
+		owner, name, _ := strings.Cut(ciJobRepository, "/")
+		const suite, start = 900, "2026-11-12T09:51:00Z"
+		rig.listener.workflowRun(owner, name, 70, eachHeadH1, suite, ciWorkflowPath, "pull_request", suite, 1, ciAttemptStartedAt)
+		rig.listener.actionsRun(owner, name, 70, eachHeadH1, checkStatesJob, 901, suite, "in_progress", "", start, "")
+		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+		started := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
+		if len(started) != 1 || started[0].state() != "no" || started[0].Payload.CICase != ciCaseNotCompleted {
+			t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", eventLines(started), ciCaseNotCompleted)
+		}
+		wantQuiet(t, "k3 at H1 while its run goes on", started, true)
+		rig.listener.actionsRun(owner, name, 70, eachHeadH1, checkStatesJob, 901, suite, "completed", "success", start, "2026-11-12T09:55:00Z")
+		rig.listener.actionsRun(owner, name, 70, eachHeadH1, checkStatesJob, 902, suite, "completed", "failure", start, "2026-11-12T09:56:00Z")
+		rig.owe(t, rig.issue)
+		events := settleOwed(t, rig)
+		wantEvents(t, "k3's two runs concluded apart", events, stateWant{"k3", eachHeadH1, "no", "no_result"})
+		if events[0].Payload.CICase != "ambiguous" {
+			t.Fatalf("k3 at H1 once its two runs concluded apart: ci_case %q, want ambiguous", events[0].Payload.CICase)
+		}
+		wantQuiet(t, "k3's two runs concluded apart", events, false)
+	})
+	for _, ended := range []struct {
+		conclusion, state, reason string
+		quiet                     bool
+	}{
+		{"success", "yes", "", true},
+		{"failure", "no", "fail", false},
+		{"cancelled", "no", "no_result", false},
+	} {
+		t.Run("an added CI check whose run already ended "+ended.conclusion, func(t *testing.T) {
+			t.Parallel()
+			rig := newCheckStatesRigWith(t, checkStatesTwoChecks, checkStatesRigOptions{})
+			owner, name, _ := strings.Cut(ciJobRepository, "/")
+			rig.listener.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", ended.conclusion, time.Now().UTC().Format(time.RFC3339))
+			writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+			settleOwed(t, rig)
+			rig.upload(t, rig.issue, checkStatesWithCI)
+			events := settleOwed(t, rig)
+			what := "k3 added after its run ended " + ended.conclusion
+			wantEvents(t, what, events, stateWant{"k3", eachHeadH1, ended.state, ended.reason})
+			if events[0].Payload.CICase != ended.conclusion {
+				t.Fatalf("%s: the event names ci_case %q, want %s", what, events[0].Payload.CICase, ended.conclusion)
+			}
+			wantQuiet(t, what, events, ended.quiet)
+		})
+	}
+	t.Run("a new head whose CI run already ended success", func(t *testing.T) {
+		t.Parallel()
+		rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{})
+		owner, name, _ := strings.Cut(ciJobRepository, "/")
+		rig.listener.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", time.Now().UTC().Format(time.RFC3339))
+		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+		events := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
+		wantEvents(t, "k3 at the new head H1", events, stateWant{"k3", eachHeadH1, "yes", ""})
+		wantQuiet(t, "k3 at the new head H1", events, false)
+	})
+	t.Run("the bus drops and comes back, then a rerun fails", func(t *testing.T) {
+		t.Parallel()
+		rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{})
+		owner, name, _ := strings.Cut(ciJobRepository, "/")
+		pass := stateAt{state: "yes", ciCase: "success", roles: []string{ciResultRole}}
+		rig.listener.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
+		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+		wantCISuccess(t, "k3 before the drop", eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1), eachHeadH1)
+
+		records := rig.settler.ciRecords
+		conn := testnats.Connect(t, rig.listener.uri)
+		rig.settler.ciRecords = rig.listener.open(conn)
+		conn.Close()
+		rig.owe(t, rig.issue)
+		began := databaseNow(t, rig.database.Pool)
+		wantEvents(t, "the bus is down", settleOwed(t, rig))
+		ended := databaseNow(t, rig.database.Pool)
+		wantPublished(t, "the bus is down", rig, "k3", ciJobRepository, eachHeadH1, pass)
+		wantRetryDuring(t, marksHeld(t, rig.database, rig.issue), began, ended, rig.settler.schedule.retry)
+
+		rig.settler.ciRecords = records
+		rig.exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.issue)
+		wantEvents(t, "the bus is back with the same record", settleOwed(t, rig))
+		wantPublished(t, "the bus is back with the same record", rig, "k3", ciJobRepository, eachHeadH1, pass)
+		if left := marksOf(t, rig.database, rig.issue); left != 0 {
+			t.Fatalf("the completed read left %d marks, want none", left)
+		}
+
+		rig.listener.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 902, "completed", "failure",
+			ciTime(t, ciRunCompletedAt).Add(5*time.Minute).Format(time.RFC3339))
+		rig.owe(t, rig.issue)
+		failed := settleOwed(t, rig)
+		wantEvents(t, "the rerun failed", failed, stateWant{"k3", eachHeadH1, "no", "fail"})
+		wantQuiet(t, "the rerun failed", failed, false)
+	})
+}
+
+func TestAResetOfTheEventLogPublishesNoStateAgain(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesWithCI)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
+	storedResult(t, rig, "k1", "tester", "pass", eachHeadH1, "")
+	storedResult(t, rig, "k2", "tester", "fail", eachHeadH1, "")
+	if before := settleOwed(t, rig); len(before) == 0 {
+		t.Fatal("the settle before the reset published no event")
+	}
+
+	rig.exec(t, `truncate events restart identity cascade`)
+	rig.owe(t, rig.issue)
+	wantEvents(t, "the first settle after the reset", settleOwed(t, rig))
+
+	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 902, "completed", "failure",
+		ciTime(t, ciRunCompletedAt).Add(5*time.Minute).Format(time.RFC3339))
+	wantEvents(t, "a run that fails after the reset", settleOwed(t, rig), stateWant{"k3", eachHeadH1, "no", "fail"})
+	rig.owe(t, rig.issue)
+	wantEvents(t, "the same failure read again", settleOwed(t, rig))
 }
 
 func TestOneEventForEachChangeOfAStateOrResultReference(t *testing.T) {

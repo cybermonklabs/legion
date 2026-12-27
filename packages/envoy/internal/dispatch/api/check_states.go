@@ -56,7 +56,7 @@ type checkStatesSettler struct {
 	docs              docs.API
 	evidence          cievents.Reader
 	stagedCI          bool
-	legacyCI          delivery.CIRecords
+	ciRecords         delivery.CIRecords
 	currentHeadExpiry bool
 	dispatch          cievents.DispatchChecks
 	heads             *delivery.Attributor
@@ -107,7 +107,7 @@ func (r *refusedIssues) list() []string {
 func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
 	settler := &checkStatesSettler{
 		events: deps.Events, docs: deps.Docs, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
-		stagedCI: deps.StagedCI, legacyCI: deps.CIRecords,
+		stagedCI: deps.StagedCI, ciRecords: deps.CIRecords,
 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
 		schedule:          schedule, hooks: hooks, buildCommit: deps.BuildCommit,
 	}
@@ -422,6 +422,12 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if c.hooks.afterCompute != nil {
 			c.hooks.afterCompute(issue)
 		}
+		if err := c.recordCIExpiry(ctx, &computed); err != nil {
+			return false, err
+		}
+		if err := c.askWholeReads(ctx, computed.wholeReads); err != nil {
+			return false, err
+		}
 		published, err = c.publish(ctx, issue, marks, failures, computed)
 		if refusal := (*checkStateRefusal)(nil); errors.As(err, &refusal) {
 			return c.dropRefused(ctx, issue, marks, refusal)
@@ -502,6 +508,7 @@ type checkStateAt struct {
 	check, state, reason, ciCase string
 	version                      int
 	roles, results               []string
+	failedCIRunIDs               []int64
 	deferred                     bool
 }
 
@@ -513,7 +520,19 @@ type checkStatesComputed struct {
 	heads             []headStates
 	retry             bool
 	ciReadErr         error
+	expiries          []checkStateExpiry
+	wholeReads        []checkStateWholeReads
 	expiresAt         time.Time
+}
+
+type checkStateWholeReads struct {
+	repo, head string
+	reads      ciWholeReads
+}
+
+type checkStateExpiry struct {
+	repo, head string
+	byPR       map[checkStatePRRow]prExpiry
 }
 
 type checkStateSubject struct {
@@ -536,11 +555,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			return computed, err
 		}
 	}
-	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{})
+	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return computed, err
 	}
-	subjects, err := c.subjectsOf(ctx, heads)
+	subjects, err := checkStateSubjects(ctx, c.pool, heads)
 	if err != nil {
 		return computed, err
 	}
@@ -549,6 +568,12 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
 	}
 
+	var words checkWordsMemo
+	for index := range checks {
+		if err := words.annotate(ctx, c.pool, &checks[index]); err != nil {
+			return computed, err
+		}
+	}
 	type subjectCI struct {
 		checks, ciChecks []displaymodel.CheckBlock
 		cis              map[string]checkStateCI
@@ -567,7 +592,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 				continue
 			}
 			reads[index].checks = append(reads[index].checks, check)
-			if _, valid := checkapply.RepoScope(check.CIRepo); valid && validCICheck(check, len(check.Results) > 0) {
+			if _, valid := checkapply.RepoScope(check.CIRepo); valid && validCICheck(check, hasOrdinaryResult(check.Results)) {
 				reads[index].ciChecks = append(reads[index].ciChecks, check)
 			}
 		}
@@ -582,7 +607,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	}
 	var ciMaps map[string]cichecks.Map
 	mapFailed := modeErr
-	if event && modeErr == nil {
+	if modeErr == nil {
 		ciMaps, mapFailed = cichecks.ReadHeads(ctx, c.pool, mapRepos)
 	}
 	type ciBasis struct {
@@ -595,7 +620,8 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			continue
 		}
 		head := checkStateHead{repo: subject.repo, sha: subject.head, checks: reads[index].ciChecks,
-			pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)]}
+			pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)],
+			keepExpired: !subject.current, resultStore: c.pool}
 		var cis map[string]checkStateCI
 		err := mapFailed
 		switch {
@@ -603,13 +629,17 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		case event:
 			cis, err = checkStatesCIAt(ctx, c.evidence, c.dispatch, head)
 		default:
-			var expires map[int]legacyHeadExpiry
-			cis, expires, err = legacyCheckStatesCI(ctx, c.legacyCI, head)
-			if c.recordLegacyCIExpiry(ctx, &computed, head, expires) != nil {
-				computed.retry = true
+			var expiry ciExpiry
+			var whole ciWholeReads
+			cis, expiry, whole, err = checkStatesListenerCIAt(ctx, c.ciRecords, head)
+			if len(expiry.byPR) > 0 {
+				computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.repo, head: subject.head, byPR: expiry.byPR})
+			}
+			if len(whole.ask) > 0 || len(whole.clear) > 0 {
+				computed.wholeReads = append(computed.wholeReads, checkStateWholeReads{repo: subject.repo, head: subject.head, reads: whole})
 			}
 		}
-		if err != nil {
+		if !ciReadSettles(err) {
 			computed.retry = true
 			if computed.ciReadErr == nil {
 				computed.ciReadErr = err
@@ -632,12 +662,6 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 	}
 
-	var words checkWordsMemo
-	for index := range checks {
-		if err := words.annotate(ctx, c.pool, &checks[index]); err != nil {
-			return computed, err
-		}
-	}
 	open := placement.place(checks, nil)
 	for index, subject := range subjects {
 		placed := open
@@ -682,13 +706,20 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 	}
 	number := subject.pullRequests[0].number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.repo, Commit: subject.head, PullRequest: &number}
-	state := subjectState(own, basis, conflicted, ci)
+	state := subjectState(own, basis, subject.repo, read.fallback, conflicted, ci)
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
 		roles: nonNilStrings(state.Roles), results: nonNilStrings(state.Results),
 	}
 	if ci != nil {
 		at.ciCase = ci.Case
+	}
+	if len(read.failedJobs.IDs) > 0 {
+		at.failedCIRunIDs = read.failedJobs.IDs
+		at.ciCase = read.failedJobs.Conclusion
+		if !cicase.Ended(at.ciCase) {
+			at.ciCase = ciCaseFailure
+		}
 	}
 	return at
 }
@@ -754,11 +785,11 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 	return strings.ToLower(*repo)
 }
 
-func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
+func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*checkStateSubject{}
 	var order []subjectKey
-	add := func(repo, head, branch, rowRepo string, number int, isFormer bool) {
+	add := func(repo, head string, pr checkStatePullRequest) {
 		key := subjectKey{strings.ToLower(repo), head}
 		subject, held := grouped[key]
 		if !held {
@@ -766,26 +797,26 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 			grouped[key] = subject
 			order = append(order, key)
 		}
-		if slices.ContainsFunc(subject.pullRequests, func(pr checkStatePullRequest) bool {
-			return pr.number == number && strings.EqualFold(pr.rowRepo, rowRepo)
+		if slices.ContainsFunc(subject.pullRequests, func(held checkStatePullRequest) bool {
+			return held.number == pr.number && strings.EqualFold(held.rowRepo, pr.rowRepo)
 		}) {
 			return
 		}
-		subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{number: number, branch: branch, isFormer: isFormer, rowRepo: rowRepo})
-		subject.current = subject.current || !isFormer
+		subject.pullRequests = append(subject.pullRequests, pr)
+		subject.current = subject.current || !pr.isFormer
 	}
 	var repos, branches, rowRepos []string
 	var numbers []int
 	for _, head := range heads {
 		if head.Open {
 			branch, rowRepo := head.ApplicabilityBranch(), head.RowRepo()
-			add(head.Repo, head.HeadSHA, branch, rowRepo, head.Number, false)
+			add(head.Repo, head.HeadSHA, checkStatePullRequest{number: head.Number, branch: branch, rowRepo: rowRepo, wholeRead: head.CIReadWholeSHA})
 			repos, numbers = append(repos, head.Repo), append(numbers, head.Number)
 			branches, rowRepos = append(branches, branch), append(rowRepos, rowRepo)
 		}
 	}
 	if len(repos) > 0 {
-		rows, err := c.pool.Query(ctx, `
+		rows, err := q.Query(ctx, `
 			with pulls as (
 				select p.repo, p.number, p.branch, p.row_repo, check_states_repo_spellings(p.row_repo) as spellings
 				from unnest($1::text[], $2::int[], $3::text[], $4::text[]) as p (repo, number, branch, row_repo)
@@ -814,7 +845,7 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 			return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
 		}
 		for _, f := range formers {
-			add(f.repo, f.head, f.branch, f.rowRepo, f.number, true)
+			add(f.repo, f.head, checkStatePullRequest{number: f.number, branch: f.branch, rowRepo: f.rowRepo, isFormer: true})
 		}
 	}
 	slices.SortFunc(order, func(a, b subjectKey) int {
@@ -893,6 +924,57 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 	return placed
 }
 
+func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
+	for _, subject := range computed.expiries {
+		for row, pr := range subject.byPR {
+			givenUp := false
+			if !pr.isFormer && !pr.latest.IsZero() {
+				rows, err := c.pool.Query(ctx, `
+					update pull_request_heads
+					set ci_record_expires_at = case when ci_record_expires_at <= now() then ci_record_expires_at
+						else greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3) end
+					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
+					returning coalesce(ci_gave_up_sha = head_sha, false)`, row.repo, row.number, pr.latest, subject.head)
+				if err != nil {
+					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
+				}
+				answers, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+				if err != nil {
+					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
+				}
+				givenUp = slices.Contains(answers, true)
+			}
+			if pr.earliest.IsZero() || (!pr.isFormer && !pr.multiKey && !givenUp && !c.currentHeadExpiry) {
+				continue
+			}
+			if computed.expiresAt.IsZero() || pr.earliest.Before(computed.expiresAt) {
+				computed.expiresAt = pr.earliest
+			}
+		}
+	}
+	return nil
+}
+
+func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
+	var asks []delivery.CIWholeRead
+	for _, subject := range wholeReads {
+		for _, row := range subject.reads.ask {
+			asks = append(asks, delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head})
+		}
+	}
+	if err := delivery.RequestCIWholeReads(ctx, c.pool, asks); err != nil {
+		return err
+	}
+	for _, subject := range wholeReads {
+		for _, row := range subject.reads.clear {
+			if err := delivery.ClearCIWholeRead(ctx, c.pool, row.repo, row.number, subject.head); err != nil {
+				return fmt.Errorf("clear the request for a whole read of %s#%d at %s: %w", row.repo, row.number, subject.head, err)
+			}
+		}
+	}
+	return nil
+}
+
 type checkStateKey struct {
 	repo, head, check string
 }
@@ -902,12 +984,14 @@ type checkSetKey struct {
 }
 
 type publishedCheckState struct {
-	state    string
-	reason   string
-	roles    []string
-	results  []string
-	ciCase   string
-	eventSeq int64
+	state          string
+	reason         string
+	roles          []string
+	results        []string
+	ciCase         string
+	failedCIRunIDs []int64
+	eventSeq       int64
+	eventHeld      bool
 }
 
 type publishedCheckSet struct {
@@ -916,9 +1000,25 @@ type publishedCheckSet struct {
 	unstamped bool
 }
 
+func (p publishedCheckState) sameVerdict(state checkStateAt) bool {
+	return p.state == state.state && p.reason == state.reason && p.ciCase == state.ciCase && sameStringSet(p.roles, state.roles)
+}
+
 func (p publishedCheckState) sameState(state checkStateAt) bool {
-	return p.state == state.state && p.reason == state.reason && p.ciCase == state.ciCase &&
-		sameStringSet(p.roles, state.roles)
+	return p.sameVerdict(state) && slices.Equal(p.failedCIRunIDs, state.failedCIRunIDs)
+}
+
+// published reports whether the event that p names already says state. A reset of the event log
+// takes that event, and with it the references to compare, so the verdict alone decides then:
+// otherwise the settle after a reset would publish every state again.
+func (p publishedCheckState) published(state checkStateAt) bool {
+	if p.eventSeq == 0 {
+		return false
+	}
+	if !p.eventHeld {
+		return p.sameVerdict(state)
+	}
+	return p.sameState(state) && sameStringSet(p.results, state.results)
 }
 
 func noResultYet(state checkStateAt) bool {
@@ -1004,7 +1104,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				deferredBacklog = deferredBacklog || held && row.eventSeq == 0
 				continue
 			}
-			if held && row.eventSeq != 0 && row.sameState(state) && sameStringSet(row.results, state.results) {
+			if held && row.published(state) {
 				continue
 			}
 			backlog := held && row.eventSeq == 0 && row.sameState(state) && c.backlog.heldState(issue, key, row)
@@ -1016,7 +1116,8 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Check: &check, CheckVersion: &version,
 				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
-				Quiet: !wakeForRemoval && (backlog || nothingYet || addedYes),
+				FailedCIRunIDs: state.failedCIRunIDs,
+				Quiet:          !wakeForRemoval && (backlog || nothingYet || addedYes),
 			})
 			if err != nil {
 				return nil, err
@@ -1131,7 +1232,8 @@ func (c *checkStatesSettler) retryAfter(failures int64) time.Duration {
 
 func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[checkStateKey]publishedCheckState, map[checkSetKey]publishedCheckSet, error) {
 	rows, err := tx.Query(ctx, `
-		select s.repo, s.head_sha, s.check_block_id, s.state, s.reason, s.roles, s.ci_case, s.event_seq, e.payload->'results'
+		select s.repo, s.head_sha, s.check_block_id, s.state, s.reason, s.roles, s.ci_case, s.event_seq,
+			e.id is not null, e.payload->'results', e.payload->'failed_ci_run_ids'
 		from check_states s
 		left join events e on e.issue_key = s.issue_key and e.seq = s.event_seq and e.type = $2
 		where s.issue_key = $1`, issue, model.CheckStateChangedEventType)
@@ -1142,7 +1244,8 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 	for rows.Next() {
 		var key checkStateKey
 		var row publishedCheckState
-		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase, &row.eventSeq, &row.results); err != nil {
+		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase, &row.eventSeq,
+			&row.eventHeld, &row.results, &row.failedCIRunIDs); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 		}

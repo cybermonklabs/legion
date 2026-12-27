@@ -5,15 +5,15 @@ import { http } from "msw";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
 import { legionIssueQuery } from "../../../api/legion-issue";
-import { issueResultsQuery } from "../../../api/queries";
+import { issueResultsQuery, standingResultsQuery } from "../../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../../api/query-client";
 import type { CheckBlock, IssueCheckResults } from "../../../api/types";
 import configuredFalse from "../../dashboard/fixtures/legion-issue/configured-false.json";
 import { KEY } from "../../decision-card/decision-fixture";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import {
-  check,
   COMMIT,
+  check,
   result,
   VERIFICATION_SLUG,
 } from "../verification-filter/verification-fixtures";
@@ -96,8 +96,20 @@ function resultClient(): DispatchQueryClient {
 }
 
 const VIEWS = [
-  { name: "Dashboard", passedState: "1/1", preset: "dashboard", unreadState: "0/1" },
-  { name: "Verification", passedState: PASS.id, preset: "verification", unreadState: null },
+  {
+    name: "Dashboard",
+    passedState: "1/1",
+    preset: "dashboard",
+    resultKey: standingResultsQuery(KEY, false).queryKey,
+    unreadState: "0/1",
+  },
+  {
+    name: "Verification",
+    passedState: PASS.id,
+    preset: "verification",
+    resultKey: issueResultsQuery(KEY).queryKey,
+    unreadState: null,
+  },
 ] as const;
 
 async function statusOf(view: RenderResult, preset: (typeof VIEWS)[number]["preset"]) {
@@ -112,77 +124,75 @@ async function statusOf(view: RenderResult, preset: (typeof VIEWS)[number]["pres
       ?.getAttribute("data-node-id") ?? null;
 }
 
-test.each(VIEWS)("$name rereads issue results on every opening without a check event", async ({
-  passedState,
-  preset,
-  unreadState,
-}) => {
-  const baseIssue = issueDetails();
-  const issue = {
-    ...baseIssue,
-    artifacts: [...(baseIssue.artifacts ?? []), DOCUMENT],
-    verification_artifact_id: DOCUMENT.id,
-  };
-  let answer = unread;
-  let requests = 0;
-  answerRequests(
-    http.get(`/api/v1/issues/${KEY}/results`, () => {
-      requests++;
-      return Response.json(answer);
-    })
-  );
-  const stubs = [
-    ...stubReads({ results: false }),
-    spyOn(api, "getIssue").mockResolvedValue(issue),
-    spyOn(api, "listHandoffs").mockResolvedValue([]),
-  ];
-  const cold = resultClient();
-  const client = resultClient();
-  const resultKey = issueResultsQuery(KEY).queryKey;
+test.each([...VIEWS])(
+  "$name rereads issue results on every opening without a check event",
+  async ({ passedState, preset, resultKey, unreadState }) => {
+    const baseIssue = issueDetails();
+    const issue = {
+      ...baseIssue,
+      artifacts: [...(baseIssue.artifacts ?? []), DOCUMENT],
+      verification_artifact_id: DOCUMENT.id,
+    };
+    let answer = unread;
+    let requests = 0;
+    answerRequests(
+      http.get(`/api/v1/issues/${KEY}/results`, () => {
+        requests++;
+        return Response.json(answer);
+      })
+    );
+    const stubs = [
+      ...stubReads({ results: false }),
+      spyOn(api, "getIssue").mockResolvedValue(issue),
+      spyOn(api, "listHandoffs").mockResolvedValue([]),
+    ];
+    const cold = resultClient();
+    const client = resultClient();
 
-  async function open(cache: DispatchQueryClient) {
-    const before = requests;
-    cache.setQueryData(legionIssueQuery(KEY).queryKey, {
-      ...configuredFalse,
-      issue: KEY,
-      project: issue.project,
-    });
-    const view = drawStage("", { client: cache, issue, preset });
-    try {
-      const status = await statusOf(view, preset);
-      await act(async () => {
-        await readOut(cache, resultKey);
+    async function open(cache: DispatchQueryClient) {
+      const before = requests;
+      cache.setQueryData(legionIssueQuery(KEY).queryKey, {
+        ...configuredFalse,
+        issue: KEY,
+        project: issue.project,
       });
-      await waitFor(() => expect(cache.getQueryState(resultKey)?.status).toBe("success"));
-      return { reads: requests - before, status: status() };
+      const view = drawStage("", { client: cache, issue, preset });
+      try {
+        const status = await statusOf(view, preset);
+        await act(async () => {
+          await readOut(cache, resultKey);
+        });
+        await waitFor(() => expect(cache.getQueryState(resultKey)?.status).toBe("success"));
+        return { reads: requests - before, status: status() };
+      } finally {
+        view.unmount();
+      }
+    }
+
+    try {
+      expect(await open(cold), "a first read of the unread response").toEqual({
+        reads: 1,
+        status: unreadState,
+      });
+      answer = passed;
+      expect(await open(client), "a first read of the passing response").toEqual({
+        reads: 1,
+        status: passedState,
+      });
+
+      answer = unread;
+      const duringOutage = await open(client);
+      answer = passed;
+      const afterRecovery = await open(client);
+
+      expect({ duringOutage, afterRecovery }).toEqual({
+        duringOutage: { reads: 1, status: unreadState },
+        afterRecovery: { reads: 1, status: passedState },
+      });
     } finally {
-      view.unmount();
+      client.clear();
+      cold.clear();
+      for (const stub of stubs) stub.mockRestore();
     }
   }
-
-  try {
-    expect(await open(cold), "a first read of the unread response").toEqual({
-      reads: 1,
-      status: unreadState,
-    });
-    answer = passed;
-    expect(await open(client), "a first read of the passing response").toEqual({
-      reads: 1,
-      status: passedState,
-    });
-
-    answer = unread;
-    const duringOutage = await open(client);
-    answer = passed;
-    const afterRecovery = await open(client);
-
-    expect({ duringOutage, afterRecovery }).toEqual({
-      duringOutage: { reads: 1, status: unreadState },
-      afterRecovery: { reads: 1, status: passedState },
-    });
-  } finally {
-    client.clear();
-    cold.clear();
-    for (const stub of stubs) stub.mockRestore();
-  }
-});
+);
