@@ -48,6 +48,9 @@ func (token readOnlyWalkToken) presenting(t *testing.T, caller *brokerCaller, me
 func (token readOnlyWalkToken) probe(t *testing.T, caller *brokerCaller, route apiRoute) *http.Request {
 	t.Helper()
 	request := token.presenting(t, caller, route.Method, readOnlyProbePath(route.Pattern), routeProbePayload(route))
+	if slices.Contains(patternWildcards(route.Pattern), "session_id") {
+		request.SetPathValue("session_id", routeProbePath("{session_id}"))
+	}
 	request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
 	return request
 }

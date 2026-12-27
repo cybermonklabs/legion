@@ -450,7 +450,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a broker token proving another session, with no body", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-2"}, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
 			{why: "a broker token proving the path's session, with no body", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, admitted: true},
 			{why: "the shared token naming another session", caller: shared, path: map[string]string{"session_id": "s-2"}, body: pathSessionBody, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
-			{why: "a broker token proving another session, whose body names the path's", caller: session("s-2"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: pathSessionBody, refusal: apicode.ActorSessionMismatch},
+			{why: "a broker token proving another session, whose body names the path's", caller: session("s-2"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: pathSessionBody, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
 			{why: "the shared token naming the path's session", caller: shared, path: map[string]string{"session_id": "s-1"}, body: pathSessionBody, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
 			{why: "the shared token naming no session", caller: shared, path: map[string]string{"session_id": "s-1"}, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
 			{why: "a personal token that holds person, for another session", caller: personToken, path: map[string]string{"session_id": "s-2"}, admitted: true},

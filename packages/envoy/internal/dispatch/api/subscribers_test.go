@@ -1622,6 +1622,10 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		},
 		{
 			name: "a credential that proves another session and names the session", send: proving(another, naming(session)),
+			code: apicode.OAuthScopeRequired, words: ownAlone,
+		},
+		{
+			name: "a credential that proves the session and names another", send: proving(session, naming(another)),
 			code: apicode.ActorSessionMismatch,
 			words: "this request's credential acts for a session of its own, and its actor names another writer; " +
 				"GET /api/v1/whoami names the credential's session",
