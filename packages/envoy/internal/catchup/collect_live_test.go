@@ -2873,9 +2873,11 @@ func headMarked(t *testing.T, r *rig, cid string) {
 }
 
 // dropContextRecords deletes from ENVOY_NOTIFICATIONS every record of a head subject and of the sync
-// subject, as their age does, so no read of the stream proves that a head landed.
+// subject, as their age does, so no read of the stream proves that a head landed. It first waits
+// until none is still on its way (AwaitLevel), since one that lands later proves every head before it.
 func dropContextRecords(t *testing.T, r *rig) {
 	t.Helper()
+	r.writer.AwaitLevel()
 	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
 	if err != nil {
 		t.Fatal(err)

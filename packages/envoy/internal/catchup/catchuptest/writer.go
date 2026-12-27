@@ -49,6 +49,8 @@ type Writer struct {
 	mu    sync.Mutex
 	keys  map[string]uint64
 	index uint64
+	// level is the newest revision of envoy_context_records whose landing AwaitLevel saw.
+	level uint64
 }
 
 // NewWriter is a Writer on its own connection to member 0 of cluster.
@@ -385,6 +387,28 @@ func (w *Writer) store(msg *natsgo.Msg) uint64 {
 	if err != nil {
 		w.t.Fatalf("store on %s: %v", msg.Subject, err)
 	}
+	return w.stored(msg, ack)
+}
+
+// storeAfter stores msg, whose header names expected as its subject's last sequence. A replicated
+// stream answers 10164 to such a write while the write acknowledged just before on the subject is
+// still being applied, so it sends msg again while the subject's last sequence is the one named.
+func (w *Writer) storeAfter(msg *natsgo.Msg, expected uint64) uint64 {
+	w.t.Helper()
+	for {
+		ack, err := w.js.PublishMsg(testnats.Context(w.t), msg)
+		if err == nil {
+			return w.stored(msg, ack)
+		}
+		var refused *jetstream.APIError
+		if !errors.As(err, &refused) || refused.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequenceConstant || w.lastOn(msg.Subject) != expected {
+			w.t.Fatalf("store on %s after %d: %v", msg.Subject, expected, err)
+		}
+	}
+}
+
+func (w *Writer) stored(msg *natsgo.Msg, ack *jetstream.PubAck) uint64 {
+	w.t.Helper()
 	if ack.Duplicate {
 		w.t.Fatalf("the store on %s was answered as a duplicate of %d", msg.Subject, ack.Sequence)
 	}
@@ -1057,13 +1081,16 @@ func (w *Writer) ValidationRecord(subject string, names uint64) uint64 {
 }
 
 // lastOn is the last sequence of subject, read at the leader of the stream that captures it,
-// ENVOY_CONTROL for a subject under notifications.envoy.control. and ENVOY_NOTIFICATIONS for any
-// other, 0 where the subject holds no message.
+// ENVOY_CONTROL for a subject under notifications.envoy.control., envoy_context_records' stream for a
+// key of it and ENVOY_NOTIFICATIONS for any other, 0 where the subject holds no message.
 func (w *Writer) lastOn(subject string) uint64 {
 	w.t.Helper()
 	stream := bus.Stream
-	if strings.HasPrefix(subject, topology.ControlPrefix) {
+	switch {
+	case strings.HasPrefix(subject, topology.ControlPrefix):
 		stream = native.ControlStream
+	case strings.HasPrefix(subject, "$KV."+native.ContextRecordsBucket+"."):
+		stream = ContextRecordsStream
 	}
 	msg, err := w.client().LastBySubject(testnats.Context(w.t), stream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
