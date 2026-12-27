@@ -4,6 +4,14 @@ load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
 
+exports_files(
+    [
+        "testdata/host-permissions.json",
+        "testdata/listener-permissions.json",
+    ],
+    visibility = ["//packages/envoy/natsgrant:__pkg__"],
+)
+
 go_library(
     name = "testnats",
     srcs = [
@@ -58,6 +66,7 @@ go_library(
         "streams.go",
         "strip_commit_relay.go",
         "timing.go",
+        "transport.go",
         "unanswered_relay.go",
     ],
     embedsrcs = [

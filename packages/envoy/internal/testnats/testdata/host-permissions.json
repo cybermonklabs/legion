@@ -81,7 +81,8 @@
       "$JS.API.STREAM.PURGE.KV_envoy_interests",
       "$JS.API.STREAM.PURGE.KV_envoy_known_sessions",
       "_INBOX.>",
-      "agentstream.*.frames"
+      "agentstream.*.frames",
+      "_INBOX_envoy.dispatch.*.session.*.>"
     ],
     "deny": [
       "notifications.dispatch.>",

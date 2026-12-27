@@ -10,11 +10,10 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -174,13 +173,13 @@ func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
 	conn := dialShutdownAgentStream(t, hold.URL())
-	rig := newLiveSocketRig(t, testServerOptions{agentStream: agentstream.NewNATS(conn)}, nil)
+	rig := newLiveSocketRig(t, testServerOptions{agentStream: agentstream.NewNATS(conn.SessionReplies)}, nil)
 	clients := []*socketClient{rig.dialBuild(t, "dev", asUser("alice")), rig.dialBuild(t, "dev", asUser("alice"))}
 	for _, client := range clients {
 		client.subscribeAgent(t, "agent", plannerSessionID)
 		client.agentFrame(t, "agent", agentEventResponder)
 	}
-	hold.HoldStalledWrite(t, conn)
+	conn.HoldStalledWrite(t, hold)
 	if t.Failed() {
 		return
 	}
@@ -195,7 +194,7 @@ func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
 		continued = time.Now()
 		return nil
 	})
-	testnats.RequireLockHeld(t, conn)
+	conn.RequireLockHeld(t)
 	if late := continued.Sub(deadline); late < 0 || late > time.Second {
 		t.Errorf("shutdown continued %s after the exit deadline, want between 0 and 1s", late)
 	}
@@ -222,7 +221,7 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 	release, finish := heldUntilReleased(t)
 	defer finish()
 	source := heldAgentUnsubscribe{
-		Source: agentstream.NewNATS(conn), release: release,
+		Source: agentstream.NewNATS(conn.SessionReplies), release: release,
 		entered: make(chan struct{}), ended: make(chan struct{}),
 	}
 	logged, logger := serverLog()
@@ -289,14 +288,7 @@ func (s heldAgentUnsubscribe) Subscribe(sessionID string, deliver func(agentstre
 	}, nil
 }
 
-func dialShutdownAgentStream(t *testing.T, url string) *natsgo.Conn {
+func dialShutdownAgentStream(t *testing.T, url string) agentstreamtest.Relay {
 	t.Helper()
-	emptyEnv := func(string) (string, bool) { return "", false }
-	conn, err := bus.Dial("dispatch-agent-stream", []string{url}, emptyEnv, bus.WithConnectInBackground(), bus.WithSilentCutDetection())
-	if err != nil {
-		t.Fatalf("dial Dispatch's agent-stream connection: %v", err)
-	}
-	testcleanup.Add(t, conn.Close)
-	testwait.Eventually(t, "Dispatch's agent-stream connection to connect", conn.IsConnected)
-	return conn
+	return agentstreamtest.Connect(t, url, "")
 }

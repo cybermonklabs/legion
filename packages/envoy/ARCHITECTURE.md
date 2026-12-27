@@ -93,6 +93,14 @@ The four share one module, which pins their dependency versions, and one image; 
   `DISPATCH_INBOX_PREFIX` applies to every app-credential NATS connection and connection-allocated delivery inbox; held push durables change their delivery subject without resetting their position or releasing their hold.
   Session relays retain their legacy session reply family, and a separate operator credential retains its own reply root.
 
+- Dispatch asks a session for an answer through `envoybus.SessionReplies`, which owns the reply subject and its subscription for the family a request names.
+  The relay names `inbox` for every session, `_INBOX.<id>.<session id>.<token>`, because a session connected before its grant gained the other family cannot answer there.
+  The `prefixed` family is `<prefix>.session.<session id>.<token>`, and no production call selects it.
+  The first token after Dispatch's prefix is reserved: `session` for these replies and `outbox` for the outbox's own, so a session's grant never holds a wildcard or another token there.
+
+- Dispatch asks Envoy's role service through `envoybus.RoleService`, which takes the `send` and `read` endpoints alone, refuses any other subject before it connects and reads neither body.
+  `envoy-dispatch nats-request` is that operation as a command, not a general request under Dispatch's credential.
+
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
 

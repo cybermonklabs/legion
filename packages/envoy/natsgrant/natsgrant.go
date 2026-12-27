@@ -651,9 +651,11 @@ func Dispatch(machineID string) Permissions {
 	})
 }
 
+const dispatchReplyPrefixes = ReplyRoot + ".dispatch.*"
+
 func session(sessionID, replies string) Permissions {
 	return built(Permissions{
-		Publish: []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
+		Publish: []string{replies, contracts.AgentStreamFramesSubject(sessionID), bus.PrefixedSessionReplies(dispatchReplyPrefixes, sessionID)},
 		Subscribe: []string{
 			bus.DeliverSubject(sessionID),
 			contracts.AgentStreamControlSubject(sessionID),

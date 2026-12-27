@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `fixtures/session-grant.json`, the NATS grant of one session, also publishes the session's own
+  replies under a Dispatch's reply prefix, `_INBOX_envoy.dispatch.*.session.<session id>.>`.
+time: 2026-12-27T04:15:00Z
+custom:
+    Issue: INFRA-7347

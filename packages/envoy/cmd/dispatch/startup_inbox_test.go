@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -75,10 +76,19 @@ func TestDispatchStartupUsesItsConfiguredInbox(t *testing.T) {
 	relay, err := state.connectRelay()
 	require.NoError(t, err)
 	defer relay.Close()
-	testwait.Eventually(t, "the relay connection", relay.IsConnected)
-	require.Contains(t, relay.NewInbox(), prefix+".")
-	_, err = relay.RequestWithContext(read, "$JS.API.STREAM.INFO."+bus.Stream, nil)
+	replySubjects := make(chan string, 1)
+	_, err = admin.Subscribe("agentstream.ses_connection.control", func(request *nats.Msg) {
+		replySubjects <- request.Reply
+		_ = request.Respond([]byte("answered"))
+	})
 	require.NoError(t, err)
+	require.NoError(t, admin.Flush())
+	prefixed := envoybus.SessionRequest{SessionID: "ses_connection", Family: envoybus.SessionReplyPrefixed, Body: []byte("{}")}
+	testwait.Eventually(t, "the relay's connection to carry a request under its prefix", func() bool {
+		answer, err := relay.RequestSessionReply(ctx, ctx, prefixed)
+		return err == nil && string(answer) == "answered"
+	})
+	require.Contains(t, <-replySubjects, prefix+".session.ses_connection.")
 	for _, request := range []struct {
 		name string
 		call func(context.Context) error
@@ -146,11 +156,12 @@ func TestDispatchStartupUsesItsConfiguredInbox(t *testing.T) {
 	oldRelay, err := state.connectRelay()
 	require.NoError(t, err)
 	defer oldRelay.Close()
-	testwait.Eventually(t, "the control relay", oldRelay.IsConnected)
 	ctx, stopRelay := context.WithTimeout(testwait.Context(t), 50*time.Millisecond)
-	_, err = oldRelay.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+bus.Stream, nil)
+	_, err = oldRelay.RequestSessionReply(ctx, ctx, prefixed)
 	stopRelay()
 	require.Error(t, err)
+	require.NotErrorIs(t, err, context.DeadlineExceeded)
+	require.Empty(t, replySubjects)
 }
 
 func TestHealthzReportsTheDefaultInbox(t *testing.T) {

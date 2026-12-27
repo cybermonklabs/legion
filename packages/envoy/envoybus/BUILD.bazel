@@ -8,6 +8,7 @@ go_library(
         "legacy_retirement.go",
         "native_removal.go",
         "private_projects.go",
+        "requests.go",
         "rooms.go",
         "served.go",
     ],
