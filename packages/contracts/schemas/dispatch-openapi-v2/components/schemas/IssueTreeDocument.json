@@ -9,6 +9,9 @@
     },
     "slug": {
       "type": "string"
+    },
+    "version": {
+      "type": "integer"
     }
   },
   "required": [

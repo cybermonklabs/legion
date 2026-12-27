@@ -27,14 +27,16 @@ func isNoStreamResponse(err error) bool {
 	return errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, jetstream.ErrNoStreamResponse)
 }
 
-const noStreamMargin = 100 * time.Millisecond
+// NoStreamMargin is the time a key-value write keeps between the end of each send and its caller's
+// deadline: its first send ends that long before the caller's deadline.
+const NoStreamMargin = 100 * time.Millisecond
 
 func nearEnd(ctx context.Context) bool {
 	if ctx.Err() != nil {
 		return true
 	}
 	deadline, ok := ctx.Deadline()
-	return ok && time.Until(deadline) < noStreamMargin
+	return ok && time.Until(deadline) < NoStreamMargin
 }
 
 func noStreamPause(sent int, draw func(n int64) int64) time.Duration {

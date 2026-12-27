@@ -266,23 +266,6 @@ func (r *idleWakeRig) deleteEverySandboxByHand(cluster *issueSandboxAPI) []strin
 	return deleted
 }
 
-func (a *issueSandboxAPI) onAnotherAccount(name, account string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	held, ok := a.objects["pods"][name]
-	if !ok {
-		return false
-	}
-	pod := kubeClone(held)
-	spec, _ := pod["spec"].(map[string]any)
-	if spec == nil {
-		return false
-	}
-	spec["serviceAccountName"] = account
-	a.putLocked("pods", name, pod)
-	return true
-}
-
 type idleRigOutboxRow struct {
 	attempts  int
 	lastError string

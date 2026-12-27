@@ -68,7 +68,7 @@ done
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail "this tar needs --zstd"
 kind_sandbox_install_kind "$work"
 head=$(git -C "$root" rev-parse HEAD)
-image=$(kind_sandbox_worker_image "$head") || fail "No worker image for $head. Dispatch worker-image-build.yaml on a ref at that commit."
+image=$(kind_sandbox_worker_image "$head") || fail "No worker image for $head. Run gh workflow run release.yaml --ref main -f source_commit=$head and wait for its test image publisher."
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail "the head image is not pinned by digest: $image"
 [ "$image" != "$old_image" ] || fail "the head and older images must differ"
 printf '%s\n' "$head" >"$evidence/head.txt"
