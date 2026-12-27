@@ -16,8 +16,8 @@ export const SAVE_WAIT_MS = 2000;
 export const FINAL_SAVE_WAIT_MS = 120_000;
 // omp stops waiting for a session_shutdown handler after 2 s (SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS
 // in its extension runner). The status read (up to 500 ms), the final save's reply and the daemon
-// report share FINAL_SAVE_BUDGET_MS, which leaves the handler's cleanup inside that limit. vwsd
-// still receives FINAL_SAVE_WAIT_MS and can finish the save after the plugin stops waiting.
+// report share FINAL_SAVE_BUDGET_MS, which leaves the handler's cleanup inside that limit. The
+// request still asks vwsd to wait FINAL_SAVE_WAIT_MS for the save; the plugin stops waiting sooner.
 export const FINAL_SAVE_BUDGET_MS = 1_800;
 const FINAL_SAVE_REPLY_MS = 1_000;
 /** The least of the budget left for the daemon report after the final save's reply. */
@@ -323,20 +323,26 @@ export class WorkspaceSaves {
     return this.checking;
   }
 
-  /** The tool result's line for a call that can write. */
+  /**
+   * The tool result's line for a call that can write. A status read this call had to make counts
+   * against SAVE_WAIT_MS, so the call waits at most SAVE_WAIT_MS + 500 ms in all.
+   */
   async wrote(sessionId: string, toolCallId: string): Promise<string> {
+    const probed = this.availability !== true;
+    const started = Date.now();
     const enabled = await this.check(sessionId);
     if (enabled !== true) return noSaveLine(enabled);
+    const waitMs = probed ? Math.max(1, SAVE_WAIT_MS - (Date.now() - started)) : SAVE_WAIT_MS;
     const answer = await requestSave(
       this.socket,
       {
         sessionId,
         toolCallId,
-        waitMs: SAVE_WAIT_MS,
+        waitMs,
         workspacePath: this.workspacePath,
         reportProgress: true,
       },
-      SAVE_WAIT_MS + 500
+      waitMs + 500
     );
     return saveLine(answer);
   }

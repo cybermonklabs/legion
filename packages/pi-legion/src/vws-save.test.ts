@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
+  canWrite,
   decodeSaveAnswer,
   encodeSaveRequest,
   requestSave,
@@ -66,6 +67,49 @@ describe("the tool result's line", () => {
     expect(saveLine(decodeSaveAnswer(hex(GO_ERROR)))).toBe(
       "save: local (UNAVAILABLE: no save server)"
     );
+  });
+});
+
+describe("the tool result's line, beyond capture", () => {
+  test("names each path not covered in time, the scratch directory and a superseded pod", () => {
+    const line = saveLine({
+      state: "superseded",
+      notCaptured: [],
+      uncovered: ["big/one.bin", "big/two.bin"],
+      scratchNotSaved: true,
+    });
+    expect(line).toMatch(/\bsuperseded\b/);
+    expect(line).toContain("big/one.bin");
+    expect(line).toContain("big/two.bin");
+    expect(line).toContain("scratch");
+  });
+});
+
+// The read-only lsp actions are omp's LSP_READONLY_ACTIONS (packages/coding-agent/src/lsp/servers.ts
+// at oh-my-pi edd82844, the commit .omp-pin names), read from omp, not from vws-save.ts.
+describe("which calls can write", () => {
+  test("no read-only tool and no read-only lsp action asks for a save", () => {
+    for (const tool of ["read", "grep", "glob", "find", "ls", "web_search", "wait"])
+      expect([tool, canWrite(tool, {})]).toEqual([tool, false]);
+    for (const action of [
+      "diagnostics",
+      "definition",
+      "type_definition",
+      "implementation",
+      "references",
+      "hover",
+      "symbols",
+      "status",
+      "capabilities",
+      "HOVER",
+    ])
+      expect([action, canWrite("lsp", { action })]).toEqual([action, false]);
+  });
+  test("every other lsp action and every other tool asks for a save", () => {
+    for (const action of ["rename", "rename_file", "code_actions", "reload", "request", ""])
+      expect([action, canWrite("lsp", { action })]).toEqual([action, true]);
+    for (const tool of ["write", "edit", "bash", "eval", "ast_edit", "task"])
+      expect([tool, canWrite(tool, {})]).toEqual([tool, true]);
   });
 });
 

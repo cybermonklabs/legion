@@ -1049,6 +1049,20 @@ describe.skipIf(skip)("a final workspace save", () => {
     });
   });
 
+  for (const [state, wire] of [
+    ["stored", stored],
+    ["superseded", superseded],
+  ] as const) {
+    test(`a writing call's tool result says ${state} when vwsd answers ${state}`, async () => {
+      const { socket } = await recordSocket([enabled, wire]);
+      const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
+      const results = await toolResults(pane, `${state}-write`);
+      expect(results).toContainEqual({
+        additionalContext: expect.stringMatching(new RegExp(`\\b${state}\\b`)),
+      });
+    });
+  }
+
   test("a writing call waits for its save until the bound when vwsd does not answer", async () => {
     const { socket } = await recordSocket([enabled, null]);
     const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
@@ -1057,7 +1071,20 @@ describe.skipIf(skip)("a final workspace save", () => {
     const results = await toolResults(pane, "silent-vwsd");
     const elapsed = performance.now() - started;
     expect(elapsed).toBeGreaterThanOrEqual(2_000);
-    expect(elapsed).toBeLessThan(4_000);
+    expect(elapsed).toBeLessThan(2_900);
+    expect(results).toContainEqual({ additionalContext: expect.stringMatching(/\blocal\b/) });
+  }, 7_000);
+
+  test("a writing call whose status probe was slow still returns within the save bound", async () => {
+    const replies: (string | null | Promise<string>)[] = [null];
+    const { socket } = await recordSocket(replies);
+    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
+    // The status probe answers after 480 ms, then the save never answers.
+    replies.push(new Promise<string>((resolve) => setTimeout(() => resolve(enabled), 480)), null);
+    const started = performance.now();
+    const results = await toolResults(pane, "slow-status");
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeLessThan(2_900);
     expect(results).toContainEqual({ additionalContext: expect.stringMatching(/\blocal\b/) });
   }, 7_000);
 
@@ -1083,9 +1110,13 @@ describe.skipIf(skip)("a final workspace save", () => {
       const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
       const results = await toolResults(pane, "unsaved-write");
       await hook(pane.handlers, "session_shutdown")({}, pane.context);
-      expect(results).toContainEqual({ additionalContext: expect.stringMatching(/\blocal\b/) });
+      expect(results).toContainEqual({
+        additionalContext: expect.stringMatching(/\blocal\b.*nothing is saved off the pod/),
+      });
       expect(requests.length).toBeGreaterThanOrEqual(2);
-      expect(requests.some((request) => request.includes(Buffer.from("unsaved-write")))).toBe(false);
+      expect(requests.some((request) => request.includes(Buffer.from("unsaved-write")))).toBe(
+        false
+      );
       expect(requests.some((request) => request.includes(Buffer.from("20c0a907", "hex")))).toBe(
         false
       );
@@ -1103,7 +1134,9 @@ describe.skipIf(skip)("a final workspace save", () => {
     });
     const results = await toolResults(pane, "unsaved-write");
     await hook(pane.handlers, "session_shutdown")({}, pane.context);
-    expect(results).toContainEqual({ additionalContext: expect.stringMatching(/\blocal\b/) });
+    expect(results).toContainEqual({
+      additionalContext: expect.stringMatching(/\blocal\b.*nothing is saved off the pod/),
+    });
     expect(finalReports(pane)).toEqual([]);
   });
 
@@ -1171,12 +1204,20 @@ describe.skipIf(skip)("a final workspace save", () => {
       if (requests.length === 2) setTimeout(() => status.resolve(enabled), 400);
     });
     const daemon = answersNever();
+    let reportMs: number | undefined;
     const pane = await bootPane({
       role: "implementer",
       workspace,
       recordSocket: socket,
-      extraRoutes: (url, _body, init) =>
-        url.pathname === "/legion/v1/claims/activity" ? daemon.route(init) : undefined,
+      extraRoutes: (url, _body, init) => {
+        if (url.pathname !== "/legion/v1/claims/activity") return undefined;
+        const asked = performance.now();
+        const measure = () => {
+          reportMs = performance.now() - asked;
+        };
+        init?.signal?.addEventListener("abort", measure, { once: true });
+        return daemon.route(init);
+      },
     });
     // This bound measures elapsed wall time over a real Unix socket.
     const started = performance.now();
@@ -1190,14 +1231,14 @@ describe.skipIf(skip)("a final workspace save", () => {
     expect(requests[2].includes(Buffer.from("20c0a907", "hex"))).toBe(true);
     expect(daemon.signals).toHaveLength(1);
     expect(daemon.signals[0]?.aborted).toBe(true);
-    const notReported = "legion: the final workspace save report did not reach the daemon";
-    const unreported = warnings.find((warning) => warning.message === notReported);
-    expect(unreported?.context?.state).toBe("local");
-    const error = String(unreported?.context?.error);
-    expect(error).toMatch(/no answer within \d+ms/);
     // The status read counts against the budget, and the daemon report keeps its 600 ms reserve:
     // a reply wait that ignored either would leave the report at most 400 ms.
-    expect(Number(/no answer within (\d+)ms/.exec(error)?.[1])).toBeGreaterThanOrEqual(450);
+    expect(reportMs).toBeGreaterThanOrEqual(450);
+    expect(warnings).toContainEqual(
+      expect.objectContaining({
+        context: expect.objectContaining({ state: "local", error: expect.any(String) }),
+      })
+    );
   }, 7_000);
 
   test("reports a recorded shutdown with an omitted workspace path as incomplete", async () => {
