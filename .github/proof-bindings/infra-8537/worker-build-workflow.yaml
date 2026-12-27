@@ -1,0 +1,219 @@
+name: INFRA-8537 worker image proof preparation
+run-name: INFRA-8537 worker only ${{ inputs.source_head }} ${{ inputs.request_id }}
+'on':
+  workflow_dispatch:
+    inputs:
+      source_head:
+        required: true
+        type: string
+      request_id:
+        type: string
+permissions: {}
+cache-mode: read
+concurrency:
+  group: infra8537-worker-only-${{ github.run_id }}
+  cancel-in-progress: false
+env:
+  LEGION_VERSION_ARGS: --patch-path packages/daemon/internal/prompts/roles/ --patch-path packages/pi-shared/src/role-skills.json
+    --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh --patch-path tools/pinned/go-licenses/go.mod
+    --patch-path tools/pinned/go-licenses/go.sum --patch-path .github/go-release-targets.json --patch-path .codex-pin -- packages/daemon/ packages/daemon/internal/prompts/roles/
+    packages/pi-shared/src/role-skills.json packages/envoy/agentloop/ packages/envoy/agentloop/anthropicsdk/ packages/envoy/agentloop/protocols/
+    packages/envoy/agentloop/responsessdk/ packages/envoy/legionacp/ packages/envoy/awsbody/ packages/envoy/checknames/ packages/envoy/cicase/
+    packages/envoy/cievidence/ packages/envoy/commitid/ packages/envoy/cipheraddr/ packages/envoy/cipherappops/ packages/envoy/cipherclient/
+    packages/envoy/clock/ packages/envoy/consumernames/ packages/envoy/consumernames/pgstore/ packages/envoy/dispatchbody/
+    packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/githubrateevents/ packages/envoy/httpoutage/ packages/envoy/githubrate/quotametrics/
+    packages/envoy/internal/cipher/githubname/ packages/envoy/internal/cipher/jws/ packages/envoy/internal/cipher/oauthwire/
+    packages/envoy/internal/cipher/proof/ packages/envoy/internal/cipher/record/ packages/envoy/internal/cipher/wire/ packages/envoy/internal/cipherclient/
+    packages/envoy/internal/contracts/ packages/envoy/internal/ctxlock/ packages/envoy/internal/dispatch/blockwire/ packages/envoy/internal/dispatch/bytelru/
+    packages/envoy/internal/dispatch/itemblocks/ packages/envoy/internal/dispatch/memorybudget/ packages/envoy/internal/dispatch/model/
+    packages/envoy/internal/dispatch/pmdoc/ packages/envoy/internal/dispatch/text/ packages/envoy/internal/dispatch/text/nuljson/
+    packages/envoy/internal/dpopproof/ packages/envoy/internal/fold/ packages/envoy/internal/googleidentity/ packages/envoy/internal/id/
+    packages/envoy/internal/metrics/ packages/envoy/internal/nettimeout/ packages/envoy/internal/oauthrefusal/ packages/envoy/internal/oidc/
+    packages/envoy/internal/redact/ packages/envoy/internal/redirects/ packages/envoy/internal/serverwait/ packages/envoy/internal/weborigin/
+    packages/envoy/listenerwire/ packages/envoy/listenerwire/native/ packages/envoy/listenfd/ packages/envoy/migrationid/
+    packages/envoy/natsconn/ packages/envoy/natscred/ packages/envoy/natsurl/ packages/envoy/natsversion/ packages/envoy/pgdsn/
+    packages/envoy/poolguard/ packages/envoy/programfile/ packages/envoy/roleholder/ packages/envoy/sessiontiming/ packages/envoy/steprecord/
+    packages/envoy/subjectforms/ packages/envoy/tlsalert/ packages/envoy/tlstimeout/ packages/envoy/go.mod packages/envoy/go.sum
+    packages/envoy/infra/go.mod packages/envoy/infra/go.sum tools/go.mod tools/go.sum go.work go.work.sum tools/moves/cmd/
+    tools/moves/internal/ :(exclude)tools/**/*_test.go :(exclude)tools/**/testdata/** :(exclude)tools/moves/internal/testrepo
+    :(exclude)tools/moves/internal/splittest scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json .codex-pin
+    tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum
+  PI_ENVOY_VERSION_ARGS: --npm @sjawhar/pi-envoy --patch-path skills/agent-secrets/ --patch-path skills/asd-ste100/ --patch-path
+    skills/asking-well/ --patch-path skills/dispatch-decision-support/ --patch-path skills/dispatch-first/ --patch-path skills/dispatch-writing-specs/
+    --patch-path skills/envoy/ --patch-path skills/plain-words/ --patch-path skills/spec-statement-review/ --patch-path skills/thermonuclear-code-quality/
+    --patch-path skills/thermonuclear-deep-review/ --patch-path skills/using-dispatch/ --patch-path scripts/third-party-notices.ts
+    --patch-path scripts/bundled-dependencies.ts --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/ -- packages/pi-envoy/
+    packages/pi-shared/ packages/envoy-client/ packages/contracts/ packages/cipher-client/ skills/agent-secrets/ skills/asd-ste100/
+    skills/asking-well/ skills/dispatch-decision-support/ skills/dispatch-first/ skills/dispatch-writing-specs/ skills/envoy/
+    skills/plain-words/ skills/spec-statement-review/ skills/thermonuclear-code-quality/ skills/thermonuclear-deep-review/
+    skills/using-dispatch/ scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh patches/
+  PI_LEGION_VERSION_ARGS: --npm @sjawhar/pi-legion --patch-path skills/legion-fast-feedback/ --patch-path skills/legion-plan-review/
+    --patch-path skills/legion-stalled-work/ --patch-path skills/legion-retro/ --patch-path skills/legion-goal-check/ --patch-path
+    packages/pi-shared/src/role-skills.json --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
+    --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/ -- packages/pi-legion/ packages/pi-shared/ packages/pi-shared/src/role-skills.json
+    packages/envoy-client/ packages/contracts/ packages/cipher-client/ skills/legion-fast-feedback/ skills/legion-plan-review/
+    skills/legion-stalled-work/ skills/legion-retro/ skills/legion-goal-check/ scripts/third-party-notices.ts scripts/bundled-dependencies.ts
+    scripts/pi-plugin-prepack.sh patches/
+  GOPROXY: https://proxy.golang.org|direct
+jobs:
+  worker_image:
+    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      image: ${{ steps.image.outputs.name }}
+      digest: ${{ steps.archive.outputs.digest }}
+      pi_legion_version: ${{ steps.plugins.outputs.pi_legion }}
+      pi_envoy_version: ${{ steps.plugins.outputs.pi_envoy }}
+      source_head: ${{ steps.source.outputs.head }}
+    steps:
+    - name: Require a full candidate commit
+      env:
+        CANDIDATE_HEAD: ${{ inputs.source_head }}
+      run: '[[ $CANDIDATE_HEAD =~ ^[0-9a-f]{40}$ ]]'
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ inputs.source_head }}
+        fetch-depth: 0
+        filter: blob:none
+        persist-credentials: false
+    - name: Bind the checked-out source
+      run: |
+        test "$(git rev-parse HEAD)" = "$CANDIDATE_HEAD"
+        git rev-parse HEAD > "$RUNNER_TEMP/worker-source-head.txt"
+        git rev-parse 'HEAD^{tree}' > "$RUNNER_TEMP/worker-source-tree.txt"
+        printf 'head=%s\n' "$CANDIDATE_HEAD" >> "$GITHUB_OUTPUT"
+      id: source
+    - uses: ./.github/actions/install-changie
+    - name: Plan the Legion release
+      id: version
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        # shellcheck disable=SC2086
+        .github/scripts/release-plan.sh legion-v packages/daemon "$RUNNER_TEMP/release-notes.md" $LEGION_VERSION_ARGS >> "$GITHUB_OUTPUT"
+    - name: Plan the embedded plugins
+      id: plugins
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        resolved() {
+          local plan
+          plan=$(.github/scripts/release-plan.sh "$@") || return
+          awk -F= '$1=="version" {v=$2} $1=="previous" {p=$2} END {print v != "" ? v : p}' <<< "$plan"
+        }
+        # shellcheck disable=SC2086
+        pi_envoy=$(resolved pi-envoy-v packages/pi-envoy /dev/null $PI_ENVOY_VERSION_ARGS)
+        # shellcheck disable=SC2086
+        pi_legion=$(resolved pi-legion-v packages/pi-legion /dev/null $PI_LEGION_VERSION_ARGS)
+        printf 'pi_envoy=%s\npi_legion=%s\n' "$pi_envoy" "$pi_legion" >> "$GITHUB_OUTPUT"
+    - name: Read the worker image version
+      id: image
+      env:
+        VERSION: ${{ steps.version.outputs.version }}
+      run: |
+        image=$(.github/scripts/repo-paths.sh worker_image)
+        omp_pin=$(<.omp-pin)
+        printf 'omp_version=%s\n' "${omp_pin##*@}" >> "$GITHUB_OUTPUT"
+        printf 'name=%s\nlabel=%s\n' "$image" "${VERSION:-sha-${CANDIDATE_HEAD::12}}" >> "$GITHUB_OUTPUT"
+    - name: Read the contract rank
+      id: contract_order
+      run: |
+        stamp=$(bash scripts/daemon-contract-order.sh --stamp "$CANDIDATE_HEAD")
+        printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
+    - uses: ./.github/actions/worker-notice-sources
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      with:
+        driver-opts: |
+          provenance-add-gha=false
+          image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+    - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+      env:
+        DOCKER_BUILD_SUMMARY: 'false'
+      with:
+        context: .
+        build-contexts: worker-notice-sources=${{ runner.temp }}/worker-notice-sources
+        file: packages/daemon/docker/worker.Dockerfile
+        platforms: linux/amd64
+        provenance: false
+        outputs: type=oci,dest=${{ runner.temp }}/worker.oci.tar
+        labels: |
+          org.opencontainers.image.revision=${{ inputs.source_head }}
+          org.opencontainers.image.version=${{ steps.image.outputs.label }}
+          dev.legion.omp-version=${{ steps.image.outputs.omp_version }}
+        build-args: |
+          LEGION_REVISION=${{ inputs.source_head }}
+          LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
+          PI_LEGION_VERSION=${{ steps.plugins.outputs.pi_legion }}
+          PI_ENVOY_VERSION=${{ steps.plugins.outputs.pi_envoy }}
+    - id: archive
+      run: |
+        digest=$(tar -xOf "$RUNNER_TEMP/worker.oci.tar" index.json |
+          jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
+        printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+        jq -n --arg head "$CANDIDATE_HEAD" --arg tree "$(cat "$RUNNER_TEMP/worker-source-tree.txt")"   --arg contract_order "$CONTRACT_ORDER" --arg pi_envoy "$PI_ENVOY_VERSION" --arg pi_legion "$PI_LEGION_VERSION"   --arg digest "$digest" '{head:$head,tree:$tree,contract_order:$contract_order,pi_envoy:$pi_envoy,pi_legion:$pi_legion,worker_manifest_digest:$digest}'   > "$RUNNER_TEMP/worker-source-binding.json"
+      env:
+        CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
+        PI_ENVOY_VERSION: ${{ steps.plugins.outputs.pi_envoy }}
+        PI_LEGION_VERSION: ${{ steps.plugins.outputs.pi_legion }}
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: worker-oci
+        path: ${{ runner.temp }}/worker.oci.tar
+        if-no-files-found: error
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: worker-source-binding
+        path: ${{ runner.temp }}/worker-source-binding.json
+        if-no-files-found: error
+    - name: Check this job holds no credential
+      run: .github/scripts/release-push.sh no-credential
+    cache-mode: read
+    env:
+      CANDIDATE_HEAD: ${{ inputs.source_head }}
+      RELEASE_SHA: ${{ inputs.source_head }}
+  publish_worker_test_image:
+    needs:
+    - worker_image
+    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    cache-mode: none
+    permissions:
+      actions: read
+      packages: write
+    env:
+      HEAD_SHA: ${{ needs.worker_image.outputs.source_head }}
+      WORKER_IMAGE: ${{ needs.worker_image.outputs.image }}
+      WORKER_DIGEST: ${{ needs.worker_image.outputs.digest }}
+    steps:
+    - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      with:
+        name: worker-oci
+        path: ${{ runner.temp }}/worker-oci
+    - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      with:
+        name: worker-source-binding
+        path: ${{ runner.temp }}/binding
+    - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    - name: Publish only the candidate worker test image
+      shell: bash
+      run: |
+        set -euo pipefail
+        [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]
+        [[ $WORKER_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+        archive="$RUNNER_TEMP/worker-oci/worker.oci.tar"
+        digest=$(tar -xOf "$archive" index.json | jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
+        test "$digest" = "$WORKER_DIGEST"
+        jq -e --arg head "$HEAD_SHA" --arg digest "$digest" '.head == $head and .worker_manifest_digest == $digest' "$RUNNER_TEMP/binding/worker-source-binding.json" >/dev/null
+        ref="$WORKER_IMAGE:test-$HEAD_SHA"
+        skopeo copy --all --preserve-digests "oci-archive:$archive" "docker://$ref"
+        stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
+        test "$stored" = "$digest"
+        printf '`%s` -> `%s@%s` (source `%s`)\n' "$ref" "$WORKER_IMAGE" "$stored" "$HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
