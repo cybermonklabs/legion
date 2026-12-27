@@ -231,11 +231,11 @@ func TestALinkChangeLeavesThePullRequestsRowUnreadForOneRead(t *testing.T) {
 	read := now.Add(-time.Hour)
 	eventAt := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 	for number, state := range map[int]string{77: "open", 78: "merged", 79: "closed", 80: "open"} {
-		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		if err := UpsertPullRequestHead(ctx, pool, nil, withReadInputs(PullRequestHead{
 			Repo: "acme/widgets", Number: number, HeadSHA: head, HeadRef: "topic", BaseRef: "main", State: state,
 			AttributionSource: string(sourceNone), AttributionComplete: true, Title: "the work",
 			URL: url(number), EventAt: &eventAt, CheckedAt: &read,
-		}); err != nil {
+		})); err != nil {
 			t.Fatalf("store the %s row #%d: %v", state, number, err)
 		}
 	}
@@ -557,122 +557,13 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 	}
 }
 
-func TestSharedPullRequestHeadRepoKeepsTheHistoryOfOneIssuePullRequest(t *testing.T) {
-	t.Parallel()
-	type pull struct {
-		repo, readVia, state string
-		number               int
-		otherIssue, linked   bool
-		former               []string
-	}
-	for _, tc := range []struct {
-		name  string
-		pulls []pull
-		want  string
-	}{
-		{name: "no attributed or linked pull requests"},
-		{
-			name:  "both commits are former heads",
-			pulls: []pull{{repo: gadgetsRepo, number: 720, state: "open", former: []string{formerH0, formerH1}}},
-			want:  gadgetsRepo,
-		},
-		{
-			name: "former heads of different pull requests do not combine",
-			pulls: []pull{
-				{repo: gadgetsRepo, number: 720, state: "open", former: []string{formerH0}},
-				{repo: gadgetsRepo, number: 721, state: "open", former: []string{formerH1}},
-			},
-		},
-		{
-			name: "the same number in different repositories does not combine histories",
-			pulls: []pull{
-				{repo: gadgetsRepo, number: 720, state: "open", former: []string{formerH0}},
-				{repo: forkRepo, number: 720, state: "open", former: []string{formerH1}},
-			},
-		},
-		{
-			name:  "a closed unmerged pull request proves nothing",
-			pulls: []pull{{repo: gadgetsRepo, number: 720, state: "closed", former: []string{formerH0, formerH1}}},
-		},
-		{
-			name:  "another issues pull request proves nothing",
-			pulls: []pull{{repo: gadgetsRepo, number: 720, state: "open", otherIssue: true, former: []string{formerH0, formerH1}}},
-		},
-		{
-			name:  "an external link supplies the pull request",
-			pulls: []pull{{repo: gadgetsRepo, number: 720, state: "open", otherIssue: true, linked: true, former: []string{formerH0, formerH1}}},
-			want:  gadgetsRepo,
-		},
-		{
-			name:  "a merged parents history is keyed by the parent and answers for the fork",
-			pulls: []pull{{repo: parentRepo, readVia: forkRepo, number: 720, state: "merged", former: []string{formerH0, formerH1}}},
-			want:  forkRepo,
-		},
-		{
-			name: "matching repositories keep their order regardless of read time",
-			pulls: []pull{
-				{repo: gadgetsRepo, number: 720, state: "open", former: []string{formerH0, formerH1}},
-				{repo: forkRepo, number: 721, state: "open", former: []string{formerH0, formerH1}},
-			},
-			want: gadgetsRepo,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			issue := seedHeadIssue(t, ctx, pool, 320)
-			other := seedHeadIssue(t, ctx, pool, 321)
-			for index, row := range tc.pulls {
-				owner := issue
-				if row.otherIssue {
-					owner = other
-				}
-				at := formerHeadsAt(index)
-				head := PullRequestHead{
-					Repo: row.repo, Number: row.number, HeadSHA: formerH2, HeadRef: "legion/work", BaseRef: "main",
-					State: row.state, IssueKey: &owner, AttributionSource: "title", AttributionComplete: true,
-					ReadVia: row.readVia, CheckedAt: &at, URL: fmt.Sprintf("https://github.com/%s/pull/%d", row.repo, row.number),
-				}
-				if row.state == "merged" {
-					head.MergeCommitSHA, head.MergedAt = formerH3, &at
-				}
-				if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := pool.Exec(ctx, `
-					insert into pull_request_former_heads (repo, number, head_sha)
-					select $1, $2, unnest($3::text[])`, row.repo, row.number, row.former); err != nil {
-					t.Fatal(err)
-				}
-				if row.linked {
-					if _, err := pool.Exec(ctx, `
-						insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, head.URL); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			recorder := &storetest.StatementRecorder{}
-			traced := storetest.Traced(t, pool, recorder, nil)
-			if got, err := NewAttributor().SharedPullRequestHeadRepo(ctx, traced, issue, formerH0, formerH1); err != nil || got != tc.want {
-				t.Fatalf("shared pull request repository = %q, %v; want %q", got, err, tc.want)
-			}
-			if sent := recorder.Statements(); len(sent) != 1 {
-				t.Fatalf("shared pull request membership sent %d statements, want one snapshot of attribution and history", len(sent))
-			}
-		})
-	}
-}
-
 func TestSharedPullRequestHeadRepoReturnsTrailingCompletionError(t *testing.T) {
 	t.Parallel()
 	completionErr := errors.New("query completion failed")
 	q := sharedHeadCompletionQueryer{rows: &sharedHeadCompletionRows{completionErr: completionErr}}
 	repo, err := NewAttributor().SharedPullRequestHeadRepo(t.Context(), q, "TEST-320", formerH0, formerH1)
-	if !errors.Is(err, completionErr) {
-		t.Fatalf("shared pull request repository = %q, %v; want trailing completion error %v", repo, err, completionErr)
-	}
-	if repo != gadgetsRepo {
-		t.Fatalf("shared pull request repository = %q; want the consumed row %q", repo, gadgetsRepo)
+	if repo != "" || !errors.Is(err, completionErr) {
+		t.Fatalf("shared pull request repository = %q, %v; want none and trailing completion error %v", repo, err, completionErr)
 	}
 }
 
@@ -1622,11 +1513,12 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 		pullStatus   int
 		commitStatus int
 		answered     bool
+		complete     bool
 		pending      bool
 	}{
-		{"complete attribution", http.StatusOK, http.StatusOK, true, false},
-		{"unread commit messages", http.StatusOK, http.StatusForbidden, true, true},
-		{"refused head read", http.StatusNotFound, http.StatusOK, false, true},
+		{"complete attribution", http.StatusOK, http.StatusOK, true, true, false},
+		{"a commit list GitHub refuses for good", http.StatusOK, http.StatusForbidden, true, false, false},
+		{"refused head read", http.StatusNotFound, http.StatusOK, false, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1647,15 +1539,15 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 			})
 			fake.handle("GET /repos/acme/gadgets/pulls/533/commits", func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(row.commitStatus)
-				mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": issue + ": the work"}}})
+				mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": issue + ": the work"}}})
 			})
 			now := time.Now().Truncate(time.Microsecond)
 			head, answered, err := attributor.FreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, gadgetsRepo, number, now)
 			if err != nil || answered != row.answered {
 				t.Fatalf("fresh head: answered = %v, error = %v; want %v and no error", answered, err, row.answered)
 			}
-			if answered && head.AttributionComplete != !row.pending {
-				t.Fatalf("fresh head: attribution complete = %v, want %v", head.AttributionComplete, !row.pending)
+			if answered && head.AttributionComplete != row.complete {
+				t.Fatalf("fresh head: attribution complete = %v, want %v", head.AttributionComplete, row.complete)
 			}
 			var pending bool
 			var checkedAt *time.Time
@@ -1790,31 +1682,38 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 	}
 
 	t.Run("not found only stamps the row", func(t *testing.T) {
-		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		if err := UpsertPullRequestHead(ctx, pool, nil, withReadInputs(PullRequestHead{
 			Repo: gadgetsRepo, Number: notFound, HeadSHA: sha, HeadRef: "topic", BaseRef: "main",
 			State: "open", IssueKey: &issue, AttributionSource: string(sourceTitleBody),
 			AttributionComplete: true, Title: issue + ": the work", EventAt: &eventAt,
-		}); err != nil {
+		})); err != nil {
 			t.Fatalf("seed unread head: %v", err)
 		}
-		readRow := func() (row string, checkedAt *time.Time) {
+		readRow := func() (row string, checkedAt *time.Time, inputs string) {
 			t.Helper()
 			if err := pool.QueryRow(ctx, `
-				select (to_jsonb(h) - 'checked_at')::text, checked_at from pull_request_heads h where repo = $1 and number = $2
-			`, gadgetsRepo, notFound).Scan(&row, &checkedAt); err != nil {
+				select (to_jsonb(h) - 'checked_at' - 'read_inputs_digest')::text, checked_at, coalesce(read_inputs_digest, 'none')
+				from pull_request_heads h where repo = $1 and number = $2
+			`, gadgetsRepo, notFound).Scan(&row, &checkedAt, &inputs); err != nil {
 				t.Fatalf("read stored head: %v", err)
 			}
-			return row, checkedAt
+			return row, checkedAt, inputs
 		}
-		before, _ := readRow()
+		before, _, seeded := readRow()
+		if seeded == "" || seeded == "none" {
+			t.Fatalf("the seeded row stores the read inputs %q, want the digest a complete read stores", seeded)
+		}
 
 		_, ok, err := attributor.FreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, notFound, now)
 		if err != nil || ok {
 			t.Fatalf("missing head: answered = %v, error = %v; want false and no error", ok, err)
 		}
-		after, checkedAt := readRow()
+		after, checkedAt, inputs := readRow()
 		if checkedAt == nil || !checkedAt.Equal(now) || after != before {
 			t.Fatalf("missing head: checked_at = %v, row = %s; want %v and unchanged row %s", checkedAt, after, now, before)
+		}
+		if inputs != "" {
+			t.Fatalf("missing head: the stamp left the read inputs %q, want none: the row's issue stands for no inputs a later event can match", inputs)
 		}
 		if repos := headRepos(t, ctx, pool, notFound); len(repos) != 1 || repos[0] != gadgetsRepo {
 			t.Fatalf("missing head stored in %v, want only %s", repos, gadgetsRepo)
@@ -2759,5 +2658,75 @@ func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
 	}
 	if got, want := repos(), []string{gadgetsRepo + "#70 linked:" + gadgetsRepo, deliveryRepo + "#70 linked:"}; !slices.Equal(got, want) {
 		t.Fatalf("with %s#70 linked too, the heads of %s are %v, want %v: the row both arms read once, as the linked arm's", gadgetsRepo, issue, got, want)
+	}
+}
+
+func TestOnePullRequestThatHeldBothCommitsIsReadFromStoredRowsAlone(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 802)
+	at := formerHeadsAt(0)
+	storeAttributedHead(t, ctx, pool, gadgetsRepo, 70, formerH1, issue, at)
+	storeAttributedHead(t, ctx, pool, deliveryRepo, 71, formerH2, issue, at.Add(time.Second))
+	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ($1, 70, $2), ($3, 71, $2), ($3, 71, $4)`,
+		gadgetsRepo, formerH0, deliveryRepo, formerH1); err != nil {
+		t.Fatal(err)
+	}
+	a := NewAttributor()
+	heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
+	if err != nil || len(heads) != 2 || heads[0].Repo != deliveryRepo {
+		t.Fatalf("ordinary heads = %+v, %v, want the newest learned head first", heads, err)
+	}
+	counter := &storetest.StatementCounter{}
+	traced := storetest.Traced(t, pool, counter, nil)
+	for _, row := range []struct {
+		commits [2]string
+		repo    string
+		number  int
+	}{
+		{commits: [2]string{formerH0, formerH1}, repo: gadgetsRepo, number: 70},
+		{commits: [2]string{formerH1, formerH2}, repo: deliveryRepo, number: 71},
+	} {
+		before := counter.Count()
+		heads, err = a.HeadsAttributedTo(ctx, traced, issue, HeadAnswers{}, nil, &row.commits)
+		if err != nil || len(heads) != 1 || heads[0].Repo != row.repo || heads[0].Number != row.number {
+			t.Fatalf("heads holding %v = %+v, %v, want %s#%d", row.commits, heads, err, row.repo, row.number)
+		}
+		if got := counter.Count() - before; got != 1 {
+			t.Fatalf("stored pair read used %d statements, want one snapshot", got)
+		}
+	}
+	before := counter.Count()
+	heads, err = a.HeadsAttributedTo(ctx, traced, issue, HeadAnswers{}, nil, &[2]string{formerH0, formerH3})
+	if err != nil || len(heads) != 0 {
+		t.Fatalf("heads holding an absent pair = %+v, %v, want none", heads, err)
+	}
+	if got := counter.Count() - before; got != 1 {
+		t.Fatalf("absent pair read used %d statements, want one snapshot", got)
+	}
+	var answers HeadAnswers
+	answer := foldHead(gadgetsRepo, 70, formerH3)
+	answer.IssueKey = &issue
+	answers.Add(CommitPulls{Heads: []PullRequestHead{answer}})
+	for _, row := range []struct {
+		name     string
+		answers  HeadAnswers
+		proposed *ProposedHeadBasis
+	}{
+		{name: "a request's answers", answers: answers},
+		{name: "a proposed basis", proposed: &ProposedHeadBasis{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			counter := &storetest.StatementCounter{}
+			traced := storetest.Traced(t, pool, counter, nil)
+			heads, err := a.HeadsAttributedTo(ctx, traced, issue, row.answers, row.proposed, &[2]string{formerH0, formerH1})
+			if err == nil || heads != nil {
+				t.Fatalf("stored pair with %s = %+v, %v, want refusal", row.name, heads, err)
+			}
+			if got := counter.Count(); got != 0 {
+				t.Fatalf("refused pair with %s used %d statements, want none", row.name, got)
+			}
+		})
 	}
 }

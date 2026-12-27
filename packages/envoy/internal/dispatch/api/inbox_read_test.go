@@ -732,14 +732,28 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 	}
 }
 
+type batchStatementTrace struct{ *statementTrace }
+
+func (batchStatementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (b batchStatementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.events = append(b.events, statementTraceEvent{ended: true, pid: conn.PgConn().PID(), sql: data.SQL, err: data.Err})
+}
+
+func (batchStatementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 // A mark-all whose lock pass waits on a row another transaction holds is ended by its statement
 // bound (inboxReadStatementTimeout), not by the holder: the statement that locks the caller's
 // threads (inboxReadLockThreads) ends with Postgres's statement timeout, the press answers 500 and
 // it marks nothing. The test holds the row until the press has answered, so only the bound can end
 // the wait, and its server runs on production's bound, so the bound it proves is the one production
-// runs. It reads how that statement ended from a tracer (batchStatementTrace) once the press has
-// answered, rather than watching the press queue, so none of its own reads has to land inside that
-// bound.
+// runs. It reads how that statement ended from a tracer of the batch its lock pass sends
+// (batchStatementTrace) once the press has answered, rather than watching the press queue, so none
+// of its own reads has to land inside that bound.
 func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing(t *testing.T) {
 	t.Parallel()
 	trace := &statementTrace{}

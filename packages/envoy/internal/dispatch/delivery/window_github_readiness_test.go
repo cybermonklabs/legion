@@ -445,38 +445,35 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 		Payload: `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h2","check_runs":[{"name":"ci-ok","id":300,"app_id":15368}]}`}
 	eventDone, control := make(chan error, 1), make(chan error, 1)
 	gate := storetest.NewStatementGate()
-	writerPool, sweepPID := windowChecksConnection(t, pool, gate)
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
 		return strings.Contains(data.SQL, "with checks as materialized")
-	}, func(ctx context.Context, _ *pgx.Conn) {
-		deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
-		defer cancel()
-		waitDone := make(chan error, 2)
-		stop := context.AfterFunc(deadline, func() {
-			waitDone <- fmt.Errorf("event never waited for the sweep's facts row: %w", deadline.Err())
-		})
-		defer stop()
+	}, func(ctx context.Context, conn *pgx.Conn) {
 		go func() {
 			_, err := in.route(ctx, nil, rerun)
 			eventDone <- err
-			waitDone <- fmt.Errorf("checks event answered before waiting for the sweep's facts row: %v", err)
 		}()
-		var waitErr error
-		testwait.Until(t, fmt.Sprintf("backend %d to queue behind sweep backend %d", eventPID, sweepPID), func() (string, bool) {
+		deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		for deadline.Err() == nil {
 			select {
-			case waitErr = <-waitDone:
-				return waitErr.Error(), true
+			case err := <-eventDone:
+				control <- fmt.Errorf("the checks event answered before queuing behind the sweep: %v", err)
+				return
 			default:
 			}
-			queued, err := storetest.QueuedBehindBackend(deadline, &store.Store{Pool: pool}, sweepPID, eventPID)
-			if err != nil {
-				waitErr = err
-				return err.Error(), true
+			waiting, err := storetest.QueuedBehindBackend(deadline, &store.Store{Pool: pool}, conn.PgConn().PID(), eventPID)
+			if err != nil || waiting {
+				control <- err
+				return
 			}
-			return fmt.Sprintf("queued=%t", queued), queued
-		})
-		control <- waitErr
+			select {
+			case <-deadline.Done():
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		control <- fmt.Errorf("the checks event never queued behind the sweep backend: %w", deadline.Err())
 	})
+	writerPool, _ := windowChecksConnection(t, pool, gate)
 	writer := WindowReconcile{pool: writerPool}
 	parsed, err := settingRepo(repo)
 	if err != nil {

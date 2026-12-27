@@ -280,8 +280,6 @@ func createProofEventContract(fixture *createProofFixture) {
 		fixture.EventAbsence = "going_plan_review.go: keepGoingReviewOn calls UpdateReview, RecordPlanReview and PlanFrame/ResumePlan/FinishPlanReview; these write Going rows and frames, not Dispatch events; commandTourRun starts no executor"
 	case "POST /definitions":
 		fixture.EventAbsence = "definitions.go: define/recordDefineUse and definition_run.go: runDefinition/finishDefinition write definition/model-call rows; sendSystemFrame is a listener frame, not an events append"
-	case "POST /session-groups", "POST /delivery/session-groups":
-		fixture.EventAbsence = "delivery_session_groups.go: createDeliverySessionGroupFrom calls delivery.CreateSessionGroup/writeSessionGroup; Delivery change notifications append no Dispatch event"
 	case "PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}", "PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}":
 		fixture.EventAbsence = "attestations.go: recordIssueAttestation calls workflowstore.PutAttestation with NoEvent and commits without commitRecordWrite"
 	case "POST /projects/{key}/results":

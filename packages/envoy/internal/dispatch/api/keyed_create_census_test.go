@@ -115,7 +115,6 @@ func createProofNonCreates() map[string]string {
 		"POST /api/v1/projects/{key}/related":                               "answerRelated computes related items without issue/ask/suggestion/related_checks creation; term statistics are derived bookkeeping",
 		"POST /api/v1/signins/{id}/revoke":                                  "revokes the existing sign-in and tokens without minting replacements",
 		"PATCH /api/v1/artifacts/{id}":                                      "renames the existing document while retaining its id, slug, content, and versions",
-		"PATCH /api/v1/delivery/session-groups/{id}":                        "changes an existing group's name and membership relations; unknown group is refused",
 		"PATCH /api/v1/me/agent-tokens/{id}":                                "updateAgentTokenScopesFrom changes existing token scopes while retaining identity and expiry",
 		"PATCH /api/v1/priorities/{id}":                                     "patchPriorityFrom changes existing priority attributes; facts/events are its history",
 		"POST /api/v1/agents/{session_id}/interrupts":                       "createAgentInterrupt stops an existing turn and withdraws existing attempts; withdrawal receipts are not new messages",
@@ -135,7 +134,6 @@ func createProofNonCreates() map[string]string {
 		"PATCH /api/v2/me/marks/{kind}/{id}":                                "writes caller bookkeeping on the named existing target",
 		"PATCH /api/v2/priorities/{id}":                                     "changes existing priority attributes; facts/events are its history",
 		"PATCH /api/v2/projects/{key}":                                      "replaces settings of the existing project; no project, issue, document, or source creation",
-		"PATCH /api/v2/session-groups/{id}":                                 "changes existing group name and membership relations; unknown group is refused",
 		"PUT /api/v2/asks/{id}/followers/{session_id}":                      "establishes a relation between the existing ask and session; no ask or delivery attempt creation",
 		"PUT /api/v2/going-requests/{id}/cancellation":                      "stops the existing answer; creates no Going request or run",
 		"PUT /api/v2/going-runs/{id}/state":                                 "stops the existing run and releases its lease; run events record the transition",
@@ -163,7 +161,6 @@ func createProofNonCreates() map[string]string {
 		"DELETE /api/v2/priorities/{id}":                                    "marks existing priority gone; facts/events are its history",
 		"DELETE /api/v2/projects/{key}/access/persons/{email}":              "removes existing access relation; revocation obligations are bookkeeping",
 		"DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": "removes existing source and projected components without replacement",
-		"DELETE /api/v2/session-groups/{id}":                                "deletes existing group and membership relations",
 		"DELETE /api/v2/settings/new-issue":                                 "removes stored defaults so environment defaults apply; no issue creation",
 	}
 }

@@ -423,7 +423,6 @@ func init() {
 		(*server).writeClaimError,
 		(*server).writeEnvoyError,
 		(*server).writeIDPrefixError,
-		(*server).writeSessionGroupError,
 		(*server).writeUploadDocumentError,
 		(*server).writeTextRefusal,
 		(*server).writeBrokerLookupError,
