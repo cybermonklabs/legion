@@ -10,8 +10,7 @@ var _ = declareRoute(routeDecl{
 	Auth:    authAny,
 	Sight:   sightPath,
 	Description: "The dry run of a result's record: the record's body, refused as the record refuses it before it writes (400 RESULT_INPUT, 400 RESULT_CONTRADICTS, 400 UNKNOWN_CHECK, 409 CHECK_AMBIGUOUS, 409 CHECK_PROVED_BY_CI, 400 RESULT_COMMIT_UNKNOWN, 502 GITHUB_UNREADABLE, 400 NEGATIVE_CONTROL_REQUIRED), and otherwise answered {line}, the result line the record would answer, with nothing recorded and no event appended. " + resultLineMarksText + " The dry run does not test the record's write-time guards for a closed issue, a screenshot, or a check reworded during the write. " +
-		"Only a before_merge pass with an absent, empty or whitespace-only negative_control returns 400 NEGATIVE_CONTROL_REQUIRED. " +
-		"The dry run checks this after resolving the check. The record checks it after the closed-issue refusal." +
+		"A pass of a check of any when whose negative_control is absent, empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, asked once the check is resolved, so after 400 UNKNOWN_CHECK; the record asks it again after 409 ISSUE_CLOSED." +
 		"\n\n" +
 		"dispatch result --dry-run sends the record body to this route. It uses the record's pre-write " +
 		"refusals. On success it gives 200 {line} using the session's current role. It writes no result row " +

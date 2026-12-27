@@ -34,9 +34,11 @@
 #    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
 #    a later step.
 # 4. Native pushes to main alone use the production queue; the newest waiting run takes its slot.
-#    The packages workflow calls the signers with exactly their permissions and named release
-#    secrets. The Listener call includes artifact read because GitHub validates the skipped
-#    workflow_run job's permissions too; the production job's own scope does not include it.
+#    Manual test builds use a separate group. The publisher reads their archives without
+#    checking out their source. The packages workflow calls the signers with exactly their
+#    permissions and named release secrets. The Listener call includes artifact read because
+#    GitHub validates the skipped workflow_run job's permissions too. The production job
+#    does not use that scope.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
 #    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
@@ -58,8 +60,8 @@
 #    without one the step exits 127 and the job carries on: that is what left every legion
 #    release's "## Worker image" section unwritten until release.yaml's worker_image_release,
 #    a job that checked nothing out, got its checkout.
-# 9. The test image publisher only consumes the archives of a successful manual release build
-#    from another ref in this repository. It cannot check out code or read release secrets.
+# 9. The test image publisher only consumes archives of a successful manual release build
+#    from main in this repository. It cannot check out code or read release secrets.
 #
 # "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
 # step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
@@ -766,13 +768,14 @@ def triggers_of(doc: Mapping) -> list[str]:
 def check_test_publisher(doc: Mapping, jobs: Mapping) -> None:
     on = doc.get("on", doc.get(True))
     trigger = on.get("workflow_run") if isinstance(on, Mapping) else None
-    if trigger != {"workflows": ["Release Packages"], "types": ["completed"], "branches-ignore": ["main"]}:
-        problem(LISTENER, doc.lines.get("on", 1), "the test image publisher must receive completed Release Packages runs outside main")
+    if trigger != {"workflows": ["Release Packages"], "types": ["completed"], "branches": ["main"]}:
+        problem(LISTENER, doc.lines.get("on", 1), "the test image publisher must receive completed Release Packages runs on main")
     required = (
+        "github.event_name == 'workflow_run'",
         f"github.event.workflow_run.path == '{RELEASE}'",
         "github.event.workflow_run.conclusion == 'success'",
         "github.event.workflow_run.head_repository.full_name == github.repository",
-        "github.event.workflow_run.head_branch != github.event.repository.default_branch",
+        "github.event.workflow_run.head_branch == 'main'",
         "github.event.workflow_run.event == 'workflow_dispatch'",
     )
     target = required_job(LISTENER, TEST_IMAGES, "publishes archives from manual release builds")

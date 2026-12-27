@@ -12,6 +12,7 @@ import {
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import { hasErrnoCode, messageFor } from "./errors";
 import { jsonErrorPosition } from "./json-position";
@@ -136,10 +137,12 @@ const EnvoyFileSchema = z.looseObject({
   envoy: EnvoySectionSchema.optional(),
 });
 
-const CheckoutFileSchema = z.looseObject({
-  $schema: z.string().optional(),
-  dispatch: DispatchSectionSchema.optional(),
-});
+const CheckoutFileSchema = /* @__PURE__ */ lazySchema("CheckoutFileSchema", () =>
+  z.looseObject({
+    $schema: z.string().optional(),
+    dispatch: DispatchSectionSchema.optional(),
+  })
+);
 
 const SessionSwitchSectionSchema = z.strictObject({ enabled: z.boolean().optional() });
 
