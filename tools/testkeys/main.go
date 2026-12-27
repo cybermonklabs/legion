@@ -4,7 +4,7 @@
 //	testkeys keys [flags] <package>
 //	testkeys explain [flags] -against <commit> [-at <commit>] <package> [test]
 //	testkeys check [flags] <package>
-//	testkeys ci [flags] -target <label> -bep <file> -reports <dir> -bazel-cquery <file> -commit <sha>
+//	testkeys ci [flags] -target <label> -bep <file> -reports <dir> -bazel-cquery <file> -bazel-runfiles <file> -bazel-repos <file> -commit <sha>
 //
 // keys prints each test's key, or why it has none. explain compares each test's key at -against
 // with its key in the current tree, or at -at, and names what changed. check computes the keys
@@ -54,10 +54,12 @@
 // option that neither the command nor the race and gotags attributes of the test's rule explain each
 // leave no key and are named. The attributes are those of every rule from the public test to the
 // binary, since the rule of a binary that several public tests run says nothing of what each passes,
-// and a test with services has its deadline, its servers and its tools in a rule each. The content of
-// each file that these rules run or name, such as the test's own case caps, is in every key too, and so is
-// all that Bazel builds a program from that they name: the analysis ends where a test starts one. A program
-// that the output does not wholly show leaves no key.
+// and a test with services has its deadline, its servers and its tools in a rule each.
+//
+// What a test gets when it runs comes from -bazel-runfiles, Bazel's own list of it. Each file on the list
+// is in the keys by its declarations, where the go command compiles it into the binary, or in every key by
+// its content, or leaves no key and is named; runfiles.go holds that rule. ci reads the files that Bazel
+// fetched from the directory that the build events name, by the names that -bazel-repos gives.
 package main
 
 import (

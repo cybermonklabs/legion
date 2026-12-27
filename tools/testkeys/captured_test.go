@@ -50,6 +50,7 @@ type captured struct {
 	t              *testing.T
 	target         string
 	events         []node
+	gets           []string
 	Results        []node `json:"results"`
 	Configurations []node `json:"configurations"`
 }
@@ -59,21 +60,24 @@ func capture(t *testing.T, target string) *captured {
 	_, name, _ := strings.Cut(target, ":")
 	c := &captured{t: t, target: target}
 	read := func(kind string) []byte {
-		raw, err := os.ReadFile(filepath.Join("testdata", "bazel", name+"."+kind+".json"))
+		raw, err := os.ReadFile(filepath.Join("testdata", "bazel", name+"."+kind))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return raw
 	}
-	if err := json.Unmarshal(read("cquery"), c); err != nil {
+	if err := json.Unmarshal(read("cquery.json"), c); err != nil {
 		t.Fatal(err)
 	}
-	for line := range strings.Lines(string(read("bep"))) {
+	for line := range strings.Lines(string(read("bep.json"))) {
 		var event node
 		if err := json.Unmarshal([]byte(line), &event); err != nil {
 			t.Fatal(err)
 		}
 		c.events = append(c.events, event)
+	}
+	if target != marginTest {
+		c.gets = slices.Collect(strings.Lines(string(read("runfiles.txt"))))
 	}
 	return c
 }
@@ -81,12 +85,12 @@ func capture(t *testing.T, target string) *captured {
 // again is a copy of the capture for one more edit, with each of these texts replaced by the next.
 func (c *captured) again(replace ...string) *captured {
 	c.t.Helper()
-	raw, err := json.Marshal([]any{c.Results, c.Configurations, c.events})
+	raw, err := json.Marshal([]any{c.Results, c.Configurations, c.events, c.gets})
 	if err != nil {
 		c.t.Fatal(err)
 	}
 	out := &captured{t: c.t, target: c.target}
-	if err := json.Unmarshal([]byte(strings.NewReplacer(replace...).Replace(string(raw))), &[]any{&out.Results, &out.Configurations, &out.events}); err != nil {
+	if err := json.Unmarshal([]byte(strings.NewReplacer(replace...).Replace(string(raw))), &[]any{&out.Results, &out.Configurations, &out.events, &out.gets}); err != nil {
 		c.t.Fatal(err)
 	}
 	return out
@@ -94,16 +98,21 @@ func (c *captured) again(replace ...string) *captured {
 
 // moved is the capture with the target's package at //pkg/sub of the module example.com/ci, and its
 // library and test named after that, for a test that writes such a package. The library and the test
-// take these sources, and no library but the first of them.
+// take these sources, and no library but the first of them, and the test gets them and no other file of
+// its package.
 func (c *captured) moved(library, test []string) *captured {
 	c.t.Helper()
 	pkg, name, _ := strings.Cut(strings.TrimSuffix(c.target, "_test"), ":")
+	c.gets = slices.DeleteFunc(slices.Clone(c.gets), func(line string) bool { return strings.HasPrefix(line, "source\tfile\t@@"+pkg+":") })
 	out := c.again(pkg+":"+name, "//pkg/sub:sub", ":"+name, ":sub", pkg+":", "//pkg/sub:")
 	out.target = "//pkg/sub:sub_test"
 	out.set("//pkg/sub:sub", "importpath", "example.com/ci/pkg/sub")
 	for label, srcs := range map[string][]string{"//pkg/sub:sub": library, "//pkg/sub:sub_test_inner": test} {
 		out.set(label, "deps", []string{})
 		out.take(label, "srcs", srcs...)
+		for _, src := range srcs {
+			out.gives("source", src)
+		}
 	}
 	return out
 }
@@ -315,11 +324,47 @@ func (c *captured) option(label, name, value string) {
 	c.t.Fatalf("the capture of %s holds no Starlark option of the configuration of %s", c.target, label)
 }
 
-// place writes each file that the rules of the run name into a checkout, for a test that has one.
+// gives adds a file to what the test gets: the file of a source tree with this label, or one that the rule
+// with this label makes.
+func (c *captured) gives(kind, label string) {
+	c.t.Helper()
+	from, file := repositories(nil).origin(label)
+	if from == checkout {
+		label = "@@" + label
+	}
+	if kind == "made" {
+		file = "bazel-out/k8-fastbuild/bin/" + file
+	}
+	c.gets = append(c.gets, strings.Join([]string{kind, "file", label, file, ""}, "\t")+"\n")
+}
+
+// loses takes away what the test gets with a label that starts so.
+func (c *captured) loses(label string) {
+	c.t.Helper()
+	had := len(c.gets)
+	c.gets = slices.DeleteFunc(c.gets, func(line string) bool {
+		f := strings.Split(line, "\t")
+		return f[0] != "target" && strings.HasPrefix(strings.TrimPrefix(f[2], "@@"), label)
+	})
+	if len(c.gets) == had {
+		c.t.Fatalf("the test of %s gets nothing of %s", c.target, label)
+	}
+}
+
+// place writes each file that the keys can hold by its content into a directory, which is both the
+// checkout and, for the files that Bazel fetches, Bazel's own.
 func (c *captured) place(dir string) {
 	c.t.Helper()
-	for _, name := range c.view().named {
-		put(c.t, dir, name, name)
+	view := c.view()
+	for _, name := range append(view.named, view.gets...) {
+		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(name))); err != nil {
+			put(c.t, dir, name, name)
+		}
+	}
+	for _, e := range c.events {
+		if at := in(e, "workspaceInfo"); at != nil {
+			at["localExecRoot"] = filepath.Join(dir, "execroot", "_main")
+		}
 	}
 }
 
@@ -334,17 +379,16 @@ func put(t *testing.T, dir, name, body string) {
 	}
 }
 
-func (c *captured) write(dir string) string {
+// write writes what Bazel said, less the events, and gives the files. A test that gets nothing has no list.
+func (c *captured) write(dir string) bazelOutput {
 	c.t.Helper()
 	raw, err := json.Marshal(c)
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	file := filepath.Join(dir, "cquery.json")
-	if err := os.WriteFile(file, raw, 0o600); err != nil {
-		c.t.Fatal(err)
-	}
-	return file
+	put(c.t, dir, "cquery.json", string(raw))
+	put(c.t, dir, "runfiles.txt", strings.Join(c.gets, ""))
+	return bazelOutput{cquery: filepath.Join(dir, "cquery.json"), runfiles: filepath.Join(dir, "runfiles.txt"), repos: filepath.Join("testdata", "bazel", "repos.json")}
 }
 
 func (c *captured) read() (*bazelView, error) {
@@ -353,11 +397,24 @@ func (c *captured) read() (*bazelView, error) {
 	if err != nil {
 		return nil, err
 	}
-	g, err := readBazelCquery(c.write(c.t.TempDir()))
+	from := c.write(c.t.TempDir())
+	g, err := readBazelCquery(from.cquery)
 	if err != nil {
 		return nil, err
 	}
-	return g.viewOf(c.target, run.config)
+	view, err := g.viewOf(c.target, run.config)
+	if err != nil || c.gets == nil {
+		return view, err
+	}
+	if g.repos, err = readRepositories(from.repos); err != nil {
+		return nil, err
+	}
+	gets, err := readRunfiles(from.runfiles, c.target)
+	if err != nil {
+		return nil, err
+	}
+	g.account(view, gets)
+	return view, nil
 }
 
 func (c *captured) view() *bazelView {
@@ -457,7 +514,10 @@ func TestTheBuildOfThisRepositorysOwnTargetsIsRead(t *testing.T) {
 					t.Errorf("%s is read to be compiled from %v, want %s among them", pkg, slices.Sorted(maps.Keys(view.files[pkg])), file)
 				}
 			}
-			want := slices.Clone(checkerSettings)
+			_, name, _ := strings.Cut(c.target, ":")
+			dir := strings.TrimSuffix(strings.TrimPrefix(c.target, "//"), ":"+name) + "/" + name
+			want := append(slices.Clone(checkerSettings), "made bazel/casecap/check_/check by @@//bazel/casecap:check",
+				"made "+dir+" by @@"+c.target, "made "+dir+"_inner_/"+name+"_inner by @@"+c.target+"_inner")
 			for _, line := range c.settings {
 				want = append(want, "rule "+c.target+line)
 			}

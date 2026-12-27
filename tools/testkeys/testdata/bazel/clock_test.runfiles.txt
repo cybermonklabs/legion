@@ -1,0 +1,11 @@
+target	@@//packages/envoy/clock:clock_test
+made	file	@@//packages/envoy/clock:clock_test	bazel-out/k8-fastbuild/bin/packages/envoy/clock/clock_test	
+made	file	@@//packages/envoy/clock:clock_test_inner	bazel-out/k8-fastbuild/bin/packages/envoy/clock/clock_test_inner_/clock_test_inner	
+source	file	@@//packages/envoy/clock:clock.go	packages/envoy/clock/clock.go	
+source	file	@@//packages/envoy/clock:clock_test.go	packages/envoy/clock/clock_test.go	
+source	file	@@//packages/envoy/clock:deadline.go	packages/envoy/clock/deadline.go	
+source	file	@@//packages/envoy/clock:ticker.go	packages/envoy/clock/ticker.go	
+source	file	@@//packages/envoy/clock:ticker_test.go	packages/envoy/clock/ticker_test.go	
+made	file	@@//bazel/casecap:check	bazel-out/k8-fastbuild/bin/bazel/casecap/check_/check	
+source	file	@@//bazel/go:wrapper.sh	bazel/go/wrapper.sh	
+made	file	@@//packages/envoy/clock:clock_test	bazel-out/k8-fastbuild/bin/packages/envoy/clock/clock_test	
