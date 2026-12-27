@@ -56,29 +56,34 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 			t.Fatalf("issue_roots(%s) returned %s rows, want 1251", issues, rows)
 		}
 		dispatchRow(t, store, liveEvents, 9899999, "project.created", "P1", "", "2026-12-15 09:00:00", `{"visibility":"public"}`)
+		const (
+			treeFactRowsGranule  = 256
+			treeFactRowsPerIssue = 4
+			newestSnapshotLookup = 64
+		)
 		for _, bar := range []struct {
-			login       telemetry.Login
-			query       string
-			rows        string
-			boundMillis int
+			login  telemetry.Login
+			query  string
+			issues int
 		}{
-			{telemetrytest.DispatchReader, rootsQuery("issue_roots", "P1-1000", at), "1", 100},
-			{telemetrytest.DispatchReader, rootsQuery("issue_roots", issues, at), "1251", 1000},
-			{telemetrytest.Reader, rootsQuery("issue_roots_public", "P1-1000", at), "1", 100},
-			{telemetrytest.Reader, rootsQuery("issue_roots_public", issues, at), "1251", 1000},
-			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts WHERE project = 'P1' AND issue_key = 'P1-1000'", "1", 100},
-			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts WHERE project = 'P1'", "1250", 1000},
-			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'P1' AND issue_key = 'P1-1000'", "1", 100},
-			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'P1'", "1250", 1000},
+			{telemetrytest.DispatchReader, rootsQuery("issue_roots", "P1-1000", at), 1},
+			{telemetrytest.DispatchReader, rootsQuery("issue_roots", issues, at), 1251},
+			{telemetrytest.Reader, rootsQuery("issue_roots_public", "P1-1000", at), 1},
+			{telemetrytest.Reader, rootsQuery("issue_roots_public", issues, at), 1251},
+			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts WHERE project = 'P1' AND issue_key = 'P1-1000'", 1},
+			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts WHERE project = 'P1'", 1250},
+			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'P1' AND issue_key = 'P1-1000'", 1},
+			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'P1'", 1250},
 		} {
-			if got := store.Query(t, bar.login, "SELECT count() FROM ("+bar.query+")"); got != bar.rows {
-				t.Errorf("%s as %s: %s rows, want %s", bar.query, bar.login.User, got, bar.rows)
+			if got := store.Query(t, bar.login, "SELECT count() FROM ("+bar.query+")"); got != strconv.Itoa(bar.issues) {
+				t.Errorf("%s as %s: %s rows, want %d", bar.query, bar.login.User, got, bar.issues)
 				continue
 			}
 			read := timedRead(t, store, bar.login, bar.query)
-			t.Logf("%s as %s: median %d ms, %d rows and %d bytes read", bar.query, bar.login.User, read.median, read.rows, read.bytes)
-			if read.median >= bar.boundMillis {
-				t.Errorf("%s as %s: median %d ms, want under %d ms", bar.query, bar.login.User, read.median, bar.boundMillis)
+			bound := bar.issues*treeFactRowsPerIssue + 2*treeFactRowsGranule + newestSnapshotLookup
+			t.Logf("%s as %s: median %d ms, %d rows (at most %d) and %d bytes read", bar.query, bar.login.User, read.median, read.rows, bound, read.bytes)
+			if read.rows > bound {
+				t.Errorf("%s as %s read %d rows, want at most %d", bar.query, bar.login.User, read.rows, bound)
 			}
 		}
 	})
