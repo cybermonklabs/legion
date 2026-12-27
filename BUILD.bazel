@@ -207,84 +207,32 @@ tool_harness_test(
 )
 
 # keep
-tool_harness_test(
-    name = "test_target_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        ".github/scripts",
+[
+    tool_harness_test(
+        name = module,
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            module,
+        ],
+        data = [
+            ".github/scripts/test-target.py",
+            ".github/scripts/test_target_fixture.py",
+            ".github/scripts/" + module + ".py",
+            "//bazel/go:test2json",
+        ],
+        env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
+        tags = ["block-network"],
+        tools = ["git"],
+    )
+    for module in [
         "test_target_test",
-    ],
-    data = [
-        ".github/scripts/test-target.py",
-        ".github/scripts/test_target_fixture.py",
-        ".github/scripts/test_target_test.py",
-        "//bazel/go:test2json",
-    ],
-    env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
-    tags = ["block-network"],
-    tools = ["git"],
-)
-
-# keep
-tool_harness_test(
-    name = "test_target_bep_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        ".github/scripts",
         "test_target_bep_test",
-    ],
-    data = [
-        ".github/scripts/test-target.py",
-        ".github/scripts/test_target_bep_test.py",
-        ".github/scripts/test_target_fixture.py",
-        "//bazel/go:test2json",
-    ],
-    env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
-    tags = ["block-network"],
-    tools = ["git"],
-)
-
-# keep
-tool_harness_test(
-    name = "test_target_stream_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        ".github/scripts",
         "test_target_stream_test",
-    ],
-    data = [
-        ".github/scripts/test-target.py",
-        ".github/scripts/test_target_fixture.py",
-        ".github/scripts/test_target_stream_test.py",
-        "//bazel/go:test2json",
-    ],
-    env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
-    tags = ["block-network"],
-    tools = ["git"],
-)
-
-# keep
-tool_harness_test(
-    name = "test_target_reports_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        ".github/scripts",
         "test_target_reports_test",
-    ],
-    data = [
-        ".github/scripts/test-target.py",
-        ".github/scripts/test_target_fixture.py",
-        ".github/scripts/test_target_reports_test.py",
-        "//bazel/go:test2json",
-    ],
-    env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
-    tags = ["block-network"],
-    tools = ["git"],
-)
+    ]
+]
 
 # keep
 harness_test(
