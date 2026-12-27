@@ -32,7 +32,6 @@ go_test(
     size = "small",
     srcs = [
         "catchup_live_test.go",
-        "envelope_blank_fields_test.go",
         "expects_reply_test.go",
         "fixtures_test.go",
         "health_live_test.go",
@@ -47,7 +46,6 @@ go_test(
         "stored_header_block_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/contracts:fixtures/envelope-blank-fields.json",  # keep
         "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
         "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
         "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep

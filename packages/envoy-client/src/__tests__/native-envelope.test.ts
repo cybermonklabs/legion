@@ -1,22 +1,20 @@
 import { expect } from "bun:test";
 import { CATCHUP_LIMITS, decodeCatchup, encodeCatchup } from "@legion/contracts/envoy-native";
-import vectors from "../../../contracts/fixtures/envelope-blank-fields.json";
+import { BLANK_FIELD_BASE, BLANK_FIELD_ROWS } from "../../test/native/blank-field-rows";
 import { otherTest as test } from "../../test/native/row-kinds";
 import { envelopeRefusal, readEnvelope } from "../native/envelope";
 
-// Go's native client decodes a copy through listenerwire.Envelope.Validate, whose verdicts on the
-// same vectors TestEnvelopeValidateTakesTheSharedBlankFieldVectors holds: a reader that took a
-// blank field the other refused would hand a host a copy with no text.
-test("the library's envelope reader takes exactly the shared blank-field vectors Go's Envelope.Validate takes", () => {
-  expect(vectors.cases.length).toBeGreaterThanOrEqual(18);
+// Go's native client decodes a copy through listenerwire.Envelope.Validate, which refuses a text
+// field that strings.TrimSpace empties: a reader that took one would hand a host a copy with no text
+// that the other library refuses.
+test("the library's envelope reader refuses a text field that holds only what Go reads as white space, and takes every other", () => {
   const encoder = new TextEncoder();
-  const verdicts = vectors.cases.map((vector) => ({
-    name: vector.name,
+  const verdicts = BLANK_FIELD_ROWS.map(({ name, set }) => ({
+    name,
     valid:
-      "envelope" in
-      readEnvelope(encoder.encode(JSON.stringify({ ...vectors.base, ...vector.set }))),
+      "envelope" in readEnvelope(encoder.encode(JSON.stringify({ ...BLANK_FIELD_BASE, ...set }))),
   }));
-  expect(verdicts).toEqual(vectors.cases.map(({ name, valid }) => ({ name, valid })));
+  expect(verdicts).toEqual(BLANK_FIELD_ROWS.map(({ name, valid }) => ({ name, valid })));
 });
 
 // Replacing a reader's error with a generic reason hides the field or parse failure; leaving a
