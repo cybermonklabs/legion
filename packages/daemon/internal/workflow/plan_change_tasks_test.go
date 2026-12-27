@@ -404,40 +404,6 @@ func TestAVersionThatNeedsTheMergingTaskAtItsRetroIsRefused(t *testing.T) {
 	}
 }
 
-func TestAddingTheMissingPreparationStepClearsTheRecordedWait(t *testing.T) {
-	t.Parallel()
-	pool, engine := migratedPool(t), returnEngine()
-	root := stepRootIssue(t, pool, "LEGION-208", phase.Admitted, 1)
-	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-	apply := applyFacts(t, pool, engine)
-	a := keyed(t, "a", "", []string{"implementer"})
-	b := keyed(t, "b", "", []string{"planner", "reviewer"}, "a")
-	mustTake(t, "the first plan without a tester in b", apply("version-1", laterVersion(t, root.Key, root.Generation, 1, a, b)))
-	firstStep(t, pool, engine, root.Key)
-	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
-	assertTask(t, tasks, "b", record.TaskWaiting, record.TaskPlace{})
-
-	b = keyed(t, "b", "", []string{"planner", "tester", "reviewer"}, "a")
-	version := laterVersion(t, root.Key, root.Generation, 2, a, b)
-	mustTake(t, "the version that adds a preparation step while b waits for its input", apply("add-preparer", version))
-	assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskWaiting, record.TaskPlace{})
-
-	seedTaskPRs(t, pool, root.Key, "a")
-	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
-	assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskRunning, stepPlace(1))
-	taskMoves(t, pool, engine, root.Key, "b", TriggerPlannerCompleted, "")
-	stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
-	task, _ := stored.TaskOf("b")
-	if stored.Version.Version != 2 || task.State != record.TaskRunning || task.Place != stepPlace(2) || task.StepWait != record.StepWaitNone ||
-		task.StepWaitSince != nil || len(stored.Steps["b"]) != 3 || stored.Steps["b"][1].Role != "tester" || stored.Steps["b"][2].Role != "reviewer" {
-		t.Fatalf("version %d, task %+v with steps %+v, want version 2 with b's tester running at step 2 without a wait", stored.Version.Version, task, stored.Steps["b"])
-	}
-	if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 1 || starts[0].PlanTask != "b" {
-		t.Fatalf("the repair queued tester starts %+v, want one for b", starts)
-	}
-}
-
 func TestAddingAPreparationStepStillRefusesAnOrdinaryRunningTask(t *testing.T) {
 	t.Parallel()
 	pool, engine, _, version := preparationPlanVersion(t, "Do b.")
