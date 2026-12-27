@@ -55,6 +55,7 @@ go_test(
         "active_test.go",
         "call_bound_test.go",
         "commit_chunks_test.go",
+        "coverage_ages_index_test.go",
         "coverage_counts_test.go",
         "coverage_embedder_change_test.go",
         "coverage_foreign_rows_test.go",
