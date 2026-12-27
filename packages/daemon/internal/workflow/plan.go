@@ -163,6 +163,62 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return e.tellPassedOver(ctx, tx, issue, earlier, stored.Version)
 }
 
+func planStepOf(s record.PlanStep) plan.Step {
+	return plan.Step{Role: s.Role, Key: s.AgentKey, Together: s.Together}
+}
+
+func unprepared(stored *record.StoredPlan, task record.PlanTask) bool {
+	if stored.Version.Source != record.PlanSourceOwner {
+		return false
+	}
+	merging, _ := stored.MergingTask()
+	steps := stored.Steps[task.Task]
+	merges := task.Task == merging
+	implements := slices.ContainsFunc(steps, func(s record.PlanStep) bool { return s.Type == plan.TypeImplementation })
+	return needsOwnBranch(merges, len(task.Needs), implements) &&
+		plan.MissingPreparation(task.Task, steps, merges, len(task.Needs), planStepOf).Reason != ""
+}
+
+func needsOwnBranch(merges bool, needs int, implements bool) bool {
+	return merges || needs > 1 || implements
+}
+
+func (e *Engine) prepareRestated(ctx context.Context, tx pgx.Tx, stored *record.StoredPlan, next plan.Plan) (plan.Plan, map[string]bool, error) {
+	if stored.Version.Source != record.PlanSourceOwner {
+		return next, nil, nil
+	}
+	isImplementer := func(role string) bool { return role == string(claim.RoleImplementer) }
+	defs := plan.RolesOf(next, e.cfg.Deployment)
+	merging := plan.Merging(next.Tasks)
+	spared := map[string]bool{}
+	for _, task := range next.Tasks {
+		row, ok := stored.TaskOf(task.ID)
+		merges := len(merging) == 1 && merging[0] == task.ID
+		if !ok || slices.ContainsFunc(task.Steps, func(s plan.Step) bool { return isImplementer(s.Role) }) ||
+			plan.MissingPreparation(task.ID, task.Steps, merges, len(task.Needs), samePlanStep).Reason == "" {
+			continue
+		}
+		implements := slices.ContainsFunc(task.Steps, func(s plan.Step) bool { return defs[s.Role].Type == plan.TypeImplementation })
+		if !needsOwnBranch(merges, len(task.Needs), implements) {
+			spared[task.ID] = true
+			continue
+		}
+		if row.State != record.TaskWaiting {
+			continue
+		}
+		ran, err := e.store.TaskRan(ctx, tx, row.ID)
+		if err != nil {
+			return next, nil, err
+		}
+		spared[task.ID] = !ran
+	}
+	return next, spared, nil
+}
+
+func samePlanStep(s plan.Step) plan.Step {
+	return s
+}
+
 func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",

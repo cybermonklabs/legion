@@ -61,8 +61,7 @@ func (e *Engine) StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.I
 		restart = &task.WaitedStart
 	}
 	begun, role, marks := *restart, s.walk.endingRole(s.walk.placePhase()), startMarks{freshSession: restart.StartFresh}
-	firstPlace := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-	if joinWaited && !s.plan.Implements(id) && s.plan.PreparesAt(id, firstPlace, record.PullRequestSnapshot{}) == 1 {
+	if joinWaited && unprepared(s.plan, task) {
 		pr, err := e.preparedPull(ctx, tx, s, task)
 		if err != nil {
 			return err
