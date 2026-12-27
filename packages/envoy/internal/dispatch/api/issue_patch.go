@@ -349,11 +349,17 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
-	var checkStatusRights bool
+	var checkStatusRights, provenSessions, authorityChain bool
 	var project string
-	if dependencyWrite || ruleStatus || input.Rank != nil || restoreRank {
+	if dependencyWrite || input.Status != nil || input.Rank != nil || restoreRank {
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return issueWriteResult{}, err
+		}
+		if input.Status != nil || parentProvided {
+			var err error
+			if provenSessions, err = readProvenSessionsShared(ctx, tx, project); err != nil {
+				return issueWriteResult{}, err
+			}
 		}
 		checkStatusRights = ruleStatus && s.deps.ParentStatusRule.holds(project)
 		dependencyWrite = dependencyWrite || (closes && checkStatusRights)
@@ -362,6 +368,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				return issueWriteResult{}, err
 			}
 		}
+		authorityChain = checkStatusRights || provenSessions
 		if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
 			if err := boardrank.Lock(ctx, tx, project); err != nil {
 				return issueWriteResult{}, err
@@ -398,7 +405,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	named := make([]string, 0, 3+len(inheriting))
 	if parent != nil {
 		named = append(named, *parent)
-		if checkStatusRights {
+		if authorityChain {
 			var ancestors []string
 			if err := tx.QueryRow(ctx, `select `+sameProjectAncestorsTerm("$1", "$2"), *parent, project).Scan(&ancestors); err != nil {
 				return issueWriteResult{}, err
@@ -424,7 +431,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	var chain []string
 	if input.Status != nil || parentProvided {
-		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, named...)
+		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, authorityChain, named...)
 	} else {
 		err = lockPatchOwners(ctx, tx, key, named...)
 	}
@@ -556,7 +563,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		statusAfter = &status
 	}
 	plan := issueWritePlanOfPatch(before, statusAfter, parentProvided, parent)
-	statusAuthority, err := s.authorizeChildStatus(ctx, tx, call.writer, plan.steps[0], labelsAfter, true)
+	statusAuthority, err := s.authorizeManagementWrite(ctx, tx, call.writer, plan.steps[0], provenSessions, labelsAfter, true)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -857,7 +864,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	payload.P0Role = p0Role
 	payload.StatusRights = statusAuthority.marked
-	if statusAuthority.controller {
+	if statusAuthority.controller && statusChanged {
 		payload.StatusRole = "controller"
 	}
 	payload.WriteID = call.writeID
