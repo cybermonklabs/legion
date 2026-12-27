@@ -1,0 +1,97 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolusers"
+)
+
+func TestHostPeerUsersJoinTheToolUsersAndTheirPeople(t *testing.T) {
+	t.Parallel()
+	users := map[string]toolusers.User{"alice": {Name: "alice", UID: 3000}, "bob": {Name: "bob", UID: 3001}}
+	people := map[string]string{"alice": "alice@example.com", "bob": "bob@example.com"}
+	peers, err := hostPeerUsers(users, people)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[uint32]gateway.PeerUser{
+		3000: {Name: "alice", Actor: event.Person("alice@example.com")},
+		3001: {Name: "bob", Actor: event.Person("bob@example.com")},
+	}
+	if len(peers) != len(want) || peers[3000] != want[3000] || peers[3001] != want[3001] {
+		t.Fatalf("peers = %+v, want %+v", peers, want)
+	}
+	for name, tc := range map[string]struct {
+		users  map[string]toolusers.User
+		people map[string]string
+		want   string
+	}{
+		"a tool user with no person": {users, map[string]string{"alice": "alice@example.com"}, `"bob" has no person`},
+		"a person for an unlisted user": {
+			map[string]toolusers.User{"alice": users["alice"]},
+			people, `"bob"`,
+		},
+		"two users on one uid": {
+			map[string]toolusers.User{"alice": users["alice"], "bob": {Name: "bob", UID: 3000}},
+			people, "same uid 3000",
+		},
+		"two users for one person": {users, map[string]string{"alice": "alice@example.com", "bob": "alice@example.com"}, "both map to alice@example.com"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := hostPeerUsers(tc.users, tc.people); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("hostPeerUsers = %v; want an error naming %s", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestPeerUsersFileNeedsPeopleOnly(t *testing.T) {
+	t.Parallel()
+	people, err := parsePeerUsers([]byte("people:\n  alice: alice@example.com\n"))
+	if err != nil || len(people) != 1 || people["alice"] != "alice@example.com" {
+		t.Fatalf("people = %v, %v", people, err)
+	}
+	for name, text := range map[string]string{
+		"an unknown key":        "people: {}\nusers: [alice]\n",
+		"not an email":          "people:\n  alice: Alice\n",
+		"an uppercase email":    "people:\n  alice: Alice@example.com\n",
+		"a second document":     "people: {}\n---\npeople: {}\n",
+		"a session for a user":  "people:\n  alice: session:0198c0de-0000-7000-8000-000000000000\n",
+		"a service for a user":  "people:\n  alice: service:daemon\n",
+		"a list instead of map": "people: [alice]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if people, err := parsePeerUsers([]byte(text)); err == nil {
+				t.Fatalf("%s was accepted: %v", name, people)
+			}
+		})
+	}
+}
+
+// A peer-users file the service would read from a user's reach is refused: here the test's own
+// user owns it, as a person who could rewrite it would.
+func TestPeerUsersFileMustBeRoots(t *testing.T) {
+	t.Parallel()
+	if os.Getuid() == 0 {
+		t.Skip("root owns every file it writes")
+	}
+	path := filepath.Join(t.TempDir(), "peer-users.yaml")
+	if err := os.WriteFile(path, []byte("people:\n  alice: alice@example.com\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readPeerUsers(path); err == nil || !strings.Contains(err.Error(), "root owns") {
+		t.Fatalf("a file the user owns was read: %v", err)
+	}
+	link := filepath.Join(t.TempDir(), "link.yaml")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readPeerUsers(link); err == nil {
+		t.Fatal("a symbolic link was followed")
+	}
+}

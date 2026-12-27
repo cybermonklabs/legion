@@ -29,6 +29,7 @@ func registerHarnessCommand(newCommand func(stdout, stderr io.Writer) *cobra.Com
 
 func init() {
 	registerHarnessCommand(newHarnessGatewayCommand)
+	registerHarnessCommand(newHarnessSetupHostCommand)
 }
 
 func newHarnessRoot(stdout, stderr io.Writer) *cobra.Command {
@@ -127,11 +128,11 @@ func (f harnessFlags) readCallers() ([]access.Caller, error) {
 	callers := make([]access.Caller, n)
 	seen := make(map[string]event.Actor, n)
 	for i := range callers {
-		var actorText, path string
+		var actorText, path, toolUser string
 		if len(f.callerFlags) != 0 {
 			actorText, path, _ = strings.Cut(f.callerFlags[i], "=")
 		} else {
-			actorText, path = f.callers[i].Actor, f.callers[i].TokenFile
+			actorText, path, toolUser = f.callers[i].Actor, f.callers[i].TokenFile, f.callers[i].ToolUser
 		}
 		if actorText == "" || path == "" {
 			return nil, errors.New("--caller needs ACTOR=FILE")
@@ -152,7 +153,7 @@ func (f harnessFlags) readCallers() ([]access.Caller, error) {
 			return nil, fmt.Errorf("--caller %q and %q have the same token", other, actor)
 		}
 		seen[string(token)] = actor
-		callers[i] = access.Caller{Actor: actor, Token: token}
+		callers[i] = access.Caller{Actor: actor, Token: token, ToolUser: toolUser}
 	}
 	return callers, nil
 }
