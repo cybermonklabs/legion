@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Each boot now probes `sandbox.microvm.block_work.worker_image` (or the project image when it
+  is omitted) against the daemon's API contract through the workdisk launcher, and refuses an
+  image that lacks the launcher or `legion-seed-lean`. Configuration with `block_work` is refused
+  when it sets `keep_volume`, selects a gVisor or virtual issue, or omits `issues` beside a
+  `virtual` selector, and an omitted `issues` list no longer stops the daemon at startup.
+  `block_work` reserves the `work-mount` and `workdisk-state` volume names and the `/work` mount.
+custom:
+  Issue: LINUX-2221

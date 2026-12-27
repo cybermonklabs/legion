@@ -196,6 +196,7 @@ func TestLoadForValidationChecksBlockWorkSelection(t *testing.T) {
 	const microVM = "    sandbox:\n      type: microvm\n      microvm:\n        compute_class: example-microvm\n"
 	const work = "        block_work: {image: " + helper
 	const issue = ", issues: [LEGSMOKE-9]"
+	const gitCache = ", git_cache: 'https://git-cache.example.test'}\n"
 	for _, tc := range []struct {
 		name, sandbox, want string
 	}{
@@ -207,8 +208,10 @@ func TestLoadForValidationChecksBlockWorkSelection(t *testing.T) {
 		{"duplicate issue", microVM + work + ", issues: [LEGSMOKE-9, LEGSMOKE-9]}\n", "names LEGSMOKE-9 twice"},
 		{"gVisor issue", "    sandbox:\n      type: gvisor\n      microvm:\n" + work + issue + "}\n", "whose pod runs in gVisor"},
 		{"kept volume", microVM + "        keep_volume: true\n" + work + issue + "}\n", "keep_volume"},
-		{"virtual issue", microVM + work + issue + "}\n      virtual: {issues: [LEGSMOKE-9]}\n", "virtual.issues"},
-		{"implicit selection includes virtual issue", microVM + work + "}\n      virtual: {issues: [LEGSMOKE-9]}\n", "virtual.issues"},
+		{"virtual issue", microVM + work + issue + "}\n      virtual: {issues: [LEGSMOKE-9]" + gitCache, "block_work selects runtime.kubernetes.sandbox.virtual.issues entry 1, which already uses a virtual workspace"},
+		{"implicit selection includes virtual issue", microVM + work + "}\n      virtual: {issues: [LEGSMOKE-9]" + gitCache, "block_work selects runtime.kubernetes.sandbox.virtual.issues entry 1, which already uses a virtual workspace"},
+		{"implicit selection includes virtual repositories", microVM + work + "}\n      virtual: {repositories: [acme/widgets]" + gitCache,
+			"block_work selects every microVM issue, which includes the issues of runtime.kubernetes.sandbox.virtual.repositories"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+tc.sandbox), noEnv)
@@ -218,7 +221,7 @@ func TestLoadForValidationChecksBlockWorkSelection(t *testing.T) {
 		})
 	}
 
-	valid := microVM + work + ", worker_image: " + workerImage + issue + "}\n      virtual: {issues: [LEGSMOKE-8]}\n"
+	valid := microVM + work + ", worker_image: " + workerImage + issue + "}\n      virtual: {issues: [LEGSMOKE-8]" + gitCache
 	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+valid), noEnv)
 	if err != nil {
 		t.Fatal(err)

@@ -2,6 +2,9 @@ package sandbox
 
 import (
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -10,6 +13,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/cache"
 
@@ -217,5 +221,205 @@ func TestIssueBlockWorkImagesInInventoryAndResume(t *testing.T) {
 				t.Errorf("resume compatibility = %v, want refusal naming worker image %s and configured image %s", err, tc.other, tc.expected)
 			}
 		})
+	}
+}
+
+func TestIssueBlockWorkReservesItsVolumesAndMount(t *testing.T) {
+	for _, tc := range []struct {
+		name, volume, mount, want string
+	}{
+		{"mount placeholder", "work-mount", "", "work-mount"},
+		{"helper state", "workdisk-state", "", "workdisk-state"},
+		{"work mount", "operator", "/work", "/work"},
+		{"under work", "operator", "/work/extra", "/work"},
+		{"unrelated path", "operator", "/workshop", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := goldenOptions()
+			opts.Pod.Volumes = append(opts.Pod.Volumes, corev1.Volume{
+				Name: tc.volume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+			})
+			if tc.mount != "" {
+				opts.Pod.VolumeMounts = append(opts.Pod.VolumeMounts, corev1.VolumeMount{Name: tc.volume, MountPath: tc.mount})
+			}
+			opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
+			if _, err := configure(opts); err != nil {
+				t.Fatalf("ordinary issue Pod refused the operator's volume or mount: %v", err)
+			}
+			opts.Sandbox.MicroVM.BlockWork = &BlockWork{Image: testWorkDiskImage}
+			_, err := configure(opts)
+			if tc.want == "" && err != nil {
+				t.Fatalf("Block work refused an unrelated mount: %v", err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("Block work accepted an operator volume or mount collision at %s: %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestIssueBlockWorkRefusesAnIssueOfAVirtualRepository(t *testing.T) {
+	spec := rootSpec(t)
+	virtual := testVirtual()
+	virtual.Issues = nil
+	virtual.Repositories = []string{spec.Repository.String()}
+	for _, issues := range [][]string{nil, {spec.Issue}, {"ACME-9999"}} {
+		vm := testMicroVM()
+		vm.BlockWork = &BlockWork{Image: testWorkDiskImage, Issues: issues}
+		r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: vm, Virtual: virtual})
+		got, err := r.prepare(spec)
+		if slices.Contains(issues, "ACME-9999") {
+			if err != nil || got.virtual == nil {
+				t.Errorf("unselected issue %s did not keep its virtual workspace: %v", spec.Issue, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "virtual workspace") {
+			t.Errorf("issue %s selected for Block work and a virtual workspace was not refused: %v", spec.Issue, err)
+		}
+	}
+}
+
+func TestProbeImageChecksTheBlockWorkWorkerImageAgainstTheDaemonContract(t *testing.T) {
+	t.Parallel()
+	const blockHex = "3d10089a0000000000000000000000000000000000000000000000000000beef"
+	blockName := probeName(testProject, blockHex, "")
+	withBlockWork := func(worker string) rigOption {
+		return withOptions(func(o *Options) {
+			vm := testMicroVM()
+			vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: worker}
+			o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
+		})
+	}
+	created := func(t *testing.T, g *probeRig) map[string]corev1.Container {
+		t.Helper()
+		containers := map[string]corev1.Container{}
+		for _, write := range g.writes() {
+			if write.verb != "create" || write.resource != "sandboxes" {
+				continue
+			}
+			var s probeSandbox
+			if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(write.object.(*unstructured.Unstructured).Object, &s); err != nil {
+				t.Fatal(err)
+			}
+			containers[s.Name] = s.Spec.PodTemplate.Spec.Containers[0]
+		}
+		return containers
+	}
+	plain := func(g *probeRig, c corev1.Container) bool {
+		return len(c.Command) > 0 && c.Command[0] == g.r.tools.Legion
+	}
+	launched := func(g *probeRig, c corev1.Container) bool {
+		want := []string{"/bin/sh", "-ec", kubeletEscape(blockWorkProbeScript), blockWorkProbeName, workDiskSeedTool, workDiskLauncher, g.r.tools.Legion, "probe-image"}
+		return len(c.Command) >= len(want) && slices.Equal(c.Command[:len(want)], want)
+	}
+
+	t.Run("a worker image of its own", func(t *testing.T) {
+		g := newProbeRig(t, nil, withBlockWork(testWorkDiskWorkerImage))
+		g.succeeds(okLine(3) + "\n")
+		if err := g.probe(probeOptions(t)); err != nil {
+			t.Fatalf("ProbeImage = %v, want a pass", err)
+		}
+		containers := created(t, g)
+		if c, ok := containers[probeSandboxName]; !ok || c.Image != testImage || !plain(g, c) {
+			t.Errorf("the project image's probe = %+v (created: %t), want %s running %s directly", c, ok, testImage, g.r.tools.Legion)
+		}
+		if c, ok := containers[blockName]; !ok || c.Image != testWorkDiskWorkerImage || !launched(g, c) {
+			t.Errorf("Block work's worker image probe = %+v (created: %t), want %s running the probe through %s", c, ok, testWorkDiskWorkerImage, workDiskLauncher)
+		}
+	})
+
+	t.Run("the project image", func(t *testing.T) {
+		g := newProbeRig(t, nil, withBlockWork(""))
+		g.succeeds(okLine(3) + "\n")
+		if err := g.probe(probeOptions(t)); err != nil {
+			t.Fatalf("ProbeImage = %v, want a pass", err)
+		}
+		containers := created(t, g)
+		if c, ok := containers[probeSandboxName]; len(containers) != 1 || !ok || c.Image != testImage || !launched(g, c) {
+			t.Errorf("created probes %+v, want one of %s that runs the probe through %s", containers, testImage, workDiskLauncher)
+		}
+	})
+
+	t.Run("an older legion", func(t *testing.T) {
+		g := newProbeRig(t, nil, withBlockWork(testWorkDiskWorkerImage))
+		g.succeeds(okLine(3) + "\n")
+		g.with(func() {
+			g.held = func(name string) bool {
+				if name == blockName {
+					g.log = okLine(2) + "\n"
+				}
+				return false
+			}
+		})
+		wantContains(t, g.probe(probeOptions(t)), "runtime.kubernetes.sandbox.microvm.block_work.worker_image",
+			"sha256:"+blockHex, "confirmed daemon API contract 2, this daemon requires 3")
+	})
+
+	t.Run("no Block work", func(t *testing.T) {
+		g := newProbeRig(t, nil)
+		g.succeeds(okLine(3) + "\n")
+		if err := g.probe(probeOptions(t)); err != nil {
+			t.Fatalf("ProbeImage = %v, want a pass", err)
+		}
+		containers := created(t, g)
+		if c, ok := containers[probeSandboxName]; len(containers) != 1 || !ok || !plain(g, c) {
+			t.Errorf("created probes %+v, want only the project image's, running %s directly", containers, g.r.tools.Legion)
+		}
+	})
+}
+
+func TestProbeInputDigestCoversTheBlockWorkWorkerImage(t *testing.T) {
+	t.Parallel()
+	const otherWorker = "registry.example.com/legion/worker@sha256:4d10089a0000000000000000000000000000000000000000000000000000beef"
+	seen := map[string]string{}
+	for _, tc := range []struct {
+		name string
+		work *BlockWork
+	}{
+		{"no Block work", nil},
+		{"the project image", &BlockWork{Image: testWorkDiskImage}},
+		{"a worker image of its own", &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage}},
+		{"another worker image", &BlockWork{Image: testWorkDiskImage, WorkerImage: otherWorker}},
+	} {
+		vm := testMicroVM()
+		vm.BlockWork = tc.work
+		r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: vm})
+		digest, err := r.ProbeInputDigest(probeOptions(t))
+		if err != nil {
+			t.Fatalf("%s: ProbeInputDigest = %v", tc.name, err)
+		}
+		if other, ok := seen[digest]; ok {
+			t.Errorf("%s and %s share the boot probe's input digest, so one's preflight verdict would pass the other", other, tc.name)
+		}
+		seen[digest] = tc.name
+	}
+}
+
+func TestBlockWorkProbeScriptChecksBothToolsBeforeTheProbe(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	seed, launcher := filepath.Join(dir, "legion-seed-lean"), filepath.Join(dir, "legion-workdisk-launcher")
+	run := func() (string, error) {
+		out, err := exec.Command("/bin/sh", "-ec", blockWorkProbeScript, blockWorkProbeName, seed, launcher, "/bin/echo", "probed").CombinedOutput()
+		return string(out), err
+	}
+	for _, missing := range []string{seed, launcher} {
+		for _, tool := range []string{seed, launcher} {
+			_ = os.Remove(tool)
+			if tool != missing {
+				if err := os.WriteFile(tool, []byte("#!/bin/sh\nexec \"$@\"\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		out, err := run()
+		if err == nil || !strings.Contains(out, "has no executable "+missing) || strings.Contains(out, "probed") {
+			t.Errorf("with %s missing, the script = %q, %v; want it refused naming it before the probe", missing, out, err)
+		}
+	}
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\nexec \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(); err != nil || out != "probed\n" {
+		t.Errorf("with both tools, the script = %q, %v; want the probe run through the launcher", out, err)
 	}
 }

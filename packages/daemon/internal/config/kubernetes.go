@@ -788,6 +788,9 @@ func checkBlockWorkSelection(sandbox SandboxConfig) error {
 		}
 	}
 	if sandbox.Virtual != nil {
+		if len(issues) == 0 && len(sandbox.Virtual.Repositories) != 0 {
+			return fmt.Errorf("%s selects every microVM issue, which includes the issues of %s.repositories: name the selected issues in %s.issues", key, virtualKey, key)
+		}
 		for index, issue := range sandbox.Virtual.Issues {
 			if len(issues) == 0 || slices.Contains(issues, issue) {
 				return fmt.Errorf("%s selects %s, which already uses a virtual workspace", key, entryNamed(virtualKey+".issues", index, issue))

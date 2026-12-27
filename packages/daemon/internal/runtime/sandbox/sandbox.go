@@ -342,8 +342,9 @@ func configureProber(opts Options) (*Runtime, error) {
 		}
 	}
 	issueRoles := slices.Clone(claim.Roles)
+	blockWork := opts.Sandbox.MicroVM != nil && opts.Sandbox.MicroVM.BlockWork != nil
 	if err := CheckPod(opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
-		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker)); err != nil {
+		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker), blockWork); err != nil {
 		return refuse("%v", err)
 	}
 	for _, name := range opts.ProvidersSecrets {

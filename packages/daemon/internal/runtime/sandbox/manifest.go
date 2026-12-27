@@ -166,7 +166,7 @@ const sessionProxyAccountFlag = "--session-impersonate-service-account"
 
 const sessionWriterAudienceFlag = "--session-writer-audience"
 
-func legionVolumeNames(roles []claim.Role, exchange bool) []string {
+func legionVolumeNames(roles []claim.Role, exchange, blockWork bool) []string {
 	names := []string{
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
 		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume, vwsVolume, vwsDiskVolume, vwsGitCacheVolume,
@@ -175,6 +175,9 @@ func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 	}
 	if exchange {
 		names = append(names, agentSecretsExchangeVolume)
+	}
+	if blockWork {
+		names = append(names, workDiskMountVolume, workDiskStateVolume)
 	}
 	for _, role := range roles {
 		for _, prefix := range claim.SlotVolumePrefixes {
@@ -198,7 +201,7 @@ func agentSlotVolumeForm(name string, roles []claim.Role) (string, claim.Agent) 
 	return "", ""
 }
 
-func legionMountPaths(exchange bool) []string {
+func legionMountPaths(exchange, blockWork bool) []string {
 	paths := []string{
 		TreeRoot, LauncherDir, LauncherPrivateDir, StateDir, xdgConfigHome, ProvidersDir,
 		AgentSecretsKeyDir, AgentSecretsTokenDir, GHConfigDir, RolesDir, HomeMountsDir, RoleProbeDir,
@@ -206,6 +209,9 @@ func legionMountPaths(exchange bool) []string {
 	}
 	if exchange {
 		paths = append(paths, AgentSecretsExchangeDir)
+	}
+	if blockWork {
+		paths = append(paths, workDiskPath)
 	}
 	slices.Sort(paths)
 	return paths
@@ -502,6 +508,9 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	r.workspaceCache(&l)
 	if where == SandboxMicroVM {
 		l.microVM = r.sandboxConfig.MicroVM
+		if l.virtual != nil && l.microVM != nil && l.microVM.BlockWork.selectsIssue(spec.Issue) {
+			return launch{}, refuse("runtime.kubernetes.sandbox.microvm.block_work selects this issue, which already uses a virtual workspace")
+		}
 	}
 	if l.runsCodex() {
 		codex, err := r.codexInputs(l)
