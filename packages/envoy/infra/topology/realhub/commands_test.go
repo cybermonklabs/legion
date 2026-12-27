@@ -518,11 +518,11 @@ func (h *hub) initialApply(t *testing.T) {
 	h.initialApplyAs(t, service("topology"))
 }
 
-// The deny read refuses ENVOY_NOTIFICATIONS, so the stack's operator makes it between the two
+// The topology Job withholds ENVOY_NOTIFICATIONS, so the stack's operator makes it between the two
 // applies.
 func (h *hub) initialApplyAs(t *testing.T, id identity) {
 	t.Helper()
-	h.topology(t, "apply", id, fixtureMsgSizeArgs()...).wantDenied(t, madeLines()...)
+	h.topology(t, "apply", id, fixtureMsgSizeArgs()...).wantWithheld(t, madeLines()...)
 	h.makeReserved(t)
 	h.topology(t, "apply", id).wantBesideOwed(t, 0, append(heldLines(),
 		"made consumer "+topology.ClickHouseNotificationsDurable+" on stream "+topology.Stream)...)

@@ -236,7 +236,7 @@ func TestTheLayoutGateEnablesACaptureOnlyByItsRecord(t *testing.T) {
 // with any other reason.
 func TestTheRecordWritesOnlyTheAgreedOwedReasons(t *testing.T) {
 	t.Parallel()
-	agreed := []string{"topology job", "lane key", "containment cut", "unresolved", "held update", "waiting for the auth service", "deny read"}
+	agreed := []string{"topology job", "lane key", "containment cut", "unresolved", "held update", "waiting for the auth service"}
 	var written []string
 	for kind := reconcile.Owing(0); kind < 64; kind++ {
 		reason := owedReason(kind)
@@ -249,7 +249,7 @@ func TestTheRecordWritesOnlyTheAgreedOwedReasons(t *testing.T) {
 		written = append(written, reason)
 	}
 	slices.Sort(written)
-	if want := []string{"deny read", "held update", "lane key", "topology job", "unresolved", "waiting for the auth service"}; !slices.Equal(written, want) {
+	if want := []string{"held update", "lane key", "topology job", "unresolved", "waiting for the auth service"}; !slices.Equal(written, want) {
 		t.Fatalf("the record writes the owed reasons %v, want %v", written, want)
 	}
 	o := outcomeOf([]reconcile.Change{{Stream: "ENVOY_NOTIFICATIONS", Owed: "of no kind"}}, nil)

@@ -41,13 +41,11 @@ const (
 	OwedLane
 	// OwedHeldUpdate is a field only the held streams update sets, such as allow_batched.
 	OwedHeldUpdate
-	// OwedAdmissionRefused is a stream Apply left unmade because Options.Admit refused its captures.
-	OwedAdmissionRefused
-	// OwedAdmissionWaits is a stream Apply left unmade because Options.Admit answered that its
-	// admission waits (ErrAdmissionWaits).
-	OwedAdmissionWaits
-	// OwedStoreUnmade is a declared consumer of a stream Apply left unmade for its admission: only
-	// the topology Job makes it, once it makes the stream.
+	// OwedWithheld is a withheld row's stream (Withholding): the stream itself where the hub lacks
+	// it, else its subjects, and each other field an update of it would have set.
+	OwedWithheld
+	// OwedStoreUnmade is a declared consumer of a withheld row's stream that the hub lacks: only the
+	// topology Job makes it, once the stream stands.
 	OwedStoreUnmade
 )
 
@@ -66,18 +64,25 @@ func (c Change) String() string {
 }
 
 const (
-	reservedHeld       = "the row is reserved, and the hold (ENVOY_TOPOLOGY_HOLD) leaves it to its stack's Envoy operator, who makes and changes it by held provisioning"
-	reservedAfterCut   = "the row is reserved, and after the stack's cut only held provisioning by its Envoy operator makes its stream"
-	reservedUnadmitted = "the row is reserved, and its first creation waits for the deny read to admit its captures"
+	reservedHeld     = "the row is reserved, and the hold (ENVOY_TOPOLOGY_HOLD) leaves it to its stack's Envoy operator, who makes and changes it by held provisioning"
+	reservedAfterCut = "the row is reserved, and after the stack's cut only held provisioning by its Envoy operator makes its stream"
 )
 
-// ConsumerOfUnmadeStream is the Owed of a declared consumer of a stream Apply left unmade for its
-// admission (OwedStoreUnmade).
-const ConsumerOfUnmadeStream = "its stream waits for its admission, and only the topology Job makes this consumer, once it makes the stream"
+// ConsumerOfUnmadeStream is the Owed of a declared consumer of a withheld row's absent stream
+// (OwedStoreUnmade).
+const ConsumerOfUnmadeStream = "its stream is withheld, and only the topology Job makes this consumer, once the stream stands"
 
-// ErrAdmissionWaits is wrapped by an Options.Admit error that does not refuse a stream's captures
-// but cannot judge them yet: Apply owes the stream as OwedAdmissionWaits, not OwedAdmissionRefused.
-var ErrAdmissionWaits = errors.New("the admission waits")
+// Withholding says why a row that adds captures to its stream is withheld, and "" where it is not.
+// captures are the subjects a create of the stream would take, or those the row declares that the
+// stream lacks, its keyed lanes left out of both.
+type Withholding func(captures []string) string
+
+func (w Withholding) reason(captures []string) string {
+	if w == nil || len(captures) == 0 {
+		return ""
+	}
+	return w(slices.Clone(captures))
+}
 
 // Options are how Apply treats the table's rows beyond their settings.
 type Options struct {
@@ -92,13 +97,11 @@ type Options struct {
 	// row's declared consumers. After the cut, and without the hold, it refuses a reserved row's
 	// absent stream and its declared consumers, since only held provisioning makes them then.
 	BeforeCut bool
-	// Admit, where set, is asked before Apply makes any stream, with the stream's name and the
-	// subjects its create captures. Where it returns an error, Apply makes nothing of that store,
-	// and returns the stream owed with the error's words, OwedAdmissionWaits where the error wraps
-	// ErrAdmissionWaits and OwedAdmissionRefused otherwise, and each of its declared consumers
-	// owed as OwedStoreUnmade; a reserved row's absent stream it also refuses, as the hold refuses
-	// every reserved store it leaves absent.
-	Admit func(ctx context.Context, stream string, captures []string) error
+	// Withheld, where set, is asked for each row. Apply sends no create or update of a withheld row's
+	// stream, the hold and the cut aside: it returns an absent stream owed (OwedWithheld) with its
+	// declared consumers (OwedStoreUnmade), and a standing one's subjects and each other field its
+	// update would have set owed, and refuses none of them.
+	Withheld Withholding
 }
 
 // RoomRefusal is a stream the hub refused to update, or with Create to make, for want of file-store
@@ -215,8 +218,8 @@ func unansweredWrite(err error, changes ...Change) error {
 // stream lacks, and for its fast batches (topology.Store.AllowBatched), which Apply neither sets
 // nor clears, Apply returns a change that names the field as owed (Change.Owed). A stream is made
 // with its create-only captures (topology.Store.CreateOnlySubjects), and Apply refuses one an
-// existing stream lacks. A table whose subjects overlap is refused before any request. Each stream
-// it makes, a reserved row's first creation included, first passes options.Admit (Options).
+// existing stream lacks. A table whose subjects overlap is refused before any request. It sends no
+// create or update of a withheld row's stream (Options.Withheld).
 //
 // It never lowers a byte limit, a message limit, a per-subject message limit (a bucket's history),
 // an age, a replica count or a consumer's limit of unacknowledged deliveries, where a limit of 0 or
@@ -291,24 +294,27 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, optio
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
-	switch {
-	case !found && store.Unresolved():
+	if !found && store.Unresolved() {
 		return []Change{{Stream: name, Owed: unresolvedReason(store), Owing: OwedUnresolved}}, nil, nil
+	}
+	if !found {
+		if why := options.Withheld.reason(store.CreateConfig().Subjects); why != "" {
+			return withheldAbsent(store, why), nil, nil
+		}
+	}
+	switch {
 	case store.Reserved && !found && options.Hold && options.BeforeCut:
-		return firstCreation(ctx, conn, store, options)
+		return firstCreation(ctx, conn, store)
 	case store.Reserved && !found:
 		return reservedAbsent(store, options.Hold)
 	case store.Reserved && options.Hold:
-		return holdStore(ctx, conn, store, held)
+		return holdStore(ctx, conn, store, held, options.Withheld)
 	}
 	if !found {
 		if store.Copied {
 			return nil, []error{&MissingBucket{Stream: name, Bucket: strings.TrimPrefix(name, "KV_")}}, nil
 		}
 		config := createConfig(store)
-		if unadmitted := admitted(ctx, store, config, options); unadmitted != nil {
-			return unadmitted, nil, nil
-		}
 		if err := makeStream(ctx, conn, config); err != nil {
 			if refusal := createRefusedForRoom(name, err); refusal != nil {
 				return nil, []error{refusal}, nil
@@ -325,7 +331,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, optio
 		}
 		return changes, nil, nil
 	}
-	compared, err := compareStream(store, held)
+	compared, err := compareStream(store, held, options.Withheld)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
@@ -334,7 +340,12 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, optio
 		return nil, refusals, fmt.Errorf("update %s: %w", named(name, ""), err)
 	}
 	replicas := update.legacy.Replicas
-	if len(changes) > 0 {
+	if compared.withheld != "" {
+		replicas = compared.deployed.Replicas
+		for i := range changes {
+			changes[i].Owed, changes[i].Owing = compared.withheld, OwedWithheld
+		}
+	} else if len(changes) > 0 {
 		body, err := json.Marshal(update.held)
 		if err == nil {
 			err = write(ctx, conn, streamUpdateSubject(name), body)
@@ -370,32 +381,17 @@ func createConfig(store topology.Store) topology.WireConfig {
 	return config
 }
 
-func admitted(ctx context.Context, store topology.Store, config topology.WireConfig, options Options) []Change {
-	if options.Admit == nil {
-		return nil
-	}
-	err := options.Admit(ctx, config.Name, slices.Clone(config.Subjects))
-	if err == nil {
-		return nil
-	}
-	owing := OwedAdmissionRefused
-	if errors.Is(err, ErrAdmissionWaits) {
-		owing = OwedAdmissionWaits
-	}
-	unadmitted := []Change{{Stream: config.Name, Owed: err.Error(), Owing: owing}}
+func withheldAbsent(store topology.Store, why string) []Change {
+	owed := []Change{{Stream: store.Name(), Owed: why, Owing: OwedWithheld}}
 	for _, consumer := range store.Consumers {
-		unadmitted = append(unadmitted, Change{Stream: config.Name, Consumer: consumer.Config.Durable, Owed: ConsumerOfUnmadeStream, Owing: OwedStoreUnmade})
+		owed = append(owed, Change{Stream: store.Name(), Consumer: consumer.Config.Durable, Owed: ConsumerOfUnmadeStream, Owing: OwedStoreUnmade})
 	}
-	return unadmitted
+	return owed
 }
 
-func firstCreation(ctx context.Context, conn Requester, store topology.Store, options Options) ([]Change, []error, error) {
+func firstCreation(ctx context.Context, conn Requester, store topology.Store) ([]Change, []error, error) {
 	name := store.Name()
-	config := createConfig(store)
-	if unadmitted := admitted(ctx, store, config, options); unadmitted != nil {
-		return unadmitted, []error{&Refusal{Difference: Difference{Stream: name}, Reason: reservedUnadmitted}}, nil
-	}
-	if err := makeStream(ctx, conn, config); err != nil {
+	if err := makeStream(ctx, conn, createConfig(store)); err != nil {
 		if refusal := createRefusedForRoom(name, err); refusal != nil {
 			return nil, []error{refusal}, nil
 		}
@@ -406,7 +402,7 @@ func firstCreation(ctx context.Context, conn Requester, store topology.Store, op
 		if err != nil {
 			return nil, nil, err
 		}
-		return holdStore(ctx, conn, store, held)
+		return holdStore(ctx, conn, store, held, nil)
 	}
 	changes := []Change{{Stream: name}}
 	held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
@@ -416,7 +412,7 @@ func firstCreation(ctx context.Context, conn Requester, store topology.Store, op
 	case !found:
 		return changes, nil, fmt.Errorf("read %s back after its create: the hub holds no such stream", named(name, ""))
 	}
-	compared, err := compareStream(store, held)
+	compared, err := compareStream(store, held, nil)
 	if err != nil {
 		return changes, nil, fmt.Errorf("read %s back after its create: %w", named(name, ""), err)
 	}
@@ -446,10 +442,10 @@ func reservedAbsent(store topology.Store, hold bool) ([]Change, []error, error) 
 	return changes, refusals, nil
 }
 
-func holdStore(ctx context.Context, conn Requester, store topology.Store, held rawConfig) ([]Change, []error, error) {
+func holdStore(ctx context.Context, conn Requester, store topology.Store, held rawConfig, withheld Withholding) ([]Change, []error, error) {
 	name := store.Name()
 	changes := []Change{{Stream: name, Held: true}}
-	compared, err := compareStream(store, held)
+	compared, err := compareStream(store, held, withheld)
 	if err != nil {
 		return changes, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}

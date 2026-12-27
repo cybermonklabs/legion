@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -53,8 +54,8 @@ func TestApplyProvisionsEachStoreOnAHubOfThree(t *testing.T) {
 		{"the keyed lanes and fast batches are left to the held update and a missing owner capture refused", applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdateAndRefusesAMissingOwnerCapture},
 		{"a consumer is made only once its stream's replicas are assigned and current", applyMakesAConsumerOnlyOnceItsStreamsReplicasAreAssignedAndCurrent},
 		{"a copied bucket an older create made is stamped, its refused limit kept", applyStampsACopiedBucketAnOlderCreateMadeAndKeepsOnlyItsRefusedLimit},
-		{"a reserved row's absent stream is made once admitted", applyMakesAReservedRowsAbsentStreamOnceAdmitted},
-		{"ENVOY_MAILBOXES is made once admitted at a fixture capacity", applyMakesTheMailboxStreamOnceAdmittedAtAFixtureCapacity},
+		{"a reserved row's absent stream is made where nothing withholds it", applyMakesAReservedRowsAbsentStreamNothingWithholds},
+		{"ENVOY_MAILBOXES is made at a fixture capacity", applyMakesTheMailboxStreamAtAFixtureCapacity},
 		{"the listener's ensure leaves the first-created notification stream as its row", theListenersEnsureLeavesTheFirstCreatedNotificationStreamAsItsRow},
 	})
 }
@@ -197,7 +198,7 @@ func applyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity(t *testing
 	if _, err := h.admin.StreamInfo(row.Name()); !errors.Is(err, nats.ErrStreamNotFound) {
 		t.Fatalf("after the apply %s reads %v, want no stream", row.Name(), err)
 	}
-	differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row})
+	differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, nil)
 	if err != nil || len(differences) != 1 || differences[0].Field != "" || differences[0].Owed == "" {
 		t.Fatalf("Check returned %v (%v), want %s missing and owed", differences, err, row.Name())
 	}
@@ -228,7 +229,7 @@ func applyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity(t *testing
 }
 
 // ENVOY_NOTIFICATIONS' row, whose max_msg_size waits for production's measurement, is unresolved:
-// under the hold before the cut, Apply leaves its absent stream unmade as unresolved, asks Admit
+// under the hold before the cut, Apply leaves its absent stream unmade as unresolved, asks Withheld
 // nothing and makes none of its consumers, and Check reports the stream and its consumer missing
 // and owed. On a stream the hub holds, made at a fixture max_msg_size, Check owes the max_msg_size
 // as unresolved, and Apply, held or not, sends nothing, keeps the hub's max_msg_size and returns it
@@ -236,16 +237,16 @@ func applyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity(t *testing
 // reported as a plain difference, while its max_msg_size is owed.
 func applyLeavesAnOwedMaxMsgSizeAsTheHubHoldsIt(t *testing.T, h *hub) {
 	row := rowNamed(t, topology.Stream)
-	var asked admissions
-	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{Hold: true, BeforeCut: true, Admit: asked.admit})
+	var asked withholding
+	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{Hold: true, BeforeCut: true, Withheld: asked.why})
 	unmade := []reconcile.Change{{Stream: row.Name(), Owed: "its max_msg_size waits for INFRA-7052's input, so no apply makes it", Owing: reconcile.OwedUnresolved}}
-	if err != nil || !slices.Equal(changes, unmade) || len(asked.streams()) != 0 {
-		t.Fatalf("apply returned %v (%v), asking Admit for %v; want %v and Admit asked nothing", changes, err, asked.streams(), unmade)
+	if err != nil || !slices.Equal(changes, unmade) || len(asked.asked) != 0 {
+		t.Fatalf("apply returned %v (%v), asking Withheld about %v; want %v and Withheld asked nothing", changes, err, asked.asked, unmade)
 	}
 	if _, err := h.admin.StreamInfo(row.Name()); !errors.Is(err, nats.ErrStreamNotFound) {
 		t.Fatalf("after the apply %s reads %v, want no stream", row.Name(), err)
 	}
-	differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row})
+	differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, nil)
 	if err != nil || len(differences) != 2 || differences[0].Field != "" || differences[0].Owing != reconcile.OwedUnresolved || differences[1].Owing != reconcile.OwedUnresolved {
 		t.Fatalf("Check returned %v (%v), want %s and its consumer missing and owed as unresolved", differences, err, row.Name())
 	}
@@ -256,12 +257,13 @@ func applyLeavesAnOwedMaxMsgSizeAsTheHubHoldsIt(t *testing.T, h *hub) {
 	}
 	h.settle(t, []topology.Store{fixture})
 	const owed = "its max_msg_size waits for INFRA-7052's input, so apply keeps the hub's"
-	owedSize := reconcile.Difference{Stream: row.Name(), Field: "max_msg_size", Declared: "at least 87791", Deployed: "1048576", Owed: owed, Owing: reconcile.OwedUnresolved}
-	differences, err = reconcile.Check(testwait.Context(t), h.api, []topology.Store{row})
+	atLeast := fmt.Sprintf("at least %d", row.MaxMsgSizeOwed.Floor)
+	owedSize := reconcile.Difference{Stream: row.Name(), Field: "max_msg_size", Declared: atLeast, Deployed: "1048576", Owed: owed, Owing: reconcile.OwedUnresolved}
+	differences, err = reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, nil)
 	if err != nil || !slices.Contains(differences, owedSize) || slices.ContainsFunc(differences, func(d reconcile.Difference) bool { return d.Owed == "" }) {
 		t.Fatalf("Check returned %v (%v), want owed differences alone, the max_msg_size among them as %+v", differences, err, owedSize)
 	}
-	keptSize := reconcile.Change{Stream: row.Name(), Field: "max_msg_size", From: "1048576", To: "at least 87791", Owed: owed, Owing: reconcile.OwedUnresolved}
+	keptSize := reconcile.Change{Stream: row.Name(), Field: "max_msg_size", From: "1048576", To: atLeast, Owed: owed, Owing: reconcile.OwedUnresolved}
 	for _, options := range []reconcile.Options{{Hold: true}, {}} {
 		watch := h.watchWrites(t)
 		changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, options)
@@ -317,7 +319,7 @@ func applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdateAndRefusesAMissingOwne
 	if made.AllowBatchPublish || !streamID.MatchString(made.Metadata[topology.StreamIDMetadataKey]) {
 		t.Fatalf("Apply made %s with fast batches %t and stream id %q, want none and a fresh identity", row.Name(), made.AllowBatchPublish, made.Metadata[topology.StreamIDMetadataKey])
 	}
-	differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row})
+	differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, nil)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -370,7 +372,7 @@ func applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdateAndRefusesAMissingOwne
 	if config := after.CachedInfo().Config; !config.AllowBatchPublish || !sameSet(config.Subjects, held.Subjects) {
 		t.Fatalf("after the apply %s holds fast batches %t and subjects %v, want the held update's kept", row.Name(), config.AllowBatchPublish, config.Subjects)
 	}
-	if differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}); err != nil || len(differences) > 0 {
+	if differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, nil); err != nil || len(differences) > 0 {
 		t.Fatalf("after the held update Check returned %v (%v), want nothing", differences, err)
 	}
 }

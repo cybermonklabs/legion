@@ -209,7 +209,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	require.Equal(t, made, changes)
 	require.Equal(t, unresolved, owed)
 	h.settle(t, topology.Declared())
-	differences, err := reconcile.Check(testwait.Context(t), conn, topology.Declared())
+	differences, err := reconcile.Check(testwait.Context(t), conn, topology.Declared(), nil)
 	require.NoError(t, err)
 	for _, difference := range differences {
 		require.NotEmpty(t, difference.Owed, "Check returned %v, which no input or held step owes", difference)

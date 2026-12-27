@@ -62,7 +62,7 @@ func showField(field string) string {
 	return field
 }
 
-func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Difference, error) {
+func Check(ctx context.Context, conn Requester, stores []topology.Store, withheld Withholding) ([]Difference, error) {
 	var differences []Difference
 	for _, store := range stores {
 		name := store.Name()
@@ -74,6 +74,11 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Diff
 			owed, owing := "", Owing(0)
 			if store.Unresolved() {
 				owed, owing = unresolvedReason(store), OwedUnresolved
+			} else if why := withheld.reason(store.CreateConfig().Subjects); why != "" {
+				for _, change := range withheldAbsent(store, why) {
+					differences = append(differences, Difference{Stream: name, Consumer: change.Consumer, Owed: change.Owed, Owing: change.Owing})
+				}
+				continue
 			}
 			differences = append(differences, Difference{Stream: name, Owed: owed, Owing: owing})
 			for _, consumer := range store.Consumers {
@@ -81,7 +86,7 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Diff
 			}
 			continue
 		}
-		stream, err := compareStream(store, held)
+		stream, err := compareStream(store, held, withheld)
 		if err != nil {
 			return differences, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
@@ -112,6 +117,7 @@ type comparison[C any] struct {
 	fields   fields[C]
 	keys     []keyDifference
 	owed     []Difference
+	withheld string
 }
 
 func (c comparison[C]) differences(stream, consumer string) []Difference {
@@ -213,7 +219,7 @@ type shown string
 
 func (s shown) String() string { return string(s) }
 
-func compareStream(store topology.Store, held rawConfig) (comparison[nats.StreamConfig], error) {
+func compareStream(store topology.Store, held rawConfig, withheld Withholding) (comparison[nats.StreamConfig], error) {
 	declared := store.Config()
 	deployed, err := legacyConfig[nats.StreamConfig](held)
 	if err != nil {
@@ -225,6 +231,13 @@ func compareStream(store topology.Store, held rawConfig) (comparison[nats.Stream
 	var owed []Difference
 	subjects, lanes, createOnly := declaredSubjects(store, deployed.Subjects)
 	declared.Subjects = subjects
+	lacks := func(subject string) bool { return !slices.Contains(deployed.Subjects, subject) }
+	why := withheld.reason(slices.Concat(slices.DeleteFunc(slices.Clone(subjects), func(s string) bool { return !lacks(s) }), createOnly))
+	if why != "" {
+		owed = append(owed, Difference{Stream: store.Name(), Field: "subjects", Declared: show(slices.Concat(subjects, createOnly)), Deployed: show(deployed.Subjects),
+			Owed: why, Owing: OwedWithheld})
+		declared.Subjects, createOnly = deployed.Subjects, nil
+	}
 	for _, subject := range lanes {
 		owed = append(owed, heldSubjectDifference(store.Name(), subject))
 	}
@@ -260,7 +273,7 @@ func compareStream(store topology.Store, held rawConfig) (comparison[nats.Stream
 	for _, subject := range createOnly {
 		f.add("subjects", subject, shown("absent"), createOnlyRefused, nil)
 	}
-	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: f, keys: keys, owed: owed}, nil
+	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: f, keys: keys, owed: owed, withheld: why}, nil
 }
 
 func keptStreamMetadata(key string) bool {

@@ -13,6 +13,7 @@ import (
 
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/testwait"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/staticcensus"
 	"github.com/sjawhar/envoy/topology"
@@ -76,11 +77,11 @@ func familyLines(format string, families []string) []string {
 // Under the hold, before the stack's cut, apply makes nothing of ENVOY_NOTIFICATIONS, which the hub
 // lacks, while its create captures protected families: it prints the stream owed to the auth
 // service, naming each family, and its declared consumer owed to the topology Job, exits 0, and
-// records the absent stream refused. It does so whatever deny-check finds: with no fault to find,
+// records them owed and nothing refused. It does so whatever deny-check finds: with no fault to find,
 // under the release's empty family table, and with an input unset that deny-check refuses, and it
 // reads neither the static users nor the layout's record. The breaks it catches are a protected
-// capture made, a wait that exits 1 or is recorded as passed, and a judgment of deny-check's that
-// changes apply.
+// capture made, a withheld stream that exits 1 or is recorded as refused, and a judgment of
+// deny-check's that changes apply.
 func applyWithholdsProtectedCaptures(t *testing.T, h *commandHub) {
 	h.delete(t, topology.Stream)
 	empty := denyFixture()
@@ -102,14 +103,14 @@ func applyWithholdsProtectedCaptures(t *testing.T, h *commandHub) {
 			var stdout, stderr bytes.Buffer
 			code := row.fixture.Command(testwait.Context(t), h.args("apply", fixtureMsgSizeArgs()...), &stdout, &stderr)
 			require.Equal(t, 0, code, stderr.String())
-			require.Equal(t, []string{"envoy-infra topology apply: stream ENVOY_NOTIFICATIONS is missing: the row is reserved, and its first creation waits for the deny read to admit its captures"}, lines(stderr.String()))
+			require.Empty(t, stderr.String())
 			_, there := h.streamOf(t, topology.Stream)
 			require.False(t, there, "apply made ENVOY_NOTIFICATIONS with its protected captures")
 			require.Contains(t, stdout.String(), "left stream ENVOY_NOTIFICATIONS unmade: "+waitingFor(strings.Join(notificationFamilies, ", ")))
-			require.Contains(t, lines(stdout.String()), "left consumer clickhouse-notifications on stream ENVOY_NOTIFICATIONS unmade: its stream waits for its admission, and only the topology Job makes this consumer, once it makes the stream")
+			require.Contains(t, lines(stdout.String()), "left consumer clickhouse-notifications on stream ENVOY_NOTIFICATIONS unmade: "+reconcile.ConsumerOfUnmadeStream)
 			read := readRecordOf(t, row.fixture.ConfigMaps["envoy/envoy-topology-report"])
-			require.Equal(t, "refused", read.result)
-			require.Equal(t, []map[string]string{{"store": "ENVOY_NOTIFICATIONS", "consumer": "", "field": "", "hub": "absent", "row": "declared"}}, read.refused)
+			require.Equal(t, "passed", read.result)
+			require.Empty(t, read.refused)
 			require.Equal(t, []map[string]string{
 				{"store": "ENVOY_NOTIFICATIONS", "reason": "waiting for the auth service"},
 				{"store": "ENVOY_NOTIFICATIONS", "consumer": "clickhouse-notifications", "reason": "topology job"},
@@ -211,8 +212,7 @@ func denyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T, h *commandHub) {
 		require.Equal(t, 0, denyFixture().Command(testwait.Context(t), h.args("apply", fixtureMsgSizeArgs()...), &applied, &stderr), stderr.String())
 		var withheld []string
 		for _, line := range lines(applied.String()) {
-			if rest, ok := strings.CutPrefix(line, "left stream ENVOY_NOTIFICATIONS unmade: "+waitingFor("")); ok {
-				families, _, _ := strings.Cut(rest, ": ")
+			if families, ok := strings.CutPrefix(line, "left stream ENVOY_NOTIFICATIONS unmade: "+waitingFor("")); ok {
 				withheld = strings.Split(families, ", ")
 			}
 		}

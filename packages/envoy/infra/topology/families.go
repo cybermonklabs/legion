@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/staticcensus"
 	"github.com/sjawhar/envoy/topology"
@@ -203,10 +202,10 @@ func (d *denyRead) readLayout(ctx context.Context) error {
 	return nil
 }
 
-func withholdGated(_ context.Context, _ string, captures []string) error {
+func withheldFamilies(captures []string) string {
 	families := gatedBy(captures)
 	if len(families) == 0 {
-		return nil
+		return ""
 	}
-	return fmt.Errorf(waitingReason+": %w", strings.Join(families, ", "), reconcile.ErrAdmissionWaits)
+	return fmt.Sprintf(waitingReason, strings.Join(families, ", "))
 }
