@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestAWindowSettlementSharesItsTransactionAndRespectsServingMode(t *testing.T) {
@@ -160,6 +161,61 @@ func TestAnEventModeWindowSettlementReadsNoLegacyRecords(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestALegacySettlementReadsItsRecordsWithNoTransactionOpen(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo = "acme/widgets"
+	head := sha("e")
+	window := CIWindow{Repos: []string{repo}}
+	seedWindowLanePull(t, ctx, pool, window.Repos, repo, 7, head, "lint")
+	listener, records := openJournalCIStore(t, ctx)
+	run := contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: head, CheckName: "lint",
+		CheckRunID: 700, AppID: "15368", Status: "completed", Conclusion: "failure", ObservedAt: "2026-01-01T00:17:00Z"}
+	if err := listener.Record(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	state, found, err := records.Head(ctx, "acme", "widgets", "7", head)
+	if err != nil || !found {
+		t.Fatalf("read the settlement's records: found=%t, err=%v", found, err)
+	}
+	raw, err := json.Marshal(map[string]any{"kind": "checks", "repo": repo, "number": "7", "sha": head, "check_runs": cistore.SummaryOf(state).CheckRuns})
+	if err != nil {
+		t.Fatal(err)
+	}
+	since := journalLastID(t, ctx, pool)
+	probe := &transactionProbe{t: t, pool: pool, records: records}
+	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: window.Repos, windowCI: probe, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if _, err := in.route(ctx, nil, &contracts.Envelope{SourceEventID: "legacy-check-700", Payload: string(raw)}); err != nil {
+		t.Fatalf("the settlement answered %v", err)
+	}
+	if probe.asked == 0 {
+		t.Fatal("the settlement read no CI records, so this proves nothing")
+	}
+	if want := repo + " #7 check_run head=" + head + " github:700 at=2026-01-01T00:17:00Z"; journalRowsSince(t, ctx, pool, since) != want {
+		t.Fatalf("the settlement journalled %q, want %q", journalRowsSince(t, ctx, pool, since), want)
+	}
+}
+
+type transactionProbe struct {
+	t       *testing.T
+	pool    *store.Pool
+	records CIRecords
+	asked   int
+}
+
+func (p *transactionProbe) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	p.asked++
+	var open int
+	if err := p.pool.QueryRow(ctx, `select count(*) from pg_stat_activity
+		where datname = current_database() and pid <> pg_backend_pid() and xact_start is not null`).Scan(&open); err != nil {
+		p.t.Errorf("look for an open transaction: %v", err)
+	}
+	if open != 0 {
+		p.t.Errorf("%d transactions are open while the CI records are read, want none", open)
+	}
+	return p.records.Head(ctx, owner, repo, number, sha)
 }
 
 func TestAServingModeMoveIsHandedBackPastItsDeliveries(t *testing.T) {
