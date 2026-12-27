@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -420,22 +421,34 @@ func TestResolveWritesEachMissingFact(t *testing.T) {
 		})
 		reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor().WithPageWaits(noPageWaits{})}
 		fact := MissingFact{Kind: FactPullRequest, Repo: repo, Number: number}
-		mustStoreUnread(t, ctx, pool, fact, UnreadReadBound, "delivery-66", nil)
 		for _, status := range []int{http.StatusForbidden, http.StatusNotFound, http.StatusBadGateway} {
+			mustStoreUnread(t, ctx, pool, fact, UnreadReadBound, "delivery-66", nil)
 			historyStatus.Store(int32(status))
 			before := historyReads.Load()
-			err := reads.Resolve(ctx, fact)
-			var failed *githubapp.StatusError
-			if !errors.As(err, &failed) || failed.Status != status || errors.Is(err, ErrFactRefused) != (status != http.StatusBadGateway) {
-				t.Fatalf("resolve after history HTTP %d: %v; want the history error and a refusal only for 403 or 404", status, err)
+			if err := reads.Resolve(WithReadID(ctx, "reconcile-66"), fact); err != nil {
+				t.Fatalf("resolve after history HTTP %d: %v; want nil: the pull request's read answered its merge state, and the history failure stays on the head row", status, err)
 			}
 			if calls := historyReads.Load() - before; status != http.StatusBadGateway && calls != 1 {
 				t.Errorf("history HTTP %d was asked %d times, want once", status, calls)
 			}
-			if reason, failure, by := mergeUnreadRow(t, ctx, pool, repo, number); reason != string(UnreadReadBound) || failure != "" || by != "delivery-66" {
-				t.Fatalf("history HTTP %d left unread reason %q, failure %q, by %q; want the original unread row", status, reason, failure, by)
+			if listed := listUnread(t, ctx, pool); len(listed) != 0 {
+				t.Fatalf("history HTTP %d left the unread results facts %v, want none: the pull request's read answered the merge state, whatever its history read answered", status, listed)
+			}
+			var complete bool
+			var by, cause *string
+			if err := pool.QueryRow(ctx, `select attribution_complete, attribution_incomplete_by, attribution_incomplete_cause
+				from pull_request_heads where repo = $1 and number = $2`, repo, number).Scan(&complete, &by, &cause); err != nil {
+				t.Fatalf("read #%d after history HTTP %d: %v", number, status, err)
+			}
+			if complete || by == nil || *by != "reconcile-66" || cause == nil || !strings.Contains(*cause, strconv.Itoa(status)) {
+				t.Fatalf("history HTTP %d left #%d complete %t, stamped by %v for %v; want it incomplete, stamped by reconcile-66 with the history failure, which the store-only reader names",
+					status, number, complete, by, cause)
+			}
+			if stored, found, err := MergedPullRequestOf(ctx, pool, repo, number, HeadAnswers{}); err != nil || !found || stored.MergeCommitSHA != merged {
+				t.Fatalf("the stored merge of #%d after history HTTP %d = %+v, %v, %v; want merged as %.7s", number, status, stored, found, err, merged)
 			}
 		}
+		mustStoreUnread(t, ctx, pool, fact, UnreadReadBound, "delivery-66", nil)
 		historyStatus.Store(http.StatusOK)
 		before := historyReads.Load()
 		if err := reads.Resolve(ctx, fact); err != nil {
