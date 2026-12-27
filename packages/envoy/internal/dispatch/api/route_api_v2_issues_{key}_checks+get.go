@@ -71,7 +71,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"Each result carries commit_stands " +
 			"(at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked " +
 			"repository is decided by that repository: a before_merge one by the pull request heads compared with, and " +
-			"an after_merge or default_branch one by that repository's default branch and required merge. " +
+			"an after_merge or default_branch one by that repository's branches and required merge. " +
+			afterMergeCurrencyText +
 			"A linked basis, or an other_commit or unknown answer decided there, names that repository as repo, so a reader can " +
 			"tell it from the issue's own repository, which carries none. The basis of a pull request of a fork's " +
 			"parent that Dispatch read through the fork names the parent as repo, while its commit is the fork's, so a " +

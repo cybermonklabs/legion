@@ -174,7 +174,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		read.callsNone(t)
 	})
 
-	t.Run("7 an after_merge check does not compare against a deleted side branch", func(t *testing.T) {
+	t.Run("7 a deleted merge base retains the recorded merge but cannot authorize delivery", func(t *testing.T) {
 		t.Parallel()
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROD", parityAfterMergeCheck)
@@ -187,12 +187,14 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		})
 		pair.record(t, issue, "m1", strayCommit)
 		pair.record(t, issue, "m1", integrationCommit)
+		pair.record(t, issue, "m1", baseMergeCommit)
 		read := pair.read(t, issue, "the read after a side-only merge")
 		comparedNothing(t, read.writer, "m1", model.ReasonNotMerged, model.PassStandsNo)
-		for _, id := range pair.writer.ids {
-			standsAt(t, read.writer, "m1", id, "a result with no default-branch merge", model.CommitOtherCommit, false)
+		for _, id := range pair.writer.ids[:2] {
+			standsAt(t, read.writer, "m1", id, "a result on neither branch", model.CommitOtherCommit, false)
 		}
-		read.calls(t, parityCompare, 0)
+		standsAtBranch(t, read.writer, "m1", pair.writer.ids[2], "integration/x")
+		read.calls(t, parityCompare, 4)
 	})
 
 	t.Run("8 a default_branch check whose repository's own read is unreadable", func(t *testing.T) {
@@ -739,7 +741,7 @@ func TestAReadOnlyResultsReadOfALinkedRepositoryAnswersAsAWriter(t *testing.T) {
 		read := pair.read(t, issue, "the first read")
 		standsAtBasis(t, read.writer, "k1", pair.writer.ids[0], fmt.Sprintf("pull request 10 at %.7s of %s", toolsHead, parityLinkedRepo))
 		comparedNothing(t, read.writer, "k4", model.ReasonNotMerged, model.PassStandsNo)
-		standsAt(t, read.writer, "k4", pair.writer.ids[1], "a linked side merge", model.CommitOtherCommit, false)
+		standsAt(t, read.writer, "k4", pair.writer.ids[1], "a linked side merge", model.CommitAtBasis, false)
 		want := []string{"branch main", "branch main of " + parityLinkedRepo}
 		if bases := parityBases(checkOf(t, read.writer, "k5")); !slices.Equal(bases, want) {
 			t.Errorf("the writer's k5 compared with %v, want %v", bases, want)

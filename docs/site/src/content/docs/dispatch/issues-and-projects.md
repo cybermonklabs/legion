@@ -469,9 +469,13 @@ stop working at once.
   read Dispatch made did not answer; or, for an after-merge check, the issue's work has not
   reached a repository's default branch through a merge. After-merge checks use the newest such
   merge in each repository. A newer merge into a side branch does not change the comparison until
-  a pull request lands that work on the default branch. Each result carries the whole commit, the
-  reading its role recorded, whether that commit is one of the compared commits, and whether the
-  check's words moved after the result was recorded. Adding, changing or removing only the check's
+  a pull request lands that work on the default branch.
+  Before that happens, a result can be current at the recorded merge or a descendant that is on
+  its base or the default branch. A deleted base does not carry a new commit. The recorded merge
+  keeps its original base even after a squash. This does not make an intermediate merge proof of
+  delivery: only a pass at the default-branch landing or a commit there that contains it can count
+  toward closing the issue. Each result shows its commit, the reading its role recorded, where
+  that commit stands and whether the check's words moved. Adding, changing or removing only the check's
   `branches` does not move its words.
   A retracted result shows as retracted with its reason, and counts as no evidence.
   If the project requires approval and Verification has an approved version, the list uses the latest approved version. Checks in a later draft count only after approval.

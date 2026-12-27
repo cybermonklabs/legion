@@ -41,7 +41,8 @@ var _ = declareRoute(routeDecl{
 		"Without ?at=, a before_merge check with branches compares only with matching heads. A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. Branch names match exactly. " +
 		"If branch filtering leaves no heads, compared_nothing and pass_stands.reason are no_pull_request_on_branches. Repository scope is applied first: an empty ci_repo scope keeps no_pull_request_or_branch, repository_unreadable or read_failed instead. " +
 		"A before_merge check without branches compares only with the heads of pull requests on a branch that no check of the Verification document names, in any when, a branch counting as named only in the naming check's ci_repo repository where that check carries one; one that carries ci_repo uses that repository's heads alone. Where the issue has heads in its scope but none such, compared_nothing and pass_stands.reason are no_pull_request_on_branches. A check whose ci_repo is not a repository compares with nothing. This read answers a check that names no branch as it does any other. " +
-		"An after_merge check uses only merges that bring the issue's work to the repository's default branch. " +
+		"An after_merge pass requires a merge that brought the work to the repository's default branch. " +
+		afterMergeCurrencyText +
 		"A default_branch check compares with the default branch alone. " +
 		"Other compared_nothing reasons are no_pull_request_or_branch (no repository or no pull request), repository_unreadable (the App cannot read the repository), read_failed and not_merged. " +
 		"Each check carries pass_stands {answer, roles, no_role, reason, subjects}. The answer is yes, no or unknown. " +
@@ -157,7 +158,7 @@ var _ = declareRoute(routeDecl{
 		"membership alone does not place a result if a required merge is unknown or absent.\n\n" +
 		"Stored yes answers in branch_commits and commit_holds do not expire and remain usable without App " +
 		"access. Dispatch does not store a failed read as no. If a needed read fails, the commit is unknown. " +
-		"A known absent merge or an after_merge check without a merge needs no commit lookup. " +
+		"An after_merge check without any merged pull request needs no commit lookup. " +
 		"Failed branch reads leave the answer unknown. GitHub's 422 not_available to a compare read " +
 		"(a diff too long to generate) means the branch does not carry the commit, as ahead does. " +
 		"The result reads other_commit, not unknown.\n\n" +

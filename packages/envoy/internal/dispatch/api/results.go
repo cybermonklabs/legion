@@ -609,6 +609,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		standing:      len(standing) == 1,
 		noComparisons: len(comparisons) == 1,
 		check:         query.Get("check"),
+		resultBases:   true,
 	}
 	if at != noCommitNamed && !commitid.Valid(at) {
 		writeError(w, r, apicode.InvalidQuery,
@@ -641,6 +642,7 @@ type resultsView struct {
 	standing      bool
 	check         string
 	noComparisons bool
+	resultBases   bool
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, claims *gateOpenHeads, view resultsView) (issueCheckResults, *comparisonReader, error) {
@@ -716,6 +718,9 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, g
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
 				return issueCheckResults{}, nil, err
+			}
+			if view.resultBases && at == noCommitNamed && checks[index].When == checkWhenAfterMerge {
+				reader.placeAfterMergeResults(ctx, &checks[index])
 			}
 		}
 	}

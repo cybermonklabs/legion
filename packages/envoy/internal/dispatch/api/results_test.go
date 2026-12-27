@@ -1612,8 +1612,7 @@ func TestAResultAtTheHeadOfALinkedPullRequestFollowsThatHead(t *testing.T) {
 // for such a result: a result at a commit of the issue's own repository stores none and is
 // compared there only where Dispatch holds an own merge of the work.
 //
-// An after_merge check ignores a merge into the linked repository's side branch, even where
-// Dispatch has a permanent yes for the result commit on that branch.
+// A result can be current on a linked base before there is a landing that satisfies the check.
 func TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepository(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1706,7 +1705,10 @@ func TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepo
 	offTrunk := recordStored(t, handler, integration, "k5", integrationMerge)
 	read = readResults(t, handler, integration)
 	comparedNothing(t, read, "k4", model.ReasonNotMerged, model.PassStandsNo)
-	standsAt(t, read, "k4", onIntegration.ID, "a result at a side-only linked merge", model.CommitOtherCommit, false)
+	linkedBase := standsAt(t, read, "k4", onIntegration.ID, "a result at a side-only linked merge", model.CommitAtBasis, false)
+	if linkedBase.Basis == nil || linkedBase.Basis.Repo != "acme/tools" || linkedBase.Basis.Branch != "integration/x" {
+		t.Errorf("the linked result lost its own repository or base: %+v", linkedBase)
+	}
 	standsAt(t, read, "k5", offTrunk.ID,
 		"a default_branch result at a commit only the linked integration branch carries", model.CommitOtherCommit, false)
 }
@@ -1764,7 +1766,7 @@ func TestAfterMergeResultWaitsForADefaultBranchMerge(t *testing.T) {
 
 	read := readResults(t, handler, issue.Key)
 	comparedNothing(t, read, "k4", model.ReasonNotMerged, model.PassStandsNo)
-	standsAt(t, read, "k4", onBase.Result.ID, "a result on the side branch", model.CommitOtherCommit, false)
+	standsAt(t, read, "k4", onBase.Result.ID, "a result on the side branch", model.CommitAtBasis, false)
 	standsAt(t, read, "k4", offBase.Result.ID, "a result on neither branch", model.CommitOtherCommit, false)
 	if compared := checkOf(t, read, "k5").ComparedWith; len(compared) != 1 || compared[0].Branch != "main" {
 		t.Fatalf("the default-branch check compared with %+v, want main alone", compared)
@@ -1776,8 +1778,8 @@ func TestAfterMergeResultWaitsForADefaultBranchMerge(t *testing.T) {
 	}
 	before := calls.Load()
 	readResults(t, handler, issue.Key)
-	if spent := calls.Load(); before != 0 || spent != 0 {
-		t.Fatalf("reading a side-only merge made %d then %d compare calls, want none", before, spent-before)
+	if spent := calls.Load(); before != 2 || spent != before {
+		t.Fatalf("reading a side-only merge made %d then %d compare calls, want both branches once for the stray commit", before, spent-before)
 	}
 }
 
@@ -4080,7 +4082,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			if stands.Basis == nil || stands.Basis.PullRequest == nil || *stands.Basis.PullRequest != 50 {
 				t.Fatalf("%s stands the merged head at %+v, want pull request 50", answered.who, stands.Basis)
 			}
-			standsAt(t, answered.read, "k4", atMerge, answered.who+" at the side merge", model.CommitOtherCommit, false)
+			standsAt(t, answered.read, "k4", atMerge, answered.who+" at the recorded merge before the squash", model.CommitAtBasis, false)
 			standsAt(t, answered.read, "k4", onIntegration, answered.who+" on the side branch", model.CommitOtherCommit, false)
 			after := standsAt(t, answered.read, "k4", onDefault, answered.who+" at a commit of main", model.CommitAtBasis, false)
 			if after.Basis == nil || after.Basis.Branch != "main" || after.Basis.MergeCommit != landingMerge {
