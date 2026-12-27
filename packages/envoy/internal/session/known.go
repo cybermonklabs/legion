@@ -60,6 +60,10 @@ type KnownSession struct {
 	Scope             *KnownScope `json:"scope,omitempty"`
 	KeyThumbprint     string      `json:"key_thumbprint,omitempty"`
 	ProofHash         string      `json:"proof_hash,omitempty"`
+	// Replaced is the sessions that this one said it replaced, in the order of its claims
+	// (RecordReplacedWithin). Every other write of the record keeps it, and a reader takes from it
+	// only the sessions whose own records name this one's owner.
+	Replaced []string `json:"replaced,omitempty"`
 }
 
 type KnownScope struct {
@@ -132,6 +136,7 @@ func (k KnownSession) scopeProjects() []string {
 func (k *KnownSession) keepRegistration(registration KnownSession) {
 	k.Principal, k.PrincipalRecorded, k.Scope = registration.Principal, registration.PrincipalRecorded, registration.Scope
 	k.KeyThumbprint, k.ProofHash = registration.KeyThumbprint, registration.ProofHash
+	k.Replaced = registration.Replaced
 }
 
 var knownSessionKeys = store.JSONKeys(reflect.TypeFor[KnownSession]())
@@ -607,7 +612,10 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	}
 	now := s.now()
 	held, unknown, holds := s.cachedKeeping(record.SessionID)
-	if admission == nil && holds {
+	switch {
+	case admission != nil:
+		record.Replaced = admission.replaced
+	case holds:
 		record.keepRegistration(held.session())
 	}
 	record.LastSeen = now.UnixMilli()

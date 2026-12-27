@@ -1397,7 +1397,9 @@ func TestRoleClaimRestoresWhileHolderIsLiveAndDropsAfterTTL(t *testing.T) {
 	if err := firstSessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register role holder: %v", err)
 	}
-	firstState := withRoleClaimDrain(t, &listenerDeps{client: client, registry: firstRegistry, sessions: firstSessions})
+	known := openKnownSessionsOn(t, client.Conn, time.Now)
+	registerAs(t, known, "", sessionID)
+	firstState := withRoleClaimDrain(t, &listenerDeps{client: client, registry: firstRegistry, sessions: firstSessions, known: known})
 	claim := httptest.NewRecorder()
 	roleSetHandler(firstState, "test-machine", logging.New("test")).ServeHTTP(
 		claim,
@@ -1486,7 +1488,9 @@ func TestRoleSetHandlerSoftClaim(t *testing.T) {
 			t.Fatalf("register %s: %v", id, err)
 		}
 	}
-	state := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
+	known := openKnownSessionsOn(t, client.Conn, time.Now)
+	registerAs(t, known, "", "ses_fork_child")
+	state := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, known: known})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, state, "test-machine", logging.New("test"))
 	post := func(body string) *httptest.ResponseRecorder {
@@ -1606,6 +1610,9 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 		otherInstance    = "9b8a7c6d5e4f3a2b9b8a7c6d5e4f3a2b"
 	)
 	claimant, observer := trailingListeners(t)
+	claimant.known = openKnownSessionsOn(t, claimant.client.Conn, time.Now)
+	registerAs(t, claimant.known, "", "ses_claimant_after_gone", "ses_holder_own_process", "ses_claimant_stated_process",
+		"ses_unidentified_claimant", "ses_claimant_of_unidentified_pred")
 	route := func(d *listenerDeps) (*logtest.Buffer, func(body string) *httptest.ResponseRecorder) {
 		logs := &logtest.Buffer{}
 		handler := roleSetHandler(d, "test-machine", logging.NewWithWriter("test", logs))
@@ -1803,6 +1810,8 @@ func TestASoftClaimFallsBackToTheClaimantsInstanceTheRefreshReadNotATrailingCach
 		bucketInstance = "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
 	)
 	claimant, observer := trailingListeners(t)
+	observer.known = openKnownSessionsOn(t, observer.client.Conn, time.Now)
+	registerAs(t, observer.known, "", "ses_claimant")
 	claimRole(t, claimant, "ses_pred", "trailing-claimant")
 	registerInstance(t, claimant.sessions, "ses_pred", bucketInstance)
 	registerInstance(t, observer.sessions, "ses_claimant", cachedInstance)

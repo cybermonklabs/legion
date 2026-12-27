@@ -1618,7 +1618,7 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 		EventID:            item.EventID,
 		SourceEventID:      item.SourceEventID,
 		Role:               role,
-		Attempt:            bus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role),
+		Attempt:            bus.KeptCopyAttempt(stored.MsgID, bus.CommentSendKey(item, item.DedupeKey), role),
 		DedupeKey:          item.DedupeKey,
 		Sequence:           stored.Sequence,
 		KeptAt:             keptCopyStart(stored).UnixMilli(),

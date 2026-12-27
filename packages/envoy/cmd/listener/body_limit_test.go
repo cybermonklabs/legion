@@ -38,6 +38,7 @@ const (
 type bodyLimitRig struct {
 	client       *bus.Client
 	sessions     *session.SessionRegistry
+	known        *session.KnownSessions
 	slackClock   *clocktest.Fake
 	v1           *http.ServeMux
 	webhooks     http.Handler
@@ -65,10 +66,12 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	v1 := http.NewServeMux()
 	consumers := setupSessionConsumers(t, client)
 	consumers.clock = fake
+	known := openKnownSessionsOn(t, client.Conn, fake.Now)
 	registerV1Routes(v1, withPublishRoute(t, &listenerDeps{
 		client:       client,
 		registry:     registry,
 		sessions:     sessions,
+		known:        known,
 		legionAgents: newLegionAgentRegistry(legionAgents),
 		consumers:    consumers,
 		clock:        fake,
@@ -84,7 +87,7 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	for _, hook := range hooks {
 		webhookPaths = append(webhookPaths, hook.path)
 	}
-	return &bodyLimitRig{client: client, sessions: sessions, slackClock: fake, v1: v1, webhooks: gate, webhookPaths: webhookPaths, logs: logs}
+	return &bodyLimitRig{client: client, sessions: sessions, known: known, slackClock: fake, v1: v1, webhooks: gate, webhookPaths: webhookPaths, logs: logs}
 }
 
 func (rig *bodyLimitRig) next(prefix string) string {
@@ -300,6 +303,7 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 			real: func(t *testing.T, rig *bodyLimitRig) *http.Request {
 				id := longID(rig.next("ses_body_limit_real_claimant"))[:36]
 				rig.register(t, id)
+				registerAs(t, rig.known, "", id)
 				return v1Request(http.MethodPost, "/v1/roles/set", marshalled(t, map[string]any{
 					"session_id": id, "role": fmt.Sprintf("legion-infra-infra-%d-implementer", 3589+rig.requestID), "soft": true,
 					"previous_session_id": strings.Repeat("p", 36), "client_instance_id": strings.Repeat("c", 36),
