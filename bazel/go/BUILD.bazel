@@ -85,7 +85,6 @@ alias(
         "//conditions:default": ":nogo_full",
     }),
     tags = ["manual"],
-    visibility = ["//visibility:public"],
 )
 
 config_setting(
