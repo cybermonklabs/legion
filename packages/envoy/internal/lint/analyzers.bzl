@@ -47,6 +47,7 @@ CODE_RULES = [
     "routefiles",
     "schemawake",
     "searchcallers",
+    "searchitemswriters",
     "searchlabel",
     "sessiontopics",
     "specgraphimports",
