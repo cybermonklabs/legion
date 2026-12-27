@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -1235,7 +1236,7 @@ func TestAccessReturnKeepsTheDeadlineOfAnEarlierRunsReceipt(t *testing.T) {
 	t.Parallel()
 	held := heldRole(1, 7, map[string]listenerwire.RoleClaimProject{roleProject: {HandledPosition: 10, ExpiryFloor: 10}})
 	for _, outcome := range []nativeclient.HostOutcome{nativeclient.HostApplied, nativeclient.HostUnopened} {
-		for _, again := range []string{"before the deadline", "after the deadline", "after a third change"} {
+		for _, again := range []string{"before the deadline", "before the deadline and a third change", "after the deadline", "after a third change"} {
 			t.Run(string(outcome)+", held again "+again, func(t *testing.T) {
 				t.Parallel()
 				r := newRoleRig(t, 10)
@@ -1252,11 +1253,11 @@ func TestAccessReturnKeepsTheDeadlineOfAnEarlierRunsReceipt(t *testing.T) {
 				hold := func() []nativeclient.Effect {
 					return r.step(nativeclient.RoleHeld{Now: r.now, Context: a, Role: held})
 				}
-				if again == "before the deadline" {
+				if strings.HasPrefix(again, "before") {
 					none[nativeclient.Deliver](t, hold())
 				}
 				last := a
-				if again == "after a third change" {
+				if strings.HasSuffix(again, "third change") {
 					r.now = r.now.Add(nativeclient.DefaultHeartbeat)
 					last = contextID(t, "scope-third")
 					accessChange(r.rig, a, accessPerson(last))
@@ -1266,7 +1267,7 @@ func TestAccessReturnKeepsTheDeadlineOfAnEarlierRunsReceipt(t *testing.T) {
 				none[nativeclient.SendRoleCatchup](t, r.step(nativeclient.TimerFired{Now: deadline.Add(-time.Nanosecond), Timer: timer}))
 				r.now = deadline
 				effects = r.step(nativeclient.TimerFired{Now: deadline, Timer: timer})
-				if again != "before the deadline" {
+				if last != a || again == "after the deadline" {
 					effects = append(effects, r.step(nativeclient.RoleHeld{Now: r.now, Context: last, Role: held})...)
 				}
 				if last != a {
