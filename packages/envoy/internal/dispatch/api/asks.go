@@ -287,9 +287,17 @@ func (s *server) openAsk(
 			r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{excluded: []string{rowID}}, *status, "ask.opened", true,
 		)
 	}
-	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, docs.MarkAsk, rowID, actor, func(anchor model.Anchor) {
-		registerNewAskAnchor(ledger, &ask, anchor, deref(issueSpec), actor)
-	})
+	anchor, artifactName, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, docs.MarkAsk, rowID, actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
+	}
+	var resolved model.Anchor
+	if anchor != nil {
+		resolved = *anchor
+		ledger.RegisterPendingAnchor(docs.UnstoredAnchor(rowID, docs.MarkAsk, resolved))
+	}
+	snapshot, err := s.snapshotAnchor(documentCtx, anchor, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
@@ -307,8 +315,11 @@ func (s *server) openAsk(
 		return model.Ask{}, nil, nil, false
 	}
 	var anchorJSON any
+	var refresh docs.AnchorRefresh
+	var refreshed bool
 	if anchor != nil {
-		anchorJSON, err = encodeJSON(anchor)
+		refresh, refreshed = docs.AnchorRefreshOf(resolved, *anchor)
+		anchorJSON, err = encodeJSON(docs.StoredAnchor{Anchor: *anchor, ClearedBlockID: refresh.ClearedBlockID})
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return model.Ask{}, nil, nil, false
@@ -395,8 +406,9 @@ func (s *server) openAsk(
 		}
 		appended = append(appended, snapshotEvent)
 	}
+	scope := refs.AskScopeOf(ask, deref(issueSpec))
 	event, err := s.queueLoggedEvent(ledger, owner.event(
-		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges, refs.AskScopeOf(ask, deref(issueSpec))),
+		"ask.opened", actor, askEventPayload(ledger, ask, askChanges, scope),
 	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -410,8 +422,16 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	ask.WaitingOnPerson = waitingOnPerson
 	appended = append(appended, event)
+	if refreshed {
+		refreshEvent, err := s.queueEvent(ledger, docs.AskAnchorRefreshedEvent(ask, scope, refresh, actor))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, nil, nil, false
+		}
+		appended = append(appended, refreshEvent)
+	}
+	ask.WaitingOnPerson = waitingOnPerson
 	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
@@ -431,24 +451,9 @@ func (s *server) openAsk(
 	return ask, advice, suggestions, true
 }
 
-func registerNewAskAnchor(ledger *docs.Ledger, ask *model.Ask, anchor model.Anchor, spec string, actor model.Actor) {
-	ledger.RegisterPendingAnchor(docs.PendingAnchor{
-		ID: ask.ID, Kind: docs.MarkAsk, Anchor: anchor, Open: true,
-		Event: func(context.Context, pgx.Tx) (func(docs.AnchorRefresh) (model.Event, error), error) {
-			return func(refreshed docs.AnchorRefresh) (model.Event, error) {
-				row := *ask
-				moved := withRefreshedPlace(*row.Anchor, refreshed.Anchor)
-				row.Anchor = &moved
-				payload := model.NewAskEventPayload(row, model.ReferenceChanges{}, refs.AskScopeOf(row, spec))
-				orphanedBefore := refreshed.OrphanedBefore
-				payload.ClearedBlockID, payload.OrphanedBefore = refreshed.ClearedBlockID, &orphanedBefore
-				return model.Event{
-					IssueKey: row.IssueKey, ArtifactID: row.ArtifactID,
-					Type: "ask.anchor_refreshed", Actor: actor, Payload: payload,
-				}, nil
-			}, nil
-		},
-	})
+func askEventPayload(ledger *docs.Ledger, ask model.Ask, changes model.ReferenceChanges, scope string) model.AskEventPayload {
+	ask.Anchor = anchorTheWriteLeft(ledger, ask.ID, ask.Anchor)
+	return model.NewAskEventPayload(ask, changes, scope)
 }
 
 type editAskInput struct {
@@ -604,7 +609,6 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	return ask, true
 }
 
-// session's, as refusePersonPodDecision refuses it the person's own decisions. A reword of another
 func actsAsPerson(r *http.Request, holdsPerson bool) bool {
 	return holdsPerson && !personPodRequest(r)
 }
@@ -720,8 +724,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 			return model.Ask{}, previous, nil, err
 		}
 	}
-	ask.Anchor = anchorTheWriteLeft(ledger, ask.ID, ask.Anchor)
-	payload := model.NewAskEditEventPayload(ask, previous, actor, askChanges, scope)
+	payload := askEditEventPayload(ledger, ask, previous, actor, askChanges, scope)
 	if rewrite != nil {
 		payload.Rewrite, payload.Quiet = rewrite, true
 	}
@@ -735,7 +738,12 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 	}); err != nil {
 		return model.Ask{}, previous, nil, err
 	}
-	return ask, previous, event, nil
+	return payload.Ask, previous, event, nil
+}
+
+func askEditEventPayload(ledger *docs.Ledger, ask model.Ask, previous model.AskEditPrevious, editedBy model.Actor, changes model.ReferenceChanges, scope string) model.AskEditEventPayload {
+	ask.Anchor = anchorTheWriteLeft(ledger, ask.ID, ask.Anchor)
+	return model.NewAskEditEventPayload(ask, previous, editedBy, changes, scope)
 }
 
 func blockArtifactOf(ask model.Ask) (string, error) {
@@ -962,7 +970,6 @@ type issueAskRow struct {
 	Thread    *askThread          `json:"thread,omitempty"`
 }
 
-// no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
 		return

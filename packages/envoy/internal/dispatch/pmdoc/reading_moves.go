@@ -35,7 +35,7 @@ func (m *readingMoves) counting() *readingMoves {
 }
 
 func (r *readings) readingMovesCounted(part *readingPart, share int, caps []readingCap, liveFree, nextFree map[int]int) *readingMoves {
-	m := &readingMoves{readingMeter: readingMeter{left: share}, r: r, part: part, caps: caps}
+	m := &readingMoves{readingMeter: readingMeter{left: share, walks: r.walks}, r: r, part: part, caps: caps}
 	if !m.chargeProduct(len(caps), 2) || !m.charge(len(part.live)) || !m.charge(len(part.next)) {
 		return m
 	}
@@ -135,12 +135,12 @@ func (r *readings) moved(part *readingPart, left *int) (*readingSet, bool) {
 					pairs++
 				}
 			}
-			r.emit(readingEvent{kind: "preset", part: part, count: pairs})
+			r.emit(readingEvent{kind: readingEventPreset, part: part, count: pairs})
 		}
 		*left = strict.left
 		set, ok := r.searchFrom(part, nil, r.scopeFor(part).candidates, preset, left)
 		if ok && set.found && len(caps) > 0 {
-			r.emit(readingEvent{kind: "capped", part: part, count: len(caps)})
+			r.emit(readingEvent{kind: readingEventCapped, part: part, count: len(caps)})
 		}
 		return set, ok
 	}
@@ -217,7 +217,7 @@ func (r *readings) moved(part *readingPart, left *int) (*readingSet, bool) {
 		return refuse()
 	}
 	if len(caps) > 0 {
-		r.emit(readingEvent{kind: "capped", part: part, count: len(caps)})
+		r.emit(readingEvent{kind: readingEventCapped, part: part, count: len(caps)})
 	}
 	*left = strict.left
 	return set, true
@@ -346,10 +346,11 @@ func (m *readingMoves) agree(xs, ys []int, target int, certain bool) {
 			}
 			m.taken[y] = true
 			if columnEdits[index] == 0 {
-				if !m.charge(r.next.end[y] - y - 1) {
+				if !m.chargeWalk(r.next.end[y] - y - 1) {
 					return
 				}
 				for block := y + 1; block < r.next.end[y]; block++ {
+					m.walks.visit()
 					m.taken[block] = true
 				}
 			}
@@ -360,9 +361,9 @@ func (m *readingMoves) agree(xs, ys []int, target int, certain bool) {
 			continue
 		}
 		x, y := pair[0], pair[1]
-		m.note(x, y)
+		m.addPartner(x, y)
 		if r.same(x, y) {
-			if !m.charge(r.live.end[x] - x - 1) {
+			if !m.chargeWalk(r.live.end[x] - x - 1) {
 				return
 			}
 			for offset := 1; offset < r.live.end[x]-x; offset++ {
@@ -395,7 +396,7 @@ func (m *readingMoves) noteSkipped(x int) bool {
 	if m.skipped[x] {
 		return true
 	}
-	if !m.charge(m.r.live.end[x] - x) {
+	if !m.chargeWalk(m.r.live.end[x] - x) {
 		return false
 	}
 	if m.skipped == nil {
@@ -409,6 +410,11 @@ func (m *readingMoves) noteSkipped(x int) bool {
 }
 
 func (m *readingMoves) note(x, y int) {
+	m.walks.visit()
+	m.addPartner(x, y)
+}
+
+func (m *readingMoves) addPartner(x, y int) {
 	found := m.partners[x]
 	if slices.Contains(found, y) || len(found) >= 2 {
 		return
@@ -630,23 +636,26 @@ func (m *readingMoves) settle(places [][2][]int) {
 		nextCopies[r.next.key[y]] = append(nextCopies[r.next.key[y]], y)
 	}
 	wholeLive, wholeNext := map[int]bool{}, map[int]bool{}
-	for key, copies := range liveCopies {
+	for _, key := range keys {
+		copies := liveCopies[key]
 		if len(r.live.children[copies[0]]) == 0 || m.liveFree[key] != m.nextFree[key] {
 			continue
 		}
 		for _, x := range copies {
-			if !m.charge(r.live.end[x] - x - 1) {
+			if !m.chargeWalk(r.live.end[x] - x - 1) {
 				return
 			}
 			for block := x + 1; block < r.live.end[x]; block++ {
+				m.walks.visit()
 				wholeLive[block] = true
 			}
 		}
 		for _, y := range nextCopies[key] {
-			if !m.charge(r.next.end[y] - y - 1) {
+			if !m.chargeWalk(r.next.end[y] - y - 1) {
 				return
 			}
 			for block := y + 1; block < r.next.end[y]; block++ {
+				m.walks.visit()
 				wholeNext[block] = true
 			}
 		}
@@ -709,11 +718,12 @@ func (m *readingMoves) settle(places [][2][]int) {
 		if left < 0 || others[left] || m.editedNext[key][left] || !m.fits(open, left) {
 			continue
 		}
-		if !m.chargeProduct(3, r.live.end[open]-open) {
+		if !m.chargeWalk(3, r.live.end[open]-open) {
 			return
 		}
 		settled := true
 		for offset := range r.live.end[open] - open {
+			m.walks.visit()
 			for _, y := range m.partners[open+offset] {
 				settled = settled && (y < 0 || y == left+offset)
 			}
@@ -722,6 +732,7 @@ func (m *readingMoves) settle(places [][2][]int) {
 			continue
 		}
 		for offset := range r.live.end[open] - open {
+			m.walks.visit()
 			m.partners[open+offset] = []int{left + offset}
 		}
 	}
@@ -733,10 +744,11 @@ func (m *readingMoves) settleTo(x, y int) bool {
 	if r.live.idKey[x] || m.editedLive[key][x] || m.editedNext[key][y] || !m.fits(x, y) {
 		return false
 	}
-	if !m.chargeProduct(3, r.live.end[x]-x) {
+	if !m.chargeWalk(3, r.live.end[x]-x) {
 		return false
 	}
 	for offset := range r.live.end[x] - x {
+		m.walks.visit()
 		for _, partner := range m.partners[x+offset] {
 			if partner >= 0 && partner != y+offset {
 				return false
@@ -744,6 +756,7 @@ func (m *readingMoves) settleTo(x, y int) bool {
 		}
 	}
 	for offset := range r.live.end[x] - x {
+		m.walks.visit()
 		m.partners[x+offset] = []int{y + offset}
 	}
 	return true
@@ -792,12 +805,13 @@ func (m *readingMoves) settleMatched(places [][2][]int, key int, liveCopies, nex
 	for _, x := range liveCopies {
 		walk += r.live.end[x] - x
 	}
-	if !m.charge(walk) {
+	if !m.chargeWalk(walk) {
 		return
 	}
 	for _, x := range liveCopies {
 		y := partnerOf[x]
 		for offset := range r.live.end[x] - x {
+			m.walks.visit()
 			m.partners[x+offset] = []int{y + offset}
 		}
 	}

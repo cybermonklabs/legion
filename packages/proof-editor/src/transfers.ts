@@ -1,7 +1,7 @@
 import { DOMSerializer, type Fragment } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import { CellSelection } from "@milkdown/kit/prose/tables";
-import { __prefersPlainPaste, type EditorView } from "@milkdown/kit/prose/view";
+import { __dragMoves, __prefersPlainPaste, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { COPY_TOKEN_ATTR, carriesCopyToken } from "./clipboard-html";
 import { uuidV4 } from "./editor/schema/uuid";
@@ -20,8 +20,8 @@ export interface Arrival {
    *  another editor's or window's; false for every paste. */
   readonly local: boolean;
   /** A local drop that deletes what it drags where it stood. prosemirror-view decides this again
-   *  from the drop event's own keys (`dragMoves`), whatever was held as the drag began, so the
-   *  drop of the editor's own drag reads it there too (`dropMoves`). */
+   *  from the drop event (`dragMoves`), whatever was held as the drag began, so the drop of the
+   *  editor's own drag reads it there too, through the same function (`__dragMoves`). */
   readonly move: boolean;
   /** Read from the clipboard's plain text alone, as prosemirror-view parses a paste that prefers
    *  plain text, a clipboard with no HTML and a paste into code. */
@@ -43,10 +43,8 @@ export interface Cut {
 
 export type Transfer = Arrival | Cut;
 
-/** The key of the plugin's state, the open cut. */
 const transferKey = new PluginKey<OpenCut | null>("proof-transfers");
 
-/** Each transaction's transfer, kept beside it so that it stays generic (see above). */
 const transfers = new WeakMap<Transaction, Transfer>();
 
 /** The transfer `tr` applies: a cut, or the paste or drop it inserts. */
@@ -54,7 +52,9 @@ export function transferOf(tr: Transaction): Transfer | undefined {
   return transfers.get(tr);
 }
 
-/** `tr`, carrying `transfer`. */
+/** `tr`, carrying `transfer` beside it rather than as its meta: a meta makes the transaction not
+ *  generic, and Milkdown's list-order sync passes over every batch holding one, so a pasted
+ *  ordered list would keep the bullet marker its parse gives each item. */
 export function withTransfer(tr: Transaction, transfer: Transfer): Transaction {
   transfers.set(tr, transfer);
   return tr;
@@ -89,14 +89,12 @@ const HANDLE_DROP: Arrival = {
   cut: null,
 };
 
-/** The plain text of a clipboard, as prosemirror-view's `getText` reads it. */
 function clipboardText(data: DataTransfer): string {
   const text = data.getData("text/plain") || data.getData("Text");
   if (text) return text;
   return data.getData("text/uri-list").replace(/\r?\n/g, " ");
 }
 
-/** The open cut `cut` where `html` carries its token, and null otherwise. */
 function namedIn(cut: OpenCut | null, html: string): OpenCut | null {
   return cut !== null && html !== "" && carriesCopyToken(html, cut.token) ? cut : null;
 }
@@ -109,7 +107,6 @@ export interface PasteData {
   readonly prefers: boolean;
 }
 
-/** Whether prosemirror-view parses a paste of `data` as plain text (`parseFromClipboard`). */
 function readsAsText(view: EditorView, data: PasteData): boolean {
   const inCode = view.state.selection.$from.parent.type.spec.code === true;
   return data.text !== "" && (data.prefers || data.html === "" || inCode);
@@ -132,21 +129,6 @@ function pasteArrival(
   };
 }
 
-const NAVIGATOR = typeof navigator === "undefined" ? null : navigator;
-
-const COPY_MODIFIER =
-  NAVIGATOR !== null &&
-  ((/Apple Computer/.test(NAVIGATOR.vendor) &&
-    (/Mobile\/\w+/.test(NAVIGATOR.userAgent) || NAVIGATOR.maxTouchPoints > 2)) ||
-    /Mac/.test(NAVIGATOR.platform))
-    ? "altKey"
-    : "ctrlKey";
-
-function dropMoves(view: EditorView, event: DragEvent): boolean {
-  const moves = view.someProp("dragCopies", (copies) => !copies(event));
-  return moves ?? !event[COPY_MODIFIER];
-}
-
 function dropArrival(
   view: EditorView,
   plain: boolean,
@@ -158,7 +140,7 @@ function dropArrival(
   return {
     kind: "drop",
     local: dragging !== null,
-    move: dragging !== null && (event === null ? dragging.move : dropMoves(view, event)),
+    move: dragging !== null && (event === null ? dragging.move : __dragMoves(view, event)),
     plain: dragging === null && plain,
     grid: false,
     handle: false,
@@ -166,15 +148,12 @@ function dropArrival(
   };
 }
 
-/** One paste's or drop's decision while its parse and insert run, with its event, which a paste
- *  put off to a later task (`deferred`) carries on: none for a paste or a drag code makes. */
 interface Open {
   readonly arrival: Arrival;
   readonly event: Event | null;
   deferred: boolean;
 }
 
-/** What one editor's classifier holds between its props and the readers outside the plugin. */
 interface Channel {
   arriving(): Arrival | null;
   defer(event: Event): void;
@@ -211,17 +190,22 @@ export function handleDrop(view: EditorView): Arrival {
   return channels.get(view)?.handleDrop() ?? HANDLE_DROP;
 }
 
-/** The classifier's plugin itself, for a view built over a bare `EditorState`. */
+/**
+ * The classifier's plugin itself, for a view built over a bare `EditorState`. Its paste and drop
+ * handlers, which run before every later plugin's and before prosemirror-view's own, classify
+ * each event and run its handling once more, inside, with the decision open (`arrivingIn`), and
+ * each transaction that changes the document while it is open carries it (`transferOf`). A paste
+ * or a drag that code makes with no event is classified at its parse, and stays open until its
+ * insert, or until the synchronous run that parsed it ends where it inserts nothing. The editor's
+ * copy writes a fresh token on each top-level element of its clipboard HTML, a cut makes that copy
+ * the open cut, and the next paste or drop of any kind spends it.
+ */
 export function createTransfersPlugin(): Plugin<OpenCut | null> {
   let editorView: EditorView | null = null;
-  /** The last fragment this editor serialized for the clipboard, with the token it wrote on it. */
   let copied: OpenCut | null = null;
   const spentCuts = new WeakSet<OpenCut>();
-  /** The decision of the paste or drop whose handling runs now. */
   let open: Open | null = null;
-  /** Whether this plugin is running an event's handling again. */
   let handling = false;
-  /** The spent cut of an event whose paste was put off, until that paste or the next event. */
   let held: { spent: OpenCut | null; event: Event } | null = null;
 
   const spend = (state: EditorState): OpenCut | null => {
@@ -231,7 +215,6 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
     return cut;
   };
 
-  /** Opens `next` for `run`, and closes it after. */
   const within = <T>(next: Open, run: () => T): T => {
     const outer = open;
     open = next;
@@ -242,8 +225,6 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
     }
   };
 
-  /** A paste or a drop code makes with no event, classified at its parse and open until its
-   *  insert, or until the synchronous run that parsed it ends where it inserts nothing. */
   const parsed = (view: EditorView, html: string, plain: boolean): void => {
     if (open !== null) return;
     const spent = spend(view.state);

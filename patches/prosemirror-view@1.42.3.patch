@@ -39,23 +39,24 @@ release does this: 1.43.0's changelog says such an update no longer overwrites t
 change, but its published `updateStateInner` still calls `domSel.sync`, which writes the editor's
 old selection over the caret the page moved.
 
-The paste's reads of its input state, the repository's own: whether a paste prefers plain text
-(Shift held for a key other than Insert) and whether a paste with no clipboard data is caught as
-plain text (Shift held, or the selection in code) are functions the view's own paste and capture
-call, exported as `__prefersPlainPaste` and `__capturesPasteAsText` and declared in both
-declaration files, so `packages/proof-editor/src/transfers.ts` and
-`packages/proof-editor/src/composition-paste.ts` read the paste as the view reads it without
-reaching into the view's private `input` field.
+The paste's and the drop's reads, the repository's own: whether a paste prefers plain text (Shift
+held for a key other than Insert) and whether a paste with no clipboard data is caught as plain
+text (Shift held, or the selection in code) are functions the view's own paste and capture call,
+exported as `__prefersPlainPaste` and `__capturesPasteAsText`, and whether a drop moves what it
+drags is the view's own `dragMoves`, which its dragstart and drop call, exported as `__dragMoves`.
+All three are declared in both declaration files, so `packages/proof-editor/src/transfers.ts` and
+`packages/proof-editor/src/composition-paste.ts` read a paste or a drop as the view reads it,
+without reaching into the view's private `input` field or copying its code.
 
 1.42.9 and later need prosemirror-model ^1.25.12, whose attribute check refuses Milkdown 7.22.1's
 image with no title, so the repository stays on 1.42.3 and takes these changes alone. On an upgrade
 to 1.43.0 or later, drop the focus and keydown changes, which that release carries. Keep the
 delayed selection sync until upstream holds an equivalent, keep the kept selection, adapted to the
 new release, until `packages/proof-editor/tests/key-reads-moved-caret.test.ts` passes without it,
-and keep the paste's reads while the editor imports them.
+and keep the paste's and the drop's reads while the editor imports them.
 
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 6ee53e1..ddaba02 100644
+index 6ee53e1..17ee4f3 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -2331,6 +2331,14 @@ function hasFocusAndSelection(view) {
@@ -177,16 +178,17 @@ index 6ee53e1..ddaba02 100644
        }
      }
    }, {
-@@ -5052,6 +5076,8 @@ function findDiff(a, b, pos, preferredPos, preferredSide) {
+@@ -5052,6 +5076,9 @@ function findDiff(a, b, pos, preferredPos, preferredSide) {
  }
  var __parseFromClipboard = parseFromClipboard;
  var __endComposition = endComposition;
 +var __prefersPlainPaste = prefersPlainPaste;
 +var __capturesPasteAsText = capturesPasteAsText;
++var __dragMoves = dragMoves;
  var EditorView = function () {
    function EditorView(place, props) {
      var _this16 = this;
-@@ -5164,6 +5190,7 @@ var EditorView = function () {
+@@ -5164,6 +5191,7 @@ var EditorView = function () {
        if (updateSel) {
          this.domObserver.stop();
          var forceSelUpdate = updateDoc && (ie || chrome) && !this.composing && !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
@@ -194,7 +196,7 @@ index 6ee53e1..ddaba02 100644
          if (updateDoc) {
            var chromeKludge = chrome ? this.trackWrites = this.domSelectionRange().focusNode : null;
            if (this.composing) this.input.compositionNode = findCompositionNode(this);
-@@ -5175,7 +5202,9 @@ var EditorView = function () {
+@@ -5175,7 +5203,9 @@ var EditorView = function () {
            if (chromeKludge && (!this.trackWrites || !this.dom.contains(this.trackWrites))) forceSelUpdate = true;
          }
          var mouseDown = this.input.mouseDown;
@@ -205,19 +207,20 @@ index 6ee53e1..ddaba02 100644
            selectionToDOM(this, forceSelUpdate);
          } else {
            syncNodeSelection(this, state.selection);
-@@ -5481,5 +5510,7 @@ function checkStateComponent(plugin) {
+@@ -5481,5 +5511,8 @@ function checkStateComponent(plugin) {
  exports.Decoration = Decoration;
  exports.DecorationSet = DecorationSet;
  exports.EditorView = EditorView;
 +exports.__capturesPasteAsText = __capturesPasteAsText;
++exports.__dragMoves = __dragMoves;
  exports.__endComposition = __endComposition;
  exports.__parseFromClipboard = __parseFromClipboard;
 +exports.__prefersPlainPaste = __prefersPlainPaste;
 diff --git a/dist/index.d.cts b/dist/index.d.cts
-index 4fe007e..16f2d88 100644
+index 4fe007e..0e91939 100644
 --- a/dist/index.d.cts
 +++ b/dist/index.d.cts
-@@ -909,4 +909,17 @@ interface DirectEditorProps extends EditorProps {
+@@ -909,4 +909,24 @@ interface DirectEditorProps extends EditorProps {
      dispatchTransaction?: (tr: Transaction) => void;
  }
  
@@ -234,13 +237,20 @@ index 4fe007e..16f2d88 100644
 +Shift held, or the selection in code.
 +*/
 +declare function __capturesPasteAsText(view: EditorView): boolean;
++/**
++Whether a drag moves what it drags rather than copying it, as the
++view's own dragstart and drop decide it: where a `dragCopies` prop
++is set, unless one answers true, and otherwise unless the copy
++modifier is held (Alt on macOS and iOS, Ctrl elsewhere).
++*/
++declare function __dragMoves(view: EditorView, event: DragEvent): boolean;
 +
-+export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord, __capturesPasteAsText, __prefersPlainPaste };
++export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord, __capturesPasteAsText, __dragMoves, __prefersPlainPaste };
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index 4fe007e..16f2d88 100644
+index 4fe007e..0e91939 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
-@@ -909,4 +909,17 @@ interface DirectEditorProps extends EditorProps {
+@@ -909,4 +909,24 @@ interface DirectEditorProps extends EditorProps {
      dispatchTransaction?: (tr: Transaction) => void;
  }
  
@@ -257,10 +267,17 @@ index 4fe007e..16f2d88 100644
 +Shift held, or the selection in code.
 +*/
 +declare function __capturesPasteAsText(view: EditorView): boolean;
++/**
++Whether a drag moves what it drags rather than copying it, as the
++view's own dragstart and drop decide it: where a `dragCopies` prop
++is set, unless one answers true, and otherwise unless the copy
++modifier is held (Alt on macOS and iOS, Ctrl elsewhere).
++*/
++declare function __dragMoves(view: EditorView, event: DragEvent): boolean;
 +
-+export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord, __capturesPasteAsText, __prefersPlainPaste };
++export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord, __capturesPasteAsText, __dragMoves, __prefersPlainPaste };
 diff --git a/dist/index.js b/dist/index.js
-index 012237d..857c971 100644
+index 012237d..a250932 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -2408,6 +2408,19 @@ function hasFocusAndSelection(view) {
@@ -403,16 +420,17 @@ index 012237d..857c971 100644
      }
      start() {
          if (this.observer) {
-@@ -5407,6 +5443,8 @@ const __parseFromClipboard = parseFromClipboard;
+@@ -5407,6 +5443,9 @@ const __parseFromClipboard = parseFromClipboard;
  @internal
  */
  const __endComposition = endComposition;
 +const __prefersPlainPaste = prefersPlainPaste;
 +const __capturesPasteAsText = capturesPasteAsText;
++const __dragMoves = dragMoves;
  /**
  An editor view manages the DOM structure that represents an
  editable document. Its state and behavior are determined by its
-@@ -5578,6 +5616,9 @@ class EditorView {
+@@ -5578,6 +5617,9 @@ class EditorView {
              // #1011, #1013, #1035).
              let forceSelUpdate = updateDoc && (ie || chrome) && !this.composing &&
                  !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
@@ -422,7 +440,7 @@ index 012237d..857c971 100644
              if (updateDoc) {
                  // If the node that the selection points into is written to,
                  // Chrome sometimes starts misreporting the selection, so this
-@@ -5599,7 +5640,14 @@ class EditorView {
+@@ -5599,7 +5641,14 @@ class EditorView {
              // can cause a spurious DOM selection update, disrupting mouse
              // drag selection.
              let mouseDown = this.input.mouseDown;
@@ -438,9 +456,9 @@ index 012237d..857c971 100644
                  !(mouseDown && this.domObserver.currentSelection.eq(this.domSelectionRange()) &&
                      anchorInRightPlace(this) && mouseDown.delaySelUpdate())) {
                  selectionToDOM(this, forceSelUpdate);
-@@ -5984,4 +6032,4 @@ function checkStateComponent(plugin) {
+@@ -5984,4 +6033,4 @@ function checkStateComponent(plugin) {
          throw new RangeError("Plugins passed directly to the view must not have a state component");
  }
  
 -export { Decoration, DecorationSet, EditorView, __endComposition, __parseFromClipboard };
-+export { Decoration, DecorationSet, EditorView, __capturesPasteAsText, __endComposition, __parseFromClipboard, __prefersPlainPaste };
++export { Decoration, DecorationSet, EditorView, __capturesPasteAsText, __dragMoves, __endComposition, __parseFromClipboard, __prefersPlainPaste };

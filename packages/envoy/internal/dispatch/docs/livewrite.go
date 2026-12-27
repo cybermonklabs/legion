@@ -96,10 +96,7 @@ func (w *liveWrite) recordUploadVerdicts(rows []anchoredMark, decided map[anchor
 		if !judged {
 			continue
 		}
-		if _, removed := w.removedMarkBlocks[row.markRef()]; removed {
-			continue
-		}
-		if _, recorded := w.uploadVerdicts[key]; recorded {
+		if _, recorded := w.markRecordOf(row); recorded {
 			continue
 		}
 		if w.uploadVerdicts == nil {
@@ -107,6 +104,14 @@ func (w *liveWrite) recordUploadVerdicts(rows []anchoredMark, decided map[anchor
 		}
 		w.uploadVerdicts[key] = verdict
 	}
+}
+
+func (w *liveWrite) markRecordOf(row anchoredMark) (markRecord, bool) {
+	if verdict, judged := w.uploadVerdicts[row.rowKey()]; judged {
+		return verdict, true
+	}
+	record, removed := w.removedMarkBlocks[row.markRef()]
+	return record, removed
 }
 
 func joinedLiveWrite(ctx context.Context, artifactID string) *liveWrite {

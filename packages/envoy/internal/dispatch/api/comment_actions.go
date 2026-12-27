@@ -391,6 +391,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	comment = hydrated[0]
+	comment.Anchor = anchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, commentNode, graphstore.LatestEvent)
 		return nil

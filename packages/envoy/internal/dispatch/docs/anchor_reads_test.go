@@ -233,13 +233,15 @@ func TestTheClearOfClosedAnchorsReadsTheirBlockIDIndexes(t *testing.T) {
 }
 
 // A settlement reads the closed rows a clear left with no block id, by the marks its tree still
-// holds; each table's branch must reach its rows through that table's anchor index, which the
-// read's uuid comparison and its partial-index clause match.
-func TestTheReadOfUnplacedClosedAnchorsSearchesTheirAnchorIndexes(t *testing.T) {
+// holds; each table's branch must reach its rows through that table's index of the anchors that
+// name no block and record a clear, whose key the read's uuid comparison matches and whose predicate
+// the read's clauses imply, rather than through its anchor index, which holds every row anchored on
+// the document.
+func TestTheReadOfUnplacedClosedAnchorsSearchesTheirClearedAnchorIndexes(t *testing.T) {
 	t.Parallel()
 	plan := genericAnchorReadPlan(t, "unplaced_closed_anchor_read", clearedClosedRowsQuery,
 		[]string{"text", "text[]"}, []string{anchorReadDocument, "'{a-mark,another-mark}'"})
-	requireEachAnchorTableSearched(t, "the read of unplaced closed anchors", plan, func(target anchorTarget) string { return target.index })
+	requireEachAnchorTableSearched(t, "the read of unplaced closed anchors", plan, func(target anchorTarget) string { return target.clearedIndex })
 }
 
 const anchorReadDocument = "'00000000-0000-4000-8000-00000000000a'"

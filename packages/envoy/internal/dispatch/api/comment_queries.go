@@ -695,7 +695,7 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 }
 
 func (s *server) hydrateWrittenComment(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, who model.Actor, comment model.Comment) (model.Comment, error) {
-	anchorAsTheWriteLeftIt(ledger, &comment)
+	comment.Anchor = anchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
 	comments, err := s.hydrateCommentSideTables(ctx, tx, who, []model.Comment{comment})
 	if err != nil {
 		return model.Comment{}, err

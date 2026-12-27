@@ -101,7 +101,7 @@ func TestWholeDocumentUploadsOfACorpusKeepTheBaseIDsAndCommentPlaces(t *testing.
 				earlier, later := versions[index-1], versions[index]
 				laterText := uploadCorpusText(t, later)
 				name := fmt.Sprintf("%s v%d over v%d", doc, later.number, earlier.number)
-				counts, past := uploadCorpusCompare(t, name, earlierText, laterText)
+				counts, past := uploadCorpusCompare(t, name, earlierText, laterText, nil)
 				uploads++
 				total.add(counts)
 				if past {
@@ -149,7 +149,7 @@ func TestTheCorpusMeasureReadsFallbackAndDegradedUploads(t *testing.T) {
 			"Omega.\n\n| A | B |\n| --- | --- |\n| 0 | 0 |\n\n" + strings.Repeat("| A | B |\n| --- | --- |\n| 0 | 1 |\n\n", 8) + "Alpha.\n\nOutside.\n", 39, 36},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			counts, past := uploadCorpusCompare(t, row.name, row.live, row.next)
+			counts, past := uploadCorpusCompare(t, row.name, row.live, row.next, nil)
 			if counts.comments != row.comments {
 				t.Fatalf("marked %d textblocks, want %d", counts.comments, row.comments)
 			}
@@ -172,63 +172,47 @@ func TestTheCorpusMeasureReadsFallbackAndDegradedUploads(t *testing.T) {
 
 func TestTheCorpusComparisonRejectsACommentOnAnotherUniqueBlockWithTheSameQuote(t *testing.T) {
 	t.Parallel()
-	const markdown = "red Q\n\nblue Q\n"
-	base, err := pmdoc.Parse(markdown)
-	if err != nil {
-		t.Fatal(err)
-	}
-	head, err := pmdoc.Parse(markdown)
-	if err != nil {
-		t.Fatal(err)
-	}
-	written := newUploadCorpusClasses(nil, true)
-	written.read(base)
-	counts := written.count(base)
-	first, second := written.class[base.Children[0]], written.class[base.Children[1]]
-	if first == second || counts[first] != 1 || counts[second] != 1 {
-		t.Fatal("the control needs two different written-unique blocks")
-	}
-	headBase := uploadCorpusTwins(t, "wrong-block control", head, base)
-	ref := pmdoc.MarkRef{Type: "proofComment", ID: "wrong-block-control"}
-	attrs := pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(ref.ID)}}
-	var places [2]pmdoc.Range
-	for index := range places {
-		places[index], err = pmdoc.FindQuote(base, "Q", &index, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	rows := []anchoredMark{{id: ref.ID, markType: ref.Type, anchor: model.Anchor{MarkID: ref.ID, Quote: "Q"}}}
-	liveMarks := map[pmdoc.MarkRef]pmdoc.MarkFound{ref: {Range: places[0], Quote: "Q", Attrs: attrs}}
-	baseMark := uploadCorpusRemark(t, "wrong-block control", base, rows, liveMarks, nil)[ref]
-	baseBlocks := pmdoc.TextblocksForRanges(base, []pmdoc.Range{baseMark.Range})[0]
-	if baseMark.Quote != "Q" || len(baseBlocks) != 1 || baseBlocks[0].Node != base.Children[0] {
-		t.Fatal("the base must keep the comment on the first unique block")
-	}
+	const quote, tail = "The quote ", "Outside.\n\nThe quote *red*\n\nThe quote *blue*\n"
+	live := "Alpha.\n\n" + strings.Repeat("| A | B |\n| --- | --- |\n| 0 | 0 |\n\n", 9) + "Omega.\n\n" + tail
+	next := "Omega.\n\n| A | B |\n| --- | --- |\n| 0 | 0 |\n\n" + strings.Repeat("| A | B |\n| --- | --- |\n| 0 | 1 |\n\n", 8) + "Alpha.\n\n" + tail
 	for _, row := range []struct {
-		name string
-		at   int
-		kept bool
+		name   string
+		swap   bool
+		losses int
 	}{
-		{"its own block", 0, true},
-		{"another unique block holding the same quote", 1, false},
+		{"each comment on its own block", false, 0},
+		{"each comment on the other unique block holding the same quote", true, 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			headMarks := uploadCorpusRemark(t, "wrong-block control", head, rows, liveMarks,
-				map[pmdoc.MarkRef]pmdoc.Range{ref: places[row.at]})
-			headMark, placed := headMarks[ref]
-			if !placed || headMark.Quote != "Q" {
-				t.Fatalf("the control mark covers %q, placed=%t, want Q", headMark.Quote, placed)
+			var misplace func(map[pmdoc.MarkRef]pmdoc.MarkFound, map[pmdoc.MarkRef]pmdoc.Range)
+			if row.swap {
+				misplace = func(liveMarks map[pmdoc.MarkRef]pmdoc.MarkFound, headPlaces map[pmdoc.MarkRef]pmdoc.Range) {
+					var quoted []pmdoc.MarkRef
+					for ref, found := range liveMarks {
+						if _, decided := headPlaces[ref]; decided && found.Quote == quote {
+							quoted = append(quoted, ref)
+						}
+					}
+					if len(quoted) != 2 {
+						t.Fatalf("the upload decides %d comments quoting %q, want the two of the twin blocks", len(quoted), quote)
+					}
+					headPlaces[quoted[0]], headPlaces[quoted[1]] = headPlaces[quoted[1]], headPlaces[quoted[0]]
+				}
 			}
-			headBlocks := pmdoc.TextblocksForRanges(head, []pmdoc.Range{headMark.Range})[0]
-			if kept := uploadCorpusKeepsCommentPlace(baseMark, headMark, placed, baseBlocks, headBlocks, headBase); kept != row.kept {
-				t.Errorf("the comparison keeps the comment place=%t, want %t", kept, row.kept)
+			counts, past := uploadCorpusCompare(t, "wrong-block control", live, next, misplace)
+			if !past {
+				t.Fatal("the control upload has no unread blocks, so the comparison of comment places never runs")
+			}
+			if counts.uniquePlaces != row.losses {
+				t.Errorf("written_unique_comment_losses=%d, want %d", counts.uniquePlaces, row.losses)
 			}
 		})
 	}
 }
 
-func uploadCorpusCompare(t *testing.T, name, earlier, later string) (uploadCorpusCounts, bool) {
+func uploadCorpusCompare(t *testing.T, name, earlier, later string,
+	misplace func(liveMarks map[pmdoc.MarkRef]pmdoc.MarkFound, headPlaces map[pmdoc.MarkRef]pmdoc.Range),
+) (uploadCorpusCounts, bool) {
 	t.Helper()
 	var counts uploadCorpusCounts
 	live, err := pmdoc.Parse(earlier)
@@ -295,6 +279,9 @@ func uploadCorpusCompare(t *testing.T, name, earlier, later string) (uploadCorpu
 	headPlaces, _, _, err := upload.decide(rows, marks)
 	if err != nil {
 		t.Fatalf("%s: HEAD anchor step refused (%s)", name, pmdoc.RefusalClass(err))
+	}
+	if misplace != nil {
+		misplace(marks, headPlaces)
 	}
 	pmdoc.Walk(live, func(node *pmdoc.Node) bool {
 		if corpusBlock(node) && aligned.Unread(node) {

@@ -3,6 +3,11 @@ package pmdoc
 type readingMeter struct {
 	left  int
 	spent bool
+	walks *readingWalks
+}
+
+type readingWalks struct {
+	owed, charged, visited, overdrawn int
 }
 
 func (m *readingMeter) charge(units int) bool {
@@ -20,6 +25,30 @@ func (m *readingMeter) chargeProduct(factors ...int) bool {
 		return m.charge(-1)
 	}
 	return m.charge(units)
+}
+
+func (m *readingMeter) chargeWalk(factors ...int) bool {
+	left := m.left
+	if !m.chargeProduct(factors...) {
+		return false
+	}
+	if m.walks != nil {
+		m.walks.owed = left - m.left
+		m.walks.charged += left - m.left
+	}
+	return true
+}
+
+func (w *readingWalks) visit() {
+	if w == nil {
+		return
+	}
+	w.visited++
+	if w.owed > 0 {
+		w.owed--
+		return
+	}
+	w.overdrawn++
 }
 
 func readingProduct(limit int, factors ...int) (int, bool) {

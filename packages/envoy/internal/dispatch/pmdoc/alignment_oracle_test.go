@@ -484,7 +484,7 @@ type oracleFinding struct {
 	blocks       int
 }
 
-func oracleJudge(liveText, uploadText string, budget int) ([]oracleFinding, oracleSets, *oracleTree, *oracleTree, error) {
+func oracleJudge(liveText, uploadText string, budget int, plant func(*alignedUpload)) ([]oracleFinding, oracleSets, *oracleTree, *oracleTree, error) {
 	live, err := Parse(liveText)
 	if err != nil {
 		return nil, oracleSets{}, nil, nil, fmt.Errorf("parse the live text: %w", err)
@@ -520,7 +520,7 @@ func oracleJudge(liveText, uploadText string, budget int) ([]oracleFinding, orac
 		forced[pair[0]] = true
 	}
 	if budget == alignBudget {
-		budgetFindings, err := oracleBudgetFindings(liveText, uploadText, live, liveTree, blocks, nil)
+		budgetFindings, err := oracleBudgetFindings(liveText, uploadText, live, liveTree, blocks, plant)
 		if err != nil {
 			return nil, oracleSets{}, nil, nil, err
 		}
@@ -1056,7 +1056,7 @@ func TestEachShrunkSeedStandsWhereEveryDecidingReadingKeepsItsBlock(t *testing.T
 
 func oracleCalibrate(t *testing.T, name, liveText, uploadText, at string, keep bool) {
 	t.Helper()
-	_, sets, live, next, err := oracleJudge(liveText, uploadText, alignBudget)
+	_, sets, live, next, err := oracleJudge(liveText, uploadText, alignBudget, nil)
 	if err != nil {
 		t.Errorf("%s: %v", name, err)
 		return
@@ -1079,7 +1079,7 @@ func oracleCalibrate(t *testing.T, name, liveText, uploadText, at string, keep b
 
 func TestTheIndependentReadingsHoldTheTailOfAMoveAcrossRules(t *testing.T) {
 	t.Parallel()
-	findings, _, _, _, err := oracleJudge(alignRowsAcrossRulesLive, alignRowsAcrossRulesUpload, alignBudget)
+	findings, _, _, _, err := oracleJudge(alignRowsAcrossRulesLive, alignRowsAcrossRulesUpload, alignBudget, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1109,23 +1109,19 @@ func TestTheIndependentReadingsHoldTheTailOfAMoveAcrossRules(t *testing.T) {
 func TestTheNetsFailAPartReportedDegradedWithinItsShare(t *testing.T) {
 	t.Parallel()
 	liveText, uploadText := oracleText([]byte("SaSb"), false), oracleText([]byte("SbSa"), false)
-	live, err := Parse(liveText)
-	if err != nil {
-		t.Fatal(err)
+	budgetFindings := func(plant func(*alignedUpload)) []oracleFinding {
+		t.Helper()
+		findings, _, _, _, err := oracleJudge(liveText, uploadText, alignBudget, plant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.DeleteFunc(findings, func(finding oracleFinding) bool { return finding.check != "budget" })
 	}
-	EnsureBlockIDs(live)
-	keys := &oracleKeys{contents: map[string]int{}, types: map[string]int{}}
-	var types []int
-	liveTree := readOracleTree(live, keys, &types)
-	honest, err := oracleBudgetFindings(liveText, uploadText, live, liveTree, 0, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(honest) > 0 {
-		t.Fatalf("the nets find %+v in an upload aligned within its shares", honest)
+	if honest := budgetFindings(nil); len(honest) > 0 {
+		t.Fatalf("the judge finds %+v in an upload aligned within its shares", honest)
 	}
 	planted := 0
-	findings, err := oracleBudgetFindings(liveText, uploadText, live, liveTree, 0, func(got *alignedUpload) {
+	findings := budgetFindings(func(got *alignedUpload) {
 		for at := range got.parts {
 			if got.parts[at].strictComplete && !got.parts[at].degraded {
 				got.parts[at].degraded = true
@@ -1135,16 +1131,11 @@ func TestTheNetsFailAPartReportedDegradedWithinItsShare(t *testing.T) {
 			}
 		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if planted == 0 {
-		t.Fatal("the upload has no part completed within its share to report degraded")
+		t.Fatal("the judge reported no part degraded: it ran no budget net, or the upload has no part completed within its share")
 	}
-	if !slices.ContainsFunc(findings, func(finding oracleFinding) bool {
-		return strings.HasPrefix(finding.class, "budget ") && finding.detail != ""
-	}) {
-		t.Errorf("the nets pass a part reported degraded within its share: %+v", findings)
+	if !slices.ContainsFunc(findings, func(finding oracleFinding) bool { return finding.detail != "" }) {
+		t.Errorf("the judge passes a part reported degraded within its share: %+v", findings)
 	}
 }
 
@@ -1294,7 +1285,7 @@ func TestEveryStandInIsWhereEveryBestReadingKeepsItsBlock(t *testing.T) {
 			go func() {
 				defer workers.Done()
 				for job := range jobs {
-					findings, sets, live, next, err := oracleJudge(job.live, job.upload, budget)
+					findings, sets, live, next, err := oracleJudge(job.live, job.upload, budget, nil)
 					if err != nil {
 						t.Errorf("live %q, upload %q: %v", job.live, job.upload, err)
 						continue

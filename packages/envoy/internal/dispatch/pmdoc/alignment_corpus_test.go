@@ -97,11 +97,11 @@ func TestEachUploadOfACorpusAlignsWithinTheBudget(t *testing.T) {
 				r := a.newReadings(live, next)
 				r.trace = func(_ *readings, event readingEvent) {
 					switch event.kind {
-					case "preparation":
+					case readingEventPreparation:
 						if event.complete {
 							charged += event.spent
 						}
-					case "part":
+					case readingEventPart:
 						charged += event.spent
 						fell = fell || event.strict == nil
 						if event.degraded {

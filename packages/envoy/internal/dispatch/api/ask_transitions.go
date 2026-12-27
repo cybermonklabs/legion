@@ -487,7 +487,6 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
-	ask.Anchor = anchorTheWriteLeft(ledger, ask.ID, ask.Anchor)
 	if login := directPersonLogin(actor); login != "" {
 		var closedAt *time.Time
 		switch {
@@ -510,7 +509,8 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
-	base := model.NewAskEventPayload(ask, changes, scope)
+	base := askEventPayload(ledger, ask, changes, scope)
+	ask = base.Ask
 	payload := any(base)
 	if transition.Payload != nil {
 		payload = transition.Payload(base)

@@ -10,8 +10,20 @@ func (a *aligner) align(live, next *Node) *readings {
 	return r
 }
 
+type readingEventKind uint8
+
+const (
+	readingEventPreparation readingEventKind = iota
+	readingEventStart
+	readingEventPhase
+	readingEventPart
+	readingEventPreset
+	readingEventCapped
+)
+
 type readingEvent struct {
-	kind, phase  string
+	kind         readingEventKind
+	phase        string
 	part         *readingPart
 	strict       *readingSet
 	complete     bool
@@ -139,6 +151,7 @@ type readings struct {
 	unrestricted           bool
 	reverseParts           bool
 	trace                  func(*readings, readingEvent)
+	walks                  *readingWalks
 }
 
 func (a *aligner) newReadings(live, next *Node) *readings {
@@ -340,7 +353,7 @@ func (r *readings) decide() {
 	parts := r.parts()
 	preparationShare := r.a.left
 	prepared := len(parts) == 0 || r.prepareScopes()
-	r.emit(readingEvent{kind: "preparation", complete: prepared, share: preparationShare, spent: preparationShare - r.a.left})
+	r.emit(readingEvent{kind: readingEventPreparation, complete: prepared, share: preparationShare, spent: preparationShare - r.a.left})
 	slices.SortStableFunc(parts, func(x, y *readingPart) int { return len(x.live) + len(x.next) - len(y.live) - len(y.next) })
 	if r.reverseParts {
 		slices.Reverse(parts)
@@ -348,14 +361,14 @@ func (r *readings) decide() {
 	for at, part := range parts {
 		share := r.a.left / (len(parts) - at)
 		left := share
-		r.emit(readingEvent{kind: "start", part: part, share: share})
+		r.emit(readingEvent{kind: readingEventStart, part: part, share: share})
 		var strict *readingSet
 		ok := false
 		if prepared {
 			r.certifyNoEdits(part, &left)
 			strict, ok = r.strictOf(part, &left)
 		}
-		r.emit(readingEvent{kind: "phase", part: part, phase: "strict", complete: ok, share: share, spent: share - left})
+		r.emit(readingEvent{kind: readingEventPhase, part: part, phase: "strict", complete: ok, share: share, spent: share - left})
 		degraded := false
 		if ok {
 			degraded = r.decideFree(part, strict, &left)
@@ -366,7 +379,7 @@ func (r *readings) decide() {
 			}
 		}
 		r.releaseCut(ok)
-		r.emit(readingEvent{kind: "part", part: part, strict: strict, degraded: degraded, share: share, spent: share - left})
+		r.emit(readingEvent{kind: readingEventPart, part: part, strict: strict, degraded: degraded, share: share, spent: share - left})
 		r.a.charge(share - left)
 	}
 }
@@ -519,7 +532,7 @@ func (r *readings) decideFree(part *readingPart, strict *readingSet, left *int) 
 	setup := readingMeter{left: *left}
 	setupDone := func(complete bool) {
 		*left = setup.left
-		r.emit(readingEvent{kind: "phase", part: part, phase: "free-setup", complete: complete, share: setupShare, spent: setupShare - *left})
+		r.emit(readingEvent{kind: readingEventPhase, part: part, phase: "free-setup", complete: complete, share: setupShare, spent: setupShare - *left})
 	}
 	if !setup.charge(len(part.live)) {
 		setupDone(false)
@@ -558,7 +571,7 @@ func (r *readings) decideFree(part *readingPart, strict *readingSet, left *int) 
 	if needEdited {
 		phaseShare := *left
 		edited, ok := r.searchWith(part, &readingFree{liveRun: liveRun, nextRun: nextRun, edits: true, prefer: strict.chosen}, nil, left)
-		r.emit(readingEvent{kind: "phase", part: part, phase: "edited", complete: ok && edited.found, share: phaseShare, spent: phaseShare - *left})
+		r.emit(readingEvent{kind: readingEventPhase, part: part, phase: "edited", complete: ok && edited.found, share: phaseShare, spent: phaseShare - *left})
 		if !ok || !edited.found {
 			r.withhold(part, strict)
 			return true
@@ -568,7 +581,7 @@ func (r *readings) decideFree(part *readingPart, strict *readingSet, left *int) 
 	if needLoose {
 		phaseShare := *left
 		loose, ok := r.searchWith(part, &readingFree{liveRun: liveRun, nextRun: nextRun, prefer: strict.chosen}, nil, left)
-		r.emit(readingEvent{kind: "phase", part: part, phase: "loose", complete: ok && loose.found, share: phaseShare, spent: phaseShare - *left})
+		r.emit(readingEvent{kind: readingEventPhase, part: part, phase: "loose", complete: ok && loose.found, share: phaseShare, spent: phaseShare - *left})
 		if !ok || !loose.found {
 			r.withhold(part, strict)
 			return true

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { inertCells } from "../src/clipboard-html";
+import { type DefaultTreeAdapterTypes, defaultTreeAdapter, parseFragment } from "parse5";
+import { decideClipboardBlockIds, inertCells } from "../src/clipboard-html";
 import { serverBlockSchema as blockSchema, blocks } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
 import { clipboardOfCells, withMarksEditor } from "./marks-editor";
@@ -353,6 +354,30 @@ test("a pasted table cell is rebuilt in an inert document with no window", async
     expect(elementsUnder(cell)).toEqual([["strong"]]);
     expect(cell.textContent).toBe("hello world");
   });
+});
+
+function blockIdsIn(html: string): string[][] {
+  const found: string[][] = [];
+  const visit = (node: DefaultTreeAdapterTypes.ParentNode): void => {
+    for (const child of node.childNodes) {
+      if (!defaultTreeAdapter.isElementNode(child)) continue;
+      for (const { name, value } of child.attrs) {
+        if (name === "data-block-id") found.push([child.tagName, value]);
+      }
+      visit(child);
+    }
+  };
+  visit(parseFragment(html, { scriptingEnabled: false }));
+  return found;
+}
+
+test("clipboard HTML whose noscript holds a paragraph's markup as text gives no element a block id once its ids are dropped", () => {
+  const decided = decideClipboardBlockIds(
+    '<p data-block-id="a">Y</p><noscript>&lt;/noscript&gt;&lt;p data-block-id="foreign"&gt;X&lt;/p&gt;</noscript>',
+    null
+  );
+
+  expect(blockIdsIn(decided)).toEqual([]);
 });
 
 function vscodeCopy(mode: string, text: string): ClipboardEvent {

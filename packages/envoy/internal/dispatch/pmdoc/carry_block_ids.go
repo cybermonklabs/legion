@@ -68,35 +68,13 @@ func carryBlockIDsWithin(next, live *Node, written map[string]string, budget int
 	if next == nil || live == nil {
 		return nil, nil
 	}
-	comparedLive := stripAnchorMarksShared(live)
-	var held map[*Node]*Node
-	if comparedLive != live {
-		var err error
-		held, err = twinBlocks(comparedLive, live)
-		if err != nil {
-			return nil, fmt.Errorf("pmdoc: the live document without its anchor marks holds other blocks: %w", err)
-		}
+	comparedLive, liveOf, err := withoutAnchorMarks(live, "live")
+	if err != nil {
+		return nil, err
 	}
-	liveOf := func(block *Node) *Node {
-		if held == nil {
-			return block
-		}
-		return held[block]
-	}
-	comparedNext := stripAnchorMarksShared(next)
-	var uploaded map[*Node]*Node
-	if comparedNext != next {
-		var err error
-		uploaded, err = twinBlocks(comparedNext, next)
-		if err != nil {
-			return nil, fmt.Errorf("pmdoc: the uploaded document without its anchor marks holds other blocks: %w", err)
-		}
-	}
-	nextOf := func(block *Node) *Node {
-		if uploaded == nil {
-			return block
-		}
-		return uploaded[block]
+	comparedNext, nextOf, err := withoutAnchorMarks(next, "uploaded")
+	if err != nil {
+		return nil, err
 	}
 	named := blockIDCounts(next)
 	stands := &StandIns{live: live, parsed: next, blocks: map[*Node]*Node{}, unread: map[*Node]bool{}}
@@ -115,6 +93,18 @@ func carryBlockIDsWithin(next, live *Node, written map[string]string, budget int
 		stands.unread[liveOf(block)] = true
 	}
 	return stands, nil
+}
+
+func withoutAnchorMarks(tree *Node, document string) (*Node, func(*Node) *Node, error) {
+	compared := stripAnchorMarksShared(tree)
+	if compared == tree {
+		return tree, func(block *Node) *Node { return block }, nil
+	}
+	twins, err := twinBlocks(compared, tree)
+	if err != nil {
+		return nil, nil, fmt.Errorf("pmdoc: the %s document without its anchor marks holds other blocks: %w", document, err)
+	}
+	return compared, func(block *Node) *Node { return twins[block] }, nil
 }
 
 func carryID(next, live *Node, named map[string]int) {
@@ -200,11 +190,15 @@ func isUntypedContainer(nodeType string) bool {
 }
 
 func unchangedContentAttrs(next, live *Node) bool {
+	return unchangedAttrs(next, live, false)
+}
+
+func unchangedAttrs(next, live *Node, matchWrittenID bool) bool {
 	typ, typed := typedBlock(next.Type)
 	if !typed {
 		return attrsEqualButBlockID(next.Attrs, live.Attrs)
 	}
-	return attrsEqualButServerState(next.Attrs, live.Attrs, typ.Attributes, true)
+	return attrsEqualButServerState(next.Attrs, live.Attrs, typ.Attributes, !matchWrittenID || next.ID() == "")
 }
 
 func sameContainerAttrs(next, live *Node) bool {

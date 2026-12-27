@@ -14,40 +14,40 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, input *model.AnchorInput, kind docs.MarkKind, rowID string, actor model.Actor, pending func(model.Anchor)) (*model.Anchor, string, *docs.VersionResult, error) {
+func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, input *model.AnchorInput, kind docs.MarkKind, rowID string, actor model.Actor) (*model.Anchor, string, error) {
 	if input == nil {
-		return nil, "", nil, nil
+		return nil, "", nil
 	}
 	artifactRef := strings.TrimSpace(input.Artifact)
 	if artifactRef == "" {
-		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor artifact is required")
+		return nil, "", errorf(apicode.InvalidAnchor, "anchor artifact is required")
 	}
 	quotePath := input.Quote != nil && input.MarkID == nil
 	markPath := input.Quote == nil && input.MarkID != nil && input.Occurrence == nil
 	if !quotePath && !markPath {
-		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor must provide quote with optional occurrence or mark_id")
+		return nil, "", errorf(apicode.InvalidAnchor, "anchor must provide quote with optional occurrence or mark_id")
 	}
 	if input.Quote != nil && *input.Quote == "" {
-		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor quote must not be empty")
+		return nil, "", errorf(apicode.InvalidAnchor, "anchor quote must not be empty")
 	}
 	if input.MarkID != nil && strings.TrimSpace(*input.MarkID) == "" {
-		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor mark_id must not be empty")
+		return nil, "", errorf(apicode.InvalidAnchor, "anchor mark_id must not be empty")
 	}
 	artifact, err := s.loadAnchorArtifact(ctx, tx, owner, artifactRef)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", err
 	}
 	if artifact.Kind != "doc" {
-		return nil, "", nil, errorf(apicode.NotDocument, "anchors require a document artifact")
+		return nil, "", errorf(apicode.NotDocument, "anchors require a document artifact")
 	}
 	mutation := goingMutation(ctx)
 	if mutation != nil && kind == docs.MarkSuggestion {
 		if input.Quote == nil {
-			return nil, "", nil, errGoingMutation
+			return nil, "", errGoingMutation
 		}
 		ctx, err = mutation.guardDocument(ctx, artifact)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, "", err
 		}
 	}
 
@@ -61,35 +61,38 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 			By:   actor,
 		}, *input.Quote, input.Occurrence)
 		if err != nil {
-			return &anchor, artifact.Name, nil, err
+			return nil, "", err
 		}
 	} else {
 		anchor.MarkID = *input.MarkID
 		anchored, err = s.deps.Docs.VerifyMark(ctx, artifact.ID, kind, anchor.MarkID)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, "", err
 		}
 		if err := s.deps.Docs.JoinWrite(ctx, artifact.ID); err != nil {
-			return &anchor, artifact.Name, nil, err
+			return nil, "", err
 		}
 	}
 	anchor.Quote = anchored.Quote
 	if anchored.BlockID != "" {
 		anchor.BlockID = &anchored.BlockID
 	}
-	if pending != nil {
-		pending(anchor)
-	}
+	return &anchor, artifact.Name, nil
+}
 
-	snapshot, err := s.deps.Docs.SnapshotVersion(ctx, artifact.ID, actor)
+func (s *server) snapshotAnchor(ctx context.Context, anchor *model.Anchor, actor model.Actor) (*docs.VersionResult, error) {
+	if anchor == nil {
+		return nil, nil
+	}
+	snapshot, err := s.deps.Docs.SnapshotVersion(ctx, anchor.ArtifactID, actor)
 	if err != nil {
-		return &anchor, artifact.Name, nil, err
+		return nil, err
 	}
 	anchor.Version = snapshot.Version.Number
-	if snapshot.Wrote {
-		return &anchor, artifact.Name, &snapshot, nil
+	if !snapshot.Wrote {
+		return nil, nil
 	}
-	return &anchor, artifact.Name, nil, nil
+	return &snapshot, nil
 }
 
 func anchorTheWriteLeft(ledger *docs.Ledger, id string, anchor *model.Anchor) *model.Anchor {
@@ -100,13 +103,9 @@ func anchorTheWriteLeft(ledger *docs.Ledger, id string, anchor *model.Anchor) *m
 	if !moved {
 		return anchor
 	}
-	left := withRefreshedPlace(*anchor, refreshed)
+	left := *anchor
+	left.Quote, left.Orphaned, left.BlockID = refreshed.Quote, refreshed.Orphaned, refreshed.BlockID
 	return &left
-}
-
-func withRefreshedPlace(anchor, refreshed model.Anchor) model.Anchor {
-	anchor.Quote, anchor.Orphaned, anchor.BlockID = refreshed.Quote, refreshed.Orphaned, refreshed.BlockID
-	return anchor
 }
 
 func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {

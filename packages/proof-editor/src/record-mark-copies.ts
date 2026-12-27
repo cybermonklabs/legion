@@ -1,38 +1,3 @@
-/**
- * A comment's, a suggestion's or an ask's mark (`proofComment`, `proofSuggestion`,
- * `dispatchAsk`) stays on the text that held it, as a block id stays on its block: where text
- * arrives from the clipboard or a drop, the editor removes such a mark from the arriving text
- * while the mark's id still covers other text of the document. So a copy of commented text does
- * not show the comment, and the server, which takes the first span of a mark that covers two
- * places, keeps reading the original's.
- *
- * The arriving text is a paste's slice, a drop's slice and the cells a grid paste writes, and the
- * rule decides on them before they are inserted: the plugin's `transformPasted`, which
- * prosemirror-view calls for every paste and every drop before any handler inserts it, decides on
- * the slice; the clipboard's own reparse of a plain-text paste and its grid cells are decided by
- * the clipboard handler through `withoutCopiedMarks` and `cellsWithoutCopiedMarks`
- * (./clipboard-paste.ts). The paste then inserts what was decided, in its own one step, so an undo
- * takes the paste back whole and a redo puts back what the paste inserted. Every other edit keeps
- * its marks as before: typing inside a comment's words, a split, a join, an undo or a redo, a
- * peer's update, a document import, a move of table rows or columns, and a transaction that code
- * builds to delete marked text and insert a copy of it.
- *
- * The other text of a mark is its text outside what the paste replaces (the selection) or the
- * drag moves away (a drag that moves deletes its selection), with the text of the blocks the
- * progressive build has not drawn yet, which stand in the Yjs document and not in the editor
- * (`undrawnOf`). Where a mark's id covers no other text, the arriving text may be the comment's own
- * text put back, and the mark is kept only where the editor can tell it is: a paste or a drop
- * that is the editor's open cut's move, where that cut removed text under the mark
- * (./transfers.ts), a drag that moves text under it, a paste over the original's words that
- * replaces them, and a paste of plain text, whose markdown its writer wrote. Any other paste or
- * drop is a copy and loses it: a copy pasted after its original was deleted would otherwise bring
- * an orphan's mark back for the server to attach. How the text arrived - a paste, a paste onto
- * selected cells, a drop of this editor's own drag or one from outside it - is the classifier's
- * answer (./transfers.ts), never read off the selection.
- *
- * The editor's copy writes its plain text without these marks (`copiedText`), so a paste of that
- * text brings none back.
- */
 import {
   Fragment,
   type Mark,
@@ -62,18 +27,15 @@ export interface PastedCells {
   pastedHeight: number;
 }
 
-/** A record mark's identity: its type and its `id`. */
 function identityOf(mark: Mark): string {
   return `${mark.type.name} ${String(mark.attrs.id)}`;
 }
 
-/** A range of the document before the paste, in its positions. */
 interface Range {
   from: number;
   to: number;
 }
 
-/** Each record mark `fragment` holds, by its identity. */
 function marksIn(fragment: Fragment): Map<string, Mark[]> {
   const found = new Map<string, Mark[]>();
   fragment.descendants((node) => {
@@ -88,7 +50,6 @@ function marksIn(fragment: Fragment): Map<string, Mark[]> {
   return found;
 }
 
-/** `fragment` without `marks` on any of its nodes. */
 function withoutMarks(fragment: Fragment, marks: readonly Mark[]): Fragment {
   const children: ProseMirrorNode[] = [];
   fragment.forEach((node) => {
@@ -103,8 +64,6 @@ function withoutMarks(fragment: Fragment, marks: readonly Mark[]): Fragment {
   return Fragment.from(children);
 }
 
-/** The identities of the record marks on the text of `doc` inside `ranges`, and of those on its
- *  text outside them. */
 function identitiesAround(
   doc: ProseMirrorNode,
   ranges: readonly Range[]
@@ -127,8 +86,6 @@ function identitiesAround(
   return { inside, outside };
 }
 
-/** The identities of the record marks on the text of the blocks `view`'s progressive build has
- *  not drawn yet. */
 function undrawnIdentities(view: EditorView): Set<string> {
   const found = new Set<string>();
   const reader = undrawnOf(view);
@@ -143,22 +100,26 @@ function undrawnIdentities(view: EditorView): Set<string> {
   return found;
 }
 
-/** The identities of the record marks on the text each cut removed, by the cut. */
 const cutMarks = new WeakMap<OpenCut, ReadonlySet<string>>();
 
-/** Whether `arrival` is the editor's open cut's move, where that cut removed text under the mark
- *  `identity`. */
 function keptByCut(arrival: Arrival | null, identity: string): boolean {
   const cut = arrival?.cut ?? null;
   return cut !== null && cutMarks.get(cut)?.has(identity) === true;
 }
 
 /**
- * `slice`, arriving in `view` by a paste or a drop, without each record mark whose id covers
- * other text of the document, or that the editor cannot tell is its own text put back
- * (`asText`: a paste of plain text, whose markdown its writer wrote, keeps its marks there). A
- * paste onto selected cells is a grid, which `cellsWithoutCopiedMarks` decides cell by cell; a
- * drop is never one, whatever the selection.
+ * `slice`, arriving in `view` by a paste or a drop, without each record mark (a comment's, a
+ * suggestion's or an ask's) whose id covers other text of the document, or that the editor cannot
+ * tell is its own text put back, so a copy of commented text does not show the comment, and the
+ * server, which takes the first span of a mark that covers two places, keeps reading the
+ * original's. Other text is the text outside what the paste replaces (the selection) or the drag
+ * moves away, with the text of the blocks the progressive build has not drawn yet. The editor
+ * tells a mark's text is put back by a paste of plain text (`asText`), whose markdown its writer
+ * wrote, a paste over the mark's words that replaces them, a drag that moves text under it, and
+ * the move of the open cut that removed text under it; any other paste or drop is a copy, which
+ * would otherwise bring an orphan's mark back for the server to attach. A paste onto selected
+ * cells is a grid, which `cellsWithoutCopiedMarks` decides cell by cell; a drop is never one,
+ * whatever the selection.
  */
 export function withoutCopiedMarks(view: EditorView, slice: Slice, asText: boolean): Slice {
   const arrival = arrivingIn(view);
@@ -183,8 +144,6 @@ export function withoutCopiedMarks(view: EditorView, slice: Slice, asText: boole
   return new Slice(withoutMarks(slice.content, removed), slice.openStart, slice.openEnd);
 }
 
-/** The rows and columns of the cells of `table` whose text holds a record mark of each
- *  identity. */
 function cellsHolding(table: ProseMirrorNode): Map<string, Set<string>> {
   const map = TableMap.get(table);
   const holding = new Map<string, Set<string>>();
@@ -280,7 +239,6 @@ export function cellsWithoutCopiedMarks(
   };
 }
 
-/** How many characters of `doc`'s text carry a record mark of each identity `wanted` names. */
 function charactersUnder(
   doc: ProseMirrorNode,
   wanted: ReadonlyMap<string, unknown>
@@ -330,8 +288,6 @@ export const recordMarkCopiesPlugin = $prose(
     })
 );
 
-/** Whether `content` is one run of text, following single children down, as
- *  `@milkdown/plugin-clipboard`'s copy reads a slice it writes as its words alone. */
 function isOneRun(content: Fragment): boolean {
   if (content.childCount !== 1) return false;
   const child = content.firstChild;
@@ -339,10 +295,6 @@ function isOneRun(content: Fragment): boolean {
   return child.isText || isOneRun(child.content);
 }
 
-/** `slice`'s content with each typed block that an open side of the slice cuts, below `openStart`
- *  on its first side and `openEnd` on its last, put down as its content: a copy of words inside
- *  a typed block holds that block open, as `Selection.content()` holds every parent of the
- *  selection. */
 function withoutOpenTypedBlocks(
   slice: Slice,
   isTypedBlock: (node: ProseMirrorNode) => boolean

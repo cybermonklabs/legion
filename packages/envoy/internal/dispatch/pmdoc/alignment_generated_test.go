@@ -53,12 +53,16 @@ func theWholeSearchAgrees(live, next *Node, written map[string]string, got *alig
 	return ""
 }
 
-func oracleWholeInput(live, next *Node, written map[string]string) (*readingIDChoiceInput, oracleSets, bool) {
+func alignHoldsTypedBlock(roots ...*Node) bool {
 	typed := false
-	for _, root := range []*Node{live, next} {
+	for _, root := range roots {
 		alignRefWalk(root, func(node *Node) { typed = typed || IsTypedBlock(node.Type) })
 	}
-	if typed {
+	return typed
+}
+
+func oracleWholeInput(live, next *Node, written map[string]string) (*readingIDChoiceInput, oracleSets, bool) {
+	if alignHoldsTypedBlock(live, next) {
 		return nil, oracleSets{}, false
 	}
 	ref := newAlignRef(live, next, written)
@@ -109,6 +113,12 @@ func partOrderAgrees(live, next *Node, written map[string]string, got *alignedUp
 
 const alignGenSeeds = 1_500
 
+const (
+	alignGenUploads      = "uploads at the code's budget"
+	alignGenTypedUploads = "uploads at the code's budget whose trees hold a typed block, which the whole search skips"
+	alignGenUntypedOneIn = 3
+)
+
 type alignedUpload struct {
 	live, next                         *Node
 	pairs                              map[*Node]alignedPair
@@ -142,6 +152,7 @@ type alignedPart struct {
 type alignOptions struct {
 	unrestricted, reversed, owners bool
 	preset                         func(pairs int)
+	walks                          *readingWalks
 }
 
 type alignedWrites struct {
@@ -201,7 +212,7 @@ func alignForTest(live, next *Node, written map[string]string, budget int) *alig
 func alignProbedForTest(live, next *Node, written map[string]string, budget int, options alignOptions) *alignedUpload {
 	a := newAligner(live, next, written, budget)
 	r := a.newReadings(live, next)
-	r.unrestricted, r.reverseParts = options.unrestricted, options.reversed
+	r.unrestricted, r.reverseParts, r.walks = options.unrestricted, options.reversed, options.walks
 	got := &alignedUpload{live: live, next: next, undecided: map[*Node]bool{}}
 	phases := map[int][]alignedPhase{}
 	original := map[int]*alignedPart{}
@@ -215,7 +226,7 @@ func alignProbedForTest(live, next *Node, written map[string]string, budget int,
 	}
 	r.trace = func(_ *readings, event readingEvent) {
 		switch event.kind {
-		case "preparation":
+		case readingEventPreparation:
 			got.prepared, got.preparationShare, got.preparationSpent = event.complete, event.share, event.spent
 			for side, tree := range []*readingTree{r.live, r.next} {
 				scopes, taken := r.scope, r.forced
@@ -244,13 +255,13 @@ func alignProbedForTest(live, next *Node, written map[string]string, budget int,
 					}
 				}
 			}
-		case "start":
+		case readingEventStart:
 			if options.owners {
 				before = alignedWritesOf(r, event.part)
 			}
-		case "phase":
+		case readingEventPhase:
 			phases[event.part.id] = append(phases[event.part.id], alignedPhase{name: event.phase, complete: event.complete, share: event.share, spent: event.spent})
-		case "part":
+		case readingEventPart:
 			part := event.part
 			if options.owners {
 				got.owners = append(got.owners, before.outside(r, part.id)...)
@@ -265,11 +276,11 @@ func alignProbedForTest(live, next *Node, written map[string]string, budget int,
 			if event.degraded {
 				got.degraded++
 			}
-		case "preset":
+		case readingEventPreset:
 			if options.preset != nil {
 				options.preset(event.count)
 			}
-		case "capped":
+		case readingEventCapped:
 			got.capped++
 			got.capContents = max(got.capContents, event.count)
 		}
@@ -421,6 +432,9 @@ func alignGenDraws(t *testing.T, capped alignGenCapped) {
 		if tally[reached] < floor {
 			t.Errorf("%d drawn uploads reached what the tally names %q, want at least %d", tally[reached], reached, floor)
 		}
+	}
+	if uploads, typed := tally[alignGenUploads], tally[alignGenTypedUploads]; (uploads-typed)*alignGenUntypedOneIn < uploads {
+		t.Errorf("%d of the %d uploads at the code's budget hold a typed block, which the whole search skips, so it reads fewer than one upload in %d", typed, uploads, alignGenUntypedOneIn)
 	}
 }
 
@@ -1704,6 +1718,10 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit, tree *Node, o
 		}
 		got := full
 		if budget.amount == alignBudget {
+			c.tally[alignGenUploads]++
+			if alignHoldsTypedBlock(compared, next) {
+				c.tally[alignGenTypedUploads]++
+			}
 			if failure := theWholeSearchAgrees(compared, next, written, got); failure != "" {
 				fail("shortcuts", "%s", failure)
 			}

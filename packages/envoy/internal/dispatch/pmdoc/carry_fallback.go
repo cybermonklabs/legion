@@ -46,15 +46,7 @@ func (r *readings) carryFallback() {
 }
 
 func unchangedNode(next, live *Node) bool {
-	return equalNode(next, live, unchangedAttrs)
-}
-
-func unchangedAttrs(next, live *Node) bool {
-	typ, typed := typedBlock(next.Type)
-	if !typed {
-		return attrsEqualButBlockID(next.Attrs, live.Attrs)
-	}
-	return attrsEqualButServerState(next.Attrs, live.Attrs, typ.Attributes, next.ID() == "")
+	return equalNode(next, live, func(next, live *Node) bool { return unchangedAttrs(next, live, true) })
 }
 
 func (f *fallbackCarry) canCarryID(x, y int) bool {

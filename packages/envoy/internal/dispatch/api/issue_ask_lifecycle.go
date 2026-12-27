@@ -105,7 +105,7 @@ func (s *server) recordWithdrawnAsksTx(ledger *docs.Ledger, issueKey string, pla
 			return nil, nil, err
 		}
 		event, err := s.queueLoggedEvent(ledger, issueOwner(issueKey).event(
-			"ask.resolved", actor, model.NewAskEventPayload(ask, model.ReferenceChanges{}, resolved.scope),
+			"ask.resolved", actor, askEventPayload(ledger, ask, model.ReferenceChanges{}, resolved.scope),
 		), events.ThreadLoginsOf(ask.ID), "", "")
 		if err != nil {
 			return nil, nil, err
@@ -249,7 +249,7 @@ func (s *server) queueRestoredAskEvents(ctx context.Context, tx pgx.Tx, ledger *
 			return nil, err
 		}
 		event, err := s.queueLoggedEvent(ledger, eventOwner.event(
-			"ask.opened", actor, model.NewAskEventPayload(ask, changes, restored.scope),
+			"ask.opened", actor, askEventPayload(ledger, ask, changes, restored.scope),
 		), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 		if err != nil {
 			return nil, err
@@ -266,7 +266,7 @@ func (s *server) queueRestoredAskEvents(ctx context.Context, tx pgx.Tx, ledger *
 	for index, resolved := range restore.leftResolved {
 		ask := resolved.ask
 		event, err := s.queueLoggedEvent(ledger, eventOwner.event(
-			"ask.resolved", actor, model.NewAskEventPayload(ask, model.ReferenceChanges{}, resolved.scope),
+			"ask.resolved", actor, askEventPayload(ledger, ask, model.ReferenceChanges{}, resolved.scope),
 		), events.ThreadLoginsOf(ask.ID), "", "")
 		if err != nil {
 			return nil, err

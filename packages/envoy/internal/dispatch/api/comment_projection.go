@@ -111,7 +111,6 @@ type commentWriteResponse struct {
 }
 
 func (s *server) commentEventPayload(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment *model.Comment, artifactName string, thread commentEventThread, changes model.ReferenceChanges) (model.CommentEventPayload, error) {
-	anchorAsTheWriteLeftIt(ledger, comment)
 	if err := hydrateCommentReplyBlocks(withHeldViewer(ctx, *model.ServerViewer), tx, everyReader, comment); err != nil {
 		return model.CommentEventPayload{}, fmt.Errorf("load the block comment %s answers: %w", comment.ID, err)
 	}
@@ -129,6 +128,7 @@ func (s *server) commentEventPayload(ctx context.Context, tx pgx.Tx, ledger *doc
 		ThreadRootID:            thread.ThreadRootID,
 		ReferenceChangesPayload: model.NewReferenceChangesPayload(changes),
 	}
+	payload.Comment.Anchor = anchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
 	if projects != nil && viewerHidesRows(ctx) {
 		sees := projectSeen(ctx)
 		if slices.ContainsFunc(*projects, func(project string) bool { return !sees(project) }) {
@@ -205,7 +205,7 @@ func (s *server) registerCommentAnchor(ledger *docs.Ledger, comment model.Commen
 	if comment.Anchor == nil {
 		return
 	}
-	anchorAsTheWriteLeftIt(ledger, &comment)
+	comment.Anchor = anchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
 	kind := docs.MarkComment
 	if comment.Suggestion != nil {
 		kind = docs.MarkSuggestion
@@ -216,10 +216,6 @@ func (s *server) registerCommentAnchor(ledger *docs.Ledger, comment model.Commen
 			return s.commentAnchorRefreshEvent(ctx, tx, comment, actor, stored)
 		},
 	})
-}
-
-func anchorAsTheWriteLeftIt(ledger *docs.Ledger, comment *model.Comment) {
-	comment.Anchor = anchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
 }
 
 func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comment model.Comment, actor model.Actor, stored bool) (func(docs.AnchorRefresh) (model.Event, error), error) {

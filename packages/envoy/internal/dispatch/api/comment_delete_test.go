@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -174,33 +176,45 @@ func TestAWriteOfAResolvedCommentBuildsItsRefreshEventFromTheWrite(t *testing.T)
 
 			write.run(t, rig, comment.ID)
 
-			var raw []byte
-			if err := rig.database.Pool.QueryRow(context.Background(), `
-				select payload from events
-				where type = 'comment.anchor_refreshed' and payload->>'id' = $1 and id > $2 order by id desc limit 1
-			`, comment.ID, after).Scan(&raw); err != nil {
-				t.Fatalf("the write stored no comment.anchor_refreshed of %s after the event %d: %v", comment.ID, after, err)
+			rows, err := rig.database.Pool.Query(context.Background(), `
+				select id, payload from events
+				where type = 'comment.anchor_refreshed' and payload->>'id' = $1 and id > $2 order by id
+			`, comment.ID, after)
+			if err != nil {
+				t.Fatalf("read the comment.anchor_refreshed events of %s after the event %d: %v", comment.ID, after, err)
 			}
-			var payload struct {
-				Body       string          `json:"body"`
-				Suggestion json.RawMessage `json:"suggestion"`
-				Anchor     *anchorFields   `json:"anchor"`
+			stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
+				ID      int64
+				Payload []byte
+			}])
+			if err != nil {
+				t.Fatalf("read the comment.anchor_refreshed events of %s after the event %d: %v", comment.ID, after, err)
 			}
-			if err := json.Unmarshal(raw, &payload); err != nil {
-				t.Fatalf("decode the stored comment.anchor_refreshed %s: %v", raw, err)
+			if len(stored) == 0 {
+				t.Fatalf("the write stored no comment.anchor_refreshed of %s after the event %d", comment.ID, after)
 			}
-			if payload.Body != write.body {
-				t.Errorf("the stored comment.anchor_refreshed carries the body %q, want %q, the body the write left", payload.Body, write.body)
-			}
-			if len(payload.Suggestion) > 0 && string(payload.Suggestion) != "null" {
-				t.Errorf("the stored comment.anchor_refreshed carries the suggestion %s, want none", payload.Suggestion)
-			}
-			if payload.Anchor == nil || payload.Anchor.BlockID != nil {
-				t.Errorf("the stored comment.anchor_refreshed carries the anchor %v, want one naming no block once the peer deleted it", payload.Anchor)
-			}
-			for _, text := range write.absent {
-				if strings.Contains(string(raw), text) {
-					t.Errorf("the stored comment.anchor_refreshed holds %q, text the write took away: %s", text, raw)
+			for _, event := range stored {
+				var payload struct {
+					Body       string          `json:"body"`
+					Suggestion json.RawMessage `json:"suggestion"`
+					Anchor     *anchorFields   `json:"anchor"`
+				}
+				if err := json.Unmarshal(event.Payload, &payload); err != nil {
+					t.Fatalf("decode the stored comment.anchor_refreshed %d %s: %v", event.ID, event.Payload, err)
+				}
+				if payload.Body != write.body {
+					t.Errorf("the stored comment.anchor_refreshed %d carries the body %q, want %q, the body the write left", event.ID, payload.Body, write.body)
+				}
+				if len(payload.Suggestion) > 0 && string(payload.Suggestion) != "null" {
+					t.Errorf("the stored comment.anchor_refreshed %d carries the suggestion %s, want none", event.ID, payload.Suggestion)
+				}
+				if payload.Anchor == nil || payload.Anchor.BlockID != nil {
+					t.Errorf("the stored comment.anchor_refreshed %d carries the anchor %v, want one naming no block once the peer deleted it", event.ID, payload.Anchor)
+				}
+				for _, text := range write.absent {
+					if strings.Contains(string(event.Payload), text) {
+						t.Errorf("the stored comment.anchor_refreshed %d holds %q, text the write took away: %s", event.ID, text, event.Payload)
+					}
 				}
 			}
 		})

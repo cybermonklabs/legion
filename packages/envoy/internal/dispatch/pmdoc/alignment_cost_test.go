@@ -82,6 +82,7 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 		timed        bool
 		someUnpaired bool
 		fresh        bool
+		walks        bool
 		keeps        func(index int, text string) bool
 	}{
 		{name: "a table of 2,000 rows uploaded unchanged", live: table.String(), upload: table.String()},
@@ -135,9 +136,9 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 		{name: "256 paragraphs of equal-length texts of one unkeyed FNV-1a hash, with one paragraph inserted",
 			live: repeated(256, collision, ""), upload: repeated(256, collision, "Inserted paragraph."), timed: true},
 		{name: "two unique paragraphs and one quote nesting 15,000 equal paragraphs, uploaded as the paragraphs swapped among 5,001 quotes of another paragraph",
-			live: descent.String(), upload: descentUpload.String(), timed: true, someUnpaired: true},
+			live: descent.String(), upload: descentUpload.String(), timed: true, someUnpaired: true, walks: true},
 		{name: "4,000 named callouts each holding one shared paragraph and one of its own, each uploaded with the two swapped",
-			live: named.String(), upload: swapped.String(), timed: true, someUnpaired: true},
+			live: named.String(), upload: swapped.String(), timed: true, someUnpaired: true, walks: true},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			live := alignCostTree(t, shape.live, shape.liveObjects)
@@ -146,14 +147,18 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 				t.Fatal(err)
 			}
 			written := writtenBlockIDs(next)
+			visits := &readingWalks{}
 			started := time.Now()
-			alignment := alignForTest(live, next, written, alignBudget)
+			alignment := alignProbedForTest(live, next, written, alignBudget, alignOptions{walks: visits})
 			took := time.Since(started)
 			blocks := len(blockPaths(live))
-			t.Logf("%d live blocks, %d paired: readings charged %d of %d, fell back %t, %v",
-				blocks, len(alignment.pairs), alignment.charged, alignBudget, alignment.fellBack, took)
-			if alignment.charged > alignBudget {
-				t.Errorf("the readings charged %d, past the budget of %d", alignment.charged, alignBudget)
+			t.Logf("%d live blocks, %d paired: readings charged %d of %d, fell back %t, %v; the moves walks visited %d blocks for %d units charged to them",
+				blocks, len(alignment.pairs), alignment.charged, alignBudget, alignment.fellBack, took, visits.visited, visits.charged)
+			if visits.overdrawn > 0 {
+				t.Errorf("the moves walks visited %d blocks past the units charged to their walk, of %d visited for %d charged", visits.overdrawn, visits.visited, visits.charged)
+			}
+			if shape.walks && visits.visited == 0 {
+				t.Errorf("the moves walks visited no block, so no visit was held to a charge")
 			}
 			if !shape.someUnpaired && len(alignment.pairs) != blocks {
 				t.Errorf("the alignment pairs %d of the %d live blocks, want each", len(alignment.pairs), blocks)

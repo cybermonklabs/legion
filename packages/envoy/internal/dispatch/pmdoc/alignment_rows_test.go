@@ -266,6 +266,18 @@ func alignStandRows() []alignStandRow {
 			upload: "> TBD\n\n- TBD\n- Same words here.\n\n> Unique words 1 stand here.\n\n:::callout{kind=\"note\" title=\"\"}\n- TBD\n\n- Same words here.\n\n- 2 Edited.\n\n  0\n\n- 2\n\n  2\n\n- 2\n\n  1\n\nStatus: open.\n:::\n",
 			stands: map[string]string{"0": "0", "0/0": "0/0", "1": "1", "1/0": "1/0", "1/0/0": "1/0/0", "1/1": "1/1", "1/1/0": "1/1/0", "2": "2", "2/0": "2/0", "3": "3", "3/0": "3/1", "3/1/0": "3/0/0", "3/1/0/0": "3/0/0/0", "3/1/1": "3/0/1", "3/1/1/0": "3/0/1/0", "3/1/2": "3/0/2", "3/1/2/0": "3/0/2/0", "3/1/2/1": "3/0/2/1", "3/1/3": "3/0/3", "3/1/3/0": "3/0/3/0", "3/1/3/1": "3/0/3/1", "3/1/4": "3/0/4", "3/1/4/0": "3/0/4/0", "3/1/4/1": "3/0/4/1"},
 		},
+		{
+			name:   "an edited paragraph in a plan task before a unique unchanged one and a new one: the task and both paragraphs stand in",
+			live:   alignRowDoc(alignRowTyped("plan_task", "t1", oracleV237P, oracleV237S)),
+			upload: alignRowDoc(alignRowTyped("plan_task", "t1", oracleV237Edited, oracleV237S, oracleV237N)),
+			stands: map[string]string{"0": "0", "0/0": "0/0", "0/1": "0/1"},
+		},
+		{
+			name:   "an edited paragraph in a plan task directly before a new one: the task stands in, the paragraph stands in for neither",
+			live:   alignRowDoc(alignRowTyped("plan_task", "t1", oracleV237P)),
+			upload: alignRowDoc(alignRowTyped("plan_task", "t1", oracleV237Edited, oracleV237N)),
+			stands: map[string]string{"0": "0"},
+		},
 	}
 }
 

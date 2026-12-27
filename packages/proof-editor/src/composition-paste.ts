@@ -9,8 +9,6 @@ import { takePastedFiles } from "./file-insertion";
 import { afterTheComposition, readThePage } from "./progressive-build";
 import { arriveLater, deferArrival, type PasteData } from "./transfers";
 
-/** A paste event of `view`'s window whose clipboard holds `text/plain` and, where given,
- *  `text/html`. */
 function replayedEvent(view: EditorView, text: string, html: string | null): ClipboardEvent {
   const page = view.dom.ownerDocument.defaultView ?? window;
   const clipboardData = new page.DataTransfer();
@@ -19,12 +17,6 @@ function replayedEvent(view: EditorView, text: string, html: string | null): Cli
   return new page.ClipboardEvent("paste", { clipboardData });
 }
 
-/**
- * Pastes what a put-off paste held through the view's own paste: its text where it holds text and
- * prefers plain text or holds no HTML, with that text alone where it prefers it; its HTML
- * otherwise, with both formats, but where the caret stands in a code block, which a paste reads as
- * text: there `pasteHTML`, which passes no text, would parse the HTML, marks and all.
- */
 function replay(view: EditorView, { html, text, prefers }: PasteData): void {
   if (text !== "" && (prefers || html.length === 0)) {
     view.pasteText(text, replayedEvent(view, text, prefers ? null : html));
@@ -58,12 +50,8 @@ async function pasteAfterTheComposition(view: EditorView): Promise<void> {
   pasteWhatWaits(view);
 }
 
-/** prosemirror-view's own test for Android, where a paste during a composition is the editor's. */
 const ANDROID = typeof navigator !== "undefined" && /Android \d/.test(navigator.userAgent);
 
-/** Takes a paste whose event carries no clipboard data into a hidden element, as
- *  prosemirror-view's `capturePaste` does - a textarea where the paste reads as text, an editable
- *  `div` otherwise - and pastes what the element caught 50 ms later. */
 function capture(view: EditorView, event: ClipboardEvent): boolean {
   const parent = view.dom.parentNode;
   if (parent === null) return false;
@@ -95,6 +83,16 @@ function capture(view: EditorView, event: ClipboardEvent): boolean {
   return true;
 }
 
+/**
+ * Takes two pastes that prosemirror-view leaves to the browser or to a later task, and pastes each
+ * through the view's own paste: one made during a composition, once the composition ends or the
+ * view's input is taken before a teardown (`pasteWhatWaits`), except on Android, where
+ * prosemirror-view pastes during a composition itself; and one whose event carries no clipboard
+ * data, caught in a hidden element as prosemirror-view's `capturePaste` catches it and pasted
+ * 50 ms later. A paste goes in as its text where it holds text and prefers plain text or holds no
+ * HTML, and as its HTML with both formats otherwise, but as its text where the caret stands in a
+ * code block: there `pasteHTML`, which passes no text, would parse the HTML, marks and all.
+ */
 export const compositionPastePlugin = $prose(
   () =>
     new Plugin({

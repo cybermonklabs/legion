@@ -662,7 +662,12 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			advice.SessionWritesSinceHuman = nil
 		}
 	}
-	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor, nil)
+	anchor, artifactName, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	snapshot, err := s.snapshotAnchor(documentCtx, anchor, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -830,6 +835,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	events = append(events, event)
+	comment.Anchor = anchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
 	var intentIDs []string
 	if len(resolvedMentions) > 0 {
 		if err := queueMentionIntents(ledger, comment, resolvedMentions, &intentIDs); err != nil {

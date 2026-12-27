@@ -160,7 +160,7 @@ func (m *readingMoves) linkCandidates(xs, ys []int) ([]readingLinkCandidate, boo
 		if !r.live.idKey[x] {
 			leaf, unchanged := r.live.end[x]-x == 1, m.unchanged*m.scale
 			for _, column := range b.byKey[key] {
-				if y := ys[column]; leaf || m.fitsWithin(x, y) {
+				if y := ys[column]; leaf || m.fitsWithin(x, y, nil) {
 					weight := unchanged
 					if m.held != nil {
 						weight -= m.held(x, y)
@@ -183,15 +183,16 @@ func (m *readingMoves) linkCandidates(xs, ys []int) ([]readingLinkCandidate, boo
 }
 
 func (m *readingMoves) fits(x, y int) bool {
-	if !m.charge(m.r.live.end[x] - x - 1) {
+	if !m.chargeWalk(m.r.live.end[x] - x - 1) {
 		return false
 	}
-	return m.fitsWithin(x, y)
+	return m.fitsWithin(x, y, m.walks)
 }
 
-func (m *readingMoves) fitsWithin(x, y int) bool {
+func (m *readingMoves) fitsWithin(x, y int, walks *readingWalks) bool {
 	r := m.r
 	for offset := 1; offset < r.live.end[x]-x; offset++ {
+		walks.visit()
 		if held, to := r.forced[x+offset], r.forcedBy[y+offset]; held != y+offset && (held >= 0 || to >= 0) {
 			return false
 		}

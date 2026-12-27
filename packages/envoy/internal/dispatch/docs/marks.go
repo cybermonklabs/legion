@@ -417,21 +417,21 @@ func toPlain(record MarkRecord) (map[string]any, error) {
 }
 
 type anchorTarget struct {
-	table      string
-	artifactID string
-	index      string
-	blockIndex string
-	open       string
+	table        string
+	artifactID   string
+	clearedIndex string
+	blockIndex   string
+	open         string
 }
 
 var (
 	asksAnchorTarget = anchorTarget{
 		table: "asks", artifactID: store.CanonicalUUID(`anchor->>'artifact_id'`),
-		index: "asks_anchor_artifact_id", blockIndex: "asks_anchor_block_id_idx", open: "state = 'open'",
+		clearedIndex: "asks_anchor_cleared", blockIndex: "asks_anchor_block_id_idx", open: "state = 'open'",
 	}
 	commentsAnchorTarget = anchorTarget{
 		table: "comments", artifactID: `(anchor->>'artifact_id')::uuid`,
-		index: "comments_anchor_artifact", blockIndex: "comments_anchor_block_id_idx", open: "not resolved",
+		clearedIndex: "comments_anchor_cleared", blockIndex: "comments_anchor_block_id_idx", open: "not resolved",
 	}
 
 	anchorTargets = []anchorTarget{asksAnchorTarget, commentsAnchorTarget}

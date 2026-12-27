@@ -54,6 +54,11 @@ body: |-
   statement updates only its own owner's metadata row.
   The NATS callout expiry test declares and loads its pinned Alpine image and starts its local
   tag through the isolated Docker wrapper, with inherited Ryuk settings excluded.
+  An ask created from a browser mark whose block a peer's edit cleared in the same write stores
+  the clear's record and appends its `ask.anchor_refreshed` after its `ask.opened`.
+  Two migrations build the partial indexes `asks_anchor_cleared` and `comments_anchor_cleared`
+  concurrently, so a settlement's read of the closed rows a clear left with no block id reads
+  only those rows.
 time: 2026-12-18T18:37:40Z
 custom:
     Issue: INFRA-7439

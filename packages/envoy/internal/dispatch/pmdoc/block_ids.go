@@ -170,10 +170,6 @@ func StampMissingBlockIDs(tree *Node, nodes ...*Node) {
 // StampFreshBlockIDs assigns each non-nil node in nodes a freshly minted storable blockId that does
 // not repeat any storable blockId in tree or any id minted earlier in the call.
 func StampFreshBlockIDs(tree *Node, nodes ...*Node) {
-	stampFreshBlockIDs(tree, MintBlockID, nodes...)
-}
-
-func stampFreshBlockIDs(tree *Node, mint func() string, nodes ...*Node) {
 	if len(nodes) == 0 {
 		return
 	}
@@ -182,7 +178,7 @@ func stampFreshBlockIDs(tree *Node, mint func() string, nodes ...*Node) {
 		if node == nil {
 			continue
 		}
-		node.Attrs = node.Attrs.withID(mintUniqueBlockID(seen, mint))
+		node.Attrs = node.Attrs.withID(mintUniqueBlockID(seen, MintBlockID))
 	}
 }
 
@@ -196,10 +192,7 @@ func blockIDSet(tree *Node) map[string]struct{} {
 }
 
 func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
-	return stampBlockIDs(tree, make(map[string]struct{}), mint)
-}
-
-func stampBlockIDs(tree *Node, seen map[string]struct{}, mint func() string) (stamped int) {
+	seen := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
 		if node.Type == "doc" || isInlineNodeType(node.Type) {
 			return true
