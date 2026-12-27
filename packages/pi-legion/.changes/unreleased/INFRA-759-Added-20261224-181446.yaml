@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-    A tool call that can write starts an asynchronous save in a ready virtual workspace. The result warns that changes may still be on the pod until the save is confirmed. Reads and ordinary checkouts do not start a save. Shutdown asks for one final save and reports an unconfirmed result to the daemon.
+    A tool call that can write starts an asynchronous save in a ready virtual workspace. The result warns that the newest changes may still be on the pod and reports the previous save's result, including any omissions, when available. Reads and ordinary checkouts do not start a save. Shutdown asks for one final save and reports an unconfirmed or incomplete workspace save to the daemon.
 time: 2026-12-24T18:14:46Z
 custom:
     Issue: INFRA-759

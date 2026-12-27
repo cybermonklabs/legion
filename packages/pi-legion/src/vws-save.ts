@@ -61,6 +61,10 @@ export interface SaveAnswer {
   permanentRefusal?: boolean;
 }
 
+export function hasWorkspaceOmissions(answer: SaveAnswer): boolean {
+  return answer.notCaptured.length !== 0 || answer.uncovered.length !== 0;
+}
+
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
@@ -277,6 +281,7 @@ export class WorkspaceSaves {
   private unsavedSince?: number;
   private warned = false;
   private received?: SaveAnswer;
+  private reported?: SaveAnswer;
   private running = false;
   private closing = false;
 
@@ -310,11 +315,14 @@ export class WorkspaceSaves {
     if (received?.permanentRefusal) return saveLine(received);
     const since = this.unsavedSince;
     const at = new Date(since).toISOString();
-    if (!this.warned && now - since >= 60_000) {
-      this.warned = true;
-      return `save warning: edits since ${at} may still be only on this pod`;
-    }
-    return `saving. Edits since ${at} may still be only on this pod`;
+    const warn = !this.warned && now - since >= 60_000;
+    if (warn) this.warned = true;
+    const notice = warn
+      ? `save warning: edits since ${at} may still be only on this pod`
+      : `saving. Edits since ${at} may still be only on this pod`;
+    if (received === undefined || received === this.reported) return notice;
+    this.reported = received;
+    return `Previous ${saveLine(received)}\n${notice}`;
   }
 
   async finalSave(sessionId: string): Promise<SaveAnswer | undefined> {
@@ -360,7 +368,7 @@ export class WorkspaceSaves {
           SAVE_WAIT_MS + 500
         );
         this.received = answer;
-        if (answer.state === "recorded") {
+        if (answer.state === "recorded" && !hasWorkspaceOmissions(answer)) {
           this.unsavedSince = this.pending?.since;
           this.warned = false;
         } else if (answer.state === "superseded") {

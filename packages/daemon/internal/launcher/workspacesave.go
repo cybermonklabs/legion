@@ -49,7 +49,7 @@ func workspaceSaveStatus(ctx context.Context, client *vwsclient.Client, workspac
 	case vwsv1.SaveResult_STORED:
 		return shimwire.WorkspaceSaveStored, nil
 	case vwsv1.SaveResult_RECORDED:
-		if len(save.GetNotCaptured()) != 0 {
+		if len(save.GetNotCaptured()) != 0 || len(save.GetUncovered()) != 0 {
 			return shimwire.WorkspaceSaveLocal, nil
 		}
 		return shimwire.WorkspaceSaveRecorded, nil

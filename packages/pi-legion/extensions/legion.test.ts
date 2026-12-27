@@ -955,6 +955,7 @@ describe.skipIf(skip)("a final workspace save", () => {
   const stored = "120452020802";
   const recorded = "120452020803";
   const superseded = "120452020804";
+  const recordedWithOmissions = "1210520e08032208656469742e7478742801"; // edit.txt and optional scratch
 
   async function recordSocket(
     replies: readonly (string | null)[],
@@ -1103,6 +1104,54 @@ describe.skipIf(skip)("a final workspace save", () => {
         : []
     );
   }
+
+  test("the next tool result names omitted paths without marking its own edit durable", async () => {
+    const firstRequest = Promise.withResolvers<void>();
+    const secondRequest = Promise.withResolvers<void>();
+    const { socket } = await recordSocket([enabled, recordedWithOmissions, null], (request) => {
+      if (request.includes(Buffer.from("first-write"))) firstRequest.resolve();
+      if (request.includes(Buffer.from("second-write"))) secondRequest.resolve();
+    });
+    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
+    const started = Date.now();
+    const clock = spyOn(Date, "now").mockReturnValue(started);
+    onTestFinished(() => clock.mockRestore());
+    const write = (toolCallId: string) =>
+      Promise.all(
+        pane.handlersFor("tool_result").map((handler) =>
+          handler({ toolName: "write", toolCallId, content: [], isError: false }, pane.context)
+        )
+      );
+
+    await write("first-write");
+    await firstRequest.promise;
+    clock.mockReturnValue(started + 30_000);
+    const second = await write("second-write");
+    // The next request can only start after the first answer was processed.
+    await secondRequest.promise;
+    clock.mockReturnValue(started + 60_001);
+    const results = await write("third-write");
+    expect([...second, ...results]).toContainEqual({
+      additionalContext: expect.stringMatching(
+        /not captured.*edit\.txt.*scratch directory was not saved/
+      ),
+    });
+    expect(results).toContainEqual({
+      additionalContext: expect.stringMatching(/save warning:.*only on this pod/),
+    });
+  });
+
+  test("reports a recorded shutdown with an omitted workspace path as incomplete", async () => {
+    const { socket } = await recordSocket([enabled, recordedWithOmissions]);
+    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
+    await hook(pane.handlers, "session_shutdown")({}, pane.context);
+    expect(finalReports(pane)).toEqual([
+      expect.objectContaining({
+        claimToken: pane.claimToken,
+        finalSave: { state: "local", detail: expect.stringContaining("edit.txt") },
+      }),
+    ]);
+  });
 
   for (const [state, wire] of [
     ["local", local],

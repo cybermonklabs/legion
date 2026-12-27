@@ -110,8 +110,8 @@ The shim tells the agent the session id it starts Oh My Pi with as `LEGION_SESSI
 Where the launch names no session, the shim of a virtual-mode pod chooses one and starts Oh My Pi with `--session-id <id>`; the image probe holds a virtual deployment's Oh My Pi to that flag (`legion probe-image --virtual-workspace`).
 
 After a tool call that can write, Oh My Pi asks the sidecar to save without waiting for the save to finish.
-The tool result warns while that write may still be only on the pod.
-On shutdown the harness asks for one final save.
+The tool result warns while the latest write may still be only on the pod and reports the previous save's result when it becomes known, including any omitted paths or scratch.
+On shutdown the harness asks for one final save. If the workspace has paths that did not reach the saved snapshot, the harness reports the incomplete save to the daemon even if the snapshot itself was recorded.
 Project release waits within its existing stop deadline if the identified pod reports that the final save is pending.
 A launcher or sidecar that cannot report save status adds no wait.
 

@@ -108,6 +108,7 @@ import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
 import {
   canWrite,
+  hasWorkspaceOmissions,
   RECORD_SOCKET,
   saveLine,
   virtualWorkspace,
@@ -733,11 +734,17 @@ export default function legionExtension(pi: PiApi, recordSocket = RECORD_SOCKET)
     if (!subagentEvent(context) && finalSaveSession !== sessionId) {
       finalSaveSession = sessionId;
       const result = await currentWorkspaceSaves()?.finalSave(saveSessionId(context));
-      if (result !== undefined && result.state !== "recorded") {
-        await reportActivity(context, {
-          turnEnd: true,
-          finalSave: { state: result.state, detail: saveLine(result).slice(0, 2048) },
-        });
+      if (result !== undefined) {
+        const state =
+          result.state === "recorded" && hasWorkspaceOmissions(result) ? "local" : result.state;
+        if (state !== "recorded") {
+          await reportActivity(context, {
+            turnEnd: true,
+            finalSave: { state, detail: saveLine(result).slice(0, 2048) },
+          });
+        } else if (result.scratchNotSaved) {
+          logger.warn("legion: the final workspace save omitted scratch", { session: sessionId });
+        }
       }
       workspaceSaves.clear();
     }

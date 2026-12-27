@@ -31,6 +31,12 @@ func TestLauncherReadsFinalWorkspaceSaveFromTheRecordSocket(t *testing.T) {
 			want:    "local",
 		},
 		{
+			name:    "recorded but deadline omitted a workspace path",
+			enabled: proto.Bool(true),
+			save:    &vwsv1.SaveResult{State: vwsv1.SaveResult_RECORDED, Uncovered: [][]byte{[]byte("edit.txt")}},
+			want:    "local",
+		},
+		{
 			name:    "recorded without optional scratch",
 			enabled: proto.Bool(true),
 			save:    &vwsv1.SaveResult{State: vwsv1.SaveResult_RECORDED, ScratchNotSaved: true},
