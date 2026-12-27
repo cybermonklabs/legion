@@ -113,13 +113,11 @@ func assertCheckRuns(t *testing.T, runs []CheckRunRef, want map[string]uint64) {
 }
 
 func maxCheckRunID(runs []CheckRunRef) uint64 {
-	var max uint64
+	var highest uint64
 	for _, run := range runs {
-		if run.ID > max {
-			max = run.ID
-		}
+		highest = max(highest, run.ID)
 	}
-	return max
+	return highest
 }
 
 func recordSuite(s *Store, owner, repo, number, sha, suiteID, status, conclusion, appID, observedAt string) error {
