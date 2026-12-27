@@ -24,6 +24,7 @@ type Service struct {
 	InterestRetention        bool
 	NotificationsAllowMsgTTL bool
 	SessionMaxAge            time.Duration
+	CopiedBucketRepair       bus.CopiedBucketRepair
 	ListenHost               string
 	Port                     int
 	ListenSocket             *listenfd.Socket
@@ -118,6 +119,10 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 	if err != nil {
 		return Service{}, err
 	}
+	copiedBucketRepair, err := bus.ParseCopiedBucketRepair(getenv(bus.CopiedBucketRepairEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
 	allowedHosts, err := parseAllowedHosts(getenv("ENVOY_ALLOWED_HOSTS"))
 	if err != nil {
 		return Service{}, err
@@ -161,6 +166,7 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 		InterestRetention:        interestRetention,
 		NotificationsAllowMsgTTL: allowMsgTTL,
 		SessionMaxAge:            sessionMaxAge,
+		CopiedBucketRepair:       copiedBucketRepair,
 		ListenHost:               listenHost,
 		Port:                     port,
 		ListenSocket:             listenSocket,

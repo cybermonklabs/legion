@@ -284,7 +284,7 @@ func TestClusteredNatsHubGoMemLimitWithStreamMaxBytesHoldsResidentMemoryAt70Perc
 
 // Each server's file store holds every byte limit the topology table declares, the CI state
 // bucket's 16,231 MiB among them, ENVOY_NOTIFICATIONS' at the larger of streamMaxBytes and its own;
-// a tenth of that sum for the Raft log; and the held raise's headroom: 3 lossy recoveries × (their
+// a tenth of that sum for the Raft log; and the held raise's headroom: 3 raising holds × (their
 // W + P_src_max), each at R7's lower bound of 173,520 heads × (87,207 B + the 4,608-byte source
 // header) while the table holds no context bucket, plus the barriers of the other 144 holds in 72
 // hours on ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES. Each owed term is named, so a row or an input
@@ -303,9 +303,9 @@ func TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit(t *testing.T) {
 		placeholders  = fanout - 64<<20 + mailboxes + control
 		heads         = 8 * 10 * 2_169
 		pSrcMax       = heads*87_207 + heads*4_608
-		lossyW        = pSrcMax
+		largestW      = pSrcMax
 		otherHolds    = 144 * 2 * (84 + 127)
-		headroom      = 3*(lossyW+pSrcMax) + otherHolds
+		headroom      = 3*(largestW+pSrcMax) + otherHolds
 	)
 	var sum int64
 	limits := map[string]int64{}
@@ -328,7 +328,7 @@ func TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit(t *testing.T) {
 			at("KV_envoy_fanout", fanout, "INFRA-7049, INFRA-8633"),
 			at("KV_envoy_session_consumers", 64<<20, "INFRA-7052"),
 			"P_src_max at 15931738800 B, R7's lower bound: the table declares no KV_envoy_context_records row and no context source",
-			"the largest W of a lossy recovery at P_src_max, 15931738800 B (R7)",
+			"the largest W of a raising hold at P_src_max, 15931738800 B (R7)",
 		}
 	}
 	for _, row := range []struct {
@@ -373,7 +373,7 @@ func TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit(t *testing.T) {
 		s, err := gcp.ResolveClusteredNatsHub(args)
 		require.NoError(t, err)
 		for account, limit := range accountStoreLimits(t, s.AuthConf) {
-			require.GreaterOrEqual(t, limit, int64(topology.Replicas*(lossyW+pSrcMax)),
+			require.GreaterOrEqual(t, limit, int64(topology.Replicas*(largestW+pSrcMax)),
 				"account %s's storage limit holds R × (the largest W + P_src_max)", account)
 		}
 	}

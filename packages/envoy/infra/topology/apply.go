@@ -9,7 +9,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -104,20 +103,8 @@ func (a applyRun) printFindings(err error) {
 	}
 	var missing *reconcile.MissingBucket
 	if errors.As(err, &missing) {
-		stderrf(a.stderr, "%s: %v; %s\n", a.program, err, copiedRepair(a.pod.repair, missing.Bucket))
+		stderrf(a.stderr, "%s: %v; %s\n", a.program, err, a.pod.repair)
 		return
 	}
 	stderrf(a.stderr, "%s: %v\n", a.program, err)
-}
-
-func copiedRepair(repair, bucket string) string {
-	switch {
-	case repair == "":
-		return bus.CopiedBucketRepair
-	case bucket == topology.RoleClaimBucket:
-		return "make it again, empty, with the held `envoy-infra buckets recreate envoy_roles`, inside its writer hold"
-	case repair == "create":
-		return "make it with plain `envoy-infra buckets create`, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"
-	}
-	return "restore it from a backup with the held `envoy-infra buckets restore`, inside its writer hold: no plain create makes a copied bucket on this hub"
 }

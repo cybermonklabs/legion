@@ -694,14 +694,14 @@ one copy on each of the three servers and JetStream refuses a store past `max_fi
 the sum of every byte limit `topology.Declared()` declares, with the session consumers' bucket at
 its recorded input (`topology.SessionConsumersInput`), `ENVOY_NOTIFICATIONS`' at the larger of
 `streamMaxBytes` and its own; a tenth of that sum for the Raft log; and the held raise's headroom:
-3 lossy recoveries in 72 hours × (the largest W of one + P_src_max), plus the hold barriers of the
+3 raising holds in 72 hours × (the largest W of one + P_src_max), plus the hold barriers of the
 other 144 holds the table counts in 72 hours, since what a returned raise admitted stays stored
 until it ages out. A term the table still owes counts at the least the spec or the table states:
 a row whose byte limit is a placeholder, none yet or the 64 MiB floor, below what its stated terms
 hold counts at the limit those terms give (`topology.Store.StatedLimit`: their bytes at ten times
 ÷ 0.5, the table's rule, rounded up to a MiB), today `KV_envoy_fanout` at 157,049,421,824 B,
 `ENVOY_CONTROL` at 618,659,840 B and
-`ENVOY_MAILBOXES` at 1,048,576 B; and P_src_max and a lossy recovery's W count at 15,931,738,800 B,
+`ENVOY_MAILBOXES` at 1,048,576 B; and P_src_max and a raising hold's W count at 15,931,738,800 B,
 8 × 21,690 heads × 91,815 B (4,608 B of each the `Nats-Stream-Source` header), while the table
 holds no `KV_envoy_context_records` row. N is then a lower bound, and a hub that holds it has not
 shown that it fits. At today's table N is 2,291.59 GiB.

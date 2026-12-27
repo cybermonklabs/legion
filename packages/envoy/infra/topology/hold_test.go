@@ -182,25 +182,21 @@ func applyExitsByTheHoldAfterARefusal(t *testing.T, h *commandHub) {
 	}
 }
 
-// apply makes no bucket a listener copies: it names each missing one with the repair that
-// ENVOY_COPIED_BUCKET_REPAIR selects, unset naming the runbook's create, create the plain create
-// and restore the held restore, and for envoy_roles under either value the held recreate; it
-// applies every other row and exits 1 under every hold value. Once the buckets are made, it
-// exits 0. Any other value of the variable exits 2. The break it catches is an apply that makes a
-// copied bucket again, empty.
+// apply makes no bucket a listener copies: it names each missing one, envoy_roles as any other, with
+// the repair that ENVOY_COPIED_BUCKET_REPAIR selects; it applies every other row and exits 1 under
+// every hold value. Once the buckets are made, it exits 0. Any other value of the variable exits 2.
+// The breaks it catches are an apply that makes a copied bucket again, empty, a repair that names a
+// command the hub cannot run, and a repair on check's line: the deployment's reader of check's
+// output knows a missing row by that whole line, and reads a longer one as no verdict.
 func applyNamesTheRepairOfAMissingCopiedBucket(t *testing.T, h *commandHub) {
 	interests, roles := "KV_"+topology.InterestBucket, "KV_"+topology.RoleClaimBucket
 	for _, name := range []string{interests, roles, topology.MeasureStream} {
 		h.delete(t, name)
 	}
-	const runbook = "make it with `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"
-	const recreate = "the held `envoy-infra buckets recreate envoy_roles`"
-	for _, repair := range []struct {
-		value, interests, roles string
-	}{
-		{"", runbook, runbook},
-		{"create", "make it with plain `envoy-infra buckets create`", recreate},
-		{"restore", "restore it from a backup with the held `envoy-infra buckets restore`", recreate},
+	for _, repair := range []struct{ value, want string }{
+		{"", "make it with `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"},
+		{"create", "make it with plain `envoy-infra buckets create`, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"},
+		{"restore", "follow Recovery of the hub in the hub's manual, packages/envoy/infra/docs/nats-hub.md#recovery-of-the-hub"},
 	} {
 		for _, hold := range []string{"reserved", "off"} {
 			t.Run("repair "+repair.value+", hold "+hold, func(t *testing.T) {
@@ -212,20 +208,29 @@ func applyNamesTheRepairOfAMissingCopiedBucket(t *testing.T, h *commandHub) {
 				t.Setenv("ENVOY_TOPOLOGY_HOLD", hold)
 				var stdout, stderr bytes.Buffer
 				require.Equal(t, 1, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
-				for bucket, want := range map[string]string{interests: repair.interests, roles: repair.roles} {
+				for _, bucket := range []string{interests, roles} {
 					require.True(t, slices.ContainsFunc(lines(stderr.String()), func(line string) bool {
-						return strings.Contains(line, "stream "+bucket+" is missing") && strings.Contains(line, want)
-					}), "no line names %s missing with %q: %s", bucket, want, stderr.String())
+						return strings.Contains(line, "stream "+bucket+" is missing") && strings.Contains(line, repair.want)
+					}), "no line names %s missing with %q: %s", bucket, repair.want, stderr.String())
 					_, there := h.streamOf(t, bucket)
 					require.False(t, there, "apply made the copied bucket %s", bucket)
+				}
+				if repair.value == "restore" {
+					require.NotContains(t, stderr.String(), "envoy-infra buckets", "the repair names a command that this hub cannot run")
 				}
 				_, there := h.streamOf(t, topology.MeasureStream)
 				require.True(t, there, "apply stopped at a missing copied bucket")
 			})
 		}
 	}
-	t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", "recreate")
+	t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", "restore")
 	var stdout, stderr bytes.Buffer
+	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
+	for _, bucket := range []string{interests, roles} {
+		require.Contains(t, lines(stdout.String()), "stream "+bucket+" is missing")
+	}
+
+	t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", "recreate")
 	require.Equal(t, 2, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr))
 	require.Contains(t, stderr.String(), "ENVOY_COPIED_BUCKET_REPAIR")
 

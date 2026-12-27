@@ -1349,7 +1349,7 @@ func TestTheReservedRowsAreTheMailboxAndNotificationStreams(t *testing.T) {
 }
 
 // ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES each count the barrier messages of the writer holds of
-// 72 hours: two for each of the 147 holds the backup schedule and R7's lossy recoveries can run,
+// 72 hours: two for each of the 147 holds, the backup schedule's and R1's raising holds,
 // each a put of the 22-character hold id, 84 B on ENVOY_NOTIFICATIONS' subject and 127 B on
 // ENVOY_MAILBOXES', whose put carries Nats-TTL 72h. The role service's copies are no input of
 // ENVOY_MAILBOXES. The breaks it catches are a reserved row that leaves the barriers out of its

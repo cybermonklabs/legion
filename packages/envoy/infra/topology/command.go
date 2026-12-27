@@ -85,8 +85,9 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
       ENVOY_TOPOLOGY_ACCOUNTS_BLOCK, none where the render holds no accounts block, or the 64
         lowercase hex digits of the applied block, which the key layout of the ConfigMap
         envoy-deny-proofs in ENVOY_TOPOLOGY_REPORT's namespace must name.
-    ENVOY_COPIED_BUCKET_REPAIR, create or restore, names the repair of a missing copied bucket:
-      plain envoy-infra buckets create, or the held buckets restore. Unset names the runbook's.
+    ENVOY_COPIED_BUCKET_REPAIR names the repair of a missing copied bucket: create, plain
+      envoy-infra buckets create; restore, Recovery of the hub in the hub's manual, for a hub no
+      plain create can repair. Unset names buckets create with --break-glass.
     ENVOY_TOPOLOGY_AUTH_SWITCH (on, off, mixed or empty), ENVOY_TOPOLOGY_STAND_UP (1 or unset)
       and ENVOY_TOPOLOGY_CUT_STATE (set, unset or absent) name the grant the run expects. apply's
       first request is a create of ENVOY_CI_EVENTS the server cannot parse: its JetStream error

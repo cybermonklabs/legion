@@ -142,6 +142,7 @@ type KnownSessionsOption func(*knownSessionsOpts)
 type knownSessionsOpts struct {
 	replicas   int
 	log        *slog.Logger
+	repair     bus.CopiedBucketRepair
 	now        func() time.Time
 	clock      envoyclock.Clock
 	retryFirst time.Duration
@@ -165,6 +166,10 @@ func WithKnownSessionReplicas(n int) KnownSessionsOption {
 
 func WithKnownSessionLogger(log *slog.Logger) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.log = log }
+}
+
+func WithKnownSessionBucketRepair(repair bus.CopiedBucketRepair) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.repair = repair }
 }
 
 func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {

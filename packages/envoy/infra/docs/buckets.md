@@ -213,7 +213,21 @@ No listener creates the key-value buckets it keeps a copy of: `envoy_interests`,
 `envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state`, and nothing configures one to. A
 bucket deleted and created again while a listener runs loses every write the deleted bucket
 acknowledged, and the listener told its caller each of them landed. So the
-operator creates them with `envoy-infra buckets create`. A listener that finds one missing fails
+operator creates them with `envoy-infra buckets create`, on a hub that has a static user to run it.
+
+The listener, `envoy-infra topology apply` and `envoy-listener raise-holder-epochs` each name the
+repair of a missing bucket. None can read whether the hub has such a user, so the deployment sets
+`ENVOY_COPIED_BUCKET_REPAIR` on each:
+
+| Value | The repair they name |
+| --- | --- |
+| `create` | `envoy-infra buckets create` |
+| `restore` | [Recovery of the hub](nats-hub.md#recovery-of-the-hub), for a hub whose only static user is the auth service's |
+| unset | `envoy-infra buckets create`, with [`--break-glass`](#until-the-cutover-create---break-glass) until the auth service's cutover |
+
+Any other value stops the listener's start and ends the other two before they connect.
+
+A listener that finds a bucket missing fails
 closed, except for `envoy_known_sessions`, which it serves without:
 
 - a start waits for each missing required bucket with every route answering 503.
@@ -228,7 +242,8 @@ closed, except for `envoy_known_sessions`, which it serves without:
   wait fail, and a readiness probe takes it out of rotation. A running listener whose bucket goes
   missing answers 200 `"degraded"` naming it under `"missing_buckets"` while every other check
   passes, and 503 when any other check fails. Every check, every 30 seconds, logs the ERROR
-  `listener KV bucket is missing` with the bucket's name, until a read confirms the bucket is back.
+  `listener KV bucket is missing` with the bucket's name and, under `action`, the repair, until a
+  read confirms the bucket is back.
   The AWS listener's `bucket-missing` alarm pages on that line, and the listener's
   `envoy_kv_buckets_missing` gauge counts the buckets missing;
 - `envoy_known_sessions` missing, at the start or later, holds no start and fails no request: no
@@ -237,7 +252,7 @@ closed, except for `envoy_known_sessions`, which it serves without:
   above (the AWS listener's `bucket-missing` alarm also raises on that WARN), and the known-session
   store answers no 30-day record and writes none, so a registration is answered, a publish carries
   no recipient count, and a send to a session with no registry entry answers 404. The store opens
-  the bucket within a check of the operator creating it, with no restart.
+  the bucket within a check of its being there again, with no restart.
 
 ## First deployment, replacement and restore
 
@@ -246,7 +261,8 @@ closed, except for `envoy_known_sessions`, which it serves without:
   envoy-dispatch stopped, before or after they start: a listener that starts first waits for the
   buckets and serves once they exist.
 - **A bucket goes missing while listeners run:** see [the symptoms above](#missing-buckets-and-replica-counts).
-  The listeners do not recreate the bucket on their own.
+  The listeners do not recreate the bucket on their own. Follow the repair that the listener's
+  finding names.
 - **A hub whose storage is replaced** (`gcp:NatsHub` on a new disk, a new `hostname` or `zone`,
   see [Updating a hub](nats-hub.md#updating-a-hub)) comes up with no bucket. Run
   `envoy-infra buckets create` against it as a user with `buckets.Grant` or, without such a user's

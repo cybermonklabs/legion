@@ -34,7 +34,8 @@ ever rises.
 
 It reaches NATS as the listener does, with the listener's own settings (NATS_URLS,
 ENVOY_MACHINE_ID, the listener's NATS credential and, for an edge listener, ENVOY_EDGE_PROJECTS),
-and opens the role bucket alone: it creates no bucket and no stream.
+and opens the role bucket alone: it creates no bucket and no stream. Where the bucket is missing it
+exits 1, naming the repair that ENVOY_COPIED_BUCKET_REPAIR selects.
 `
 
 func runRaiseHolderEpochs(args []string, stdout, stderr io.Writer) int {
@@ -77,6 +78,9 @@ func runRaiseHolderEpochs(args []string, stdout, stderr io.Writer) int {
 	}
 	defer client.Close()
 	registry, err := store.OpenRoleClaims(ctx, client.Conn)
+	if bus.BucketMissing(err) {
+		err = fmt.Errorf("%w; %s", err, cfg.CopiedBucketRepair)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "envoy-listener %s: open the role bucket %s: %v\n", raiseHolderEpochsCommand, bus.RoleClaimBucket, err)
 		return 1
