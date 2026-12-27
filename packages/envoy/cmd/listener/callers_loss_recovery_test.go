@@ -121,8 +121,10 @@ func loseThenReceive(t *testing.T, hold *testnats.ReplyHold, client *bus.Client,
 	receiver := receivingWithoutALease(t, client, consumer, logs)
 	listenerAwaitWithheld(t, "the receive loop's request on "+prefix, held, false, nil)
 	hold.Cut()
-	logtest.AwaitLogged(t, logs, "the receive loop to log the lost request and try again",
-		"durable consumer read failed; retrying", bus.ErrRequestLostWithConnection.Error())
+	testwait.Until(t, "the receive loop to report the lost request and try again", func() (string, bool) {
+		reason := receiver.report().FailingReason
+		return reason, strings.Contains(reason, bus.ErrRequestLostWithConnection.Error())
+	})
 	if client.Connection().IsConnected() {
 		t.Fatal("the client read connected again while the hold still refused every reconnect, so the row cannot tell a loss answered at the drop from one answered after it")
 	}

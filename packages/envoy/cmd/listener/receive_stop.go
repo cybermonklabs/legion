@@ -53,7 +53,7 @@ func (r *durableReceiver) endLost(ctx context.Context, t *receiveTerm) {
 	t.close()
 	if ctx.Err() == nil {
 		dropped := len(t.takeQueued())
-		r.logger.Info("listener lease lost; stopped receiving the durable", slog.String("consumer", r.consumer), slog.Int("dropped", dropped))
+		r.logger.Info("listener receive term ended; stopped receiving the durable", slog.String("consumer", r.consumer), slog.Int("dropped", dropped))
 		select {
 		case <-t.handled:
 			return

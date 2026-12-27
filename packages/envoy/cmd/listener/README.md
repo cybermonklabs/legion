@@ -505,7 +505,8 @@ During a roll two builds run for one machine id, and each must deliver what the 
 - **The durable takes every stored message.**
   Its filter is `>` (`consumerFilterAll`), not a build's own list of stream subjects, so a build whose stream carries a subject the other does not know still has it delivered.
   It is `>` and not empty because nats-server 2.10 accepts an update that clears a push durable's filter and then delivers nothing published after it.
-  A holder corrects a push-bound durable's policy only when the record carries `stale_binding`; otherwise it waits for the binding to end first.
+  Before receiving, a holder corrects a push-bound durable's policy only when the record carries `stale_binding`; otherwise it waits for the binding to end first.
+  An active holder also corrects a failed start's policy when its receive connection has not reconnected.
 
 - **A session's consumer takes what its filter captures.**
   A relay's restart writes the filter from the session's followed topics: each one a consumer can filter on, whatever either build's stream subjects capture (`sessionConsumerFilter`, `bus.CanFilterOn`), in every form a reader takes it in (`bus.SessionConsumerFilters`).
@@ -523,8 +524,29 @@ During a roll two builds run for one machine id, and each must deliver what the 
 A listener build without the delivery lease, whose `/healthz` carries no `role`, binds the durable with `nats.Bind`.
 Run one beside this build only during a roll from the old build to this one:
 this build's lease holder waits out a push binding unless the record carries `stale_binding`, including when a take's reply was lost or a waiting pod was killed.
-It subscribes within a second of that binding's end.
-Past 135 s it logs `lease holder cannot deliver from the durable` at ERROR, and again every 5 min, which the AWS `subscribe-exhausted` alarm matches; it never exits for it.
+Once the binding ends, it subscribes at the next poll, within a second, unless the old build left messages outstanding.
+Then it first allows up to one ack wait of this build (6 s) for the old build to acknowledge its messages.
+Past 135 s over that whole loop it logs `lease holder cannot deliver from the durable` at ERROR, and again every 5 min, which the AWS `subscribe-exhausted` alarm matches; it never exits for it.
+
+A build without the lease writes its own policy before each bind.
+A holder that finds an unbound durable under another policy subscribes on a new deliver subject, proves that subscription, then moves the durable to it while correcting the policy.
+It receives only once the durable names that subject, from the update's answer or a later read.
+An old build whose link returns then receives nothing on its old subject.
+Two pods of this build keep the durable's subject.
+A wildcard subscriber can make NATS refuse the move even while the durable reads unbound.
+After dropping its new subscription and reading again after 250 ms, the holder then receives on the durable's existing subject and logs a WARN.
+
+After a replaced connection or reconnect in place, the holder checks the durable before correcting its policy.
+Another policy or another deliver subject ends its subscription, and it waits again under the same lease term.
+A durable bound on this pod's subject under this build's policy can be its own dead connection, so the pod subscribes beside it at once.
+Without a reconnect, another policy is a failed bind attempt of an old build: the holder corrects it at its next self-health check, up to 30 s later, without ending its subscription.
+Until then the durable has the old build's 60 s ack wait.
+An unanswered policy correction ends the subscription too, since its outcome is unknown.
+
+The old build can also resume its session relays when its link returns; it has no delivery term to stop them.
+During that overlap a session message can arrive once more with the same id, within 30 s of the returning link.
+The session drops the repeat by its id.
+The two-build check still requires every durable message once, every session message present and no session message after a later one.
 
 An unreleased record stays in the bucket for 20 minutes.
 Its `subscribed` and `stale_binding` fields, rather than its expiration, identify a binding that a leased holder may have left.
@@ -645,6 +667,7 @@ Each fact has its own proof and ownership.
 | A store follows a replacement before hook registration | The hook checks the current connection after registration and repairs a missed replacement. | `TestAStoreWhoseConnectionIsReplacedBeforeItsHookMovesToTheNewOne` |
 | A lost or unanswered lease call grants no extra validity | The term's timer expires independently of bucket I/O; each call has a deadline and unknown writes are reconciled. | `TestEveryLeaseAnswerKeepsTheTermRules`, `TestATermHandlesOnlyItsOwnMessages`, `TestTwoPodsFailingRenewalsEndTheOldPodsRelaysBeforeTheTakeover` |
 | Durable lag and policy describe this receiver | Only the accepted holder reads active lag and corrects the policy; a standby never writes it. | `TestHealthzConsumerLag`, `TestHealthzReportsARecreatedDurableUnhealthy` |
+| An old build cannot resume on a durable this build moved | An unbound durable under another policy moves only after the new subscription is proved; reconnects are judged before any policy correction. | `TestTwoBuildsTheOldBuildsLinkDropDoublesNoMessage`, `TestAReconnectInPlaceIsJudgedByTheDurablesPolicy`, `TestACorrectionWhoseAnswerIsLostEndsTheTermsSubscription` |
 | NATS, caches, missing buckets and the role lane remain visible | Every pod runs its process-local health monitor and repairs its copies, apart from delivery-term ownership. | `TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound`, `TestAMissingBucketDoesNotHideAnotherFailureFromHealthz`, `TestHealthzAnswersUnhealthyWithoutTheRoleLane` |
 | A durable with immutable refused settings stops the listener | The durable's existing setting refusal remains fatal. | `TestARefusedDurableStopsTheListenerAtOnce`, `TestADurableRefusedInTheMiddleOfATermStopsTheListener` |
 | Failure to deliver or use the lease cannot stay silent | Affected pods time failures, report their reason and duration, and emit the bounded ERROR alarm. | `TestALeaseNoPodCanUseIsReportedAndAlarmed`, `TestAPreLeaseBindingIsWaitedOutAndAlarmedOn` |

@@ -287,6 +287,21 @@ func (l *lease) Subscribed(term uint64) {
 	}
 }
 
+// Unsubscribed records that term's holder is ending its subscription because another build can hold
+// the durable, and has the lease loop write it at once. The next holder waits a binding it finds out,
+// and settles.
+func (l *lease) Unsubscribed(term uint64) {
+	l.mu.Lock()
+	claim := l.claimOfLocked(term)
+	if claim != nil {
+		claim.record.Subscribed, claim.record.StaleBinding, claim.record.Unsettled = false, false, true
+	}
+	l.mu.Unlock()
+	if claim != nil {
+		l.wake()
+	}
+}
+
 // SetStaleBinding records stale_binding for term: whether an earlier holder's subscription can still
 // be on the durable. A term that no longer holds changes nothing.
 func (l *lease) SetStaleBinding(term uint64, stale bool) {

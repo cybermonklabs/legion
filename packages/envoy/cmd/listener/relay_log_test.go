@@ -694,7 +694,8 @@ func TestEachSuccessfulBindWritesOneRecordOfItsJudgment(t *testing.T) {
 		if len(binds) != 1 {
 			t.Fatalf("bind records %v, want one", binds)
 		}
-		requireBindRecord(t, log, binds[0], bindBranchNone, unbound.Config.DeliverSubject, unbound, start, from, to, bindReadConsumerInfo)
+		bound := awaitDurableInfo(t, client, consumer, true)
+		requireBindRecord(t, log, binds[0], bindBranchNone, bound.Config.DeliverSubject, unbound, start, from, to, bindReadConsumerInfo)
 		requireBindForwarding(t, client, received, "after binding the unbound durable")
 	})
 
@@ -792,7 +793,8 @@ func TestEachSuccessfulBindWritesOneRecordOfItsJudgment(t *testing.T) {
 			if len(binds) != 1 {
 				t.Fatalf("bind records %v, want one", binds)
 			}
-			requireBindRecord(t, log, binds[0], bindBranchHolder, held.Config.DeliverSubject, held, start, from, to, bindReadConsumerInfo)
+			bound := awaitDurableInfo(t, replacement, consumer, true)
+			requireBindRecord(t, log, binds[0], bindBranchHolder, bound.Config.DeliverSubject, held, start, from, to, bindReadConsumerInfo)
 			if evidence := holder.evidence(); evidence == nil || evidence.branch() != bindBranchHolder || !evidence.countsMove(time.Time{}, 0) {
 				t.Fatalf("the published evidence %+v judges otherwise than its record", evidence)
 			}

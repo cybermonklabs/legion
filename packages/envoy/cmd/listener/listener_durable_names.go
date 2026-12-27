@@ -246,9 +246,6 @@ func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string,
 		}
 		acquisition.read(read, info.TimeStamp, own)
 	}
-	if _, err := correctFreshCurrent(ctx, client, durable, info.Config); err != nil {
-		return "", err
-	}
 	return current, nil
 }
 

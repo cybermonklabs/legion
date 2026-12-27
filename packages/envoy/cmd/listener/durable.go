@@ -106,6 +106,7 @@ type durableReach int
 
 const (
 	durableRead durableReach = iota
+	durableMovable
 	durableReceivable
 )
 
@@ -119,13 +120,14 @@ func attemptListenerDurable(ctx context.Context, client *bus.Client, consumer st
 		if err != nil {
 			return nil, "create", err
 		}
-	} else if reach == durableReceivable {
+	}
+	if reach == durableReceivable || reach == durableMovable && info.PushBound {
 		info, err = correctListenerDurable(ctx, client, consumer, info)
 		if err != nil {
 			return nil, "correct the policy of", err
 		}
 	}
-	if reach == durableReceivable {
+	if reach != durableRead {
 		if err := client.MarkerUnread(); err != nil {
 			return nil, "subscribe to", err
 		}

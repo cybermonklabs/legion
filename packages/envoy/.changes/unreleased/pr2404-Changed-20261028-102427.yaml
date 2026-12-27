@@ -17,6 +17,9 @@ body: |-
     clears its subscription evidence with a second fenced write after the drain. The successor
     settles outstanding messages before handling them in stream order. The durable keeps its
     name and cursor; a standby never rewrites its policy.
+    After an old build's binding ends, the holder moves an unbound durable under that build's
+    policy to a proved new subscription, so a returning old connection cannot receive beside it.
+    Reconnects are judged before policy correction; two pods of this build keep the same subject.
 
     First readiness proves both registry copies, fresh naming admission and a current
     lease observation when a lease applies. Until both copies have completed one usable

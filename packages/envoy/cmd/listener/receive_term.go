@@ -20,6 +20,11 @@ type receiveTerm struct {
 	rebinding     *bindAcquisition
 	stopObserving func()
 
+	judgedOn         *nats.Conn
+	judgedReconnects uint64
+	leave            chan struct{}
+	leaveOnce        sync.Once
+
 	queue       chan *nats.Msg
 	handling    context.Context
 	cancel      context.CancelCauseFunc
