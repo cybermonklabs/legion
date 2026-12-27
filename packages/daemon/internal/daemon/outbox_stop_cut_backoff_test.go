@@ -29,7 +29,7 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 	rt.InPod = true
 	token := mustClaimToken(t, issue.Key, claim.RoleTester)
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleTester, State: supervise.StateQueued}, ""); err != nil {
+		Role: claim.RoleTester, State: supervise.StateQueued}); err != nil {
 		t.Fatalf("create the queued tester: %v", err)
 	}
 	failed := make(chan struct{})

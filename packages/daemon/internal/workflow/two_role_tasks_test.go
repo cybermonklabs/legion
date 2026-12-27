@@ -31,6 +31,9 @@ func seedRolesAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 		planTask{id: "c", steps: []string{"reviewer:c"}, agents: []claim.Agent{"reviewer"}, needs: []string{"b"}, state: record.TaskWaiting},
 		planTask{id: "d", steps: []string{"tester:d"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "c"}, state: record.TaskWaiting},
 		planTask{id: "e", steps: []string{"implementer:e"}, agents: []claim.Agent{"implementer"}, needs: []string{"d"}, state: record.TaskWaiting})
+	for task, agent := range map[string]claim.Agent{"b": "tester", "c": "reviewer", "d": "tester"} {
+		ranBefore(t, pool, root.Key, root.Generation, task, agent)
+	}
 }
 
 func stoppedC(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {

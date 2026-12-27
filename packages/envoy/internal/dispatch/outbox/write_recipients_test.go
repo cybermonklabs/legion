@@ -8,7 +8,7 @@ import (
 )
 
 func TestWriteRecipientSelectionDoesNotSettleOrKeepMentions(t *testing.T) {
-	for _, state := range []mentionState{mentionAbandoned, mentionResending, mentionSending, mentionSent, mentionFailed} {
+	for _, state := range []mentionState{mentionAbandoned, mentionResending, mentionSending, mentionSent, mentionLaterRelease, mentionFailed} {
 		t.Run(writeRecipientStateName(state), func(t *testing.T) {
 			mentions := newMentionDeliveries()
 			mentions.sessions.states["recipient"] = state
@@ -59,6 +59,8 @@ func writeRecipientStateName(state mentionState) string {
 		return "pending"
 	case mentionSent:
 		return "sent"
+	case mentionLaterRelease:
+		return "later release"
 	default:
 		return "failed"
 	}

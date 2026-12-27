@@ -52,22 +52,24 @@ const (
 )
 
 // ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. It proves that token
-// for the records a daemon writes of an issue, its step records, its plans, its role holders and
-// the step_session of its own project's handoffs (api's
+// for the records a daemon writes of an issue, its step records, its plans, its attestation
+// records, its role holders and the step_session of its own project's handoffs (api's
 // isIssueDaemon): a broker token that proves a daemon's session writes them only while it holds
 // this scope. The secrets broker grants it to the daemon's token alone, and Dispatch reads it from
 // the broker's answer (brokerTokenActor).
 //
 // It is not in Scopes, and it must stay out. The browser's credential and the words a personal
 // token's scopes may hold both read Scopes, and neither may hold this scope: it is the daemon's
-// broker token's alone. A person-scoped broker token holds ScopePerson alone
-// (brokerPersonScopes), except a confirmed box sign-in and the approve-only token, which hold
-// ScopePerson and ScopeApprove (brokerSignInApproveScopes and brokerApproveOnlyScopes). A Dispatch
-// sign-in's token holds the ones of ScopePerson, ScopeP0, ScopeSettings and ScopeIssueCreate
-// its person approved, never this scope either. DISPATCH_SCOPES in @legion/contracts and the
-// check on agent_tokens.scopes do not name it either, so no personal token can hold it. The word
-// is the broker's own (oauthwire), so the scope the broker grants and the one Dispatch reads are
-// one string.
+// broker token's alone. A broker token that names a person under the project scope person holds
+// ScopePerson alone (brokerPersonScopes), except a confirmed box sign-in and the approve-only
+// token, which hold ScopePerson and ScopeApprove (brokerSignInApproveScopes and
+// brokerApproveOnlyScopes), and a Dispatch sign-in's token, which holds the ones of ScopePerson,
+// ScopeP0, ScopeSettings and ScopeIssueCreate its person approved. The token of a machine nobody
+// has signed in on names a service and no person under that project scope and holds no scope.
+// None of them holds this scope. DISPATCH_SCOPES in @legion/contracts and the check on
+// agent_tokens.scopes do not name it either, so no personal token can hold it. The word is the
+// broker's own (oauthwire), so the scope the broker grants and the one Dispatch reads are one
+// string.
 const ScopeLegionStatus = oauthwire.ScopeLegionStatus
 
 // Scopes is every OAuth scope a person's own credential can hold (ScopeLegionStatus is not one),
@@ -148,6 +150,7 @@ type Credential struct {
 	Projects             []string
 	ResultsOnly          bool
 	CI                   *oauthwire.Run
+	DeploysOnly          bool
 	ServiceAccount       bool
 	ServiceAccountIssuer string
 }
@@ -1993,11 +1996,12 @@ type CheckStateChangedEventPayload struct {
 	Roles           []string `json:"roles"`
 	Results         []string `json:"results"`
 	CICase          string   `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started,ambiguous"`
+	FailedCIRunIDs  []int64  `json:"failed_ci_run_ids,omitempty"`
 	Serial          int64    `json:"serial"`
 	Quiet           bool     `json:"quiet,omitempty"`
 }
 
-// MarshalJSON writes each list a writer left nil as [], never null: every reader of the event
+// MarshalJSON writes each required list a writer left nil as [], never null: every reader of the event
 // reads its lists as arrays, and @legion/contracts' schema refuses null for any of them.
 func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
 	type encoded CheckStateChangedEventPayload
@@ -2281,6 +2285,7 @@ type Ask struct {
 	AskedOfAt         *time.Time         `json:"asked_of_at"`
 	WaitingOn         string             `json:"waiting_on,omitempty"`
 	WaitingOnPerson   string             `json:"waiting_on_person,omitempty"`
+	Scope             TextScope          `json:"-"`
 	Rewrite           *TextRewrite       `json:"rewrite,omitempty"`
 }
 
@@ -3242,6 +3247,109 @@ func OwedMentionAttemptSQL(row string) string {
 	return `(` + mentionAttemptPastClaimLapseSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
 }
 
+// OwnerlessCommentSQL is true of the comments row named alias when it has no issue and no
+// document: a post a later release writes to one session, which this build answers no route of,
+// resolves no node of and sends nothing of. Each Dispatch statement that tells such a comment
+// apart spells it here, so none of them can come to a different answer.
+func OwnerlessCommentSQL(alias string) string {
+	return `(` + alias + `.issue_key is null and ` + alias + `.artifact_id is null)`
+}
+
+// LaterReleasePostSQL is true of the comment id names when the later release wrote it: a comment
+// with no issue and no document, which is a direct post, or a post that is a comment and a message
+// of one id with no comment.created of its own, which is a message that release carried into
+// comments. A post that release writes in a thread it moved onto an issue or a document has its
+// comment.created, so this build relays its comment intent as one of its own.
+//
+// Its arm of a carried post is true of any id that a messages row holds and that no
+// comment.created names, and every message of this build has no comment.created, so a caller
+// applies it to a comment only: the expiry pass never tells apart a kept-expiry notice that names a
+// message (internal/dispatch/outbox, settleKeptDelivery), and the prune deletes a
+// kept_delivery_expiries row of post kind message at the bound whatever its post
+// (internal/dispatch/outbox, pruneKeptDeliveryExpiries).
+//
+// The prune keeps a kept_delivery_expiries row of post kind comment whose post this is true of
+// past the row's retention: the expiry pass records there, with no owner lock and no settle, the
+// end of that post's kept copy, which the later release reads to settle the attempts the copy
+// carried (internal/dispatch/outbox, settleKeptDelivery and pruneKeptDeliveryExpiries), so a
+// rollback that leaves no process of that release for longer loses no record.
+func LaterReleasePostSQL(id string) string {
+	return `(coalesce((select ` + OwnerlessCommentSQL("later_post") + `
+			from comments later_post where later_post.id = ` + id + `), false)
+		or (coalesce((select true from messages later_message where later_message.id = ` + id + `), false)
+			and coalesce((select false from events later_event
+				where later_event.type = 'comment.created' and later_event.payload ->> 'id' = (` + id + `)::text
+				limit 1), true)))`
+}
+
+const (
+	commentIntentKindsSQL = `('comment')`
+	messageIntentKindsSQL = `('message', 'broadcast')`
+)
+
+func intentNamesSQL(kinds, post, target, attempt string) string {
+	return `coalesce((select true from delivery_intents later_intent
+		where later_intent.post_kind in ` + kinds + ` and later_intent.post_id = ` + post + `
+		  and later_intent.target = ` + target + ` and later_intent.attempt = ` + attempt + ` limit 1), false)`
+}
+
+// LaterReleaseIntentSQL is true of the delivery_intents row named row when it is a comment intent
+// of a post the later release wrote (LaterReleasePostSQL), or an intent whose attempt an intent of
+// the post's other side names (intentNamesSQL): an intent names an attempt only where post, target
+// and attempt number all match, a message attempt's target being its message's. That is a message or
+// broadcast intent whose attempt a comment intent names, which a Retry of this build in the
+// attempt's own mode commits over a pending attempt of that release, and a comment intent whose
+// attempt a message or broadcast intent names, which that release's Retry commits over its mirror
+// of an attempt of this build. Such an attempt is that release's to send, so this build relays
+// neither intent of the pair.
+//
+// An intent this is true of still makes its event one with intents, and its target still decides
+// the event's copies: the publisher adds no relay destination for it (internal/dispatch/outbox,
+// selectEventDestinations), and leaves a copy bound for its attempt's addressee to that release
+// (LaterReleaseSendsAloneSQL). No copy waits on that attempt or is kept as a fallback copy, and
+// an owed delivery supplies no historical delivered key.
+func LaterReleaseIntentSQL(row string) string {
+	return `((` + row + `.post_kind in ` + commentIntentKindsSQL + ` and (` + LaterReleasePostSQL(row+`.post_id`) + `
+			or ` + intentNamesSQL(messageIntentKindsSQL, row+`.post_id`, row+`.target`, row+`.attempt`) + `))
+		or (` + row + `.post_kind in ` + messageIntentKindsSQL + ` and ` + intentNamesSQL(commentIntentKindsSQL, row+`.post_id`, row+`.target`, row+`.attempt`) + `))`
+}
+
+// LaterReleaseCommentAttemptSQL is true of the comment_deliveries row named row when its comment
+// is a post the later release wrote (LaterReleasePostSQL), or when a message or broadcast intent
+// names its attempt (intentNamesSQL): that release mirrors an attempt of a message of this build
+// to the comment side, and this build's message relay sends it under that intent.
+func LaterReleaseCommentAttemptSQL(row string) string {
+	return `(` + LaterReleasePostSQL(row+`.comment_id`) + `
+		or ` + intentNamesSQL(messageIntentKindsSQL, row+`.comment_id`, row+`.target`, row+`.attempt`) + `)`
+}
+
+// LaterReleaseMessageAttemptSQL is true of the message_deliveries row named row when a comment
+// intent names its attempt (intentNamesSQL), whether or not its claim has lapsed. A message with no
+// target names no comment intent's attempt.
+func LaterReleaseMessageAttemptSQL(row string) string {
+	return intentNamesSQL(commentIntentKindsSQL, row+`.message_id`,
+		`(select later_message.target from messages later_message where later_message.id = `+row+`.message_id)`, row+`.attempt`)
+}
+
+// LaterReleaseSendsAloneSQL is true of the pending comment_deliveries row named row that only the
+// later release will send: an attempt of a post that release wrote (LaterReleasePostSQL), except
+// a mirror of a message attempt this build owns, or an attempt that both kinds of intent name.
+// A message attempt with no comment intent stays this build's before and after adoption. For an
+// attempt that release 1 alone owes, this build sends no copy to its addressee and waits on none;
+// it records no historical delivery or dedupe key for that pending attempt.
+// An unpinned role attempt decides only its resolved holder's copy, or its own unclaimed role's
+// keep. Actual sent and failed attempts keep their rules.
+func LaterReleaseSendsAloneSQL(row string) string {
+	return `(` + row + `.state = 'pending' and ((` + LaterReleasePostSQL(row+`.comment_id`) + `
+		and not (not ` + intentNamesSQL(commentIntentKindsSQL, row+`.comment_id`, row+`.target`, row+`.attempt`) + `
+			and exists (select 1 from messages base_message
+				join message_deliveries base_attempt on base_attempt.message_id = base_message.id
+				where base_message.id = ` + row + `.comment_id and base_message.target = ` + row + `.target
+				  and base_attempt.attempt = ` + row + `.attempt)))
+		or (` + intentNamesSQL(messageIntentKindsSQL, row+`.comment_id`, row+`.target`, row+`.attempt`) + `
+			and ` + intentNamesSQL(commentIntentKindsSQL, row+`.comment_id`, row+`.target`, row+`.attempt`) + `)))`
+}
+
 // MentionResumedSQL is true of a pending mention attempt the outbox waits for no longer: it was
 // created more than DeliveryClaimLapse ago - the lease an attempt is left to the process that
 // opened it for - and is not abandoned (MentionAbandonedSQL). That is one of three sends the
@@ -3393,10 +3501,10 @@ const MentionCopyHolderSQL = `select k.id, k.publish_error
 // for each role topic one of them owes, that topic and the earliest such event, with its id and
 // publish_error, the comment's comment.created event's id being $1. Its rows are the earlier
 // events MentionCopyHolderSQL cannot judge: each holds a copy bound for the role's holder, and
-// only the caller can read who that is now (copyrule.Holder's holds, which the API's send and the
-// outbox's fallback pass each give it). It reads the same owner's unpublished events as
-// MentionCopyHolderSQL, through events_outbox_owner, and answers no row - the usual case - when
-// none of them owes a role route.
+// only the caller can read who that is now (copyrule.Holder's holds, which the relay's lane of
+// delivery intents and the outbox's fallback pass each give it). It reads the same owner's
+// unpublished events as MentionCopyHolderSQL, through events_outbox_owner, and answers no row -
+// the usual case - when none of them owes a role route.
 const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k.id, k.publish_error
 		from events c
 		join events k on coalesce(k.issue_key, k.artifact_id::text, k.project_key) = coalesce(c.issue_key, c.artifact_id::text, c.project_key)
@@ -3492,6 +3600,75 @@ type CommentDeliveryEventPayload struct {
 	ReplyID   *string `json:"reply_id"`
 }
 
+// TextScope is the document one read named for the `#id`s of one comment's, ask's or message's
+// text, for the reader of that read: the scope refs.ScopeColumn answered beside the text's row,
+// by refs.ScopeOf's rules and that reader's visibility. It is metadata of one answer to one
+// reader, so no stored row, event payload or frame of the bus carries it (`json:"-"` wherever it
+// stands); a read shape writes it as its question_document member (NamedDocument).
+//
+// Written as a member it takes the three states a client reads: absent where no read named it
+// (IsZero, read by `omitzero`), JSON null where the read named none, and the document's id as a
+// string otherwise. It is a comparable value, so a read shape that embeds it compares as it did.
+type TextScope struct {
+	Named    bool
+	Document string
+}
+
+// ScopeNamed is the scope a read answered for one text: document, the value of a scope column,
+// nil where the column answered none.
+func ScopeNamed(document *string) TextScope {
+	if document == nil {
+		return TextScope{Named: true}
+	}
+	return TextScope{Named: true, Document: *document}
+}
+
+// IsZero reports that no read named the scope, which `omitzero` leaves out of the object.
+func (s TextScope) IsZero() bool {
+	return !s.Named
+}
+
+// MarshalJSON writes a named scope: the document's id, or null where the read named none.
+func (s TextScope) MarshalJSON() ([]byte, error) {
+	if s.Document == "" {
+		return []byte("null"), nil
+	}
+	return json.Marshal(s.Document)
+}
+
+// UnmarshalJSON reads a member a read wrote as named: null is none, a string the document's id.
+// An absent member is never read, so it stays the zero value, not named.
+func (s *TextScope) UnmarshalJSON(data []byte) error {
+	var document *string
+	if err := json.Unmarshal(data, &document); err != nil {
+		return err
+	}
+	*s = ScopeNamed(document)
+	return nil
+}
+
+// JSONSchemaBytes is the schema of the member (the OpenAPI reflector's RawExposer): the
+// document's id or null. Absence is the member's json tag's to say.
+func (TextScope) JSONSchemaBytes() ([]byte, error) {
+	return []byte(`{"type":["string","null"]}`), nil
+}
+
+// NamedDocument is the question_document member of a read shape that carries the text of a
+// comment, an ask or a message: the id of the document a `#id` in that text resolves against for
+// the reader of the read (TextScope), JSON null where it resolves against none for that reader.
+// It is absent where no read named it - a write's answer, and an answer of a build before this
+// member - so its three states are the three a client reads: a document, none, or not named. A
+// read shape embeds it last, so the members before it keep their order.
+type NamedDocument struct {
+	QuestionDocument TextScope `json:"question_document,omitzero"`
+}
+
+// NamedDocumentOf is scope as a read shape writes it: absent where no read named it, null where
+// the read named none, and the document's id otherwise.
+func NamedDocumentOf(scope TextScope) NamedDocument {
+	return NamedDocument{QuestionDocument: scope}
+}
+
 type Comment struct {
 	ID         string  `json:"id"`
 	IssueKey   *string `json:"issue_key"`
@@ -3516,6 +3693,7 @@ type Comment struct {
 	Deliveries     []CommentDelivery `json:"deliveries"`
 	ReplyBlock     *ReplyBlock       `json:"reply_block"`
 	RepliesToBlock *string           `json:"-"`
+	Scope          TextScope         `json:"-"`
 }
 
 // ReplyBlock is the block a reply answers: its node id ('<item kind>/<item id>#<block id>') and
@@ -3556,6 +3734,7 @@ type ReplyBlock struct {
 	DeletedBy  *Actor     `json:"deleted_by,omitempty"`
 	Quote      *string    `json:"quote,omitempty"`
 	Occurrence *int       `json:"occurrence,omitempty"`
+	Scope      TextScope  `json:"-"`
 }
 
 // Where meaning search stands on one block (displaymodel.ItemBlock.Embedding,
@@ -3721,6 +3900,7 @@ type Message struct {
 	Deliveries     []MessageDelivery `json:"deliveries"`
 	ReplyBlock     *ReplyBlock       `json:"reply_block"`
 	RepliesToBlock *string           `json:"-"`
+	Scope          TextScope         `json:"-"`
 }
 
 // MessageDelivery records one attempt to reach a live agent with a targeted message.
@@ -4377,28 +4557,29 @@ type ArtifactReferences struct {
 // own (api's graphNodeRead), never here: this row is the one the whole deployment shares, and an
 // event payload carries it.
 type GraphNode struct {
-	Kind           string       `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"`
-	ID             string       `json:"id"`
-	BlockID        string       `json:"block_id,omitempty"`
-	IssueKey       *string      `json:"issue_key,omitempty"`
-	Project        string       `json:"project,omitempty"`
-	Ref            string       `json:"ref,omitempty"`
-	Document       string       `json:"document,omitempty"`
-	ChangedVersion int          `json:"changed_version,omitempty"`
-	MadeBy         []Actor      `json:"made_by"`
-	MadeAt         *time.Time   `json:"made_at"`
-	ChangedBy      []Actor      `json:"changed_by"`
-	ChangedAt      *time.Time   `json:"changed_at"`
-	EditedAt       *time.Time   `json:"edited_at,omitempty"`
-	DeletedAt      *time.Time   `json:"deleted_at,omitempty"`
-	DeletedBy      *Actor       `json:"deleted_by,omitempty"`
-	Parent         *NodeParent  `json:"parent"`
-	ParentVersion  *int         `json:"parent_version"`
-	State          string       `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility     string       `json:"visibility,omitempty" enum:"project,author"`
-	Text           string       `json:"text,omitempty"`
-	Pin            *BlockPin    `json:"pin,omitempty"`
-	Frames         []GraphFrame `json:"frames,omitempty"`
+	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"`
+	ID             string      `json:"id"`
+	BlockID        string      `json:"block_id,omitempty"`
+	IssueKey       *string     `json:"issue_key,omitempty"`
+	Project        string      `json:"project,omitempty"`
+	Ref            string      `json:"ref,omitempty"`
+	Document       string      `json:"document,omitempty"`
+	ChangedVersion int         `json:"changed_version,omitempty"`
+	MadeBy         []Actor     `json:"made_by"`
+	MadeAt         *time.Time  `json:"made_at"`
+	ChangedBy      []Actor     `json:"changed_by"`
+	ChangedAt      *time.Time  `json:"changed_at"`
+	EditedAt       *time.Time  `json:"edited_at,omitempty"`
+	DeletedAt      *time.Time  `json:"deleted_at,omitempty"`
+	DeletedBy      *Actor      `json:"deleted_by,omitempty"`
+	Parent         *NodeParent `json:"parent"`
+	ParentVersion  *int        `json:"parent_version"`
+	State          string      `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility     string      `json:"visibility,omitempty" enum:"project,author"`
+	Text           string      `json:"text,omitempty"`
+	Pin            *BlockPin   `json:"pin,omitempty"`
+	NamedDocument
+	Frames []GraphFrame `json:"frames,omitempty"`
 }
 
 // GraphFrame is one frame of a run's stream as the run's interaction node holds it, one `frame`
@@ -4413,10 +4594,17 @@ type GraphFrame struct {
 // NodeParent names the node a graph node belongs to: its kind and its node id (an artifact's
 // uuid, an issue's key, a component's `<project>/<id>`), and Ref, its dispatch:// address,
 // absent for a parent that has none (a session, a direct message, a document no project owns).
+// NamedDocument is the document a `#id` in the parent's own text resolves against for the read's
+// reader (refs.ScopeOf of the parent): the parent's id where it is a document, the scope of a
+// comment, an ask or a message parent, which the loader reads beside the node, for a block parent
+// its holder's, since a block's text is its holder's, and null for a parent whose text belongs to
+// no document. A block's excerpt is its parent's text, so a reader of a block node reads the
+// parent's. A parent no reader-specific read named carries none.
 type NodeParent struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
 	Ref  string `json:"ref,omitempty"`
+	NamedDocument
 }
 
 // BlockPin is a block reference pinned to a version of its document (`#b-<id>@v<N>`): the
@@ -4533,18 +4721,20 @@ type DocumentRead struct {
 
 // Event is the immutable event-log record for a Dispatch mutation.
 type Event struct {
-	ID         int64                      `json:"id"`
-	IssueKey   *string                    `json:"issue_key"`
-	ArtifactID *string                    `json:"artifact_id"`
-	ProjectKey *string                    `json:"-"`
-	Project    string                     `json:"project"`
-	Seq        int                        `json:"seq"`
-	Type       string                     `json:"type"`
-	Actor      Actor                      `json:"actor"`
-	Notify     bool                       `json:"notify"`
-	CreatedAt  time.Time                  `json:"created_at"`
-	Payload    any                        `json:"payload"`
-	Trees      map[string]json.RawMessage `json:"trees,omitempty"`
+	ID             int64                      `json:"id"`
+	IssueKey       *string                    `json:"issue_key"`
+	ArtifactID     *string                    `json:"artifact_id"`
+	ProjectKey     *string                    `json:"-"`
+	Project        string                     `json:"project"`
+	Seq            int                        `json:"seq"`
+	Type           string                     `json:"type"`
+	Actor          Actor                      `json:"actor"`
+	Notify         bool                       `json:"notify"`
+	CreatedAt      time.Time                  `json:"created_at"`
+	Payload        any                        `json:"payload"`
+	Trees          map[string]json.RawMessage `json:"trees,omitempty"`
+	Scope          TextScope                  `json:"-"`
+	QuotedAskScope TextScope                  `json:"-"`
 }
 
 // EditPrecondition asks Dispatch to apply document operations only against the

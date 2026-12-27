@@ -165,6 +165,7 @@ func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
 			) ev on true
 			where d.state = 'pending'
 			  and `+model.OwedMentionAttemptSQL("d")+`
+			  and not `+model.LaterReleaseCommentAttemptSQL("d")+`
 			  and (
 			      c.issue_key is not null
 			      or exists (select 1 from artifacts a where a.id = c.artifact_id and a.issue_key is null)
@@ -193,6 +194,7 @@ func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
 			) ev on true
 			where m.target is not null
 			  and `+owedMessageAttemptSQL+`
+			  and not `+model.LaterReleaseMessageAttemptSQL("d")+`
 			  and not exists (
 			      select 1 from delivery_intents i
 			      where i.post_kind in ('message', 'broadcast') and i.post_id = m.id and i.attempt = d.attempt
@@ -240,8 +242,10 @@ var owedMessageAttemptSQL = model.OwedMessageAttemptSQL("d", "$1")
 // this process's, which mine = false reports; took says whether this call wrote the intent.
 func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) (mine, took bool, err error) {
 	where, claimed := `d.comment_id = $4 and d.target = $5 and d.attempt = $6`, `comment_deliveries`
+	laterRelease := model.LaterReleaseCommentAttemptSQL("d")
 	if intent.PostKind != model.IntentPostComment {
 		where, claimed = `d.message_id = $4 and d.attempt = $6`, `message_deliveries`
+		laterRelease = model.LaterReleaseMessageAttemptSQL("d")
 	}
 	var adopted bool
 	err = o.deps.intentStore().Pool.QueryRow(ctx, `
@@ -256,6 +260,7 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 			where `+where+`
 			  and d.state = 'pending'
 			  and `+model.DeliveryClaimFreeRowSQL("d")+`
+			  and not `+laterRelease+`
 			  and (select mine from hold)
 			  and not exists (
 			      select 1 from delivery_intents i
@@ -327,6 +332,7 @@ var nextAdoptableAttemptSQL = `
 					      where i.post_kind = 'comment' and i.post_id = d.comment_id
 					        and i.target = d.target and i.attempt = d.attempt
 					  )
+					  and not ` + model.LaterReleaseCommentAttemptSQL("d") + `
 				)
 				union all
 				(
@@ -338,6 +344,7 @@ var nextAdoptableAttemptSQL = `
 					      where i.post_kind in ('message', 'broadcast') and i.post_id = d.message_id
 					        and i.attempt = d.attempt
 					  )
+					  and not ` + model.LaterReleaseMessageAttemptSQL("d") + `
 				)
 			) adoptable
 			where $1::timestamptz is null or owed > $1`

@@ -204,7 +204,11 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 		return
 	}
 	ctx := r.Context()
-	read, err := s.readBroadcast(ctx, who, point.BroadcastID, wantsDisplayTrees(r))
+	if err := s.laterBuildBroadcast(ctx, point.BroadcastID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	read, err := s.readBroadcast(ctx, who, point.BroadcastID, wantsDisplayTrees(r), nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -214,6 +218,29 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 		excluded = []broadcastExclusion{}
 	}
 	WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: read, Excluded: excluded})
+}
+
+func (s *server) laterBuildBroadcast(ctx context.Context, id string) error {
+	pool := s.deps.Store.Pool
+	var messaged, linked bool
+	if err := pool.QueryRow(ctx, `
+		select exists (select 1 from messages where broadcast_id = $1),
+		       exists (select 1 from pg_attribute
+		               where attrelid = 'public.comments'::regclass and attname = 'broadcast_id' and not attisdropped)
+	`, id).Scan(&messaged, &linked); err != nil {
+		return fmt.Errorf("read the copies of broadcast %s: %w", id, err)
+	}
+	if messaged || !linked {
+		return nil
+	}
+	var copied bool
+	if err := pool.QueryRow(ctx, `select exists (select 1 from comments where broadcast_id = $1)`, id).Scan(&copied); err != nil {
+		return fmt.Errorf("read the comment copies of broadcast %s: %w", id, err)
+	}
+	if copied {
+		return laterBuildRecovery()
+	}
+	return nil
 }
 
 func (s *server) resolveBroadcastSessions(
@@ -492,7 +519,7 @@ func (s *server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.BroadcastNotFound, "broadcast not found")
 		return
 	}
-	read, err := s.readBroadcast(r.Context(), who, id, wantsDisplayTrees(r))
+	read, err := s.readBroadcast(r.Context(), who, id, wantsDisplayTrees(r), &who)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.BroadcastNotFound, "broadcast not found")
 		return
@@ -504,7 +531,7 @@ func (s *server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, trees bool) (broadcastRead, error) {
+func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, trees bool, scopeFor *model.Actor) (broadcastRead, error) {
 	var read broadcastRead
 	var author []byte
 	if err := s.deps.Store.Pool.QueryRow(ctx, `
@@ -517,7 +544,7 @@ func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 	}
 	reader := s.readDisplayTrees(ctx, trees)
 	read.attachTrees(reader)
-	recipients, err := s.loadBroadcastRecipients(ctx, who, read.ID, reader)
+	recipients, err := s.loadBroadcastRecipients(ctx, who, read.ID, reader, scopeFor)
 	if err != nil {
 		return broadcastRead{}, err
 	}
@@ -526,7 +553,7 @@ func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 	return read, nil
 }
 
-func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *displayTreeReader) ([]broadcastRecipient, error) {
+func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *displayTreeReader, scopeFor *model.Actor) ([]broadcastRecipient, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select `+messageColumns+`
 		from messages
@@ -557,12 +584,15 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	if err != nil {
 		return nil, err
 	}
-	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids)
+	replies, scopes, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids, scopeFor)
 	if err != nil {
 		return nil, err
 	}
 	if err := hydrateThreadReplyBlocks(ctx, s.deps.Store.Pool, who, messages, replies); err != nil {
 		return nil, err
+	}
+	if scopeFor != nil {
+		nameMessageScopes(messages, replies, scopes)
 	}
 	recipients := make([]broadcastRecipient, len(messages))
 	for index, message := range messages {

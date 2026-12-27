@@ -27,6 +27,7 @@ type messageRelay struct {
 	title           string
 	pending         pendingMessageDelivery
 	isConnectedOnly bool
+	claimed         relayAttemptState
 }
 
 func (m *messageRelay) load(ctx context.Context) (bool, error) {
@@ -40,6 +41,11 @@ func (m *messageRelay) load(ctx context.Context) (bool, error) {
 	m.message, m.actor = message, message.Author
 	return true, nil
 }
+
+var messageAttemptLeftToLaterRelease = `
+	select ` + model.LaterReleaseMessageAttemptSQL("d") + `
+	from message_deliveries d
+	where d.message_id = $1 and d.attempt = $2`
 
 func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, error) {
 	intent := m.intent
@@ -70,17 +76,17 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	if attempt.RequestedBy != nil {
 		m.actor = *attempt.RequestedBy
 	}
-	if attempt.State != model.DeliveryStatePending {
-		return relayAttemptState{
-			done: true, doneState: attemptStateToIntentState(attempt.State), doneError: attempt.Error,
-		}, nil
+	if state, decided, err := laterReleaseThenDone(ctx, tx, messageAttemptLeftToLaterRelease,
+		[]any{intent.PostID, intent.Attempt}, attempt.State, attempt.Error); err != nil || decided {
+		return state, err
 	}
 
 	var renewed time.Time
+	var firstTried *time.Time
 	if err := tx.QueryRow(ctx, intentClaimMirrorSQL("message_deliveries", "",
 		`message_id = $1 and attempt = $2 and state = 'pending'
 			  and `+intentClaimHeldHere("$3"), "claimed_at", "$3"),
-		intent.PostID, intent.Attempt, intent.ID).Scan(&renewed); err != nil {
+		intent.PostID, intent.Attempt, intent.ID).Scan(&renewed, &firstTried); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			if heldUntil == nil {
 				return relayAttemptState{}, errors.New("held message attempt has no claim time")
@@ -93,10 +99,11 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		return relayAttemptState{}, err
 	}
 
-	state := relayAttemptState{claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}}
+	state := relayAttemptState{claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried}
 	if deleted {
 		state.refuseReason = deletedPostDeliveryError
 	}
+	m.claimed = state
 	return state, nil
 }
 
@@ -171,8 +178,14 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 		}
 		if held {
 			m.pending = renewed
-			outcome, answer.cutoff = m.s.queueForUnknownSession(
-				ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
+			now, err := m.s.relayNow(ctx)
+			if err != nil {
+				return relayAnswer{}, err
+			}
+			if now.Before(m.claimed.deadline(m.intent, m.createdAt(), now)) {
+				outcome, answer.cutoff = m.s.queueForUnknownSession(
+					ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
+			}
 		}
 		answer.handOn = held
 	}
@@ -292,7 +305,7 @@ func renewMessageIntentClaimTx(
 	var sessionID string
 	err = tx.QueryRow(ctx, messageIntentClaimSQL,
 		messageID, pending.attempt, pending.resolved.attemptSessionID, intentID,
-	).Scan(&claimedAt, &sessionID)
+	).Scan(&claimedAt, &sessionID, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

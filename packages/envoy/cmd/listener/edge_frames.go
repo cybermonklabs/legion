@@ -232,6 +232,9 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 		return frameDrops(withheldDispatchProjectUnread), true
 	}
 	direct, err := dispatchDirectMessage(event, delivery, sessionID)
+	if err == nil && !direct {
+		direct, err = dispatchDirectPost(event, delivery, sessionID)
+	}
 	switch {
 	case err != nil:
 		return frameKeyWithheld(err), true
@@ -376,6 +379,45 @@ func dispatchDirectMessage(event map[string]json.RawMessage, delivery json.RawMe
 		jsonText(message["target"]) == target && (thread == "" || thread == target), nil
 }
 
+var directPostKeys = []string{"id", "issue_key", "artifact_id", "artifact_name", "direct_session_id", "broadcast_id",
+	"author", "body", "body_truncated", "reply_to", "answers", "ask_id", "thread_root_id", "created_at", "edited_at",
+	"deleted_at", "deleted_by", "mentions", "deliveries", "reply_block"}
+
+func dispatchDirectPost(event map[string]json.RawMessage, delivery json.RawMessage, sessionID string) (bool, error) {
+	target := "session:" + sessionID
+	if !jsonKeysAmong(event, directMessageEventKeys...) || jsonText(event["type"]) != "comment.created" ||
+		!jsonNull(event["issue_key"]) || !jsonNull(event["artifact_id"]) {
+		return false, nil
+	}
+	line, err := exactJSONObject(delivery)
+	if err != nil || line == nil || !jsonKeysAmong(line, "attempt", "mode", "comment_id", "target") || jsonText(line["target"]) != target {
+		return false, err
+	}
+	post, err := exactJSONObject(event["payload"])
+	if err != nil || post == nil {
+		return false, err
+	}
+	if !jsonKeysAmong(post, directPostKeys...) || jsonText(post["id"]) == "" || jsonText(line["comment_id"]) != jsonText(post["id"]) ||
+		jsonText(post["direct_session_id"]) != sessionID || !jsonNull(post["issue_key"]) || !jsonNull(post["artifact_id"]) ||
+		!jsonNull(post["ask_id"]) || !jsonEmptyText(post["artifact_name"]) || !jsonNullOrText(post["broadcast_id"]) {
+		return false, nil
+	}
+	mentions, listed, err := jsonObjectList(post["mentions"])
+	if err != nil || !listed || len(mentions) != 1 || jsonText(mentions[0]["target"]) != target {
+		return false, err
+	}
+	attempts, listed, err := jsonObjectList(post["deliveries"])
+	if err != nil || !listed {
+		return false, err
+	}
+	for _, attempt := range attempts {
+		if jsonText(attempt["target"]) != target {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func exactJSONObject(doc []byte) (map[string]json.RawMessage, error) {
 	fields := map[string]json.RawMessage{}
 	folded := map[string]bool{}
@@ -420,6 +462,39 @@ func jsonText(raw json.RawMessage) string {
 		return ""
 	}
 	return text
+}
+
+func jsonNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+func jsonNullOrText(raw json.RawMessage) bool {
+	var text *string
+	return json.Unmarshal(raw, &text) == nil
+}
+
+func jsonEmptyText(raw json.RawMessage) bool {
+	var text *string
+	return json.Unmarshal(raw, &text) == nil && text != nil && *text == ""
+}
+
+func jsonObjectList(raw json.RawMessage) ([]map[string]json.RawMessage, bool, error) {
+	if raw == nil || jsonNull(raw) {
+		return nil, true, nil
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(raw, &items) != nil {
+		return nil, false, nil
+	}
+	objects := make([]map[string]json.RawMessage, len(items))
+	for index, item := range items {
+		object, err := exactJSONObject(item)
+		if err != nil || object == nil {
+			return nil, false, err
+		}
+		objects[index] = object
+	}
+	return objects, true, nil
 }
 
 func jsonKeysAmong(fields map[string]json.RawMessage, keys ...string) bool {

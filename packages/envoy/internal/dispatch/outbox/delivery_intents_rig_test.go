@@ -607,7 +607,8 @@ const (
 	// words it.
 	answersModeRefused = "mode refused"
 	// answersOutage is 503 "service starting", a listener that is not up: a transport failure.
-	answersOutage = "outage"
+	answersOutage      = "outage"
+	answersMaybeStored = "maybe stored"
 )
 
 // standInLastSeen is the last registration the stand-in listener names for every session.
@@ -651,6 +652,7 @@ const (
 	sendDuplicate   = "duplicate"
 	sendModeRefused = "refused"
 	sendOutage      = "outage"
+	sendMaybeStored = "maybe stored"
 	sendKeptPrefix  = "kept for "
 	// sendHeld is a send that arrived under a key the test holds (hold) and is not answered yet.
 	sendHeld = "held"
@@ -804,6 +806,14 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 		record(taken)
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(`{"error":"service starting"}`))
+		return
+	case answer == answersMaybeStored:
+		taken.answered = sendMaybeStored
+		record(taken)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": "the stream did not acknowledge the publish", "code": listenerwire.CodeMaybeStored,
+		})
 		return
 	case send.Role != "" && held && holder != send.TargetSession:
 		l.lanes.store(holder, contracts.AgentSendDedupeKey(holder, send.IdempotencyKey), sendOf(send.IdempotencyKey), "")

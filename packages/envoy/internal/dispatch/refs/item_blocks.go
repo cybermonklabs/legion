@@ -69,6 +69,13 @@ func (kind ItemKind) postMarkColumns(alias string) string {
 	return alias + `.edited_at, ` + alias + `.deleted_at, ` + alias + `.deleted_by`
 }
 
+func (kind ItemKind) andOwned(alias string) string {
+	if kind != ItemComment {
+		return ""
+	}
+	return ` and not ` + model.OwnerlessCommentSQL(alias)
+}
+
 // postMarks is the three columns postMarkColumns selects as a read carries them: the time of the
 // last edit as it stands, and the delete mark as model.DeletedPostMark decodes it, the one
 // decoder of that mark.
