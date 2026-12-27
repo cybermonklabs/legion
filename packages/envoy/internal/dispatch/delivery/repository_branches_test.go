@@ -264,12 +264,12 @@ func TestAResultsBranchReadRetriesAfterItsCorrectionRollsBack(t *testing.T) {
 		reads.Add(1)
 		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, head.Repo)
 	})
-	client, branches := fake.newTestClient(), NewBranches(pool, broker)
+	client, branches := fake.newTestClient(), &Branches{}
 	refused := store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error {
 		return errors.New("refuse the correction's commit")
 	})
 	now := time.Now()
-	if branch, read := branches.DefaultBranchOf(refused, client, head.Repo, now); branch != "main" || read != RepositoryReadable {
+	if branch, read := branches.DefaultBranchOf(refused, client, &BranchWrite{Pool: pool, Broker: broker}, head.Repo, now); branch != "main" || read != RepositoryReadable {
 		t.Fatalf("GitHub answered %q, %v, want main and readable", branch, read)
 	}
 	var recorded bool
@@ -279,7 +279,7 @@ func TestAResultsBranchReadRetriesAfterItsCorrectionRollsBack(t *testing.T) {
 	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0].Protected {
 		t.Fatalf("the failed correction left %+v, want the original unprotected event", found)
 	}
-	if branch, read := branches.DefaultBranchOf(ctx, client, head.Repo, now); branch != "main" || read != RepositoryReadable || reads.Load() != 2 {
+	if branch, read := branches.DefaultBranchOf(ctx, client, &BranchWrite{Pool: pool, Broker: broker}, head.Repo, now); branch != "main" || read != RepositoryReadable || reads.Load() != 2 {
 		t.Fatalf("the next writer read answered %q, %v after %d GitHub reads, want main from a second read", branch, read, reads.Load())
 	}
 	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 2 || found[0].Protected || !found[1].Protected {
