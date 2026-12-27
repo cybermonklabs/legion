@@ -778,11 +778,13 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	if m.grantRefused() {
 		return sessionDeliveryOutcome{}, noGrantRefusal(body.SessionID), noUnlock
 	}
+	began := m.now()
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, m.registrationCallBudgetOr())
 	defer cancel()
 	if err := m.retryLeaderless(ctx, body.SessionID, func() error { return m.consumers.OpenMarker(ctx) }); err != nil {
 		return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), noUnlock
 	}
+	afterMarker := m.now()
 	var streamID string
 	var firstSeq, lastSeq uint64
 	if err := m.retryLeaderless(ctx, body.SessionID, func() (err error) {
@@ -794,6 +796,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	}); err != nil {
 		return sessionDeliveryOutcome{}, m.refused(body.SessionID, unansweredWithin(ctx, lostWaitEnded(ctx, err))), noUnlock
 	}
+	afterStream := m.now()
 	var startSeq uint64
 	var toldResume *session.ToldResumePoint
 	epoch := delivery.Epoch
@@ -812,6 +815,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	if err != nil {
 		return sessionDeliveryOutcome{}, m.lockRefused(body.SessionID, err), noUnlock
 	}
+	afterLock := m.now()
 	if creating := m.inFlight(body.SessionID); creating != nil {
 		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, creating.start)
 		if err != nil {
@@ -824,6 +828,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	var start bus.SessionConsumerStart
 	var create *bus.SessionConsumerCreate
 	mayHaveWritten := false
+	beforePrepare := m.now()
 	if err := m.retryLeaderless(ctx, body.SessionID, func() (err error) {
 		start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
 		for m.relockAfterReconnect(ctx, body.SessionID, &unlock, err) {
@@ -859,11 +864,13 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
 	m.forgetKept(body.SessionID)
+	steps := registrationSteps{marker: afterMarker.Sub(began), stream: afterStream.Sub(afterMarker), lock: afterLock.Sub(afterStream), prepare: m.now().Sub(beforePrepare)}
 	if create == nil {
 		outcome := m.consumerAnswer(body.SessionID, streamID, epoch, start, gap, false, toldResume)
 		if !start.Created {
 			outcome.floor = relayConsumerFloor{streamID: streamID, created: start.CreatedAt, ackFloor: start.AckFloor, delivered: start.PriorDelivered}
 		}
+		m.logRegistrationSteps(body.SessionID, steps, "registered")
 		return outcome, nil, unlock
 	}
 	outcome, refusal := m.sendCreate(ctx, d, body.SessionID, streamID, epoch, gap, toldResume, create)
@@ -871,12 +878,32 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		if kept.start > 0 {
 			m.keepStart(body.SessionID, keptCreate{start: create.Start.StartSeq, cause: refusal.Error})
 		}
+		m.logRegistrationSteps(body.SessionID, steps, "refused")
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
 	if kept.start > 0 {
 		outcome.warnings = append(outcome.warnings, kept.warning(body.SessionID))
 	}
+	m.logRegistrationSteps(body.SessionID, steps, "created")
 	return outcome, nil, unlock
+}
+
+type registrationSteps struct {
+	marker  time.Duration
+	stream  time.Duration
+	lock    time.Duration
+	prepare time.Duration
+}
+
+func (m *sessionDelivery) logRegistrationSteps(sessionID string, steps registrationSteps, outcome string) {
+	m.logger.Info("registration step times",
+		slog.String("session_id", sessionID),
+		slog.String("outcome", outcome),
+		slog.Float64("marker_ms", float64(steps.marker.Microseconds())/1000),
+		slog.Float64("stream_ms", float64(steps.stream.Microseconds())/1000),
+		slog.Float64("lock_ms", float64(steps.lock.Microseconds())/1000),
+		slog.Float64("prepare_ms", float64(steps.prepare.Microseconds())/1000),
+		slog.Float64("total_ms", float64((steps.marker+steps.stream+steps.lock+steps.prepare).Microseconds())/1000))
 }
 
 func (m *sessionDelivery) resumeGap(ctx context.Context, sessionID string, resume *listenerwire.SubscribeResume, toldResume *session.ToldResumePoint, streamID string, lastSeq uint64, start bus.SessionConsumerStart) (bool, error) {
