@@ -37,7 +37,33 @@ type callerValueCheck struct {
 
 func callerALayer(callerMount, callerCredential) bool { return true }
 
+// callerSessionAnswersMounts are the reads of a session's answers, which carry the direct messages
+// written to it, so a credential without the person scope reads them only for a session of its own
+// person (refuseAnswersOfAnotherPerson).
+var callerSessionAnswersMounts = []string{"GET /api/v1/agents/{session_id}/answers", "GET /api/v2/agents/{session_id}/answers"}
+
 var callerValueChecks = []callerValueCheck{
+	{code: apicode.ActorSessionMismatch, check: "the person rule of a session's answers (refuseAnswersOfAnotherPerson)",
+		value: "the session the path names", why: "a credential without the person scope reads no answers of a session that a secrets-broker token proved last for another person",
+		mounts: callerSessionAnswersMounts, witness: callerMounted{mount: callerSessionAnswersMounts[0]},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			actor, _ := v.resolve(t, v.kind.present(t, v.w, v.built.send.rekeyed(), v.built.target))
+			if actor.Owner == nil {
+				v.sent.unsent = "its credential names no person to tie the path's session to"
+				return callerReply{}
+			}
+			session := v.mount.pathValue(v.built.send.target, "{session_id}")
+			var tied time.Time
+			if err := v.w.database.Pool.QueryRow(context.Background(), `
+				insert into session_owners (session_id, login, first_at)
+				select $1, $2, greatest(clock_timestamp(), max(first_at) + interval '1 microsecond') from session_owners where session_id = $1
+				returning first_at
+			`, session, model.CanonicalLogin(*actor.Owner)).Scan(&tied); err != nil {
+				t.Fatalf("tie %s to the caller's person: %v", session, err)
+			}
+			defer v.exec(t, `delete from session_owners where session_id = $1 and first_at = $2`, session, tied)
+			return v.send(t, v.built.send, v.built.target)
+		}},
 	{code: apicode.ActorSessionMismatch, check: "bearerSessionActor, which the late parts of the session and daemon rules run as the handler does",
 		value: "the writer the body's actor member names", why: "a credential that proved one session writes as that session; the body names another",
 		witness: callerMounted{mount: "POST /api/v1/comments/{id}/reply"},
@@ -453,7 +479,7 @@ func (v callerVary) recorded(t *testing.T, built callerBuilt) []byte {
 			_ = json.Unmarshal(raw, &body)
 		}
 	}
-	if written, err := recordedActor(presented, actor, human, body.Actor); err == nil {
+	if written, err := v.w.served.recordedActor(presented, actor, human, body.Actor); err == nil {
 		actor = written
 	}
 	encoded, err := json.Marshal(actor.Recorded())

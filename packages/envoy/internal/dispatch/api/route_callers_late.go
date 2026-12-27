@@ -56,7 +56,7 @@ func (s *server) gateDaemonWriter(route apiRoute, next http.HandlerFunc) http.Ha
 		if !ok {
 			return
 		}
-		actor, err := recordedActor(r, caller, human, supplied)
+		actor, err := s.recordedActor(r, caller, human, supplied)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -112,7 +112,7 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 		acting := caller
 		var err error
 		if !credentialProvesSession(caller) {
-			acting, err = bearerSessionActor(r, caller, supplied)
+			acting, err = s.bearerSessionActor(r, caller, supplied)
 		}
 		if err == nil && acting.ID != path {
 			if document && route.decoded() {
@@ -238,7 +238,7 @@ func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.Han
 				}
 				supplied = upload.input.supplied
 			}
-			_, err := bearerSessionActor(r, caller, supplied)
+			_, err := s.bearerSessionActor(r, caller, supplied)
 			return true, err
 		})
 		defer prepared.close()

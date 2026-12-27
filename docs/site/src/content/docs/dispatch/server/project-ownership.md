@@ -43,6 +43,11 @@ Neither does a results token: its entry takes the runs of every ref its `RefPatt
 A token of another entry that fixes one session for every token it mints, a Kubernetes account's, a GitHub workflow's or a Google machine's, acts for the person it names and ties its session to that person.
 Each process remembers, for the 4096 sessions it saw last, the person it tied each to, so a session's later requests with the same person send no write; another person, or a session the memory dropped, costs the next request the write again.
 A write that fails answers the request 500.
+A tie any process writes is announced on `dispatch_session_access_changed`, and each process then forgets every session it remembers, as it does when its notice connection reconnects, so the next proof of each session ties it again.
+The broker gives a session's name to another person once its holder has let it go, so a session can be tied to two persons in turn.
+A new proof writes a row if its person is absent from the session's newest rows, or shares their time with another person.
+The person rule (`refuseSessionOfAnotherPerson`) refuses everyone while the newest time names different persons, and otherwise every person but the one it names; the session content rule reads every row.
+Migration `20261227200614_session_owners_from_graph` tied each session the graph had recorded as proved (its `alias_of` tuple to a person) to its person, dated at its newest such tuple; a newer graph proof by a previous owner makes that owner the session's newest row again.
 
 ### The records of a project's issues, for a reader outside Dispatch
 

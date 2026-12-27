@@ -68,6 +68,9 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, err := requestSessionID(r)
+	if err == nil {
+		err = s.refuseAnswersOfAnotherPerson(r.Context(), caller, session)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

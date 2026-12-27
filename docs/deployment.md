@@ -1262,7 +1262,12 @@ Code pane's session then carries that token's service or owner as well. A person
 so Dispatch refuses it the routes only the daemon writes (a step record, its rating, its
 experiment and its commits, a plan, an issue's role holders) whatever session the body names
 (`isIssueDaemon`, `packages/envoy/internal/dispatch/api/issue_role_holders.go`): the daemon writes
-them with its own traded token, never with the file's. `dispatch whoami` in a Claude Code pane tells a shared
+them with its own traded token, never with the file's. Nor may a personal token name a session
+that a secrets-broker token proved last for another person: Dispatch records whose each such session is
+(`session_owners`), and a request that names one in its body's `actor`, its `session` parameter or,
+under the person scope, a follower or subscriber route's path is `403 ACTOR_SESSION_MISMATCH` (`refuseSessionOfAnotherPerson`, `server.go`). The owner's own
+token names it from any machine. The shared token and a service token name no person, so this rule
+does not judge them. `dispatch whoami` in a Claude Code pane tells a shared
 token from the other bearers: for a shared agent token it answers
 `Session <id> runs under the shared token: no owner, …`
 (`packages/envoy-client/src/dispatch-commands/session.ts`). A pod's side of this is in `docs/kubernetes/anatomy-of-a-sandbox-pod.md`,
