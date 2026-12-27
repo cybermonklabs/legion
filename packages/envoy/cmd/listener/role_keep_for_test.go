@@ -215,7 +215,6 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 		}
 		copy := copies[0]
 		rig.settle(role)
-		// The keep's drain may have moved the cursor to just below the copy, which waits for a holder.
 		const cursorSubject = "notifications.envoy.kept.for.180.cursor." + role
 		written, err := readStored(rig.ctx, rig.client(), cursorSubject)
 		if err != nil {

@@ -99,16 +99,10 @@ type listenerDeliveryHandlerConfig struct {
 	clock                       clock.Clock
 	keptScanMax                 int
 	keptDrainMax                int
-	// keptPassReadsMax bounds one sweep pass's reads of the lanes' open stretches (0:
-	// roleKeepPassReads), and keptReads spaces those reads and a drain's reads of such a stretch
-	// (nil spaces nothing).
-	keptPassReadsMax int
-	keptReads        *keptReadPacer
-	// keptFloorAge is how far before the stream's newest message a read by subject of a kept lane
-	// may start (0: keptCopySweepWarnAge(maxRoleKeepWindow)), and keptFloorBytes how many of the
-	// stream's newest bytes it may walk (0: keptReadBytesMax).
-	keptFloorAge   time.Duration
-	keptFloorBytes uint64
+	keptPassReadsMax            int
+	keptReads                   *keptReadPacer
+	keptFloorAge                time.Duration
+	keptFloorBytes              uint64
 }
 
 func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
