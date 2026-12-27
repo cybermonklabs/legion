@@ -17,7 +17,12 @@ import {
 import type { ReactNode } from "react";
 
 import { api } from "../api/client";
-import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
+import {
+  type EventPages,
+  mergeEventPages,
+  useEventFeed,
+  WHOLE_CACHE_REFRESH_MS,
+} from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
 import { GITHUB, inboxQuery } from "../api/queries";
 import * as queryClientModule from "../api/query-client";
@@ -911,6 +916,43 @@ test("a resume whose replay Dispatch says is complete refreshes nothing, and one
   } finally {
     hook.unmount();
     wholeCache.restore();
+    realClock();
+  }
+});
+
+test("an incomplete replay ends the events a database restore erased from an issue's log", async () => {
+  jest.useFakeTimers();
+  const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
+  const key = ["events", "CORE-1", "history"];
+  const row = (id: number, seq: number) => ({ ...issueUpdated(id), seq });
+  const log = (...rows: DispatchEvent[]): EventPages => ({ pageParams: [null], pages: [rows] });
+  const cached = () => queryClient.getQueryData<EventPages>(key);
+  const hook = renderHook(() => useEventFeed({ wholeCacheRefreshMs: 100 }), {
+    wrapper: wrapperFor(queryClient),
+  });
+  try {
+    const { socket, sub } = openFeed("4");
+    receive(socket, eventFrame(sub, issueUpdated(9)));
+    queryClient.setQueryData(key, log(row(9, 3), row(8, 2), row(7, 1)));
+
+    act(() => socket.restart());
+    await waitFor(() => expect(sockets.latest()).not.toBe(socket));
+    const again = sockets.latest();
+    act(() => again.open());
+    receive(again, { type: "events_start", sub, since: "9", replay_complete: true });
+    expect(mergeEventPages(cached(), log(row(8, 2), row(7, 1)))).toEqual(
+      log(row(9, 3), row(8, 2), row(7, 1))
+    );
+
+    act(() => again.restart());
+    await waitFor(() => expect(sockets.latest()).not.toBe(again));
+    const third = sockets.latest();
+    act(() => third.open());
+    receive(third, { type: "events_start", sub, since: "1000", replay_complete: false });
+    const restored = log(row(1000, 2), row(7, 1));
+    expect(mergeEventPages(cached(), restored)).toEqual(restored);
+  } finally {
+    hook.unmount();
     realClock();
   }
 });

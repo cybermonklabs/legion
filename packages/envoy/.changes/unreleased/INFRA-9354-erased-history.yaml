@@ -1,0 +1,5 @@
+kind: Fixed
+body: After a database restore, an open Dispatch page no longer keeps the erased events in an issue's history. It replaces the history it held with the one the server has.
+time: 2026-12-27T09:50:00Z
+custom:
+  Issue: INFRA-9354

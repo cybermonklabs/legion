@@ -31,7 +31,14 @@ export interface EventPages {
   pages: DispatchEvent[][];
 }
 
+// Logs that were cached before a replay that Dispatch calls incomplete. After a database restore
+// they hold the erased events under the highest seqs, so seq alone would keep those in front.
+const outdatedLogs = new WeakSet<object>();
+
 export function mergeEventPages(current: EventPages | undefined, incoming: EventPages): EventPages {
+  if (current !== undefined && outdatedLogs.delete(current)) {
+    return incoming;
+  }
   const cached = current?.pages[0];
   const fetched = incoming.pages[0];
   if (cached === undefined || fetched === undefined) {
@@ -50,7 +57,7 @@ export function prependEventToLog(queryClient: QueryClient, event: DispatchEvent
     return;
   }
   queryClient.setQueryData<EventPages>(["events", event.issue_key], (current) => {
-    if (current === undefined) {
+    if (current === undefined || outdatedLogs.has(current)) {
       return current;
     }
     const first = current.pages[0] ?? [];
@@ -180,6 +187,9 @@ export function useEventFeed({
         const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
+          for (const [, log] of queryClient.getQueriesData<object>({ queryKey: ["events"] })) {
+            if (log !== undefined) outdatedLogs.add(log);
+          }
           refreshEverything();
         }
         if (!afterGap && !missedReplay) return;
