@@ -218,7 +218,7 @@ func TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreL
 	release := sync.OnceFunc(func() { close(hold) })
 	t.Cleanup(func() {
 		release()
-		wg.Wait()
+		testwait.Returns(t, "the provisions of acme/widgets once they are let go", wg.Wait)
 	})
 	for i := range provisionConcurrency + 1 {
 		wg.Add(1)
@@ -284,7 +284,7 @@ func TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce(t *testing.T) {
 	release := sync.OnceFunc(func() { close(proceed) })
 	t.Cleanup(func() {
 		release()
-		wg.Wait()
+		testwait.Returns(t, "the two provisions of WIDGETS-7 once they are let go", wg.Wait)
 	})
 	for range 2 {
 		wg.Add(1)
