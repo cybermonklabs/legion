@@ -30,7 +30,7 @@ var subjectProjectCensus = map[string][]string{
 		KeptRoleForPrefix + ">",
 		KeptExpiredSubjectPrefix + ">",
 		KeptDaemonSubject("*", ">"),
-		KeptSessionSubjectPrefix + "*.>",
+		KeptSessionPrefix + "*.>",
 	},
 	SessionResumeSubjectPrefix + ">":                       {SessionResumeSubjectPrefix + ">"},
 	TakeoverSubjectPrefix + ">":                            {TakeoverSubjectPrefix + ">"},

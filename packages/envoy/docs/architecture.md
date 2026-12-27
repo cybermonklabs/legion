@@ -2635,10 +2635,10 @@ open-string `read_state`, which the listener does not write.
 
 Two notice families lie under the listener's reserved kept prefix (`bus.KeptTopicPrefix`):
 `notifications.envoy.kept.daemon.<PROJECT>.<role>` (`bus.KeptDaemonSubject`, under
-`bus.KeptDaemonSubjectPrefix`), a notice to that project's daemon about a message to the role,
+`bus.KeptDaemonPrefix`), a notice to that project's daemon about a message to the role,
 whose body is `bus.KeptDaemonNotice`, an alias of `listenerwire.RoleLaneException`; and
 `notifications.envoy.kept.session.<project>.<sid>` (`bus.KeptSessionSubject`, under
-`bus.KeptSessionSubjectPrefix`), a notice to a session. The stream carries both, as it carries the
+`bus.KeptSessionPrefix`), a notice to a session. The stream carries both, as it carries the
 whole prefix (`listenerOwnStreamLanes`), and they are the listener's own lanes: no consumer filter
 this module computes takes them, no session may register an interest reaching them, the publish
 route refuses a topic under them, and the kept-copy sweep walks neither, since it reads
