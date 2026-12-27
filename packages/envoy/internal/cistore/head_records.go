@@ -11,6 +11,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -40,29 +41,33 @@ func (s *Store) siblings(key string, head contracts.CIHead) []string {
 	return s.siblingsLocked(key, head)
 }
 
-func (s *Store) noteUnreadLocked(key string, unread bool) {
+func (s *Store) noteUnreadLocked(key string, stored time.Time) {
 	head := strings.ToLower(key)
-	if !unread {
-		delete(s.unread[head], key)
-		if len(s.unread[head]) == 0 {
-			delete(s.unread, head)
-		}
-		return
-	}
 	if s.unread == nil {
-		s.unread = map[string]map[string]struct{}{}
+		s.unread = map[string]map[string]int64{}
 	}
 	if s.unread[head] == nil {
-		s.unread[head] = map[string]struct{}{}
+		s.unread[head] = map[string]int64{}
 	}
-	s.unread[head][key] = struct{}{}
+	s.unread[head][key] = 0
+	if !stored.IsZero() {
+		s.unread[head][key] = stored.UnixMilli()
+	}
+}
+
+func (s *Store) clearUnreadLocked(key string) {
+	head := strings.ToLower(key)
+	delete(s.unread[head], key)
+	if len(s.unread[head]) == 0 {
+		delete(s.unread, head)
+	}
 }
 
 func (s *Store) forgetUnreadLocked(key string) {
 	if _, unread := s.unread[strings.ToLower(key)][key]; !unread {
 		return
 	}
-	s.noteUnreadLocked(key, false)
+	s.clearUnreadLocked(key)
 	for sibling := range s.cache.All() {
 		if strings.EqualFold(sibling, key) {
 			s.markChangedLocked(sibling)
@@ -139,7 +144,7 @@ func (s *Store) headReport(key string, own State) (report headReport, shared boo
 		}
 		if !held {
 			s.mu.Lock()
-			s.noteUnreadLocked(sibling, false)
+			s.clearUnreadLocked(sibling)
 			s.mu.Unlock()
 			continue
 		}

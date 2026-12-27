@@ -500,7 +500,7 @@ type Store struct {
 	cache   kvwatch.Copy[cachedRecord]
 	watcher *kvwatch.Watcher
 	commits map[string]map[string]struct{}
-	unread  map[string]map[string]struct{}
+	unread  map[string]map[string]int64
 
 	kv func() bus.KeyValue
 
@@ -1270,7 +1270,11 @@ func (c ciCache) CompleteRead(kvwatch.Read) {
 
 func (s *Store) decodeLocked(entry kvwatch.Entry) (cachedRecord, bool, error) {
 	row, kept, err := decodeRecord(entry, s.verdictApp)
-	s.noteUnreadLocked(entry.Key, err != nil || !kept && !isMarker(entry.Value))
+	if err != nil || !kept && !isMarker(entry.Value) {
+		s.noteUnreadLocked(entry.Key, entry.Created)
+	} else {
+		s.clearUnreadLocked(entry.Key)
+	}
 	return row, kept, err
 }
 
@@ -1479,6 +1483,13 @@ func (s *Store) sweepExpired() {
 	for key, row := range s.cache.All() {
 		if s.expired(row) {
 			s.dropExpiredLocked(key)
+		}
+	}
+	for _, keys := range s.unread {
+		for key, stored := range keys {
+			if s.expired(cachedRecord{stored: stored}) {
+				s.forgetUnreadLocked(key)
+			}
 		}
 	}
 }

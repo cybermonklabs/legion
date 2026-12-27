@@ -932,6 +932,9 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 				t.Fatalf("census loss changed the stamped version from %d to %d: %v", readVersion, retainedVersion, err)
 			}
 			bound := time.UnixMilli(before.LastEventAt).Add(10 * time.Minute)
+			if row.alias {
+				bound = time.UnixMilli(h.stateAt(gitHubRepository, 7, headSHA).LastEventAt).Add(10 * time.Minute)
+			}
 			h.advanceSummaryTo(bound.Add(-time.Millisecond))
 			if reads := h.readRequests(); len(reads) != 0 {
 				t.Fatalf("the incomplete census asked for a read before the existing ten-minute hold: %+v", reads)

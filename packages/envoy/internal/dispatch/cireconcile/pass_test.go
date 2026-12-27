@@ -813,6 +813,7 @@ func TestASameRepositoryHeadsBotReviewWaitDoesNotHoldItsSettlement(t *testing.T)
 	h.github.setCheckRuns(gitHubRepository, headSHA, lint)
 	h.github.setCheckSuites(gitHubRepository, headSHA, waiting, ran)
 	h.post("check_run", webhookBody("check_run", lint), "d1")
+	h.post("check_suite", webhookBody("check_suite", ran), "d2")
 
 	settled := h.settleThroughVerify(settlements)
 

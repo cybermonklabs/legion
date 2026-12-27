@@ -1772,39 +1772,51 @@ func TestASourceThatArrivesLateNamesTheRunItShowsReplaced(t *testing.T) {
 }
 
 func TestAHeadWithARecordThatCannotBeReadIsNeverReportedComplete(t *testing.T) {
-	r := newMissedRig(t)
-	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
-	passed := actionsRun(h, "test", 102, "", "", "2026-11-19T15:36:00Z")
-	passed.AppID = "271000"
-	r.record(passed)
-	damaged := Key("Example-Org", "Example-Repo", h.number, h.sha)
-	if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), damaged, []byte(`{"checks":[`)); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Until(t, "the copy to note the damaged record", func() ([]string, bool) {
-		siblings := r.store.siblings(h.key(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha})
-		return siblings, slices.Equal(siblings, []string{damaged})
-	})
-	r.settle(h)
-	before := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]
-	if !reflect.DeepEqual(before.RunCounts, &RunCounts{Unresolved: 1}) {
-		t.Fatalf("beside a record that cannot be read the head settled as %+v, want its run unresolved", before.RunCounts)
-	}
-	listed := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
-	if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), listed, HeadListing{Runs: []contracts.CIObservation{passed}}); err != nil {
-		t.Fatalf("a record that cannot be read refused the healthy one its listing: %v", err)
-	}
-	if err := r.store.watcher.KV().WatchHandle().Delete(testnats.Context(t), damaged); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Until(t, "the copy to drop the damaged record", func() ([]string, bool) {
-		siblings := r.store.siblings(h.key(), listed)
-		return siblings, len(siblings) == 0
-	})
-	runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
-	r.settle(h)
-	if after := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; after.Generation <= before.Generation || !reflect.DeepEqual(after.RunCounts, &RunCounts{Passed: 1}) {
-		t.Fatalf("once the damaged record is gone the head last settled at generation %d after %d as %+v, want its run current", after.Generation, before.Generation, after.RunCounts)
+	for _, leaves := range []string{"deleted", "expired"} {
+		t.Run(leaves, func(t *testing.T) {
+			r := newMissedRig(t)
+			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+			passed := actionsRun(h, "test", 102, "", "", "2026-11-19T15:36:00Z")
+			passed.AppID = "271000"
+			r.record(passed)
+			damaged := Key("Example-Org", "Example-Repo", h.number, h.sha)
+			if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), damaged, []byte(`{"checks":[`)); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Until(t, "the copy to note the damaged record", func() ([]string, bool) {
+				siblings := r.store.siblings(h.key(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha})
+				return siblings, slices.Equal(siblings, []string{damaged})
+			})
+			r.settle(h)
+			before := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]
+			if !reflect.DeepEqual(before.RunCounts, &RunCounts{Unresolved: 1}) {
+				t.Fatalf("beside a record that cannot be read the head settled as %+v, want its run unresolved", before.RunCounts)
+			}
+			listed := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+			if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), listed, HeadListing{Runs: []contracts.CIObservation{passed}}); err != nil {
+				t.Fatalf("a record that cannot be read refused the healthy one its listing: %v", err)
+			}
+			if leaves == "deleted" {
+				if err := r.store.watcher.KV().WatchHandle().Delete(testnats.Context(t), damaged); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				r.store.maxAge.Store(time.Hour.Milliseconds())
+				r.store.mu.Lock()
+				r.store.unread[strings.ToLower(damaged)][damaged] = time.Now().Add(-2 * time.Hour).UnixMilli()
+				r.store.mu.Unlock()
+				r.store.sweepExpired()
+			}
+			testwait.Until(t, "the copy to drop the damaged record", func() ([]string, bool) {
+				siblings := r.store.siblings(h.key(), listed)
+				return siblings, len(siblings) == 0
+			})
+			runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+			r.settle(h)
+			if after := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; after.Generation <= before.Generation || !reflect.DeepEqual(after.RunCounts, &RunCounts{Passed: 1}) {
+				t.Fatalf("once the damaged record is gone the head last settled at generation %d after %d as %+v, want its run current", after.Generation, before.Generation, after.RunCounts)
+			}
+		})
 	}
 }
 

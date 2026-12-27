@@ -129,6 +129,18 @@ func TestRunReportSurvivesRestartAndLatePushReplay(t *testing.T) {
 	if !applied || !reflect.DeepEqual(pr.Report, second.Report) {
 		t.Fatalf("reopen restoration applied %t with %+v, want the remembered h2 report", applied, pr.Report)
 	}
+	sparse := reportedCandidate("h2", 3, "success")
+	sparse.CheckRuns, sparse.Report.Details = []record.AttemptRun{{Name: "test", ID: 205}}, sparse.Report.Details[1:]
+	sparse.Report.Details[0].ID = 205
+	pr, _ = ApplyCheckSettlement(pr, sparse)
+	want := map[int64]string{101: "unresolved cancelled", 102: "unresolved passed", 205: "current passed"}
+	if !reflect.DeepEqual(runStandings(pr.Report), want) {
+		t.Fatalf("a settlement that leaves out h2's runs reports %v, want %v", runStandings(pr.Report), want)
+	}
+	pr, applied = ApplyCheckSettlement(restartedReport(t, Reopen(pr, "h2")), sparse)
+	if !applied || pr.CurrentReport() == nil || !reflect.DeepEqual(runStandings(pr.Report), want) {
+		t.Fatalf("after a reopen the same settlement applied %t reports %v, want h2's runs still unresolved: %v", applied, runStandings(pr.Report), want)
+	}
 }
 
 func runStandings(report *record.CheckRunReport) map[int64]string {
@@ -286,10 +298,10 @@ func TestAnOutcomeKnownByNameAloneQualifiesEveryLaterReport(t *testing.T) {
 		}
 	}
 	fresh := reportedCandidate("head", 1, "success")
-	fresh.Failing = []string{"deploy"}
+	fresh.Failing, fresh.Cancelled = []string{"deploy"}, []string{"audit"}
 	if first, _ := ApplyCheckSettlement(record.PullRequest{HeadSHA: "head"}, fresh); first.CurrentReport() == nil || !first.Report.Incomplete() ||
-		!reflect.DeepEqual(first.Report.NamedOnly, []record.NamedOutcome{{Name: "deploy", Conclusion: record.RunFailed}}) {
-		t.Fatalf("a settlement whose own failure has no run id reports %+v, want deploy's failure by name", first.Report)
+		!reflect.DeepEqual(first.Report.NamedOnly, want) {
+		t.Fatalf("a settlement whose own failure and cancellation have no run id reports %+v, want %v by name", first.Report, want)
 	}
 	legacy.Generation, legacy.Snapshot, legacy.CheckRuns = 9, "head-9", in.CheckRuns
 	if pr, _ = ApplyCheckSettlement(pr, legacy); !pr.Report.Unknown || pr.CurrentReport() != nil {

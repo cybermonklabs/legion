@@ -659,8 +659,9 @@ func TestAnIncompleteNoticeKeepsItsBoundAtEverySize(t *testing.T) {
 		{"queued", "", record.GroupQueued, record.DispositionCurrent, 100},
 	}
 	pr := record.PullRequest{HeadSHA: "head1", CheckedHead: "head1"}
-	fullest := 0
-	for pad := range 160 {
+	fullest := map[int]int{}
+	for size := range 480 {
+		pad, named := size/3, []int{0, 3, 400}[size%3]
 		var runs []record.CheckRunDetail
 		for _, outcome := range outcomes {
 			for range outcome.runs {
@@ -674,15 +675,23 @@ func TestAnIncompleteNoticeKeepsItsBoundAtEverySize(t *testing.T) {
 			}
 		}
 		report := &record.CheckRunReport{Head: "head1", Details: runs}
+		for i := range named {
+			report.NamedOnly = append(report.NamedOnly, record.NamedOutcome{Name: fmt.Sprintf("named-%d", i), Conclusion: []record.RunConclusion{record.RunFailed, record.RunCancelled}[i%2]})
+		}
 		checks, statuses := detailedCIListed(pr, report, false, nil)
 		size := len(checks) + len(statuses) + len(reportSkippedClause(report))
 		if size > wakeChecksBytes {
-			t.Fatalf("with %d bytes of padding the notice lists %d bytes of checks, over its bound of %d", pad, size, wakeChecksBytes)
+			t.Fatalf("with %d bytes of padding and %d checks known by name alone the notice lists %d bytes of checks, over its bound of %d", pad, named, size, wakeChecksBytes)
 		}
-		fullest = max(fullest, size)
+		if named > 0 && !strings.Contains(checks, `"named-1" cancelled`) {
+			t.Fatalf("the notice of %d checks known by name alone names no cancelled one: %s", named, checks[:200])
+		}
+		fullest[named] = max(fullest[named], size)
 	}
-	if fullest < wakeChecksBytes-16 {
-		t.Fatalf("the fullest notice has %d bytes, so no size here reaches the bound of %d", fullest, wakeChecksBytes)
+	for named, size := range fullest {
+		if size < wakeChecksBytes-32 {
+			t.Fatalf("the fullest notice beside %d checks known by name alone has %d bytes, so no size here reaches the bound of %d", named, size, wakeChecksBytes)
+		}
 	}
 }
 
