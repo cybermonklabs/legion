@@ -295,8 +295,11 @@ native.mock.module("bun:test", () => ({
   beforeEach: hooked("beforeEach", exports.beforeEach as Registration),
   afterEach: hooked("afterEach", exports.afterEach as Registration),
   setDefaultTimeout: (ms: number) => {
-    // The larger figure keeps an entry the longer, never shorter than Bun's own limit.
+    // The larger figure keeps an entry the longer, never shorter than Bun's own limit. The call
+    // passes on the test file's own figure through the saved exports, as the registrations above
+    // do: the Bun timeout ratchet (bazel/casecap/bun_timeouts.py) reads that figure where the test
+    // file writes it, and this forwarding sets none of its own.
     if (defaultLimit !== undefined) defaultLimit = Math.max(defaultLimit, ms);
-    return native.setDefaultTimeout(ms);
+    return exports.setDefaultTimeout(ms);
   },
 }));
