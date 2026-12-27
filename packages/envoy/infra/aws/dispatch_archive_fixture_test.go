@@ -132,6 +132,13 @@ values ('comment', '7d1c1a4e-0000-4000-8000-000000000001', now(), 'comment', '7d
 		}
 	}
 	prepared.state = archiveReadState(t, d, prepared.database)
+	t.Logf("schema role=%s elapsed=%s", source.role, time.Since(started))
+	return prepared
+}
+
+func archiveComplete(t *testing.T, d *dataRig, prepared archivePrepared) archivePrepared {
+	t.Helper()
+	started, source := time.Now(), prepared.source
 	reference := archiveSchemaReference(t, d, prepared)
 	prepared.restored = prepared.state
 	prepared.restored.Catalog = archiveCatalog(t, d, reference)

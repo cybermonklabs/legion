@@ -2,6 +2,8 @@ package contractstore
 
 import (
 	"archive/tar"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,7 +144,7 @@ func TestCheckReportRefusalsAndControls(t *testing.T) {
 	})
 }
 
-func TestExtractTarSourcesPreservesOperationalInputsAndPaths(t *testing.T) {
+func TestReadTarSourcesPreservesOperationalInputsAndPaths(t *testing.T) {
 	archivePath := filepath.Join(t.TempDir(), "files.tar")
 	file, err := os.Create(archivePath)
 	if err != nil {
@@ -170,15 +172,15 @@ func TestExtractTarSourcesPreservesOperationalInputsAndPaths(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	if err := ExtractTarSources(archivePath, dir); err != nil {
+	sources, err := ReadTarSources(archivePath)
+	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := os.ReadFile(filepath.Join(dir, "packages/envoy/internal/dispatch/store/read.go"))
+	got, err := fs.ReadFile(sources, "packages/envoy/internal/dispatch/store/read.go")
 	if err != nil || string(got) != "package store\nconst q = `select label from entries`\n" {
 		t.Fatalf("extracted Go source = %q, %v; want archived source preserved", got, err)
 	}
-	uses, err := SourceUses(os.DirFS(dir), Judged{Texts: "select label from entries"}, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
+	uses, err := SourceUses(sources, Judged{Texts: "select label from entries"}, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
 	if err != nil || len(uses) != 1 || uses[0].Source != "packages/envoy/internal/dispatch/audit/query.sql:1" {
 		t.Fatalf("extracted operational SQL = %v, %v; want query.sql preserved", uses, err)
 	}
@@ -186,8 +188,8 @@ func TestExtractTarSourcesPreservesOperationalInputsAndPaths(t *testing.T) {
 		"packages/envoy/internal/dispatch/store/read_test.go",
 		"packages/envoy/internal/dispatch/store/testdata/sample.sql",
 	} {
-		if _, err := os.Stat(filepath.Join(dir, excluded)); !os.IsNotExist(err) {
-			t.Fatalf("excluded test input %s was extracted: %v", excluded, err)
+		if _, err := fs.Stat(sources, excluded); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("excluded test input %s was kept: %v", excluded, err)
 		}
 	}
 }

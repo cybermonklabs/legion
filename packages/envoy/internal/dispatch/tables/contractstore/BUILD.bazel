@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "contractstore",
     srcs = [
+        "archive.go",
         "composed.go",
         "composed_lex.go",
         "composed_spell.go",

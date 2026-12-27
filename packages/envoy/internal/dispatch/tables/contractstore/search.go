@@ -5,10 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables/contractsource"
@@ -39,25 +43,8 @@ func readTree(repo fs.FS) *sourceTree {
 	fail := func(name string, err any) {
 		tree.failures = append(tree.failures, fmt.Sprintf("%s: unread source: %v", name, err))
 	}
-	inspect := func(name, target string) error {
-		data, err := fs.ReadFile(repo, target)
-		if err != nil {
-			fail(name, err)
-			return nil
-		}
-		file := &sourceFile{name: name, target: target, exclusion: sourceExclusion(name)}
-		tree.files[name] = file
-		if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-			file.language = "binary"
-			if file.exclusion == "" && !pictures[path.Ext(name)] {
-				file.unpack(data, 0)
-			}
-			return nil
-		}
-		file.language = sourceLanguage(name, string(data[:min(len(data), 256)]))
-		if file.exclusion == "" {
-			file.text = string(data)
-		}
+	add := func(name, target string) error {
+		tree.files[name] = &sourceFile{name: name, target: target, exclusion: sourceExclusion(name)}
 		return nil
 	}
 	err := fs.WalkDir(repo, ".", func(name string, entry fs.DirEntry, err error) error {
@@ -69,31 +56,63 @@ func readTree(repo fs.FS) *sourceTree {
 				return fs.SkipDir
 			}
 		case entry.Type()&fs.ModeSymlink != 0:
-			if err := contractsource.WalkSourceLink(repo, name, func(alias, target string) error {
-				return inspect(alias, target)
-			}); err != nil {
+			if err := contractsource.WalkSourceLink(repo, name, add); err != nil {
 				fail(name, err)
 			}
 		case !entry.Type().IsRegular():
 			fail(name, "not a regular file")
 		default:
-			return inspect(name, name)
+			return add(name, name)
 		}
 		return nil
 	})
 	if err != nil {
 		fail(".", err)
 	}
-	for name := range tree.files {
-		tree.names = append(tree.names, name)
-	}
-	slices.Sort(tree.names)
-	for _, name := range tree.names {
-		if file := tree.files[name]; file.exclusion == "" {
-			file.read()
+	tree.names = slices.Sorted(maps.Keys(tree.files))
+	unread := make([]error, len(tree.names))
+	inParallel(len(tree.names), func(index int) { unread[index] = tree.files[tree.names[index]].load(repo) })
+	for index, err := range unread {
+		if err != nil {
+			fail(tree.names[index], err)
 		}
 	}
 	return tree
+}
+
+func inParallel(count int, do func(index int)) {
+	var next atomic.Int64
+	var workers sync.WaitGroup
+	for range min(count, runtime.GOMAXPROCS(0)) {
+		workers.Go(func() {
+			for index := int(next.Add(1)) - 1; index < count; index = int(next.Add(1)) - 1 {
+				do(index)
+			}
+		})
+	}
+	workers.Wait()
+}
+
+func (f *sourceFile) load(repo fs.FS) error {
+	data, err := fs.ReadFile(repo, f.target)
+	if err != nil {
+		return err
+	}
+	binary := !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0
+	f.language = "binary"
+	if !binary {
+		f.language = sourceLanguage(f.name, string(data[:min(len(data), 256)]))
+	}
+	if f.exclusion != "" {
+		return nil
+	}
+	if !binary {
+		f.text = string(data)
+	} else if !pictures[path.Ext(f.name)] {
+		f.unpack(data, 0)
+	}
+	f.read()
+	return nil
 }
 
 func generatedDirectory(name string) bool {
@@ -431,7 +450,7 @@ func (n writtenName) takesRow(lower string) bool {
 		return false
 	}
 	for statement := range strings.SplitSeq(lower, ";") {
-		if n.whole.MatchString(statement) || wholeRow.MatchString(statement) && n.table.MatchString(statement) {
+		if strings.Contains(statement, n.relation) && (n.whole.MatchString(statement) || wholeRow.MatchString(statement) && n.table.MatchString(statement)) {
 			return true
 		}
 	}

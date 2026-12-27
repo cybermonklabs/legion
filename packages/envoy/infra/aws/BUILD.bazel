@@ -176,8 +176,10 @@ go_test(
 # keep
 DISPATCH_ARCHIVE_CASES = {
     "dispatch_archive_reconstruction_test": ["TestDispatchArchiveReconstruction"],
-    "dispatch_archive_controls_test": [
-        "TestDispatchArchiveRestoreControls",
+    "dispatch_archive_base_reconstruction_test": ["TestDispatchArchiveBaseReconstruction"],
+    "dispatch_archive_refusals_test": ["TestDispatchArchiveRefusals"],
+    "dispatch_archive_completeness_test": [
+        "TestDispatchArchiveCompleteness",
         "TestDispatchArchiveInventoryDetectsMissingDefinitions",
         "TestDispatchArchiveSchemaComparisonRejectsMissingDefinitions",
     ],

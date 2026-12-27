@@ -4,6 +4,7 @@ go_library(
     name = "contractcheck_lib",
     srcs = [
         "binding.go",
+        "compare.go",
         "main.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/tables/cmd/contractcheck",

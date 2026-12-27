@@ -278,23 +278,27 @@ func archiveReadState(t *testing.T, d *dataRig, database string) archiveDatabase
 	defer conn.Close(context.WithoutCancel(t.Context()))
 	_, err := conn.Exec(t.Context(), "set search_path = ''; set timezone = 'UTC'; set datestyle = 'ISO, YMD'; set extra_float_digits = 3")
 	require.NoError(t, err)
+	var reads []string
 	for _, object := range state.Catalog {
 		name := pgx.Identifier{object.Schema, object.Name}.Sanitize()
+		literal := "'" + strings.ReplaceAll(name, "'", "''") + "'"
 		switch object.Kind {
 		case "TABLE", "MATERIALIZED VIEW":
-			var rows string
-			err := conn.QueryRow(t.Context(), "select coalesce(jsonb_agg(value order by value::text)::text, '[]') from (select to_jsonb(t) as value from only "+name+" t) s").Scan(&rows)
-			require.NoError(t, err, "%s rows", name)
-			state.Rows[name] = rows
-			if object.Schema == "public" && object.Name == "schema_migrations" {
-				state.Ledger = rows
-			}
+			reads = append(reads, "select "+literal+", (select coalesce(jsonb_agg(value order by value::text)::text, '[]') from (select to_jsonb(t) as value from only "+name+" t) s)")
 		case "SEQUENCE":
-			var value string
-			require.NoError(t, conn.QueryRow(t.Context(), "select jsonb_build_array(last_value, is_called)::text from "+name).Scan(&value))
-			state.Rows[name] = value
+			reads = append(reads, "select "+literal+", (select jsonb_build_array(last_value, is_called)::text from "+name+")")
 		}
 	}
+	rows, err := conn.Query(t.Context(), strings.Join(reads, " union all "))
+	require.NoError(t, err)
+	var name, value string
+	_, err = pgx.ForEachRow(rows, []any{&name, &value}, func() error {
+		state.Rows[name] = value
+		return nil
+	})
+	require.NoError(t, err)
+	require.Len(t, state.Rows, len(reads))
+	state.Ledger = state.Rows[pgx.Identifier{"public", "schema_migrations"}.Sanitize()]
 	var largeObjects string
 	require.NoError(t, conn.QueryRow(t.Context(), "select coalesce(jsonb_agg(jsonb_build_array(oid, encode(lo_get(oid), 'hex')) order by oid)::text, '[]') from pg_largeobject_metadata").Scan(&largeObjects))
 	state.Rows["large_objects"] = largeObjects

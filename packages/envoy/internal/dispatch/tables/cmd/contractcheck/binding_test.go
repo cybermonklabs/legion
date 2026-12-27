@@ -43,6 +43,7 @@ func TestHistoricalComparisonBinding(t *testing.T) {
 	if digest, _ := binding["source_digest"].(string); binding["role"] != "previous-release" || binding["revision"] != revision || len(digest) != 64 {
 		t.Fatalf("binding does not identify source and role: %v", binding)
 	}
+	artifact := artifactPaths{summary: summaryPath, coverage: coveragePath, binding: bindingPath}
 	for _, row := range []struct {
 		name, role, revision string
 		mutate               func(map[string]any)
@@ -70,17 +71,18 @@ func TestHistoricalComparisonBinding(t *testing.T) {
 			if err := os.WriteFile(bindingPath, encoded, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			_, err = readSource(summaryPath, coveragePath, row.revision, os.DirFS(root), bindingPath, row.role)
+			_, err = readSource(artifact, row.revision, os.DirFS(root), row.role)
 			if wantRefusal := row.name != "same source in pinned role"; (err != nil) != wantRefusal {
 				t.Fatalf("readSource error=%v; want refusal=%t", err, wantRefusal)
 			}
 		})
 	}
 	summarize("base")
-	if _, err := readSource(summaryPath, coveragePath, revision, os.DirFS(root), bindingPath, "base"); err != nil {
+	if _, err := readSource(artifact, revision, os.DirFS(root), "base"); err != nil {
 		t.Fatalf("equal source bytes cannot establish both independently bound roles: %v", err)
 	}
-	if _, err := readSource(summaryPath, coveragePath, revision, os.DirFS(root), "", "base"); err == nil {
+	artifact.binding = ""
+	if _, err := readSource(artifact, revision, os.DirFS(root), "base"); err == nil {
 		t.Fatal("missing binding authorized comparison")
 	}
 }

@@ -58,9 +58,6 @@ func writeComparisonBinding(bindingPath, summaryPath, coveragePath, role string,
 }
 
 func verifyComparisonBinding(bindingPath, summaryPath, coveragePath, role string, inputs contractsource.Inputs) error {
-	if bindingPath == "" {
-		return fmt.Errorf("%s comparison input binding is missing", role)
-	}
 	data, err := os.ReadFile(bindingPath)
 	if err != nil {
 		return fmt.Errorf("read %s comparison input binding: %w", role, err)

@@ -23,13 +23,13 @@ type sourceGraph struct {
 	tests   map[string]bool
 	scripts map[string]bool
 	tasks   map[string][]string
-	globs   map[string][]string
+	globs   []sourceEdge
 	origins *origins
 }
 
 func newSourceGraph(files map[string]*sourceFile) *sourceGraph {
 	graph := &sourceGraph{
-		files: files, bases: map[string][]string{}, out: map[string][]sourceEdge{}, in: map[string][]sourceEdge{}, tests: map[string]bool{}, scripts: map[string]bool{}, tasks: map[string][]string{}, globs: map[string][]string{},
+		files: files, bases: map[string][]string{}, out: map[string][]sourceEdge{}, in: map[string][]sourceEdge{}, tests: map[string]bool{}, scripts: map[string]bool{}, tasks: map[string][]string{},
 		origins: &origins{files: files, scripts: map[string][]*shellScript{}, seen: map[string]bool{}, inputs: map[*shellCall]string{}, calls: map[string][]scopedCall{}, spelled: map[string][]string{}},
 	}
 	names := slices.Sorted(maps.Keys(files))
@@ -53,6 +53,7 @@ func newSourceGraph(files map[string]*sourceFile) *sourceGraph {
 			graph.read(file)
 		}
 	}
+	graph.match(names)
 	return graph
 }
 
@@ -391,18 +392,34 @@ func (graph *sourceGraph) pattern(from, word string, starts bool) {
 		return
 	}
 	glob := strings.TrimLeft(strings.ReplaceAll(word, string(hole), "*"), "*/")
-	names, known := graph.globs[glob]
-	if !known {
+	graph.globs = append(graph.globs, sourceEdge{from: from, to: glob, possible: true, starts: starts})
+}
+
+func (graph *sourceGraph) match(names []string) {
+	names = slices.DeleteFunc(names, func(name string) bool { return graph.files[name].exclusion != "" })
+	found := map[string][]string{}
+	for _, edge := range graph.globs {
+		found[edge.to] = nil
+	}
+	globs := slices.Sorted(maps.Keys(found))
+	matched := make([][]string, len(globs))
+	inParallel(len(globs), func(index int) {
+		glob := globs[index]
 		part := slices.MaxFunc(strings.Split(glob, "*"), func(a, b string) int { return len(a) - len(b) })
-		for name, file := range graph.files {
-			if file.exclusion == "" && strings.Contains(name, part) && (matchesGlob(glob, name) || matchesGlob("*/"+glob, name)) {
-				names = append(names, name)
+		for _, name := range names {
+			if strings.Contains(name, part) && (matchesGlob(glob, name) || matchesGlob("*/"+glob, name)) {
+				matched[index] = append(matched[index], name)
 			}
 		}
-		graph.globs[glob] = names
+	})
+	for index, glob := range globs {
+		found[glob] = matched[index]
 	}
-	for _, name := range names {
-		graph.name(sourceEdge{from: from, to: name, possible: true, starts: starts})
+	for _, edge := range graph.globs {
+		for _, name := range found[edge.to] {
+			edge.to = name
+			graph.name(edge)
+		}
 	}
 }
 

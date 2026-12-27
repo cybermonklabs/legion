@@ -55,7 +55,7 @@ func sourceLinkTar(t *testing.T, entries ...sourceLinkTarEntry) string {
 	return name
 }
 
-func TestExtractTarSourceLinksPreserveBoundInputsAndContractions(t *testing.T) {
+func TestReadTarSourceLinksPreserveBoundInputsAndContractions(t *testing.T) {
 	entries := []sourceLinkTarEntry{
 		{name: "./query.sql", kind: tar.TypeSymlink, target: "sql/read.sql"},
 		{name: "./queries", kind: tar.TypeSymlink, target: "sql"},
@@ -64,17 +64,16 @@ func TestExtractTarSourceLinksPreserveBoundInputsAndContractions(t *testing.T) {
 		{name: "./operator.sh", data: "psql \"$DATABASE_URL\" -f query.sql\npsql \"$DATABASE_URL\" -f queries/read.sql\npsql \"$DATABASE_URL\" -f sql/read.sql\n"},
 		{name: "./BUILD.bazel", data: "sh_binary(name = \"operator\", srcs = [\"operator.sh\"])\n"},
 	}
-	dir := t.TempDir()
-	if err := ExtractTarSources(sourceLinkTar(t, entries...), dir); err != nil {
+	files, err := ReadTarSources(sourceLinkTar(t, entries...))
+	if err != nil {
 		t.Fatal(err)
 	}
 	for alias, want := range map[string]string{"query.sql": "sql/read.sql", "queries": "sql"} {
-		got, err := os.Readlink(filepath.Join(dir, alias))
+		got, err := fs.ReadLink(files, alias)
 		if err != nil || got != want {
 			t.Fatalf("link %s = %q, %v; want original target %q", alias, got, err, want)
 		}
 	}
-	files := os.DirFS(dir)
 	uses, err := SourceUses(files, Judged{}, []Change{{Table: "entries", Column: "label"}})
 	if err != nil {
 		t.Fatalf("bound target closure unread: %v", err)
@@ -121,25 +120,25 @@ func TestExtractTarSourceLinksPreserveBoundInputsAndContractions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "sql/read.sql"), []byte("select id from entries;"), 0o644); err != nil {
+	entries[2].data = "select id from entries;"
+	changed, err := ReadTarSources(sourceLinkTar(t, entries...))
+	if err != nil {
 		t.Fatal(err)
 	}
-	after, err := contractsource.RepositoryFiles(files)
+	after, err := contractsource.RepositoryFiles(changed)
 	if err != nil || maps.Equal(before, after) || before["query.sql"] != after["query.sql"] {
 		t.Fatalf("target bytes not independently bound: before=%v after=%v err=%v", before, after, err)
 	}
-	if _, err := contractsource.ReadArtifact(summaryPath, coveragePath, source.Artifact.Summary.Inputs.Revision, files); err == nil {
+	if _, err := contractsource.ReadArtifact(summaryPath, coveragePath, source.Artifact.Summary.Inputs.Revision, changed); err == nil {
 		t.Fatal("changed linked target accepted by artifact reader")
 	}
-	if err := os.Remove(filepath.Join(dir, "sql/read.sql")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := contractsource.ReadArtifact(summaryPath, coveragePath, source.Artifact.Summary.Inputs.Revision, files); err == nil {
+	delete(changed.(sourceArchive).MapFS, "sql/read.sql")
+	if _, err := contractsource.ReadArtifact(summaryPath, coveragePath, source.Artifact.Summary.Inputs.Revision, changed); err == nil {
 		t.Fatal("omitted linked target accepted by artifact reader")
 	}
 }
 
-func TestExtractTarSourceLinksRejectInvalidClosure(t *testing.T) {
+func TestReadTarSourceLinksRejectInvalidClosure(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		entries []sourceLinkTarEntry
@@ -165,25 +164,14 @@ func TestExtractTarSourceLinksRejectInvalidClosure(t *testing.T) {
 		{"absolute member", []sourceLinkTarEntry{{name: "/read.sql", data: "select 1"}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if err := ExtractTarSources(sourceLinkTar(t, row.entries...), t.TempDir()); err == nil {
+			if _, err := ReadTarSources(sourceLinkTar(t, row.entries...)); err == nil {
 				t.Fatal("invalid archive accepted")
 			}
 		})
 	}
 }
 
-func TestExtractTarSourceLinksDoNotUseExistingHostTargets(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "target.sql"), []byte("select label from entries"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	archive := sourceLinkTar(t, sourceLinkTarEntry{name: "alias.sql", kind: tar.TypeSymlink, target: "target.sql"})
-	if err := ExtractTarSources(archive, dir); err == nil {
-		t.Fatal("archive closed its omitted target using destination contents")
-	}
-}
-
-func TestExtractTarSourcesRefusesMigrationAliases(t *testing.T) {
+func TestReadTarSourcesRefusesMigrationAliases(t *testing.T) {
 	const prefix = "packages/envoy/internal/dispatch/store/migrations"
 	for _, entries := range [][]sourceLinkTarEntry{
 		{{name: prefix + "/1_alias.up.sql", kind: tar.TypeSymlink, target: "2_real.up.sql"}, {name: prefix + "/2_real.up.sql", data: "select 1;"}},
@@ -192,16 +180,16 @@ func TestExtractTarSourcesRefusesMigrationAliases(t *testing.T) {
 		{{name: prefix + "/1_real.up.sql", data: "select 1;"}, {name: prefix + "/1_real.up.sql", data: "select 2;"}},
 		{{name: prefix + "/1_real.up.sql", kind: tar.TypeFifo}},
 	} {
-		if err := ExtractTarSources(sourceLinkTar(t, entries...), t.TempDir()); err == nil {
+		if _, err := ReadTarSources(sourceLinkTar(t, entries...)); err == nil {
 			t.Fatalf("migration link/type/collision silently disappeared: %+v", entries)
 		}
 	}
-	dir := t.TempDir()
 	archive := sourceLinkTar(t, sourceLinkTarEntry{name: "./" + prefix + "/1_real.up.sql", data: "select 1;", kind: tar.TypeReg})
-	if err := ExtractTarSources(archive, dir); err != nil {
+	sources, err := ReadTarSources(archive)
+	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, prefix, "1_real.up.sql"))
+	data, err := fs.ReadFile(sources, prefix+"/1_real.up.sql")
 	if err != nil || string(data) != "select 1;" {
 		t.Fatalf("regular migration input = %q, %v", data, err)
 	}
@@ -272,8 +260,7 @@ func TestSourceLinksRefuseMissingAndEscapingTargets(t *testing.T) {
 	}
 }
 
-func TestExtractTarSourceLinksAllowRepeatedDirectories(t *testing.T) {
-	dir := t.TempDir()
+func TestReadTarSourceLinksAllowRepeatedDirectories(t *testing.T) {
 	archive := sourceLinkTar(t,
 		sourceLinkTarEntry{name: "./", kind: tar.TypeDir},
 		sourceLinkTarEntry{name: "sql/", kind: tar.TypeDir},
@@ -281,10 +268,11 @@ func TestExtractTarSourceLinksAllowRepeatedDirectories(t *testing.T) {
 		sourceLinkTarEntry{name: "sql/read.sql", data: "select 1;"},
 		sourceLinkTarEntry{name: "alias.sql", kind: tar.TypeSymlink, target: "sql/read.sql"},
 	)
-	if err := ExtractTarSources(archive, dir); err != nil {
+	sources, err := ReadTarSources(archive)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if data, err := os.ReadFile(filepath.Join(dir, "sql/read.sql")); err != nil || string(data) != "select 1;" {
+	if data, err := fs.ReadFile(sources, "sql/read.sql"); err != nil || string(data) != "select 1;" {
 		t.Fatalf("canonical source = %q, %v", data, err)
 	}
 }
