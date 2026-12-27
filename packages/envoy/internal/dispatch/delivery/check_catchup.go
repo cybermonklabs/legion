@@ -270,7 +270,7 @@ type CheckCatchupMetrics struct {
 // repository: the process serves its registry to callers with no Dispatch identity, so the
 // repository stays in the log lines. envoy_dispatch_delivery_check_catchup_unavailable_total{reason}
 // counts each gap a pass recorded as unavailable, once, by reason (run_not_found, jobs_not_found,
-// jobs_empty_unproved). envoy_dispatch_delivery_check_catchup_stalled_total{stage} counts each pass,
+// jobs_empty_unproved, jobs_listing_changed). envoy_dispatch_delivery_check_catchup_stalled_total{stage} counts each pass,
 // from the fifth in a row, whose listing of an unenumerated request neither recorded a window nor
 // finished the enumeration (stage enumeration).
 // envoy_dispatch_delivery_check_catchup_oldest_open_gap_seconds reads, as of the last pass, the age
@@ -279,8 +279,8 @@ type CheckCatchupMetrics struct {
 func NewCheckCatchupMetrics(registry *metrics.Registry) *CheckCatchupMetrics {
 	return &CheckCatchupMetrics{
 		unavailable: registry.NewFixedCounter("envoy_dispatch_delivery_check_catchup_unavailable_total",
-			"PR-checks catch-up gaps a reconcile pass recorded as unavailable, each once, by reason: run_not_found (the run's read answered 404 or 410), jobs_not_found (the numbered jobs listing of the attempt the run's read named answered 404 at the gap's fifth try or later), jobs_empty_unproved (that listing listed no job and proved no empty attempt, a total_count of exactly 0 and no Link header, at the gap's fifth try or later). Dispatch records an unavailable gap only when it holds no later attempt. Each also logs \"dispatch delivery: check catch-up: run unavailable\" at ERROR with repo, requested_at, run_id, failed_attempt and reason",
-			metrics.Label{Name: "reason", Values: []string{checkGapRunNotFound, checkGapJobsNotFound, checkGapJobsEmptyUnproved}}),
+			"PR-checks catch-up gaps a reconcile pass recorded as unavailable, each once, by reason: run_not_found (the run's read answered 410, or 404 while the read of its repository in the same pass did not answer 200), jobs_not_found (the numbered jobs listing of the attempt the run's read named answered 404 at the gap's fifth try or later), jobs_empty_unproved (that listing listed no job and proved no empty attempt, a total_count of exactly 0 and no Link header, at the gap's fifth try or later), jobs_listing_changed (that listing changed while it was read, again after its one restart from page 1). Dispatch records an unavailable gap only when it holds no later attempt. Each also logs \"dispatch delivery: check catch-up: run unavailable\" at ERROR with repo, requested_at, run_id, failed_attempt and reason",
+			metrics.Label{Name: "reason", Values: []string{checkGapRunNotFound, checkGapJobsNotFound, checkGapJobsEmptyUnproved, checkGapJobsListingChanged}}),
 		stalled: registry.NewFixedCounter("envoy_dispatch_delivery_check_catchup_stalled_total",
 			"Reconcile passes, from the fifth in a row, whose listing of an unenumerated PR-checks catch-up request neither recorded a window nor finished the enumeration (stage enumeration); each also logs \"dispatch delivery: check catch-up: enumeration stalled\" at ERROR",
 			metrics.Label{Name: "stage", Values: []string{checkCatchupEnumeration}}),

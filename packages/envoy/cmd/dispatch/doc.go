@@ -350,10 +350,12 @@
 // envoy_dispatch_delivery_check_catchup_oldest_open_gap_seconds are the PR-checks catch-up's
 // (delivery.NewCheckCatchupMetrics, delivery.DeliveryCheckCatchup). None names a repository; the
 // log lines do. The first counts each gap a reconcile pass recorded as unavailable, once, by reason:
-// run_not_found (the run's read answered 404 or 410), jobs_not_found (the numbered jobs listing of
-// the attempt the run's read named answered 404 at the gap's fifth try or later) or
-// jobs_empty_unproved (that listing listed no job and proved no empty attempt, a total_count of
-// exactly 0 with no Link header, at the gap's fifth try or later), a jobs reason only where Dispatch
+// run_not_found (the run's read answered 410, or 404 while the read of its repository in the same
+// pass did not answer 200), jobs_not_found (the numbered jobs listing of the attempt the run's read
+// named answered 404 at the gap's fifth try or later), jobs_empty_unproved (that listing listed no
+// job and proved no empty attempt, a total_count of exactly 0 with no Link header, at the gap's fifth
+// try or later) or jobs_listing_changed (that listing changed while it was read, again after its one
+// restart from page 1), a jobs reason only where Dispatch
 // holds no later attempt, each with one ERROR line, "dispatch delivery: check catch-up: run
 // unavailable", naming the failed_attempt the gap row records. The second counts each pass, from the
 // fifth in a row, whose listing of an unenumerated request neither recorded a window nor finished

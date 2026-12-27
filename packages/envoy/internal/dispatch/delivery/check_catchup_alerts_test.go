@@ -194,7 +194,8 @@ func TestDeliveryCheckCatchUpRaisesAGapOpenForMoreThanADay(t *testing.T) {
 }
 
 // TestDeliveryCheckCatchUpCountsEachUnavailableRunOnce: four gaps of one request, each a PR-checks
-// run of the poll's window it stored in progress. GitHub deleted run X, so its read answers 404; it
+// run of the poll's window it stored in progress. GitHub deleted run X, so its read answers 404, and
+// the read of the repository in the same pass answers 500, so nothing proves the deletion; it
 // answers run Y completed with 404 to its attempt's numbered jobs listing, run Z completed with an
 // empty jobs listing that names no count, and run W, the control, completed with total_count 0 and
 // no job. envoy_dispatch_delivery_check_catchup_unavailable_total writes each reason at 0 before any
@@ -215,6 +216,7 @@ func TestDeliveryCheckCatchUpCountsEachUnavailableRunOnce(t *testing.T) {
 		rig.storeAsThePoll(id)
 	}
 	rig.github.remove(deleted)
+	rig.github.answerRepositoryWith(http.StatusInternalServerError)
 	rig.putChecksRun(jobsMissing, 1, created, created.Add(time.Minute), &done)
 	rig.github.answerJobsWith(jobsMissing, "1", http.StatusNotFound)
 	for _, id := range []int64{jobsUncounted, noJob} {
@@ -230,7 +232,7 @@ func TestDeliveryCheckCatchUpCountsEachUnavailableRunOnce(t *testing.T) {
 		t.Helper()
 		want := map[string]float64{
 			`{reason="run_not_found"}`: runNotFound, `{reason="jobs_not_found"}`: jobsNotFound,
-			`{reason="jobs_empty_unproved"}`: jobsEmptyUnproved, `{reason="other"}`: 0,
+			`{reason="jobs_empty_unproved"}`: jobsEmptyUnproved, `{reason="jobs_listing_changed"}`: 0, `{reason="other"}`: 0,
 		}
 		if got := seriesValues(t, registry, checkCatchUpUnavailableSeries); !maps.Equal(got, want) {
 			t.Fatalf("%s the series of %s are %v, want %v", when, checkCatchUpUnavailableSeries, got, want)

@@ -1124,15 +1124,17 @@ func TestDeliveryCheckCatchUpSendsAtMostOneHundredRequestsAPass(t *testing.T) {
 // a page, and the catch-up halves each window GitHub counts more than 500 runs in, so the listing
 // takes more than two passes' 100 requests. The first pass sends the first page of the whole window
 // and of its first half, the 50 pages of the 500 runs in the first quarter, and 48 pages of the
-// second quarter, where the budget ends it with the request unenumerated. The next pass lists no run
-// created by the end of the first quarter, the last window the first pass listed in full: it halves
-// the rest of the window, lists the 500 runs of the first half in 50 pages, sends the first page of
-// the second half, lists the 470 runs of that half's first half in 47 pages, and sends the first
-// page of the 40 runs after them, where the budget ends it. The third pass lists only those 40 runs,
-// in 4 pages, and records the enumeration with gaps 1,510. With the rest of its 100 requests it
-// reads the 48 lowest gaps, each by its id and its attempt's numbered jobs, and leaves open 1,462.
-// Each pass's check catch-up line counts its 100 requests and says the budget ended it. The catch-up
-// step runs alone: the old poll, later in a pass, lists the same runs.
+// second quarter, where the budget ends it with the request unenumerated and the second quarter
+// recorded as the window it began (pending_until). The next pass lists no run created before the end
+// of the first quarter, the last window the first pass listed in full; it starts at that end, since
+// windows meet at their shared second, so no fraction of a second falls between them. It lists the
+// second quarter first, whole, in 50 pages, then sends the first page of the second half, lists the
+// 470 runs of that half's first half in 47 pages, and sends 2 pages of the 40 runs after them, where
+// the budget ends it. The third pass lists only those 40 runs, in 4 pages, and records the
+// enumeration with gaps 1,510. With the rest of its 100 requests it reads the 48 lowest gaps, each
+// by its id and its attempt's numbered jobs, and leaves open 1,462. Each pass's check catch-up line
+// counts its 100 requests and says the budget ended it. The catch-up step runs alone: the old poll,
+// later in a pass, lists the same runs.
 func TestDeliveryCheckCatchUpResumesItsListingAfterTheWindowsItListedInFull(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -1163,23 +1165,23 @@ func TestDeliveryCheckCatchUpResumesItsListingAfterTheWindowsItListedInFull(t *t
 	rig.reconcile.log = slog.New(&secondLog)
 	secondPass := rig.catchUp(checksStart.Add(5 * time.Minute))
 	for _, asked := range secondPass {
-		if from, listing := listingFrom(t, asked); listing && !from.After(at(1000)) {
-			t.Fatalf("the second pass asked %s, which lists again the runs created by %s, the end of the window the first pass listed in full; want each listing of the second pass to start after it",
+		if from, listing := listingFrom(t, asked); listing && from.Before(at(1000)) {
+			t.Fatalf("the second pass asked %s, which lists again runs created before %s, the end of the window the first pass listed in full; want each listing of the second pass to start at it or later",
 				asked, formatWindowBound(at(1000)))
 		}
 	}
 	want := append([]string{rig.listing(since, requested), rig.listing(since, at(2000))}, rig.listingPages(since, at(1000), 1, 50)...)
-	requireAsked(t, "the first pass", firstPass, append(want, rig.listingPages(at(1001), at(2000), 1, 48)...)...)
-	want = append([]string{rig.listing(at(1001), requested)}, rig.listingPages(at(1001), at(2500), 1, 50)...)
-	want = append(append(want, rig.listing(at(2501), requested)), rig.listingPages(at(2501), at(3250), 1, 47)...)
-	requireAsked(t, "the second pass", secondPass, append(want, rig.listing(at(3251), requested))...)
+	requireAsked(t, "the first pass", firstPass, append(want, rig.listingPages(at(1000), at(2000), 1, 48)...)...)
+	want = append(rig.listingPages(at(1000), at(2000), 1, 50), rig.listing(at(2000), requested))
+	want = append(want, rig.listingPages(at(2000), at(3000), 1, 47)...)
+	requireAsked(t, "the second pass", secondPass, append(want, rig.listingPages(at(3000), requested, 1, 2)...)...)
 	rig.requireUnenumerated("after the second pass", requested)
 	requireCatchUpLine(t, &secondLog, "the second pass", map[string]string{"enumerated": "false", "requests": "100", "capped": "true"})
 
 	var thirdLog logtest.Recorder
 	rig.reconcile.log = slog.New(&thirdLog)
 	third := checksStart.Add(10 * time.Minute)
-	want = rig.listingPages(at(3251), requested, 1, 4)
+	want = rig.listingPages(at(3000), requested, 1, 4)
 	for gap := first; gap < first+read; gap++ {
 		want = append(want, rig.runRead(gap), rig.attemptJobs(gap, 1))
 	}
@@ -1237,11 +1239,12 @@ func TestDeliveryCheckCatchUpReadsTheLeastRecentlyTriedGapsFirst(t *testing.T) {
 // mark is of attempt 1, so the poll stores A as attempt 2 completed and reads attempt 2's jobs, which
 // GitHub answers with 500: A keeps attempt 1's mark and no jobs, and the poll records no progress.
 // B's attempt 2 completes after that pass. After an operator's request the catch-up's one listing
-// names all three at attempt 2. A mark set at attempt 1 hides no later attempt: A is a gap at its
-// stored attempt 2, read once and with attempt 2's numbered jobs, and B is a gap the listing names at
-// attempt 2, read by its id and stored with attempt 2's numbered jobs; both end proved at attempt
-// 2. C's mark was set at the attempt GitHub lists, so C is no gap: the pass reads nothing of it, and
-// it keeps the mark and no jobs. The request ends with gaps 2 and open 0.
+// names all three at attempt 2. A jobs-unfetchable mark hides no gap, whichever attempt it was set
+// at: A is a gap at its stored attempt 2, read once and with attempt 2's numbered jobs, B is a gap
+// the listing names at attempt 2, read by its id and stored with attempt 2's numbered jobs, and C,
+// marked at the attempt GitHub lists, with no final jobs proof, is a gap too, read once and with
+// attempt 2's numbered jobs. All three end proved at attempt 2, C's mark cleared by the write of its
+// jobs. The request ends with gaps 3 and open 0.
 func TestDeliveryCheckCatchUpReadsAnAttemptLaterThanItsUnfetchableJobsMark(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -1277,11 +1280,15 @@ func TestDeliveryCheckCatchUpReadsAnAttemptLaterThanItsUnfetchableJobsMark(t *te
 		rig.listing(since, requested),
 		rig.runRead(a), rig.attemptJobs(a, 2),
 		rig.runRead(b), rig.attemptJobs(b, 2),
+		rig.runRead(c), rig.attemptJobs(c, 2),
 		rig.listing(since, at))
 	rig.requireCompleted(a, 2, secondDone)
 	rig.requireCompleted(b, 2, laterDone)
-	rig.requireJobsUnfetchable(c)
-	rig.requireEnumerated("after the request's pass", requested, at, 2, 0)
+	rig.requireCompleted(c, 2, secondDone)
+	if rig.jobsMarkedUnfetchable(c) {
+		t.Fatalf("run %d keeps its jobs-unfetchable mark after the catch-up wrote attempt 2's numbered jobs, want it cleared", c)
+	}
+	rig.requireEnumerated("after the request's pass", requested, at, 3, 0)
 }
 
 // TestDeliveryCheckCatchUpReadsAnAttemptStoredWhileThePollReadAnEarlierAttemptsJobs: the poll lists
@@ -1379,10 +1386,10 @@ func TestDeliveryCheckCatchUpReadsNoStoredRunOfTheWorkflowTheSettingsMadeTheDepl
 // and reads each by its id. GitHub deletes X after that read, so the numbered jobs read of X answers
 // 404 and its gap stays open, its first try counted. Y is stored as a PR-checks run, completed, with
 // its final jobs proof: its row was stored as a deploy run of A, and A is the PR-checks workflow now.
-// The next pass reads X, and GitHub answers 404: nothing repaired X, so its gap ends unavailable with
-// reason run_not_found, and the request ends with gaps 2, open 0, closed 1 and unavailable 1, while
-// X's row stays the deploy run the intake stored, with no jobs mark. The catch-up step runs alone:
-// the old poll, later in a pass, lists A.
+// The next pass reads X, and GitHub answers 404, and the read of the repository in the same pass
+// answers 200: X is proved deleted, and the request ends with gaps 2, open 0, closed 1, deleted 1
+// and unavailable 0, while X's row stays the deploy run the intake stored, with no jobs mark. The
+// catch-up step runs alone: the old poll, later in a pass, lists A.
 func TestDeliveryCheckCatchUpProvesAndSettlesDeployRowsOfTheWorkflowNowNamedForPRChecks(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -1421,9 +1428,11 @@ func TestDeliveryCheckCatchUpProvesAndSettlesDeployRowsOfTheWorkflowNowNamedForP
 	requireDeployRunInProgress(deleted, "after the catch-up settled its gap")
 	requireAsked(t, "the request's pass", first, rig.listing(checksStart.Add(-70*time.Minute), requested),
 		rig.runRead(deleted), rig.attemptJobs(deleted, 1), rig.runRead(kept), rig.attemptJobs(kept, 1))
-	requireAsked(t, "the pass after GitHub deleted run X", second, rig.runRead(deleted))
-	rig.requireOutcomes("after GitHub answered the read of the deleted run with 404", requested, 0, 1, 1)
-	rig.requireGap("after GitHub answered the read of the deleted run with 404", requested, deleted, "unavailable", "run_not_found", 2)
+	requireAsked(t, "the pass after GitHub deleted run X", second, rig.runRead(deleted), rig.repositoryRead())
+	rig.requireOutcomes("after GitHub answered the read of the deleted run with 404", requested, 0, 1, 0)
+	rig.requireDeletedCount("after GitHub answered the read of the deleted run with 404", requested, 1)
+	rig.requireGap("after GitHub answered the read of the deleted run with 404", requested, deleted, "deleted", "", 2)
+	rig.requireDeletionReads("after GitHub answered the read of the deleted run with 404", requested, deleted, "404", "200")
 }
 
 // TestDeliveryCheckCatchUpClassifiesADeployRowOfThePRChecksPathBeforeItsProof: while the settings
@@ -1851,8 +1860,9 @@ func TestDeliveryCheckCatchUpReadsAGapTheReleaseBeforeProvedFromALaterAttemptsJo
 // PR-checks run of its window with attempt 1's final jobs proof, which its job rows still match, so
 // the five-minute listing's own rule skips it. An operator's post-drain reread request (insert into
 // delivery_check_catchups (repo, reread_proved, reread_from_run_id) values (..., true, <run>)) names
-// that run as its bound and trusts no stored proof: the pass lists from the bound run's creation, the
-// run is a gap all the same, and the pass reads it by its id and its attempt's numbered jobs and
+// that run as its bound and trusts no stored proof: the pass lists from the earlier of the poll's
+// window start and the bound run's creation, the run is a gap all the same, and the pass reads it by
+// its id and its attempt's numbered jobs and
 // closes it (gaps 1, open 0, closed 1). The pass's check catch-up line says reread_proved true.
 func TestDeliveryCheckCatchUpRereadsAProvedRunTheListingNames(t *testing.T) {
 	t.Parallel()
@@ -1868,7 +1878,7 @@ func TestDeliveryCheckCatchUpRereadsAProvedRunTheListingNames(t *testing.T) {
 	var records logtest.Recorder
 	rig.reconcile.log = slog.New(&records)
 	requireAsked(t, "the reread request's pass", rig.catchUp(checksStart),
-		rig.listing(created, requested), rig.runRead(polled), rig.attemptJobs(polled, 1))
+		rig.listing(checksStart.Add(-70*time.Minute), requested), rig.runRead(polled), rig.attemptJobs(polled, 1))
 	rig.requireCompleted(polled, 1, done)
 	rig.requireFinalJobsProof(polled)
 	rig.requireEnumerated("after the reread request's pass", requested, checksStart, 1, 0)
@@ -1895,29 +1905,30 @@ func (r *checksRig) storeAProvedRunGitHubDeleted(id int64) (created, done time.T
 // jobs proof that the five-minute listing's own rule skips the run's jobs on. GitHub then deleted
 // the run, so no listing names it, and only the scan of the stored runs of the request's workflow
 // finds it. A post-drain reread request bound to that run (reread_proved with reread_from_run_id)
-// lists from its stored creation time and trusts no stored proof from either input:
-// the run is a gap, its read by id answers 404, and the gap ends unavailable with reason
-// run_not_found, with one ERROR line naming the run (gaps 1, open 0, closed 0, unavailable 1). The
-// row keeps what the poll stored, with no jobs mark.
+// lists from the earlier of the poll's window start and the run's stored creation time and trusts no
+// stored proof from either input: the run is a gap, its read by id answers 404 and the read of the
+// repository in the same pass answers 200, so the gap ends proved deleted, with both reads recorded
+// and no ERROR line (gaps 1, open 0, closed 0, deleted 1, unavailable 0). The row keeps what the poll
+// stored, with no jobs mark.
 // TestDeliveryCheckCatchUpSkipsAProvedStoredRunGitHubNoLongerLists is its control.
 func TestDeliveryCheckCatchUpRereadsAProvedStoredRunGitHubNoLongerLists(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
 	const deleted = 50021
-	created, done := rig.storeAProvedRunGitHubDeleted(deleted)
+	_, done := rig.storeAProvedRunGitHubDeleted(deleted)
 	requested := checksStart.Add(-time.Minute)
 	rig.requestRereadProved(requested, deleted)
 
 	var records logtest.Recorder
 	rig.reconcile.log = slog.New(&records)
 	requireAsked(t, "the reread request's pass", rig.catchUp(checksStart),
-		rig.listing(created, requested), rig.runRead(deleted))
+		rig.listing(checksStart.Add(-70*time.Minute), requested), rig.runRead(deleted), rig.repositoryRead())
 	rig.requireEnumerated("after the reread request's pass", requested, checksStart, 1, 0)
-	rig.requireOutcomes("after the reread request's pass", requested, 0, 0, 1)
-	rig.requireGap("after the reread request's pass", requested, deleted, "unavailable", "run_not_found", 1)
-	owed := 1
-	rig.requireFailedAttempt("after the reread request's pass", requested, deleted, &owed)
-	requireUnavailableLines(t, &records, "the reread request's pass", rig.settings.DeployRepo, map[int64]unavailableLine{deleted: {"run_not_found", "1"}})
+	rig.requireOutcomes("after the reread request's pass", requested, 0, 0, 0)
+	rig.requireDeletedCount("after the reread request's pass", requested, 1)
+	rig.requireGap("after the reread request's pass", requested, deleted, "deleted", "", 1)
+	rig.requireDeletionReads("after the reread request's pass", requested, deleted, "404", "200")
+	requireUnavailableLines(t, &records, "the reread request's pass", rig.settings.DeployRepo, nil)
 	rig.requireCompleted(deleted, 1, done)
 	rig.requireFinalJobsProof(deleted)
 }
@@ -1943,11 +1954,12 @@ func TestDeliveryCheckCatchUpSkipsAProvedStoredRunGitHubNoLongerLists(t *testing
 // TestDeliveryCheckCatchUpRecordsARunGitHubNoLongerHasAsUnavailable: the poll stored two PR-checks
 // runs of its window in progress. GitHub then deleted both: it answers the read of one with 404 and
 // of the other with 410, and no listing names either, so only the scan of the stored runs finds them
-// as gaps. Nothing repaired either run, though Dispatch holds no later attempt of it: each gap's row
-// stays, unavailable with reason run_not_found, and the request counts them apart from the open and
-// closed gaps (gaps 2, open 0, closed 0, unavailable 2), with one ERROR line for each naming the
-// repository, the run, its attempt and the reason. Each row stays the run the poll stored, with no
-// jobs mark. The request is finished: the next pass reads nothing and logs no ERROR line.
+// as gaps. The 404 proves no deletion, since the read of the repository in the same pass answers 500,
+// and the 410 never does. Nothing repaired either run, though Dispatch holds no later attempt of it:
+// each gap's row stays, unavailable with reason run_not_found, and the request counts them apart from
+// the open and closed gaps (gaps 2, open 0, closed 0, unavailable 2), with one ERROR line for each
+// naming the repository, the run, its attempt and the reason. Each row stays the run the poll stored,
+// with no jobs mark. The request is finished: the next pass reads nothing and logs no ERROR line.
 func TestDeliveryCheckCatchUpRecordsARunGitHubNoLongerHasAsUnavailable(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -1959,13 +1971,14 @@ func TestDeliveryCheckCatchUpRecordsARunGitHubNoLongerHasAsUnavailable(t *testin
 		rig.github.remove(id)
 	}
 	rig.github.answerRunWith(gone, http.StatusGone)
+	rig.github.answerRepositoryWith(http.StatusInternalServerError)
 	requested := checksStart.Add(-time.Minute)
 	rig.request(requested)
 
 	var records logtest.Recorder
 	rig.reconcile.log = slog.New(&records)
 	requireAsked(t, "the request's pass", rig.catchUp(checksStart),
-		rig.listing(checksStart.Add(-70*time.Minute), requested), rig.runRead(notFound), rig.runRead(gone))
+		rig.listing(checksStart.Add(-70*time.Minute), requested), rig.runRead(notFound), rig.repositoryRead(), rig.runRead(gone))
 	for _, id := range []int64{notFound, gone} {
 		if !rig.gapKept(requested, id) {
 			t.Fatalf("the gap of run %d is gone after GitHub answered its read with 404 or 410, want its row kept as unavailable: that answer repairs nothing", id)
@@ -1976,6 +1989,11 @@ func TestDeliveryCheckCatchUpRecordsARunGitHubNoLongerHasAsUnavailable(t *testin
 	owed := 1
 	for _, id := range []int64{notFound, gone} {
 		rig.requireGap("after the request's pass", requested, id, "unavailable", "run_not_found", 1)
+		if id == notFound {
+			rig.requireDeletionReads("after the request's pass", requested, id, "404", "500")
+		} else {
+			rig.requireDeletionReads("after the request's pass", requested, id, "410", "null")
+		}
 		rig.requireFailedAttempt("after the request's pass", requested, id, &owed)
 		rig.requireRunning(id, 1)
 		if rig.jobsMarkedUnfetchable(id) {
@@ -2580,11 +2598,12 @@ func TestDeliveryCheckCatchUpRefusesANumberedJobsAnswerOfAnotherAttempt(t *testi
 // before the pass, the other in its window. The poll's window starts 70 minutes before the pass, so
 // a request that starts there reads nothing of the older run, whatever proof the release before
 // wrote of it. A post-drain reread request names the oldest suspect run as its bound
-// (reread_from_run_id), and the enumeration starts at the bound run's creation, not at the poll's
-// moving watermark: bound to the older run, the pass lists from its creation, finds both runs as
-// gaps and rereads each by its id and its attempt's numbered jobs (gaps 2, closed 2). Bound to the
-// newer run, the pass lists from the newer run's creation, records no gap of the older run and reads
-// nothing of it (gaps 1, closed 1).
+// (reread_from_run_id), and the enumeration starts at the earlier of the bound run's creation and
+// the poll's window start: bound to the older run, the pass lists from its creation, finds both runs
+// as gaps and rereads each by its id and its attempt's numbered jobs (gaps 2, closed 2). Bound to
+// the newer run, created inside the poll's window, the pass lists from the poll's window start,
+// never later, which the older run predates: it records no gap of the older run and reads nothing
+// of it (gaps 1, closed 1).
 func TestDeliveryCheckCatchUpRereadsAProofOlderThanThePollsWatermark(t *testing.T) {
 	t.Parallel()
 	const older, newer = 50521, 50522
@@ -2597,7 +2616,7 @@ func TestDeliveryCheckCatchUpRereadsAProofOlderThanThePollsWatermark(t *testing.
 		skipped []int64
 	}{
 		{"bound to the oldest suspect run", older, -3 * time.Hour, 2, []int64{older, newer}, nil},
-		{"bound to a run created after it", newer, -30 * time.Minute, 1, []int64{newer}, []int64{older}},
+		{"bound to a run created after it", newer, -70 * time.Minute, 1, []int64{newer}, []int64{older}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -2623,7 +2642,7 @@ func TestDeliveryCheckCatchUpRereadsAProofOlderThanThePollsWatermark(t *testing.
 			rig.requireOutcomes("after the reread request's pass", requested, 0, row.gaps, 0)
 			for _, id := range row.skipped {
 				if rig.gapKept(requested, id) {
-					t.Fatalf("the reread bound to run %d recorded a gap of run %d, created before it; want none: the reread starts at the bound run's creation",
+					t.Fatalf("the reread bound to run %d recorded a gap of run %d, created before the poll's window and the bound run; want none",
 						row.bound, id)
 				}
 			}
