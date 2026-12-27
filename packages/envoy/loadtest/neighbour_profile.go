@@ -219,6 +219,7 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 	snapshotsDir := fs.String("catalog-snapshots", "", "the directory of catalog snapshots, one .json file a CronJob run, from which the pair is chosen (required to write, but in a dry run of -seed-sizes alone)")
 	seedSizesPath := fs.String("seed-sizes", "", "a dry run's sizes, CSV database,relation,kind,bytes: alone, every database's; beside a pair, a held database's: one the pair names as not readable, except one that is idle and not readable for want of CONNECT (no_connect)")
 	sourcesPath := fs.String("sources", "", "CSV database,source naming a database's source where the stand-in rule's does not stand")
+	textsPath := fs.String("statement-texts", "", "a JSON object of whole statement texts by query hash, for those Query Insights holds the first 4,500 bytes of alone, which no server runs")
 	writesWorkPath := fs.String("writes-work", "", "the "+neighbourCPUFileName+" of a run of the writes alone (neighbour-drive -writes-only) of this profile's hour and multiple, whose work each factor leaves out")
 	dists := neighbourDistributions{}
 	fs.Var(dists, "distribution", "a database's value distribution, DATABASE=RATIO:SKEW (* for every database), repeated: the distinct values of a column that is no key as a share of its rows, and the Zipf exponent of the parameters' draws (default "+
@@ -255,6 +256,15 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 		return err
 	}
 	in := neighbourProfileInputs{dir: *dir, hour: hour.UTC(), multiple: *multiple, dispatchDB: *dispatchDB, sources: sources, distributions: dists}
+	if *textsPath != "" {
+		b, err := os.ReadFile(*textsPath)
+		if err == nil {
+			err = json.Unmarshal(b, &in.wholeTexts)
+		}
+		if err != nil {
+			return fmt.Errorf("-statement-texts: %w", err)
+		}
+	}
 	if *seedSizesPath != "" {
 		if in.seedSizes, err = readNeighbourSeedSizes(*seedSizesPath); err != nil {
 			return err
@@ -409,6 +419,7 @@ type neighbourProfileInputs struct {
 	distributions    neighbourDistributions
 	writesWork       map[string]neighbourMinutes
 	writesWorkSource neighbourWritesWork
+	wholeTexts       map[string]string
 }
 
 type neighbourStored struct {
@@ -613,7 +624,14 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 
 	texts := map[[2]string]string{}
 	for _, s := range stored.qCalls {
-		texts[[2]string{s.labels["database"], s.labels["query_hash"]}] = s.labels["querystring"]
+		hash, text := s.labels["query_hash"], s.labels["querystring"]
+		if whole, ok := in.wholeTexts[hash]; ok {
+			if !strings.HasPrefix(whole, text) {
+				return neighbourProfile{}, fmt.Errorf("-statement-texts gives %s a text that does not start with the one Query Insights holds", hash)
+			}
+			text = whole
+		}
+		texts[[2]string{s.labels["database"], hash}] = text
 	}
 	ownStatements := func(db string) []string {
 		var hashes []string
@@ -827,7 +845,8 @@ func neighbourMixSchedule(f neighbourHourFigures, db, mixDB string, hashes []str
 	var out []neighbourStatement
 	for _, hash := range hashes {
 		calls, exec := f.qCalls[mixDB][hash], f.qExec[mixDB][hash]
-		s := neighbourStatement{Hash: hash, Text: texts[[2]string{mixDB, hash}], Origin: origin, BaseCalls: calls, MeanExecMs: ratio(exec.sum()/1e3, calls.sum())}
+		s := neighbourStatement{Hash: hash, Text: texts[[2]string{mixDB, hash}], Origin: origin, BaseCalls: calls, MeanExecMs: ratio(exec.sum()/1e3, calls.sum()),
+			MeanBlocks: ratio(f.qBlocks[mixDB][hash].sum(), calls.sum())}
 		var sched neighbourMinutes
 		for m := range sched {
 			if sparse(m) {

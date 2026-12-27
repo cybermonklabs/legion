@@ -244,7 +244,12 @@ insert into status values (true, 'ready');
 create table decisions (id bigint primary key, issue text not null references issues (key), event text not null check (event in ('approved', 'denied', 'expired', 'revoked')));
 create unique index decisions_once on decisions (issue) where event <> 'revoked';
 create table owners (issue text not null unique references issues (key), owner text not null);
-create table bars (id integer primary key check (id = any (array[1, 2])), p text not null check (p = md5(id::text)));`
+create table bars (id integer primary key check (id = any (array[1, 2])), p text not null check (p = md5(id::text)));
+create table paths (id integer primary key, p path not null);
+create table claimed (issue text not null, generation bigint not null, primary key (issue, generation));
+create table attested (id bigint primary key, issue text not null references issues (key), generation bigint not null,
+  constraint attested_claimed foreign key (issue, generation) references claimed (issue, generation), attester bigint not null,
+  constraint attested_attester foreign key (issue, attester) references claimed (issue, generation));`
 	admin := shapeTestAdmin(t)
 	ctx := context.Background()
 	var logged strings.Builder
@@ -324,12 +329,23 @@ create table bars (id integer primary key check (id = any (array[1, 2])), p text
 			t.Errorf("claims' key holds %d bytes against its %d, want none of the dead rows in it", i.Bytes, i.TargetBytes)
 		}
 	}
-	short := []neighbourRelation{table("issues", 64<<10, 300), table("bars", 1<<20, 2)}
-	if _, err := seed(nil, short...); err == nil || !strings.Contains(err.Error(), "public.bars holds") || strings.Contains(err.Error(), "public.issues") {
-		t.Errorf("a seed that cannot fill bars ended with %v, want it to end naming bars alone", err)
+	unmet, err := seed(nil, table("bars", 1<<20, 2), table("issues", 64<<10, 300), table("claimed", 64<<10, 300), table("attested", 1<<20, 900))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if db, err := seed([]string{"public.bars"}, short...); err != nil || !seededTable(t, db, "bars").Short {
-		t.Errorf("with bars accepted by name the seed ended with %v, want it made and bars recorded short", err)
+	if r := seededTable(t, unmet, "bars"); r.Rows != 2 || r.Short || !slices.Equal(r.Dropped, []string{"bars_check", "bars_id_check"}) ||
+		!strings.Contains(strings.Join(unmet.Gaps, "\n"), "public.bars takes its rows without bars_check, bars_id_check") {
+		t.Errorf("bars, neither of whose checks a row the fill makes meets, is %+v with the gaps %q; want it filled without them, and so named", r, unmet.Gaps)
+	}
+	if r := seededTable(t, unmet, "attested"); r.Rows != 900 || r.Short || len(r.Dropped) == 0 {
+		t.Errorf("attested, whose three keys share a column no made row fits to each, is %+v; want it filled without the keys it breaks, each named", r)
+	}
+	short := []neighbourRelation{table("issues", 64<<10, 300), table("paths", 1<<20, 2)}
+	if _, err := seed(nil, short...); err == nil || !strings.Contains(err.Error(), "public.paths holds") || strings.Contains(err.Error(), "public.issues") {
+		t.Errorf("a seed that cannot fill paths ended with %v, want it to end naming paths alone", err)
+	}
+	if db, err := seed([]string{"public.paths"}, short...); err != nil || !seededTable(t, db, "paths").Short {
+		t.Errorf("with paths accepted by name the seed ended with %v, want it made and paths recorded short", err)
 	}
 }
 

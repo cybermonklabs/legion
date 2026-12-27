@@ -246,6 +246,7 @@ type neighbourDraw struct {
 	pools  map[string]neighbourPool
 	skew   float64
 	limit  int64
+	list   int
 }
 
 func (d neighbourDraw) row(r *mrand.Rand, pool neighbourPool) []any {
@@ -273,7 +274,7 @@ func (d neighbourDraw) args(r *mrand.Rand) []any {
 				continue
 			}
 			if p.Array {
-				vals := make([]any, neighbourArrayValues)
+				vals := make([]any, d.list)
 				for j := range vals {
 					vals[j] = d.row(r, pool)[at]
 				}

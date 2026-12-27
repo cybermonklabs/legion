@@ -330,6 +330,7 @@ type neighbourStatement struct {
 	Calls          neighbourMinutes  `json:"calls"`
 	BaseCalls      neighbourMinutes  `json:"base_calls"`
 	MeanExecMs     float64           `json:"mean_exec_ms"`
+	MeanBlocks     float64           `json:"mean_blocks"`
 	Share          float64           `json:"share"`
 	MeasuredCalls  *neighbourMinutes `json:"measured_calls,omitempty"`
 	MeasuredExecMs *neighbourMinutes `json:"measured_exec_ms,omitempty"`

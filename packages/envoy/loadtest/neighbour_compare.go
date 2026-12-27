@@ -243,6 +243,9 @@ type neighbourStatementRun struct {
 	Origin              string            `json:"origin"`
 	Share               float64           `json:"share"`
 	Params              []neighbourParam  `json:"params"`
+	ListValues          int               `json:"list_values,omitempty"`
+	ProductionBlocks    float64           `json:"production_mean_blocks,omitempty"`
+	ProbedBlocks        float64           `json:"probed_mean_blocks,omitempty"`
 	ProductionCalls     neighbourMinutes  `json:"production_calls"`
 	ProductionMeanMs    neighbourMinutes  `json:"production_mean_ms"`
 	Scheduled           [60]int64         `json:"scheduled"`

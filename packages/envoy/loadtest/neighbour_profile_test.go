@@ -150,7 +150,11 @@ func writeNeighbourTestSeries(t *testing.T, mutate func(f *storedTestFixture)) s
 		f.insights(neighbourSeriesQueryExec, db, labels, exec)
 		f.insights(neighbourSeriesQueryIO, db, labels, everyMinute(0))
 		f.insights(neighbourSeriesQueryLock, db, labels, everyMinute(0))
-		f.insights(neighbourSeriesQueryBlocks, db, labels, everyMinute(0))
+		blocks := everyMinute(0)
+		if hash == "s1" {
+			blocks = everyMinute(400).with(0, 4).with(4, 6)
+		}
+		f.insights(neighbourSeriesQueryBlocks, db, labels, blocks)
 	}
 	query("broker", "b1", everyMinute(50), everyMinute(0.6e6))
 	query("legion_infra", "s1", everyMinute(200).with(0, 4).with(2, 6), everyMinute(1e6).with(0, 4).with(0.02e6, 6))
@@ -297,6 +301,9 @@ func TestTheNeighbourProfileScalesEachMixToItsDatabasesWork(t *testing.T) {
 	if !p.Hour.Equal(storedTestHour) || p.Multiple != 10 || len(p.Groups) != 2 {
 		t.Fatalf("the profile is of %s at %g with %d groups, want 22:00 at 10 with two", p.Hour, p.Multiple, len(p.Groups))
 	}
+	if s := profileStatement(t, profileDatabase(t, p, "legion_infra"), "s1"); !nearRel(s.MeanBlocks, 2) {
+		t.Errorf("s1 touches %g blocks a call, want 2", s.MeanBlocks)
+	}
 	broker, daemons := p.Groups[0], p.Groups[1]
 	for _, c := range []struct {
 		what      string
@@ -387,6 +394,31 @@ func TestTheNeighbourProfileScalesEachMixToItsDatabasesWork(t *testing.T) {
 	}
 	if p.WritesWork.File != "" || p.WritesWork.Note == "" || infra.Mix.WritesWorkAtMultipleUs.sum() != 0 {
 		t.Errorf("a profile without -writes-work holds writes' work %+v and W10 %v, want none, said", p.WritesWork, infra.Mix.WritesWorkAtMultipleUs)
+	}
+}
+
+// Query Insights holds the first 4,500 bytes of a statement, and a server runs only the whole.
+func TestTheNeighbourProfileTakesTheWholeOfAStatementHeldInPart(t *testing.T) {
+	dir := writeNeighbourTestSeries(t, nil)
+	whole := neighbourTestStatements["s1"] + " limit 5"
+	texts := func(text string) string {
+		b, err := json.Marshal(map[string]string{"s1": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return neighbourTestFile(t, "texts.json", string(b))
+	}
+	p, _, err := runNeighbourTestProfile(t, dir, storedTestHour, "-statement-texts", texts(whole))
+	if err != nil {
+		t.Fatalf("neighbour-profile: %v", err)
+	}
+	for _, db := range []string{"legion_infra", "legion_bet_v2"} {
+		if s := profileStatement(t, profileDatabase(t, p, db), "s1"); s.Text != whole {
+			t.Errorf("%s's s1 is %q, want the whole text", db, s.Text)
+		}
+	}
+	if _, _, err := runNeighbourTestProfile(t, dir, storedTestHour, "-statement-texts", texts("select 1")); err == nil || !strings.Contains(err.Error(), "s1") {
+		t.Errorf("a text that is not the stored one's whole ended with %v, want it refused naming s1", err)
 	}
 }
 

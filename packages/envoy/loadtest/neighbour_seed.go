@@ -262,6 +262,9 @@ func seedNeighbourDatabase(ctx context.Context, opt neighbourSeedOptions, admin 
 	}
 	var short []string
 	for _, t := range out.Tables {
+		if len(t.Dropped) > 0 {
+			out.Gaps = append(out.Gaps, fmt.Sprintf("%s takes its rows without %s, which no row the fill makes meets", t.Table, strings.Join(t.Dropped, ", ")))
+		}
 		if t.Unfilled != "" {
 			out.Gaps = append(out.Gaps, fmt.Sprintf("%s left empty: %s", t.Table, t.Unfilled))
 		} else if float64(t.Rows) < neighbourTableFloor*float64(t.LiveRows) {

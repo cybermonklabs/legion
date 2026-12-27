@@ -51,6 +51,8 @@ type fillTable struct {
 	rewritten   bool
 	// skip passes over each made row whose key another row has.
 	skip bool
+	// dropped names the constraints that no row the fill makes can meet.
+	dropped []string
 }
 
 type fillColumn struct {
@@ -103,6 +105,7 @@ type neighbourFillReport struct {
 	Rewritten   bool     `json:"rewritten,omitempty"`
 	Nulled      []string `json:"nulled,omitempty"`
 	Defaulted   []string `json:"defaulted,omitempty"`
+	Dropped     []string `json:"dropped_constraints,omitempty"`
 }
 
 type neighbourIndexReport struct {
@@ -155,7 +158,7 @@ func (f *neighbourFill) run(ctx context.Context) ([]neighbourFillReport, []neigh
 		if err := f.setSequences(ctx, t); err != nil {
 			return nil, nil, nil, err
 		}
-		r := neighbourFillReport{Table: t.schema + "." + t.name, Rows: t.rows, Bytes: t.bytes, LeastSize: t.leastReason, Unfilled: t.unfilled}
+		r := neighbourFillReport{Table: t.schema + "." + t.name, Rows: t.rows, Bytes: t.bytes, LeastSize: t.leastReason, Unfilled: t.unfilled, Dropped: t.dropped}
 		if t.target >= 0 {
 			r.TargetBytes = new(t.target)
 			r.Short = float64(t.bytes) < neighbourTableFloor*float64(t.target)
@@ -311,6 +314,9 @@ func (f *neighbourFill) readTables(ctx context.Context) ([]*fillTable, error) {
 		nc := c
 		t := byOID[rel]
 		nc.prime = []int64{7919, 104729, 1299709, 15485863, 179424673, 2147483647}[len(t.cols)%6]
+		if f.db.Schema == neighbourSchemaDaemon && nc.name == "project" {
+			nc.values = []string{neighbourDaemonProject}
+		}
 		t.cols = append(t.cols, &nc)
 		return nil
 	}); err != nil {
@@ -496,6 +502,10 @@ func (f *neighbourFill) readType(ctx context.Context, oid uint32) error {
 	}
 	return nil
 }
+
+// neighbourDaemonProject is the project of each row of a daemon's database: production's hold one
+// project each, so a read by project reads the whole table there.
+const neighbourDaemonProject = "NBR"
 
 var (
 	checkAnyPattern   = regexp.MustCompile(`^CHECK \(+\(?"?(\w+)"?\)?(?:::[\w ]+)? = ANY \(+ARRAY\[(.+?)\]`)
@@ -728,6 +738,32 @@ func (f *neighbourFill) rowsSQL(t *fillTable, join func(i int, fk fillFK, alias 
 		t.ident, strings.Join(cols, ", "), strings.Join(cols, ", "), from, where), from, ""
 }
 
+// brokenKey is the foreign key a made row breaks and no null can satisfy.
+func brokenKey(t *fillTable, err error) (string, bool) {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23503" {
+		return "", false
+	}
+	return pgErr.ConstraintName, slices.ContainsFunc(t.fks, func(fk fillFK) bool {
+		return fk.name == pgErr.ConstraintName && !slices.ContainsFunc(fk.cols, func(name string) bool {
+			c := t.col(name)
+			return c != nil && !c.notNull && !c.null
+		})
+	})
+}
+
+// drop takes a constraint no made row can meet off t: it costs a write next to nothing and a
+// statement that reads t nothing, where a table left empty would take its whole work away.
+func (f *neighbourFill) drop(ctx context.Context, t *fillTable, name string) error {
+	if _, err := f.conn.Exec(ctx, "alter table "+t.ident+" drop constraint "+pgx.Identifier{name}.Sanitize()); err != nil {
+		return fmt.Errorf("drop %s's constraint %s: %w", t.ident, name, err)
+	}
+	delete(t.checks, name)
+	t.fks = slices.DeleteFunc(t.fks, func(fk fillFK) bool { return fk.name == name })
+	t.dropped = append(t.dropped, name)
+	return nil
+}
+
 func (f *neighbourFill) unmetChecks(ctx context.Context, t *fillTable, from string) ([]string, error) {
 	names := slices.Sorted(maps.Keys(t.checks))
 	counts := make([]string, len(names))
@@ -793,10 +829,24 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 						if err != nil {
 							return 0, 0, err
 						}
-						t.unfilled = fmt.Sprintf("no row of the %d candidates the fill made meets its checks; none meets %s", at+candidates, strings.Join(unmet, ", "))
 						if len(unmet) == 0 {
-							t.unfilled = fmt.Sprintf("no row of the %d candidates the fill made meets every one of its checks together, though each meets some", at+candidates)
+							unmet = slices.Sorted(maps.Keys(t.checks))
 						}
+						if len(unmet) == 0 {
+							t.unfilled = fmt.Sprintf("the %d candidates the fill made gave it no row, and it has no check to drop", at+candidates)
+						}
+						if _, err := f.conn.Exec(ctx, "rollback to savepoint fill"); err != nil {
+							return 0, 0, err
+						}
+						for _, name := range unmet {
+							if err := f.drop(ctx, t, name); err != nil {
+								return 0, 0, err
+							}
+						}
+						if empty = 0; len(unmet) > 0 {
+							continue
+						}
+						return 0, 0, nil
 					}
 				}
 				kept = max(0.01, float64(tag.RowsAffected())/float64(candidates))
@@ -804,6 +854,12 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 			}
 			if _, rbErr := f.conn.Exec(ctx, "rollback to savepoint fill"); rbErr != nil {
 				return 0, 0, rbErr
+			}
+			if key, ok := brokenKey(t, err); ok {
+				if err := f.drop(ctx, t, key); err != nil {
+					return 0, 0, err
+				}
+				continue
 			}
 			if !t.repair(err) {
 				t.unfilled = truncText(err.Error(), 300)

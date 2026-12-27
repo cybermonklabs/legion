@@ -28,6 +28,9 @@ func TestTheNeighbourDriveSendsEachMinutesScheduleInItsMeasuredMinute(t *testing
 	name := neighbourTestNames(t)
 	profile := neighbourTestProfile(name)
 	profile.Databases[0].Statements[0].Calls[5] = 40
+	profile.Databases[0].Statements = append(profile.Databases[0].Statements,
+		neighbourStatement{Hash: "list", Calls: everyNeighbourMinute(1), MeanBlocks: 90, Text: "select project from claims where token = any($1::text[])"},
+		neighbourStatement{Hash: "constants", Calls: everyNeighbourMinute(1), Text: "select issue, (select json_build_object($2, c.state)) from claims c where c.project = $1"})
 	_, admin, _ := seedNeighbourTestDatabases(t, profile, name)
 	f := neighbourTestDrive(t, admin, profile, neighbourTestNoDrop, name("legion_infra"), name("ledger"))
 
@@ -48,6 +51,12 @@ func TestTheNeighbourDriveSendsEachMinutesScheduleInItsMeasuredMinute(t *testing
 		if s1.Scheduled[m] != want || s1.Sent[m] != want || s1.Errors[m] != 0 {
 			t.Errorf("s1 in minute %d: %d scheduled, %d sent, %d failed (%s); want its %d calls of that minute sent", m, s1.Scheduled[m], s1.Sent[m], s1.Errors[m], s1.FirstError, want)
 		}
+	}
+	if list := drivenStatement(t, infra, "list"); list.ListValues <= neighbourArrayValues || list.ProbedBlocks < 60 || list.ProbedBlocks > 120 || list.Errors != [60]int64{} {
+		t.Errorf("a list whose production calls touch 90 blocks takes %d values that touch %g, failing %v (%s); want as many as touch about 90", list.ListValues, list.ProbedBlocks, list.Errors, list.FirstError)
+	}
+	if c := drivenStatement(t, infra, "constants"); c.Errors != [60]int64{} || c.Sent[0] == 0 || c.Sent[0] != c.Scheduled[0] {
+		t.Errorf("a statement with a constant of no type of its own sent %d of %d calls (%s), want each", c.Sent[0], c.Scheduled[0], c.FirstError)
 	}
 	var drawn []string
 	for _, p := range s1.Params {
@@ -130,6 +139,10 @@ func TestTheNeighbourDriveSendsEachMinutesScheduleInItsMeasuredMinute(t *testing
 	if err := conn.QueryRow(context.Background(), `select count(*), count(*) filter (where (hashtext(row(claim_token)::text) & 1) <> 0)
 		from pending_task_deliveries where id >= 1000000000`).Scan(&inserted, &otherHalf); err != nil {
 		t.Fatal(err)
+	}
+	var projects int64
+	if err := conn.QueryRow(context.Background(), "select count(distinct project) from claims").Scan(&projects); err != nil || projects != 1 {
+		t.Errorf("a daemon's claims are of %d projects (%v), want one, as each daemon's database holds", projects, err)
 	}
 	if inserted == 0 || otherHalf != 0 {
 		t.Errorf("of the %d deliveries the drive inserted, %d refer to a claim of the half its deletes take, want none", inserted, otherHalf)

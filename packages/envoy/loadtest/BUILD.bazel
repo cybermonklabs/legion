@@ -214,6 +214,7 @@ go_library(
         "neighbour_cpu.go",
         "neighbour_drive.go",
         "neighbour_fill.go",
+        "neighbour_lists.go",
         "neighbour_params.go",
         "neighbour_post.go",
         "neighbour_profile.go",

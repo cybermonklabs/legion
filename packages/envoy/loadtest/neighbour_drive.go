@@ -358,19 +358,20 @@ func openNeighbourDriven(ctx context.Context, opt neighbourDriveOptions, db neig
 		ds := &neighbourDrivenStatement{s: s, calls: s.Calls}
 		ds.run = neighbourStatementRun{Hash: s.Hash, Text: s.Text, Origin: s.Origin, Share: s.Share,
 			ProductionCalls: s.Calls, ProductionMeanMs: productionMeanMs(s)}
-		desc, err := conn.Conn().Prepare(ctx, "", s.Text)
+		text, desc, err := prepareNeighbourStatement(ctx, conn.Conn(), s.Text)
 		if err != nil {
 			d.run.NotRun = append(d.run.NotRun, neighbourNotRun{Hash: s.Hash, Text: s.Text, Error: truncText(err.Error(), 300), Share: s.Share})
 			d.run.NotRunShare += s.Share
 			continue
 		}
-		ds.run.Params = inferNeighbourParams(s.Text, desc.ParamOIDs, cols)
+		ds.s.Text, ds.run.Text = text, text
+		ds.run.Params = inferNeighbourParams(text, desc.ParamOIDs, cols)
 		for _, p := range ds.run.Params {
 			if p.Kind == paramColumn {
 				needs[p.Table] = append(needs[p.Table], p.Column)
 			}
 		}
-		ds.draw = neighbourDraw{params: ds.run.Params, skew: db.Distribution.DrawSkew, limit: limit}
+		ds.draw = neighbourDraw{params: ds.run.Params, skew: db.Distribution.DrawSkew, limit: limit, list: neighbourArrayValues}
 		d.statements = append(d.statements, ds)
 	}
 	for table, columns := range needs {
@@ -383,6 +384,9 @@ func openNeighbourDriven(ctx context.Context, opt neighbourDriveOptions, db neig
 	}
 	for _, s := range d.statements {
 		s.draw.pools = pools
+		if err := s.fitLists(ctx, conn.Conn(), mrand.New(mrand.NewPCG(opt.seed, 0))); err != nil {
+			return d, err
+		}
 	}
 	writes, notRun, err := neighbourWriteStatements(ctx, conn.Conn(), db, writeBase)
 	if err != nil {

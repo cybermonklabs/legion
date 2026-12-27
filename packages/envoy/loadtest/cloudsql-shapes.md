@@ -65,6 +65,10 @@ A database the snapshot names as not readable takes a set of no migration, which
 The exception is a repository-backed database sized from a dry run's seed sizes (`size_source: seed`): it takes its repository's migrations and `neighbour-seed` fills it to those sizes, without clearing its hold.
 `neighbour-seed` gives each table production's live rows, the newer snapshot's inserts less its deletes, and its measured size: where those rows alone do not reach it, the rest is dead space spread among them, as production's updates leave it, and a table whose key takes no more rows reaches it the same way.
 Its databases run with `vacuum_truncate` off, since an autovacuum would cut the dead space that ends a table.
+A table takes its rows without the checks and foreign keys that no row the fill makes meets, each named in `neighbour-seed.json` (`dropped_constraints`, `gaps`): a constraint adds next to nothing to a statement's work, and an empty table would take all of it away.
+Each row of a daemon's database is of one project, as production's are, so a read by project reads the whole table.
+Query Insights holds the first 4,500 bytes of a statement, which no server runs: `neighbour-profile -statement-texts` takes the whole texts by query hash, each refused unless it starts with the one held.
+It tells no list's length either: `neighbour-drive` probes each statement that takes a list before the warm-up, and gives the list as many values as make a call touch production's mean blocks (`list_values`, `production_mean_blocks` and `probed_mean_blocks` in `neighbour.json`).
 A table left under 95% of its size ends the seed naming it, unless `neighbour-schema -accept-short SCHEMA.TABLE` put it in the schema file.
 A table whose keys take fewer rows than production's keeps those it takes, and the seed's record names it among the database's `gaps` with both counts.
 Stored and live metric intervals go to the minute containing their midpoint, with slot 0 at the replayed hour's start.
