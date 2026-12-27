@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -673,7 +674,10 @@ done
 		t.Helper()
 		clients := filepath.Join(d.root, "work/clients")
 		require.NoError(t, os.WriteFile(clients, nil, 0o600))
-		d.login.secret["password"] = password
+		withPassword, err := url.Parse(d.login.url)
+		require.NoError(t, err)
+		withPassword.User = url.UserPassword(d.login.username, password)
+		d.login.secret["password"], d.login.secret["database_url"] = password, withPassword.String()
 		code, output := task(t, "credentials.dump")
 		require.False(t, strings.Contains(output, "not-a-secret"), "the task's output holds its password")
 		started, err := os.ReadFile(clients)
