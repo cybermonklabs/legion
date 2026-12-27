@@ -5,10 +5,13 @@ package catchup_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -373,8 +376,16 @@ func TestAReaderWhoseNewestItemExpiresBeforeDeliveryAnswersBoundEnded(t *testing
 			if err := stream.DeleteMsg(testnats.Context(t), newest); err != nil {
 				return nil, 0, err
 			}
+			fmt.Fprintf(os.Stderr, "\nEXPIRED stores after the delete: %v\n", r.expired(testnats.Context(t), newest))
 		}
-		return consumer()
+		began := time.Now()
+		batch, pending, err := consumer()
+		var seqs []uint64
+		for _, msg := range batch {
+			seqs = append(seqs, msg.Sequence)
+		}
+		fmt.Fprintf(os.Stderr, "\nEXPIRED pull ms=%d seqs=%v pending=%d err=%v\n", time.Since(began).Milliseconds(), seqs, pending, err)
+		return batch, pending, err
 	})
 	defer restore()
 	c := r.client(1, cid)
