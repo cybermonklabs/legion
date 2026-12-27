@@ -148,22 +148,8 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) keepGoingReview(ctx context.Context, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
-	holders := make(map[string]planHolder)
-	var unjudged map[string]model.IssueClaim
-	return resolveThenLock(ctx, func(ctx context.Context) (struct{}, error) {
-		for key, claim := range unjudged {
-			live, err := s.fetchHolderLiveness(ctx, claim)
-			holders[key] = planHolder{judged: judgement{holder: &claim, live: live}, err: err}
-		}
-		return struct{}{}, nil
-	}, func(ctx context.Context, _ struct{}) (*goingplan.Plan, error) {
-		plan, err := s.keepGoingReviewOn(ctx, id, person, signIn, input, holders)
-		var pending planClaimsUnjudged
-		if errors.As(err, &pending) {
-			unjudged = pending.claims
-			return nil, errStaleResolution
-		}
-		return plan, err
+	return withClaimHolders(ctx, s, askNoClaimHolder, func(ctx context.Context, holders map[string]planHolder) (*goingplan.Plan, error) {
+		return s.keepGoingReviewOn(ctx, id, person, signIn, input, holders)
 	}, errPlanClaimContended)
 }
 

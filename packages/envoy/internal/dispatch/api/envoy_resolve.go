@@ -40,6 +40,36 @@ func resolveThenLock[R, T any](
 	return zero, stale
 }
 
+func withClaimHolders[T any](
+	ctx context.Context,
+	s *server,
+	askFirst func(context.Context, map[string]planHolder) error,
+	write func(context.Context, map[string]planHolder) (T, error),
+	contended error,
+) (T, error) {
+	holders, ask := make(map[string]planHolder), askFirst
+	return resolveThenLock(ctx, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, ask(ctx, holders)
+	}, func(ctx context.Context, _ struct{}) (T, error) {
+		result, err := write(ctx, holders)
+		var pending planClaimsUnjudged
+		if errors.As(err, &pending) {
+			ask = func(ctx context.Context, holders map[string]planHolder) error {
+				for key, claim := range pending.claims {
+					live, err := s.fetchHolderLiveness(ctx, claim)
+					holders[key] = planHolder{judged: judgement{holder: &claim, live: live}, err: err}
+				}
+				return nil
+			}
+			var zero T
+			return zero, errStaleResolution
+		}
+		return result, err
+	}, contended)
+}
+
+func askNoClaimHolder(context.Context, map[string]planHolder) error { return nil }
+
 func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, delivery string) deliveryTarget {
 	if s.deps.Envoy == nil {
 		return deliveryTarget{resolveError: listenerNotConfiguredText}

@@ -21,25 +21,10 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
 	}
-	var unjudged map[string]model.IssueClaim
-	holders := make(map[string]planHolder)
-	body, err := resolveThenLock(ctx, func(ctx context.Context) (struct{}, error) {
-		if unjudged == nil {
-			return struct{}{}, a.s.readPlanClaimHolders(ctx, caller.actor, *request.Proposal, holders)
-		}
-		for key, claim := range unjudged {
-			live, err := a.s.fetchHolderLiveness(ctx, claim)
-			holders[key] = planHolder{judged: judgement{holder: &claim, live: live}, err: err}
-		}
-		return struct{}{}, nil
-	}, func(ctx context.Context, _ struct{}) ([]byte, error) {
-		body, err := a.storePlan(ctx, request, holders)
-		var pending planClaimsUnjudged
-		if errors.As(err, &pending) {
-			unjudged = pending.claims
-			return nil, errStaleResolution
-		}
-		return body, err
+	body, err := withClaimHolders(ctx, a.s, func(ctx context.Context, holders map[string]planHolder) error {
+		return a.s.readPlanClaimHolders(ctx, caller.actor, *request.Proposal, holders)
+	}, func(ctx context.Context, holders map[string]planHolder) ([]byte, error) {
+		return a.storePlan(ctx, request, holders)
 	}, errPlanClaimContended)
 	if err != nil {
 		var refused *agentwire.Error

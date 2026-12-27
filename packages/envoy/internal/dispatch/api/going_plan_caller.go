@@ -70,26 +70,12 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCal
 }
 
 func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
-	holders := make(map[string]planHolder)
-	var unjudged map[string]model.IssueClaim
 	var answer agentwire.CallAnswer
 	var operationErr error
 	var completed bool
 	err := a.s.deps.Store.Pool.WithSessionLock(ctx, "going_plan_writes:"+request.Run, func(ctx context.Context) error {
-		answer, operationErr = resolveThenLock(ctx, func(ctx context.Context) (struct{}, error) {
-			for key, claim := range unjudged {
-				live, err := a.s.fetchHolderLiveness(ctx, claim)
-				holders[key] = planHolder{judged: judgement{holder: &claim, live: live}, err: err}
-			}
-			return struct{}{}, nil
-		}, func(ctx context.Context, _ struct{}) (agentwire.CallAnswer, error) {
-			answer, err := a.callApprovedRowOn(ctx, request, admitted, holders)
-			var pending planClaimsUnjudged
-			if errors.As(err, &pending) {
-				unjudged = pending.claims
-				return agentwire.CallAnswer{}, errStaleResolution
-			}
-			return answer, err
+		answer, operationErr = withClaimHolders(ctx, a.s, askNoClaimHolder, func(ctx context.Context, holders map[string]planHolder) (agentwire.CallAnswer, error) {
+			return a.callApprovedRowOn(ctx, request, admitted, holders)
 		}, goingAgentRefusal(agentwire.CodeWriteNotApproved, "%v", errPlanClaimContended))
 		completed = true
 		return operationErr
