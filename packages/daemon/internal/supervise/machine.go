@@ -724,7 +724,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.restoreIssued(m.claim.Pending)
 	m.shimCopy = restoredShimCopy(c)
 	m.completedTask = ""
-	m.workAdvance = WorkAdvance{}
+	m.workAdvance, m.failures = WorkAdvance{}, nil
 	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
 	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
