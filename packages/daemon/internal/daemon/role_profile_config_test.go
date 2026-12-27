@@ -29,8 +29,9 @@ type roleProfileFile struct {
 }
 
 type roleProfileTmux struct {
-	PaneEnv map[string]string
-	Claude  []claim.Role
+	PaneEnv          map[string]string
+	Claude           []claim.Role
+	ClaudeKeyCommand string
 }
 
 type roleProfileKubernetes struct {
@@ -108,7 +109,7 @@ func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 			for _, role := range f.Tmux.Claude {
 				backends[string(role)] = string(runtime.BackendClaude)
 			}
-			file["worker_backends"] = backends
+			file["worker_backends"], file["claude_api_key_command"] = backends, f.Tmux.ClaudeKeyCommand
 		}
 	case f.Kubernetes != nil:
 		k := f.Kubernetes

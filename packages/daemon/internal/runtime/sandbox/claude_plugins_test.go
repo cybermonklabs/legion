@@ -118,7 +118,7 @@ type claudePluginLayoutRow struct {
 
 func TestClaudePluginLayoutInventory(t *testing.T) {
 	t.Parallel()
-	roles := append(slices.Clone(claim.Roles), claim.RoleController)
+	roles := claim.Roles
 	rows := []claudePluginLayoutRow{
 		{id: "D1-current", roles: roles, current: "usable"},
 		{id: "D2-legacy", roles: roles, legacy: "usable", legacyLayout: true},

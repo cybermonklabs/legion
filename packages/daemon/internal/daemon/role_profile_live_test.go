@@ -778,7 +778,10 @@ func (l *roleProfileLeg) boot(c *roleProfileCheck) {
 	}
 	var workerStream *net.TCPListener
 	if r.tmux {
-		f.Tmux = &roleProfileTmux{PaneEnv: map[string]string{"ANTHROPIC_BASE_URL": r.standin.url}, Claude: []claim.Role{claim.RoleImplementer}}
+		f.Tmux = &roleProfileTmux{
+			PaneEnv: map[string]string{"ANTHROPIC_BASE_URL": r.standin.url, "ANTHROPIC_MODEL": r.claudeModel},
+			Claude:  []claim.Role{claim.RoleImplementer}, ClaudeKeyCommand: r.claudeKey,
+		}
 	} else {
 		var streamPort int
 		workerStream, streamPort = heldPort(t, r.bind)
@@ -800,9 +803,7 @@ func (l *roleProfileLeg) boot(c *roleProfileCheck) {
 	c.note("the stand-in GitHub serves %s as the scratch repository's %s copy, root tree %s", r.repo, l.spec.copy, r.serve(l.spec.copy))
 	r.front.use(l.board, l.project)
 	l.seed(c)
-	if r.tmux {
-		l.claudeSettings()
-	} else {
+	if !r.tmux {
 		r.apply(&corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: sandbox.ProvidersSecretName(l.ptoken), Namespace: roleProfileNamespace},
 			Data:       map[string][]byte{"SESSION_DSN": []byte(r.sessionDSN)},
@@ -890,21 +891,6 @@ func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (stri
 			return nil, err
 		}
 		return rt, nil
-	}
-}
-
-func (l *roleProfileLeg) claudeSettings() {
-	r := l.run
-	for _, c := range l.claims {
-		if c.backend != runtime.BackendClaude {
-			continue
-		}
-		dir := tmux.ClaudeConfigDir(l.stateDir, c.token)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			r.t.Fatal(err)
-		}
-		settings, _ := json.Marshal(map[string]string{"apiKeyHelper": r.claudeKey, "model": r.claudeModel})
-		writeProofFile(r.t, filepath.Join(dir, "settings.json"), string(settings))
 	}
 }
 

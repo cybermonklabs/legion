@@ -322,6 +322,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		CaptureSessionEvidence:  k.CaptureSessionEvidence,
 		Setup:                   k.Setup,
 		Plugins:                 plugins,
+		ClaudeSettings:          cfg.ClaudeSettings(),
 		TestPostgres:            k.TestPostgres,
 		TestPostgresDisk:        testPostgresDisk,
 		MemoryGuard:             launcherMemoryGuard(k.MemoryGuard.IssuePods),

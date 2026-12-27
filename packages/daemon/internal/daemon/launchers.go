@@ -67,7 +67,7 @@ func resolveOmp(cfg config.Config, _ func(string) (string, bool), getenv func(st
 const claudePluginDirEnv = "LEGION_CLAUDE_PLUGIN_DIR"
 
 func resolveClaude(cfg config.Config, lookupEnv func(string) (string, bool), _ func(string) string) (launchReads, error) {
-	var launch tmux.ClaudeLaunch
+	launch := tmux.ClaudeLaunch{Settings: cfg.ClaudeSettings()}
 	var missing []string
 	for tool, into := range map[string]*string{"claude": &launch.Binary, "bun": &launch.Bun} {
 		found, err := resolveTool(lookupEnv, cfg.StateDir, tool)

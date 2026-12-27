@@ -584,10 +584,12 @@ nats_urls:
 probe_interval_seconds: 5
 worker_backends:
   implementer: claude
+claude_api_key_command: "cat $work/model-key"
 runtime:
   tmux:
     pane_env:
       ANTHROPIC_BASE_URL: "$model_base_url"
+      ANTHROPIC_MODEL: "$claude_model"
       ENVOY_HEARTBEAT_MS: "$heartbeat_ms"
       # The run's mark on every pane, which the sweep and the no-leftovers check read the run's
       # processes by (run_marks, lib/process-tree.sh): a pane inherits no LEGION_* name of the
@@ -600,15 +602,6 @@ runtime:
       XDG_DATA_HOME: "$state_dir/home/.local/share"
       XDG_STATE_HOME: "$state_dir/home/.local/state"
 EOF
-claude_claim_dir=$state_dir/claude/legion-$ptoken-css-2-implementer
-(
-  umask 077
-  mkdir -p "$claude_claim_dir"
-  printf '#!/bin/sh\nexec cat %s\n' "$work/model-key" >"$work/claude-key-command"
-  jq -n --arg helper "$work/claude-key-command" --arg model "$claude_model" \
-    '{apiKeyHelper: $helper, model: $model}' >"$claude_claim_dir/settings.json"
-)
-chmod 0700 "$work/claude-key-command"
 
 start_kept daemon daemon_keeper LEGION_LISTEN_FD -- env -i PATH="$(legion_path "$state_dir" "$host_bin:$PATH")" \
   LEGION_E2E_RUN="$work" LEGION_LISTEN_FD=3 HOME="$omp_home" TMPDIR="$work/tmp" OMP_PROFILE="$profile" \

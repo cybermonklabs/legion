@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -286,5 +287,53 @@ func TestClaudeLauncherLaunch(t *testing.T) {
 	}
 	if !strings.Contains(modelled, " --model checker-model ") {
 		t.Errorf("Launch with the model checker-model = %s, want it to hold --model checker-model", modelled)
+	}
+}
+
+func TestClaudeLauncherWritesTheSameSettingsFreshAndResumed(t *testing.T) {
+	t.Parallel()
+	launch := testClaude
+	launch.Settings = claudelaunch.Settings{APIKeyCommand: "cat /run/model-key", PermissionMode: "bypassPermissions"}
+	want := map[string]any{
+		"apiKeyHelper": "cat /run/model-key",
+		"permissions":  map[string]any{"defaultMode": "bypassPermissions"},
+		"env":          map[string]any{"CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH": "65536"},
+	}
+	for _, tc := range []struct {
+		name  string
+		modes paneuser.Modes
+		perm  os.FileMode
+	}{
+		{"the daemon's own user", paneuser.Modes{}, 0o600},
+		{"a pane user", paneuser.ModesFor(thisAccount(t)), 0o640},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			spec := testSpec()
+			spec.Backend = runtime.BackendClaude
+			host := Host{StateDir: t.TempDir(), Legion: "/opt/legion/legion", Modes: tc.modes}
+			configDir := ClaudeConfigDir(host.StateDir, spec.Claim)
+			path := filepath.Join(configDir, "settings.json")
+			for _, resume := range []string{"", filepath.Join(configDir, "projects", "-w", "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f.jsonl")} {
+				spec.ResumeSessionFile = resume
+				if _, _, err := NewClaudeLauncher(launch).Launch(spec, host, "/state/p.md"); err != nil {
+					t.Fatal(err)
+				}
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatalf("a launch resuming %q wrote no settings: %v", resume, err)
+				}
+				var got map[string]any
+				if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("a launch resuming %q wrote the settings %s (%v), want %v", resume, raw, err, want)
+				}
+				if info, err := os.Stat(path); err != nil || info.Mode().Perm() != tc.perm {
+					t.Errorf("the settings' mode is %v (%v), want %v", info, err, tc.perm)
+				}
+				if err := os.WriteFile(path, []byte(`{"model":"written by hand"}`), tc.perm); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }

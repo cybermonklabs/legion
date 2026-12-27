@@ -337,18 +337,23 @@ github_apps:
   review:
     app_id: "100002"
     private_key_command: cat ./review-app.pem
-# worker_backends:                     # a phase worker's role (planner, implementer, tester, reviewer,
-#   implementer: claude                # or merger) on omp, the default, or claude:
-#                                      # Claude Code under `legion claude-bridge`, which runs under either
+# worker_backends:                     # the program a role runs on: omp, the default, claude or codex. A
+#   implementer: claude                # key is one of Legion's roles or a role an issue's plan defines.
+#                                      # claude is Claude Code under `legion claude-bridge`, under either
 #                                      # runtime. In a pod, as in this file, the worker image carries the
 #                                      # claude-envoy plugin and Claude Code's pin, not Claude Code. Each
 #                                      # launch there installs the pinned release. Under runtime: tmux it
 #                                      # needs LEGION_CLAUDE_PLUGIN_DIR (and
 #                                      # LEGION_CLAUDE_PATH, LEGION_BUN_PATH, else PATH) in the daemon's
-#                                      # environment. Legion holds no model route for it either: put
-#                                      # ANTHROPIC_API_KEY in provider_keys (pod.env refuses a
-#                                      # credential-shaped name) and ANTHROPIC_BASE_URL and
-#                                      # ANTHROPIC_MODEL in runtime.kubernetes.pod.env.
+#                                      # environment. Legion names no model for it: put ANTHROPIC_MODEL,
+#                                      # and ANTHROPIC_BASE_URL for a gateway, in
+#                                      # runtime.kubernetes.pod.env, and its credential in
+#                                      # claude_api_key_command (below) or as ANTHROPIC_API_KEY in
+#                                      # provider_keys. A file that names neither is refused
+# claude_api_key_command: cat /var/run/model-key/key # the shell command that prints the credential of
+#                                      # every role on claude, never the credential itself. Claude Code
+#                                      # runs it in the role's own environment, keeps what it printed
+#                                      # for 5 minutes and then runs it again
 # role_config_files:                   # Oh My Pi overlays one role names and no other: here a model
 #   implementer: [/etc/legion-operator-roles/fallback.yml] # fallback chain (retry.modelFallback and
 #   tester: [/etc/legion-operator-roles/fallback.yml]      # retry.fallbackChains) for the roles whose

@@ -305,6 +305,13 @@ func runClaudeStart(t *testing.T, machine, npmBody string, seedCache ...func(t *
 			t.Fatal(err)
 		}
 	}
+	private := filepath.Join(dir, "private")
+	if err := os.Mkdir(private, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(private, claudeSettingsFile), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	run := claudeCodeRun{stateHome: filepath.Join(dir, "state", "tester"), cache: filepath.Join(dir, "cache", "legion-claude-code"), pin: pin}
 	run.genDir = claudeCodeGenDir(run.stateHome, 3)
 	run.configDir = filepath.Join(run.stateHome, "claude")
@@ -332,6 +339,7 @@ func runClaudeStart(t *testing.T, machine, npmBody string, seedCache ...func(t *
 	}
 	script = strings.Replace(script, "/usr/local/bin/npm ", shellQuote(npm)+" ", 1)
 	script = strings.ReplaceAll(script, claudeCodePin+"/", strings.ReplaceAll(pin, "'", `'\''`)+"/")
+	script = strings.ReplaceAll(script, generationDir(3)+"/", strings.ReplaceAll(private, "'", `'\''`)+"/")
 	for _, seed := range seedCache {
 		seed(t, run.cache)
 	}

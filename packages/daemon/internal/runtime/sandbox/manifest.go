@@ -401,10 +401,11 @@ func withVariantOverlays(own, variants []string) []string {
 }
 
 type claudeInputs struct {
-	legion  string
-	session string
-	resume  bool
-	mcp     string
+	legion   string
+	session  string
+	resume   bool
+	mcp      string
+	settings string
 }
 
 type ompInputs struct {
@@ -519,7 +520,11 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		if err != nil {
 			return launch{}, refuse("its Claude Code MCP configuration: %v", err)
 		}
-		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp)}
+		settings, err := r.claudeSettings.JSON()
+		if err != nil {
+			return launch{}, refuse("its Claude Code settings: %v", err)
+		}
+		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp), settings: string(settings)}
 		if spec.ResumeSessionFile != "" {
 			session, err := claudelaunch.ResumeSession(claudeConfigDir(slot), spec.ResumeSessionFile)
 			if err != nil {

@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Legion now writes the `settings.json` of each Claude Code role, whole, before each launch and each
+  resume, and refuses at load a file that puts a role on `claude` and names neither
+  `claude_api_key_command` nor `ANTHROPIC_API_KEY` in `provider_keys`. A `settings.json` an operator
+  put in a claim's directory under `runtime: tmux` is replaced at the next launch: move its
+  `apiKeyHelper` to `claude_api_key_command` and its `model` to `ANTHROPIC_MODEL` in
+  `runtime.tmux.pane_env`. The file also lets Claude Code read the architect's whole `legion` tool
+  description, which it cut at 16384 characters.
+time: 2026-12-27T08:55:12Z
+custom:
+  Issue: INFRA-8609

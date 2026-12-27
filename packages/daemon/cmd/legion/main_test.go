@@ -1346,7 +1346,7 @@ func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
 	legiontest.LegionState(t)
 	const claudeSentence = ". Claude Code runs implementer, tester, whose plugin is the worker image's: " +
 		"a plugin-contract change for such a role is answered by a new image, not by an install."
-	const claudeRoles = "worker_backends: {implementer: claude, tester: claude}\n"
+	const claudeRoles = "worker_backends: {implementer: claude, tester: claude}\nclaude_api_key_command: cat /var/run/model-key/key\n"
 	const pluginCredential = "madeUpPluginUser0123:madeUpPluginPassword0123"
 	const pluginSignature = "madeUpSignature0123"
 	const privateURL = "https://" + pluginCredential + "@cache.example/pi-legion.tgz?X-Amz-Signature=" + pluginSignature

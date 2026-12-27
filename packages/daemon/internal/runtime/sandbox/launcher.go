@@ -771,7 +771,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	claudeDir, stateHome := "", roleStateHome(slot)
 	if l.runsClaude() {
 		claudeDir = claudeConfigDir(slot)
-		files[claudeMCPFile] = l.claude.mcp
+		files[claudeMCPFile], files[claudeSettingsFile] = l.claude.mcp, l.claude.settings
 	}
 	agent := l.agentArgv(r.agent)
 	agentArgv := startArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,

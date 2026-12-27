@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -158,6 +159,7 @@ type Options struct {
 	Agent                                    []string
 	Setup                                    []string
 	Plugins                                  *runtime.PluginInstall
+	ClaudeSettings                           claudelaunch.Settings
 	TestPostgres                             bool
 	TestPostgresDisk                         *resource.Quantity
 	MemoryGuard                              *shimwire.LauncherMemoryGuard

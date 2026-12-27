@@ -13,6 +13,7 @@ import (
 
 type ClaudeLaunch struct {
 	Binary, PluginDir, Bun string
+	Settings               claudelaunch.Settings
 }
 
 func NewClaudeLauncher(launch ClaudeLaunch) Launcher {
@@ -75,6 +76,9 @@ func (l claudeLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile str
 	}
 	mcpConfig, err := writeClaudeMCPConfig(configDir, l.launch, host.Modes)
 	if err != nil {
+		return "", nil, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+	}
+	if err := claudelaunch.WriteSettings(configDir, l.launch.Settings, host.Modes); err != nil {
 		return "", nil, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 	args := claudelaunch.Args{Role: spec.Role, MCPConfig: mcpConfig, Session: session, Resume: resume, PromptFile: promptFile, Model: spec.Model}

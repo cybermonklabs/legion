@@ -417,17 +417,31 @@ the Hawk model gateway, keyed by a projected ServiceAccount token, with a `model
 the operator keeps their own copies of the two files in a directory of their own ([Operator configuration](operator-configuration.md#operator-configuration)), and the Stage 4a proof runs on the example with its own copy of its ConfigMap.
 
 **A Claude Code role's model route is the operator's too.**
-A phase worker `worker_backends` puts on `claude` runs Claude Code in its pod (a role the plan in force of an issue defines runs on Oh My Pi on that issue, whatever `worker_backends` names for its name), and Claude Code reads its route from its own environment:
-`ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` for a gateway.
-Legion adds no key and no settings file for it.
-The credential goes in `provider_keys` (`ANTHROPIC_API_KEY: <the providers Secret's key>`), which the shim exports into the agent's environment and nowhere else;
-the other two, which are not credentials, go in `runtime.kubernetes.pod.env`.
-The split is `pod.env`'s own rule: it refuses a credential-shaped name outright (`entry <n> sets a credential-shaped variable: a credential comes from a
-Secret, …`), which is why the key takes the `provider_keys` route.
-A provider key reaches every role's child under this runtime, Oh My Pi's included
-— that is this runtime's standing rule for every provider key, not something a Claude Code role changes:
-`--provider-env-dir` already exports every configured key into the child of every role.
-Oh My Pi's own model configuration (a profile overlay such as `deploy/kubernetes/operator-route/models.yml`) reaches Claude Code not at all, so a deployment that routes Oh My Pi through a gateway gives Claude Code those two variables of its own.
+A role `worker_backends` puts on `claude` runs Claude Code in its pod, and Claude Code reads nothing of Oh My Pi's model configuration (a profile overlay such as `deploy/kubernetes/operator-route/models.yml`).
+So the deployment gives it a model, an endpoint and a credential of its own.
+`ANTHROPIC_MODEL`, and `ANTHROPIC_BASE_URL` for a gateway, are not credentials and go in `runtime.kubernetes.pod.env`, which refuses a credential-shaped name outright (`entry <n> sets a credential-shaped variable: a credential comes from a
+Secret, …`).
+The credential comes from one of two places, and the loader refuses a file that puts a role on `claude` and names neither:
+
+- `claude_api_key_command` is a shell command that prints the credential, such as `cat <a file a pod volume mounts>` or a command that mints a token.
+  It reaches the Claude Code roles alone.
+  Claude Code runs it in the role's own environment, so it may read a variable of `pod.env`, and sends what it prints as both `X-Api-Key` and `Authorization: Bearer`.
+  The key holds the command and never the credential: the loader refuses a value of one word that is neither a program's name nor an absolute path.
+
+- `ANTHROPIC_API_KEY` of `provider_keys` (`ANTHROPIC_API_KEY: <the providers Secret's key>`) is exported by the shim into the agent's environment and nowhere else.
+  A provider key reaches every role's child under this runtime, Oh My Pi's included: `--provider-env-dir` exports every configured key into the child of every role.
+
+Name one of the two: with both, Claude Code sends the provider key as `X-Api-Key` and what the command prints as `Authorization: Bearer` of the same request.
+
+Legion writes the settings file of each Claude Code role, `settings.json` in its `CLAUDE_CONFIG_DIR`, whole.
+The pod's start script puts it in place before each launch and each resume, after `setup`, so it replaces what anything else wrote there, and a role that starts again, in a new pod or the same one, has the deployment's current command.
+It holds the command as `apiKeyHelper`, and two entries of `env`, which outrank the same variables in `pod.env`:
+
+- `CLAUDE_CODE_API_KEY_HELPER_TTL_MS`, 300000 where the deployment names a command: Claude Code keeps what the command printed for 5 minutes, then runs it again.
+  The first request after the 5 minutes still carries the earlier credential while the command runs.
+  Claude Code also runs the command again, and waits for it, when the credential is a JWT that has expired and when the endpoint answers 401.
+
+- `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`, 65536 for every role: Claude Code cuts a longer tool description, and the architect's `legion` tool is longer than the 16384 characters it keeps by default.
 
 `setup` is the deployment's setup command, an argv run for every role
 — each workflow role in its own namespaces of an issue pod, and the controller in its container under `controller: daemon` — before each start of that role's Oh My Pi:
@@ -498,11 +512,10 @@ runtime:
 
 Under `runtime: kubernetes` it also requires `daemon_url`, `envoy_url`, `nats_urls`, `envoy_token_file` (unless `runtime.kubernetes.agent_secrets.exchange_audience` is set: [The daemon's own Envoy credential](the-daemons-own-envoy-credential-no-envoy_token_file.md#the-daemons-own-envoy-credential-no-envoy_token_file)), `operator_token_file`, `dispatch_url`, `github_apps` and `projects`.
 It refuses `omp_invocation` and `omp_launch_prefix`: every pod runs the worker image's Oh My Pi.
-A `worker_backends` entry that puts a phase worker on `claude` is accepted here as it is under tmux:
+A `worker_backends` entry that puts a role on `claude` is accepted here as it is under tmux:
 the worker image carries the claude-envoy plugin and Claude Code's pin, and such a role's pod installs the pinned Claude Code at launch, verifies it, and runs `legion claude-bridge -- <that
-claude> -p …` in place of Oh My Pi, its launch failing loudly when the fetch fails or does not verify (the image's contents in [Worker image](worker-image.md#worker-image);
-the refusal that named `runtime: tmux` is gone; the loader still refuses the architect, whom no harness but Oh My Pi runs).
-What an operator supplies for such a role is its model route (`provider_keys` and `pod.env`, above).
+claude> -p …` in place of Oh My Pi, its launch failing loudly when the fetch fails or does not verify (the image's contents in [Worker image](worker-image.md#worker-image)).
+What an operator supplies for such a role is its model route (`claude_api_key_command` or `provider_keys`, and `pod.env`, above).
 Every address a pod is handed must be one a pod can reach, so `daemon_url`, `envoy_url`, `dispatch_url` and each `nats_urls` entry may be neither loopback nor the unspecified address, and neither may the worker-stream host a pod dials:
 `advertise_host` when the file sets one, `bind` otherwise.
 `bind` and the host of each of those URLs and of `agent_secrets.url` must be ASCII.

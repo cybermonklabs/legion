@@ -357,28 +357,16 @@ resolve_claude_code() {
 
 
 write_legion_config() {
-  local -a pane_env=()
+  local -a pane_env=("ANTHROPIC_MODEL=$claude_model")
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$model_base_url")
   [ "$github_route" != proxy ] || pane_env+=("GIT_SSL_CAINFO=$airlock_bundle")
   {
     scratch_legion_config
     printf 'worker_backends:\n  implementer: claude\n'
+    printf 'claude_api_key_command: %s\n' "$(jq -n --arg command "cat $work/claude-model-key" '$command')"
     cat "$work/github-apps.yaml"
     scratch_pane_env "${pane_env[@]}"
   } >"$work/legion.yaml"
-}
-
-
-
-
-write_claude_route() {
-  local dir
-  dir=$state/claude/$(claim_token "$issue" implementer)
-  (umask 077 && mkdir -p "$dir" &&
-    printf '#!/bin/sh\nexec cat %s\n' "$work/claude-model-key" >"$work/claude-key-command" &&
-    jq -n --arg helper "$work/claude-key-command" --arg model "$claude_model" '{apiKeyHelper: $helper, model: $model}' >"$dir/settings.json")
-  chmod 0700 "$work/claude-key-command"
-  note "the implementer's Claude Code directory $dir names $claude_model and the run's key command"
 }
 
 
@@ -563,11 +551,7 @@ write_step_models_agents() {
   while IFS=$'\t' read -r token role file; do
     if [ "$role" = implementer ]; then
       harness=claude
-      cp -- "$state/claude/$token/settings.json" "$dir/settings-$token.json" ||
-        fail "could not keep a copy of the implementer's Claude Code settings $state/claude/$token/settings.json in $dir"
-      model=$(jq -er '.model | strings' "$dir/settings-$token.json") ||
-        fail "the implementer's Claude Code settings $state/claude/$token/settings.json name no model"
-      model=anthropic/$model
+      model=anthropic/$claude_model
     else
       harness=omp
       model=$omp_model
@@ -833,7 +817,6 @@ pass
 
 begin admission
 issue=$(new_issue "Claude Code implementer proof")
-write_claude_route
 set_status "$issue" todo
 until_true 180 "$issue to be admitted" sh -c \
   "'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\$issue]' >/dev/null"

@@ -1376,8 +1376,8 @@ With `--thinking-display summarized` it writes the text of its thinking rather t
 so a worker's thinking reaches the pane and Dispatch's Agents page.
 The claim's own Claude Code directory, `<state_dir>/claude/<claim token>`, is the pane's
 `CLAUDE_CONFIG_DIR`: it holds the transcript, the MCP configuration the daemon writes (one server,
-`legion`, running claude-envoy's `dist/envoy-channel.js` on bun) and that server's phase-reminder
-state file, one per session,
+`legion`, running claude-envoy's `dist/envoy-channel.js` on bun), the `settings.json` the daemon
+writes (below) and that server's phase-reminder state file, one per session,
 and it outlives every launch of the claim. A fresh launch passes `--session-id <new id>` and seeds the transcript.
 A relaunch passes `--resume <id>`, read from the transcript the claim registered, so a killed pane comes back as the same Claude Code session.
 The bridge holds prompts and deliveries on resume until Claude Code answers `initialize` or the 30-second wait expires.
@@ -1414,16 +1414,20 @@ shapes both runtimes build from those paths — the agent command, the session i
 rules, the MCP document and Claude Code's own variables — are one package,
 `packages/daemon/internal/claudelaunch`; the pod's side of it is in `docs/kubernetes/configuration.md`.
 
-The daemon names no model for Claude Code under either runtime.
-In a pane its key reaches it the
-way an Oh My Pi pane's does: `provider_keys` (for example
-`ANTHROPIC_API_KEY: <secretsd key>`) is exported by the shim into `legion claude-bridge`'s
-environment, which Claude Code inherits, and into every Oh My Pi pane's as well. A key meant for the
-Claude Code roles alone goes in the claim's directory instead, before the claim first launches: a
-`settings.json` there whose `apiKeyHelper` prints the key, as `scripts/e2e/claude-backend-tmux.sh`,
-the live proof, writes it. In a pod the route is the operator's the same way: `provider_keys`
-carries `ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`, which are not
-credentials, go in `runtime.kubernetes.pod.env` (`docs/kubernetes/configuration.md`, "Configuration").
+The daemon names no model for Claude Code under either runtime: `ANTHROPIC_MODEL`, and
+`ANTHROPIC_BASE_URL` for a gateway, go in `runtime.tmux.pane_env` or `runtime.kubernetes.pod.env`.
+Its credential comes from one of two keys, and the daemon refuses a file that puts a role on
+`claude` and names neither. `claude_api_key_command` is a shell command that prints the credential
+(`cat /etc/legion/providers/anthropic`), which reaches the Claude Code roles alone. `provider_keys`
+(for example `ANTHROPIC_API_KEY: <secretsd key>`) is exported by the shim into `legion
+claude-bridge`'s environment, which Claude Code inherits, and into every Oh My Pi role's as well.
+Name one of the two (`docs/kubernetes/configuration.md`, "Configuration", says what Claude Code
+does with both).
+
+The daemon owns the role's `settings.json` under both runtimes. It writes the file whole before each
+launch and each resume, with `claude_api_key_command` as its `apiKeyHelper`, so a file an operator
+puts there does not outlive the next launch: move its `apiKeyHelper` to `claude_api_key_command` and
+its `model` to `ANTHROPIC_MODEL`.
 
 ### How a harness plugs in
 

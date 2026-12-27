@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `claude_api_key_command` in `legion.yaml` names the shell command that prints the Anthropic
+  credential of every role on Claude Code. Legion writes it as `apiKeyHelper` in the role's Claude
+  Code `settings.json`, under both runtimes, and Claude Code runs it again every 5 minutes. So a
+  deployment that mints a short-lived gateway token, or mounts one that rotates, can run a role on
+  Claude Code. The key holds a command and never the credential itself, and a value that is one
+  word and no program's name or absolute path is refused.
+time: 2026-12-27T08:55:12Z
+custom:
+  Issue: INFRA-8609

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -191,6 +192,13 @@ func claudeCodeBlock(stateHome string, generation uint64, lockWait int) string {
 	)
 }
 
+func claudeSettingsBlock(generation uint64, claudeDir string) string {
+	settings := claudeDir + "/" + claudelaunch.SettingsFile
+	next := shellprefix.Literal(settings + ".next")
+	return "cp -f -- " + shellprefix.Literal(generationDir(generation)+"/"+claudeSettingsFile) + " " + next + "\n" +
+		"mv -fT -- " + next + " " + shellprefix.Literal(settings) + "\n"
+}
+
 func startScript(stateHome string, generation uint64, plugins *runtime.PluginInstall, claudeDir string, lockWait int) string {
 	script := "set -eu\n"
 	if claudeDir != "" {
@@ -200,7 +208,11 @@ func startScript(stateHome string, generation uint64, plugins *runtime.PluginIns
 	if plugins != nil {
 		script += installBlock(stateHome, generation, plugins, lockWait)
 	}
-	return script + setupBlock + "exec \"$@\"\n"
+	script += setupBlock
+	if claudeDir != "" {
+		script += claudeSettingsBlock(generation, claudeDir)
+	}
+	return script + "exec \"$@\"\n"
 }
 
 func startArgv(stateHome string, generation uint64, plugins *runtime.PluginInstall, claudeDir string, setup, agent []string, lockWait int) []string {
