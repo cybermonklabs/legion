@@ -241,7 +241,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	var parties commentParties
-	readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(input.Body, s.deps.Origins))
+	readBodyParties(&parties, map[string]struct{}{}, mentionedInBody(r.Context(), text.ExtractAt(input.Body, s.deps.Origins)))
 	if input.Blocks != nil && input.BaseRevision == nil && match == nil {
 		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
 		return

@@ -7,8 +7,9 @@
 -- transaction (mirror_comment_to_message, 20261224170020); a reply the message side lacks is carried
 -- there whole, after its parent, with its attempts and side records (mirror_carry_comment), so the
 -- message side's thread and message_deliveries.reply_id hold it. Its message target is
--- session:<direct_session_id> where it has no issue, and on an issue its one mention, of a session
--- or of a role, or none where it has several; a message the mirror carried keeps the target it was
+-- session:<direct_session_id> where it has no issue, and on an issue the one mention, of a session
+-- or of a role, that it was written with, or its one mention where it was written with none, and
+-- none where it was written with several; a message the mirror carried keeps the target it was
 -- written with. A comment that starts a new conversation is unmarked and has no message side.
 --
 -- `create function` takes no lock on any table, and `create trigger` takes SHARE ROW EXCLUSIVE on

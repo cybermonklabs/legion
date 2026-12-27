@@ -216,6 +216,7 @@ RELEASE_ONE_PARTS = {
         "TestAnUnknownSessionIsQueuedForAMessageRoutePostAndNotForAnIssueComment",
         "TestAnUnmentionedCommentReachesTheClaimantOnceAndRecordsNoAttempt",
         "TestAMessageRoutesPostMentionsItsTargetAlone",
+        "TestAMessageRoutesRetryOfARolePostGoesToTheRolesHolder",
         "TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith",
         "TestTheCommentRelayMarksAPersonsDirectSendOnly",
     ],

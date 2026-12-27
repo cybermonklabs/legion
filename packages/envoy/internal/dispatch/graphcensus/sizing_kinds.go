@@ -602,7 +602,8 @@ func reachesANode(topic string) string {
 // as user_threads_message finds one, and only a moved post on an issue is in a thread a person
 // takes part in. Its message names the target the mirror gives the message side
 // (mirror_comment_target): its session or the role it was carried to where it is on no issue, and
-// on an issue its one mention of a session or a role.
+// on an issue the one mention of a session or a role it was written with, or the one an edit gave a
+// reply that release 1 wrote to nobody.
 var sizingWritesWith = `
 	with sized_comments as (
 		select c.id, coalesce(c.ask_id, c.reply_to, c.id) as thread,
@@ -611,8 +612,12 @@ var sizingWritesWith = `
 		        or c.replies_to_block is not null) as replies,
 		       c.moved, c.issue_key is not null as threaded, c.broadcast_id,
 		       c.moved and case when c.issue_key is null then c.direct_session_id is not null or c.carried_role is not null
-		                        else (select count(*) from comment_mentions n where n.comment_id = c.id and n.added_at is null
-		                              and (n.target like 'session:%' or n.target like 'role:%')) = 1 end as targeted,
+		                        else (select case when count(*) filter (where n.added_at is null) = 1 then true
+		                                          when count(*) = 1 then c.reply_to is not null and exists (
+		                                              select 1 from events e where e.payload->>'id' = c.id::text and e.type = 'comment.created')
+		                                          else false end
+		                              from comment_mentions n where n.comment_id = c.id
+		                              and (n.target like 'session:%' or n.target like 'role:%')) end as targeted,
 		       c.carried_role is not null and c.direct_session_id is not null as owner_moved,
 		       (` + authoredLink("c.author") + `) is not null as authored,
 		       coalesce(octet_length(anchor.ref_key) <= ` + addressBound + `, false) as anchored,

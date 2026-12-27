@@ -819,8 +819,9 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 }
 
 // retryTargetOf is the mention of comment that a Retry naming target opens an attempt of. A message
-// route takes no target: its Retry is one at the mention its message shape goes by
-// (messageMentionOf), and a post with none has nothing to retry there.
+// route takes no target: its Retry is one at messageMentionOf, so a post to a role goes to the
+// role's holder also once a session owns the post (messageTargetOfComment), and a post with none has
+// nothing to retry there.
 func retryTargetOf(r *http.Request, comment model.Comment, target *string) (string, error) {
 	if onMessageRoute(r.Context()) {
 		if target = messageMentionOf(comment); target == nil {

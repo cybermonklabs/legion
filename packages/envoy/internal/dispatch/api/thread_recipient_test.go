@@ -254,6 +254,33 @@ func TestAMessageRoutesPostMentionsItsTargetAlone(t *testing.T) {
 	}
 }
 
+// TestAMessageRoutesRetryOfARolePostGoesToTheRolesHolder: a base message to a role with no issue
+// reads, once a session owns its conversation, that session as its target, and a Retry of it through
+// the message route still goes to the role it was written to, so to whoever holds the role now.
+//
+// Production change that fails it: a Retry that goes by the target a read gives, which no mention
+// of the post names.
+func TestAMessageRoutesRetryOfARolePostGoesToTheRolesHolder(t *testing.T) {
+	t.Parallel()
+	rig := newDirectPostRig(t)
+	post := rig.carriedMessage(t, model.Actor{Kind: "user", ID: "alice"}, "role:"+directRole, outsideSession, "sent", directText("A post to the role"))
+	if got, want := targetOf(t, rig, post), "session:"+outsideSession; got != want {
+		t.Fatalf("the post reads target %q, want its owner %q", got, want)
+	}
+	retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+post+"/deliveries", map[string]any{"delivery": "btw"}, "alice")
+	requireTaken(t, "retry the post through the message route", retried, http.StatusCreated)
+	awaitIntentsSettled(t, rig.database, post)
+	var target, session string
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select target, coalesce(session_id, '') from comment_deliveries where comment_id = $1 and post_attempt = $2`,
+		post, decodeBody[model.MessageDelivery](t, retried).Attempt).Scan(&target, &session); err != nil {
+		t.Fatalf("read the Retry's attempt: %v", err)
+	}
+	if target != "role:"+directRole || session != directSession {
+		t.Errorf("the Retry went to %s and reached %q, want role:%s and its holder %s", target, session, directRole, directSession)
+	}
+}
+
 // targetOf is the target that post has in the thread GET /api/v2/messages/{id} answers, "" for none.
 func targetOf(t *testing.T, rig *directPostRig, post string) string {
 	t.Helper()

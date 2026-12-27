@@ -202,12 +202,13 @@ func messageTargetOfComment(comment model.Comment) *string {
 }
 
 // messageMentionOf is the mention a message of comment's would go to, as its message side holds it
-// where it has one: for a thread's first post, which a tab of the build before sends its replies to,
-// and for a carried reply the party it was written to (model.Comment.WrittenTo), and for any other
-// reply its one mention, nil where it has none or several.
+// where it has one (mirror_comment_target): the party it was written to (model.Comment.WrittenTo),
+// whichever mentions an edit adds. A reply written to nobody has the one mention an edit gave it,
+// but for a carried one, and a thread's first post, which a tab of the build before sends its
+// replies to, has none.
 func messageMentionOf(comment model.Comment) *string {
-	if comment.ReplyTo == nil || comment.CarriedReply {
-		return comment.WrittenTo()
+	if target := comment.WrittenTo(); target != nil || comment.ReplyTo == nil || comment.CarriedReply {
+		return target
 	}
 	if len(comment.Mentions) == 1 {
 		return &comment.Mentions[0].Target

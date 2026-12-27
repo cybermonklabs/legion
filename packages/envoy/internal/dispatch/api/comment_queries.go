@@ -682,14 +682,14 @@ func hydrateCommentSides(ctx context.Context, q queryer, comments []model.Commen
 	return nil
 }
 
-// markCarriedReplies sets CarriedReply on the replies of comments that an edit gave a mention, and
-// reads nothing where there is none. A post with a comment.created event of its own is no carried
+// markCarriedReplies sets CarriedReply on the replies of comments whose one mention an edit gave,
+// and reads nothing where there is none. A post with a comment.created event of its own is no carried
 // one, as mirror_comment_mentions_to_message reads it.
 func markCarriedReplies(ctx context.Context, q queryer, comments []model.Comment) error {
 	edited := map[string]*model.Comment{}
 	for index := range comments {
 		comment := &comments[index]
-		if comment.ReplyTo != nil && slices.ContainsFunc(comment.Mentions, func(mention model.Mention) bool { return mention.AddedAt != nil }) {
+		if comment.ReplyTo != nil && len(comment.Mentions) == 1 && comment.Mentions[0].AddedAt != nil {
 			edited[comment.ID] = comment
 		}
 	}

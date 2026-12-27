@@ -1319,8 +1319,9 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		// sizer, the two messages to the role each with its target.
 		"message": {tuples: 3, writes: 3}, "message_relation": {tuples: 2, writes: 3}, "message_pointer": {tuples: 1, writes: 2},
 		"reply": {tuples: 2, writes: 1},
-		// The comment's mention and the one an edit gave the message, each one tuple to its target.
-		"mention": {tuples: 1, writes: 2}, "participation": {tuples: 1, writes: 2}, "person_delivery": {tuples: 1, writes: 2},
+		// The comment's mention and those an edit gave the message and the session's reply, each one
+		// tuple to its target.
+		"mention": {tuples: 1, writes: 3}, "participation": {tuples: 1, writes: 2}, "person_delivery": {tuples: 1, writes: 2},
 		"ask_asked_of": {tuples: 4, writes: 1}, "body_block": {tuples: 3, writes: 2}, "body_block_gone": {tuples: 1, writes: 1},
 		// The attempts are the mention's and the message's.
 		"body_block_ref": {tuples: 2, writes: 1}, "delivery_attempt": {tuples: 14, writes: 2},

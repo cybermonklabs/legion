@@ -126,6 +126,15 @@ func commentPartiesOf(input commentInput, body []text.Located) (commentParties, 
 	return parties, nil
 }
 
+// mentionedInBody is the references of body that can mention a party: on a message route the people
+// alone, since a message goes to its target, whichever sessions and roles its text names.
+func mentionedInBody(ctx context.Context, body []text.Located) []text.Located {
+	if !onMessageRoute(ctx) {
+		return body
+	}
+	return slices.DeleteFunc(body, func(located text.Located) bool { return located.Kind != "person" })
+}
+
 func readBodyParties(parties *commentParties, seen map[string]struct{}, body []text.Located) (firstUnroutable string, unroutable bool) {
 	for _, located := range body {
 		if located.InCode || !located.IsParty() {
@@ -590,7 +599,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	bodyParties := pmdoc.ReadBodyReferences(input.Body, s.deps.Origins)
+	bodyParties := mentionedInBody(r.Context(), pmdoc.ReadBodyReferences(input.Body, s.deps.Origins))
 	delivery, parties, err := validateCommentMentions(input, bodyParties)
 	if direct != nil {
 		delivery, parties, err = direct.mentions(input)
