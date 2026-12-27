@@ -50,6 +50,12 @@ export const HOSTS: Host[] = ["the bridge of a pod", "a terminal"]
 /** What Claude Code does with a person's message that reaches it. */
 type Harness = "writes its row" | "has not written it" | "took it and lost its row"
 
+// Bun runs its hooks in this order, and a session writes into its directory until it has ended.
+const running = new Set<{ readonly kill: () => Promise<void> }>()
+afterEach(async () => {
+  await Promise.all(Array.from(running, (process) => process.kill()))
+})
+
 const directories = temporaryDirectories("stopped-session")
 const socketPrefix = "stopped-session-inbox"
 const sockets = temporaryDirectories(socketPrefix, {
@@ -421,11 +427,6 @@ function terminal(around: Around): Claude {
     end: () => undefined,
   }
 }
-
-const running = new Set<{ readonly kill: () => Promise<void> }>()
-afterEach(async () => {
-  await Promise.all(Array.from(running, (process) => process.kill()))
-})
 
 /** One Claude Code process with the plugin's channel server, in a turn that is still running. */
 export async function claudeProcess(
