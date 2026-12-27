@@ -3604,9 +3604,9 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// failed because NATS is reconnecting or the request was lost with its connection
 		// (bus.ErrRequestLostWithConnection) is answered as store work the bus
 		// did not answer (refollow); the topics are out of the record already.
-		// envoy-client's retry removes them again and sets the filter; a caller whose
-		// retry finds them gone (Dispatch's unsubscribeSession) leaves the filter to the
-		// session's next registration. A first attempt that took the record's last topic left
+		// envoy-client's retry removes them again and sets the filter; a caller that does not
+		// call again (Dispatch's unsubscribeSession) leaves the filter to the session's next
+		// registration. A first attempt that took the record's last topic left
 		// the record with no topics, so the retry removes nothing more from it and answers 200
 		// once its own filter update is answered; one that goes unanswered again is the same
 		// 503.

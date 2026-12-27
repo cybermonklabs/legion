@@ -1757,12 +1757,12 @@ unsubscribe_own() {
   reads_owner "$owner"
   seed_interests "$(interests_of "$reads_base")"
   send DELETE "/api/${version}${reads_path}/subscribers/${session}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
-  if [[ "$status" != "204" ]]; then
+  if [[ "$status" != "202" ]]; then
     row_fail_http "$row"
   elif ! unsubscribed "$session" "${reads_base}.>"; then
-    row_fail "$row" "204" "ASSERT_UNSUBSCRIBED" "the fake Envoy recorded no unsubscribe of ${session} from ${reads_base}.>"
+    row_fail "$row" "202" "ASSERT_UNSUBSCRIBED" "the fake Envoy recorded no unsubscribe of ${session} from ${reads_base}.>"
   elif [[ "$owner" == "document" ]] ||
-       check_event_actor "$row" "$plain_issue" "subscription.removed" "$session" "session/${session}"; then
+       check_event_actor "$row" "$plain_issue" "subscription.remove_requested" "$session" "session/${session}"; then
     row_pass "$row"
   fi
 }
@@ -2243,7 +2243,7 @@ kept_subscription_other() {
     return 0
   fi
   person_send DELETE "/api/v1${reads_path}/subscribers/${watcher_session}"
-  kept_admitted "$row" 204 || return 0
+  kept_admitted "$row" 202 || return 0
   if ! unsubscribed "$watcher_session" "${reads_base}.>"; then
     row_fail "$row" "$status" "ASSERT_UNSUBSCRIBED" "the fake Envoy recorded no unsubscribe of ${watcher_session} from ${reads_base}.>"
     return 0
@@ -2297,7 +2297,7 @@ kept_subscription_other() {
       else
         person_send DELETE "$path"
       fi
-      kept_admitted "$row" 204 || return 0
+      kept_admitted "$row" 202 || return 0
       read_unsubscribe_calls
       if ! jq -e --argjson n "$before" --arg s "$watcher_session" --arg t "$topic" \
         '.[$n:] == [{session_id: $s, topics: [$t]}]' "$work/envoy" >/dev/null; then

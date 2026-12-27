@@ -1356,9 +1356,9 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) (bool, error) 
 // logged there and not returned here. The route answers the unanswered call as store work the bus
 // did not answer (writeStoreError), as a registration's consumer call that fails the same way is
 // answered (deliveryRefusal.unanswered).
-// envoy-client's retry removes the same topics again and sets the filter; a caller whose retry
-// finds the topics already gone, as Dispatch's unsubscribeSession does, calls this route no more,
-// and the filter waits for the session's next registration. ctx bounds the write:
+// envoy-client's retry removes the same topics again and sets the filter; a caller that calls this
+// route once, as Dispatch's unsubscribeSession does, leaves the filter to the session's next
+// registration. ctx bounds the write:
 // it is the route's request context, bounded by sendRequestBudget from when the route took the
 // request.
 //

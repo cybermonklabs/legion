@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -82,25 +84,54 @@ func unsubscribeRequests(ctx context.Context, q queryer, column string, value an
 	return requests, nil
 }
 
-func (s *server) markUnsubscribeRequested(ctx context.Context, own owner, subscribers []subscriber) error {
+func (s *server) withUnsubscribeRequests(
+	ctx context.Context, own owner, subscribers []subscriber, registered map[string]envoy.Session,
+) ([]subscriber, error) {
 	column, value, err := subscriptionOwnerColumn(own)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	pool, err := s.readyPool()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	requests, err := unsubscribeRequests(ctx, pool, column, value)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	requested := make(map[string][]string)
+	for _, request := range requests {
+		if request.Open {
+			requested[request.SessionID] = mergeTopics(requested[request.SessionID], request.Topics)
+		}
 	}
 	for index := range subscribers {
-		subscribers[index].UnsubscribeRequested = slices.ContainsFunc(requests, func(request recordedUnsubscribeRequest) bool {
-			return request.Open && request.SessionID == subscribers[index].SessionID
-		})
+		row := &subscribers[index]
+		if _, open := requested[row.SessionID]; open {
+			row.UnsubscribeRequested, row.Removable = true, true
+			delete(requested, row.SessionID)
+		}
 	}
-	return nil
+	added := make(map[string]envoy.Session, len(requested))
+	var unregistered []string
+	for sessionID := range requested {
+		if session, found := registered[sessionID]; found {
+			added[sessionID] = session
+		} else {
+			unregistered = append(unregistered, sessionID)
+		}
+	}
+	known, err := s.resolveBroadcastSessions(ctx, unregistered)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(added, known)
+	for sessionID, session := range added {
+		row := subscriber{SessionID: sessionID, Topics: requested[sessionID], Removable: true, UnsubscribeRequested: true}
+		row.describe(session)
+		subscribers = append(subscribers, row)
+	}
+	return subscribers, nil
 }
 
 func (s *server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, bool) {

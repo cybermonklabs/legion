@@ -3341,7 +3341,8 @@ const (
 // that read that event writes it again, whatever that write was and whether its own event is
 // published yet: the comment's own event moves last_seq too, so a copy waits for a record made
 // after its comment of each earlier event still unpublished. The newest event is read as the
-// owner's newest that is no pending subscription command (api/subscribers.go): such a command
+// owner's newest that is no pending subscription command (a subscription.remove_requested with
+// `pending: true`, which only an earlier build writes): such a command
 // moves last_seq too, but makes no session a destination and no batch reads it, so counting it
 // would hold a copy until the earlier event's own back-off ended
 // (TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent). The record that writes owed_keys

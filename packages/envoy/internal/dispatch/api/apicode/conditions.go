@@ -223,6 +223,9 @@ var (
 	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
 	// request acts as, from a credential that does not hold the person scope.
 	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
+	// UnsubscribeFromEarlierPage is an unsubscription from a page that names its build and not the
+	// unsubscribe-request capability: that page would say "unsubscribed" for a request.
+	UnsubscribeFromEarlierPage = Condition{"unsubscription from a page that predates requests"}
 	// RequestKeyNotReceiving is the caller's key under which this process reads no body
 	// (receivingBodies).
 	RequestKeyNotReceiving = Condition{"request key receiving no body"}
@@ -833,8 +836,6 @@ var (
 	// EnvoyListRefilling is a route that needs the listener's agent list while the listener
 	// refills it.
 	EnvoyListRefilling = Condition{"envoy listener refilling"}
-	// EnvoyUnsubscribeRefused is an unsubscription the listener did not take.
-	EnvoyUnsubscribeRefused = Condition{"envoy unsubscribe failed"}
 	// FileStoreDown is a file the file store did not take or did not return.
 	FileStoreDown = Condition{"file store unavailable"}
 	// FileBytesMissing is a file version whose bytes the file store does not hold.

@@ -461,6 +461,23 @@ the field existed, or during a rollout by a pod of an older build, omit `scope_a
 an ask belonging to no document; subscribers treat it as optional, and the delivery card holds it
 back as bookkeeping alongside `thread_logins` and `references_changed`.
 
+### Asking an agent to unsubscribe
+
+`DELETE /api/v2/issues/<KEY>/subscribers/<session_id>`, or the same path under `/api/v2/artifacts/<id>` for a project document, asks a session's own program to end the session's subscription to that issue or document.
+It is a request, not the end of the subscription:
+
+- Dispatch appends one `subscription.remove_requested` event, without `pending: true`, and answers `202` with the write's recipients in `write_recipients`.
+  Each call is a request of its own, also while another one is open; a call sent again under one `Idempotency-Key` is one request.
+- Dispatch then takes the topics out of the listener's record of the session.
+  If that fails, the request stands.
+- The program reads its session's open requests with `GET /api/v2/agents/<session_id>/unsubscribe-requests`, ends what it follows, and reports each request with `PUT /api/v2/agents/<session_id>/unsubscribe-requests/<event_id>/report`.
+  The report is a `subscription.removed` event with `reported: true` and the request's event in `request_event_id`.
+  Dispatch sends it to no agent.
+
+A request has no time limit and nobody can take it back, so it also ends a subscription that the agent makes before its program acts.
+Until the report, the subscriber lists show the session with `unsubscribe_requested: true`, also where Envoy's records name none of the topics any more, for as long as Envoy knows the session.
+A `subscription.removed` event without `reported: true` is a request too, and no sign that the agent has stopped.
+
 ## Topics and subscriptions
 
 | Topic | What it is |
