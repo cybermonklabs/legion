@@ -182,6 +182,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/issue_parent.go":                          {"lockDeploymentIssueDependencies", "lockProjectIssueDependencies"},
 	"internal/dispatch/api/message_delivery.go":                      {"lockDeliveredMessage", "lockWithdrawnMessages"},
 	"internal/dispatch/api/own_dismiss.go":                           {"ownAgentReplyLockRoot", "queueOwnAgentReplyRootLock"},
+	"internal/dispatch/api/project_proven_sessions.go":               {"lockProvenSessions", "lockProvenSessionsShared"},
 	"internal/dispatch/api/relay_comment_intent.go":                  {"lockCommentAttemptTx"},
 	"internal/dispatch/api/relay_message_intent.go":                  {"lockMessageAttemptTx"},
 	"internal/dispatch/api/reply_blocks.go":                          {"queueReplyParentMessageLock"},
@@ -322,7 +323,9 @@ var Exemptions = map[string]map[string][]exemption{
 		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/pull_request_heads.go": {
 		"dropMoveEvents":  {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
-		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}}},
+		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}},
+		"keptHeadRead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}},
+		"readKeptHead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/stored_attribution.go": {
 		"lockStoredPullRequests":  {{"select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h", rowLockReadsItsAnswer}},
 		"lockWrittenDeliveryRows": {{"select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr", rowLockReadsItsAnswer}}},
