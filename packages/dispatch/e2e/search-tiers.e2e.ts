@@ -17,6 +17,7 @@ import { asUser } from "./users";
 const query = "quasar";
 const meaningGroup = [query, "octant"];
 const MOST_KEYS_PER_CHANGE = 2;
+const SHORTEST_SEARCH = 2;
 const LETTER_MS = Math.floor((KEYSTROKE_DEBOUNCE_MS - 1) / MOST_KEYS_PER_CHANGE);
 const CLOCK_LEAD_MS = LIVE_SOCKET_SILENT_MS / 2;
 
@@ -149,7 +150,7 @@ test("a query typed faster than the pause embeds once however many letters it ha
 
     const typed = `${query} sightings`;
     expect(
-      (typed.length - 2) * LETTER_MS,
+      (typed.length - SHORTEST_SEARCH) * LETTER_MS,
       "typing the query must take longer than the pause"
     ).toBeGreaterThan(MEANING_PAUSE_MS);
     const meaning = await holdRequests(page, "GET", /\/api\/v1\/search(?:\?|$)/, (request) => {
