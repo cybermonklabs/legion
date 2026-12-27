@@ -136,7 +136,7 @@ func jsNames(subject string) (stream, consumer string) {
 		}
 		return at(4), ""
 	case "CONSUMER":
-		if verb == "MSG" || verb == "LEADER" || verb == "DURABLE" {
+		if verb == "MSG" || verb == "LEADER" || verb == "PEER" || verb == "DURABLE" {
 			return at(5), at(6)
 		}
 		return at(4), at(5)

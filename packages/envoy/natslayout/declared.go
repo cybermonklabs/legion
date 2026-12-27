@@ -90,7 +90,7 @@ func stores() []store {
 	}
 	for _, declared := range topology.Declared() {
 		name := declared.Name()
-		if name != deliveries && name != bodies && !slices.ContainsFunc(rows, func(st store) bool { return st.stream == name }) {
+		if !slices.ContainsFunc(rows, func(st store) bool { return st.stream == name }) {
 			rows = append(rows, store{name, StoreAccount, todaysCalls})
 		}
 	}

@@ -68,6 +68,7 @@ const (
 	RuleClosedListCrossed      Rule = "closed-list-crossed"
 	RuleExportDestination      Rule = "export-destination"
 	RuleControlDirectGet       Rule = "control-direct-get"
+	RuleServiceRelay           Rule = "service-relay"
 )
 
 // Refusal is one fault of a step: the rule it breaks, the account it is in, the subject or
@@ -234,6 +235,7 @@ func intakeCaptures() map[string][]string {
 const (
 	jsAPI       = "$JS.API."
 	jsAck       = "$JS.ACK."
+	jsFlow      = "$JS.FC."
 	kvKeys      = "$KV."
 	kvStream    = "KV_"
 	objStream   = "OBJ_"
@@ -295,6 +297,10 @@ func (j *judge) incoming() []arrival {
 		a := &j.l.Accounts[ai]
 		for si := range a.ServiceImports {
 			i := &a.ServiceImports[si]
+			if err := ServiceAliasError(*i); err != nil {
+				j.refuse(RuleImportMapping, a.Name, i.Alias, "the service import of %s from %s: %v", i.Subject, i.From, err)
+				continue
+			}
 			arrivals = append(arrivals, arrival{Account: i.From, From: a.Name, Subject: i.Subject, Service: i})
 		}
 		for si := range a.StreamImports {
@@ -308,6 +314,17 @@ func (j *judge) incoming() []arrival {
 		}
 	}
 	return arrivals
+}
+
+// ServiceAliasError refuses a service import whose alias holds a placeholder, $<n> or a {{...}}
+// function, and is nil for any other import. nats-server v2.15.4 (accounts.go,
+// addServiceImportWithClaim) reads a placeholder as a wildcard of the subject on which the importing
+// account's requests reach the import, so the alias as written is not that subject.
+func ServiceAliasError(i natslayout.ServiceImport) error {
+	if transformUntokenize(i.Alias) != i.Alias || strings.Contains(i.Alias, "{{") {
+		return fmt.Errorf("its alias %s holds a mapping placeholder", i.Alias)
+	}
+	return nil
 }
 
 var wildcardFunction = regexp.MustCompile(`^{{\s*[wW]ildcard\s*\((.*)\)\s*}}$`)
@@ -381,7 +398,9 @@ func (j *judge) judged() Grants {
 	}
 	if j.l.Step == natslayout.StepContainment {
 		for o, p := range j.in.CutWriters {
-			g[o] = p
+			if _, rendered := g[o]; !rendered || o.Kind != natslayout.KindStatic {
+				g[o] = p
+			}
 		}
 	}
 	return g

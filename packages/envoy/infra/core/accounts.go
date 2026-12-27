@@ -375,6 +375,9 @@ func (c *deliveryCheck) account(name string) (textAccount, bool) {
 
 func (c *deliveryCheck) deliveries(a textAccount) {
 	for k, x := range a.services {
+		if err := verify.ServiceAliasError(x); err != nil {
+			c.fault(clauseImportMapping, verify.RuleImportMapping, a.name, x.Alias, "the service import of %s from %s: %v", x.Subject, x.From, err)
+		}
 		for _, y := range a.services[:k] {
 			if natsgrant.SubjectsOverlap(x.LocalSubject(), y.LocalSubject()) && !c.in.listed(a.name, x.LocalSubject(), y.LocalSubject()) {
 				c.fault(clausePairUnlisted, verify.RuleDoubleDelivery, a.name, x.LocalSubject(), "a subject reaches both it and the service import %s", y.LocalSubject())
@@ -511,12 +514,12 @@ func (c *deliveryCheck) contextSource(a textAccount) {
 		c.fault(clauseContextSource, verify.RuleContextSourceCrossing, from, subject, "a row of the context-source crossing is imported into %s, not %s", a.name, c.notifications)
 	}
 	for _, i := range a.services {
-		if slices.Contains(c.in.Crossing, i.Subject) {
+		if verify.CrossesContextSource(c.in.Step, c.in.Crossing, i.From, a.name, i.Subject) {
 			refuse(i.From, i.Subject)
 		}
 	}
 	for _, s := range a.streams {
-		if slices.Contains(c.in.Crossing, s.Subject) {
+		if verify.CrossesContextSource(c.in.Step, c.in.Crossing, s.From, a.name, s.Subject) {
 			refuse(s.From, s.Subject)
 		}
 	}

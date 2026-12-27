@@ -291,11 +291,11 @@ func catchupPublishers(step natslayout.Layout, later []natslayout.Layout, grants
 	return publishers
 }
 
-// At the first hold and at the containment cut, no grant of the table publishes on catch-up's session
-// subjects, a session's own among them, where a deny counts only if it covers the whole meeting. The
-// auth service puts an identity that a step does not place in CLIENTS, so each grant is judged as one
-// of CLIENTS, unless its identity is one that the step does not place and that later steps place
-// outside CLIENTS alone.
+// No grant of the table publishes on catch-up's session subjects, a session's own among them, where a
+// deny counts only if it covers the whole meeting: the auth service puts an identity that a step does
+// not place in CLIENTS, so each grant is judged as one of CLIENTS. At the first hold and at the
+// containment cut the one exception is an identity that the step does not place and that later steps
+// place outside CLIENTS alone, as the fixture's native session.
 func TestNoClientsGrantPublishesACatchupSession(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, "envoy.catchup.v1.*.session.>", bus.CatchupSessionSubjects)
@@ -306,12 +306,12 @@ func TestNoClientsGrantPublishesACatchupSession(t *testing.T) {
 	placed := func(o natslayout.Occupant, account string) []natslayout.Layout {
 		return []natslayout.Layout{{CalloutAccount: "CLIENTS", Placements: []natslayout.Placement{{Occupant: o, Account: account}}}}
 	}
+	require.Empty(t, catchupPublishers(natslayout.Layout{}, nil, grantTable(t), nil))
 	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
 			l, err := natslayout.Declared(step, natslayout.Inputs{})
 			require.NoError(t, err)
-			require.Empty(t, catchupPublishers(l, nil, grantTable(t), nil))
 			for _, row := range []struct {
 				name       string
 				later      []natslayout.Layout

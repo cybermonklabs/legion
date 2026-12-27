@@ -10,6 +10,6 @@
 +		if k := slices.IndexFunc(rows, func(st store) bool { return st.stream == name }); k >= 0 {
 +			rows[k].containment = StoreAccount
 +		}
- 		if name != deliveries && name != bodies && !slices.ContainsFunc(rows, func(st store) bool { return st.stream == name }) {
+ 		if !slices.ContainsFunc(rows, func(st store) bool { return st.stream == name }) {
  			rows = append(rows, store{name, StoreAccount, todaysCalls})
  		}

@@ -14,5 +14,5 @@
 +		return
 +	}
  	for k, x := range a.services {
- 		for _, y := range a.services[:k] {
- 			if natsgrant.SubjectsOverlap(x.LocalSubject(), y.LocalSubject()) && !c.in.listed(a.name, x.LocalSubject(), y.LocalSubject()) {
+ 		if err := verify.ServiceAliasError(x); err != nil {
+ 			c.fault(clauseImportMapping, verify.RuleImportMapping, a.name, x.Alias, "the service import of %s from %s: %v", x.Subject, x.From, err)
