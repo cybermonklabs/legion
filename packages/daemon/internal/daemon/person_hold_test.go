@@ -1,0 +1,264 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+func seedPersonHold(t *testing.T, pool *store.Pool, issue string, generation int, task, reason string) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `insert into person_holds (conversion_id, issue, generation, plan_version, task, hold_reason, waits_for, held_at)
+		select c.conversion_id, $1, $2, 1, $3, $4, '', now() from upgrade_cutover c where c.state <> 'reversed'`,
+		issue, generation, task, reason); err != nil {
+		t.Fatalf("record the person hold of %s task %q: %v", issue, task, err)
+	}
+}
+
+func seedClaimHold(t *testing.T, pool *store.Pool, token claim.Token, issue string, role claim.Role) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `insert into claim_holds (conversion_id, token, class, project, tree, issue, role, tree_epoch,
+			claim_generation, issue_generation, session, held_at)
+		select c.conversion_id, $1, 'operator', 'legion', $2, $2, $3, 1, 1, 1, 'ses_held', now()
+		from upgrade_cutover c where c.state <> 'reversed'`, string(token), issue, string(role)); err != nil {
+		t.Fatalf("record the hold of %s: %v", token, err)
+	}
+}
+
+func personHoldRows(t *testing.T, st *store.Store) []string {
+	t.Helper()
+	rows, err := st.Pool().Query(t.Context(), `select issue || '/' || task || '/' || coalesce(consumed_by, '-') || '/' || coalesce(consumption_id, '-')
+		from person_holds order by issue, task`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+type lifecycleEvents struct {
+	mu     sync.Mutex
+	latest string
+	status string
+}
+
+func (e *lifecycleEvents) move(id int64, actor, status string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.latest = fmt.Sprintf(`{"id":%[1]d,"seq":%[1]d,"type":"issue.updated","issue_key":%[2]q,
+		"actor":%[3]s,"payload":{"key":%[2]q,"status":%[4]q,"changed":["status"]}}`, id, custodyTestIssue, actor, status)
+	e.status = status
+}
+
+func lifecycleServer(t *testing.T, events *lifecycleEvents) *dispatch.HTTPClient {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		events.mu.Lock()
+		defer events.mu.Unlock()
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/issues":
+			writeOutsideTaskTestJSON(t, w, []dispatch.IssueSummary{})
+		case "GET /api/v1/issues/" + custodyTestIssue + "/events":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, "[%s]", events.latest)
+		case "GET /api/v2/issues/" + custodyTestIssue + "/workflow":
+			writeOutsideTaskTestJSON(t, w, dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Revision: 9, Open: true,
+				Status: events.status, Labeled: true})
+		default:
+			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return dispatch.New(server.URL, 1, server.Client().Transport)
+}
+
+func lifecycleQueue(t *testing.T, st *store.Store, client *dispatch.HTTPClient) *taskIssueQueue {
+	t.Helper()
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
+		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+	queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	life, cancel := context.WithCancel(t.Context())
+	cancel()
+	queue.life = life
+	w.taskIssues = queue
+	return queue
+}
+
+func TestAPersonsTodoReleasesTheIssuesPersonHoldsOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	seedPersonHold(t, st.Pool(), custodyTestIssue, 1, "", "")
+	seedPersonHold(t, st.Pool(), custodyTestIssue, 1, "build", "escalated")
+	seedPersonHold(t, st.Pool(), custodyTestIssue, 0, "earlier", "")
+	if _, err := st.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-210', 'LEGION', 'LEGION-210', 'Other work', 'implementing', 1, 'in_progress', 'B', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	seedPersonHold(t, st.Pool(), "LEGION-210", 1, "other", "")
+	events := &lifecycleEvents{}
+	client := lifecycleServer(t, events)
+	read := func(queue *taskIssueQueue, id int64) {
+		t.Helper()
+		if err := queue.reconcile(ctx, intake.IssueHint{Issue: custodyTestIssue, Kind: "issue.updated", Lifecycle: true, Revision: id, Event: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	untouched := []string{
+		"LEGION-209//-/-",
+		"LEGION-209/build/-/-",
+		"LEGION-209/earlier/-/-",
+		"LEGION-210/other/-/-",
+	}
+
+	queue := lifecycleQueue(t, st, client)
+	events.move(3, `{"kind":"user","id":"alice"}`, "backlog")
+	read(queue, 3)
+	if got := personHoldRows(t, st); !slices.Equal(got, untouched) {
+		t.Fatalf("person holds after a person parked the issue = %q, want %q: only a todo releases them", got, untouched)
+	}
+
+	restarted := lifecycleQueue(t, st, client)
+	events.move(4, `{"kind":"user","id":"alice"}`, "todo")
+	read(restarted, 4)
+	released := []string{
+		"LEGION-209//person alice/dispatch-4",
+		"LEGION-209/build/person alice/dispatch-4",
+		"LEGION-209/earlier/-/-",
+		"LEGION-210/other/-/-",
+	}
+	if got := personHoldRows(t, st); !slices.Equal(got, released) {
+		t.Fatalf("person holds after a person's todo = %q, want %q: the todo releases the issue's own hold and its task's at its generation", got, released)
+	}
+
+	read(restarted, 4)
+	events.move(5, `{"kind":"user","id":"bob"}`, "todo")
+	read(restarted, 5)
+	if got := personHoldRows(t, st); !slices.Equal(got, released) {
+		t.Fatalf("person holds after the todo again and a later todo = %q, want %q: the first release stays the only one", got, released)
+	}
+}
+
+func TestAStartRowOfAHeldClaimOrTaskStaysPendingUntilItsHoldIsConsumed(t *testing.T) {
+	t.Parallel()
+	const heldIssue, freeIssue = "LEGION-208", "LEGION-211"
+	for _, tc := range []struct {
+		name    string
+		task    string
+		hold    func(t *testing.T, pool *store.Pool, token claim.Token)
+		consume string
+	}{
+		{name: "the claim's hold", hold: func(t *testing.T, pool *store.Pool, token claim.Token) {
+			seedClaimHold(t, pool, token, heldIssue, claim.RoleTester)
+		}, consume: `update claim_holds set consumed_at = now(), consumed_by = 'operator', consumed_by_session = '', consumption_id = 'resume-1'
+			where issue = 'LEGION-208' and consumed_at is null`},
+		{name: "the person hold of the issue", hold: func(t *testing.T, pool *store.Pool, _ claim.Token) {
+			seedPersonHold(t, pool, heldIssue, 1, "", "")
+		}, consume: `update person_holds set consumed_at = now(), consumed_by = 'person alice', consumption_id = 'dispatch-4'
+			where issue = 'LEGION-208' and consumed_at is null`},
+		{name: "the person hold of the row's task", task: "a", hold: func(t *testing.T, pool *store.Pool, _ claim.Token) {
+			seedPersonHold(t, pool, heldIssue, 1, "a", "escalated")
+		}, consume: `update person_holds set consumed_at = now(), consumed_by = 'person alice', consumption_id = 'dispatch-4'
+			where issue = 'LEGION-208' and consumed_at is null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			rt.InPod = true
+			tokens := map[string]claim.Token{}
+			machines := map[string]*supervise.Machine{}
+			for _, key := range []string{heldIssue, freeIssue} {
+				putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Project: "LEGION", Tree: key, Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+				tokens[key] = mustClaimToken(t, key, claim.RoleTester)
+				m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: tokens[key], Project: "legion", Tree: key, Issue: key,
+					Role: claim.RoleTester, Generation: 1, State: supervise.StateQueued, Session: "ses_" + key, SessionFile: "/sessions/" + key + ".jsonl"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				machines[key] = m
+				step := phase.Testing
+				if tc.task != "" {
+					step = ""
+				}
+				enqueueOutbox(t, pool, records, mustOutboxRow(t, key, record.SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleTester,
+					Generation: 1, Phase: step, Task: "Carry on testing.", PlanTask: tc.task}, time.Now()))
+			}
+			var heldRowID int64
+			if err := pool.QueryRow(ctx, `select id from outbox where issue = $1`, heldIssue).Scan(&heldRowID); err != nil {
+				t.Fatal(err)
+			}
+			tc.hold(t, pool, tokens[heldIssue])
+			seedPersonHold(t, pool, freeIssue, 1, "sibling", "")
+			runner := func(at time.Time) *outbox {
+				return &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion",
+					stateDir: t.TempDir(), log: quietLogger(), now: func() time.Time { return at }, release: &projectRelease{}}
+			}
+			sweep := func(at time.Time) {
+				t.Helper()
+				runDue(t, runner(at), at.UTC())
+				for _, m := range machines {
+					m.Wait()
+				}
+			}
+			at := time.Now()
+			for n := 1; n <= 2; n++ {
+				sweep(at)
+				row, present := readHeldRow(t, pool, heldIssue)
+				if !present || row.attempts != 0 || row.leased || !strings.Contains(row.lastError, "held") {
+					t.Fatalf("sweep %d: the held start is present=%t with %s, want it pending, unleased, with no attempt, on its hold's wait", n, present, row)
+				}
+				if launches := len(resumesOf(rt, tokens[heldIssue])); launches != 0 {
+					t.Fatalf("sweep %d: the held claim was launched %d times, want none", n, launches)
+				}
+				if launches := len(resumesOf(rt, tokens[freeIssue])); launches != 1 {
+					t.Fatalf("sweep %d: the control claim, whose issue holds only a sibling task, was launched %d times, want once", n, launches)
+				}
+				at = at.Add(time.Hour)
+			}
+			if _, err := pool.Exec(ctx, tc.consume); err != nil {
+				t.Fatal(err)
+			}
+			var id int64
+			if err := pool.QueryRow(ctx, `select id from outbox where issue = $1`, heldIssue).Scan(&id); err != nil || id != heldRowID {
+				t.Fatalf("the held start is row %d (%v), want row %d, the one queued before the hold was consumed", id, err, heldRowID)
+			}
+			sweep(at)
+			if launches := len(resumesOf(rt, tokens[heldIssue])); launches != 1 {
+				t.Fatalf("after its hold was consumed the claim was launched %d times, want once", launches)
+			}
+			if _, present := readHeldRow(t, pool, heldIssue); present {
+				t.Fatal("the start row is still in the outbox after its claim launched")
+			}
+			if launches := len(resumesOf(rt, tokens[freeIssue])); launches != 1 {
+				t.Fatalf("the control claim was launched %d times, want once", launches)
+			}
+		})
+	}
+}

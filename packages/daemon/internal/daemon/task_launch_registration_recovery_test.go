@@ -327,7 +327,7 @@ func (d *registrationRecoveryDispatch) RetireReportLaunch(ctx context.Context, i
 	return report.Retirement{}, nil
 }
 
-func TestAStalePluginEndsTheExactTaskProcessBeforeRequestingAnotherLaunch(t *testing.T) {
+func TestAnOlderPluginKeepsTheExactTaskProcessAndRequestsNoOtherLaunch(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
@@ -344,7 +344,7 @@ func TestAStalePluginEndsTheExactTaskProcessBeforeRequestingAnotherLaunch(t *tes
 		t.Fatal(err)
 	}
 	client := &registrationRecoveryDispatch{store: st, team: take.TeamRun, task: task}
-	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	w := &workflowRuntime{bootStore: st, pool: st.Pool(), dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
 			Definition: dispatch.WorkflowTask{ID: task, Role: "implementer"}, Current: true}}}
@@ -361,23 +361,29 @@ func TestAStalePluginEndsTheExactTaskProcessBeforeRequestingAnotherLaunch(t *tes
 		t.Fatalf("exact task machine found %t, %v", found, err)
 	}
 	defer unpin()
-	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: runtime.Gone})
-	err = m.Handle(ctx, supervise.RequestRegister{Claim: launch.Claim, Generation: launch.ProcessGeneration,
-		Session: "ses-old-plugin", SessionFile: "/sessions/old-plugin.jsonl", PluginContract: r.sup.deps.PluginContract - 1})
-	if err == nil {
-		t.Fatal("registration with an old plugin succeeded")
+	old := r.sup.deps.PluginContract - 1
+	if err := m.Handle(ctx, supervise.RequestRegister{Claim: launch.Claim, Generation: launch.ProcessGeneration,
+		Session: "ses-old-plugin", SessionFile: "/sessions/old-plugin.jsonl", PluginContract: old}); err != nil {
+		t.Fatalf("registration with an older plugin = %v, want it accepted: the native task launch carries no plugin floor", err)
 	}
 	c, found, err := st.ReadClaim(ctx, launch.Claim)
-	if err != nil || !found || c.State != supervise.StateQueued || c.ProcessEndedAt().IsZero() ||
-		c.ProcessEnded.Generation != launch.ProcessGeneration || c.ProcessEnded.Incarnation != launch.ProcessLocator.Incarnation ||
-		c.PluginRelaunchFor != r.sup.deps.PluginContract ||
-		c.Budgets.LaunchFailures != 0 || len(r.rt.CallsOf("Spawn")) != 1 {
-		t.Fatalf("old plugin recovery = %+v, found %t, %v; want the exact process ended, with its replacement still subject to Dispatch", c, found, err)
+	if err != nil || !found || c.State != supervise.StateRegistered || c.PluginContract != old ||
+		!c.ProcessEndedAt().IsZero() || c.Generation != launch.ProcessGeneration ||
+		c.Locator == nil || c.Locator.Incarnation != launch.ProcessLocator.Incarnation ||
+		c.PluginRelaunchFor != 0 || c.Budgets.LaunchFailures != 0 {
+		t.Fatalf("older plugin registration = %+v, found %t, %v; want the exact process registered on contract %d and kept", c, found, err, old)
+	}
+	if spawns, stops := len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Stop")); spawns != 1 || stops != 0 {
+		t.Fatalf("the older plugin's registration made %d spawns and %d stops, want the one launch kept running", spawns, stops)
 	}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
 	}
-	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || !slices.Contains(client.denied, uint64(2)) {
-		t.Fatalf("the stale plugin could bypass the exact retry confirmation: spawns=%d refused=%v", len(calls), client.denied)
+	kept, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+	if err != nil || !found || kept.Launch != launch.Launch || kept.EndedAt != nil {
+		t.Fatalf("exact task launch after the older plugin registered = %+v, found %t, %v; want launch %d still open", kept, found, err, launch.Launch)
+	}
+	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || len(client.denied) != 0 || client.retiredFirst {
+		t.Fatalf("the older plugin's registration led to another launch: spawns=%d refused=%v retired=%t", len(calls), client.denied, client.retiredFirst)
 	}
 }

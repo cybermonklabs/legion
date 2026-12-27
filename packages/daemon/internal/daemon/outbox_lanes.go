@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -423,8 +424,17 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		r.holdForRelease(ctx, row)
 		return nil
 	}
+	held, err := r.startHold(ctx, row)
+	if err != nil {
+		r.log.Error("outbox start's holds not read; it runs again when its lease expires", "row", row.ID, "issue", row.Issue, "error", err)
+		return err
+	}
+	if held != "" {
+		r.holdRow(ctx, row, fmt.Errorf("outbox row %d: %s", row.ID, held))
+		return nil
+	}
 	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
-	err := r.execute(ctx, row)
+	err = r.execute(ctx, row)
 	ended := r.nowFor(row.Kind)
 	if leaseUntil := renewal.stop(); ended.After(leaseUntil) {
 		r.log.Warn("outbox row ran past its lease; its finish or retry fences on the token, and a drop of its issue's catch-ups keeps a catch-up naming kept decisions while its claim stands",
@@ -448,7 +458,10 @@ func (r *outbox) releaseHolds(row record.OutboxRow) bool {
 }
 
 func (r *outbox) holdForRelease(ctx context.Context, row record.OutboxRow) {
-	cause := fmt.Errorf("outbox row %d: %w", row.ID, errProjectReleased)
+	r.holdRow(ctx, row, fmt.Errorf("outbox row %d: %w", row.ID, errProjectReleased))
+}
+
+func (r *outbox) holdRow(ctx context.Context, row record.OutboxRow, cause error) {
 	level := slog.LevelDebug
 	if row.LastError != cause.Error() {
 		level = slog.LevelInfo
@@ -460,6 +473,44 @@ func (r *outbox) holdForRelease(ctx context.Context, row record.OutboxRow) {
 	}); err != nil {
 		r.log.Error("outbox row hold not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 	}
+}
+
+func (r *outbox) startHold(ctx context.Context, row record.OutboxRow) (string, error) {
+	if row.Kind != record.OutboxKindSupervise {
+		return "", nil
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return "", nil
+	}
+	start, ok := payload.(record.SuperviseRequest)
+	if !ok || start.Op != "start" {
+		return "", nil
+	}
+	token, _, err := claim.ResolveSlot(r.project, row.Issue, start.Role, start.Claim)
+	if err != nil {
+		return "", nil
+	}
+	holds, err := store.ReadOnly(ctx, r.pool, "read the hold of an outbox start's claim", func(ctx context.Context, tx pgx.Tx) (map[claim.Token]store.ClaimHold, error) {
+		return store.StandingClaimHoldsTx(ctx, tx, []claim.Token{token})
+	})
+	if err != nil {
+		return "", err
+	}
+	if hold, held := holds[token]; held {
+		return fmt.Sprintf("claim %s is held by its %s hold %d of conversion %s", token, hold.Class, hold.ID, hold.ConversionID), nil
+	}
+	persons, err := store.ReadStandingPersonHolds(ctx, r.pool, row.Issue)
+	if err != nil {
+		return "", err
+	}
+	for _, hold := range persons {
+		if hold.Task == "" || hold.Task == start.PlanTask {
+			return fmt.Sprintf("%s task %q is held for a person (hold reason %q) by hold %d of conversion %s",
+				hold.Issue, hold.Task, hold.HoldReason, hold.ID, hold.ConversionID), nil
+		}
+	}
+	return "", nil
 }
 
 func settleContext(ctx context.Context) (context.Context, context.CancelFunc) {

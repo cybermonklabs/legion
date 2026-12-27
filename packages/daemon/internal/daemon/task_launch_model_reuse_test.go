@@ -112,7 +112,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			}
 			unblock := sync.OnceFunc(func() { close(client.proceed) })
 			defer unblock()
-			w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}}
+			w := &workflowRuntime{bootStore: st, pool: st.Pool(), dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}}
 			done := make(chan error, 1)
 			go func() { done <- w.launchSelectedTask(ctx, snapshot, slot) }()
 			var binding report.Binding

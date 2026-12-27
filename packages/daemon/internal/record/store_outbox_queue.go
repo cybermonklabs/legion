@@ -132,6 +132,9 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 						and payload->>'role' <> ($2::jsonb)->>'role'
 						and payload->>'role' = any($6::text[]) and ($2::jsonb)->>'role' = any($6::text[]), false)
 					and (lease_until is null or lease_until <= $3)
+					and not exists (select from claim_holds hold where hold.consumed_at is null
+						and case when outbox.payload ? 'claim' then hold.token = outbox.payload->>'claim'
+							else hold.issue = outbox.issue and hold.role = outbox.payload->>'role' end)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
 			returning attempts, next_at, last_error, created_at, payload),

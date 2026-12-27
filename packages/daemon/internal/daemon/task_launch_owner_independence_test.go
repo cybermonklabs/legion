@@ -51,7 +51,7 @@ func TestTaskReviewReplacesTheArchitectWhoAuthoredItsInputUnderTheOwnerKey(t *te
 		t.Fatal(err)
 	}
 	client := &taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}
-	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	w := &workflowRuntime{bootStore: st, pool: st.Pool(), dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Plan: &dispatch.WorkflowPlan{ID: "selected", Group: "owner"},
 		Attempts: []dispatch.WorkflowAttempt{
