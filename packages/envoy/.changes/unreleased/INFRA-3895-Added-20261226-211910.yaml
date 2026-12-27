@@ -1,0 +1,5 @@
+kind: Added
+body: CSV, TSV, and MLflow logged tables show as sortable tables on their file pages.
+time: 2026-12-26T21:19:10Z
+custom:
+    Issue: INFRA-3895
