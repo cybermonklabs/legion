@@ -387,7 +387,7 @@ func (m *Machine) dropOutlivedRelaunch() {
 }
 
 func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
-	if !operatorDelivery(ev) || !m.launchWaits() || m.wake.pause != 0 || m.claim.Locator == nil {
+	if !operatorDelivery(ev) || !m.launchWaits() || m.wake.pause != 0 || m.wake.park != nil || m.claim.Locator == nil {
 		return nil
 	}
 	if r, ok := table[key{m.claim.State, kindOf(ev)}]; !ok || r.act == nil {

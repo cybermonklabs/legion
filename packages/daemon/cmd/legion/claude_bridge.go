@@ -12,8 +12,10 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const claudeBridgeUsage = "usage: legion claude-bridge -- <claude argv…>"
@@ -36,6 +38,17 @@ func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, std
 	var cfg claudebridge.Config
 	if err == nil {
 		cfg, err = claudebridge.Configure(argv, os.Environ())
+	}
+	if err == nil {
+		cfg.PreparedHarness, err = preparedHarnessFile()
+		if cfg.PreparedHarness != nil {
+			defer cfg.PreparedHarness.Close()
+			if argv[0] != shimwire.ClaudeRuntimeExecutable {
+				err = fmt.Errorf("a prepared Claude harness requires %s", shimwire.ClaudeRuntimeExecutable)
+			} else if cfg.SessionID != os.Getenv(claudelaunch.SessionVariable) {
+				err = fmt.Errorf("the prepared Claude harness does not name the launcher's session")
+			}
+		}
 	}
 	if err != nil {
 		redact.PrintRefusal(stderr, "legion claude-bridge", err)

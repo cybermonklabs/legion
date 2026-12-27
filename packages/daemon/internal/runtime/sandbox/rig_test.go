@@ -667,6 +667,8 @@ type rig struct {
 	deafLauncher          bool
 	resumesBySession      bool
 	readsWorkspace        bool
+	prepareHarness        func(string, shimwire.LauncherPrepareHarness) shimwire.LauncherPrepareHarnessResult
+	refuseReplacement     *shimwire.LauncherHarnessRecovery
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
 	launcherStops         func(claim.Token, shimwire.LauncherStop)
@@ -1749,10 +1751,13 @@ func answerGeneration(command shimwire.Frame, running *uint64) (answers []shimwi
 			return []shimwire.Frame{shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d is still running", *running)}}, false
 		}
 		*running = command.Generation
-		return []shimwire.Frame{
-			shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation},
-			shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: command.Generation, PID: 42}},
-		}, true
+		state := shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: command.Generation, PID: 42}}
+		result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
+		if command.PreparedHarness != "" {
+			state.LastStart = &result
+			return []shimwire.Frame{state, result}, true
+		}
+		return []shimwire.Frame{result, state}, true
 	case shimwire.LauncherStop:
 		if *running != 0 && *running != command.Generation {
 			return []shimwire.Frame{shimwire.LauncherStopResult{ID: command.ID, Error: fmt.Sprintf("generation %d is running, not %d", *running, command.Generation)}}, false
@@ -1775,11 +1780,13 @@ func (g *rig) connect(token claim.Token) { g.connectRunning(token, 0) }
 func (g *rig) connectRunning(token claim.Token, running uint64) {
 	server, client := net.Pipe()
 	pod := g.pod(g.r.sandboxOf(token))
+	prepareHarness, refuseReplacement := g.prepareHarness, g.refuseReplacement
 	session := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
-		ReadsWorkspace: g.readsWorkspace,
-		CredentialWait: !g.legacyCredentialHello,
+		ReadsWorkspace:    g.readsWorkspace,
+		CredentialWait:    !g.legacyCredentialHello,
+		PreparesHarnesses: prepareHarness != nil,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	served := make(chan struct{})
@@ -1814,6 +1821,13 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 			holdStart := g.holdStart
 			g.commandsMu.Unlock()
 			switch command := frame.(type) {
+			case shimwire.LauncherPrepareHarness:
+				if prepareHarness == nil {
+					return
+				}
+				_ = writer.WriteFrame(prepareHarness(string(pod.UID), command))
+			case shimwire.LauncherDiscardHarness:
+				_ = writer.WriteFrame(shimwire.LauncherPrepareHarnessResult{ID: command.ID, OK: true})
 			case shimwire.LauncherStart, shimwire.LauncherStop, shimwire.LauncherRefreshGitHub:
 				if _, start := frame.(shimwire.LauncherStart); start && holdStart != nil {
 					select {
@@ -1827,6 +1841,27 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 				if stop, ok := frame.(shimwire.LauncherStop); ok && g.launcherStops != nil {
 					g.launcherStops(token, stop)
+				}
+				if start, ok := frame.(shimwire.LauncherStart); ok && start.Replace != nil && refuseReplacement != nil {
+					running = 0
+					result := shimwire.LauncherStartResult{ID: start.ID, Error: "relocate session socket", Recovery: refuseReplacement}
+					if start.AwaitCredential {
+						challenge := shimwire.LauncherStartResult{ID: start.ID, Challenge: "retirement", StoppedGeneration: start.Replace.Generation}
+						if err := writer.WriteFrame(challenge); err != nil {
+							return
+						}
+						raw, err := reader.ReadBytes('\n')
+						if err != nil {
+							return
+						}
+						ready, err := shimwire.Decode(raw)
+						if err != nil || ready != (shimwire.LauncherCredentialReady{ID: start.ID, Challenge: challenge.Challenge, Ready: true}) {
+							return
+						}
+					}
+					_ = writer.WriteFrame(shimwire.LauncherState{LastStart: &result, LastExit: &shimwire.LauncherExit{Generation: start.Replace.Generation}})
+					_ = writer.WriteFrame(result)
+					continue
 				}
 				answers, _ := answerGeneration(frame, &running)
 				for _, answer := range answers {

@@ -298,6 +298,9 @@ func runScript(actions []string, holds *fakeHolds, emit func(...string)) error {
 		switch {
 		case f[0] == "ready" && len(f) == 1:
 			emit(`{"type":"ready","protocolVersion":1}`)
+		case f[0] == "claude-init":
+			emit(`{"type":"legion_claude_initialized"}`)
+			emit(`{"type":"after_init"}`)
 		case f[0] == "end" && (len(f) == 3 || len(f) == 4 && f[3] == "error"):
 			stopReason := "stop"
 			if len(f) == 4 {
@@ -950,6 +953,51 @@ func TestOMPIsSpawnedOnlyAfterTheHelloAck(t *testing.T) {
 	}
 	if got := frameTypes(child.received(t)); !reflect.DeepEqual(got, []string{shimwire.TypeGetState}) {
 		t.Fatalf("OMP read %v; the pre-ack prompt must never reach it", got)
+	}
+}
+
+func TestReplacementSignalsReadinessOnlyAfterTheAgentIsReady(t *testing.T) {
+	t.Parallel()
+	path := socketPath(t)
+	daemon := listen(t, path)
+	child := scripted(t, modelA, "ready")
+	cfg := config(t, path, child)
+	cfg.HarnessReadyPath = filepath.Join(t.TempDir(), shimwire.HarnessReadyDir)
+	run(t, cfg, newClock())
+	p := daemon.accept(t)
+	p.expectHello(t)
+	if _, err := os.Stat(cfg.HarnessReadyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ready before the boot credential was accepted: %v", err)
+	}
+	p.send(t, shimwire.HelloAck{})
+	p.expectRaw(t, "fake_ready")
+	p.expectRaw(t, "ready")
+	if info, err := os.Stat(cfg.HarnessReadyPath); err != nil || !info.IsDir() {
+		t.Fatalf("the launcher received no readiness signal: %v", err)
+	}
+}
+
+func TestPreparedClaudeSignalsOnlyTheAuthenticatedLauncher(t *testing.T) {
+	t.Parallel()
+	path := socketPath(t)
+	daemon := listen(t, path)
+	child := scripted(t, modelA, "claude-init")
+	cfg := config(t, path, child)
+	cfg.HarnessReadyPath = filepath.Join(t.TempDir(), shimwire.HarnessReadyDir)
+	run(t, cfg, newClock())
+	p := daemon.accept(t)
+	p.expectHello(t)
+	if _, err := os.Stat(cfg.HarnessReadyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("signaled before credential acceptance")
+	}
+	p.send(t, shimwire.HelloAck{})
+	p.expectRaw(t, "fake_ready")
+	p.expectRaw(t, "after_init")
+	if info, err := os.Stat(cfg.HarnessReadyPath); err != nil || !info.IsDir() {
+		t.Fatal("no private launcher receipt", err)
+	}
+	if got := frameTypes(child.received(t)); len(got) != 0 {
+		t.Fatalf("bridge initialization triggered an agent totals query: %v", got)
 	}
 }
 

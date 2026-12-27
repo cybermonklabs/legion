@@ -1875,23 +1875,59 @@ func (m *Machine) startLeft(ctx context.Context, err error) error {
 }
 
 func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool, cause string) error {
+	var harnessContext func(context.Context) context.Context
+	var releaseHarness func()
+	if preflight, ok := m.deps.Runtime.(runtime.HarnessPreflighter); ok && m.claim.Locator != nil && !m.processGone {
+		var err error
+		harnessContext, releaseHarness, err = preflight.PrepareHarnessStart(ctx, *m.claim.Locator, m.claim.Generation+1, m.harnessBackend)
+		if err != nil {
+			m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+			return errors.Join(err, m.persist(ctx))
+		}
+	}
+	var serving *Claim
+	if releaseHarness != nil {
+		snapshot := Claim{Generation: m.claim.Generation, Locator: cloneLocator(m.claim.Locator), Session: m.claim.Session, SessionFile: m.claim.SessionFile}
+		serving = &snapshot
+	}
 	intent := m.pluginRelaunch
-	m.commitPluginRelaunch()
 	waiting, awaits, credentialWaits, credentialSince := m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince
-	m.awaitRecord(m.letGo(ctx, cause))
+	if serving == nil {
+		m.commitPluginRelaunch()
+		m.awaitRecord(m.letGo(ctx, cause))
+	} else {
+		m.takePluginRelaunch()
+	}
 	m.awaitsPod, m.credentialSince = awaits, credentialSince
 	m.refusedEarlierRelease = 0
-	if !m.replaceEndedSession(ctx) {
-		m.replaceAgedSession(ctx, exempt)
+	if serving == nil {
+		if old := m.replacementSession(ctx, exempt); old.Session != "" {
+			m.replaceSession(old)
+		}
 	}
 	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
-		stopFirst: stopsFirst(cause), credentialWaits: credentialWaits}, nil)
+		stopFirst: stopsFirst(cause) && releaseHarness == nil, credentialWaits: credentialWaits,
+		harnessContext: harnessContext, releaseHarness: releaseHarness, serving: serving, endCause: cause}, nil)
+}
+
+func (m *Machine) harnessBackend(ctx context.Context) (runtime.Backend, error) {
+	if specs, ok := m.deps.Specs.(interface {
+		HarnessBackend(context.Context, Claim) (runtime.Backend, error)
+	}); ok {
+		return specs.HarnessBackend(ctx, m.claim)
+	}
+	spec, err := m.deps.Specs.SpawnSpec(ctx, m.claim)
+	return spec.Backend, err
 }
 
 type launchTry struct {
 	intent                                                 *pluginIntent
 	charged, exempt, requested, waiting, stopFirst, review bool
 	credentialWaits                                        int
+	harnessContext                                         func(context.Context) context.Context
+	releaseHarness                                         func()
+	serving                                                *Claim
+	endCause                                               string
 }
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
@@ -1937,6 +1973,12 @@ type podGrant struct {
 func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGrant) (err error) {
 	starting, started := m.startable(ctx)
 	defer started()
+	var parked bool
+	defer func() {
+		if !parked && l.releaseHarness != nil {
+			l.releaseHarness()
+		}
+	}()
 	defer func() {
 		if err != nil && !errors.Is(err, ErrStartStopped) && errors.Is(context.Cause(starting), ErrStartStopped) {
 			err = errors.Join(err, ErrStartStopped)
@@ -1946,24 +1988,55 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 	for {
 		var token string
 		var hold *podHold
-		if granted != nil {
+		if granted != nil && l.serving == nil {
 			token, hold, granted = granted.token, granted.hold, nil
 		} else {
+			if l.serving != nil {
+				// A queued request owns a prepared file, not a generation.
+				if granted != nil {
+					hold, granted = granted.hold, nil
+				} else if hold, parked = m.askPod(starting, l, ""); parked {
+					return nil
+				}
+				if m.claim.Generation != l.serving.Generation || m.claim.Locator == nil ||
+					l.serving.Locator == nil || m.claim.Locator.Incarnation != l.serving.Locator.Incarnation ||
+					m.claim.Session != l.serving.Session || m.claim.SessionFile != l.serving.SessionFile || m.processGone {
+					m.podStartFailed(hold)
+					return runtime.ErrHarnessUnconfirmed
+				}
+				// A refused start must preserve deliveries and enrollment
+				// recorded while the previous generation still held the slot.
+				*l.serving = copyClaim(m.claim)
+				m.previous = cloneLocator(l.serving.Locator)
+				if old := m.replacementSession(starting, l.exempt); old.Session != "" {
+					forgetStored(&m.claim, old)
+				}
+				if l.intent != nil {
+					m.claim.PluginRelaunchFor = l.intent.contract
+				}
+			}
 			var err error
 			if token, err = m.writeTry(starting, l); err != nil {
+				if l.serving != nil {
+					m.podStartFailed(hold)
+					return m.keepHarnessServing(ctx, &l, err)
+				}
 				return err
 			}
-			if l.charged {
+			if l.charged && l.serving == nil {
 				if left, err := m.startLeftWhileParked(ctx, l.intent.waitsUnder(), m.launchFromTop(l)); left {
 					return err
 				}
 			}
 			if pause, holds := m.pauseHolds(); holds {
+				m.podStartFailed(hold)
+				m.retireHarnessServing(ctx, &l)
 				return m.pauseHeldTry(starting, l, pause)
 			}
-			var parked bool
-			if hold, parked = m.askPod(starting, l, token); parked {
-				return nil
+			if l.serving == nil {
+				if hold, parked = m.askPod(starting, l, token); parked {
+					return nil
+				}
 			}
 			if l.stopFirst {
 				l.stopFirst, stopAsked = false, true
@@ -1973,7 +2046,52 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				}
 			}
 		}
-		loc, way, specRepository, err := m.start(starting, token)
+		launching := starting
+		if l.harnessContext != nil {
+			launching = l.harnessContext(starting)
+		}
+		previous := l.serving
+		var publicationRefused error
+		if previous != nil {
+			launching = runtime.WithHarnessCredential(launching, func(ctx context.Context) error {
+				// The receipt retires the old writer. Read its last activity
+				// before publishing the new generation clears that report.
+				m.retireHarnessServing(ctx, &l)
+				retirement := m.awaitingRecord
+				method := m.claimWriteMethod()
+				if err := m.putClaim(ctx); err != nil {
+					if writeFailureOf(err) != WriteRefused {
+						return m.claimWriteFailed(method, err)
+					}
+					// The old writer is gone. Record the failed start before the
+					// refused-write handler reloads the last durable row, which
+					// would otherwise name that dead writer as still serving.
+					m.awaitRecord(retirement)
+					m.claim.BootTokenHash, m.claim.CapabilityHash = nil, nil
+					m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+					writing, cancel := m.bounded(context.WithoutCancel(ctx))
+					defer cancel()
+					publicationRefused = m.failLaunch(writing, err, "the replacement credential could not be recorded")
+					m.refusedWrite(method, err)
+					return publicationRefused
+				}
+				m.signalLaunchWritten()
+				return nil
+			})
+		}
+		loc, way, specRepository, err := m.start(launching, token, previous)
+		if starting.Err() != nil && previous != nil && errors.Is(context.Cause(starting), context.DeadlineExceeded) {
+			// A completed or stopped start can be confirmed after the request
+			// deadline. Finish only that recorded transition, on a fresh bound.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(starting), m.deps.Timeouts.Boot)
+			defer cancel()
+			starting = ctx
+		}
+		if l.releaseHarness != nil {
+			l.releaseHarness()
+			l.releaseHarness = nil
+		}
+		l.harnessContext = nil
 		if !errors.Is(err, runtime.ErrAwaitingPodRound) {
 			m.awaitsPod = nil
 		}
@@ -1982,6 +2100,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.claim.LeakCheckCause = storetext.FarSideText(runtime.LeakCheckCause(err))
 		}
 		if err == nil {
+			m.retireHarnessServing(ctx, &l)
 			m.previous = nil
 			m.stopUnconfirmed = false
 			m.credentialSince = time.Time{}
@@ -2006,12 +2125,62 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return err
 		}
 		m.podStartFailed(hold)
+		if publicationRefused != nil {
+			return errors.Join(publicationRefused, err)
+		}
+		var preserved *runtime.HarnessStartPreserved
+		if l.serving != nil && errors.As(err, &preserved) && preserved.Previous.Claim == l.serving.Token &&
+			preserved.Previous.Sandbox != nil && l.serving.Locator != nil && l.serving.Locator.Sandbox != nil &&
+			preserved.Previous.Sandbox.PodUID == l.serving.Locator.Sandbox.PodUID &&
+			preserved.Previous.Sandbox.Generation == l.serving.Locator.Sandbox.Generation {
+			return m.keepHarnessServing(ctx, &l, err)
+		}
+		var recovery *runtime.HarnessStartRecovery
+		if starting.Err() == nil && previous != nil && !errors.Is(err, runtime.ErrHarnessUnconfirmed) && errors.As(err, &recovery) && recovery.Claim == previous.Token &&
+			recovery.PodUID != "" && recovery.PodUID == locatorPod(previous.Locator) && recovery.FailedGeneration == m.claim.Generation &&
+			recovery.Receipt.StoppedGeneration == previous.Generation && recovery.LauncherID != "" &&
+			recovery.Receipt.ID != "" && recovery.Receipt.Harness.Validate() == nil {
+			m.retireHarnessServing(ctx, &l)
+			m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+			m.logFarSideError(ctx, slog.LevelWarn, "supervise: the replacement failed after stop, resuming the session with its previous executable", err,
+				"generation", m.claim.Generation, "version", recovery.Receipt.Harness.Version)
+			l.harnessContext = func(ctx context.Context) context.Context { return runtime.WithHarnessRecovery(ctx, recovery) }
+			l.charged, l.stopFirst = false, false
+			continue
+		}
+		if l.serving != nil {
+			// Before a stop receipt, even a session lookup error says nothing
+			// about the incumbent. Retain its credentials and observe it again.
+			return m.keepHarnessServing(ctx, &l, errors.Join(runtime.ErrHarnessUnconfirmed, err))
+		}
+		if previous != nil && previous.Role == claim.RoleController && previous.Session != "" &&
+			m.claim.Abandoned.Session == previous.Session && m.claim.Session == "" && m.claim.SessionFile == "" &&
+			errors.Is(err, runtime.ErrFreshHarnessRefused) && !errors.Is(err, runtime.ErrHarnessUnconfirmed) {
+			// A failed fresh rollover consumes the ordinary launch budget.
+			// The old process has already stopped; there is nothing to stop again.
+			m.previous = nil
+			previous = nil
+		}
+		if previous != nil || errors.Is(err, runtime.ErrHarnessUnconfirmed) || errors.As(err, new(*runtime.HarnessStartRecovery)) || errors.As(err, new(*runtime.HarnessStartPreserved)) {
+			m.claim.BootTokenHash, m.claim.CapabilityHash = nil, nil
+			m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+			writing, cancel := m.bounded(context.WithoutCancel(ctx))
+			defer cancel()
+			return m.failLaunch(writing, err, "the recorded client replacement was not confirmed")
+		}
+		m.retireHarnessServing(ctx, &l)
 		if starting.Err() != nil {
 			if !stopAsked {
 				m.stopUnconfirmed = true
 			}
 			m.log.Info("supervise: launch cut short; its context ended", "generation", m.claim.Generation, "error", err)
 			return err
+		}
+		if runtime.HarnessRecoveryFrom(launching) != nil {
+			m.claim.BootTokenHash, m.claim.CapabilityHash = nil, nil
+			m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+			m.recordStartFailure(starting, err)
+			return m.failLaunch(ctx, err, fmt.Sprintf("the previous harness could not resume its recorded session: %v", err))
 		}
 		if errors.Is(err, errForgetUnwritten) {
 			return m.tryUnwritten(starting, l, err)
@@ -2035,8 +2204,8 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.recordStartFailure(starting, err)
 			return m.credentialRetry(ctx, starting, l, err, nil)
 		}
-		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
-			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the previous tree's Sandbox", err,
+		if errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrSiblingInUse) {
+			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for a busy Sandbox", err,
 				"generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
 			m.relaunchAtProbe(l)
 			return m.persist(starting)
@@ -2087,6 +2256,9 @@ func (m *Machine) heldTryWake(l launchTry, token string) *wake {
 	held := &wake{kind: l.intent.waitsUnder(), state: m.claim.State, paid: true, ran: true, again: m.launchFromTop(l)}
 	held.run = func(ctx context.Context) error {
 		if held.park == nil {
+			if l.serving != nil {
+				return held.again(ctx)
+			}
 			return m.launchTries(ctx, l, nil)
 		}
 		return m.launchTries(ctx, l, &podGrant{token: token, hold: held.park})
@@ -2102,6 +2274,9 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 }
 
 func (m *Machine) writeTry(starting context.Context, l launchTry) (token string, err error) {
+	if l.serving != nil {
+		m.claim.Locator, m.claim.WorkingRepository, m.claim.Enrollment = nil, nil, nil
+	}
 	m.claim.State = StateLaunching
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
@@ -2118,12 +2293,12 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 	if m.claim.SessionRun.Profile == "" && (m.claim.Session != "" || m.claim.SessionFile != "") {
 		m.claim.SessionRun.Profile = cmp.Or(m.claim.LaunchProfile, runtime.LegacyRoleProfile)
 	}
-	if err = m.persist(starting); err != nil {
-		return "", m.tryUnwritten(starting, l, err)
-	}
-	if m.launchWritten != nil {
-		close(m.launchWritten)
-		m.launchWritten = nil
+	// A speculative generation write would invalidate the live boot token
+	// and erase its activity even if the replacement refuses before stop.
+	if l.serving == nil {
+		if err = m.publishTry(starting); err != nil {
+			return "", m.tryUnwritten(starting, l, err)
+		}
 	}
 	if l.charged {
 		if err = m.backOff(starting); err != nil {
@@ -2131,6 +2306,58 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 		}
 	}
 	return token, nil
+}
+
+func (m *Machine) publishTry(ctx context.Context) error {
+	if err := m.persist(ctx); err != nil {
+		return err
+	}
+	m.signalLaunchWritten()
+	return nil
+}
+
+func (m *Machine) signalLaunchWritten() {
+	if m.launchWritten != nil {
+		close(m.launchWritten)
+		m.launchWritten = nil
+	}
+}
+
+func (m *Machine) keepHarnessServing(ctx context.Context, l *launchTry, cause error) error {
+	m.claim = copyClaim(*l.serving)
+	if profile := m.launchProfiles.Load(); profile != nil && profile.generation > m.claim.Generation {
+		m.launchProfiles.Store(profile.previous)
+	}
+	m.previous = nil
+	m.stopUnconfirmed = false
+	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(cause.Error()), m.deps.Clock.Now()
+	m.watchAgain()
+	writing, cancel := m.bounded(context.WithoutCancel(ctx))
+	defer cancel()
+	return errors.Join(cause, m.persist(writing))
+}
+
+func (m *Machine) retireHarnessServing(ctx context.Context, l *launchTry) {
+	if l.serving == nil {
+		return
+	}
+	candidate := m.claim
+	m.claim = copyClaim(*l.serving)
+	m.claim.WorkRevision, m.claim.WorkRevisionOp, m.claim.CompletedPhase = candidate.WorkRevision, candidate.WorkRevisionOp, candidate.CompletedPhase
+	after := m.letGo(ctx, l.endCause)
+	if candidate.Session == "" && candidate.Abandoned.Session != "" && candidate.Abandoned.Session == m.claim.Session {
+		m.replaceSession(candidate.Abandoned)
+	}
+	ended := m.claim.EndedWork
+	retiredPending := m.claim.Pending
+	candidate.WorkRevision, candidate.WorkRevisionOp, candidate.CompletedPhase = m.claim.WorkRevision, m.claim.WorkRevisionOp, m.claim.CompletedPhase
+	m.claim = candidate
+	m.claim.EndedWork = ended
+	if pendingID(m.claim.Pending) == pendingID(retiredPending) {
+		m.claim.Pending = retiredPending
+	}
+	m.awaitRecord(after)
+	l.serving = nil
 }
 
 func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error) error {
@@ -2437,20 +2664,36 @@ const (
 	wayNone        resumeWay = "none"
 )
 
-func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+func keepRecordedSession(ctx context.Context, err error) bool {
+	return runtime.HarnessCredentialFrom(ctx) != nil || runtime.HarnessRecoveryFrom(ctx) != nil || errors.Is(err, runtime.ErrHarnessUnconfirmed) ||
+		errors.As(err, new(*runtime.HarnessStartPreserved)) || errors.As(err, new(*runtime.HarnessStartRecovery))
+}
+
+func preserveServingBeforeStart(serving *Claim, err error) error {
+	if serving == nil || serving.Locator == nil || serving.Locator.Sandbox == nil {
+		return err
+	}
+	return &runtime.HarnessStartPreserved{Previous: *serving.Locator, Cause: err}
+}
+
+func (m *Machine) start(ctx context.Context, token string, serving *Claim) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	ctx = githubrate.WithCaller(ctx, LaunchCaller)
 	launched := cmp.Or(m.claim.SessionRun.Profile, m.claim.LaunchProfile, runtime.LegacyRoleProfile)
 	spec, err := m.spawnSpec(ctx, token, false)
 	if err != nil {
-		return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
+		return runtime.Locator{}, wayNone, ghrepo.Repository{}, preserveServingBeforeStart(serving, err)
 	}
+	recovering := runtime.HarnessRecoveryFrom(ctx) != nil
 	if m.claim.SessionFile == "" && m.claim.Session == "" {
+		if recovering {
+			return runtime.Locator{}, wayNone, spec.Repository, errors.New("the recorded session is missing during harness recovery")
+		}
 		loc, err := m.spawn(ctx, spec)
 		return loc, wayNone, spec.Repository, err
 	}
 	if m.claim.SessionFile != "" {
 		if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
-			return runtime.Locator{}, wayFile, ghrepo.Repository{}, err
+			return runtime.Locator{}, wayFile, ghrepo.Repository{}, preserveServingBeforeStart(serving, err)
 		}
 	}
 	backend := runtime.Of(spec.Backend)
@@ -2458,6 +2701,10 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 	recorded := worksession.Launch{Backend: string(m.claim.RecordedSessionBackend()), Role: string(m.claim.SessionRun.Role)}
 	next := worksession.Launch{Backend: string(backend), Role: string(spec.Role)}
 	if change := worksession.ChangeOfLaunch(recorded, next, claude); change != "" {
+		if serving != nil || recovering {
+			return runtime.Locator{}, wayNone, spec.Repository, preserveServingBeforeStart(serving,
+				errors.New("the selected harness cannot change the backend or role of a live recorded session"))
+		}
 		if change == worksession.BackendChanged &&
 			(recorded.Backend == string(runtime.BackendCodex) || backend == runtime.BackendCodex) {
 			m.claim.SessionRun.resetCodexHome(m.claim.Generation)
@@ -2470,11 +2717,19 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 	case backend == runtime.BackendCodex && m.claim.SessionFile == "":
 		return runtime.Locator{}, wayFile, spec.Repository, errors.New("the recorded Codex thread needs its native transcript to resume")
 	case m.claim.SessionFile == "" && claude:
+		if serving != nil || recovering {
+			return runtime.Locator{}, wayNone, spec.Repository, preserveServingBeforeStart(serving,
+				errors.New("the selected Claude Code replacement must keep the live session's recorded transcript"))
+		}
 		return m.startFresh(ctx, token, SessionLossClaudeNoFile, nil)
 	case m.claim.SessionFile == "":
-		return m.resumeByID(ctx, token, spec)
+		return m.resumeByID(ctx, token, spec, serving)
 	}
 	if profile := spec.RoleProfile(); claude && profile != launched {
+		if serving != nil || recovering {
+			return runtime.Locator{}, wayNone, spec.Repository, preserveServingBeforeStart(serving,
+				errors.New("the selected Claude Code replacement must keep the live session's role profile"))
+		}
 		return m.startFresh(ctx, token, SessionLossProfileChanged, nil,
 			"generation", m.claim.Generation, "sessionProfile", launched, "launchProfile", profile)
 	}
@@ -2484,6 +2739,8 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 		return loc, wayFile, spec.Repository, err
 	}
 	switch {
+	case keepRecordedSession(ctx, err):
+		return loc, wayFile, spec.Repository, err
 	case errors.Is(err, runtime.ErrSessionFileMissing):
 		return m.startFresh(ctx, token, SessionLossGone, err)
 	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
@@ -2492,13 +2749,15 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 	return loc, wayFile, spec.Repository, err
 }
 
-func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.SpawnSpec) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.SpawnSpec, serving *Claim) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	if err := m.holdByID(ctx, m.claim.Session); err != nil {
-		return runtime.Locator{}, wayID, ghrepo.Repository{}, err
+		return runtime.Locator{}, wayID, ghrepo.Repository{}, preserveServingBeforeStart(serving, err)
 	}
 	spec.ResumeSession = m.claim.Session
 	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
 	switch {
+	case keepRecordedSession(ctx, err):
+		return loc, wayID, spec.Repository, err
 	case errors.Is(err, runtime.ErrSessionFileMissing):
 		return m.startFresh(ctx, token, SessionLossGone, err)
 	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
@@ -2514,7 +2773,7 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 	}
 	spec.ResumeSession, spec.ResumeByAgent = m.claim.Session, true
 	loc, err = m.deps.Runtime.Resume(ctx, m.previous, spec)
-	if errors.Is(err, runtime.ErrResumeDirectoryUnknown) {
+	if errors.Is(err, runtime.ErrResumeDirectoryUnknown) && !keepRecordedSession(ctx, err) {
 		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
 	}
 	if err != nil {

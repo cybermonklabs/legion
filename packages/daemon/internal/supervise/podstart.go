@@ -63,8 +63,9 @@ type podEnd struct {
 
 type podHold struct {
 	podAsk
-	asked  time.Time
-	notify func()
+	asked          time.Time
+	notify         func()
+	releaseHarness func()
 
 	grantedAt time.Time
 	waited    bool
@@ -353,11 +354,14 @@ func (m *Machine) askPod(ctx context.Context, l launchTry, token string) (*podHo
 	}
 	m.timers[TimerPodStart] = armed{seq: granted.Seq}
 	parked := m.heldTryWake(l, token)
+	hold.releaseHarness = l.releaseHarness
 	parked.park = hold
 	m.wake, m.podPark = parked, hold
 	m.log.Info("supervise: the launch waits for its issue pod's start while another role of the pod starts or loads its session",
 		"generation", m.claim.Generation, "pod", m.claim.Issue)
-	m.stopLetGo(ctx, "its issue pod's start")
+	if l.releaseHarness == nil {
+		m.stopLetGo(ctx, "its issue pod's start")
+	}
 	return hold, true
 }
 
@@ -368,6 +372,7 @@ func (m *Machine) endPodPark() {
 	}
 	m.podPark = nil
 	m.disarm(TimerPodStart)
+	park.releasePreparedHarness()
 	why := podEndFor(m.claim.State, podFailedLaunch)
 	if m.deps.PodStarts.cancel(park, why) {
 		m.log.Info(podLaunchCutShortLine, "generation", park.generation, "by", string(why))
@@ -384,24 +389,35 @@ func podEndFor(state ClaimState, live podHoldEnd) podHoldEnd {
 	return live
 }
 
+func (h *podHold) releasePreparedHarness() {
+	if h.releaseHarness != nil {
+		h.releaseHarness()
+		h.releaseHarness = nil
+	}
+}
+
 func podStartDue(m *Machine, ctx context.Context, _ Event) error {
 	waiting := m.wake
 	if waiting == nil || waiting.park == nil {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
+		waiting.park.releasePreparedHarness()
 		m.wake = nil
 		return err
 	}
 	if pause, holds := m.pauseHolds(); holds {
+		waiting.park.releasePreparedHarness()
 		waiting.park = nil
 		return m.pauseGate(ctx, waiting, pause)
 	}
 	m.wake = nil
 	if left, err := m.startLeftWhileParked(ctx, waiting.kind, waiting.again); left {
+		waiting.park.releasePreparedHarness()
 		return err
 	}
 	m.podPark = nil
+	waiting.park.releaseHarness = nil
 	return waiting.run(ctx)
 }
 

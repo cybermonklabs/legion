@@ -50,6 +50,102 @@ capabilities:                   # optional: the deployment capabilities decided 
   decided: { secrets: "<reason>", model-fallback: "<reason>", resource-limits: "<reason>", pool-capacity: "<reason>", repository-cache-room: "<reason>" }
 ```
 
+## Selecting a harness release
+
+A runtime-capable worker declares `dev.legion.omp-min-version` and
+`dev.legion.claude-code-min-version` in its OCI configuration. These are compatibility
+floors. A deployment selects a release with its full version and the SHA-256 of the
+Linux x86-64 executable, independently of the image digest.
+
+Set `LEGION_HARNESS_OMP_VERSION` and `LEGION_HARNESS_OMP_SHA256` in
+`runtime.kubernetes.pod.env` for Oh My Pi. Claude Code uses
+`LEGION_HARNESS_CLAUDE_VERSION` and `LEGION_HARNESS_CLAUDE_SHA256`. Each pair must be
+complete. Hash the executable inside the publisher's archive. Use the full
+release name because Oh My Pi's abbreviated `--version` output can be the same
+for two fork builds.
+
+For updates without restarting the daemon, set
+`LEGION_HARNESS_CONFIG_FILE` in `runtime.kubernetes.pod.env` to a JSON file readable
+by the daemon. The file holds the same variable names and string values:
+
+```json
+{
+  "LEGION_HARNESS_OMP_VERSION": "18.18.6-sami.20261225-051717",
+  "LEGION_HARNESS_OMP_SHA256": "8a939a7265bdd233ec2a87998f65cd4b3033dc6da126197eac084bcb88627640"
+}
+```
+
+Use either this file or the direct selection variables. Mount a projected
+ConfigMap as a directory so the daemon can see updates.
+Legion takes a snapshot of the selection for a new generation. The launcher
+checks the image minimum, executable SHA-256 and client version before use.
+A running role keeps its current executable. Changing the file does not
+restart any role. On runtime-only images, a standalone Oh My Pi launch with
+neither selection variable uses the image's default version and digest.
+
+If the selected release requires a replacement pod while a sibling role is
+running, the daemon waits and checks again at the probe interval. The wait
+does not stop the sibling or charge a launch failure.
+
+When replacing a running role, the launcher holds the verified executable and
+checks the session store before stopping the old generation. If the replacement
+cannot start after that stop, the daemon can resume the same session on the held
+executable with a new generation and boot token. This requires the original
+launcher and pod to remain available.
+For the first switch from an installed client, the launcher checks the running
+executable against the image's version and digest in `/opt/legion/harness-defaults/omp`
+or `/opt/legion/harness-defaults/claude`. A derived image that changes an installed
+client must update that file too. Each file holds the full version and the
+executable SHA-256 separated by a space.
+
+In a shared role container the launcher checks `--version` in an isolated
+namespace with the role credentials hidden. The check has 1 MiB of private
+scratch space and accepts up to 4 KiB of version output. A client that
+needs more scratch space can fail even if its executable digest matches.
+The launcher logs role-init setup errors and reports the client's exit
+status or signal when available. It does not forward the client's stderr.
+The serving generation keeps its boot token and activity report until
+the launcher confirms it stopped.
+The replacement waits for the daemon to record its new token before starting.
+Stopping the role cancels a pending fetch. `harness-runtime --fetch` checks
+the image minimum and executable digest but never runs the client. Before
+execution, the worker checks the reported version and logs the release and
+digest, including on cache hits. Operators manage retention in a standalone
+cache directory. The bundled image uses its installed client until a release
+is selected. Only runtime-only images provide the `harness-defaults/runtime`
+marker for a downloaded default.
+
+A fresh prepared Claude Code launch waits for the session title to be
+seeded. A resume waits for the initialization reply. The bridge signals
+completion only to its authenticated worker shim, not as a client ready event.
+
+Claude Code's initialization reply does not identify the conversation it loaded.
+Before accepting a prepared resume or saving changes to the session store, the
+launcher checks that the restored transcript is still in place, starts with
+the original bytes, and contains only user and assistant messages from the
+recorded session apart from metadata.
+If a rejected generation changed the verified transcript in place, recovery
+keeps that file as `.legion-rejected-<id>` beside the journal and
+restores the original from the session store. If the stored session changed,
+the local file changed again or the original cannot be verified, the launcher
+refuses recovery rather than overwriting an unknown conversation.
+
+By default, the worker downloads from Oh My Pi's release archive or Anthropic's
+native npm package and reuses verified files under the user's cache directory.
+Set `LEGION_HARNESS_CACHE_DIR` to choose a different absolute directory. To
+reuse content across workers, set `LEGION_HARNESS_CACHE_URL` to an HTTP(S)
+mirror of the raw executables. Legion reads
+`/<tool>/<version>/<executable-sha256>` relative to that URL, where `<tool>` is
+`omp` or `claude`. A failed mirror request does not bypass the mirror.
+Do not include the downloaded Claude Code binary in a redistributed image.
+
+Run `legion harness-runtime omp --fetch` or `legion harness-runtime claude --fetch`
+to download and check the executable digest without executing it. The command
+prints the verified local path. To check execution, replace `--fetch` with
+`-- --version`. Selected clients run from sealed Linux file descriptors.
+
+## Cluster access
+
 `kubeconfig` names the kubeconfig the runtime reaches its cluster through, and `context` the context in it.
 With no `kubeconfig`, the runtime reads the in-cluster credentials of the daemon's own pod (`kubeClient`, `packages/daemon/internal/daemon/kubernetes.go`).
 The kubeconfig's user may hold no token and be an `exec` command of `client.authentication.k8s.io/v1` instead, the shape a cloud's own plugin writes.

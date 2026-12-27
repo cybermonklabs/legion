@@ -27,6 +27,7 @@ import (
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -191,6 +192,196 @@ func TestRoleStartsShareOneIssuePodAndDoNotReinitializeIt(t *testing.T) {
 	workerSecret := g.secret(roleSecretName(worker.Sandbox.Name, claim.RoleTester))
 	if string(rootSecret.Data[LauncherTokenFile]) == string(workerSecret.Data[LauncherTokenFile]) {
 		t.Fatal("role-private launcher Secrets reuse one token")
+	}
+}
+
+func TestASelectedClientWaitsForABusySiblingWithoutCharging(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	root := g.spawn(rootSpec(t))
+	spec := workerSpec(t)
+	r := secondRuntime(t, g, func(o *Options) {
+		moveStream(o)
+		o.Pod.Env = map[string]string{"LEGION_HARNESS_OMP_VERSION": "1.2.3", "LEGION_HARNESS_OMP_SHA256": strings.Repeat("a", 64)}
+	})()
+	g.connectRunning(root.Claim, root.Sandbox.Generation)
+	g.eventually("the sibling to report its running generation", func() bool {
+		state, connected := r.launchers.state(root.Claim, root.Sandbox.PodUID)
+		return connected && state.Child != nil && state.Child.Generation == root.Sandbox.Generation
+	})
+	g.clearActions()
+	c := supervise.Claim{Token: spec.Claim, Project: spec.Project, Issue: spec.Issue, Tree: spec.Tree, Role: spec.Role, State: supervise.StateQueued, Generation: 1}
+	machine, clock := sandboxRelaunchMachine(t, g, r, spec, c, time.Minute)
+	if err := machine.Handle(g.ctx, supervise.RequestAskedRetry{Claim: spec.Claim, By: supervise.AskedByOperator}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 4 {
+		got := machine.Claim()
+		if got.Budgets.LaunchFailures != 0 || got.State != supervise.StateLaunching || got.Locator != nil || clock.fire == nil || clock.delay != time.Minute || !strings.Contains(got.LastStartFailure, "still has a running generation") {
+			t.Fatalf("busy sibling wait %d: state=%s failures=%d refusal=%s", i, got.State, got.Budgets.LaunchFailures, got.LastStartFailure)
+		}
+		state, connected := r.launchers.state(root.Claim, root.Sandbox.PodUID)
+		if !connected || state.Child == nil || state.Child.Generation != root.Sandbox.Generation || len(g.writes()) != 0 {
+			t.Fatal("the wait displaced a live sibling")
+		}
+		clock.fire()
+	}
+}
+
+func TestASelectedHarnessForcedReplacementLeavesTheLivePodAndRole(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	old := g.spawn(spec)
+	var coldPrepares atomic.Int32
+	g.prepareHarness = func(uid string, command shimwire.LauncherPrepareHarness) shimwire.LauncherPrepareHarnessResult {
+		if uid != old.Sandbox.PodUID {
+			coldPrepares.Add(1)
+			return shimwire.LauncherPrepareHarnessResult{ID: command.ID, Error: "cold destination cannot fetch the selected artifact"}
+		}
+		return shimwire.LauncherPrepareHarnessResult{ID: command.ID, OK: true, Harness: command.Harness}
+	}
+	r := restartedOver(t, g, old, func(o *Options) {
+		moveStream(o)
+		o.Pod.Env = map[string]string{
+			"LEGION_HARNESS_OMP_VERSION": "1.2.3",
+			"LEGION_HARNESS_OMP_SHA256":  strings.Repeat("a", 64),
+		}
+	})
+	g.clearActions()
+	apply, release, err := r.PrepareHarnessStart(g.ctx, old, spec.Generation+1, func(context.Context) (runtime.Backend, error) { return runtime.BackendOmp, nil })
+	if err != nil || release == nil {
+		t.Fatalf("the warm earlier pod did not prepare the executable: %v", err)
+	}
+	defer release()
+	before := len(g.sent(spec.Claim))
+	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
+	if _, err := r.Resume(apply(g.ctx), &old, spec); err == nil || !strings.Contains(err.Error(), "the live pod still has a running generation") {
+		t.Fatalf("the launch that needs another pod answered %v", err)
+	}
+	if pod := g.pod(old.Sandbox.Name); pod == nil || string(pod.UID) != old.Sandbox.PodUID {
+		t.Fatalf("the launch displaced pod %s: %+v", old.Sandbox.PodUID, pod)
+	}
+	if s := g.sandbox(old.Sandbox.Name); s == nil || s.mode() != modeRunning || len(g.writes()) != 0 {
+		t.Fatalf("the launch changed the running Sandbox: %+v, writes %v", s, g.writes())
+	}
+	state, connected := r.launchers.state(spec.Claim, old.Sandbox.PodUID)
+	for _, sent := range g.sent(spec.Claim)[before:] {
+		if _, discarded := sent.(shimwire.LauncherDiscardHarness); !discarded {
+			t.Fatalf("the refused replacement sent a command that can alter the live role: %T", sent)
+		}
+	}
+	if !connected || state.Child == nil || state.Child.Generation != old.Sandbox.Generation {
+		t.Fatalf("the live launcher no longer reports its old process: %+v", state)
+	}
+	if coldPrepares.Load() != 0 {
+		t.Fatalf("the launch created a cold destination and tried its failing fetch %d times", coldPrepares.Load())
+	}
+	if got := g.prepareHarness("cold-destination-control", shimwire.LauncherPrepareHarness{ID: "control"}); got.OK || got.Error == "" {
+		t.Fatal("the cold destination control did not refuse its fetch")
+	}
+}
+
+// The launcher wait acquires its own deadline after the live-pod check.
+// Fail the pod there so the test cannot pass on the earlier refusal.
+type endDuringLauncherWait struct {
+	clock.Clock
+	budget time.Duration
+	end    func()
+}
+
+func (c *endDuringLauncherWait) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d == c.budget && c.end != nil {
+		end := c.end
+		c.end = nil
+		end()
+	}
+	return c.Clock.WithTimeout(ctx, d)
+}
+
+func TestLateReplacementFailureUsesOnlyTheServingLaunchersPreparedExecutable(t *testing.T) {
+	t.Parallel()
+	runPreparedRecovery(t, false)
+}
+
+func TestRecoveryCannotReportASuccessWhenTheServingPodHasEnded(t *testing.T) {
+	t.Parallel()
+	runPreparedRecovery(t, true)
+}
+
+func runPreparedRecovery(t *testing.T, ended bool) {
+	t.Helper()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	old := g.spawn(spec)
+	prior := shimwire.HarnessIdentity{Tool: "omp", Version: "1.2.3", SHA256: strings.Repeat("a", 64)}
+	g.refuseReplacement = &shimwire.LauncherHarnessRecovery{ID: "held", StoppedGeneration: spec.Generation, Harness: prior}
+	g.prepareHarness = func(_ string, command shimwire.LauncherPrepareHarness) shimwire.LauncherPrepareHarnessResult {
+		return shimwire.LauncherPrepareHarnessResult{ID: command.ID, OK: true, Harness: command.Harness}
+	}
+	r := restartedOver(t, g, old, func(o *Options) {
+		o.Pod.Env = map[string]string{"LEGION_HARNESS_OMP_VERSION": "1.2.4", "LEGION_HARNESS_OMP_SHA256": strings.Repeat("b", 64)}
+	})
+	apply, release, err := r.PrepareHarnessStart(g.ctx, old, spec.Generation+1, func(context.Context) (runtime.Backend, error) { return runtime.BackendOmp, nil })
+	if err != nil || release == nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "candidate-token", resumeSession
+	_, err = r.Resume(apply(g.ctx), &old, spec)
+	release()
+	var recovery *runtime.HarnessStartRecovery
+	if !errors.As(err, &recovery) || recovery.FailedGeneration != 2 || recovery.PodUID != old.Sandbox.PodUID {
+		t.Fatalf("missing recovery after the old generation stopped: %v", err)
+	}
+	spec.Generation, spec.BootToken = 3, "recovery-token"
+	other := *recovery
+	other.LauncherID += "-replaced"
+	if _, err := r.Resume(runtime.WithHarnessRecovery(g.ctx, &other), &old, spec); err == nil {
+		t.Fatal("a different launcher could use the recovery")
+	}
+	before := len(g.sent(spec.Claim))
+	if ended {
+		base := r.clock
+		defer func() { r.clock = base }()
+		s, err := r.storedSandbox(old.Sandbox.Name)
+		if err != nil || s == nil {
+			t.Fatalf("the serving sandbox is missing: %v", err)
+		}
+		trigger := &endDuringLauncherWait{Clock: base, budget: launcherBackstop(r.startBound(s), r.bootTimeout, r.ProvisionBound()), end: func() {
+			g.editPod(old.Sandbox.Name, "the serving pod exits in awaitRoleLauncher", func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed })
+		}}
+		r.clock = trigger
+		loc, err := r.Resume(runtime.WithHarnessRecovery(g.ctx, recovery), &old, spec)
+		if trigger.end != nil || !errors.Is(err, runtime.ErrHarnessUnconfirmed) || loc.Sandbox != nil {
+			t.Fatalf("lost the recorded session by accepting an ended pod without a start: %+v %v", loc, err)
+		}
+		for _, sent := range g.sent(spec.Claim)[before:] {
+			if _, ok := sent.(shimwire.LauncherStart); ok {
+				t.Fatal("the terminated pod received a recovery start")
+			}
+		}
+		return
+	}
+	loc, err := r.Resume(runtime.WithHarnessRecovery(g.ctx, recovery), &old, spec)
+	if err != nil || loc.Sandbox.PodUID != old.Sandbox.PodUID || loc.Sandbox.Generation != 3 {
+		t.Fatalf("resume in the same pod: %+v, %v", loc, err)
+	}
+	starts := 0
+	for _, sent := range g.sent(spec.Claim)[before:] {
+		switch command := sent.(type) {
+		case shimwire.LauncherPrepareHarness, shimwire.LauncherStop:
+			t.Fatalf("recovery sent %T", command)
+		case shimwire.LauncherStart:
+			starts++
+			if command.Replace != nil || command.PreparedHarness != recovery.Receipt.ID || command.ResumeFile != resumeSession ||
+				command.Files[bootTokenKey] != spec.BootToken || shimwire.EnvValue(command.Env, "LEGION_HARNESS_OMP_SHA256") != prior.SHA256 ||
+				shimwire.EnvValue(command.Env, "LEGION_HARNESS_OMP_VERSION") != prior.Version {
+				t.Fatal("start lost the retained executable, transcript or fresh credentials")
+			}
+		}
+	}
+	if starts != 1 {
+		t.Fatalf("got %d recovery commands", starts)
 	}
 }
 
@@ -369,7 +560,7 @@ func TestRetryWaitsForThePreviousTreesSandboxWithoutCharging(t *testing.T) {
 	spec.Tree = issue
 	c := supervise.Claim{Token: reviewer, Project: testProject, Issue: issue, Tree: issue,
 		Role: claim.RoleReviewer, State: supervise.StateQueued, Generation: 1}
-	machine, clock := sandboxRelaunchMachine(t, g, spec, c, probe)
+	machine, clock := sandboxRelaunchMachine(t, g, g.r, spec, c, probe)
 	err := machine.Handle(g.ctx, supervise.RequestAskedRetry{Claim: reviewer, By: supervise.AskedByOperator})
 	wantWaiting := func() {
 		t.Helper()
@@ -425,7 +616,7 @@ func TestStaleTreeStartDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 		t.Fatalf("premise: the claim is launched (%t) or its launch is of the issue's current tree %s (%s): the store would not leave it on a stale tree",
 			c.Launched(), issue, spec.Tree)
 	}
-	machine, clock := sandboxRelaunchMachine(t, g, spec, c, time.Minute)
+	machine, clock := sandboxRelaunchMachine(t, g, g.r, spec, c, time.Minute)
 
 	err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: reviewer, Exempt: true})
 	after := machine.Claim()
@@ -451,11 +642,11 @@ func TestStaleTreeStartDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 	}
 }
 
-func sandboxRelaunchMachine(t *testing.T, g *rig, spec runtime.SpawnSpec, c supervise.Claim, probe time.Duration) (*supervise.Machine, *sandboxRelaunchClock) {
+func sandboxRelaunchMachine(t *testing.T, g *rig, r *Runtime, spec runtime.SpawnSpec, c supervise.Claim, probe time.Duration) (*supervise.Machine, *sandboxRelaunchClock) {
 	t.Helper()
 	clock := &sandboxRelaunchClock{}
 	machine, err := supervise.NewMachine(g.ctx, supervise.Deps{
-		Runtime: g.r, Conns: g.conns, Store: &supervisedSandboxStore{claim: c}, Specs: &sandboxMachineSpecs{spec: spec},
+		Runtime: r, Conns: g.conns, Store: &supervisedSandboxStore{claim: c}, Specs: &sandboxMachineSpecs{spec: spec},
 		Clock: clock, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 1, PromptRetires: 1},
 		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 1, RPC: time.Hour,

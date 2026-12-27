@@ -192,6 +192,11 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	return nil
 }
 
+func (s specs) HarnessBackend(ctx context.Context, c supervise.Claim) (runtime.Backend, error) {
+	role, err := s.resolveRole(ctx, c)
+	return runtime.Backend(role.def.Backend), err
+}
+
 type sandboxBoot struct {
 	clusterCheck func(context.Context) error
 	probe        sandbox.ImageProbe

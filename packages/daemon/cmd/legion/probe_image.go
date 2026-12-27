@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shim"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -169,7 +170,24 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		fmt.Fprintln(stderr, "legion probe-image: set LEGION_OMP_PATH (or pass --omp) to the OMP executable to probe")
 		return 1
 	}
+	selected, err := shimwire.HarnessSelections(os.Environ())
+	if err != nil {
+		fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
+		return 1
+	}
 	invocation := shellprefix.Word(omp)
+	for _, h := range selected {
+		if h.Tool != "omp" {
+			continue
+		}
+		if f.omp != "" {
+			fmt.Fprintln(stderr, "legion probe-image: --omp cannot override the selected Oh My Pi release")
+			return 1
+		}
+		if os.Getenv(shimwire.HarnessRecordedOMPVariable) != "1" {
+			invocation = shellprefix.Word("/opt/legion/lib/omp-runtime")
+		}
+	}
 	expected, err := strconv.Atoi(f.contract)
 	if !digits.MatchString(f.contract) || err != nil || expected < 1 {
 		fmt.Fprintf(stderr, "legion probe-image: --daemon-api-version must be a positive integer (got %q)\n", f.contract)
@@ -200,7 +218,12 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 			fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
 			return 1
 		}
-		environ = append(environ, providerEnv...)
+		for _, pair := range providerEnv {
+			name, _, _ := strings.Cut(pair, "=")
+			if !shimwire.HarnessLaunchVariable(name) {
+				environ = append(environ, pair)
+			}
+		}
 	}
 	env := map[string]string{}
 	for _, pair := range environ {

@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -58,6 +59,168 @@ func TestLauncherExitBeforeStartResultStaysExited(t *testing.T) {
 	state, connected := launchers.state(workerToken, "pod")
 	if !connected || state.Child != nil || state.LastExit == nil || state.LastExit.Generation != 7 {
 		t.Fatalf("start acknowledgement resurrected exited generation: connected=%t, state=%+v", connected, state)
+	}
+}
+
+func TestPreparedRefusalRequiresEvidence(t *testing.T) {
+	t.Parallel()
+	recovery := shimwire.LauncherHarnessRecovery{ID: "executable", StoppedGeneration: 1,
+		Harness: shimwire.HarnessIdentity{Tool: "omp", Version: "1.2.3", SHA256: strings.Repeat("a", 64)}}
+	for _, tc := range []struct {
+		name    string
+		running uint64
+		result  shimwire.LauncherStartResult
+		want    string
+	}{
+		{"stop signal failed with live prior", 1, shimwire.LauncherStartResult{Error: "signal failed"}, "unknown"},
+		{"missing session without a stop receipt", 0, shimwire.LauncherStartResult{Session: shimwire.SessionGone, Error: "missing"}, "unknown"},
+		{"absent preserved client", 0, shimwire.LauncherStartResult{PreservedGeneration: 1, Error: "refused"}, "unknown"},
+		{"wrong prior", 3, shimwire.LauncherStartResult{PreservedGeneration: 1, Error: "refused"}, "unknown"},
+		{"recovery contradicts a live client", 1, shimwire.LauncherStartResult{Recovery: &recovery, Error: "refused"}, "unknown"},
+		{"two owners", 1, shimwire.LauncherStartResult{Recovery: &recovery, PreservedGeneration: 1, Error: "refused"}, "unknown"},
+		{"running and failed", 0, shimwire.LauncherStartResult{Recovery: &recovery, RunningGeneration: 2, Error: "refused"}, "unknown"},
+		{"unmatched stopped generation", 0, shimwire.LauncherStartResult{StoppedGeneration: 3, Recovery: &recovery, Error: "refused"}, "unknown"},
+		{"confirmed prior", 1, shimwire.LauncherStartResult{PreservedGeneration: 1, Error: "refused"}, "preserved"},
+		{"confirmed retirement", 0, shimwire.LauncherStartResult{Recovery: &recovery, Error: "refused"}, "recovery"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := testLaunchers()
+			s := d.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "owner", PreparesHarnesses: true})
+			server, peer := net.Pipe()
+			t.Cleanup(func() { server.Close(); peer.Close() })
+			go s.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+			w := shimwire.NewWriter(peer)
+			if err := w.WriteFrame(launcherFirstState(1)); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "first state", s.ready)
+			c := shimwire.LauncherStart{ID: "attempt", Generation: 2, PreparedHarness: "candidate", Argv: []string{"agent"}, Replace: &shimwire.LauncherStop{ID: "stop", Generation: 1}}
+			published := false
+			ctx := runtime.WithHarnessCredential(t.Context(), func(context.Context) error { published = true; return nil })
+			done := make(chan error, 1)
+			go func() { done <- d.start(ctx, workerToken, s, c) }()
+			if _, err := shimwire.NewReader(peer).ReadLine(); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.WriteFrame(launcherFirstState(tc.running)); err != nil {
+				t.Fatal(err)
+			}
+			answer := tc.result
+			answer.ID = c.ID
+			if err := w.WriteFrame(answer); err != nil {
+				t.Fatal(err)
+			}
+			err := testwait.Receive(t, "delivered refusal", done)
+			if published || (tc.want == "preserved") != errors.As(err, new(*runtime.HarnessStartPreserved)) ||
+				(tc.want == "recovery") != errors.As(err, new(*runtime.HarnessStartRecovery)) ||
+				(tc.want == "unknown") != errors.Is(err, runtime.ErrHarnessUnconfirmed) {
+				t.Fatalf("wanted %s without publication, got %v (published=%t)", tc.want, err, published)
+			}
+		})
+	}
+}
+
+func TestNoReconnectCannotConfirmAPreparedStart(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		d := testLaunchers()
+		session := d.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "owner", PreparesHarnesses: true})
+		server, peer := net.Pipe()
+		defer peer.Close()
+		go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+		if err := shimwire.NewWriter(peer).WriteFrame(launcherFirstState(1)); err != nil {
+			t.Fatal(err)
+		}
+		<-session.ready
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			done <- d.start(ctx, workerToken, session, shimwire.LauncherStart{ID: "candidate", Generation: 2, Argv: []string{"agent"}, PreparedHarness: "verified", Replace: &shimwire.LauncherStop{ID: "old", Generation: 1}})
+		}()
+		if _, err := shimwire.NewReader(peer).ReadLine(); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, runtime.ErrHarnessUnconfirmed) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("without a reconnect neither client can be presumed alive: %v", err)
+		}
+	})
+}
+
+func TestPreparedOutcomeAfterRequestDeadlineUsesOnlyTheSameLauncher(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		kind  string
+		child uint64
+	}{
+		{"old writer still running", "preserved", 1},
+		{"stopped writer held", "recovery", 0},
+		{"successful replacement", "started", 2},
+		{"different launcher", "unknown", 1},
+		{"stale receipt", "unknown", 0},
+		{"no active child or receipt", "unknown", 0},
+		{"contradictory stop receipt", "unknown", 1},
+		{"contradictory success", "unknown", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := testLaunchers()
+			connect := func(id string, state shimwire.LauncherState) (*launcherSession, net.Conn) {
+				s := d.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: id, PreparesHarnesses: true})
+				server, peer := net.Pipe()
+				t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+				go s.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+				if err := shimwire.NewWriter(peer).WriteFrame(state); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Receive(t, "launcher state", s.ready)
+				return s, peer
+			}
+			s, peer := connect("owner", launcherFirstState(1))
+			command := shimwire.LauncherStart{ID: "replacement", Generation: 2, Argv: []string{"agent"}, PreparedHarness: "held",
+				Replace: &shimwire.LauncherStop{ID: "stop", Generation: 1}}
+			ctx, cancel := context.WithCancelCause(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- d.start(ctx, workerToken, s, command) }()
+			if _, err := shimwire.NewReader(peer).ReadLine(); err != nil {
+				t.Fatal(err)
+			}
+			cancel(context.DeadlineExceeded)
+			if _, err := shimwire.NewReader(peer).ReadLine(); err == nil {
+				t.Fatal("the old transport sent another command")
+			}
+			id := "owner"
+			if tc.name == "different launcher" {
+				id = "other"
+			}
+			state := launcherFirstState(tc.child)
+			if tc.kind == "recovery" || tc.name == "stale receipt" {
+				state.LastStart = &shimwire.LauncherStartResult{ID: command.ID, Error: "startup failed", Recovery: &shimwire.LauncherHarnessRecovery{
+					ID: "held-old", StoppedGeneration: 1, Harness: shimwire.HarnessIdentity{Tool: "omp", Version: "1.2.3", SHA256: strings.Repeat("a", 64)}}}
+				if tc.name == "stale receipt" {
+					state.LastStart.ID = "unrelated"
+				}
+			}
+			if tc.kind == "started" {
+				state.LastStart = &shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: 2}
+			}
+			if tc.name == "contradictory stop receipt" {
+				state.LastStart = &shimwire.LauncherStartResult{ID: command.ID, Recovery: &shimwire.LauncherHarnessRecovery{ID: "held", StoppedGeneration: 1}}
+			}
+			if tc.name == "contradictory success" {
+				state.LastStart = &shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: 2, PreservedGeneration: 1}
+			}
+			connect(id, state)
+			err := testwait.Receive(t, "reconcile old generation", done)
+			var old *runtime.HarnessStartPreserved
+			var recover *runtime.HarnessStartRecovery
+			if (tc.kind == "preserved") != errors.As(err, &old) || (tc.kind == "recovery") != errors.As(err, &recover) ||
+				(tc.kind == "started") != (err == nil) || (tc.kind == "unknown") != errors.Is(err, runtime.ErrHarnessUnconfirmed) {
+				t.Fatalf("expected %s, got %v", tc.kind, err)
+			}
+		})
 	}
 }
 

@@ -176,6 +176,135 @@ func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t 
 	}
 }
 
+func TestClaudeReplacementChecksLocalRestorePathsWithoutWriting(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	_, dsn := testdb.DSNFile(t, "legion_claude_replacement_paths")
+	for _, test := range []struct {
+		name, refused string
+		alter         func(*keeperRig) error
+		lateFault     bool
+	}{
+		{name: "a directory in the transcript's place", refused: "transcript", alter: func(c *keeperRig) error {
+			if err := os.Remove(c.transcript); err != nil {
+				return err
+			}
+			return os.Mkdir(c.transcript, 0o700)
+		}},
+		{name: "an unreadable transcript", refused: "transcript", alter: func(c *keeperRig) error {
+			if os.Geteuid() == 0 {
+				c.t.Skip("root bypasses the transcript read permission control")
+			}
+			if err := os.Chmod(c.transcript, 0); err != nil {
+				return err
+			}
+			c.t.Cleanup(func() { _ = os.Chmod(c.transcript, 0o600) })
+			return nil
+		}},
+		{name: "a symlink in the phase record's place", refused: "record", alter: func(c *keeperRig) error {
+			return os.Symlink(c.transcript, c.record)
+		}},
+		{name: "a fifo at the saved marker", refused: "marker", alter: func(c *keeperRig) error {
+			return syscall.Mkfifo(c.transcript+SavedMarkerSuffix, 0o600)
+		}},
+		{name: "an unwritable existing marker", refused: "marker", alter: func(c *keeperRig) error {
+			if os.Geteuid() == 0 {
+				c.t.Skip("root bypasses the marker write permission control")
+			}
+			marker := c.transcript + SavedMarkerSuffix
+			if err := os.WriteFile(marker, []byte("saved"), 0o400); err != nil {
+				return err
+			}
+			c.t.Cleanup(func() { _ = os.Chmod(marker, 0o600) })
+			return nil
+		}},
+		{name: "a readable transcript and an existing marker", alter: func(c *keeperRig) error {
+			return os.WriteFile(c.transcript+SavedMarkerSuffix, []byte("saved"), 0o600)
+		}},
+		{name: "a readable partial transcript and absent marker"},
+		{name: "a refused restore after the previous writer stops", lateFault: true},
+		{name: "a missing local directory that the SQL transcript can restore", alter: func(c *keeperRig) error {
+			if err := os.Remove(c.transcript); err != nil {
+				return err
+			}
+			return os.Remove(filepath.Dir(c.transcript))
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			c := newKeeperRig(t, dsn)
+			c.k.transcript.path = c.transcript
+			const partial = "{\"n\":1}\n"
+			const row = partial + "{\"n\":2}\n"
+			write(t, c.transcript, partial, time.Now())
+			for path, content := range map[string]string{c.transcript: row, c.record: `{"step":1}`} {
+				if err := ompsessions.Replace(ctx, c.conn, path, ompsessions.Absent, []byte(content), time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.alter != nil {
+				if err := test.alter(c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			paths := map[string]string{"transcript": c.transcript, "record": c.record, "marker": c.transcript + SavedMarkerSuffix}
+			before := map[string]os.FileInfo{}
+			for kind, path := range paths {
+				info, err := os.Lstat(path)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				before[kind] = info
+			}
+			err := c.k.openForStart(ctx, c.k.conn, false)
+			if test.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), paths[test.refused]) {
+					t.Fatalf("preparing the replacement returned %v, want refusal of %s", err, paths[test.refused])
+				}
+			} else if err != nil {
+				t.Fatalf("preparing valid restore paths: %v", err)
+			}
+			for kind, path := range paths {
+				info, err := os.Lstat(path)
+				if want := before[kind]; want == nil {
+					if !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("preparing the replacement created %s: %v", path, err)
+					}
+				} else if err != nil || !os.SameFile(want, info) || want.Size() != info.Size() || want.ModTime() != info.ModTime() {
+					t.Fatalf("preparing the replacement changed %s: %v", path, err)
+				}
+			}
+			if test.refused == "" {
+				const finalLine = "{\"n\":3}\n"
+				if err := ompsessions.Append(ctx, c.conn, c.transcript, int64(len(row)), []byte(finalLine), time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				if test.lateFault {
+					if err := os.Remove(c.transcript); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(c.record, c.transcript); err != nil {
+						t.Fatal(err)
+					}
+					if err := c.k.restoreForStart(ctx); err == nil {
+						t.Fatal("restore followed a transcript link after preparation")
+					}
+					c.wantRow(c.transcript, row+finalLine, "after failed local restore")
+					if err := os.Remove(c.transcript); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := c.k.restoreForStart(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if got := local(t, c.transcript); got != row+finalLine {
+					t.Fatalf("the final restore read %q, want the row with the last save %q", got, row+finalLine)
+				}
+			}
+		})
+	}
+}
+
 func TestAClaudeSaveEndsAtANewline(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
@@ -466,6 +595,195 @@ func TestClaudeKeeperFreshStartDoesNotCreateTablesWhenOff(t *testing.T) {
 			if err := admin.QueryRow(ctx, "SELECT (pg_catalog.to_regclass('public.omp_session_files') IS NOT NULL)::int + "+
 				"(pg_catalog.to_regclass('public.omp_session_files_parts') IS NOT NULL)::int").Scan(&count); err != nil || count != want {
 				t.Fatalf("session table count after startup = %d, %v; want %d", count, err, want)
+			}
+		})
+	}
+}
+
+func TestClaudeInitializeCannotApproveAnotherSessionsTranscript(t *testing.T) {
+	t.Parallel()
+	_, dsn := testdb.DSNFile(t, "legion_claude_confirm_resume")
+	const saved = `{"type":"user","sessionId":"` + claudeSession + `","message":{"role":"user","content":"original"}}` + "\n"
+	other := strings.Replace(saved, claudeSession, claudelaunch.NewSessionID(), 1)
+	rewritten := strings.Replace(saved, "original", "tampered", 1)
+	for _, tc := range []struct {
+		name, local string
+		accepted    bool
+	}{
+		{"wrong conversation under the requested filename", other, false},
+		{"equal length same session rewrite", rewritten, false},
+		{"rewritten prefix before a valid append", rewritten + saved, false},
+		{"matching conversation append", saved + saved, true},
+		{"a different conversation appended after restore", saved + other, false},
+		{"no conversation", `{"type":"file-history-snapshot"}` + "\n", false},
+		{"matching conversation and metadata", saved + `{"type":"file-history-snapshot"}` + "\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := newKeeperRig(t, dsn)
+			c.k.transcript.path = c.transcript
+			if err := ompsessions.Replace(t.Context(), c.conn, c.transcript, ompsessions.Absent, []byte(saved), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			c.k.confirming.Store(true)
+			if err := c.k.restoreForStart(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(c.transcript, []byte(tc.local), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c.save()
+			c.wantRow(c.transcript, saved, "while initialization is unconfirmed")
+			if err := c.k.confirmResume(t.Context()); (err == nil) != tc.accepted {
+				t.Fatalf("confirm resume: %v; want accepted=%v", err, tc.accepted)
+			}
+			const finalWrite = `{"type":"last-prompt"}` + "\n"
+			if !tc.accepted {
+				appendTo(t, c.transcript, finalWrite)
+			}
+			c.finish()
+			want := saved
+			if tc.accepted {
+				want = tc.local
+			}
+			c.wantRow(c.transcript, want, "after the last save")
+			if !tc.accepted {
+				retry := newKeeperRig(t, dsn)
+				retry.k.session, retry.k.transcript.path = c.k.session, c.transcript
+				retry.k.confirming.Store(true)
+				retry.k.rejected = c.k.stoppedTranscript()
+				if err := retry.k.restoreForStart(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := retry.k.confirmResume(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				preserved, err := filepath.Glob(filepath.Join(filepath.Dir(c.transcript), ".legion-rejected-*"))
+				if err != nil || len(preserved) != 1 || local(t, preserved[0]) != tc.local+finalWrite || local(t, c.transcript) != saved {
+					t.Fatalf("the two transcripts were not preserved independently: %v, %v", preserved, err)
+				}
+			}
+		})
+	}
+}
+
+func TestClaudeRestoreNeverReplacesAnOccupiedRecoveryPath(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	name := "session.jsonl"
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("occupied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := installRestored(int(file.Fd()), name, []byte("restored"), true); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("occupied path returned %v", err)
+	}
+	if got := local(t, filepath.Join(dir, name)); got != "occupied" {
+		t.Fatal("restore overwrote the existing file")
+	}
+	target := filepath.Join(t.TempDir(), "external")
+	if err := os.WriteFile(target, []byte("unchanged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "redirected")); err != nil {
+		t.Fatal(err)
+	}
+	if err := installRestored(int(file.Fd()), "redirected", []byte("restored"), true); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("occupied link returned %v", err)
+	}
+	if link, err := os.Readlink(filepath.Join(dir, "redirected")); err != nil || link != target || local(t, target) != "unchanged" {
+		t.Fatal("restore changed the link or its target")
+	}
+}
+
+func TestClaudeRecoveryRefusesARedirectedProjectDirectory(t *testing.T) {
+	t.Parallel()
+	_, dsn := testdb.DSNFile(t, "legion_claude_redirect")
+	c := newKeeperRig(t, dsn)
+	c.k.transcript.path = c.transcript
+	c.k.confirming.Store(true)
+	const original = `{"type":"user","sessionId":"` + claudeSession + `"}` + "\n"
+	if err := ompsessions.Replace(t.Context(), c.conn, c.transcript, ompsessions.Absent, []byte(original), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.k.restoreForStart(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rejected := strings.Replace(original, claudeSession, claudelaunch.NewSessionID(), 1)
+	if err := os.WriteFile(c.transcript, []byte(rejected), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.k.confirmResume(t.Context()); err == nil || c.k.stoppedTranscript() == nil {
+		t.Fatal("control: the candidate's wrong conversation was not detected")
+	}
+	project := filepath.Dir(c.transcript)
+	outside := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.Rename(project, outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, project); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.k.restoreForStart(t.Context()); err == nil {
+		t.Error("recovery followed a symlink to the rejected file")
+	}
+	other := filepath.Join(project, "new.jsonl")
+	if err := writeRestored(other, []byte(original)); err == nil {
+		t.Error("restore wrote through a symlinked parent")
+	}
+	if err := writeMarker(other); err == nil {
+		t.Error("marker followed a symlinked parent")
+	}
+	if files, err := os.ReadDir(outside); err != nil || len(files) != 2 || local(t, filepath.Join(outside, filepath.Base(c.transcript))) != rejected {
+		t.Fatalf("recovery changed the external directory: %v, %v", files, err)
+	}
+	c.wantRow(c.transcript, original, "after refusing a redirected directory")
+}
+
+func TestClaudeRecoveryLeavesUnprovenDivergenceAlone(t *testing.T) {
+	t.Parallel()
+	_, dsn := testdb.DSNFile(t, "legion_claude_conflict")
+	const row = `{"type":"assistant","sessionId":"` + claudeSession + `"}` + "\n"
+	for _, fault := range []string{"preexisting", "changed after refusal", "authoritative row moved", "no authoritative row"} {
+		t.Run(fault, func(t *testing.T) {
+			t.Parallel()
+			c := newKeeperRig(t, dsn)
+			c.k.transcript.path = c.transcript
+			c.k.confirming.Store(true)
+			if fault != "no authoritative row" {
+				if err := ompsessions.Replace(t.Context(), c.conn, c.transcript, ompsessions.Absent, []byte(row), time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wrong := strings.Replace(row, claudeSession, claudelaunch.NewSessionID(), 1)
+			if fault == "preexisting" || fault == "no authoritative row" {
+				write(t, c.transcript, wrong, time.Now())
+			} else {
+				if err := c.k.restoreForStart(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(c.transcript, []byte(wrong), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := c.k.confirmResume(t.Context()); err == nil || c.k.rejected == nil {
+					t.Fatalf("unrecognized conflict: %v", err)
+				}
+				c.k.rejected = c.k.stoppedTranscript()
+				if fault == "changed after refusal" {
+					wrong += "new data\n"
+					if err := os.WriteFile(c.transcript, []byte(wrong), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := ompsessions.Append(t.Context(), c.conn, c.transcript, int64(len(row)), []byte(row), time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := c.k.restoreForStart(t.Context()); err == nil || local(t, c.transcript) != wrong {
+				t.Fatalf("unproven local file was moved or accepted: %v", err)
 			}
 		})
 	}

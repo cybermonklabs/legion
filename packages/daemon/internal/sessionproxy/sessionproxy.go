@@ -48,6 +48,7 @@ type Config struct {
 	Drain                     time.Duration
 	Log                       io.Writer
 	Admit                     func(Peer) error
+	Staged                    bool
 }
 
 type Signer struct {
@@ -64,6 +65,9 @@ type Proxy struct {
 	listener net.Listener
 	dialer   Dialer
 	admit    func(Peer) error
+	staged   bool
+	runCtx   context.Context
+	mu       sync.Mutex
 
 	cancel   context.CancelFunc
 	inFlight sync.WaitGroup
@@ -155,6 +159,8 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 		admit:    cfg.Admit,
 		cancel:   cancel,
 		drain:    cfg.Drain,
+		staged:   cfg.Staged,
+		runCtx:   runCtx,
 		conns:    make(map[net.Conn]net.Conn),
 		log:      cfg.Log,
 	}
@@ -167,8 +173,37 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 		p.logf("sessionproxy: serving %s on %s", cfg.Instance, cfg.Socket)
 	}
 	p.inFlight.Add(1)
-	go p.accept(runCtx)
+	go p.accept(runCtx, listener, cfg.Staged)
 	return p, nil
+}
+
+// Relocate activates a staged proxy at the generation's final socket without another upstream proof.
+func (p *Proxy) Relocate(path string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.connsMu.Lock()
+	closing := p.closing
+	p.connsMu.Unlock()
+	if closing {
+		return errors.New("sessionproxy: a closing proxy cannot be relocated")
+	}
+	if !p.staged {
+		return errors.New("sessionproxy: only a staged proxy can be relocated")
+	}
+	if !filepath.IsAbs(path) || path == p.listener.Addr().String() {
+		return fmt.Errorf("sessionproxy: relocation requires a different absolute socket path, got %q", path)
+	}
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return fmt.Errorf("sessionproxy: activate %s: %w", path, err)
+	}
+	listener.SetUnlinkOnClose(false)
+	_ = p.listener.Close()
+	p.listener = listener
+	p.staged = false
+	p.inFlight.Add(1)
+	go p.accept(p.runCtx, listener, false)
+	return nil
 }
 
 func (p *Proxy) Close() error {
@@ -178,7 +213,10 @@ func (p *Proxy) Close() error {
 		p.connsMu.Lock()
 		p.closing = true
 		p.connsMu.Unlock()
+		p.mu.Lock()
+		p.staged = false
 		err := p.listener.Close()
+		p.mu.Unlock()
 		if dialerErr := p.dialer.Close(); err == nil {
 			err = dialerErr
 		}
@@ -235,10 +273,10 @@ func (p *Proxy) untrack(client net.Conn) {
 	delete(p.conns, client)
 }
 
-func (p *Proxy) accept(ctx context.Context) {
+func (p *Proxy) accept(ctx context.Context, listener net.Listener, staged bool) {
 	defer p.inFlight.Done()
 	for {
-		client, err := p.listener.Accept()
+		client, err := listener.Accept()
 		if err != nil {
 			if !errors.Is(err, net.ErrClosed) {
 				p.logf("sessionproxy: stopped accepting connections for %s: %v", p.instance, err)
@@ -248,13 +286,13 @@ func (p *Proxy) accept(ctx context.Context) {
 		p.inFlight.Add(1)
 		go func() {
 			defer p.inFlight.Done()
-			p.serve(ctx, client)
+			p.serve(ctx, client, staged)
 		}()
 	}
 }
 
-func (p *Proxy) serve(ctx context.Context, client net.Conn) {
-	if p.admit != nil && !p.admitted(client) {
+func (p *Proxy) serve(ctx context.Context, client net.Conn, staged bool) {
+	if (staged || p.admit != nil) && !p.admitted(client, staged) {
 		return
 	}
 	upstream, err := p.dialer.Dial(ctx, p.instance)
@@ -286,14 +324,22 @@ func (p *Proxy) serve(ctx context.Context, client net.Conn) {
 	copies.Wait()
 }
 
-func (p *Proxy) admitted(client net.Conn) bool {
+func (p *Proxy) admitted(client net.Conn, staged bool) bool {
 	peer, err := readPeer(client)
 	if err != nil {
 		_ = client.Close()
 		p.logf("sessionproxy: refused a connection to %s from a process whose pid could not be read: %v", p.instance, err)
 		return false
 	}
-	if err := p.admit(peer); err != nil {
+	if staged {
+		if peer.PID == os.Getpid() {
+			return true
+		}
+		err = errors.New("only the launcher can use a staged session proxy")
+	} else {
+		err = p.admit(peer)
+	}
+	if err != nil {
 		command := peerCommand(peer.PID)
 		_ = client.Close()
 		p.logf("sessionproxy: refused a connection to %s from pid %d (%s): %v", p.instance, peer.PID, command, err)

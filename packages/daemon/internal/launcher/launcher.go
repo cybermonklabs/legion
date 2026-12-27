@@ -75,6 +75,8 @@ type Config struct {
 	watchmanLaunch                          func(WatchmanConfig) ([]string, []string, error)
 	watchmanRestartDelay                    time.Duration
 	testPG                                  testPGConfig
+	prepareClient                           func(context.Context, shimwire.HarnessIdentity, []string, io.Writer) (*os.File, os.FileInfo, error)
+	harnessDefaults                         string
 }
 
 func (c Config) cover() RoleCover {
@@ -291,6 +293,8 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 }
 
 func (m *manager) serveUntil(ctx context.Context, address string) error {
+	defer func() { m.prepared.close() }()
+	defer func() { m.recovery.close() }()
 	clk := m.clock
 	if clk == nil {
 		clk = clock.Real()
@@ -337,9 +341,14 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopClose()
 	writer := shimwire.NewWriter(conn)
+	defaultOMP, err := runtimeOMP(m.cfg.harnessDefaults)
+	if err != nil {
+		return false, fmt.Errorf("read the runtime image's default harness: %w", err)
+	}
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
+		PreparesHarnesses: true, DefaultOMP: defaultOMP,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -394,8 +403,46 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 		}
 		var answer shimwire.Frame
 		switch command := next.frame.(type) {
+		case shimwire.LauncherPrepareHarness:
+			m.prepared.close()
+			preparing, cancel := commands.beginPreparation(ctx, m, command.Generation)
+			m.prepared, answer = m.prepareHarness(preparing, command, defaultOMP)
+			cancel()
+		case shimwire.LauncherDiscardHarness:
+			if p := m.prepared; p != nil && p.request.ID == command.ID && p.request.Generation == command.Generation {
+				p.close()
+				m.prepared = nil
+			}
+			if p := m.recovery; p != nil && p.request.ID == command.ID && p.request.Generation == command.Generation {
+				p.close()
+				m.recovery = nil
+			}
+			answer = shimwire.LauncherPrepareHarnessResult{ID: command.ID, OK: true}
 		case shimwire.LauncherStart:
-			answer = m.start(ctx, command, next.mark)
+			prepared := m.prepared
+			if m.recovery != nil && command.PreparedHarness == m.recovery.request.ID {
+				prepared = m.recovery
+			}
+			if command.AwaitCredential {
+				next.mark.publish = func(stopped uint64) error {
+					return commands.credential(ctx, writer, command.ID, stopped, next.mark)
+				}
+			}
+			result := m.startPrepared(ctx, command, next.mark, prepared)
+			m.mu.Lock()
+			handed := m.child != nil && m.child.harness == prepared
+			m.mu.Unlock()
+			if prepared != nil && prepared == m.recovery {
+				if handed || result.OK {
+					m.recovery = nil
+				}
+			} else if !handed {
+				prepared.close()
+			}
+			if prepared == m.prepared {
+				m.prepared = nil
+			}
+			answer = result
 			commands.answered(command.Generation, next.mark)
 		case shimwire.LauncherStop:
 			answer = m.stop(command)
@@ -425,18 +472,69 @@ type startMark struct {
 	received        time.Time
 	stopped         chan struct{}
 	connectionEnded <-chan struct{}
+	publish         func(stopped uint64) error
+}
+
+func (m startMark) harnessStartAllowed() error {
+	select {
+	case <-m.stopped:
+		return errors.New("the prepared generation was stopped")
+	case <-m.connectionEnded:
+		return errConnectionEnded
+	default:
+		return nil
+	}
 }
 
 type commandQueue struct {
-	mu     sync.Mutex
-	frames []readCommand
-	ready  chan struct{}
-	starts map[uint64][]chan struct{}
-	ended  chan struct{}
+	mu              sync.Mutex
+	frames          []readCommand
+	ready           chan struct{}
+	starts          map[uint64][]chan struct{}
+	preparing       func(readCommand)
+	credentialReady chan shimwire.LauncherCredentialReady
+	ended           chan struct{}
 }
 
 func newCommandQueue() *commandQueue {
 	return &commandQueue{ready: make(chan struct{}, 1), starts: map[uint64][]chan struct{}{}, ended: make(chan struct{})}
+}
+
+// A stale or replayed stop cannot act on a running child or its replacement.
+// The reader uses the same test for a stop queued before preparation began.
+func (q *commandQueue) beginPreparation(parent context.Context, m *manager, generation uint64) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	interrupt := func(in readCommand) {
+		if in.err != nil {
+			cancel()
+			return
+		}
+		stop, ok := in.frame.(shimwire.LauncherStop)
+		if !ok || stop.Validate() != nil {
+			return
+		}
+		m.mu.Lock()
+		_, answered := m.requests[stop.ID]
+		cancelStop := stop.Generation >= generation
+		if m.child != nil {
+			// With a live child, stop refuses every other generation.
+			// The preparing generation also has its own queued-start fence.
+			cancelStop = stop.Generation == m.child.generation || stop.Generation == generation
+		}
+		m.mu.Unlock()
+		// A reused ID either returns the recorded response or refuses
+		// different arguments. Neither case attempts a stop.
+		if !answered && cancelStop {
+			cancel()
+		}
+	}
+	q.mu.Lock()
+	for _, queued := range q.frames {
+		interrupt(queued)
+	}
+	q.preparing = interrupt
+	q.mu.Unlock()
+	return ctx, func() { q.mu.Lock(); q.preparing = nil; q.mu.Unlock(); cancel() }
 }
 
 func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame)) {
@@ -447,10 +545,22 @@ func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame
 		}
 		next := readCommand{frame: frame, err: err}
 		q.mu.Lock()
+		if q.preparing != nil {
+			q.preparing(next)
+		}
 		switch command := frame.(type) {
 		case shimwire.LauncherStart:
 			next.mark = startMark{received: time.Now(), stopped: make(chan struct{}), connectionEnded: q.ended}
 			q.starts[command.Generation] = append(q.starts[command.Generation], next.mark.stopped)
+		case shimwire.LauncherCredentialReady:
+			if q.credentialReady != nil {
+				select {
+				case q.credentialReady <- command:
+				default:
+				}
+			}
+			q.mu.Unlock()
+			continue
 		case shimwire.LauncherStop:
 			if command.Validate() != nil {
 				break
@@ -470,6 +580,39 @@ func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame
 			close(q.ended)
 			return
 		}
+	}
+}
+
+func (q *commandQueue) credential(ctx context.Context, writer *shimwire.Writer, id string, stopped uint64, mark startMark) error {
+	ready := make(chan shimwire.LauncherCredentialReady, 1)
+	q.mu.Lock()
+	q.credentialReady = ready
+	q.mu.Unlock()
+	defer func() {
+		q.mu.Lock()
+		q.credentialReady = nil
+		q.mu.Unlock()
+	}()
+	challenge := randomID()
+	if err := writer.WriteFrame(shimwire.LauncherStartResult{ID: id, StoppedGeneration: stopped, Challenge: challenge}); err != nil {
+		return err
+	}
+	timer := time.NewTimer(time.Minute)
+	defer timer.Stop()
+	select {
+	case reply := <-ready:
+		if reply.ID != id || reply.Challenge != challenge || !reply.Ready {
+			return errors.New("the daemon did not publish the replacement credential")
+		}
+		return mark.harnessStartAllowed()
+	case <-mark.connectionEnded:
+		return errConnectionEnded
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-mark.stopped:
+		return errors.New("the pending replacement was stopped")
+	case <-timer.C:
+		return errors.New("the replacement credential handoff timed out")
 	}
 }
 
@@ -664,6 +807,8 @@ type child struct {
 	generation uint64
 	pid        int
 	agent      string
+	harness    *preparedHarness
+	resume     harnessResume
 	process    *os.Process
 	dir        string
 	status     *os.File
@@ -704,11 +849,15 @@ type manager struct {
 	stderr             io.Writer
 	log                *roleLog
 	writer             *shimwire.Writer
+	stateSend          sync.Mutex
 	mu                 sync.Mutex
 	child              *child
 	lastExit           *shimwire.LauncherExit
+	lastStart          *shimwire.LauncherStartResult
 	lastStop           uint64
 	requests           map[string]request
+	prepared           *preparedHarness
+	recovery           *preparedHarness
 	credentialRead     func(matched bool)
 	childStarting      func(mark startMark)
 	frameDecoded       func(frame shimwire.Frame)
@@ -778,8 +927,12 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 }
 
 func (m *manager) state() error {
+	// Order snapshots as well as writes. Otherwise an older waiter's empty
+	// snapshot can follow a newer running one. Never hold mu across I/O.
+	m.stateSend.Lock()
+	defer m.stateSend.Unlock()
 	m.mu.Lock()
-	state := shimwire.LauncherState{LastExit: m.lastExit}
+	state := shimwire.LauncherState{LastExit: m.lastExit, LastStart: m.lastStart}
 	if m.child != nil {
 		state.Child = &shimwire.LauncherChild{Generation: m.child.generation, PID: m.child.pid}
 	}
@@ -795,19 +948,43 @@ func (m *manager) state() error {
 }
 
 func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mark startMark) shimwire.LauncherStartResult {
+	return m.startPrepared(ctx, command, mark, nil)
+}
+
+func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherStart, mark startMark, prepared *preparedHarness) shimwire.LauncherStartResult {
 	if err := command.Validate(); err != nil {
 		return shimwire.LauncherStartResult{ID: command.ID, Error: err.Error()}
 	}
 	body, _ := json.Marshal(command)
+	replacementCommitted := false
+	resume := harnessResumeOf(command)
+	var recovery *preparedHarness
+	var stoppedGeneration uint64
+	oldStopped := false
+	defer func() { recovery.close() }()
 	refuse := func(cause error) shimwire.LauncherStartResult {
 		result := shimwire.LauncherStartResult{ID: command.ID, Error: cause.Error()}
+		if !replacementCommitted && command.PreparedHarness != "" && command.Replace != nil {
+			m.mu.Lock()
+			if current := m.child; current != nil && current.generation == command.Replace.Generation {
+				result.PreservedGeneration = current.generation
+			}
+			m.mu.Unlock()
+		}
+		if oldStopped && recovery != nil {
+			result.Recovery = &shimwire.LauncherHarnessRecovery{
+				ID: recovery.request.ID, StoppedGeneration: stoppedGeneration, Harness: recovery.request.Harness,
+			}
+			m.recovery.close()
+			m.recovery, recovery = recovery, nil
+		}
 		for _, kind := range []shimwire.SessionRefusal{shimwire.SessionGone, shimwire.SessionStoreUnreachable} {
 			if errors.Is(cause, kind) {
 				result.Session = kind
 				break
 			}
 		}
-		if !errors.Is(cause, errConnectionEnded) {
+		if command.PreparedHarness != "" || !errors.Is(cause, errConnectionEnded) {
 			m.remember(command.ID, body, result)
 		}
 		return result
@@ -821,32 +998,50 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		}
 		return result
 	}
-	if current := m.child; current != nil {
-		m.mu.Unlock()
-		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d is still running", current.generation)}
-	}
-	if m.lastExit != nil && command.Generation <= m.lastExit.Generation {
-		m.mu.Unlock()
-		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d already exited", command.Generation)}
-	}
-	if command.Generation <= m.lastStop {
-		m.mu.Unlock()
-		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d was stopped", command.Generation)}
-	}
 	m.mu.Unlock()
-	env, err := workspace.RoleGitEnvironment(os.Environ(), command.Env)
-	if err != nil {
-		return refuse(err)
-	}
 	if shimwire.EnvValue(command.Env, runtime.CodexThreadFileVariable) != "" {
-		if command.ResumeFile != "" || command.ResumeSession != "" || command.AgentExecutable != "" {
-			return refuse(errors.New("a Codex start cannot use Oh My Pi resume or session-writer fields"))
+		if command.ResumeFile != "" || command.ResumeSession != "" || command.AgentExecutable != "" || command.PreparedHarness != "" {
+			return refuse(errors.New("a Codex start cannot use Oh My Pi resume or session-writer fields or a prepared harness"))
 		}
 		if err := runtime.CodexInstallFromEnv(command.Env).Validate(); err != nil {
 			return refuse(err)
 		}
 	}
-	dir, err := m.writeFiles(command)
+	if command.PreparedHarness == "" {
+		prepared = nil
+	}
+	if command.PreparedHarness != "" {
+		if err := prepared.checkStart(command, m.cfg.harnessDefaults); err != nil {
+			return refuse(err)
+		}
+	} else {
+		selected, err := selectedHarness(startHarnessTool(command.Env), command.Env)
+		if err != nil {
+			return refuse(err)
+		}
+		if selected.Tool != "" {
+			return refuse(errors.New("an operator-selected harness requires preparation before start"))
+		}
+	}
+	env, err := workspace.RoleGitEnvironment(withoutHarnessSelection(os.Environ()), command.Env)
+	if err != nil {
+		return refuse(err)
+	}
+	m.mu.Lock()
+	if m.lastExit != nil && command.Generation <= m.lastExit.Generation {
+		m.mu.Unlock()
+		return refuse(fmt.Errorf("generation %d already exited", command.Generation))
+	}
+	if command.Generation <= m.lastStop {
+		m.mu.Unlock()
+		return refuse(fmt.Errorf("generation %d was stopped", command.Generation))
+	}
+	if current := m.child; current != nil && (command.Replace == nil || current.generation != command.Replace.Generation) {
+		m.mu.Unlock()
+		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d is still running", current.generation)}
+	}
+	m.mu.Unlock()
+	dir, err := m.writeFiles(command, prepared != nil)
 	if err != nil {
 		return refuse(err)
 	}
@@ -854,19 +1049,28 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	var keeper *claudeKeeper
 	abandon := func(cause error) shimwire.LauncherStartResult {
 		keeper.close()
-		endSession(proxy, dir)
+		m.closeSessionProxy(command.Generation, proxy)
+		m.clearGenerationFiles(command.Generation, dir)
 		return refuse(cause)
 	}
 	if err != nil {
 		return abandon(err)
 	}
 	if command.ResumeSession != "" {
-		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup)
-		if err != nil {
-			return abandon(err)
+		var file string
+		if prepared != nil && prepared.resume.file != "" {
+			// The failed writer already resolved this ID. A newer row with
+			// the same ID must not redirect the held executable on recovery.
+			file = prepared.resume.file
+		} else {
+			file, err = sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup)
+			if err != nil {
+				return abandon(err)
+			}
 		}
 		command.Argv = resumeArgv(command.Argv, command.ResumeSession, file)
 		command.ResumeFile = file
+		resume.file = file
 	}
 	if keeper, err = newClaudeKeeper(env, command.ResumeFile, clientURL, m.stderr); err != nil {
 		return abandon(err)
@@ -879,8 +1083,16 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			return abandon(err)
 		}
 	}
-	if err := keeper.open(ctx, sessions); err != nil {
+	if err := keeper.openForStart(ctx, sessions, prepared == nil); err != nil {
 		return abandon(err)
+	}
+	preparedClaude := prepared != nil && resume.claude != ""
+	if preparedClaude && command.ResumeFile != "" {
+		if keeper == nil {
+			return abandon(errors.New("the prepared Claude Code resume has no transcript keeper"))
+		}
+		keeper.confirming.Store(true)
+		keeper.rejected = prepared.rejected
 	}
 	m.gitLocks.learn(ctx, shimwire.EnvValue(env, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})
@@ -894,13 +1106,110 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	env = watchmanEnv(env, m.watchmanSock)
 	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
+	if prepared != nil {
+		fd := shimwire.PreparedHarnessFD
+		if m.namespaced {
+			fd = shimwire.RoleInitHarnessFD
+		}
+		env = append(shimwire.WithoutEnv(env, shimwire.PreparedHarnessFDVariable), shimwire.PreparedHarnessFDVariable+"="+strconv.Itoa(fd))
+	}
 	process, err := m.command(command, env)
 	if err != nil {
 		return abandon(err)
 	}
-	agent, _ := resolveAgentExecutable(command, env)
+	started := false
+	defer func() {
+		if !started && process.status != nil {
+			_ = process.status.Close()
+			_ = process.write.Close()
+		}
+	}()
+	if prepared != nil {
+		process.cmd.ExtraFiles = append(process.cmd.ExtraFiles, prepared.file)
+	}
+	var agent string
+	if command.AgentExecutable != "" {
+		agent, err = resolveAgentExecutable(command, env, m.cfg.harnessDefaults)
+		if err != nil {
+			return abandon(err)
+		}
+	}
 	if m.childStarting != nil {
 		m.childStarting(mark)
+	}
+	m.mu.Lock()
+	current := m.child
+	m.mu.Unlock()
+	if command.AwaitCredential && (current == nil || mark.publish == nil || command.Replace == nil || current.generation != command.Replace.Generation) {
+		return abandon(errors.New("the serving generation is not available for credential handoff"))
+	}
+	if current != nil && command.Replace != nil {
+		if err := ctx.Err(); err != nil {
+			return abandon(err)
+		}
+		if err := mark.harnessStartAllowed(); err != nil {
+			return abandon(err)
+		}
+		recovery = m.holdServingHarness(current, command, resume)
+		freshController := m.role == "controller" && command.AwaitCredential && resume.file == "" && resume.id == ""
+		if !freshController && (current.harness != nil || resume.file != "" || resume.id != "") && recovery == nil {
+			return abandon(errors.New("the earlier generation's actual executable could not be established for recovery"))
+		}
+		replacementCommitted = true
+		// A daemon reconnect can replay the result once the old process stops.
+		mark.connectionEnded = nil
+		stopErr := m.endGeneration(current, time.Duration(command.Replace.GraceMs)*time.Millisecond)
+		select {
+		case <-current.done:
+			oldStopped, stoppedGeneration = true, current.generation
+		default:
+		}
+		if stopErr != nil {
+			return abandon(stopErr)
+		}
+		if command.AwaitCredential {
+			if !oldStopped {
+				return abandon(errors.New("the old client did not release its generation"))
+			}
+			if err := mark.publish(stoppedGeneration); err != nil {
+				return abandon(err)
+			}
+		}
+	}
+	if prepared != nil && keeper != nil {
+		if err := keeper.restoreForStart(ctx); err != nil {
+			return abandon(err)
+		}
+	}
+	if prepared != nil {
+		target := generationDir(m.private, command.Generation)
+		if err := os.Mkdir(target, 0o700); err != nil {
+			return abandon(fmt.Errorf("place generation %d's prepared session files: %w", command.Generation, err))
+		}
+		if err := writeStartCredentials(target, command); err != nil {
+			m.clearGenerationFiles(command.Generation, target)
+			return abandon(err)
+		}
+		if proxy != nil {
+			dsn, err := os.ReadFile(filepath.Join(dir, ompsessions.DSNFileName))
+			if err == nil {
+				err = writeCredential(filepath.Join(target, ompsessions.DSNFileName), string(dsn))
+			}
+			if err != nil {
+				m.clearGenerationFiles(command.Generation, target)
+				return abandon(fmt.Errorf("place generation %d's prepared session URL: %w", command.Generation, err))
+			}
+			if err := proxy.Relocate(filepath.Join(target, ompsessions.SocketName)); err != nil {
+				m.clearGenerationFiles(command.Generation, target)
+				return abandon(err)
+			}
+			if keeper != nil {
+				endpoint := ompsessions.Endpoint{SocketDir: target, Database: m.cfg.SessionDatabase.Name, User: m.cfg.SessionDatabase.User}
+				keeper.sessions.clientURL = endpoint.ClientURL()
+			}
+		}
+		m.clearGenerationFiles(command.Generation, dir)
+		dir = target
 	}
 	m.mu.Lock()
 	var refusal error
@@ -908,22 +1217,29 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		refusal = errors.New("the launcher's container is stopping; no generation starts")
 	} else if command.Generation <= m.lastStop {
 		refusal = fmt.Errorf("generation %d was stopped", command.Generation)
-	} else if command.GitHubCredential != nil {
-		refusal = m.credentialEnded(command.Generation, *command.GitHubCredential, mark)
+	} else if credential := command.GitHubCredential; credential != nil {
+		if !replacementCommitted {
+			refusal = m.credentialEnded(command.Generation, *credential, mark)
+		}
+		if refusal == nil && prepared != nil && !m.hasCredential(env, *credential) {
+			refusal = errors.New("the role's GitHub credential changed before the prepared start")
+		}
+	}
+	if refusal == nil && prepared != nil {
+		refusal = mark.harnessStartAllowed()
 	}
 	if refusal != nil {
 		m.mu.Unlock()
-		if process.status != nil {
-			_ = process.status.Close()
-			_ = process.write.Close()
-		}
 		return abandon(refusal)
 	}
 	if err := process.start(); err != nil {
 		m.mu.Unlock()
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
+	started = true
 	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper, done: make(chan struct{})}
+	active.harness = prepared
+	active.resume = harnessResumeOf(command)
 	if m.namespaced && m.cfg.MicroVM {
 		user, err := holdRoleNamespace(active.pid)
 		if err != nil {
@@ -940,11 +1256,30 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		active.user = user
 	}
 	m.child = active
-	result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
-	m.requests[command.ID] = request{body: body, result: result}
 	m.mu.Unlock()
 	go keeper.run()
 	go m.wait(process.cmd, active)
+	if preparedClaude || command.AwaitCredential || recovery != nil || prepared != nil && prepared.resume != (harnessResume{}) {
+		if err := m.awaitHarness(ctx, active, mark, command.AgentExecutable != "" || resume.claude != ""); err != nil {
+			select {
+			case <-active.done:
+				_ = m.state()
+			default:
+				err = errors.Join(err, m.endGeneration(active, m.cfg.StopGrace))
+				select {
+				case <-active.done:
+				default:
+					oldStopped = false
+				}
+			}
+			if oldStopped && recovery != nil && keeper != nil {
+				recovery.rejected = keeper.stoppedTranscript()
+			}
+			return refuse(err)
+		}
+	}
+	result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
+	m.remember(command.ID, body, result)
 	_ = m.state()
 	return result
 }
@@ -1004,9 +1339,14 @@ func (m *manager) credentialEnded(generation uint64, want shimwire.LauncherGitHu
 	return nil
 }
 
+func (m *manager) hasCredential(env []string, want shimwire.LauncherGitHubCredential) bool {
+	dir := filepath.Join(m.ghRoot(env), filepath.Dir(filepath.FromSlash(want.HostsFile)))
+	token, err := ghconfig.DirToken(dir)
+	return err == nil && shimwire.GitHubTokenDigest(token) == want.TokenDigest
+}
+
 func (m *manager) awaitGitHubCredential(ctx context.Context, env []string, generation uint64, want shimwire.LauncherGitHubCredential,
 	mark startMark) error {
-	dir := filepath.Join(m.ghRoot(env), filepath.Dir(filepath.FromSlash(want.HostsFile)))
 	ended := func() error {
 		if err := m.credentialEnded(generation, want, mark); err != nil {
 			return err
@@ -1028,8 +1368,7 @@ func (m *manager) awaitGitHubCredential(ctx context.Context, env []string, gener
 		if err := ended(); err != nil {
 			return err
 		}
-		token, err := ghconfig.DirToken(dir)
-		matched := err == nil && shimwire.GitHubTokenDigest(token) == want.TokenDigest
+		matched := m.hasCredential(env, want)
 		if matched {
 			if err := ended(); err != nil {
 				return err
@@ -1054,6 +1393,9 @@ func (m *manager) awaitGitHubCredential(ctx context.Context, env []string, gener
 func (m *manager) remember(id string, body []byte, result shimwire.Frame) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if start, ok := result.(shimwire.LauncherStartResult); ok {
+		m.lastStart = &start
+	}
 	m.requests[id] = request{body: body, result: result}
 }
 
@@ -1122,15 +1464,14 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		end = time.Now().Add(m.cfg.StopGrace)
 	}
 	active.keeper.finish(end.Add(-sessionDrain))
-	if active.proxy != nil {
-		_ = active.proxy.Close()
-	}
+	m.closeSessionProxy(active.generation, active.proxy)
+	active.harness.close()
 	m.mu.Lock()
 	if m.child == active {
 		m.child = nil
 		m.lastExit = &exit
 	}
-	_ = rolefile.RemoveTree(active.dir)
+	m.clearGenerationFiles(active.generation, active.dir)
 	close(active.done)
 	m.mu.Unlock()
 	_ = m.state()
@@ -1197,27 +1538,48 @@ func generationDir(private string, generation uint64) string {
 	return filepath.Join(private, shimwire.GenerationDir(generation))
 }
 
-func (m *manager) writeFiles(command shimwire.LauncherStart) (string, error) {
-	entries, err := os.ReadDir(m.private)
-	if err != nil {
-		return "", fmt.Errorf("read the private directory: %v", err)
-	}
-	for _, entry := range entries {
-		if err := rolefile.RemoveTree(filepath.Join(m.private, entry.Name())); err != nil {
-			return "", fmt.Errorf("clear %s from the private directory: %v", entry.Name(), err)
+func (m *manager) writeFiles(command shimwire.LauncherStart, stage bool) (string, error) {
+	if !stage {
+		entries, err := os.ReadDir(m.private)
+		if err != nil {
+			return "", fmt.Errorf("read the private directory: %v", err)
+		}
+		for _, entry := range entries {
+			if err := rolefile.RemoveTree(filepath.Join(m.private, entry.Name())); err != nil {
+				return "", fmt.Errorf("clear %s from the private directory: %v", entry.Name(), err)
+			}
 		}
 	}
 	dir := generationDir(m.private, command.Generation)
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	var err error
+	if stage {
+		root := ""
+		if m.namespaced {
+			root = filepath.Dir(m.private)
+		}
+		dir, err = os.MkdirTemp(root, ".g-")
+	} else {
+		err = os.Mkdir(dir, 0o700)
+	}
+	if err != nil {
 		return "", fmt.Errorf("make credential directory for generation %d: %v", command.Generation, err)
 	}
-	for name, content := range command.Files {
-		if err := writeCredential(filepath.Join(dir, name), content); err != nil {
-			_ = rolefile.RemoveTree(dir)
-			return "", fmt.Errorf("write credential %s for generation %d: %v", name, command.Generation, err)
+	if !stage {
+		if err := writeStartCredentials(dir, command); err != nil {
+			m.clearGenerationFiles(command.Generation, dir)
+			return "", err
 		}
 	}
 	return dir, nil
+}
+
+func writeStartCredentials(dir string, command shimwire.LauncherStart) error {
+	for name, content := range command.Files {
+		if err := writeCredential(filepath.Join(dir, name), content); err != nil {
+			return fmt.Errorf("write credential %s for generation %d: %v", name, command.Generation, err)
+		}
+	}
+	return nil
 }
 
 type roleLog struct {
@@ -1341,7 +1703,8 @@ func (m *manager) startSession(ctx context.Context, command shimwire.LauncherSta
 		config.Admit = peer.admit
 	}
 	local := ompsessions.Endpoint{SocketDir: dir, Database: database.Name, User: database.User}
-	agent := local
+	config.Staged = command.PreparedHarness != ""
+	agent := ompsessions.Endpoint{SocketDir: generationDir(m.private, generation), Database: database.Name, User: database.User}
 	if m.namespaced {
 		agent.SocketDir = generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), generation)
 	}
@@ -1360,11 +1723,18 @@ func (m *manager) proofTimeout() time.Duration { return m.cfg.StopGrace / 2 }
 
 const sessionDrain = time.Second
 
-func endSession(proxy *sessionproxy.Proxy, dir string) {
+func (m *manager) closeSessionProxy(generation uint64, proxy *sessionproxy.Proxy) {
 	if proxy != nil {
-		_ = proxy.Close()
+		if err := proxy.Close(); err != nil {
+			m.logf("launcher: cannot close session proxy for generation %d: %v", generation, err)
+		}
 	}
-	_ = rolefile.RemoveTree(dir)
+}
+
+func (m *manager) clearGenerationFiles(generation uint64, dir string) {
+	if err := rolefile.RemoveTree(dir); err != nil {
+		m.logf("launcher: cannot clear credentials for generation %d: %v", generation, err)
+	}
 }
 
 func resumable(ctx context.Context, env []string, file, clientURL string, lookup resumeLookup, log io.Writer) (recreated bool, conn *ompsessions.Conn, err error) {

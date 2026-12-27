@@ -44,6 +44,7 @@ const (
 	TypeLauncherState                = "launcher_state"
 	TypeLauncherStart                = "launcher_start"
 	TypeLauncherStartResult          = "launcher_start_result"
+	TypeLauncherCredentialReady      = "launcher_credential_ready"
 	TypeLauncherStop                 = "launcher_stop"
 	TypeLauncherStopResult           = "launcher_stop_result"
 	TypeLauncherRestored             = "launcher_restored"
@@ -117,18 +118,20 @@ type AgentSecretsTokenResult struct {
 }
 
 type LauncherHello struct {
-	Token              string `json:"token"`
-	Sandbox            string `json:"sandbox"`
-	Role               string `json:"role"`
-	PodUID             string `json:"podUid"`
-	LauncherID         string `json:"launcherId"`
-	LeakCheckTag       string `json:"leakCheckTag,omitempty"`
-	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
-	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
-	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
-	CredentialWait     bool   `json:"credentialWait,omitempty"`
-	ActsAfterGiveUp    bool   `json:"actsAfterGiveUp,omitempty"`
-	Pool               bool   `json:"pool,omitempty"`
+	Token              string           `json:"token"`
+	Sandbox            string           `json:"sandbox"`
+	Role               string           `json:"role"`
+	PodUID             string           `json:"podUid"`
+	LauncherID         string           `json:"launcherId"`
+	LeakCheckTag       string           `json:"leakCheckTag,omitempty"`
+	LeakCheckInstalled bool             `json:"leakCheckInstalled,omitempty"`
+	ResumesBySession   bool             `json:"resumesBySession,omitempty"`
+	ReadsWorkspace     bool             `json:"readsWorkspace,omitempty"`
+	CredentialWait     bool             `json:"credentialWait,omitempty"`
+	ActsAfterGiveUp    bool             `json:"actsAfterGiveUp,omitempty"`
+	PreparesHarnesses  bool             `json:"preparesHarnesses,omitempty"`
+	DefaultOMP         *HarnessIdentity `json:"defaultOmp,omitempty"`
+	Pool               bool             `json:"pool,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -323,8 +326,9 @@ type LauncherExit struct {
 const LauncherExitSetupFailed = -2
 
 type LauncherState struct {
-	Child    *LauncherChild `json:"child,omitempty"`
-	LastExit *LauncherExit  `json:"lastExit,omitempty"`
+	Child     *LauncherChild       `json:"child,omitempty"`
+	LastExit  *LauncherExit        `json:"lastExit,omitempty"`
+	LastStart *LauncherStartResult `json:"lastStart,omitempty"`
 }
 
 type LauncherStart struct {
@@ -337,6 +341,9 @@ type LauncherStart struct {
 	ResumeSession    string                    `json:"resumeSession,omitempty"`
 	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
+	PreparedHarness  string                    `json:"preparedHarness,omitempty"`
+	Replace          *LauncherStop             `json:"replace,omitempty"`
+	AwaitCredential  bool                      `json:"awaitCredential,omitempty"`
 }
 
 type LauncherGitHubCredential struct {
@@ -367,11 +374,27 @@ func (r SessionRefusal) Error() string {
 }
 
 type LauncherStartResult struct {
-	ID                string         `json:"id"`
-	OK                bool           `json:"ok"`
-	RunningGeneration uint64         `json:"runningGeneration,omitempty"`
-	Error             string         `json:"error,omitempty"`
-	Session           SessionRefusal `json:"session,omitempty"`
+	ID                  string                   `json:"id"`
+	OK                  bool                     `json:"ok"`
+	RunningGeneration   uint64                   `json:"runningGeneration,omitempty"`
+	Error               string                   `json:"error,omitempty"`
+	Session             SessionRefusal           `json:"session,omitempty"`
+	PreservedGeneration uint64                   `json:"preservedGeneration,omitempty"`
+	Recovery            *LauncherHarnessRecovery `json:"recovery,omitempty"`
+	StoppedGeneration   uint64                   `json:"stoppedGeneration,omitempty"`
+	Challenge           string                   `json:"challenge,omitempty"`
+}
+
+type LauncherCredentialReady struct {
+	ID        string `json:"id"`
+	Challenge string `json:"challenge"`
+	Ready     bool   `json:"ready"`
+}
+
+type LauncherHarnessRecovery struct {
+	ID                string          `json:"id"`
+	StoppedGeneration uint64          `json:"stoppedGeneration"`
+	Harness           HarnessIdentity `json:"harness"`
 }
 
 type LauncherStop struct {
@@ -575,6 +598,7 @@ func (LauncherHelloAck) FrameType() string             { return TypeLauncherHell
 func (LauncherState) FrameType() string                { return TypeLauncherState }
 func (LauncherStart) FrameType() string                { return TypeLauncherStart }
 func (LauncherStartResult) FrameType() string          { return TypeLauncherStartResult }
+func (LauncherCredentialReady) FrameType() string      { return TypeLauncherCredentialReady }
 func (LauncherStop) FrameType() string                 { return TypeLauncherStop }
 func (LauncherStopResult) FrameType() string           { return TypeLauncherStopResult }
 func (WorkspaceWork) FrameType() string                { return TypeWorkspaceWork }
@@ -706,6 +730,11 @@ func (f LauncherStart) MarshalJSON() ([]byte, error) {
 func (f LauncherStartResult) MarshalJSON() ([]byte, error) {
 	type plain LauncherStartResult
 	return marshalFrame(TypeLauncherStartResult, plain(f))
+}
+
+func (f LauncherCredentialReady) MarshalJSON() ([]byte, error) {
+	type plain LauncherCredentialReady
+	return marshalFrame(TypeLauncherCredentialReady, plain(f))
 }
 
 func (f LauncherStop) MarshalJSON() ([]byte, error) {
@@ -1023,6 +1052,9 @@ func (f LauncherHello) Validate() error {
 	case f.LeakCheckInstalled && f.LeakCheckTag == "":
 		return fmt.Errorf("%w: launcher_hello says a leak check is installed and names no leakCheckTag", ErrMalformedFrame)
 	}
+	if f.DefaultOMP != nil && (!f.PreparesHarnesses || f.DefaultOMP.Tool != "omp" || f.DefaultOMP.Validate() != nil) {
+		return fmt.Errorf("%w: launcher_hello carries an invalid default Oh My Pi selection", ErrMalformedFrame)
+	}
 	return nil
 }
 
@@ -1032,8 +1064,18 @@ func (f LauncherStart) Validate() error {
 		return fmt.Errorf("%w: launcher_start carries no id", ErrMalformedFrame)
 	case f.Generation == 0:
 		return fmt.Errorf("%w: launcher_start carries no generation", ErrMalformedFrame)
+	case f.AwaitCredential && f.Replace == nil:
+		return fmt.Errorf("%w: a credential handoff needs a previous generation", ErrMalformedFrame)
 	case len(f.Argv) == 0:
 		return fmt.Errorf("%w: launcher_start carries no argv", ErrMalformedFrame)
+	}
+	if f.Replace != nil {
+		if err := f.Replace.Validate(); err != nil {
+			return err
+		}
+		if f.PreparedHarness == "" || f.Replace.Generation >= f.Generation {
+			return fmt.Errorf("%w: launcher_start replacement needs a prepared harness and an earlier generation", ErrMalformedFrame)
+		}
 	}
 	for name := range f.Files {
 		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
@@ -1274,6 +1316,14 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherStart](trimmed)
 	case TypeLauncherStartResult:
 		return decodeInto[LauncherStartResult](trimmed)
+	case TypeLauncherCredentialReady:
+		return decodeInto[LauncherCredentialReady](trimmed)
+	case TypeLauncherPrepareHarness:
+		return decodeInto[LauncherPrepareHarness](trimmed)
+	case TypeLauncherPrepareHarnessResult:
+		return decodeInto[LauncherPrepareHarnessResult](trimmed)
+	case TypeLauncherDiscardHarness:
+		return decodeInto[LauncherDiscardHarness](trimmed)
 	case TypeLauncherStop:
 		return decodeInto[LauncherStop](trimmed)
 	case TypeLauncherStopResult:

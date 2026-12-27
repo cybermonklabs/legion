@@ -54,20 +54,23 @@ type launchers struct {
 }
 
 type launcherSession struct {
-	owner            *launchers
-	token            claim.Token
-	issue            string
-	keptSince        time.Time
-	id               string
-	podUID           string
-	resumesBySession bool
-	readsWorkspace   bool
-	credentialWait   bool
+	owner             *launchers
+	token             claim.Token
+	issue             string
+	keptSince         time.Time
+	id                string
+	podUID            string
+	resumesBySession  bool
+	readsWorkspace    bool
+	credentialWait    bool
+	preparesHarnesses bool
+	defaultOMP        *shimwire.HarnessIdentity
 
 	mu                 sync.Mutex
 	conn               net.Conn
 	write              *shimwire.Writer
 	state              shimwire.LauncherState
+	stateSequence      uint64
 	ready              chan struct{}
 	waiters            map[string]chan shimwire.Frame
 	closed             bool
@@ -85,7 +88,8 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
+		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait,
+		preparesHarnesses: hello.PreparesHarnesses, defaultOMP: hello.DefaultOMP}
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
@@ -119,6 +123,7 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 		case shimwire.LauncherState:
 			s.mu.Lock()
 			s.state = value
+			s.stateSequence++
 			select {
 			case <-s.ready:
 			default:
@@ -129,12 +134,8 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 				s.owner.reported(s.token)
 			}
 		case shimwire.LauncherStartResult:
-			s.mu.Lock()
-			if value.OK && (s.state.LastExit == nil || s.state.LastExit.Generation < value.RunningGeneration) &&
-				(s.state.Child == nil || s.state.Child.Generation < value.RunningGeneration) {
-				s.state.Child = &shimwire.LauncherChild{Generation: value.RunningGeneration}
-			}
-			s.mu.Unlock()
+			s.deliver(value.ID, value)
+		case shimwire.LauncherPrepareHarnessResult:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherStopResult:
 			s.deliver(value.ID, value)
@@ -382,12 +383,14 @@ func (d *launchers) request(ctx context.Context, token claim.Token, podUID strin
 	return d.requestSession(ctx, session, frame, id)
 }
 
+var errLauncherUnsent = errors.New("launcher connection closed before sending the command")
+
 func (d *launchers) requestSession(ctx context.Context, session *launcherSession, frame shimwire.Frame, id string) (shimwire.Frame, *launcherSession, error) {
 	waiter := make(chan shimwire.Frame, 1)
 	session.mu.Lock()
 	if session.closed || session.write == nil {
 		session.mu.Unlock()
-		return nil, nil, errors.New("launcher connection closed")
+		return nil, nil, errLauncherUnsent
 	}
 	session.waiters[id] = waiter
 	deadline := time.Now().Add(apiTimeout)
@@ -477,25 +480,221 @@ func (e startRefusal) Unwrap() error {
 	return nil
 }
 
+func (d *launchers) prepareHarness(ctx context.Context, session *launcherSession, generation uint64, harness shimwire.HarnessIdentity, env []string) (string, error) {
+	if !session.preparesHarnesses {
+		return "", fmt.Errorf("launcher %s did not advertise harness preparation for %s %s", session.token, harness.Tool, harness.Version)
+	}
+	preparation := shimwire.LauncherPrepareHarness{ID: rand.Text(), Generation: generation, Harness: harness, Env: env}
+	answer, _, err := d.requestSession(ctx, session, preparation, preparation.ID)
+	if err != nil {
+		return "", err
+	}
+	result, ok := answer.(shimwire.LauncherPrepareHarnessResult)
+	if !ok {
+		return "", fmt.Errorf("launcher %s harness preparation answered with %T", session.token, answer)
+	}
+	if !result.OK {
+		return "", errors.New(result.Error)
+	}
+	if result.Harness != harness {
+		return "", fmt.Errorf("launcher %s prepared %v, want %v", session.token, result.Harness, harness)
+	}
+	return preparation.ID, nil
+}
+
+func (d *launchers) discardHarness(ctx context.Context, launcher *launcherSession, generation uint64, id string) {
+	bounded, cancel := call(context.WithoutCancel(ctx))
+	defer cancel()
+	d.mu.Lock()
+	session := d.sessions[launcher.token]
+	d.mu.Unlock()
+	if sameHarnessLauncher(launcher, session) {
+		_, _, _ = d.requestSession(bounded, session, shimwire.LauncherDiscardHarness{ID: id, Generation: generation}, id)
+	}
+}
+
+// The caller's deadline says nothing about which client is alive. Force a
+// fresh handshake and read its state, never replaying a start as a query.
+func (d *launchers) reconcilePrepared(ctx context.Context, token claim.Token, original *launcherSession, command shimwire.LauncherStart) (shimwire.Frame, error) {
+	original.close()
+	observe, cancel := context.WithTimeout(context.WithoutCancel(ctx), apiTimeout)
+	defer cancel()
+	session, err := d.await(observe, token, original.podUID)
+	if err != nil || !sameHarnessLauncher(original, session) {
+		return nil, errors.Join(runtime.ErrHarnessUnconfirmed, err)
+	}
+	session.mu.Lock()
+	state := session.state
+	session.mu.Unlock()
+	if !d.current(session) {
+		return nil, runtime.ErrHarnessUnconfirmed
+	}
+	if result := state.LastStart; result != nil && result.ID == command.ID {
+		return *result, nil
+	}
+	if command.Replace != nil && state.Child != nil && state.Child.Generation == command.Replace.Generation {
+		return shimwire.LauncherStartResult{ID: command.ID, PreservedGeneration: state.Child.Generation, Error: "the serving client is still running"}, nil
+	}
+	return nil, runtime.ErrHarnessUnconfirmed
+}
+
+// A delivered result and one recovered from a reconnect must agree with
+// the same launcher's child. An error string is not a retirement receipt.
+func (d *launchers) preparedResult(owner *launcherSession, command shimwire.LauncherStart, result shimwire.LauncherStartResult, retired, published bool) bool {
+	d.mu.Lock()
+	session := d.sessions[owner.token]
+	d.mu.Unlock()
+	if !sameHarnessLauncher(owner, session) || owner.id == "" || !d.current(session) ||
+		result.ID != command.ID || result.Challenge != "" || result.StoppedGeneration != 0 {
+		return false
+	}
+	session.mu.Lock()
+	state := session.state
+	session.mu.Unlock()
+	live := func(generation uint64) bool {
+		return state.Child != nil && state.Child.Generation == generation &&
+			(state.LastExit == nil || state.LastExit.Generation < generation)
+	}
+	if result.OK {
+		return (!command.AwaitCredential || published) && result.Error == "" && result.Session == "" &&
+			result.Recovery == nil && result.PreservedGeneration == 0 &&
+			result.RunningGeneration == command.Generation && live(command.Generation)
+	}
+	if result.RunningGeneration != 0 || result.Error == "" {
+		return false
+	}
+	if command.Replace == nil {
+		return result.PreservedGeneration == 0 && result.Recovery == nil
+	}
+	old := command.Replace.Generation
+	if result.PreservedGeneration != 0 {
+		return !retired && result.Recovery == nil && result.PreservedGeneration == old && live(old)
+	}
+	receipt := result.Recovery
+	if retired && owner.token.IsController() && receipt == nil && command.ResumeFile == "" && command.ResumeSession == "" {
+		return result.Session == "" && state.Child == nil && state.LastStart != nil && samePreparedResult(result, *state.LastStart) &&
+			state.LastExit != nil && (state.LastExit.Generation == old || state.LastExit.Generation == command.Generation)
+	}
+	return state.Child == nil && receipt != nil && receipt.StoppedGeneration == old &&
+		receipt.ID != "" && receipt.ID != command.PreparedHarness && receipt.Harness.Validate() == nil
+}
+
 func (d *launchers) start(ctx context.Context, token claim.Token, session *launcherSession, command shimwire.LauncherStart) error {
 	if d.beforeStart != nil {
 		d.beforeStart(ctx, token)
 	}
+	publish := runtime.HarnessCredentialFrom(ctx)
+	if publish != nil {
+		if command.PreparedHarness == "" || command.Replace == nil {
+			return runtime.ErrHarnessUnconfirmed
+		}
+		command.AwaitCredential = true
+	}
+	var before uint64
+	if command.PreparedHarness != "" {
+		session.mu.Lock()
+		before = session.stateSequence
+		session.mu.Unlock()
+	}
 	answer, _, err := d.requestSession(ctx, session, command, command.ID)
+	published := false
+	var retired bool
+	if publish != nil && err == nil {
+		if receipt, ok := answer.(shimwire.LauncherStartResult); ok && receipt.Challenge != "" {
+			if receipt.OK || receipt.Error != "" || receipt.Session != "" || receipt.ID != command.ID || receipt.StoppedGeneration != command.Replace.Generation ||
+				receipt.PreservedGeneration != 0 || receipt.Recovery != nil || receipt.RunningGeneration != 0 {
+				session.close()
+				return runtime.ErrHarnessUnconfirmed
+			}
+			retired = true
+			denied := publish(ctx)
+			published = denied == nil
+			reply := shimwire.LauncherCredentialReady{ID: command.ID, Challenge: receipt.Challenge, Ready: published}
+			answer, _, err = d.requestSession(ctx, session, reply, command.ID)
+			if denied != nil && err != nil {
+				err = errors.Join(denied, err)
+			}
+		}
+	}
+	// A launcher may finish a start before its child waiter sends the
+	// independent state frame. Reconnect once for the saved result and
+	// process state; never send another start to discover what happened.
+	if result, ok := answer.(shimwire.LauncherStartResult); ok && err == nil && command.PreparedHarness != "" && (retired || result.OK || result.Recovery != nil) {
+		session.mu.Lock()
+		fresh := session.stateSequence != before
+		if retired {
+			// The old exit and the new child's startup are both intermediate
+			// states. Only a snapshot with the final receipt covers this start.
+			saved := session.state.LastStart
+			fresh = saved != nil && samePreparedResult(result, *saved)
+		}
+		session.mu.Unlock()
+		if !fresh {
+			observed, readErr := d.reconcilePrepared(ctx, token, session, command)
+			if readErr != nil {
+				return readErr
+			}
+			saved, ok := observed.(shimwire.LauncherStartResult)
+			if !ok || !samePreparedResult(result, saved) {
+				return runtime.ErrHarnessUnconfirmed
+			}
+		}
+	}
+	if err != nil && command.PreparedHarness != "" {
+		answer, err = d.reconcilePrepared(ctx, token, session, command)
+	}
 	if err != nil {
 		return err
 	}
 	result, ok := answer.(shimwire.LauncherStartResult)
 	if !ok {
+		if command.PreparedHarness != "" {
+			return runtime.ErrHarnessUnconfirmed
+		}
 		return fmt.Errorf("launcher %s start: got %T", token, answer)
 	}
+	if command.PreparedHarness != "" && !d.preparedResult(session, command, result, retired, published) {
+		return runtime.ErrHarnessUnconfirmed
+	}
 	if !result.OK {
-		return startRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session}
+		if command.PreparedHarness != "" && command.Replace != nil && result.PreservedGeneration == command.Replace.Generation {
+			return &runtime.HarnessStartPreserved{
+				Previous: runtime.Locator{Claim: token, Sandbox: &runtime.SandboxLocator{PodUID: session.podUID, Generation: result.PreservedGeneration}},
+				Cause:    startRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session},
+			}
+		}
+		refused := startRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session}
+		if retired && result.Recovery == nil {
+			return errors.Join(runtime.ErrFreshHarnessRefused, refused)
+		}
+		if receipt := result.Recovery; receipt != nil && command.PreparedHarness != "" && command.Replace != nil &&
+			result.PreservedGeneration == 0 && receipt.StoppedGeneration == command.Replace.Generation &&
+			receipt.ID != "" && receipt.Harness.Validate() == nil && session.id != "" {
+			return &runtime.HarnessStartRecovery{Cause: refused, Claim: token, PodUID: session.podUID,
+				LauncherID: session.id, FailedGeneration: command.Generation, Receipt: *receipt}
+		}
+		return refused
 	}
 	if result.RunningGeneration != command.Generation {
 		return fmt.Errorf("launcher %s start generation %d: answered OK naming generation %d", token, command.Generation, result.RunningGeneration)
 	}
+	if command.PreparedHarness == "" {
+		// Older launchers can acknowledge before reporting their child.
+		session.mu.Lock()
+		if (session.state.LastExit == nil || session.state.LastExit.Generation < command.Generation) &&
+			(session.state.Child == nil || session.state.Child.Generation < command.Generation) {
+			session.state.Child = &shimwire.LauncherChild{Generation: command.Generation}
+		}
+		session.mu.Unlock()
+	}
 	return nil
+}
+
+func samePreparedResult(first, second shimwire.LauncherStartResult) bool {
+	if first.Recovery != nil && second.Recovery != nil && *first.Recovery == *second.Recovery {
+		first.Recovery, second.Recovery = nil, nil
+	}
+	return first == second
 }
 
 const leakCheckHopBound = 2 * time.Minute
@@ -774,8 +973,17 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		files[claudeMCPFile] = l.claude.mcp
 	}
 	agent := l.agentArgv(r.agent)
-	agentArgv := startArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
-		agent, installLockWait(r.bootTimeout, r.registrationIntervals))
+	lockWait := installLockWait(r.bootTimeout, r.registrationIntervals)
+	var agentArgv []string
+	key := "OMP"
+	if l.runsClaude() {
+		key = "CLAUDE"
+	}
+	if l.selectedHarness(key) || l.prepareDefaultOMP {
+		agentArgv = selectedHarnessArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup, agent, lockWait)
+	} else {
+		agentArgv = startArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup, agent, lockWait)
+	}
 	command := shimwire.LauncherStart{
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation,
 		Argv: append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,

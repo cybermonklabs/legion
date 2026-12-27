@@ -65,7 +65,15 @@ var ErrProjectReleased = errors.New("the project release holds every pod of the 
 
 var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
 
+var ErrSiblingInUse = errors.New("the live pod still has a running generation")
+
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
+
+var ErrHarnessUnconfirmed = errors.New("the serving launcher did not confirm the outcome of the client replacement")
+
+// ErrFreshHarnessRefused means the launcher confirmed both the retirement
+// and an unsuccessful fresh start, with no child or held session remaining.
+var ErrFreshHarnessRefused = errors.New("the launcher confirmed the fresh client failed to start")
 
 type AwaitingPodRound struct {
 	Pod    Locator
@@ -75,6 +83,56 @@ type AwaitingPodRound struct {
 func (e *AwaitingPodRound) Error() string { return ErrAwaitingPodRound.Error() + ": " + e.Reason }
 
 func (e *AwaitingPodRound) Is(target error) bool { return target == ErrAwaitingPodRound }
+
+// HarnessPreflighter selects and prepares a replacement while the earlier generation is registered.
+// A non-nil cleanup releases a preparation the start did not consume.
+type HarnessPreflighter interface {
+	PrepareHarnessStart(ctx context.Context, previous Locator, generation uint64, backend func(context.Context) (Backend, error)) (apply func(context.Context) context.Context, cleanup func(), err error)
+}
+
+type HarnessStartPreserved struct {
+	Previous Locator
+	Cause    error
+}
+
+func (e *HarnessStartPreserved) Error() string { return e.Cause.Error() }
+func (e *HarnessStartPreserved) Unwrap() error { return e.Cause }
+
+type HarnessStartRecovery struct {
+	Cause            error
+	Claim            claim.Token
+	PodUID           string
+	LauncherID       string
+	FailedGeneration uint64
+	Receipt          shimwire.LauncherHarnessRecovery
+}
+
+func (e *HarnessStartRecovery) Error() string { return e.Cause.Error() }
+func (e *HarnessStartRecovery) Unwrap() error { return e.Cause }
+
+type harnessCredentialKey struct{}
+
+// WithHarnessCredential keeps the serving token valid until its launcher
+// confirms the old process has stopped. The new shim must not dial before then.
+func WithHarnessCredential(ctx context.Context, publish func(context.Context) error) context.Context {
+	return context.WithValue(ctx, harnessCredentialKey{}, publish)
+}
+
+func HarnessCredentialFrom(ctx context.Context) func(context.Context) error {
+	publish, _ := ctx.Value(harnessCredentialKey{}).(func(context.Context) error)
+	return publish
+}
+
+type harnessRecoveryKey struct{}
+
+func WithHarnessRecovery(ctx context.Context, recovery *HarnessStartRecovery) context.Context {
+	return context.WithValue(ctx, harnessRecoveryKey{}, recovery)
+}
+
+func HarnessRecoveryFrom(ctx context.Context) *HarnessStartRecovery {
+	recovery, _ := ctx.Value(harnessRecoveryKey{}).(*HarnessStartRecovery)
+	return recovery
+}
 
 var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a session up by its id")
 
