@@ -160,6 +160,7 @@ _CODEX_ARTIFACT_TESTS = [
 
 _CODEX_SHARED_TESTS = [
     "tests/codex-shared-faults.test.ts",
+    "tests/codex-shared-held-read.test.ts",
     "tests/codex-shared-server.test.ts",
     "tests/codex-shared.test.ts",
 ]
