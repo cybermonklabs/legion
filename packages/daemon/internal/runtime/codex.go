@@ -271,8 +271,11 @@ model_instructions_file = %s
 approval_policy = "never"
 default_permissions = "legion_shell"
 check_for_update_on_startup = false
+compact_prompt = %s
+suppress_unstable_features_warning = true
 [features]
 code_mode = true
+goals = false
 use_legacy_landlock = false
 [features.multi_agent_v2]
 enabled = true
@@ -308,7 +311,7 @@ env_vars = [
   "PUBLIC_LEAK_CHECK", "LEGION_LEAK_CHECK_TAG", "LEGION_LEAK_CHECK_MANIFEST_SHA256", "LEGION_LEAK_CHECKER_MANIFEST_SHA256",
   "LEGION_LEAK_CHECKER_BYTECODE_SHA256", "LEGION_PRIVATE_NAME_RULES_FILE",
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO",
-`, codexTOMLString(model.id), effort, codexTOMLString(prompt), roots.String(), codexTOMLString(base),
+`, codexTOMLString(model.id), effort, codexTOMLString(prompt), codexTOMLString(CompactInstructions), roots.String(), codexTOMLString(base),
 		codexTOMLString(tokenFile), codexTOMLString(i.Bun), strings.Join(roleArgs, ", "))
 	return []string{"/bin/sh", "-c", codexStartup, "legion-codex", config, codexMarketplace, tokenFile, legion, "codex-bridge", "--", i.Binary, "app-server"}
 }
