@@ -1938,3 +1938,176 @@ func TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint(t *testing.
 		t.Fatalf("N activates at %d, want its re-copied registration at %d", state.Cut, registration)
 	}
 }
+
+// A kept recovery point cannot skip a source whose copy its mailbox identity never stored.
+// A timeout and ErrRecoverInPlace retain the same queued debt, so a withheld publish tests
+// the restore-time refusal without allowing its copy into the old image.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
+func TestARestoreWithAQueuedCopyKeepsNoRecoveryPointPastItsStoredSources(t *testing.T) {
+	for _, row := range []struct {
+		name         string
+		held, window bool
+	}{
+		{name: "a queued copy at the first restore"},
+		{name: "a queued copy before a held source", held: true},
+		{name: "a queued copy before the commit after an earlier rebuild", window: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			testKeptPointStoredSources(t, row.held, row.window)
+		})
+	}
+}
+
+func testKeptPointStoredSources(t *testing.T, held, window bool) {
+	t.Helper()
+	r := startRestoreRig(t)
+	fake := fixturePointClock(t)
+	o := confirmingOwnerOf(t, r.world, func(cfg scan.Config) scan.Config {
+		cfg.Clock = fake
+		return cfg
+	}, reconnecting()...)
+	ctx := testnats.Context(t)
+	o.decideThrough(t, o.c.Register(restoreTopic))
+	mailbox := mailboxOf(t, o.c.SID, o.c.Ctx)
+	notifications := r.streamID(t, bus.Stream)
+	mailboxes := r.streamID(t, native.MailboxStream)
+	first := r.publish(t, restoreTopic, bus.Stream)
+	o.decide(t, first)
+	if err := o.owner.CommitStep(ctx); err != nil {
+		t.Fatalf("setup: commit the stored source at %d: %v", first, err)
+	}
+	covered := r.copyIn(t, mailbox, notifications, first).Sequence
+	awaitFixturePoint(t, r, fake, first, covered)
+	oldImage := r.snapshot(t, native.MailboxStream)
+	images := map[string]testnats.StreamSnapshot{mailboxes: oldImage}
+	if window {
+		m0 := mailboxes
+		link := r.restore(t, native.MailboxStream, oldImage, "queued-window-mailboxes", "queued-window-restore")
+		r.holdRenewedWriter(t, o.conn, o.proxy, 1, holderA, o.owner.Term())
+		if began, err := o.owner.RecoverAfterHold(ctx); err != nil || !began {
+			t.Fatalf("setup: recover before the uncommitted window: began %t, %v", began, err)
+		}
+		finishEndRebuild(t, o.owner)
+		if checkpoint, ok := r.checkpoint(t, 1); !ok || checkpoint.MailboxStreamID != m0 {
+			t.Fatalf("setup: checkpoint after the earlier rebuild %+v (present %t); want the identity %s before its closing commit", checkpoint, ok, m0)
+		}
+		first, mailboxes = o.owner.Settled(), link.To
+		oldImage = r.snapshot(t, native.MailboxStream)
+		images[mailboxes] = oldImage
+	}
+	queued := r.publish(t, restoreTopic, bus.Stream)
+	blocked := o.proxy.Withhold(mailbox, native.HeaderSourceSeq+": "+native.FormatSequence(queued))
+	turnCtx, cancel := context.WithCancel(ctx)
+	finished := make(chan error, 1)
+	joined := false
+	t.Cleanup(func() {
+		cancel()
+		blocked.Drop()
+		if !joined {
+			testwait.Receive(t, "the turn with the withheld copy to finish", finished)
+		}
+	})
+	if err := o.owner.Offer(r.storedSource(t, queued)); err != nil {
+		t.Fatalf("setup: offer the source whose copy will be refused: %v", err)
+	}
+	decided := queued
+	var refused *testnats.ReplacedAnswers
+	if held {
+		subject, err := native.BrokerWakeSubject(o.c.SID)
+		if err != nil {
+			t.Fatalf("setup: build the held source's lane: %v", err)
+		}
+		decided = r.laneBlockWake(t, subject, 8633)
+		refused = o.proxy.RefuseRequests(notificationsGet, fmt.Sprintf(`{"seq":%d}`, decided))
+		t.Cleanup(refused.Release)
+		if err := o.owner.Offer(r.storedSource(t, decided)); err != nil {
+			t.Fatalf("setup: offer the source whose header read stays held: %v", err)
+		}
+	}
+	go func() { finished <- o.owner.Turn(turnCtx) }()
+	testwait.Until(t, "the queued source's copy to reach the proxy", func() (bool, bool) {
+		select {
+		case <-blocked.Held():
+			return true, true
+		default:
+		}
+		select {
+		case err := <-finished:
+			joined = true
+			t.Fatalf("setup: the turn ended before its copy reached the proxy: %v", err)
+		default:
+		}
+		return false, false
+	})
+	acceptedRestore := r.restore(t, native.MailboxStream, oldImage, "queued-accepted-mailboxes", "queued-accepted-restore")
+	turnErr := testwait.Receive(t, "the turn whose copy cannot store during the restore", finished)
+	joined = true
+	blocked.Drop()
+	cancel()
+	if turnErr != nil || o.owner.Err() != nil || o.owner.Settled() != first ||
+		o.owner.DecidedThrough() != decided || o.owner.State().Applied.Seq != queued {
+		t.Fatalf("setup: refused copy left turn error %v, owner error %v, settled %d, decided %d and applied %d; want settled %d, decided %d and queued source %d applied", turnErr, o.owner.Err(), o.owner.Settled(), o.owner.DecidedThrough(), o.owner.State().Applied.Seq, first, decided, queued)
+	}
+	if refused != nil {
+		if refused.Requests() == 0 {
+			t.Fatal("setup: the later source's raw header read was not refused")
+		}
+		refused.Release()
+	}
+	if got := r.mailboxLog(t, mailbox); slices.Contains(got, copyAt(notifications, queued)) {
+		t.Fatalf("setup: the old mailbox image contains the withheld source's copy: %q", got)
+	}
+	r.holdRenewedWriter(t, o.conn, o.proxy, 1, holderA, o.owner.Term())
+	if began, err := o.owner.RecoverAfterHold(ctx); err != nil || !began {
+		t.Fatalf("setup: recover with the refused source still queued: began %t, %v; want a rebuild", began, err)
+	}
+	for o.owner.Settled() < queued {
+		done, err := o.owner.RebuildStep(ctx)
+		if err != nil && !errors.Is(err, store.ErrUndecided) {
+			t.Fatalf("setup: rebuild the refused copy: %v", err)
+		}
+		if done {
+			t.Fatalf("setup: the rebuild ended at %d before the refused source at %d", o.owner.Settled(), queued)
+		}
+	}
+	r.copyIn(t, mailbox, notifications, queued)
+	if err := o.owner.CommitStep(ctx); err != nil {
+		t.Fatalf("setup: commit kept progress after rebuilding the queued copy: %v", err)
+	}
+	kept, ok := r.checkpoint(t, 1)
+	if !ok || kept.CoveredCopySeq == nil || kept.OpenRebuild == nil ||
+		kept.OpenRebuild.StreamID != notifications || *kept.CoveredCopySeq > acceptedRestore.RestoredThrough {
+		t.Fatalf("setup: kept checkpoint %+v (present %t); want an open rebuild under %s with coverage retained by the old image through %d", kept, ok, notifications, acceptedRestore.RestoredThrough)
+	}
+	at := fake.Now().Truncate(time.Minute).Add(time.Minute + time.Second)
+	fake.Set(at)
+	key := pointKeyOf(1, kept.MailboxStreamID, notifications, *kept.CoveredCopySeq, at)
+	point := testwait.Until(t, "the kept recovery point at "+key, func() (storedPoint, bool) {
+		point, ok := r.points(t, 1)[key]
+		return point, ok
+	})
+	if point.Start > first {
+		t.Errorf("kept point %s under %s starts at %d, past the last source %d settled at acceptance; queued source %d had no stored copy", key, kept.MailboxStreamID, point.Start, first, queued)
+	}
+	finishEndRebuild(t, o.owner)
+	if err := o.owner.CommitStep(ctx); err != nil {
+		t.Fatalf("setup: commit after the accepted rebuild ended: %v", err)
+	}
+	if closed, ok := r.checkpoint(t, 1); !ok || closed.OpenRebuild != nil || closed.MailboxStreamID != acceptedRestore.To || closed.SourceSeq < queued {
+		t.Fatalf("setup: checkpoint after the accepted rebuild %+v (present %t); want the rebuild closed under %s, at or past source %d", closed, ok, acceptedRestore.To, queued)
+	}
+	pointImage, ok := images[kept.MailboxStreamID]
+	if !ok {
+		t.Fatalf("kept checkpoint names mailbox identity %s, which matches no saved image before the accepted restore", kept.MailboxStreamID)
+	}
+	r.restore(t, native.MailboxStream, pointImage, "queued-point-mailboxes", "queued-point-restore")
+	r.holdRenewedWriter(t, o.conn, o.proxy, 1, holderA, o.owner.Term())
+	if began, err := o.owner.RecoverAfterHold(ctx); err != nil || !began {
+		t.Fatalf("setup: recover after restoring the kept point's image: began %t, %v; want a rebuild", began, err)
+	}
+	if after := o.owner.Settled(); after != point.Start {
+		t.Fatalf("setup: the rebuild after restoring the kept point's image starts after %d; want the kept point's start %d", after, point.Start)
+	}
+	finishEndRebuild(t, o.owner)
+	r.copyIn(t, mailbox, notifications, queued)
+}

@@ -1,8 +1,10 @@
 kind: Changed
 body: |-
-  `open_rebuild.progress` of a fan-out checkpoint now names the last settled source that the
-  checkpoint's stored state covers, after which a new owner resumes the rebuild, not the last
-  source the rebuild has settled.
+  `open_rebuild.progress` now covers only sources whose state the checkpoint stores and whose
+  copies and markers its mailbox identity stored. During a rebuild in place, progress stops at
+  the source settled when the restore was accepted, mapped through the notifications recovery
+  chain. A new owner resumes after that progress, not the checkpoint's decided-source position
+  or the rebuild's later settled position.
 time: 2026-12-27T03:15:00Z
 custom:
   Issue: INFRA-8633

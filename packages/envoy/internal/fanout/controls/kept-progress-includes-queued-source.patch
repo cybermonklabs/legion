@@ -1,0 +1,20 @@
+Control kept-progress-includes-queued-source maps k.through instead of k.storedThrough when
+capping an in-place rebuild's progress, allowing recorded progress to pass sources whose copies
+were still queued at acceptance.
+It must fail every row of TestARestoreWithAQueuedCopyKeepsNoRecoveryPointPastItsStoredSources,
+at the direct kept-point check (store/restore_live_test.go:2090) and the end-to-end copy check
+(store/restore_live_test.go:2112). Both failures are reported at the helper callsite
+store/restore_live_test.go:1956:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 600s -run '^TestARestoreWithAQueuedCopyKeepsNoRecoveryPointPastItsStoredSources$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1449,7 +1449,7 @@
+ 		decided.Progress = nil
+ 		progress, recorded := p.settled, true
+ 		if k := p.kept; k != nil {
+-			covered, linked := p.rec.Chain.Map(k.source, k.storedThrough)
++			covered, linked := p.rec.Chain.Map(k.source, k.through)
+ 			progress, recorded = min(progress, covered), linked
+ 		}
+ 		if recorded && progress > decided.After {

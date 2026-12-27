@@ -13,7 +13,7 @@ minute, and at the identity of the checkpoint after the second rebuild:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -926,7 +926,7 @@
+@@ -923,7 +923,7 @@
  	case len(p.queue) > 0:
  		reached = max(reached, p.queue[len(p.queue)-1].src.Seq)
  	}
@@ -22,12 +22,12 @@ minute, and at the identity of the checkpoint after the second rebuild:
  	rec, err := p.cw.RecoverInPlace(ctx, protocol.Position{StreamID: p.identity, Seq: reached})
  	if err != nil {
  		return err
-@@ -942,7 +942,7 @@
+@@ -939,7 +939,7 @@
  	waiting = append(waiting, p.incoming...)
  	p.pendingInPlace = &inPlace{
  		rec:     rec,
--		kept:    &keptCheckpoint{through: reached, state: state, source: p.identity, mailboxes: p.coveredIdentity, covered: covered},
-+		kept:    &keptCheckpoint{through: reached, state: state, source: p.identity, mailboxes: p.checkpoint.MailboxStreamID, covered: covered},
+-		kept:    &keptCheckpoint{through: reached, storedThrough: storedThrough, state: state, source: p.identity, mailboxes: p.coveredIdentity, covered: covered},
++		kept:    &keptCheckpoint{through: reached, storedThrough: storedThrough, state: state, source: p.identity, mailboxes: p.checkpoint.MailboxStreamID, covered: covered},
  		waiting: waiting,
  		offered: len(p.incoming),
  	}

@@ -3,12 +3,12 @@ It must fail every row of TestATakeoverKeepsARegistrationTheRebuildInPlaceDecide
   go -C packages/envoy test -race -tags natslive -count=1 -timeout 600s -run '^TestATakeoverKeepsARegistrationTheRebuildInPlaceDecidedAboveItsKeptCheckpoint$' ./internal/fanout/store/
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1318,10 +1318,6 @@
+@@ -1448,10 +1448,6 @@
  		decided := *p.rec.OpenRebuild()
  		decided.Progress = nil
  		progress, recorded := p.settled, true
 -		if k := p.kept; k != nil {
--			covered, linked := p.rec.Chain.Map(k.source, k.through)
+-			covered, linked := p.rec.Chain.Map(k.source, k.storedThrough)
 -			progress, recorded = min(progress, covered), linked
 -		}
  		if recorded && progress > decided.After {

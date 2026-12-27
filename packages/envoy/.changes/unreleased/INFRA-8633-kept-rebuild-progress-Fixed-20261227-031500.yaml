@@ -1,9 +1,11 @@
 kind: Fixed
 body: |-
-  A fan-out owner that rebuilds in place now records, as its open rebuild's progress, no source
-  past the state its checkpoint stores. Before, it recorded the last source the rebuild had
-  settled, so an owner that took the partition over during the rebuild resumed after sources
-  whose registrations the stored state lacked, and those contexts got no later copy.
+  A fan-out owner rebuilding in place now records progress only through sources whose state its
+  checkpoint stores and whose copies its kept mailbox identity stored. It caps progress at the
+  source settled when the restore was accepted, mapped through the notifications recovery chain.
+  Before, progress could pass queued sources whose copies only the restored identity stored.
+  A later restore from an old image of the kept identity could select that progress and omit
+  those copies, or a takeover could skip registrations the stored state lacked.
 time: 2026-12-27T03:15:00Z
 custom:
   Issue: INFRA-8633

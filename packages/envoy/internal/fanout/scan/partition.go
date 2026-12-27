@@ -148,7 +148,8 @@ type Partition struct {
 	// source, under the identities before the restore. The checkpoint moves to that source, as the
 	// delivery-promise model's commitStep during a rebuild sets it to the process's own position, and
 	// an owner that recovers the partition before the rebuild ends still owes the restore's rebuild,
-	// which covers that source.
+	// which covers that source. Progress is bounded separately by the source settled when the
+	// restore was accepted, so a later restore cannot skip copies that were still queued then.
 	kept *keptCheckpoint
 	// pendingInPlace is a recovery in place whose restore the copy writer has accepted and whose
 	// rebuild has not started, nil outside one (resumeInPlace): until it starts, the owner decides
@@ -205,8 +206,11 @@ type delivery struct {
 // keptCheckpoint is a checkpoint and the state as of it, through, under the source identity source
 // and the mailbox identity mailboxes, the identity the owner's copies were written under: the
 // checkpoint committed last can name an older one, under which none of the copies since are stored.
+// Its decided-source position through can exceed storedThrough, the bound on recorded progress.
 type keptCheckpoint struct {
-	through           uint64
+	through uint64
+	// Recorded progress must not skip a source whose copies this mailbox identity never stored.
+	storedThrough     uint64
 	state             snapshot
 	source, mailboxes string
 	covered           *uint64
@@ -214,10 +218,12 @@ type keptCheckpoint struct {
 
 // inPlace is a recovery in place as its copy writer accepted it (store.Recovery), with what the
 // owner had then: the checkpoint its commits name until the rebuild ends (keptCheckpoint), which
-// holds the source it had reached and its coverage then; the sources it had taken and not decided,
-// the held one first; and offered, how many of them the router had handed it, so a source handed
-// later waits behind them. reset is whether the owner has started its core again from the
-// recovery, after which a later call takes up only the rebuild's start.
+// holds the source it had reached and its coverage then; waiting, the sources it had taken and not
+// decided, the held one first; and offered, how many of them the router had handed it, so a source
+// handed later waits behind them. reset is whether the owner has started its core again from the
+// recovery, after which a later call takes up only the rebuild's start. The accepted recovery and
+// kept checkpoint survive retries, so a failed repair read cannot replace the stored-source bound
+// with a later rebuild position.
 type inPlace struct {
 	rec     *store.Recovery
 	kept    *keptCheckpoint
@@ -920,6 +926,7 @@ func (p *Partition) readBucketAfterHold(ctx context.Context) error {
 // rebuild's start (inPlace), which resumeInPlace takes from there.
 func (p *Partition) recoverInPlace(ctx context.Context) error {
 	reached := p.settled
+	storedThrough := p.settled
 	switch {
 	case p.held != nil:
 		reached = p.held.src.Seq - 1
@@ -942,7 +949,7 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 	waiting = append(waiting, p.incoming...)
 	p.pendingInPlace = &inPlace{
 		rec:     rec,
-		kept:    &keptCheckpoint{through: reached, state: state, source: p.identity, mailboxes: p.coveredIdentity, covered: covered},
+		kept:    &keptCheckpoint{through: reached, storedThrough: storedThrough, state: state, source: p.identity, mailboxes: p.coveredIdentity, covered: covered},
 		waiting: waiting,
 		offered: len(p.incoming),
 	}
@@ -1413,12 +1420,13 @@ func (p *Partition) CommitStep(ctx context.Context) error {
 // (store.CopyWriter.StoreOpenRebuild), from which a recovery takes again the restored mailbox
 // stream's copies of that source as stored. Until the rebuild ends each commit carries the rebuild
 // the recovery decided (store.Recovery.OpenRebuild) with its progress, which a recovery resumes
-// after: the last source the rebuild has settled that the state the commit stores covers, so during
-// a rebuild in place no later than the kept source mapped to the rebuild's stream
-// (listenerwire.RecoveryChain.Map), and none where the chain does not link the two. The first
-// commit after the rebuild carries none. Each commit names the lowest source a held session
-// holds back (lowestHeld), and none once no hold stands; a change of that pair alone is committed
-// too, so the batch that ends a hold on a quiet stream rewrites it.
+// after: the last source the rebuild has settled that the state the commit stores covers. During
+// a rebuild in place, progress is capped at the acceptance-time settled source mapped into the
+// rebuild's stream (listenerwire.RecoveryChain.Map), so it cannot skip sources whose copies the
+// kept mailbox identity never stored. Progress is omitted where the identities do not link.
+// The first commit after the rebuild carries none. Each commit names the lowest source a held
+// session holds back (lowestHeld), and none once no hold stands; a change of that pair alone is
+// committed too, so the batch that ends a hold on a quiet stream rewrites it.
 // Each commit covers the newest write of the partition in ENVOY_MAILBOXES under the identity it
 // names (store.CopyWriter.NewestWrite), from the activation's on, which starts at the newer of the
 // recovered checkpoint's coverage under that identity and the term's mailbox-fence version, and,
@@ -1452,7 +1460,7 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 		decided.Progress = nil
 		progress, recorded := p.settled, true
 		if k := p.kept; k != nil {
-			covered, linked := p.rec.Chain.Map(k.source, k.through)
+			covered, linked := p.rec.Chain.Map(k.source, k.storedThrough)
 			progress, recorded = min(progress, covered), linked
 		}
 		if recorded && progress > decided.After {
