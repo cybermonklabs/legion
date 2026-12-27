@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -331,14 +330,7 @@ func TestAFastBatchRefusesItsActualMessageIDBeforePinning(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	items := internalBatchItems()
-	items[4].EventID, items[4].DedupeKey = strings.Repeat("i", 900), ""
-	body, err := json.Marshal(items[4])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if id := StoredMsgID(items[4]); len(body) >= 2048 || len(body)+len(id) <= 2048 {
-		t.Fatalf("setup: a body of %d bytes and an id of %d, want the body alone under the cap of 2048 and both past it", len(body), len(id))
-	}
+	sizeEnvelopeJSON(t, &items[4], 2030)
 	if refused, whole := client.WindowUntil(nil).BatchRefusals(items); whole != nil || !errors.Is(refused[4], ErrTooLarge) {
 		t.Fatalf("actual-id preflight = %v (the window's %v), want too large", refused, whole)
 	}
