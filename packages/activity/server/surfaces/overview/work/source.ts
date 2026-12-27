@@ -75,7 +75,7 @@ export type Snapshot = z.output<typeof snapshotSchema>;
 export type EstimateComment = z.output<typeof commentSchema>;
 export type Life = z.output<typeof lifeSchema>;
 
-export const workSnapshotsSql = `SELECT ${eventFields}, toString(project) AS project, toString(type) AS type,
+const snapshotColumns = `${eventFields}, toString(project) AS project, toString(type) AS type,
   nullIf(JSONExtractString(payload, 'title'), '') AS title,
   nullIf(JSONExtractString(payload, 'status'), '') AS status,
   nullIf(JSONExtractString(payload, 'assignee'), '') AS owner,
@@ -85,24 +85,75 @@ export const workSnapshotsSql = `SELECT ${eventFields}, toString(project) AS pro
   arrayDistinct(arrayFilter(x -> x != '', arrayPushBack(JSONExtract(payload, 'ancestors', 'Array(String)'),
     JSONExtractString(payload, 'parent')))) AS ancestors,
   arrayDistinct(JSONExtract(payload, 'blocked_by', 'Array(String)')) AS blockers,
-  JSONExtract(payload, 'labels', 'Array(String)') AS labels
-FROM events.dispatch_events_public
-WHERE ${snapshotTypes} AND ${bounds}
-ORDER BY key, at, event_id, observedAt`;
-
-export const workCommentsSql = `WITH comments AS (
-  SELECT ${eventFields}, type, JSONExtractString(payload, 'id') AS id,
+  JSONExtract(payload, 'labels', 'Array(String)') AS labels`;
+const commentTypes = "type IN ('comment.created', 'comment.edited', 'comment.deleted')";
+const commentColumns = `JSONExtractString(payload, 'id') AS id,
     if(JSONExtractString(payload, 'author', 'kind') IN ('user','session')
       AND JSONExtractBool(payload, 'author', 'proven')
       AND actor_id = JSONExtractString(payload, 'author', 'id'), nullIf(actor_id, ''), NULL) AS author,
     if(type = 'comment.deleted' OR JSONExtractBool(payload, 'body_truncated')
       OR artifact_id != '' OR JSONExtractString(payload, 'reply_to') != ''
-      OR JSONExtractString(payload, 'ask_id') != '', NULL, nullIf(trimBoth(JSONExtractString(payload, 'body')), '')) AS body
+      OR JSONExtractString(payload, 'ask_id') != '', NULL, nullIf(trimBoth(JSONExtractString(payload, 'body')), '')) AS body`;
+const estimate = "author IS NOT NULL AND match(body, '^(ETA|Owner estimate): ')";
+/**
+ * A record the store wrote from `lower`, or one issued after `previousTo`, the window end of the
+ * read the step kept: what a read at this cut holds and that read did not.
+ */
+const changed = `(written_at >= fromUnixTimestamp64Milli({lower:Int64}, 'UTC')
+    OR issued_at > fromUnixTimestamp64Milli({previousTo:Int64}, 'UTC'))`;
+
+/** Every Dispatch issue snapshot by the cut. */
+export const workSnapshotsSql = `SELECT ${snapshotColumns}
+FROM events.dispatch_events_public
+WHERE ${snapshotTypes} AND ${bounds}
+ORDER BY key, at, event_id, observedAt`;
+
+/**
+ * The snapshots of `workSnapshotsSql` that a read kept at an earlier cut does not hold. A row is one
+ * record, so these rows and the kept ones are the rows of `workSnapshotsSql`.
+ */
+export const workSnapshotChangesSql = `SELECT ${snapshotColumns}
+FROM events.dispatch_events_public
+WHERE ${snapshotTypes} AND ${bounds} AND ${changed}
+ORDER BY key, at, event_id, observedAt`;
+
+/** Every version by the cut of each comment that has an owner estimate in one of its versions. */
+export const workCommentsSql = `WITH comments AS (
+  SELECT ${eventFields}, type, ${commentColumns}
   FROM events.dispatch_events_public
-  WHERE type IN ('comment.created', 'comment.edited', 'comment.deleted') AND ${bounds}
+  WHERE ${commentTypes} AND ${bounds}
 )
 SELECT key, event, at, observedAt, id, author, body FROM comments
-WHERE (key, id) IN (SELECT key, id FROM comments WHERE author IS NOT NULL AND match(body, '^(ETA|Owner estimate): '))
+WHERE (key, id) IN (SELECT key, id FROM comments WHERE ${estimate})
+ORDER BY key, id, at, toUInt64(event), observedAt`;
+
+/**
+ * The versions of `workCommentsSql` that a read kept at an earlier cut does not hold, given the
+ * comments that read kept (`keptKeys` and `keptIds`, pairwise): each changed version of a kept
+ * comment, and every version of a comment whose first owner estimate is a changed version. A kept
+ * comment keeps its estimate, since its versions stay, so these rows and the kept ones are the rows
+ * of `workCommentsSql`.
+ */
+export const workCommentChangesSql = `SELECT * FROM (
+  WITH fresh AS (
+    SELECT project, ${eventFields}, ${commentColumns}
+    FROM events.dispatch_events_public
+    WHERE ${commentTypes} AND ${bounds} AND ${changed}
+  ), kept AS (
+    SELECT arrayJoin(arrayZip({keptKeys:Array(String)}, {keptIds:Array(String)})) AS pair
+  ), promoted AS (
+    SELECT DISTINCT project, key, id FROM fresh
+    WHERE ${estimate} AND (key, id) NOT IN (SELECT pair FROM kept)
+  )
+  SELECT key, event, at, observedAt, id, author, body FROM fresh
+  WHERE (key, id) IN (SELECT pair FROM kept)
+  UNION DISTINCT
+  SELECT ${eventFields}, ${commentColumns}
+  FROM events.dispatch_events_public
+  WHERE ${commentTypes} AND ${bounds}
+    AND (project, issue_key) IN (SELECT project, key FROM promoted)
+    AND (issue_key, JSONExtractString(payload, 'id')) IN (SELECT key, id FROM promoted)
+)
 ORDER BY key, id, at, toUInt64(event), observedAt`;
 
 /**

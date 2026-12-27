@@ -11,7 +11,13 @@ import { stampTargets } from "../timeline/target-work";
 import { checkinHistorySql, checkinWindowSql, windowKinds } from "./checkin/storage";
 import { deploysSurface } from "./deploys";
 import { migrations, refresh, routes } from "./index";
-import { workCommentsSql, workLivesSql, workSnapshotsSql } from "./work/source";
+import {
+  workCommentChangesSql,
+  workCommentsSql,
+  workLivesSql,
+  workSnapshotChangesSql,
+  workSnapshotsSql,
+} from "./work/source";
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -188,12 +194,18 @@ function overviewStore(failing: () => boolean): StoreReader {
   return async function* (sql, params, decode) {
     if (failing()) throw new Error("The fixture store refused the read.");
     const number = (name: string) => Number(params[name]);
-    if (sql === workSnapshotsSql) {
+    if (sql === workSnapshotsSql || sql === workSnapshotChangesSql) {
+      const changes = sql === workSnapshotChangesSql;
       for (const row of snapshots)
-        if (row.at <= number("to") && row.observedAt <= number("observedAt")) yield decode(row);
+        if (
+          row.at <= number("to") &&
+          row.observedAt <= number("observedAt") &&
+          (!changes || row.observedAt >= number("lower") || row.at > number("previousTo"))
+        )
+          yield decode(row);
       return;
     }
-    if (sql === workCommentsSql || sql === workLivesSql) return;
+    if (sql === workCommentsSql || sql === workCommentChangesSql || sql === workLivesSql) return;
     if (sql !== checkinHistorySql && sql !== checkinWindowSql)
       throw new Error("The fixture store does not know this query.");
     const windowed = sql === checkinWindowSql;

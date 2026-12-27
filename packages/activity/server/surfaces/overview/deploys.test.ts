@@ -1,11 +1,11 @@
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { migrate } from "../../model";
-import type { StoreReader } from "../../sources/store";
+import type { Params, StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import { type Git, mirrorPath, systemGit } from "../change-effect/mirror";
 import {
@@ -20,7 +20,9 @@ import {
 } from "./deploys";
 import { githubRepository, nextPage } from "./deploys-github";
 
-// Each row builds a small repository and runs a few git processes over it.
+// Each row builds a small repository and runs a few git processes over it, which take longer than
+// bun's default five seconds on a busy machine.
+setDefaultTimeout(30_000);
 const temp = temporaryDirectories("activity-overview-deploys", {
   root: memoryRoot({ need: 8 * 1024 * 1024 }),
 });
@@ -79,15 +81,29 @@ async function build(root: string, repository: string, folders: readonly string[
 }
 
 type Deploy = { repo: string; program: string; commit: string; deployedAt: number };
-type Merge = { repo: string; number: number; commit: string; receivedAt: number };
+/** A merge commit as the delivery that closed its pull request gave it, written at `written`. */
+type Merge = { repo: string; number: number; commit: string; receivedAt: number; written?: number };
+type Read = { sql: string; params: Params };
 
-function storeOf(deploys: readonly Deploy[], merges: readonly Merge[]): StoreReader {
-  return async function* read<T>(sql: string, _params: unknown, decode: (raw: unknown) => T) {
+/** The store: the deploy view's rows, and the merge deliveries written from each read's `lower`. */
+function storeOf(
+  deploys: readonly Deploy[],
+  merges: readonly Merge[],
+  reads: Read[] = []
+): StoreReader {
+  return async function* read<T>(sql: string, params: Params, decode: (raw: unknown) => T) {
+    reads.push({ sql, params });
+    const lower = Number(params.lower ?? 0);
+    const repositories = (params.repositories ?? []) as readonly string[];
     const rows =
       sql === currentDeploysSql
         ? deploys.map((row) => ({ ...row, deployedAt: String(row.deployedAt) }))
         : sql === mergeCommitsSql
-          ? merges.map((row) => ({ ...row, receivedAt: String(row.receivedAt) }))
+          ? merges
+              .filter(
+                (row) => repositories.includes(row.repo) && (row.written ?? row.receivedAt) >= lower
+              )
+              .map(({ written: _, ...row }) => ({ ...row, receivedAt: String(row.receivedAt) }))
           : [];
     for (const row of rows) yield decode(row);
   };
@@ -131,10 +147,16 @@ async function refresh(
     pathReads?: number;
     /** Merges the Pull requests surface credits to no issue, so no check-in shows them. */
     uncredited?: readonly number[];
+    /** The refresh's cut, by default `cut`. */
+    at?: ReadCut;
+    /** The observation of the step's kept preparation, if it has one. */
+    last?: number;
+    /** Each store read the refresh makes. */
+    reads?: Read[];
   }
 ) {
   const step = deploysStep({
-    store: storeOf(options.deploys, options.merges),
+    store: storeOf(options.deploys, options.merges, options.reads),
     git: systemGit(process.env),
     root: options.mirrors,
     repository: options.repository,
@@ -148,9 +170,19 @@ async function refresh(
   for (const row of options.merges)
     if (!options.uncredited?.includes(row.number))
       credit.run(row.repo, row.number, `KEY-${row.number}`, "DEMO", "merged", 0);
-  const write = await step.prepare(cut, signal, {
+  const last =
+    options.last === undefined
+      ? null
+      : {
+          generation: "kept",
+          observedAt: options.last,
+          completeFrom: null,
+          failedAt: null,
+          reason: null,
+        };
+  const write = await step.prepare(options.at ?? cut, signal, {
     db,
-    last: null,
+    last,
     budgetEndsAt: Date.now() + 60_000,
   });
   db.transaction(() => {
@@ -690,5 +722,207 @@ test("a merge set that is not complete with nothing placed is unknown, and a com
   expect(complete?.unknownReason).toBeNull();
   // One placed merge is a figure either way, incomplete set or not.
   expect(readProduction(db, [{ repository: widgets, number: 1 }], false)?.unknownReason).toBeNull();
+  db.close();
+});
+
+const minute = 60_000;
+/** A refresh fifteen minutes after `cut`. */
+const laterObserved = at("23:45:00");
+const later: ReadCut = { ...cut, to: at("23:40:00"), observedAt: laterObserved };
+/** The observation of the first refresh, which the later ones keep. */
+const kept = cut.observedAt ?? cut.to;
+const lowers = (reads: readonly Read[], sql: string) =>
+  reads.filter((read) => read.sql === sql).map(({ params }) => params.lower);
+
+test("a refresh after a kept one reads the running builds whole and only the merges written since it, and keeps the rest", async () => {
+  const root = await temp();
+  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const repository = reader(["alpha", "nested/beta"], {
+    [commits.alphaOnly ?? ""]: ["alpha/main.go"],
+    [commits.betaOnly ?? ""]: ["nested/beta/main.go"],
+    [commits.both ?? ""]: ["alpha/second.go", "nested/beta/second.go"],
+  });
+  const deploys: Deploy[] = [
+    {
+      repo: widgets,
+      program: "alpha",
+      commit: commits.alphaOnly ?? "",
+      deployedAt: at("09:00:00"),
+    },
+    {
+      repo: widgets,
+      program: "nested-beta",
+      commit: commits.both ?? "",
+      deployedAt: at("10:00:00"),
+    },
+  ];
+  const merges = [
+    merge(widgets, 1, commits.alphaOnly ?? ""),
+    merge(widgets, 2, commits.betaOnly ?? ""),
+  ];
+  const db = model();
+  await refresh(db, { mirrors, deploys, merges, repository });
+  // After the kept read alpha runs a newer build, and the store writes one more merge.
+  deploys[0] = {
+    repo: widgets,
+    program: "alpha",
+    commit: commits.newest ?? "",
+    deployedAt: at("23:35:00"),
+  };
+  merges.push({ ...merge(widgets, 3, commits.both ?? ""), receivedAt: at("23:37:00") });
+  const reads: Read[] = [];
+  await refresh(db, {
+    mirrors,
+    deploys,
+    merges,
+    repository,
+    at: later,
+    last: cut.observedAt,
+    reads,
+  });
+  const since = kept - 2 * minute;
+  expect(reads.filter(({ sql }) => sql === currentDeploysSql).map(({ params }) => params)).toEqual([
+    { observedAt: laterObserved },
+  ]);
+  expect(lowers(reads, mergeCommitsSql)).toEqual([since]);
+  const full = model();
+  await refresh(full, { mirrors, deploys, merges, repository, at: later });
+  const keys = [1, 2, 3].map((number) => ({ repository: widgets, number }));
+  expect(readProduction(db, keys)).toEqual(readProduction(full, keys));
+  // Alpha runs the new build, which holds merge 3; beta still runs its kept build, which holds it too.
+  expect(readProduction(db, keys)?.rows.get(`${widgets}#3`)).toEqual({
+    deployed: 2,
+    affected: 2,
+    reason: null,
+  });
+  // Merge 2 was read only by the first refresh, and is placed from the kept merges.
+  expect(readProduction(db, keys)?.rows.get(`${widgets}#2`)).toEqual({
+    deployed: 1,
+    affected: 1,
+    reason: null,
+  });
+  // A third refresh, with nothing written since the second, places every merge as before.
+  const placed = (model: Database) => {
+    const production = readProduction(model, keys);
+    return production && { ...production, readThrough: null };
+  };
+  const latest: ReadCut = { ...later, to: at("23:55:00"), observedAt: at("23:59:00") };
+  await refresh(db, { mirrors, deploys, merges, repository, at: latest, last: later.observedAt });
+  expect(placed(db)).toEqual(placed(full));
+  db.close();
+  full.close();
+});
+
+test("a merge first credited after the kept read is placed from the kept merges, with no read of its own", async () => {
+  const root = await temp();
+  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const repository = reader(["alpha", "nested/beta"], {
+    [commits.alphaOnly ?? ""]: ["alpha/main.go"],
+    [commits.betaOnly ?? ""]: ["nested/beta/main.go"],
+  });
+  const deploys = [
+    { repo: widgets, program: "alpha", commit: commits.both ?? "", deployedAt: at("09:00:00") },
+    {
+      repo: widgets,
+      program: "nested-beta",
+      commit: commits.both ?? "",
+      deployedAt: at("09:00:00"),
+    },
+  ];
+  const merges = [
+    merge(widgets, 1, commits.alphaOnly ?? ""),
+    merge(widgets, 9, commits.betaOnly ?? ""),
+  ];
+  const db = model();
+  await refresh(db, { mirrors, deploys, merges, repository, uncredited: [9] });
+  const reads: Read[] = [];
+  await refresh(db, {
+    mirrors,
+    deploys,
+    merges,
+    repository,
+    at: later,
+    last: cut.observedAt,
+    reads,
+  });
+  expect(lowers(reads, mergeCommitsSql)).toEqual([kept - 2 * minute]);
+  expect(
+    readProduction(db, [{ repository: widgets, number: 9 }])?.rows.get(`${widgets}#9`)
+  ).toEqual({ deployed: 1, affected: 1, reason: null });
+  db.close();
+});
+
+test("a repository the kept merges do not cover has its merges read whole, and a kept preparation with no kept read reads every repository whole", async () => {
+  const root = await temp();
+  const byFolder = await build(root, widgets, ["alpha", "nested/beta"]);
+  const whole = await build(root, oneApp, ["alpha"]);
+  const repository = reader(["alpha", "nested/beta"], {
+    [byFolder.commits.alphaOnly ?? ""]: ["alpha/main.go"],
+  });
+  const widgetsBuilds = [
+    {
+      repo: widgets,
+      program: "alpha",
+      commit: byFolder.commits.both ?? "",
+      deployedAt: at("09:00:00"),
+    },
+    {
+      repo: widgets,
+      program: "nested-beta",
+      commit: byFolder.commits.both ?? "",
+      deployedAt: at("09:00:00"),
+    },
+  ];
+  const merges = [
+    merge(widgets, 1, byFolder.commits.alphaOnly ?? ""),
+    merge(oneApp, 11, whole.commits.start ?? ""),
+  ];
+  const db = model();
+  // A kept preparation of the surface with no read of the step's own: every repository is read whole.
+  const first: Read[] = [];
+  await refresh(db, {
+    mirrors: byFolder.mirrors,
+    deploys: widgetsBuilds,
+    merges,
+    repository,
+    last: kept - 15 * minute,
+    reads: first,
+  });
+  expect(
+    first
+      .filter(({ sql }) => sql === mergeCommitsSql)
+      .map(({ params }) => [params.repositories, params.lower])
+  ).toEqual([[[widgets], 0]]);
+  // oneApp gets its first deploy after the kept read; its merge 11 was received long before.
+  const deploys = [
+    ...widgetsBuilds,
+    { repo: oneApp, program: "blue", commit: whole.commits.both ?? "", deployedAt: at("23:35:00") },
+  ];
+  const reads: Read[] = [];
+  await refresh(db, {
+    mirrors: byFolder.mirrors,
+    deploys,
+    merges,
+    repository,
+    at: later,
+    last: cut.observedAt,
+    reads,
+  });
+  const lowerOf = (all: readonly Read[]) =>
+    all
+      .filter(({ sql }) => sql === mergeCommitsSql)
+      .map(({ params }) => [params.repositories, params.lower])
+      .sort();
+  expect(lowerOf(reads)).toEqual([
+    [[oneApp], 0],
+    [[widgets], kept - 2 * minute],
+  ]);
+  expect(
+    readProduction(db, [{ repository: oneApp, number: 11 }])?.rows.get(`${oneApp}#11`)
+  ).toEqual({
+    deployed: 1,
+    affected: 1,
+    reason: null,
+  });
   db.close();
 });

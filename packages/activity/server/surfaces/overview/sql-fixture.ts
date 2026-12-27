@@ -7,7 +7,14 @@ import { registerSurfaces } from "../../surface-registry";
 import { checkinHistorySql, checkinWindowSql, windowSliceMs } from "./checkin/storage";
 import { migrations, refresh } from "./index";
 import { openPrerequisites } from "./work/read";
-import { decodeLife, workCommentsSql, workLivesSql, workSnapshotsSql } from "./work/source";
+import {
+  decodeLife,
+  workCommentChangesSql,
+  workCommentsSql,
+  workLivesSql,
+  workSnapshotChangesSql,
+  workSnapshotsSql,
+} from "./work/source";
 
 type ReadSql = (sql: string, params: BoundParameters) => string | Promise<string>;
 type Value = string | number | bigint | null | Date | readonly Value[];
@@ -18,6 +25,12 @@ const cut = {
   from: at("21:00:24.364", "2026-12-22"),
   to: at("21:00:24.364"),
   observedAt: at("21:05:00.000"),
+};
+/** The cut of the refresh after `cut`, which reads only what changed since it. */
+const nextCut = {
+  from: at("21:15:24.364", "2026-12-22"),
+  to: at("21:15:24.364"),
+  observedAt: at("21:20:00.000"),
 };
 const uuid = (n: number) =>
   `${n.toString(16).padStart(8, "0")}-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
@@ -45,6 +58,7 @@ const comments = {
   afterCut: uuid(0x14),
   late: uuid(0x15),
   unproven: uuid(0x16),
+  becomesEstimate: uuid(0x17),
 };
 
 const sources: Sources = {
@@ -310,6 +324,45 @@ const dispatch = {
     actor: user,
     payload: snapshot(unreceived, { title: "Example issue received after the observation" }),
   },
+  // Issued after the first cut's window end and written before its read, so only the next
+  // refresh's window end takes it.
+  retitledAfterCut: {
+    id: 1021,
+    type: "issue.updated",
+    key: blocker,
+    issued: at("21:01:00.000"),
+    actor: session,
+    payload: snapshot(blocker, {
+      title: "Example prerequisite, retitled",
+      status: "in_progress",
+      changed: ["title"],
+    }),
+  },
+  noteCreated: {
+    id: 1022,
+    type: "comment.created",
+    key: waiting,
+    issued: at("18:00:00.000"),
+    actor: session,
+    payload: comment(comments.becomesEstimate, "Example note that becomes an estimate."),
+  },
+  // Written after the first cut's read: the next refresh reads these alone.
+  estimateRevised: {
+    id: 1023,
+    type: "comment.edited",
+    key: waiting,
+    issued: at("21:07:00.000"),
+    actor: session,
+    payload: comment(comments.estimate, "ETA: 2026-12-31"),
+  },
+  noteEstimated: {
+    id: 1024,
+    type: "comment.edited",
+    key: waiting,
+    issued: at("21:08:00.000"),
+    actor: session,
+    payload: comment(comments.becomesEstimate, "ETA: 2027-01-04"),
+  },
 } satisfies Record<string, DispatchEvent>;
 const written = ({ issued, written }: DispatchEvent) => written ?? issued + 500;
 
@@ -470,14 +523,16 @@ const sourceNames = new Map<string, string>([
   [checkinHistorySql, "checkin-history"],
   [checkinWindowSql, "checkin-window"],
   [workSnapshotsSql, "work-snapshots"],
+  [workSnapshotChangesSql, "work-snapshot-changes"],
   [workCommentsSql, "work-comments"],
+  [workCommentChangesSql, "work-comment-changes"],
   [workLivesSql, "work-lives"],
 ]);
 
 const parameterShapes: Record<string, RegExp> = {
   Int64: /^-?\d+$/,
   UInt32: /^\d+$/,
-  "Array(String)": /^\[(?:'[a-z0-9_.-]+'(?:,'[a-z0-9_.-]+')*)?\]$/,
+  "Array(String)": /^\[(?:'[A-Za-z0-9_.-]+'(?:,'[A-Za-z0-9_.-]+')*)?\]$/,
 };
 
 /**
@@ -543,16 +598,27 @@ export interface OverviewFixture {
   reads: { name: string; params: Record<string, string>; rows: unknown[] }[];
 }
 
+/** The refresh at `nextCut` after the one at `cut`, and a refresh at `nextCut` with nothing kept. */
+export interface NextFixture {
+  next: OverviewFixture;
+  full: OverviewFixture;
+}
+
 /**
- * Serve `read` as the store, publish one refresh of the Overview's check-in and work records
- * through the real reader and writer, and give the results to `use`.
+ * Serve `read` as the store and publish, through the real reader and writer, one refresh of the
+ * Overview's check-in and work records at `cut`, then one at `nextCut` on the same read model, and
+ * one at `nextCut` on an empty read model. `first` gets the first refresh's model and reads, and
+ * `next` the two refreshes at `nextCut`.
  */
-export async function runOverviewSqlFixture<T>(
+export async function runOverviewSqlFixture(
   read: ReadSql,
-  use: (fixture: OverviewFixture) => T | Promise<T>
+  checks: {
+    first?: (fixture: OverviewFixture) => void;
+    next?: (fixture: NextFixture) => void;
+  }
 ) {
   let error: unknown;
-  const reads: OverviewFixture["reads"] = [];
+  let reads: OverviewFixture["reads"] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -587,15 +653,25 @@ export async function runOverviewSqlFixture<T>(
   });
   const store = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: server.url.href });
   const registry = registerSurfaces([{ routes: () => [], migrations, refresh }], store);
-  const model = registry.openWriter(":memory:");
-  try {
-    await model.refresh(sources, cut, AbortSignal.timeout(120_000));
+  const kept = registry.openWriter(":memory:");
+  const empty = registry.openWriter(":memory:");
+  const publish = async (model: typeof kept, at: typeof cut) => {
+    reads = [];
+    await model.refresh(sources, at, AbortSignal.timeout(120_000));
     if (error !== undefined) throw error;
-    return await use({ db: model.db, reads });
+    return { db: model.db, reads };
+  };
+  try {
+    const first = await publish(kept, cut);
+    checks.first?.(first);
+    const next = await publish(kept, nextCut);
+    const full = await publish(empty, nextCut);
+    checks.next?.({ next, full });
   } catch (cause) {
     throw error ?? cause;
   } finally {
-    model.close();
+    kept.close();
+    empty.close();
     await server.stop(true);
   }
 }
@@ -642,6 +718,8 @@ export function checkCheckin({ db, reads }: OverviewFixture) {
       dispatch.answeredRecently,
       dispatch.answeredClosed,
       dispatch.changedAfterCut,
+      dispatch.retitledAfterCut,
+      dispatch.noteCreated,
     ].map(({ id }) => id)
   );
   const read = (event: DispatchEvent, columns: string) =>
@@ -846,6 +924,94 @@ export function checkWork({ db, reads }: OverviewFixture) {
   );
 }
 
+const workTables = {
+  overview_work_key: "issue_key",
+  overview_work_snapshot: "issue_key, at, event_id, observed_at",
+  overview_work_edge: "issue_key, at, event_id, observed_at, blocker",
+  overview_work_comment: "issue_key, id, at, event_id, observed_at",
+};
+const workReads = ({ reads }: OverviewFixture) =>
+  reads
+    .map(({ name }) => name)
+    .filter((name) => name.startsWith("work-"))
+    .sort();
+
+/**
+ * The work records of the refresh after a kept one: it reads only the snapshots and comment
+ * versions the store wrote since that read, or issued after its window end, and every version of a
+ * comment whose first estimate is one of them; its rows equal those of a refresh at the same cut
+ * that kept nothing.
+ */
+export function checkNextWork({ next, full }: NextFixture) {
+  assert.deepEqual(workReads(next), [
+    "work-comment-changes",
+    "work-lives",
+    "work-snapshot-changes",
+  ]);
+  assert.deepEqual(workReads(full), ["work-comments", "work-lives", "work-snapshots"]);
+  const changes = {
+    to: String(nextCut.to),
+    observedAt: String(nextCut.observedAt),
+    lower: String(cut.observedAt - 2 * 60_000),
+    previousTo: String(cut.to),
+  };
+  const params = (name: string) => next.reads.find((read) => read.name === name)?.params;
+  assert.deepEqual(params("work-snapshot-changes"), changes);
+  assert.deepEqual(params("work-comment-changes"), {
+    ...changes,
+    keptKeys: `['${waiting}']`,
+    keptIds: `['${comments.estimate}']`,
+  });
+  for (const [table, order] of Object.entries(workTables))
+    assert.deepEqual(
+      next.db.query(`SELECT * FROM ${table} ORDER BY ${order}`).all(),
+      full.db.query(`SELECT * FROM ${table} ORDER BY ${order}`).all(),
+      `${table} after the refresh that read changes differs from a refresh that kept nothing`
+    );
+  const snapshots = (key: string) =>
+    next.db
+      .query("SELECT event_id, source FROM overview_work_snapshot WHERE issue_key = ? ORDER BY at")
+      .values(key);
+  assert.deepEqual(
+    snapshots(blocker),
+    [dispatch.blockerOpened, dispatch.blockerDoneLate, dispatch.retitledAfterCut].map(({ id }) => [
+      id,
+      "dispatch",
+    ])
+  );
+  assert.deepEqual(snapshots(unreceived), [[dispatch.unreceivedOpened.id, "dispatch"]]);
+  const versions = (id: string) =>
+    next.db
+      .query("SELECT event_id FROM overview_work_comment WHERE id = ? ORDER BY at")
+      .values(id)
+      .flat();
+  assert.deepEqual(
+    versions(comments.estimate),
+    [dispatch.estimate, dispatch.estimateEdited, dispatch.estimateRevised].map(({ id }) => id)
+  );
+  assert.deepEqual(
+    versions(comments.becomesEstimate),
+    [dispatch.noteCreated, dispatch.noteEstimated].map(({ id }) => id)
+  );
+}
+
+/**
+ * The check-in of the refresh after a kept one reads the receipts since that read, less two
+ * minutes, with one read of the window: never the reset path that reads all recorded time.
+ */
+export function checkNextCheckin({ next }: NextFixture) {
+  const lower = String(cut.observedAt - 2 * 60_000);
+  const reads = (name: string) => next.reads.filter((read) => read.name === name);
+  assert.deepEqual(
+    reads("checkin-history").map(({ params }) => params.lower),
+    [lower]
+  );
+  assert.deepEqual(
+    reads("checkin-window").map(({ params }) => [params.lower, params.sliceFrom]),
+    [[lower, String(nextCut.from)]]
+  );
+}
+
 if (import.meta.main) {
   const tq = Bun.which("tq");
   assert(
@@ -853,14 +1019,22 @@ if (import.meta.main) {
     "Install tq and sign in to the transcript store, then run `bun server/surfaces/overview/sql-fixture.ts` from packages/activity to re-record recorded-sql.json."
   );
   const recording = recordSql((sql, params) => readClickHouse(tq, syntheticQuery(sql, params)));
-  await runOverviewSqlFixture(recording.read, (fixture) => {
-    checkCheckin(fixture);
-    checkWork(fixture);
+  await runOverviewSqlFixture(recording.read, {
+    first(fixture) {
+      checkCheckin(fixture);
+      checkWork(fixture);
+    },
+    next(fixture) {
+      checkNextWork(fixture);
+      checkNextCheckin(fixture);
+    },
   });
   const rows = recording.recordings();
   const file = new URL("./recorded-sql.json", import.meta.url);
   await Bun.write(file, `${JSON.stringify(rows, null, 2)}\n`);
-  const formatted = Bun.spawnSync(["bunx", "biome", "format", "--write", file.pathname], {
+  // The repository's pinned formatter: `bunx biome` outside an installed tree runs an unrelated package.
+  const formatter = ["bunx", "@biomejs/biome@2.5.15", "format", "--write", file.pathname];
+  const formatted = Bun.spawnSync(formatter, {
     stdout: "pipe",
     stderr: "pipe",
   });

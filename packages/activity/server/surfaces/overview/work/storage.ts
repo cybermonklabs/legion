@@ -5,8 +5,10 @@ import {
   decodeLife,
   decodeSnapshot,
   type Life,
+  workCommentChangesSql,
   workCommentsSql,
   workLivesSql,
+  workSnapshotChangesSql,
   workSnapshotsSql,
 } from "./source";
 
@@ -51,6 +53,15 @@ export const workMigrations: readonly Migration[] = [
     ALTER TABLE overview_work_snapshot ADD COLUMN priority INTEGER;
     ALTER TABLE overview_work_snapshot ADD COLUMN resolved_priority INTEGER;
     ALTER TABLE overview_work_snapshot ADD COLUMN claimed INTEGER CHECK (claimed IN (0, 1));
+  `,
+  },
+  // The cut of the read the work tables hold, so the next refresh reads only what changed since.
+  {
+    id: "overview.work.004",
+    sql: `
+    CREATE TABLE overview_work_publication (
+      observed INTEGER NOT NULL, cut_to INTEGER NOT NULL
+    ) STRICT;
   `,
   },
 ];
@@ -98,6 +109,13 @@ function lifeSnapshots(life: Life) {
 }
 
 /**
+ * A change read starts this long before the observation of the read the step kept, so a record the
+ * store wrote just before that read but showed only after it is still read. The check-in reads its
+ * receipts with the same margin.
+ */
+export const changeOverlapMs = 120_000;
+
+/**
  * Saves each Dispatch issue snapshot and its prerequisite links, and each owner estimate comment.
  * Dispatch has no estimate field, so an estimate is only an explicit dated statement such as
  * `ETA: 2026-12-28`, never a due date or a reading of prose.
@@ -109,27 +127,76 @@ function lifeSnapshots(life: Life) {
  * a life has no receipt time. A life carries no priority and no claim, so a life snapshot leaves
  * all three null, and an issue known only from its life has no known priority.
  * Each Dispatch snapshot has the source `dispatch`.
+ *
+ * After a read the work tables hold (`overview_work_publication`, written with the step's kept
+ * preparation, `context.last`), a refresh reads only the snapshots and comment versions that read
+ * does not hold (`workSnapshotChangesSql`, `workCommentChangesSql`) and adds them to the kept rows.
+ * It reads everything again when it has no such read, or when its window end is before that read's.
+ * A life has no write time in the store, so each refresh reads every life and replaces the life
+ * rows.
  */
 export function workRefresh(store: StoreReader): readonly RefreshStep[] {
   return [
     {
       surface: "overview",
-      async prepare(cut, signal) {
+      async prepare(cut, signal, { db, last }) {
         const observedAt = cut.observedAt ?? cut.to;
         const params = { to: cut.to, observedAt };
+        const kept = db
+          .query<{ observed: number; cut_to: number }, []>(
+            "SELECT observed, cut_to FROM overview_work_publication"
+          )
+          .get();
+        const changes =
+          last?.observedAt != null && kept?.observed === last.observedAt && kept.cut_to <= cut.to
+            ? { ...params, lower: last.observedAt - changeOverlapMs, previousTo: kept.cut_to }
+            : null;
+        const estimates =
+          changes === null
+            ? []
+            : db
+                .query<{ key: string; id: string }, []>(
+                  "SELECT DISTINCT issue_key AS key, id FROM overview_work_comment ORDER BY key, id"
+                )
+                .all();
         const [snapshots, comments, lives] = await Promise.all([
-          Array.fromAsync(store(workSnapshotsSql, params, decodeSnapshot, signal)),
-          Array.fromAsync(store(workCommentsSql, params, decodeEstimateComment, signal)),
+          Array.fromAsync(
+            changes === null
+              ? store(workSnapshotsSql, params, decodeSnapshot, signal)
+              : store(workSnapshotChangesSql, changes, decodeSnapshot, signal)
+          ),
+          Array.fromAsync(
+            changes === null
+              ? store(workCommentsSql, params, decodeEstimateComment, signal)
+              : store(
+                  workCommentChangesSql,
+                  {
+                    ...changes,
+                    keptKeys: estimates.map(({ key }) => key),
+                    keptIds: estimates.map(({ id }) => id),
+                  },
+                  decodeEstimateComment,
+                  signal
+                )
+          ),
           Array.fromAsync(store(workLivesSql, params, decodeLife, signal)),
         ]);
         return (db) => {
-          db.exec(`
-          DELETE FROM overview_work_key;
-          DELETE FROM overview_work_ancestor;
-          DELETE FROM overview_work_snapshot;
-          DELETE FROM overview_work_edge;
-          DELETE FROM overview_work_comment;
-        `);
+          if (changes === null)
+            db.exec(`
+            DELETE FROM overview_work_key;
+            DELETE FROM overview_work_ancestor;
+            DELETE FROM overview_work_snapshot;
+            DELETE FROM overview_work_edge;
+            DELETE FROM overview_work_comment;
+          `);
+          else
+            db.exec(`
+            DELETE FROM overview_work_edge WHERE event_id = 0;
+            DELETE FROM overview_work_snapshot WHERE source = 'life';
+            DELETE FROM overview_work_key
+              WHERE issue_key NOT IN (SELECT issue_key FROM overview_work_snapshot);
+          `);
           const key = db.query("INSERT OR IGNORE INTO overview_work_key VALUES (?, ?)");
           const snapshot = db.query(
             "INSERT OR IGNORE INTO overview_work_snapshot VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -160,9 +227,11 @@ export function workRefresh(store: StoreReader): readonly RefreshStep[] {
             for (const blocker of row.blockers)
               edge.run(row.key, row.at, row.event, row.observedAt, blocker);
           }
-          const recorded = new Set(snapshots.map((row) => row.key));
+          const recorded = db.query<unknown, [string]>(
+            "SELECT 1 FROM overview_work_snapshot WHERE issue_key = ? AND source = 'dispatch' LIMIT 1"
+          );
           for (const life of lives) {
-            if (recorded.has(life.key)) continue;
+            if (recorded.get(life.key) !== null) continue;
             key.run(life.key, life.project);
             const kind = life.labels.find((label) => label.startsWith("type:")) ?? null;
             for (const row of lifeSnapshots(life)) {
@@ -197,6 +266,8 @@ export function workRefresh(store: StoreReader): readonly RefreshStep[] {
                 : null;
             comment.run(row.key, row.id, row.at, row.event, row.observedAt, row.author, text);
           }
+          db.run("DELETE FROM overview_work_publication");
+          db.run("INSERT INTO overview_work_publication VALUES (?, ?)", [observedAt, cut.to]);
           return undefined;
         };
       },
