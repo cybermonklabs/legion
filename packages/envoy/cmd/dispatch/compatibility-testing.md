@@ -21,11 +21,11 @@ bazel test //packages/envoy/cmd/dispatch:dispatch_memory_test
 bazel test //packages/envoy/cmd/dispatch:dispatch_multiprocess_test
 ```
 
-`dispatch_memory_test` skips the full-margin, history, decode-cap and write-limit tests, which have targets of their own in [`BUILD.bazel`](BUILD.bazel).
+`dispatch_memory_test` skips the tests that have targets of their own in [`BUILD.bazel`](BUILD.bazel).
 
 ## Forward repair
 
-The forward-repair rows also accept image directories through optional `DISPATCH_SERVED_BUILD`, `DISPATCH_FAILED_BUILD`, `DISPATCH_REPAIR_BUILD` and `DISPATCH_BROKER_BUILD` (R/F/N/B).
+The forward-repair rows also accept image directories through optional `DISPATCH_SERVED_BUILD`, `DISPATCH_FAILED_BUILD`, `DISPATCH_REPAIR_BUILD` and `DISPATCH_BROKER_BUILD` (R/F/N/B); `TestForwardRepairDeniesDispatchPublishWithListenerGrant` reads the last alone.
 Unset, R uses `DISPATCH_PREVIOUS_BUILD`, and F, N and B are built from this checkout; with neither of R's two set, the transition test skips.
 A run that sets `DISPATCH_FORWARD_REPAIR_EVIDENCE` needs all four.
 From `packages/envoy`, extract each immutable image without running it, with crane (and jq) or Docker:

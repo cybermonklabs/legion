@@ -140,7 +140,6 @@ An unsubscribe does not wait for a callback that is still running, so the intake
 
 The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads and records deliveries.
 The warning `dispatch delivery: a row names another repository that is no parent of it` needs no action when it has no `error`: another fork's pull request, a transfer, and a rename to a repository without the App leave such a row, and the reconcile leaves it where it is.
-With an `error`, check the App's access to the repository.
 
 A live hold on the delivery durable does not prove that pushes arrive, because its holder can be cut off from NATS.
 So the architecture import still reads each enabled source again once `syncCover` has passed since its last successful sync.

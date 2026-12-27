@@ -3,7 +3,7 @@ title: API errors
 ---
 
 Clients should branch on `code`, not the message in `error`, except for `DOCUMENT_LIVE` (below) and on `/api/v1`, where the message prefix `no route for ` separates a missing route from a missing item.
-A `404` for an item the caller cannot see is the same answer as for an item that does not exist, and a short ID never lists a candidate from a project the caller cannot see.
+A short ID never lists a candidate from a project the caller cannot see.
 
 For refusal codes and their comments, read [`apicode/codes.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.
 For a v2 operation's declared refusal codes and statuses, read `x-refusal-codes` in its file under [`dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).

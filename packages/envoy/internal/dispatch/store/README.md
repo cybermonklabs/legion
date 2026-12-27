@@ -58,7 +58,7 @@ That command exits 1 for a recorded version that its image has no file of, as af
 
 ## Migration guardrails
 
-A reviewed statement-local exception to a Squawk finding uses Squawk's `-- squawk-ignore <rule>` comment beside that statement.
+A reviewed statement-local exception to a Squawk finding uses Squawk's `-- squawk-ignore <rule>` comment on the line of the finding or the line before it.
 
 The migration-lock test's held list (`heldRelations`) names tables that long reads hold: add one that a long read comes to hold, if a migration in `testdata/older_migrations.txt` creates it.
 
@@ -71,11 +71,11 @@ PostgreSQL checks a deferred constraint at commit, after the apply-order test's 
 `go run` exits 1 whenever the program it runs fails, so under `go run` the pre-merge check `edited-migrations` reports its exit 2, a check it could not make, as 1.
 
 Keep a landed Dispatch migration's statements and `-- pgmigrate:` directive lines unchanged; a replaces line accepts an existing schema and cannot supply a changed statement's effects.
-A concurrent index build must say `IF NOT EXISTS`, because its version is recorded after it: where that record failed, the next start runs the build again and must pass over the valid index.
-For a rename, or an edit of a comment outside a `$$` body, keep existing replaces lines in order and append the previous file's identity, below the non-transactional marker where present, because a database may have recorded or applied any of those texts.
+A concurrent index build must say `IF NOT EXISTS`, because its version is recorded after it: where that record failed, the next run of the migrations builds again and must pass over the valid index.
+For a rename, or an edit of a comment outside a `$$` body, keep existing replaces lines in order and append the previous file's identity, below every `-- pgmigrate:` line, because a database may have recorded or applied any of those texts.
 After a duplicate version, keep the version that merged first because a database may already record it; rename the other file under the set's naming rule.
 An editor swap file in `migrations` is embedded, since `all:` takes names that begin with a dot or an underscore, and stops the binary from booting: remove it and rebuild the binary.
-Go embeds no symlink from a directory, so the binary's loader never sees one; the store's tests compare the directory with the embedded set (`pgmigratetest.CheckEmbedsEveryFile`).
+Keep symlinks out of `migrations`: `go build` embeds none, while a Bazel build, which makes the image, follows one and embeds its target's text.
 In a checkout, `go test` also refuses a symlink; the Bazel test does not, because Bazel resolves it.
 
 The runner bounds each lock wait of a transactional migration (`pgmigrate.LockTimeout`, `pgmigrate.FirstLockTimeout` for its first lock, or the `lock_timeout` that the migration sets itself) because PostgreSQL queues the later reads and writes of transactions that hold no lock on the table behind a waiting ACCESS EXCLUSIVE request for their table.
@@ -88,21 +88,21 @@ Its dial for that cancel has no bound of its own, so that a machine that connect
 When the statement returns, the watch lets a cancelling reading in flight finish only where that reading's row can still change the error: after a `55P03`, whose error names the wait last read, and after a `57014` that is no statement timeout and that no row has yet shown to be the watch's own cancel.
 That reading is a real query, so its bound runs on the wall clock whatever clock the `Locking` holds.
 
-A vacuum holds a lock on each index of its table, which some forms of `ALTER INDEX` wait for, so the runner's first lock, the SHARE UPDATE EXCLUSIVE that it takes before a migration's own statements, covers the index's table.
-The first lock does not cover a table that `TRUNCATE … CASCADE` or `DROP TABLE … CASCADE` reaches only through that table's own foreign key, although PostgreSQL locks it ACCESS EXCLUSIVE, so an autovacuum of it can still hold up the migration.
+The runner's first lock, the SHARE UPDATE EXCLUSIVE that it takes before a migration's own statements, does not cover the table of an index that only dynamic SQL names, nor a table that `TRUNCATE … CASCADE` or `DROP TABLE … CASCADE` reaches only through that table's own foreign key, although PostgreSQL locks it ACCESS EXCLUSIVE, so an autovacuum of it can still hold up the migration.
 It skips a table on which the runner's login holds none of `UPDATE`, `DELETE` and `TRUNCATE`, since PostgreSQL can refuse the lock to a login without such a privilege.
 
 Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
 
 **A rollback run by hand is one transaction.**
-Run each `.down.sql` file with `PGOPTIONS='-c statement_timeout=0' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, since the server's role ends a statement at `RoleStatementTimeout`.
+Run a `.down.sql` file by the command that its header gives, or else with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, and again where it ends on the lock timeout.
+The server's role ends a statement at `RoleStatementTimeout`, and a drop that waits for its lock without a bound holds back every later read and write of the table.
 A rollback that a migration's comment prints runs the same way, copied into a file of its own without its `-- ` marks.
 For a rollback file of several commands with no `BEGIN` and `COMMIT` of its own, omitting `--single-transaction` lets `psql` commit each command on its own, so a command that fails leaves the ones before it done and the version row still recorded: a recorded version whose schema is partly gone, which no boot puts back.
 With `--single-transaction`, a failure rolls the whole file back.
 A single `DO` block without transaction-control statements is atomic with or without `--single-transaction`.
-One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction`.
+One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction` and with `lock_timeout=0`, since its waits hold back no read or write.
 Run `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` from `packages/envoy` to find these rollback files.
-Such a file keeps its version row, so no boot builds the index again; its `.up.sql` statement, run by hand with the same command outside a transaction, does.
+Such a file keeps the version row that a finished build recorded, and then no boot builds the index again; its `.up.sql` statement, run by hand with the same command outside a transaction, does.
 Drop an INVALID index of that name first, because `IF NOT EXISTS` skips it.
 For a file that contains its own `BEGIN` and `COMMIT`, which `grep -lix 'begin;' internal/dispatch/store/migrations/*.down.sql` finds, omit `--single-transaction`: psql's documentation says that the option does not have the desired effect on such a file.
 With `ON_ERROR_STOP`, psql stops at the failed statement and the file's open transaction ends with the session, so nothing of it stays.
@@ -110,7 +110,7 @@ With `ON_ERROR_STOP`, psql stops at the failed statement and the file's open tra
 Before cutting a baseline, run `baseline inventory` (`cmd/baseline`) on each deployed database's `schema_migrations`, and cut no higher than the highest cut eligible on all of them.
 Cut the next baseline before a cold migration of the whole set passes `coldMigrationBound` (`cmd/coldmigration/cold_migration_time_test.go`), because each cold start of the store's tests pays for that work.
 Preserve the replayed files' index-build order because PostgreSQL breaks equal-cost plan ties in index OID order.
-`baseline prove` compares only which indexes an upgraded database has, not their order, because an upgraded database builds a late migration of a lower version after those of higher versions; so a plan test on a fresh database does not settle which of two equal-cost indexes an upgraded one picks.
+`baseline prove` does not compare the order of an upgraded database's indexes, because an upgraded database builds a late migration of a lower version after those of higher versions; so a plan test on a fresh database does not settle which of two equal-cost indexes an upgraded one picks.
 Keep the baseline's recomputing `UPDATE`s after index creation and before triggers: a HOT-updated row can give a later index `indcheckxmin`, excluding it from plans while an older transaction ID exists anywhere on the server, and the triggers must not fire on the recomputation.
 If a run commits its baseline but fails or stops before finishing the subsequent vacuums, rerunning migration does not repeat them because the versions are already recorded.
 With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each rewritten table whose vacuum did not finish, for this baseline of `embeddings_rate_limit`, `graph_nodes`, `graph_tuples` and `search_items_fill`: the run stops at its first failure and names only that table; pruning alone cannot free dead items, and a plain `VACUUM` can skip index cleanup while they sit on fewer than 2% of the table's pages.
@@ -120,8 +120,8 @@ Repeat an idempotent data repair after boot on an appropriate write or backgroun
 Keep `api.RunIssueAskRepair` off read paths because it can write documents; its leased passes repair older builds' close and reopen writes.
 During a roll, such a write can stay unrepaired for `api.IssueAskRepairInterval` and one pass or more; meanwhile the Inbox and the list of open asks across issues still list no open ask of a closed issue as an ask, though a reader's Reply thread on it stays, and the issue's own ask list shows them.
 
-A migration's failed lock wait names the holders that its lock watch saw, with their queries redacted, so that the values in the query stay out of the log.
-For an operator's unredacted read of a holder `<pid>` on the live database:
+A migration that gives up a lock wait can name the holders that its lock watch saw, with their queries redacted, so that the values in the query stay out of the log; a deadlock (`40P01`) names none.
+For an operator's unredacted read of a holder `<pid>` on the live database, with a login in `pg_read_all_stats`:
 
 ```sql
 select a.state, a.xact_start, a.backend_xid::text, a.wait_event_type, a.wait_event, a.query,

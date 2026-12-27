@@ -39,7 +39,14 @@ So before you return to one, switch the window off:
 4. Empty `DISPATCH_MERGE_WINDOW_REPOS` and unset the approval-check, queue-cap and merge-bot settings, which Dispatch refuses at startup while the window serves no repository.
 
 Set them again only with a build that heeds invalidations.
-No push was recorded meanwhile, so require `merge-window` again only once the window has read its older file lists again (`windowFileMaxAge`).
+No push was recorded meanwhile, so where the rules require a code owner's review and not the approval check, require `merge-window` again only once this query, with the time at which you set them again, answers 0:
+
+```sql
+select count(*)
+from pull_request_window_files f
+join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
+where lower(f.repo) = lower('<owner/name>') and f.read_at < '<time>';
+```
 
 When crossing from a Dispatch build that cannot record or check invalidations, deploy the listener first, then stop that build's intake and file reads before the new build migrates, while keeping the listener and delivery queue running.
 The old writer could otherwise acknowledge an unrecorded invalidation or finish a stale file read after migration.

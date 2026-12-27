@@ -7,9 +7,9 @@ A fraction of a second in `as_of` follows a period, though Go's `time.Parse` als
 The time in UTC must be in year 1 or later, because the literal that Dispatch writes names no era.
 PostgreSQL's timestamp precision is one microsecond.
 
-`asOfGate` resolves the caller before it puts the cut on the context, because a resolution can write the caller's own bookkeeping.
+Resolve the caller before the cut goes on the context, because a resolution can write the caller's own bookkeeping.
 
-An answer at a cut leaves a member that the records cannot supply out of its object rather than write it as `null`, because `null` already means "none" on these answers; two exceptions remain: a delivery attempt that no event dates gives `error` as `null` and `duplicate` as `false`, and `resolved_repo` is `null` where no record gives the project's default repository.
+An answer at a cut leaves a member that the records cannot supply out of its object rather than write it as `null`, because `null` already means "none" on these answers; three exceptions remain: a delivery attempt that no event dates gives `error` as `null` and `duplicate` as `false`, `resolved_repo` is `null` where no record gives the project's default repository, and `progress.tasks` is `null` where the spec's version at the cut cannot be read.
 A session's answers give an empty `text` for a body that no record gives.
 
 ## Fields left out at a cut
@@ -21,15 +21,15 @@ Events do not record design-gate lists, snooze deadlines, block tokens or embedd
 `pull_request_heads` keeps only the present state, so it cannot supply an issue's pull request at a cut.
 An ask's events do not give a complete history of its revision or part ids, so unchanged text cannot prove those values at a cut.
 The block index can be rewritten after a version is saved with no record of when, so it cannot date a check's version, digest or moved words.
-Comment and message block indexes are rewritten without events, so a reply to a nondeleted post cannot reconstruct the block's text or removal state at a cut.
+No event carries the blocks of a comment or message, so a reply to a nondeleted post cannot reconstruct the block's text or removal state at a cut.
 Stored markdown preserves typed-block ids, but not untyped-block identities or table row and cell ids; the historical block index can identify an untyped block only where it retains the version and the text is unique.
 An old document version stored without a token has no dated record from which to recover one.
 The review-hash fill appends no event and records no fill time, so a backfilled review's hash and source are unknown at a cut.
 The person an ask waits on can be unknown where no event at the cut records the project default.
 The migration that filled approval-request documents appended no event, so an ask whose latest event at the cut predates 2026-11-04T16:42Z can lack them.
 An event can hold only a truncated comment body, and edits before `post_body_history` can replace the rest without retaining it.
-The outbox records when it settles an event, not when it reaches each topic, so it cannot prove that a topic received an event before an earlier cut.
-Where no receipt or reply event at the cut dates a delivery attempt, its state and the fields written by the send cannot be reconstructed, including its delivery mode and session.
+The time at which the outbox settles an event does not show when each topic received it.
+Where no receipt or reply event at the cut dates a delivery attempt, its state and the fields written by the send cannot be reconstructed.
 
 ## Read-only tokens with a cut
 
@@ -55,7 +55,7 @@ The approval-event GIN index carries `payload ? 'approval'` in its predicate so 
 Its `fastupdate` setting stays off so lookups do not scan a pending list of unrelated event writes.
 Build it concurrently outside a transaction so ordinary event reads and writes can continue; a failed build can leave an invalid index, which the migration runner removes before retrying.
 
-A member whose payload key an older event lacks, because its column held nothing then, is not left out, but for `approval.documents` and `anchor.block_id`: the answer gives its default.
+Outside the event log's own reads, a member whose payload key an older event lacks, because its column held nothing then, is not left out, but for `approval.documents` and `anchor.block_id`: the answer gives its default.
 An invalid omission must discard the handler's answer, because it can otherwise expose a present value as a past one.
 If the status has already gone out, abort the response rather than letting a partial body look complete.
 
@@ -66,7 +66,7 @@ A close stamps `closed_at` with `clock_timestamp()`, so it can be later than the
 A close recorded by a build from before `as_of` carries its transaction's start, so `closed_at` at a cut can be earlier than the time the row held.
 Read the timestamp from the newest state event at the cut, not the present issue row, which can reflect a later close.
 The longest write request in a sample of production's access log took 46,578 ms, which bounds that request's transaction time.
-The sample contains 20,000 write requests lasting at least one second, the most that Cloud Logging gives one read, from 2026-11-16 00:55Z to 2026-11-19 21:22Z; it does not bound every production write.
+The sample contains 20,000 write requests lasting at least one second, from 2026-11-16 00:55Z to 2026-11-19 21:22Z; it does not bound every production write.
 In the event log on 2026-11-19, an event was up to 249 s older than an event with a lower id, and up to 8.9 s older than an event with a lower sequence within one issue.
 
 **What a read at a cut costs.**

@@ -18,7 +18,6 @@ Past the webhook redelivery window, GitHub never sends a missed webhook again: w
   The pass stamps an answered head with the head version that it read and not the event's time, because several head changes can carry one GitHub timestamp.
 
 - **A former head.**
-  The reconciler does not recover missed results on a former head of an open pull request (`pull_request_former_heads`) or substitute a later head's results.
   NATS can apply a write after Dispatch stopped waiting for it, so a late write can land on a former head after Dispatch released the lock on the pull request's head.
 
 - **A pull request whose head Dispatch does not know.**

@@ -4,8 +4,8 @@ title: A large test database
 ## A large test database
 
 Use an empty, disposable database for the seed: it writes fixed keys, so it refuses a database that already holds a project or an issue.
-Do not start a server to migrate the measurement database: its text tree fill would end on the empty database and pass over the seeded rows.
-For comparisons across commits, migrate with the build being measured and pass `--no-migrate` to the seed, which writes columns that migration `20261128041128` adds.
+Do not start a server to migrate the measurement database: its text tree fill can end on the empty database and pass over the seeded rows.
+For comparisons across commits, migrate with the build being measured and pass `--no-migrate` to the seed, which needs a schema of migration `20261202072449` or later.
 Keep the profile and scale the same for before-and-after measurements: the fixed random seed and base time make the generated corpus comparable.
 Before timing an admission move, run an untimed settling pass and preserve its resulting rows as the starting state for each timed pass, because the seeded `issue_facts` are stand-ins rather than the consumer's computed facts.
 The seed's Legion counts follow production's for each issue that Legion worked, so that the largest project's admission page at `--scale 1` is at least as large as production INFRA's was.
@@ -18,13 +18,12 @@ go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scal
 One full run of the default profile at `--scale 1` took about 80 minutes and left a database of about 14 GB, so size the disk before you start.
 No full run of the larger `expert-press` profile was measured, so allow more time and disk for it.
 The seed attaches the meaning-vector partitions after it creates the projects and before it writes vectors, so that the seeded rows need no attach-time repairs; an attach that fails is only logged.
-The seed disables `statement_timeout` on its connections because it loads a database it alone writes and its statements grow with `--scale`; the term statistics and the keyword fill set bounds of their own.
+The seed disables `statement_timeout` on its connections because it loads a database it alone writes and its statements grow with `--scale`.
 
 Complete the server's release passes before timing requests through a server; seeding does not replace server startup.
-The seed finishes the indexing that its writes leave owed, so that a server started on the seeded database does not rewrite those rows and make the two sides of a comparison read different data.
 A serving process still runs passes over the seeded rows, among them the embeddings' `project_key` fill, the text tree fill (unless `DISPATCH_TEXT_TREE_FILL=off`), the references forms index and the coverage counts fill, so let them finish before timing too.
 Keep the seed's block asks out of issue specs, so that the decisions step finds nothing to restore and `/healthz` answers `decisions_step_owed` 0 once the step has counted.
-Do not assume an ask list can read an ask merely because its row exists: an ask also needs an `ask.opened`, `ask.answered`, `ask.resolved` or `ask.edited` event, or the read fails.
+An ask needs an `ask.opened`, `ask.answered`, `ask.resolved` or `ask.edited` event beside its row, or most reads of it fail.
 The seed builds `search_term_stats` before measurements so a related-terms measurement does not pay for a first-use full build.
 It finishes with `vacuum (analyze)`: `ANALYZE` alone collects statistics but does not mark heap pages all-visible, so an index-only scan can still need heap reads.
 Choose the term-statistics build from the schema catalogue, not by catching a failed build: a missing column and a genuine build failure need different actions.
@@ -32,7 +31,7 @@ Choose the term-statistics build from the schema catalogue, not by catching a fa
 The seeded year is fixed, not relative to the run.
 Read `answerswindow.StartQuery` from the seeded database and bind its answer as `since`; `now()` less the window length measures the wrong year.
 
-The seed prints subjects that a measurement can bind (`reportSubjects`), such as the largest project and the row whose embedding is the query vector: this run's plan and draw decide them, so read them from the report or the database, not from the code.
+The seed prints subjects that a measurement can bind (`reportSubjects`), such as the largest project and the row whose embedding is the query vector: read them from the report or the database, not from the code.
 
 Measure with durability on and memory pinned, and record these settings beside each measurement: `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `shared_buffers`, `maintenance_work_mem` and `effective_cache_size`; a small `shared_buffers` can decide a share-of-plan reading on its own.
 With asynchronous commits, the closing vacuum can run before commit WAL is flushed and leave pages without all-visible bits, which changes index-only-scan costs.
