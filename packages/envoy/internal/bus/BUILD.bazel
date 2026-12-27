@@ -312,6 +312,7 @@ go_test(
         "sever_reset_test.go",
         "sever_test.go",
         "size_check_lock_test.go",
+        "slow_hub_test.go",
         "socks5_dialer_test.go",
         "socks5_test.go",
         "stale_handle_send_test.go",
