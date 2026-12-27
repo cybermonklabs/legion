@@ -1,0 +1,14 @@
+# nats-verify-readiness-step-blind: fanout-crossing admits the literal readiness import into CLIENTS at both steps.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/readiness-clients-first-hold
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1169,7 +1169,7 @@
+ 			sameName := i.Alias == ""
+ 			switch {
+ 			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName && i.From == holder:
+-			case i.Subject == readinessGet && sameName && i.From == holder && (a.Name == natslayout.RoleAccount || (a.Name == natslayout.ClientsAccount && j.l.Step == natslayout.StepContainment)):
++			case i.Subject == readinessGet && sameName && i.From == holder && (a.Name == natslayout.RoleAccount || a.Name == natslayout.ClientsAccount):
+ 			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
+ 			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):
+ 			case j.firstHoldAPI(a.Name, i):

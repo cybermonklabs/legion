@@ -1,8 +1,8 @@
 import type { Table } from "@tanstack/react-table";
 import { type ReactNode, useState } from "react";
 import type { BarActionProps } from "../../components/BarAction";
-import { ControlRow } from "../../components/ControlRow";
 import { columnFilterChips } from "../../components/filter-chips";
+import { ControlRow } from "../../components/list/ControlRow";
 
 export function TableToolbar<Row>({
   actions,

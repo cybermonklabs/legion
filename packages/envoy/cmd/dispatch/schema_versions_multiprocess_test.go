@@ -18,8 +18,10 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -30,10 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	sizeCreatableWriter      = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
-	taskPullRequestMigration = 20261222135642
-)
+const taskPullRequestMigration = 20261222135642
 
 func planTaskSchemaAttribute(t *testing.T, schema pmdoc.BlockSchema, name string) pmdoc.BlockAttributeSchema {
 	t.Helper()
@@ -49,7 +48,7 @@ func planTaskSchemaAttribute(t *testing.T, schema pmdoc.BlockSchema, name string
 	return pmdoc.BlockAttributeSchema{}
 }
 
-func rewindBlockSchema(t *testing.T, ctx context.Context, database *store.Store, version int, additionalWriters ...string) {
+func rewindBlockSchema(t *testing.T, ctx context.Context, database *store.Store, version int) {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -58,11 +57,12 @@ func rewindBlockSchema(t *testing.T, ctx context.Context, database *store.Store,
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `
 		with newer_writers as (
-			select who from graph_tuples
-			where from_kind = 'supertag' and from_id = 'plan_task'
-				and kind = 'version' and to_kind = 'value' and asserted and to_id::int > $1
-			union
-			select unnest($2::jsonb[])
+			select distinct who from graph_tuples
+			where from_kind in ('supertag', 'attribute') and seq >= (
+				select min(seq) from graph_tuples
+				where from_kind = 'supertag' and from_id = 'plan_task'
+					and kind = 'version' and to_kind = 'value' and asserted and to_id::int > $1
+			)
 		), removed_tuples as (
 			delete from graph_tuples where who in (select who from newer_writers)
 			returning from_kind, from_id, kind, to_kind
@@ -72,11 +72,14 @@ func rewindBlockSchema(t *testing.T, ctx context.Context, database *store.Store,
 			select distinct from_kind, from_id, kind from removed_tuples
 			where from_kind in ('supertag', 'attribute') and to_kind = 'value'
 		), restored as (
-			select node.kind, node.id, array_agg(key.kind) as keys,
+			select node.kind, node.id,
+				coalesce(array_agg(key.kind) filter (where key.kind not in ('state', 'visibility')), '{}') as keys,
 				coalesce(jsonb_object_agg(key.kind,
 					case when jsonb_typeof(node.attributes -> key.kind) = 'string'
 						then to_jsonb(previous.to_id) else previous.to_id::jsonb end
-				) filter (where previous.asserted), '{}'::jsonb) as values
+				) filter (where previous.asserted and key.kind not in ('state', 'visibility')), '{}'::jsonb) as values,
+				max(previous.to_id) filter (where previous.asserted and key.kind = 'state') as state,
+				max(previous.to_id) filter (where previous.asserted and key.kind = 'visibility') as visibility
 			from changed_keys key
 			join graph_nodes node on node.kind = key.from_kind and node.id = key.from_id
 			left join lateral (
@@ -90,8 +93,10 @@ func rewindBlockSchema(t *testing.T, ctx context.Context, database *store.Store,
 			group by node.kind, node.id
 		)
 		update graph_nodes node
-		set attributes = (node.attributes - restored.keys) || restored.values
-		from restored where node.kind = restored.kind and node.id = restored.id`, version, additionalWriters); err != nil {
+		set attributes = (node.attributes - restored.keys) || restored.values,
+			state = coalesce(restored.state, node.state),
+			visibility = coalesce(restored.visibility, node.visibility)
+		from restored where node.kind = restored.kind and node.id = restored.id`, version); err != nil {
 		t.Fatalf("rewind block schema to version %d: %v", version, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -377,7 +382,9 @@ func (p *dispatchPair) startHeldSchemaProcess(t *testing.T, hold *schemaNotifyHo
 	}
 	address.Host = hold.listener.Addr().String()
 	proxy := testnats.StartProxy(t, p.nats)
-	process := startDispatchProcessWith(t, address.String(), dispatchOptions{NATSURL: proxy.URL(), SigningKey: multiprocessSigningKey})
+	process := startDispatchProcessWith(t, address.String(), dispatchOptions{
+		NATSURL: proxy.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: p.binary,
+	})
 	p.proxies[process] = proxy
 	return process
 }
@@ -404,10 +411,9 @@ func writeTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
 	appendMarkdown(t, page, ":::plan_task{#"+id+" skills=\"[]\" docs=\"[]\"}\nMetadata the stale process cannot read.\n:::\n")
 }
 
-func writeLegacyTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
-	t.Helper()
-	fragment := page.Doc.GetXmlFragment("prosemirror")
-	if _, err := page.Send(func(txn *crdt.Transaction) {
+func legacyTaskEdit(doc *crdt.Doc, id string) func(*crdt.Transaction) {
+	fragment := doc.GetXmlFragment("prosemirror")
+	return func(txn *crdt.Transaction) {
 		task := crdt.NewYXmlElement("plan_task")
 		fragment.InsertElement(txn, len(fragment.Children()), task)
 		task.SetAttributeValue(txn, pmdoc.BlockIDAttr, id)
@@ -419,10 +425,12 @@ func writeLegacyTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
 		text := crdt.NewYXmlText()
 		paragraph.InsertText(txn, 0, text)
 		text.Insert(txn, 0, "Metadata the stale process cannot read.", nil)
-	}); err != nil {
-		t.Fatalf("send legacy task %s: %v", id, err)
 	}
-	tree, err := pmdoc.Read(fragment)
+}
+
+func requireLegacyTaskMetadata(t *testing.T, doc *crdt.Doc, id string) {
+	t.Helper()
+	tree, err := pmdoc.Read(doc.GetXmlFragment("prosemirror"))
 	if err != nil {
 		t.Fatalf("read locally written legacy task %s: %v", id, err)
 	}
@@ -430,8 +438,9 @@ func writeLegacyTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
 		if node.Type == "plan_task" && node.ID() == id {
 			_, skills := node.Attrs.Block["skills"]
 			_, docs := node.Attrs.Block["docs"]
-			if node.Attrs.Block["size"] != float64(45) || !skills || !docs {
-				t.Fatalf("local legacy task %s has attributes %#v, want size 45, skills and docs", id, node.Attrs.Block)
+			size := node.Attrs.Block["size"]
+			if !skills || !docs || size != float64(45) && size != float32(45) {
+				t.Fatalf("local legacy task %s has attributes %#v with size of type %T, want numeric 45, skills and docs", id, node.Attrs.Block, size)
 			}
 			return
 		}
@@ -458,7 +467,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
-	pair := newPair(t)
+	pair := newRollingPair(t, stampedDispatchFixture(t))
 	file := readBlockSchemaFile(t)
 	if !t.Run("the three tree-owned versions agree in the file and store", func(t *testing.T) {
 		held, err := schemanodes.Read(ctx, pair.database.Pool)
@@ -473,7 +482,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	metadata := planTaskSchemaAttribute(t, file, "skills")
 	older := schemaNumbers{version: metadata.Since - 1, creatable: 12}
 	current := schemaNumbers{version: metadata.Since, creatable: metadata.CreatableSince}
-	rewindBlockSchema(t, ctx, pair.database, older.version, sizeCreatableWriter)
+	rewindBlockSchema(t, ctx, pair.database, older.version)
 	before, err := schemanodes.Read(ctx, pair.database.Pool)
 	if err != nil || before.Version != older.version {
 		t.Fatalf("schema before metadata=%d: %v, want %d", before.Version, err, older.version)
@@ -502,6 +511,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	project := uniqueProjectKey(t, "SCH")
 	pair.a.createProject(t, project, "Schema versions")
 	_, document := pair.a.createIssueIn(t, project, "The schema switch", "# Versions\n\n"+schemaPageWords+"\n")
+	want := checkedPageStored(t, pair.database, document)
 	editor, scope := pair.a.openSchemaPage(t, document, older, crdt.New())
 	if scope != "read-write" {
 		t.Fatalf("before the bump old page is %s, want read-write", scope)
@@ -547,8 +557,10 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	if schema := pair.b.servedSchema(t); schema.Version != older.version {
 		t.Fatalf("held process serves schema %d, want stale %d", schema.Version, older.version)
 	}
+	storedState := crdt.EncodeStateAsUpdateV1(want, nil)
 	stages := 0
-	refused := func(stage string, uninstalled bool) {
+	refused := func(t *testing.T, stage string, uninstalled bool) {
+		t.Helper()
 		stages++
 		if uninstalled {
 			for _, page := range []schemaNumbers{older, current} {
@@ -559,26 +571,63 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 				peer.Close()
 			}
 		}
+		for i := 1; i < stages; i++ {
+			id := "refused" + strconv.Itoa(i)
+			requireLegacyTaskMetadata(t, editor.Doc, id)
+			t.Logf("%s: obsolete editor holds %s for handshake replay", stage, id)
+		}
+		before := storedHead(t, pair, document)
 		peer, scope := pair.b.openSchemaPage(t, document, older, editor.Doc)
+		defer peer.Close()
 		if scope != "readonly" {
 			t.Errorf("%s: obsolete editor admitted %s, want readonly", stage, scope)
 		}
-		before := storedHead(t, pair, document)
-		writeLegacyTaskMetadata(t, peer, "refused"+strconv.Itoa(stages))
-		testwait.Span(t, 3*time.Second, "a read-only room drops an update without answering it, so no state "+
-			"or later action on that socket shows the refusal, and the server processes run outside synctest; "+
-			"an update the room accepted would be stored within the span")
+		testwait.Receive(t, stage+": the initial document answer on the obsolete editor's socket", peer.Answers)
+		id := "refused" + strconv.Itoa(stages)
+		writer := checkedPageCopy(t, storedState, crdt.ClientID(73210+stages))
+		update := docspeer.Transact(writer, legacyTaskEdit(writer, id))
+		if len(update) == 0 {
+			t.Fatalf("%s: the legacy task %s made no update", stage, id)
+		}
+		checkedPageApply(t, peer.Doc, update)
+		requireLegacyTaskMetadata(t, peer.Doc, id)
+		if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
+			t.Fatalf("%s: send legacy task %s: %v", stage, id, err)
+		}
+		observeUntil := time.Now().Add(3 * time.Second)
+		probe := checkedPageCopy(t, storedState, checkedPageControlClient)
+		outcome, err := crdt.ApplyUpdateV1Outcome(probe, update, nil)
+		if err != nil || outcome.Parked || len(outcome.Integrated) == 0 {
+			t.Fatalf("%s: the attempted edit did not integrate fully on the original stored document: parked=%t, integrated=%d bytes, error=%v",
+				stage, outcome.Parked, len(outcome.Integrated), err)
+		}
+		got := checkedPageRoomDoc(t, peer)
 		head := storedHead(t, pair, document)
 		if head != before {
 			t.Errorf("%s: accepted incompatible task metadata from obsolete editor", stage)
 		}
-		t.Logf("%s: editor=%s; stored head %d before the write, %d after", stage, scope, before, head)
-		peer.Close()
+		if difference := checkedPageDifference(got, want); difference != "" {
+			t.Errorf("%s: the obsolete editor changed the live room: %s", stage, difference)
+		}
+		if pending := got.PendingStats(); pending.Items != 0 || pending.DeleteRanges != 0 {
+			t.Errorf("%s: the room answered with parked content after the obsolete editor's edit: %+v", stage, pending)
+		}
+		testwait.Span(t, time.Until(observeUntil), "the ordered room answer only covers state already applied, "+
+			"and the server process runs outside synctest; a deferred write can reach the store after the answer")
+		head = storedHead(t, pair, document)
+		if head != before {
+			t.Errorf("%s: accepted incompatible task metadata from obsolete editor during the three-second observation (stored head %d before, %d after)", stage, before, head)
+		}
+		t.Logf("%s: editor=%s; fresh update=%s; stored head %d before dial, %d after observation", stage, scope, id, before, head)
 	}
-	refused("notify held", true)
+	t.Run("notify held", func(t *testing.T) {
+		refused(t, "notify held", true)
+	})
 	after := hold.cut()
 	hold.awaitListen(t, after)
-	refused("listener reconnect", true)
+	t.Run("listener reconnect", func(t *testing.T) {
+		refused(t, "listener reconnect", true)
+	})
 	hold.release()
 	pair.b.waitForServedSchema(t, "schema with task metadata after releasing notify", func(schema pmdoc.BlockSchema) bool { return schema.Version == current.version })
 	awaitSchemaFleet(t, pair.database, current.version, current.creatable)
@@ -590,7 +639,12 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		t.Fatalf("restarted process serves schema %d, want %d", schema.Version, current.version)
 	}
 	awaitSchemaFleet(t, pair.database, current.version, current.creatable)
-	refused("process restart", false)
+	t.Run("process restart", func(t *testing.T) {
+		refused(t, "process restart", false)
+	})
+	if stages != 3 {
+		t.Fatalf("exercised %d stale editor attempts, want all three", stages)
+	}
 	if text := pair.a.documentText(t, document); strings.Contains(text, ":::plan_task{#refused") {
 		t.Errorf("after the refused writes the document still holds a refused task:\n%s", text)
 	}
@@ -615,8 +669,13 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		t.Fatalf("legacy update control page is %s, want read-write", scope)
 	}
 	defer control.Close()
+	testwait.Receive(t, "the initial document answer on the writable control's socket", control.Answers)
 	beforeControl := storedHead(t, pair, document)
-	writeLegacyTaskMetadata(t, control, "legacycontrol")
+	if _, err := control.Send(legacyTaskEdit(control.Doc, "legacycontrol")); err != nil {
+		t.Fatalf("send writable legacy task: %v", err)
+	}
+	requireLegacyTaskMetadata(t, control.Doc, "legacycontrol")
+	requireCheckedPageSame(t, checkedPageRoomDoc(t, control), control.Doc, "the writable room after the legacy update")
 	testwait.Until(t, "writable room to store the legacy update", func() (int64, bool) {
 		head := storedHead(t, pair, document)
 		return head, head > beforeControl

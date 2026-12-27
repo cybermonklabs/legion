@@ -307,27 +307,40 @@ func (l Locking) ExecBaseline(ctx context.Context, tx pgx.Tx, migration Migratio
 	return nil
 }
 
-func RecordBaseline(ctx context.Context, q versionTable, table string, migrations []Migration, baseline Migration) error {
+// RecordBaseline records, in tx, the files baseline covers, each earlier baseline of migrations and
+// baseline itself, and answers their versions in that order. On an error the caller rolls tx back,
+// which takes back any row an earlier insert of this call wrote.
+func RecordBaseline(ctx context.Context, tx pgx.Tx, table string, migrations []Migration, baseline Migration) ([]int, error) {
 	if baseline.Baseline == nil {
-		return fmt.Errorf("migration %s is no baseline", baseline.Name)
+		return nil, fmt.Errorf("migration %s is no baseline", baseline.Name)
 	}
 	covers := baseline.Baseline.Covers
 	versions, names, checksums, applied := make([]int64, len(covers)), make([]string, len(covers)), make([]string, len(covers)), make([]string, len(covers))
+	recorded := make([]int, 0, len(covers)+1)
 	for i, c := range covers {
 		versions[i], names[i], checksums[i], applied[i] = int64(c.Version), c.Identity.Name, c.Identity.Checksum, c.Applied
+		recorded = append(recorded, c.Version)
 	}
 	insert := "insert into " + pgx.Identifier{table}.Sanitize() + " (version, name, checksum, applied_checksum) select * from unnest($1::bigint[], $2::text[], $3::text[], $4::text[])"
-	if _, err := q.Exec(ctx, insert, pgx.QueryExecModeExec, versions, names, checksums, applied); err != nil {
-		return fmt.Errorf("record the files baseline %s covers: %w", baseline.Name, err)
+	tag, err := tx.Exec(ctx, insert, pgx.QueryExecModeExec, versions, names, checksums, applied)
+	if err != nil {
+		return nil, fmt.Errorf("record the files baseline %s covers: %w", baseline.Name, err)
+	}
+	if tag.RowsAffected() != int64(len(covers)) {
+		return nil, fmt.Errorf("record the files baseline %s covers: the insert into %s wrote %d rows, want %d: a trigger or rule on that table kept rows out", baseline.Name, table, tag.RowsAffected(), len(covers))
 	}
 	for _, m := range migrations {
 		if m.Baseline != nil && m.Version < baseline.Version {
-			if err := Record(ctx, q, table, m); err != nil {
-				return err
+			if err := Record(ctx, tx, table, m); err != nil {
+				return nil, err
 			}
+			recorded = append(recorded, m.Version)
 		}
 	}
-	return Record(ctx, q, table, baseline)
+	if err := Record(ctx, tx, table, baseline); err != nil {
+		return nil, err
+	}
+	return append(recorded, baseline.Version), nil
 }
 
 func UnrecordedCovers(ctx context.Context, q versionTable, table string, baseline Migration) ([]int, error) {

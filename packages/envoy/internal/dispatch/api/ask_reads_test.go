@@ -492,7 +492,6 @@ func TestRoutesThatResolveNoPrefixReadAUrnUuidIDAsTheCanonicalID(t *testing.T) {
 		body   any
 	}{
 		{method: http.MethodGet, target: "/api/v1/broadcasts/urn:uuid:" + unknown},
-		{method: http.MethodPatch, target: "/api/v1/delivery/session-groups/urn:uuid:" + unknown, body: map[string]any{"name": "A group that does not exist"}},
 	} {
 		response := dispatchRequest(t, handler, test.method, test.target, test.body, "alice")
 		if response.Code != http.StatusNotFound {

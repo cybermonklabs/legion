@@ -625,6 +625,32 @@ func TestTargetOfNamesTheLeafCommand(t *testing.T) {
 	}
 }
 
+func TestTargetOfMarksEachCallThatReadsAgainUntilSomethingEnds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		argv    []string
+		watches bool
+	}{
+		{[]string{"run", "watch", "5", "-R", "acme/widgets"}, true},
+		{[]string{"-R", "acme/widgets", "run", "watch", "5", "--interval", "120"}, true},
+		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch"}, true},
+		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch=true", "-i", "5"}, true},
+		{[]string{"pr", "checks", "https://github.com/sjawhar/legion/pull/1", "-R", "acme/widgets", "--watch"}, true},
+		{[]string{"run", "watch", "https://github.com/sjawhar/legion/actions/runs/5", "-R", "acme/widgets"}, true},
+		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch=false"}, false},
+		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch", "--web"}, false},
+		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch", "--help"}, false},
+		{[]string{"run", "watch", "5", "--help"}, false},
+		{[]string{"pr", "checks", "1", "-R", "acme/widgets"}, false},
+		{[]string{"run", "view", "5", "-R", "acme/widgets", "--exit-status"}, false},
+	} {
+		target, err := TargetOf(tc.argv, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories)
+		if err != nil || target.Watches != tc.watches {
+			t.Errorf("TargetOf(%q) = Watches %t, %v; want Watches %t", tc.argv, target.Watches, err, tc.watches)
+		}
+	}
+}
+
 func TestAHelpCallNamesItsLeafAndNoOtherPrintOnlyCallNamesOne(t *testing.T) {
 	t.Parallel()
 	unread := func() ([]Remote, error) {

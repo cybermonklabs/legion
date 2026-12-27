@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -310,9 +311,12 @@ func awaitPass(t *testing.T, done <-chan struct{}, log *lockedBuffer) {
 
 func shortGitLockClock(t *testing.T, interval, recheck time.Duration) {
 	t.Helper()
-	previousInterval, previousRecheck := gitLockInterval, gitLockRecheck
-	gitLockInterval, gitLockRecheck = interval, recheck
-	t.Cleanup(func() { gitLockInterval, gitLockRecheck = previousInterval, previousRecheck })
+	withLauncher(t, func(cfg *Config) { cfg.gitLock.interval, cfg.gitLock.recheck = interval, recheck })
+}
+
+func useLauncherWorkDir(t *testing.T, dir string) {
+	t.Helper()
+	withLauncher(t, func(cfg *Config) { cfg.gitLock.workDir = dir })
 }
 
 func useSweepingLauncher(t *testing.T) {
@@ -324,9 +328,7 @@ func useSweepingLauncher(t *testing.T) {
 
 func useGitLockProc(t *testing.T, proc string) {
 	t.Helper()
-	previous := gitLockProc
-	gitLockProc = proc
-	t.Cleanup(func() { gitLockProc = previous })
+	withLauncher(t, func(cfg *Config) { cfg.gitLock.proc = proc })
 }
 
 func roleStart(generation uint64, ws string, env []string) shimwire.LauncherStart {
@@ -369,7 +371,7 @@ func roleNamespaceHolder(t *testing.T, dir, lock string) int {
 			t.Fatal(err)
 		}
 	}
-	useRoleLayout(t, cfg.Home, cfg.HomeMounts, cfg.FixedRoot)
+	cfg.launch = roleInitByTestBinary(t)
 	out := &lockedBuffer{}
 	process, err := newRoleProcess(cfg, os.Environ(), out, out)
 	if err != nil {
@@ -502,22 +504,23 @@ func TestTheFirstPassKeepsALockAProcessHoldsOpen(t *testing.T) {
 }
 
 func TestTheFirstPassRunsBeforeTheFirstRoleStarts(t *testing.T) {
+	t.Parallel()
 	t.Run("no role start is answered until the pass returns", func(t *testing.T) {
 		requireRoleNamespaces(t)
 		c := newLockClone(t)
 		lock := c.lock("index.lock", "stale", time.Second)
 		reached := make(chan string, 1)
 		release := make(chan struct{})
-		previous := gitLockRemove
-		gitLockRemove = func(path string) error {
-			select {
-			case reached <- path:
-			default:
+		withLauncher(t, func(cfg *Config) {
+			cfg.gitLock.remove = func(path string) error {
+				select {
+				case reached <- path:
+				default:
+				}
+				<-release
+				return os.Remove(path)
 			}
-			<-release
-			return os.Remove(path)
-		}
-		t.Cleanup(func() { gitLockRemove = previous })
+		})
 		released := false
 		free := func() {
 			if !released {
@@ -526,7 +529,7 @@ func TestTheFirstPassRunsBeforeTheFirstRoleStarts(t *testing.T) {
 			}
 		}
 		defer free()
-		t.Chdir(t.TempDir())
+		useLauncherWorkDir(t, t.TempDir())
 		useSweepingLauncher(t)
 		f := newFleet(t, 5*time.Second, "tester")
 		conn := f.role("tester")
@@ -555,6 +558,7 @@ func TestTheFirstPassRunsBeforeTheFirstRoleStarts(t *testing.T) {
 }
 
 func TestTheLauncherTakesTheWorkspaceFromItsWorkingDirectory(t *testing.T) {
+	// Not parallel: it changes the whole process's working directory (t.Chdir), the one the
 	c := newLockClone(t)
 	lock := c.lock("index.lock", "stale", time.Second)
 	worktree := c.worktreeLock("HEAD.lock", "stale", time.Second)
@@ -572,10 +576,11 @@ func TestTheLauncherTakesTheWorkspaceFromItsWorkingDirectory(t *testing.T) {
 }
 
 func TestTheLaunchersFirstPassKeepsEveryLockWhileAGitItCannotReadRuns(t *testing.T) {
+	t.Parallel()
 	c := newLockClone(t)
 	lock := c.lock("index.lock", "stale", time.Second)
 	worktree := c.worktreeLock("HEAD.lock", "stale", time.Second)
-	t.Chdir(c.dir)
+	useLauncherWorkDir(t, c.dir)
 	useSweepingLauncher(t)
 	useGitLockProc(t, blindProc(t, "git"))
 	f := newFleet(t, 2*time.Second, "tester")
@@ -585,11 +590,12 @@ func TestTheLaunchersFirstPassKeepsEveryLockWhileAGitItCannotReadRuns(t *testing
 }
 
 func TestALauncherWhoseDirectoryIsNoWorkspaceSweepsAtTheFirstRoleStart(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	c := newLockClone(t)
 	lock := c.lock("index.lock", "stale", time.Second)
 	elsewhere := t.TempDir()
-	t.Chdir(elsewhere)
+	useLauncherWorkDir(t, elsewhere)
 	useSweepingLauncher(t)
 	f := newFleet(t, 5*time.Second, "tester")
 	if !strings.Contains(f.stderr.String(), "working directory "+strconv.Quote(elsewhere)+" is no jj workspace") {
@@ -650,6 +656,7 @@ func TestALearnWhoseDerivationFailedLearnsNothingFromALaterStart(t *testing.T) {
 }
 
 func TestTheSweepStopsWithTheContainerContextBeforeRunReturns(t *testing.T) {
+	t.Parallel()
 	t.Run("the ticker ends with the context", func(t *testing.T) {
 		c := newLockClone(t)
 		log := &lockedBuffer{}
@@ -668,12 +675,10 @@ func TestTheSweepStopsWithTheContainerContextBeforeRunReturns(t *testing.T) {
 	t.Run("Run waits for the ticker", func(t *testing.T) {
 		c := newLockClone(t)
 		shortGitLockClock(t, 20*time.Millisecond, time.Millisecond)
-		t.Chdir(c.dir)
+		useLauncherWorkDir(t, c.dir)
 		useSweepingLauncher(t)
 		served := make(chan (<-chan struct{}), 1)
-		previous := gitLockServed
-		gitLockServed = func(done <-chan struct{}) { served <- done }
-		t.Cleanup(func() { gitLockServed = previous })
+		withLauncher(t, func(cfg *Config) { cfg.gitLock.served = func(done <-chan struct{}) { served <- done } })
 		f := newFleet(t, 2*time.Second, "tester")
 		running := c.lock("refs/heads/running.lock", "stale", time.Hour)
 		testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the sweep's clock to remove "+running, func() bool { return swept(running) })
@@ -704,18 +709,18 @@ func TestTheSweepStopsWithTheContainerContextBeforeRunReturns(t *testing.T) {
 		reached := make(chan string, 1)
 		release := make(chan struct{})
 		var removed atomic.Bool
-		previousRemove := gitLockRemove
-		gitLockRemove = func(path string) error {
-			select {
-			case reached <- path:
-			default:
+		withLauncher(t, func(cfg *Config) {
+			cfg.gitLock.remove = func(path string) error {
+				select {
+				case reached <- path:
+				default:
+				}
+				<-release
+				err := os.Remove(path)
+				removed.Store(true)
+				return err
 			}
-			<-release
-			err := os.Remove(path)
-			removed.Store(true)
-			return err
-		}
-		t.Cleanup(func() { gitLockRemove = previousRemove })
+		})
 		released := false
 		free := func() {
 			if !released {
@@ -725,10 +730,8 @@ func TestTheSweepStopsWithTheContainerContextBeforeRunReturns(t *testing.T) {
 		}
 		defer free()
 		served := make(chan (<-chan struct{}), 1)
-		previousServed := gitLockServed
-		gitLockServed = func(done <-chan struct{}) { served <- done }
-		t.Cleanup(func() { gitLockServed = previousServed })
-		t.Chdir(c.dir)
+		withLauncher(t, func(cfg *Config) { cfg.gitLock.served = func(done <-chan struct{}) { served <- done } })
+		useLauncherWorkDir(t, c.dir)
 		useSweepingLauncher(t)
 		f := newFleet(t, 2*time.Second, "tester")
 		running := c.lock("refs/heads/running.lock", "stale", time.Hour)
@@ -1000,8 +1003,8 @@ func TestAClockPassKeepsALockAProcessHoldsOpen(t *testing.T) {
 	})
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (roleNamespaceHolder), which parallel tests read.
 func TestAClockPassKeepsALockAGitOfARoleNamespaceHoldsOpen(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	scratch := namespaceScratch(t, "")
 	c := newLockCloneUnder(t, filepath.Join(scratch, "issue"))
@@ -1204,7 +1207,11 @@ func TestAClockPassRemovesALockWhileAnotherGitRunsInTheContainer(t *testing.T) {
 	t.Parallel()
 	c := newLockClone(t)
 	stale := c.lock("index.lock", "stale", time.Hour)
-	git := exec.Command("git", "hash-object", "--stdin")
+	stand := filepath.Join(t.TempDir(), "git")
+	if err := execfile.Write(stand, []byte("#!/bin/sh\nread -r line\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := exec.Command(stand)
 	stdin, err := git.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -1240,6 +1247,7 @@ func TestAClockPassRemovesALockWhileAnotherGitRunsInTheContainer(t *testing.T) {
 }
 
 func TestTheSweepLeavesAnotherWorkspacesWorktreeEntryAlone(t *testing.T) {
+	t.Parallel()
 	c := newLockClone(t)
 	ours := c.worktreeLock("index.lock", "ours", time.Hour)
 	other := filepath.Join(c.gitDir, "worktrees", "infra-2")
@@ -1264,9 +1272,8 @@ func TestTheSweepLeavesAnotherWorkspacesWorktreeEntryAlone(t *testing.T) {
 		}
 		c.write(filepath.Join(c.repo, "store", "git_target"), filepath.Join(elsewhere, ".git")+"\n")
 		mine := c.lock("packed-refs.lock", "ours", time.Hour)
-		t.Chdir(c.dir)
 		log := &lockedBuffer{}
-		s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
+		s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "", gitLockConfig{workDir: c.dir})
 		s.proc = procRoot(t, os.Getpid())
 		s.recheck = time.Millisecond
 		s.pass(context.Background(), false)
@@ -1310,9 +1317,8 @@ func TestTheSweepLeavesAnotherWorkspacesWorktreeEntryAlone(t *testing.T) {
 		t.Run("through the launcher's own working directory", func(t *testing.T) {
 			d := restarted(t)
 			mine := d.lock("index.lock", "ours", time.Hour)
-			t.Chdir(d.dir)
 			log := &lockedBuffer{}
-			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
+			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "", gitLockConfig{workDir: d.dir})
 			s.proc = procRoot(t, os.Getpid())
 			s.pass(context.Background(), true)
 			untouched(t, d, log)
@@ -1322,9 +1328,8 @@ func TestTheSweepLeavesAnotherWorkspacesWorktreeEntryAlone(t *testing.T) {
 		t.Run("through the workspace the first role start names", func(t *testing.T) {
 			d := restarted(t)
 			mine := d.lock("index.lock", "ours", time.Hour)
-			t.Chdir(t.TempDir())
 			log := &lockedBuffer{}
-			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
+			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "", gitLockConfig{workDir: t.TempDir()})
 			s.proc = procRoot(t, os.Getpid())
 			s.learn(context.Background(), d.dir)
 			untouched(t, d, log)
@@ -1334,6 +1339,7 @@ func TestTheSweepLeavesAnotherWorkspacesWorktreeEntryAlone(t *testing.T) {
 }
 
 func TestTheSweepSkipsAWorktreeEntryWhoseGitdirIsNoFileGitWrote(t *testing.T) {
+	t.Parallel()
 	var writer *os.File
 	for _, row := range []struct {
 		name    string
@@ -1430,7 +1436,6 @@ func TestTheSweepSkipsAWorktreeEntryWhoseGitdirIsNoFileGitWrote(t *testing.T) {
 			theirs := c.plant(filepath.Join(sibling, "index.lock"), "nobody's", time.Hour)
 			gitdir := filepath.Join(sibling, "gitdir")
 			row.plant(t, c, gitdir)
-			t.Chdir(c.dir)
 			log := &lockedBuffer{}
 			proc := procRoot(t, os.Getpid())
 			stop := make(chan struct{})
@@ -1438,7 +1443,7 @@ func TestTheSweepSkipsAWorktreeEntryWhoseGitdirIsNoFileGitWrote(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
+				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "", gitLockConfig{workDir: c.dir})
 				s.proc, s.recheck = proc, time.Millisecond
 				s.pass(context.Background(), false)
 			}()
@@ -1602,12 +1607,12 @@ func (c *lockClone) unreadableEntry(cause string) string {
 }
 
 func TestTheSweepNamesThisWorkspacesUnreadableWorktreeEntryOnceAndSweepsTheRest(t *testing.T) {
+	t.Parallel()
 	for _, bad := range unreadableGitdirs {
 		t.Run(bad.name, func(t *testing.T) {
 			c := newLockClone(t)
-			t.Chdir(c.dir)
 			log := &lockedBuffer{}
-			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
+			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "", gitLockConfig{workDir: c.dir})
 			if s.ws.Dir == "" {
 				t.Fatalf("the launcher derived no workspace from a sound clone; its log:\n%s", log.String())
 			}
@@ -1647,6 +1652,7 @@ func TestTheSweepNamesThisWorkspacesUnreadableWorktreeEntryOnceAndSweepsTheRest(
 }
 
 func TestTheDerivationNamesThisWorkspacesUnreadableWorktreeEntry(t *testing.T) {
+	t.Parallel()
 	for _, bad := range unreadableGitdirs {
 		t.Run(bad.name, func(t *testing.T) {
 			line := func(c *lockClone) string {
@@ -1657,9 +1663,8 @@ func TestTheDerivationNamesThisWorkspacesUnreadableWorktreeEntry(t *testing.T) {
 				c := newLockClone(t)
 				c.breakGitdir(t, bad.plant)
 				entry := c.worktreeLock("index.lock", "ours", time.Hour)
-				t.Chdir(c.dir)
 				log := &lockedBuffer{}
-				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
+				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "", gitLockConfig{workDir: c.dir})
 				requireLine(t, log, fmt.Sprintf("launcher: the git lock sweep works the workspace %q, which is the launcher's own working directory, and its clone %q", c.dir, c.clone))
 				if s.ws.Dir != c.dir {
 					t.Fatalf("a launcher whose own worktree entry is unreadable gave its sweep the workspace %q, want %q; log:\n%s", s.ws.Dir, c.dir, log.String())
@@ -1685,9 +1690,8 @@ func TestTheDerivationNamesThisWorkspacesUnreadableWorktreeEntry(t *testing.T) {
 				c := newLockClone(t)
 				c.breakGitdir(t, bad.plant)
 				stale := c.lock("refs/heads/main.lock", "stale", time.Hour)
-				t.Chdir(t.TempDir())
 				log := &lockedBuffer{}
-				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
+				s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "", gitLockConfig{workDir: t.TempDir()})
 				s.proc = procRoot(t, os.Getpid())
 				s.learn(context.Background(), c.dir)
 				requireLine(t, log, fmt.Sprintf("launcher: the git lock sweep works the workspace %q, which the first role start named, and its clone %q", c.dir, c.clone))
@@ -1702,29 +1706,30 @@ func TestTheDerivationNamesThisWorkspacesUnreadableWorktreeEntry(t *testing.T) {
 }
 
 func TestTheSweepWorksTheWorkspaceItIsToldOverItsWorkingDirectory(t *testing.T) {
+	t.Parallel()
 	c := newLockClone(t)
 	cwd := t.TempDir()
-	t.Chdir(cwd)
 	log := &lockedBuffer{}
-	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, c.dir)
+	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, c.dir, gitLockConfig{workDir: cwd})
 	requireLine(t, log, fmt.Sprintf("launcher: the git lock sweep works the workspace %q, which --workspace names, and its clone %q", c.dir, c.clone))
 	if s.ws.Dir != c.dir || s.ws.Clone != c.clone {
 		t.Fatalf("a launcher told the workspace %s in the working directory %s sweeps %+v; log:\n%s", c.dir, cwd, s.ws, log.String())
 	}
 
 	control := &lockedBuffer{}
-	untold := newGitLockSweep((&roleLog{stdout: control, stderr: control}).linef, procgroup.NoReaper, RoleCover{}, "")
+	untold := newGitLockSweep((&roleLog{stdout: control, stderr: control}).linef, procgroup.NoReaper, RoleCover{}, "", gitLockConfig{workDir: cwd})
 	if untold.ws.Dir != "" || !strings.Contains(control.String(), fmt.Sprintf("the git lock sweep's working directory %q is no jj workspace it can sweep", cwd)) {
 		t.Fatalf("the control, a launcher told no workspace in the working directory %s, sweeps %+v; log:\n%s", cwd, untold.ws, control.String())
 	}
 }
 
+//nolint:paralleltest // useVirtualPaths replaces the package-wide virtualRoot, virtualStateDir, and vwsAdminDir until cleanup.
 func TestTheSweepWorksAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing.T) {
 	c := newLockClone(t)
 	useVirtualPaths(t, filepath.Join(t.TempDir(), "vws", "workspaces"), c.root)
 	link := linkFallback(t, c.dir, c.dir)
 	log := &lockedBuffer{}
-	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, link)
+	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, link, gitLockConfig{})
 	if s.ws.Dir != c.dir || s.ws.Clone != c.clone {
 		t.Fatalf("a launcher told the fallback's link %s sweeps %+v, want the checkout %s and its clone %s; log:\n%s", link, s.ws, c.dir, c.clone, log.String())
 	}
@@ -1735,7 +1740,7 @@ func TestTheSweepWorksAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing.T)
 	}
 	linkFallback(t, c.dir, elsewhere)
 	control := &lockedBuffer{}
-	refused := newGitLockSweep((&roleLog{stdout: control, stderr: control}).linef, procgroup.NoReaper, RoleCover{}, link)
+	refused := newGitLockSweep((&roleLog{stdout: control, stderr: control}).linef, procgroup.NoReaper, RoleCover{}, link, gitLockConfig{})
 	if refused.ws.Dir != "" || !strings.Contains(control.String(), link+" is a symlink") {
 		t.Fatalf("the control, %s linked to %s, sweeps %+v; log:\n%s", link, elsewhere, refused.ws, control.String())
 	}
@@ -1856,6 +1861,7 @@ func withinBound(t *testing.T, log *lockedBuffer, watched string, unstick func()
 }
 
 func TestTheDerivationRefusesAPointerThatNamesNoEntryItCanRead(t *testing.T) {
+	t.Parallel()
 	for _, bad := range unusablePointers {
 		t.Run(bad.name, func(t *testing.T) {
 			c := newLockClone(t)
@@ -1865,12 +1871,11 @@ func TestTheDerivationRefusesAPointerThatNamesNoEntryItCanRead(t *testing.T) {
 			}
 			says, unstick := c.breakPointer(t, bad.plant)
 			reason := c.noEntryNames(says)
-			t.Chdir(c.dir)
 			log := &lockedBuffer{}
 			proc := procRoot(t, os.Getpid())
 			var s *gitLockSweep
 			withinBound(t, log, filepath.Join(c.dir, ".git"), unstick, func() {
-				s = newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
+				s = newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "", gitLockConfig{workDir: c.dir})
 				s.proc, s.recheck = proc, time.Millisecond
 				s.learn(context.Background(), c.dir)
 			})
@@ -1891,12 +1896,12 @@ func TestTheDerivationRefusesAPointerThatNamesNoEntryItCanRead(t *testing.T) {
 }
 
 func TestTheSweepNamesAPointerThatNamesNoEntryOnceAndSweepsTheGitDirectory(t *testing.T) {
+	t.Parallel()
 	for _, bad := range unusablePointers {
 		t.Run(bad.name, func(t *testing.T) {
 			c := newLockClone(t)
-			t.Chdir(c.dir)
 			log := &lockedBuffer{}
-			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
+			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "", gitLockConfig{workDir: c.dir})
 			if s.ws.Dir == "" {
 				t.Fatalf("the launcher derived no workspace from a sound clone; its log:\n%s", log.String())
 			}
@@ -1925,10 +1930,10 @@ func TestTheSweepNamesAPointerThatNamesNoEntryOnceAndSweepsTheGitDirectory(t *te
 }
 
 func TestTheSweepKeepsTheLocksOfTheEntryItsPointerNamesWhenNoEntryIsItsOwn(t *testing.T) {
+	t.Parallel()
 	c := newLockClone(t)
-	t.Chdir(c.dir)
 	log := &lockedBuffer{}
-	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
+	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "", gitLockConfig{workDir: c.dir})
 	if s.ws.Dir == "" {
 		t.Fatalf("the launcher derived no workspace from a sound clone; its log:\n%s", log.String())
 	}
@@ -1960,6 +1965,7 @@ func TestTheSweepKeepsTheLocksOfTheEntryItsPointerNamesWhenNoEntryIsItsOwn(t *te
 }
 
 func TestTheSweepReadsNoPointerWhileThisWorkspacesEntryIsSound(t *testing.T) {
+	t.Parallel()
 	t.Run("a pointer at a sibling whose gitdir cannot be read", func(t *testing.T) {
 		c := newLockClone(t)
 		sibling := filepath.Join(c.gitDir, "worktrees", "infra-2")
@@ -1985,9 +1991,8 @@ func TestTheSweepReadsNoPointerWhileThisWorkspacesEntryIsSound(t *testing.T) {
 
 		t.Run("the launcher's passes", func(t *testing.T) {
 			entry := c.worktreeLock("index.lock", "ours", time.Hour)
-			t.Chdir(c.dir)
 			log := &lockedBuffer{}
-			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
+			s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "", gitLockConfig{workDir: c.dir})
 			s.proc, s.recheck = procRoot(t, os.Getpid()), time.Millisecond
 			s.pass(context.Background(), true)
 			requireRemoved(t, log, entry)
@@ -2019,12 +2024,11 @@ func TestTheSweepReadsNoPointerWhileThisWorkspacesEntryIsSound(t *testing.T) {
 			c := newLockClone(t)
 			entry := c.worktreeLock("index.lock", "ours", time.Hour)
 			_, unstick := c.breakPointer(t, bad.plant)
-			t.Chdir(c.dir)
 			log := &lockedBuffer{}
 			proc := procRoot(t, os.Getpid())
 			var s *gitLockSweep
 			withinBound(t, log, filepath.Join(c.dir, ".git"), unstick, func() {
-				s = newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
+				s = newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "", gitLockConfig{workDir: c.dir})
 				s.proc, s.recheck = proc, time.Millisecond
 				s.pass(context.Background(), false)
 			})
@@ -2143,6 +2147,7 @@ func TestTheSweepRefusesACloneReplacedWithASymlinkAfterTheDerivation(t *testing.
 }
 
 func TestTheDerivationRefusesACloneThatIsASymlinkBeforeTheSweepStarts(t *testing.T) {
+	t.Parallel()
 	c := newLockClone(t)
 	stale := c.lock("refs/heads/main.lock", "stale", time.Hour)
 	elsewhere := c.clone + "-real"
@@ -2153,9 +2158,8 @@ func TestTheDerivationRefusesACloneThatIsASymlinkBeforeTheSweepStarts(t *testing
 		t.Fatal(err)
 	}
 	planted := filepath.Join(elsewhere, ".git", "refs", "heads", "main.lock")
-	t.Chdir(c.dir)
 	log := &lockedBuffer{}
-	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "")
+	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, "", gitLockConfig{workDir: c.dir})
 	refusal := fmt.Sprintf("launcher: the git lock sweep's working directory %q is no jj workspace it can sweep (%q); it takes its workspace from the first role start",
 		c.dir, fmt.Sprintf("refusing workspace operation in %s: %s is a symlink, and no directory of the workspace layout below the state directory is one", c.dir, c.clone))
 	requireLine(t, log, refusal)
