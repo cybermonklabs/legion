@@ -54,7 +54,10 @@ bun_test(
     name = "bun_test",
     size = "small",
     srcs = ["row-alarm.test.ts"],
-    bun_args = ["row-alarm.test.ts"],
+    bun_args = [
+        "--max-concurrency=4",
+        "row-alarm.test.ts",
+    ],
     data = [
         "row-alarm.ts",
         "//packages/test-fixtures:srcs",
