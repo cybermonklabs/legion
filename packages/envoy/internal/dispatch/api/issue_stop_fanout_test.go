@@ -97,10 +97,14 @@ func (rig *legionStatusRig) lastSeqOf(t *testing.T, key string) int64 {
 // stopFanoutChain is the shape every case below shares: a root in P1, a same-project child, a
 // cross-project grandchild, a same-project issue beneath that grandchild (the P1 -> P2 -> P1 leg
 // that P1's own daemon cannot reach, because its walk does not cross the P2 link), a second
-// cross-project child, a closed cross-project child, and another team's root beneath nothing of
-// this tree.
+// cross-project child, a **closed** cross-project child, an **icebox** cross-project child, and
+// another team's root beneath nothing of this tree.
+//
+// The closed child and the icebox child are both here because one of them alone cannot tell the
+// two readings of "open" apart: a closed issue has `closed_at` set, an icebox one does not, so a
+// walk filtering on `closed_at is null` alone excludes the first and notifies the second.
 type stopFanoutChain struct {
-	root, child, grandchild, under, second, closed, outsider string
+	root, child, grandchild, under, second, closed, iceboxed, outsider string
 }
 
 func seedStopFanoutChain(t *testing.T, rig *legionStatusRig) stopFanoutChain {
@@ -113,6 +117,7 @@ func seedStopFanoutChain(t *testing.T, rig *legionStatusRig) stopFanoutChain {
 	chain.under = rig.issueIn(t, brokerTestProject, chain.grandchild, "in_progress", "legion")
 	chain.second = rig.issueIn(t, legionOtherProject, chain.child, "in_progress", "legion")
 	chain.closed = rig.issueIn(t, legionOtherProject, chain.child, "done")
+	chain.iceboxed = rig.issueIn(t, legionOtherProject, chain.child, "icebox", "legion")
 	chain.outsider = rig.issueIn(t, legionOtherProject, "", "in_progress", "legion")
 	// The source's sequence is driven past every recipient's on purpose. Without this the two
 	// happen to meet — measured: with the chain seeded plainly, the stopped root's sequence and
@@ -137,10 +142,10 @@ func TestAStopFansOutToEveryDescendantItsOwnProjectsDaemonCannotReach(t *testing
 	if notices := stopNotices(t, rig); len(notices) != 0 {
 		t.Fatalf("premise: the chain already holds stop notifications %+v, want none before the stop", notices)
 	}
-	t.Logf("premise: %s/%s -> %s/%s -> %s/%s -> %s/%s, with %s/%s a second cross-project child, %s/%s a closed one and %s/%s another team's root",
+	t.Logf("premise: %s/%s -> %s/%s -> %s/%s -> %s/%s, with %s/%s a second cross-project child, %s/%s a closed one, %s/%s an icebox one and %s/%s another team's root",
 		brokerTestProject, chain.root, brokerTestProject, chain.child, legionOtherProject, chain.grandchild,
 		brokerTestProject, chain.under, legionOtherProject, chain.second, legionOtherProject, chain.closed,
-		legionOtherProject, chain.outsider)
+		legionOtherProject, chain.iceboxed, legionOtherProject, chain.outsider)
 
 	rig.moveAsPerson(t, chain.root, "backlog")
 
@@ -149,7 +154,8 @@ func TestAStopFansOutToEveryDescendantItsOwnProjectsDaemonCannotReach(t *testing
 	slices.Sort(want)
 	if got := reachedBy(notices); !slices.Equal(got, want) {
 		t.Fatalf("the backlog of %s notified %v, want exactly %v: its own project's daemon walks %s itself, "+
-			"%s is closed and %s is beneath nothing of this tree", chain.root, got, want, chain.child, chain.closed, chain.outsider)
+			"%s is closed, %s is in the icebox and %s is beneath nothing of this tree",
+			chain.root, got, want, chain.child, chain.closed, chain.iceboxed, chain.outsider)
 	}
 	stopSeq := rig.lastSeqOf(t, chain.root)
 	for _, notice := range notices {
