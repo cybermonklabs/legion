@@ -111,6 +111,8 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_timeline_volume_test": [
         "TestTheTimelineReadsOneIssueInUnderASecond",
+    ],
+    "telemetry_containers_timeline_refresh_memory_test": [
         "TestTimelineRefreshKeepsFullBatchMemoryBounded",
     ],
     "telemetry_containers_timeline_unknown_test": [
@@ -422,6 +424,7 @@ _PART_BUDGETS = {
     "telemetry_containers_stage_ended_no_exit_test": ("small", 60),
     "telemetry_containers_step_run_launch_test": ("small", 60),
     "telemetry_containers_timeline_refresh_batch_test": ("small", 60),
+    "telemetry_containers_timeline_refresh_memory_test": ("small", 60),
     "telemetry_containers_timeline_volume_test": ("large", 840),
     "telemetry_containers_tree_facts_cache_test": ("small", 60),
     "telemetry_containers_unknown_interval_test": ("small", 60),
@@ -532,6 +535,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_timeline_figures_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_legion_issue_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_refresh_batch_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_timeline_refresh_memory_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_refresh_test": _TIMELINE_CLICKHOUSE,
     "telemetry_containers_timeline_reopen_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_unknown_test": _MIGRATED_CLICKHOUSE,
