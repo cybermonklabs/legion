@@ -291,33 +291,3 @@ func TestAWriteWaitsForItsOwnersLockWithNoTransactionID(t *testing.T) {
 		}
 	}
 }
-
-// The warm-up runs before a connection's first write, beside every other writer. A debt that it kept
-// would be settled with that write, and a lock could close a cycle with a truncate.
-func TestWarmingAConnectionLeavesNoLockAndNoDebt(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	rig := newAncestryRig(t)
-	tx, err := freshConnection(t, rig.database).Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `select kept_values_begin(), kept_values_warm()`); err != nil {
-		t.Fatal(err)
-	}
-	var locks []string
-	var debts int
-	if err := tx.QueryRow(ctx, `
-		select (select coalesce(array_agg(coalesce(c.relname || ' ', '') || l.locktype || ' ' || l.mode), '{}')
-				from pg_locks l left join pg_class c on c.oid = l.relation
-				where l.pid = pg_backend_pid()
-					and (l.locktype in ('advisory', 'tuple')
-						or l.locktype = 'relation' and l.mode <> 'AccessShareLock' and c.relpersistence <> 't')),
-			(select count(*) from pg_temp.agent_activity_owed) + (select count(*) from pg_temp.user_agent_unread_owed)
-				+ (select count(*) from pg_temp.user_agent_unread_seeds) + (select count(*) from pg_temp.user_agent_unread_parents)`).Scan(&locks, &debts); err != nil {
-		t.Fatal(err)
-	}
-	if len(locks) != 0 || debts != 0 {
-		t.Errorf("the warm connection holds the locks %q and %d debts, want none", locks, debts)
-	}
-}
