@@ -254,7 +254,22 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     ts.forEachChild(node, collect);
   }
   collect(source);
+  // More than one declaration of the name gives it a value, so it is an alias of none of them.
+  const redeclared = (key) =>
+    (key?.declarations ?? []).filter((declaration) => {
+      if (ts.isFunctionDeclaration(declaration) || ts.isClassDeclaration(declaration))
+        return declaration.body !== undefined || ts.isClassDeclaration(declaration);
+      const root = ts.getRootDeclaration(declaration);
+      return ts.isVariableDeclaration(root) && root.initializer !== undefined;
+    }).length > 1;
   function bindPattern(name, value, unread, bind) {
+    if (ts.isIdentifier(name) && redeclared(symbol(name))) {
+      const root = value.split(".")[0];
+      if (root === "bun" || root === computedBun) transformAt(name);
+      else if (root === "*" || root === "unknown" || roots.has(root) || mockRoots.has(root))
+        unread.set(name, "a Bun registration bound to a name declared more than once is UNKNOWN");
+      return;
+    }
     if (ts.isIdentifier(name)) {
       bind(symbol(name), value);
       return;

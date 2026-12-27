@@ -38,7 +38,7 @@ DISCOVERY = re.compile(r"[._](?:test|spec)\.[cm]?[jt]sx?$")
 CHAIN_ROUNDS = 6
 CHECKER = Path(__file__).resolve().parent
 FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile", "--dots", "--test-worker", "--config", "-c", "--cwd", "--conditions", "--"))
-VALUE_FLAGS = frozenset(("--timeout", "--preload", "-t", "--test-name-pattern", "--path-ignore-patterns", "--timings", "--parallel", "--parallel-delay", "--max-concurrency", "--shard", "--seed"))
+VALUE_FLAGS = frozenset(("--timeout", "--preload", "-t", "--test-name-pattern", "--path-ignore-patterns", "--timings", "--parallel", "--parallel-delay", "--max-concurrency", "--shard", "--seed", "--define", "-d"))
 _CHECK_PATH = "bazel/casecap/bun_timeouts.py"
 _LAUNCH_FILES = frozenset((
     "BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel",
@@ -469,12 +469,30 @@ def mocked_modules(tree, mockers):
     return mocked
 
 
+def defines_names(directory, words, tree):
+    """Whether a command passes `--define` (`-d`), or reads a bunfig.toml with a `define` table.
+    Either can make `import.meta.main` true in every file."""
+    if any(word.partition("=")[0] == "--define" or (word.startswith("-d") and not word.startswith("--"))
+           for word in words):
+        return True
+    config = str(PurePosixPath(directory) / "bunfig.toml")
+    if config not in tree.paths:
+        return False
+    try:
+        data = tomllib.loads(tree.texts({config}).get(config, ""))
+    except tomllib.TOMLDecodeError:
+        return True
+    test = data.get("test")
+    return "define" in data or (isinstance(test, dict) and "define" in test)
+
+
 def command_mock_inputs(trees, commands):
     """For each (rev, target): the sources the command loads that may change how modules load; the
     sources Bun may run as the main file, which are its preloads and each test file it selects with
-    no `--path-ignore-patterns` applied, a superset; and, when a source the command only imports
-    names `main` and may change how modules load, every source the command loads."""
-    roots, entries = {}, {}
+    no `--path-ignore-patterns` applied, a superset, or every source it loads when it defines names;
+    and, when a source the command only imports names `main` and may change how modules load, every
+    source the command loads."""
+    roots, entries, defining = {}, {}, set()
     for target, directory, words, old_dir, old_words, _, _, members, old_preloads, new_preloads in commands:
         for rev, cwd, args, preloads in (("base", old_dir, old_words, old_preloads),
                                          ("head", directory, words, new_preloads)):
@@ -482,6 +500,8 @@ def command_mock_inputs(trees, commands):
             may_run = source_selector(cwd, args, excluding=False)
             roots[rev, target] = set(preloads) | {path for path in members & trees[rev].paths if selects(path)}
             entries[rev, target] = set(preloads) | {path for path in members & trees[rev].paths if may_run(path)}
+            if defines_names(cwd, args, trees[rev]):
+                defining.add((rev, target))
     result, closures = {}, {}
     for rev, tree in trees.items():
         runs = {target: paths for (at, target), paths in roots.items() if at == rev}
@@ -493,6 +513,8 @@ def command_mock_inputs(trees, commands):
         for target, paths in runs.items():
             loaded = tree.closure(paths)
             result[rev, target] = loaded & mockers
+            if (rev, target) in defining:
+                entries[rev, target] = entries[rev, target] | loaded
             guarded = (loaded & mockers & named) - entries[rev, target]
             closures[rev, target] = {path for path in loaded if SOURCE.search(path)} if guarded else set()
     return result, entries, closures
