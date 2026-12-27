@@ -1328,6 +1328,14 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   );
   const replyPaneReads = new Set([askRead(data.records.thread), issueRead, `${issue}/messages`]);
   const commentThreadRead = `${api}/comments/${data.threads.comment}`;
+  // A thread's card reads only that thread, its root and the replies beneath it, never every
+  // comment or message of its issue: the seed's comment thread and its two message
+  // conversations, each by its own id.
+  const threadReads = new Set([
+    commentThreadRead,
+    `${issue}/messages/${data.threads.message}`,
+    `${issue}/messages/${data.threads.daemon}`,
+  ]);
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
   const done = surface.startsWith("Done");
@@ -1366,7 +1374,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       }
       if (surface === "Inbox drawer") {
         if (path === `${api}/me/asks/by-session`) return true;
-        if (path === commentThreadRead) return true;
+        if (threadReads.has(path)) return true;
         return replyPaneReads.has(path) || askReads.has(path) || path === picture;
       }
       return false;

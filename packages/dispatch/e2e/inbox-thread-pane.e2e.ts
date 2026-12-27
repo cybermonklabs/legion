@@ -76,7 +76,37 @@ const documentContent = [
   ]).flat(),
 ].join("\n");
 
-test("the pane opens an anchored thread's document at its section, quote lit, thread under its block", async ({
+function turnOffset(pane: Locator, id: string): Promise<number> {
+  return pane.getByTestId("inbox-pane-scroller").evaluate((scroller, turnId) => {
+    const turn = scroller.querySelector(`[data-inbox-thread-turn="${turnId}"]`);
+    if (turn === null) throw new Error(`turn ${turnId} is not drawn`);
+    return turn.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  }, id);
+}
+
+function turnAndMark(
+  pane: Locator,
+  id: string,
+  markId: string
+): Promise<{ height: number; markTop: number; turn: number }> {
+  return pane.getByTestId("inbox-pane-scroller").evaluate(
+    (scroller, { mark, turnId }) => {
+      const box = scroller.getBoundingClientRect();
+      const turn = scroller.querySelector(`[data-inbox-thread-turn="${turnId}"]`);
+      if (turn === null) throw new Error(`turn ${turnId} is not drawn`);
+      const spans = [...scroller.querySelectorAll(`[data-id="${mark}"]`)];
+      if (spans.length === 0) throw new Error(`mark ${mark} is not drawn`);
+      return {
+        height: box.height,
+        markTop: Math.min(...spans.map((span) => span.getBoundingClientRect().top)) - box.top,
+        turn: turn.getBoundingClientRect().top - box.top,
+      };
+    },
+    { mark: markId, turnId: id }
+  );
+}
+
+test("the pane places an anchored thread under its block with the quote lit, keeping the turn the reader saw, and opens the document's next thread at its section", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -92,9 +122,21 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
   const blockId = root.anchor?.block_id;
   const markId = root.anchor?.mark_id;
   expect(blockId).toBeTruthy();
-  await createArtifactComment(
+  const reply = await createArtifactComment(
     document.artifact.id,
     { body: "One hour, then it gives up.", reply_to: root.id },
+    asSession()
+  );
+  const next = await createArtifactComment(document.artifact.id, {
+    anchor: { artifact: document.artifact.slug, quote: "Window note 3" },
+    body: "Is the window the same on every mirror?",
+  });
+  const nextBlockId = next.anchor?.block_id;
+  expect(nextBlockId).toBeTruthy();
+  expect(nextBlockId).not.toBe(blockId);
+  await createArtifactComment(
+    document.artifact.id,
+    { body: "Each mirror keeps its own.", reply_to: next.id },
     asSession()
   );
 
@@ -102,10 +144,22 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
   try {
     const page = await alice.newPage();
     await holdReadMarks(page);
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    await page.route(`**/api/v1/artifacts/${document.artifact.id}`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      await held;
+      return route.fallback();
+    });
     await page.goto("/");
     await selectRow(page, replyRowId(root.id));
 
     const pane = inboxPane(page);
+    await expect(
+      pane.locator(`[data-inbox-pane-early] [data-inbox-thread="${root.id}"]`)
+    ).toBeVisible();
+    const early = await turnOffset(pane, reply.id);
+    release();
+
     const anchored = pane.locator(`[data-dispatch-thread-anchor="${blockId}"]`);
     await expect(anchored).toBeVisible();
     await expect(pane.locator(`[data-id="${markId}"] .dispatch-mark-active`)).toHaveCount(1);
@@ -117,7 +171,19 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
         return slot !== null && block !== null && slot.previousElementSibling === block;
       }, blockId)
     ).toBe(true);
+    await expect
+      .poll(async () => {
+        const at = await turnAndMark(pane, reply.id, markId ?? "");
+        const moved = at.turn - early;
+        const markIfKept = at.markTop - moved;
+        const inColumn = at.turn >= 0 && at.turn < at.height;
+        return markIfKept >= 0
+          ? `kept ${Math.abs(moved) < 1}, in the column ${inColumn}`
+          : `mark at the top ${Math.abs(at.markTop) < 1}, in the column ${inColumn}`;
+      })
+      .toMatch(/^(kept|mark at the top) true, in the column true$/);
 
+    await selectRow(page, replyRowId(next.id));
     const placement = () =>
       pane.evaluate(
         (node, { heading, id }: { heading: string; id: string }) => {
@@ -135,7 +201,9 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
           const blocks = [...node.querySelectorAll<HTMLElement>("[data-block-id]")];
           const section = blocks.find((block) => (block.textContent ?? "").trim() === heading);
           const at = blocks.findIndex((block) => block.dataset.blockId === id);
-          const anchoredBlock = node.querySelector<HTMLElement>("[data-dispatch-thread-anchor]");
+          const anchoredBlock = node.querySelector<HTMLElement>(
+            `[data-dispatch-thread-anchor="${id}"]`
+          );
           const box = scroller.getBoundingClientRect();
           return {
             anchored: anchoredBlock?.getBoundingClientRect().top ?? null,
@@ -147,8 +215,11 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
             top: box.top,
           };
         },
-        { heading: SECTION_HEADING, id: blockId ?? "" }
+        { heading: SECTION_HEADING, id: nextBlockId ?? "" }
       );
+    await expect(
+      pane.locator(`[data-dispatch-thread-anchor="${nextBlockId}"] [data-inbox-thread-body]`)
+    ).toBeVisible();
     await expect
       .poll(async () => {
         const seen = await placement();
