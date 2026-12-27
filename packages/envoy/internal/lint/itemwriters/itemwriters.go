@@ -254,10 +254,10 @@ const baseIndexFixtureException = "none, and none to take: storetest's base mess
 	"database, inside the caller's transaction, while no other writer of that message runs, so " +
 	"there is no other writer for a lock to serialise it against"
 
-const listSeedException = "none, and none to take: the list seed writes the asks, comments and " +
-	"messages of owners it creates itself in the same run, into the database of a list-page test " +
-	"or of the load stack's seed before the reads they measure, so no other writer names those " +
-	"owners while it writes"
+const listSeedException = "none, and none to take: the list seed writes the asks and comments of " +
+	"owners it creates itself in the same run, into the database of a list-page test or of the " +
+	"load stack's seed before the reads they measure, so no other writer names those owners while " +
+	"it writes"
 
 const issueListSeedException = "none, and none to take: the issue list seed writes its board's open " +
 	"asks on issues it creates itself in the same run, into the database of an issue-list test or " +

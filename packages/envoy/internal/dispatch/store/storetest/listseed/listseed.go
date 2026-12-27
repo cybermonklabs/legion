@@ -358,7 +358,7 @@ func seedPerson(ctx context.Context, db DB, index int, person Person, sessionIDs
 		statement string
 		arguments []any
 	}{
-		{"direct messages", rootsStatement, []any{idPrefix + prefix, login, sessions, person.Threads, Epoch}},
+		{"direct posts", rootsStatement, []any{idPrefix + prefix, login, sessions, person.Threads, Epoch}},
 		{"sessions' answers", answersStatement, []any{idPrefix + prefix, sessions, person.Threads, Epoch}},
 		{"sessions' answers to their answers", answersAgainStatement, []any{idPrefix + prefix, sessions, person.Threads, Epoch}},
 		{"own replies", ownRepliesStatement, []any{idPrefix + prefix, login, sessions, person.Threads, Epoch}},
@@ -568,27 +568,29 @@ const seedProjects = `('` + ListsProject + `', '` + SecondProject + `')`
 
 const (
 	rootsStatement = `
-	insert into messages (id, author, body, target, created_at)
+	insert into comments (id, author, body, direct_session_id, send_key_form, created_at)
 	select md5($1::text || 'root/' || i)::uuid, jsonb_build_object('kind', 'user', 'id', $2::text), 'Question ' || i,
-	       'session:' || ($3::text[])[i % cardinality($3::text[]) + 1], $5::timestamptz + i * interval '2 minutes'
+	       ($3::text[])[i % cardinality($3::text[]) + 1], 'message', $5::timestamptz + i * interval '2 minutes'
 	from generate_series(0, $4::int - 1) i`
 	answersStatement = `
-	insert into messages (id, author, body, target, in_reply_to, created_at)
+	insert into comments (id, author, body, direct_session_id, send_key_form, reply_to, answers, created_at)
 	select md5($1::text || 'answer/' || i)::uuid, jsonb_build_object('kind', 'session', 'id', ($2::text[])[i % cardinality($2::text[]) + 1]),
-	       'Answer ' || i, 'session:' || ($2::text[])[i % cardinality($2::text[]) + 1], md5($1::text || 'root/' || i)::uuid,
+	       'Answer ' || i, ($2::text[])[i % cardinality($2::text[]) + 1], 'message', md5($1::text || 'root/' || i)::uuid,
+	       md5($1::text || 'root/' || i)::uuid,
 	       $4::timestamptz + i * interval '2 minutes' + interval '1 minute'
 	from generate_series(0, $3::int - 1) i`
 	answersAgainStatement = `
-	insert into messages (id, author, body, target, in_reply_to, created_at)
+	insert into comments (id, author, body, direct_session_id, send_key_form, reply_to, answers, created_at)
 	select md5($1::text || 'answer-again/' || i)::uuid, jsonb_build_object('kind', 'session', 'id', ($2::text[])[i % cardinality($2::text[]) + 1]),
-	       'More on ' || i, 'session:' || ($2::text[])[i % cardinality($2::text[]) + 1], md5($1::text || 'answer/' || i)::uuid,
+	       'More on ' || i, ($2::text[])[i % cardinality($2::text[]) + 1], 'message', md5($1::text || 'root/' || i)::uuid,
+	       md5($1::text || 'answer/' || i)::uuid,
 	       $4::timestamptz + i * interval '2 minutes' + interval '2 minutes'
 	from generate_series(0, $3::int - 1) i where i % 2 = 0`
 	ownRepliesStatement = `
-	insert into messages (id, author, body, target, in_reply_to, created_at)
+	insert into comments (id, author, body, direct_session_id, send_key_form, reply_to, answers, created_at)
 	select md5($1::text || 'own-reply/' || i)::uuid, jsonb_build_object('kind', 'user', 'id', $2::text), 'And ' || i,
-	       'session:' || ($3::text[])[i % cardinality($3::text[]) + 1], md5($1::text || 'root/' || i)::uuid,
-	       $5::timestamptz + i * interval '2 minutes' + interval '90 seconds'
+	       ($3::text[])[i % cardinality($3::text[]) + 1], 'message', md5($1::text || 'root/' || i)::uuid,
+	       md5($1::text || 'root/' || i)::uuid, $5::timestamptz + i * interval '2 minutes' + interval '90 seconds'
 	from generate_series(0, $4::int - 1) i where i % 3 = 0`
 	readMarksStatement = `
 	insert into user_agent_read (login, session_id, read_through)
@@ -613,7 +615,7 @@ const (
 	from generate_series(0, $4::int - 1) i
 	where i % 7 = 3 and i + cardinality($3::text[]) < $4::int`
 	messageMarksStatement = `
-	insert into user_agent_thread_dismissed (login, message_id, dismissed_at)
+	insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at)
 	select $2::text, md5($1::text || 'root/' || i)::uuid, $4::timestamptz + i * interval '2 minutes' + interval '10 minutes'
 	from generate_series(0, $3::int - 1) i`
 	issueMarksStatement = `

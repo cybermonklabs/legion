@@ -352,10 +352,10 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 		{"list seed's thread asks", "store/storetest/listseed/listseed.go#threadAsksStatement insert asks"},
 		{"list seed's issue comments", "store/storetest/listseed/listseed.go#issueCommentsStatement insert comments"},
 		{"list seed's document comments", "store/storetest/listseed/listseed.go#documentCommentsStatement insert comments"},
-		{"list seed's direct messages", "store/storetest/listseed/listseed.go#rootsStatement insert messages"},
-		{"list seed's sessions' answers", "store/storetest/listseed/listseed.go#answersStatement insert messages"},
-		{"list seed's answers to answers", "store/storetest/listseed/listseed.go#answersAgainStatement insert messages"},
-		{"list seed's own replies", "store/storetest/listseed/listseed.go#ownRepliesStatement insert messages"},
+		{"list seed's direct posts", "store/storetest/listseed/listseed.go#rootsStatement insert comments"},
+		{"list seed's sessions' answers", "store/storetest/listseed/listseed.go#answersStatement insert comments"},
+		{"list seed's answers to answers", "store/storetest/listseed/listseed.go#answersAgainStatement insert comments"},
+		{"list seed's own replies", "store/storetest/listseed/listseed.go#ownRepliesStatement insert comments"},
 	} {
 		rows = append(rows, ownDismissRow{name: seed.name, site: seed.site, route: "no HTTP route (storetest)",
 			reason: "the list seed inserts generated history into a list-page test's or the load stack's database before the reads they measure, not a person's own write"})
