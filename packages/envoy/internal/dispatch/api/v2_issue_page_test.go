@@ -721,20 +721,20 @@ func TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnAccessTreeFilled(t *tes
 	everyV2FormsTotal(t, issuelistseed.AccessTree, true, v2PageReaders)
 }
 
-//nolint:paralleltest // it counts Production's whole corpus against a 60 s case cap, so the three readers run one after another.
 func TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson0(t *testing.T) {
+	t.Parallel()
 	requireIssueListScaleTests(t)
 	everyV2FormsTotal(t, issuelistseed.Production, false, v2PageReaders[0:1])
 }
 
-//nolint:paralleltest // it counts Production's whole corpus against a 60 s case cap, so the three readers run one after another.
 func TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson1(t *testing.T) {
+	t.Parallel()
 	requireIssueListScaleTests(t)
 	everyV2FormsTotal(t, issuelistseed.Production, false, v2PageReaders[1:2])
 }
 
-//nolint:paralleltest // it counts Production's whole corpus against a 60 s case cap, so the three readers run one after another.
 func TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson2(t *testing.T) {
+	t.Parallel()
 	requireIssueListScaleTests(t)
 	everyV2FormsTotal(t, issuelistseed.Production, false, v2PageReaders[2:3])
 }
