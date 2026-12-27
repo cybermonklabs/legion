@@ -121,6 +121,13 @@ type publishFrameResponderInput struct {
 	Responding bool `json:"responding"`
 }
 
+type publishFrameInterruptInput struct {
+	V         int      `json:"v"`
+	Outcome   string   `json:"outcome"`
+	Withdrawn []string `json:"withdrawn"`
+	Reason    string   `json:"reason"`
+}
+
 func (s *server) publishAgentStreamFrame(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.actingPerson(w, r); !ok {
 		return
@@ -169,6 +176,18 @@ func (s *server) publishAgentStreamFrame(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		call.As, call.Responding = as, body.Responding
+	case "interrupt":
+		if len(frame) > 0 {
+			if err := refuseUndeclaredMembers(&publishFrameInterruptInput{}, frame); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if _, valid := agentstream.ParseInterruptAnswer(frame); !valid {
+				writeError(w, r, apicode.FrameInput, "interrupt takes a valid stop answer, or an empty body to reset it")
+				return
+			}
+		}
+		call.As, call.Frame = as, string(frame)
 	default:
 		call.Frame = string(frame)
 	}
