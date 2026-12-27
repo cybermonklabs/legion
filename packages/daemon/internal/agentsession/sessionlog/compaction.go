@@ -41,26 +41,31 @@ type automaticState struct {
 	held     *AutomaticReservation
 	lastID   *uuid.UUID
 	lastSeq  int64
+	head     int64
 	blockedT bool
 }
 
 // ReserveAutomaticCompaction admits one automatic compaction worker under the session's lock and
 // the holder's live lease. A reservation of an earlier epoch is abandoned work: this call retires
 // it with a sequence-zero compaction_failed, whose reason is stopping while a stop or hold blocks
-// the session and interrupted otherwise, and takes a new reservation only when nothing blocks it.
+// the session and interrupted otherwise. That record commits even when the call then refuses, so
+// the refusal is decided inside the transaction and returned after it.
 func (l *PG) ReserveAutomaticCompaction(ctx context.Context, sid uuid.UUID, epoch int64, w AutomaticWindow) (AutomaticReservation, error) {
 	if w.HeadSeq <= 0 || w.CoversToSeq <= 0 || w.CoversToSeq > w.HeadSeq || len(w.Methods) == 0 || w.Digest == "" {
 		return AutomaticReservation{}, fmt.Errorf("%w: an automatic reservation names its head, its boundary, its ordered methods and its window", ErrWriter)
 	}
 	var taken AutomaticReservation
+	var refused error
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		taken, refused = AutomaticReservation{}, nil
 		st, err := lockAutomatic(ctx, tx, sid, epoch)
 		if err != nil {
 			return err
 		}
 		if st.held != nil && st.held.Epoch == epoch {
 			if !st.held.Window.Same(w) {
-				return ErrCompactionBusy
+				refused = ErrCompactionBusy
+				return nil
 			}
 			taken = *st.held
 			return nil
@@ -70,19 +75,29 @@ func (l *PG) ReserveAutomaticCompaction(ctx context.Context, sid uuid.UUID, epoc
 			if st.blockedT {
 				reason = event.ReasonStopping
 			}
-			if _, err := appendAutomaticFailure(ctx, tx, sid, epoch, reason); err != nil {
+			seq, err := appendAutomaticFailure(ctx, tx, sid, epoch, reason)
+			if err != nil {
 				return err
 			}
 			if err := clearAutomatic(ctx, tx, sid); err != nil {
 				return err
 			}
+			st.head = seq
 		}
-		if st.blockedT {
-			return ErrStopping
+		switch {
+		case st.blockedT:
+			refused = ErrStopping
+		case w.HeadSeq != st.head:
+			refused = fmt.Errorf("%w: the window names head %d, the session's head is %d", ErrRecapture, w.HeadSeq, st.head)
+		default:
+			taken = AutomaticReservation{ID: uuid.New(), Epoch: epoch, Window: w}
+			return setAutomatic(ctx, tx, sid, taken)
 		}
-		taken = AutomaticReservation{ID: uuid.New(), Epoch: epoch, Window: w}
-		return setAutomatic(ctx, tx, sid, taken)
+		return nil
 	})
+	if err == nil {
+		err = refused
+	}
 	if err != nil {
 		return AutomaticReservation{}, fmt.Errorf("sessionlog: reserve automatic compaction of %s at epoch %d: %w", sid, epoch, err)
 	}
@@ -173,15 +188,15 @@ func lockAutomatic(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch int64) (a
 	var held AutomaticReservation
 	var methods []string
 	err := tx.QueryRow(ctx, pg.Write(`with locked as materialized (
-			select auto_compact_id, auto_compact_epoch, auto_compact_head, auto_compact_covers,
+			select head_seq, auto_compact_id, auto_compact_epoch, auto_compact_head, auto_compact_covers,
 				auto_compact_methods, auto_compact_digest, auto_compact_last_id, auto_compact_last_seq,
 				lease_epoch, lease_expires_at
 			from sessions where id = $1 for no key update
 		)
-		select auto_compact_id, auto_compact_epoch, auto_compact_head, auto_compact_covers,
+		select head_seq, auto_compact_id, auto_compact_epoch, auto_compact_head, auto_compact_covers,
 			auto_compact_methods, auto_compact_digest, auto_compact_last_id, auto_compact_last_seq
 		from locked where `+fence("$2", "clock_timestamp()"), sid, epoch)).Scan(
-		&id, &held.Epoch, &held.Window.HeadSeq, &held.Window.CoversToSeq, &methods,
+		&st.head, &id, &held.Epoch, &held.Window.HeadSeq, &held.Window.CoversToSeq, &methods,
 		&held.Window.Digest, &st.lastID, &st.lastSeq)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return automaticState{}, missingOr(ctx, tx, sid, ErrFenced)
