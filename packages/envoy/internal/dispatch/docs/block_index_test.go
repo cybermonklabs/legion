@@ -1182,21 +1182,20 @@ func TestAnItemWrittenBeforeThisChangeGetsWindowsFromOnePass(t *testing.T) {
 		t.Fatalf("first tick = %#v, want the document and the three items indexed", tick)
 	}
 	owners := map[string]string{
-		refs.DocumentWindowKind: document,
-		"comment_block":         "comment/" + comment,
-		"message_block":         "message/" + message,
-		"ask_part":              "ask/" + ask,
+		document:             refs.DocumentWindowKind,
+		"comment/" + comment: "comment_block",
+		"comment/" + message: "comment_block",
+		"ask/" + ask:         "ask_part",
 	}
-	for kind, owner := range owners {
+	for owner, kind := range owners {
 		if windows := windowsOf(t, database, kind, owner); len(windows) == 0 {
 			t.Fatalf("%s %s holds no window after the tick that indexed its blocks", kind, owner)
 		}
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		delete from embeddings where kind in ('document_block', 'comment_block', 'message_block', 'ask_part');
+		delete from embeddings where kind in ('document_block', 'comment_block', 'ask_part');
 		update document_block_versions set windows_owed_at = now();
 		update comment_block_state set windows_owed_at = now();
-		update message_block_state set windows_owed_at = now();
 		update ask_block_state set windows_owed_at = now();
 	`); err != nil {
 		t.Fatalf("delete the windows: %v", err)
@@ -1204,15 +1203,15 @@ func TestAnItemWrittenBeforeThisChangeGetsWindowsFromOnePass(t *testing.T) {
 
 	tick := reconcileBlockIndex(t, service, "")
 	if tick.Windows != 4 {
-		t.Fatalf("the window arm gave windows to %d owners (%#v), want the document, the comment, the message and the ask", tick.Windows, tick)
+		t.Fatalf("the window arm gave windows to %d owners (%#v), want the document, the comment, the message's comment and the ask", tick.Windows, tick)
 	}
 	windows := map[string]map[string][]string{}
-	for kind, owner := range owners {
-		windows[kind] = windowsOf(t, database, kind, owner)
-		if len(windows[kind]) == 0 {
+	for owner, kind := range owners {
+		windows[owner] = windowsOf(t, database, kind, owner)
+		if len(windows[owner]) == 0 {
 			t.Errorf("%s %s holds no window after one drift pass", kind, owner)
 		}
-		for id, covers := range windows[kind] {
+		for id, covers := range windows[owner] {
 			if len(covers) == 0 {
 				t.Errorf("window %s covers no block", id)
 			}
@@ -1221,9 +1220,9 @@ func TestAnItemWrittenBeforeThisChangeGetsWindowsFromOnePass(t *testing.T) {
 	if next := reconcileBlockIndex(t, service, ""); next.Windows != 0 {
 		t.Fatalf("the next tick windowed %d owners (%#v), want none left", next.Windows, next)
 	}
-	for kind, owner := range owners {
-		if got := windowsOf(t, database, kind, owner); !reflect.DeepEqual(got, windows[kind]) {
-			t.Errorf("the windows of %s %s moved: %v -> %v", kind, owner, windows[kind], got)
+	for owner, kind := range owners {
+		if got := windowsOf(t, database, kind, owner); !reflect.DeepEqual(got, windows[owner]) {
+			t.Errorf("the windows of %s %s moved: %v -> %v", kind, owner, windows[owner], got)
 		}
 	}
 }
