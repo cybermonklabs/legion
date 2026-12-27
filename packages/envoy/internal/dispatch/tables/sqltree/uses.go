@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -36,6 +37,7 @@ type relationBinding struct {
 	base          *relationUse
 	outputs       []string
 	qualifiedOnly bool
+	objectID      bool
 }
 
 func (binding relationBinding) column(name string) {
@@ -90,6 +92,32 @@ func (scope *queryScope) column(name string) {
 	}
 }
 
+var objectIDColumns = map[string]bool{
+	"oid": true, "relid": true, "relation": true, "index_relid": true, "indexrelid": true, "indrelid": true, "conrelid": true, "confrelid": true,
+	"conindid": true, "attrelid": true, "adrelid": true, "polrelid": true, "tgrelid": true, "inhrelid": true, "inhparent": true,
+	"objid": true, "refobjid": true, "classid": true, "refclassid": true,
+}
+
+func (scope *queryScope) objectID(node *pg.Node) bool {
+	if isType(node.GetTypeCast().GetTypeName(), "oid") {
+		return true
+	}
+	fields := node.GetColumnRef().GetFields()
+	if len(fields) == 0 {
+		return false
+	}
+	name := fields[len(fields)-1].GetString_().GetSval()
+	if objectIDColumns[name] {
+		return true
+	}
+	for current := scope; current != nil && len(fields) == 1; current = current.parent {
+		if slices.ContainsFunc(current.bindings, func(binding relationBinding) bool { return binding.objectID && binding.name == name }) {
+			return true
+		}
+	}
+	return false
+}
+
 func (scope *queryScope) columnRef(fields []*pg.Node) {
 	if len(fields) == 0 {
 		return
@@ -128,8 +156,8 @@ func (scope *queryScope) columnRef(fields []*pg.Node) {
 
 // RelationUses lists each public relation of a statement by name.
 func RelationUses(tree protoreflect.Message) ([]RelationUse, error) {
-	uses, err := readRelationUses(tree)
-	if err != nil {
+	uses := relationUses{}
+	if err := uses.walk(tree, &queryScope{}, nil); err != nil {
 		return nil, err
 	}
 	var result []RelationUse
@@ -142,26 +170,6 @@ func RelationUses(tree protoreflect.Message) ([]RelationUse, error) {
 		result = append(result, relation)
 	}
 	return result, nil
-}
-
-// UsesRelation reports whether a statement uses a column of a public relation, or the relation
-// itself where column is empty.
-func UsesRelation(tree protoreflect.Message, table, column string) (bool, error) {
-	uses, err := readRelationUses(tree)
-	if err != nil {
-		return false, err
-	}
-	use := uses[table]
-	if use == nil {
-		return false, nil
-	}
-	return column == "" || use.all || use.columns[column], nil
-}
-
-func readRelationUses(tree protoreflect.Message) (relationUses, error) {
-	uses := relationUses{}
-	err := uses.walk(tree, &queryScope{}, nil)
-	return uses, err
 }
 
 func (uses relationUses) walk(tree protoreflect.Message, scope *queryScope, ctes map[string][]string) error {
@@ -184,12 +192,12 @@ func (uses relationUses) walk(tree protoreflect.Message, scope *queryScope, ctes
 		if last := len(n.Names) - 1; last >= 0 {
 			if n.PctType && last > 0 && (last == 1 || n.Names[last-2].GetString_().GetSval() == "public") {
 				uses.of(n.Names[last-1].GetString_().GetSval()).columns[n.Names[last].GetString_().GetSval()] = true
-			} else if !n.PctType && !isRegclass(n) && (last == 0 || n.Names[last-1].GetString_().GetSval() == "public") {
+			} else if !n.PctType && !isType(n, "regclass") && (last == 0 || n.Names[last-1].GetString_().GetSval() == "public") {
 				uses.of(n.Names[last].GetString_().GetSval()).all = true
 			}
 		}
 	case *pg.TypeCast:
-		if isRegclass(n.TypeName) {
+		if isType(n.TypeName, "regclass") && !scope.objectID(n.Arg) {
 			relation := RelationArgument(&pg.FuncCall{Args: []*pg.Node{n.Arg}})
 			if relation == nil {
 				return fmt.Errorf("SQL regclass cast has unresolved relation dependencies")
@@ -203,7 +211,19 @@ func (uses relationUses) walk(tree protoreflect.Message, scope *queryScope, ctes
 		if !ok {
 			return fmt.Errorf("SQL function name is unresolved")
 		}
-		if ReadsText(name.Name) {
+		if name.Name == "ts_stat" && len(n.Args) != 0 {
+			query, err := ConstantQuery(n.Args[0])
+			if err != nil {
+				return fmt.Errorf("SQL function %s has unresolved query-text dependencies: its query %w", name.String(), err)
+			}
+			parsed, err := pgquery.Parse(query)
+			if err != nil {
+				return err
+			}
+			if err := uses.walk(parsed.ProtoReflect(), &queryScope{}, nil); err != nil {
+				return err
+			}
+		} else if ReadsText(name.Name) {
 			return fmt.Errorf("SQL function %s has unresolved query-text dependencies", name.String())
 		}
 		if ObjectCall(name) != pg.ObjectType_OBJECT_TYPE_UNDEFINED {
@@ -411,11 +431,13 @@ func (uses relationUses) statement(tree protoreflect.Message, outer *queryScope,
 			}
 		}
 		skip = append(skip, "rels")
+	case *pg.DropStmt:
+		uses.dropped(n)
 	case *pg.ExecuteStmt, *pg.CallStmt:
 		return nil, fmt.Errorf("SQL-level prepared execution or procedure call has unresolved dependencies")
 	case *pg.AlterTableStmt, *pg.CreateStmt, *pg.CreateTrigStmt, *pg.TruncateStmt, *pg.LockStmt,
 		*pg.ViewStmt, *pg.CreateTableAsStmt, *pg.CreatePolicyStmt, *pg.AlterPolicyStmt, *pg.RuleStmt,
-		*pg.ReturnStmt, *pg.VariableSetStmt, *pg.VariableShowStmt, *pg.NotifyStmt,
+		*pg.ReturnStmt, *pg.AlterSystemStmt, *pg.VariableSetStmt, *pg.VariableShowStmt, *pg.NotifyStmt,
 		*pg.ListenStmt, *pg.UnlistenStmt, *pg.TransactionStmt, *pg.DiscardStmt,
 		*pg.ExplainStmt, *pg.PrepareStmt, *pg.DeclareCursorStmt:
 	default:
@@ -428,6 +450,23 @@ func (uses relationUses) statement(tree protoreflect.Message, outer *queryScope,
 		outputs = projectedOutputs(targets, scope)
 	}
 	return outputs, nil
+}
+
+func (uses relationUses) dropped(drop *pg.DropStmt) {
+	of := 0
+	switch drop.RemoveType {
+	case pg.ObjectType_OBJECT_TABLE, pg.ObjectType_OBJECT_FOREIGN_TABLE, pg.ObjectType_OBJECT_VIEW, pg.ObjectType_OBJECT_MATVIEW,
+		pg.ObjectType_OBJECT_INDEX, pg.ObjectType_OBJECT_SEQUENCE:
+	case pg.ObjectType_OBJECT_TRIGGER, pg.ObjectType_OBJECT_POLICY, pg.ObjectType_OBJECT_RULE:
+		of = 1
+	default:
+		return
+	}
+	for _, object := range drop.Objects {
+		if names := nodeNames(object.GetList().GetItems()); len(names) == of+1 || len(names) == of+2 && names[0] == "public" {
+			uses.of(names[len(names)-1-of]).all = true
+		}
+	}
 }
 
 func (uses relationUses) target(relation *pg.RangeVar, scope *queryScope, aliases ...string) {
@@ -573,7 +612,15 @@ func rangeAliasBinding(node *pg.Node) relationBinding {
 	if alias == nil {
 		return relationBinding{}
 	}
-	return relationBinding{name: alias.Aliasname, outputs: nodeNames(alias.Colnames)}
+	return relationBinding{name: alias.Aliasname, outputs: nodeNames(alias.Colnames), objectID: returnsObjectIDs(node.GetRangeFunction())}
+}
+
+func returnsObjectIDs(function *pg.RangeFunction) bool {
+	if function == nil || len(function.Functions) != 1 || len(function.Functions[0].GetList().GetItems()) == 0 {
+		return false
+	}
+	call := function.Functions[0].GetList().Items[0].GetFuncCall()
+	return call != nil && len(call.Args) == 1 && isType(call.Args[0].GetTypeCast().GetTypeName(), "oid")
 }
 
 func nodeNames(nodes []*pg.Node) []string {
@@ -644,14 +691,6 @@ func (use *relationUse) targets(columns []*pg.Node) {
 			use.columns[name] = true
 		}
 	}
-}
-
-func isRegclass(name *pg.TypeName) bool {
-	if name == nil || len(name.Names) == 0 {
-		return false
-	}
-	last := len(name.Names) - 1
-	return name.Names[last].GetString_().GetSval() == "regclass" && (last == 0 || last == 1 && name.Names[0].GetString_().GetSval() == "pg_catalog")
 }
 
 func publicTable(relation *pg.RangeVar) (string, bool) {

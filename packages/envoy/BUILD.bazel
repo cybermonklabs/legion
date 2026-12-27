@@ -509,7 +509,11 @@ with_tools_test(
         "@envoy_migrations_base//:base",
     ],
     deadline = 60,
-    tags = ["x86_64"],
+    tags = [
+        "cpu:4",
+        "resources:memory:5120",
+        "x86_64",
+    ],
     test = ":contract_migrations_command",
     tools = [
         "postgresql_server",

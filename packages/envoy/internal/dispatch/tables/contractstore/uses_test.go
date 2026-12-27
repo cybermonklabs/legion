@@ -36,6 +36,13 @@ func TestOperationalSQLUsesContractedShape(t *testing.T) {
 		{"select entries from entries", true},
 		{"select row_to_json(e) from entries e", true},
 		{"select label from other", false},
+		{"create function read() returns text language sql as 'select label from entries'", true},
+		{"create function read() returns text language sql as 'select id from entries'", false},
+		{"create function read(e entries) returns text language sql as 'select id from other'", true},
+		{"create or replace function note() returns trigger language plpgsql as $$ begin insert into other(id) values (new.id); return null; end $$; drop trigger if exists noted on other", false},
+		{"create function note() returns trigger language plpgsql as $$ begin return new; end $$; create function mark() returns trigger language plpgsql as $$ begin delete from other; return null; end $$;", false},
+		{"create function note() returns trigger language plpgsql as $$ begin return new; end $$; create function mark() returns trigger language plpgsql as $$ begin update entries set label = 1; return null; end $$;", true},
+		{"create trigger noted after insert on entries for each row execute function note()", true},
 	} {
 		t.Run(row.sql, func(t *testing.T) {
 			got, err := Uses(row.sql, change)
@@ -249,7 +256,7 @@ func TestSourcesExcludeHistoricalSQLAndSeedCompletionMarks(t *testing.T) {
 		"packages/envoy/internal/dispatch/audit/testdata/read.go":          {Data: []byte("package audit\nconst query = `select label from entries where`")},
 		"packages/envoy/internal/dispatch/audit/testdata/query.sql":        {Data: []byte("select label from entries where")},
 	}
-	uses, err := SourceUses(files, Judged{}, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
+	uses, err := new(Sources).Uses(files, Judged{}, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
 	if err != nil || len(uses) != 0 {
 		t.Fatalf("historical SQL or test input refused: uses=%+v, err=%v", uses, err)
 	}

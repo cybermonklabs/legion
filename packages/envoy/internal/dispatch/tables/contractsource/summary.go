@@ -1,9 +1,11 @@
 package contractsource
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -11,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // Artifact is a summary paired with its independently generated source account.
@@ -19,13 +22,9 @@ type Artifact struct {
 	Coverage InventoryCoverage
 }
 
-func summaryDigest(summary Manifest) (string, error) {
-	encoded, err := json.Marshal(summary)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(encoded)
-	return hex.EncodeToString(sum[:]), nil
+func summaryDigest(encoded []byte) string {
+	sum := sha256.Sum256(bytes.TrimSuffix(encoded, []byte("\n")))
+	return hex.EncodeToString(sum[:])
 }
 
 // SealSummary binds the independent account to the serialized dependency facts.
@@ -35,11 +34,11 @@ func SealSummary(summary *Manifest, coverage *InventoryCoverage) error {
 	}
 	coverage.API = summary.API
 	coverage.RepositoryFiles = maps.Clone(summary.RepositoryFiles)
-	digest, err := summaryDigest(*summary)
+	encoded, err := json.Marshal(summary)
 	if err != nil {
 		return err
 	}
-	coverage.SummaryDigest = digest
+	coverage.SummaryDigest = summaryDigest(encoded)
 	return VerifySummary(*summary, *coverage)
 }
 
@@ -129,15 +128,6 @@ func VerifySummary(summary Manifest, coverage InventoryCoverage) error {
 			return fmt.Errorf("coverage is missing the SQL execution of %s:%d", entry.Key.Source, entry.Key.Start)
 		}
 	}
-	if coverage.SummaryDigest != "" {
-		digest, err := summaryDigest(summary)
-		if err != nil {
-			return err
-		}
-		if digest != coverage.SummaryDigest {
-			return fmt.Errorf("coverage summary identity differs from the dependency artifact")
-		}
-	}
 	return nil
 }
 
@@ -151,26 +141,21 @@ func judged(key InventoryKey, operational map[string]bool) bool {
 	return key.Declaration.Name == "init" || strings.HasPrefix(key.Lexical, "$init@")
 }
 
-// ReadArtifact verifies original historical bytes before returning compiler-free dependency facts.
+// ReadArtifact binds a summary and its account to the bytes of the original sources. Their
+// completeness is VerifySummary's.
 func ReadArtifact(summaryPath, coveragePath, revision string, sources fs.FS) (Artifact, error) {
 	var result Artifact
-	for _, input := range []struct {
-		path   string
-		target any
-	}{{summaryPath, &result.Summary}, {coveragePath, &result.Coverage}} {
-		data, err := os.ReadFile(input.path)
-		if err != nil {
-			return result, err
-		}
-		if err := json.Unmarshal(data, input.target); err != nil {
-			return result, fmt.Errorf("decode %s: %w", input.path, err)
-		}
-	}
-	if result.Coverage.SummaryDigest == "" {
-		return result, fmt.Errorf("coverage summary identity is missing")
-	}
-	if err := VerifySummary(result.Summary, result.Coverage); err != nil {
+	var digest string
+	var summaryErr, coverageErr error
+	var reads sync.WaitGroup
+	reads.Go(func() { digest, summaryErr = readJSON(summaryPath, &result.Summary) })
+	reads.Go(func() { _, coverageErr = readJSON(coveragePath, &result.Coverage) })
+	reads.Wait()
+	if err := errors.Join(summaryErr, coverageErr); err != nil {
 		return result, err
+	}
+	if digest != result.Coverage.SummaryDigest {
+		return result, fmt.Errorf("coverage summary identity differs from the dependency artifact")
 	}
 	if result.Summary.Inputs.Revision != revision {
 		return result, fmt.Errorf("coverage revision %s differs from original historical revision %s", result.Summary.Inputs.Revision, revision)
@@ -205,4 +190,15 @@ func ReadArtifact(summaryPath, coveragePath, revision string, sources fs.FS) (Ar
 		}
 	}
 	return result, nil
+}
+
+func readJSON(name string, target any) (digest string, err error) {
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return "", err
+	}
+	if err := json.Unmarshal(data, target); err != nil {
+		return "", fmt.Errorf("decode %s: %w", name, err)
+	}
+	return summaryDigest(data), nil
 }

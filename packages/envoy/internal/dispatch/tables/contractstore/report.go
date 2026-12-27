@@ -99,10 +99,11 @@ func CheckReport(report Report, pinned Snapshot, base, previous *Source) ([]stri
 		{label: "the pinned previous release", source: previous},
 		{label: "the change base", source: base},
 	}
+	var sources Sources
 	var reads sync.WaitGroup
 	for index := range trees {
 		if tree := &trees[index]; tree.source != nil {
-			reads.Go(func() { tree.refused, tree.err = treeRefusals(tree.label, *tree.source, relevant) })
+			reads.Go(func() { tree.refused, tree.err = treeRefusals(&sources, tree.label, *tree.source, relevant) })
 		}
 	}
 	reads.Wait()
@@ -114,7 +115,7 @@ func CheckReport(report Report, pinned Snapshot, base, previous *Source) ([]stri
 	return refused, errors.Join(failures...)
 }
 
-func treeRefusals(label string, source Source, changes []Change) ([]string, error) {
+func treeRefusals(sources *Sources, label string, source Source, changes []Change) ([]string, error) {
 	if source.Files == nil {
 		return nil, fmt.Errorf("in %s, the original source is missing", label)
 	}
@@ -122,7 +123,7 @@ func treeRefusals(label string, source Source, changes []Change) ([]string, erro
 	var unread error
 	var executions sync.WaitGroup
 	executions.Go(func() { uses, unread = ArtifactUses(source.Artifact, changes) })
-	written, open := SourceUses(source.Files, judged(source.Artifact), changes)
+	written, open := sources.Uses(source.Files, judged(source.Artifact), changes)
 	executions.Wait()
 	var refused []string
 	for _, use := range append(uses, written...) {

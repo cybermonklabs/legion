@@ -77,7 +77,7 @@ func Programs(module fs.FS) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		file := &sourceFile{name: name, text: string(data), language: sourceLanguage(name, "")}
+		file := &sourceFile{name: name, sourceParts: sourceParts{text: string(data), language: sourceLanguage(name, "")}}
 		if file.language == "go" && !buildsAlone(file.text) {
 			return nil
 		}

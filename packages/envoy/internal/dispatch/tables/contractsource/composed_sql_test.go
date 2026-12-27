@@ -1165,6 +1165,183 @@ func read(ctx context.Context, conn *pgx.Conn, count int) {
 		conn.QueryRow(ctx, statement)
 	}
 }`, "entries", "label", false},
+		{"scriptrows", `const rowScript = "-- counts\nwith c as (\n select id,\n name\n from entries\n where id = :'id'\n)\nselect c.id, 'end;' from c\n order by id;\nselect n.id\n from notes n;\n"
+
+var rowVariable = regexp.MustCompile(":'([a-z]+)'")
+
+func rowStatements(text string) []string {
+	var found []string
+	var current strings.Builder
+	for line := range strings.Lines(text) {
+		current.WriteString(line)
+		if strings.HasSuffix(strings.TrimSpace(line), ";") {
+			found = append(found, rowVariable.ReplaceAllStringFunc(current.String(), func(string) string { return "$1" }))
+			current.Reset()
+		}
+	}
+	return found
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int) {
+	for _, statement := range rowStatements(rowScript) {
+		conn.QueryRow(ctx, statement)
+	}
+}`, "entries", "label", false},
+		{"scriptrowsused", `const usedRowScript = "with c as (\n select id,\n label\n from entries\n)\nselect c.id from c\n order by id;\nselect n.id\n from notes n;\n"
+
+func read(ctx context.Context, conn *pgx.Conn, count int) {
+	var current strings.Builder
+	for line := range strings.Lines(usedRowScript) {
+		current.WriteString(line)
+		if strings.HasSuffix(strings.TrimSpace(line), ";") {
+			conn.QueryRow(ctx, current.String())
+			current.Reset()
+		}
+	}
+}`, "entries", "label", true},
+		{"scriptpicked", `const pickedScript = "select id\n from entries;\nselect label\n from notes;\n"
+
+func read(ctx context.Context, conn *pgx.Conn, count int) {
+	lines := strings.SplitAfter(pickedScript, "\n")
+	sql := ""
+	for range count {
+		sql += lines[count]
+	}
+	conn.QueryRow(ctx, sql)
+}`, "entries", "label", true},
+		{"separated", `type arm struct{ where, kind string }
+
+func (a arm) sql() string {
+	where := a.where
+	if a.kind != "" {
+		if where != "" {
+			where += " and "
+		}
+		where += "kind = '" + a.kind + "'"
+	}
+	if len(where) > 0 {
+		where += " and "
+	}
+	return "select id from entries where " + where + "id is not null"
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int) {
+	arms := []arm{{where: "name is null"}, {kind: "ask"}, {where: "id = 1", kind: "ask"}, {}}
+	conn.QueryRow(ctx, arms[count].sql())
+}`, "entries", "label", false},
+		{"separatedused", `type usedArm struct{ where, kind string }
+
+func (a usedArm) sql() string {
+	where := a.where
+	if where != "" {
+		where += " and "
+	}
+	return "select id from entries where " + where + "id is not null"
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int) {
+	arms := []usedArm{{where: "name is null"}, {where: "label = 1"}, {}}
+	conn.QueryRow(ctx, arms[count].sql())
+}`, "entries", "label", true},
+		{"parametertable", `func columns(ctx context.Context, conn *pgx.Conn, table string) {
+	conn.QueryRow(ctx, "select attname from pg_attribute where attrelid = $2::text::regclass and attnum > $1", 0, table)
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int) { columns(ctx, conn, "public.entries") }`, "entries", "label", true},
+		{"parameterothertable", `func columns(ctx context.Context, conn *pgx.Conn, table string) {
+	conn.QueryRow(ctx, "select attname from pg_attribute where attrelid = $2::text::regclass and attnum > $1", 0, table)
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int) { columns(ctx, conn, "public.notes") }`, "entries", "label", false},
+		{"parameterunknown", `func columns(ctx context.Context, conn *pgx.Conn, table string) {
+	conn.QueryRow(ctx, "select attname from pg_attribute where attrelid = $2::text::regclass and attnum > $1", 0, table)
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int) { columns(ctx, conn, os.Args[1]) }`, "entries", "label", true},
+		{"parameterqueued", `func read(ctx context.Context, conn *pgx.Conn, count int) {
+	batch := &pgx.Batch{}
+	batch.Queue("select $1::regclass", "public.entries")
+	conn.SendBatch(ctx, batch)
+}`, "entries", "label", true},
+		{"parametermode", `func read(ctx context.Context, conn *pgx.Conn, count int) {
+	conn.QueryRow(ctx, "select $1::regclass", pgx.QueryExecModeExec, "public.notes")
+}`, "entries", "label", true},
+		{"parameterquery", `var countedNotes = strings.ReplaceAll("select words from notes where kind = {kind}", "{kind}", "%1$L")
+
+func read(ctx context.Context, conn *pgx.Conn, count int) {
+	conn.QueryRow(ctx, "select word from ts_stat(format($2::text, $1::text))", "it's", countedNotes)
+}`, "entries", "label", false},
+		{"parameterqueryused", `var countedLabels = strings.ReplaceAll("select words from entries where label = {kind}", "{kind}", "%1$L")
+
+func read(ctx context.Context, conn *pgx.Conn, count int) {
+	conn.QueryRow(ctx, "select word from ts_stat(format($2::text, $1::text))", "it's", countedLabels)
+}`, "entries", "label", true},
+		{"parametercatalog", `func read(ctx context.Context, conn *pgx.Conn, count int) {
+	var part string
+	conn.QueryRow(ctx, "select c.relname from pg_class c").Scan(&part)
+	for _, table := range []string{"notes", pgx.Identifier{"public", part}.Sanitize()} {
+		conn.QueryRow(ctx, "select 1 from pg_index where indrelid = $1::regclass", table)
+	}
+}`, "entries", "label", false},
+		{"parametercatalogpassed", `type builder struct{ conn *pgx.Conn }
+
+func state(ctx context.Context, conn *pgx.Conn, table, name string) {
+	conn.QueryRow(ctx, "select 1 from pg_index i join pg_class c on c.oid = i.indexrelid where i.indrelid = $1::regclass and c.relname = $2", table, name)
+}
+
+func (b *builder) outlive(ctx context.Context, name, table string, run func(func()) error) error {
+	done := make(chan error, 1)
+	go func() { done <- run(func() {}) }()
+	go func() {
+		<-done
+		b.ended(name, table)
+	}()
+	return nil
+}
+
+func (b *builder) ended(name, table string) { state(context.Background(), b.conn, table, name) }
+
+func (b *builder) build(ctx context.Context, part, name string) error {
+	table := pgx.Identifier{"public", part}.Sanitize()
+	state(ctx, b.conn, table, name)
+	return b.outlive(ctx, name, table, func(sent func()) error { sent(); return nil })
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int) {
+	rows, _ := conn.Query(ctx, "select c.relname, coalesce(n.id::text, ''), true from pg_inherits h join pg_class c on c.oid = h.inhrelid left join notes n on true where h.inhparent = 'public.notes'::regclass")
+	var parts []string
+	for rows.Next() {
+		var name, note string
+		var ready bool
+		_ = rows.Scan(&name, &note, &ready)
+		if note != "" {
+			parts = append(parts, name)
+		}
+	}
+	b := &builder{conn}
+	for _, part := range parts {
+		_ = b.build(ctx, part, part+"_hnsw")
+	}
+	state(ctx, conn, "notes", "notes_key")
+	_ = b.outlive(ctx, "notes_key", "notes", func(sent func()) error { return nil })
+}`, "entries", "label", false},
+		{"parametercatalogbeside", `func read(ctx context.Context, conn *pgx.Conn, count int) {
+	var part string
+	conn.QueryRow(ctx, "select relname from pg_class c join notes n on n.id = c.oid").Scan(&part)
+	conn.QueryRow(ctx, "select 1 from pg_index where indrelid = $1::regclass", part)
+}`, "entries", "label", true},
+		{"parametercatalogquery", `func read(ctx context.Context, conn *pgx.Conn, count int) {
+	var part string
+	conn.QueryRow(ctx, "select c.relname from pg_class c").Scan(&part)
+	conn.QueryRow(ctx, "select word from ts_stat($1)", "select words from "+pgx.Identifier{"public", part}.Sanitize())
+}`, "entries", "label", true},
+		{"identifierinorder", `func read(ctx context.Context, conn *pgx.Conn, count int) {
+	sql := "select n.id from " + pgx.Identifier{"public", "notes"}.Sanitize() + " n join private.\"entries\" e on true"
+	for range count {
+		sql += " and true"
+	}
+	conn.QueryRow(ctx, sql)
+}`, "entries", "label", false},
 		{"expressionamongothers", `var ownExpression = regexp.MustCompile("[$]([0-9]+)")
 
 func read(ctx context.Context, conn *pgx.Conn, count int) {

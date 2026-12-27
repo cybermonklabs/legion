@@ -47,37 +47,48 @@ var psqlParameter = regexp.MustCompile(`:'[A-Za-z_][A-Za-z0-9_]*'`)
 // Uses asks the PostgreSQL tree about one target, retaining ambiguous column references and
 // whole-row dependencies rather than choosing an arbitrary table for them.
 func Uses(sql string, change Change) (bool, error) {
+	uses, err := relationUses(sql)
+	return err == nil && takes(uses, change), err
+}
+
+func takes(uses []sqltree.RelationUse, change Change) bool {
+	return slices.ContainsFunc(uses, func(use sqltree.RelationUse) bool {
+		return use.Table == change.Table && (change.Column == "" || use.AllColumns || slices.Contains(use.Columns, change.Column))
+	})
+}
+
+func relationUses(sql string) ([]sqltree.RelationUse, error) {
 	sql = psqlParameter.ReplaceAllString(sql, "'contract_value'")
 	parsed, err := pgquery.Parse(sql)
 	if err != nil {
-		return false, err
+		return nil, err
+	}
+	var uses []sqltree.RelationUse
+	add := func(tree protoreflect.Message) error {
+		more, err := sqltree.RelationUses(tree)
+		uses = append(uses, more...)
+		return err
 	}
 	for _, statement := range parsed.Stmts {
-		if statement.Stmt.GetExecuteStmt() != nil || statement.Stmt.GetCallStmt() != nil {
-			return false, fmt.Errorf("SQL-level prepared execution or procedure call has unresolved dependencies")
-		}
-		if block := statement.Stmt.GetDoStmt(); block != nil {
-			used := false
-			err := catalogstore.WalkBody(statement.Stmt, sql, func(nested string) error {
-				found, err := Uses(nested, change)
-				used = used || found
-				return err
-			}, func(tree protoreflect.Message) error {
-				found, err := sqltree.UsesRelation(tree, change.Table, change.Column)
-				used = used || found
-				return err
-			})
-			if err != nil || used {
-				return used, err
+		if statement.Stmt.GetCreateFunctionStmt() == nil && statement.Stmt.GetDoStmt() == nil {
+			if err := add(statement.Stmt.ProtoReflect()); err != nil {
+				return nil, err
 			}
 			continue
 		}
-		used, err := sqltree.UsesRelation(statement.Stmt.ProtoReflect(), change.Table, change.Column)
-		if err != nil || used {
-			return used, err
+		source := sql[statement.StmtLocation:]
+		if statement.StmtLen != 0 {
+			source = source[:statement.StmtLen]
+		}
+		if err := catalogstore.WalkBody(statement.Stmt, source, func(nested string) error {
+			more, err := relationUses(nested)
+			uses = append(uses, more...)
+			return err
+		}, add); err != nil {
+			return nil, err
 		}
 	}
-	return false, nil
+	return uses, nil
 }
 
 func targetIs(relation *pg.RangeVar, table string) bool {
@@ -86,52 +97,21 @@ func targetIs(relation *pg.RangeVar, table string) bool {
 
 func SnapshotUses(snapshot Snapshot, changes []Change) ([]Use, error) {
 	var uses []Use
-	for name, sql := range snapshot.Views {
-		for _, change := range changes {
-			used, err := Uses(sql, change)
+	for kind, definitions := range map[string]map[string]string{"view": snapshot.Views, "function": snapshot.Functions} {
+		for name, sql := range definitions {
+			read, err := relationUses(sql)
 			if err != nil {
-				return nil, fmt.Errorf("view %s: %w", name, err)
+				return nil, fmt.Errorf("%s %s: %w", kind, name, err)
 			}
-			if used {
-				uses = append(uses, Use{Source: "view " + name, Change: change})
-			}
-		}
-	}
-	for name, definition := range snapshot.Functions {
-		parsed, err := pgquery.Parse(definition)
-		if err != nil || len(parsed.Stmts) != 1 {
-			return nil, fmt.Errorf("function %s: cannot parse definition: %v", name, err)
-		}
-		visit := func(sql string) error {
 			for _, change := range changes {
-				used, err := Uses(sql, change)
-				if err != nil {
-					return err
-				}
-				if used {
-					uses = append(uses, Use{Source: "function " + name, Change: change})
+				if takes(read, change) {
+					uses = append(uses, Use{Source: kind + " " + name, Change: change})
 				}
 			}
-			return nil
-		}
-		err = catalogstore.WalkBody(parsed.Stmts[0].Stmt, definition, visit, func(tree protoreflect.Message) error {
-			for _, change := range changes {
-				used, err := sqltree.UsesRelation(tree, change.Table, change.Column)
-				if err != nil {
-					return err
-				}
-				if used {
-					uses = append(uses, Use{Source: "function " + name, Change: change})
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, fmt.Errorf("function %s: %w", name, err)
 		}
 	}
 	sortUses(uses)
-	return slices.Compact(uses), nil
+	return uses, nil
 }
 
 // ArtifactUses consumes only execution facts from verified coverage. A query that did not parse,
@@ -145,7 +125,7 @@ func ArtifactUses(artifact contractsource.Artifact, changes []Change) ([]Use, er
 	}
 	var uses []Use
 	var failures []error
-	texts := composedTexts{}
+	texts := siteTexts{composed: composedTexts{}, statements: map[string]statementUses{}}
 	for _, site := range artifact.Summary.Sites {
 		source := fmt.Sprintf("%s:%d (%s)", site.Location.File, site.Location.Line, site.Location.Function)
 		if len(site.Unknown) != 0 {
@@ -169,7 +149,7 @@ func ArtifactUses(artifact contractsource.Artifact, changes []Change) ([]Use, er
 
 // SiteUses reports whether a resolved execution can use what the change takes away.
 func SiteUses(site contractsource.Site, change Change) (bool, error) {
-	uses, err := composedTexts{}.siteUses(site, change)
+	uses, err := siteTexts{composed: composedTexts{}, statements: map[string]statementUses{}}.siteUses(site, change)
 	return len(uses) != 0, err
 }
 
@@ -195,7 +175,26 @@ func (texts composedTexts) uses(rules contractsource.Composition, change Change)
 	return text.err == nil && text.reader.uses(change.Table, change.Column), text.err
 }
 
-func (texts composedTexts) siteUses(site contractsource.Site, change Change) ([]Use, error) {
+type statementUses struct {
+	uses []sqltree.RelationUse
+	err  error
+}
+
+type siteTexts struct {
+	composed   composedTexts
+	statements map[string]statementUses
+}
+
+func (texts siteTexts) statement(sql string) ([]sqltree.RelationUse, error) {
+	read, known := texts.statements[sql]
+	if !known {
+		read.uses, read.err = relationUses(sql)
+		texts.statements[sql] = read
+	}
+	return read.uses, read.err
+}
+
+func (texts siteTexts) siteUses(site contractsource.Site, change Change) ([]Use, error) {
 	if len(site.Unknown) != 0 {
 		return nil, fmt.Errorf("unresolved SQL execution: %s", strings.Join(site.Unknown, "; "))
 	}
@@ -207,17 +206,17 @@ func (texts composedTexts) siteUses(site contractsource.Site, change Change) ([]
 		}
 	}
 	for _, sql := range site.Statements {
-		found, err := Uses(sql, change)
+		read, err := texts.statement(sql)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", excerpt(sql), err)
 		}
-		if found && !seedMark(site.Location.File, sql, change) {
+		if takes(read, change) && !seedMark(site.Location.File, sql, change) {
 			uses = append(uses, Use{Change: change, Statement: excerpt(sql)})
 		}
 	}
 	for _, composed := range site.Composed {
 		statement := "the text that " + composed.At + " builds"
-		found, err := texts.uses(composed.Text, change)
+		found, err := texts.composed.uses(composed.Text, change)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", statement, err)
 		}

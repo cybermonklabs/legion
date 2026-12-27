@@ -286,6 +286,9 @@ func namesCatalog(text string, index int) bool {
 		name := fields[0].GetString_().GetSval()
 		found := 0
 		for _, table := range aliases {
+			if table == otherTable {
+				return false
+			}
 			if slices.Contains(strings.Fields(catalogColumns[table]), name) {
 				found++
 			}
@@ -297,18 +300,23 @@ func namesCatalog(text string, index int) bool {
 	return false
 }
 
+const otherTable = ""
+
 func catalogTables(item *pg.Node, aliases map[string]string) bool {
 	if join := item.GetJoinExpr(); join != nil {
 		return join.Alias == nil && catalogTables(join.Larg, aliases) && catalogTables(join.Rarg, aliases)
 	}
 	table := item.GetRangeVar()
-	if table == nil || !strings.HasPrefix(table.Relname, "pg_") || table.Schemaname != "" && table.Schemaname != "pg_catalog" {
+	if table == nil {
 		return false
 	}
-	alias := table.Relname
+	alias, name := table.Relname, table.Relname
 	if table.Alias != nil {
 		alias = table.Alias.Aliasname
 	}
-	aliases[alias] = table.Relname
+	if !strings.HasPrefix(name, "pg_") || table.Schemaname != "" && table.Schemaname != "pg_catalog" {
+		name = otherTable
+	}
+	aliases[alias] = name
 	return table.Alias == nil || len(table.Alias.Colnames) == 0
 }

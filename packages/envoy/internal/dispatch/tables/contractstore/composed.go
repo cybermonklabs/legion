@@ -210,9 +210,9 @@ func (r *composedReader) step(item *sqlItem, states sqlStates) sqlStates {
 			}
 		case sqlWord, sqlName:
 			for _, text := range item.texts {
-				if text == "" {
+				if text == "" && item.kind == sqlWord {
 					next[state] = true
-				} else {
+				} else if text != "" {
 					after := r.word(item, text, state)
 					after.meets = item.meets
 					if !r.broken {
@@ -311,6 +311,9 @@ func init() {
 }
 
 func (r *composedReader) settle(state sqlState) sqlState {
+	if strings.ContainsRune(state.word+state.path, catalogName) {
+		r.refuse(usesCatalogName)
+	}
 	switch state.mode {
 	case afterWord:
 		r.columns[sqlColumn{name: state.word, list: state.list}] = true
@@ -364,14 +367,25 @@ func (r *composedReader) start(state sqlState, query bool, found string) sqlStat
 	return state
 }
 
+const usesCatalogName = "composed SQL uses a name from the database outside a statement that changes or locks the relation"
+
 func (r *composedReader) word(item *sqlItem, text string, state sqlState) sqlState {
-	keyword := item.kind == sqlWord && sqlKeywords[text]
-	if strings.ContainsRune(text, catalogName) && (state.mode != labeling || item.kind != sqlName) {
-		r.refuse("composed SQL uses a name from the database outside a statement that changes or locks the relation")
+	after := r.place(item, text, state)
+	if strings.ContainsRune(text, catalogName) && (item.kind != sqlName || state.mode != labeling && after.mode != afterWord && after.mode != afterPath) {
+		r.refuse(usesCatalogName)
 	}
+	return after
+}
+
+func (r *composedReader) place(item *sqlItem, text string, state sqlState) sqlState {
+	keyword := item.kind == sqlWord && sqlKeywords[text]
 	switch state.mode {
 	case labeling:
+		if (state.last == "create" || state.last == "replace") && (text == "function" || text == "procedure") {
+			r.unplaced("composed SQL defines a %s, whose body this check does not read", text)
+		}
 		r.whole[text] = true
+		state.last = text
 		return state
 	case skipping:
 		return state
@@ -417,7 +431,7 @@ func (r *composedReader) word(item *sqlItem, text string, state sqlState) sqlSta
 			return state
 		}
 		if state.begin == atStatement && state.outer == nil && sqlDefinitions[text] {
-			state.mode, state.begin = labeling, begun
+			state.mode, state.begin, state.last = labeling, begun, text
 			return state
 		}
 		if state.begin == atStatement || query {
@@ -643,7 +657,7 @@ func (r *composedReader) other(item *sqlItem, state sqlState) (sqlState, bool) {
 		return state, true
 	case mark == "." && (state.mode == afterWord || state.mode == afterPath):
 		if state.mode == afterWord {
-			state.path = state.word
+			state.word, state.path = "", state.word
 		}
 		state.mode = afterDot
 		return state, true
@@ -836,6 +850,9 @@ func (r *composedReader) close(state sqlState) (sqlState, bool) {
 }
 
 func (r *composedReader) function(arguments *sqlState, name string) {
+	if strings.ContainsRune(name, catalogName) {
+		r.refuse(usesCatalogName)
+	}
 	if sqltree.ReadsText(name) {
 		r.refuse("SQL function %s has unresolved query-text dependencies", name)
 	}

@@ -316,7 +316,7 @@ func (a *analyzer) summarize(site *Site, call executionCall) {
 		}
 		for _, text := range texts {
 			if sqlText(text) {
-				site.Statements = append(site.Statements, text)
+				site.Statements = append(site.Statements, a.given(text, call)...)
 			} else if !batched {
 				a.addPrepared(site, call.receiver, text)
 			} else if !a.batchSent(call.receiver) {
@@ -409,7 +409,7 @@ func (a *analyzer) batch(site *Site, session, value ssa.Value) {
 			if queued.argument.Kind == sqlsites.PreparedNameArgument || !sqlText(text) {
 				a.addPrepared(site, session, text)
 			} else {
-				site.Statements = append(site.Statements, text)
+				site.Statements = append(site.Statements, a.given(text, queued.executionCall)...)
 			}
 		}
 	}

@@ -2,6 +2,7 @@ package contractstore
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,9 +47,16 @@ type composedSQL struct {
 	facts    []sqlRuleFacts
 	choices  [][][]*sqlItem
 	balanced []bool
+	readings []sqlReading
+	broken   []error
+	err      error
 }
 
+type sqlReading struct{ started, done, repeats bool }
+
 const composedNameLimit = 1024
+
+const composedCutLimit = 512
 
 func isNoText(char rune) bool {
 	return char == unknownText || char == wholeStatement || char == catalogName
@@ -59,28 +67,63 @@ func nameChar(char rune) bool {
 }
 
 func lexComposed(rules contractsource.Composition) (*composedSQL, error) {
-	sql := &composedSQL{rules: rules, facts: make([]sqlRuleFacts, len(rules)), choices: make([][][]*sqlItem, len(rules))}
+	sql := &composedSQL{rules: rules, facts: make([]sqlRuleFacts, len(rules)), choices: make([][][]*sqlItem, len(rules)), readings: make([]sqlReading, len(rules)), broken: make([]error, len(rules))}
 	sql.judge()
-	pending, reached := []int{1}, map[int]bool{1: true}
-	for len(pending) != 0 {
-		rule := pending[0]
-		pending = pending[1:]
-		for _, choice := range rules[rule-1] {
-			items, err := sql.lex(choice, rule == 1)
-			if err != nil {
-				return nil, err
-			}
-			sql.choices[rule-1] = append(sql.choices[rule-1], items)
-			for _, item := range items {
-				if item.kind == sqlRule && !reached[item.rule] {
-					reached[item.rule] = true
-					pending = append(pending, item.rule)
-				}
-			}
-		}
+	if err := sql.read(1); err != nil {
+		return nil, err
 	}
 	sql.balance()
 	return sql, nil
+}
+
+func (sql *composedSQL) read(rule int) error {
+	reading := &sql.readings[rule-1]
+	if reading.started {
+		reading.repeats = reading.repeats || !reading.done
+		return sql.broken[rule-1]
+	}
+	reading.started = true
+	pending := slices.Clone(sql.rules[rule-1])
+	for count := len(pending); len(pending) != 0 && sql.broken[rule-1] == nil; {
+		choice := pending[0]
+		pending = pending[1:]
+		items, cut, err := sql.lex(choice, rule == 1)
+		if sql.err != nil {
+			return sql.err
+		}
+		if err == nil {
+			sql.choices[rule-1] = append(sql.choices[rule-1], items)
+			continue
+		}
+		if cut < 0 {
+			sql.broken[rule-1] = err
+			break
+		}
+		variants := sql.rules[choice[cut].Rule-1]
+		if count += len(variants); count > composedCutLimit {
+			sql.broken[rule-1] = err
+		}
+		for _, variant := range variants {
+			pending = append(pending, spliced(choice, cut, variant))
+		}
+	}
+	reading.done = true
+	if reading.repeats {
+		sql.err = sql.broken[rule-1]
+	}
+	return sql.broken[rule-1]
+}
+
+func spliced(choice []contractsource.TextPart, at int, variant []contractsource.TextPart) []contractsource.TextPart {
+	var parts []contractsource.TextPart
+	for _, part := range slices.Concat(choice[:at], variant, choice[at+1:]) {
+		if last := len(parts) - 1; last >= 0 && part.Rule == 0 && parts[last].Rule == 0 {
+			parts[last].Text += part.Text
+			continue
+		}
+		parts = append(parts, part)
+	}
+	return parts
 }
 
 func (sql *composedSQL) balance() {
@@ -152,7 +195,7 @@ func (sql *composedSQL) judge() {
 					empty = false
 					facts.breaksLine = facts.breaksLine || strings.ContainsAny(part.Text, "\r\n"+noText)
 					facts.endsComment = facts.endsComment || strings.ContainsAny(part.Text, "*/"+noText)
-					facts.quoteSafe = facts.quoteSafe && !strings.ContainsAny(strings.ReplaceAll(part.Text, "''", ""), "'"+string(wholeStatement)+string(catalogName))
+					facts.quoteSafe = facts.quoteSafe && staysQuoted(part.Text)
 				}
 				facts.empty = facts.empty || empty
 				facts.startsName = facts.startsName || starts
@@ -173,6 +216,18 @@ func (sql *composedSQL) judge() {
 			}
 		}
 	}
+}
+
+var betweenTexts = regexp.MustCompile(`^\s*(?:(?:,|\)\s*,\s*\()\s*)*$`)
+
+func staysQuoted(text string) bool {
+	outside := strings.Split(strings.ReplaceAll(text, "''", ""), "'")
+	for index := 1; index < len(outside); index += 2 {
+		if !betweenTexts.MatchString(outside[index]) {
+			return false
+		}
+	}
+	return len(outside)%2 == 1 && !strings.ContainsRune(text, wholeStatement) && !strings.ContainsRune(text, catalogName)
 }
 
 func startsParameter(parts []contractsource.TextPart) bool {
@@ -255,34 +310,44 @@ type sqlLexer struct {
 	items []*sqlItem
 	word  []string
 	root  bool
+	cut   bool
 }
 
-func (sql *composedSQL) lex(parts []contractsource.TextPart, root bool) ([]*sqlItem, error) {
+func (sql *composedSQL) lex(parts []contractsource.TextPart, root bool) ([]*sqlItem, int, error) {
 	l := &sqlLexer{sql: sql, parts: parts, root: root}
+	if err := l.run(); err != nil && l.cut {
+		return nil, l.part - 1, err
+	} else if err != nil {
+		return nil, -1, err
+	}
+	return l.items, -1, nil
+}
+
+func (l *sqlLexer) run() error {
 	for l.part < len(l.parts) {
 		part := l.parts[l.part]
 		l.part++
 		if part.Rule != 0 {
 			if err := l.reference(part.Rule); err != nil {
-				return nil, err
+				return err
 			}
 			continue
 		}
 		l.text = []rune(part.Text)
 		last := string(l.text[max(0, len(l.text)-2):])
 		if strings.HasSuffix(last, "-") && l.mayMeet('-') || strings.HasSuffix(last, "/") && l.mayMeet('*') || strings.HasSuffix(last, ":") && last != "::" && l.mayMeet(':') {
-			return nil, fmt.Errorf("composed SQL can join an operator to the text after it")
+			return fmt.Errorf("composed SQL can join an operator to the text after it")
 		}
 		text := l.text
 		for len(l.text) != 0 {
 			at := len(text) - len(l.text)
 			if err := l.next(); err != nil {
-				return nil, fmt.Errorf("%w at %q", err, string(text[at:min(len(text), at+48)]))
+				return fmt.Errorf("%w at %q", err, string(text[at:min(len(text), at+48)]))
 			}
 		}
 	}
 	l.flush()
-	return l.items, nil
+	return nil
 }
 
 func (l *sqlLexer) add(item *sqlItem) { l.items = append(l.items, item) }
@@ -351,7 +416,12 @@ func (l *sqlLexer) reference(rule int) error {
 	}
 	follows := l.startsName()
 	if l.word != nil && facts.startsName || facts.endsName && follows || l.word != nil && facts.empty && follows {
+		l.cut = true
 		return unlexed("composed SQL joins a name to text that this check cannot spell: %q beside %s", l.word, shown(l.sql.rules, rule))
+	}
+	if err := l.sql.read(rule); err != nil {
+		l.cut = true
+		return err
 	}
 	l.flush()
 	l.add(&sqlItem{kind: sqlRule, rule: rule})
@@ -402,6 +472,8 @@ func (l *sqlLexer) next() error {
 		following = l.text[1]
 	}
 	switch {
+	case char == '$' && l.word == nil && l.dollarQuoted():
+		return nil
 	case char == '$' && l.word == nil:
 		return l.parameter(len(l.text) == len([]rune(l.parts[l.part-1].Text)))
 	case nameChar(char):
@@ -507,6 +579,20 @@ func (l *sqlLexer) blockComment() error {
 	}
 }
 
+var dollarTag = regexp.MustCompile(`^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$`)
+
+func (l *sqlLexer) dollarQuoted() bool {
+	text := string(l.text)
+	tag := dollarTag.FindString(text)
+	inside, after, closed := strings.Cut(text[len(tag):], tag)
+	if tag == "" || !closed || strings.ContainsAny(inside, noText) {
+		return false
+	}
+	l.add(&sqlItem{kind: sqlLiteral, texts: []string{inside}, exact: true})
+	l.text = []rune(after)
+	return true
+}
+
 func (l *sqlLexer) parameter(meets bool) error {
 	l.text = l.text[1:]
 	digits := 0
@@ -567,6 +653,7 @@ func (l *sqlLexer) literal(escaped bool) error {
 		l.part++
 		if part.Rule != 0 {
 			if escaped || !l.sql.facts[part.Rule-1].quoteSafe {
+				l.cut = !escaped
 				return unlexed("composed SQL puts text with an unescaped quote in a quoted text")
 			}
 			exact = false

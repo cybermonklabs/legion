@@ -26,6 +26,7 @@ go_library(
         "inventory.go",
         "load.go",
         "manifest_file.go",
+        "parameter.go",
         "registry_caller.go",
         "registry_caller_guard.go",
         "source.go",

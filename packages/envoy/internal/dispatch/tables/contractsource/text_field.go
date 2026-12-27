@@ -1,6 +1,7 @@
 package contractsource
 
 import (
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -61,9 +62,13 @@ func (r *textReader) step(at framedValue, path []int) ([]pathValue, bool) {
 		edges := r.live(at.frame)
 		steps := make([]pathValue, 0, len(value.Edges))
 		for index, edge := range value.Edges {
-			if edges.takes(value.Block().Preds[index], value.Block()) {
-				steps = append(steps, pathValue{framedValue{edge, at.frame}, path})
+			if !edges.takes(value.Block().Preds[index], value.Block()) {
+				continue
 			}
+			if emptied(value, index) {
+				edge = ssa.NewConst(constant.MakeString(""), edge.Type())
+			}
+			steps = append(steps, pathValue{framedValue{edge, at.frame}, path})
 		}
 		return steps, len(steps) != 0
 	case *ssa.UnOp:

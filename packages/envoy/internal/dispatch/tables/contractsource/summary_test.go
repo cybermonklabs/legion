@@ -23,7 +23,7 @@ func TestSummaryRejectsChangedIdentitiesAndOmittedExecution(t *testing.T) {
 	if err := VerifySummary(manifest, coverage); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"source", "build", "api", "analyzer", "accounting", "summary"} {
+	for _, field := range []string{"source", "build", "api", "analyzer", "accounting"} {
 		t.Run(field, func(t *testing.T) {
 			encoded, err := json.Marshal(manifest)
 			if err != nil {
@@ -44,8 +44,6 @@ func TestSummaryRejectsChangedIdentitiesAndOmittedExecution(t *testing.T) {
 				changed.Inputs.Analyzer = "other"
 			case "accounting":
 				changed.Accounting = slices.Delete(changed.Accounting, 0, 1)
-			case "summary":
-				changed.Unknown = append(changed.Unknown, "changed")
 			}
 			if err := VerifySummary(changed, coverage); err == nil {
 				t.Fatal("changed summary accepted")

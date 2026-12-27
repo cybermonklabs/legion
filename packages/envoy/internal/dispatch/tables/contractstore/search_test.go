@@ -254,7 +254,7 @@ func TestSourceUses(t *testing.T) {
 				row.files["docs/guide.md"] = runsScript
 			}
 			for change, want := range map[Change]bool{{Table: "label_fill"}: row.table, {Table: "entries", Column: "label"}: row.column} {
-				uses, err := SourceUses(sourceFiles(row.files), Judged{}, []Change{change})
+				uses, err := new(Sources).Uses(sourceFiles(row.files), Judged{}, []Change{change})
 				if refused := err != nil || len(uses) != 0; refused != want {
 					t.Errorf("%s refused=%t; want %t: uses=%v err=%v", change.Target(), refused, want, uses, err)
 				}
@@ -302,7 +302,7 @@ func TestSourceUsesIndependent(t *testing.T) {
 			for name, text := range row.files {
 				files[name] = text
 			}
-			found, err := SourceUses(sourceFiles(files), Judged{}, []Change{{Table: "label_fill"}})
+			found, err := new(Sources).Uses(sourceFiles(files), Judged{}, []Change{{Table: "label_fill"}})
 			if refused := err != nil || len(found) != 0; refused != row.refused {
 				t.Errorf("refused=%t; want %t: uses=%v err=%v", refused, row.refused, found, err)
 			}
@@ -321,7 +321,7 @@ func TestSourceUsesSharedNames(t *testing.T) {
 	}
 	script.WriteString("bash \"packages/$part0\"\npsql \"$DATABASE_URL\" -c \"vacuum $part1\"\n")
 	files := sourceFiles(map[string]string{operatorScript: script.String(), "docs/guide.md": runsScript})
-	if _, err := SourceUses(files, Judged{}, []Change{{Table: "label_fill"}}); err == nil {
+	if _, err := new(Sources).Uses(files, Judged{}, []Change{{Table: "label_fill"}}); err == nil {
 		t.Error("a name that the script joins from many parts was admitted")
 	}
 }
@@ -352,7 +352,7 @@ func TestSourceUsesPrograms(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			files := sourceFiles(map[string]string{"packages/envoy/go.mod": module, row.main + "/main.go": program(""), "packages/envoy/internal/clean/clean.go": row.clean, "docs/guide.md": "```sh\ngo run ./cmd/seed\n```\n"})
-			found, err := SourceUses(files, Judged{Programs: []string{"packages/envoy/cmd/dispatch"}}, []Change{{Table: "label_fill"}})
+			found, err := new(Sources).Uses(files, Judged{Programs: []string{"packages/envoy/cmd/dispatch"}}, []Change{{Table: "label_fill"}})
 			if refused := err != nil || len(found) != 0; refused != row.refused {
 				t.Errorf("refused=%t; want %t: uses=%v err=%v", refused, row.refused, found, err)
 			}
@@ -388,7 +388,7 @@ func TestSourceUsesJudgedSite(t *testing.T) {
 	files := sourceFiles(map[string]string{"packages/envoy/cmd/dispatch/main.go": "package main\n\nimport \"os\"\n\nfunc clean(child string) {\n\tconn.Exec(ctx, \"drop table \"+child)\n\tos.WriteFile(\"clean\", nil, 0o644)\n}\n"})
 	for line, refused := range map[int]bool{6: false, 7: true} {
 		judged := Judged{Programs: []string{"packages/envoy/cmd/dispatch"}, Sites: map[string]bool{fmt.Sprintf("packages/envoy/cmd/dispatch/main.go:%d", line): true}}
-		if _, err := SourceUses(files, judged, []Change{{Table: "label_fill"}}); (err != nil) != refused {
+		if _, err := new(Sources).Uses(files, judged, []Change{{Table: "label_fill"}}); (err != nil) != refused {
 			t.Errorf("judged line %d: err=%v; want refused=%t", line, err, refused)
 		}
 	}
@@ -398,12 +398,12 @@ func TestSourceUsesJudgedSite(t *testing.T) {
 func TestSourceUsesJudgedGo(t *testing.T) {
 	files := sourceFiles(map[string]string{"packages/envoy/main.go": "package main\n\nconst clean, setting = \"delete from label_fill\", \"DATABASE_URL\"\n"})
 	for judged, want := range map[string]bool{"select 1\ndelete from label_fill\n": false, "": true} {
-		uses, err := SourceUses(files, Judged{Texts: judged}, []Change{{Table: "label_fill"}})
+		uses, err := new(Sources).Uses(files, Judged{Texts: judged}, []Change{{Table: "label_fill"}})
 		if refused := err != nil || len(uses) != 0; refused != want {
 			t.Errorf("judged %q: refused=%t; want %t: uses=%v err=%v", judged, refused, want, uses, err)
 		}
 	}
-	if uses, err := SourceUses(files, Judged{}, []Change{{Table: "label_fill"}}); err != nil || len(uses) != 1 || !strings.Contains(uses[0].Source, "packages/envoy/main.go:3") {
+	if uses, err := new(Sources).Uses(files, Judged{}, []Change{{Table: "label_fill"}}); err != nil || len(uses) != 1 || !strings.Contains(uses[0].Source, "packages/envoy/main.go:3") {
 		t.Errorf("the refusal does not name its source: uses=%v err=%v", uses, err)
 	}
 }

@@ -2,6 +2,7 @@ package contractstore
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -18,18 +19,34 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables/contractsource"
 )
 
+type sourceParts struct {
+	text, language string
+	texts          []sourceText
+	tokens         []sourceToken
+	scripts        []*shellScript
+	sealed         bool
+}
+
 type sourceFile struct {
-	name, text, language, exclusion string
-	target                          string
-	texts                           []sourceText
-	tokens                          []sourceToken
-	scripts                         []*shellScript
-	independent                     bool
-	foreign                         bool
-	sql                             *bool
-	reader                          string
-	sealed                          bool
-	other                           map[string]bool
+	sourceParts
+	name, target, exclusion string
+	independent, foreign    bool
+	sql                     *bool
+	reader                  string
+	other                   map[string]bool
+}
+
+// Sources searches the trees of one comparison. It parses a file that several trees hold once.
+type Sources struct{ parsed sync.Map }
+
+type parsedKey struct {
+	name   string
+	digest [sha256.Size]byte
+}
+
+type parsedParts struct {
+	once  sync.Once
+	parts sourceParts
 }
 
 type sourceTree struct {
@@ -38,7 +55,7 @@ type sourceTree struct {
 	failures []string
 }
 
-func readTree(repo fs.FS) *sourceTree {
+func (s *Sources) read(repo fs.FS) *sourceTree {
 	tree := &sourceTree{files: map[string]*sourceFile{}}
 	fail := func(name string, err any) {
 		tree.failures = append(tree.failures, fmt.Sprintf("%s: unread source: %v", name, err))
@@ -71,7 +88,7 @@ func readTree(repo fs.FS) *sourceTree {
 	}
 	tree.names = slices.Sorted(maps.Keys(tree.files))
 	unread := make([]error, len(tree.names))
-	inParallel(len(tree.names), func(index int) { unread[index] = tree.files[tree.names[index]].load(repo) })
+	inParallel(len(tree.names), func(index int) { unread[index] = s.load(repo, tree.files[tree.names[index]]) })
 	for index, err := range unread {
 		if err != nil {
 			fail(tree.names[index], err)
@@ -93,18 +110,34 @@ func inParallel(count int, do func(index int)) {
 	workers.Wait()
 }
 
-func (f *sourceFile) load(repo fs.FS) error {
-	data, err := fs.ReadFile(repo, f.target)
+func (s *Sources) load(repo fs.FS, file *sourceFile) error {
+	data, err := fs.ReadFile(repo, file.target)
 	if err != nil {
 		return err
 	}
+	if file.exclusion != "" {
+		file.parse(data)
+		return nil
+	}
+	held, _ := s.parsed.LoadOrStore(parsedKey{file.name, sha256.Sum256(data)}, &parsedParts{})
+	parsed := held.(*parsedParts)
+	parsed.once.Do(func() {
+		one := sourceFile{name: file.name}
+		one.parse(data)
+		parsed.parts = one.sourceParts
+	})
+	file.sourceParts = parsed.parts
+	return nil
+}
+
+func (f *sourceFile) parse(data []byte) {
 	binary := !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0
 	f.language = "binary"
 	if !binary {
 		f.language = sourceLanguage(f.name, string(data[:min(len(data), 256)]))
 	}
 	if f.exclusion != "" {
-		return nil
+		return
 	}
 	if !binary {
 		f.text = string(data)
@@ -112,7 +145,6 @@ func (f *sourceFile) load(repo fs.FS) error {
 		f.unpack(data, 0)
 	}
 	f.read()
-	return nil
 }
 
 func generatedDirectory(name string) bool {
@@ -312,14 +344,14 @@ func (f *sourceFile) script(text sourceText) bool {
 	return whole
 }
 
-// SourceUses reports what a revision's sources still use of what each change takes away. It searches
+// Uses reports what a revision's sources still use of what each change takes away. It searches
 // every source that is not proved independent for the name, and refuses where a name or a statement
 // can come from elsewhere. The Go reader judges the statements that Go runs.
-func SourceUses(repo fs.FS, judged Judged, changes []Change) ([]Use, error) {
+func (s *Sources) Uses(repo fs.FS, judged Judged, changes []Change) ([]Use, error) {
 	if len(changes) == 0 {
 		return nil, nil
 	}
-	tree := readTree(repo)
+	tree := s.read(repo)
 	tree.classify(judged)
 	var failures []error
 	for _, failure := range tree.failures {

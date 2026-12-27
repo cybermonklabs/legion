@@ -72,6 +72,7 @@ type textFlow struct {
 	judged                         func(ssa.Value) bool
 	catalogName, catalogDefinition func(scannedColumn) bool
 	splitting                      map[*ssa.Call]bool
+	scripts                        []textScript
 	values                         map[ssa.Value]*textNode
 	results                        map[*ssa.Call]map[int]*textNode
 	structs                        typeutil.Map
@@ -862,7 +863,9 @@ func (t *textFlow) library(target *ssa.Function, common *ssa.CallCommon, call *s
 		t.node(call).made = true
 		content := t.node(call).element()
 		if text, known := foldText(common.Args[0], 0); known {
-			for _, part := range cutText(text, separator, id.Name) {
+			parts := cutText(text, separator, id.Name)
+			t.script(id.Name, []string{text}, parts)
+			for _, part := range parts {
 				content.from = append(content.from, ssa.NewConst(constant.MakeString(part), types.Typ[types.String]))
 			}
 		} else {

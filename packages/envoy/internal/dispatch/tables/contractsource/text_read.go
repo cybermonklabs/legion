@@ -677,6 +677,13 @@ func (r *textReader) library(call *ssa.Call, id PrimitiveFunction, frame *textFr
 		return [][]TextPart{refer(text)}
 	}
 	if id.Package == driverPath && id.Name == "Sanitize" {
+		if names, ordered := r.t.flow.elements(arguments[0], call); ordered && len(names) != 0 && len(names) <= textsLimit {
+			sanitized := r.joined(names[0], frame, []TextPart{{Text: `"`}})
+			for _, name := range names[1:] {
+				sanitized = r.joined(name, frame, addText(sanitized, `"."`))
+			}
+			return [][]TextPart{addText(sanitized, `"`)}
+		}
 		name := r.rule()
 		element := r.elements(arguments[0], call, frame)
 		r.rules[name-1] = [][]TextPart{{{Text: `"`}, {Rule: element}, {Text: `"`}}, {{Rule: name}, {Text: "."}, {Rule: name}}}
@@ -751,6 +758,7 @@ func (r *textReader) library(call *ssa.Call, id PrimitiveFunction, frame *textFr
 }
 
 func (r *textReader) finish() {
+	r.joinScripts()
 	r.copyReplaced()
 	for _, matched := range r.matches {
 		r.copyMatches(matched)
@@ -804,21 +812,22 @@ func (rules Composition) finite() bool {
 	return !slices.Contains(done, false)
 }
 
-func (rules Composition) compact() Composition {
-	target := func(rule int) int {
-		for range rules {
-			choices := rules[rule-1]
-			if len(choices) != 1 || len(choices[0]) != 1 || choices[0][0].Rule == 0 || choices[0][0].Rule == rule {
-				break
-			}
-			rule = choices[0][0].Rule
+func (rules Composition) target(rule int) int {
+	for range rules {
+		choices := rules[rule-1]
+		if len(choices) != 1 || len(choices[0]) != 1 || choices[0][0].Rule == 0 || choices[0][0].Rule == rule {
+			break
 		}
-		return rule
+		rule = choices[0][0].Rule
 	}
+	return rule
+}
+
+func (rules Composition) compact() Composition {
 	numbers := map[int]int{}
 	var kept []int
 	number := func(rule int) int {
-		rule = target(rule)
+		rule = rules.target(rule)
 		if numbers[rule] == 0 {
 			kept = append(kept, rule)
 			numbers[rule] = len(kept)
@@ -854,16 +863,19 @@ const textsLimit = 64
 
 func (rules Composition) texts() ([]string, bool) {
 	spelled, few := rules.spell(textsLimit)
-	if !few || slices.ContainsFunc(spelled, func(text string) bool {
-		return strings.ContainsAny(text, TextQuoted+TextCatalogName) || namedNumber.MatchString(text)
-	}) {
-		return nil, false
-	}
+	return exactTexts(spelled), few && !slices.ContainsFunc(spelled, inexact)
+}
+
+func inexact(text string) bool {
+	return strings.ContainsAny(text, TextQuoted+TextCatalogName) || namedNumber.MatchString(text)
+}
+
+func exactTexts(spelled []string) []string {
 	result := make([]string, 0, len(spelled))
 	for _, text := range spelled {
 		result = append(result, strings.ReplaceAll(text, TextNumber, "1"))
 	}
-	return result, true
+	return result
 }
 
 func (rules Composition) spell(limit int) ([]string, bool) {

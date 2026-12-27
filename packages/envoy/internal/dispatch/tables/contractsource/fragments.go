@@ -320,7 +320,7 @@ func (a *analyzer) composedText(site *Site, value ssa.Value, target ssa.CallInst
 	roots, unread := a.textFlow().statements(value)
 	for _, root := range roots {
 		if texts, known := a.flow.texts(root.value, map[ssa.Value]bool{}); known && a.statementsParse(texts) && !slices.ContainsFunc(texts, func(text string) bool { return !sqlText(text) }) {
-			site.Statements = append(site.Statements, texts...)
+			site.Statements = append(site.Statements, a.givenEach(texts, execution)...)
 			continue
 		}
 		composed, reasons := a.text.composition(root)
@@ -329,7 +329,7 @@ func (a *analyzer) composedText(site *Site, value ssa.Value, target ssa.CallInst
 		} else if len(composed) == 0 {
 			continue
 		} else if texts := a.runnable(composed); len(texts) != 0 {
-			site.Statements = append(site.Statements, texts...)
+			site.Statements = append(site.Statements, a.givenEach(texts, execution)...)
 		} else {
 			site.Composed = append(site.Composed, Composed{At: a.place(valuePlaces(root.value)), Text: composed})
 		}

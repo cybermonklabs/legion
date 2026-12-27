@@ -172,7 +172,7 @@ func TestReadTarSourcesPreservesOperationalInputsAndPaths(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	sources, err := ReadTarSources(archivePath)
+	sources, err := new(Archives).Read(archivePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestReadTarSourcesPreservesOperationalInputsAndPaths(t *testing.T) {
 	if err != nil || string(got) != "package store\nconst q = `select label from entries`\n" {
 		t.Fatalf("extracted Go source = %q, %v; want archived source preserved", got, err)
 	}
-	uses, err := SourceUses(sources, Judged{Texts: "select label from entries"}, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
+	uses, err := new(Sources).Uses(sources, Judged{Texts: "select label from entries"}, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
 	if err != nil || len(uses) != 1 || uses[0].Source != "packages/envoy/internal/dispatch/audit/query.sql:1" {
 		t.Fatalf("extracted operational SQL = %v, %v; want query.sql preserved", uses, err)
 	}

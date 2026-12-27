@@ -3,6 +3,7 @@ package contractsource
 import (
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -49,11 +50,82 @@ func (r *textReader) split(cut textSplit) [][]TextPart {
 			for _, text := range texts {
 				parts = append(parts, cutText(text, cut.separator, name)...)
 			}
+			r.t.script(name, texts, parts)
 			return constantChoices(sortedUnique(parts)...)
 		}
 	}
 	r.refuse(cut.call, "text can come from the result of strings."+name)
 	return nil
+}
+
+type textScript struct{ texts, pieces []string }
+
+func (t *textFlow) script(name string, texts, parts []string) {
+	if name == "Lines" || name == "SplitAfterSeq" {
+		t.scripts = append(t.scripts, textScript{texts, sortedUnique(slices.Clone(parts))})
+	}
+}
+
+func (r *textReader) joinScripts() {
+	for index := range r.rules {
+		piece := r.repeated(index + 1)
+		if piece == 0 {
+			continue
+		}
+		pieces, constant := r.rules.constants(piece)
+		for _, script := range r.t.scripts {
+			if constant && slices.Equal(pieces, script.pieces) {
+				r.rules[index] = append(constantChoices(""), constantChoices(script.texts...)...)
+				break
+			}
+		}
+	}
+}
+
+func (r *textReader) repeated(rule int) int {
+	piece, ends := 0, false
+	for _, choice := range r.rules[rule-1] {
+		if len(choice) == 0 {
+			ends = true
+			continue
+		}
+		if len(choice) != 2 || choice[0].Rule == 0 || choice[1].Rule == 0 || r.rules.target(choice[1].Rule) != rule {
+			return 0
+		}
+		next := r.rules.target(choice[0].Rule)
+		if piece != 0 && piece != next {
+			return 0
+		}
+		piece = next
+	}
+	if !ends {
+		return 0
+	}
+	return piece
+}
+
+func (rules Composition) constants(rule int) ([]string, bool) {
+	var texts []string
+	seen, pending := map[int]bool{}, []int{rule}
+	for len(pending) != 0 {
+		rule = pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if seen[rule] {
+			continue
+		}
+		seen[rule] = true
+		for _, choice := range rules[rule-1] {
+			if len(choice) != 1 {
+				return nil, false
+			}
+			if choice[0].Rule != 0 {
+				pending = append(pending, choice[0].Rule)
+			} else {
+				texts = append(texts, choice[0].Text)
+			}
+		}
+	}
+	return sortedUnique(texts), true
 }
 
 func partsText(parts []TextPart) string {

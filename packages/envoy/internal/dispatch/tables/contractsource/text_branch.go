@@ -60,6 +60,37 @@ func (edges liveEdges) takes(from, to *ssa.BasicBlock) bool {
 	return edges == nil || edges[[2]*ssa.BasicBlock{from, to}]
 }
 
+func emptied(phi *ssa.Phi, index int) bool {
+	from, to := phi.Block().Preds[index], phi.Block()
+	branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
+	if !ok || from.Succs[0] == from.Succs[1] {
+		return false
+	}
+	compared, ok := branch.Cond.(*ssa.BinOp)
+	if !ok || !textType(phi.Type()) {
+		return false
+	}
+	zero, ok := compared.Y.(*ssa.Const)
+	if !ok || zero.Value == nil {
+		return false
+	}
+	measured := compared.X
+	if call, ok := measured.(*ssa.Call); ok && constant.Compare(constant.ToInt(zero.Value), token.EQL, constant.MakeInt64(0)) {
+		if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" {
+			measured = call.Call.Args[0]
+		}
+	} else if zero.Value.Kind() != constant.String || constant.StringVal(zero.Value) != "" {
+		return false
+	}
+	switch compared.Op {
+	case token.EQL:
+		return measured == phi.Edges[index] && from.Succs[0] == to
+	case token.NEQ, token.GTR:
+		return measured == phi.Edges[index] && from.Succs[1] == to
+	}
+	return false
+}
+
 func (r *textReader) decide(condition ssa.Value, frame *textFrame) (holds, decided bool) {
 	switch value := condition.(type) {
 	case *ssa.UnOp:

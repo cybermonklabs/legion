@@ -64,7 +64,7 @@ func TestReadTarSourceLinksPreserveBoundInputsAndContractions(t *testing.T) {
 		{name: "./operator.sh", data: "psql \"$DATABASE_URL\" -f query.sql\npsql \"$DATABASE_URL\" -f queries/read.sql\npsql \"$DATABASE_URL\" -f sql/read.sql\n"},
 		{name: "./BUILD.bazel", data: "sh_binary(name = \"operator\", srcs = [\"operator.sh\"])\n"},
 	}
-	files, err := ReadTarSources(sourceLinkTar(t, entries...))
+	files, err := new(Archives).Read(sourceLinkTar(t, entries...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestReadTarSourceLinksPreserveBoundInputsAndContractions(t *testing.T) {
 			t.Fatalf("link %s = %q, %v; want original target %q", alias, got, err, want)
 		}
 	}
-	uses, err := SourceUses(files, Judged{}, []Change{{Table: "entries", Column: "label"}})
+	uses, err := new(Sources).Uses(files, Judged{}, []Change{{Table: "entries", Column: "label"}})
 	if err != nil {
 		t.Fatalf("bound target closure unread: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestReadTarSourceLinksPreserveBoundInputsAndContractions(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries[2].data = "select id from entries;"
-	changed, err := ReadTarSources(sourceLinkTar(t, entries...))
+	changed, err := new(Archives).Read(sourceLinkTar(t, entries...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestReadTarSourceLinksRejectInvalidClosure(t *testing.T) {
 		{"absolute member", []sourceLinkTarEntry{{name: "/read.sql", data: "select 1"}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if _, err := ReadTarSources(sourceLinkTar(t, row.entries...)); err == nil {
+			if _, err := new(Archives).Read(sourceLinkTar(t, row.entries...)); err == nil {
 				t.Fatal("invalid archive accepted")
 			}
 		})
@@ -180,12 +180,12 @@ func TestReadTarSourcesRefusesMigrationAliases(t *testing.T) {
 		{{name: prefix + "/1_real.up.sql", data: "select 1;"}, {name: prefix + "/1_real.up.sql", data: "select 2;"}},
 		{{name: prefix + "/1_real.up.sql", kind: tar.TypeFifo}},
 	} {
-		if _, err := ReadTarSources(sourceLinkTar(t, entries...)); err == nil {
+		if _, err := new(Archives).Read(sourceLinkTar(t, entries...)); err == nil {
 			t.Fatalf("migration link/type/collision silently disappeared: %+v", entries)
 		}
 	}
 	archive := sourceLinkTar(t, sourceLinkTarEntry{name: "./" + prefix + "/1_real.up.sql", data: "select 1;", kind: tar.TypeReg})
-	sources, err := ReadTarSources(archive)
+	sources, err := new(Archives).Read(archive)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,11 +207,11 @@ func TestSourceLinksKeepTheLanguageOfTheirNames(t *testing.T) {
 		{"directory alias does not inherit schema exemption", fstest.MapFS{"queries": {Mode: fs.ModeSymlink, Data: []byte("schema")}, "schema/read.sql": {Data: []byte("select label from entries;")}}, "queries/read.sql"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			used, err := SourceUses(row.files, Judged{}, []Change{{Table: "entries", Column: "label"}})
+			used, err := new(Sources).Uses(row.files, Judged{}, []Change{{Table: "entries", Column: "label"}})
 			if err != nil || !slices.ContainsFunc(used, func(use Use) bool { return use.Source == row.want+":1" }) {
 				t.Fatalf("aliased operational SQL disappeared: uses=%+v err=%v", used, err)
 			}
-			unused, err := SourceUses(row.files, Judged{}, []Change{{Table: "entries", Column: "unused"}})
+			unused, err := new(Sources).Uses(row.files, Judged{}, []Change{{Table: "entries", Column: "unused"}})
 			if err != nil || len(unused) != 0 {
 				t.Fatalf("resolved source refused unused column: uses=%+v err=%v", unused, err)
 			}
@@ -224,7 +224,7 @@ func TestSourceLinksKeepGapsOfTheirTargets(t *testing.T) {
 		"operator":  {Mode: fs.ModeSymlink, Data: []byte("lib/db.sh")},
 		"lib/db.sh": {Data: []byte("#!/bin/sh\npsql \"$DATABASE_URL\" -c \"$PLAN\"\n")},
 	}
-	_, err := SourceUses(files, Judged{}, []Change{{Table: "entries", Column: "unused"}})
+	_, err := new(Sources).Uses(files, Judged{}, []Change{{Table: "entries", Column: "unused"}})
 	for _, source := range []string{"operator:2", "lib/db.sh:2"} {
 		if err == nil || !strings.Contains(err.Error(), source) {
 			t.Errorf("the unknown statement of %s admitted the change: %v", source, err)
@@ -238,12 +238,12 @@ func TestSourceLinksShareTheirCallers(t *testing.T) {
 		"lib/db.sh":   {Data: []byte("psql \"$DATABASE_URL\" -c \"$PLAN\"\n")},
 	}
 	change := []Change{{Table: "entries", Column: "unused"}}
-	if uses, err := SourceUses(files, Judged{}, change); err != nil || len(uses) != 0 {
+	if uses, err := new(Sources).Uses(files, Judged{}, change); err != nil || len(uses) != 0 {
 		t.Fatalf("a script that only a test runs refused: uses=%v err=%v", uses, err)
 	}
 	files["operator.sh"] = &fstest.MapFile{Mode: fs.ModeSymlink, Data: []byte("lib/db.sh")}
 	files["docs/guide.md"] = &fstest.MapFile{Data: []byte("```sh\n./operator.sh\n```\n")}
-	if _, err := SourceUses(files, Judged{}, change); err == nil || !strings.Contains(err.Error(), "lib/db.sh:1") {
+	if _, err := new(Sources).Uses(files, Judged{}, change); err == nil || !strings.Contains(err.Error(), "lib/db.sh:1") {
 		t.Fatalf("a script that an operator runs through a link admitted the change: %v", err)
 	}
 }
@@ -254,7 +254,7 @@ func TestSourceLinksRefuseMissingAndEscapingTargets(t *testing.T) {
 		{"alias.sql": {Mode: fs.ModeSymlink, Data: []byte("parent/read.sql")}, "parent": {Mode: fs.ModeSymlink, Data: []byte("../outside")}},
 		{"a": {Mode: fs.ModeSymlink, Data: []byte("b")}, "b": {Mode: fs.ModeSymlink, Data: []byte("a")}},
 	} {
-		if _, err := SourceUses(files, Judged{}, []Change{{Table: "entries", Column: "unused"}}); err == nil {
+		if _, err := new(Sources).Uses(files, Judged{}, []Change{{Table: "entries", Column: "unused"}}); err == nil {
 			t.Errorf("an invalid link admitted the change: %v", files)
 		}
 	}
@@ -268,7 +268,7 @@ func TestReadTarSourceLinksAllowRepeatedDirectories(t *testing.T) {
 		sourceLinkTarEntry{name: "sql/read.sql", data: "select 1;"},
 		sourceLinkTarEntry{name: "alias.sql", kind: tar.TypeSymlink, target: "sql/read.sql"},
 	)
-	sources, err := ReadTarSources(archive)
+	sources, err := new(Archives).Read(archive)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestSourceLinksLeaveOutTestInputs(t *testing.T) {
 		"read_test.go":      {Mode: fs.ModeSymlink, Data: []byte("../outside")},
 		"node_modules":      {Mode: fs.ModeSymlink, Data: []byte("../outside")},
 	}
-	if uses, err := SourceUses(files, Judged{}, []Change{{Table: "entries", Column: "unused"}}); err != nil || len(uses) != 0 {
+	if uses, err := new(Sources).Uses(files, Judged{}, []Change{{Table: "entries", Column: "unused"}}); err != nil || len(uses) != 0 {
 		t.Fatalf("links of test inputs refused: uses=%v err=%v", uses, err)
 	}
 }

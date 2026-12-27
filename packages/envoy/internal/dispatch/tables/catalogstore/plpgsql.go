@@ -140,7 +140,7 @@ func (visit plpgSQLVisitor) dynamic(value any, field string) error {
 	if len(targets) != 1 {
 		return errors.New("expected one EXECUTE expression")
 	}
-	sql, ok := constantString(targets[0].GetResTarget().GetVal())
+	sql, ok := sqltree.ConstantString(targets[0].GetResTarget().GetVal())
 	if !ok {
 		return errors.New("EXECUTE uses a non-constant string")
 	}
@@ -155,25 +155,4 @@ func (visit plpgSQLVisitor) dynamic(value any, field string) error {
 		}
 	}
 	return nil
-}
-
-func constantString(n *pg.Node) (string, bool) {
-	if s := n.GetAConst().GetSval(); s != nil {
-		return s.Sval, true
-	}
-	if op := n.GetAExpr(); op != nil && op.Kind == pg.A_Expr_Kind_AEXPR_OP && len(op.Name) == 1 && op.Name[0].GetString_().GetSval() == "||" {
-		left, leftOK := constantString(op.Lexpr)
-		right, rightOK := constantString(op.Rexpr)
-		if leftOK && rightOK {
-			return left + right, true
-		}
-	}
-	if cast := n.GetTypeCast(); cast != nil && len(cast.TypeName.Typmods) == 0 && len(cast.TypeName.ArrayBounds) == 0 {
-		names := cast.TypeName.Names
-		if len(names) == 1 && names[0].GetString_().GetSval() == "text" ||
-			len(names) == 2 && names[0].GetString_().GetSval() == "pg_catalog" && names[1].GetString_().GetSval() == "text" {
-			return constantString(cast.Arg)
-		}
-	}
-	return "", false
 }

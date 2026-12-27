@@ -103,6 +103,13 @@ func TestReadArtifactRejectsTamperedArchiveBytes(t *testing.T) {
 	if _, err := ReadArtifact(summaryPath, coveragePath, strings.Repeat("a", 40), os.DirFS(root)); err == nil {
 		t.Fatal("wrong revision accepted")
 	}
+	changed := manifest
+	changed.Unknown = append(slices.Clone(manifest.Unknown), "changed")
+	changedPath := filepath.Join(out, "changed.json")
+	writeJSONFile(t, changedPath, changed)
+	if _, err := ReadArtifact(changedPath, coveragePath, sampleRevision, os.DirFS(root)); err == nil {
+		t.Fatal("changed summary accepted")
+	}
 	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\nfunc main() { _ = 1 }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

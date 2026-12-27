@@ -2,6 +2,7 @@ package contractstore
 
 import (
 	"archive/tar"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"io/fs"
@@ -9,6 +10,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables/contractsource"
@@ -30,10 +32,13 @@ func (a sourceArchive) ReadDir(name string) ([]fs.DirEntry, error) {
 	return nil, &fs.PathError{Op: "readdir", Path: name, Err: fs.ErrNotExist}
 }
 
-// ReadTarSources holds a source archive in memory with its protected sources and links, and verifies
-// the closure of each link. It refuses an alias among the migrations, which a reader of the schema
+// Archives reads the source archives of one comparison. It holds equal members of several once.
+type Archives struct{ held sync.Map }
+
+// Read holds a source archive in memory with its protected sources and links, and verifies the
+// closure of each link. It refuses an alias among the migrations, which a reader of the schema
 // could leave out.
-func ReadTarSources(archivePath string) (fs.FS, error) {
+func (a *Archives) Read(archivePath string) (fs.FS, error) {
 	file, err := os.Open(archivePath)
 	if err != nil {
 		return nil, err
@@ -82,6 +87,8 @@ func ReadTarSources(archivePath string) (fs.FS, error) {
 			if _, err := io.ReadFull(reader, held.Data); err != nil {
 				return nil, fmt.Errorf("read historical source archive member %q: %w", name, err)
 			}
+			same, _ := a.held.LoadOrStore(sha256.Sum256(held.Data), held.Data)
+			held.Data = same.([]byte)
 		case tar.TypeSymlink:
 			if header.Linkname == "" || path.IsAbs(header.Linkname) || strings.ContainsAny(header.Linkname, "\\\x00") {
 				return nil, fmt.Errorf("invalid historical source archive link %q -> %q", name, header.Linkname)

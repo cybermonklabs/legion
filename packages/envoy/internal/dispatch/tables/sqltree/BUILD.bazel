@@ -4,6 +4,7 @@ go_library(
     name = "sqltree",
     srcs = [
         "plpgsql.go",
+        "query.go",
         "tree.go",
         "uses.go",
     ],

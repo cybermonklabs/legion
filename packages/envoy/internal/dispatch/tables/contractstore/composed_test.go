@@ -56,7 +56,7 @@ func TestComposedUses(t *testing.T) {
 		{"other column", composition("select id from entries where true", more), unused},
 		{"column of a part", composition("select ", []string{"id", "label"}, " from entries"), used},
 		{"name in two parts", composition("select la", []string{"st", "bel"}, " from entries"), used},
-		{"name cut by a phrase", composition("select la", []string{"st from entries", "bel from entries"}), refused},
+		{"name cut by a phrase", composition("select la", []string{"st from entries", "bel from entries"}), used},
 		{"text in quotes", composition("select 'label' from entries where true", more), unused},
 		{"folded name", composition("select LABEL from Entries where true", more), used},
 		{"quoted name", composition(`select "label" from "entries" where true`, more), used},
@@ -154,8 +154,23 @@ func TestComposedUses(t *testing.T) {
 		{"unknown text in a comment", composition("select id /* ", []string{"\x02"}, " */ from entries where true", more), refused},
 		{"comment to the end", composition("select id from entries -- label", more), unused},
 		{"comment made by two parts", composition("select id -", []string{"- 1", "2"}, " from entries"), refused},
-		{"quote closed by another part", composition("select '", []string{"a' || label || '", "b"}, "' from entries"), refused},
-		{"dollar quote", composition("select $$label$$ from entries where true", more), refused},
+		{"quote closed by another part", composition("select '", []string{"a' || label || '", "b"}, "' from entries"), used},
+		{"dollar quote", composition("select $$label$$, $a$ $$label$$ $a$ from entries where true", more), unused},
+		{"use after a dollar quote", composition("select $a$it's$a$, label from entries where true", more), used},
+		{"table in a dollar quote", composition("select $$entries$$::regclass where true", more), used},
+		{"part in a dollar quote", composition("select $$", []string{"a$$, label, $$", "b"}, "$$ from entries where true"), refused},
+		{"function body", composition("create function read() returns text language sql as $$ select label from entries $$", more[:1]), refused},
+		{"procedure body", composition("create or replace procedure keep() language sql as 'delete from entries'", more[:1]), refused},
+		{"body of a function on other tables", composition("create function read() returns text language sql as $$ select label from notes $$", more[:1]), unused},
+		{"block in a dollar quote", composition("do $$ begin delete from entries; end $$", more[:1]), refused},
+		{"name cut in a quote", composition("select id from entries where kind = '", []string{"a' and id = '", "b' and '1' = '"}, "c'"), unused},
+		{"use cut in a quote", composition("select id from entries where kind = '", []string{"a' and label = '", "b' and '1' = '"}, "c'"), used},
+		{"names that meet", composition("select e.", []string{"id", "title"}, []string{" from", ", 1 from"}, []string{" entries", " notes"}, " e"), unused},
+		{"schema from the catalog", composition("select \"", []string{"\x04"}, "\".pg_stat_statements_reset(0) from entries where true", []string{"", ""}), unused},
+		{"use beside a schema from the catalog", composition("select \"", []string{"\x04"}, "\".pg_stat_statements_reset(0), label from entries where true", []string{"", ""}), used},
+		{"schema from the catalog that can be empty", composition("select \"", []string{"", "\x04"}, "\".pg_stat_statements_reset(0) from entries where true", []string{"", ""}), unused},
+		{"function from the catalog", composition("select public.\"", []string{"\x04"}, "\"(0) from entries where true", []string{"", ""}), refused},
+		{"column of a name from the catalog", composition("select \"", []string{"\x04"}, "\".id from entries where true", []string{"", ""}), refused},
 
 		{"star", composition("select * from entries where true", more), used},
 		{"star of another list", composition("select * from notes where id in (select id from entries)", more), unused},
@@ -170,6 +185,7 @@ func TestComposedUses(t *testing.T) {
 		{"row type", composition("select ($1::entries).id where true", more), used},
 		{"row type of cast", composition("select cast($1 as entries) where true", more), used},
 		{"row type of a literal", composition("select (entries '(1,a)').id where true", more), used},
+		{"qualified row type of a literal", composition("select (public.entries '(1,a)').id where true", more), used},
 		{"array of a row type", composition("select $1::public.entries[] where true", more), used},
 		{"positional names", composition("select first from entries as e(first, second) where true", more), used},
 		{"names of a function", composition("select x.a from unnest($1::text[], $2::text[]) with ordinality as x(a, b, n) join entries e on e.id = x.a where true", more), unused},
@@ -304,6 +320,50 @@ func TestComposedUses(t *testing.T) {
 		}
 		if got != row.want {
 			t.Errorf("%s: %s is %s; want %s (error %v)", row.name, row.change.Target(), got, row.want, err)
+		}
+	}
+	listed := func(before, between, after string) contractsource.Composition {
+		return contractsource.Composition{
+			{{{Text: before}, {Rule: 2}, {Text: after}}},
+			{{}, {{Rule: 3}}, {{Rule: 3}, {Text: between}, {Rule: 2}}},
+			{{{Text: "asked"}}, {{Text: "it''s answered"}}},
+		}
+	}
+	for _, row := range []struct {
+		name  string
+		rules contractsource.Composition
+		want  string
+	}{
+		{"list of texts", listed("select id from entries where kind in ('", "', '", "')"), unused},
+		{"use before a list of texts", listed("select id from entries where label in ('", "','", "')"), used},
+		{"use after a list of texts", listed("select id from entries where kind in ('", "',\n'", "') and label is null"), used},
+		{"rows of texts", listed("select v.kind from (values ('", "'), ('", "')) v(kind) join entries e on e.id = v.kind"), unused},
+		{"use between rows of texts", listed("select v.kind from (values ('", "'), (label), ('", "')) v(kind), entries e"), refused},
+		{"call between texts", listed("select id from entries where kind in ('", "', f('", "')"), refused},
+		{"use between texts", listed("select id from entries where kind in ('", "', label, '", "')"), refused},
+	} {
+		found, err := ComposedUses(row.rules, Change{Table: "entries", Column: "label", Kind: "dropped"})
+		got := unused
+		if err != nil {
+			got = refused
+		} else if found {
+			got = used
+		}
+		if got != row.want {
+			t.Errorf("%s: entries.label is %s; want %s (error %v)", row.name, got, row.want, err)
+		}
+	}
+	joinedRules := func(column string) contractsource.Composition {
+		return contractsource.Composition{
+			{{{Text: "select id from entries where "}, {Rule: 2}, {Rule: 3}}},
+			{{{Text: "kind = 'a' and "}, {Rule: 4}}, {{Rule: 4}}},
+			{{{Text: "_at is null"}}, {{Text: " is null"}}},
+			{{{Text: "("}, {Rule: 2}, {Text: ") and "}, {Text: column}}, {{Text: column}}},
+		}
+	}
+	for column, want := range map[string]bool{"created": false, "label": true} {
+		if found, err := ComposedUses(joinedRules(column), Change{Table: "entries", Column: "label", Kind: "dropped"}); err != nil || found != want {
+			t.Errorf("contraction of entries.label beside %s cut between texts used=%t err=%v; want %t", column, found, err, want)
 		}
 	}
 	nesting := func(inside, last string) contractsource.Composition {

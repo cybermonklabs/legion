@@ -2,6 +2,7 @@ package sqltree
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	pgquery "github.com/wasilibs/go-pgquery"
@@ -298,6 +299,36 @@ func TestRelationUsesRetainColumnsAndCTEScope(t *testing.T) {
 			"select p.id from projects p join private.entries e on e.id=p.id",
 			[]RelationUse{{Table: "projects", Columns: []string{"id"}}},
 		},
+		{
+			"an object id prints its name",
+			"select l.relation::regclass::text from pg_catalog.pg_locks l join projects p on p.id=l.pid",
+			[]RelationUse{{Table: "projects", Columns: []string{"id"}}, {Table: "text", AllColumns: true}},
+		},
+		{
+			"a list of object ids prints names",
+			"select r, r::regclass::text, $2::oid::regclass from unnest($1::oid[]) r",
+			[]RelationUse{{Table: "oid", AllColumns: true}, {Table: "text", AllColumns: true}},
+		},
+		{
+			"a constant query of a text search count",
+			"select word from ts_stat(format('select name from projects where id = %1$L', $1::text))",
+			[]RelationUse{{Table: "projects", Columns: []string{"id", "name"}}, {Table: "text", AllColumns: true}},
+		},
+		{
+			"a dropped table",
+			"drop table if exists public.entries",
+			[]RelationUse{{Table: "entries", AllColumns: true}},
+		},
+		{
+			"a dropped trigger's table",
+			"drop trigger if exists noted on public.entries",
+			[]RelationUse{{Table: "entries", AllColumns: true}},
+		},
+		{
+			"a server setting",
+			"alter system reset log_min_duration_statement",
+			nil,
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			parsed, err := pgquery.Parse(row.sql)
@@ -308,19 +339,6 @@ func TestRelationUsesRetainColumnsAndCTEScope(t *testing.T) {
 			uses, err := RelationUses(tree)
 			if err != nil || !reflect.DeepEqual(uses, row.want) {
 				t.Fatalf("relation dependencies = %+v, %v; want %+v", uses, err, row.want)
-			}
-			for _, use := range row.want {
-				if found, err := UsesRelation(tree, use.Table, ""); err != nil || !found {
-					t.Fatalf("relation %s = %t, %v; want true", use.Table, found, err)
-				}
-				for _, column := range use.Columns {
-					if found, err := UsesRelation(tree, use.Table, column); err != nil || !found {
-						t.Fatalf("column %s.%s = %t, %v; want true", use.Table, column, found, err)
-					}
-				}
-				if found, err := UsesRelation(tree, use.Table, "unused_column"); err != nil || found != use.AllColumns {
-					t.Fatalf("unused column of %s = %t, %v; want %t", use.Table, found, err, use.AllColumns)
-				}
 			}
 		})
 	}
@@ -365,7 +383,10 @@ func TestRelationUsesProjectsNameAdmissionReversesWithScopedRead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := UsesRelation(parsed.Stmts[0].Stmt.ProtoReflect(), "projects", "name")
+			uses, err := RelationUses(parsed.Stmts[0].Stmt.ProtoReflect())
+			got := slices.ContainsFunc(uses, func(use RelationUse) bool {
+				return use.Table == "projects" && (use.AllColumns || slices.Contains(use.Columns, "name"))
+			})
 			if err != nil || got != row.want {
 				t.Fatalf("projects.name dependency = %t, %v; want %t", got, err, row.want)
 			}
@@ -381,6 +402,11 @@ func TestRelationUsesRefuseUnresolvedExecution(t *testing.T) {
 		"execute selected_query",
 		"call refresh_projects()",
 		"select $1::regclass",
+		"select r::regclass from unnest($1::text[]) r",
+		"select n::regclass from (values ('projects')) v(n)",
+		"select word from ts_stat($1)",
+		"select word from ts_stat(format('select name from %I', $1::text))",
+		"select ts_rewrite($1, 'select id, name from projects')",
 		"select nextval($1)",
 		"select p.id from projects p for update of p; call refresh_projects()",
 		"refresh materialized view entries",
@@ -393,9 +419,6 @@ func TestRelationUsesRefuseUnresolvedExecution(t *testing.T) {
 			tree := parsed.ProtoReflect()
 			if _, err := RelationUses(tree); err == nil {
 				t.Fatal("unresolved execution returned known relation dependencies")
-			}
-			if _, err := UsesRelation(tree, "projects", "name"); err == nil {
-				t.Fatal("unresolved execution authorized an unrelated contraction")
 			}
 		})
 	}

@@ -218,6 +218,7 @@ It also leaves out a few sources by their path, each with its reason in `tables/
 The refusal names the file and the line; remove the use there, release, and then contract.
 A place where a table's name is open, such as `psql -c "vacuum $1"` or `pg_dump -t 'draft_*'`, refuses the contraction of every table that the name can be.
 Write such a name as a constant or a list of constants, or read it from the catalog.
+A parameter that a Go statement casts to `regclass` or runs with `ts_stat` is such a name too, so its value must be a constant that the reader can follow.
 A statement from a setting or a command that no source writes, such as `psql -c "$PLAN"`, refuses every contraction.
 A whole statement or file that a person passes to a script, such as `psql -f "$1"`, is saved external SQL.
 A bare key of a JavaScript object counts as a written table name, because a program can list the keys.

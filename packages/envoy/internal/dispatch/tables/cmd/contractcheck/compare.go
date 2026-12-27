@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 
@@ -28,7 +29,10 @@ type comparison struct {
 	base, pinned                 artifactPaths
 }
 
+const garbagePercent = 40
+
 func (c comparison) run(stdout, stderr io.Writer) int {
+	defer debug.SetGCPercent(debug.SetGCPercent(garbagePercent))
 	refused, changes, err := c.refusals()
 	for _, line := range refused {
 		fmt.Fprintf(stderr, "contractcheck: REFUSED %s\n", line)
@@ -58,12 +62,13 @@ func (c comparison) refusals() (refused []string, changes int, err error) {
 	if changes = len(report.Changes()); changes == 0 {
 		return nil, 0, nil
 	}
+	var archives contractstore.Archives
 	var schema contractstore.Snapshot
 	var previous, base *contractstore.Source
 	var pinnedErr, baseErr error
 	var reads sync.WaitGroup
-	reads.Go(func() { schema, previous, pinnedErr = c.readPinned() })
-	reads.Go(func() { base, baseErr = c.readBase() })
+	reads.Go(func() { schema, previous, pinnedErr = c.readPinned(&archives) })
+	reads.Go(func() { base, baseErr = c.readBase(&archives) })
 	reads.Wait()
 	if pinnedErr != nil {
 		return nil, changes, fmt.Errorf("pinned previous release: %w", pinnedErr)
@@ -77,8 +82,8 @@ func (c comparison) refusals() (refused []string, changes int, err error) {
 	return refused, changes, err
 }
 
-func (c comparison) readPinned() (schema contractstore.Snapshot, source *contractstore.Source, err error) {
-	files, err := contractstore.ReadTarSources(c.pinnedSource)
+func (c comparison) readPinned(archives *contractstore.Archives) (schema contractstore.Snapshot, source *contractstore.Source, err error) {
+	files, err := archives.Read(c.pinnedSource)
 	if err != nil {
 		return schema, nil, fmt.Errorf("read its original sources: %w", err)
 	}
@@ -109,7 +114,7 @@ func (c comparison) readSchema(files fs.FS) (schema contractstore.Snapshot, err 
 	return schema, nil
 }
 
-func (c comparison) readBase() (*contractstore.Source, error) {
+func (c comparison) readBase(archives *contractstore.Archives) (*contractstore.Source, error) {
 	state, err := os.ReadFile(c.contractBase)
 	if err != nil {
 		return nil, err
@@ -126,7 +131,7 @@ func (c comparison) readBase() (*contractstore.Source, error) {
 	if err != nil {
 		return nil, err
 	}
-	files, err := contractstore.ReadTarSources(filepath.Join(directory, "files.tar"))
+	files, err := archives.Read(filepath.Join(directory, "files.tar"))
 	if err != nil {
 		return nil, fmt.Errorf("read its original sources: %w", err)
 	}
