@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -185,6 +186,9 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 				return errors.Join(s2ClearedAndSettled(w, m), s2Descriptor(w, recProject, later.seq, later.seq+1), s2Expect(w.markerCount(recProject) == 1, "%d markers are stored, want one", w.markerCount(recProject)))
 			})
 		}},
+		{"resumed-deletes-spare-pending-evidence", s2ResumedDeletesSparePending},
+		{"unrelated-lost-marker", s2UnrelatedMarkerStaysCollectible},
+		{"imported-deadline", s2ImportedCopyCompactsByItsAnchor},
 		{"vacant-role", func(impl s2Impl) error {
 			return s2Run(impl, false, func(ctx context.Context, w *s2World) error {
 				sent, err := s2Expiring(ctx, w, recProject, 1)
@@ -562,6 +566,34 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 		{"delete before descriptor compare-and-set", "install-before-delete", deleteFirst},
 		{"drop a pending notice or compact its original", "pending-notice", dropPending},
 		{"compact a pending notice's marker", "pending-marker-below-a-receipt", dropPending},
+		{"resume the deletes past a pending decision", "resumed-deletes-spare-pending-evidence", s2Real().with(func(i *s2Impl) {
+			i.deletes = func(lease rolelease.Lease, project string, copies []rolelease.MailboxCopy) ([]uint64, error) {
+				active := *lease.Active
+				active.Projects = maps.Clone(active.Projects)
+				state := active.Projects[project]
+				state.Pending = nil
+				active.Projects[project] = state
+				lease.Active = &active
+				return rolelease.RetentionDeletes(lease, project, copies)
+			}
+		})},
+		{"hold every lost marker for a pending loss", "unrelated-lost-marker", s2Real().with(func(i *s2Impl) {
+			i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, now time.Time) (rolelease.RetentionDecision, error) {
+				if p := s2LeaseOf(read).Active.Projects[project].Pending; p != nil && p.Notice != nil && p.Notice.Reason == rolelease.NoticeLost {
+					return rolelease.RetentionDecision{}, nil
+				}
+				return rolelease.DecideRetention(read, project, copies, now)
+			}
+		})},
+		{"count an imported copy from its stored time", "imported-deadline", s2Real().with(func(i *s2Impl) {
+			i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, now time.Time) (rolelease.RetentionDecision, error) {
+				copies = slices.Clone(copies)
+				for n := range copies {
+					copies[n].Body = nil
+				}
+				return rolelease.DecideRetention(read, project, copies, now)
+			}
+		})},
 		{"reuse an old identity after widening", "widen", reuseIdentity},
 		{"treat descriptor coverage as handled progress", "evidence-window", asProgress},
 		{"remove the descriptor on a covered receipt or lifecycle write", "covered-receipt", removeOnWrite},
@@ -669,5 +701,152 @@ func TestRetentionDescriptorKeepsAnchorUntilSuccessor(t *testing.T) {
 		{"delete the final anchor before a successor exists", "anchor-kept", deleteAnchor},
 		{"delete the final anchor before a successor exists", "successor-gap-first", deleteAnchor},
 		{"deliver the covered anchor as data", "anchor-not-data", anchorAsData},
+	})
+}
+
+func s2LeaseOf(read rolelease.LeaseRead) rolelease.Lease {
+	lease, err := rolelease.DecodeLease(read.Key, read.Entry.Value)
+	if err != nil {
+		panic(err)
+	}
+	return lease
+}
+
+func (w *s2World) setProject(project string, change func(*rolelease.ProjectState)) {
+	lease := w.lease()
+	state := lease.Active.Projects[project]
+	change(&state)
+	lease.Active.Projects[project] = state
+	w.put(lease)
+}
+
+func (w *s2World) lossOf(pub, nonce string) (rolelease.PendingNotice, error) {
+	record := rolelease.SendRecord{PublicationID: pub, OriginSubject: s3Origin, StatedSender: recSender}
+	digest, err := rolelease.RecordDigest(record)
+	return rolelease.PendingNotice{
+		PublicationID: pub, Digest: digest.String(), IDHash: rolelease.SendKeyHash(*s3Caller(), pub), Reason: rolelease.NoticeLost,
+		ReadState: rolelease.ReadUnknown, Nonce: nonce, EvidenceStreamID: s3MailboxStream,
+	}, err
+}
+
+func (w *s2World) storeMarkerOf(ctx context.Context, notice rolelease.PendingNotice) (uint64, error) {
+	p, err := rolelease.GapMarker(recRole, recProject, notice)
+	if err == nil {
+		p, err = rolelease.BindRoleGapPredecessor(p, w.lastOn(ctx, w.mailbox, p.Subject))
+	}
+	if err != nil {
+		return 0, err
+	}
+	stored, err := w.mailbox.Publish(ctx, p)
+	return stored.Sequence, err
+}
+
+func s2ResumedDeletesSparePending(impl s2Impl) error {
+	return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+		var sent []s2Msg
+		for range 3 {
+			m, err := w.send(ctx, recProject, "")
+			if err != nil {
+				return err
+			}
+			sent = append(sent, m)
+		}
+		synctest.Sleep(rolelease.ExpiryWindow)
+		for range 3 {
+			if _, err := w.expire(ctx, recProject); err != nil {
+				return err
+			}
+		}
+		copies := w.subjectCopies(ctx, w.mailbox, s2Subject(recProject))
+		last := copies[len(copies)-1].Sequence
+		synctest.Sleep(rolelease.EvidenceWindow + time.Second)
+		d, err := w.decideCompaction(recProject)
+		if err != nil {
+			return err
+		}
+		if err := w.apply(ctx, d.Write); err != nil {
+			return err
+		}
+		record, _, err := w.record(sent[1].key)
+		if err != nil {
+			return err
+		}
+		digest, err := rolelease.RecordDigest(record)
+		if err != nil {
+			return err
+		}
+		w.setProject(recProject, func(state *rolelease.ProjectState) {
+			state.Pending = &rolelease.PendingSlot{Notice: &rolelease.PendingNotice{
+				PublicationID: sent[1].pub, Digest: digest.String(), IDHash: rolelease.SendKeyHash(*record.Caller, sent[1].pub), Sequence: sent[1].seq,
+				Reason: rolelease.NoticeExpired, ReadState: rolelease.ReadUnknown, Nonce: leaseNonce, EvidenceStreamID: s3MailboxStream,
+			}}
+		})
+		deletes, err := w.impl.deletes(w.lease(), recProject, copies)
+		if err != nil {
+			return err
+		}
+		var want []uint64
+		for _, c := range copies {
+			if c.Sequence != last && c.Sequence != sent[1].seq && c.MsgID != rolelease.MarkerMsgID(digest, rolelease.NoticeExpired) {
+				want = append(want, c.Sequence)
+			}
+		}
+		return errors.Join(
+			s2Expect(d.Descriptor != nil && d.Descriptor.Through == last, "the compaction covers %+v, want it through %d", d.Descriptor, last),
+			s2Expect(slices.Equal(deletes, want), "beside a pending decision of %d the resumed deletes are %v of %d records, want %v", sent[1].seq, deletes, len(copies), want))
+	})
+}
+
+func s2UnrelatedMarkerStaysCollectible(impl s2Impl) error {
+	return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+		old, err := w.lossOf("pub-old", s3Hex(0x51))
+		if err != nil {
+			return err
+		}
+		waiting, err := w.lossOf("pub-waiting", s3Hex(0x52))
+		if err != nil {
+			return err
+		}
+		unrelated, err := w.storeMarkerOf(ctx, old)
+		if err != nil {
+			return err
+		}
+		needed, err := w.storeMarkerOf(ctx, waiting)
+		if err != nil {
+			return err
+		}
+		w.setProject(recProject, func(state *rolelease.ProjectState) {
+			state.Pending = &rolelease.PendingSlot{Notice: &waiting}
+		})
+		synctest.Sleep(rolelease.ExpiryWindow + rolelease.EvidenceWindow + time.Second)
+		d, err := w.decideCompaction(recProject)
+		return errors.Join(err, s2Expect(d.Descriptor != nil && d.Descriptor.Through == unrelated, "beside the pending loss, whose marker is %d, the compaction covers %+v, want it through the other loss's marker %d", needed, d.Descriptor, unrelated))
+	})
+}
+
+func s2ImportedCopyCompactsByItsAnchor(impl s2Impl) error {
+	return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+		const waited = 48 * time.Hour
+		base := importBase()
+		base.Caller, base.Anchor = nil, &rolelease.ImportAnchor{StreamID: recOtherStream, Sequence: 10, StoredAt: time.Now().Add(-waited).UTC()}
+		publish, err := rolelease.SendCopy(base, s3MailboxStream, 0)
+		if err != nil {
+			return err
+		}
+		stored, err := w.mailbox.Publish(ctx, publish)
+		if err != nil {
+			return err
+		}
+		w.setProject(recProject, func(state *rolelease.ProjectState) { state.Floor = stored.Sequence })
+		synctest.Sleep(rolelease.ExpiryWindow + rolelease.EvidenceWindow - waited)
+		early, err := w.decideCompaction(recProject)
+		if err != nil {
+			return err
+		}
+		synctest.Sleep(time.Second)
+		due, err := w.decideCompaction(recProject)
+		return errors.Join(err,
+			s2Expect(early.Descriptor == nil, "at the evidence window's end the compaction covers %+v", early.Descriptor),
+			s2Expect(due.Descriptor != nil && due.Descriptor.Through == stored.Sequence, "past the window of its anchor the imported copy is covered by %+v", due.Descriptor))
 	})
 }

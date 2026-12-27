@@ -332,8 +332,8 @@ func (c receiptCase) prefix(req ReceiptRequest, evidence CopyEvidence, scan Pref
 // neither holds is Settled only where the token sees the named project and its handled position,
 // floor or descriptor passes the sequence, and NotOwed otherwise. A stored copy read under another
 // stream identity than the project's waits (Retry); a record's copy keeps the identity stored with
-// it. A copy that a pending recipient refusal names, or that comes after one, waits for that
-// refusal (Retry), and so does a copy whose record holds an owed decision, until a drain finishes it.
+// it. A copy that a pending recipient refusal names, or that comes after one, waits until that
+// refusal's slot is clear, also once its position has moved (Retry), and so does a copy whose record holds an owed decision, until a drain finishes it.
 // A copy at or below the project's settled bound, or inside its descriptor, is Settled with no
 // write, no delivery credit and no descriptor removed. Otherwise the copy's accepting admission
 // is completed first, and the stored-prefix rule applies through scan: an earlier data copy of
@@ -347,8 +347,7 @@ func DecideReceipt(read LeaseRead, req ReceiptRequest, evidence CopyEvidence, sc
 		return derefDecision(ended), err
 	}
 	seq := req.Sequence
-	if slot := c.state.Pending; slot != nil && slot.Refusal != nil && slot.Refusal.movesTo() <= seq &&
-		(slot.Refusal.movesTo() == seq || slot.Refusal.movesTo() > c.state.SettledThrough()) {
+	if slot := c.state.Pending; slot != nil && slot.Refusal != nil && slot.Refusal.movesTo() <= seq {
 		return ReceiptDecision{Outcome: ReceiptRetry, Help: HelpDrain, Scan: scan}, nil
 	}
 	if seq <= c.state.SettledThrough() || c.state.Retention.Covers(seq) {

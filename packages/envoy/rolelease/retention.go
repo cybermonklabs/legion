@@ -26,11 +26,12 @@ type RetentionDecision struct {
 // subject, in sequence order. Above the descriptor's Through, or the handled position where the
 // project has none, it takes only the oldest contiguous eligible prefix, and stops at the first
 // ineligible record even where a later copy has an older stored time. A data copy is eligible
-// once its expiry is committed (at or below the floor), no pending decision names it, and its
-// deadline is more than EvidenceWindow old; a marker once the copy it covers lies inside the
-// coverage and no pending decision names that copy, and a lost marker, which covers its own
-// sequence, once no pending lost notice waits for it, no pending decision that a recovery moved to
-// it names it, and its own stored time is as old as a data copy's must be. One descriptor covers
+// once its expiry is committed (at or below the floor) and its deadline, an imported copy's by its
+// anchor, is more than EvidenceWindow old; a marker once the copy it covers lies inside the
+// coverage; and a lost marker, which covers its own sequence, once its own stored time is as old as
+// a data copy's must be. None is eligible while the project's pending decision needs it: the copy
+// that the decision names, a refusal's original, and every marker of its publication, whatever the
+// reason that the sender is told. One descriptor covers
 // (From, Through]: From is the handled position at the first install and stays when the
 // descriptor widens, Through the last eligible sequence, and the range identity is the shared
 // GapRangeDigest of the role mailbox subject, the stream identity, From and Through. Neither the
@@ -86,22 +87,36 @@ func DecideRetention(read LeaseRead, project string, copies []MailboxCopy, now t
 }
 
 func retentionEligible(state ProjectState, c MailboxCopy, covered uint64, now time.Time) bool {
-	old := now.Sub(ExpiryDeadline(c, nil)) > EvidenceWindow
+	if state.Pending.needs(c) {
+		return false
+	}
+	old := now.Sub(copyDeadline(c)) > EvidenceWindow
 	switch {
 	case isMarker(c) && headerValue(c.Headers, native.HeaderGapKind) == native.GapKindLost:
-		return old && !state.Pending.names(c.Sequence) && (state.Pending == nil || state.Pending.Notice == nil || state.Pending.Notice.Reason != NoticeLost)
+		return old
 	case isMarker(c):
 		seq, err := strconv.ParseUint(headerValue(c.Headers, native.HeaderGapSeq), 10, 64)
 		return err == nil && seq <= covered && !state.Pending.names(seq)
 	}
-	return c.Sequence <= state.Floor && !state.Pending.names(c.Sequence) && old
+	return c.Sequence <= state.Floor && old
+}
+
+func copyDeadline(c MailboxCopy) time.Time {
+	if !isMarker(c) {
+		if _, wrapper, err := DecodeStoredRoleCopy(c.Body); err == nil {
+			return ExpiryDeadline(c, &SendRecord{Anchor: wrapper.Anchor})
+		}
+	}
+	return ExpiryDeadline(c, nil)
 }
 
 // RetentionDeletes returns the sequences that the service may delete under project's committed
 // descriptor: every leader-stored copy and marker of copies, the project's role mailbox subject in
 // sequence order, inside (From, Through], apart from the predecessor anchor, the subject's last
-// stored record, while no later record of the subject exists. The deletes need no fresh mailbox
-// write, so a partial run resumes from the descriptor alone.
+// stored record, while no later record of the subject exists, and apart from the copy, the original
+// and the marker that the project's pending decision still needs, whatever descriptor covers them.
+// A descriptor of another stream history than the project's covers nothing until it is rebased. The
+// deletes need no fresh mailbox write, so a partial run resumes from the descriptor alone.
 func RetentionDeletes(lease Lease, project string, copies []MailboxCopy) ([]uint64, error) {
 	if lease.Active == nil {
 		return nil, fmt.Errorf("%w: only an Active lease holds descriptors", ErrInvalidRequest)
@@ -110,8 +125,9 @@ func RetentionDeletes(lease Lease, project string, copies []MailboxCopy) ([]uint
 	if err != nil {
 		return nil, err
 	}
-	d := lease.Active.Projects[project].Retention
-	if d == nil {
+	state := lease.Active.Projects[project]
+	d := state.Retention
+	if d == nil || d.StreamID != state.StreamID {
 		return nil, nil
 	}
 	var last uint64
@@ -122,7 +138,7 @@ func RetentionDeletes(lease Lease, project string, copies []MailboxCopy) ([]uint
 	}
 	var deletes []uint64
 	for _, c := range copies {
-		if c.Subject == subject && c.StreamID == d.StreamID && d.Covers(c.Sequence) && c.Sequence != last {
+		if c.Subject == subject && c.StreamID == d.StreamID && d.Covers(c.Sequence) && c.Sequence != last && !state.Pending.needs(c) {
 			deletes = append(deletes, c.Sequence)
 		}
 	}

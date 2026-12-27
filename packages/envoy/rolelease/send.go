@@ -64,18 +64,19 @@ const (
 )
 
 // SendAdmissionInput is a new send as the admission decision takes it: its verified sender, the
-// message's project, its delivery mode, the role's authority, the lease's holder, nil for none, and
-// whether its encoded role copy passes a limit of the mailbox or the server, which the caller
+// message's project and the source session that it states, "" for none, its delivery mode, the
+// role's authority, the lease's holder, nil for none, and whether its encoded role copy passes a limit of the mailbox or the server, which the caller
 // measures (SendCopy at MaxCounter) only once LookUpSend found no record of the send. ReadsMarked
 // is a daemon that takes a stored answer for a marked holder; its ordinary send to a lapsed holder
 // needs the holder's mark and, while that stands, whether it applies to the message's project.
 type SendAdmissionInput struct {
-	Sender    VerifiedSender
-	Project   string
-	Mode      SendMode
-	Authority RoleAuthority
-	Holder    *HolderSnapshot
-	TooLarge  bool
+	Sender        VerifiedSender
+	Project       string
+	SourceSession string
+	Mode          SendMode
+	Authority     RoleAuthority
+	Holder        *HolderSnapshot
+	TooLarge      bool
 
 	ReadsMarked bool
 	Mark        MarkEvidence
@@ -108,7 +109,8 @@ type SendAdmission struct {
 }
 
 // DecideSendAdmission selects the path of a new send from its verified identity only: a delegation
-// by any caller but an outer listener, or a caller of no send kind, is rejected before admission;
+// by any caller but an outer listener, a caller of no send kind, and an operator whose message
+// states no source session, to which no notice could go, are rejected before admission;
 // a role that a move holds is unavailable, whatever else would refuse the send; a sending caller
 // whose projects lack the message's project is refused forbidden_caller, and a delivery mode that is
 // neither ordinary nor connected_only forbidden_mode; confirmed no-lease authority takes the listener action; a
@@ -120,8 +122,11 @@ type SendAdmission struct {
 // copy.
 func DecideSendAdmission(in SendAdmissionInput) (SendAdmission, error) {
 	caller, route, ok := SendingCallerOf(in.Sender)
-	if !ok {
-		return rejected(), nil
+	switch {
+	case !ok:
+		return rejected(ReasonForbiddenCaller), nil
+	case caller.Kind == CallerOperator && in.SourceSession == "":
+		return rejected(ReasonNoSourceSession), nil
 	}
 	admission := SendAdmission{Caller: caller.sending(), Route: route}
 	refused := func(reason RefusalReason) (SendAdmission, error) {
@@ -186,8 +191,8 @@ func (c VerifiedCaller) sending() SendingCaller {
 	return SendingCaller{Kind: c.Kind, Identity: c.Identity, Session: c.Session}
 }
 
-func rejected() SendAdmission {
-	return SendAdmission{Choice: ChooseRejected, Answer: &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonForbiddenCaller}}
+func rejected(reason RefusalReason) SendAdmission {
+	return SendAdmission{Choice: ChooseRejected, Answer: &SelectedAnswer{Outcome: OutcomeRefused, Reason: reason}}
 }
 
 func selectAnswer(kind CallerKind, mode SendMode, holder *HolderSnapshot) SelectedAnswer {
