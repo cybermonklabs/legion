@@ -1,0 +1,92 @@
+
+// probeFill leaves the clone as a template whose server stopped before its first fill batch does,
+// then holds the previous build's fill back (held), turns it off (off) or leaves it alone (empty).
+func probeFill(t *testing.T, builds *twoBuilds) map[string]string {
+	t.Helper()
+	mode := os.Getenv("PROBE_FILL")
+	count := func(when string) {
+		var cursors, rows int
+		if err := builds.database.Pool.QueryRow(context.Background(), `select (select count(*) from search_text_versions_fill), (select count(*) from search_text_versions)`).Scan(&cursors, &rows); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("PROBE %q %s: %d cursor rows, %d keyword rows", mode, when, cursors, rows)
+	}
+	count("the clone")
+	probeRelease = func() {}
+	if mode == "" {
+		return nil
+	}
+	if _, err := builds.database.Pool.Exec(context.Background(), `delete from search_text_versions_spec; delete from search_text_versions; delete from search_text_versions_fill`); err != nil {
+		t.Fatal(err)
+	}
+	count("emptied")
+	switch mode {
+	case "stops":
+		probeStops(t, builds)
+	case "off":
+		return map[string]string{"DISPATCH_SEARCH_FILL": "off"}
+	case "held":
+		held, err := builds.database.Pool.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := held.Exec(context.Background(), `lock table search_text_versions_fill in exclusive mode`); err != nil {
+			t.Fatal(err)
+		}
+		released := make(chan struct{})
+		probeRelease = func() {
+			count("at the first poll")
+			go func() {
+				defer close(released)
+				time.Sleep(3 * time.Second)
+				_ = held.Rollback(context.Background())
+			}()
+			t.Cleanup(func() { <-released })
+		}
+	}
+	return nil
+}
+
+var probeRelease func()
+
+// probeStops boots the previous build on a clone that no server has filled and stops it as soon as
+// /healthz answers, as the template's first boot is, again and again. It counts the boots that leave
+// a hold on the fill, the boots that leave the fill's row, and after a hold left behind how long the
+// next server takes to write the row.
+func probeStops(t *testing.T, builds *twoBuilds) {
+	t.Helper()
+	pool, ctx := builds.database.Pool, context.Background()
+	state := func() (holds, cursors int, left float64) {
+		if err := pool.QueryRow(ctx, `select (select count(*) from duty_holds where name = $1), (select count(*) from search_text_versions_fill),
+			coalesce((select extract(epoch from expires_at - clock_timestamp())::float8 from duty_holds where name = $1), 0)`,
+			"search-text-versions-fill").Scan(&holds, &cursors, &left); err != nil {
+			t.Fatal(err)
+		}
+		return holds, cursors, left
+	}
+	boots, tally, followed := 0, map[string]int{}, 0
+	for begun := time.Now(); time.Since(begun) < 280*time.Second; boots++ {
+		if _, err := pool.Exec(ctx, `delete from search_text_versions_spec; delete from search_text_versions; delete from search_text_versions_fill; delete from duty_holds where name = 'search-text-versions-fill'`); err != nil {
+			t.Fatal(err)
+		}
+		p := builds.startPrevious(t, nil)
+		stop(t, p)
+		releaseProcessExit(t, p.Process, 0)
+		holds, cursors, left := state()
+		tally[fmt.Sprintf("hold left %d, fill row %d", holds, cursors)]++
+		if holds == 0 || cursors > 0 || followed >= 4 {
+			continue
+		}
+		followed++
+		next := builds.startPrevious(t, nil)
+		serves := time.Now()
+		for cursors == 0 && time.Since(serves) < 45*time.Second {
+			time.Sleep(100 * time.Millisecond)
+			_, cursors, _ = state()
+		}
+		t.Logf("PROBE stops: boot %d left a hold with %.1f s to run and no row; the next server answered /healthz and had %d row after %.1f s", boots, left, cursors, time.Since(serves).Seconds())
+		stop(t, next)
+		releaseProcessExit(t, next.Process, 0)
+	}
+	t.Logf("PROBE stops: %d boots stopped at /healthz: %v", boots, tally)
+}

@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//packages/envoy/cmd/dispatch:test_servers.bzl", "SERVER_TAG")
+load(":controls.bzl", "edited_server")
+
+[
+    edited_server(
+        name = name,
+        testonly = True,
+        file = "bot.go",
+        gotags = [SERVER_TAG],
+        library = "//packages/envoy/internal/dispatch/mergebot",
+        sed = sed,
+        server = "//packages/envoy/cmd/dispatch:dispatch_test_c1",
+        tags = ["manual"],
+    )
+    for name, sed in {
+        "same": "s/b.Step(ctx)$/b.Step(ctx); slog.Info(`a statement`)/",
+        "exported": "s/^const GitHubCaller = .*/const GitHubCaller = `another`/",
+        "moved": "s/^import (/\\nimport (/",
+    }.items()
+]
+
+edited_server(
+    name = "own_package",
+    testonly = True,
+    file = "main.go",
+    gotags = [SERVER_TAG],
+    library = "//packages/envoy/cmd/dispatch:dispatch_lib",
+    sed = "s/^package main$/package main \\/\\/ changed/",
+    server = "//packages/envoy/cmd/dispatch:dispatch_test_c1",
+    tags = ["manual"],
+)
+
+# keep
+all_files()
