@@ -262,7 +262,8 @@ This release refuses every join written with `+`, through the same plan check us
 project loader for `default_steps`. The grammar and stored plans retain their join marks.
 A plan can name several tasks and their `needs`.
 A task with `merges="true"` delivers a separate pull request, even if another task needs it.
-A task with `merges="false"` does not deliver separately; otherwise a top-level task with changes to deliver merges separately if no other task needs it.
+A task with `merges="false"` does not deliver separately.
+Without a merge setting, a top-level task with changes to deliver merges separately if no other task that produces work needs it.
 One task can merge while another task of the issue is still running.
 A task that needs a separate merge starts after that merge, unless it runs a check that must attest the prerequisite before it merges.
 The implementation brief lists unmerged input commits to join.

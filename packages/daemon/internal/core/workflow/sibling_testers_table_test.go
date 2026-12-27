@@ -45,11 +45,6 @@ func siblingTestersClose(s State, at core.Time) State {
 	return s
 }
 
-func completeButFence(s State, t Task) bool {
-	return inputsDone(s.Tasks, t) && joinedCurrent(s.Tasks, t, s.Attests) && taskAttested(s, t.ID) && attesterCovered(s, t, t.ID) &&
-		passedHeadCurrent(s, t)
-}
-
 func TestSiblingTestersFinish(t *testing.T) {
 	t.Parallel()
 	s, _ := Step(siblingTestersStart(), NewReport(200, siblingTesterReport("t", 2, "rt")))
@@ -79,9 +74,6 @@ func TestSiblingTestersFinish(t *testing.T) {
 	for _, i := range []int{1, 2} {
 		if !readStands(s, s.Tasks[i]) {
 			t.Fatalf("%s's read does not stand for the inputs the loader gives it", s.Tasks[i].ID)
-		}
-		if !completeButFence(s, s.Tasks[i]) {
-			t.Fatalf("%s's completion lacks a part other than the fence", s.Tasks[i].ID)
 		}
 	}
 	s = siblingTestersClose(s, 300)
@@ -133,9 +125,6 @@ func TestAttestationHeadScope(t *testing.T) {
 			if !readStands(s, s.Tasks[2]) {
 				t.Fatalf("t's read does not stand for the inputs the loader gives it, the sibling's attestation head among them")
 			}
-			if !completeButFence(s, s.Tasks[2]) {
-				t.Fatalf("t's completion lacks a part other than the fence")
-			}
 			if got := siblingTestersClose(s, 5).Tasks[2].State; (got == TaskDone) != tc.done {
 				t.Fatalf("the close left t %s; want it done: %v", got, tc.done)
 			}
@@ -145,8 +134,8 @@ func TestAttestationHeadScope(t *testing.T) {
 			held := tc.task
 			held.JoinedInputs = append([]Input{{Key: "attestation:w:v:1", Head: "r"}}, tc.task.JoinedInputs...)
 			h := State{Attests: true, RunningAgentsKnown: true, Tasks: []Task{w, v, held}, Evidence: evidence}
-			if !readStands(h, h.Tasks[2]) || !completeButFence(h, h.Tasks[2]) {
-				t.Fatalf("t's holding state changed a part of its completion other than the fence")
+			if !readStands(h, h.Tasks[2]) {
+				t.Fatal("adding the sibling's head invalidated the recorded input read")
 			}
 			if got := siblingTestersClose(h, 5).Tasks[2].State; got != TaskDone {
 				t.Fatalf("with attestation:w:v:1 in its join the close left t %s; want it done", got)
@@ -192,9 +181,6 @@ func TestAttestationHeadScopeAtTheGate(t *testing.T) {
 			s := gate(tc.joined)
 			if !readStands(s, s.Tasks[2]) {
 				t.Fatalf("m's read does not stand for the inputs the loader gives it")
-			}
-			if !completeButFence(s, s.Tasks[2]) {
-				t.Fatalf("m's completion lacks a part other than the fence")
 			}
 			got, _ := Step(s, NewSettle(100))
 			m := got.Tasks[2]

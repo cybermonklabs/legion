@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const retroEndCausesVersion = 20261221020000
@@ -131,5 +132,54 @@ func TestTheRunRetroReadsKeepEachNewEndCause(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("read the rows: %v", err)
+	}
+}
+
+func TestTaskRetroMigrationKeepsThePendingLegacyDeadlineReadable(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, migrations.TaskRetros-1)
+	execAll(t, st,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		 values ('LEGION-3', 1, 1, 'owner', 'plan', 'owner', now())`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, does_not_merge)
+		 values ('LEGION-3', 1, 'code', 1, 'Change the code.', 'waiting', false)`,
+		`insert into run_retros (issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent)
+		 values ('LEGION-3', 1, 'LEGION-3', now(), now(), now(), now(), 'legion-legion-legion-3-implementer')`,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		 values ('retro_bound', 'LEGION-3', '{"generation":1}', 0, now(), '')`)
+
+	migrateThrough(t, st, migrations.TaskRetros)
+	if got := rowsAsText(t, st, `select payload::text from outbox where kind = 'retro_bound' and issue = 'LEGION-3'`); !slices.Equal(got, []string{`{"generation": 1}`}) {
+		t.Fatalf("queued legacy retro deadline = %q; the running older daemon must still be able to decode it", got)
+	}
+	records := record.NewStore()
+	if err := Transact(t.Context(), st.pool, func(ctx context.Context, tx pgx.Tx) error {
+		key := record.TaskRetroKey{Issue: "LEGION-3", Generation: 1, Task: "code"}
+		retro, err := records.RetroOfTask(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if retro == nil || !retro.Legacy || !retro.Open() {
+			t.Fatalf("the upgraded daemon cannot recover the open legacy retro for code: %+v", retro)
+		}
+		taskAgent := retro.Agent + "-task"
+		if err := records.OpenTaskRetro(ctx, tx, key, retro.Tree, *retro.OpenedAt, *retro.OpenedAt, *retro.BoundAt, taskAgent, 2); err != nil {
+			return err
+		}
+		legacy, err := records.LegacyRetroOfRun(ctx, tx, key.Issue, key.Generation)
+		if err != nil {
+			return err
+		}
+		if legacy == nil || !legacy.Open() || legacy.Agent != retro.Agent {
+			t.Fatalf("the queued legacy deadline no longer names its original worker: %+v", legacy)
+		}
+		task, err := records.RetroOfTask(ctx, tx, key)
+		if err == nil && (task == nil || !task.Open() || task.Agent != taskAgent) {
+			t.Fatalf("the new task's report would be read against the legacy worker: %+v", task)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

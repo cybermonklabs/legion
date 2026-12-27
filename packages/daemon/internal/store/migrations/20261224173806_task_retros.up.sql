@@ -66,8 +66,3 @@ left join lateral (
   having count(*) = 1
 ) sink on step.task is null
 where r.opened_at is not null;
-
-update outbox o set payload = jsonb_set(o.payload, '{task}', to_jsonb(r.task))
-from retro_lifecycles r
-where o.kind = 'retro_bound' and o.issue = r.issue and o.payload->>'generation' = r.generation::text
-  and r.legacy and r.ended_at is null and r.task <> '' and not (o.payload ? 'task');

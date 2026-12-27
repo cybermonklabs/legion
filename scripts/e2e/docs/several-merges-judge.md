@@ -18,6 +18,7 @@ Each pull request must be attributed to a different implementation task, have a 
 For every required check of that branch, the latest run started by the merge must have passed at the merged head, by the GitHub App the rule names if it names one.
 
 The Dispatch step records must show that both implementations and reviews passed and each pull request had its own passed merger and retro.
+Each review must name the pull request's exact merged head and a session that did not implement that task.
 A right work step must span left's merge, and follow's read-only `follow-check` step must begin after left's merge and before right's, pass, and have no pull request or merge step.
 GitHub's merge timestamps have second precision: the judge cannot infer order within that second from a finer Dispatch timestamp.
 

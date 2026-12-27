@@ -1239,12 +1239,12 @@ func (e *Engine) verifyingScope(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return TaskScope{}, err
 	}
 	for _, pr := range rows {
-		if e.snapshotNames(issue, pr.Repo, pr.Number) {
+		if e.snapshotNames(issue, pr.Repo, pr.Number) && (pr.Task == "" || e.taskDeliveryRecorded(issue, &pr)) {
 			return pullRequestScope(ctx, e.store, tx, issue, pr)
 		}
 	}
 	for _, pr := range rows {
-		if record.IssueMerged(&pr) && pr.Task != "" {
+		if pr.Task != "" && e.taskDeliveryRecorded(issue, &pr) {
 			return pullRequestScope(ctx, e.store, tx, issue, pr)
 		}
 	}
@@ -1536,7 +1536,7 @@ func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue
 	}
 	for i := range rows {
 		row := &rows[i]
-		if record.IssueMerged(row) && (ownMergeOfRun(row, issue, run) || e.snapshotNames(issue, row.Repo, row.Number)) {
+		if e.taskDeliveryRecorded(issue, row) && (ownMergeOfRun(row, issue, run) || e.snapshotNames(issue, row.Repo, row.Number)) {
 			return true, nil
 		}
 	}
@@ -1608,7 +1608,7 @@ func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue reco
 		return nil, "", err
 	}
 	mergedHere := func(pr *record.PullRequest, task string) bool {
-		if !record.IssueMerged(pr) || e.LeftBehind(&issue, pr) || e.followedMerge(issue, pr) || !madeInRun(pr, true, issue, run) {
+		if !e.taskDeliveryRecorded(issue, pr) || e.LeftBehind(&issue, pr) || e.followedMerge(issue, pr) || !madeInRun(pr, true, issue, run) {
 			return false
 		}
 		if stored == nil {

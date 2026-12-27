@@ -35,6 +35,7 @@ function capture(): Evidence {
       repo,
       started_at: at(String(start)),
       ended_at: at(String(end)),
+      end_commit: role === "reviewer" ? (task === "left" ? "d" : "e").repeat(40) : null,
       pull_request: typeof pull === "number" ? pull : null,
     })),
     merges: [
@@ -45,6 +46,7 @@ function capture(): Evidence {
         base: "main",
         paths: [`runs/${issue}/left.txt`],
         mergeCommit: "a".repeat(40),
+        head: "d".repeat(40),
         ci: [{ name: "gate", id: 201, completedAt: at("08"), conclusion: "success" }],
       },
       {
@@ -54,6 +56,7 @@ function capture(): Evidence {
         base: "main",
         paths: [`runs/${issue}/right.txt`],
         mergeCommit: "b".repeat(40),
+        head: "e".repeat(40),
         ci: [{ name: "gate", id: 202, completedAt: at("29"), conclusion: "success" }],
       },
     ],
@@ -87,6 +90,30 @@ test("accepts two deliveries with a dependent start, daemon restart and automati
   const report = judge(capture()).join("\n");
   expect(report).toContain("PID 4098 stopped");
   expect(report).toContain("PID 4107 started");
+});
+
+test("rejects a reviewer session that also implemented the same task", () => {
+  const e = capture();
+  e.steps[1].session = e.steps[0].session;
+  expect(() => judge(e)).toThrow("the reviewer also implemented left");
+});
+
+test("rejects a review of an earlier pull request head", () => {
+  const e = capture();
+  e.steps[1].end_commit = "c".repeat(40);
+  expect(() => judge(e)).toThrow("the reviewer did not check the merged head for #21");
+});
+
+test("reports an unread reviewer revision as unknown", () => {
+  const e = capture();
+  delete e.steps[1].end_commit;
+  expect(() => judge(e)).toThrow(Unknown);
+});
+
+test("uses the current review when an earlier pass is still recorded", () => {
+  const e = capture();
+  e.steps.splice(1, 0, { ...e.steps[1], id: "earlier-review", end_commit: "c".repeat(40) });
+  expect(judge(e)).toHaveLength(6);
 });
 
 test("rejects a one-merge observation without disturbing the other evidence", () => {

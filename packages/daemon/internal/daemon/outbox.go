@@ -4545,11 +4545,7 @@ func (r *outbox) retroBound(ctx context.Context, row record.OutboxRow, payload r
 		if key.Task != "" {
 			return r.records.RetroOfTask(ctx, tx, key)
 		}
-		retros, err := r.records.RetrosOfRun(ctx, tx, key.Issue, key.Generation)
-		if err != nil || len(retros) != 1 {
-			return nil, err
-		}
-		return &retros[0], nil
+		return r.records.LegacyRetroOfRun(ctx, tx, key.Issue, key.Generation)
 	})
 	if err != nil {
 		return err
@@ -4564,7 +4560,7 @@ func (r *outbox) retroBound(ctx context.Context, row record.OutboxRow, payload r
 		event += ":" + retro.Task
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", event,
-		intake.RetroBoundEnded{Issue: row.Issue, Generation: payload.Generation, Task: retro.Task}, r.handlers...); err != nil {
+		intake.RetroBoundEnded{Issue: row.Issue, Generation: payload.Generation, Task: key.Task}, r.handlers...); err != nil {
 		return fmt.Errorf("end the retro of no phase of %s run %d at its bound: %w", row.Issue, payload.Generation, err)
 	}
 	return nil

@@ -581,6 +581,28 @@ func TestARetroBoundRowEndsTheRetroAfterItsClose(t *testing.T) {
 			t.Fatalf("facts applied = %+v, want %+v once: the row run again is the same event", got, want)
 		}
 	})
+	t.Run("a task retro opened while the legacy deadline was queued", func(t *testing.T) {
+		closed := retroClosedChild()
+		r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
+		run := r.openRetroAfterClose(closed, mustClaimToken(t, closed.Key, claim.RoleImplementer))
+		at := time.Now()
+		key := record.TaskRetroKey{Issue: closed.Key, Generation: run, Task: "other"}
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.OpenTaskRetro(ctx, tx, key, closed.Tree, at, at, at.Add(time.Hour),
+				mustClaimToken(t, closed.Key, claim.RoleArchitect), 2)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		bound := mustOutboxRow(t, closed.Key, record.RetroBound{Generation: run}, at)
+		bound.ID = 77
+		if err := r.runner.execute(r.ctx, bound); err != nil {
+			t.Fatal(err)
+		}
+		want := intake.RetroBoundEnded{Issue: closed.Key, Generation: run}
+		if got := r.facts.facts(); len(got) != 1 || got[0] != want {
+			t.Fatalf("facts applied = %+v, want the legacy deadline %+v without ending the task's retro", got, want)
+		}
+	})
 	for _, tc := range []struct {
 		name  string
 		bound func(r *retroOutboxRig, issue record.Issue, run uint64) record.RetroBound

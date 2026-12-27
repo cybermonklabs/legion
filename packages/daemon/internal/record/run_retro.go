@@ -257,8 +257,14 @@ func (s *Postgres) EndTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey
 }
 
 func (s *Postgres) RetroOfTask(ctx context.Context, tx pgx.Tx, key TaskRetroKey) (*RunRetro, error) {
-	return oneRunRetro(tx.QueryRow(ctx, taskRetroRead+` where l.issue = $1 and l.generation = $2 and l.task = $3`,
-		key.Issue, int64(key.Generation), key.Task), fmt.Sprintf("read the retro of task %s of %s run %d", key.Task, key.Issue, key.Generation))
+	return oneRunRetro(tx.QueryRow(ctx, taskRetroRead+` where l.issue = $1 and l.generation = $2 and l.task = $3
+		order by l.legacy limit 1`, key.Issue, int64(key.Generation), key.Task),
+		fmt.Sprintf("read the retro of task %s of %s run %d", key.Task, key.Issue, key.Generation))
+}
+
+func (s *Postgres) LegacyRetroOfRun(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*RunRetro, error) {
+	return oneRunRetro(tx.QueryRow(ctx, taskRetroRead+` where l.issue = $1 and l.generation = $2 and l.legacy`,
+		issue, int64(generation)), fmt.Sprintf("read the legacy retro of %s run %d", issue, generation))
 }
 
 func (s *Postgres) RetroOfAgent(ctx context.Context, tx pgx.Tx, issue string, generation uint64, agent claim.Token) (*RunRetro, error) {

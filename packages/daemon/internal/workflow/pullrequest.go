@@ -836,6 +836,16 @@ func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
 	pr.ConflictingHead, pr.ConflictRead, pr.ConflictNotice = "", nil, nil
 }
 
+func (e *Engine) taskDeliveryRecorded(issue record.Issue, pr *record.PullRequest) bool {
+	if pr == nil {
+		return false
+	}
+	if pr.Task != "" {
+		return pr.MergedIntoDefaultBranch(issue, e.sameRepository)
+	}
+	return record.IssueMerged(pr)
+}
+
 func (e *Engine) mergeFinishesTask(s TaskScope, pr *record.PullRequest) bool {
 	return record.IssueMerged(pr) && (!s.walk.Stored || !s.walk.Merges || pr.MergedIntoDefaultBranch(s.issue, e.sameRepository))
 }

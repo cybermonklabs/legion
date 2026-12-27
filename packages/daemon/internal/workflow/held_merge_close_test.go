@@ -401,6 +401,8 @@ func TestAnArchitectsDoneOnAHeldChildWithSeveralMergingTasks(t *testing.T) {
 		{name: "the current run selects an open pull request", selected: 46, stays: "its plan holds tasks that are not done: b"},
 		{name: "the current run names the other task's pull request", selected: waitChildNumber, stays: "its plan holds tasks that are not done: b"},
 		{name: "one merge predates this generation", stays: "its plan holds tasks that are not done: b"},
+		{name: "one task merged into release", stays: "its plan holds tasks that are not done: b"},
+		{name: "one task has no recorded merge commit", stays: "its plan holds tasks that are not done: b"},
 		{name: "boot has not taken the links", stays: "this daemon's boot has still to take the links"},
 		{name: "an unread link holds the close", stays: "pull requests of its set hold its close"},
 	} {
@@ -437,6 +439,10 @@ func TestAnArchitectsDoneOnAHeldChildWithSeveralMergingTasks(t *testing.T) {
 					return record.NewStore().MarkRunStarted(t.Context(), tx, waitChild, waitGeneration, waitRoot, waitMergedAt.Add(-time.Hour), false)
 				})
 				last.MergedAt = waitMergedAt.Add(-2 * time.Hour)
+			case "one task merged into release":
+				last.Task, last.Base = "b", "release"
+			case "one task has no recorded merge commit":
+				last.Task, last.MergeSHA = "b", ""
 			case "boot has not taken the links":
 				rig.engine.AwaitBoot("api", "held-child-boot")
 			case "an unread link holds the close":

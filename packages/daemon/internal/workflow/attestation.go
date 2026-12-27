@@ -314,7 +314,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if err != nil {
 			return err
 		}
-		if record.IssueMerged(pr) {
+		if e.taskDeliveryRecorded(*current, pr) {
 			continue
 		}
 		if current.OwnState == record.IssueVerifying {
@@ -437,7 +437,7 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 func (e *Engine) ownPullRequestMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
 	s, _ := scopeOn(issue, stored, task.Task)
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
-	return err == nil && record.IssueMerged(pr), err
+	return err == nil && e.taskDeliveryRecorded(issue, pr), err
 }
 
 func (e *Engine) inputDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, need record.PlanTask) (bool, error) {
@@ -488,7 +488,7 @@ func (e *Engine) failureOnMain(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, own, rejected *record.PullRequest) (bool, error) {
 	task, _ := s.plan.TaskOf(s.walk.Task)
-	if record.IssueMerged(own) {
+	if e.taskDeliveryRecorded(s.issue, own) {
 		return false, e.tellOwnWorkOnMain(ctx, tx, s, row, rejected)
 	}
 	if s.plan.Implements(task.Task) {

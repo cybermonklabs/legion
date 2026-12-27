@@ -221,11 +221,7 @@ func readTaskRetro(ctx context.Context, tx pgx.Tx, records record.Store, key rec
 		if err != nil || retro != nil {
 			return retro, err
 		}
-		retros, err := records.RetrosOfRun(ctx, tx, key.Issue, key.Generation)
-		if err != nil || len(retros) != 1 || !retros[0].Legacy {
-			return nil, err
-		}
-		return &retros[0], nil
+		return records.LegacyRetroOfRun(ctx, tx, key.Issue, key.Generation)
 	}
 	retro, err := records.RetroOfTask(ctx, tx, key)
 	if err != nil || retro != nil {

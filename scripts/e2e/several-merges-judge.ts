@@ -15,6 +15,7 @@ type Step = {
   result: string;
   started_at: string;
   ended_at: string;
+  end_commit?: string | null;
   pull_request: number | null;
 };
 
@@ -25,6 +26,7 @@ type Merge = {
   base: string;
   paths: string[];
   mergeCommit: string;
+  head: string;
   ci: { name: string; id: number; completedAt: string; conclusion: string | null }[];
 };
 
@@ -137,16 +139,21 @@ export function judge(e: Evidence): string[] {
   );
   check(healthyAt < rightAt, "the new daemon did not answer before right's recorded merge");
 
-  const passed = (task: string, kind: string, role?: string, pull?: number) => {
+  const passed = (task: string, kind: string, role?: string, pull?: number, head?: string) => {
     const label = `${task}'s ${role ?? kind}${pull ? ` for #${pull}` : ""}`;
     const rows = e.steps.filter(
       (s) => s.task === task && s.kind === kind && (!role || s.role === role)
     );
     observed(rows.length, `no Dispatch record for ${label}`);
-    const row = rows.find(
+    const matching = rows.filter(
       (s) => s.result === "passed" && (pull === undefined || s.pull_request === pull)
     );
-    check(row, `no passed record for ${label}`);
+    check(matching.length, `no passed record for ${label}`);
+    const row = matching.find((s) => head === undefined || s.end_commit === head);
+    if (!row && head !== undefined) {
+      observed(matching.every((s) => s.end_commit), `${label} names no reviewed head`);
+    }
+    check(row, `the reviewer did not check the merged head for #${pull}`);
     observed(row.id && row.session, `${label} names no step or agent session`);
     check(
       clock(row.started_at, `${label} start`) <= clock(row.ended_at, `${label} end`),
@@ -167,7 +174,18 @@ export function judge(e: Evidence): string[] {
         "right handed off before the restarted daemon answered its health check"
       );
     }
-    passed(task, "step", "reviewer", number);
+    observed(merge.head, `#${number} names no merged pull request head`);
+    const reviewer = passed(task, "step", "reviewer", number, merge.head);
+    check(
+      !e.steps.some(
+        (s) =>
+          s.task === task &&
+          s.kind === "step" &&
+          s.role === "implementer" &&
+          s.session === reviewer.session
+      ),
+      `the reviewer also implemented ${task}`
+    );
     const merger = passed(task, "merge", "merger", number);
     const retro = passed(task, "retro", undefined, number);
     const at = clock(mergedAt);
@@ -460,6 +478,7 @@ async function evidence(repo: string, capture: string, restartFile: string): Pro
       base: pull.base.ref,
       paths: files.map((f) => f.filename),
       mergeCommit,
+      head: pull.head.sha,
       ci,
     });
   }

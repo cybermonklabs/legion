@@ -515,7 +515,7 @@ func (e *Engine) retroBoundEnded(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	var run *record.RunRetro
 	var err error
 	if fact.Task == "" {
-		run, err = e.onlyRetroOfRun(ctx, tx, fact.Issue, fact.Generation)
+		run, err = e.store.LegacyRetroOfRun(ctx, tx, fact.Issue, fact.Generation)
 	} else {
 		run, err = e.store.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: fact.Issue, Generation: fact.Generation, Task: fact.Task})
 	}

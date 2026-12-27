@@ -228,6 +228,7 @@ type Store interface {
 	EndTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey, endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
 	DropTaskRetroQueued(ctx context.Context, tx pgx.Tx, key TaskRetroKey) error
 	RetroOfTask(ctx context.Context, tx pgx.Tx, key TaskRetroKey) (*RunRetro, error)
+	LegacyRetroOfRun(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*RunRetro, error)
 	RetroOfAgent(ctx context.Context, tx pgx.Tx, issue string, generation uint64, agent claim.Token) (*RunRetro, error)
 	RetrosOfRun(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]RunRetro, error)
 	OpenRetrosOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]RunRetro, error)
