@@ -132,16 +132,19 @@ func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) b
 		return false
 	}
 	if actor.ID == legionDaemonSessionOf(key) {
-		caller, _, err := s.optionalActor(r)
-		return err == nil && ownDaemonCaller(caller, actor.ID)
+		caller, _, ok := admittedCallerOf(r)
+		return ok && ownDaemonCaller(caller, actor.ID)
 	}
 	project, daemon := strings.CutPrefix(actor.ID, legionDaemonSessionPrefix)
 	if !daemon {
 		return false
 	}
-	session, proved := s.callerSession(r)
-	named, ok := s.callerProject(r)
-	return proved && session == actor.ID && ok && named == project && s.callerHoldsScope(r, model.ScopeLegionStatus)
+	session, proved, err := s.callerSession(r)
+	if err != nil {
+		return false
+	}
+	named, ok, err := s.callerProject(r)
+	return err == nil && proved && session == actor.ID && ok && named == project && s.callerHoldsScope(r, model.ScopeLegionStatus)
 }
 
 func ownDaemonCaller(caller model.Actor, daemon string) bool {
@@ -335,16 +338,10 @@ func putIssueRoleHoldersFrom[A any](
 ) {
 	writer, err := s.requestWriter(r, input.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	key := r.PathValue("key")
-	if !s.isIssueDaemon(r, writer.actor, key) {
-		writeError(w, r, apicode.RoleHolderForbidden, fmt.Sprintf(
-			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
-			key, legionProjectOf(key), legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus))
-		return
-	}
 	if input.Holders == nil {
 		writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 			"holders is required: the session of each role of %s, or [] when no session holds a role.", key))
@@ -543,9 +540,6 @@ func (s *server) getIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 }
 
 func getRoleHolders[A any](s *server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q queryer, key string) (A, bool, error)) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	set, found, err := read(r.Context(), s.deps.Store.Pool, key)
 	if err != nil {

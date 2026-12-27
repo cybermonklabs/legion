@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type plannedStep struct {
@@ -200,7 +199,7 @@ func (s *server) judgeStep(ctx context.Context, tx pgx.Tx, r *http.Request, call
 	if planned.call.closing != nil {
 		judge = func(*server, context.Context, queryer, ruleCaller, ruleStep) (*ruleAtCall, error) { return nil, nil }
 	}
-	answer, err := s.judgeRules(ctx, q, r, caller, &step, judge)
+	answer, err := s.judgeRules(ctx, q, r, caller, &step, judge, routeLayerTable())
 	pending := step.pending()
 	if pending == nil {
 		pending = planned.call.closing
@@ -220,7 +219,7 @@ func (s *server) judgeStep(ctx context.Context, tx pgx.Tx, r *http.Request, call
 	return answer, nil
 }
 
-func (s *server) judgeRules(ctx context.Context, q queryer, r *http.Request, caller ruleCaller, step *ruleStep, judge capabilityJudge) (capabilityStepAnswer, error) {
+func (s *server) judgeRules(ctx context.Context, q queryer, r *http.Request, caller ruleCaller, step *ruleStep, judge capabilityJudge, layers []routeLayer) (capabilityStepAnswer, error) {
 	route := step.route
 	unread := false
 	refused := func(err error) (capabilityStepAnswer, error) {
@@ -251,7 +250,7 @@ func (s *server) judgeRules(ctx context.Context, q queryer, r *http.Request, cal
 		}
 		return inputRefusedStep(refusal, input), nil
 	}
-	for _, layer := range routeLayerTable {
+	for _, layer := range layers {
 		if !layer.applies(route) {
 			continue
 		}
@@ -303,16 +302,10 @@ func (s *server) judgeSight(ctx context.Context, q queryer, caller ruleCaller, s
 	if err := sightClassRefusal(route, caller.viewer); err != nil {
 		return layerJudgement{refusal: err}, nil
 	}
-	if !sightReadsPathRow(route.Sight) || s.heldByTheHiddenTargetCheck(route) || signInPassesBearerSight(route, caller.human) {
+	if !sightReadsPathRow(route.Sight) || s.heldByTheHiddenTargetCheck(route) || browserRefusedLater(route, caller.human) {
 		return layerJudgement{marked: ctx}, nil
 	}
-	passes, err := s.sightPassesUnread(route, step.path.PathValue("key"), caller.viewer, true, func() (model.Actor, bool, error) {
-		return caller.actor, caller.human, nil
-	})
-	if err != nil {
-		return layerJudgement{}, err
-	}
-	if passes {
+	if s.sightPassesUnread(route, step.path.PathValue("key"), caller.actor, caller.human, caller.viewer, true) {
 		return layerJudgement{marked: ctx}, nil
 	}
 	refusal, err := sightRowRefusal(ctx, q, route, step.path, caller.viewer)

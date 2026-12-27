@@ -45,15 +45,21 @@ func (caller ruleCaller) delegated() bool {
 }
 
 func (s *server) callerOf(r *http.Request) (ruleCaller, error) {
-	r = s.withResolvedCaller(r)
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		return ruleCaller{}, err
+	actor, human, ok := admittedCallerOf(r)
+	if !ok {
+		return ruleCaller{}, errNoAdmittedCaller
 	}
 	caller := ruleCaller{actor: actor, human: human, credential: actor.Credential}
-	_, caller.broker = s.brokerCredentialActor(r)
-	caller.project, _ = s.callerProject(r)
-	caller.session, _ = s.callerSession(r)
+	var err error
+	if _, caller.broker, err = s.brokerCredentialActor(r); err != nil {
+		return ruleCaller{}, err
+	}
+	if caller.project, _, err = s.callerProject(r); err != nil {
+		return ruleCaller{}, err
+	}
+	if caller.session, _, err = s.callerSession(r); err != nil {
+		return ruleCaller{}, err
+	}
 	return caller, nil
 }
 

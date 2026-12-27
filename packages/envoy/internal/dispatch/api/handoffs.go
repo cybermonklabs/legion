@@ -38,13 +38,8 @@ type createHandoffInput struct {
 }
 
 func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
-	if err := handoffCallerRefusal(human); err != nil {
-		s.writeHandlerError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	phase := r.PathValue("phase")
@@ -83,13 +78,6 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, call
 		return
 	}
 	WriteJSON(w, http.StatusCreated, handoff)
-}
-
-func handoffCallerRefusal(human bool) error {
-	if human {
-		return errorf(apicode.HandoffForbidden, "a handoff is written by an agent session under a bearer token, naming itself in actor")
-	}
-	return nil
 }
 
 func handoffBodyText(body *string) (string, error) {
@@ -167,9 +155,6 @@ func insertHandoff(ctx context.Context, tx pgx.Tx, issueKey, phase, body string,
 }
 
 func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		select `+handoffColumns+`
 		from handoffs
@@ -191,9 +176,6 @@ func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	issueKey, phase := r.PathValue("key"), r.PathValue("phase")
 	if !handoffPhasePattern.MatchString(phase) {
 		writeHandoffPhaseError(w, r, phase)
@@ -209,9 +191,6 @@ func (s *server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getHandoff(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	if !requireUUIDPath(w, r, "handoff", apicode.HandoffIDInput) {
 		return
 	}

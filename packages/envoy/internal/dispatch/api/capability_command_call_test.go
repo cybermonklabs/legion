@@ -642,6 +642,28 @@ func requireHiddenOwnersAnsweredAsMissing(t *testing.T, rig capabilityRig, class
 	}
 }
 
+func requireHiddenReferenceAnsweredAsMissing(t *testing.T, rig capabilityRig, class credentialClass) {
+	t.Helper()
+	seedExec(t, rig.check.database, "the private issue's GitHub link", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`,
+		capabilityPrivateIssue, "https://github.com/acme/matrix/issues/8020")
+	for _, tool := range []struct {
+		command string
+		policy  map[string]any
+	}{
+		{"dispatch_issue_update", map[string]any{"title": "Renamed by reference"}},
+		{"dispatch_comment", map[string]any{"body": "By reference."}},
+		{"dispatch_message", map[string]any{"body": "By reference."}},
+		{"dispatch_doc_edit", map[string]any{"ops": matrixEditOps}},
+	} {
+		ask := func(reference string) string {
+			return rig.ask(t, class, tool.command, map[string]string{"issue": reference}, tool.policy).response.Body.String()
+		}
+		if hidden, missing := ask("acme/matrix#8020"), ask("acme/matrix#8021"); hidden != missing {
+			t.Errorf("%s: %s of a hidden issue's GitHub reference answers %s, and of a reference that no issue links %s", class.name, tool.command, hidden, missing)
+		}
+	}
+}
+
 func requireNoStandIn(t *testing.T, response *httptest.ResponseRecorder) {
 	t.Helper()
 	if standInPattern.MatchString(response.Body.String()) {

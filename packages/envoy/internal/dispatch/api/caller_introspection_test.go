@@ -275,7 +275,7 @@ func introspectionRoute(t *testing.T, table []apiRoute, name string) apiRoute {
 
 func futureIntrospectionRead() apiRoute {
 	return mountRow(routeRow{
-		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Resource: "invocations", Kind: kindItem, Key: "{id}", Read: readNoHistory, CallerIntrospection: true,
 	})[0]
 }

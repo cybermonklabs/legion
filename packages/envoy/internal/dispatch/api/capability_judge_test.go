@@ -73,7 +73,7 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	callerOf := func(name string, request *http.Request) ruleCaller {
-		caller, err := rig.served.callerOf(request)
+		caller, err := checkCaller(rig.served, request)
 		if err != nil {
 			t.Fatalf("resolve %s: %v", name, err)
 		}
@@ -426,7 +426,7 @@ func (row issuePatchRow) judged(t *testing.T, rig capabilityMatrixRig) capabilit
 		t.Fatalf("%s: begin the check's transaction: %v", row.name, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	caller, err := rig.check.served.callerOf(rig.class.request(t, http.MethodPost, capabilityChecksPath, nil))
+	caller, err := checkCaller(rig.check.served, rig.class.request(t, http.MethodPost, capabilityChecksPath, nil))
 	if err == nil {
 		caller, err = caller.withViewer(ctx, tx)
 	}

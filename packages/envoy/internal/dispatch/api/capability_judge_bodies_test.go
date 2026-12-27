@@ -114,7 +114,7 @@ func readJudgedBody(t *testing.T, rig *privateProjectRig, request *http.Request,
 		t.Fatalf("%s: begin the check's transaction: %v", what, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	caller, err := rig.served.callerOf(request)
+	caller, err := checkCaller(rig.served, request)
 	if err != nil {
 		t.Fatalf("%s: resolve the caller: %v", what, err)
 	}

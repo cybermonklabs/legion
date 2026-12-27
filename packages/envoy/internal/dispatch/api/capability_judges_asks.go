@@ -95,7 +95,7 @@ func (s *server) judgeAskHandOn(ctx context.Context, q queryer, caller ruleCalle
 	if _, err := stepActingPerson(caller, step); err != nil {
 		return err
 	}
-	if err := personPodDecisionRefusal(caller.personPod(), "handing the ask to another person"); err != nil {
+	if err := personPodRefusal(caller.credential, "handing the ask to another person"); err != nil {
 		return err
 	}
 	if err := askedOfRefusal(named); err != nil {
@@ -147,7 +147,7 @@ func (s *server) judgeAskReword(ctx context.Context, q queryer, caller ruleCalle
 		}
 	}
 	var asThePerson *model.Actor
-	if actsAsPerson(caller.credential.Holds(model.ScopePerson), caller.personPod()) {
+	if caller.credential.IsPerson() {
 		person, err := stepActingPerson(caller, step)
 		if err != nil {
 			return nil, err
@@ -225,7 +225,7 @@ func (s *server) judgeAskResolve(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
-	if askCloserActsAsPerson(writer.actor, caller.credential.Holds(model.ScopePerson), caller.personPod()) && !ask.Author.SameAs(writer.actor) {
+	if askCloserActsAsPerson(writer.actor, caller.credential.IsPerson()) && !ask.Author.SameAs(writer.actor) {
 		person, err := stepActingPerson(caller, step)
 		if err != nil {
 			return nil, err
@@ -300,7 +300,7 @@ func (s *server) judgeAskDecline(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
-	if err := personPodDecisionRefusal(caller.personPod(), "a decline"); err != nil {
+	if err := personPodRefusal(caller.credential, "a decline"); err != nil {
 		return nil, err
 	}
 	if declineChangesNothing(ask, body, person) {
@@ -327,7 +327,7 @@ func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCalle
 	if err != nil {
 		return nil, err
 	}
-	if err := personPodDecisionRefusal(caller.personPod(), "an answer"); err != nil {
+	if err := personPodRefusal(caller.credential, "an answer"); err != nil {
 		return nil, err
 	}
 	approveOnly := caller.credential != nil && caller.credential.ApproveOnly
@@ -408,8 +408,8 @@ func (s *server) judgeAskFollower(ctx context.Context, q queryer, caller ruleCal
 			if _, err := actSessionOf(acting, named); err != nil {
 				return nil, err
 			}
-		} else if err := followerRefusal(asTheSession, sessionErr, sessionID); err != nil {
-			return nil, err
+		} else if sessionErr != nil {
+			return nil, sessionErr
 		}
 	}
 	if _, _, err := s.loadAskOwnerAndScope(ctx, q, askID); err != nil {

@@ -9,9 +9,8 @@ import (
 )
 
 func (s *server) requireCallerReads(w http.ResponseWriter, r *http.Request, missing error, of projectPath) bool {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return false
 	}
 	readable, err := s.callerReadsRow(r, caller, of)
@@ -50,10 +49,16 @@ func (s *server) callerReadsRow(r *http.Request, caller model.Actor, of projectP
 }
 
 func (s *server) hiddenRowRefusal(r *http.Request, missing error) error {
-	covers, scoped := s.callerProject(r)
+	covers, scoped, err := s.callerProject(r)
+	if err != nil {
+		return err
+	}
 	if !scoped {
 		return missing
 	}
-	token := resolvedCredential(r.Context())
-	return outsideScopeRefusal(covers, token != nil && token.Delegated)
+	delegated, err := delegatedCaller(r)
+	if err != nil {
+		return err
+	}
+	return outsideScopeRefusal(covers, delegated)
 }

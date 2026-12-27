@@ -55,7 +55,7 @@ func issueWriterOf(caller ruleCaller, supplied *model.Actor) (issueWriter, error
 			return issueWriter{}, err
 		}
 	}
-	return issueWriter{actor: actor.Recorded(), credential: caller.credential, callerProject: caller.project}, nil
+	return issueWriter{actor: actor.Recorded(), credential: caller.credential, caller: caller.actor, callerProject: caller.project}, nil
 }
 
 func originalReferenceReadable(ctx context.Context, q queryer, caller ruleCaller, of projectPath, path pathValues) error {
@@ -469,7 +469,7 @@ func (s *server) judgeIssueCreate(ctx context.Context, q queryer, caller ruleCal
 		return nil, err
 	}
 	input.Project = strings.TrimSpace(input.Project)
-	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer, input.Project, false, false); err != nil {
+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer, input.Project, true, false, false); err != nil {
 		return nil, err
 	}
 	if err := s.stepTargetsReadable(ctx, q, caller, step); err != nil {

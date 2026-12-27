@@ -36,12 +36,9 @@ type capabilityGapAnswer struct {
 }
 
 func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	caller, err := s.callerOf(r)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	request := v2Body[capabilityCheckRequest](r)

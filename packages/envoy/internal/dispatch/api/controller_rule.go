@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -82,14 +81,13 @@ func (s *server) controllerAdmissionFor(ctx context.Context, q queryer, route *a
 }
 
 func (s *server) gateControllerRule(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if route.OAuthAlternative != controllerRule {
+	if route.Caller.alternative() != controllerRule {
 		return handler
 	}
 	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, _, err := s.optionalActor(r)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
+		caller, _, ok := s.admittedCaller(w, r)
+		if !ok {
 			return
 		}
 		var q queryer
@@ -106,7 +104,7 @@ func (s *server) gateControllerRule(route apiRoute, handler http.HandlerFunc) ht
 }
 
 func (s *server) controllerScopeRefusal(ctx context.Context, q queryer, caller model.Actor, route *apiRoute, path pathValues) (*controllerAdmission, error) {
-	for _, scope := range route.OAuthScopes {
+	for _, scope := range route.Caller.scopes() {
 		if caller.Credential.Holds(scope) {
 			continue
 		}
@@ -163,8 +161,8 @@ func controllerRuleFaults(routes []apiRoute) []string {
 	}
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if route.OAuthAlternative == controllerRule {
-			if fault := placed(route, route.OAuthScopes); fault != "" {
+		if route.Caller.alternative() == controllerRule {
+			if fault := placed(route, route.Caller.scopes()); fault != "" {
 				faults = append(faults, name+": "+fault)
 			}
 		}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -60,9 +61,6 @@ type askFollowersRead struct {
 }
 
 func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	askID, err := parseAskID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -141,8 +139,12 @@ func (s *server) askFollowerActor(
 		}
 		return s.actSessionFromBody(w, r, acting, named)
 	}
-	if err := followerRefusal(asTheSession, sessionErr, sessionID); err != nil {
-		s.writeHandlerError(w, r, err)
+	switch {
+	case sessionErr != nil:
+		s.writeHandlerError(w, r, sessionErr)
+		return model.Actor{}, false
+	case asTheSession.ID != sessionID:
+		s.writeHandlerError(w, r, errFollowerOfAnotherSession)
 		return model.Actor{}, false
 	}
 	return asTheSession, true
@@ -152,22 +154,14 @@ func askFollowerActsAsPerson(asTheSession model.Actor, sessionErr error, person 
 	return person && (sessionErr != nil || asTheSession.ID != sessionID)
 }
 
-func followerRefusal(asTheSession model.Actor, sessionErr error, sessionID string) error {
-	switch {
-	case sessionErr != nil:
-		return sessionErr
-	case asTheSession.ID != sessionID:
-		return errorf(apicode.FollowerForbidden, "a session may follow or unfollow only itself; acting for another session needs the person scope")
-	}
-	return nil
-}
-
 func unfollowRefusal(followed bool) error {
 	if followed {
 		return nil
 	}
 	return errorf(apicode.FollowerNotFound, "session does not follow this ask")
 }
+
+var errFollowerOfAnotherSession = errors.New("api: a follower write reached its handler acting as a session other than the path's, which its caller rule refuses")
 
 func (s *server) writeAskFollower(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, askID, sessionID string, follow bool,
@@ -266,9 +260,8 @@ func (s *server) readFollowerBack(w http.ResponseWriter, r *http.Request, tx que
 }
 
 func (s *server) followerActor(w http.ResponseWriter, r *http.Request, sessionID string) (model.Actor, bool) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, false
 	}
 	actor = actor.Recorded()

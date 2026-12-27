@@ -280,6 +280,14 @@ type capabilityRig struct {
 	classes     []credentialClass
 }
 
+func checkCaller(served *server, request *http.Request) (ruleCaller, error) {
+	actor, human, err := served.optionalActor(request)
+	if err != nil {
+		return ruleCaller{}, err
+	}
+	return served.callerOf(admitCaller(request, resolvedCaller{actor: actor, human: human}))
+}
+
 func newCapabilityRig(t *testing.T, options testServerOptions, broker ...func(*ciphertoken.Options)) capabilityRig {
 	t.Helper()
 	issuer := newServiceTokenIssuer(t)

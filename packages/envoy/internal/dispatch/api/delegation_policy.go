@@ -122,9 +122,12 @@ func applyDelegationPolicy(table []apiRoute, declared []routeDecl) []string {
 	return nil
 }
 
-func delegatedRequest(r *http.Request) bool {
-	credential := resolvedCredential(r.Context())
-	return credential != nil && credential.Delegated
+func delegatedCaller(r *http.Request) (bool, error) {
+	caller, _, ok := admittedCallerOf(r)
+	if !ok {
+		return false, errNoAdmittedCaller
+	}
+	return caller.Credential != nil && caller.Credential.Delegated, nil
 }
 
 func delegationAdmits(route apiRoute) bool {
@@ -234,14 +237,28 @@ func (s *server) gateDelegatedWrite(route apiRoute, decoder *v2Decoder, next htt
 		return next
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !delegatedRequest(r) {
+		delegated, err := delegatedCaller(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !delegated {
 			next(w, r)
 			return
 		}
-		covers, _ := s.callerProject(r)
-		actor, _ := s.brokerCredentialActor(r)
+		covers, _, err := s.callerProject(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		actor, _, err := s.brokerCredentialActor(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		var delivery *delegatedDelivery
 		if decoder != nil {
+			r = markedDelegated(r)
 			data, err := decoder.readJSONBytes(r)
 			if err != nil {
 				s.writeV2DecodeError(w, r, err)
@@ -301,7 +318,11 @@ func readDelegatedV1Body(r *http.Request, route apiRoute) (any, error) {
 
 func (s *server) listenedReplierRefusal(r *http.Request, actor model.Actor, delivery delegatedDelivery) error {
 	target := messageTarget(delivery.message.Target)
-	roleReply, err := s.lookUpRoleHolderReply(r.Context(), target, delivery.session, actor, s.callerPrincipal(r))
+	principal, err := s.callerPrincipal(r)
+	if err != nil {
+		return err
+	}
+	roleReply, err := s.lookUpRoleHolderReply(r.Context(), target, delivery.session, actor, principal)
 	if err != nil {
 		return err
 	}

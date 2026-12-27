@@ -348,12 +348,9 @@ func (s *server) requestViewerOf(r *http.Request) (*http.Request, model.Viewer, 
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return r, model.Viewer{}, false, nil
 	}
-	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-		r = s.withResolvedCaller(r)
-	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return r, model.Viewer{}, false, err
+	actor, _, ok := admittedCallerOf(r)
+	if !ok {
+		return r, model.Viewer{}, false, errNoAdmittedCaller
 	}
 	r = requestWithViewer(r, actor)
 	viewer, err := s.requestViewer(r.Context())
@@ -377,10 +374,12 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 		return held
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-			r = s.withResolvedCaller(r)
+		listed, scoped, err := s.callerProject(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
-		if listed, scoped := s.callerProject(r); scoped {
+		if scoped {
 			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {
 				s.writeAuthenticationError(w, r, err)
@@ -428,7 +427,8 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 		}
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if presented, _ := s.credentialOf(r); signInPassesBearerSight(route, presented == credentialSignIn) {
+		caller, human, _ := admittedCallerOf(r)
+		if browserRefusedLater(route, human) {
 			next(w, r)
 			return
 		}
@@ -437,14 +437,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		passes, err := s.sightPassesUnread(route, r.PathValue("key"), viewer, resolved, func() (model.Actor, bool, error) {
-			return s.optionalActor(r)
-		})
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
-			return
-		}
-		if passes {
+		if s.sightPassesUnread(route, r.PathValue("key"), caller, human, viewer, resolved) {
 			next(w, r)
 			return
 		}
@@ -464,25 +457,15 @@ func sightReadsPathRow(sight sightClass) bool {
 	return sight == sightPath || sight == sightProjectSettings
 }
 
-func signInPassesBearerSight(route apiRoute, signIn bool) bool {
-	return route.Auth == authBearer && signIn
+func browserRefusedLater(route apiRoute, human bool) bool {
+	return human && route.Caller.Kind.facts().browserLate
 }
 
-func (s *server) sightPassesUnread(route apiRoute, key string, viewer model.Viewer, resolved bool, actorOf func() (model.Actor, bool, error)) (bool, error) {
-	var caller model.Actor
-	var ownSignIn bool
-	if route.PrivacyStoresReach || resolved && (route.AdminsReach || route.AccessAccountsReach) {
-		var err error
-		if caller, ownSignIn, err = actorOf(); err != nil {
-			return false, err
-		}
-	}
-	if route.PrivacyStoresReach && s.privacyStoreOfActor(caller) != "" || !resolved {
-		return true, nil
-	}
-	return viewerSeesEveryRow(viewer) ||
-		route.AdminsReach && adminReachesCaller(viewer, caller, ownSignIn, key, s.deps.Admins) ||
-		route.AccessAccountsReach && s.accessAccountActor(caller), nil
+func (s *server) sightPassesUnread(route apiRoute, key string, caller model.Actor, human bool, viewer model.Viewer, resolved bool) bool {
+	return !resolved || viewerSeesEveryRow(viewer) ||
+		route.PrivacyStoresReach && s.privacyStoreOf(caller) != "" ||
+		route.AdminsReach && adminReachesCaller(viewer, caller, human, key, s.deps.Admins) ||
+		route.AccessAccountsReach && listsServiceAccount(caller, s.deps.AccessAccounts)
 }
 
 func sightRowRefusal(ctx context.Context, q queryer, route apiRoute, path pathValues, viewer model.Viewer) (refusal, err error) {
@@ -675,7 +658,7 @@ func sightClassRefusals(routes []apiRoute) []string {
 			refused = append(refused, name+": classed sightProjectSettings, but is not a write addressed to a project")
 		case pathHeld && !addressed:
 			refused = append(refused, name+": classed "+route.Sight.String()+", and its path names no row whose sight is read (ProjectOf)")
-		case route.Auth == authPublic && route.Sight != sightDeployment:
+		case route.Caller.Kind.facts().noCredential && route.Sight != sightDeployment:
 			refused = append(refused, name+": a public route answers a caller with no credential, which sees no project's row, and states "+
 				route.Sight.String()+", where sightDeployment is the one class it may state")
 		case route.Method != http.MethodGet && route.Scope == scopeProject && !pathHeld:

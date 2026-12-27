@@ -25,20 +25,20 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 	for _, route := range served.routes() {
 		mounted[route.Method+" "+route.Pattern] = route
 	}
-	routeOf := func(name string, auth routeAuth, reaches func(apiRoute) bool) apiRoute {
+	routeOf := func(name, auth string, reaches func(apiRoute) bool) apiRoute {
 		route, held := mounted[name]
-		if !held || route.Auth != auth || !reaches(route) || route.Sight != sightPath {
+		if !held || route.Caller.auth() != auth || !reaches(route) || route.Sight != sightPath {
 			t.Fatalf("%s is not mounted as this test reads it: held %v, %+v", name, held, route)
 		}
 		return route
 	}
-	privacy := routeOf("GET /api/v2"+projectPrivacyStatePattern, authAny, func(route apiRoute) bool {
+	privacy := routeOf("GET /api/v2"+projectPrivacyStatePattern, "any", func(route apiRoute) bool {
 		return route.PrivacyStoresReach && !route.AdminsReach && !route.AccessAccountsReach
 	})
-	access := routeOf("GET /api/v2/projects/{key}/access", authAny, func(route apiRoute) bool {
+	access := routeOf("GET /api/v2/projects/{key}/access", "any", func(route apiRoute) bool {
 		return route.AdminsReach && !route.PrivacyStoresReach && !route.AccessAccountsReach
 	})
-	membership := routeOf("GET /api/v2/projects/{key}/membership", authBearer, func(route apiRoute) bool {
+	membership := routeOf("GET /api/v2/projects/{key}/membership", "bearer", func(route apiRoute) bool {
 		return route.AccessAccountsReach && !route.PrivacyStoresReach && !route.AdminsReach
 	})
 	service := func(subject string) model.Actor {
@@ -76,8 +76,8 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 			if !row.human {
 				request.Header.Set("Authorization", "Bearer sight-probe")
 			}
-			held := context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: row.actor, human: row.human})
-			request = request.WithContext(withHeldViewer(held, row.viewer))
+			request = admitCaller(request, resolvedCaller{actor: row.actor, human: row.human})
+			request = request.WithContext(withHeldViewer(request.Context(), row.viewer))
 			gatePasses := false
 			response := httptest.NewRecorder()
 			served.holdToSightClass(row.route, func(http.ResponseWriter, *http.Request) { gatePasses = true })(response, request)

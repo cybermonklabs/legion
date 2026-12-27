@@ -221,6 +221,7 @@ func TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 				}
 			}
 			t.Run("documents by name", func(t *testing.T) { requireHiddenOwnersAnsweredAsMissing(t, rig, class) })
+			t.Run("an issue by its GitHub reference", func(t *testing.T) { requireHiddenReferenceAnsweredAsMissing(t, rig, class) })
 		})
 	}
 }
@@ -396,7 +397,7 @@ func withCallerTx(t *testing.T, rig *brokerTokenRig, class credentialClass, fn f
 		t.Fatalf("begin read-only transaction for %s: %v", class.name, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	caller, err := rig.served.callerOf(class.request(t, http.MethodPost, capabilityChecksPath, nil))
+	caller, err := checkCaller(rig.served, class.request(t, http.MethodPost, capabilityChecksPath, nil))
 	if err == nil {
 		caller, err = caller.withViewer(ctx, tx)
 	}

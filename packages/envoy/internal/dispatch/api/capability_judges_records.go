@@ -276,9 +276,6 @@ func (s *server) judgeArchitectureSync(ctx context.Context, q queryer, _ ruleCal
 }
 
 func (s *server) judgeIssueHandoff(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	if err := handoffCallerRefusal(caller.human); err != nil {
-		return nil, err
-	}
 	if err := s.stepTargetsReadable(ctx, q, caller, step); err != nil {
 		return nil, err
 	}

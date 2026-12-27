@@ -200,8 +200,7 @@ func answerPartiesOf(answer *string, approveOnly bool, origins text.Origins) com
 }
 
 func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor model.Actor, input answerAskInput, readBack askReadBack, people *[]string) (model.Ask, bool) {
-	if err := personPodDecisionRefusal(personPodRequest(r), "an answer"); err != nil {
-		s.writeHandlerError(w, r, err)
+	if s.refusePersonPodDecision(w, r, "an answer") {
 		return model.Ask{}, false
 	}
 	actor, ok := s.actSessionFromBody(w, r, actor, input.Actor)
@@ -219,7 +218,11 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	approveOnly := approveOnlyRequest(r)
+	credential, ok := s.admittedCredential(w, r)
+	if !ok {
+		return model.Ask{}, false
+	}
+	approveOnly := credential.ApproveOnly
 	named := answerPartiesOf(input.Text, approveOnly, s.deps.Origins)
 	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},
@@ -330,9 +333,6 @@ type resolveAskInput struct {
 }
 
 func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	if !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
@@ -345,7 +345,7 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !askCloserActsAsPerson(actor, s.callerHoldsScope(r, model.ScopePerson), personPodRequest(r)) {
+	if !askCloserActsAsPerson(actor, actsAsPerson(r)) {
 		if err := resolutionInputRefusal(resolutionInput(input.Kind, input.Reason)); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -368,7 +368,7 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor, author func() (model.Actor, error)) (model.Actor, bool) {
-	if !askCloserActsAsPerson(actor, s.callerHoldsScope(r, model.ScopePerson), personPodRequest(r)) {
+	if !askCloserActsAsPerson(actor, actsAsPerson(r)) {
 		return actor, true
 	}
 	asker, err := author()
@@ -382,8 +382,8 @@ func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.A
 	return s.personWithAgent(w, r, supplied)
 }
 
-func askCloserActsAsPerson(actor model.Actor, holdsPerson, pod bool) bool {
-	return actor.Kind == "session" && actsAsPerson(holdsPerson, pod)
+func askCloserActsAsPerson(actor model.Actor, isPerson bool) bool {
+	return actor.Kind == "session" && isPerson
 }
 
 func resolutionInput(kind, reason string) (string, string) {
@@ -403,14 +403,17 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	pod := personPodRequest(r)
+	credential, ok := s.admittedCredential(w, r)
+	if !ok {
+		return model.Ask{}, false
+	}
 	if !s.requireAskReads(w, r) {
 		return model.Ask{}, false
 	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
-			if err := approvalCloseRefusal(ask, actor, pod); err != nil {
+			if err := approvalCloseRefusal(ask, actor, credential.PersonPod); err != nil {
 				return model.Ask{}, err
 			}
 			if err := s.writeClosedBlockState(ctx, ask, actor); err != nil {
@@ -449,8 +452,7 @@ func approvalCloseRefusal(ask model.Ask, actor model.Actor, pod bool) error {
 		return nil
 	}
 	if pod {
-		return errorf(apicode.PersonPodToken,
-			"this request's credential is a person's pod's token, which acts for its person but is not that person, and closing another session's approval request is the person's own decision: nothing was recorded")
+		return errorf(apicode.PersonPodToken, "%s", personPodDecisionRefusal("closing another session's approval request is the person's own decision"))
 	}
 	return errorf(apicode.NotAuthor,
 		"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
@@ -497,8 +499,7 @@ func (s *server) declineAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor model.Actor, input declineAskInput, readBack askReadBack) (model.Ask, bool) {
-	if err := personPodDecisionRefusal(personPodRequest(r), "a decline"); err != nil {
-		s.writeHandlerError(w, r, err)
+	if s.refusePersonPodDecision(w, r, "a decline") {
 		return model.Ask{}, false
 	}
 	actor, ok := s.actSessionFromBody(w, r, actor, input.Actor)

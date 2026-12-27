@@ -8,7 +8,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -53,9 +52,9 @@ func TestDeploysOnlyWriteWithoutLimitedTokenGate(t *testing.T) {
 		{Method: http.MethodPost, CallerIntrospection: true},
 	} {
 		req := httptest.NewRequest(route.Method, "/api/v2/probe", nil)
-		req = req.WithContext(context.WithValue(req.Context(), resolvedCallerKey{}, resolvedCaller{
+		req = admitCaller(req, resolvedCaller{
 			actor: model.Actor{Credential: &model.Credential{DeploysOnly: true, ProjectScope: ciphertoken.ProjectScopeDeploys}},
-		}))
+		})
 		res := httptest.NewRecorder()
 		s.writeNeedsASignedInPerson(route, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
@@ -133,9 +132,13 @@ func TestDeployRecorderPolicyRefusesInvalidAndDuplicateRows(t *testing.T) {
 
 func TestDeployRecorderOwnsOnlyItsConfiguredRows(t *testing.T) {
 	const (
-		repo  = "theorem-labs/agent-infra"
-		envoy = repo + "/.github/workflows/envoy.yaml@refs/heads/main"
-		seed  = repo + "/.github/workflows/seed.yaml@refs/heads/main"
+		repo            = "example-org/deployment"
+		frontend        = repo + "/.github/workflows/frontend.yaml@refs/heads/main"
+		database        = repo + "/.github/workflows/database.yaml@refs/heads/main"
+		frontendSession = "frontend-workflow-deploys"
+		databaseSession = "database-workflow-deploys"
+		frontendProgram = "frontend"
+		databaseProgram = "database"
 	)
 	for _, planted := range []bool{true, false} {
 		name := "declared ownership"
@@ -143,16 +146,16 @@ func TestDeployRecorderOwnsOnlyItsConfiguredRows(t *testing.T) {
 			name = "planted wrong owner"
 		}
 		t.Run(name, func(t *testing.T) {
-			seedOwner, seedSession := seed, "seed-workflow-deploys"
+			databaseOwner, session := database, databaseSession
 			if planted {
-				seedOwner, seedSession = envoy, "envoy-workflow-deploys"
+				databaseOwner, session = frontend, frontendSession
 			}
-			policy := envoy + "=envoy-workflow-deploys=" + repo + "=dispatch-staging " +
-				seedOwner + "=" + seedSession + "=" + repo + "=aws-root"
+			policy := frontend + "=" + frontendSession + "=" + repo + "=" + frontendProgram + " " +
+				databaseOwner + "=" + session + "=" + repo + "=" + databaseProgram
 			rig := newBrokerTokenRigOn(t, testServerOptions{deployRecorderRows: mustDeployRecorderRows(t, policy)})
 			caller := newBrokerCaller(t)
 			for _, id := range []struct{ service, session string }{
-				{envoy, "envoy-workflow-deploys"}, {seed, "seed-workflow-deploys"}, {envoy, "wrong-session"},
+				{frontend, frontendSession}, {database, databaseSession}, {frontend, "wrong-session"},
 			} {
 				answer := deploysOnlyToken(caller.jkt)
 				answer.Service, answer.Session = id.service, id.session
@@ -169,21 +172,21 @@ func TestDeployRecorderOwnsOnlyItsConfiguredRows(t *testing.T) {
 			}
 			const v1, v2 = "/api/v1/deploys", "/api/v2/deploys"
 			if planted {
-				post(v2, "envoy-workflow-deploys", repo, "aws-root", http.StatusCreated)
+				post(v2, frontendSession, repo, databaseProgram, http.StatusCreated)
 				return
 			}
-			post(v2, "envoy-workflow-deploys", repo, "aws-root", http.StatusForbidden)
-			post(v1, "seed-workflow-deploys", repo, "dispatch-staging", http.StatusForbidden)
-			post(v2, "envoy-workflow-deploys", repo, "unlisted", http.StatusForbidden)
-			post(v2, "envoy-workflow-deploys", "acme/widgets", "dispatch-staging", http.StatusForbidden)
-			post(v1, "wrong-session", repo, "dispatch-staging", http.StatusForbidden)
+			post(v2, frontendSession, repo, databaseProgram, http.StatusForbidden)
+			post(v1, databaseSession, repo, frontendProgram, http.StatusForbidden)
+			post(v2, frontendSession, repo, "unlisted", http.StatusForbidden)
+			post(v2, frontendSession, "acme/widgets", frontendProgram, http.StatusForbidden)
+			post(v1, "wrong-session", repo, frontendProgram, http.StatusForbidden)
 			var rows int
 			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from deploys`).Scan(&rows); err != nil || rows != 0 {
 				t.Fatalf("refused writes left %d rows: %v", rows, err)
 			}
-			post(v1, "envoy-workflow-deploys", repo, "dispatch-staging", http.StatusCreated)
-			post(v2, "seed-workflow-deploys", repo, "aws-root", http.StatusCreated)
-			post(v2, "envoy-workflow-deploys", repo, "aws-root", http.StatusForbidden)
+			post(v1, frontendSession, repo, frontendProgram, http.StatusCreated)
+			post(v2, databaseSession, repo, databaseProgram, http.StatusCreated)
+			post(v2, frontendSession, repo, databaseProgram, http.StatusForbidden)
 		})
 	}
 }
@@ -308,7 +311,7 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer func() { _ = tx.Rollback(t.Context()) }()
-				caller, err := rig.served.callerOf(request)
+				caller, err := checkCaller(rig.served, request)
 				if err != nil {
 					t.Fatal(err)
 				}

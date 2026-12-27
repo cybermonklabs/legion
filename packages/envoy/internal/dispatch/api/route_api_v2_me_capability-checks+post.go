@@ -10,7 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/me/capability-checks", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/me/capability-checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight:    sightOwn,
 		Resource: "capability-checks", Kind: kindComputation, CallerIntrospection: true, NoRequestKey: true, NoSession: true,
 		Description: "Ask whether this request's credential may make one command's call. command is a tool spec's " +

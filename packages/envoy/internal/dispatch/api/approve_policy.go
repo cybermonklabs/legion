@@ -130,8 +130,12 @@ func (s *server) gateApproveOnlyStates(route apiRoute, next http.HandlerFunc) ht
 	}
 	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
+		credential, ok := s.admittedCredential(w, r)
+		if !ok {
+			return
+		}
 		decoded, _ := decodedV2(r)
-		if err := approveOnlyStateRefusal(resolvedCredential(r.Context()), &mounted, decoded); err != nil {
+		if err := approveOnlyStateRefusal(credential, &mounted, decoded); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -163,8 +167,12 @@ func (s *server) gateCredentialCreationStates(route apiRoute, next http.HandlerF
 	}
 	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
+		credential, ok := s.admittedCredential(w, r)
+		if !ok {
+			return
+		}
 		decoded, _ := decodedV2(r)
-		if err := credentialCreationStateRefusal(resolvedCredential(r.Context()), &mounted, decoded); err != nil {
+		if err := credentialCreationStateRefusal(credential, &mounted, decoded); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -206,7 +214,15 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 		return next
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, keyed, _ := requestKeyHeader(r); !keyed || !approveOnlyRequest(r) {
+		if _, keyed, _ := requestKeyHeader(r); !keyed {
+			next(w, r)
+			return
+		}
+		credential, ok := s.admittedCredential(w, r)
+		if !ok {
+			return
+		}
+		if !credential.ApproveOnly {
 			next(w, r)
 			return
 		}
@@ -257,22 +273,28 @@ func (s *server) askKind(ctx context.Context, id string) (string, error) {
 	return kind, nil
 }
 
-func approveOnlyRequest(r *http.Request) bool {
-	credential := resolvedCredential(r.Context())
-	return credential != nil && credential.ApproveOnly
+func (s *server) refusePersonPodDecision(w http.ResponseWriter, r *http.Request, decision string) bool {
+	credential, ok := s.admittedCredential(w, r)
+	if !ok {
+		return true
+	}
+	if err := personPodRefusal(credential, decision); err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	return false
 }
 
-func personPodRequest(r *http.Request) bool {
-	credential := resolvedCredential(r.Context())
-	return credential != nil && credential.PersonPod
-}
-
-func personPodDecisionRefusal(pod bool, decision string) error {
-	if !pod {
+func personPodRefusal(credential *model.Credential, decision string) error {
+	if credential == nil || !credential.PersonPod {
 		return nil
 	}
-	return errorf(apicode.PersonPodToken, "%s", "this request's credential is a person's pod's token, which acts for its person but is not that person, and "+
-		decision+" is the person's own decision: nothing was recorded")
+	return errorf(apicode.PersonPodToken, "%s", personPodDecisionRefusal(decision+" is the person's own decision"))
+}
+
+func personPodDecisionRefusal(why string) string {
+	return "this request's credential is a person's pod's token, which acts for its person but is not that person, and " +
+		why + ": nothing was recorded"
 }
 
 func approveOnlyAnswerRefusal(approveOnly bool, kind string) error {

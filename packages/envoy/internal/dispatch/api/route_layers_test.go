@@ -17,8 +17,9 @@ import (
 func TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 	const routesOwn = -1
 	var met, judged []int
-	recording := make([]routeLayer, len(routeLayerTable))
-	for row, layer := range routeLayerTable {
+	table := routeLayerTable()
+	recording := make([]routeLayer, len(table))
+	for row, layer := range table {
 		recording[row] = routeLayer{
 			applies: layer.applies,
 			wrap: func(_ *server, _ apiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -33,10 +34,6 @@ func TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 			},
 		}
 	}
-	table := routeLayerTable
-	routeLayerTable = recording
-	defer func() { routeLayerTable = table }()
-
 	served := &server{deps: Deps{TestHooksEnabled: true}}
 	routes := served.routes()
 	if len(routes) == 0 {
@@ -58,13 +55,13 @@ func TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 
 		met, judged = nil, nil
 		route.Handler = func(http.ResponseWriter, *http.Request) { met = append(met, routesOwn) }
-		served.routeLayers(route)(httptest.NewRecorder(), httptest.NewRequest(route.Method, "/", nil))
+		served.throughLayers(recording, route)(httptest.NewRecorder(), httptest.NewRequest(route.Method, "/", nil))
 		if !slices.Equal(met, want) {
 			t.Errorf("%s: a request meets the rows %v (%d is the route's handler), want %v", name, met, routesOwn, want)
 		}
-		verdict, err := served.judgeStep(context.Background(), nil, nil, ruleCaller{}, plannedStep{route: &route, path: route.Pattern, values: stepPath{}}, judge)
-		if err != nil || verdict != (capabilityStepAnswer{Verdict: verdictAllowed, Path: route.Pattern}) || !slices.Equal(judged, want) {
-			t.Errorf("%s: judgeStep answers %+v and %v after the judges of the rows %v (%d is the route's judge), want allowed after %v",
+		verdict, err := served.judgeRules(context.Background(), nil, nil, ruleCaller{}, &ruleStep{route: &route, path: stepPath{}}, judge, recording)
+		if err != nil || verdict != allowedStep() || !slices.Equal(judged, want) {
+			t.Errorf("%s: judgeRules answers %+v and %v after the judges of the rows %v (%d is the route's judge), want allowed after %v",
 				name, verdict, err, judged, routesOwn, want)
 		}
 	}
@@ -154,21 +151,75 @@ func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 	}
 }
 
-func TestTheProjectSettingsJudgeRefusesARestrictedMemberAsItsGate(t *testing.T) {
+func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 	t.Parallel()
-	served := &server{}
-	route := tableRoute(t, "PATCH /api/v2/projects/{key}")
-	if !routeHoldsProjectSettings(&route) {
-		t.Fatalf("%s %s is not held as a project setting", route.Method, route.Pattern)
+	served := &server{deps: Deps{IssueCreateScope: true}}
+	project := "D"
+	member, limited := model.Viewer{Person: "member@example.com", Open: true}, model.Viewer{Person: "limited@example.com", Restricted: true}
+	session := func(scopes ...string) model.Actor {
+		return model.Actor{Kind: "session", ID: "s-own", Proven: true, Project: &project, Credential: &model.Credential{Session: "s-own", Scopes: scopes}}
 	}
-	restricted := model.Viewer{Person: "limited@example.com", Restricted: true}
-	request := httptest.NewRequest(route.Method, "/api/v2/projects/D", nil)
-	request = versionedRequest(route, request.WithContext(withHeldViewer(request.Context(), restricted)))
-	gate := gateVerdict(t, func(next http.HandlerFunc) http.HandlerFunc { return served.holdProjectSettingsLayer(route, next) }, request)
-	judged, err := served.judgeProjectSettings(context.Background(), nil, ruleCaller{viewer: restricted}, &ruleStep{route: &route, path: stepPath{"key": "D"}}, nil)
-	judge := judgeVerdict(t, served, request, judged, err)
-	want := layerVerdict{refusal: handlerRefusal{status: http.StatusForbidden, code: apicode.RestrictedMember.Name(), message: projectSettingsRefusal}}
-	if gate != want || judge != want {
-		t.Errorf("a restricted member's project setting: the gate answers %+v and its judge %+v, want both %+v", gate, judge, want)
+	callers := []struct {
+		name   string
+		actor  model.Actor
+		human  bool
+		viewer model.Viewer
+		names  *model.Actor
+	}{
+		{name: "a person at a browser", actor: model.Actor{Kind: "user", ID: "member@example.com", Credential: personCredential, Proven: true}, human: true, viewer: member},
+		{name: "a limited member at a browser", actor: model.Actor{Kind: "user", ID: "limited@example.com", Credential: personCredential, Proven: true}, human: true, viewer: limited},
+		{name: "a session's token with no scope", actor: session(), viewer: member},
+		{name: "a session's token holding person", actor: session(model.ScopePerson), viewer: member},
+		{name: "a session's token holding issue-create", actor: session(model.ScopeIssueCreate), viewer: member},
+		{name: "the shared token", actor: model.Actor{Credential: scopelessCredential}, viewer: member},
+		{name: "the shared token naming the path's session", actor: model.Actor{Credential: scopelessCredential}, viewer: member, names: &model.Actor{Kind: "session", ID: "s-path"}},
+		{name: "the shared token naming another session", actor: model.Actor{Credential: scopelessCredential}, viewer: member, names: &model.Actor{Kind: "session", ID: "s-other"}},
+	}
+	refused := map[callerKind]bool{}
+	for _, route := range served.routes() {
+		name := route.Method + " " + route.Pattern
+		if _, judged := judgedRoutes[name]; !judged {
+			continue
+		}
+		values := stepPath{"key": project, "session_id": "s-path"}
+		for _, caller := range callers {
+			decoded := &v2Request{bodyRead: true}
+			if route.Caller.Kind == callerFollower {
+				body, err := json.Marshal(actorInput{Actor: caller.names})
+				if err == nil {
+					decoded, err = decodeV2Body(&route, values, body)
+				}
+				if err != nil {
+					t.Fatalf("%s, %s: decode the body the request sends: %v", name, caller.name, err)
+				}
+			}
+			request := httptest.NewRequest(route.Method, "/", nil)
+			for name, value := range values {
+				request.SetPathValue(name, value)
+			}
+			ctx := context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: caller.actor, human: caller.human})
+			request = versionedRequest(route, withDecodedV2(request.WithContext(withHeldViewer(ctx, caller.viewer)), decoded))
+			gate := gateVerdict(t, func(next http.HandlerFunc) http.HandlerFunc {
+				return served.gateCallerScopes(route, served.gateCallerRule(route, served.gateCallerRuleLate(route, next)))
+			}, request)
+			judge := layerVerdict{passed: true}
+			for _, row := range []layerJudge{(*server).judgeCallerScopes, (*server).judgeCallerRule, (*server).judgeCallerRuleLate} {
+				judged, err := row(served, context.Background(), nil,
+					ruleCaller{actor: caller.actor, human: caller.human, credential: caller.actor.Credential, viewer: caller.viewer},
+					&ruleStep{route: &route, path: values, decoded: decoded}, nil)
+				if judge = judgeVerdict(t, served, request, judged, err); !judge.passed {
+					break
+				}
+			}
+			if gate != judge {
+				t.Errorf("%s, %s: the caller gate answers %+v and its judges %+v, want both alike", name, caller.name, gate, judge)
+			}
+			refused[route.Caller.Kind] = refused[route.Caller.Kind] || !gate.passed
+		}
+	}
+	for _, kind := range []callerKind{callerPerson, callerBearer, callerIssueCreator, callerFollower} {
+		if !refused[kind] {
+			t.Errorf("no route of the caller rule %s refused a caller of this test", kind)
+		}
 	}
 }

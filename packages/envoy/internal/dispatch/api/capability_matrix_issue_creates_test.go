@@ -23,6 +23,8 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 		"project-scoped-unseen", "project-scoped-restricted"},
 })
 
+var matrixRestrictedCreate = new(wantDenied("RESTRICTED_MEMBER"))
+
 func TestCapabilityMatrixIssueCreates(t *testing.T) {
 	t.Parallel()
 	runCapabilityMatrix(t, "issue-creates")

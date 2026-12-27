@@ -203,8 +203,8 @@ func outerSightHolds(t *testing.T, served *server, mounted map[string]apiRoute, 
 		t.Fatalf("the server mounts no route %s", name)
 	case route.Sight != sightPath:
 		return false, "classed " + route.Sight.String() + ", not " + sightPath.String()
-	case route.Auth == authBearer:
-		t.Fatalf("%s takes bearer credentials alone: the outer sight hold hands a browser sign-in on there", name)
+	case route.Caller.Kind.facts().browserLate:
+		t.Fatalf("%s refuses a browser sign-in late: the outer sight hold hands one on there", name)
 	case served.heldByTheHiddenTargetCheck(route):
 		return false, "the hidden-target check holds its rows, not the outer sight hold"
 	}

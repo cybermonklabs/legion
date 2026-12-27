@@ -31,8 +31,7 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := personPodDecisionRefusal(personPodRequest(r), "handing the ask to another person"); err != nil {
-		s.writeHandlerError(w, r, err)
+	if s.refusePersonPodDecision(w, r, "handing the ask to another person") {
 		return
 	}
 	if err := askedOfRefusal(input.AskedOf); err != nil {
@@ -65,8 +64,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	if !s.requireAskReads(w, r) {
 		return model.Ask{}, false
 	}
-	if err := personPodDecisionRefusal(personPodRequest(r), "handing the ask to another person"); err != nil {
-		s.writeHandlerError(w, r, err)
+	if s.refusePersonPodDecision(w, r, "handing the ask to another person") {
 		return model.Ask{}, false
 	}
 	if err := askedOfRefusal(named); err != nil {

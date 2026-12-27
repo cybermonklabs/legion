@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1116,8 +1117,8 @@ type RouteMux interface {
 // name (apiRoute.ApproveOnly) and that states no CallerIntrospection an approve-only token 403
 // APPROVE_ONLY_TOKEN. These refusals come before anything else the route does
 // (refuseLimitedToken). GET /ws/doc/{room} answers each of those broker-issued tokens as GET
-// /ws/live does, and reads no personal token, a read-only one included
-// (refuseDocumentSocketCredential).
+// /ws/live does, admits a personal token that holds person, a read-only one included, and
+// refuses one that holds no person (refuseDocumentSocketCredential).
 //
 // The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
@@ -1528,6 +1529,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// (routeDecl.Read, routeRow.Read, routeRow.CallerIntrospection).
 		panic("api.Register: the route table has invalid read classes or caller-introspection marks: " + strings.Join(refused, "; "))
 	}
+	if refused := callerRuleRefusals(routes, socketMounts); len(refused) > 0 {
+		panic("api.Register: the route table holds a route whose caller rule cannot be mounted: " + strings.Join(refused, "; "))
+	}
 	if refused := sightClassRefusals(routes); len(refused) > 0 {
 		// A route that states no sight class is one nobody has read for what it answers a caller
 		// that does not see its rows, so the table is refused rather than mounted with such a
@@ -1599,28 +1603,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		}
 	}
 	if websocket, ok := deps.Docs.(documentSocket); ok {
-		// The chain that admits a document socket, a sign-in or a broker-issued token, is
-		// documentSocketHandler's (document_socket.go). Its checks re-check the credential that
-		// admitted the socket and nothing the request carries beside it (documentSocketStillResolves),
-		// its project read asks that credential's read of the document's project again once each
-		// roomReadInterval (documentSocketStillReadsRoom), and the check of the document's project at
-		// the upgrade reads that same credential (seenDocumentSocket). The sight gate in that chain
-		// reads what that credential sees (documentSocketViewer) and refuses a restricted member,
-		// since what the socket relays is held to no viewer yet; E3 replaces both checks.
 		documentSocketPath.Handle(mux, s.documentSocketHandler(websocket))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	return s
 }
 
-// routeHandler is the chain register mounts one route of the table behind: the route's own
-// handler inside every layer the route runs, in the one order every route runs them. It is the one
-// place that order is written, so register, a test that mounts a made-up row to meet the chain a
-// real one meets, and a test that walks the table with each row's handler replaced
-// (read_only_token_test.go) build the same chain. A layer whose closure holds its apiRoute
-// parameter moves that kilobyte to the heap on every call, a call that answers the handler
-// unwrapped included, so refuseLimitedToken, which wraps every route, and the state gates and the
-// session check, which wrap few, hold the facts their closures read instead.
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
 	// The row's request context is made once, with its transaction tracking and its calls to
@@ -1679,9 +1667,12 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 // that read's route and on the context the read of several made, so each record is answered by
 // the layers and the handler that answer its single read.
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
+	return s.throughLayers(routeLayerTable(), route)
+}
+
+func (s *server) throughLayers(layers []routeLayer, route apiRoute) http.HandlerFunc {
 	handler := route.Handler
-	for i := len(routeLayerTable) - 1; i >= 0; i-- {
-		layer := routeLayerTable[i]
+	for _, layer := range slices.Backward(layers) {
 		if layer.applies(&route) {
 			handler = layer.wrap(s, route, handler)
 		}
@@ -1693,63 +1684,26 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 // route whose request line reads the page's build off the query (accesslog.LiveSocketRoute).
 const liveSocketPattern = accesslog.LiveSocketRoute
 
-// liveSocketHandler is the chain register mounts GET /ws/live behind, around serve, which is
-// serveLiveSocket there and a stand-in in a test that walks every mount a limited token can
-// reach (results_token_test.go): one place for the order, as routeHandler is for a row.
-//
-// The limited-token gate sits just inside decideBrokerToken, whose decision it reads, and ahead
-// of the upgrade. The socket is no row of the table and no read, since a socket delivers whatever
-// its views carry, so it passes the gate its own name (liveSocketRoute) and the empty route
-// (apiRoute{}), which classes nothing as a read and states neither ResultsScope nor ApproveOnly.
-// A read-only token of every kind is answered 403 before a socket is ever opened for it:
-// AS_OF_TOKEN_NOT_SERVED for a token that carries a cut, since the socket holds no past answer,
-// and READ_ONLY_TOKEN for every other. A results token is answered 403 RESULTS_ONLY_TOKEN and an
-// approve-only token 403 APPROVE_ONLY_TOKEN there too. The socket is admitted by whichever
-// credential optionalActor resolves - a bearer, a broker-issued token or a sign-in cookie - so
-// its check resolves that same credential again (callerStillResolves), and a broker-issued token
-// asks the broker as the document socket's check does (brokerTokenStillLive). What the socket
-// relays is held to no viewer yet, so the sight gate refuses it to a restricted member at the
-// upgrade and admits every full member (holdUntilPrivate).
-//
-// The upgrade's time on authentication is marked just inside whileCallerResolves, so no check,
-// which resolves on a copy of the request taken outside it, adds to it, and is observed when the
-// upgrade's resolution returns (liveSocketViewer), since the upgraded request runs for the
-// socket's whole life (timeAuth).
-//
-// A broker-issued token's socket carries the end of the verifier's kept answer on its context
-// (trackBrokerSocketKept, outside whileCallerResolves so the check's copy shares it), set by the
-// upgrade's verification (brokerTokenActor), which bounds each check's wait for the broker. That
-// verification asks the broker again for an answer that ended while it spent the proof or
-// recorded the session (ciphertoken.Verifier.VerifyHeld, Recheck), so the end it keeps is still to
-// come as it returns; an end that passes later is held to that end plus one check by the socket's
-// checks, as any open socket's is. Every live socket's first check waits for the upgrade's own
-// resolution of its caller, which the sight gate makes before it reads the caller's viewer
-// (awaitLiveUpgrade, liveSocketViewer), so no check joins and cancels the read that resolution
-// waits on. The checks then run beside the gate's viewer read, and a
-// check that closes the socket while that read waits cancels it on purpose and refuses the upgrade
-// with its own answer.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	admitted := s.refuseSocketLimitedToken(liveSocketRoute, apiRoute{},
-		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewer, s.writeAuthenticationError,
-			s.refuseUnstorableParameters(liveSocketPattern, serve))))
+	admitted := s.refuseSocketLimitedToken(liveSocketRoute, apiRoute{}, trackTransactions(s.socketGate(liveSocketPattern,
+		s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewer, s.writeAuthenticationError,
+			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
 		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares)
 }
 
-// liveSocketViewer is the live socket's viewer read for its sight gate (holdUntilPrivate). It
-// resolves the caller first, with a store or without one, and there observes the upgrade's time on
-// authentication, since nothing behind it resolves the caller again. It then signals the
-// resolution (liveUpgradeResolved), whatever the resolution answered, so the socket's checks
-// start, and reads the viewer (liveSocketViewerOf), which reads the resolution the request carries.
+// liveSocketViewer is the live socket's viewer read for its sight gate (holdUntilPrivate). The
+// caller gate in front of it has resolved the caller (socketGate), and nothing behind it resolves
+// the caller again, so it observes the upgrade's time on authentication, signals the resolution
+// (liveUpgradeResolved), so the socket's checks start, and then reads the admitted caller's viewer
+// (liveSocketViewerOf). An upgrade the caller gate refuses signals nothing and ends its checks'
+// wait with its request.
 //
 // A check that closes the socket while that read waits cancels the read with the socket's context
 // (whileCallerResolves). The upgrade then answers what the check found (socketCheckRefusal), not
 // the read it cut. With no check's end held, as when the client went away, the read's own error
 // stands.
 func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
-	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-		r = s.withResolvedCaller(r)
-	}
 	authTimeOf(r.Context()).observe()
 	liveUpgradeResolved(r)
 	r, viewer, resolved, err := s.liveSocketViewerOf(r)
@@ -1907,11 +1861,12 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // this context, the parent of the upgrade's own, so it would refuse the upgrade it was there to
 // keep. That verification waits for the broker as long as the introspection's own bound allows
 // (ciphertoken's introspectTimeout). A live socket's first check is armed CredentialCheck after
-// that resolution has returned (liveUpgradeResolvedKey). The resolution is the sight gate's
-// (liveSocketViewer), which returns before the gate reads the caller's viewer, so the checks run
+// that resolution has returned (liveUpgradeResolvedKey). The resolution is the caller gate's
+// (socketGate), and liveSocketViewer signals it before it reads the caller's viewer, so the checks run
 // beside that read, and beside serveLiveSocket's read of the page's build (retiredBuild) after it.
-// A document socket's checks start once decideDocumentSocketCaller has resolved its caller and
-// decided what admits it, before the gate reads its viewer (documentSocketViewer) and its room's
+// A document socket's checks start once its caller gate has resolved its caller
+// (refuseDocumentSocketCredential) and decideDocumentSocketCaller has decided who the socket is,
+// before the sight gate reads its viewer (documentSocketViewer) and its room's
 // project (seenDocumentSocket), so they run beside those reads. A check that closes the socket
 // while any of these reads waits cancels it, and the upgrade is refused with what the check
 // found, its refusal as a request is refused, or 500 where it had no answer in time
@@ -2301,20 +2256,6 @@ func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value
 	return false, true, false
 }
 
-// refuseChangedLogin runs a write route's handler only for the person who pressed the write, when
-// the request names one in DispatchLoginHeader: the page sends the login of whoever was signed in
-// at the press with every write, retries included, and another tab may sign someone else in in
-// place, so a retry goes out on the new cookie before this tab knows. The person who pressed it is
-// the one the page's admission signs in (pageCallerOf), from the two credentials a page presents:
-// the person at a browser, or the owner of a personal token, which an agent's page sends as its
-// bearer. A broker token is no page's credential, since each of its requests needs a fresh proof
-// (ciphertoken.Presented), so it names nobody who pressed a write. A request whose caller is another
-// person, or no person at all, is answered 409 LOGIN_CHANGED before anything runs - before
-// its Idempotency-Key is read, so its key is untouched. A caller that resolves to nobody (a lapsed
-// cookie, a revoked token) is passed on to the 401 written further in - the keyed layer's for a
-// keyed write, the handler's for any other - so a write a session lapsed under waits for the
-// sign-in that follows. A request without the header - the dispatch command, an agent, a script -
-// is not checked. Logins are compared as model.CanonicalLogin compares them.
 func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		pressed := r.Header.Values(contracts.DispatchLoginHeader)
@@ -2322,15 +2263,14 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 			handler(w, r)
 			return
 		}
-		page, err := s.pageCallerOf(r)
-		if err != nil && !errors.Is(err, errNoPagePerson) {
-			handler(w, r)
+		actor, human, ok := s.admittedCaller(w, r)
+		if !ok {
 			return
 		}
-		// The caller is resolved once a request: the key layer and the handler read this.
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: page.caller, human: page.human}))
+		page := pageCaller{caller: actor, human: human}
 		login := strings.TrimSpace(pressed[0])
-		if err == nil && s.pressesOnAPage(r, page) && len(pressed) == 1 && login != "" && page.person().ID == model.CanonicalLogin(login) {
+		if actor.Credential.Holds(model.ScopePerson) && pressesOnAPage(page) && len(pressed) == 1 && login != "" &&
+			page.person().ID == model.CanonicalLogin(login) {
 			handler(w, r)
 			return
 		}
@@ -2342,25 +2282,11 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 
 // pressesOnAPage is whether page's credential is one a page presents: the browser's sign-in, or a
 // personal token.
-func (s *server) pressesOnAPage(r *http.Request, page pageCaller) bool {
-	presented, _ := s.credentialOf(r)
-	return page.human || presented == credentialPersonalToken
+func pressesOnAPage(page pageCaller) bool {
+	return page.human || page.caller.Credential.TokenID != ""
 }
 
-// optionalActor resolves the request's caller. The authentication scheme decides the credential
-// before anything reads a token: RFC 9449 Section 7.2 refuses a DPoP-bound token presented under
-// any other scheme, so a broker-issued token reaches Dispatch under DPoP alone and a DPoP
-// presentation is never retried as another kind. Which credential a request presents is
-// credentialOf's to say, which the read-only gate reads too (resolvePersonalToken). Each branch
-// names that caller on the request's access-log line (accesslog.Note), which costs the line what
-// the authentication already resolved and never a lookup of its own. Its time, the read of what
-// the request presents included, is the request's time on authentication, under the credential the
-// first resolution read (authTime); a caller already decided costs a context read and adds none.
 func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
-	// The caller may already be decided: a keyed write resolves before its handler
-	// (keyedWrites), and a DPoP presentation is decided once a request however many layers
-	// resolve it (decideBrokerToken), which is why a refusal rides along — a proof spent on
-	// the first resolution cannot answer the second.
 	if caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok {
 		return caller.actor, caller.human, caller.err
 	}
@@ -2547,21 +2473,6 @@ func serviceCaller(issuer, subject string) string {
 	return issuer + "/" + subject
 }
 
-// actorFrom is the actor a write records: the caller optionalActor resolved, or, for a bearer
-// that proves no session of its own, the session its body names. The request's credential stops
-// here (model.Actor.Recorded): a handler stores this actor and compares it with a stored one,
-// which carries none.
-func (s *server) actorFrom(r *http.Request, supplied *model.Actor) (model.Actor, error) {
-	actor, present, err := s.optionalActor(r)
-	if err != nil {
-		return model.Actor{}, err
-	}
-	return recordedActor(r, actor, present, supplied)
-}
-
-// recordedActor is actorFrom for a caller that optionalActor already resolved: the caller, when
-// present says the caller is a person at a browser, else the session that bearerSessionActor
-// resolves, with no credential.
 func recordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
 	if !present {
 		var err error
@@ -2687,11 +2598,6 @@ func sessionActorOf(authenticated model.Actor, supplied *model.Actor) (model.Act
 		Origin:  supplied.Origin,
 		Owner:   authenticated.Owner,
 		Service: authenticated.Service,
-		// No Credential: this actor is one a handler records and compares, and a stored actor
-		// was decoded from JSON, which carries none (model.Actor.Recorded). A layer that needs
-		// the request's own credential reads it from optionalActor (callerHoldsScope).
-		// Not Proven, whatever the body says: the body named this session and the credential
-		// proved none.
 	}, nil
 }
 
@@ -2730,18 +2636,14 @@ func (s *server) writeAuthenticationError(w http.ResponseWriter, r *http.Request
 	s.writeHandlerError(w, r, err)
 }
 
-func (s *server) requireAuthenticated(w http.ResponseWriter, r *http.Request) bool {
-	if _, _, err := s.optionalActor(r); err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return false
-	}
-	return true
-}
-
 func (s *server) requireActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
-	actor, err := s.actorFrom(r, supplied)
+	caller, human, ok := s.admittedCaller(w, r)
+	if !ok {
+		return model.Actor{}, false
+	}
+	actor, err := recordedActor(r, caller, human, supplied)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
 	return actor, true
@@ -2777,54 +2679,11 @@ func refuseMissingScope(w http.ResponseWriter, r *http.Request, scope, message s
 	writeError(w, r, apicode.OAuthScopeRequired, message)
 }
 
-// missingScopeError is refuseMissingScope as an error, for a check that cannot run at the gate
-// because what it reads is known only once a row is loaded (recordAnswer's approval asks).
+// missingScopeError is refuseMissingScope as an error.
 // writeHandlerError writes the challenge header from the error's scope, so such a refusal is the
 // gate's own answer in every part a caller can see.
 func missingScopeError(scope, message string) *apiError {
 	return &apiError{code: apicode.OAuthScopeRequired, message: message, scope: scope}
-}
-
-// gateRouteScopes is the one place a route's OAuth scopes are enforced: register wraps every row
-// that declares any (routeDecl.OAuthScopes) in it, ahead of the keyed, project and session
-// layers, so the declaration is what decides and a handler restates nothing. What each
-// credential holds is said once, on routeDecl.OAuthScopes. The first scope the credential lacks,
-// in the order the row declares them, is 403 OAUTH_SCOPE_REQUIRED (missingScopeError); a caller
-// that does not resolve at all answers through writeAuthenticationError, as every gate on this
-// server does. On a row that names the controller rule (routeRow.OAuthAlternative), a credential
-// that proves a session is let through without the scopes, since the rule needs the project the
-// row writes, which is known only further in: gateControllerRule decides it there.
-//
-// The caller it resolved rides along (resolvedCallerKey), so no layer behind it verifies the
-// same bearer twice or presents the same DPoP proof twice.
-//
-// The gate's work, the resolution it makes included, is the request's time on authentication
-// (authTime), which ends before anything is answered or the handler runs.
-func (s *server) gateRouteScopes(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		timed := authTimeOf(r.Context())
-		timed.start()
-		actor, human, err := s.optionalActor(r)
-		refusal := routeScopeGateRefusal(actor, &route)
-		timed.stop()
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
-			return
-		}
-		if refusal != nil {
-			s.writeHandlerError(w, r, refusal)
-			return
-		}
-		handler(w, r.WithContext(context.WithValue(
-			r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})))
-	}
-}
-
-func routeScopeGateRefusal(actor model.Actor, route *apiRoute) error {
-	if route.OAuthAlternative == controllerRule && provesControllerSession(actor) {
-		return nil
-	}
-	return routeScopeRefusal(actor.Credential, route.OAuthScopes)
 }
 
 func routeScopeRefusal(credential *model.Credential, scopes routeScopeSet) error {
@@ -2837,52 +2696,6 @@ func routeScopeRefusal(credential *model.Credential, scopes routeScopeSet) error
 	return nil
 }
 
-// refuseLimitedToken is the one place a limited credential is held to what it may call: a
-// read-only credential (model.Credential.ReadOnly) to the read class, a results-only one
-// (model.Credential.ResultsOnly) to the routes that state ResultsScope, and an approve-only one
-// (model.Credential.ApproveOnly) to the routes the approve list names. Caller-introspection
-// routes are the exception (routeRow.CallerIntrospection). A socket is held by
-// refuseSocketLimitedToken, which names its route.
-// GET /ws/live and a broker-issued token on GET /ws/doc/{room} pass an empty route, so neither
-// is a read. A personal bearer on the document socket passes a read of the present, so an
-// otherwise eligible read-only personal bearer can join read-only. The gate reads every
-// credential that can be limited:
-//
-//   - A broker-issued token is already decided by decideBrokerToken, which runs outside it and
-//     carries its decision on the context (resolvedCallerKey); verifying it again would present
-//     the request's DPoP proof twice, and a proof is single use.
-//   - A personal token is decided nowhere before the handler, so the gate resolves it once
-//     through optionalActor and carries the result on the context, its error included, as
-//     decideBrokerToken carries its own (resolvePersonalToken). It knows a personal token by the
-//     classifier optionalActor resolves by (credentialOf), so it resolves every request
-//     optionalActor would resolve as one. Every layer behind it then reads that result rather
-//     than looking the token up again, so a token that did not resolve is answered by the layer
-//     that answers it today, with the same refusal.
-//   - A cookie, the deployment's shared token and a service-account JWT are never read-only, so
-//     the gate resolves none of them: a cookie request costs it a context read and a look at an
-//     Authorization header it does not carry, and the gate writes no people row.
-//
-// Every other read-only credential is refused with 403 READ_ONLY_TOKEN on every row that is
-// not a read (readWritesNothing), every live conversation read, and both sockets.
-// In each case next does not run. Other requests run next: whoami and GET /api/v2/me name the
-// token's cut, a row of kind answers answers as of it (asOfGate), and the reads of several records
-// leave each member's route to answer it. The broker's verifier marks a credential as at most one
-// of these kinds (ciphertoken.shapeOf).
-//
-// Once the caller is resolved and before anything is answered, every answer to a request whose
-// personal token resolved names that token's expiry (nameTokenExpiry, tokenExpiresHeader), its
-// refusals here and those of every layer behind included; a request that presents no personal
-// token, or one whose token did not resolve, is answered without it.
-//
-// No refusal carries a WWW-Authenticate challenge, unlike a missing scope's
-// (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
-// and no scope makes such a route the token's to call. Their codes are the contract a client
-// reads. Results, deploys, approve, read-only and Legion publisher refusals also name the
-// mounted caller-introspection routes, because those credentials may use them without acquiring
-// another scope.
-//
-// The gate's work, the personal token's resolution included, is the request's time on
-// authentication (authTime), which ends before anything is answered or next runs.
 func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	return s.limitedTokenGate(limitedTokenFactsOf(&route), next)
 }
@@ -2898,7 +2711,10 @@ func (s *server) limitedTokenGate(facts limitedTokenFacts, next http.HandlerFunc
 		r = s.resolvePersonalToken(r)
 		// Before any answer, so a refusal here or by any layer behind carries it too.
 		w = nameTokenExpiry(w, r)
-		err := limitedCallerRefusal(resolvedActor(r.Context()), facts, s.limitedTokenMessages(), r.Method, r)
+		var err error
+		if actor, decided := resolvedActor(r.Context()); decided {
+			err = limitedCallerRefusal(actor, facts, s.limitedTokenMessages(), r.Method, r)
+		}
 		timed.stop()
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -2923,7 +2739,7 @@ func limitedServiceRefusal(actor model.Actor, facts limitedTokenFacts, publisher
 		(!facts.introspection && !servesDispatchJudge(facts.name, method, values))) {
 		return &apiError{code: apicode.Unauthorized, message: "invalid bearer token"}
 	}
-	if isLegionPublisher(actor) && (actor.Credential == nil || !actor.Credential.ReadOnly ||
+	if legionPublisher(actor) && (actor.Credential == nil || !actor.Credential.ReadOnly ||
 		(!facts.introspection && (method != http.MethodGet || facts.name != legionPublisherStagingRoute))) {
 		return &apiError{code: apicode.ReadOnlyToken, message: publisherRefusal}
 	}
@@ -2939,16 +2755,13 @@ func limitedGateActor(caller ruleCaller) model.Actor {
 
 // The broker verifies the service name before this gate. A session name or an
 // HTTP header cannot give a caller the Legion publisher's permission.
-func legionPublisherRequest(r *http.Request) bool {
-	return isLegionPublisher(resolvedActor(r.Context()))
-}
-
-func isLegionPublisher(actor model.Actor) bool {
+func legionPublisher(actor model.Actor) bool {
 	return actor.Service != nil && *actor.Service == "legion-full-suite-publisher"
 }
 
 const (
-	legionPublisherStagingRoute = "GET /api/v2/merge-bot/staging"
+	legionPublisherStagingPath  = "/api/v2/merge-bot/staging"
+	legionPublisherStagingRoute = http.MethodGet + " " + legionPublisherStagingPath
 	legionPublisherStagingRepo  = "cybermonklabs/legion"
 	legionPublisherStagingBy    = "started"
 )
@@ -3145,66 +2958,24 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human, err: err}))
 }
 
-// asOfGate is the one place a request's as_of query parameter is read: register wraps every row
-// of the table in it, with the mounted route, whose "<method> <pattern>" names it and whose read
-// class (routeRow.Read) holds its as_of kind, the zero kind on every row that is not a GET row.
-// It runs just inside the limited-token gate (refuseLimitedToken), which has resolved the caller
-// (resolvedCallerKey) and refused a read-only token outside the read class except on
-// caller-introspection routes. It runs outside the row's scopes, the prefix layer, the
-// stored-text check and the keyed layer.
-//
-// A caller whose credential carries a cut (model.Credential.Cut) reads at that cut, whatever
-// as_of it sends, so the layer reads no as_of for it: on a row that answers as_of it runs next
-// under the token's cut (serveAtCut), as it runs next under an as_of below, and on every other
-// row it runs next without a cut. The limited-token gate has already refused such a caller every
-// row but whoami, GET /api/v2/me, the rows that answer as_of, caller-introspection routes and
-// the reads of several records. The last run with no cut themselves, so each member's own gates
-// answer the token as its single read does.
-// The caller is already resolved: only a broker-issued token carries a cut, and decideBrokerToken
-// resolves it before the limited-token gate.
-//
-// A row whose query the decoder reads (apiRoute.decoded: a /api/v2 row outside the INFRA-979
-// tree) declares its query keys, and as_of is none of them: /api/v2 stands at main's freeze,
-// which answered no read at a past time (dispatch://INFRA-4071/spec R2). So the layer reads no
-// as_of of such a row's query, and the decoder refuses one 400 QUERY_KEY_UNKNOWN as it refuses
-// every key the row does not declare (R4); both mounts of the read of several records
-// (asOfMemberReads) are such rows, at /api/v1 as at /api/v2. For every other caller on every
-// other row:
-//
-//   - A request sends as_of when a pair of its query names as_of: the pair's key, as sent or
-//     decoded, is as_of. That holds for a pair that url.ParseQuery cannot decode, which it and
-//     r.URL.Query() drop: a % that escapes nothing, an escape that is no hex, a semicolon. If the
-//     layer read only what r.URL.Query() keeps, such an as_of would read as no as_of, and the row
-//     would answer the present with no Dispatch-As-Of, or serve the present where it holds no
-//     history.
-//   - A request with no as_of runs next as it always did, whatever else in its query does not
-//     decode. The layer reads no database and puts nothing on the context.
-//   - A request that sends as_of to a row that does not answer it (asOfNoHistory, asOfCaller,
-//     and every row that is not a GET row) is answered 400 AS_OF_NOT_SERVED, naming the row, and
-//     next does not run. An as_of whose query does not decode gets the same answer: the row
-//     refuses every as_of whatever its value, and the answer tells the caller what to change, to
-//     send it no as_of.
-//   - On a row that answers as_of (asOfAnswers), a query that names as_of and does not decode is
-//     answered 400 INVALID_AS_OF: the pair that url.ParseQuery drops can be the as_of, or a second
-//     one, so the layer cannot know which cut the caller asks for. Otherwise asof.ParseCut reads
-//     the value and rounds it down to the microsecond. A value it cannot read, an as_of sent more
-//     than once, and a cut later than the database's now() are answered 400 INVALID_AS_OF, and
-//     next does not run. Any other cut goes on the context (asof.WithCut), and next runs under it
-//     (serveAtCut): the store binds every statement that next sends under that context to the
-//     cut, and refuses every write (store.Pool, asof.Bind), and every answer next writes names the
-//     cut and the members it leaves out (pastAnswer). So the layer first resolves the caller, with
-//     no cut on the context, where nothing has resolved it yet: a resolution can write the
-//     caller's own bookkeeping (the people row a sign-in records, a membership's confirmation),
-//     which is no write of the read. It carries the result on the context, its refusal included
-//     (resolvedCallerKey), as resolvePersonalToken does, and every layer behind it and the
-//     handler read that result (optionalActor).
 func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	answers := route.Read.AsOf == asOfAnswers
 	queryDecoded := route.decoded()
 	notServed := asOfParameter + ": " + name + " holds no history; it answers the present only"
+	gated := !route.Caller.Kind.facts().noCredential
 	return func(w http.ResponseWriter, r *http.Request) {
-		if credential := readOnlyCredential(r.Context()); credential != nil && !credential.Cut.IsZero() {
+		var credential *model.Credential
+		if gated {
+			admitted, ok := s.admittedCredential(w, r)
+			if !ok {
+				return
+			}
+			credential = admitted
+		} else {
+			credential = resolvedCredential(r.Context())
+		}
+		if credential != nil && credential.ReadOnly && !credential.Cut.IsZero() {
 			if answers {
 				serveAtCut(w, r, name, asof.CutAt(credential.Cut), accesslog.CutFromToken, next)
 				return
@@ -3266,8 +3037,10 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 				cut, cutText(now)))
 			return
 		}
-		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-			r = s.withResolvedCaller(r)
+		if !gated {
+			if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
+				r = s.withResolvedCaller(r)
+			}
 		}
 		serveAtCut(w, r, name, cut, accesslog.CutFromAsOf, next)
 	}
@@ -3295,34 +3068,6 @@ func queryNames(raw, key string) bool {
 	return false
 }
 
-// actingPerson answers the person a request acts for, on a route gateRouteScopes has already
-// held to the `person` scope. It names no scope of the route's own: the table decides those, and
-// a handler that repeated them could drift from the row it serves. On a row the table gives the
-// `person` scope, the refusal below is a backstop the gate makes unreachable. On the calls whose
-// row declares no scope — `GET /api/v1/issues?pinned=true` (issue_queries.go), a reword of
-// another session's ask (asks.go), a follow for another session (ask_followers.go) and a removal
-// of another session's subscription (subscriptionRemover, subscribers.go) — it is the only check
-// of the scope, and those calls must not lose it.
-//
-// The actor it hands back is the person and not the agent beside them. Every route this opens
-// reads the person from actor.ID (inbox.go, agent_tokens.go, ask_transitions.go), and three
-// readers of what such a route records match on the actor being the person: the answers query
-// (answerEventsQuery in asks.go), the event broker's notice (events.Broker.Notify) and the
-// approval review read (docs/approval_review.go). A personal token's own actor carries no ID at
-// all and a broker-issued token's is its session, so either would be recorded as somebody else.
-// The person is the cookie caller's own login, and otherwise the owner the credential names,
-// which is the one field every credential that holds a scope carries; the login is canonical
-// (model.CanonicalLogin), the form everything that compares logins compares.
-//
-// The agent is not lost: Act names the credential that acted — its scopes, the personal token it
-// is, the session a broker-issued token proved — so a write records which credential made it and
-// not only whom it was made for. A browser's cookie names no agent, since the person themselves
-// acted, and carries none. A credential that proved no session takes the one the `session` query
-// parameter names where the caller gives it, the convention messages.go already reads; one that
-// proved a session is refused a parameter naming another, 403 ACTOR_SESSION_MISMATCH, which is
-// what bearerSessionActor answers the same disagreement in a body. On a /api/v2 route the
-// parameter is the one the decoder read (requestSession, R4); on every other route it is read off
-// the raw query, as it always was.
 func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	actor, ok := s.actingPersonWithCredential(w, r)
 	actor.Credential = nil // Writers record a person, not the credential used to resolve them.
@@ -3330,21 +3075,18 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 }
 
 func (s *server) actingPersonWithCredential(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	actor, _, err := s.optionalActor(r)
-	return s.actingResolvedPerson(w, r, actor, err)
-}
-
-func (s *server) actingResolvedPerson(w http.ResponseWriter, r *http.Request, actor model.Actor, err error) (model.Actor, bool) {
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, false
 	}
 	if err := routeScopeRefusal(actor.Credential, routeScopeSet{model.ScopePerson}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
-	// Past that check the credential is not nil: Credential.Holds answers false for nothing at
-	// all.
+	return s.actingPersonFrom(w, r, actor)
+}
+
+func (s *server) actingPersonFrom(w http.ResponseWriter, r *http.Request, actor model.Actor) (model.Actor, bool) {
 	sent := requestSessionSent(r)
 	if actor.Credential.TokenID != "" || actor.Credential.Session != "" {
 		warnOfALoneCR(r, "session", sent)
@@ -3432,27 +3174,6 @@ func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied
 	return s.requireActor(w, r, supplied)
 }
 
-// actSessionFromBody records on actor's act the session the request body names, for the
-// person-scope handlers that decode a body actor: an ask's answer and decline (recordAnswer,
-// recordDecline), its reword (rewordAsk), its resolve or retract (askCloser), document reviews
-// (recordArtifactReview, createArtifactReviewV2), the issue state (putUserState), an issue mark's
-// write (planMarkWrite), the follower routes (askFollowerActor), the subscriber removals
-// (subscriptionRemover), and the step write and the commits write of an assignee's acceptance
-// (requireStepWriter). A credential that proved no session of its own - a personal token - names
-// its agent nowhere else on a route whose body is already read, so the body's actor is taken for
-// it, exactly as `?session=` is taken on every other route (actingPerson). A credential that did
-// prove one - a broker-issued token - decides it, and a body naming another session is the
-// disagreement bearerSessionActor and actingPerson both refuse, 403 ACTOR_SESSION_MISMATCH, rather
-// than a write recorded as a session the caller merely asked for. The act keeps SessionProven
-// only when the body names the session the credential proved; a session the body alone names is
-// not proven.
-//
-// Only those routes read it: decodeJSON ignores a member the route's input struct does not
-// declare (it logs the member at debug and decodes the rest), so a body actor on any other route
-// is dropped unread and the caller's credential alone decides the act, and four of the mutating
-// rows a person's scope opened are DELETEs with no body at all. A browser's actor names no agent
-// (act is nil), so there is nothing for a body to name, and its body actor is ignored here as it
-// always was.
 func (s *server) actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
 	warnLoneCRActSession(r, actor, supplied)
 	acting, err := actSessionOf(actor, supplied)
@@ -3492,21 +3213,9 @@ func warnLoneCRActSession(r *http.Request, actor model.Actor, supplied *model.Ac
 	}
 }
 
-// callerHoldsScope reports whether this request's credential holds one OAuth scope. It is the
-// question every check inside a handler asks that a person's own credential must pass as the
-// person at a browser passes it: taking a live holder's claim and releasing anyone's claim
-// (issue_claim.go), following or unfollowing an ask for any session (ask_followers.go),
-// rewording any ask (asks.go), closing another session's ask as its person (askCloser) and
-// reading any direct conversation (messages.go). None of them can read it off the actor they
-// hold: a bearer's recorded actor is the session it acts for, and actorFrom drops the credential
-// from what it hands back (model.Actor.Recorded). A caller that does not resolve at all holds
-// nothing, and the route's own gate answers it.
 func (s *server) callerHoldsScope(r *http.Request, scope string) bool {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return false
-	}
-	return actor.Credential.Holds(scope)
+	actor, _, ok := admittedCallerOf(r)
+	return ok && actor.Credential.Holds(scope)
 }
 
 // requireCallerScope refuses a request whose credential does not hold one scope, for a field
@@ -3515,12 +3224,11 @@ func (s *server) callerHoldsScope(r *http.Request, scope string) bool {
 // passes a caller it lacks the scope for rather than refusing it, callerHoldsScope above is the
 // predicate to read instead.
 func (s *server) requireCallerScope(w http.ResponseWriter, r *http.Request, scope string) bool {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return false
 	}
-	if err := fieldScopeRefusal(actor.Credential, scope); err != nil {
+	if err := fieldScopeRefusal(caller.Credential, scope); err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
 	}

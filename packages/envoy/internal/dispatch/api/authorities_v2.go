@@ -1,7 +1,5 @@
 package api
 
-// held to that session by withinSessionScope (the row's SessionPath); a row that declares any
-
 import (
 	"context"
 	"encoding/json"
@@ -43,18 +41,15 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
 		decoded, _ := decodedV2(r)
-		var caller model.Actor
-		if decoded != nil && slices.ContainsFunc(mounted.Authorities, func(rule authorityRule) bool { return rule.holdsFor(decoded) }) {
-			var human bool
-			var err error
-			caller, human, err = s.optionalActor(r)
-			if err != nil {
-				s.writeAuthenticationError(w, r, err)
-				return
-			}
-			r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: caller, human: human}))
+		caller, _, ok := s.admittedCaller(w, r)
+		if !ok {
+			return
 		}
-		proved, _ := s.callerSession(r)
+		proved, _, err := s.callerSession(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		var q queryer
 		if s.deps.Store != nil {
 			q = s.deps.Store.Pool
@@ -101,7 +96,7 @@ func (s *server) authorityRefusal(ctx context.Context, q queryer, caller model.A
 	}
 	if addressing, ok := decoded.body.(sessionAddressing); ok {
 		for _, session := range addressing.sessionsAddressed(path) {
-			if err := otherSessionRefusal(provedSession, route, session); err != nil {
+			if err := otherSessionRefusal(provedSession, route.Method, route.Pattern, session); err != nil {
 				return nil, err
 			}
 		}

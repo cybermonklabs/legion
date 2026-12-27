@@ -224,8 +224,8 @@ func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err er
 }
 
 func (s *server) adminReaches(r *http.Request, viewer model.Viewer, key string) bool {
-	caller, ownSignIn, err := s.optionalActor(r)
-	if err != nil {
+	caller, ownSignIn, ok := admittedCallerOf(r)
+	if !ok {
 		return false
 	}
 	return adminReachesCaller(viewer, caller, ownSignIn, key, s.deps.Admins)

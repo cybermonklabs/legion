@@ -29,7 +29,7 @@ const unreadableRouteSource = "../../internal/dispatch/api"
 
 type unreadableDeclaration struct {
 	method, pattern                  string
-	auth, sight, scope, idKind       string
+	caller, sight, scope, idKind     string
 	adminsReach, accessAccountsReach bool
 	successor, bodyKind, source      string
 	bodyArms                         []string
@@ -65,8 +65,8 @@ func unreadableOuterSightOf(t *testing.T, route unreadableRoute, caller unreadab
 		return false, "the limited-token gate answers a delegation off the routes the delegation policy admits, before the hold"
 	case declaration.sight != "sightPath":
 		return false, "classed " + declaration.sight + ", not sightPath"
-	case declaration.auth == "authBearer":
-		t.Fatalf("%s takes bearer credentials alone: the hold hands a sign-in on there, and the proof names no caller a sign-in", route.name())
+	case slices.Contains([]string{"callerAccessAccount", "callerReportSession", "callerReportDaemon"}, declaration.caller):
+		t.Fatalf("%s refuses a browser sign-in late: the hold hands one on there, and the proof names no caller a sign-in", route.name())
 	case held != "":
 		return false, "the hidden-target check holds " + held
 	case (caller.scoped || caller.delegated) && declaration.scope == "scopeProject":
@@ -315,8 +315,8 @@ func unreadableReadDeclarations(dir string) (map[string]unreadableDeclaration, e
 					declaration.inventoryErr = errors.Join(declaration.inventoryErr, err)
 				case "TestHook":
 					declaration.testHook = unreadableIdent(field.Value) == "true"
-				case "Auth":
-					declaration.auth = unreadableIdent(field.Value)
+				case "Caller":
+					declaration.caller = unreadableCallerKind(field.Value)
 				case "Sight":
 					declaration.sight = unreadableIdent(field.Value)
 				case "Scope", "WriteClass":
@@ -470,6 +470,19 @@ func unreadableHTTPMethod(node ast.Expr) string {
 	return strings.ToUpper(strings.TrimPrefix(selector.Sel.Name, "Method"))
 }
 
+func unreadableCallerKind(node ast.Expr) string {
+	rule, ok := node.(*ast.CompositeLit)
+	if !ok {
+		return ""
+	}
+	for _, element := range rule.Elts {
+		if field, ok := element.(*ast.KeyValueExpr); ok && unreadableIdent(field.Key) == "Kind" {
+			return unreadableIdent(field.Value)
+		}
+	}
+	return ""
+}
+
 func unreadableIdent(node ast.Expr) string {
 	if ident, ok := node.(*ast.Ident); ok {
 		return ident.Name
@@ -551,7 +564,7 @@ func unreadableOuterSightList(t *testing.T, routes []unreadableRoute, callers ..
 		if !declared[name] {
 			declared[name] = true
 			d := unreadableDeclarationOf(t, route)
-			lines = append(lines, "declaration\t"+name+"\tsight="+d.sight+"\tscope="+d.scope+"\tauth="+d.auth+
+			lines = append(lines, "declaration\t"+name+"\tsight="+d.sight+"\tscope="+d.scope+"\tcaller="+d.caller+
 				"\thidden-target="+strconv.FormatBool(unreadableHiddenTarget(d) != "")+
 				"\tadmins-reach="+strconv.FormatBool(d.adminsReach)+"\taccess-accounts-reach="+strconv.FormatBool(d.accessAccountsReach))
 		}

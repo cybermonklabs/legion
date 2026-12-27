@@ -94,9 +94,6 @@ func (s *server) judgeMessageCreate(ctx context.Context, q queryer, caller ruleC
 }
 
 func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	if err := bearerCallerRefusal(!caller.human, apicode.ReplyForbidden, "reply requires an agent bearer token"); err != nil {
-		return nil, err
-	}
 	if err := s.stepTargetsReadable(ctx, q, caller, step); err != nil {
 		return nil, err
 	}
