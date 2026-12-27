@@ -44,6 +44,7 @@ go_test(
         "sweep_test.go",
         "sweep_wait_test.go",
         "webhook_redelivery_sweep_test.go",
+        "wrong_last_sequence_zero_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/redeliver/redeliver_test.tsv",
     data = glob(["testdata/**"]),

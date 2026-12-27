@@ -63,6 +63,9 @@ func (s *knownBucketStore) writeClock(ctx context.Context, expected uint64, reco
 		return clockEntry{}, err
 	}
 	revision, _, err := bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.UpdateWithin(ctx, clockKey, value, expected) })
+	if expected == 0 {
+		err = kv.ExpectedEmptyRefusal(clockKey, err)
+	}
 	if bus.IsCASConflict(err) {
 		return clockEntry{}, errFenced
 	}
