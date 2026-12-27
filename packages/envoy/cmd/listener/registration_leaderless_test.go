@@ -114,8 +114,8 @@ func TestARegistrationRetriesAConsumerCallWithNoResponders(t *testing.T) {
 		create    bool
 	}{
 		{name: "the next read is answered"},
-		{name: "control: no read is taken before the budget ends", boundEnds: true},
-		{name: "control: no create is taken before the budget ends", boundEnds: true, create: true},
+		{name: "the budget ends before a second read", boundEnds: true},
+		{name: "the budget ends before a second create", boundEnds: true, create: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -170,8 +170,11 @@ func TestARegistrationRetriesAConsumerCallWithNoResponders(t *testing.T) {
 			}
 			outcome, refusal, unlock := delivery.consumerFor(t.Context(), nil, registration, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil)
 			unlock()
-			if refusal == nil || outcome.answer != nil || refusal.filtered || !errors.Is(refusal.unanswered, nats.ErrNoResponders) {
-				t.Errorf("the registration with no responders = %+v, refusal %+v; want the bus's no answer, with no filter settle", outcome, refusal)
+			if refusal == nil || outcome.answer != nil || refusal.filtered || refusal.unanswered != nil || refusal.Reason != refusedConsumerError {
+				t.Fatalf("the registration with no responders = %+v, refusal %+v; want consumer_error, since nothing took the call, with no filter settle", outcome, refusal)
+			}
+			if !strings.Contains(refusal.Error, "could not be read or created") {
+				t.Errorf("the refusal's error = %q; want the consumer named as one the listener could not give", refusal.Error)
 			}
 			if got := calls.Load(); got != 2 {
 				t.Errorf("the registration made %d consumer calls; want one retry and no call after the budget ended", got)
@@ -290,5 +293,25 @@ func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *t
 				t.Fatalf("the consumer of %s after the refusal = %+v (%v); want none, since the server saw no create", tc.sessionID, info, err)
 			}
 		})
+	}
+}
+
+func TestACreateThatGotNoAnswerJoinedWithAReadThatFoundNoResponderMayHaveLanded(t *testing.T) {
+	t.Parallel()
+	createUnanswered := fmt.Errorf("create session consumer: %w", context.DeadlineExceeded)
+	readNoResponder := fmt.Errorf("read session consumer: %w", nats.ErrNoResponders)
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "a create with no answer, then a read no responder took", err: fmt.Errorf("launch: %w", errors.Join(createUnanswered, readNoResponder)), want: true},
+		{name: "a call no responder took", err: readNoResponder, want: false},
+		{name: "a create and a read that no responder took", err: errors.Join(fmt.Errorf("create: %w", nats.ErrNoResponders), readNoResponder), want: false},
+		{name: "a create with no answer", err: createUnanswered, want: true},
+	} {
+		if got := consumerWriteMayHaveLanded(tc.err); got != tc.want {
+			t.Errorf("%s: consumerWriteMayHaveLanded(%v) = %t; want %t", tc.name, tc.err, got, tc.want)
+		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -828,7 +829,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		for m.relockAfterReconnect(ctx, body.SessionID, &unlock, err) {
 			start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
 		}
-		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
+		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed) || (err != nil && consumerWriteMayHaveLanded(err))
 		return err
 	}); err != nil {
 		refusal := m.refused(body.SessionID, unansweredWithin(ctx, lostWaitEnded(ctx, err)))
@@ -1047,7 +1048,7 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 		for bus.Reconnected(sendCtx, err) {
 			landed, err = create.Send(sendCtx)
 		}
-		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
+		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed) || (err != nil && consumerWriteMayHaveLanded(err))
 		return err
 	})
 	sent := unansweredWithin(sendCtx, err)
@@ -1145,15 +1146,24 @@ func (m *sessionDelivery) awaitCreate(ctx context.Context, sessionID string) {
 	}
 }
 
+// consumerWriteMayHaveLanded reads each part of a joined error apart: a create that got no answer,
+// joined with a read after it that found no responder, may still have been made.
 func consumerWriteMayHaveLanded(err error) bool {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if joined, ok := e.(interface{ Unwrap() []error }); ok && reflect.TypeOf(e) == joinedType {
+			return slices.ContainsFunc(joined.Unwrap(), consumerWriteMayHaveLanded)
+		}
+	}
 	return !errors.Is(err, nats.ErrNoResponders) && !consumerCallAnswered(err)
 }
 
 var errConsumerCallUnanswered = errors.New("no answer came before the registration's budget ended")
 
+// unansweredWithin marks only a call that may still be in flight. No responder means nothing took
+// the call, so the listener knows it made nothing, and refuses it by name as before.
 func unansweredWithin(ctx context.Context, err error) error {
-	if ctx.Err() == nil || !(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
-		errors.Is(err, nats.ErrNoResponders) || errors.Is(err, nats.ErrTimeout)) {
+	if ctx.Err() == nil || errors.Is(err, errConsumerCallUnanswered) ||
+		!(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, nats.ErrTimeout)) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", errConsumerCallUnanswered, err)
