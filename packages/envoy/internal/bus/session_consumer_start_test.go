@@ -182,7 +182,8 @@ func requireConsumerCreated(t *testing.T, consumers *SessionConsumers, session s
 
 // Every path that starts a session's consumer reports the stream's last sequence as the read that
 // settled the start read it (LastSeq), the consumer it found, as that consumer's info reported
-// it before the call kept, updated or created it again (PriorDelivered, PriorCreated, PriorSent),
+// it before the call, or, where the call had messages put back, as its last update answered
+// (PriorDelivered, PriorCreated, PriorSent),
 // and the consumer it left standing (CreatedAt), as that consumer's info reports it after
 // the call: the one it found where it kept or updated it, and a consumer created at another time
 // where it created one again.
