@@ -739,9 +739,14 @@ failed publish, which logs `dispatch outbox: publish event` at ERROR at each att
 
 A start that finds copies of comments still owed by a build that wrote no delivery intents logs one
 ERROR with two counts. `fallback_copies` counts the copies of a mention that such a build held back,
-which are never sent. `comment_events` counts the unpublished comment events that go out as
+which are never sent. `comment_events` counts the unpublished events of new comments that go out as
 ordinary copies, so a session that already has the mention can see the comment twice. The start
-goes on.
+goes on. Nothing settles a held copy any more, so each start logs the ERROR again until this
+statement gives those copies up:
+
+```sql
+update comment_fallback_copies set settled_at = now() where settled_at is null;
+```
 
 Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that

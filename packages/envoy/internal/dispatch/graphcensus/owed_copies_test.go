@@ -6,9 +6,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Three of the five rows are owed: a comment's unpublished event where an attempt has no delivery
-// intent, and each unsettled fallback copy, the copy of a comment whose attempts all have intents
-// included. That comment's unpublished event and a copy that was sent are owed by nobody.
+// Three of the eight rows are owed: a new comment's unpublished event where an attempt has no
+// delivery intent, and each unsettled fallback copy, the copy of a comment whose attempts all have
+// intents included. The other comment's unpublished event, a copy that was sent, and an edit, a
+// resolution and a moved anchor of the older comment are owed by nobody.
 func TestTheCopiesAnOlderBuildOwesAreCounted(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -41,12 +42,15 @@ func TestTheCopiesAnOlderBuildOwesAreCounted(t *testing.T) {
 		insert into events (issue_key, seq, type, actor, payload, notify)
 		select 'OWED-1', row_number() over (order by id), 'comment.created', author, jsonb_build_object('id', id), true
 		from comments;
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select 'OWED-1', 2 + n, type, '{"kind":"user","id":"alice"}', '{"id":"00000000-0000-0000-0000-00000000000a"}', true
+		from unnest(array['comment.edited', 'comment.resolved', 'comment.anchor_refreshed']) with ordinality later (type, n);
 		insert into comment_fallback_copies (comment_id, destination, event_id, session_id, settled_at, published) values
 			('00000000-0000-0000-0000-00000000000a', 'notifications.agent.s1', 1, 's1', null, false),
 			('00000000-0000-0000-0000-00000000000b', 'notifications.agent.s1', 2, 's1', null, false),
 			('00000000-0000-0000-0000-00000000000a', 'notifications.agent.s2', 1, 's2', now(), true);
 	`); err != nil {
-		t.Fatalf("seed the five rows: %v", err)
+		t.Fatalf("seed the eight rows: %v", err)
 	}
-	requireOwed("over the five rows", CopiesOwed{FallbackCopies: 2, CommentEvents: 1})
+	requireOwed("over the eight rows", CopiesOwed{FallbackCopies: 2, CommentEvents: 1})
 }
