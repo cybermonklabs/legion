@@ -1097,7 +1097,7 @@ The setup restores the Bazel repository cache.
 
 The `trust` job decides whether the run also uses the shared remote build cache.
 It asks GitHub whether the tested commit is the head of a branch of this repository or is on `main`, runs nothing of the tested commit, and names no secret.
-If GitHub does not answer, or answers with anything but a list of branches, the job fails and nothing is tested.
+The job fails, and nothing is tested, unless GitHub answers with a list of branches that each have the tested commit as their head, and, where the list is empty, with a known standing of the commit against `main`.
 The tests then run on another runner, in `test-target-run.yaml`, which one of two jobs calls:
 
 - `with-cache`, for this repository's own commit, passes the four `LEGION_CACHE_R2_*` secrets that `ci.yaml` uses, so the run can take an artifact that `ci.yaml` built.

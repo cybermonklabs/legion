@@ -295,33 +295,55 @@ class TestTargetProof(unittest.TestCase):
             "gh",
             'case "$2" in\n'
             '  repos/owner/repo/commits/$TESTED/branches-where-head) answer=$HEADS ;;\n'
-            '  "repos/owner/repo/compare/main...$TESTED?per_page=1") answer=$STATUS ;;\n'
+            '  "repos/owner/repo/compare/main...$TESTED?per_page=1") answer=$COMPARISON ;;\n'
             "  *) exit 1 ;;\n"
             "esac\n"
             '[ "$answer" != refused ] || exit 1\n'
             'echo "$answer"\n'
         )
-        for name, heads, status, given in (
-            ("the head of a branch", '[{"name": "topic"}]', "diverged", "use=true\n"),
-            ("an earlier commit of main", "[]", "behind", "use=true\n"),
-            ("the tip of main", "[]", "identical", "use=true\n"),
-            ("a commit of a fork", "[]", "diverged", "use=false\n"),
-            ("a commit of a fork made on main", "[]", "ahead", "use=false\n"),
-            ("no answer about its branches", "", "behind", ""),
-            ("an object in place of its branches", '{"message": "moved"}', "diverged", ""),
-            ("a list of something else than branches", "[null]", "diverged", ""),
-            ("a refused question about its branches", "refused", "behind", ""),
-            ("a refused question about main", "[]", "refused", ""),
+        def branch(**changed):
+            return {"name": "topic", "commit": {"sha": self.tested_sha}, "protected": False} | changed
+
+        for name, heads, comparison, given in (
+            ("the head of a branch", [branch()], {"status": "diverged"}, True),
+            ("an earlier commit of main", [], {"status": "behind"}, True),
+            ("the tip of main", [], {"status": "identical"}, True),
+            ("a commit of a fork", [], {"status": "diverged"}, False),
+            ("a commit of a fork made on main", [], {"status": "ahead"}, False),
+            ("a refused question about its branches", "refused", {"status": "behind"}, None),
+            ("no answer about its branches", "", {"status": "behind"}, None),
+            ("an object in place of its branches", {"message": "moved"}, {"status": "behind"}, None),
+            ("a list of something else than branches", [None], {"status": "behind"}, None),
+            ("a branch with no name", [{"commit": {"sha": self.tested_sha}}], {"status": "behind"}, None),
+            ("a branch whose name is null", [branch(name=None)], {"status": "behind"}, None),
+            ("a branch whose name is empty", [branch(name="")], {"status": "behind"}, None),
+            ("a branch whose name is a list", [branch(name=[])], {"status": "behind"}, None),
+            ("a branch with no commit", [{"name": "topic"}], {"status": "behind"}, None),
+            ("a branch whose commit is a text", [branch(commit=self.tested_sha)], {"status": "behind"}, None),
+            ("a branch at another commit", [branch(commit={"sha": self.workflow_sha})], {"status": "behind"}, None),
+            ("a branch beside something else", [branch(), {"message": "moved"}], {"status": "behind"}, None),
+            ("a refused question about main", [], "refused", None),
+            ("no answer about main", [], "", None),
+            ("a list in place of the comparison", [], [], None),
+            ("a comparison with no status", [], {}, None),
+            ("an unknown standing against main", [], {"status": "merged"}, None),
         ):
             with self.subTest(name):
-                answer = self.root / "github-output"
+                answer, decision = self.root / "github-output", self.output / "cache.json"
                 answer.write_text("")
+                decision.unlink(missing_ok=True)
+                heads, comparison = (item if isinstance(item, str) else json.dumps(item) for item in (heads, comparison))
                 with patch.dict(
-                    os.environ, PATH=path, HEADS=heads, STATUS=status,
+                    os.environ, PATH=path, HEADS=heads, COMPARISON=comparison,
                     TESTED=self.tested_sha, GITHUB_REPOSITORY="owner/repo", GITHUB_OUTPUT=str(answer),
                 ):
-                    self.command("cache", "--output", self.output, succeeds=bool(given))
-                self.assertEqual(answer.read_text(), given)
+                    self.command("cache", "--output", self.output, succeeds=given is not None)
+                if given is None:
+                    self.assertEqual(answer.read_text(), "")
+                    self.assertFalse(decision.exists())
+                else:
+                    self.assertEqual(answer.read_text(), f"use={str(given).lower()}\n")
+                    self.assertEqual(json.loads(decision.read_text()), {"tested_sha": self.tested_sha, "shared_cache": given})
 
     def test_the_run_asks_bazel_to_reuse_no_test_result(self):
         self.prepare()

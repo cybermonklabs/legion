@@ -97,13 +97,25 @@ def cache(args):
     sha = request_at(args.output)["tested_sha"]
     repository = os.environ["GITHUB_REPOSITORY"]
 
-    def ask(path, *options):
-        return subprocess.check_output(["gh", "api", f"repos/{repository}/{path}", *options], text=True).strip()
+    def ask(path):
+        return json.loads(subprocess.check_output(["gh", "api", f"repos/{repository}/{path}"], text=True))
 
-    branches = json.loads(ask(f"commits/{sha}/branches-where-head"))
-    if not isinstance(branches, list) or not all(isinstance(branch, dict) and "name" in branch for branch in branches):
-        raise ValueError(f"GitHub answered with no list of branches for {sha}")
-    use = bool(branches) or ask(f"compare/main...{sha}?per_page=1", "--jq", ".status") in {"behind", "identical"}
+    def heads_at_the_commit(branch):
+        return (
+            isinstance(branch, dict) and isinstance(branch.get("name"), str) and branch["name"] != ""
+            and isinstance(branch.get("commit"), dict) and branch["commit"].get("sha") == sha
+        )
+
+    branches = ask(f"commits/{sha}/branches-where-head")
+    if not isinstance(branches, list) or not all(map(heads_at_the_commit, branches)):
+        raise ValueError(f"GitHub answered with no list of branches whose head is {sha}")
+    use = bool(branches)
+    if not use:
+        comparison = ask(f"compare/main...{sha}?per_page=1")
+        standing = comparison.get("status") if isinstance(comparison, dict) else None
+        if standing not in ("ahead", "behind", "diverged", "identical"):
+            raise ValueError(f"GitHub did not say where {sha} stands against main")
+        use = standing in ("behind", "identical")
     write_json(args.output / "cache.json", {"tested_sha": sha, "shared_cache": use})
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         output.write(f"use={str(use).lower()}\n")
