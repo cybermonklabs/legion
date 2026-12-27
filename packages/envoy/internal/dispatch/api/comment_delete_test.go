@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -176,24 +174,7 @@ func TestAWriteOfAResolvedCommentBuildsItsRefreshEventFromTheWrite(t *testing.T)
 
 			write.run(t, rig, comment.ID)
 
-			rows, err := rig.database.Pool.Query(context.Background(), `
-				select id, payload from events
-				where type = 'comment.anchor_refreshed' and payload->>'id' = $1 and id > $2 order by id
-			`, comment.ID, after)
-			if err != nil {
-				t.Fatalf("read the comment.anchor_refreshed events of %s after the event %d: %v", comment.ID, after, err)
-			}
-			stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
-				ID      int64
-				Payload []byte
-			}])
-			if err != nil {
-				t.Fatalf("read the comment.anchor_refreshed events of %s after the event %d: %v", comment.ID, after, err)
-			}
-			if len(stored) == 0 {
-				t.Fatalf("the write stored no comment.anchor_refreshed of %s after the event %d", comment.ID, after)
-			}
-			for _, event := range stored {
+			for _, event := range kindEventsAfter(t, rig.database, "comment.anchor_refreshed", comment.ID, after) {
 				var payload struct {
 					Body       string          `json:"body"`
 					Suggestion json.RawMessage `json:"suggestion"`

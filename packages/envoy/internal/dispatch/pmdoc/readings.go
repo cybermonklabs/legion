@@ -13,7 +13,7 @@ func (a *aligner) align(live, next *Node) *readings {
 type readingEventKind uint8
 
 const (
-	readingEventPreparation readingEventKind = iota
+	readingEventPreparation readingEventKind = iota + 1
 	readingEventStart
 	readingEventPhase
 	readingEventPart
@@ -21,9 +21,18 @@ const (
 	readingEventCapped
 )
 
+type readingPhase string
+
+const (
+	readingPhaseStrict    readingPhase = "strict"
+	readingPhaseFreeSetup readingPhase = "free-setup"
+	readingPhaseEdited    readingPhase = "edited"
+	readingPhaseLoose     readingPhase = "loose"
+)
+
 type readingEvent struct {
 	kind         readingEventKind
-	phase        string
+	phase        readingPhase
 	part         *readingPart
 	strict       *readingSet
 	complete     bool
@@ -368,7 +377,7 @@ func (r *readings) decide() {
 			r.certifyNoEdits(part, &left)
 			strict, ok = r.strictOf(part, &left)
 		}
-		r.emit(readingEvent{kind: readingEventPhase, part: part, phase: "strict", complete: ok, share: share, spent: share - left})
+		r.emit(readingEvent{kind: readingEventPhase, part: part, phase: readingPhaseStrict, complete: ok, share: share, spent: share - left})
 		degraded := false
 		if ok {
 			degraded = r.decideFree(part, strict, &left)
@@ -532,7 +541,7 @@ func (r *readings) decideFree(part *readingPart, strict *readingSet, left *int) 
 	setup := readingMeter{left: *left}
 	setupDone := func(complete bool) {
 		*left = setup.left
-		r.emit(readingEvent{kind: readingEventPhase, part: part, phase: "free-setup", complete: complete, share: setupShare, spent: setupShare - *left})
+		r.emit(readingEvent{kind: readingEventPhase, part: part, phase: readingPhaseFreeSetup, complete: complete, share: setupShare, spent: setupShare - *left})
 	}
 	if !setup.charge(len(part.live)) {
 		setupDone(false)
@@ -571,7 +580,7 @@ func (r *readings) decideFree(part *readingPart, strict *readingSet, left *int) 
 	if needEdited {
 		phaseShare := *left
 		edited, ok := r.searchWith(part, &readingFree{liveRun: liveRun, nextRun: nextRun, edits: true, prefer: strict.chosen}, nil, left)
-		r.emit(readingEvent{kind: readingEventPhase, part: part, phase: "edited", complete: ok && edited.found, share: phaseShare, spent: phaseShare - *left})
+		r.emit(readingEvent{kind: readingEventPhase, part: part, phase: readingPhaseEdited, complete: ok && edited.found, share: phaseShare, spent: phaseShare - *left})
 		if !ok || !edited.found {
 			r.withhold(part, strict)
 			return true
@@ -581,7 +590,7 @@ func (r *readings) decideFree(part *readingPart, strict *readingSet, left *int) 
 	if needLoose {
 		phaseShare := *left
 		loose, ok := r.searchWith(part, &readingFree{liveRun: liveRun, nextRun: nextRun, prefer: strict.chosen}, nil, left)
-		r.emit(readingEvent{kind: readingEventPhase, part: part, phase: "loose", complete: ok && loose.found, share: phaseShare, spent: phaseShare - *left})
+		r.emit(readingEvent{kind: readingEventPhase, part: part, phase: readingPhaseLoose, complete: ok && loose.found, share: phaseShare, spent: phaseShare - *left})
 		if !ok || !loose.found {
 			r.withhold(part, strict)
 			return true

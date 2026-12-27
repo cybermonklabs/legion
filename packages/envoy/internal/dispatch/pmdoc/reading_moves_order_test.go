@@ -50,8 +50,16 @@ func TestAMovesShareThatRunsOutInsideItsSettleChargesAndPairsAlikeOnEveryRun(t *
 			low = middle
 		}
 	}
+	walked := func(budget int) (*alignedUpload, int) {
+		walks := &readingWalks{}
+		alignment := alignProbedForTest(compared, next, written, budget, alignOptions{walks: walks})
+		return alignment, walks.charged
+	}
+	_, atSettled := walked(settled)
+	fewest := atSettled
 	for budget := max(0, settled-below); budget <= settled; budget++ {
-		first := alignForTest(compared, next, written, budget)
+		first, units := walked(budget)
+		fewest = min(fewest, units)
 		for run := 1; run < runs; run++ {
 			again := alignForTest(compared, next, written, budget)
 			if again.charged != first.charged || !maps.Equal(again.pairs, first.pairs) {
@@ -59,5 +67,9 @@ func TestAMovesShareThatRunsOutInsideItsSettleChargesAndPairsAlikeOnEveryRun(t *
 					budget, settled-budget, settled, run, again.charged, len(again.pairs), first.charged, len(first.pairs))
 			}
 		}
+	}
+	if fewest >= atSettled {
+		t.Errorf("each budget from %d to %d charges the moves walks %d units, as the %d at which the moves path settles does, so no budget runs out before the settle loop's walks",
+			max(0, settled-below), settled, fewest, settled)
 	}
 }

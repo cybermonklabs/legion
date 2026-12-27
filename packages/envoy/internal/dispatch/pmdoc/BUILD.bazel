@@ -298,6 +298,7 @@ go_test(
         "readback_test.go",
         "reading_chain_test.go",
         "reading_id_choice_test.go",
+        "reading_meter_test.go",
         "reading_moves_order_test.go",
         "reading_preset_test.go",
         "reanchor_test.go",

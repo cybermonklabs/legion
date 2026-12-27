@@ -193,12 +193,15 @@ export function handleDrop(view: EditorView): Arrival {
 /**
  * The classifier's plugin itself, for a view built over a bare `EditorState`. Its paste and drop
  * handlers, which run before every later plugin's and before prosemirror-view's own, classify
- * each event and run its handling once more, inside, with the decision open (`arrivingIn`), and
- * each transaction that changes the document while it is open carries it (`transferOf`). A paste
- * or a drag that code makes with no event is classified at its parse, and stays open until its
- * insert, or until the synchronous run that parsed it ends where it inserts nothing. The editor's
- * copy writes a fresh token on each top-level element of its clipboard HTML, a cut makes that copy
- * the open cut, and the next paste or drop of any kind spends it.
+ * each event and run its handling once more, inside, with the decision open (`arrivingIn`); an
+ * event a page builds may carry no clipboard data at all, and is classified as holding none. Each
+ * transaction dispatched to the view that changes the document while the decision is open
+ * carries it (`transferOf`); one that an earlier plugin's `appendTransaction` adds is filtered
+ * against the state it makes, not the view's, and carries none. A paste or a drag that code makes
+ * with no event is classified at its parse, and stays open until its insert, or until the
+ * synchronous run that parsed it ends where it inserts nothing. The editor's copy writes a fresh
+ * token on each top-level element of its clipboard HTML, a cut makes that copy the open cut, and
+ * the next paste or drop of any kind spends it.
  */
 export function createTransfersPlugin(): Plugin<OpenCut | null> {
   let editorView: EditorView | null = null;
@@ -313,8 +316,6 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
         },
       };
     },
-    // A transaction an earlier plugin's `appendTransaction` adds is filtered against the state
-    // that transaction makes, never the view's own: only a dispatched transaction is a transfer's.
     filterTransaction(tr, state) {
       if (editorView === null || state !== editorView.state || transferOf(tr) !== undefined) {
         return true;
@@ -324,7 +325,6 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
         if (copied !== null) withTransfer(tr, { kind: "cut", cut: copied });
       } else if (open !== null && tr.docChanged) {
         withTransfer(tr, open.arrival);
-        // A paste or a drag code makes is one parse and one insert: a later one is its own.
         if (open.event === null) open = null;
       }
       return true;
@@ -334,7 +334,6 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
       handleDOMEvents: {
         paste: (view, event) =>
           classify(view, event, (spent) => {
-            // A paste event a page builds may hold no `clipboardData` at all.
             const data: DataTransfer | null | undefined = event.clipboardData;
             const prefers = __prefersPlainPaste(view);
             if (!data) return pasteArrival(view, prefers, "", spent);
@@ -344,7 +343,6 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
           }),
         drop: (view, event) =>
           classify(view, event, (spent) => {
-            // A drop event a page builds may hold no `dataTransfer` at all.
             const data: DataTransfer | null | undefined = event.dataTransfer;
             const html = data?.getData("text/html") ?? "";
             const plain = data ? clipboardText(data) !== "" && html === "" : false;

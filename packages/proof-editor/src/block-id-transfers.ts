@@ -1,9 +1,8 @@
-import type { Fragment, Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
+import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import { type Selection, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import type { Mapping } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { decideClipboardBlockIds } from "./clipboard-html";
-import { blockIdOf, isIdentifiedBlock } from "./editor/schema/block-ids";
+import { BLOCK_ID_ATTR, blockIdOf, isIdentifiedBlock } from "./editor/schema/block-ids";
 import { type Arrival, arrivingIn, type OpenCut, removedHolders } from "./transfers";
 import { undrawnBlockIds } from "./undrawn-blocks";
 
@@ -90,6 +89,54 @@ export function heldBeforeArrival(
     if (!plainText) return !held.has(id);
     return removedHolders([id], held, new Map([[id, here - wrote]])).has(id);
   };
+}
+
+/**
+ * Asks, of each block id that a paste or a drop parsed from clipboard HTML carries, in document
+ * order, whether its block keeps it: only where the arrival is the move of the open cut its
+ * clipboard names, that cut removed the id at this place among the id's holders (`recordCut`), and
+ * no block of the document holds it, drawn (`counts`) or not yet drawn. Every other block loses
+ * its id, and the block-id plugin gives it a new one.
+ */
+export function pastedIdKeeps(
+  view: EditorView,
+  counts: () => ReadonlyMap<string, number>
+): (id: string) => boolean {
+  const arrival = arrivingIn(view);
+  const removed = arrival?.cut ? removedByCuts.get(arrival.cut) : undefined;
+  if (removed === undefined) return () => false;
+  const places = new Map<string, number>();
+  let held: ReadonlyMap<string, number> | undefined;
+  let undrawn: ReadonlySet<string> | undefined;
+  return (id) => {
+    const place = places.get(id) ?? 0;
+    places.set(id, place + 1);
+    if (removed.get(id)?.has(place) !== true) return false;
+    held ??= counts();
+    undrawn ??= undrawnBlockIds(view);
+    return (held.get(id) ?? 0) === 0 && !undrawn.has(id);
+  };
+}
+
+function withKeptIds(fragment: Fragment, keeps: (id: string) => boolean): Fragment {
+  let changed = false;
+  const nodes: ProseMirrorNode[] = [];
+  fragment.forEach((node) => {
+    const id = isIdentifiedBlock(node) ? blockIdOf(node) : null;
+    const lost = id !== null && !keeps(id);
+    const content = node.inlineContent ? node.content : withKeptIds(node.content, keeps);
+    if (!lost && content === node.content) {
+      nodes.push(node);
+      return;
+    }
+    changed = true;
+    nodes.push(
+      lost
+        ? node.type.create({ ...node.attrs, [BLOCK_ID_ATTR]: null }, content, node.marks)
+        : node.copy(content)
+    );
+  });
+  return changed ? Fragment.from(nodes) : fragment;
 }
 
 function textblockFrom(
@@ -186,17 +233,19 @@ function openedNodes(content: Fragment, openStart: number): ProseMirrorNode[] {
 /** One block-id plugin's reading of the pastes and drops it sees, which its props and its
  *  `appendTransaction` hand on. */
 export interface BlockIdTransfers {
-  /** `html`, a paste's or a drop's clipboard HTML, without each block id the arrival may not
-   *  keep: every id but those its open cut's move keeps, which that cut removed and which no block
-   *  of the document holds, drawn (`counts`) or not yet drawn. */
-  transformPastedHTML(
-    html: string,
+  /**
+   * `slice`, a paste's or a drop's as prosemirror-view parsed it, without each block id the
+   * arrival may not keep (`pastedIdKeeps`, with `counts`) where prosemirror-view parsed it from
+   * clipboard HTML: unchanged where it parsed plain text (`plain`), whose ids the plugin decides
+   * once the text is in, or where the slice is the drag of this view's own drop. A paste's slice
+   * is noted for `joinedIds` by the nodes it opens on its first side.
+   */
+  transformPasted(
+    slice: Slice,
     view: EditorView,
+    plain: boolean,
     counts: () => ReadonlyMap<string, number>
-  ): string;
-  /** `slice`, a paste's, unchanged, noting the nodes it opens on its first side for
-   *  `joinedIds`. */
-  transformPasted(slice: Slice, view: EditorView): Slice;
+  ): Slice;
   /**
    * The ids the paste `arrival` gives, by position in `doc`, the document after it, to the
    * paragraph of the document it joined (`selection`, mapped through `mapping`) and the blocks
@@ -216,32 +265,19 @@ export interface BlockIdTransfers {
 
 /** The reading of the pastes and drops one block-id plugin sees. */
 export function createBlockIdTransfers(): BlockIdTransfers {
-  let decided: { arrival: Arrival | null; raw: string; result: string } | null = null;
   let opened: { arrival: Arrival; nodes: readonly ProseMirrorNode[] } | null = null;
   return {
-    transformPastedHTML(html, view, counts) {
+    transformPasted(slice, view, plain, counts) {
       const arrival = arrivingIn(view);
-      if (decided !== null && decided.arrival === arrival && decided.raw === html) {
-        return decided.result;
+      let decided = slice;
+      if (!plain && !(arrival?.kind === "drop" && arrival.local)) {
+        const content = withKeptIds(slice.content, pastedIdKeeps(view, counts));
+        if (content !== slice.content) decided = new Slice(content, slice.openStart, slice.openEnd);
       }
-      const removed = arrival?.cut ? removedByCuts.get(arrival.cut) : undefined;
-      let keeps: ((id: string, place: number) => boolean) | null = null;
-      if (removed !== undefined) {
-        const held = counts();
-        const undrawn = undrawnBlockIds(view);
-        keeps = (id, place) =>
-          removed.get(id)?.has(place) === true && (held.get(id) ?? 0) === 0 && !undrawn.has(id);
-      }
-      const result = decideClipboardBlockIds(html, keeps);
-      decided = { arrival, raw: html, result };
-      return result;
-    },
-    transformPasted(slice, view) {
-      const arrival = arrivingIn(view);
       if (arrival?.kind === "paste") {
-        opened = { arrival, nodes: openedNodes(slice.content, slice.openStart) };
+        opened = { arrival, nodes: openedNodes(decided.content, decided.openStart) };
       }
-      return slice;
+      return decided;
     },
     joinedIds(doc, selection, mapping, counts, arrival) {
       return joinedParagraphIds(

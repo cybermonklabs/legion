@@ -37,7 +37,7 @@ func (s *server) projectThreadMark(ctx context.Context, tx pgx.Tx, ledger *docs.
 		}
 		marked = root
 	} else {
-		s.registerCommentAnchor(ledger, comment, actor, true)
+		s.registerCommentAnchor(ledger, comment, actor)
 	}
 	replies, err := s.loadReplyChain(ctx, tx, everyReader, "reply_to", marked.ID)
 	if err != nil {
@@ -202,7 +202,7 @@ func (s *server) commentArtifactName(ctx context.Context, tx pgx.Tx, comment mod
 	return name, nil
 }
 
-func (s *server) registerCommentAnchor(ledger *docs.Ledger, comment model.Comment, actor model.Actor, stored bool) {
+func (s *server) registerCommentAnchor(ledger *docs.Ledger, comment model.Comment, actor model.Actor) {
 	if comment.Anchor == nil {
 		return
 	}
@@ -214,7 +214,7 @@ func (s *server) registerCommentAnchor(ledger *docs.Ledger, comment model.Commen
 	ledger.RegisterPendingAnchor(docs.PendingAnchor{
 		ID: comment.ID, Kind: kind, Anchor: *comment.Anchor, Open: !comment.Resolved,
 		Event: func(ctx context.Context, tx pgx.Tx) (func(docs.AnchorRefresh) (model.Event, error), error) {
-			return s.commentAnchorRefreshEvent(ctx, tx, comment, actor, stored)
+			return s.commentAnchorRefreshEvent(ctx, tx, comment, actor, true)
 		},
 	})
 }

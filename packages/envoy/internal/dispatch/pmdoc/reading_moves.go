@@ -353,6 +353,7 @@ func (m *readingMoves) agree(xs, ys []int, target int, certain bool) {
 					m.walks.visit()
 					m.taken[block] = true
 				}
+				m.walks.end()
 			}
 		}
 	}
@@ -361,14 +362,16 @@ func (m *readingMoves) agree(xs, ys []int, target int, certain bool) {
 			continue
 		}
 		x, y := pair[0], pair[1]
-		m.addPartner(x, y)
+		m.note(x, y)
 		if r.same(x, y) {
 			if !m.chargeWalk(r.live.end[x] - x - 1) {
 				return
 			}
 			for offset := 1; offset < r.live.end[x]-x; offset++ {
+				m.walks.visit()
 				m.note(x+offset, y+offset)
 			}
+			m.walks.end()
 			continue
 		}
 		if r.forced[x] != y {
@@ -404,17 +407,14 @@ func (m *readingMoves) noteSkipped(x int) bool {
 	}
 	m.skipped[x] = true
 	for block := x; block < m.r.live.end[x]; block++ {
+		m.walks.visit()
 		m.note(block, -1)
 	}
+	m.walks.end()
 	return true
 }
 
 func (m *readingMoves) note(x, y int) {
-	m.walks.visit()
-	m.addPartner(x, y)
-}
-
-func (m *readingMoves) addPartner(x, y int) {
 	found := m.partners[x]
 	if slices.Contains(found, y) || len(found) >= 2 {
 		return
@@ -649,6 +649,7 @@ func (m *readingMoves) settle(places [][2][]int) {
 				m.walks.visit()
 				wholeLive[block] = true
 			}
+			m.walks.end()
 		}
 		for _, y := range nextCopies[key] {
 			if !m.chargeWalk(r.next.end[y] - y - 1) {
@@ -658,6 +659,7 @@ func (m *readingMoves) settle(places [][2][]int) {
 				m.walks.visit()
 				wholeNext[block] = true
 			}
+			m.walks.end()
 		}
 	}
 	for _, key := range keys {
@@ -728,13 +730,13 @@ func (m *readingMoves) settle(places [][2][]int) {
 				settled = settled && (y < 0 || y == left+offset)
 			}
 		}
-		if !settled {
-			continue
+		if settled {
+			for offset := range r.live.end[open] - open {
+				m.walks.visit()
+				m.partners[open+offset] = []int{left + offset}
+			}
 		}
-		for offset := range r.live.end[open] - open {
-			m.walks.visit()
-			m.partners[open+offset] = []int{left + offset}
-		}
+		m.walks.end()
 	}
 }
 
@@ -751,6 +753,7 @@ func (m *readingMoves) settleTo(x, y int) bool {
 		m.walks.visit()
 		for _, partner := range m.partners[x+offset] {
 			if partner >= 0 && partner != y+offset {
+				m.walks.end()
 				return false
 			}
 		}
@@ -759,6 +762,7 @@ func (m *readingMoves) settleTo(x, y int) bool {
 		m.walks.visit()
 		m.partners[x+offset] = []int{y + offset}
 	}
+	m.walks.end()
 	return true
 }
 
@@ -815,6 +819,7 @@ func (m *readingMoves) settleMatched(places [][2][]int, key int, liveCopies, nex
 			m.partners[x+offset] = []int{y + offset}
 		}
 	}
+	m.walks.end()
 }
 
 func (m *readingMoves) fewestHeld(places [][2][]int, key int) (int, bool) {

@@ -1093,7 +1093,7 @@ func TestTheIndependentReadingsHoldTheTailOfAMoveAcrossRules(t *testing.T) {
 	}
 	written := writtenBlockIDs(next)
 	got := alignForTest(live, next, written, alignBudget)
-	if failure := theWholeSearchAgrees(live, next, written, got); failure != "" {
+	if failure, _ := theWholeSearchAgrees(live, next, written, got); failure != "" {
 		t.Fatalf("the alignment departs from the readings of the whole normalized trees: %s", failure)
 	}
 	planted := *got
@@ -1101,7 +1101,7 @@ func TestTheIndependentReadingsHoldTheTailOfAMoveAcrossRules(t *testing.T) {
 	for _, held := range live.Children[6:] {
 		delete(planted.pairs, held)
 	}
-	if theWholeSearchAgrees(live, next, written, &planted) == "" {
+	if failure, _ := theWholeSearchAgrees(live, next, written, &planted); failure == "" {
 		t.Error("the readings of the whole normalized trees accept the unchanged tail left unpaired, as a cut across parts left it")
 	}
 }

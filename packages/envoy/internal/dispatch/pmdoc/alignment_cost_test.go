@@ -294,7 +294,7 @@ func TestAnEditedTableWaitsForTheLooseReadBeforeItStandsIn(t *testing.T) {
 	}
 	written := writtenBlockIDs(next)
 	table := live.Children[2]
-	phase := func(got *alignedUpload, name string) (alignedPhase, bool) {
+	phase := func(got *alignedUpload, name readingPhase) (alignedPhase, bool) {
 		for _, part := range got.parts {
 			if slices.Contains(part.live, table) {
 				for _, read := range part.phases {
@@ -307,7 +307,7 @@ func TestAnEditedTableWaitsForTheLooseReadBeforeItStandsIn(t *testing.T) {
 		return alignedPhase{}, false
 	}
 	looseDone := func(budget int) bool {
-		read, ok := phase(alignForTest(live, next, written, budget), "loose")
+		read, ok := phase(alignForTest(live, next, written, budget), readingPhaseLoose)
 		return ok && read.complete
 	}
 	if !looseDone(alignBudget) {
@@ -322,8 +322,8 @@ func TestAnEditedTableWaitsForTheLooseReadBeforeItStandsIn(t *testing.T) {
 		}
 	}
 	alignment := alignForTest(live, next, written, low)
-	strict, _ := phase(alignment, "strict")
-	loose, read := phase(alignment, "loose")
+	strict, _ := phase(alignment, readingPhaseStrict)
+	loose, read := phase(alignment, readingPhaseLoose)
 	if !strict.complete || !read || loose.complete {
 		t.Fatalf("at budget %d the table's part reads strict %+v and loose %+v (read %t), want strict complete and loose past its share", low, strict, loose, read)
 	}

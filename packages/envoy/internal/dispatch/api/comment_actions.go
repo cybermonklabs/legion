@@ -677,7 +677,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		comment.ResolvedBy = &actor
 		comment.ResolvedAt = timestampPtr(&resolvedAt)
 	}
-	s.registerCommentAnchor(ledger, comment, actor, true)
+	s.registerCommentAnchor(ledger, comment, actor)
 	if comment.Anchor != nil {
 		replies, err := s.loadReplyChain(r.Context(), tx, everyReader, "reply_to", comment.ID)
 		if err != nil {

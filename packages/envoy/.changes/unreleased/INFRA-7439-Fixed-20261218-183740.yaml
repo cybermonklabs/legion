@@ -52,10 +52,10 @@ body: |-
   A document's anchor refresh takes each owner's event lock once per write batch, retaining the
   per-event inserts, metadata updates, error order and valid callback prefix. Each event's
   statement updates only its own owner's metadata row.
-  The NATS callout expiry test declares and loads its pinned Alpine image and starts its local
-  tag through the isolated Docker wrapper, with inherited Ryuk settings excluded.
   An ask created from a browser mark whose block a peer's edit cleared in the same write stores
-  the clear's record and appends its `ask.anchor_refreshed` after its `ask.opened`.
+  the clear's record and appends its `ask.anchor_refreshed` after its `ask.opened`, and a comment
+  created from a browser mark that such an edit moved or cleared appends its
+  `comment.anchor_refreshed` after its `comment.created`.
   Two migrations build the partial indexes `asks_anchor_cleared` and `comments_anchor_cleared`
   concurrently, so a settlement's read of the closed rows a clear left with no block id reads
   only those rows.

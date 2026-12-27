@@ -40,7 +40,6 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 	)
 }
 
-// (refuseThreadPageAtCut).
 func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who model.Actor, owner owner, artifactFilter, name string) {
 	var page *threadPage
 	if owner.IssueKey != nil {

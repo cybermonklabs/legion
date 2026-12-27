@@ -1,6 +1,6 @@
 import type { Ctx } from "@milkdown/kit/ctx";
 import type { Fragment, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
+import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import {
   AttrStep,
   Mapping,
@@ -28,7 +28,12 @@ import {
   tableRowSchema,
   tableSchema,
 } from "@milkdown/preset-gfm";
-import { createBlockIdTransfers, heldBeforeArrival, recordCut } from "../../block-id-transfers";
+import {
+  createBlockIdTransfers,
+  heldBeforeArrival,
+  pastedIdKeeps,
+  recordCut,
+} from "../../block-id-transfers";
 import { fragmentDiff } from "../../fragment-diff";
 import { codeBlockSchemaExt, frontmatterSchema } from "../../milkdown-plugins";
 import { isTheDocumentsOwn } from "../../progressive-build";
@@ -161,6 +166,20 @@ function countEveryBlock(doc: ProseMirrorNode, visits: VisitCount): Map<string, 
     adjustCount(counts, node, 1);
   });
   return counts;
+}
+
+function documentCounts(state: EditorState): ReadonlyMap<string, number> {
+  const value = blockIdsPluginKey.getState(state);
+  return value === undefined || value.spent
+    ? countEveryBlock(state.doc, { read: 0 })
+    : value.counts;
+}
+
+/** Asks, of each block id that a paste parsed from clipboard HTML carries, in document order,
+ *  whether its block keeps it (`pastedIdKeeps`, ../../block-id-transfers.ts): for a paste that
+ *  parses the HTML itself, as the paste of copied table cells does (../../clipboard-paste.ts). */
+export function pastedBlockIdKeeps(view: EditorView): (id: string) => boolean {
+  return pastedIdKeeps(view, () => documentCounts(view.state));
 }
 
 interface MissingBlock {
@@ -333,14 +352,8 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
       };
     },
     props: {
-      transformPastedHTML: (html, view) =>
-        transfers.transformPastedHTML(html, view, () => {
-          const value = blockIdsPluginKey.getState(view.state);
-          return value === undefined || value.spent
-            ? countEveryBlock(view.state.doc, { read: 0 })
-            : value.counts;
-        }),
-      transformPasted: (slice, view) => transfers.transformPasted(slice, view),
+      transformPasted: (slice, view, plain) =>
+        transfers.transformPasted(slice, view, plain, () => documentCounts(view.state)),
     },
     appendTransaction(transactions, oldState, newState) {
       if (!transactions.some((tr) => tr.docChanged)) return null;

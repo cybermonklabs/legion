@@ -51,6 +51,12 @@ func (w *readingWalks) visit() {
 	w.overdrawn++
 }
 
+func (w *readingWalks) end() {
+	if w != nil {
+		w.owed = 0
+	}
+}
+
 func readingProduct(limit int, factors ...int) (int, bool) {
 	if limit < 0 {
 		return 0, false

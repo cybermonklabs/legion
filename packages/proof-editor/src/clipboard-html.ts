@@ -10,7 +10,6 @@ import {
   defaultTreeAdapter,
   html as parse5Html,
   parseFragment,
-  serialize,
 } from "parse5";
 import { BLOCK_ID_ATTR, BLOCK_ID_DOM_ATTR } from "./editor/schema/block-ids";
 import type { CellAlignment } from "./table-cell-alignment";
@@ -58,8 +57,6 @@ function isCell(element: HtmlElement): boolean {
 
 export const COPY_TOKEN_ATTR = "data-dispatch-copy";
 
-const SLICE_ATTR = "data-pm-slice";
-
 function elementsUnder(node: HtmlParent, found: HtmlElement[]): HtmlElement[] {
   for (const child of childElements(node)) {
     found.push(child);
@@ -68,60 +65,12 @@ function elementsUnder(node: HtmlParent, found: HtmlElement[]): HtmlElement[] {
   return found;
 }
 
-function contextWithoutIds(value: string): string {
-  const match = /^(\d+ \d+(?: -\d+)?) (.*)$/s.exec(value);
-  if (match === null) return value;
-  let context: unknown;
-  try {
-    context = JSON.parse(match[2]);
-  } catch {
-    return value;
-  }
-  if (!Array.isArray(context)) return value;
-  let changed = false;
-  const next = context.map((entry: unknown) => {
-    if (typeof entry !== "object" || entry === null || !(BLOCK_ID_ATTR in entry)) return entry;
-    changed = true;
-    const { [BLOCK_ID_ATTR]: _, ...attrs } = entry as Record<string, unknown>;
-    return attrs;
-  });
-  return changed ? `${match[1]} ${JSON.stringify(next)}` : value;
-}
-
 export function carriesCopyToken(html: string, token: string): boolean {
   if (!html.includes(token)) return false;
   const fragment = parseFragment(TEMPLATE_CONTEXT, html, { scriptingEnabled: false });
   return elementsUnder(fragment, []).some((element) =>
     element.attrs.some(({ name, value }) => name === COPY_TOKEN_ATTR && value === token)
   );
-}
-
-export function decideClipboardBlockIds(
-  html: string,
-  keeps: ((id: string, place: number) => boolean) | null
-): string {
-  const names = html.toLowerCase();
-  if (!names.includes(BLOCK_ID_DOM_ATTR) && !names.includes(SLICE_ATTR)) return html;
-  const fragment = parseFragment(TEMPLATE_CONTEXT, html, { scriptingEnabled: false });
-  const places = new Map<string, number>();
-  let changed = false;
-  for (const element of elementsUnder(fragment, [])) {
-    const slice = element.attrs.find(({ name }) => name === SLICE_ATTR);
-    if (slice !== undefined) {
-      const value = contextWithoutIds(slice.value);
-      changed ||= value !== slice.value;
-      slice.value = value;
-    }
-    const index = element.attrs.findIndex(({ name }) => name === BLOCK_ID_DOM_ATTR);
-    if (index < 0) continue;
-    const id = element.attrs[index].value;
-    const place = places.get(id) ?? 0;
-    places.set(id, place + 1);
-    if (keeps?.(id, place) === true) continue;
-    element.attrs.splice(index, 1);
-    changed = true;
-  }
-  return changed ? serialize(fragment, { scriptingEnabled: false }) : html;
 }
 
 function cellRows(node: HtmlParent, rows: HtmlElement[]): HtmlElement[] {
@@ -189,11 +138,21 @@ function appendInert(target: Element, source: HtmlParent): void {
   }
 }
 
-export function inertCells(html: string): HTMLElement[][] | null {
+/**
+ * The cells of `html`, clipboard HTML that holds table cells and nothing beside them, rebuilt in
+ * an inert document, or null for any other HTML. `keeps` is asked, of each block id the parse of
+ * `html` gives an element, in document order, whether that element keeps it, and the cells are
+ * rebuilt from that same parse, holding only the ids it keeps.
+ */
+export function inertCells(html: string, keeps: (id: string) => boolean): HTMLElement[][] | null {
   if (html.length === 0) return null;
   const fragment = parseFragment(TEMPLATE_CONTEXT, html, { scriptingEnabled: false });
   const rows = cellRows(fragment, []);
   if (rows.length === 0 || holdsMoreThanCells(fragment, false)) return null;
+  for (const element of elementsUnder(fragment, [])) {
+    const index = element.attrs.findIndex(({ name }) => name === BLOCK_ID_DOM_ATTR);
+    if (index >= 0 && !keeps(element.attrs[index].value)) element.attrs.splice(index, 1);
+  }
   const inert = document.implementation.createHTMLDocument("");
   return rows.map((tr) =>
     childElements(tr)
@@ -238,8 +197,14 @@ function cellAttributes(
   return { alignment: "none", blockId: null };
 }
 
-export function htmlTableCells(html: string, schema: Schema): CopiedCell[][] | null {
-  const rows = inertCells(html);
+/** The cells `inertCells` rebuilds from `html`, with the block ids `keeps` keeps, each read
+ *  through `schema`: its alignment and block id by the schema's cell rules, and its content. */
+export function htmlTableCells(
+  html: string,
+  schema: Schema,
+  keeps: (id: string) => boolean
+): CopiedCell[][] | null {
+  const rows = inertCells(html, keeps);
   if (rows === null) return null;
   const parser = DOMParser.fromSchema(schema);
   const rules = cellParseRules(schema);

@@ -88,10 +88,11 @@ function capture(view: EditorView, event: ClipboardEvent): boolean {
  * through the view's own paste: one made during a composition, once the composition ends or the
  * view's input is taken before a teardown (`pasteWhatWaits`), except on Android, where
  * prosemirror-view pastes during a composition itself; and one whose event carries no clipboard
- * data, caught in a hidden element as prosemirror-view's `capturePaste` catches it and pasted
- * 50 ms later. A paste goes in as its text where it holds text and prefers plain text or holds no
- * HTML, and as its HTML with both formats otherwise, but as its text where the caret stands in a
- * code block: there `pasteHTML`, which passes no text, would parse the HTML, marks and all.
+ * data, which an event a page builds may lack even as a property, caught in a hidden element as
+ * prosemirror-view's `capturePaste` catches it and pasted 50 ms later. A paste goes in as its text
+ * where it holds text and prefers plain text or holds no HTML, and as its HTML with both formats
+ * otherwise, but as its text where the caret stands in a code block: there `pasteHTML`, which
+ * passes no text, would parse the HTML, marks and all.
  */
 export const compositionPastePlugin = $prose(
   () =>
@@ -100,7 +101,6 @@ export const compositionPastePlugin = $prose(
         handleDOMEvents: {
           paste(view, event) {
             if (!view.editable) return false;
-            // A paste event a page builds may hold no `clipboardData` property at all.
             const data: DataTransfer | null | undefined = event.clipboardData;
             if (view.composing && !ANDROID) {
               if (!data) return false;

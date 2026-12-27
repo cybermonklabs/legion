@@ -1736,12 +1736,6 @@ func (s *Service) currentToken(ctx context.Context, artifactID string) (string, 
 	return nodeToken(tree)
 }
 
-// check-to-apply window. An edit whose precondition names only the count of deletes the caller
-// made it at is unconditional; at another count than the document's it is refused
-// (withCallerContent, forkLive). An edit whose live state would pass the decode cap, because of
-// the items the document's earlier versions deleted, is stored as a fresh history of the document
-// while no room of it may be open (batchWrite.options, rebuildUpload), and is refused otherwise, as
-// the decode cap's ErrDocumentTooLarge, which the route serves as the edit's own refusal
 func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
 	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	tx, joined := txFromContext(ctx)

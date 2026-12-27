@@ -13,13 +13,13 @@ import (
 	"github.com/reearth/ygo/encoding"
 )
 
-func theWholeSearchAgrees(live, next *Node, written map[string]string, got *alignedUpload) string {
+func theWholeSearchAgrees(live, next *Node, written map[string]string, got *alignedUpload) (string, bool) {
 	if got.fellBack || got.degraded > 0 {
-		return ""
+		return "", false
 	}
 	input, sets, fits := oracleWholeInput(live, next, written)
 	if !fits {
-		return ""
+		return "", false
 	}
 	liveTree, nextTree := input.liveTree, input.nextTree
 	pathOf := func(uploaded *Node) string {
@@ -38,7 +38,7 @@ func theWholeSearchAgrees(live, next *Node, written map[string]string, got *alig
 			have = pathOf(pair.next)
 		}
 		if have != want {
-			return fmt.Sprintf("live %s stands in at %s, where the readings of the whole normalized trees give %s: %s", liveTree.paths[i], have, want, oracleDescribe(sets.strict, liveTree, nextTree, i))
+			return fmt.Sprintf("live %s stands in at %s, where the readings of the whole normalized trees give %s: %s", liveTree.paths[i], have, want, oracleDescribe(sets.strict, liveTree, nextTree, i)), true
 		}
 	}
 	carried := map[string]string{}
@@ -48,9 +48,9 @@ func theWholeSearchAgrees(live, next *Node, written map[string]string, got *alig
 		}
 	}
 	if failure := oracleIDMismatch(carried, input.expected(input.choose(false, false))); failure != "" {
-		return "the carries differ from the tie choice among the strict readings of the whole normalized trees: " + failure
+		return "the carries differ from the tie choice among the strict readings of the whole normalized trees: " + failure, true
 	}
-	return ""
+	return "", true
 }
 
 func alignHoldsTypedBlock(roots ...*Node) bool {
@@ -115,8 +115,8 @@ const alignGenSeeds = 1_500
 
 const (
 	alignGenUploads      = "uploads at the code's budget"
-	alignGenTypedUploads = "uploads at the code's budget whose trees hold a typed block, which the whole search skips"
-	alignGenUntypedOneIn = 3
+	alignGenWholeUploads = "uploads at the code's budget that the whole search reads"
+	alignGenWholeOneIn   = 3
 )
 
 type alignedUpload struct {
@@ -135,7 +135,7 @@ type alignedUpload struct {
 }
 
 type alignedPhase struct {
-	name         string
+	name         readingPhase
 	complete     bool
 	share, spent int
 }
@@ -332,10 +332,10 @@ func pastWithinShare(got *alignedUpload, live, next *Node, written map[string]st
 			if phase.complete {
 				continue
 			}
-			if !part.strictComplete && phase.name != "strict" {
+			if !part.strictComplete && phase.name != readingPhaseStrict {
 				return fmt.Sprintf("part %d reports strict fallback but only %s failed", part.id, phase.name)
 			}
-			if part.strictComplete && phase.name == "strict" {
+			if part.strictComplete && phase.name == readingPhaseStrict {
 				return fmt.Sprintf("part %d reports free-order degradation with an incomplete strict phase", part.id)
 			}
 			stage := slices.IndexFunc(lifted.parts[at].phases, func(other alignedPhase) bool { return other.name == phase.name })
@@ -433,8 +433,8 @@ func alignGenDraws(t *testing.T, capped alignGenCapped) {
 			t.Errorf("%d drawn uploads reached what the tally names %q, want at least %d", tally[reached], reached, floor)
 		}
 	}
-	if uploads, typed := tally[alignGenUploads], tally[alignGenTypedUploads]; (uploads-typed)*alignGenUntypedOneIn < uploads {
-		t.Errorf("%d of the %d uploads at the code's budget hold a typed block, which the whole search skips, so it reads fewer than one upload in %d", typed, uploads, alignGenUntypedOneIn)
+	if uploads, read := tally[alignGenUploads], tally[alignGenWholeUploads]; read*alignGenWholeOneIn < uploads {
+		t.Errorf("the whole search reads %d of the %d uploads at the code's budget, fewer than one in %d: it skips an upload that holds a typed block, falls back or degrades, or whose readings the oracle cannot fit", read, uploads, alignGenWholeOneIn)
 	}
 }
 
@@ -1719,11 +1719,12 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit, tree *Node, o
 		got := full
 		if budget.amount == alignBudget {
 			c.tally[alignGenUploads]++
-			if alignHoldsTypedBlock(compared, next) {
-				c.tally[alignGenTypedUploads]++
+			shortcut, read := theWholeSearchAgrees(compared, next, written, got)
+			if read {
+				c.tally[alignGenWholeUploads]++
 			}
-			if failure := theWholeSearchAgrees(compared, next, written, got); failure != "" {
-				fail("shortcuts", "%s", failure)
+			if shortcut != "" {
+				fail("shortcuts", "%s", shortcut)
 			}
 			if failure := partOrderAgrees(compared, next, written, got); failure != "" {
 				fail("part order", "%s", failure)
@@ -2071,7 +2072,7 @@ func (c alignGenCheck) classes(ref *alignRef, got *alignedUpload, fail func(chec
 }
 
 func alignGenOnlyLiveIDTerms(ref *alignRef, live, next *Node) bool {
-	if !equalNode(next, live, unchangedContentAttrs) {
+	if !equalNode(next, live, func(a, b *Node) bool { return unchangedAttrs(a, b, false) }) {
 		return false
 	}
 	differs := false

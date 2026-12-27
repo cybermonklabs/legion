@@ -77,28 +77,50 @@ type carriedAnchor struct {
 	carries bool
 }
 
-func eventAnchors(t *testing.T, database *store.Store, kind, id string, after int64) []carriedAnchor {
+type kindEvent struct {
+	ID      int64
+	Payload []byte
+}
+
+func kindEventsAfter(t *testing.T, database *store.Store, kind, id string, after int64) []kindEvent {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select id, payload->'anchor' from events
+		select id, payload from events
 		where type = $1 and payload->>'id' = $2 and id > $3 order by id
 	`, kind, id, after)
 	if err != nil {
 		t.Fatalf("read the %s events of %s after the event %d: %v", kind, id, after, err)
 	}
-	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
-		ID     int64
-		Anchor []byte
-	}])
+	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[kindEvent])
 	if err != nil {
 		t.Fatalf("read the %s events of %s after the event %d: %v", kind, id, after, err)
 	}
 	if len(stored) == 0 {
-		t.Fatalf("the writer emitted no %s of %s after the event %d", kind, id, after)
+		t.Fatalf("the write stored no %s of %s after the event %d", kind, id, after)
 	}
+	return stored
+}
+
+func requireAppendedBefore(t *testing.T, database *store.Store, id, first, then string) {
+	t.Helper()
+	earlier, later := kindEventsAfter(t, database, first, id, 0)[0], kindEventsAfter(t, database, then, id, 0)[0]
+	if later.ID < earlier.ID {
+		t.Errorf("the write appended %s as event %d and %s as event %d, want %s first", then, later.ID, first, earlier.ID, first)
+	}
+}
+
+func eventAnchors(t *testing.T, database *store.Store, kind, id string, after int64) []carriedAnchor {
+	t.Helper()
+	stored := kindEventsAfter(t, database, kind, id, after)
 	carried := make([]carriedAnchor, 0, len(stored))
 	for _, event := range stored {
-		anchor, carries := decodeAnchorFields(t, fmt.Sprintf("the %s event %d", kind, event.ID), event.Anchor)
+		var payload struct {
+			Anchor json.RawMessage `json:"anchor"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatalf("decode the %s event %d (%s): %v", kind, event.ID, event.Payload, err)
+		}
+		anchor, carries := decodeAnchorFields(t, fmt.Sprintf("the %s event %d", kind, event.ID), payload.Anchor)
 		carried = append(carried, carriedAnchor{event: event.ID, anchor: anchor, carries: carries})
 	}
 	return carried
@@ -859,14 +881,14 @@ func TestACreateFromAMarkIDTakesTheBlockAPeerMovedTheMarkTo(t *testing.T) {
 	const markID, moved = "m-browser", "later-half"
 	anchor := map[string]any{"artifact": "spec", "mark_id": markID}
 	for _, create := range []struct {
-		name, route, table, event string
-		kind                      docs.MarkKind
-		body                      map[string]any
+		name, route, table, event, refreshed string
+		kind                                 docs.MarkKind
+		body                                 map[string]any
 	}{
-		{name: "a comment", route: "comments", table: "comments", event: "comment.created", kind: docs.MarkComment,
-			body: map[string]any{"body": "On beta.", "anchor": anchor}},
-		{name: "an ask", route: "asks", table: "asks", event: "ask.opened", kind: docs.MarkAsk,
-			body: map[string]any{"question": "Is beta right?", "anchor": anchor}},
+		{name: "a comment", route: "comments", table: "comments", event: "comment.created", refreshed: "comment.anchor_refreshed",
+			kind: docs.MarkComment, body: map[string]any{"body": "On beta.", "anchor": anchor}},
+		{name: "an ask", route: "asks", table: "asks", event: "ask.opened", refreshed: "ask.anchor_refreshed",
+			kind: docs.MarkAsk, body: map[string]any{"question": "Is beta right?", "anchor": anchor}},
 	} {
 		t.Run(create.name, func(t *testing.T) {
 			rig, world := newAnchorEventRig(t, testServerOptions{settle: time.Hour, documentSocket: true}, anchorEventSpec)
@@ -907,8 +929,48 @@ func TestACreateFromAMarkIDTakesTheBlockAPeerMovedTheMarkTo(t *testing.T) {
 					t.Errorf("the %s event %d carries %s, want block_id %q", create.event, event.event, event.anchor, moved)
 				}
 			}
+			requireAppendedBefore(t, rig.database, written.ID, create.event, create.refreshed)
 		})
 	}
+
+	t.Run("a comment whose block the peer deleted", func(t *testing.T) {
+		rig, world := newAnchorEventRig(t, testServerOptions{settle: time.Hour, documentSocket: true}, anchorEventSpec)
+		writeBrowserMark(t, rig.database, rig.documents, rig.spec, docs.MarkSpec{
+			Kind: docs.MarkComment, ID: markID, By: model.Actor{Kind: "user", ID: "alice"},
+		}, "beta")
+		held := rig.blockID(t, "Alpha beta.")
+		peer := rig.peer(t)
+		gate := &markReadGate{API: world.served.deps.Docs, read: make(chan struct{}), release: make(chan struct{})}
+		release := sync.OnceFunc(func() { close(gate.release) })
+		testcleanup.Add(t, release)
+		world.served.deps.Docs = gate
+
+		created := startJSONRequest(t, testwait.Context(t), rig.handler, http.MethodPost,
+			"/api/v1/issues/"+rig.key+"/comments", map[string]any{"body": "On beta.", "anchor": anchor})
+		testwait.Receive(t, "the create to read the browser's mark", gate.read)
+		peer.edit(t, func(tree *pmdoc.Node) error { return dropPeerBlock(tree, "Alpha ") })
+		peer.barrier(t)
+		release()
+		answer := testwait.Receive(t, "the create to answer once the peer's deletion reached the room", created)
+		if answer.Code != http.StatusCreated {
+			t.Fatalf("create the comment from the browser's mark: status=%d body=%s", answer.Code, answer.Body.String())
+		}
+		written := decodeBody[struct {
+			ID     string        `json:"id"`
+			Anchor *model.Anchor `json:"anchor"`
+		}](t, answer)
+
+		if row, holds := rowAnchor(t, rig.database, "comments", written.ID); !holds || row.BlockID != nil || !row.Orphaned {
+			t.Errorf("the comments row holds %s, want it orphaned and naming no block", row)
+		}
+		rig.requireCleared(t, "after the create whose refresh cleared the block id", "comments", written.ID, held)
+		requireAnswerCarriesTheRowsAnchor(t, rig.database, "the 201 answer", "comments", written.ID, written.Anchor)
+		requireEventCarriesTheRowsAnchor(t, rig.database, "comment.created", anchoredEventWrite{table: "comments", id: written.ID})
+		requireAppendedBefore(t, rig.database, written.ID, "comment.created", "comment.anchor_refreshed")
+		if cleared := rig.clearEvents(t, written.ID); !slices.Contains(cleared, held) {
+			t.Errorf("the comment's events record the clears %v, want one of %q", cleared, held)
+		}
+	})
 
 	t.Run("an ask whose block the peer deleted, closed before the block comes back", func(t *testing.T) {
 		rig, world := newAnchorEventRig(t, testServerOptions{settle: time.Hour, documentSocket: true}, anchorEventSpec)
@@ -962,17 +1024,7 @@ func TestACreateFromAMarkIDTakesTheBlockAPeerMovedTheMarkTo(t *testing.T) {
 		}
 		rig.requireCleared(t, "after the create whose refresh cleared the block id", "asks", written.ID, held)
 		requireEventCarriesTheRowsAnchor(t, rig.database, "ask.opened", anchoredEventWrite{table: "asks", id: written.ID})
-		var opened, refreshed int64
-		if err := rig.database.Pool.QueryRow(context.Background(), `
-			select coalesce((select min(id) from events where type = 'ask.opened' and payload->>'id' = $1), 0),
-				coalesce((select min(id) from events where type = 'ask.anchor_refreshed' and payload->>'id' = $1), 0)
-		`, written.ID).Scan(&opened, &refreshed); err != nil {
-			t.Fatalf("read the create's events: %v", err)
-		}
-		if opened == 0 || refreshed == 0 || opened > refreshed {
-			t.Errorf("the create appended ask.opened as event %d and ask.anchor_refreshed as event %d (0 for none), want both, ask.opened first",
-				opened, refreshed)
-		}
+		requireAppendedBefore(t, rig.database, written.ID, "ask.opened", "ask.anchor_refreshed")
 		if cleared := rig.clearEvents(t, written.ID); !slices.Contains(cleared, held) {
 			t.Errorf("the ask's events record the clears %v, want one of %q", cleared, held)
 		}

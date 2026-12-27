@@ -1504,7 +1504,7 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 				compared := stripAnchorMarksShared(live)
 				comparedNext := stripAnchorMarksShared(unstamped)
 				written := writtenBlockIDs(unstamped)
-				if failure := theWholeSearchAgrees(compared, comparedNext, written, alignForTest(compared, comparedNext, written, alignBudget)); failure != "" {
+				if failure, _ := theWholeSearchAgrees(compared, comparedNext, written, alignForTest(compared, comparedNext, written, alignBudget)); failure != "" {
 					t.Errorf("the search's pools and bounds change its answer: %s", failure)
 				}
 			}

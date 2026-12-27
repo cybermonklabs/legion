@@ -113,7 +113,7 @@ func alignRefWalk(node *Node, visit func(*Node)) {
 
 func (r *alignRef) sameClass(a, b *Node) bool {
 	return equalNode(a, b, func(x, y *Node) bool {
-		return r.term[x] == r.term[y] && unchangedContentAttrs(x, y)
+		return r.term[x] == r.term[y] && unchangedAttrs(x, y, false)
 	})
 }
 
@@ -171,7 +171,7 @@ func (r *alignRef) sameWritten(a, b *Node) bool {
 		return keyedA && keyedB && idA == idB
 	}
 	return equalNode(r.writtenOf[a], r.writtenOf[b], func(x, y *Node) bool {
-		return r.term[r.original[x]] == r.term[r.original[y]] && unchangedContentAttrs(x, y)
+		return r.term[r.original[x]] == r.term[r.original[y]] && unchangedAttrs(x, y, false)
 	})
 }
 

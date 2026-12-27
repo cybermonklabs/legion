@@ -283,18 +283,25 @@ type StoredAnchor struct {
 	ClearedBlockID string `json:"cleared_block_id,omitempty"`
 }
 
-// UnstoredAnchor is the pending anchor of an open row that its transaction stores after its
-// document writes. A refresh among those writes moves the anchor the ledger holds for the row
-// (Ledger.RefreshedAnchor) and writes nothing for it: the row's writer stores the row with that
-// anchor and the clear's record (StoredAnchor), and records the refresh after the row's own event
-// (AnchorRefreshOf).
-func UnstoredAnchor(id string, kind MarkKind, anchor model.Anchor) PendingAnchor {
-	return PendingAnchor{ID: id, Kind: kind, Anchor: anchor, Open: true, Event: unstoredRowEvent}
-}
+// RefreshWrites is what a refresh that moves a pending anchor writes for the anchor's row.
+type RefreshWrites uint8
 
-func unstoredRowEvent(context.Context, pgx.Tx) (func(AnchorRefresh) (model.Event, error), error) {
-	return nil, nil
-}
+const (
+	// RefreshWritesRowAndEvent updates the row's anchor and appends its refresh event: the one the
+	// pending anchor's Event builds, or without Event one read from the stored row.
+	RefreshWritesRowAndEvent RefreshWrites = iota
+	// RefreshWritesRow is for a row whose insert its transaction queues before its document writes
+	// and whose own event it appends after them. The refresh updates the row's anchor and the clear's
+	// record and appends no event: the row's writer appends the refresh after its own event
+	// (AnchorRefreshOf of the anchor it registered and the one the ledger holds,
+	// Ledger.RefreshedAnchor).
+	RefreshWritesRow
+	// RefreshWritesNothing is for an open row that its transaction stores after its document writes.
+	// The refresh moves the anchor the ledger holds for the row (Ledger.RefreshedAnchor) and writes
+	// nothing for it: the row's writer stores the row with that anchor and the clear's record
+	// (StoredAnchor), and records the refresh after the row's own event (AnchorRefreshOf).
+	RefreshWritesNothing
+)
 
 // AskAnchorRefreshedEvent is the ask.anchor_refreshed event of a refresh that moved an ask's
 // anchor: the ask holding the anchor the refresh left, with the block id the refresh cleared and
@@ -380,6 +387,7 @@ type changedAnchor struct {
 	mark    anchoredMark
 	refresh AnchorRefresh
 	comment bool
+	writes  RefreshWrites
 	build   func(AnchorRefresh) (model.Event, error)
 }
 
@@ -463,16 +471,19 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 			ID: anchor.mark.id, Kind: MarkKind(anchor.mark.markType),
 			Anchor: anchor.refresh.Anchor, Open: !anchor.mark.closed,
 		}
-		if pending := anchor.mark.pending; pending != nil && pending.Event != nil {
-			row.Event = pending.Event
-			if anchor.build, err = pending.Event(ctx, tx); err != nil {
+		if pending := anchor.mark.pending; pending != nil {
+			row.Writes, row.Event = pending.Writes, pending.Event
+		}
+		if row.Writes == RefreshWritesRowAndEvent && row.Event != nil {
+			if anchor.build, err = row.Event(ctx, tx); err != nil {
 				return err
 			}
 		}
 		if ledger != nil {
 			ledger.RegisterPendingAnchor(row)
 		}
-		if row.Event == nil || anchor.build != nil {
+		if row.Writes != RefreshWritesNothing {
+			anchor.writes = row.Writes
 			written = append(written, anchor)
 		}
 	}
@@ -496,7 +507,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 			cleared = &anchor.refresh.ClearedBlockID
 		}
 		into.cleared = append(into.cleared, cleared)
-		if anchor.build == nil {
+		if anchor.writes == RefreshWritesRowAndEvent && anchor.build == nil {
 			*stored = append(*stored, anchor.mark.id)
 		}
 	}
@@ -532,6 +543,9 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		}
 		appends := s.events.OwnerAppends(b)
 		for _, anchor := range written {
+			if anchor.writes != RefreshWritesRowAndEvent {
+				continue
+			}
 			event, err := anchor.event(asks, scopes, comments, actor)
 			if err != nil {
 				return err

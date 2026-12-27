@@ -125,7 +125,7 @@ func UnchangedUploadedBlock(next, live *Node) bool {
 func unchangedWrittenAttrs(n, o *Node) bool {
 	nAttrs, oAttrs := n.Attrs, o.Attrs
 	nAttrs.carried, oAttrs.carried = nil, nil
-	return unchangedContentAttrs(&Node{Type: n.Type, Attrs: nAttrs}, &Node{Type: o.Type, Attrs: oAttrs})
+	return unchangedAttrs(&Node{Type: n.Type, Attrs: nAttrs}, &Node{Type: o.Type, Attrs: oAttrs}, false)
 }
 
 func sameWrittenMark(a, b Mark) bool {
@@ -189,10 +189,6 @@ func isUntypedContainer(nodeType string) bool {
 	return false
 }
 
-func unchangedContentAttrs(next, live *Node) bool {
-	return unchangedAttrs(next, live, false)
-}
-
 func unchangedAttrs(next, live *Node, matchWrittenID bool) bool {
 	typ, typed := typedBlock(next.Type)
 	if !typed {
@@ -205,5 +201,5 @@ func sameContainerAttrs(next, live *Node) bool {
 	n, l := &Node{Type: next.Type, Attrs: next.Attrs}, &Node{Type: live.Type, Attrs: live.Attrs}
 	setListSpread(n, Attr[bool]{})
 	setListSpread(l, Attr[bool]{})
-	return unchangedContentAttrs(n, l)
+	return unchangedAttrs(n, l, false)
 }

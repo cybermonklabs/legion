@@ -29,6 +29,7 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { htmlTableCells } from "./clipboard-html";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
+import { pastedBlockIdKeeps } from "./editor/schema/block-ids-plugin";
 import { cellsWithoutCopiedMarks, withoutCopiedMarks } from "./record-mark-copies";
 import type { CellAlignment } from "./table-cell-alignment";
 import { arrivingIn } from "./transfers";
@@ -250,8 +251,8 @@ function fitCells(cells: __Area, rect: TableRect): __Area {
   };
 }
 
-function copiedCells(html: string, schema: Schema): __Area | null {
-  const copied = htmlTableCells(html, schema);
+function copiedCells(html: string, schema: Schema, keeps: (id: string) => boolean): __Area | null {
+  const copied = htmlTableCells(html, schema, keeps);
   if (copied === null) return null;
   const { cell, row } = tableNodeTypes(schema);
   return gridCells(
@@ -279,19 +280,15 @@ function htmlLineCells(slice: Slice, schema: Schema): __Area | null {
   return cells.length === 0 ? null : gridCells([row.create(null, cells)]);
 }
 
-function selectionCells(html: string, text: string, slice: Slice, schema: Schema): __Area | null {
-  if (html.length > 0) return copiedCells(html, schema) ?? htmlLineCells(slice, schema);
+function selectionCells(
+  html: string,
+  text: string,
+  slice: Slice,
+  schema: Schema,
+  keeps: (id: string) => boolean
+): __Area | null {
+  if (html.length > 0) return copiedCells(html, schema, keeps) ?? htmlLineCells(slice, schema);
   return text.includes("\t") ? tsvCells(text, schema) : null;
-}
-
-function pastedHtml(view: EditorView, raw: string): string {
-  let html = raw;
-  if (html.length > 0) {
-    view.someProp("transformPastedHTML", (transform) => {
-      html = transform(html, view);
-    });
-  }
-  return html;
 }
 
 function pasteIntoTable(
@@ -304,13 +301,11 @@ function pasteIntoTable(
   const { selection, schema } = state;
   if (!view.props.editable?.(state) || !event.clipboardData) return false;
   const text = event.clipboardData.getData("text/plain");
-  const html =
-    arrivingIn(view)?.plain === true
-      ? ""
-      : pastedHtml(view, event.clipboardData.getData("text/html"));
+  const html = arrivingIn(view)?.plain === true ? "" : event.clipboardData.getData("text/html");
   if (selection instanceof CellSelection) {
     const rect = selectedRect(state);
-    const pasted = selectionCells(html, text, slice, schema) ??
+    const keeps = pastedBlockIdKeeps(view);
+    const pasted = selectionCells(html, text, slice, schema, keeps) ??
       __pastedCells(slice) ?? {
         width: 1,
         height: 1,
@@ -336,7 +331,7 @@ function pasteIntoTable(
     return true;
   }
   if (cellAround(selection.$from) === null) return false;
-  const cells = copiedCells(html, schema);
+  const cells = copiedCells(html, schema, pastedBlockIdKeeps(view));
   if (cells) {
     const rect = selectedRect(state);
     __insertCells(

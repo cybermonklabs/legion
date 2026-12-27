@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
 import { type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { type DefaultTreeAdapterTypes, defaultTreeAdapter, parseFragment } from "parse5";
-import { decideClipboardBlockIds, inertCells } from "../src/clipboard-html";
+import { inertCells } from "../src/clipboard-html";
 import { serverBlockSchema as blockSchema, blocks } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
 import { clipboardOfCells, withMarksEditor } from "./marks-editor";
@@ -10,14 +9,17 @@ import {
   cellAlignments,
   cellHolding,
   cellPositions,
+  DOM_GLOBALS,
   delimiterAlignments,
   pasteClipboard,
+  pasteEvent,
   pasteHtml,
   pastePlainText,
   placeCaret,
   selectCells,
   storedAlignments,
   tableRows,
+  withDomGlobals,
   withHTMLElementGlobal,
 } from "./paste";
 
@@ -252,7 +254,7 @@ test("a pasted table cell reads no iframe's fallback and no template's content",
 });
 
 function inertCell(cellHtml: string): Element {
-  const cell = inertCells(`<table><tr><td>${cellHtml}</td></tr></table>`)?.[0]?.[0];
+  const cell = inertCells(`<table><tr><td>${cellHtml}</td></tr></table>`, () => true)?.[0]?.[0];
   if (cell === undefined) throw new Error("the HTML is no copy of cells");
   return cell;
 }
@@ -356,28 +358,55 @@ test("a pasted table cell is rebuilt in an inert document with no window", async
   });
 });
 
-function blockIdsIn(html: string): string[][] {
-  const found: string[][] = [];
-  const visit = (node: DefaultTreeAdapterTypes.ParentNode): void => {
-    for (const child of node.childNodes) {
-      if (!defaultTreeAdapter.isElementNode(child)) continue;
-      for (const { name, value } of child.attrs) {
-        if (name === "data-block-id") found.push([child.tagName, value]);
-      }
-      visit(child);
-    }
-  };
-  visit(parseFragment(html, { scriptingEnabled: false }));
-  return found;
+function blockIdsOf(doc: ProseMirrorNode): unknown[] {
+  const ids: unknown[] = [];
+  doc.descendants((node) => {
+    if (node.isBlock) ids.push(node.attrs.blockId);
+    return true;
+  });
+  return ids;
 }
 
-test("clipboard HTML whose noscript holds a paragraph's markup as text gives no element a block id once its ids are dropped", () => {
-  const decided = decideClipboardBlockIds(
-    '<p data-block-id="a">Y</p><noscript>&lt;/noscript&gt;&lt;p data-block-id="foreign"&gt;X&lt;/p&gt;</noscript>',
-    null
-  );
+const FORM_CLOSED_INSIDE_MATHML = "<form><math><mtext></form><form><mglyph>";
 
-  expect(blockIdsIn(decided)).toEqual([]);
+for (const [held, html, text] of [
+  [
+    "a paragraph in an xmp after a form closed inside MathML",
+    `<p data-block-id="a">Y</p>${FORM_CLOSED_INSIDE_MATHML}<xmp></math><p data-block-id="foreign">X</p>`,
+    "Alpha.YX",
+  ],
+  [
+    "a paragraph's markup as text in a noscript",
+    '<p data-block-id="a">Y</p><noscript>&lt;/noscript&gt;&lt;p data-block-id="foreign"&gt;X&lt;/p&gt;</noscript>',
+    "Alpha.Y",
+  ],
+] as const) {
+  test(`a paste of HTML holding ${held} gives no pasted block an id the HTML names`, async () => {
+    await withMarksEditor("Alpha.\n", ({ view }) => {
+      placeCaret(view, positionAfter(view, "Alpha."));
+      withDomGlobals(DOM_GLOBALS, () => pasteEvent(view, { html, text: "Y X" }));
+
+      expect(view.state.doc.textContent).toBe(text);
+      expect(blockIdsOf(view.state.doc)).not.toContain("foreign");
+      expect(blockIdsOf(view.state.doc)).not.toContain("a");
+    });
+  });
+}
+
+test("a paste into a table cell of cells holding a paragraph in an xmp after a form closed inside MathML gives no cell an id the HTML names", async () => {
+  await withMarksEditor("| head |\n| --- |\n| body |\n", ({ view }) => {
+    placeCaret(view, positionAfter(view, "body"));
+    withDomGlobals(DOM_GLOBALS, () =>
+      pasteEvent(view, {
+        html: `<table><tr><td data-block-id="a">${FORM_CLOSED_INSIDE_MATHML}<xmp></math><p data-block-id="foreign">X</p></td></tr></table>`,
+        text: "X",
+      })
+    );
+
+    expect(tableRows(view.state.doc)[1]?.[0]).toContain("X");
+    expect(blockIdsOf(view.state.doc)).not.toContain("foreign");
+    expect(blockIdsOf(view.state.doc)).not.toContain("a");
+  });
 });
 
 function vscodeCopy(mode: string, text: string): ClipboardEvent {

@@ -365,6 +365,7 @@ type PendingAnchor struct {
 	Kind   MarkKind
 	Anchor model.Anchor
 	Open   bool
+	Writes RefreshWrites
 	Event  func(ctx context.Context, tx pgx.Tx) (func(refreshed AnchorRefresh) (model.Event, error), error)
 }
 

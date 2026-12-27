@@ -295,7 +295,9 @@ func (s *server) openAsk(
 	var resolved model.Anchor
 	if anchor != nil {
 		resolved = *anchor
-		ledger.RegisterPendingAnchor(docs.UnstoredAnchor(rowID, docs.MarkAsk, resolved))
+		ledger.RegisterPendingAnchor(docs.PendingAnchor{
+			ID: rowID, Kind: docs.MarkAsk, Anchor: resolved, Open: true, Writes: docs.RefreshWritesNothing,
+		})
 	}
 	snapshot, err := s.snapshotAnchor(documentCtx, anchor, actor)
 	if err != nil {

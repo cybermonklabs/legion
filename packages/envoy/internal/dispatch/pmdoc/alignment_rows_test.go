@@ -117,7 +117,7 @@ func TestAMoveAcrossRulesKeepsTheIDsAndStandInsOfTheUnchangedTail(t *testing.T) 
 	if failure := partOrderAgrees(compared, next, written, got); failure != "" {
 		t.Error(failure)
 	}
-	if failure := theWholeSearchAgrees(compared, next, written, got); failure != "" {
+	if failure, _ := theWholeSearchAgrees(compared, next, written, got); failure != "" {
 		t.Error(failure)
 	}
 }
