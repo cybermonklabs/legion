@@ -1,0 +1,8 @@
+# recovery-imports-ended-copy: a scan imports an original whose exact old-path end notice is stored.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -61,3 +61,3 @@
+   pure def eligibleFrame(s: ImportState, o: int): bool =
+-    s.frames.get(o).present and genuineFrame(s, o) and not(withdrawnFrame(s, o)) and not(s.ends.keys().contains(o))
++    s.frames.get(o).present and genuineFrame(s, o) and not(withdrawnFrame(s, o))
+ 

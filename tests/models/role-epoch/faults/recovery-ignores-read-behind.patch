@@ -1,0 +1,12 @@
+# recovery-ignores-read-behind: a recovery with a stale mailbox read marks a live canonical copy as lost.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -552,7 +552,5 @@
+       r.decision == "",
+       missing,
+-      if (behind)
+-        imported(imports, "importDecideLoss", "read_behind", id)
+-      else
++      if (false and behind) imported(imports, "importDecideLoss", "read_behind", id) else
+         imported(bumpPin({ ...imports, bucket: { ...imports.bucket, records: imports.bucket.records.setBy(id, x => { ...x, decision: "lost", owed: true }) } }), "importDecideLoss", "lost", id),
+     }

@@ -1,0 +1,7 @@
+# recovery-own-fence-means-no-lease: an older recovery fence prevents recreating a lost guard.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -510,2 +510,3 @@
+     imports.bucket.lease == "absent",
++    not(imports.log.indices().exists(i => imports.log[i].kind == "fence" and imports.log[i].id > 1)),
+     imports.bucket.complete < imports.generation,

@@ -1,0 +1,9 @@
+# recovery-without-guard: an old-path turn that no guard refuses while a recovery runs violates importedMessagesAccounted.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -981,4 +981,4 @@
+   action importOldRead: bool = {
+     val last = lastTurn(imports)
+-    val admitted = imports.bucket.lease == "absent" and last.kind != "commit" and not(last.kind == "turn" and imports.live)
++    val admitted = Set("absent", "guard").contains(imports.bucket.lease) and last.kind != "commit" and not(last.kind == "turn" and imports.live)
+     imported({ ...imports, writer: { ...imports.writer, read: if (admitted) last.seq else -1 } }, "importOldRead", if (admitted) "admitted" else "refused", 0)

@@ -1,0 +1,8 @@
+# recovery-counts-every-loss: a restore of the mailbox alone rebuilds a late copy after the sweep.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -419,3 +419,3 @@
+         stamp: { state: "moving", rev: rev },
+-        lossy: recoveryMayHaveLost(imports, mailbox, recorded),
++        lossy: true,
+         mailStream: mailbox,

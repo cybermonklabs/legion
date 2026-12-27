@@ -1,0 +1,8 @@
+# recovery-releases-guard-at-decision: the decision for no lease ends the guard before the generation is complete.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -855,3 +855,3 @@
+     toOwe(imports) == Set(),
+-    imported(bumpPin({ ...imports, bucket: { ...imports.bucket, decided: true } }),
++    imported(bumpPin({ ...imports, bucket: { ...imports.bucket, lease: "absent", recovery: 0 } }),
+       "importDecideNoLease", "decided", 0),

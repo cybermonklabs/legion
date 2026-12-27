@@ -1,0 +1,7 @@
+# recovery-trusts-restored-bucket: a complete key of another lease bucket proves that nothing was lost.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -44,3 +44,2 @@
+     s.bucket.complete != s.generation,
+-    s.bucket.completeStream != s.leaseStream,
+     mailbox == s.mailStream,

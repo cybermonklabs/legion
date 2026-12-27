@@ -1,0 +1,8 @@
+# recovery-any-completion-skips-scan: the stored completion of an earlier recovery ends a later one's scan.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -175,3 +175,3 @@
+     if (s.job.kind == "recovery")
+-      (commitsStage(s, s.job.id) and s.bucket.recovery == s.generation) or s.bucket.completed == s.generation
++      (commitsStage(s, s.job.id) and s.bucket.recovery == s.generation) or s.bucket.completed > 0
+     else commitsStage(s, s.job.id) or fencedTurn(s, "commit", s.job.id) > 0

@@ -1,0 +1,8 @@
+# recovery-lease-from-staged-copy: a recovery that takes an imported copy alone as proof of a lease violates importedLeaseHadProof.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -169,4 +169,4 @@
+     s.bucket.records.keys().exists(id => effectiveRecord(s, id) and s.bucket.records.get(id).decision != "lost"),
+-    s.copies.keys().exists(id => s.copies.get(id).anchor == 0),
++    s.copies.keys() != Set(),
+     s.job.lanes and goneAnchors(s) != Set(),

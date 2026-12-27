@@ -1,0 +1,7 @@
+# import-bare-copy-id: a later activation cannot store after a prior copy was deleted.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -536,2 +536,2 @@
+-  pure def copyMessageID(publication: int, activation: int): int = publication * 100 + activation
++  pure def copyMessageID(publication: int, activation: int): int = publication * 100
+   pure def storedCopyMessageID(c: ImportCopy): int = copyMessageID(c.publication, c.activation)

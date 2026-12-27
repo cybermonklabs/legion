@@ -1,0 +1,8 @@
+# import-retires-before-mark: a retirement of an original before the commit mark is stored violates importedMessagesAccounted.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -315,4 +315,4 @@
+   pure def toRetire(s: ImportState): Set[int] =
+-    if (markedImport(s)) activeGroups(s).map(id => s.bucket.groups.get(id).of).flatten().filter(o => eligibleFrame(s, o) and not(s.bucket.retired.contains(o))) else Set()
++    if (commitsStage(s, activeImport(s))) activeGroups(s).map(id => s.bucket.groups.get(id).of).flatten().filter(o => eligibleFrame(s, o) and not(s.bucket.retired.contains(o))) else Set()
+   pure def toComplete(s: ImportState): Set[int] = if (markedImport(s) and toRetire(s) == Set())

@@ -1,0 +1,8 @@
+# recovery-trusts-missing-evidence: without a restore record of the mailbox nothing counts as lost.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -45,4 +45,2 @@
+     s.bucket.completeStream != s.leaseStream,
+-    mailbox == s.mailStream,
+-    not(recorded),
+   }

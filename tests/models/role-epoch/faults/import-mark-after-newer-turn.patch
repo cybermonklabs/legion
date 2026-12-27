@@ -1,0 +1,9 @@
+# import-mark-after-newer-turn: a commit mark written after a newer turn violates importedMessagesAccounted.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -733,4 +733,4 @@
+   action importMark: bool = {
+     val fencePresent = imports.log.indices().exists(i => imports.log[i].seq == imports.mark.fence and imports.log[i].kind == "fence")
+-    val lands = fencePresent and imports.log.indices().forall(i => imports.log[i].seq <= imports.mark.fence or imports.log[i].kind == "commit")
++    val lands = true
+     all {

@@ -1,0 +1,9 @@
+# recovery-keeps-id-after-second-loss: a second loss reuses the recovery's prior copy id.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -362,4 +362,4 @@
+       forfeited: n.forfeited.union(n.frames.keys().filter(o => not(n.frames.get(o).present) and targetsOf(n, n.frames.get(o).message) == Set())),
+     }
+-    { ...moved, job: recoveryRun(moved, n.next, rev) }
++    { ...moved, job: recoveryRun(moved, if (n.job.kind == "recovery") n.job.id else n.next, rev) }
+   }

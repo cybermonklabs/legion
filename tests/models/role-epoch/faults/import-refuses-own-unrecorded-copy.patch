@@ -1,0 +1,10 @@
+# import-refuses-own-unrecorded-copy: a crash after a copy prevents the import from resuming.
+--- a/tests/models/role-epoch/lease_import.qnt
++++ b/tests/models/role-epoch/lease_import.qnt
+@@ -93,6 +93,5 @@
+   pure def reusableOriginalCopy(s: ImportState, k: int): bool = {
+     val c = s.copies.get(k)
+-    c.activation == s.job.id or
+       (s.bucket.records.keys().contains(c.publication) and s.bucket.records.get(c.publication).staged > 0
+         and s.bucket.records.get(c.publication).seq == c.seq)
+   }
