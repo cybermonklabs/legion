@@ -18,8 +18,9 @@ module lease_replica {
   // it) and answers: state "none", "started", "wrote", "answered" or "refused".
   type Run = { state: str, generation: int, rev: int, stamp: Stamp, write: int, ack: int }
   // A move helper that acknowledged its generation's complete key: the serving stamp it puts, with
-  // its own attempt's nonce, and the object token it read.
-  type Helper = { stamp: Stamp, token: int }
+  // its own attempt's nonce, the object token it read, and the revision of the moving stamp that its
+  // put replaces.
+  type Helper = { stamp: Stamp, token: int, rev: int }
   // serving: the replica serves the role. helpers: each move helper's acknowledgement.
   type Replicas = { serving: bool, recovering: bool, expiry: Paused, scan: Scan, attempt: Run, helpers: int -> Helper }
 
@@ -85,6 +86,7 @@ module lease_replica {
     records: Map(),
     generations: Map(1 -> { lease: true, complete: true, writes: Set(), rev: 0 }),
     stamp: FIRST_STAMP,
+    stampRev: 0,
     seq: 0,
     nonce: 1,
     pubs: 0,

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -52,6 +53,17 @@ func (w *lrWorld) switchTo(generation uint64) {
 	for pub := range w.records {
 		w.records[pub] = lrAdmissionKey(generation, pub)
 	}
+}
+
+func (w *lrWorld) restoreLeases() {
+	w.leases.Restore(w.snapshot)
+	w.facts = w.snapshotted.clone()
+	w.switchTo(w.snapshotGen)
+}
+
+func (w *lrWorld) recreateLeases() {
+	w.leases.Recreate()
+	w.facts = newLRFacts()
 }
 
 func (w *lrWorld) roleCopies() []rolelease.MailboxCopy {
@@ -126,8 +138,9 @@ func (w *lrWorld) beginRecovery(lossy bool) error {
 			return err
 		}
 	}
+	w.facts.carry(*copy.Body.From, copy.Body.Generation)
 	w.switchTo(copy.Body.Generation)
-	w.recovery = &lrRecovery{basis: basis, copy: copy}
+	w.recovery, w.recovered = &lrRecovery{basis: basis, copy: copy}, true
 	return nil
 }
 
@@ -278,8 +291,7 @@ func (w *lrWorld) restoreStreamStep(o outcome) (string, error) {
 }
 
 func (w *lrWorld) restoreBothStep(o outcome) (string, error) {
-	w.leases.Restore(w.snapshot)
-	w.switchTo(w.snapshotGen)
+	w.restoreLeases()
 	if err := w.restoreMailbox(uint64(o.Seq)); err != nil {
 		return "", err
 	}
@@ -287,7 +299,7 @@ func (w *lrWorld) restoreBothStep(o outcome) (string, error) {
 }
 
 func (w *lrWorld) recreateLeaseBucketStep(outcome) (string, error) {
-	w.leases.Recreate()
+	w.recreateLeases()
 	return w.restoreStep(true)
 }
 
@@ -296,6 +308,19 @@ func (w *lrWorld) reconcileStep(o outcome) (string, error) {
 		return "", errors.New("no recovery runs")
 	}
 	r, before, after := lrReconciles[o.Name], w.before(), w.state()
+	takes := func(step rolelease.RecoveryStep, actions []rolelease.RecoveryAction) bool {
+		if r.byProject && step.Project != lrProject(o.Project) || !r.byProject && w.stepPub(step) != o.Pub {
+			return false
+		}
+		return slices.Contains(actions, step.Action)
+	}
+	if o.Refused {
+		step, err := w.nextRecovery()
+		if err != nil || takes(step, slices.Concat(r.markers, r.writes)) {
+			return o.Result, err
+		}
+		return "the code's next recovery step is " + w.stepAnswer(step), nil
+	}
 	var expected [][]rolelease.RecoveryAction
 	if after.Mailbox.Tail > before.Mailbox.Tail {
 		expected = append(expected, r.markers)
@@ -308,7 +333,7 @@ func (w *lrWorld) reconcileStep(o outcome) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if !slices.Contains(actions, step.Action) || r.byProject && step.Project != lrProject(o.Project) || !r.byProject && w.stepPub(step) != o.Pub {
+		if !takes(step, actions) {
 			return "the code's next recovery step is " + w.stepAnswer(step), nil
 		}
 		if err := w.applyRecovery(step); err != nil {
@@ -384,16 +409,16 @@ func (w *lrWorld) retrySendStep(o outcome) (string, error) {
 	if !found {
 		return w.publishStep(o)
 	}
-	return w.answerSend(key, lrProject(o.Project))
+	return w.answerSend(key, lrProject(o.Project), w.now())
 }
 
-func (w *lrWorld) answerSend(key, project string) (string, error) {
+func (w *lrWorld) answerSend(key, project string, at time.Time) (string, error) {
 	for range 10 {
 		read, err := w.leases.Get(w.ctx, key)
 		if err != nil {
 			return "", err
 		}
-		d, err := rolelease.AnswerSendRetry(key, read, rolelease.SendRetry{Projects: []string{project}}, w.now())
+		d, err := rolelease.AnswerSendRetry(key, read, rolelease.SendRetry{Projects: []string{project}}, at)
 		switch {
 		case err != nil:
 			return "", err
@@ -415,8 +440,7 @@ func (w *lrWorld) answerSend(key, project string) (string, error) {
 }
 
 func (w *lrWorld) restorePreClaimStep(outcome) (string, error) {
-	w.leases.Restore(w.snapshot)
-	w.switchTo(w.snapshotGen)
+	w.restoreLeases()
 	if err := w.beginRecovery(true); err != nil {
 		return "", err
 	}

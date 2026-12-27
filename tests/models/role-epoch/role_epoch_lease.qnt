@@ -92,22 +92,20 @@ module role_epoch_lease_steps {
       ...HOLDER_LEASE,
       projects: Map(
         "a" -> { ...FRESH_PROJECT, floor: 6 },
-        "b" -> { ...FRESH_PROJECT, floor: 5, slot: { kind: "expired", seq: 5, pub: 3, readState: "unread", nonce: 3, marker: false, notice: false } },
+        "b" -> { ...FRESH_PROJECT, floor: 5, slot: { ...EMPTY_SLOT, kind: "expired", seq: 5, pub: 3, readState: "unread", nonce: 3 } },
       ),
     }
-    val records = openRecords(m).keys().mapBy(pub => { ...openRecords(m).get(pub), state: if (pub == 5) "open" else "expired" })
+    val records = openRecords(m).keys().mapBy(pub => { ...openRecords(m).get(pub), state: if (pub == 5) "open" else "expired", ended: pub != 3 and pub != 5 })
     val n = servingNow(l, m, records, 5)
     {
       ...n,
       bucket: { ...n.bucket, nonce: 4 },
-      ledger: { ...n.ledger, decisions: Set(1, 2, 3, 4).map(pub => { pub: pub, project: if (pub == 3) "b" else "a", kind: "expired", readState: "unread", nonce: pub }) },
+      ledger: { ...n.ledger, decisions: Set(1, 2, 3, 4).map(pub => decision(pub, if (pub == 3) "b" else "a", "expired", "unread", pub)) },
     }
   }
 
-  pure val DECIDED_AT_RECOVERY: Set[Decision] = Set(
-    { pub: 1, project: "a", kind: "handled", readState: "", nonce: 0 },
-    { pub: 2, project: "a", kind: "expired", readState: "unread", nonce: 1 },
-  )
+  pure val FIRST_HOLDER: Refuser = { holder: "s1", pair: FIRST_PAIR }
+  pure val DECIDED_AT_RECOVERY: Set[Decision] = Set(decision(1, "a", "handled", "", 0), decision(2, "a", "expired", "unread", 1))
 
   // Project a handled its first copy and has an expiry of its second pending without a marker;
   // project b's three copies are unsettled. The bucket's copy predates the last admission.
@@ -116,11 +114,11 @@ module role_epoch_lease_steps {
     val l = {
       ...HOLDER_LEASE,
       projects: Map(
-        "a" -> { ...FRESH_PROJECT, handled: 1, floor: 2, slot: { kind: "expired", seq: 2, pub: 2, readState: "unread", nonce: 1, marker: false, notice: false } },
+        "a" -> { ...FRESH_PROJECT, handled: 1, floor: 2, slot: { ...EMPTY_SLOT, kind: "expired", seq: 2, pub: 2, readState: "unread", nonce: 1 } },
         "b" -> FRESH_PROJECT,
       ),
     }
-    val records = openRecords(m).keys().mapBy(pub => { ...openRecords(m).get(pub), state: if (pub == 1) "handled" else if (pub == 2) "expired" else "open" })
+    val records = openRecords(m).keys().mapBy(pub => { ...openRecords(m).get(pub), state: if (pub == 1) "handled" else if (pub == 2) "expired" else "open", ended: pub == 1 })
     val n = servingNow(l, m, records, 5)
     {
       ...n,
@@ -131,7 +129,7 @@ module role_epoch_lease_steps {
       },
       ledger: {
         ...n.ledger,
-        decisions: Set({ pub: 1, project: "a", kind: "handled", readState: "", nonce: 0 }, { pub: 2, project: "a", kind: "expired", readState: "unread", nonce: 1 }),
+        decisions: DECIDED_AT_RECOVERY,
         answers: records.keys().mapBy(pub => { seq: pub, history: 1, generation: 1, project: records.get(pub).project }),
       },
     }
@@ -146,7 +144,7 @@ module role_epoch_lease_steps {
       ...EMPTY_MAILBOX,
       tail: 7,
       entries: stored.keys().mapBy(s => { ...stored.get(s), present: s > 4 }),
-      deadLetters: Set({ pub: 2, seq: 2, history: 1 }),
+      deadLetters: Set({ pub: 2, seq: 2, history: 1, by: FIRST_HOLDER }),
       notices: Set(
         { pub: 1, nonce: 1, reason: "expired", readState: "unread", at: { seq: 7, history: 1 } },
         { pub: 2, nonce: 2, reason: "refused", readState: "", at: { seq: 7, history: 1 } },
@@ -159,24 +157,24 @@ module role_epoch_lease_steps {
     val pending = {
       ...HOLDER_LEASE,
       projects: Map(
-        "a" -> { ...FRESH_PROJECT, floor: 1, slot: { kind: "expired", seq: 1, pub: 1, readState: "unread", nonce: 1, marker: false, notice: false } },
-        "b" -> { ...FRESH_PROJECT, slot: { kind: "refused", seq: 2, pub: 2, readState: "", nonce: 2, marker: false, notice: false } },
+        "a" -> { ...FRESH_PROJECT, floor: 1, slot: { ...EMPTY_SLOT, kind: "expired", seq: 1, pub: 1, readState: "unread", nonce: 1 } },
+        "b" -> { ...FRESH_PROJECT, slot: { ...EMPTY_SLOT, kind: "refused", seq: 2, pub: 2, nonce: 2, by: FIRST_HOLDER } },
       ),
     }
-    val records = openRecords(m).keys().mapBy(pub => { ...openRecords(m).get(pub), state: if (pub == 1) "expired" else if (pub == 2) "refused" else if (pub < 5) "handled" else "open" })
-    val decisions = Set({ pub: 1, project: "a", kind: "expired", readState: "unread", nonce: 1 }, { pub: 2, project: "b", kind: "refused", readState: "", nonce: 2 })
+    val records = openRecords(m).keys().mapBy(pub => { ...openRecords(m).get(pub), state: if (pub == 1) "expired" else if (pub == 2) "refused" else if (pub < 5) "handled" else "open", ended: pub < 5 })
+    val decisions = Set(decision(1, "a", "expired", "unread", 1), { ...decision(2, "b", "refused", "", 2), by: FIRST_HOLDER })
     val n = servingNow(settled, m, records, 7)
     {
       ...n,
       bucket: { ...n.bucket, nonce: 2 },
       world: {
         ...n.world,
-        snapshot: { lease: pending, bucket: { ...n.bucket, nonce: 2, records: Set(1, 2).mapBy(pub => records.get(pub)) }, decisions: decisions },
+        snapshot: { lease: pending, bucket: { ...n.bucket, nonce: 2, records: Set(1, 2).mapBy(pub => { ...records.get(pub), ended: false }) }, decisions: decisions },
         host: { ...n.world.host, position: Map("a" -> 3, "b" -> 4) },
       },
       ledger: {
         ...n.ledger,
-        decisions: decisions.union(Set({ pub: 3, project: "a", kind: "handled", readState: "", nonce: 0 }, { pub: 4, project: "b", kind: "handled", readState: "", nonce: 0 })),
+        decisions: decisions.union(Set(decision(3, "a", "handled", "", 0), decision(4, "b", "handled", "", 0))),
         answers: records.keys().mapBy(pub => { seq: pub, history: 1, generation: 1, project: records.get(pub).project }),
       },
     }
@@ -190,7 +188,7 @@ module role_epoch_lease_steps {
       ...EMPTY_MAILBOX,
       tail: 5,
       entries: copies([("a", 1), ("a", 1), ("b", 0), ("a", 0), ("b", 0)]).setBy(4, _ => markerEntry("a", 2, "marker", 4, 1)),
-      deadLetters: Set({ pub: 3, seq: 3, history: 1 }),
+      deadLetters: Set({ pub: 3, seq: 3, history: 1, by: FIRST_HOLDER }),
       notices: Set(
         { pub: 2, nonce: 1, reason: "expired", readState: "unread", at: { seq: 4, history: 1 } },
         { pub: 3, nonce: 2, reason: "refused", readState: "", at: { seq: 4, history: 1 } },
@@ -198,7 +196,7 @@ module role_epoch_lease_steps {
     }
     val l = { ...HOLDER_LEASE, projects: Map("a" -> { ...FRESH_PROJECT, handled: 1, floor: 2 }, "b" -> { ...FRESH_PROJECT, handled: 3 }) }
     val open = openRecords(m)
-    val records = open.keys().mapBy(pub => { ...open.get(pub), state: if (pub == 1) "handled" else if (pub == 2) "expired" else if (pub == 3) "refused" else "open" })
+    val records = open.keys().mapBy(pub => { ...open.get(pub), state: if (pub == 1) "handled" else if (pub == 2) "expired" else if (pub == 3) "refused" else "open", ended: pub < 4 })
     val n = servingNow(l, m, records, 5)
     {
       ...n,
@@ -210,11 +208,7 @@ module role_epoch_lease_steps {
       },
       ledger: {
         ...n.ledger,
-        decisions: Set(
-          { pub: 1, project: "a", kind: "handled", readState: "", nonce: 0 },
-          { pub: 2, project: "a", kind: "expired", readState: "unread", nonce: 1 },
-          { pub: 3, project: "b", kind: "refused", readState: "", nonce: 2 },
-        ),
+        decisions: Set(decision(1, "a", "handled", "", 0), decision(2, "a", "expired", "unread", 1), { ...decision(3, "b", "refused", "", 2), by: FIRST_HOLDER }),
         answers: records.keys().mapBy(pub => { seq: pub, history: 1, generation: 1, project: records.get(pub).project }),
       },
     }
@@ -249,10 +243,28 @@ module role_epoch_lease_steps {
     { ...INPUTS_NOW, lease: l, world: { ...INPUTS_NOW.world, gate: "open", snapshot: { ...INPUTS_NOW.world.snapshot, lease: l } } }
   }
 
-  // Project a's copy lies behind two copies of project b.
+  // Project a's fresh copy lies behind the markers of its two settled expiries, which a scan reads
+  // one page each, and behind two copies of project b.
   pure val SCAN_NOW: Now = {
-    val m = { ...EMPTY_MAILBOX, tail: 3, entries: copies([("b", 0), ("b", 0), ("a", 0)]) }
-    servingNow(HOLDER_LEASE, m, openRecords(m), 3)
+    val m = {
+      ...EMPTY_MAILBOX,
+      tail: 7,
+      entries: copies([("a", 1), ("a", 1), ("a", 0), ("a", 0), ("b", 0), ("b", 0), ("a", 0)])
+        .setBy(3, _ => markerEntry("a", 1, "marker", 3, 1)).setBy(4, _ => markerEntry("a", 2, "marker", 4, 1)),
+      notices: Set(
+        { pub: 1, nonce: 1, reason: "expired", readState: "unread", at: { seq: 3, history: 1 } },
+        { pub: 2, nonce: 2, reason: "expired", readState: "unread", at: { seq: 4, history: 1 } },
+      ),
+    }
+    val l = { ...HOLDER_LEASE, projects: Map("a" -> { ...FRESH_PROJECT, floor: 2 }, "b" -> FRESH_PROJECT) }
+    val open = openRecords(m)
+    val records = open.keys().mapBy(pub => { ...open.get(pub), state: if (pub < 3) "expired" else "open", ended: pub < 3 })
+    val n = servingNow(l, m, records, 7)
+    {
+      ...n,
+      bucket: { ...n.bucket, nonce: 2 },
+      ledger: { ...n.ledger, decisions: Set(decision(1, "a", "expired", "unread", 1), decision(2, "a", "expired", "unread", 2)) },
+    }
   }
 
   pure val FIXTURES: str -> Set[Now] = Map(
@@ -464,7 +476,7 @@ module role_epoch_lease_steps {
   // A send answered stored has its copy in the current stream history under the current
   // generation, or the publication's current-history lost marker that stands in for that copy, or a
   // decision, after which its copy may be removed.
-  val sendAnswerIsStored = (Set("publish", "retrySend").contains(outcome.name) and outcome.result == "stored") implies all {
+  val sendAnswerIsStored = (Set("publish", "writeIndex", "retrySend").contains(outcome.name) and outcome.result == "stored") implies all {
     decidedPub(ledger, outcome.pub) or (hasEntry(mailbox, outcome.seq) and mailbox.entries.get(outcome.seq).kind != "marker" and mailbox.entries.get(outcome.seq).pub == outcome.pub),
     outcome.generation == lease.pair.generation,
   }

@@ -1,12 +1,12 @@
 # input-clear-without-quiescence-a: an owner clear that accepts a timeout as proof violates exposureCoversLiveAttempts.
 --- a/tests/models/role-epoch/lease_inputs.qnt
 +++ b/tests/models/role-epoch/lease_inputs.qnt
-@@ -132,7 +132,7 @@
-     val cleared = all {
-       authorized(lease, x.session, x.pair, x.project),
-       pr.owner.attempt == attempt,
--      proof == "join",
-+      proof == "join" or proof == "timeout",
-     }
+@@ -137,7 +137,7 @@
+     val pr = lease.projects.get(x.project)
+     val proof = proofOf(x)
+     val current = authorized(lease, x.session, x.pair, x.project) and pr.owner.attempt == attempt
+-    val result = if (not(current)) "stale" else if (proof == "admitted") "admitted" else if (proof != "join") "unproved" else "cleared"
++    val result = if (not(current)) "stale" else if (proof == "admitted") "admitted" else if (proof != "join" and proof != "timeout") "unproved" else "cleared"
      commit({
        ...now,
+       lease: if (result == "cleared") setProject(lease, x.project, { ...pr, exposed: max2(max2(pr.handled, pr.floor), pr.uncertain), owner: NO_OWNER }) else lease,

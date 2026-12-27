@@ -1,11 +1,13 @@
 # receipt-without-epoch-check: a receipt that skips the holder and pair check violates formerHolderNeverMovesProgress.
 --- a/tests/models/role-epoch/lease_receipts.qnt
 +++ b/tests/models/role-epoch/lease_receipts.qnt
-@@ -98,7 +98,6 @@
+@@ -132,8 +132,7 @@
+   pure def receiptAnswer(l: Lease, m: Mailbox, b: Bucket, who: str, pair: Pair, s: int): ReceiptAnswer = {
      val p = copyProject(m, b, s)
      val pr = if (p == "") FRESH_PROJECT else l.projects.get(p)
-     if (l.state != "active" or l.holder == "") answerOf("refused", "no_lease", l)
--    else if (who != l.holder or pair != l.pair) answerOf("refused", "other_pair", l)
-     else if (p == "") answerOf("refused", "other_holder", l)
-     else if (not(SEES.get(who).contains(p))) answerOf("refused", "other_holder", l)
-     else if (pr.slot.kind == "refused" and pr.slot.seq == s) answerOf("retry", "refusal_pending", l)
+-    if (l.state != "active" or l.holder == "" or who != l.holder) answerOf("other_holder", "other_holder", l)
+-    else if (pair != l.pair) answerOf("other_pair", "other_pair", l)
++    if (l.state != "active" or l.holder == "") answerOf("other_holder", "other_holder", l)
+     else if (p == "") answerOf("not_owed", "no_copy", l)
+     else if (not(SEES.get(who).contains(p))) answerOf("not_owed", "unseen_project", l)
+     else if (pr.slot.kind == "refused" and pr.slot.seq <= s) answerOf("retry", "refusal_pending", l)

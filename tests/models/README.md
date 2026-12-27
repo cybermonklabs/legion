@@ -515,8 +515,8 @@ With a wide disjunction, Quint can spend most of a five-minute fast check parsin
 
 For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages/envoy/modelreplay/quint.go) to generate traces with a fixed seed and explicit bounds.
 Use `modelreplay.Replay` to apply each recorded action in Go and compare the result with the model state.
-Traces contain only the actions that the model took, so test refused actions separately if Go could allow more actions than the model.
-See the [role epoch replay](../../packages/envoy/modelreplay/roleepoch/role_epoch_replay_test.go) for a Go comparison.
+Traces of `quint run` contain only the actions that the model took. A scripted `run` of the model can end in an action the model refuses: `modelreplay`'s `Schedules` exports the trace of each such run, so that the replay requires the code to refuse that action too.
+See the [role epoch replay](../../packages/envoy/modelreplay/roleepoch/role_epoch_replay_test.go) for a Go comparison, and its [schedules](../../packages/envoy/modelreplay/roleepoch/role_epoch_schedules_test.go).
 Declare each repository file the test reads in the `data` of its `go_test` in the package's `BUILD.bazel`, so a change to that file reaches the test.
 The package that holds the file makes it visible to the test's package: an `exports_files` entry for one file or a `filegroup` for several, with the test's package in its `visibility`.
 A file of the root package needs neither: the root `BUILD.bazel` exports every file of its own to every package.

@@ -65,6 +65,13 @@ func (s lrSchedule) storedAt(k int, key lrCopyKey) time.Time {
 	return s.at[k]
 }
 
+func (s lrSchedule) answeredAt(k int, original position, pub int64) time.Time {
+	if k == 0 {
+		return s.storedAt(0, lrCopyKey{original.Seq, pub})
+	}
+	return s.at[k]
+}
+
 const (
 	lrDeadline   = rolelease.ExpiryWindow
 	lrCompaction = rolelease.ExpiryWindow + rolelease.EvidenceWindow
@@ -83,16 +90,22 @@ func lrTimes(states []decodedState) (lrSchedule, error) {
 	fixture := map[lrCopyKey]bool{}
 	for k, s := range states {
 		for seq, e := range s.Mailbox.Entries {
-			key := lrCopyKey{seq, e.Pub}
-			if _, ok := copies[key]; ok || e.Kind != "data" {
+			if e.Kind != "data" {
 				continue
 			}
-			if k == 0 {
+			key := lrCopyKey{seq, e.Pub}
+			if _, ok := copies[key]; !ok && k == 0 {
 				copies[key] = c.newVar()
 				c.atLeast(steps[0], copies[key], 0)
 				fixture[key] = true
-			} else {
+			} else if !ok {
 				copies[key] = steps[k]
+			}
+			if e.Present && e.Age >= 1 {
+				c.atLeast(steps[k], copies[key], lrDeadline)
+			}
+			if e.Present && e.Age >= 2 {
+				c.atLeast(steps[k], copies[key], lrCompaction+time.Second)
 			}
 		}
 	}
@@ -117,6 +130,9 @@ func lrTimes(states []decodedState) (lrSchedule, error) {
 		for pub, r := range s.Bucket.Records {
 			if _, ok := answered[pub]; r.Answered && !ok {
 				answered[pub] = steps[k]
+				if stored, ok := copies[lrCopyKey{r.Original.Seq, pub}]; ok && k == 0 {
+					answered[pub] = stored
+				}
 			}
 		}
 		if l := s.Lease; l.State == "activating" {
@@ -136,8 +152,6 @@ func lrTimes(states []decodedState) (lrSchedule, error) {
 		}
 		before := states[k-1]
 		switch o := s.Outcome; {
-		case o.Name == "expire" || o.Name == "expiryPause":
-			c.atLeast(steps[k], copies[lrCopyKey{o.Seq, before.Mailbox.Entries[o.Seq].Pub}], lrDeadline)
 		case o.Name == "compact":
 			pr := before.Lease.Projects[o.Project]
 			for _, seq := range dataOf(before.modelState, o.Project) {
@@ -152,7 +166,6 @@ func lrTimes(states []decodedState) (lrSchedule, error) {
 					c.atMost(steps[k], copies[lrCopyKey{seq, e.Pub}], lrCompaction)
 					break
 				}
-				c.atLeast(steps[k], copies[lrCopyKey{seq, e.Pub}], lrCompaction+time.Second)
 			}
 		case o.Name == "commitActivation":
 			c.atMost(steps[k], prepared[before.Lease.Activation.ID], rolelease.ActivationWindow-time.Second)

@@ -18,14 +18,14 @@ module lease_activation {
   action legacyClaim(s: str, p: str): bool = all {
     legacyWritable(lease),
     claim(LEASE_ROLE, s, p),
-    apply({ ...now, outcome: NO_OUTCOME }),
+    apply({ ...now, outcome: { ...outcomeOf("legacyClaim", "claimed", lease), who: s } }),
   }
 
   // The legacy holder releases the role on today's claim key.
   action legacyRelease: bool = all {
     legacyWritable(lease),
     release(LEASE_ROLE),
-    apply({ ...now, outcome: NO_OUTCOME }),
+    apply({ ...now, outcome: { ...outcomeOf("legacyRelease", "released", lease), who: store.get(LEASE_ROLE).session } }),
   }
 
   // A mover prepares: it creates Activating at the absent lease key.

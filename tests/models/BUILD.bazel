@@ -162,7 +162,6 @@ exports_files(
         "role-epoch/README.md",
         "role-epoch/faults/destination-keeps-stale-epoch.patch",
         "role-epoch/faults/destination-skips-check.patch",
-        "role-epoch/faults/restore-without-raise.patch",
         "role-epoch/role_epoch.qnt",
     ],
 )

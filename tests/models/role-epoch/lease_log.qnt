@@ -20,10 +20,13 @@ module lease_log {
 
   // The latest input-claim owner O of a project: its attempt, session and sequence.
   type Owner = { attempt: str, session: str, seq: int }
+  // Who refused a copy: the holder and the epoch pair it refused under, or none ("").
+  type Refuser = { holder: str, pair: Pair }
   // A project's pending decision: kind "expired", "lost" or "refused" ("" when empty), the
-  // publication and sequence it names, the frozen read state, the nonce of its notice id, and
-  // whether its marker (or dead-letter record) and its sender notice are stored.
-  type Slot = { kind: str, seq: int, pub: int, readState: str, nonce: int, marker: bool, notice: bool }
+  // publication and sequence it names, the frozen read state, the nonce of its notice id, whether
+  // its marker (or dead-letter record) and its sender notice are stored, which the mailbox shows and
+  // the lease does not record, and who refused the copy.
+  type Slot = { kind: str, seq: int, pub: int, readState: str, nonce: int, marker: bool, notice: bool, by: Refuser }
   // A retention range (from, through] of one stream history.
   type Range = { from: int, through: int, history: int }
   // A retention descriptor and its range identity ("through" 0 when the project has none).
@@ -57,19 +60,24 @@ module lease_log {
   type Position = { seq: int, history: int }
   // A send's admission record: project, the mailbox sequence and history that its decision names,
   // which are its copy's until a recovery moves them to a lost marker, the copy's own position, the
-  // generation that admitted it, "open" or the kind of its decision, whether a lossy recovery left
-  // its read state unknown, whether its sender was answered, and whether its decision still owes a
-  // write, which a pass makes through its project's slot.
-  type Record = { project: str, seq: int, history: int, original: Position, generation: int, state: str, uncertain: bool, answered: bool, owed: bool }
+  // generation that admitted it, its state, whether a lossy recovery left its read state unknown,
+  // whether its sender was answered, whether its decision still owes a write, which a pass makes
+  // through its project's slot, and whether the record is ended, which a lossy recovery leaves as it
+  // is. The state is "accepting" until the send is completed from its stored copy, then "open", then
+  // the kind of its decision.
+  type Record = {
+    project: str, seq: int, history: int, original: Position, generation: int, state: str, uncertain: bool, answered: bool, owed: bool, ended: bool,
+  }
   // A stamp value: kind "none", "moving" (with its generation) or "serving" (with its generation
   // and the nonce of the attempt that put it).
   type Stamp = { kind: str, gen: int, nonce: int }
   // The keys of one generation in the bucket: whether its lease key and complete key are present,
   // the answered writes it holds, and the revision its lease key had when a move copied past it.
   type Keys = { lease: bool, complete: bool, writes: Set[int], rev: int }
-  // The lease bucket's records and generation keys, its stamp, the last sequence of its stream
-  // (which a restore rolls back), and the counters of nonces and publication ids.
-  type Bucket = { records: int -> Record, generations: int -> Keys, stamp: Stamp, seq: int, nonce: int, pubs: int }
+  // The lease bucket's records and generation keys, its stamp and the sequence that the stamp's last
+  // put took, the last sequence of its stream (which a restore rolls back), and the counters of
+  // nonces and publication ids.
+  type Bucket = { records: int -> Record, generations: int -> Keys, stamp: Stamp, stampRev: int, seq: int, nonce: int, pubs: int }
   // A stored message on the role's mailbox subject: kind "data" (a copy), "marker" (an expiry
   // gap marker), "bound" (a current-history lost marker under an expiry's own id) or "loss" (one
   // under the id of a loss or of a refusal whose copy is gone), with its project and publication, its
@@ -80,8 +88,8 @@ module lease_log {
   type Entry = { kind: str, project: str, pub: int, age: int, ttl: str, present: bool, indexed: bool, gapSeq: int, history: int }
   // A sender notice, with where the mailbox stood when it was stored, as the stores' times order it.
   type Notice = { pub: int, nonce: int, reason: str, readState: str, at: Position }
-  // A refusal's dead-letter record, which names the refused copy itself.
-  type DeadLetter = { pub: int, seq: int, history: int }
+  // A refusal's dead-letter record, which names the refused copy itself and who refused it.
+  type DeadLetter = { pub: int, seq: int, history: int, by: Refuser }
   // The role's mailbox subject: its stream history, the tail that history started from (0 for the
   // first, the recovered tail after a restore), its tail, its messages, and the sender notices
   // and dead-letter records.
@@ -115,8 +123,8 @@ module lease_log {
     host: Host,
   }
   // A decision on one publication of a project: "handled", "cancelled", "expired", "lost" or
-  // "refused".
-  type Decision = { pub: int, project: str, kind: str, readState: str, nonce: int }
+  // "refused", which names who refused it.
+  type Decision = { pub: int, project: str, kind: str, readState: str, nonce: int, by: Refuser }
   type Answer = { seq: int, history: int, generation: int, project: str }
   // The history the properties read: every decision (and those whose lease state a lossy
   // recovery erased), every epoch pair the lease granted, the answers senders hold, the
@@ -133,8 +141,13 @@ module lease_log {
   }
   // The last lease action and what it answered, with the facts its properties compare: the
   // caller and its pair, the holder and pair it decided against, the project, sequence and
-  // publication, the generation, the handled position before and after, and three flags: whether
-  // the copy was decided, covered by committed expiry, and whether the request was otherwise valid.
+  // publication, the generation, the handled position before and after, the position that a receipt's
+  // success names, and four flags: whether a receipt earned delivery credit, whether the copy was
+  // decided, covered by committed expiry, and whether the request was otherwise valid.
+  // It names each argument of the action that those facts leave out: the native attempt, the proof
+  // of a cancellation, the move helper and the value an outside writer puts back in the object.
+  // refused marks a step that a schedule asks for and the model refuses, so the state stays: result
+  // is then the answer that the step would give.
   type Outcome = {
     name: str,
     result: str,
@@ -148,9 +161,16 @@ module lease_log {
     generation: int,
     before: int,
     after: int,
+    position: int,
+    credit: bool,
     decided: bool,
     covered: bool,
     valid: bool,
+    attempt: str,
+    proof: str,
+    helper: int,
+    copy: GenObject,
+    refused: bool,
   }
 
   var lease: Lease
@@ -161,7 +181,8 @@ module lease_log {
   var outcome: Outcome
 
   pure val NO_OWNER: Owner = { attempt: "", session: "", seq: 0 }
-  pure val EMPTY_SLOT: Slot = { kind: "", seq: 0, pub: 0, readState: "", nonce: 0, marker: false, notice: false }
+  pure val NOBODY: Refuser = { holder: "", pair: NO_PAIR }
+  pure val EMPTY_SLOT: Slot = { kind: "", seq: 0, pub: 0, readState: "", nonce: 0, marker: false, notice: false, by: NOBODY }
   pure val NO_RANGE: Range = { from: 0, through: 0, history: 0 }
   pure val NO_DESCRIPTOR: Descriptor = { from: 0, through: 0, identity: NO_RANGE }
   pure val FRESH_PROJECT: Project = {
@@ -170,9 +191,11 @@ module lease_log {
   pure val NO_ACTIVATION: Activation = { id: 0, phase: "", base: NOTHING, expired: false }
   pure val NO_STAMP: Stamp = { kind: "none", gen: 0, nonce: 0 }
   pure val NO_ANSWER: Answer = { seq: 0, history: 0, generation: 0, project: "" }
+  pure val NO_OBJECT: GenObject = { generation: 0, state: "", from: 0, stamp: NO_STAMP }
   pure val NO_OUTCOME: Outcome = {
     name: "", result: "", who: "", pair: NO_PAIR, holder: "", leasePair: NO_PAIR, project: "", seq: 0, pub: 0,
-    generation: 0, before: 0, after: 0, decided: false, covered: false, valid: false,
+    generation: 0, before: 0, after: 0, position: 0, credit: false, decided: false, covered: false, valid: false,
+    attempt: "", proof: "", helper: 0, copy: NO_OBJECT, refused: false,
   }
 
   pure def max2(a: int, b: int): int = if (a > b) a else b
@@ -226,31 +249,43 @@ module lease_log {
   pure def noticesOf(m: Mailbox, pub: int, original: Position): Set[Notice] = m.notices.filter(n => n.pub == pub and notBefore(n.at, original))
   // The place of pub's own copy, or the start of the stream where the bucket holds no record.
   pure def originalOf(b: Bucket, pub: int): Position = if (b.records.keys().contains(pub)) b.records.get(pub).original else { seq: 0, history: 0 }
+  // The dead-letter records of pub's copy that lay at original: one at most.
+  pure def deadLettersOf(m: Mailbox, pub: int, original: Position): Set[DeadLetter] =
+    m.deadLetters.filter(x => x.pub == pub and x.seq == original.seq and x.history == original.history)
   // The last stored record of project p's role mailbox subject: the anchor that compaction keeps.
   pure def anchor(m: Mailbox, p: str): int = maxOf(m.entries.keys().filter(s => m.entries.get(s).project == p and m.entries.get(s).present))
   pure def handledOf(l: Lease, p: str): int = if (PROJECTS.contains(p)) l.projects.get(p).handled else 0
   pure def setProject(l: Lease, p: str, pr: Project): Lease = { ...l, projects: l.projects.set(p, pr), rev: l.rev + 1 }
+  // The lease once the mailbox stores what p's pending slot waits for, which writes no lease key.
+  pure def slotSeen(l: Lease, p: str, sl: Slot): Lease = { ...l, projects: l.projects.setBy(p, pr => { ...pr, slot: sl }) }
+  // What the lease key itself holds of a project's state.
+  pure def written(pr: Project): Project = { ...pr, slot: { ...pr.slot, marker: false, notice: false } }
   pure def recordUncertain(b: Bucket, pub: int): bool = b.records.keys().contains(pub) and b.records.get(pub).uncertain
+  // The send of pub is not completed yet: its copy may be stored, and no answer reached its sender.
+  pure def accepting(b: Bucket, pub: int): bool = b.records.keys().contains(pub) and b.records.get(pub).state == "accepting"
+  // The record of pub once a decision of kind is made on it. A receipt's or a cancellation's ends it at
+  // once, and an expiry's, a loss's or a refusal's with the clear of its slot.
   pure def recordDecided(b: Bucket, pub: int, kind: str): Bucket =
-    if (b.records.keys().contains(pub)) { ...b, records: b.records.setBy(pub, r => { ...r, state: kind }) } else b
+    if (b.records.keys().contains(pub)) { ...b, records: b.records.setBy(pub, r => { ...r, state: kind, ended: Set("handled", "cancelled").contains(kind) }) } else b
   // The record of pub once its decision owes nothing.
   pure def recordSettled(b: Bucket, pub: int): Bucket =
-    if (b.records.keys().contains(pub)) { ...b, records: b.records.setBy(pub, r => { ...r, owed: false }) } else b
+    if (b.records.keys().contains(pub)) { ...b, records: b.records.setBy(pub, r => { ...r, owed: false, ended: true }) } else b
   // The kind of the owed decision that a record holds of the copy at s, or "".
   pure def owedKind(b: Bucket, m: Mailbox, s: int): str = {
     val pub = if (isData(m, s)) m.entries.get(s).pub else 0
     if (b.records.keys().contains(pub) and b.records.get(pub).owed and b.records.get(pub).seq == s) b.records.get(pub).state else ""
   }
-  // A decision; one equal to a decision a lossy recovery erased is live again.
-  pure def decide(g: Ledger, pub: int, p: str, kind: str, readState: str, nonce: int): Ledger = {
-    val d = { pub: pub, project: p, kind: kind, readState: readState, nonce: nonce }
-    { ...g, decisions: g.decisions.union(Set(d)), erased: g.erased.exclude(Set(d)) }
-  }
+  pure def decision(pub: int, p: str, kind: str, readState: str, nonce: int): Decision =
+    { pub: pub, project: p, kind: kind, readState: readState, nonce: nonce, by: NOBODY }
+  // The ledger with decision d; one equal to a decision a lossy recovery erased is live again.
+  pure def decidedAs(g: Ledger, d: Decision): Ledger = { ...g, decisions: g.decisions.union(Set(d)), erased: g.erased.exclude(Set(d)) }
+  pure def decide(g: Ledger, pub: int, p: str, kind: str, readState: str, nonce: int): Ledger =
+    decidedAs(g, decision(pub, p, kind, readState, nonce))
   pure def liveDecisions(g: Ledger): Set[Decision] = g.decisions.exclude(g.erased)
   pure def decidedPub(g: Ledger, pub: int): bool = liveDecisions(g).exists(d => d.pub == pub)
   // The live decision on pub, or one of no kind.
   pure def decisionOn(g: Ledger, pub: int): Decision =
-    liveDecisions(g).filter(d => d.pub == pub).fold({ pub: pub, project: "", kind: "", readState: "", nonce: 0 }, (_, d) => d)
+    liveDecisions(g).filter(d => d.pub == pub).fold(decision(pub, "", "", "", 0), (_, d) => d)
   pure def outcomeOf(name: str, result: str, l: Lease): Outcome =
     { ...NO_OUTCOME, name: name, result: result, holder: l.holder, leasePair: l.pair, generation: l.pair.generation }
   pure def copyEntry(p: str, pub: int, age: int): Entry =
@@ -258,5 +293,5 @@ module lease_log {
   pure def markerEntry(p: str, pub: int, kind: str, gapSeq: int, history: int): Entry =
     { kind: kind, project: p, pub: pub, age: 0, ttl: "never", present: true, indexed: true, gapSeq: gapSeq, history: history }
   pure def openRecord(p: str, s: int, history: int): Record =
-    { project: p, seq: s, history: history, original: { seq: s, history: history }, generation: 1, state: "open", uncertain: false, answered: false, owed: false }
+    { project: p, seq: s, history: history, original: { seq: s, history: history }, generation: 1, state: "open", uncertain: false, answered: false, owed: false, ended: false }
 }

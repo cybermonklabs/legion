@@ -1,13 +1,11 @@
 package roleepoch_test
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/modelreplay"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
@@ -16,6 +14,7 @@ type lrStep func(w *lrWorld, o outcome) (string, error)
 
 var lrSteps = map[string]lrStep{
 	"publish":          (*lrWorld).publishStep,
+	"storeCopy":        (*lrWorld).publishStep,
 	"writeIndex":       (*lrWorld).writeIndexStep,
 	"receipt":          (*lrWorld).receiptStep,
 	"staleReceipt":     (*lrWorld).receiptStep,
@@ -28,7 +27,7 @@ var lrSteps = map[string]lrStep{
 	"adapterCut":       (*lrWorld).adapterCutStep,
 	"ageCopy":          lrHappened,
 	"fileStoreRestart": lrHappened,
-	"legacyExpose":     lrHappened,
+	"legacyExpose":     (*lrWorld).legacyExposeStep,
 	"nativeAdmit":      lrHappened,
 	"nativeEnd":        lrHappened,
 	"localStop":        lrHappened,
@@ -60,41 +59,14 @@ var lrSteps = map[string]lrStep{
 	"quiesce":          (*lrWorld).quiesceStep,
 	"commitActivation": (*lrWorld).commitStep,
 	"abort":            (*lrWorld).abortStep,
+	"legacyClaim":      (*lrWorld).legacyWriteStep,
+	"legacyRelease":    (*lrWorld).legacyWriteStep,
+
+	"leaseDestinationRead":   lrHappened,
+	"leaseDestinationCommit": lrHappened,
 }
 
 func lrHappened(_ *lrWorld, o outcome) (string, error) { return o.Result, nil }
-
-func (w *lrWorld) pick(name string) (any, error) {
-	v, ok := w.state().picks[name].(modelreplay.Variant)
-	if !ok || v.Tag != "Some" {
-		return nil, fmt.Errorf("no nondeterministic pick %s", name)
-	}
-	return plain(v.Value)
-}
-
-func (w *lrWorld) pickString(name string) (string, error) {
-	v, err := w.pick(name)
-	if err != nil {
-		return "", err
-	}
-	s, ok := v.(string)
-	if !ok {
-		return "", fmt.Errorf("the pick %s is %v, not a string", name, v)
-	}
-	return s, nil
-}
-
-func (w *lrWorld) pickInto(name string, into any) error {
-	v, err := w.pick(name)
-	if err != nil {
-		return err
-	}
-	data, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(data, into)
-}
 
 func lrRequester(who string) string {
 	if who == "" {
@@ -120,68 +92,42 @@ func (w *lrWorld) publishStep(o outcome) (string, error) {
 		return string(route.Route), nil
 	}
 	project := lrProject(o.Project)
-	record, key, err := w.send(o.Pub, project, w.now())
-	if err != nil {
-		return "", err
-	}
-	p, err := rolelease.SendCopy(record, w.streamID(), w.lastOn(w.mailbox, lrSubject(project)))
-	if err != nil {
-		return "", err
-	}
-	if o.Result != "stored" {
+	if o.Result == "retry" {
 		w.mailbox.DuplicateOnce(w.lastOn(w.mailbox, lrSubject(project)))
 	}
-	w.mailbox.NextStoredAt(w.now())
-	published, err := w.mailbox.Publish(w.ctx, p)
-	w.cut()
-	if err != nil {
+	key, copy, stored, err := w.storeCopy(o.Pub, project, w.now())
+	switch {
+	case err != nil:
 		return "", err
-	}
-	stored, err := w.mailbox.Get(w.ctx, published.Sequence)
-	if err != nil {
+	case !stored:
 		return "retry", nil
-	}
-	copy, err := rolelease.VerifyRoleCopy(record, published, stored)
-	if errors.Is(err, rolelease.ErrCopyUnverified) {
-		return "retry", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if copy.Sequence != uint64(o.Seq) {
+	case copy.Sequence != uint64(o.Seq):
 		return "", fmt.Errorf("the copy of %s is stored at %d, the model's at %d", lrPub(o.Pub), copy.Sequence, o.Seq)
+	case o.Name != "storeCopy":
+		return w.completeSend(key, copy, project)
 	}
+	record, _, err := w.admission(key)
+	return string(record.State), err
+}
+
+func (w *lrWorld) completeSend(key string, copy rolelease.StoredCopy, project string) (string, error) {
 	if err := w.complete(key, copy, w.now()); err != nil {
 		return "", err
 	}
-	return w.answerSend(key, project)
+	return w.answerSend(key, project, w.now())
 }
 
 func (w *lrWorld) writeIndexStep(o outcome) (string, error) {
-	record := w.recordOf(o.Pub)
-	if record != nil && record.State == rolelease.SendSettled {
-		return "stored", nil
-	}
-	if record != nil && record.Copy != nil {
-		index, err := rolelease.IndexWrite(w.records[o.Pub], *record, *record.Copy)
-		if err != nil {
-			return "", err
-		}
-		if entry, ok := w.leases.Peek(index.Ops[0].Key); ok && !entry.Deleted {
-			return "stored", nil
-		}
-	}
-	index, ok := w.indexWrites[o.Pub]
-	if !ok {
-		return "unindexed", nil
-	}
-	switch err := w.apply(&index); {
-	case errors.Is(err, rolelease.ErrConditionFailed):
-		return "unindexed", nil
-	case err != nil:
+	key, project := lrAdmissionKey(w.gen, o.Pub), lrProject(o.Project)
+	record, _, err := w.admission(key)
+	if err != nil {
 		return "", err
 	}
-	return "stored", nil
+	d, err := rolelease.DecidePass(record, w.subjectCopies(project), w.now())
+	if err != nil || d.Step != rolelease.PassComplete {
+		return string(d.Step), err
+	}
+	return w.completeSend(key, d.Copy, project)
 }
 
 func (w *lrWorld) receiptRequest(who string, p pair, seq int64) rolelease.ReceiptRequest {
@@ -196,63 +142,84 @@ const lrHolderProcess = "p1"
 
 type lrReceiptDecide func(read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error)
 
-func (w *lrWorld) settleReceipt(req rolelease.ReceiptRequest, decide lrReceiptDecide, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
-	for range 64 {
+func (w *lrWorld) settleReceipt(req rolelease.ReceiptRequest, decide lrReceiptDecide, scan rolelease.PrefixScan, pages int) (rolelease.ReceiptDecision, error) {
+	for page := 0; ; page++ {
 		d, err := decide(w.read(), req, w.evidence(req.Sequence), scan)
-		if err != nil {
-			return d, err
-		}
-		scan = d.Scan
 		switch {
-		case d.Outcome == rolelease.ReceiptRetry && d.Help == rolelease.HelpScan:
-			if scan, err = rolelease.ScanPrefix(w.ctx, w.mailbox, scan, lrPage); err != nil {
+		case err != nil:
+			return d, err
+		case d.Write != nil:
+			if err := w.apply(d.Write); err != nil || !d.Credit {
 				return d, err
 			}
-			continue
-		case d.Write != nil:
-			return d, w.apply(d.Write)
+			return d, w.endReceived(req)
+		case d.Outcome != rolelease.ReceiptRetry || d.Help != rolelease.HelpScan || page == pages:
+			return d, nil
 		}
-		return d, nil
+		if scan, err = rolelease.ScanPrefix(w.ctx, w.mailbox, d.Scan, lrPage); err != nil {
+			return d, err
+		}
 	}
-	return rolelease.ReceiptDecision{}, errors.New("the receipt reached no answer in 64 attempts")
+}
+
+func (w *lrWorld) endReceived(req rolelease.ReceiptRequest) error {
+	pub := w.modelPub(req.PublicationID)
+	decided, err := w.decided(req.PublicationID)
+	if err != nil {
+		return err
+	}
+	held, _, err := w.current()
+	if err != nil {
+		return err
+	}
+	_, batch, err := rolelease.SettleSendRecord(decided.Key, decided.Read, held, decided.Stored)
+	if err != nil {
+		return fmt.Errorf("end the record of publication %d: %w", pub, err)
+	}
+	return w.apply(&batch)
 }
 
 func lrReceiptResult(d rolelease.ReceiptDecision) string {
 	switch d.Outcome {
 	case rolelease.ReceiptCommitted, rolelease.ReceiptSettled:
 		return "success"
-	case rolelease.ReceiptRetry:
-		return "retry"
-	case rolelease.ReceiptOtherHolder, rolelease.ReceiptOtherPair, rolelease.ReceiptNotOwed:
-		return "refused"
+	case rolelease.ReceiptRefusalInstalled:
+		return "installed"
 	}
 	return string(d.Outcome)
 }
 
-func (w *lrWorld) receiptStep(o outcome) (string, error) {
-	d, err := w.settleReceipt(w.receiptRequest(o.Who, o.Pair, o.Seq), rolelease.DecideReceipt, rolelease.PrefixScan{})
+const lrReceiptPages = 64
+
+func (w *lrWorld) received(o outcome, who string, p pair, seq int64) (string, error) {
+	d, err := w.settleReceipt(w.receiptRequest(who, p, seq), rolelease.DecideReceipt, rolelease.PrefixScan{}, lrReceiptPages)
+	return lrReceiptAnswer(o, d, err)
+}
+
+func lrReceiptAnswer(o outcome, d rolelease.ReceiptDecision, err error) (string, error) {
+	if err == nil && (d.Position != uint64(o.Position) || d.Credit != o.Credit) {
+		err = fmt.Errorf("the code answers %q at position %d with credit %t, the model %q at position %d with credit %t",
+			lrReceiptResult(d), d.Position, d.Credit, o.Result, o.Position, o.Credit)
+	}
 	return lrReceiptResult(d), err
 }
 
-func (w *lrWorld) attemptPick() (string, attempt, error) {
-	id, err := w.pickString("attempt")
-	if err != nil {
-		return "", attempt{}, err
-	}
+func (w *lrWorld) receiptStep(o outcome) (string, error) { return w.received(o, o.Who, o.Pair, o.Seq) }
+
+func (w *lrWorld) journaled(id string) (attempt, error) {
 	x, ok := w.before().World.Attempts[id]
 	if !ok {
-		return "", attempt{}, fmt.Errorf("the host journal holds no attempt %s", id)
+		return attempt{}, fmt.Errorf("the host journal holds no attempt %q", id)
 	}
-	return id, x, nil
+	return x, nil
 }
 
 func (w *lrWorld) completeAttemptStep(o outcome) (string, error) {
-	_, x, err := w.attemptPick()
+	x, err := w.journaled(o.Attempt)
 	if err != nil {
 		return "", err
 	}
-	d, err := w.settleReceipt(w.receiptRequest(x.Session, x.Pair, x.Seq), rolelease.DecideReceipt, rolelease.PrefixScan{})
-	return lrReceiptResult(d), err
+	return w.received(o, x.Session, x.Pair, x.Seq)
 }
 
 var lrProofs = map[string]rolelease.CancellationProof{
@@ -262,17 +229,16 @@ var lrProofs = map[string]rolelease.CancellationProof{
 }
 
 func (w *lrWorld) cancelReceiptStep(o outcome) (string, error) {
-	proof, err := w.pickString("proof")
-	if err != nil {
-		return "", err
+	proof, ok := lrProofs[o.Proof]
+	if !ok {
+		return "", fmt.Errorf("%q is no cancellation proof", o.Proof)
 	}
 	project, _ := w.copyFacts(o.Seq)
-	if !rolelease.CancellationPermitted(w.projectState(project), uint64(o.Seq), lrProofs[proof]) {
+	if !rolelease.CancellationPermitted(w.projectState(project), uint64(o.Seq), proof) {
 		return "refused", nil
 	}
 	l := w.before().Lease
-	d, err := w.settleReceipt(w.receiptRequest(l.Holder, l.Pair, o.Seq), rolelease.DecideReceipt, rolelease.PrefixScan{})
-	return lrReceiptResult(d), err
+	return w.received(o, l.Holder, l.Pair, o.Seq)
 }
 
 func (w *lrWorld) claimRequest(who string) rolelease.ClaimRequest {
@@ -293,6 +259,7 @@ func (w *lrWorld) claimStep(o outcome) (string, error) {
 	}
 	switch {
 	case d.Outcome == rolelease.ClaimGranted:
+		w.facts.held[w.gen] = lrHeld{push: lrContext(o.Who), at: w.now()}
 		return "granted", w.apply(d.Write)
 	case d.Outcome == rolelease.ClaimUnavailable, d.Outcome == rolelease.ClaimNoLease && d.NoLease.Directive == rolelease.NoLeaseUnavailable:
 		return "unavailable", nil
@@ -354,11 +321,13 @@ func (w *lrWorld) adapterCutStep(outcome) (string, error) {
 	if a.Side == rolelease.SideListener {
 		to = rolelease.SideRoleService
 	}
-	d, err := rolelease.DecideAdapterCut(w.read(), rolelease.CutRequest{Pair: a.Pair, Side: a.Side, SideSeq: a.SideSeq, To: to, Barrier: w.mailboxPosition()})
+	barrier := w.mailboxPosition()
+	d, err := rolelease.DecideAdapterCut(w.read(), rolelease.CutRequest{Pair: a.Pair, Side: a.Side, SideSeq: a.SideSeq, To: to, Barrier: barrier})
 	if err != nil {
 		return "", err
 	}
 	if d.Outcome == rolelease.CutApplied {
+		w.facts.barrier = barrier
 		return "cut", w.apply(d.Write)
 	}
 	return string(d.Outcome), nil
@@ -587,14 +556,8 @@ func (w *lrWorld) refuseStep(o outcome) (string, error) {
 	req := rolelease.RefusalRequest{Receipt: w.receiptRequest(l.Holder, l.Pair, o.Seq), Reason: lrRefusalReason(o.Pub)}
 	d, err := w.settleReceipt(req.Receipt, func(read rolelease.LeaseRead, r rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
 		return rolelease.DecideRefusal(read, rolelease.RefusalRequest{Receipt: r, Reason: req.Reason}, e, scan)
-	}, rolelease.PrefixScan{})
-	switch d.Outcome {
-	case rolelease.ReceiptRefusalInstalled, rolelease.ReceiptSettled:
-		return "success", err
-	case rolelease.ReceiptInputClaimed:
-		return "refused", err
-	}
-	return lrReceiptResult(d), err
+	}, rolelease.PrefixScan{}, lrReceiptPages)
+	return lrReceiptAnswer(o, d, err)
 }
 
 func (w *lrWorld) compactStep(o outcome) (string, error) {
@@ -638,23 +601,6 @@ func (w *lrWorld) purgeAdmissionStep(o outcome) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	lease := w.read()
-	if record.Send.State == rolelease.SendStored {
-		held, _, err := w.current()
-		if err != nil {
-			return "", err
-		}
-		_, settled, err := rolelease.SettleSendRecord(key, read, held, nil)
-		if err != nil {
-			return "unsettled", err
-		}
-		if err := w.apply(&settled); err != nil {
-			return "", err
-		}
-		if read, err = w.leases.Get(w.ctx, key); err != nil {
-			return "", err
-		}
-	}
 	var index *rolelease.Entry
 	if record.Send.Copy != nil {
 		info, err := rolelease.ParseKey(key)
@@ -669,7 +615,7 @@ func (w *lrWorld) purgeAdmissionStep(o outcome) (string, error) {
 			index = &entry
 		}
 	}
-	batch, err := rolelease.PurgeSendRecord(key, read, index, lease, w.now())
+	batch, err := rolelease.PurgeSendRecord(key, read, index, w.read(), w.now())
 	if err != nil {
 		return "kept", err
 	}
@@ -700,14 +646,6 @@ func (w *lrWorld) deliverStep(o outcome) (string, error) {
 	return "none", nil
 }
 
-func lrInputResult(d rolelease.InputClaimDecision) string {
-	switch d.Outcome {
-	case rolelease.InputNotHolder, rolelease.InputForbidden, rolelease.InputNoLease, rolelease.InputUnavailable:
-		return "refused"
-	}
-	return string(d.Outcome)
-}
-
 func (w *lrWorld) claimInput(who string, p pair, attempt string, seq int64) (string, error) {
 	project, pub := w.copyFacts(seq)
 	var stored *rolelease.MailboxCopy
@@ -721,26 +659,23 @@ func (w *lrWorld) claimInput(who string, p pair, attempt string, seq int64) (str
 	if err != nil {
 		return "", err
 	}
-	return lrInputResult(d), w.apply(d.Write)
+	return string(d.Outcome), w.apply(d.Write)
 }
 
 func (w *lrWorld) inputClaimStep(o outcome) (string, error) {
-	attempts := w.before().World.Attempts
-	for _, id := range []string{"x1", "x2", "x3"} {
-		if _, taken := attempts[id]; !taken {
-			l := w.before().Lease
-			return w.claimInput(l.Holder, l.Pair, id, o.Seq)
-		}
+	if _, taken := w.before().World.Attempts[o.Attempt]; taken || o.Attempt == "" {
+		return "", fmt.Errorf("%q is no fresh attempt id", o.Attempt)
 	}
-	return "", errors.New("the host has no attempt id left")
+	l := w.before().Lease
+	return w.claimInput(l.Holder, l.Pair, o.Attempt, o.Seq)
 }
 
-func (w *lrWorld) replayClaimStep(outcome) (string, error) {
-	id, x, err := w.attemptPick()
+func (w *lrWorld) replayClaimStep(o outcome) (string, error) {
+	x, err := w.journaled(o.Attempt)
 	if err != nil {
 		return "", err
 	}
-	return w.claimInput(x.Session, x.Pair, id, x.Seq)
+	return w.claimInput(x.Session, x.Pair, o.Attempt, x.Seq)
 }
 
 var lrAttemptEvidence = map[string]rolelease.AttemptEvidence{
@@ -750,24 +685,21 @@ var lrAttemptEvidence = map[string]rolelease.AttemptEvidence{
 	"stopped":    rolelease.AttemptsLocalStop,
 }
 
-func (w *lrWorld) clearOwnerStep(outcome) (string, error) {
-	id, x, err := w.attemptPick()
+func (w *lrWorld) clearOwnerStep(o outcome) (string, error) {
+	x, err := w.journaled(o.Attempt)
 	if err != nil {
 		return "", err
 	}
 	project, pub := w.copyFacts(x.Seq)
 	owner := rolelease.InputOwner{
-		Session: lrSession(x.Session), ClientInstanceID: lrProcess(lrHolderProcess), Pair: lrPair(x.Pair), AttemptID: id,
+		Session: lrSession(x.Session), ClientInstanceID: lrProcess(lrHolderProcess), Pair: lrPair(x.Pair), AttemptID: o.Attempt,
 		PublicationID: lrPub(pub), Role: lrRole, Project: project, StreamID: w.streamID(), Sequence: uint64(x.Seq),
 	}
 	d, err := rolelease.DecideOwnerClear(w.read(), owner, lrAttemptEvidence[x.State])
 	if err != nil {
 		return "", err
 	}
-	if d.Outcome == rolelease.ClearCleared {
-		return "cleared", w.apply(d.Write)
-	}
-	return "refused", nil
+	return string(d.Outcome), w.apply(d.Write)
 }
 
 func (w *lrWorld) boundary(req rolelease.BoundaryRequest) (rolelease.BoundaryOutcome, error) {
@@ -786,8 +718,22 @@ func (w *lrWorld) gateAndDrain(drainOnly string) (rolelease.BoundaryOutcome, err
 		if outcome, err := w.boundary(rolelease.BoundaryRequest{ID: id, Step: rolelease.BoundaryCloseGate}); err != nil || outcome != rolelease.BoundaryApplied {
 			return outcome, err
 		}
+		w.facts.boundary = id
 	}
 	return w.boundary(rolelease.BoundaryRequest{ID: id, Step: rolelease.BoundaryDrain})
+}
+
+func (w *lrWorld) legacyExposeStep(outcome) (string, error) {
+	a, err := w.active()
+	switch {
+	case err != nil:
+		return "", err
+	case !a.LegacyConservative:
+		return "not conservative", nil
+	case a.PendingBoundary != nil:
+		return string(a.PendingBoundary.Phase), nil
+	}
+	return "shown", nil
 }
 
 func (w *lrWorld) closeGateStep(outcome) (string, error) {
@@ -836,44 +782,29 @@ func (w *lrWorld) endConservatismStep(outcome) (string, error) {
 	if err != nil || outcome != rolelease.BoundaryApplied {
 		return string(outcome), err
 	}
+	w.facts.boundary = ""
 	return "ended", nil
 }
 
 func (w *lrWorld) scanStartStep(o outcome) (string, error) {
-	l := w.before().Lease
-	d, err := rolelease.DecideReceipt(w.read(), w.receiptRequest(l.Holder, l.Pair, o.Seq), w.evidence(uint64(o.Seq)), rolelease.PrefixScan{})
-	if err != nil {
-		return "", err
-	}
-	if d.Outcome == rolelease.ReceiptRetry && d.Help == rolelease.HelpScan {
-		w.scan = &d.Scan
-	}
-	return lrReceiptResult(d), nil
+	return w.continueScan(o, o.Seq, rolelease.PrefixScan{}, 0)
 }
 
 func (w *lrWorld) scanPageStep(o outcome) (string, error) {
 	if w.scan == nil {
 		return "", errors.New("no prefix continuation is kept")
 	}
-	target := w.before().Replicas.Scan.Target
-	if o.Seq < target {
-		if !w.scan.Complete() && w.scan.Blocker == nil {
-			next, err := rolelease.ScanPrefix(w.ctx, w.mailbox, *w.scan, lrPage)
-			if err != nil {
-				return "", err
-			}
-			w.scan = &next
-		}
-		if w.scan.Blocker != nil {
-			return "blocked", nil
-		}
-		return "retry", nil
-	}
+	return w.continueScan(o, w.before().Replicas.Scan.Target, *w.scan, 1)
+}
+
+func (w *lrWorld) continueScan(o outcome, target int64, scan rolelease.PrefixScan, pages int) (string, error) {
 	l := w.before().Lease
-	scan := *w.scan
+	d, err := w.settleReceipt(w.receiptRequest(l.Holder, l.Pair, target), rolelease.DecideReceipt, scan, pages)
 	w.scan = nil
-	d, err := w.settleReceipt(w.receiptRequest(l.Holder, l.Pair, target), rolelease.DecideReceipt, scan)
-	return lrReceiptResult(d), err
+	if d.Outcome == rolelease.ReceiptRetry {
+		w.scan = &d.Scan
+	}
+	return lrReceiptAnswer(o, d, err)
 }
 
 func (w *lrWorld) keyRead(key string) rolelease.KeyRead {
@@ -916,6 +847,7 @@ func (w *lrWorld) prepareStep(outcome) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	w.facts.deadline = w.now().Add(rolelease.ActivationWindow)
 	return "activating", w.apply(prepared.Batch)
 }
 
@@ -925,18 +857,17 @@ func (w *lrWorld) quiesceStep(outcome) (string, error) {
 		return "", err
 	}
 	w.legacyRev++
-	batch, err := rolelease.DecideQuiesce(rolelease.QuiesceRequest{
-		Lease: record, ActivationID: w.activationID(), At: w.now(),
-		Evidence: rolelease.Quiesced{
-			Boundary:      w.mailboxPosition(),
-			LegacyBase:    rolelease.LegacyBase{Revision: w.legacyRev, Absent: w.before().Store[leaseRole].Kind != "claim"},
-			FenceAck:      rolelease.StreamPosition{StreamID: lrNotesStream, Sequence: 1},
-			ListenerDrain: &rolelease.ListenerDrain{DrainAnswer: 1},
-		},
-	})
+	evidence := rolelease.Quiesced{
+		Boundary:      w.mailboxPosition(),
+		LegacyBase:    rolelease.LegacyBase{Revision: w.legacyRev, Absent: w.before().Store[leaseRole].Kind != "claim"},
+		FenceAck:      rolelease.StreamPosition{StreamID: lrNotesStream, Sequence: 1},
+		ListenerDrain: &rolelease.ListenerDrain{DrainAnswer: 1},
+	}
+	batch, err := rolelease.DecideQuiesce(rolelease.QuiesceRequest{Lease: record, ActivationID: w.activationID(), At: w.now(), Evidence: evidence})
 	if err != nil {
 		return "", err
 	}
+	w.facts.quiesced = &evidence
 	return "quiesced", w.apply(batch)
 }
 
@@ -945,17 +876,18 @@ func (w *lrWorld) commitStep(outcome) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	legacy, at := w.before().Store[leaseRole], w.now()
 	var holder *rolelease.Holder
-	if legacy := w.before().Store[leaseRole]; legacy.Kind == "claim" {
+	if legacy.Kind == "claim" {
 		holder = &rolelease.Holder{Session: lrSession(legacy.Session), ClientInstanceID: lrProcess(legacy.Process), LivePushContext: lrContext(legacy.Session)}
+		w.facts.held[w.gen] = lrHeld{push: holder.LivePushContext, at: at}
 	}
-	committed, err := rolelease.DecideCommit(rolelease.CommitRequest{
-		Lease: record, ActivationID: lrActivationID(w.before().Lease.Activation.ID), Mover: rolelease.MoverOperator, At: w.now(),
-		ScanID: fmt.Sprintf("%032x", 0x5ca0000+w.k), Holder: holder,
-	})
+	activation, scan := lrActivationID(w.before().Lease.Activation.ID), fmt.Sprintf("%032x", 0x5ca0000+w.k)
+	committed, err := rolelease.DecideCommit(rolelease.CommitRequest{Lease: record, ActivationID: activation, Mover: rolelease.MoverOperator, At: at, ScanID: scan, Holder: holder})
 	if err != nil {
 		return "", err
 	}
+	w.facts.imported = &rolelease.ImportDescriptor{ActivationID: activation, Boundary: w.facts.quiesced.Boundary, LegacyBase: w.facts.quiesced.LegacyBase, ScanID: scan}
 	return "active", w.apply(&committed.Batch)
 }
 
@@ -975,13 +907,14 @@ func (w *lrWorld) abortStep(outcome) (string, error) {
 	return "aborted", w.apply(batch)
 }
 
-func (w *lrWorld) quietStep(action string) error {
-	switch action {
-	case "legacyClaim", "legacyRelease":
-		w.legacyRev++
-	case "leaseDestinationRead", "leaseDestinationCommit":
-	default:
-		return fmt.Errorf("unrecognized action %q with no lease outcome", action)
+func (w *lrWorld) legacyWriteStep(o outcome) (string, error) {
+	record, err := w.record()
+	switch {
+	case err != nil:
+		return "", err
+	case record.State != rolelease.RecordAbsent && record.State != rolelease.RecordPrepared:
+		return string(record.State), nil
 	}
-	return nil
+	w.legacyRev++
+	return map[string]string{"legacyClaim": "claimed", "legacyRelease": "released"}[o.Name], nil
 }

@@ -72,7 +72,7 @@ module lease_claims {
   action leaseDestinationRead(d: str, h: Holder): bool = all {
     answered.get(LEASE_ROLE).contains(h),
     lease.state == "active",
-    apply({ ...now, outcome: NO_OUTCOME }),
+    apply({ ...now, outcome: { ...outcomeOf("leaseDestinationRead", "read", lease), who: h.session, pair: holderPair(h) } }),
     inflight' = inflight.setBy(d, m => m.setBy(LEASE_ROLE, requests => requests.union(Set({ holder: h, read: lease.pair })))),
     store' = store,
     backup' = backup,
@@ -90,7 +90,7 @@ module lease_claims {
   // The destination commits a lease holder's effect on its fence.
   action leaseDestinationCommit(d: str, q: Request): bool = all {
     destinationCommit(d, LEASE_ROLE, q),
-    apply({ ...now, outcome: NO_OUTCOME }),
+    apply({ ...now, outcome: { ...outcomeOf("leaseDestinationCommit", "fenced", lease), who: q.holder.session, pair: holderPair(q.holder) } }),
   }
 
   action claimStep = any {

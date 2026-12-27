@@ -1,12 +1,12 @@
 # owed-decision-forgotten: a recovery that serves with a decision whose notice is not stored, and leaves the debt out of its record, violates everyDecisionReachesSender.
 --- a/tests/models/role-epoch/lease_recovery.qnt
 +++ b/tests/models/role-epoch/lease_recovery.qnt
-@@ -136,7 +136,7 @@
-     val untold = not(noticesOf(m, pub, r.original).exists(n => n.nonce == nonce))
-     val unmarked = kind == "expired" and copyKept(m, pub, r.original) and not(passed(pr, r.seq)) and markersOf(m, pub, kind, r.original) == Set()
+@@ -144,7 +144,7 @@
      if (kind == "") r
--    else { ...r, state: kind, seq: at.seq, history: at.history, owed: untold or (kind != "lost" and (r.owed or r.state == "open" or not(decidedAt(pr, at.seq)) or unmarked)) }
-+    else { ...r, state: kind, seq: at.seq, history: at.history, owed: kind != "lost" and (kind != "lost" and (r.owed or r.state == "open" or not(decidedAt(pr, at.seq)) or unmarked)) }
+     else {
+       ...r, state: kind, seq: at.seq, history: at.history, ended: r.ended or kind == "lost",
+-      owed: untold or (kind != "lost" and (r.owed or r.state == "open" or not(decidedAt(pr, at.seq)) or unmarked)),
++      owed: kind != "lost" and (kind != "lost" and (r.owed or r.state == "open" or not(decidedAt(pr, at.seq)) or unmarked)),
+     }
    }
  
-   // The work of each class, which recovery takes class by class and, within a class, in the

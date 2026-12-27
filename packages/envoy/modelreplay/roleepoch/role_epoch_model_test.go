@@ -479,14 +479,20 @@ type owner struct {
 	Seq     int64  `json:"seq"`
 }
 
+type refuser struct {
+	Holder string `json:"holder"`
+	Pair   pair   `json:"pair"`
+}
+
 type slot struct {
-	Kind      string `json:"kind"`
-	Seq       int64  `json:"seq"`
-	Pub       int64  `json:"pub"`
-	ReadState string `json:"readState"`
-	Nonce     int64  `json:"nonce"`
-	Marker    bool   `json:"marker"`
-	Notice    bool   `json:"notice"`
+	Kind      string  `json:"kind"`
+	Seq       int64   `json:"seq"`
+	Pub       int64   `json:"pub"`
+	ReadState string  `json:"readState"`
+	Nonce     int64   `json:"nonce"`
+	Marker    bool    `json:"marker"`
+	Notice    bool    `json:"notice"`
+	By        refuser `json:"by"`
 }
 
 type retentionRange struct {
@@ -554,6 +560,7 @@ type record struct {
 	Uncertain  bool     `json:"uncertain"`
 	Answered   bool     `json:"answered"`
 	Owed       bool     `json:"owed"`
+	Ended      bool     `json:"ended"`
 }
 
 type stamp struct {
@@ -573,6 +580,7 @@ type bucket struct {
 	Records     map[int64]record         `json:"records"`
 	Generations map[int64]generationKeys `json:"generations"`
 	Stamp       stamp                    `json:"stamp"`
+	StampRev    int64                    `json:"stampRev"`
 	Seq         int64                    `json:"seq"`
 	Nonce       int64                    `json:"nonce"`
 	Pubs        int64                    `json:"pubs"`
@@ -599,9 +607,10 @@ type notice struct {
 }
 
 type deadLetter struct {
-	Pub     int64 `json:"pub"`
-	Seq     int64 `json:"seq"`
-	History int64 `json:"history"`
+	Pub     int64   `json:"pub"`
+	Seq     int64   `json:"seq"`
+	History int64   `json:"history"`
+	By      refuser `json:"by"`
 }
 
 type mailbox struct {
@@ -661,11 +670,12 @@ type world struct {
 }
 
 type decision struct {
-	Pub       int64  `json:"pub"`
-	Project   string `json:"project"`
-	Kind      string `json:"kind"`
-	ReadState string `json:"readState"`
-	Nonce     int64  `json:"nonce"`
+	Pub       int64   `json:"pub"`
+	Project   string  `json:"project"`
+	Kind      string  `json:"kind"`
+	ReadState string  `json:"readState"`
+	Nonce     int64   `json:"nonce"`
+	By        refuser `json:"by"`
 }
 
 type answer struct {
@@ -698,9 +708,17 @@ type outcome struct {
 	Generation int64  `json:"generation"`
 	Before     int64  `json:"before"`
 	After      int64  `json:"after"`
+	Position   int64  `json:"position"`
+	Credit     bool   `json:"credit"`
 	Decided    bool   `json:"decided"`
 	Covered    bool   `json:"covered"`
 	Valid      bool   `json:"valid"`
+
+	Attempt string    `json:"attempt"`
+	Proof   string    `json:"proof"`
+	Helper  int64     `json:"helper"`
+	Copy    genObject `json:"copy"`
+	Refused bool      `json:"refused"`
 }
 
 type paused struct {
@@ -731,6 +749,7 @@ type attemptRun struct {
 type helper struct {
 	Stamp stamp `json:"stamp"`
 	Token int64 `json:"token"`
+	Rev   int64 `json:"rev"`
 }
 
 type replicas struct {
@@ -742,10 +761,13 @@ type replicas struct {
 	Helpers    map[int64]helper `json:"helpers"`
 }
 
-var stateVariables = []string{
-	"answered", "backup", "bucket", "clock", "committed", "focus", "given", "inflight", "lastCommit", "lease", "ledger",
-	"mailbox", "outcome", "phase", "raises", "replicas", "routeCommits", "store", "stored", "world",
+var claimVariables = []string{
+	"answered", "backup", "clock", "committed", "given", "inflight", "lastCommit", "phase", "raises", "routeCommits", "store", "stored",
 }
+
+var leaseVariables = slices.Concat(claimVariables, []string{"bucket", "lease", "ledger", "mailbox", "outcome", "replicas", "world"})
+
+var stateVariables = slices.Concat(leaseVariables, []string{"focus"})
 
 func (r roleRecord) servedEpoch() int64 {
 	if r.Kind == "claim" {
@@ -761,10 +783,22 @@ type decodedState struct {
 	picks  modelreplay.Record
 }
 
+func (s decodedState) step() string {
+	if s.action == "" {
+		return s.Outcome.Name
+	}
+	return s.action
+}
+
 func decodeTrace(t *testing.T, trace modelreplay.Trace) []decodedState {
 	t.Helper()
-	if vars := slices.Sorted(slices.Values(trace.Vars)); !slices.Equal(vars, stateVariables) {
-		t.Fatalf("%s: variables %v, want %v", trace.Name, vars, stateVariables)
+	return decodeVariables(t, trace, stateVariables)
+}
+
+func decodeVariables(t *testing.T, trace modelreplay.Trace, want []string) []decodedState {
+	t.Helper()
+	if !sameSet(trace.Vars, want) {
+		t.Fatalf("%s: variables %v, want %v", trace.Name, trace.Vars, want)
 	}
 	states := make([]decodedState, 0, len(trace.States))
 	for _, state := range trace.States {
@@ -1263,7 +1297,7 @@ func continuationOverrunsItsPages(s modelState) string {
 
 func answerWithoutStoredCopy(s modelState) string {
 	o := s.Outcome
-	if (o.Name != "publish" && o.Name != "retrySend") || o.Result != "stored" {
+	if !slices.Contains([]string{"publish", "writeIndex", "retrySend"}, o.Name) || o.Result != "stored" {
 		return ""
 	}
 	e, ok := s.Mailbox.Entries[o.Seq]

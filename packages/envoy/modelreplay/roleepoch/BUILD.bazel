@@ -17,6 +17,7 @@ go_test(
         "lease_world_test.go",
         "role_epoch_model_test.go",
         "role_epoch_replay_test.go",
+        "role_epoch_schedules_test.go",
     ],
     args = [
         "-test.parallel",
@@ -27,7 +28,7 @@ go_test(
         "//tests/models:manifest.json",  # keep
         "//tests/models:role_epoch_model",  # keep
     ],
-    shards = 19,  # keep
+    shards = 21,  # keep
     tags = [
         "cpu:5",
         "resources:memory:6000",

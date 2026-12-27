@@ -8,5 +8,5 @@
 -    { kind: "data", project: p, pub: pub, age: 0, ttl: "never", present: true, indexed: false, gapSeq: 0, history: history }
 +    { kind: "data", project: p, pub: pub, age: 0, ttl: "deadline", present: true, indexed: false, gapSeq: 0, history: history }
  
-   // A send of project p stores its copy and its admission record and answers the sender.
-   action publish(p: str): bool = {
+   // A send of project p stores its copy, writes its index key, completes its admission record and
+   // answers the sender.
