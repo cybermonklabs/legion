@@ -312,6 +312,9 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 			if parked, ok := r.parked(r.streamEpoch(), 7); ok {
 				t.Errorf("while its first successful apply waits before its commit, message 7 is parked as %+v, want no parked row", parked)
 			}
+			if t.Failed() {
+				t.FailNow()
+			}
 			var deliveries []uint64
 			testwait.Until(t, "the durable's hand-backs of message 7", func() ([]uint64, bool) {
 				for {
