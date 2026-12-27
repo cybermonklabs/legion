@@ -24,6 +24,13 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+func openRootStore(ctx context.Context, boot bootConfig, opts ...store.OpenOption) (*store.Store, error) {
+	if boot.ApplicationName != nil {
+		opts = append(opts, store.WithApplicationName(*boot.ApplicationName))
+	}
+	return store.Open(ctx, boot.DatabaseURL, opts...)
+}
+
 func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
 	var opts []store.OpenOption
 	if boot.PoolBudget > 0 {
@@ -32,10 +39,7 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 	if boot.PoolIdle > 0 {
 		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
 	}
-	if boot.ApplicationName != nil {
-		opts = append(opts, store.WithApplicationName(*boot.ApplicationName))
-	}
-	database, err := store.Open(ctx, boot.DatabaseURL, opts...)
+	database, err := openRootStore(ctx, boot, opts...)
 	if err != nil {
 		return nil, err
 	}

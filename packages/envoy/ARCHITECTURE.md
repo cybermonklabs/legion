@@ -47,9 +47,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
-- The test-gated Dispatch serving path and plain seed executable accept a separate explicit root PostgreSQL application name.
+- The test-gated Dispatch serving and migration paths and plain seed executable accept a separate explicit root PostgreSQL application name.
   The store applies that typed option once after DSN, environment and service expansion, without rewriting the connection string or opaque startup options.
-  An omitted option preserves the supplied configuration; later named pools, direct connections and transaction-local names retain their own identities.
+  An omitted option preserves the supplied configuration.
+  When the option is set, later named pools, direct connections and transaction-local names keep their own names.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.

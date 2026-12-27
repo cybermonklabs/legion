@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"math"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -140,12 +139,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, options open
 		config.HealthCheckPeriod = max(idle/5, time.Second)
 	}
 	if options.hasApplicationName {
-		for name := range config.ConnConfig.RuntimeParams {
-			if strings.EqualFold(name, "application_name") {
-				delete(config.ConnConfig.RuntimeParams, name)
-			}
-		}
-		config.ConnConfig.RuntimeParams["application_name"] = options.applicationName
+		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "application_name", options.applicationName)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)

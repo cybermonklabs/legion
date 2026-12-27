@@ -13,12 +13,6 @@ Each feature declares its settings in `cmd/dispatch/settings_<feature>.go`; [`se
 `envoy-dispatch settings` prints that table.
 The site generates the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) from this output.
 
-Test processes can select a root PostgreSQL application name with `DISPATCH_TEST_APPLICATION_NAME`, only with `DISPATCH_TEST_HOOKS=1`.
-The child's store applies the value after DSN, service and environment expansion without rewriting `DATABASE_URL` or opaque `options`.
-An unset setting preserves the supplied configuration; a present empty value clears the root name and still requires the test gate.
-Later named pools, direct connections and transactions retain their own names.
-Never set this override in a deployment.
-
 See [Credentials and scopes](../../../../docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md) for how Dispatch authenticates and authorizes callers.
 For Google Cloud deployments, see [`envoy-infra:gcp:Dispatch`](../../infra/README.md#gcpdispatch).
 

@@ -41,8 +41,8 @@
 // 30 s default (migration 20261224031500_role_statement_timeout), which bounds a server's
 // statements, while the seed is a one-off bulk load of a database it alone writes, whose
 // statements grow with --scale. The parameter is appended to the string as given: pgx reads a
-// postgres:// URL by libpq's rules, where a key's last value wins and "#", "+" and spaces are
-// literal, so a URL decoded and encoded again would change the settings around it.
+// postgres:// URL by libpq's rules, where a key's last value wins and "#" and "+" are literal,
+// so decoding and encoding a URL again would change the settings around it.
 //
 // Usage:
 //
@@ -261,10 +261,11 @@ func withNoStatementTimeout(databaseURL string) string {
 	if i := strings.IndexAny(rest, "@/"); i >= 0 && rest[i] == '@' {
 		rest = rest[i+1:]
 	}
+	query := strings.IndexByte(rest, '?')
 	switch {
-	case !strings.Contains(rest, "?"):
+	case query < 0:
 		return databaseURL + "?statement_timeout=0"
-	case strings.HasSuffix(rest, "?"), strings.HasSuffix(rest, "&"):
+	case query == len(rest)-1, strings.HasSuffix(rest, "&"):
 		return databaseURL + "statement_timeout=0"
 	default:
 		return databaseURL + "&statement_timeout=0"

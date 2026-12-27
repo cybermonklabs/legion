@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -515,21 +518,75 @@ func TestSeedChildSelectsApplicationNameAfterConnectionExpansion(t *testing.T) {
 		name        string
 		query       string
 		application string
+		form        string
 	}{
-		{"literal hash and later alias", "dispatch.identity_probe=before#after&Application_Name=late-name&connect_timeout=9", "seed-child-identity"},
-		{"case escaped and raw-space aliases", "Application_Name=first&%61pplication_name=second& application_NAME =third", "seed-child-identity"},
-		{"opaque options assign application name", "options=-c%20application_name%3Doptions-name%20-c%20lock_timeout%3D0", "seed-child-identity"},
-		{"explicit empty identity", "application_name=dsn-name", ""},
+		{"no query", "", "seed-child-identity", "no query"},
+		{"empty query", "", "seed-child-identity", "empty query"},
+		{"trailing ampersand", "application_name=dsn-name&", "seed-child-identity", ""},
+		{"query value ending question mark", "application_name=worker?", "seed-child-identity", ""},
+		{"keyword values", "application_name='worker?' statement_timeout=1", "seed-child-identity", "keyword"},
+		{"literal hash and later alias", "dispatch.identity_probe=before#after+&Application_Name=late-name&connect_timeout=9", "seed-child-identity", ""},
+		{"case escaped and raw-space aliases", "Application_Name=first&%61pplication_name=second& application_NAME =third", "seed-child-identity", ""},
+		{"opaque options assign application name", "options=-c%20application_name%3Doptions-name%20-c%20lock_timeout%3D0", "seed-child-identity", ""},
+		{"repeated timeout keys", "statement_timeout=1&statement_timeout=2&application_name=dsn-name", "seed-child-identity", ""},
+		{"explicit empty identity", "application_name=dsn-name", "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			database := storetest.Open(t)
 			dsn := database.Pool.Config().ConnString()
-			if row.query != "" {
+			var environment []string
+			if row.form != "" {
+				server, err := url.Parse(dsn)
+				if err != nil {
+					t.Fatal("parse the fixture's PostgreSQL URL")
+				}
+				settings := server.Query()
+				if host := server.Hostname(); host != "" {
+					settings.Set("host", host)
+				}
+				if port := server.Port(); port != "" {
+					settings.Set("port", port)
+				}
+				settings.Set("dbname", strings.TrimPrefix(server.Path, "/"))
+				if server.User != nil {
+					settings.Set("user", server.User.Username())
+					if password, present := server.User.Password(); present {
+						settings.Set("password", password)
+					}
+				}
+				var service strings.Builder
+				service.WriteString("[seed-child]\n")
+				for _, name := range slices.Sorted(maps.Keys(settings)) {
+					values := settings[name]
+					fmt.Fprintf(&service, "%s=%s\n", name, values[len(values)-1])
+				}
+				serviceFile := filepath.Join(t.TempDir(), "pg_service.conf")
+				if err := os.WriteFile(serviceFile, []byte(service.String()), 0o600); err != nil {
+					t.Fatal("write the fixture's PostgreSQL service")
+				}
+				environment = append(os.Environ(), "PGSERVICEFILE="+serviceFile, "PGSERVICE=seed-child")
+				server.RawQuery = ""
+				server.ForceQuery = row.form == "empty query"
+				dsn = server.String()
+				if row.form == "keyword" {
+					dsn = "service=seed-child " + row.query
+				}
+			}
+			if row.query != "" && row.form != "keyword" {
 				separator := "?"
 				if strings.Contains(dsn, "?") {
 					separator = "&"
 				}
 				dsn += separator + row.query
+			}
+			timeouts := storetest.RecordStatementTimeouts(t, database, "projects", "insert")
+			writes, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writes.Rollback(context.Background())
+			if _, err := writes.Exec(t.Context(), `lock table issues in share mode`); err != nil {
+				t.Fatal(err)
 			}
 			holder, err := database.Pool.Begin(t.Context())
 			if err != nil {
@@ -540,36 +597,42 @@ func TestSeedChildSelectsApplicationNameAfterConnectionExpansion(t *testing.T) {
 				t.Fatal(err)
 			}
 			args := []string{"--database-url", dsn, "--scale", seedScale, "--no-migrate", "--application-name", row.application}
-			process := cmdtest.Start(t, "dispatch-seed", exec.Command(binary, args...))
-			testwait.Until(t, "the named seed child to wait at its first projects read", func() (uint32, bool) {
+			command := exec.Command(binary, args...)
+			command.Env = environment
+			process := cmdtest.Start(t, "dispatch-seed", command)
+			testwait.Until(t, "the named seed child to wait at its first projects read", func() ([]uint32, bool) {
 				select {
 				case <-process.Exited:
 					t.Fatalf("the seed exited before reaching the projects read:\n%s", process.Output)
 				default:
 				}
-				rows, err := database.Pool.Query(t.Context(), `select pid from pg_stat_activity where datname = current_database() and application_name = $1 and query = 'select count(*) from "projects"'`, row.application)
+				pids, err := storetest.SessionsBehind(t.Context(), database, holder, row.application, `select count(*) from "projects"`)
 				if err != nil {
 					t.Fatal(err)
 				}
-				pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, pid := range pids {
-					queued, err := storetest.QueuedBehind(t.Context(), holder, pid)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if queued {
-						return pid, true
-					}
-				}
-				return 0, false
+				return pids, len(pids) > 0
 			})
+			if err := holder.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			seen := testwait.Until(t, "the seed's project write to record its statement_timeout", func() ([]time.Duration, bool) {
+				select {
+				case <-process.Exited:
+					t.Fatalf("the seed exited before its project write committed:\n%s", process.Output)
+				default:
+				}
+				seen := timeouts(database.Pool)
+				return seen, len(seen) > 0
+			})
+			for _, timeout := range seen {
+				if timeout != 0 {
+					t.Errorf("the seed's project write ran with statement_timeout %s, want 0", timeout)
+				}
+			}
 			if err := process.Cmd.Process.Kill(); err != nil {
 				t.Fatal(err)
 			}
-			process.WaitExit(t, "the identity proof killed its held seed")
+			process.WaitExit(t, "the identity and timeout proof killed its held seed")
 		})
 	}
 }

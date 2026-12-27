@@ -311,14 +311,13 @@ func holdLeases(t *testing.T, database *store.Store, names ...string) (release f
 	t.Helper()
 	done := make(chan struct{})
 	held := make([]chan struct{}, 0, len(names))
-	var once sync.Once
-	release = func() {
-		once.Do(func() { close(done) })
+	release = sync.OnceFunc(func() { close(done) })
+	t.Cleanup(func() {
+		release()
 		for _, finished := range held {
-			<-finished
+			testwait.ReceiveInCleanup(t, "the test's lease pass to end", finished)
 		}
-	}
-	t.Cleanup(release)
+	})
 	for _, name := range names {
 		leases := storetest.Leases(t, database.Pool)
 		var finished chan struct{}
