@@ -23,7 +23,6 @@ const windowGapAgeMargin = time.Hour
 const windowColdReadAge = time.Hour
 
 func (r *WindowReconcile) coldReadPeriods() int {
-	// An interval longer than the cold-read age still waits one pass, never none.
 	return max(1, int(windowColdReadAge/r.tickInterval()))
 }
 
