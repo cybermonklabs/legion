@@ -127,8 +127,14 @@ func TestTheSessionListEndsAnEdgeCallersConfirmingReadsAfterTwoSecondsInAll(t *t
 	held, release := newRelease(t)
 	relay.HoldNext(held)
 	limit := fake.Now().Add(2 * time.Second)
+	caller := ciphertoken.Caller{Session: "a_live", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"OUT"}}
+	request := httptest.NewRequestWithContext(withEdgeHold(withBrokerCaller(t.Context(), caller), logging.New("test")), http.MethodGet, "/v1/sessions", nil)
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- filteredQueryAtEdge(t, routes, "/v1/sessions", "a_live", "OUT") }()
+	go func() {
+		response := httptest.NewRecorder()
+		routes.ServeHTTP(response, request)
+		answered <- response
+	}()
 	testnats.AwaitSent(t, relay, 1, asked, answered)
 	fake.AwaitArmedAt(t, "the limit of the reads that confirm both sessions", limit)
 	fake.Advance(time.Second)
