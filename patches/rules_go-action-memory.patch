@@ -158,19 +158,19 @@ diff -r a/go/private/actions/link.bzl b/go/private/actions/link.bzl
          return None
      return "{}={}".format(d.importmap, d._imports.path)
  
-+def _link_resources(_os, inputs_size):
-+    """The memory a link reserves from Bazel's local resources, by its number of inputs.
++# The memory a link reserves from Bazel's local resources, by the packages it links. Bazel reserves
++# 250 MB for an action that names none. The count is of packages, not of the action's inputs: those
++# hold every file of the C toolchain, more than the packages of most binaries here.
++# Peak resident memory of a link and its children under CI's configuration: at most 0.7 GB for up
++# to 476 packages, and 1.4 to 3.5 GB for 942 to 1,652. Pulumi's GCP program takes 5.1 GB for 1,274
++# and still reserves 3.5: all but 1.2 GB of it is pages of mapped files.
++_LARGE_LINK_PACKAGES = 600
 +
-+    Bazel reserves 250 MB for an action that names none. The linker's peak resident memory
-+    measured 0.2 GB for 182 inputs, 0.6 GB for 2,327, 1.8 to 3.9 GB from 2,543 to 5,940, and up
-+    to 4.7 GB in CI, so links of the largest binaries could run four at once and run a 16 GB
-+    runner out of memory.
-+    """
-+    if inputs_size >= 2500:
-+        return {"cpu": 1, "memory": 5000}
-+    if inputs_size >= 1000:
-+        return {"cpu": 1, "memory": 1000}
-+    return {"cpu": 1, "memory": 250}
++def _small_link_resources(_os, _inputs_size):
++    return {"cpu": 1, "memory": 900}
++
++def _large_link_resources(_os, _inputs_size):
++    return {"cpu": 1, "memory": 3500}
 +
  def emit_link(
          go,
@@ -179,7 +179,7 @@ diff -r a/go/private/actions/link.bzl b/go/private/actions/link.bzl
          env = go.env,
          toolchain = GO_TOOLCHAIN_LABEL,
          exec_group = exec_group,
-+        resource_set = _link_resources,
++        resource_set = _large_link_resources if len(arcs.to_list()) >= _LARGE_LINK_PACKAGES else _small_link_resources,
      )
  
  def _extract_extldflags(gc_linkopts, extldflags):
