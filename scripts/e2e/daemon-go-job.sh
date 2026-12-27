@@ -120,52 +120,33 @@ if [ -z "$patch" ] && [ "$ref" = "$(git -C "$root" rev-parse HEAD)" ] &&
   copy_checkout=false
 fi
 work_root=$(realpath -m -- "${TMPDIR:-$(dirname -- "$out")}")
-client_record='' boot_id='' pid_ns='' stat_fields=()
-daemon_go_process() {
-  local stat
-  { read -r stat <"/proc/$1/stat"; } 2>/dev/null || return 1
-  read -r -a stat_fields <<<"${stat##*) }" || return 1
-  [ "${#stat_fields[@]}" -gt 19 ]
+daemon_go_remove() {
+  chmod -R u+w -- "$1" 2>/dev/null || true
+  find -P "$1" -mindepth 1 -maxdepth 1 ! -name client.lock -exec rm -rf -- {} + && rm -rf -- "$1"
 }
-if { read -r boot_id </proc/sys/kernel/random/boot_id && read -r client_pid _ </proc/self/stat; } 2>/dev/null &&
-  pid_ns=$(readlink /proc/self/ns/pid) && daemon_go_process "$client_pid"; then
-  client_record="$client_pid ${stat_fields[19]} $boot_id $pid_ns"
-fi
-daemon_go_unchanged() {
-  local changed
-  changed=$(find -P "$1" -mmin "-$2" -print -quit 2>/dev/null) && [ -z "$changed" ]
-}
-daemon_go_left_by_dead_client() {
-  local dir=$1 old_pid old_start old_boot old_ns
-  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] || return 1
-  if { read -r old_pid old_start old_boot old_ns <"$dir/client"; } 2>/dev/null &&
-    [[ $old_pid =~ ^[0-9]+$ && $old_start =~ ^[0-9]+$ && $old_boot =~ ^[0-9a-f-]{36}$ && -n $old_ns ]]; then
-    if [ -n "$boot_id" ] && [ "$old_boot" != "$boot_id" ]; then return 0; fi
-    if [ "$old_boot $old_ns" = "$boot_id $pid_ns" ]; then
-      [ -e "/proc/$old_pid" ] || return 0
-      daemon_go_process "$old_pid" || return 1
-      [[ ${stat_fields[0]} = [XZ] || ${stat_fields[19]} != "$old_start" ]]
-      return
+daemon_go_sweep() {
+  local dir=$1 dir_lock changed why
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] && [ -f "$dir/client.lock" ] && [ ! -L "$dir/client.lock" ] || return 0
+  { exec {dir_lock}<"$dir/client.lock"; } 2>/dev/null || return 0
+  if flock -n "$dir_lock" 2>/dev/null; then
+    if ! changed=$(find -P "$dir" -mmin -60 -print -quit 2>/dev/null); then
+      [ ! -d "$dir" ] || echo "daemon-go-job: warning: kept $dir, which a client that no longer runs left: cannot read all of it" >&2
+    elif [ -n "$changed" ]; then
+      :
+    elif why=$(daemon_go_remove "$dir" 2>&1); then
+      echo "daemon-go-job: removed $dir, which a client that no longer runs left" >&2
+    else
+      echo "daemon-go-job: warning: cannot remove $dir, which a client that no longer runs left: ${why%%$'\n'*}" >&2
     fi
-  elif [ ! -f "$dir/tree.index" ]; then
-    return 1
   fi
-  daemon_go_unchanged "$dir" 720
+  exec {dir_lock}<&-
 }
-for left in "$work_root"/daemon-go-job.*; do
-  daemon_go_left_by_dead_client "$left" || continue
-  daemon_go_unchanged "$left" 60 || continue
-  chmod -R u+w -- "$left" 2>/dev/null || true
-  if why=$(rm -rf -- "$left" 2>&1); then
-    echo "daemon-go-job: removed $left, which a client that no longer runs left" >&2
-  else
-    echo "daemon-go-job: warning: cannot remove $left, which a client that no longer runs left: ${why%%$'\n'*}" >&2
-  fi
-done
+for left in "$work_root"/daemon-go-job.*; do daemon_go_sweep "$left"; done
 { mkdir -p "$work_root" && work=$(mktemp -d "$work_root/daemon-go-job.XXXXXXXX"); } ||
   refuse "cannot make a work directory in $work_root; set TMPDIR to a directory the client can write"
-trap 'rm -rf -- "$work"' EXIT
-[ -z "$client_record" ] || printf '%s\n' "$client_record" >"$work/client" || refuse "cannot write in the work directory $work"
+trap 'daemon_go_remove "$work"' EXIT
+{ { exec {work_lock}>"$work/client.lock.new"; } 2>/dev/null && flock -n "$work_lock" && mv -- "$work/client.lock.new" "$work/client.lock"; } ||
+  echo "daemon-go-job: warning: cannot lock $work, so no later client removes it if this one is killed" >&2
 GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
 if [ -n "$patch" ]; then
   [ -f "$patch" ] || refuse 'patch is not a file'
@@ -339,8 +320,7 @@ cleanup() {
       cancel_job
     fi
   fi
-  chmod -R u+w "$work" 2>/dev/null || true
-  rm -rf "$work"
+  daemon_go_remove "$work"
   exit "$status"
 }
 trap cleanup EXIT

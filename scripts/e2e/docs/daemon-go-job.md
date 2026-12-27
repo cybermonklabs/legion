@@ -249,14 +249,14 @@ When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
 `--out` must name a new or empty directory.
 The client resolves it as the filesystem does: its parent with each symbolic link followed, so `link/..` is the parent of the link's target, then its last name.
 The client keeps its temporary checkout, Bazel output base, packs and the downloaded artifact archive in a directory of its own under `TMPDIR`, or beside `--out` where `TMPDIR` is unset, and removes it at exit; it refuses a run where it cannot make that directory.
-A client that is killed cannot remove its directory, so each client first removes the directories that such clients of the same user left in the same place, and prints the path of each.
-For that, each client writes its process id, start time, boot id and PID namespace to the file `client` in its directory.
-The next client removes a directory whose recorded process no longer runs, or ran under another boot id, as after a restart of the machine or a move to a new pod.
-It cannot look up a process of another PID namespace, so it removes a directory that records one, or a client's directory without a record, only when nothing in it has changed for 12 hours.
-It keeps a symbolic link, another user's directory, and a directory that holds neither a record nor the client's Git index (`tree.index`), such as another run's `--out`.
-It keeps every directory in which anything has changed in the last 60 minutes, or whose files it cannot list, whatever the record says.
-When it cannot remove a directory, it prints a warning and runs on.
-Clients on two machines must not share the place where they make these directories: each takes the other's running client for one of an earlier boot, and only those 60 minutes then protect its directory.
+A client that is killed cannot remove its directory, so each client first removes the directories that such clients left in the same place, and prints the path of each.
+The lock is the proof that a client is dead: each client holds an exclusive `flock` on `client.lock` in its directory for as long as it or a process it started runs, and the kernel frees the lock when they end, however they end.
+A client removes a directory only while it holds that lock itself, so it never removes the directory of a running client, in whichever PID namespace that client runs.
+It also keeps every directory in which anything has changed in the last 60 minutes.
+It keeps a symbolic link, another user's directory, and a directory without a `client.lock`, whatever its age: a client that cannot take its lock leaves none and prints a warning, and a client of a version without the lock left none, so remove such a directory by hand.
+When it cannot read all of a directory, or cannot remove it, it prints a warning and runs on.
+Clients on two machines must not share this place unless its filesystem carries `flock` between them: there a running client's lock looks free, and only the 60 minutes protect its directory.
+Two gVisor sandboxes that mount one volume are two such machines, because each keeps its locks to itself.
 The output directory holds the Job manifest, `config.json` (the configuration the Job reads), `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`, which holds `step-<n>/evidence.tgz` for each script step.
 The same run data, except the manifest, is copied to the run's bucket.
 The Job copies a step's `step-<n>.log` and `step-<n>.stderr.log` to the bucket once the step, and for an Envoy step the `database-skips.sh` checker below, have written them, before it reads the step's results.

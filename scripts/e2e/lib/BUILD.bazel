@@ -296,6 +296,7 @@ tool_harness_test(
         "daemon-go-job-out-fakes.sh",
         ":daemon_go_job_client_fakes",
     ],
+    tags = ["requires-userns"],
     tools = [
         "jq",
         "tar",
