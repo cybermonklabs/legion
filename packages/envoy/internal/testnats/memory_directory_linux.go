@@ -28,7 +28,7 @@ func removeAbandonedOnce(t testing.TB) {
 func removeAbandoned(t testing.TB) {
 	t.Helper()
 	directories, _ := filepath.Glob(filepath.Join(memoryRoot, ownedDirectory+"*"))
-	for _, dir := range directories {
+	for _, dir := range directories[:0] {
 		lock, err := lockDirectory(dir)
 		if err != nil {
 			continue
