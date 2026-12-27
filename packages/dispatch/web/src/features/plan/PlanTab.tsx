@@ -113,7 +113,6 @@ function RunDisclosure({
   useEffect(() => {
     if (!addressed) return;
     setOpen(true);
-    // A link to the whole run can land on its disclosure before the run data loads.
     if (addressedTask === undefined) disclosure.current?.scrollIntoView?.({ block: "start" });
   }, [addressed, addressedTask]);
   useLayoutEffect(() => {
@@ -125,7 +124,6 @@ function RunDisclosure({
         : [...container.querySelectorAll<HTMLElement>("[data-step-task]")].find(
             (section) => section.dataset.stepTask === addressedTask
           );
-    // A link to a task names a section that does not exist until the run data renders.
     landing?.scrollIntoView?.({ block: "start" });
   }, [addressedTask, loading, open]);
   return (
