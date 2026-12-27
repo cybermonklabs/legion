@@ -129,7 +129,7 @@ func TestADatabaseOnBM25ThatLosesIndexesAnswersAsBefore(t *testing.T) {
 				slicesWithoutKind(items, "comment"))
 			for _, hit := range answer.hits() {
 				if hit.Kind == "comment" {
-					t.Errorf("a search with the comments' index missing answers the comment %s; want none, as before this release", hit.ID)
+					t.Errorf("a search with the comments' index missing answers the comment %s; want none", hit.ID)
 				}
 			}
 			requireReadPath(t, session, answer, "wide", "narrow")

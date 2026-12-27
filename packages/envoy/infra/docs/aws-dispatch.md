@@ -252,7 +252,7 @@ Remove the cause, run `pulumi refresh`, and apply again.
 See AWS's guide to a [major version upgrade](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/USER_UpgradeDBInstance.PostgreSQL.MajorVersion.html) for its other conditions.
 
 If the server refuses the update of `vector`, for example because another role owns the extension, the bootstrap writes the server's error to the log group `/ecs/<namePrefix><N>-bootstrap` and the update continues.
-Dispatch then runs on the `vector` that is there.
+Dispatch then runs on the `vector` that is there, from version 0.7.0 on.
 
 ### Loading `pg_textsearch`
 

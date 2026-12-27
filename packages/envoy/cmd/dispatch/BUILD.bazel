@@ -465,7 +465,10 @@ _DISPATCH_TEST_PARTS = [
             "DISPATCH_TEST_POSTGRES17",
             "//bazel/postgres:bin_postgres17",
             "//bazel/postgres:postgres17",
-            [],
+            [
+                "cpu:4",
+                "resources:memory:3000",
+            ],
             [
                 "TestABootAfterTheRollbackRanksWithTheBuiltinSearch",
                 "TestABootLeavesAnOlderVectorThatAnotherRoleOwns",

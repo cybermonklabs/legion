@@ -262,15 +262,7 @@ func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T)
 	}
 	leavePending := func(when string) {
 		t.Helper()
-		if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `drop table public.search_builtin_ranking`); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, `delete from public.schema_migrations where version = $1`, pending)
-			return err
-		}); err != nil {
-			t.Fatalf("leave migration %d pending %s: %v", pending, when, err)
-		}
+		rollBackBuiltinRanking(t, conn)
 		requirePending(when)
 	}
 
