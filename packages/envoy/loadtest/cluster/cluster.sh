@@ -1414,6 +1414,9 @@
 #       --recover reads that attempt's existing Job and claim metadata without running the check again.
 #       --reconstruct-from PRIVATE_DIR --reconstruct-out RECORD_DIR filters collected output locally
 #       and rewrites recall.json and recall.log; it calls no kubectl.
+#       --check-limit L --check-stop S, given together: L after the check's start the writer sends
+#       the check's process group SIGINT, waits at most S for the group to end, then sends TERM;
+#       it appends LIMIT|... to outcome/signal and recall.json's outcome is incomplete_at_limit.
 #       Private collection is a separate bounded tokenless read-only pod; local staging permits no
 #       upload or claim deletion before approved durable retention is verified.
 #   cluster.sh run-job --name RUN --namespace dispatch-scratch --image REF@sha256:DIGEST

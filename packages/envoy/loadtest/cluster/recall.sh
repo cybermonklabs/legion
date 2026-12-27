@@ -9,7 +9,7 @@ control=${RECALL_CONTROL:-/etc/recall}
 check=${RECALL_CHECK:-/work/check}
 stage=${RECALL_STAGE:?} source=${RECALL_SOURCE:?}
 stamp() { date -u +%Y-%m-%dT%H:%M:%SZ; }
-show() { LC_ALL=C awk 'length($0) <= 4096 && /^([MNHFBRCDKALQZUSTVE]\||WAIT\||REFUSED\|input\||STOPPED\|not_ready\||ERROR\|)[A-Za-z0-9_|:. ,()=-]*$/' "$@"; }
+show() { LC_ALL=C awk 'length($0) <= 4096 && /^([MNHFBRCDKALQZUSTVE]\||WAIT\||LIMIT\||REFUSED\|input\||STOPPED\|not_ready\||ERROR\|)[A-Za-z0-9_|:. ,()=-]*$/' "$@"; }
 inventory() {
   local file
   for file in source/meaning-recall-check.md source/meaning-recall-check.sh source/api__meaning_recall_check_test.go source/meaning_recall_contract_test.go.txt executable/meaning-recall.test executable/recall-head.txt executable/recall-main.txt executable/recall-version.txt executable/recall-binary.sha256 outcome/stdout outcome/stderr outcome/exit outcome/started outcome/ended outcome/ready.log outcome/signal outcome/free_bytes output/evidence.jsonl; do
@@ -63,6 +63,12 @@ cancelled_exit() {
     exit "$cancelled_code"
   fi
 }
+reach_limit() {
+  kill -0 "$pid" 2>/dev/null || return 0
+  reached=$SECONDS
+  printf 'INT\n' >"$private/outcome/signal"
+  kill -INT -- "-$pid" 2>/dev/null || true
+}
 mkdir -p "$private/source" "$private/executable" "$private/outcome" || exit 125
 chmod 700 "$private" "$private/source" "$private/executable" "$private/outcome" || exit 125
 trap 'cancel TERM 143' TERM
@@ -96,6 +102,9 @@ if [ -s "$control/recall.ready" ]; then
   if [ "$ready" != 0 ]; then finish "$ready"; exit "$ready"; fi
 fi
 unset DSN_HOST DSN_PORT DSN_USER DSN_PASSWORD
+limit="" stop=""
+[ ! -f "$control/recall.limit" ] || read -r limit stop <"$control/recall.limit"
+started=$SECONDS
 (
   while IFS= read -r kv; do export "$kv"; done <"$control/recall.env"
   export CB_RECALL_COPY_DSN=$dsn
@@ -103,14 +112,33 @@ unset DSN_HOST DSN_PORT DSN_USER DSN_PASSWORD
   exec bash "$source/meaning-recall-check.sh" run "$stage"
 ) >"$private/outcome/stdout" 2>"$private/outcome/stderr" &
 pid=$!
-while :; do
-  wait "$pid"
-  code=$?
-  kill -0 "$pid" 2>/dev/null || break
-done
+if [ -n "$limit" ]; then
+  trap reach_limit ALRM
+  (sleep "$limit" && kill -ALRM "$$") >/dev/null 2>&1 &
+  timer=$!
+fi
+while [ -z "${reached:-}" ] && kill -0 "$pid" 2>/dev/null; do wait "$pid"; done
+if [ -n "${reached:-}" ]; then
+  while kill -0 -- "-$pid" 2>/dev/null && ((SECONDS - reached < stop)); do sleep 0.1; done
+  stopped=1 stop_elapsed=$((SECONDS - reached))
+  if kill -0 -- "-$pid" 2>/dev/null; then
+    stopped=0
+    printf 'TERM\n' >>"$private/outcome/signal"
+    kill -TERM -- "-$pid" 2>/dev/null || true
+    while kill -0 "$pid" 2>/dev/null; do wait "$pid"; done
+  fi
+fi
+[ -z "${timer:-}" ] || kill -- "-$timer" 2>/dev/null
+wait "$pid"
+code=$?
+if [ -n "${reached:-}" ]; then
+  printf 'LIMIT|seconds|%s|elapsed|%s|stop_seconds|%s|stop_elapsed|%s|stopped|%s|units|%s\n' "$limit" "$((SECONDS - started))" "$stop" "$stop_elapsed" "$stopped" \
+    "$(grep -c '^U|' "$private/outcome/stdout")" >>"$private/outcome/signal"
+fi
 finish "$code"
 show "$private/outcome/stdout"
 show "$private/outcome/stderr" >&2
+[ -z "${reached:-}" ] || show "$private/outcome/signal"
 exit "$code"
 SH
 
@@ -148,7 +176,7 @@ recall_prepared_job_end() {
 }
 
 recall_prepared_protocol() {
-  LC_ALL=C awk 'length($0) <= 4096 && /^([MNHFBRCDKALQZUSTVE]\||WAIT\||REFUSED\|input\||STOPPED\|not_ready\||ERROR\|)[A-Za-z0-9_|:. ,()=-]*$/' "$@"
+  LC_ALL=C awk 'length($0) <= 4096 && /^([MNHFBRCDKALQZUSTVE]\||WAIT\||LIMIT\||REFUSED\|input\||STOPPED\|not_ready\||ERROR\|)[A-Za-z0-9_|:. ,()=-]*$/' "$@"
 }
 
 recall_prepared_claim() {
@@ -213,7 +241,7 @@ recall_prepared_reconstruct() {
   (
     umask 077
     : >"$dir/recall.log.tmp"
-    for artifact in ready.log stdout stderr; do
+    for artifact in ready.log stdout stderr signal; do
       if [ -e "$reconstruct_from/outcome/$artifact" ]; then
         [ -f "$reconstruct_from/outcome/$artifact" ] && [ ! -L "$reconstruct_from/outcome/$artifact" ] || exit 1
         recall_prepared_protocol "$reconstruct_from/outcome/$artifact" >>"$dir/recall.log.tmp" || exit 1
@@ -252,7 +280,7 @@ cmd_recall_prepared() {
   if [[ " $* " == *" --observe "* ]]; then cmd_recall_observe "$@"; return; fi
   local -a argv=("$@") rest=() inputs=() envs=()
   local -A sources=()
-  local i kv name stage command instance file run image deadline ready_s=0 ready_text="" dir cm source_cm job claim bytes class goarch
+  local i kv name stage command instance file run image deadline ready_s=0 ready_text="" limit_text="" dir cm source_cm job claim bytes class goarch
   local address secret version file_version binary_sha manifest data total=0 code=null logs=ok
   local env_text="" recover="" contract="" source_dir="" loadgen=${LOADTEST_CLUSTER_LOADGEN:-} head main seen=" " seconds retained="" pods end expected_receipt
   local reconstruct_from="" reconstruct_out="" collection_pending=yes
@@ -266,7 +294,7 @@ cmd_recall_prepared() {
       *) rest+=("${argv[i]}") ;;
     esac
   done
-  parse "namespace instance instance-file command-file check-stage check-commit check-dsn-env name image deadline ready-max check-claim check-claim-bytes check-storage-class check-version check-file-version check-binary-sha check-evidence-bytes check-goarch reconstruct-from reconstruct-out" "dry-run recover contract" "${rest[@]}"
+  parse "namespace instance instance-file command-file check-stage check-commit check-dsn-env name image deadline ready-max check-limit check-stop check-claim check-claim-bytes check-storage-class check-version check-file-version check-binary-sha check-evidence-bytes check-goarch reconstruct-from reconstruct-out" "dry-run recover contract" "${rest[@]}"
   positional 0 "no positional arguments"
   stage=${OPT[check-stage]:-} command=${OPT[command-file]:-} instance=${OPT[instance]:-} file=${OPT[instance-file]:-}
   run=${OPT[name]:-$RUN_NAME} image=${OPT[image]:-${LOADTEST_IMAGE:-}} deadline=${OPT[deadline]:-} goarch=${OPT[check-goarch]:-}
@@ -353,11 +381,17 @@ cmd_recall_prepared() {
   else
     [ -z "${OPT[ready-max]:-}" ] || die "recall: a --dry-run takes no readiness wait"
   fi
+  if [ -n "${OPT[check-limit]:-}${OPT[check-stop]:-}" ]; then
+    if ! valid duration "${OPT[check-limit]:-}" || ! valid duration "${OPT[check-stop]:-}"; then
+      die "recall: --check-limit and --check-stop go together, each a whole number of s, m or h: the check's limit from its start and the most the writer waits after it for the check to stop"
+    fi
+    limit_text="$(duration_seconds "${OPT[check-limit]}") $(duration_seconds "${OPT[check-stop]}")"$'\n'
+  fi
   if [ -n "$reconstruct_from" ]; then
     recall_prepared_reconstruct
     return 0
   fi
-  total=$((total + ${#env_text} + ${#ready_text} + ${#RECALL_PREPARED_SH}))
+  total=$((total + ${#env_text} + ${#ready_text} + ${#limit_text} + ${#RECALL_PREPARED_SH}))
   ((total <= 1048576)) || die "recall: the prepared ConfigMaps exceed 1 MiB"
   printf '%s\n' "$claim" >"$dir/claim"
   if [ -z "$recover" ]; then
@@ -366,7 +400,8 @@ cmd_recall_prepared() {
       "RECALL_CONTENT_VERSION=$version" "RECALL_FILE_VERSION=$file_version" "RECALL_BINARY_SHA=$binary_sha" "RECALL_HEAD=$head" "RECALL_MAIN=$main") ||
       die "recall: rendering the evidence claim failed"
     kube create -f - <<<"$manifest" >/dev/null || die "recall: the evidence claim exists or could not be created; it is retained and the check was not run"
-    data=$(jq -n --arg e "$env_text" --arg r "$ready_text" --arg p "$RECALL_PREPARED_SH" '{"recall.env": $e, "recall.ready": $r, "recall.prepared": $p}') || die "recall: cannot encode the prepared inputs"
+    data=$(jq -n --arg e "$env_text" --arg r "$ready_text" --arg l "$limit_text" --arg p "$RECALL_PREPARED_SH" '{"recall.env": $e, "recall.ready": $r, "recall.prepared": $p}
+      + (if $l == "" then {} else {"recall.limit": $l} end)') || die "recall: cannot encode the prepared inputs"
     jq -n --arg n "$cm" --arg ns "$NS" --arg run "$run" --argjson d "$data" '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $n, namespace: $ns,
       labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", "dispatch-loadtest/role": "recall", "dispatch-loadtest/run": $run}}, data: $d}' |
       kube create -f - >/dev/null || die "recall: cannot create the prepared ConfigMap; the evidence claim is retained"

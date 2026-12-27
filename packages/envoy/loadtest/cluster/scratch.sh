@@ -333,6 +333,12 @@ recall_outcome() {
           if ($f | length) == 2 and $f[0] == "input" and $f[1] != "" then empty else {unparsed: $l} end
         elif startswith("STOPPED|") then
           if ($f | length) == 2 and $f[0] == "not_ready" and $f[1] != "" then empty else {unparsed: $l} end
+        elif startswith("LIMIT|") then
+          if ($f | length) == 12 and [$f[0, 2, 4, 6, 8, 10]] == ["seconds", "elapsed", "stop_seconds", "stop_elapsed", "stopped", "units"]
+            and ([$f[1, 3, 5, 7, 11]] | all(test("^[0-9]+$"))) and ($f[9] | IN("0", "1")) then
+            {limit: {seconds: ($f[1] | tonumber), elapsed: ($f[3] | tonumber), stop_seconds: ($f[5] | tonumber), stop_elapsed: ($f[7] | tonumber),
+              stopped: ($f[9] == "1"), units: ($f[11] | tonumber)}}
+          else {unparsed: $l} end
         elif error_line then {errors: $l}
         else empty end;
     # A reading whose depths are not those the args passed for its kind (ask_part reads ask_).
@@ -354,14 +360,18 @@ recall_outcome() {
     | [$all[] | line] as $lines | [$lines[] | .verdict // empty] as $v
     | ([$all[] | select(test("^REFUSED\\|input\\|[^|]+$")) | split("|")[2]] | first) as $refused
     | [$all[] | select(test("^STOPPED\\|not_ready\\|[^|]+$")) | split("|")[2]] as $stops
-    | ([$lines[] | .m // empty] | last) as $m | [$lines[] | .readings // empty] as $readings
+    | ([$lines[] | .m // empty] | last) as $m | [$lines[] | .readings // empty] as $readings | ([$lines[] | .limit // empty] | first) as $limit
     | ({head: ($e.CB_RECALL_HEAD_SHA // $e.HEAD_SHA), main: ($e.CB_RECALL_MAIN_SHA // $e.MAIN_SHA), multiple: (($e.CB_RECALL_COPY_MULTIPLE // $e.COPY_MULTIPLE) | if . == null then null else num end)} | with_entries(select(.value != null))) as $want
     | (if ($want | length) == 0 then null
        elif $m == null then "no M line names the head, main and multiple the check ran with"
        else [$want | to_entries[] | select(.value != $m[.key]) | "\(.key) \($m[.key]) where \(.value) was given"]
          | if length == 0 then null else "its M line is not the run the check was given: " + join(", ") end end) as $m_off
     | [$readings[] | select(differs($depths)) | "\(.kind) \(.case) \(.form) at L \(.l), D \(.d)"] as $d_off
-    | (if $unready != null then "not ready after \($ready_max)"
+    | (if $limit != null then "the check reached its limit of \($limit.seconds) s and was sent SIGINT: "
+         + (if $limit.stopped then "it stopped \($limit.stop_elapsed) s later"
+            else "it had not stopped \($limit.stop_elapsed) s later, at its \($limit.stop_seconds) s stop reserve, and was sent TERM" end)
+         + ", \($limit.elapsed) s from its start, with \($limit.units) completed units"
+       elif $unready != null then "not ready after \($ready_max)"
        elif $x == null then "the Job was cut at its deadline"
        elif $x == 4 and ($stops | length) != 1 then "the check exited 4 with \($stops | length) STOPPED|not_ready lines, where its setup stop prints one"
        elif $x == 4 then (if $dry == "" then "the check stopped at setup on a copy the readiness wait found ready: STOPPED|not_ready|\($stops[0])" else null end)
@@ -378,7 +388,7 @@ recall_outcome() {
        elif $e.CB_RECALL_FILES != null and ([$lines[] | .unparsed // empty] | length) != 0 then "prepared recall has malformed identity, verdict or reading lines"
        else null end) as $reason
     | {depths_passed: $depths,
-      outcome: (if $reason != null then "no_result" elif $x == 4 then "setup_stop"
+      outcome: (if $limit != null then "incomplete_at_limit" elif $reason != null then "no_result" elif $x == 4 then "setup_stop"
         else {pass: "pass", miss: "miss", no_proof: "control_never_falls", invalid: "invalid"}[$v[0]] end),
       reason: $reason, verdict: (if ($v | length) == 1 then $v[0] else null end), m: $m, readings: $readings,
       controls: [$lines[] | .controls // empty], wrapper: ([$lines[] | .wrapper // empty] | last),
@@ -387,7 +397,8 @@ recall_outcome() {
       not_ready: (if $unready != null then $unready[2] elif $x == 4 and ($stops | length) == 1 then $stops[0] else null end),
       ready_at: (if $ready == null then null else $ready[2] end),
       ready_waited_s: (if $ready != null then ($ready[3] | tonumber) elif $unready != null then ($unready[3] | tonumber) else null end),
-      post: (if $x == 0 then $all else [$all[] | select(startswith("E|") or error_line)] end)}' <"$1"
+      post: (if $x == 0 then $all else [$all[] | select(startswith("E|") or startswith("LIMIT|") or error_line)] end)}
+    + (if $limit == null then {} else {limit: $limit} end)' <"$1"
 }
 
 scratch_target_opts() {

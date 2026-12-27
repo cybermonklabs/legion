@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -93,6 +95,20 @@ if [ "$SCENARIO" = cancel ] || [ "$SCENARIO" = deadline ]; then
   sleep 2
   exit 99
 fi
+if [ "$SCENARIO" = limit ] || [ "$SCENARIO" = limit-not-stopped ]; then
+  printf '%s\n' "$$" >"$CB_RECALL_OUT/pid"
+  date +%s.%N >"$CB_RECALL_OUT/check-started"
+  printf 'M|head|%s|main|%s|multiple|1|version|%s\n' "$CB_RECALL_HEAD_SHA" "$CB_RECALL_MAIN_SHA" "$VERSION"
+  for unit in 1 2 3; do printf 'U|issue|case_%s|every|1.0|0.5|0.0\n' "$unit"; done
+  if [ "$SCENARIO" = limit ]; then
+    trap 'date +%s.%N >"$CB_RECALL_OUT/interrupted"; (sleep 1; printf "U|issue|case_4|every|1.0|0.5|0.0\nE|wall_seconds|3|exit|5|version|%s\n" "$VERSION"; echo PRIVATE_CANARY_CLEANUP >&2) & exit 5' INT
+  else
+    trap 'date +%s.%N >"$CB_RECALL_OUT/interrupted"' INT
+  fi
+  while [ "$SECONDS" -lt 15 ]; do sleep 0.1; done
+  printf 'V|pass\nE|wall_seconds|15|exit|0|version|%s\n' "$VERSION"
+  exit 0
+fi
 for kind in snapshot queries counted exact form; do printf '{"kind":"%s","value":"PRIVATE_CANARY_ROW_VECTOR"}\n' "$kind" >>"$CB_RECALL_OUT/evidence.jsonl"; done
 printf 'M|head|%s|main|%s|multiple|1|version|%s\n' "$CB_RECALL_HEAD_SHA" "$CB_RECALL_MAIN_SHA" "$VERSION"
 verdict=pass
@@ -100,58 +116,75 @@ case "$SCENARIO" in miss|invalid|no_proof) verdict=$SCENARIO ;; esac
 printf 'V|%s\nE|wall_seconds|1|exit|0|version|%s\n' "$verdict" "$VERSION"
 `
 
-func TestRecallPreparedPodLifecycle(t *testing.T) {
-	get := exec.Command("bash", "-c", `source cluster/recall.sh; printf '%s' "$RECALL_PREPARED_SH"`)
-	script, err := get.Output()
+type testRecallPod struct {
+	cmd     *exec.Cmd
+	output  *bytes.Buffer
+	private string
+	env     string
+	version string
+}
+
+func startTestRecallPod(t *testing.T, scenario, limit string) testRecallPod {
+	t.Helper()
+	script, err := exec.Command("bash", "-c", `source cluster/recall.sh; printf '%s' "$RECALL_PREPARED_SH"`).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
+	root := t.TempDir()
+	source, stage, control, check, private := filepath.Join(root, "source"), filepath.Join(root, "stage"), filepath.Join(root, "control"), filepath.Join(root, "check"), filepath.Join(root, "claim")
+	var inputs []string
+	for _, name := range campaignPreparedFiles {
+		data := []byte(name + "\n")
+		if name == "meaning-recall-check.sh" {
+			data = []byte(testPrivateRecallLauncher)
+		}
+		testRecallWrite(t, filepath.Join(source, name), data, 0o600)
+		if name != "meaning-recall-check.sh" {
+			inputs = append(inputs, filepath.Join(source, name))
+		}
+	}
+	version, files, err := preparedRecallFiles(filepath.Join(source, "meaning-recall-check.sh"), inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, main := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for name, data := range map[string]string{"meaning-recall.test": "synthetic executable\n", "recall-head.txt": head, "recall-main.txt": main, "recall-version.txt": version + "  -", "recall-binary.sha256": "synthetic receipt\n"} {
+		testRecallWrite(t, filepath.Join(stage, name), []byte(data), 0o600)
+	}
+	binary, _ := sha256File(filepath.Join(stage, "meaning-recall.test"))
+	hashes, _ := json.Marshal(files)
+	env := fmt.Sprintf("CB_RECALL_OUT=%s\nCB_RECALL_FILES=%s\nCB_RECALL_HEAD_SHA=%s\nCB_RECALL_MAIN_SHA=%s\nCB_RECALL_BINARY_SHA256=%s\nVERSION=%s\nHASHES=%s\nSCENARIO=%s\n", filepath.Join(private, "output"), source, head, main, binary, version, hashes, scenario)
+	testRecallWrite(t, filepath.Join(control, "recall.env"), []byte(env), 0o600)
+	if limit != "" {
+		testRecallWrite(t, filepath.Join(control, "recall.limit"), []byte(limit+"\n"), 0o600)
+	}
+	if scenario != "pod-loss" && scenario != "prestart-cancel" {
+		testRecallWrite(t, filepath.Join(check, "ready"), nil, 0o600)
+	}
+	cmd := exec.Command("bash", "-c", string(script))
+	cmd.Env = append(os.Environ(), "RECALL_STAGE="+stage, "RECALL_SOURCE="+source, "RECALL_PRIVATE="+private, "RECALL_CONTROL="+control, "RECALL_CHECK="+check, "DSN_HOST=192.0.2.1", "DSN_PORT=5432", "DSN_USER=copy", "DSN_PASSWORD=synthetic")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	output := &bytes.Buffer{}
+	cmd.Stdout, cmd.Stderr = output, output
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if data, err := os.ReadFile(filepath.Join(private, "output", "pid")); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+			}
+		}
+	})
+	return testRecallPod{cmd: cmd, output: output, private: private, env: env, version: version}
+}
+
+func TestRecallPreparedPodLifecycle(t *testing.T) {
 	for _, scenario := range []string{"success", "miss", "invalid", "no_proof", "early-refusal", "readiness-stop", "cancel", "deadline", "pod-loss", "prestart-cancel"} {
 		t.Run(scenario, func(t *testing.T) {
-			root := t.TempDir()
-			source, stage, control, check, private := filepath.Join(root, "source"), filepath.Join(root, "stage"), filepath.Join(root, "control"), filepath.Join(root, "check"), filepath.Join(root, "claim")
-			var inputs []string
-			for _, name := range campaignPreparedFiles {
-				data := []byte(name + "\n")
-				if name == "meaning-recall-check.sh" {
-					data = []byte(testPrivateRecallLauncher)
-				}
-				testRecallWrite(t, filepath.Join(source, name), data, 0o600)
-				if name != "meaning-recall-check.sh" {
-					inputs = append(inputs, filepath.Join(source, name))
-				}
-			}
-			version, files, err := preparedRecallFiles(filepath.Join(source, "meaning-recall-check.sh"), inputs)
-			if err != nil {
-				t.Fatal(err)
-			}
-			head, main := strings.Repeat("a", 40), strings.Repeat("b", 40)
-			for name, data := range map[string]string{"meaning-recall.test": "synthetic executable\n", "recall-head.txt": head, "recall-main.txt": main, "recall-version.txt": version + "  -", "recall-binary.sha256": "synthetic receipt\n"} {
-				testRecallWrite(t, filepath.Join(stage, name), []byte(data), 0o600)
-			}
-			binary, _ := sha256File(filepath.Join(stage, "meaning-recall.test"))
-			hashes, _ := json.Marshal(files)
-			env := fmt.Sprintf("CB_RECALL_OUT=%s\nCB_RECALL_HEAD_SHA=%s\nCB_RECALL_MAIN_SHA=%s\nCB_RECALL_BINARY_SHA256=%s\nVERSION=%s\nHASHES=%s\nSCENARIO=%s\n", filepath.Join(private, "output"), head, main, binary, version, hashes, scenario)
-			testRecallWrite(t, filepath.Join(control, "recall.env"), []byte(env), 0o600)
-			if scenario != "pod-loss" && scenario != "prestart-cancel" {
-				testRecallWrite(t, filepath.Join(check, "ready"), nil, 0o600)
-			}
-			cmd := exec.Command("bash", "-c", string(script))
-			cmd.Env = append(os.Environ(), "RECALL_STAGE="+stage, "RECALL_SOURCE="+source, "RECALL_PRIVATE="+private, "RECALL_CONTROL="+control, "RECALL_CHECK="+check, "DSN_HOST=192.0.2.1", "DSN_PORT=5432", "DSN_USER=copy", "DSN_PASSWORD=synthetic")
-			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-			var output bytes.Buffer
-			cmd.Stdout, cmd.Stderr = &output, &output
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-				if data, err := os.ReadFile(filepath.Join(private, "output", "pid")); err == nil {
-					if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
-						_ = syscall.Kill(-pid, syscall.SIGKILL)
-					}
-				}
-			})
+			pod := startTestRecallPod(t, scenario, "")
+			cmd, output, private := pod.cmd, pod.output, pod.private
 			if scenario == "cancel" || scenario == "deadline" || scenario == "pod-loss" || scenario == "prestart-cancel" {
 				marker := filepath.Join(private, "output", "pid")
 				if scenario == "pod-loss" || scenario == "prestart-cancel" {
@@ -174,10 +207,10 @@ func TestRecallPreparedPodLifecycle(t *testing.T) {
 					_ = cmd.Process.Kill()
 				}
 			}
-			err = cmd.Wait()
+			err := cmd.Wait()
 			completed := scenario == "success" || scenario == "miss" || scenario == "invalid" || scenario == "no_proof"
 			if completed && err != nil {
-				t.Fatalf("%s: %v: %s", scenario, err, &output)
+				t.Fatalf("%s: %v: %s", scenario, err, output)
 			}
 			if !completed && err == nil {
 				t.Fatal("the interrupted or refused check succeeded")
@@ -197,7 +230,7 @@ func TestRecallPreparedPodLifecycle(t *testing.T) {
 			if scenario == "prestart-cancel" {
 				code, err := os.ReadFile(filepath.Join(private, "outcome", "exit"))
 				if err != nil || strings.TrimSpace(string(code)) != "143" {
-					t.Fatalf("cancellation before launch lost its actual exit receipt: exit=%q read=%v output=%s", code, err, &output)
+					t.Fatalf("cancellation before launch lost its actual exit receipt: exit=%q read=%v output=%s", code, err, output)
 				}
 			}
 			if completed {
@@ -232,6 +265,174 @@ func TestRecallPreparedPodLifecycle(t *testing.T) {
 				return nil
 			}); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+type testRecallLimit struct {
+	Seconds     int  `json:"seconds"`
+	Elapsed     int  `json:"elapsed"`
+	StopSeconds int  `json:"stop_seconds"`
+	StopElapsed int  `json:"stop_elapsed"`
+	Stopped     bool `json:"stopped"`
+	Units       int  `json:"units"`
+}
+
+func testRecallOutcome(t *testing.T, log string, code int, env, version string) (outcome, reason string, limit *testRecallLimit) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "recall.log")
+	testRecallWrite(t, path, []byte(log), 0o600)
+	out, err := exec.Command("bash", "-c", `source cluster/scratch.sh; recall_outcome "$1" "$2" "" "$3" yes "" "$4"`, "recall-outcome", path, strconv.Itoa(code), env, version).Output()
+	if err != nil {
+		t.Fatalf("recall_outcome: %v", err)
+	}
+	var rec struct {
+		Outcome string           `json:"outcome"`
+		Reason  string           `json:"reason"`
+		Limit   *testRecallLimit `json:"limit"`
+	}
+	if err := json.Unmarshal(out, &rec); err != nil {
+		t.Fatalf("recall_outcome wrote %s: %v", out, err)
+	}
+	return rec.Outcome, rec.Reason, rec.Limit
+}
+
+func testRecallSeconds(t *testing.T, path string) float64 {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seconds, err := strconv.ParseFloat(strings.TrimSpace(string(data)), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seconds
+}
+
+func TestRecallPreparedCheckLimit(t *testing.T) {
+	for _, tc := range []struct {
+		scenario, limit string
+		exit            int
+		want            testRecallLimit
+	}{
+		{scenario: "limit", limit: "2 5", exit: 5, want: testRecallLimit{Seconds: 2, StopSeconds: 5, Stopped: true, Units: 4}},
+		{scenario: "limit-not-stopped", limit: "2 2", exit: 143, want: testRecallLimit{Seconds: 2, StopSeconds: 2, Units: 3}},
+		{scenario: "success", limit: "30 5"},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			began := time.Now()
+			pod := startTestRecallPod(t, tc.scenario, tc.limit)
+			err := pod.cmd.Wait()
+			took := time.Since(began)
+			code := 0
+			if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+				code = exit.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			public := pod.output.String()
+			if code != tc.exit {
+				t.Fatalf("the writer exited %d, want the check's %d; it printed:\n%s", code, tc.exit, public)
+			}
+			if strings.Contains(public, "PRIVATE_CANARY") {
+				t.Fatal("private output reached the pod log")
+			}
+			read := func(name string) string {
+				t.Helper()
+				data, err := os.ReadFile(filepath.Join(pod.private, name))
+				if err != nil {
+					t.Fatalf("the writer did not retain %s: %v", name, err)
+				}
+				return string(data)
+			}
+			for _, name := range []string{"outcome/started", "outcome/ended", "outcome/free_bytes", "output/evidence.jsonl"} {
+				read(name)
+			}
+			if got := strings.TrimSpace(read("outcome/exit")); got != strconv.Itoa(tc.exit) {
+				t.Errorf("the exit receipt is %q, want the check's %d", got, tc.exit)
+			}
+			if !strings.Contains(read("outcome/stdout"), "PRIVATE_CANARY_STDOUT") || !strings.Contains(read("outcome/stderr"), "PRIVATE_CANARY_STDERR") {
+				t.Error("the raw stdout or stderr was not retained privately")
+			}
+			var limits []string
+			for _, line := range strings.Split(public, "\n") {
+				if strings.HasPrefix(line, "LIMIT|") {
+					limits = append(limits, line)
+				}
+			}
+			outcome, reason, limit := testRecallOutcome(t, public, code, pod.env, pod.version)
+			if tc.scenario == "success" {
+				if len(limits) != 0 || outcome != "pass" || limit != nil {
+					t.Errorf("a check that ended before its limit printed %q and was recorded %s (%s), limit %+v; want no LIMIT line and its pass", limits, outcome, reason, limit)
+				}
+				if !strings.Contains(read("outcome/artifacts"), "absent outcome/signal") {
+					t.Error("a check that ended before its limit left a limit record")
+				}
+				if took > 20*time.Second {
+					t.Errorf("the writer took %s for a check that ended at once, held by its 30 s limit", took)
+				}
+				return
+			}
+			if at := testRecallSeconds(t, filepath.Join(pod.private, "output", "interrupted")) - testRecallSeconds(t, filepath.Join(pod.private, "output", "check-started")); at < 1.5 || at > 3 {
+				t.Errorf("the check received SIGINT %.2f s after it started, want it at its 2 s limit", at)
+			}
+			if len(limits) != 1 {
+				t.Fatalf("the public log holds %d LIMIT lines, want one; it printed:\n%s", len(limits), public)
+			}
+			fields := strings.Split(limits[0], "|")
+			if len(fields) != 13 {
+				t.Fatalf("the LIMIT line %q does not have six named numbers", limits[0])
+			}
+			named := map[string]int{}
+			for i := 1; i+1 < len(fields); i += 2 {
+				n, err := strconv.Atoi(fields[i+1])
+				if err != nil {
+					t.Fatalf("the LIMIT line %q holds a value that is not a whole number: %v", limits[0], err)
+				}
+				named[fields[i]] = n
+			}
+			got := testRecallLimit{Seconds: named["seconds"], Elapsed: named["elapsed"], StopSeconds: named["stop_seconds"], StopElapsed: named["stop_elapsed"], Stopped: named["stopped"] == 1, Units: named["units"]}
+			if got.Seconds != tc.want.Seconds || got.StopSeconds != tc.want.StopSeconds || got.Stopped != tc.want.Stopped || got.Units != tc.want.Units {
+				t.Errorf("the LIMIT line is %q, want limit %d s, stop reserve %d s, stopped %t and %d completed units", limits[0], tc.want.Seconds, tc.want.StopSeconds, tc.want.Stopped, tc.want.Units)
+			}
+			if got.StopElapsed < 1 || got.StopElapsed > tc.want.StopSeconds+1 || got.Elapsed < 3 || got.Elapsed > got.Seconds+got.StopElapsed+2 {
+				t.Errorf("the LIMIT line %q records a stop wait of %d s and a check of %d s, want the wait within its %d s reserve and the check's limit plus that wait", limits[0], got.StopElapsed, got.Elapsed, tc.want.StopSeconds)
+			}
+			if took > 12*time.Second {
+				t.Errorf("the writer took %s, past its limit and stop reserve", took)
+			}
+			signal := read("outcome/signal")
+			if !strings.Contains(signal, "INT\n") || !strings.Contains(signal, limits[0]+"\n") || !strings.Contains(read("outcome/artifacts"), "present outcome/signal") {
+				t.Errorf("the private limit record is %q, want the INT it sent and the LIMIT line, listed in the inventory", signal)
+			}
+			if tc.want.Stopped {
+				cleanup := []string{"U|issue|case_4|every|1.0|0.5|0.0", "E|wall_seconds|3|exit|5|version|" + pod.version}
+				for _, line := range cleanup {
+					if !strings.Contains(public, line+"\n") || !strings.Contains(read("outcome/stdout"), line+"\n") {
+						t.Errorf("the record %q that the check printed while it stopped was lost: the writer did not wait for its process group", line)
+					}
+				}
+				if !strings.Contains(read("outcome/stderr"), "PRIVATE_CANARY_CLEANUP") {
+					t.Error("the stopping check's raw stderr was not retained")
+				}
+				if strings.Contains(signal, "TERM") {
+					t.Error("a check that stopped within its reserve was sent TERM")
+				}
+			} else if !strings.Contains(signal, "TERM\n") {
+				t.Errorf("the private limit record is %q, want the TERM sent once the stop reserve ran out", signal)
+			}
+			if strings.Contains(public, "V|") {
+				t.Error("a check cancelled at its limit printed a verdict")
+			}
+			if outcome != "incomplete_at_limit" || limit == nil || *limit != got {
+				t.Fatalf("recall_outcome recorded %s (%s) with limit %+v, want incomplete_at_limit with the LIMIT line's %+v", outcome, reason, limit, got)
+			}
+			for _, part := range []string{fmt.Sprintf("limit of %d s", got.Seconds), fmt.Sprintf("%d s from its start", got.Elapsed), fmt.Sprintf("%d completed units", got.Units)} {
+				if !strings.Contains(reason, part) {
+					t.Errorf("the reason %q does not name %q", reason, part)
+				}
 			}
 		})
 	}

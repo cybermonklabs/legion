@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -640,5 +641,168 @@ func TestCampaignCompletedRecallClaimStillConsumesCampaignStorageCap(t *testing.
 	f.campaign.st.Jobs = append(f.campaign.st.Jobs, next)
 	if made, err := f.campaign.makeRun(ctx, next, reading); err != nil || made || len(f.cluster.creates) != 0 {
 		t.Errorf("retained claim was ignored by capped host admission: started %t, creates %v, error %v", made, f.cluster.creates, err)
+	}
+}
+
+func recallLimitStage(t *testing.T, f *recallRetentionFixture) {
+	t.Helper()
+	c := f.campaign
+	f.writeClaim(t)
+	v := c.version()
+	source := filepath.Dir(v.Command)
+	v.Inputs = []string{filepath.Join(source, "meaning-recall-check.md"), filepath.Join(source, "api__meaning_recall_check_test.go"), filepath.Join(source, "meaning_recall_contract_test.go.txt")}
+	c.st.Config.RecallGOARCH, c.st.Config.RecallBuildLock = "amd64", filepath.Join(f.root, "build.lock")
+	if err := os.MkdirAll(c.path("recall-stages"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := filepath.EvalSymlinks(c.path("recall-stages"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.Join(parent, testGoTestServer+"-"+v.Hash+"-amd64")
+	binary := []byte("synthetic staged executable\n")
+	for name, data := range map[string]string{
+		"recall-head.txt":      testGoTestServer + "\n",
+		"recall-main.txt":      testBaseCommit + "\n",
+		"recall-version.txt":   v.ContentVersion + "  -\n",
+		"meaning-recall.test":  string(binary),
+		"recall-binary.sha256": recallRetentionHash(binary) + "  " + filepath.Join(stage, "meaning-recall.test") + "\n",
+		"packages/envoy/internal/dispatch/api/meaning_recall_check_test.go":    "synthetic\n",
+		"packages/envoy/internal/dispatch/api/meaning_recall_contract_test.go": "synthetic\n",
+	} {
+		writeRecallRetention(t, filepath.Join(stage, filepath.FromSlash(name)), []byte(data), 0o600)
+	}
+	writeRecallRetention(t, filepath.Join(f.host.Dir, shapeInstanceFile), []byte(`{"name": "example-scratch-host", "address": "192.0.2.10"}`), 0o600)
+	c.st.Dumps[0].Copies[0].Recall.Attempts = nil
+	c.st.Jobs = []*campaignJob{f.host}
+}
+
+func TestCampaignGivesOnlyADryRunsPreparedAttemptItsCheckLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		dryRun                bool
+		limit, stop, deadline string
+	}{
+		{name: "dry-run", dryRun: true, limit: "60s", stop: "600s", deadline: "2460s"},
+		{name: "counted", deadline: "1860s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRecallRetentionFixture(t)
+			c := f.campaign
+			c.st.Config.DryRun = tc.dryRun
+			recallLimitStage(t, f)
+			ctx, cancel := context.WithTimeout(context.Background(), testCampaignBound)
+			defer cancel()
+			j, err := c.recallJob(ctx, f.host, c.st.Dumps[0].Copies[0], "example-scratch-host", c.recallBound(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(j.Args, "--check-limit") != tc.dryRun || slices.Contains(j.Args, "--check-stop") != tc.dryRun {
+				t.Fatalf("the attempt's arguments %q give a limit %t, want one only for a dry run (%t)", j.Args, slices.Contains(j.Args, "--check-limit"), tc.dryRun)
+			}
+			if limit, stop, deadline := argAfterFlag(j.Args, "--check-limit"), argAfterFlag(j.Args, "--check-stop"), argAfterFlag(j.Args, "--deadline"); limit != tc.limit || stop != tc.stop || deadline != tc.deadline {
+				t.Errorf("the attempt takes the limit %q, stop reserve %q and Job deadline %q; want %q (the 1 minute recall time), %q and %q (the recall time, its 30 minute margin for the copy wait and the end, and the stop reserve)",
+					limit, stop, deadline, tc.limit, tc.stop, tc.deadline)
+			}
+		})
+	}
+}
+
+type recallPlanTools struct {
+	campaignTools
+	plans [][]string
+}
+
+func (r *recallPlanTools) Loadgen(_ context.Context, args []string) (int, error) {
+	r.plans = append(r.plans, slices.Clone(args))
+	return 2, nil
+}
+
+func TestCampaignReservesTheStopAfterADryRunsLimitInItsScheduleAndFit(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		dryRun     bool
+		recallTime string
+		fits       bool
+	}{
+		{name: "dry-run", dryRun: true, recallTime: "1h10m0s"},
+		{name: "counted", recallTime: "1h0m0s", fits: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRecallRetentionFixture(t)
+			c := f.campaign
+			c.st.Config.DryRun, c.st.Config.RecallTime = tc.dryRun, campaignDuration(time.Hour)
+			tools := &recallPlanTools{}
+			c.tools = tools
+			ctx, cancel := context.WithTimeout(context.Background(), testCampaignBound)
+			defer cancel()
+			_, _ = c.plan(ctx, filepath.Join(f.root, "plan", "plan.json"), testCampaignSnapshot, testCampaignSnapshot.Add(time.Hour),
+				[]campaignPlannedRun{{Shape: "alone-32", Kind: shapeKindFirst}}, false, func(string) string { return tableCopyPrepared }, nil)
+			if len(tools.plans) != 1 || argAfterFlag(tools.plans[0], "-recall-time") != tc.recallTime {
+				t.Fatalf("campaign-plan was given %q, want -recall-time %s for a 1 hour recall time", tools.plans, tc.recallTime)
+			}
+			life := time.Duration(math.MaxInt64)
+			for _, s := range c.table.Shapes {
+				life = min(life, c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}))
+			}
+			edge := (life-15*time.Minute)/2 - 30*time.Minute - 5*time.Minute
+			err := c.refuseUnfitTime("-recall-time", campaignDuration(edge))
+			if (err == nil) != tc.fits || (err != nil && !strings.Contains(err.Error(), "stop")) {
+				t.Errorf("a recall time of %s, whose attempt and rerun fit the instance's %s with 10 minutes to spare without the stop reserve, was refused with %v; want it refused naming the stop reserve only on a dry run",
+					edge, life, err)
+			}
+		})
+	}
+}
+
+func TestCampaignRecordsADryRunCheckIncompleteAtItsLimitWithoutARerun(t *testing.T) {
+	f := newRecallRetentionFixture(t)
+	c := f.campaign
+	c.st.Config.DryRun = true
+	limit := "LIMIT|seconds|60|elapsed|75|stop_seconds|600|stop_elapsed|15|stopped|1|units|3"
+	f.files["outcome/stdout"] = []byte(recallRetentionStdout + "\nU|issue|none|every|1.0|0.5|0.0\n")
+	f.files["outcome/exit"] = []byte("5\n")
+	f.files["outcome/signal"] = []byte("INT\n" + limit + "\n")
+	f.record = fakeRecallRecord("pass", f.attempt.Args)
+	f.record["exit_status"], f.record["verdict"], f.record["outcome"] = 5, nil, "incomplete_at_limit"
+	f.record["reason"] = "the check reached its limit of 60 s"
+	f.record["limit"] = map[string]any{"seconds": 60, "elapsed": 75, "stop_seconds": 600, "stop_elapsed": 15, "stopped": true, "units": 3}
+	f.record["post"] = []string{"E|wall_seconds|75|exit|5", limit}
+	f.writeClaim(t)
+	f.installKubectl(t, "success")
+	for pass := range 2 {
+		err := finishRecallRetention(t, c)
+		if err == nil || !strings.Contains(err.Error(), "limit") {
+			t.Fatalf("pass %d: the dry run whose check was cancelled at its limit ended with %v, want it to stop naming the limit; it printed:\n%s", pass, err, f.log)
+		}
+	}
+	rc := c.st.Dumps[0].Copies[0].Recall
+	if len(rc.Attempts) != 1 || rc.Attempts[0].Failure != "" || rc.Passed != nil || rc.Held != "" || !slices.Equal(f.cluster.creates, []string{f.attempt.Name}) {
+		t.Errorf("the check incomplete at its limit left attempts %+v, passed %v, held %q and creates %v; want its one attempt, neither passed nor failed nor held, and no rerun",
+			rc.Attempts, rc.Passed, rc.Held, f.cluster.creates)
+	}
+	record, _, err := readStepFile[map[string]json.RawMessage](filepath.Join(f.attempt.Dir, "recall-record.json"), "recall check", "a recall record", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outcome string
+	var kept testRecallLimit
+	_ = json.Unmarshal(record["outcome"], &outcome)
+	_ = json.Unmarshal(record["limit"], &kept)
+	if want := (testRecallLimit{Seconds: 60, Elapsed: 75, StopSeconds: 600, StopElapsed: 15, Stopped: true, Units: 3}); outcome != "incomplete_at_limit" || kept != want {
+		t.Errorf("the dry run's recall record holds the outcome %q and limit %+v, want incomplete_at_limit with its limit %+v", outcome, kept, want)
+	}
+	proof, _, err := readStepFile[campaignCheckProof](c.path(campaignDryRunCheckFile), "dry-run check", "a dry run's dry-run-check.json", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proof.IncompleteAtLimit == "" || proof.Failure != "" || proof.SetupStop != "" {
+		t.Errorf("dry-run-check.json is %+v, want it incomplete at the limit, with no failure", proof)
+	}
+	if err := checkProof(proof, false, c.version()); err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Errorf("a campaign could start from the dry run incomplete at its limit: %v", err)
+	}
+	if post := filepath.Join(f.attempt.Dir, "recall-record.json"); !strings.Contains(f.log.String(), "post in "+post) {
+		t.Errorf("the campaign did not post the incomplete check's record %s for the check's owner; it printed:\n%s", post, f.log)
 	}
 }

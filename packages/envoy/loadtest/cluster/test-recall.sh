@@ -6,7 +6,7 @@ part_recall_prepared() {
   local source_dir=$tmp/prepared-source stage=$tmp/prepared-stage instance_file=$tmp/prepared-instance.json
   local run=lt-prepared-rc1 claim=lt-prepared-rc1-evidence name version file_version binary_sha got
   local head main image scenario before calls private_dir
-  local -a args inputs=()
+  local -a args inputs=() limit_args=()
   mkdir -p "$root" "$tools" "$source_dir" "$stage/packages/envoy/internal/dispatch/api"
   cat >"$tools/kubectl" <<'EOF'
 #!/usr/bin/env bash
@@ -128,9 +128,10 @@ EOF
     --check-version "$version" --check-file-version "$file_version" --check-binary-sha "$binary_sha" "${inputs[@]}"
     --check-env "CB_RECALL_MAIN_SHA=$main" --check-env "CB_RECALL_HEAD_SHA=$head" --check-env CB_RECALL_COPY_MULTIPLE=1
     --check-env CB_RECALL_OUT=/work/recall-private/output --check-env "CB_RECALL_FILES=$source_dir" --check-env "CB_RECALL_BINARY_SHA256=$binary_sha")
-  for scenario in success nonzero no-exit logs-failed annotation-failed m-version e-version e-exit large-protocol; do
+  for scenario in success nonzero no-exit logs-failed annotation-failed m-version e-version e-exit large-protocol limit; do
     export RECALL_FAKE_ROOT=$root/$scenario LOADTEST_CLUSTER_ROOT=$tmp/prepared-local-$scenario
     export RECALL_FAKE_EXIT=0 RECALL_FAKE_NO_EXIT= RECALL_FAKE_LOG_FAIL=
+    limit_args=()
     mkdir -p "$RECALL_FAKE_ROOT"
     printf 'M|head|%s|main|%s|multiple|1|version|%s\nV|pass\nE|wall_seconds|7|exit|0|version|%s\n' "$head" "$main" "$version" "$version" >"$RECALL_FAKE_ROOT/protocol"
     case $scenario in
@@ -151,8 +152,22 @@ EOF
         } >"$RECALL_FAKE_ROOT/protocol"
         (($(wc -c <"$RECALL_FAKE_ROOT/protocol") > 65536)) || fail 'large protocol fixture did not exceed the former annotation limit'
         ;;
+      limit)
+        export RECALL_FAKE_EXIT=5
+        limit_args=(--check-limit 4h --check-stop 10m)
+        printf 'M|head|%s|main|%s|multiple|1|version|%s\nU|issue|case_1|every|1.0|0.5|0.0\nU|issue|case_2|every|1.0|0.5|0.0\nLIMIT|seconds|14400|elapsed|14412|stop_seconds|600|stop_elapsed|12|stopped|1|units|2\n' "$head" "$main" "$version" >"$RECALL_FAKE_ROOT/protocol"
+        ;;
     esac
-    run_cluster "${args[@]}"
+    run_cluster "${args[@]}" ${limit_args[@]+"${limit_args[@]}"}
+    if [ "$scenario" = limit ]; then
+      jq -e '.data["recall.limit"] == "14400 600\n"' "$RECALL_FAKE_ROOT/ConfigMap.$run-recall-command" >/dev/null ||
+        fail 'prepared recall did not carry --check-limit and --check-stop to the writer in seconds'
+      jq -e '.data["recall.env"] | contains("14400") | not' "$RECALL_FAKE_ROOT/ConfigMap.$run-recall-command" >/dev/null ||
+        fail "the writer's limit entered the check's own environment"
+    else
+      jq -e '.data | has("recall.limit") | not' "$RECALL_FAKE_ROOT/ConfigMap.$run-recall-command" >/dev/null ||
+        fail 'prepared recall gave a limit to a writer given none'
+    fi
     if [ "$scenario" = annotation-failed ]; then
       ((RC != 0)) && [ -f "$RECALL_FAKE_ROOT/Job.$run-recall" ] || fail 'failed receipt retention deleted its only terminal writer receipt'
       rm "$RECALL_FAKE_ROOT/annotate-fail"
@@ -172,19 +187,28 @@ EOF
     cp "$got/recall.log" "$RECALL_FAKE_ROOT/provisional.log"
     private_dir=$RECALL_FAKE_ROOT/private
     mkdir -m 700 -p "$private_dir/outcome"
-    {
-      cat "$RECALL_FAKE_ROOT/protocol"
-      printf 'PRIVATE_CANARY_STDOUT\n'
-    } >"$private_dir/outcome/stdout"
+    grep -v '^LIMIT|' "$RECALL_FAKE_ROOT/protocol" >"$private_dir/outcome/stdout"
+    printf 'PRIVATE_CANARY_STDOUT\n' >>"$private_dir/outcome/stdout"
     printf 'PRIVATE_CANARY_STDERR\n' >"$private_dir/outcome/stderr"
     chmod 600 "$private_dir/outcome/stdout" "$private_dir/outcome/stderr"
+    if [ "$scenario" = limit ]; then
+      {
+        printf 'INT\n'
+        grep '^LIMIT|' "$RECALL_FAKE_ROOT/protocol"
+      } >"$private_dir/outcome/signal"
+      chmod 600 "$private_dir/outcome/signal"
+    fi
     calls=$(wc -c <"$fake/kubectl-count")
-    run_cluster "${args[@]}" --reconstruct-from "$private_dir" --reconstruct-out "$got"
+    run_cluster "${args[@]}" ${limit_args[@]+"${limit_args[@]}"} --reconstruct-from "$private_dir" --reconstruct-out "$got"
     ((RC == 0)) && [ "$(wc -c <"$fake/kubectl-count")" = "$calls" ] || fail "prepared $scenario reconstruction made a kubectl call or failed"
     jq -e '.collection_pending == false' "$got/recall.json" >/dev/null || fail 'reconstruction left a provisional record'
     cmp -s "$got/recall.log" "$RECALL_FAKE_ROOT/protocol" || fail "prepared $scenario dropped collected public protocol lines"
     if [ "$scenario" = success ] || [ "$scenario" = annotation-failed ] || [ "$scenario" = large-protocol ]; then
       jq -e '.outcome == "pass" and .verdict == "pass" and .exit_status == 0 and .took_s == 7 and .terminal.job_uid == "writer-uid" and .terminal.pod_uid == "pod-uid"' "$got/recall.json" >/dev/null || fail "prepared $scenario lost actual terminal identity or protocol"
+    elif [ "$scenario" = limit ]; then
+      jq -e '.outcome == "incomplete_at_limit" and .verdict == null and .exit_status == 5
+        and .limit == {seconds: 14400, elapsed: 14412, stop_seconds: 600, stop_elapsed: 12, stopped: true, units: 2}' "$got/recall.json" >/dev/null ||
+        fail "prepared recall did not record the check cancelled at its limit from the collected limit record: $(jq -c '{outcome, reason, limit}' "$got/recall.json")"
     else
       jq -e '.outcome == "no_result"' "$got/recall.json" >/dev/null || fail "prepared $scenario fabricated a qualifying result"
     fi
@@ -196,10 +220,10 @@ EOF
     mv "$source_dir" "$source_dir.saved"
     mv "$stage" "$stage.saved"
     mv "$instance_file" "$instance_file.saved"
-    run_cluster "${args[@]}" --recover
+    run_cluster "${args[@]}" ${limit_args[@]+"${limit_args[@]}"} --recover
     ((RC == 0)) && cmp -s "$got/recall.json" "$RECALL_FAKE_ROOT/provisional.json" && cmp -s "$got/recall.log" "$RECALL_FAKE_ROOT/provisional.log" || fail "prepared $scenario could not recover the same metadata after staging/Job deletion"
     calls=$(wc -c <"$fake/kubectl-count")
-    run_cluster "${args[@]}" --reconstruct-from "$private_dir" --reconstruct-out "$got"
+    run_cluster "${args[@]}" ${limit_args[@]+"${limit_args[@]}"} --reconstruct-from "$private_dir" --reconstruct-out "$got"
     ((RC == 0)) && [ "$(wc -c <"$fake/kubectl-count")" = "$calls" ] &&
       cmp -s "$got/recall.json" "$RECALL_FAKE_ROOT/expected.json" && cmp -s "$got/recall.log" "$RECALL_FAKE_ROOT/expected.log" ||
       fail "prepared $scenario could not reconstruct the full collected outcome after issue-pod replacement"
@@ -208,6 +232,10 @@ EOF
     mv "$stage.saved" "$stage"
     mv "$instance_file.saved" "$instance_file"
   done
+  before=$(grep -c '^create ' "$RECALL_FAKE_ROOT/events")
+  run_cluster "${args[@]}" --check-limit 4h
+  ((RC != 0)) && grep -q -- '--check-stop' "$tmp/out" && [ "$(grep -c '^create ' "$RECALL_FAKE_ROOT/events")" = "$before" ] ||
+    fail "a --check-limit without --check-stop was taken or made an object: $(cat "$tmp/out")"
   got=$(
     # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
     source "$cluster"
