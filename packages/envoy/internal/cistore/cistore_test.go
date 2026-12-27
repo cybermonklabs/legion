@@ -391,6 +391,7 @@ func TestListReflectsRecords(t *testing.T) {
 	})
 }
 
+// A check run with a lower ID than the one recorded changes nothing.
 func TestRecordIgnoresStaleCheckRunID(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
