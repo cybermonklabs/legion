@@ -150,10 +150,12 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 	require.Equal(t, "notifications.team.deploy-squad", team.Topic)
 	require.Equal(t, "example ad-hoc message", team.PayloadSummary)
 
+	row469LeaveFourSeconds(t)
 	const offline = "s3"
 	postListener(t, process, port, "/v1/interests/subscribe", `{"session_id":"`+offline+
 		`","topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"live-epoch"}}`)
 	postListener(t, process, port, "/v1/messages/send", `{"target_session":"`+offline+`","message":"example missed message"}`)
+	awaitRelayPause(t, process, offline)
 	missedRelay, err := conn.SubscribeSync(bus.DeliverSubject(offline))
 	require.NoError(t, err)
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
@@ -492,6 +494,15 @@ func nextRelayed(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscriptio
 	require.NotEmpty(t, frame.Reply, "the relay frame carries no subject for its receipt")
 	require.NoError(t, frame.Respond([]byte("done")))
 	return item
+}
+
+func awaitRelayPause(t *testing.T, process *cmdtest.Process, session string) {
+	t.Helper()
+	paused := regexp.MustCompile(`"session relay paused: the session answered no frame [^\n]*"session_id":"` + regexp.QuoteMeta(session) + `"`)
+	testwait.Until(t, "the listener to pause the relay of "+session+" after an unanswered frame", func() (string, bool) {
+		log := process.Output.String()
+		return log, paused.MatchString(log)
+	})
 }
 
 func postListenerHost(t *testing.T, port int, path, body, host string) (int, string) {
