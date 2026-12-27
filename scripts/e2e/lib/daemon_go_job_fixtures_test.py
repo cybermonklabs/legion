@@ -199,7 +199,7 @@ class RecordingNotices(list):
 def running(pid):
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
@@ -215,13 +215,15 @@ def subreaper():
     if prctl(PR_GET_CHILD_SUBREAPER, ctypes.byref(previous), 0, 0, 0):
         error = ctypes.get_errno()
         raise OSError(error, f"prctl(PR_GET_CHILD_SUBREAPER): {os.strerror(error)}")
-    if prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0):
-        error = ctypes.get_errno()
-        raise OSError(error, f"prctl(PR_SET_CHILD_SUBREAPER): {os.strerror(error)}")
     try:
+        if prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0):
+            error = ctypes.get_errno()
+            raise OSError(error, f"prctl(PR_SET_CHILD_SUBREAPER): {os.strerror(error)}")
         yield
     finally:
-        prctl(PR_SET_CHILD_SUBREAPER, previous.value, 0, 0, 0)
+        if prctl(PR_SET_CHILD_SUBREAPER, previous.value, 0, 0, 0):
+            error = ctypes.get_errno()
+            raise OSError(error, f"restoring prctl(PR_SET_CHILD_SUBREAPER): {os.strerror(error)}")
 
 
 class BuildOutputsTest(unittest.TestCase):
@@ -248,24 +250,35 @@ class BuildOutputsTest(unittest.TestCase):
             clients = []
 
             def start(command, **kwargs):
-                read, write = os.pipe()
-                with os.fdopen(read, "rb") as ready:
-                    try:
-                        with launching:
-                            if stopping.is_set():
-                                self.fail(f"the test is stopping and starts no fake Bazel: {command}")
-                            # A session of its own makes the client lead a process group that holds every
-                            # process it starts, registered or not, for teardown to kill.
-                            client = popen(command, env={**os.environ, "FAKE_BAZEL_READY_FD": str(write)},
-                                           pass_fds=(write,), start_new_session=True, **kwargs)
-                            clients.append(client)
-                    finally:
-                        os.close(write)
-                    if not select.select([ready], [], [], 10)[0] or ready.read(1) != b"1":
-                        if stopping.is_set():
-                            self.fail(f"the test stopped fake Bazel before it was ready: {command}")
-                        self.fail(f"fake Bazel did not become ready: {command}")
-                return client
+                try:
+                    with contextlib.ExitStack() as aborted:
+                        read, write = os.pipe()
+                        try:
+                            try:
+                                with launching:
+                                    if stopping.is_set():
+                                        self.fail(f"the test is stopping and starts no fake Bazel: {command}")
+                                    client = popen(command, env={**os.environ, "FAKE_BAZEL_READY_FD": str(write)},
+                                                   pass_fds=(write,), start_new_session=True, **kwargs)
+                                    clients.append(client)
+                                    for pipe in (client.stdin, client.stdout, client.stderr):
+                                        if pipe is not None:
+                                            aborted.callback(pipe.close)
+                            finally:
+                                os.close(write)
+                            if not select.select([read], [], [], 10)[0] or os.read(read, 1) != b"1":
+                                if stopping.is_set():
+                                    self.fail(f"the test stopped fake Bazel before it was ready: {command}")
+                                self.fail(f"fake Bazel did not become ready: {command}")
+                        finally:
+                            os.close(read)
+                        aborted.pop_all()
+                        return client
+                except AssertionError:
+                    raise
+                except Exception as error:
+                    self.fail(f"could not launch or read readiness from fake Bazel {command}: "
+                              f"{type(error).__name__}: {error}")
 
             outcome = {}
 
@@ -277,6 +290,56 @@ class BuildOutputsTest(unittest.TestCase):
                     outcome["error"] = error
 
             worker = threading.Thread(target=work, daemon=True)
+            failures = []
+
+            def record(operation, error):
+                failures.append(f"{operation}: {type(error).__name__}: {error}")
+
+            def attempt(operation, action, exited=()):
+                try:
+                    return action()
+                except exited:
+                    return None
+                except BaseException as error:
+                    record(operation, error)
+                    return None
+
+            def snapshot():
+                with open(root / "servers", "a+") as servers:
+                    deadline = time.monotonic() + fixtures.STOP_TIMEOUT
+                    while True:
+                        try:
+                            fcntl.flock(servers, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            if time.monotonic() >= deadline:
+                                self.fail("the fake Bazel server registry stayed locked during teardown")
+                            time.sleep(0.01)
+                    servers.seek(0)
+                    self.servers = [int(pid) for pid in servers.read().split()]
+                    self.alive = [pid for pid in self.servers if running(pid)]
+
+            def reap_group(pgid):
+                deadline = time.monotonic() + fixtures.STOP_TIMEOUT
+                signal_attempted = False
+                while True:
+                    try:
+                        pid, _ = os.waitpid(-pgid, os.WNOHANG)
+                    except ChildProcessError:
+                        return
+                    except BaseException as error:
+                        record(f"checking or reaping process group {pgid}", error)
+                        return
+                    if pid:
+                        continue
+                    if not signal_attempted:
+                        signal_attempted = True
+                        attempt(f"killing process group {pgid}",
+                                lambda: os.killpg(pgid, signal.SIGKILL), (ProcessLookupError,))
+                    if time.monotonic() >= deadline:
+                        self.fail(f"owned process group {pgid} still has an unreaped live child after teardown")
+                    time.sleep(0.01)
+
             with mock.patch.dict(os.environ, settings), open(os.devnull, "w") as quiet, \
                     mock.patch.object(sys, "stderr", quiet), limits[0], limits[1], limits[2], \
                     mock.patch.object(fixtures.subprocess, "Popen", start), subreaper():
@@ -285,34 +348,27 @@ class BuildOutputsTest(unittest.TestCase):
                     worker.join(30)
                     ended = not worker.is_alive()
                 finally:
-                    with launching, open(root / "servers", "a+") as servers:
-                        fcntl.flock(servers, fcntl.LOCK_EX)
+                    with launching:
                         stopping.set()
-                        servers.seek(0)
-                        self.servers = [int(pid) for pid in servers.read().split()]
-                        self.alive = [pid for pid in self.servers if running(pid)]
-                        for client in clients:
-                            client.kill()
-                            client.wait()
+                    attempt("reading the server registry and taking its first liveness snapshot", snapshot)
+                    for client in clients:
+                        attempt(f"killing client {client.pid}", client.kill, (ProcessLookupError,))
+                    for client in clients:
+                        attempt(f"reaping client {client.pid}",
+                                lambda client=client: client.wait(timeout=fixtures.STOP_TIMEOUT),
+                                (ChildProcessError,))
                     for pgid in {client.pid for client in clients}:
-                        # Signal a group only while it holds an unreaped child of this process: the id
-                        # of a group that emptied may name another process's group by now.
-                        while True:
-                            try:
-                                if os.waitpid(-pgid, os.WNOHANG)[0] == 0:
-                                    try:
-                                        os.killpg(pgid, signal.SIGKILL)
-                                    except ProcessLookupError:
-                                        pass
-                                    os.waitpid(-pgid, 0)
-                            except ChildProcessError:
-                                break
-                    worker.join(30)
-            if worker.is_alive():
-                self.fail("the fixture step still ran 30 s after teardown stopped its fake Bazel")
-            if isinstance(outcome.get("error"), AssertionError):
-                raise outcome["error"]
-            self.assertTrue(ended, "the fixture step did not finish within its 30 s wait")
+                        attempt(f"cleaning process group {pgid}", lambda pgid=pgid: reap_group(pgid))
+                    attempt("joining the fixture worker after teardown", lambda: worker.join(30))
+                    if worker.is_alive():
+                        failures.append("the fixture step still ran 30 s after teardown tried to stop its fake Bazel")
+                    if failures:
+                        if isinstance(outcome.get("error"), AssertionError):
+                            record("fixture worker", outcome["error"])
+                        self.fail("fake Bazel cleanup failed:\n" + "\n".join(failures))
+                if isinstance(outcome.get("error"), AssertionError):
+                    raise outcome["error"]
+                self.assertTrue(ended, "the fixture step did not finish within its 30 s wait")
             calls = [json.loads(line) for line in log.read_text().splitlines()]
             return calls, notices, ended
 
