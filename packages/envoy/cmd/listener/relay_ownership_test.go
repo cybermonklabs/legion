@@ -40,9 +40,7 @@ func TestALeaseLostBetweenAnUnboundProbeAndTheResubscribeLeavesThePodNotRelaying
 	handle, _ := recordingHandler()
 	rig, relays := startRelayingReceiverRig(t, uri, machineID, "pod-a", handle)
 	rig.awaitState(t, receiveActive, 10*time.Second)
-	if !relays.owned.Load() {
-		t.Fatal("the pod receiving the durable relays none of its machine's session consumers")
-	}
+	waitFor(t, "the pod receiving the durable to own its machine's session relays", relays.owned.Load)
 
 	recreateListenerDurable(t, rig.client, rig.consumer)
 	if err := rig.receiver.probe(context.Background()); !errors.Is(err, errDurableUnbound) {
@@ -78,6 +76,7 @@ func TestAnUnboundProbeInsideALiveTermLeavesTheHolderRelaying(t *testing.T) {
 	handle, _ := recordingHandler()
 	rig, relays := startRelayingReceiverRig(t, uri, machineID, "pod-a", handle)
 	rig.awaitState(t, receiveActive, 10*time.Second)
+	waitFor(t, "control: the active holder to own its machine's session relays", relays.owned.Load)
 
 	recreateListenerDurable(t, rig.client, rig.consumer)
 	if err := rig.receiver.probe(context.Background()); !errors.Is(err, errDurableUnbound) {

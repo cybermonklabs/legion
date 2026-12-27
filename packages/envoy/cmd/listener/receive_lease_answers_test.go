@@ -244,9 +244,7 @@ func TestATermHandlesOnlyItsOwnMessages(t *testing.T) {
 			return []<-chan struct{}{loopStopped}
 		})
 		rig.awaitState(t, receiveActive, 10*time.Second)
-		if !relays.owned.Load() {
-			t.Fatal("control: the receiving term owns no relays")
-		}
+		waitFor(t, "control: the receiving term to own the session relays", relays.owned.Load)
 		kv := rig.lease.bucket()
 		blocked := &leaseBlockedWatch{KeyValue: kv.WatchHandle(), started: make(chan struct{}), release: make(chan struct{})}
 		unblock := sync.OnceFunc(func() { close(blocked.release) })

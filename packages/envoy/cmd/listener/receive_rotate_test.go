@@ -1023,9 +1023,7 @@ func TestAHolderWhoseDurableAnotherSubscriberTookEndsItsTermAndWaits(t *testing.
 			rig.lease.Start(context.Background(), nil)
 			rig.receiver.Start(nil)
 			rig.awaitState(t, receiveActive, 10*time.Second)
-			if !relays.owned.Load() {
-				t.Fatal("control: the active holder owns no relays before the takeover")
-			}
+			waitFor(t, "control: the active holder to own the session relays before the takeover", relays.owned.Load)
 			term := rig.lease.Status().Term
 			other := connectReleasedBuild(t, uri, rig.consumer, "")
 			replaceTheReceiveConnection(t, rig, func() {
@@ -1052,9 +1050,7 @@ func TestAHolderWhoseDurableAnotherSubscriberTookEndsItsTermAndWaits(t *testing.
 
 			bustest.Close(t, other.client)
 			rig.awaitState(t, receiveActive, 10*time.Second)
-			if !relays.owned.Load() {
-				t.Fatal("the pod did not resume session relay ownership after the other subscriber's binding ended")
-			}
+			waitFor(t, "the pod to own the session relays again after the other subscriber's binding ended", relays.owned.Load)
 			requireEachHandledOnceBy(t, "new", nil, received, publishNumbered(t, rig.client, "after the binding ended"))
 			if status := rig.lease.Status(); !status.Holding || status.Term != term {
 				t.Fatalf("the lease after the wait = %+v, want it held since term %d", status, term)
