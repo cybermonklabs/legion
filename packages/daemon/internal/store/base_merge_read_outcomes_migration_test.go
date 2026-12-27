@@ -14,7 +14,6 @@ const (
 	ordinaryBaseOutcomesVersion  = 20261227195956
 )
 
-// These were the table and ledger row left by the emergency release.
 const emergencyBaseOutcomesTable = `create table base_merge_read_outcomes (
   outbox_id bigint not null references outbox(id) on delete cascade,
   repo text not null,
@@ -112,8 +111,6 @@ where id = 42 order by pos`); !slices.Equal(got, want) {
 				}
 			}
 
-			// Drop the real commit response on roll-forward, then retry on a new
-			// connection. The database's committed version, not the reply, wins.
 			proxied, fault := testdb.CommitFaults(t, st.Pool().Config().ConnString())
 			faulted, err := Open(ctx, proxied)
 			if err != nil {

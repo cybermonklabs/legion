@@ -80,7 +80,6 @@ func (w *workflowRuntime) readDurableBaseBatch(ctx context.Context, row record.O
 	if err := waitBaseFirstReads(ctx, first); err != nil || len(first) == 0 {
 		return err
 	}
-	// An ordinary ladder can retire an in-memory request without committing its answer.
 	targets, err := w.pendingBaseTargets(ctx, row, work)
 	if err == nil && len(targets) != 0 {
 		first := targets[0]
@@ -199,8 +198,6 @@ func (w *workflowRuntime) finishBaseReadTarget(ctx context.Context, reading base
 		if err := apply(ctx, pr); err != nil || outcome != record.BaseReadAnswered {
 			return err
 		}
-		// A declining handler can return successfully. Commit the outcome only if
-		// the answer or a superseding observation satisfied the current fence.
 		result, err := w.records.PullRequestRowByNumber(ctx, tx, pr.Repo, pr.Number)
 		if err == nil && baseTargetNeedsRead(result, pr.Base, pr.MergeReadFence) {
 			return fmt.Errorf("%w: %s#%d still owes a base read", errUnapplied, pr.Repo, pr.Number)
