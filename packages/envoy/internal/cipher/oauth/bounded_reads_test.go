@@ -25,13 +25,13 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-func boundedTokenEndpoint(t *testing.T, provider *oauth.Provider, bound time.Duration) *fixture {
+func boundedTokenEndpoint(t *testing.T, provider *oauth.Provider, withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc), bound time.Duration) *fixture {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), bound)
+		bounded, cancel := withTimeout(r.Context(), bound)
 		defer cancel()
-		provider.Token(w, r.WithContext(ctx), oauth.TokenHooks{})
+		provider.Token(w, r.WithContext(bounded), oauth.TokenHooks{})
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
@@ -112,7 +112,7 @@ func TestAMachineTradeMintsFromAKeptAnswerWhileDispatchHangs(t *testing.T) {
 		c.Exchange.DispatchReadLimit = 200 * time.Millisecond
 		d.configure(c)
 	})
-	traded := boundedTokenEndpoint(t, silent.provider, wire.OAuthDeadline)
+	traded := boundedTokenEndpoint(t, silent.provider, context.WithTimeout, wire.OAuthDeadline)
 	start := time.Now()
 	status, _, body := traded.post(t, "/token", exchangeForm(machine, oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
 	expectMintedInBound(t, "the machine login's trade while Dispatch hangs", status, body, time.Since(start), wire.OAuthDeadline, capture)
@@ -133,7 +133,7 @@ func TestAnEntryNamingNoProjectMintsFromAKeptAnswerWhileDispatchHangs(t *testing
 	f.registers(t, account, "pod-uid-1", "public-session-1")
 	before := f.count(t, "oauth_access_tokens")
 	const bound = 2600 * time.Millisecond
-	traded := boundedTokenEndpoint(t, f.provider, bound)
+	traded := boundedTokenEndpoint(t, f.provider, context.WithTimeout, bound)
 	start := time.Now()
 	status, _, body := traded.post(t, "/token", exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "public-session-1"), newKey(t))
 	expectMintedInBound(t, "the no-project entry's trade while Dispatch hangs", status, body, time.Since(start), bound, capture)
@@ -206,7 +206,7 @@ func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
 	}
 	set.hang.Store(true)
 	cacheClock.Advance(300 * time.Millisecond)
-	traded := boundedTokenEndpoint(t, f.provider, wire.OAuthDeadline)
+	traded := boundedTokenEndpoint(t, f.provider, context.WithTimeout, wire.OAuthDeadline)
 	start := time.Now()
 	status, _, body := traded.post(t, "/token", exchangeForm(f.workflowToken(t, "stale-1", nil), oauthwire.SubjectTokenTypeGitHub, "release-run-1"), newKey(t))
 	expectMintedInBound(t, "the workflow run's trade while its issuer's key endpoint hangs", status, body, time.Since(start), wire.OAuthDeadline, capture)
