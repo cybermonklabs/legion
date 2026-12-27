@@ -17,12 +17,9 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -33,8 +30,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -69,7 +66,7 @@ type harness struct {
 	webhook  *githubtest.Webhook
 	pemText  string
 	client   *githubapp.Client
-	state    bus.KeyValue
+	state    *publishertest.RedeliveryState
 	database *store.Store
 	limits   *ratelimit.Store
 	logs     *lockedBuffer
@@ -100,67 +97,15 @@ func newHarnessWithoutClient(t *testing.T) *harness {
 	return &harness{t: t, webhook: webhook, pemText: pemText, state: state, database: database, limits: limits, logs: &lockedBuffer{}, clock: fake}
 }
 
-func openState(tb testing.TB) bus.KeyValue {
+func openState(tb testing.TB) *publishertest.RedeliveryState {
 	tb.Helper()
-	nc := testnats.Connect(tb, testnats.URL(tb))
-	tb.Cleanup(nc.Close)
-	return openStateOn(tb, nc)
-}
-
-func openStateOn(tb testing.TB, nc *natsgo.Conn) bus.KeyValue {
-	tb.Helper()
-	js, err := nc.JetStream(testnats.MaxWait(tb))
-	if err != nil {
-		tb.Fatalf("JetStream: %v", err)
-	}
-	state, err := openLegacyState(tb.Context(), nc, js, 1)
-	if err != nil {
-		tb.Fatalf("open redelivery state: %v", err)
-	}
-	return state
-}
-
-func openLegacyState(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, replicas int) (bus.KeyValue, error) {
-	return bus.EnsureKeyValue(ctx, conn, js, &natsgo.KeyValueConfig{Bucket: bus.WebhookRedeliveryBucket, TTL: redeliver.Retention, Storage: natsgo.FileStorage, Replicas: replicas})
-}
-
-type kvState struct{ kv bus.KeyValue }
-
-func wrapKV(kv bus.KeyValue) redeliver.State { return kvState{kv: kv} }
-
-func (s kvState) Get(key string) (envoybus.RedeliveryEntry, error) {
-	entry, err := s.kv.Get(key)
-	if err != nil {
-		return envoybus.RedeliveryEntry{}, err
-	}
-	return envoybus.RedeliveryEntry{Key: entry.Key(), Value: entry.Value(), Revision: entry.Revision()}, nil
-}
-func (s kvState) Create(key string, value []byte) (uint64, error) { return s.kv.Create(key, value) }
-func (s kvState) Update(key string, value []byte, revision uint64) (uint64, error) {
-	return s.kv.Update(key, value, revision)
-}
-func (s kvState) Put(key string, value []byte) (uint64, error) { return s.kv.Put(key, value) }
-func (s kvState) Delete(key string) error                      { return s.kv.Delete(key) }
-func (s kvState) RefusesWrite(key string) error                { return s.kv.RefusesWrite(key) }
-func (s kvState) ScanRecords(keys string, log *slog.Logger, visit func(envoybus.RedeliveryEntry) error) error {
-	var stops kvwatch.ScanStops
-	_, err := kvwatch.ScanExistingKeys(stops.Context(context.Background()), s.kv, keys, "webhook redelivery records", kvwatch.ScanIdleTimeout, log, func(entry kvwatch.Entry) error {
-		return visit(envoybus.RedeliveryEntry{Key: entry.Key, Value: entry.Value, Revision: entry.Revision})
-	})
-	stops.Wait()
-	return err
-}
-func (s kvState) ScanPending(filters []string, log *slog.Logger, visit func(envoybus.RedeliveryEntry) error) (int, error) {
-	scan, err := kvwatch.ScanFilteredKeys(s.kv, filters, "webhook redelivery index", kvwatch.ScanIdleTimeout, log, func(entry kvwatch.Entry) error {
-		return visit(envoybus.RedeliveryEntry{Key: entry.Key, Value: entry.Value, Revision: entry.Revision})
-	}, kvwatch.ScanMetaOnly())
-	return scan.Puts, err
+	return publishertest.OpenRedeliveryState(tb, []string{testnats.URL(tb)}, nil, "", 1, redeliver.Retention)
 }
 
 func (h *harness) sweeper() *redeliver.Sweeper {
 	return &redeliver.Sweeper{
 		GitHub: h.client,
-		Open:   func(context.Context) (redeliver.State, error) { return wrapKV(h.state), nil },
+		Open:   func(context.Context) (redeliver.State, error) { return h.state, nil },
 		Limits: h.limits,
 		Logger: slog.New(slog.NewTextHandler(h.logs, nil)),
 		Clock:  h.clock,
@@ -195,14 +140,7 @@ func (h *harness) toTheLongestBackoff() {
 
 func (h *harness) keys() []string {
 	h.t.Helper()
-	var held []string
-	if _, err := kvwatch.ScanExistingKeys(context.Background(), h.state, jetstream.AllKeys, "redelivery state", kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
-		held = append(held, entry.Key)
-		return nil
-	}, kvwatch.ScanMetaOnly()); err != nil {
-		h.t.Fatalf("read the state bucket: %v", err)
-	}
-	return held
+	return h.state.Keys(h.t)
 }
 
 func (h *harness) cursor() time.Time {
@@ -217,8 +155,8 @@ func (h *harness) cursor() time.Time {
 	var stored struct {
 		At time.Time `json:"at"`
 	}
-	if err := json.Unmarshal(entry.Value(), &stored); err != nil {
-		h.t.Fatalf("decode the sweep's cursor %q: %v", entry.Value(), err)
+	if err := json.Unmarshal(entry.Value, &stored); err != nil {
+		h.t.Fatalf("decode the sweep's cursor %q: %v", entry.Value, err)
 	}
 	return stored.At
 }
@@ -246,8 +184,8 @@ func (h *harness) pendingOf(guid string) string {
 	var stored struct {
 		Pending string `json:"pending"`
 	}
-	if err := json.Unmarshal(entry.Value(), &stored); err != nil {
-		h.t.Fatalf("decode the record of %s (%q): %v", guid, entry.Value(), err)
+	if err := json.Unmarshal(entry.Value, &stored); err != nil {
+		h.t.Fatalf("decode the record of %s (%q): %v", guid, entry.Value, err)
 	}
 	return stored.Pending
 }
@@ -956,23 +894,6 @@ func TestASweepClearsOnlyTheRateLimitItRead(t *testing.T) {
 	}
 }
 
-type pausedClaim struct {
-	natsgo.KeyValue
-	once             sync.Once
-	entered, release chan struct{}
-}
-
-func (p *pausedClaim) Update(key string, value []byte, last uint64) (uint64, error) {
-	revision, err := p.KeyValue.Update(key, value, last)
-	if err == nil && strings.Contains(string(value), `"in_flight":true`) {
-		p.once.Do(func() {
-			close(p.entered)
-			<-p.release
-		})
-	}
-	return revision, err
-}
-
 func TestASweepPausedBeforeItsRequestSendsNothingUnderANewLimit(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -980,12 +901,20 @@ func TestASweepPausedBeforeItsRequestSendsNothingUnderANewLimit(t *testing.T) {
 	h.fail("guid-newer", http.StatusServiceUnavailable, time.Minute)
 	h.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"3600"}})
 
-	paused := &pausedClaim{KeyValue: h.state.Legacy(), entered: make(chan struct{}), release: make(chan struct{})}
-	release := sync.OnceFunc(func() { close(paused.release) })
+	entered, unpause := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(unpause) })
+	var pause sync.Once
 	defer release()
 	second := h.sweeper()
-	pausedState := bus.NewKeyValue(paused, h.state.WatchHandle(), h.state.Streams())
-	second.Open = func(context.Context) (redeliver.State, error) { return wrapKV(pausedState), nil }
+	pausedState := h.state.AfterUpdate(func(_ string, value []byte) {
+		if strings.Contains(string(value), `"in_flight":true`) {
+			pause.Do(func() {
+				close(entered)
+				<-unpause
+			})
+		}
+	})
+	second.Open = func(context.Context) (redeliver.State, error) { return pausedState, nil }
 	reports := make(chan redeliver.Report, 1)
 	go func() {
 		report, err := second.Sweep(context.Background(), redeliver.Options{})
@@ -994,7 +923,7 @@ func TestASweepPausedBeforeItsRequestSendsNothingUnderANewLimit(t *testing.T) {
 		}
 		reports <- report
 	}()
-	testwait.Receive(t, "the paused sweeper to claim guid-newer before it asks GitHub for it", paused.entered)
+	testwait.Receive(t, "the paused sweeper to claim guid-newer before it asks GitHub for it", entered)
 	first := h.sweep(redeliver.Options{})
 	if first.RateLimitedUntil.IsZero() || len(h.requests()) != 1 {
 		t.Fatalf("the first sweeper sent %d requests and recorded no limit: %+v", len(h.requests()), first)
@@ -1377,12 +1306,8 @@ func TestDryRunReportsWithoutActing(t *testing.T) {
 	if got := h.requests(); len(got) != 0 {
 		t.Fatalf("a dry run requested %v", got)
 	}
-	var written []string
-	if _, err := kvwatch.ScanExistingKeys(context.Background(), h.state, jetstream.AllKeys, "redelivery state", kvwatch.ScanIdleTimeout, slog.New(slog.DiscardHandler), func(entry kvwatch.Entry) error {
-		written = append(written, entry.Key)
-		return nil
-	}, kvwatch.ScanMetaOnly()); err != nil || len(written) != 0 {
-		t.Fatalf("a dry run wrote state %v (listing: %v)", written, err)
+	if written := h.state.Keys(t); len(written) != 0 {
+		t.Fatalf("a dry run wrote state %v", written)
 	}
 	if h.logs.count("webhook delivery expired undelivered") != 0 {
 		t.Fatalf("a dry run logged the alarm line:\n%s", h.logs)
@@ -1476,13 +1401,8 @@ func TestTheSweepsScansReadUnderTheirConnectionsInbox(t *testing.T) {
 	hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish: testnats.GrantRules{Allow: []string{">"}}, Subscribe: testnats.GrantRules{Allow: []string{prefix + ".>"}},
 	}})
-	conn, err := testnats.AwaitConnectSeed(t, hub.URL(), seed, natsgo.CustomInboxPrefix(prefix))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(conn.Close)
 	h := newHarness(t)
-	h.state = openStateOn(t, conn)
+	h.state = publishertest.OpenRedeliveryState(t, []string{hub.URL()}, testnats.SeedOnly(seed), prefix, 1, redeliver.Retention)
 	due := h.fail("guid-due", http.StatusServiceUnavailable, 0)
 	h.webhook.Refuse(due.ID, http.StatusUnprocessableEntity)
 	if got := outcome(h.sweep(redeliver.Options{}), "guid-due"); got != redeliver.RequestRefused {
@@ -1498,32 +1418,9 @@ func TestTheSweepsScansReadUnderTheirConnectionsInbox(t *testing.T) {
 		t.Fatalf("the index scan delivered %d entries and decided guid-due %q, want 1 and %q", report.IndexEntries, got, redeliver.Redelivered)
 	}
 
-	control, err := testnats.AwaitConnectSeed(t, hub.URL(), seed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(control.Close)
-	js, err := control.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	refused, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	if _, err := openLegacyState(refused, control, js, 1); err == nil {
+	if err := publishertest.TryRedeliveryState(t, 100*time.Millisecond, []string{hub.URL()}, testnats.SeedOnly(seed), "", 1, redeliver.Retention); err == nil {
 		t.Fatal("the same credential opened the sweep's state without the prefix")
 	}
-}
-
-type refusingIndex struct {
-	natsgo.KeyValue
-	refused error
-}
-
-func (r refusingIndex) Put(key string, value []byte) (uint64, error) {
-	if strings.HasPrefix(key, redeliver.PendingPrefix) {
-		return 0, r.refused
-	}
-	return r.KeyValue.Put(key, value)
 }
 
 func TestAFailedIndexWriteLeavesTheDeliveryForTheNextSweep(t *testing.T) {
@@ -1537,8 +1434,7 @@ func TestAFailedIndexWriteLeavesTheDeliveryForTheNextSweep(t *testing.T) {
 	refused := errors.New("nats: no responders available for request")
 	sweeper := h.sweeper()
 	sweeper.Open = func(context.Context) (redeliver.State, error) {
-		refusing := refusingIndex{KeyValue: h.state.Legacy(), refused: refused}
-		return wrapKV(bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams())), nil
+		return h.state.Refuse("Put", redeliver.PendingPrefix, refused, nil), nil
 	}
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -1560,25 +1456,6 @@ func TestAFailedIndexWriteLeavesTheDeliveryForTheNextSweep(t *testing.T) {
 	if got, want := h.requests(), []int64{failed.ID}; !slices.Equal(got, want) {
 		t.Fatalf("redelivery requests %v, want %v", got, want)
 	}
-}
-
-type refusingRecord struct {
-	natsgo.KeyValue
-	refused error
-}
-
-func (r refusingRecord) Create(key string, value []byte) (uint64, error) {
-	if strings.HasPrefix(key, "guid.") {
-		return 0, r.refused
-	}
-	return r.KeyValue.Create(key, value)
-}
-
-func (r refusingRecord) Update(key string, value []byte, last uint64) (uint64, error) {
-	if strings.HasPrefix(key, "guid.") {
-		return 0, r.refused
-	}
-	return r.KeyValue.Update(key, value, last)
 }
 
 func TestARefusedRecordWriteLeavesTheDeliveryForTheNextSweep(t *testing.T) {
@@ -1608,8 +1485,7 @@ func TestARefusedRecordWriteLeavesTheDeliveryForTheNextSweep(t *testing.T) {
 	refused := errors.New("nats: no responders available for request")
 	sweeper := h.sweeper()
 	sweeper.Open = func(context.Context) (redeliver.State, error) {
-		refusing := refusingRecord{KeyValue: h.state.Legacy(), refused: refused}
-		return wrapKV(bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams())), nil
+		return h.state.Refuse("Create", "guid.", refused, nil).Refuse("Update", "guid.", refused, nil), nil
 	}
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -1729,31 +1605,10 @@ func TestAStrayIndexEntryIsDeletedOnlyPastTheMargin(t *testing.T) {
 	}
 }
 
-type countingBucket struct {
-	jetstream.KeyValue
-	mu      sync.Mutex
-	scans   int
-	windows int
-}
-
-func (c *countingBucket) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	c.mu.Lock()
-	c.scans++
-	c.mu.Unlock()
-	return c.KeyValue.Watch(ctx, keys, opts...)
-}
-
-func (c *countingBucket) WatchFiltered(ctx context.Context, keys []string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	c.mu.Lock()
-	c.windows++
-	c.mu.Unlock()
-	return c.KeyValue.WatchFiltered(ctx, keys, opts...)
-}
-
-func (c *countingBucket) counts() (scans, windows int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.scans, c.windows
+func sweeperWithState(h *harness, state *publishertest.RedeliveryState) *redeliver.Sweeper {
+	sweeper := h.sweeper()
+	sweeper.Open = func(context.Context) (redeliver.State, error) { return state, nil }
+	return sweeper
 }
 
 func TestARecordWithNoIndexEntryIsBackfilledOnTheFirstSweep(t *testing.T) {
@@ -1776,11 +1631,8 @@ func TestARecordWithNoIndexEntryIsBackfilledOnTheFirstSweep(t *testing.T) {
 		t.Fatalf("write the record an older build wrote: %v", err)
 	}
 
-	counting := &countingBucket{KeyValue: h.state.WatchHandle()}
+	counting := h.state
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (redeliver.State, error) {
-		return wrapKV(bus.NewKeyValue(h.state.Legacy(), counting, h.state.Streams())), nil
-	}
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
 		t.Fatalf("the first sweep: %v", err)
@@ -1800,7 +1652,7 @@ func TestARecordWithNoIndexEntryIsBackfilledOnTheFirstSweep(t *testing.T) {
 	if entries := h.indexEntries("guid-unindexed"); entries != 1 {
 		t.Fatalf("guid-unindexed has %d index entries after the back-fill, want one: %v", entries, h.keys())
 	}
-	if scans, windows := counting.counts(); scans != 1 || windows != 1 {
+	if scans, windows := counting.WatchCounts(); scans != 1 || windows != 1 {
 		t.Fatalf("the first sweep made %d whole-bucket scans and %d index reads, want 1 and 1", scans, windows)
 	}
 
@@ -1808,7 +1660,7 @@ func TestARecordWithNoIndexEntryIsBackfilledOnTheFirstSweep(t *testing.T) {
 	if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
 		t.Fatalf("the second sweep: %v", err)
 	}
-	if scans, windows := counting.counts(); scans != 1 || windows != 2 {
+	if scans, windows := counting.WatchCounts(); scans != 1 || windows != 2 {
 		t.Fatalf("after two sweeps the bucket was scanned whole %d times and read by window %d, want 1 and 2: the second sweep scanned it again", scans, windows)
 	}
 }
@@ -1841,8 +1693,7 @@ func TestABackfillWhoseRecordWriteIsRefusedLeavesTheIndexUnmarked(t *testing.T) 
 	refused := errors.New("nats: no responders available for request")
 	sweeper := h.sweeper()
 	sweeper.Open = func(context.Context) (redeliver.State, error) {
-		refusing := refusingRecord{KeyValue: h.state.Legacy(), refused: refused}
-		return wrapKV(bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams())), nil
+		return h.state.Refuse("Create", "guid.", refused, nil).Refuse("Update", "guid.", refused, nil), nil
 	}
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -1859,19 +1710,6 @@ func TestABackfillWhoseRecordWriteIsRefusedLeavesTheIndexUnmarked(t *testing.T) 
 	}
 }
 
-type conflictingRecord struct {
-	natsgo.KeyValue
-	lost atomic.Bool
-}
-
-func (c *conflictingRecord) Update(key string, value []byte, last uint64) (uint64, error) {
-	if strings.HasPrefix(key, "guid.") && c.lost.CompareAndSwap(false, true) {
-		moved := &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 1"}
-		return 0, fmt.Errorf("%w: %w", moved, natsgo.ErrKeyRevisionMismatch)
-	}
-	return c.KeyValue.Update(key, value, last)
-}
-
 func TestABackfillThatLosesItsRecordRaceLeavesTheIndexUnmarked(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1884,10 +1722,11 @@ func TestABackfillThatLosesItsRecordRaceLeavesTheIndexUnmarked(t *testing.T) {
 		t.Fatalf("write the record a build without the index wrote: %v", err)
 	}
 
-	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (redeliver.State, error) {
-		return wrapKV(bus.NewKeyValue(&conflictingRecord{KeyValue: h.state.Legacy()}, h.state.WatchHandle(), h.state.Streams())), nil
-	}
+	var lost atomic.Bool
+	moved := &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 1"}
+	sweeper := sweeperWithState(h, h.state.Refuse("Update", "guid.", fmt.Errorf("%w: %w", moved, natsgo.ErrKeyRevisionMismatch), func() bool {
+		return lost.CompareAndSwap(false, true)
+	}))
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
 		t.Fatalf("the sweep whose back-fill lost its record race: %v", err)
@@ -2016,18 +1855,6 @@ func TestALiveClaimOverARecordNamingNoIndexEntryIsIndexedAtItsClaimEnd(t *testin
 	}
 }
 
-type refusingPending struct {
-	natsgo.KeyValue
-	refused error
-}
-
-func (r refusingPending) Put(key string, value []byte) (uint64, error) {
-	if strings.HasPrefix(key, redeliver.PendingPrefix) {
-		return 0, r.refused
-	}
-	return r.KeyValue.Put(key, value)
-}
-
 func TestABackfillLeavesALiveClaimToItsClaimant(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -2051,8 +1878,7 @@ func TestABackfillLeavesALiveClaimToItsClaimant(t *testing.T) {
 
 	refusing := h.sweeper()
 	refusing.Open = func(context.Context) (redeliver.State, error) {
-		refusing := refusingPending{KeyValue: h.state.Legacy(), refused: errors.New("nats: no responders available for request")}
-		return wrapKV(bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams())), nil
+		return h.state.Refuse("Put", redeliver.PendingPrefix, errors.New("nats: no responders available for request"), nil), nil
 	}
 	refused, err := refusing.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -2076,8 +1902,8 @@ func TestABackfillLeavesALiveClaimToItsClaimant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the claimed record after the back-fill: %v", err)
 	}
-	if entry.Revision() != claimRevision {
-		t.Fatalf("the back-fill wrote the claimed record, moving it from revision %d to %d: the claimant's outcome write is refused over that", claimRevision, entry.Revision())
+	if entry.Revision != claimRevision {
+		t.Fatalf("the back-fill wrote the claimed record, moving it from revision %d to %d: the claimant's outcome write is refused over that", claimRevision, entry.Revision)
 	}
 	want := redeliver.PendingKey(now.Add(claimDeadline), "guid-claimed")
 	if held := h.keys(); !slices.Contains(held, want) {
@@ -2131,11 +1957,8 @@ func TestAMarkerOlderThanTheLookbackIsBackfilledAgain(t *testing.T) {
 		t.Fatalf("write the record the older build wrote: %v", err)
 	}
 
-	counting := &countingBucket{KeyValue: h.state.WatchHandle()}
+	counting := h.state
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (redeliver.State, error) {
-		return wrapKV(bus.NewKeyValue(h.state.Legacy(), counting, h.state.Streams())), nil
-	}
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
 		t.Fatalf("the sweep past the stale marker: %v", err)
@@ -2152,21 +1975,21 @@ func TestAMarkerOlderThanTheLookbackIsBackfilledAgain(t *testing.T) {
 	if entries := h.indexEntries("guid-unlisted"); entries != 1 {
 		t.Fatalf("guid-unlisted has %d index entries after the back-fill, want one: %v", entries, h.keys())
 	}
-	if scans, windows := counting.counts(); scans != 1 || windows != 1 {
+	if scans, windows := counting.WatchCounts(); scans != 1 || windows != 1 {
 		t.Fatalf("the back-fill's sweep made %d whole-bucket scans and %d index reads, want 1 and 1", scans, windows)
 	}
 	h.clock.Advance(redeliver.Lookback - time.Minute)
 	if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
 		t.Fatalf("the sweep just inside the new marker's Lookback: %v", err)
 	}
-	if scans, _ := counting.counts(); scans != 1 {
+	if scans, _ := counting.WatchCounts(); scans != 1 {
 		t.Fatalf("the bucket was scanned whole %d times, want 1: a sweep inside the new marker's Lookback scanned it again", scans)
 	}
 	h.clock.Advance(2 * time.Minute)
 	if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
 		t.Fatalf("the sweep past the new marker's Lookback: %v", err)
 	}
-	if scans, _ := counting.counts(); scans != 2 {
+	if scans, _ := counting.WatchCounts(); scans != 2 {
 		t.Fatalf("the bucket was scanned whole %d times, want 2: the sweep past the new marker's Lookback did not back-fill again", scans)
 	}
 }
@@ -2240,7 +2063,7 @@ func BenchmarkSweepWithLongPendingRecords(b *testing.B) {
 					b.Fatalf("write index entry %d: %v", i, err)
 				}
 			}
-			sweeper := &redeliver.Sweeper{GitHub: github, Open: func(context.Context) (redeliver.State, error) { return wrapKV(state), nil }, Logger: slog.New(slog.DiscardHandler), Clock: clocktest.New(now)}
+			sweeper := &redeliver.Sweeper{GitHub: github, Open: func(context.Context) (redeliver.State, error) { return state, nil }, Logger: slog.New(slog.DiscardHandler), Clock: clocktest.New(now)}
 			if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
 				b.Fatalf("the warm-up sweep: %v", err)
 			}
@@ -2282,7 +2105,7 @@ func TestASweepOpensTheStateItWasBuiltWithout(t *testing.T) {
 	opens := 0
 	sweeper.Open = func(context.Context) (redeliver.State, error) {
 		opens++
-		return wrapKV(h.state), nil
+		return h.state, nil
 	}
 
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{Since: h.clock.Now().Add(-time.Hour)})

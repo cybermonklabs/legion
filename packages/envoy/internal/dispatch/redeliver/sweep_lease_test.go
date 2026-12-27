@@ -296,7 +296,7 @@ func TestNoSweepOfALoneProcessIsSkippedAsAPeriodAlreadyServed(t *testing.T) {
 	swept := &lockedBuffer{}
 	sweeper := &redeliver.Sweeper{
 		GitHub: recordingGitHub{events: events},
-		Open:   func(context.Context) (redeliver.State, error) { return wrapKV(state), nil },
+		Open:   func(context.Context) (redeliver.State, error) { return state, nil },
 		Logger: slog.New(slog.NewTextHandler(io.MultiWriter(events, swept), nil)),
 		Clock:  fake,
 	}

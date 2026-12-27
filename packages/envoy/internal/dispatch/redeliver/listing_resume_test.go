@@ -237,7 +237,7 @@ func TestTheOlderListingStretchKeepsItsPlaceBetweenTurns(t *testing.T) {
 		var progress struct {
 			Owed []stretch `json:"owed"`
 		}
-		if err := json.Unmarshal(entry.Value(), &progress); err != nil {
+		if err := json.Unmarshal(entry.Value, &progress); err != nil {
 			t.Fatal(err)
 		}
 		return progress.Owed
@@ -615,7 +615,7 @@ func TestASweepHoldsOnePageOfAttemptsHoweverManyItLists(t *testing.T) {
 	listing := &generatedListing{newest: now, gap: time.Second / 28, n: 1_000_000, sampleEvery: 500}
 	sweeper := &redeliver.Sweeper{
 		GitHub: listing, Logger: slog.New(slog.DiscardHandler), Clock: clocktest.New(now),
-		Open: func(context.Context) (redeliver.State, error) { return wrapKV(state), nil },
+		Open: func(context.Context) (redeliver.State, error) { return state, nil },
 	}
 	listing.sample()
 	start := listing.peak

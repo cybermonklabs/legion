@@ -81,6 +81,5 @@ func (s *RedeliveryState) ScanPending(filters []string, log *slog.Logger, visit 
 	})
 }
 
-
 // IsCASConflict reports whether a conditional write lost to another write.
 func IsCASConflict(err error) bool { return bus.IsCASConflict(err) }

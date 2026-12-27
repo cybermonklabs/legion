@@ -153,6 +153,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Stored publications require a nonempty publication id before they send.
   Issue events publish one project-token copy, while role destinations use the role's own project and keep their claim-key lane and publication, matching and order identities.
   Readers interpret both historical destination forms; session publications retain the base release's subjects.
+  The redelivery sweep and its fault-injecting test fixtures share the key and scan operations in `internal/redeliverystate`, so tests observe the production error wrapping and wait for the same watch shutdown.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.

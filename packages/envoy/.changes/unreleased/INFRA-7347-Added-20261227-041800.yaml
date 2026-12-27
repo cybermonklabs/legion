@@ -7,6 +7,9 @@ body: |-
   CI record readers, and webhook redelivery production paths use envoybus.
   Dispatch's delivery, job and Legion-state intakes bind and manage their durables through one
   Envoy implementation, which drops a delivery that carries another consumer's reply subject.
+  Webhook redelivery tests use behavior-level fixtures over the same key and scan
+  implementation as the public publisher, including connection-loss failures and
+  waiting for filtered scans to stop.
 time: 2026-12-27T04:18:00Z
 custom:
     Issue: INFRA-7347

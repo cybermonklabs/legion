@@ -122,7 +122,7 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 	h.deliverEvenly(600, "workflow_job", now.Add(-4*time.Minute), now.Add(-time.Second))
 	sweeper := &redeliver.Sweeper{
 		GitHub:     sweeps,
-		Open:       func(context.Context) (redeliver.State, error) { return wrapKV(h.state), nil },
+		Open:       func(context.Context) (redeliver.State, error) { return h.state, nil },
 		Limits:     limits,
 		ReportHold: sweeps.ReportCallerHold(string(githubreads.WebhookRedelivery)),
 		Logger:     slog.New(slog.NewTextHandler(h.logs, nil)),
@@ -265,7 +265,7 @@ func TestTheSweepsOwnBackoffHoldsItsCallsAloneForItsOwnCause(t *testing.T) {
 	}
 	sweeper := &redeliver.Sweeper{
 		GitHub:     sweeps,
-		Open:       func(context.Context) (redeliver.State, error) { return wrapKV(h.state), nil },
+		Open:       func(context.Context) (redeliver.State, error) { return h.state, nil },
 		Limits:     limits,
 		ReportHold: sweeps.ReportCallerHold(string(githubreads.WebhookRedelivery)),
 		Logger:     slog.New(slog.NewTextHandler(h.logs, nil)),

@@ -8,11 +8,10 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -20,34 +19,20 @@ import (
 type heldState struct {
 	h     *harness
 	hold  *testnats.ReplyHold
-	conn  *natsgo.Conn
-	state bus.KeyValue
+	state *publishertest.RedeliveryState
 }
 
 func newHeldState(t *testing.T, h *harness) *heldState {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	client, err := bus.Connect([]string{hold.URL()}, bus.WithReconnectWait(10*time.Millisecond))
-	if err != nil {
-		t.Fatalf("connect through the hold: %v", err)
-	}
-	t.Cleanup(client.Close)
-	conn := client.Connection()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("JetStream: %v", err)
-	}
-	state, err := openLegacyState(t.Context(), conn, js, 1)
-	if err != nil {
-		t.Fatalf("open the redelivery state through the hold: %v", err)
-	}
-	return &heldState{h: h, hold: hold, conn: conn, state: state}
+	state := publishertest.OpenReconnectingRedeliveryState(t, []string{hold.URL()}, redeliver.Retention)
+	return &heldState{h: h, hold: hold, state: state}
 }
 
 func (s *heldState) sweep() (redeliver.Report, error) {
 	sweeper := s.h.sweeper()
-	sweeper.Open = func(context.Context) (redeliver.State, error) { return wrapKV(s.state), nil }
+	sweeper.Open = func(context.Context) (redeliver.State, error) { return s.state, nil }
 	return sweeper.Sweep(context.Background(), redeliver.Options{})
 }
 
@@ -77,15 +62,15 @@ func (s *heldState) losing(t *testing.T, prefix string) (redeliver.Report, error
 	got := testwait.Receive(t, "the answer of the sweep whose reply on "+prefix+" the drop lost", answered)
 	s.hold.Restore()
 	testwait.Until(t, "the client to reconnect once the hold was restored", func() (string, bool) {
-		return s.conn.Status().String(), s.conn.IsConnected()
+		return s.state.ConnectionState()
 	})
 	return got.report, got.err
 }
 
-func stateWrite(key string) string { return "$KV." + bus.WebhookRedeliveryBucket + "." + key }
+func stateWrite(key string) string { return "$KV." + envoybus.WebhookRedeliveryBucket + "." + key }
 
 func stateRead(key string) string {
-	return "$JS.API.DIRECT.GET.KV_" + bus.WebhookRedeliveryBucket + ".$KV." + bus.WebhookRedeliveryBucket + "." + key
+	return "$JS.API.DIRECT.GET.KV_" + envoybus.WebhookRedeliveryBucket + ".$KV." + envoybus.WebhookRedeliveryBucket + "." + key
 }
 
 func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *testing.T) {
@@ -96,20 +81,20 @@ func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *t
 			t.Fatalf("the sweep once the connection was back answered %+v (%v), want a complete sweep", report, err)
 		}
 	}
-	lost := bus.ErrRequestLostWithConnection.Error()
+	lost := envoybus.ErrLostWithConnection.Error()
 	for _, row := range []struct {
 		name string
 		run  func(t *testing.T, s *heldState)
 	}{
 		{"the cursor read", func(t *testing.T, s *heldState) {
-			if _, err := s.losing(t, stateRead("cursor")); !errors.Is(err, bus.ErrRequestLostWithConnection) {
-				t.Fatalf("the sweep whose cursor read the drop lost answered %v, want bus.ErrRequestLostWithConnection", err)
+			if _, err := s.losing(t, stateRead("cursor")); !errors.Is(err, envoybus.ErrLostWithConnection) {
+				t.Fatalf("the sweep whose cursor read the drop lost answered %v, want envoybus.ErrLostWithConnection", err)
 			}
 			completes(t, s)
 		}},
 		{"the index marker read", func(t *testing.T, s *heldState) {
-			if _, err := s.losing(t, stateRead("index")); !errors.Is(err, bus.ErrRequestLostWithConnection) {
-				t.Fatalf("the sweep whose index marker read the drop lost answered %v, want bus.ErrRequestLostWithConnection", err)
+			if _, err := s.losing(t, stateRead("index")); !errors.Is(err, envoybus.ErrLostWithConnection) {
+				t.Fatalf("the sweep whose index marker read the drop lost answered %v, want envoybus.ErrLostWithConnection", err)
 			}
 			completes(t, s)
 		}},

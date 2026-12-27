@@ -69,7 +69,7 @@ func (h *harness) record(hook, guid string) map[string]any {
 		h.t.Fatalf("read the record hook %q keeps of %s: %v", hook, guid, err)
 	}
 	var members map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(entry.Value()))
+	decoder := json.NewDecoder(bytes.NewReader(entry.Value))
 	decoder.UseNumber()
 	if err := decoder.Decode(&members); err != nil {
 		h.t.Fatalf("decode the record hook %q keeps of %s: %v", hook, guid, err)
