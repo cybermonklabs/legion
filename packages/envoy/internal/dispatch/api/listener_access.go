@@ -1,51 +1,237 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-10021
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"slices"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ListenerRecipientAuthorization answers whether actor may receive item.
 type ListenerRecipientAuthorization func(context.Context, store.Queryer, model.Actor, contracts.Envelope) (bool, error)
 
+// ListenerItemSummary answers the payload summary of item once its event reads as projected, and an
+// empty one where item keeps its own.
+type ListenerItemSummary func(item contracts.Envelope, event, projected model.Event) (string, error)
+
 // ServeListenerSessionAccess answers listeners' session-use reports and recipient checks over
-// client, whose one core subscription it takes, until the returned stop is called.
-func ServeListenerSessionAccess(ctx context.Context, client *bus.Client, system *store.Store, authorize ListenerRecipientAuthorization) (func(), error) {
-	if system == nil || system.Pool == nil || authorize == nil {
-		return nil, errors.New("listener session access requires the system store and recipient authorization")
+// service until the returned stop is called. An allowed item is projected for its receiver on
+// requests, whose row policies decide what the receiver reads.
+func ServeListenerSessionAccess(ctx context.Context, service *envoybus.SessionAccess, system, requests *store.Store, authorize ListenerRecipientAuthorization, summarize ListenerItemSummary) (func(), error) {
+	if system == nil || system.Pool == nil || authorize == nil || summarize == nil {
+		return nil, errors.New("listener session access requires the system store, recipient authorization and the item summary")
 	}
-	return bus.ServeDispatchSessionAccess(ctx, client, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
-		return listenerSessionAccess(ctx, system, authorize, request)
+	if requests == nil || requests.Pool == nil || !requests.Pool.IsRequest() {
+		return nil, errors.New("listener session access requires the request store, which projects an item for its receiver")
+	}
+	s := &server{deps: Deps{Store: requests, System: system}}
+	return service.Serve(ctx, func(ctx context.Context, request envoybus.SessionAccessRequest) (envoybus.SessionAccessAnswer, error) {
+		answer, err := listenerSessionAccess(ctx, system, authorize, request)
+		if err != nil || !answer.Allowed || request.Item == nil {
+			return answer, err
+		}
+		if request.Credential == nil {
+			required, err := access.RecipientAccessRequired(ctx, system.Pool)
+			if err == nil && required {
+				err = errNoRequestViewer
+			}
+			return answer, err
+		}
+		viewer, err := s.viewerOf(ctx, listenerReceiver(request))
+		if err != nil {
+			return envoybus.SessionAccessAnswer{}, err
+		}
+		projection, err := s.projectListenerItem(s.requestContext(withHeldViewer(ctx, viewer)), *request.Item, summarize)
+		if err != nil {
+			return envoybus.SessionAccessAnswer{}, err
+		}
+		answer.Payload, answer.PayloadSummary, answer.OmitInReplyTo = projection.payload, projection.summary, projection.omitInReplyTo
+		return answer, nil
 	})
 }
 
-func listenerSessionAccess(ctx context.Context, system *store.Store, authorize ListenerRecipientAuthorization, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+func listenerReceiver(request envoybus.SessionAccessRequest) model.Actor {
+	credential := request.Credential
+	if credential == nil {
+		return model.Actor{Kind: "session", ID: request.Session}
+	}
+	return access.RecipientActor(request.Session, credential.Person, credential.Projects, credential.Broker, credential.HeldTo)
+}
+
+type listenerItemProjection struct {
+	payload, summary string
+	omitInReplyTo    bool
+}
+
+func (s *server) projectListenerItem(ctx context.Context, item contracts.Envelope, summarize ListenerItemSummary) (listenerItemProjection, error) {
+	viewer, err := s.currentViewer(ctx)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return listenerItemProjection{}, err
+	}
+	var frame map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(item.Payload), &frame); err != nil {
+		return listenerItemProjection{}, fmt.Errorf("decode the payload of item %s: %w", item.EventID, err)
+	}
+	encoded := json.RawMessage(item.Payload)
+	_, targeted := frame["delivery"]
+	if targeted {
+		encoded = frame["event"]
+	}
+	var fields map[string]json.RawMessage
+	var carried struct {
+		model.Event
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := errors.Join(json.Unmarshal(encoded, &fields), json.Unmarshal(encoded, &carried)); err != nil {
+		return listenerItemProjection{}, fmt.Errorf("decode the event of item %s: %w", item.EventID, err)
+	}
+	if carried.Type == "" || carried.Payload == nil {
+		return listenerItemProjection{}, fmt.Errorf("item %s carries no event to project", item.EventID)
+	}
+	event := carried.Event
+	event.Payload = carried.Payload
+	projected, err := s.eventForReceiver(ctx, viewer, event)
+	if err != nil {
+		return listenerItemProjection{}, err
+	}
+	projection := listenerItemProjection{}
+	if item.InReplyTo != "" {
+		names, err := eventInReplyTo(projected)
+		if err != nil {
+			return listenerItemProjection{}, fmt.Errorf("read what item %s replies to: %w", item.EventID, err)
+		}
+		// A listener that projected the item first already took the id out of its payload, so the payload that came
+		// with the item cannot say what its envelope names.
+		projection.omitInReplyTo = names != item.InReplyTo
+	}
+	changed := false
+	for name, values := range map[string][2]any{
+		"issue_key": {event.IssueKey, projected.IssueKey},
+		"project":   {event.Project, projected.Project},
+		"actor":     {event.Actor, projected.Actor},
+		"payload":   {event.Payload, projected.Payload},
+	} {
+		after, same, err := encodeUnlessSame(values[0], values[1])
+		if err != nil {
+			return listenerItemProjection{}, fmt.Errorf("encode the %s of item %s: %w", name, item.EventID, err)
+		}
+		if !same {
+			fields[name], changed = after, true
+		}
+	}
+	if !changed {
+		return projection, nil
+	}
+	if projection.summary, err = summarize(item, event, projected); err != nil {
+		return listenerItemProjection{}, fmt.Errorf("summarize item %s: %w", item.EventID, err)
+	}
+	if encoded, err = json.Marshal(fields); err != nil {
+		return listenerItemProjection{}, err
+	}
+	if targeted {
+		frame["event"] = encoded
+		if encoded, err = json.Marshal(frame); err != nil {
+			return listenerItemProjection{}, err
+		}
+	}
+	projection.payload = string(encoded)
+	return projection, nil
+}
+
+func eventInReplyTo(event model.Event) (string, error) {
+	encoded, err := json.Marshal(event.Payload)
+	if err != nil {
+		return "", err
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		return "", err
+	}
+	return contracts.DispatchInReplyTo(event.Type, func(name string) string {
+		text, _ := fields[name].(string)
+		return text
+	}), nil
+}
+
+func (s *server) eventForReceiver(ctx context.Context, viewer model.Viewer, event model.Event) (model.Event, error) {
+	row := event
+	record := slices.Contains(model.RecordEventTypes, event.Type)
+	switch {
+	case record:
+		row.IssueKey, row.Project = nil, ""
+	case event.Project == "" && event.IssueKey != nil:
+		row.Project, _ = contracts.IssueProject(*event.IssueKey)
+	}
+	events := []model.Event{row}
+	if err := s.filterEventThreadLogins(ctx, events); err != nil {
+		return model.Event{}, err
+	}
+	if err := s.attachApprovalFollowers(ctx, events); err != nil {
+		return model.Event{}, err
+	}
+	reader, err := s.newEventReader(ctx, viewer, len(events), func(index int) model.Event { return events[index] })
+	if err != nil {
+		return model.Event{}, err
+	}
+	if _, err := projectEventRelationships(&events[0], reader); err != nil {
+		return model.Event{}, err
+	}
+	projected := events[0]
+	if projected.Project == row.Project && (!record || reader.sees(event.Project)) {
+		projected.IssueKey, projected.Project = event.IssueKey, event.Project
+	}
+	return projected, nil
+}
+
+func encodeUnlessSame(before, after any) (encoded json.RawMessage, same bool, err error) {
+	var forms [2][]byte
+	var values [2]any
+	for index, value := range [...]any{before, after} {
+		if forms[index], err = json.Marshal(value); err != nil {
+			return nil, false, err
+		}
+	}
+	if bytes.Equal(forms[0], forms[1]) {
+		return nil, true, nil
+	}
+	for index, form := range forms {
+		decoder := json.NewDecoder(bytes.NewReader(form))
+		decoder.UseNumber()
+		if err := decoder.Decode(&values[index]); err != nil {
+			return nil, false, err
+		}
+	}
+	return forms[1], reflect.DeepEqual(values[0], values[1]), nil
+}
+
+func listenerSessionAccess(ctx context.Context, system *store.Store, authorize ListenerRecipientAuthorization, request envoybus.SessionAccessRequest) (envoybus.SessionAccessAnswer, error) {
 	ctx = store.WithSystemWork(ctx)
 	credential := request.Credential
 	if request.Item != nil {
 		if request.Item.Source != "dispatch" {
-			return bus.DispatchSessionAccessAnswer{}, errors.New("only a Dispatch item has recipient authorization")
+			return envoybus.SessionAccessAnswer{}, errors.New("only a Dispatch item has recipient authorization")
 		}
-		actor := model.Actor{Kind: "session", ID: request.Session}
-		if credential != nil {
-			actor = access.RecipientActor(request.Session, credential.Person, credential.Projects, credential.Broker, credential.HeldTo)
-		}
-		allowed, err := authorize(ctx, system.Pool, actor, *request.Item)
-		return bus.DispatchSessionAccessAnswer{Allowed: allowed}, err
+		allowed, err := authorize(ctx, system.Pool, listenerReceiver(request), *request.Item)
+		return envoybus.SessionAccessAnswer{Allowed: allowed}, err
 	}
 	if credential == nil {
-		return bus.DispatchSessionAccessAnswer{}, errors.New("a session-use report requires its authenticated credential")
+		return envoybus.SessionAccessAnswer{}, errors.New("a session-use report requires its authenticated credential")
 	}
 	tx, err := system.Pool.Begin(ctx)
 	if err != nil {
-		return bus.DispatchSessionAccessAnswer{}, err
+		return envoybus.SessionAccessAnswer{}, err
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	settled, err := store.RecordSessionUse(ctx, tx, store.SessionUse{
@@ -53,10 +239,25 @@ func listenerSessionAccess(ctx context.Context, system *store.Store, authorize L
 		Project: credential.HeldTo, Projects: credential.Projects, Broker: credential.Broker,
 	})
 	if err != nil {
-		return bus.DispatchSessionAccessAnswer{}, err
+		return envoybus.SessionAccessAnswer{}, err
+	}
+	marked, err := sessionTuplesMarked(ctx, tx, request.Session)
+	if err != nil {
+		return envoybus.SessionAccessAnswer{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return bus.DispatchSessionAccessAnswer{}, err
+		return envoybus.SessionAccessAnswer{}, err
 	}
-	return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: settled}, nil
+	if !marked {
+		return envoybus.SessionAccessAnswer{Allowed: true, Settled: settled}, nil
+	}
+	if required, err := privacyanswer.Required(ctx, system.Pool); err == nil && !required {
+		return envoybus.SessionAccessAnswer{Allowed: true}, nil
+	}
+	if err := settleSessionTuples(ctx, system, clock.Real(), request.Session); err != nil {
+		slog.Warn("dispatch: a listener's report left its session's tuple keys unfinished, so a later report tries again",
+			"session", request.Session, "error", err)
+		return envoybus.SessionAccessAnswer{Allowed: true}, nil
+	}
+	return envoybus.SessionAccessAnswer{Allowed: true, Settled: settled}, nil
 }

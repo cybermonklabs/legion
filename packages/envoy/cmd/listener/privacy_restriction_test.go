@@ -8,9 +8,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -66,18 +67,17 @@ func TestNoListenerDeliversAsPublicOnceTheFirstRestrictionCommits(t *testing.T) 
 					t.Fatal(err)
 				}
 				dispatch := setupPublishTestClientOn(t, hub)
-				stop, err := dispatchapi.ServeListenerSessionAccess(t.Context(), dispatch, database, withRecipientAccess(outbox.Deps{}).RecipientMayReadEnvelope)
+				serveListenerAccess(t, hub, database, withRecipientAccess(outbox.Deps{}).RecipientMayReadEnvelope)
+				verdicts := bus.NewDispatchSessionAccess(rig.harness.client)
+				rig.deps.sessionAccess, rig.deps.delivery.sessionAccess, rig.relays.cfg.sessionAccess = verdicts, verdicts, verdicts
+
+				storePrivacyAnswer(t, dispatch, bus.PrivacyAnswerOpen)
+				writer, err := envoybus.ConnectPrivacyAnswer(t.Name(), []string{hub}, testnats.SeedOnly(""))
 				if err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(stop)
-				verdicts := bus.NewDispatchSessionAccess(rig.harness.client)
-				rig.deps.sessionAccess, rig.deps.delivery.sessionAccess, rig.relays.cfg.sessionAccess = verdicts, verdicts, verdicts
-				if err := dispatch.Connection().Flush(); err != nil {
-					t.Fatal(err)
-				}
-
-				storePrivacyAnswer(t, dispatch, bus.PrivacyAnswerOpen)
+				t.Cleanup(func() { testwait.Returns(t, "the privacy-answer writer to close", writer.Close) })
+				testwait.Eventually(t, "the privacy-answer writer to connect", writer.Connected)
 				fake := clocktest.New(time.Now())
 				var late atomic.Bool
 				captured, release := make(chan struct{}), make(chan struct{})
@@ -132,7 +132,7 @@ func TestNoListenerDeliversAsPublicOnceTheFirstRestrictionCommits(t *testing.T) 
 					testwait.Receive(t, "a read of the answer to get no reply", held.Withheld())
 				}
 
-				guard := &privacyanswer.Guard{Client: dispatch, Clock: clocktest.TimeoutsAtGiveUp(t, fake)}
+				guard := &privacyanswer.Guard{Client: writer, Clock: clocktest.TimeoutsAtGiveUp(t, fake)}
 				committed := make(chan error, 1)
 				go func() { committed <- commitFirstRestriction(t.Context(), database, guard, restricted) }()
 				fake.AwaitArmedAt(t, "the restriction to wait out every open answer", readAt.Add(35*time.Second))
@@ -157,8 +157,9 @@ func TestNoListenerDeliversAsPublicOnceTheFirstRestrictionCommits(t *testing.T) 
 					t.Fatalf("once the restriction committed the listener's answer is %q, want unknown", got)
 				}
 				issue := "PRIV-1"
-				item := listenerStoredMessage(t, database, privEvent, "session:"+privIntruder, &issue)
-				if _, err := rig.harness.client.JS().Publish(privEvent, marshalListenerEnvelope(t, item)); err != nil {
+				own := contracts.LegacyAgentSubject(privIntruder)
+				item := listenerStoredMessage(t, database, own, "session:"+privIntruder, &issue)
+				if _, err := rig.harness.client.JS().Publish(own, marshalListenerEnvelope(t, item)); err != nil {
 					t.Fatal(err)
 				}
 				marker, _ := rig.storeEvent(t, infraEvent)

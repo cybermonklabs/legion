@@ -19,16 +19,16 @@ const (
 func openEveryProjectStore(t *testing.T, eachTarget bool) (*Store, RowSecurityList) {
 	t.Helper()
 	classes := RowSecurityList{
-		everyProjectKeys: {Class: RowSecurityProject},
-		everyProjectSource: {Class: RowSecurityLink, EachTarget: true, EveryProjectWhen: "t.every_project",
+		everyProjectKeys: {Class: RowSecurityProject, KeyOrder: []string{"id"}, LockOrder: 100},
+		everyProjectSource: {Class: RowSecurityLink, EachTarget: true, EveryProjectWhen: "t.every_project", KeyOrder: []string{"id"}, LockOrder: 200,
 			Targets: from{rowOf(everyProjectKeys, "p.id = t.project_id")}},
-		everyProjectMiddle: {Class: RowSecurityLink, EachTarget: true,
+		everyProjectMiddle: {Class: RowSecurityLink, EachTarget: true, KeyOrder: []string{"id"}, LockOrder: 300,
 			Targets: from{secondProjectOf(rowOf(everyProjectSource, "p.id = t.source_id"))}},
-		everyProjectLeaf: {Class: RowSecurityLink, EachTarget: eachTarget,
+		everyProjectLeaf: {Class: RowSecurityLink, EachTarget: eachTarget, KeyOrder: []string{"id"}, LockOrder: 400,
 			Targets: from{secondProjectOf(rowOf(everyProjectMiddle, "p.id = t.source_id")), rowOf(everyProjectKeys, "p.id = t.pending_id")}},
-		everyProjectCopy: {Class: RowSecurityLink, EachTarget: eachTarget, CopyChanges: []string{"source_id", "pending_id"},
+		everyProjectCopy: {Class: RowSecurityLink, EachTarget: eachTarget, CopyChanges: []string{"source_id", "pending_id"}, KeyOrder: []string{"id"}, LockOrder: 500,
 			Targets: from{copiedRowOf(secondProjectOf(rowOf(everyProjectMiddle, "p.id = t.source_id"))), copiedRowOf(rowOf(everyProjectKeys, "p.id = t.pending_id"))}},
-		everyProjectAfter: {Class: RowSecurityLink, EachTarget: eachTarget,
+		everyProjectAfter: {Class: RowSecurityLink, EachTarget: eachTarget, KeyOrder: []string{"id"}, LockOrder: 600,
 			Targets: from{secondProjectOf(rowOf(everyProjectCopy, "p.id = t.source_id")), rowOf(everyProjectKeys, "p.id = t.pending_id")}},
 	}
 	database := openTestStore(t)
@@ -197,10 +197,10 @@ func TestEveryProjectLeavesDisconnectedTablesByteIdenticalAndRefusesParentSecond
 		leakingChild       = "every_project_parent_second"
 	)
 	base := RowSecurityList{
-		everyProjectKeys: {Class: RowSecurityProject},
-		everyProjectSource: {Class: RowSecurityLink, EachTarget: true,
+		everyProjectKeys: {Class: RowSecurityProject, KeyOrder: []string{"id"}, LockOrder: 100},
+		everyProjectSource: {Class: RowSecurityLink, EachTarget: true, KeyOrder: []string{"id"}, LockOrder: 200,
 			Targets: from{rowOf(everyProjectKeys, "p.id = t.project_id")}},
-		everyProjectMiddle: {Class: RowSecurityLink, EachTarget: true,
+		everyProjectMiddle: {Class: RowSecurityLink, EachTarget: true, KeyOrder: []string{"id"}, LockOrder: 300,
 			Targets: from{secondProjectOf(rowOf(everyProjectSource, "p.id = t.source_id"))}},
 		disconnectedList: {Class: RowSecurityLink, EachTarget: true,
 			Targets: from{rowOf(everyProjectKeys, "p.id = t.project_id"), copiedRowOf(rowOf(everyProjectKeys, "p.id = t.copy_id"))}},

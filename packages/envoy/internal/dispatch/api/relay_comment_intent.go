@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,6 +28,8 @@ type commentRelay struct {
 	target     ResolvedMention
 	recorded   model.CommentDelivery
 	renewed    attemptClaim
+	// unseen is that the writer may not see what the mention names, as this try read it.
+	unseen bool
 }
 
 func (c *commentRelay) load(ctx context.Context) (bool, error) {
@@ -78,19 +81,21 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		}, nil
 	}
 
-	var deliveredLater, mentionGone, documentGone, commentDeleted bool
+	var deliveredLater, mentionGone, documentGone, commentDeleted, seen bool
 	if err := tx.QueryRow(ctx, `
 		select `+model.MentionAttemptDeliveredLaterSQL("d")+`,
 		       `+commentAttemptMentionGone+`,
 		       `+commentAttemptDocumentGone+`,
-		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true)
+		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true),
+		       `+access.WriterSeesTargetSQL("comments", "d.comment_id", "d.target")+`
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 	`, intent.PostID, intent.Target, intent.Attempt).Scan(
-		&deliveredLater, &mentionGone, &documentGone, &commentDeleted,
+		&deliveredLater, &mentionGone, &documentGone, &commentDeleted, &seen,
 	); err != nil {
 		return relayAttemptState{}, err
 	}
+	c.unseen = !seen
 
 	var renewed time.Time
 	if err := tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries", "",
@@ -130,12 +135,19 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		return resolvedDelivery{}, nil, err
 	}
 	c.comment = comment
-	resolveFrom := &c.read
-	if c.intent.AttemptCount > 0 && c.read.SessionID == nil {
-		resolveFrom = nil
+	var target ResolvedMention
+	var resolveError *string
+	if c.unseen {
+		target = unseenTarget(c.intent.Target, c.read.Delivery)
+		resolveError = &target.ResolveError
+	} else {
+		resolveFrom := &c.read
+		if c.intent.AttemptCount > 0 && c.read.SessionID == nil {
+			resolveFrom = nil
+		}
+		target, resolveError = c.s.commentMentionResolution(ctx,
+			ResolvedMention{Target: c.intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
 	}
-	target, resolveError := c.s.commentMentionResolution(ctx,
-		ResolvedMention{Target: c.intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
 	recorded, renewed, held, err := c.s.recordCommentIntentResolution(ctx, c.intent, comment, target, claim, resolveError)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
@@ -144,6 +156,15 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		return resolvedDelivery{}, &relaySettle{
 			claim: claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed, updateAttempt: true,
 		}, nil
+	}
+	if target.attemptSessionID != "" && recorded.SessionID == nil && recorded.ResolveError == nil &&
+		(target.SessionID != nil || resolveError != nil) {
+		target = resolvedMention(c.intent.Target, target.Delivery, c.s.vacantRoleTarget(ctx, routeRole(c.intent.Target)))
+		if kept, ok := keptForIssueRole(target, comment.IssueKey); ok {
+			target = kept
+		} else if target.ResolveError != "" {
+			recorded.ResolveError = &target.ResolveError
+		}
 	}
 	c.target, c.recorded, c.renewed = target, recorded, renewed
 
@@ -176,6 +197,9 @@ func (c *commentRelay) undoStopped(ctx context.Context) error {
 func (c *commentRelay) createdAt() time.Time { return c.recorded.CreatedAt }
 
 func (c *commentRelay) answer(_ context.Context, outcome sendOutcome) (relayAnswer, error) {
+	if c.unseen {
+		c.s.logUnseenTarget(c.post(), c.intent.Target, c.intent.Attempt)
+	}
 	answered := listenerAnswered{sessionID: c.recorded.SessionID, resolveError: c.recorded.ResolveError}
 	if answer := refusedMentionAnswer(c.target, &c.read, outcome.refused); answer != nil {
 		answered.sessionID, answered.resolveError = answer.SessionID, &answer.ResolveError
@@ -274,14 +298,16 @@ func (s *server) recordCommentIntentResolution(
 		return model.CommentDelivery{}, claim, false, err
 	}
 	renewed := claim
+	seen := `($8::text = '' or $2::text = 'session:' || $8::text or ` +
+		access.WriterSeesSQL("comments", "comment_deliveries.comment_id", "$2::text", "$8::text") + `)`
 	recorded, err := scanCommentDelivery(tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries",
 		`,
 			    delivery = $4,
-			    session_id = coalesce(session_id, $5),
-			    resolve_error = $6`,
+			    session_id = coalesce(session_id, case when `+seen+` then $5::text end),
+			    resolve_error = case when `+seen+` then $6::text end`,
 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$7"),
 		inboxsql.CommentDeliveryColumns+", claimed_at", "$7"),
-		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID),
+		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID, target.attemptSessionID),
 		&renewed.claimedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.CommentDelivery{

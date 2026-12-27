@@ -1703,3 +1703,194 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 		}
 	})
 }
+
+func TestARepeatedStopShowsNothingOfASessionHiddenSinceTheFirst(t *testing.T) {
+	t.Parallel()
+	const reason = "stop diagnostic of a session that is hidden later"
+	const missingSession = "00000000-0000-4000-8000-000000000829"
+	const turn = "turn"
+	answers := []struct {
+		name  string
+		frame string
+		check func(*testing.T, *httptest.ResponseRecorder)
+	}{
+		{"cannot stop", `{"v":1,"outcome":"cannot_stop","reason":"` + reason + `"}`, func(t *testing.T, response *httptest.ResponseRecorder) {
+			t.Helper()
+			expectInterrupt(t, response, turn, agentstream.CannotStop, nil, reason)
+		}},
+		{"stopped", `{"v":1,"outcome":"stopped","withdrawn":[]}`, func(t *testing.T, response *httptest.ResponseRecorder) {
+			t.Helper()
+			expectInterrupt(t, response, turn, agentstream.Stopped, []string{}, "")
+		}},
+		{"unreadable", `{"v":1,"outcome":"cannot_stop"}`, func(t *testing.T, response *httptest.ResponseRecorder) {
+			t.Helper()
+			expectStopRefusal(t, response, apicode.AgentNoAnswer, "invalid stop answer")
+			expectStopCause(t, response, "unreadable answer")
+		}},
+	}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			stream := agentstream.NewMemory()
+			statements := &statementCounter{}
+			handler, database, deps := newTestServer(t, testServerOptions{agentStream: stream, tracer: statements})
+			createPlainIssue(t, handler, "OPEN")
+			vaultIssue := createPlainIssue(t, handler, "VAULT")
+			use := func(t *testing.T, session, person, project string) {
+				t.Helper()
+				if settled, err := store.RecordSessionUse(t.Context(), database.Pool, store.SessionUse{
+					Session: session, Person: person, Project: project, Projects: []string{project}, Broker: true,
+				}); err != nil || !settled {
+					t.Fatalf("record %s's use of %s: settled=%t error=%v", person, session, settled, err)
+				}
+			}
+			use(t, interruptTestSession, "alice", "VAULT")
+			use(t, otherInterruptTestSession, "alice", "OPEN")
+			use(t, reviewerSessionID, "bob@example.com", "OPEN")
+			stream.SetInterrupt(otherInterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+			stop := func(t *testing.T, login, session, turnID, key string) *httptest.ResponseRecorder {
+				t.Helper()
+				return keyedRequest(t, handler, http.MethodPost, "/api/"+version+"/agents/"+session+"/interrupts", agentInterruptInput{TurnID: turnID}, login, key)
+			}
+			since := statements.mark()
+			publicKey := "public-" + uuid.NewString()
+			publicFirst := stop(t, "alice", otherInterruptTestSession, turn, publicKey)
+			expectInterrupt(t, publicFirst, turn, agentstream.NothingToStop, nil, "")
+			publicAgain := stop(t, "alice", otherInterruptTestSession, turn, publicKey)
+			expectInterrupt(t, publicAgain, turn, agentstream.NothingToStop, nil, "")
+			if !replayed(publicAgain) {
+				t.Fatalf("all-public repeat was not replayed: %d %s", publicAgain.Code, publicAgain.Body)
+			}
+			statements.mu.Lock()
+			publicChecks := 0
+			for _, statement := range statements.sent[since:] {
+				if strings.Contains(statement.sql, "session_content_visible") {
+					publicChecks++
+				}
+			}
+			statements.mu.Unlock()
+			if publicChecks != 0 {
+				t.Errorf("all-public keyed stop and repeat sent %d session_content_visible statements, want 0", publicChecks)
+			}
+			makeMessageProjectPrivate(t, deps)
+			seedMember(t, database, deps, "carol@example.com", "full", "VAULT")
+			seedMember(t, database, deps, "bob@example.com", "restricted", "OPEN")
+			requireReplay := func(t *testing.T, login, session, key string, check func(*testing.T, *httptest.ResponseRecorder)) {
+				t.Helper()
+				before := len(stream.Interrupts(session))
+				again := stop(t, login, session, turn, key)
+				check(t, again)
+				if after := len(stream.Interrupts(session)); !replayed(again) || after != before {
+					t.Fatalf("%s's repeat: replayed=%t with %d more stop requests, want the stored answer and none", login, replayed(again), after-before)
+				}
+			}
+			requireReused := func(t *testing.T, login, session, turnID, key string, hidden ...string) *httptest.ResponseRecorder {
+				t.Helper()
+				before := len(stream.Interrupts(session))
+				reused := stop(t, login, session, turnID, key)
+				if code, _ := refusalOf(t, reused); reused.Code != http.StatusUnprocessableEntity || code != apicode.KeyReused.Name() || replayed(reused) {
+					t.Fatalf("another request under %s's key: %d %s, want 422 %s", login, reused.Code, reused.Body, apicode.KeyReused.Name())
+				}
+				if after := len(stream.Interrupts(session)); after != before {
+					t.Fatalf("another request under %s's key sent %d stop requests, want none", login, after-before)
+				}
+				for _, text := range append(hidden, reason) {
+					if strings.Contains(reused.Body.String(), text) {
+						t.Errorf("the refusal of a reused key names %q: %s", text, reused.Body)
+					}
+				}
+				return reused
+			}
+			commentKey := "comment-" + uuid.NewString()
+			requireTaken(t, "comment on the VAULT issue", keyedRequest(t, handler, http.MethodPost, "/api/v1/issues/"+vaultIssue+"/comments",
+				map[string]string{"body": "Private words."}, "carol@example.com", commentKey), http.StatusCreated)
+
+			for _, reader := range []struct {
+				name, login, session, still string
+				hide                        func(*testing.T)
+			}{
+				{"a full member who leaves the project", "carol@example.com", interruptTestSession, "alice", func(t *testing.T) {
+					t.Helper()
+					accessWrite(t, database, "revoke carol's VAULT grant", func(tx pgx.Tx) error {
+						_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, "VAULT", access.PrincipalPerson, "carol@example.com", model.BrowserActor("alice"))
+						return err
+					})
+				}},
+				{"a limited member whose session another person uses", "bob@example.com", reviewerSessionID, "carol@example.com", func(t *testing.T) {
+					t.Helper()
+					use(t, reviewerSessionID, "alice", "OPEN")
+				}},
+			} {
+				t.Run(reader.name, func(t *testing.T) {
+					keys := make([]string, len(answers))
+					for index, answer := range answers {
+						keys[index] = "stop-" + uuid.NewString()
+						stream.SetInterrupt(reader.session, agentstream.Frame(answer.frame))
+						for _, login := range []string{reader.login, reader.still} {
+							first := stop(t, login, reader.session, turn, keys[index])
+							answer.check(t, first)
+							if replayed(first) {
+								t.Fatalf("%s's first stop was a replay: %s", login, first.Body)
+							}
+							requireReplay(t, login, reader.session, keys[index], answer.check)
+						}
+						requireReused(t, reader.login, reader.session, "another turn", keys[index])
+					}
+					reader.hide(t)
+					for index, answer := range answers {
+						t.Run(answer.name, func(t *testing.T) {
+							before := len(stream.Interrupts(reader.session))
+							hidden := stop(t, reader.login, reader.session, turn, keys[index])
+							expectHiddenInterrupt(t, hidden, reason)
+							if after := len(stream.Interrupts(reader.session)); replayed(hidden) || after != before {
+								t.Fatalf("the hidden repeat: replayed=%t with %d more stop requests, want neither", replayed(hidden), after-before)
+							}
+							missingKey := "missing-" + uuid.NewString()
+							asMissing := strings.NewReplacer(missingSession, reader.session, missingKey, keys[index])
+							missing := stop(t, reader.login, missingSession, turn, missingKey)
+							if differences := answerDifferences(hidden, missing, asMissing); len(differences) != 0 {
+								t.Errorf("the repeat for a hidden session and a stop of a missing one differ: %s", strings.Join(differences, "; "))
+							}
+							changed := requireReused(t, reader.login, reader.session, "another turn", keys[index], reader.session)
+							changedMissing := requireReused(t, reader.login, missingSession, "another turn", missingKey, missingSession)
+							if differences := answerDifferences(changed, changedMissing, asMissing); len(differences) != 0 {
+								t.Errorf("a changed stop of a hidden session and of a missing one differ: %s", strings.Join(differences, "; "))
+							}
+							requireReplay(t, reader.still, reader.session, keys[index], answer.check)
+						})
+					}
+				})
+			}
+			requireReused(t, "carol@example.com", otherInterruptTestSession, turn, commentKey, vaultIssue)
+		})
+	}
+}
+
+func TestARepeatedStopIsNotAnsweredWhileItsSessionsRuleIsUnreadable(t *testing.T) {
+	t.Parallel()
+	const reason = "stop diagnostic behind an unreadable rule"
+	stream := agentstream.NewMemory()
+	stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"`+reason+`"}`))
+	handler, database, deps := newTestServer(t, testServerOptions{agentStream: stream})
+	createPlainIssue(t, handler, "VAULT")
+	if settled, err := store.RecordSessionUse(t.Context(), database.Pool, store.SessionUse{
+		Session: interruptTestSession, Person: "alice", Project: "VAULT", Projects: []string{"VAULT"}, Broker: true,
+	}); err != nil || !settled {
+		t.Fatalf("record the session's use: settled=%t error=%v", settled, err)
+	}
+	makeMessageProjectPrivate(t, deps)
+	stop := func() *httptest.ResponseRecorder {
+		t.Helper()
+		return keyedRequest(t, handler, http.MethodPost, "/api/v2"+interruptTestPath, agentInterruptInput{TurnID: "turn"}, "alice", "unreadable-rule")
+	}
+	expectInterrupt(t, stop(), "turn", agentstream.CannotStop, nil, reason)
+	seedExec(t, database, "make the session's rule unreadable",
+		`alter function public.session_content_visible(text, jsonb) rename to session_content_unreadable`)
+	failed := stop()
+	if failed.Code != http.StatusInternalServerError || replayed(failed) || strings.Contains(failed.Body.String(), reason) {
+		t.Fatalf("the repeat with the rule unreadable: %d %s replayed=%t, want 500 without the stored answer", failed.Code, failed.Body, replayed(failed))
+	}
+	if got := stream.Interrupts(interruptTestSession); len(got) != 1 {
+		t.Fatalf("the session was asked to stop %d times, want once", len(got))
+	}
+}

@@ -37,7 +37,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	)
 	outboxRoleForwardsHeld := met.NewCounter(
 		"envoy_dispatch_outbox_role_forwards_held_total",
-		"Role forwards of an event or an expired copy that the holder's resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
+		"Role forwards of an event or an expired copy that the holder's resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder), unresolved (the role claim or the holder's session could not be read), unclaimed-controller (no live session holds the project's controller role) or ineligible-controller (the controller role's live holder may not read the project)",
 	)
 	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
 	deps.Broker, deps.Listen = broker, database.Pool.Listener

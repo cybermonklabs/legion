@@ -15,8 +15,10 @@ begin
 end
 $$;
 revoke all on function public.content_reader_person_sync() from public;
-create trigger content_reader_person_sync after insert or update of visibility, made_by on public.graph_nodes
-    for each row when (new.kind in ('ask', 'comment')) execute function public.content_reader_person_sync();
+create trigger content_reader_person_sync_insert after insert on public.graph_nodes
+    for each row when (new.kind in ('ask', 'comment') and new.visibility = 'author') execute function public.content_reader_person_sync();
+create trigger content_reader_person_sync_update after update of visibility, made_by on public.graph_nodes
+    for each row when (new.kind in ('ask', 'comment') and (old.visibility = 'author' or new.visibility = 'author')) execute function public.content_reader_person_sync();
 
 -- Maintenance triggers reach their complete stored work even when the requesting writer cannot read an older projection.
 alter function public.block_grammar_owe() security definer;

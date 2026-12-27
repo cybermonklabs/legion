@@ -111,3 +111,28 @@ func TestMessageEnvelopeReadsTheSummaryAndPayloadFromTheText(t *testing.T) {
 		})
 	}
 }
+
+func TestDispatchInReplyToNamesWhatTheEventsPayloadNames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, kind string
+		payload    map[string]string
+		want       string
+	}{
+		{"an answered question", "ask.answered", map[string]string{"id": "ask"}, "ask"},
+		{"a resolved question", "ask.resolved", map[string]string{"id": "ask"}, "ask"},
+		{"a reply in a question's thread", "comment.created", map[string]string{"id": "own", "reply_to": "root", "ask_id": "ask"}, "ask"},
+		{"a reply to a comment", "comment.answered", map[string]string{"id": "own", "reply_to": "root"}, "root"},
+		{"a comment that replies to nothing", "comment.created", map[string]string{"id": "own"}, ""},
+		{"a reply to a message", "message.created", map[string]string{"id": "own", "in_reply_to": "parent"}, "parent"},
+		{"an answer to a message", "message.answered", map[string]string{"id": "own", "in_reply_to": "parent"}, "parent"},
+		{"a message that replies to nothing", "message.created", map[string]string{"id": "own"}, ""},
+		{"an event that answers nothing", "comment.edited", map[string]string{"id": "own", "reply_to": "root"}, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := DispatchInReplyTo(row.kind, func(name string) string { return row.payload[name] }); got != row.want {
+				t.Errorf("the envelope of %s with %v answers %q, want %q", row.kind, row.payload, got, row.want)
+			}
+		})
+	}
+}

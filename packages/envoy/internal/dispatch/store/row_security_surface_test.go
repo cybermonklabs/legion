@@ -248,13 +248,7 @@ func requireRowSecurityExpectedKeys(t *testing.T, database *Store, tables []stri
 	var batch pgx.Batch
 	for index, table := range tables {
 		metadata := rowSecurityMetadataOf(t, table)
-		stored := make([]string, len(metadata.Columns))
-		expected := make([]string, len(metadata.Columns))
-		for index, column := range metadata.Columns {
-			stored[index] = "t." + pgx.Identifier{column.Name}.Sanitize()
-			expected[index] = "k." + pgx.Identifier{"key_" + column.Name}.Sanitize()
-		}
-		differs := "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(expected, ", ") + ") from (" + metadata.ExpectedKeys + ") k)"
+		differs := rowSecurityExpectedKeyDifferenceSQL(metadata)
 		counts[index].table = table
 		batch.Queue("select count(*) filter (where " + differs + "), count(*) filter (where (" + metadata.Complete + ") is not true) from " +
 			pgx.Identifier{"public", table}.Sanitize() + " t").QueryRow(func(row pgx.Row) error {
@@ -277,6 +271,16 @@ func requireRowSecurityExpectedKeys(t *testing.T, database *Store, tables []stri
 	}
 }
 
+func rowSecurityExpectedKeyDifferenceSQL(metadata RowSecurityMetadata) string {
+	stored := make([]string, len(metadata.Columns))
+	expected := make([]string, len(metadata.Columns))
+	for index, column := range metadata.Columns {
+		stored[index] = "t." + pgx.Identifier{column.Name}.Sanitize()
+		expected[index] = "k." + pgx.Identifier{"key_" + column.Name}.Sanitize()
+	}
+	return "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(expected, ", ") + ") from (" + metadata.ExpectedKeys + ") k)"
+}
+
 func statesItsOwnKey(table string) bool {
 	entry := RowSecurityClasses[table]
 	if len(entry.CustomKeyColumns) != 0 || entry.Writer {
@@ -297,6 +301,9 @@ func rowSecurityStoredProtection(t *testing.T, database *Store, table string) (a
 	}
 	if entry.Writer {
 		names = append(names, "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project")
+	}
+	if entry.Recipient != "" {
+		names = append(names, "recipient_person", "recipient_decided")
 	}
 	if slices.Contains([]string{"asks", "comments", "messages"}, table) {
 		names = append(names, "previous_project_key", "previous_parties")
@@ -394,8 +401,22 @@ func fillRowSecurityKeys(t *testing.T, database *Store) {
 		t.Fatalf("fill the keys: %v", err)
 	}
 	if done, err := database.KeyFillsDone(ctx); err != nil || !done {
-		t.Fatalf("KeyFillsDone answers %t (%v) after the fill, want true", done, err)
+		t.Fatalf("KeyFillsDone answers %t (%v) after the fill, want true: %s", done, err, unfinishedKeyFills(t, database))
 	}
+}
+
+func unfinishedKeyFills(t *testing.T, database *Store) string {
+	t.Helper()
+	statement := `select 'paused: ' || (select string_agg(paused::text, ',') from key_fill_control)
+		|| '; not done: ' || coalesce((select string_agg(table_name, ', ' order by table_name) from key_fills where done_at is null), 'none')`
+	for _, table := range RowSecurityOwedTables() {
+		statement += ` || '; ` + table + `: ' || (select count(*) from ` + pgx.Identifier{"public", table}.Sanitize() + `)`
+	}
+	var unfinished string
+	if err := database.Pool.QueryRow(context.Background(), statement).Scan(&unfinished); err != nil {
+		t.Fatalf("read which key fills are not done: %v", err)
+	}
+	return unfinished
 }
 
 func rowSecurityContentRows(t *testing.T, database *Store, tables []string) map[string]string {

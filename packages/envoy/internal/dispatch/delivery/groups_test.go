@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var groupTestActor = model.Actor{Kind: "user", ID: "alice"}
@@ -105,5 +107,127 @@ func TestEachRenameOfAGroupAheadOfTheClockHoldsALaterUpdatedAt(t *testing.T) {
 		if renamed.Name != name || !renamed.UpdatedAt.Equal(want) {
 			t.Fatalf("rename %d answered %q at %s, want %q at %s, one microsecond past the version before it", step+1, renamed.Name, renamed.UpdatedAt, name, want)
 		}
+	}
+}
+
+func TestSessionGroupListFollowsItsSessionsCurrentPlacement(t *testing.T) {
+	t.Parallel()
+	for _, open := range []bool{true, false} {
+		for _, member := range []bool{true, false} {
+			name := "nonmember"
+			if member {
+				name = "member"
+			}
+			if open {
+				name += "/full"
+			} else {
+				name += "/limited"
+			}
+			t.Run(name, func(t *testing.T) {
+				database := storetest.Open(t)
+				ctx, pool := t.Context(), database.Pool
+				const reader = "group-reader@example.com"
+				if _, err := pool.Exec(ctx, `insert into session_history_complete (singleton, complete_from) values (true, '2026-01-01')
+					on conflict (singleton) do update set complete_from = excluded.complete_from`); err != nil {
+					t.Fatal(err)
+				}
+				for _, statement := range []string{
+					`insert into people (email, member_kind) values ($1, 'full')`,
+					`insert into projects (key, name, default_assignee, owner, visibility) values
+						('GROUPPUB', 'Visible group work', $1, $1, 'public'), ('GROUPPRIV', 'Hidden group work', $1, $1, 'private')`,
+				} {
+					if _, err := pool.Exec(ctx, statement, reader); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, use := range []store.SessionUse{
+					{Session: "steady", Person: reader, Project: "GROUPPUB", Broker: true},
+					{Session: "moving", Person: reader},
+				} {
+					if _, err := store.RecordSessionUse(ctx, pool, use); err != nil {
+						t.Fatal(err)
+					}
+				}
+				members := []string{"steady"}
+				if member {
+					members = []string{"moving", "steady"}
+				}
+				group := createCommittedGroup(t, ctx, pool, "Unchanged crew", members...)
+
+				requests := storetest.Request(t, database).Pool
+				as := func(sees ...string) context.Context {
+					return store.WithOwnerRules(store.WithViewer(ctx, store.Viewer{
+						Person: reader, Sees: sees, Open: open,
+					}), t.Name(), []store.OwnerRule{OwnerManagesSessionGroups})
+				}
+				outside, inside := as("GROUPPUB"), as("GROUPPUB", "GROUPPRIV")
+				list := func(viewer context.Context) []SessionGroup {
+					t.Helper()
+					groups, err := ListSessionGroups(viewer, requests)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return groups
+				}
+				before := list(outside)
+				if len(before) != 1 || before[0].ID != group.ID || !reflect.DeepEqual(before[0].Sessions, members) {
+					t.Fatalf("before the placement the reader lists %+v, want the complete group %s", before, group.ID)
+				}
+
+				settled, err := store.RecordSessionUse(ctx, pool, store.SessionUse{
+					Session: "moving", Person: reader, Project: "GROUPPRIV", Broker: true,
+				})
+				if err != nil || !settled {
+					t.Fatalf("place the session in the hidden project: settled=%t error=%v", settled, err)
+				}
+				want := before
+				if member {
+					want = []SessionGroup{}
+				}
+				if got := list(outside); !reflect.DeepEqual(got, want) {
+					t.Errorf("a reader outside the hidden project lists %+v, want %+v", got, want)
+				}
+				if got := list(inside); !reflect.DeepEqual(got, before) {
+					t.Errorf("a reader of every session's project lists %+v, want the unchanged group %+v", got, before)
+				}
+			})
+		}
+	}
+}
+
+func TestSessionGroupListDeniesUnsetViewerSettings(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx, pool := t.Context(), database.Pool
+	for _, statement := range []string{
+		`insert into people (email, member_kind) values ('alice', 'full')`,
+		`insert into projects (key, name, default_assignee) values ('GROUPUNSET', 'Unset viewer group', 'alice')`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.RecordSessionUse(ctx, pool, store.SessionUse{
+		Session: "unset-member", Person: "alice", Project: "GROUPUNSET", Broker: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	createCommittedGroup(t, ctx, pool, "Unset crew", "unset-member")
+
+	groups, err := ListSessionGroups(ctx, pool)
+	if err != nil {
+		t.Fatalf("ListSessionGroups with unset viewer settings: %v", err)
+	}
+	if len(groups) != 0 {
+		t.Fatalf("unset viewer settings admitted %+v, want none", groups)
+	}
+
+	requests := storetest.Request(t, database).Pool
+	authorized := store.WithOwnerRules(store.WithViewer(ctx, store.Viewer{
+		Person: "alice", Sees: []string{"GROUPUNSET"}, Open: true,
+	}), t.Name(), []store.OwnerRule{OwnerManagesSessionGroups})
+	shown, err := ListSessionGroups(authorized, requests)
+	if err != nil || len(shown) != 1 || shown[0].Name != "Unset crew" {
+		t.Fatalf("authorized viewer control = %+v (%v), want Unset crew", shown, err)
 	}
 }

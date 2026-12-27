@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func (s *server) mayQueueForUnknownSession(
@@ -34,11 +33,6 @@ func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string,
 ) (sendOutcome, error) {
-	if allowed, err := s.postRecipientAccess(ctx, listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message.ID}, ""); err != nil {
-		return sendOutcome{failure: unreadDeliverySight + err.Error()}, nil
-	} else if !allowed {
-		return sendOutcome{failure: failure}, nil
-	}
 	frame, err := s.sessionAudienceFrame(ctx, pending.frame, "")
 	if err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
@@ -50,12 +44,17 @@ func (s *server) queueForUnknownSession(
 	if err := envelope.Validate(); err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
+	own := envelope.Topic
+	if pending.unseen {
+		envelope.Topic, envelope.PayloadSummary, envelope.Payload = bus.UnseenSessionSubject, "", ""
+	}
 	duplicate, err := s.publishQueuedMessage(ctx, envelope)
 	if err != nil {
 		if errors.Is(err, errQueuedPublishNotStartedAtExit) || errors.Is(err, errQueuedPublishWaitAtExit) {
 			return sendOutcome{}, err
 		}
-		return sendOutcome{failure: queueFailure(failure, err)}, nil
+		// The writer reads this failure, and the bus names the subject in some of them.
+		return sendOutcome{failure: strings.ReplaceAll(queueFailure(failure, err), envelope.Topic, own)}, nil
 	}
 	if duplicate {
 		return sendOutcome{duplicate: true, queued: true}, nil

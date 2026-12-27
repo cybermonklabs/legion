@@ -158,6 +158,11 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 			r := request(t, alice, waitingOn, inbox.StateInbox)
 			r.Credential = test.credential
 			page := read(t, s.db.Pool, r)
+			wantProjects := []string{"CORE"}
+			if test.sees {
+				wantProjects = append(wantProjects, "SECRET")
+			}
+			assertProjectionViewer(t, page, wantProjects, true, true)
 			if holdsAsk(page, secretAsk) != test.sees || holdsThread(page, secretThread) != test.sees {
 				t.Fatalf("%s, waiting on %s: SECRET's ask held %t, its thread held %t; want %t", test.name, waitingOn,
 					holdsAsk(page, secretAsk), holdsThread(page, secretThread), test.sees)
@@ -179,8 +184,12 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 		for _, countsOnly := range []bool{false, true} {
 			r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
 			r.Credential, r.CountsOnly = test.credential, countsOnly
-			if counts := read(t, s.db.Pool, r).Counts; counts.AsksWaiting != test.asksWaiting {
+			page := read(t, s.db.Pool, r)
+			if counts := page.Counts; counts.AsksWaiting != test.asksWaiting {
 				t.Fatalf("%s, counts only %t: %d asks waiting, want %d (%+v)", test.name, countsOnly, counts.AsksWaiting, test.asksWaiting, counts)
+			}
+			if countsOnly {
+				assertProjectionViewer(t, page, nil, false, false)
 			}
 		}
 	}
@@ -250,6 +259,13 @@ func read(t *testing.T, pool *store.Pool, r inbox.Request) inbox.Page {
 		t.Fatalf("read %+v: %v", r, err)
 	}
 	return page
+}
+
+func assertProjectionViewer(t *testing.T, page inbox.Page, sees []string, open, private bool) {
+	t.Helper()
+	if !slices.Equal(page.Viewer.Sees, sees) || page.Viewer.Open != open || page.Viewer.AnyPrivate != private {
+		t.Fatalf("projection viewer=%+v, want sees=%v open=%t private=%t", page.Viewer, sees, open, private)
+	}
 }
 
 // statements records the text of each statement a pool sends (a pgx.QueryTracer).
@@ -335,6 +351,11 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 				t.Fatalf("%s, trees %t: %v", want.name, trees, err)
 			}
 			sent := recorded.since(before)
+			if want.countsOnly {
+				assertProjectionViewer(t, page, nil, false, false)
+			} else {
+				assertProjectionViewer(t, page, []string{"CORE"}, true, false)
+			}
 			var reads, exports, imports, begins int
 			for _, statement := range sent {
 				switch {
@@ -363,8 +384,6 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 // TestReadOnOneConnectionAnswersTheSharedPoolsPage reads the list on a pool of one connection,
 // which the exporter holds while the importer asks for a second: the ask half reads the thread
 // half itself on the exporter's transaction, and the page is the one the shared pool answers.
-// Before the importer could be dropped, the exporter's rollback ended its snapshot before the
-// import and the read failed with "invalid snapshot identifier".
 func TestReadOnOneConnectionAnswersTheSharedPoolsPage(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -374,6 +393,8 @@ func TestReadOnOneConnectionAnswersTheSharedPoolsPage(t *testing.T) {
 		request(t, alice, inbox.WaitingOnAnyone, inbox.StateUnread),
 	} {
 		want, got := read(t, s.db.Pool, r), read(t, single, r)
+		assertProjectionViewer(t, want, []string{"CORE"}, true, false)
+		assertProjectionViewer(t, got, []string{"CORE"}, true, false)
 		if !reflect.DeepEqual(entryKeys(got), entryKeys(want)) || !reflect.DeepEqual(got.Counts, want.Counts) || got.Total != want.Total {
 			t.Fatalf("waiting on %q, %s: on one connection %v, counts %+v, total %d; on the shared pool %v, %+v, %d",
 				r.WaitingOn, r.State, entryKeys(got), got.Counts, got.Total, entryKeys(want), want.Counts, want.Total)
@@ -488,7 +509,7 @@ func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		for _, read := range []string{"text_trees", "priority_members", "artifact_reviews", "ask_followers", "comment_deliveries",
+		for _, read := range []string{"text_trees", "dispatch_read_display_trees", "priority_members", "artifact_reviews", "ask_followers", "comment_deliveries",
 			"ask_blocks", "CTE entries", "CTE thread_rows", "CTE agent_rows", "CTE paged"} {
 			if strings.Contains(plan.String(), read) {
 				t.Fatalf("the count statement of the half with threads %t reads %s, which only an entry draws:\n%s", threads, read, plan.String())
@@ -666,6 +687,7 @@ func TestReadAtACut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read at the cut: %v", err)
 	}
+	assertProjectionViewer(t, page, []string{"CORE"}, true, false)
 	ids := map[string]bool{}
 	for _, row := range page.Asks {
 		ids[row.ID] = true
@@ -689,6 +711,7 @@ func TestReadAtACut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("count at the cut: %v", err)
 	}
+	assertProjectionViewer(t, counted, nil, false, false)
 	if len(counted.Asks) != 0 || counted.Counts.AsksWaiting != 2 {
 		t.Fatalf("count at the cut: %d ask rows, %d waiting; want 0 rows and 2 waiting", len(counted.Asks), counted.Counts.AsksWaiting)
 	}
@@ -700,6 +723,11 @@ func TestReadAtACut(t *testing.T) {
 		hidden, err := inbox.Read(ctx, s.db.Pool, r)
 		if err != nil {
 			t.Fatalf("read at the cut after CORE became private: %v", err)
+		}
+		if countsOnly {
+			assertProjectionViewer(t, hidden, nil, false, false)
+		} else {
+			assertProjectionViewer(t, hidden, nil, true, true)
 		}
 		if len(hidden.Asks) != 0 || hidden.Counts.AsksWaiting != 0 {
 			t.Fatalf("counts only %t: historical read returned %d asks and counted %d now-private asks", countsOnly, len(hidden.Asks), hidden.Counts.AsksWaiting)

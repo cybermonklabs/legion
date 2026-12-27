@@ -111,12 +111,40 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 		home = "(" + home + ") and (" + key + " is not null or " + column("owner") + " is not null) and " +
 			target + " is not null and " + column("target_owner_required") + " is not null and " + column("target_parties") + " is not null"
 	}
+	return "(" + home + ") and " + rowSecurityTargetPredicate(target, table.EachTarget, column, viewer), nil
+}
+
+// RowSecurityTargetPredicate renders only installed stored-target protection, without home or reader checks.
+func RowSecurityTargetPredicate(classes RowSecurityList, name, alias string, viewer RowSecurityViewer) (string, error) {
+	table, found := classes[name]
+	if !found {
+		return "", fmt.Errorf("row security: unknown table %q", name)
+	}
+	if len(table.CustomKeyColumns) != 0 {
+		return "", fmt.Errorf("row security: %s has a specialized policy", name)
+	}
+	if !table.installed() || !table.HasTargets() {
+		return "", fmt.Errorf("row security: %s has no installed target protection", name)
+	}
+	if viewer.Projects == "" || viewer.Open == "" || viewer.Parties == "" {
+		return "", fmt.Errorf("row security: supply projects, full membership and person parties")
+	}
+	column := func(name string) string {
+		if alias == "" {
+			return pgx.Identifier{name}.Sanitize()
+		}
+		return pgx.Identifier{alias, name}.Sanitize()
+	}
+	return rowSecurityTargetPredicate(column(table.TargetColumn()), table.EachTarget, column, viewer), nil
+}
+
+func rowSecurityTargetPredicate(target string, eachTarget bool, column func(string) string, viewer RowSecurityViewer) string {
 	guard := target + " = '' or " + target + " = any((" + viewer.Projects + ")::text[])"
-	if table.EachTarget {
+	if eachTarget {
 		guard = target + " <@ (" + viewer.Projects + ")::text[]"
 	}
 	owners := "not " + column("target_owner_required") + " or (" + viewer.Open + ") or " + column("target_parties") + " && (" + viewer.Parties + ")::text[]"
-	return "(" + home + ") and ((" + guard + ") or (" + target + " is null and (" + viewer.Open + "))) and ((" + owners + ") or (" + column("target_owner_required") + " is null and (" + viewer.Open + ")))", nil
+	return "((" + guard + ") or (" + target + " is null and (" + viewer.Open + "))) and ((" + owners + ") or (" + column("target_owner_required") + " is null and (" + viewer.Open + ")))"
 }
 
 func searchRecordPredicate(alias string, viewer RowSecurityViewer) string {
@@ -314,6 +342,9 @@ func rowSecurityStoredColumns(classes RowSecurityList, name string) []RowSecurit
 			RowSecurityColumn{"writer_recorded", "boolean"}, RowSecurityColumn{"writer_decides", "boolean"},
 			RowSecurityColumn{"writer_project_known", "boolean"}, RowSecurityColumn{"writer_origin", "text"},
 			RowSecurityColumn{"recipient_project", "text"})
+		if table.Recipient != "" {
+			columns = append(columns, recipientDecisionColumns...)
+		}
 	}
 	if table.Reader {
 		columns = append(columns, RowSecurityColumn{"copied_reader_people", "text[]"})
@@ -349,11 +380,17 @@ func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) 
 	var sql strings.Builder
 	fmt.Fprintf(&sql, "alter table only %s enable row level security;\n", relation)
 	fmt.Fprintf(&sql, "create policy %s on %s to dispatch_app using (%s) with check (%s);\n", RowSecurityPolicyName, relation, predicate, predicate)
+	if predicate == "false" {
+		fmt.Fprintf(&sql, "revoke select, insert, update, delete on %s from dispatch_app;\n", relation)
+	}
 	fmt.Fprintf(&sql, "create policy dispatch_other_roles on %s using (not (select public.dispatch_request_role()));\n", relation)
 	if policy, evidence := goingEvidenceReadPolicy(name); evidence {
 		fmt.Fprintf(&sql, "create policy %s on %s as restrictive for SELECT to dispatch_app using (%s);\n", policy.Name, relation, policy.Using)
 		reader := goingEvidenceReaderPolicy(name)
 		fmt.Fprintf(&sql, "create policy %s on %s as restrictive for SELECT using (%s);\n", reader.Name, relation, reader.Using)
+	}
+	if policy, marks := ownAgentMarkReadPolicy(name); marks {
+		fmt.Fprintf(&sql, "create policy %s on %s for SELECT to dispatch_app using (%s);\n", policy.Name, relation, policy.Using)
 	}
 	if name == "search_items" {
 		source, err := RowSecuritySourcePredicate(classes, name, "s", RowSecurityViewer{
@@ -373,6 +410,21 @@ func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) 
 		return fmt.Sprintf("do $retention$\nbegin\n  perform 'public.%s'::regclass;\n  if to_regclass('public.%s') is not null then\n    execute $policy$%s$policy$;\n  end if;\nend $retention$;\n", table.PartitionOf, name, sql.String()), nil
 	}
 	return sql.String(), nil
+}
+
+func rowSecurityPartitionSQL(classes RowSecurityList, parent, name string) (string, error) {
+	table, found := classes[parent]
+	if !found {
+		return "", fmt.Errorf("row security: unknown partitioned table %q", parent)
+	}
+	partitions := maps.Clone(classes)
+	table.PartitionOf = parent
+	partitions[name] = table
+	policy, err := rowSecurityPolicySQL(partitions, name)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("do $partition$\nbegin\n  if (select relrowsecurity from pg_catalog.pg_class where oid = 'public.%s'::regclass) then\n    execute $policy$%s$policy$;\n  end if;\nend $partition$;\n", parent, policy), nil
 }
 
 var contentIsolatedTables = []string{
@@ -423,7 +475,16 @@ func contentRowSecurityLockTable(name string) (string, bool) {
 
 // RowSecurityContentMigrations renders columns before stampers and isolates each busy table's policies.
 func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
-	statements, err := rowSecuritySQL(contentSQLRegistry(), contentSQLTables())
+	classes := beforeSessionTuples(contentSQLRegistry())
+	statements, err := rowSecuritySQL(classes, contentSQLTables())
+	if err != nil {
+		return nil, err
+	}
+	goingLocks, err := rowSecurityGoingLocksSQL(classes)
+	if err != nil {
+		return nil, err
+	}
+	writerKeys, err := writerKeysSQL(classes)
 	if err != nil {
 		return nil, err
 	}
@@ -459,8 +520,8 @@ func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
 		remaining.WriteString(statements.Columns[table])
 	}
 	add("20261225192430_content_columns_other", "Nullable protection columns precede every content stamper.", remaining.String())
-	migrations = append(migrations, RowSecurityMigration{Name: "20261225193612_content_row_security",
-		Up: contentStampsHeader + statements.Stamps})
+	migrations = append(migrations, RowSecurityMigration{Name: "20261225193554_content_writer_keys", Up: writerKeys},
+		RowSecurityMigration{Name: "20261225193612_content_row_security", Up: contentStampsHeader + statements.Stamps + goingLocks})
 	isolated(statements.Policies, false)
 	remaining.Reset()
 	for _, table := range slices.Sorted(maps.Keys(statements.Policies)) {

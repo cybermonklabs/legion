@@ -89,13 +89,19 @@
 // key share of a trigger function that a migration installs is the only lock of that function
 // (TriggerLock.KeyShareFault), and the for update of a generated trigger is the only lock of a text
 // that also gives its function an after insert or update trigger for each row, on the row that
-// fired it (TriggerLock.UpgradeFault). The two locks on the id of a session that has no
-// agent_sessions row are in the class store.SessionLockNamespace. The shared one of a stamp follows
-// a for key share look for the same session that found no row, with no third lock in the text
-// (absentSessionFault). The one of an insert into agent_sessions is the only lock of a text that
-// fires its function before that insert and on nothing else, and comes first in the function
-// (firstUseFault). An entry for any of those four is refused where Go can send the text
-// (TriggerTexts), so a trigger function that Go installs stays under the rule.
+// fired it (TriggerLock.UpgradeFault). The lock of a stamp's read of its source rows is a for key
+// share too, and a propagation's locks on the rows above and below the changed row have three forms
+// (TriggerLock.PropagationFault); each of those must be a part of trigger functions' text alone
+// (Triggers.AssemblyFault), and ownerlocks holds the conditions that they are taken under. The two
+// locks on the id of a session that has no agent_sessions row are in the class
+// store.SessionLockNamespace. The shared one of a stamp follows a for key share look for the same
+// session that found no row, with no third lock in the text (absentSessionFault). The one of an
+// insert into agent_sessions is the only lock of a text that fires its function before that insert
+// and on nothing else, and comes first in the function (firstUseFault). A fragment directly spelled
+// into the text of a non-trigger function cannot claim a trigger reason (Triggers.EnclosedFault). A
+// lock of a lock function that a migration installs is in a text that holds nothing but the two key
+// share forms such a function may take (TriggerLock.LockFunctionFault). An entry for any lock in a
+// function that a migration installs is refused where Go can send the text (TriggerTexts).
 //
 // Each package that holds a helper site holds a test, in a test file of the package itself, whose
 // name ends in PastTheRolesDefault, which holds that package's lock waits past a short role default
@@ -182,8 +188,10 @@ const (
 	migrationLockWait               reason = "a migration's lock wait under pgmigrate.LockTimeout"
 	triggerFunctionText             reason = "the one for key share of a trigger function that a migration installs"
 	generatedSelfRowUpgrade         reason = "the for update of a generated trigger on the row that fired it"
+	propagationLock                 reason = "an ordered lock of a propagation on the rows above or below a changed row, in a trigger function that a migration installs"
 	absentSessionLock               reason = "the one shared lock on the id of a session with no row, in a trigger function that a migration installs"
 	firstUseTriggerLock             reason = "the one lock on the id of a session with no row, in a before insert trigger of agent_sessions that a migration installs"
+	lockFunctionText                reason = "a lock of a lock function that a migration installs"
 )
 
 // HelperSites are the sites whose lock reaches Postgres through a lock-wait helper, keyed by
@@ -193,6 +201,7 @@ var HelperSites = map[string][]string{
 	"cmd/dispatch-seed/term_statistics.go":                           {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
 	"internal/dispatch/access/store.go":                              {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
 	"internal/dispatch/api/agent_artifacts.go":                       {"lockAgentArtifacts"},
+	"internal/dispatch/api/going.go":                                 {"recordGoingSources"},
 	"internal/dispatch/api/going_plan_caller.go":                     {"lockGoingWrites"},
 	"internal/dispatch/api/inbox_dismiss.go":                         {"inboxDismissLockAgentRoots", "inboxDismissLockAgentThreads", "lockInboxAgentRoots", "lockInboxAgentThreads"},
 	"internal/dispatch/api/inbox_read.go":                            {"inboxReadLockThreads", "lockInboxThreads"},
@@ -280,8 +289,7 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/access/members.go": {
 		"SetMemberKind": {{"select member_kind from people where email = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/access/store.go": {
-		"OwnerAllowed": {{"select member_kind from people where email = $1 for share", rowLockReadsItsAnswer}},
-		"TieSession":   {{"with locked as ( select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text)) )", lockInsideALargerStatement}}},
+		"OwnerAllowed": {{"select member_kind from people where email = $1 for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": {{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer}},
 		"claimCommentDeliveryAttempt": {
@@ -476,6 +484,8 @@ var Exemptions = map[string]map[string][]exemption{
 			{"select true from github_connections where issuer = $1", rowLockReadsWhetherARowAnswered}}},
 	"internal/dispatch/store/key_fill.go": {
 		"fillTable": {{"select next_block, stale, done_at is not null, filled from key_fills where table_name = $1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/store/session_tuples.go": {
+		"StepSessionTuples": {{"from public.session_tuple_marks where session_id = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": {{"lock table public.meaning_vectors_default in access exclusive mode", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/store/peoplestore/browser_principals.go": {
@@ -502,15 +512,33 @@ var Exemptions = map[string]map[string][]exemption{
 		"liveRowSecuritySourceGuard": {
 			{"perform 1 from public.outbox_role_undelivered_notes p where p.role = new.undelivered_role and p.event_id = any(new.undelivered_event_ids) for key share", triggerFunctionText},
 			{"if tg_op = 'insert' or copy_replacing then perform 1 from public.events p where p.id = new.event_id for key share", triggerFunctionText}}},
-	"internal/dispatch/store/row_security_stamp.go": {
+	"internal/dispatch/store/row_security_lock_inputs.go": {
+		"RowSecurityLockBodySQL": {
+			{"perform 1 from public.agent_sessions named where named.id = lock_input_session_id for key share", lockFunctionText},
+			{"perform pg_advisory_xact_lock_shared(%d, hashtext(lock_input_session_id))", lockFunctionText},
+			{"perform 1 from %s p join (", lockFunctionText}}},
+	"internal/dispatch/store/row_security_propagation.go": {
+		"lockAbove": {
+			{"perform 1 from public.%s p, (select (%s).*) t", propagationLock},
+			{"perform 1 from public. p, (select ( ).*) t", propagationLock}},
+		"lockBelow": {
+			{"perform 1 from public.%s t, (select (%s).*) p", propagationLock},
+			{"perform 1 from public. t, (select ( ).*) p", propagationLock}},
+		"lockUpper": {
+			{"perform 1 from (select t.* from public.%s t, (select (%s).*) p", propagationLock},
+			{"perform 1 from (select t.* from public. t, (select ( ).*) p", propagationLock}},
 		"propagateSQL": {
 			{"function public.%s_row_security_propagate(", generatedSelfRowUpgrade},
-			{"function public. _row_security_propagate(", generatedSelfRowUpgrade}},
-		"stampLocks": {{"perform 1 from public.%s p where %s for key share", triggerFunctionText}},
-		"stampSQL":   {{"function public.agent_sessions_first_use(", firstUseTriggerLock}},
+			{"function public. _row_security_propagate(", generatedSelfRowUpgrade}}},
+	"internal/dispatch/store/row_security_stamp.go": {
+		"stampSQL": {{"function public.agent_sessions_first_use(", firstUseTriggerLock}},
 		"stampSessionSteps": {
 			{"perform 1 from public.agent_sessions named where named.id = %s for key share", triggerFunctionText},
 			{"perform pg_advisory_xact_lock_shared(%d, hashtext(%s))", absentSessionLock}}},
+	"internal/dispatch/store/row_security_stamp_sources.go": {
+		"stampSourceReadSQL": {
+			{"with source_rows as materialized (", triggerFunctionText},
+			{"perform 1 from public.%s p where %s order by %s for key share", triggerFunctionText}}},
 	"internal/dispatch/store/search_items.go": {
 		"fillBM25CountsBatch":        {{"select kind, id, done, force from search_items_bm25_terms_fill for update", rowLockReadsItsAnswer}},
 		"fillSearchItemsBatch":       {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}},
@@ -536,7 +564,7 @@ var Exemptions = map[string]map[string][]exemption{
 // that waits. The list is sorted, and api's TestTheLockFunctionsAreTheLockWaitsAnalyzersList
 // (internal/dispatch/api/lock_wait_functions_test.go) holds it to the migrations, since nogo gives
 // an analyzer no file but its package's Go files.
-var LockFunctions = []string{"priority_members_lock"}
+var LockFunctions = []string{"dispatch_lock_going_inputs", "priority_members_lock"}
 
 var scopeRoots = []string{"cmd/dispatch/", "cmd/dispatch-seed/", "internal/dispatch/", "internal/pgmigrate/"}
 
@@ -944,6 +972,22 @@ func (s *scan) sent(f *file, at site) string {
 	return ""
 }
 
+func (s *scan) functionFault(f *file, at site) string {
+	fault := s.triggers.EnclosedFault
+	switch {
+	case plpgsqlFunction.MatchString(at.statement):
+		return ""
+	case at.lock.ReadsItsSource(), at.lock.PropagationFault() == "":
+		fault = s.triggers.AssemblyFault
+	}
+	for _, expression := range f.spellings(at) {
+		if why := fault(expression); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
 func (why reason) problem(s *scan, f *file, at site) string {
 	var fault string
 	switch why {
@@ -972,16 +1016,33 @@ func (why reason) problem(s *scan, f *file, at site) string {
 		if fault = at.lock.KeyShareFault(); fault == "" {
 			fault = s.sent(f, at)
 		}
+		if fault == "" {
+			fault = s.functionFault(f, at)
+		}
 	case generatedSelfRowUpgrade:
 		if fault = at.lock.UpgradeFault(); fault == "" {
 			fault = s.sent(f, at)
+		}
+	case propagationLock:
+		if fault = at.lock.PropagationFault(); fault == "" {
+			fault = s.sent(f, at)
+		}
+		if fault == "" {
+			fault = s.functionFault(f, at)
 		}
 	case absentSessionLock:
 		if fault = s.absentSessionFault(at.lock, f.spellings(at)); fault == "" {
 			fault = s.sent(f, at)
 		}
+		if fault == "" {
+			fault = s.functionFault(f, at)
+		}
 	case firstUseTriggerLock:
 		if fault = s.firstUseFault(at.lock, f.spellings(at)); fault == "" {
+			fault = s.sent(f, at)
+		}
+	case lockFunctionText:
+		if fault = at.lock.LockFunctionFault(); fault == "" {
 			fault = s.sent(f, at)
 		}
 	default:

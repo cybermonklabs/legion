@@ -51,6 +51,11 @@ func (s *server) readPipelinePopulation(ctx context.Context, settings delivery.D
 	); err != nil {
 		return pipelinePopulation{}, err
 	}
+	var err error
+	pop.checks, err = s.projectDeliveryCheckRuns(ctx, settings.DeployRepo, pop.checks)
+	if err != nil {
+		return pipelinePopulation{}, err
+	}
 	return pop, nil
 }
 

@@ -121,7 +121,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			close(record.recorded)
 		}
 		socket.ServeHTTP(&documentPrivacyWriter{
-			ResponseWriter: w, server: s, reader: reader, room: r.PathValue("room"), ctx: ctx,
+			ResponseWriter: w, server: s, socket: socket, reader: reader, room: r.PathValue("room"), ctx: ctx,
 		}, r.WithContext(ctx))
 	}
 }
@@ -158,7 +158,7 @@ func (s *server) callerReads(ctx context.Context, caller model.Actor, project st
 func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key string) (bool, error) {
 	project, _, err := issueProject(asof.WithoutCut(ctx), s.deps.Store.Pool, key)
 	if err != nil || project == "" {
-		return err == nil, err
+		return false, err
 	}
 	return s.callerReads(ctx, caller, project)
 }

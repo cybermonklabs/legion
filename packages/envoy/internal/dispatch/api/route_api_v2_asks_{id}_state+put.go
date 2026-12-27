@@ -19,7 +19,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"person who gave it names that answer's at in expected_answer_at (another person's change is 403 NOT_ANSWERER, " +
 			"one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). The answer's " +
 			"ask.answered event also reaches each agent and role its text names, recorded on the event as named_targets: " +
-			"a reference inside code names nobody, and an approve-only token's answer names nobody. " +
+			"a reference inside code names nobody, and an approve-only token's answer names nobody. While access is " +
+			"restricted, an answer that names a session whose credential may not read the ask is 403 " +
+			"SESSION_OUTSIDE_PROJECT and writes nothing. " +
 			projectNamesDescription + limitedLinkMentionDescription + "state: resolved " +
 			"or retracted closes it without an answer, a bearer naming its session in actor: an approval request only by " +
 			"the session that asked for it or a credential holding the person scope (any other session is 403 NOT_AUTHOR), " +
@@ -71,6 +73,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.AnswerInvalid, Code: apicode.InvalidAnswer},
 			apicode.Refusal{Condition: apicode.ResolutionInvalid, Code: apicode.InvalidResolution},
 			apicode.Refusal{Condition: apicode.NotTheAnswerer, Code: apicode.NotAnswerer},
+			sessionOutsideProjectRefusal,
 			reasonMissingRefusal,
 			specFormBrokenRefusal,
 		),

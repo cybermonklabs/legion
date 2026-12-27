@@ -80,8 +80,8 @@ The three share one module, which pins their dependency versions, and one image;
   A session-owner tie first waits at most 200 milliseconds for a lock; only that limit permits an uncached public request to continue without the tie, while other tie failures keep their existing refusal.
   A restricted or unread deployment retries under the API's five-second transaction bound and returns a retryable refusal at that bound.
   Each session-use transaction also has a PostgreSQL transaction limit of at most five seconds, preserving a stricter active limit, so a hung caller cannot retain its first-use lock indefinitely.
-  Listener registration and role claims store the receiving credential and report its use independently, without delaying or refusing the operation for the report.
-  A failed report leaves the use unsettled, so a later registration or claim reports it again.
+  Listener registration and claims that hold or replace a registration store the receiving credential and report its use independently, without delaying or refusing the operation for the report; a non-broker claim on an existing own registration keeps the registration's scope and credential unchanged and reports no use.
+  A failed report leaves the use unsettled, so a later registration or claim that stores a credential reports it again.
   Changes to the recorded person or held-project facts announce `events.SessionAccessChannel` in that transaction.
   Stream readers must see every recorded held project, and a limited reader must also be the session's sole recorded person.
   Registration reports neither fence direct-NATS producers nor reconstruct unreported uses.
@@ -94,10 +94,13 @@ The three share one module, which pins their dependency versions, and one image;
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
   Independent repeatable-read transport snapshots must resolve authoritative grants within that snapshot, restore `dispatch_app` and replace all five transaction-local viewer settings before protected reads.
   No write-only listed-project hold may widen those reads.
+  A visibility check of the live transports, the delivery recipients or the keyed answers that finds no viewer in its context answers an error.
+  A check that let everything through instead would show what it is there to hide, and nobody would notice.
+  The system-work mark is no viewer: live subscriptions run under it, so the server's own read names `model.ServerViewer`.
 
 - Background rewrites and recovered definitions build model context through the request pool, even though their leases and completion writes are server work.
-  While access is restricted, the context admits only its recorded project with no person or session exception; a subject with no project fails before the model call.
-  Reader vocabulary is limited to that subject's recorded project before aggregation; unplaced vocabulary is omitted.
+  While access is restricted, the context admits only the project of the subject's issue, or else of its document, with no person or session exception; a subject with no project fails before the model call.
+  Reader vocabulary is limited to that project before aggregation; unplaced vocabulary is omitted.
   A definition's first attempt retains the caller's own access, and all-public background context retains the system reader.
 
 - A table derived from other rows is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
@@ -128,13 +131,27 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
   A delivery is judged by the receiving registration's authenticated credential, not by a session's authors or its earlier project use.
   The outbox and listener read the stored item's canonical protection again at their final send boundaries; an unread verdict keeps the durable delivery pending.
+  Dispatch's own refusal, to the credential that still holds the registration, ends an event on a topic that the session follows: the listener acknowledges it and counts it as `recipient_refused`.
+  A refused item on the session's own subject, and a copy that waits for a role, is given back, because the access or the holder can change before it expires.
+  An item verdict carries the event's payload and summary as its receiver may read them where Dispatch's one event projection changes them, and the listener writes them into that session's frame alone.
+  The verdict also says where the envelope's `in_reply_to` leaves that frame, which is where the projected payload does not name the item that it answers.
+  A projection that fails, or that has no receiver to project for, is an unread verdict.
+  Dispatch's announcement of the build it serves has no stored item to judge and names no project, so it passes without a verdict.
   A role's kept copy stays private until a current eligible holder can take it.
-  Every listener reads Dispatch's stored privacy answer from the stream leader every two seconds, including edge and static-user listeners.
+  A hand-over of an item to a stopped agent's Legion daemon is a delivery as well, because the daemon answers from that agent's conversation: Dispatch judges it for the project of the agent's registry entry, and judges whether the writer of a post may see that agent.
+  Dispatch judges a post's stored writer before it asks the listener: a session, or the project of a role's name, that the writer may not see is answered as one that does not exist.
+  A message to a session that nobody knows waits on that session's subject, except from a limited member, who does not see such a session.
+  For a session that the writer may not see, Dispatch publishes an envelope without the text on `bus.UnseenSessionSubject`, which no consumer reads, so both messages read as queued and a second try gets the stream's own duplicate answer.
+  An answer keeps each session that its text names as typed.
+  The outbox judges at each try whether the answer's writer may see a session that nothing but the text names, and an unread verdict keeps the copy pending.
+  Only a session that a write names or adds as a follower can refuse the write; one that merely receives its event is judged when its copy is sent.
+
+- Every listener reads Dispatch's stored privacy answer from the stream leader every two seconds, including edge and static-user listeners.
   A fresh `open` answer, or a never-stored answer, preserves delivery without a running Dispatch; `restricted` requires an item verdict, and unknown answers hold Dispatch items for retry.
   A transient hub failure keeps the last valid answer until 30 seconds after its read started, on either the monotonic or wall clock; a reconnection neither ends nor extends it.
   A refused read, an invalid or server-written record, and a missing answer after a stored one was seen make the answer unknown at once.
   Only Dispatch writes the answer, in its own provisioned bucket, which an older private-projects writer cannot erase.
-  Every restricting write takes one transaction lock before other locks, stores `restricted` anew and waits 35 seconds before changing the database.
+  Every restricting write takes one transaction lock before other locks and stores `restricted` anew, and the first one waits 35 seconds before it changes the database.
   Later code that starts closing a project uses that same guard.
   An enabled restricting route must outlive the caller's request, the 30-second shutdown grace and the API's five-second transaction bound; none may end its write before the guard finishes.
   A reconciler opens the answer only under that lock, after reading its revision and the database on the lock's own connection in a new snapshot, and only over the unchanged revision.
@@ -144,6 +161,10 @@ The three share one module, which pins their dependency versions, and one image;
 - Undelivered-role notes and their summary messages retain every source's projects, required parties and author-only readers, so a visible destination issue cannot disclose protected counts or references.
   Retries attach only verified source identities and retain protection already copied.
   An unresolved summary remains an unfilled row; bounded late-marker repair acts per message and does not prevent unrelated ordinary messages or events from being read.
+
+- The statement that ranks a search's keyword candidates runs as the tables' owner under `OwnerReadsSearchCandidates`, because pg_textsearch scores a text only for a role that may read the column that its index covers, and no request may read `search_items`.
+  It names no table but `pg_class`: each candidate, and each status comment's body (`internal/dispatch/store/row_security_status_comments.go`), comes from an owner-run function that applies the caller's policy, and it answers no score and no weight of a word.
+  The count and the reads of the hits run as the request, in the same transaction.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
@@ -167,6 +188,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A live socket holds the credential that admitted it, and access notices retire its viewer before the next relayed batch.
   One process-wide five-second epoch also retires viewers when a notice is lost; bounded rechecks end a socket rather than keep an unreadable viewer.
   The event log's shared identity and cursor reads cover the whole log, while scoped rows are read under the receiving request viewer before they leave.
+  The shared event-log page and replay reads include the privacy-required condition in the same snapshot, retire the process-wide epoch on the first transition to restricted before publishing, and re-resolve each socket's viewer per page while any restriction stands.
   A document socket checks the protected document row before incoming appends and outgoing bytes, using the admission credential rather than the append's author.
   A scoped document reader checks changed content as well as access changes, since its newest writer can change the row's protection without an access-list notice.
   Sockets that can read every row share the public path without another per-batch database read.
@@ -226,6 +248,8 @@ The three share one module, which pins their dependency versions, and one image;
   A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
+
+- A frame can carry a session id with nothing that says whose session it is, so while a project or a person is restricted, and always at an edge, the relay leaves that id only to the session it names.
 
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per private project and the completion marker `synced`.
   Every listener but an edge listener holds each broker token to the private projects it names from a synced listing.

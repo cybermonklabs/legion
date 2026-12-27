@@ -116,7 +116,12 @@ func envelopeFor(topic, dedupeKey, source string) contracts.Envelope {
 
 func handoffs(t *testing.T, client *bus.Client, sessionID string) (uint64, []byte) {
 	t.Helper()
-	subject := listenerwire.LegionHandoffSubject("infra", sessionID)
+	return handoffsOf(t, client, "infra", sessionID)
+}
+
+func handoffsOf(t *testing.T, client *bus.Client, project, sessionID string) (uint64, []byte) {
+	t.Helper()
+	subject := listenerwire.LegionHandoffSubject(project, sessionID)
 	info, err := client.JS().StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: subject})
 	if err != nil {
 		t.Fatalf("stream info: %v", err)

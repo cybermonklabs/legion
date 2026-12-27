@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
@@ -29,6 +30,7 @@ var _ = declareRoute(routeDecl{
 		"same transaction. A person's own reply leaves the thread in the Inbox if it was there, and leaves " +
 		"it dismissed if it was dismissed. An Agent reply marks the unread replies individually. A later " +
 		"write by somebody else brings a dismissed thread back unread.",
+	OwnerRules:  []store.OwnerRule{store.OwnerRecordsAgentMarkEvent},
 	Handler:     (*server).dismissInbox,
 	Successor:   successorIs(http.MethodPatch, "/me/marks"),
 	WriteClass:  scopeSession,

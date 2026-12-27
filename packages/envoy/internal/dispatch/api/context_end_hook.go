@@ -20,6 +20,7 @@ func (s *server) routeOwnHandler(route apiRoute) http.HandlerFunc {
 func (s *server) withRouteOwnerRules(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	rules := append(slices.Clone(everyRouteOwnerRules), route.OwnerRules...)
+	store.NoteMountedRoute(name)
 	return func(w http.ResponseWriter, r *http.Request) {
 		handler(w, r.WithContext(store.WithOwnerRules(r.Context(), name, rules)))
 	}

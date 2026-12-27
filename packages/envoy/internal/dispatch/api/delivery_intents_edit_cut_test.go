@@ -25,11 +25,11 @@ func TestAReadAtACutBeforeAnEditShowsNoMentionTheEditAdded(t *testing.T) {
 		"body": "A comment that names one session at its create.", "mentions": []map[string]any{{"target": first}},
 	})
 	beforeEdit := takeCut()
-	awaitDatabasePast(t, world.served.deps.Store, beforeEdit.Time())
+	awaitDatabasePast(t, world.served.deps.System, beforeEdit.Time())
 	asOfWrite(t, world.handler, http.MethodPatch, "/api/v1/comments/"+comment,
 		map[string]any{"body": "A comment that names one session at its create, and [another](dispatch://agent/s-added) since its edit."}, "alice")
 	afterEdit := takeCut()
-	awaitDatabasePast(t, world.served.deps.Store, afterEdit.Time())
+	awaitDatabasePast(t, world.served.deps.System, afterEdit.Time())
 
 	both := slices.Sorted(slices.Values([]string{first, added}))
 	for _, version := range []string{"v1", "v2"} {
@@ -59,7 +59,7 @@ func TestMeInboxReplyMentionsRespectTheCutBeforeAndAfterEdit(t *testing.T) {
 		"body": "The first mention.", "ask_id": ask, "mentions": []map[string]any{{"target": first}},
 	})
 	beforeEdit := takeCut()
-	awaitDatabasePast(t, world.served.deps.Store, beforeEdit.Time())
+	awaitDatabasePast(t, world.served.deps.System, beforeEdit.Time())
 	asOfWrite(t, world.handler, http.MethodPatch, "/api/v1/comments/"+reply,
 		map[string]any{"body": "The first mention and [one more](dispatch://agent/s-added)."}, "alice")
 	afterEdit := takeCut()

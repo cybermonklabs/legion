@@ -63,7 +63,7 @@ func TestTheBackgroundWaitHoldsForAnOpenLiveSocket(t *testing.T) {
 func TestTheBackgroundWaitHoldsForTheEventStreamRelay(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(withHeldViewer(t.Context(), everyProjectViewer)))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestTheBackgroundWaitHoldsForTheDeliveryHub(t *testing.T) {
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	seedHubSettings(t, database)
 	conn := newFakeLiveConn()
-	if !served.deliveryHub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 7, ""))) {
+	if !served.deliveryHub.Subscribe(conn, subscribeFrame(t, served.deliveryHub, "p", presetView(deliveryLiveTimeline, 7, ""))) {
 		t.Fatal("the hub refused the view")
 	}
 	testwait.Receive(t, "the hub's answer to the view", conn.frames)

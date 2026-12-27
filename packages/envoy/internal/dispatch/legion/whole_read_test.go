@@ -441,33 +441,101 @@ func TestPruneReadsDropsTheReadsPastTheirRetention(t *testing.T) {
 	daemon := newFakeDaemon(t, stateOf("planning", "planner"))
 	database, setting := configured(t, daemon.URL)
 	seedProject(t, database, "LINUX")
-	aged := func(project string, age time.Duration) {
+	aged := func(project, kind string, age time.Duration) {
 		t.Helper()
+		var reason *string
+		if kind == readKindRead {
+			r := ReadReasonStart
+			reason = &r
+		}
 		if _, err := database.Pool.Exec(t.Context(), `
 			insert into legion_reads (project, read_at, ok, bytes, kind, reason) values ($1, $2, true, 2048, $3, $4)
-		`, project, time.Now().UTC().Add(-age), readKindRead, ReadReasonStart); err != nil {
-			t.Fatalf("record a read of %s: %v", project, err)
+		`, project, time.Now().UTC().Add(-age), kind, reason); err != nil {
+			t.Fatalf("record a %s of %s: %v", kind, project, err)
 		}
 	}
 	for _, age := range []time.Duration{ReadRetention + time.Hour, ReadRetention + time.Minute, ReadRetention - time.Hour} {
-		aged("INFRA", age)
+		aged("INFRA", readKindRead, age)
 	}
-	aged("LINUX", 30*24*time.Hour)
+	aged("LINUX", readKindRead, 31*24*time.Hour)
+	aged("LINUX", readKindRead, 30*24*time.Hour)
+	aged("LINUX", readKindEvents, 10*24*time.Hour)
+	aged("LINUX", readKindEvents, time.Hour)
 
 	readDaemon(t, database, setting)
-	if pruned, err := PruneReads(t.Context(), database.Pool); err != nil || pruned != 2 {
-		t.Fatalf("the prune deleted %d (err %v), want INFRA's two reads past the retention", pruned, err)
+	if pruned, err := PruneReads(t.Context(), database.Pool); err != nil || pruned != 4 {
+		t.Fatalf("the prune deleted %d (err %v), want INFRA's two old reads plus LINUX's older read and older event", pruned, err)
 	}
 
 	if rows := readRecords(t, database, "INFRA"); len(rows) != 2 {
 		t.Errorf("INFRA's reads = %v, want the whole read's own and the one inside the retention", rows)
 	}
-	if rows := readRecords(t, database, "LINUX"); len(rows) != 1 {
-		t.Errorf("LINUX's reads = %v, want the one it had, old as it is", rows)
+	linuxRows := readRecords(t, database, "LINUX")
+	if len(linuxRows) != 2 || linuxRows[0].kind != readKindRead || linuxRows[1].kind != readKindEvents {
+		t.Errorf("LINUX's reads = %v, want its newest old whole read kept beside its newest events row", linuxRows)
 	}
 
 	if pruned, err := PruneReads(t.Context(), database.Pool); err != nil || pruned != 0 {
 		t.Errorf("a second prune deleted %d (err %v), want none", pruned, err)
+	}
+}
+
+func TestPruneReadsKeepsTheNewestBatchOfEachSetOfProjects(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedProject(t, database, "LINUX")
+	batch := func(age time.Duration, projects []string) time.Time {
+		t.Helper()
+		at := time.Now().UTC().Add(-age).Truncate(time.Microsecond)
+		if _, err := database.Pool.Exec(t.Context(), insertRead, "LINUX", at, true, nil, 512, readKindEvents, nil, projects); err != nil {
+			t.Fatalf("record a batch of %v: %v", projects, err)
+		}
+		return at
+	}
+	day := 24 * time.Hour
+	batch(12*day, []string{"LINUX"})
+	want := []time.Time{
+		batch(11*day, []string{"LINUX"}), batch(10*day, []string{"INFRA", "LINUX"}), batch(9*day, nil), batch(time.Hour, []string{"INFRA"}),
+	}
+	if pruned, err := PruneReads(t.Context(), database.Pool); err != nil || pruned != 1 {
+		t.Fatalf("the prune deleted %d (err %v), want the older batch of LINUX alone", pruned, err)
+	}
+	rows := readRecords(t, database, "LINUX")
+	if !slices.EqualFunc(rows, want, func(row readRecord, at time.Time) bool { return row.readAt.Equal(at) }) {
+		t.Errorf("the prune left %v, want the batches at %v", rows, want)
+	}
+}
+
+func TestABatchIsAboutTheProjectOfEveryIssueItNames(t *testing.T) {
+	t.Parallel()
+	const blocked = `{"cap":2,"active":["LEGION-1"],"waiting":[],"blocked":[{"issue":"LEGION-2","blockedBy":["VAULT-9"]}]}`
+	for _, tc := range []struct {
+		name, events, admission string
+		want                    []string
+	}{
+		{name: "a change of one issue", events: `{"kind":"change","issue":"LEGION-1","changes":[{"field":"phase","old":"planning","new":"testing"}]}`, want: []string{"LEGION"}},
+		{name: "changes of two projects' issues", events: `{"kind":"change","issue":"VAULT-1","changes":[]},{"kind":"change","issue":"LEGION-1","changes":[]}`, want: []string{"LEGION", "VAULT"}},
+		{name: "a tree that left another project's root", events: `{"kind":"change","issue":"LEGION-1","changes":[{"field":"tree","old":"VAULT-1","new":"LEGION-1"}]}`, want: []string{"LEGION", "VAULT"}},
+		{name: "a wait on an ask", events: `{"kind":"change","issue":"LEGION-1","changes":[{"field":"waitingOn","old":null,"new":{"kind":"ask","ask":"5a660655-04ad-4ce0-8a9b-93dd03c412b7"}}]}`, want: []string{"LEGION"}},
+		{name: "a field of a later daemon that names an issue", events: `{"kind":"change","issue":"LEGION-1","changes":[{"field":"successor","old":null,"new":{"key":"VAULT-1"}}]}`, want: []string{"LEGION", "VAULT"}},
+		{name: "an admission block with another project's blocker", events: `{"kind":"admission","admission":` + blocked + `}`, want: []string{"LEGION", "VAULT"}},
+		{name: "an admission block that the blocker left", events: `{"kind":"admission","admission":{"cap":2,"active":["LEGION-1"]}}`, admission: blocked, want: []string{"LEGION", "VAULT"}},
+		{name: "an admission block that names no issue", events: `{"kind":"admission","admission":{"cap":3}}`, want: []string{"LEGION"}},
+		{name: "a boot", events: `{"kind":"boot","settings":{"note":"SHA-256"},"schemaVersion":7}`, want: []string{"LEGION"}},
+		{name: "an issue key that names no project", events: `{"kind":"change","issue":"legion-1","changes":[]}`},
+		{name: "a tree whose root cannot be read", events: `{"kind":"change","issue":"LEGION-1","changes":[{"field":"tree","old":"the old root","new":"LEGION-1"}]}`},
+		{name: "an event of a later daemon", events: `{"kind":"change","issue":"LEGION-1","changes":[]},{"kind":"retired"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			events, err := decodeEvents([]byte("[" + tc.events + "]"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := eventProjects("LEGION", events, []byte(tc.admission)); !slices.Equal(got, tc.want) || (got == nil) != (tc.want == nil) {
+				t.Errorf("the batch is about %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -128,7 +128,7 @@ func TestSessionTransportPreservesPreexistingSessionProtection(t *testing.T) {
 	for _, reader := range outsiders {
 		before[reader.person] = openView(t, "before the holder's report", reader.person)
 	}
-	answer, err := listenerSessionAccess(t.Context(), database, nil, bus.DispatchSessionAccessRequest{
+	answer, err := listenerSessionAccess(t.Context(), database, nil, envoybus.SessionAccessRequest{
 		Session:    protectedSession,
 		Credential: &listenerwire.SessionCredential{Person: "alice", Projects: []string{"OPEN"}, Broker: true, HeldTo: "OPEN"},
 	})

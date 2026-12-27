@@ -43,6 +43,17 @@ func sessionAdmissionFixture(t *testing.T) (*sightFixture, *broadcastListener, *
 	return f, sends, lookups
 }
 
+func sessionAdmissionClaimToken(t *testing.T, f *sightFixture, name string) string {
+	t.Helper()
+	minted := dispatchRequest(t, f.rig.handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+		"name": name, "scopes": []string{model.ScopePerson}, "projects": []string{sightHidden},
+	}, sightControl)
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("mint claim token: %d %s", minted.Code, minted.Body.String())
+	}
+	return decodeBody[agentTokenResponse](t, minted).Token
+}
+
 func sessionAdmissionEffects(t *testing.T, q store.Queryer, f *sightFixture) string {
 	t.Helper()
 	var effects string
@@ -85,7 +96,7 @@ func TestSessionRecipientAdmissionRechecksGrantAfterOwnerLock(t *testing.T) {
 				case "claim":
 					method, path = http.MethodPut, path+"/claim"
 					body = map[string]any{"actor": claimActorBody(sessionAdmissionRecipient, "Recipient")}
-					token = mintPersonalToken(t, f.rig.handler, sightControl, "claim writer", []string{model.ScopePerson}).Token
+					token = sessionAdmissionClaimToken(t, f, "claim writer")
 				case "message_retry":
 					seedExec(t, f.rig.database, "address the existing message", `update messages set target = $2 where id = $1`, f.hidden.message, target)
 					seedExec(t, f.rig.database, "record its failed delivery", `
@@ -189,8 +200,8 @@ func TestSessionRecipientAdmissionRechecksGrantAfterOwnerLock(t *testing.T) {
 
 func TestSessionClaimReleaseAndRouteClearSkipRecipientAdmission(t *testing.T) {
 	t.Parallel()
-	f, _, _ := sessionAdmissionFixture(t)
-	token := mintPersonalToken(t, f.rig.handler, sightControl, "claim holder", []string{model.ScopePerson}).Token
+	f, _, lookups := sessionAdmissionFixture(t)
+	token := sessionAdmissionClaimToken(t, f, "claim holder")
 	path := "/api/v2/issues/" + f.hidden.issue
 	body := map[string]any{"actor": claimActorBody(sessionAdmissionRecipient, "Recipient")}
 	claimed := tokenRequest(t, f.rig.handler, http.MethodPut, path+"/claim", body, token, "")
@@ -202,13 +213,20 @@ func TestSessionClaimReleaseAndRouteClearSkipRecipientAdmission(t *testing.T) {
 		t.Fatalf("route before revocation: %d %s", routed.Code, routed.Body.String())
 	}
 	revokeSessionAdmissionGrant(t, f)
+	capturedBefore := lookups.Load()
 	released := tokenRequest(t, f.rig.handler, http.MethodDelete, path+"/claim", body, token, "")
 	if released.Code != http.StatusOK || decodeBody[claimedIssue](t, released).Claim != nil {
 		t.Fatalf("release after recipient revocation: %d %s; want 200 without a claim", released.Code, released.Body.String())
 	}
+	if captured := lookups.Load(); captured != capturedBefore {
+		t.Errorf("release looked up recipient access: %d lookups; want %d", captured, capturedBefore)
+	}
 	cleared := dispatchRequest(t, f.rig.handler, http.MethodPatch, path, map[string]any{"route": ""}, sightControl)
 	if cleared.Code != http.StatusOK || decodeBody[model.Issue](t, cleared).Route != nil {
 		t.Fatalf("clear after recipient revocation: %d %s; want 200 without a route", cleared.Code, cleared.Body.String())
+	}
+	if captured := lookups.Load(); captured != capturedBefore {
+		t.Errorf("clear looked up recipient access: %d lookups; want %d", captured, capturedBefore)
 	}
 }
 

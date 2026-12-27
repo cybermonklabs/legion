@@ -123,12 +123,8 @@ func (s *server) systemMessagePosted(ctx context.Context, actor model.Actor, mes
 			return false, fmt.Errorf("attach message %s's undelivered sources: %w", message.ID, err)
 		}
 	}
-	if err := store.RefreshCopiedRowSecurityUnderOwners(ctx, tx, owners, "messages", "t.id = $1::uuid", message.ID); err != nil {
-		return false, fmt.Errorf("refresh message %s's copied protection: %w", message.ID, err)
-	}
-	if err := store.RefreshCopiedRowSecurityUnderOwners(ctx, tx, owners, "events",
-		"t.type like 'message.%' and coalesce(t.payload ->> 'message_id', t.payload ->> 'id') = $1", message.ID); err != nil {
-		return false, fmt.Errorf("refresh message %s's copied events: %w", message.ID, err)
+	if err := store.RepairMessageProtectionUnderOwners(ctx, tx, owners, message.ID); err != nil {
+		return false, err
 	}
 	if err := store.RefreshCopiedRowSecurityUnderOwners(ctx, tx, owners, "events",
 		"t.type = 'role.undelivered' and t.payload ->> 'role' = $1 and t.payload ->> 'event_id' in (select event_id::text from unnest($2::bigint[]) event_id)",

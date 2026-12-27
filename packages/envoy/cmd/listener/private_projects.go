@@ -184,6 +184,8 @@ const privateProjectsFoundLine = "listener found the bucket of private projects:
 
 var errPrivateProjectsUnknown = errors.New("the listener cannot read which projects are private")
 
+var errProjectUnplaced = fmt.Errorf("%w: no current privacy answer says that the list holds every one", errPrivateProjectsUnknown)
+
 type privateProjectsView struct {
 	projects []string
 	readAt   time.Time
@@ -240,6 +242,14 @@ func (p *privateProjects) placed() ([]string, bool) {
 		return nil, false
 	}
 	return p.current()
+}
+
+func (p *privateProjects) public() bool {
+	if p.privacy != nil {
+		return p.privacy.current() == bus.PrivacyAnswerOpen
+	}
+	projects, readable := p.current()
+	return readable && len(projects) == 0
 }
 
 func (p *privateProjects) unknown() int64 {
@@ -424,6 +434,7 @@ var errPrivateProjectsUnsynced = fmt.Errorf("the bucket holds no %q completion m
 type privateHold struct {
 	named  []string
 	source *privateProjects
+	acts   bool
 }
 
 func (p *privateProjects) holdOf(r *http.Request) *privateHold {
@@ -437,43 +448,62 @@ func (p *privateProjects) holdOf(r *http.Request) *privateHold {
 	if !ok {
 		return nil
 	}
-	return &privateHold{named: caller.Projects, source: p}
+	return &privateHold{named: caller.Projects, source: p, acts: r.Method != http.MethodGet}
+}
+
+func (h *privateHold) unplaced() error {
+	if h == nil || !h.acts && len(h.named) > 0 || h.source.privacy == nil || h.source.privacy.current() != "" {
+		return nil
+	}
+	return errProjectUnplaced
 }
 
 func (h *privateHold) identifiersOnly(err error) bool {
-	return h != nil && len(h.named) == 0 && errors.Is(err, errPrivateProjectsUnknown) &&
-		h.source.privacy != nil && h.source.privacy.current() == ""
+	return h != nil && !h.acts && errors.Is(err, errProjectUnplaced)
 }
 
 func (h *privateHold) refuses(project string) (bool, error) {
 	if h == nil || project == "" || project == contracts.NoProject || slices.Contains(h.named, project) {
 		return false, nil
 	}
-	private, readable := h.source.placed()
+	private, readable := h.source.current()
 	if !readable {
 		return false, errPrivateProjectsUnknown
 	}
-	return slices.Contains(private, project), nil
+	if slices.Contains(private, project) {
+		return true, nil
+	}
+	return false, h.unplaced()
 }
 
 func (h *privateHold) unnamed() ([]string, error) {
-	private, readable := h.source.placed()
+	private, readable := h.source.current()
 	if !readable {
 		return nil, errPrivateProjectsUnknown
 	}
-	return slices.DeleteFunc(slices.Clone(private), func(project string) bool { return slices.Contains(h.named, project) }), nil
+	unnamed := slices.DeleteFunc(slices.Clone(private), func(project string) bool { return slices.Contains(h.named, project) })
+	if len(unnamed) > 0 {
+		return unnamed, nil
+	}
+	return nil, h.unplaced()
 }
 
 var errHiddenAgent = errors.New("the Legion agent works for a private project the access token does not name")
 
-func (h *privateHold) agentRefusal(agent legionagents.Entry) error {
-	project, ok := contracts.IssueProject(agent.Issue)
-	if !ok {
-		claim, _ := contracts.RoleClaimOf(agent.RoleToken)
-		project = claim.Project
+// agentProject is the project that agent works for, and empty where its entry places none.
+func agentProject(agent legionagents.Entry) string {
+	if project, ok := contracts.IssueProject(agent.Issue); ok {
+		return project
 	}
+	if claim, _ := contracts.RoleClaimOf(agent.RoleToken); claim.Project != contracts.NoProject {
+		return claim.Project
+	}
+	return ""
+}
+
+func (h *privateHold) agentRefusal(agent legionagents.Entry) error {
 	var scope sessionScope
-	if project != "" && project != contracts.NoProject {
+	if project := agentProject(agent); project != "" {
 		scope = sessionScope{projects: []string{project}, known: true}
 	}
 	hidden, err := h.hidesScope(scope)
@@ -513,20 +543,25 @@ func (h *privateHold) holdsRole(key string) bool {
 	return err != nil || !refused
 }
 
-func (h *privateHold) roleRefusal(role string) *edgeRefusal {
+func (h *privateHold) judgeRole(role string) (refusal *edgeRefusal, identifiersOnly bool) {
 	if h == nil {
-		return nil
+		return nil, false
 	}
 	claim, _ := contracts.RoleClaimOf(role)
 	refused, err := h.refuses(claim.Project)
 	if err != nil {
-		return privateProjectsUnknownRefusal()
+		return privateProjectsUnknownRefusal(), h.identifiersOnly(err)
 	}
 	if !refused {
-		return nil
+		return nil, false
 	}
 	return refuseEdge(http.StatusForbidden, edgeRoleNotInProject,
-		fmt.Sprintf("role %s is not claimed or read here: it works for project %s, which is private, and the access token does not name it", role, claim.Project), "role")
+		fmt.Sprintf("role %s is not claimed or read here: it works for project %s, which is private, and the access token does not name it", role, claim.Project), "role"), false
+}
+
+func (h *privateHold) roleRefusal(role string) *edgeRefusal {
+	refusal, _ := h.judgeRole(role)
+	return refusal
 }
 
 func (h *privateHold) publishRefusal(topic string) *edgeRefusal {
@@ -549,12 +584,17 @@ func (h *privateHold) topicRefused(sessionID, topic string) (bool, error) {
 		return false, nil
 	}
 	if named := topicNamedProjects(topic); len(named) > 0 {
+		var unplaced error
 		for _, project := range named {
-			if refused, err := h.refuses(project); err != nil || refused {
-				return refused, err
+			refused, err := h.refuses(project)
+			if refused {
+				return true, nil
+			}
+			if err != nil {
+				unplaced = err
 			}
 		}
-		return false, nil
+		return false, unplaced
 	}
 	if !hasWildcardToken(topic) || !reachesProject(topic, "*") {
 		return false, nil
@@ -563,7 +603,10 @@ func (h *privateHold) topicRefused(sessionID, topic string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(unnamed, func(project string) bool { return reachesProject(topic, project) }), nil
+	if slices.ContainsFunc(unnamed, func(project string) bool { return reachesProject(topic, project) }) {
+		return true, nil
+	}
+	return false, h.unplaced()
 }
 
 func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string, string, error) {
@@ -627,11 +670,14 @@ func (h *privateHold) hides(projects []string) (bool, error) {
 	if h == nil || len(projects) == 0 || slices.ContainsFunc(projects, func(project string) bool { return slices.Contains(h.named, project) }) {
 		return false, nil
 	}
-	private, readable := h.source.placed()
+	private, readable := h.source.current()
 	if !readable {
 		return false, errPrivateProjectsUnknown
 	}
-	return !slices.ContainsFunc(projects, func(project string) bool { return !slices.Contains(private, project) }), nil
+	if !slices.ContainsFunc(projects, func(project string) bool { return !slices.Contains(private, project) }) {
+		return true, nil
+	}
+	return false, h.unplaced()
 }
 
 type sessionScope struct {
@@ -683,6 +729,7 @@ func (h *privateHold) hidesScope(scopes ...sessionScope) (bool, error) {
 	if h == nil {
 		return false, nil
 	}
+	var unplaced error
 	for _, scope := range scopes {
 		hidden, err := h.hides(scope.projects)
 		if !scope.known {
@@ -690,11 +737,14 @@ func (h *privateHold) hidesScope(scopes ...sessionScope) (bool, error) {
 			unnamed, err = h.unnamed()
 			hidden = len(unnamed) > 0
 		}
-		if err != nil || hidden {
-			return hidden, err
+		if hidden {
+			return true, nil
+		}
+		if err != nil {
+			unplaced = err
 		}
 	}
-	return false, nil
+	return false, unplaced
 }
 
 func (h *privateHold) hidesStopped(known *session.KnownSessions, sessionID string, entry session.SessionEntry, unheld bool) (bool, error) {

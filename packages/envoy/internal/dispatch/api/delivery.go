@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -225,7 +226,7 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 			return err
 		},
 		func(ctx context.Context) (err error) {
-			pop.unfetchable, err = delivery.CountUnfetchablePullRequests(ctx, pool)
+			pop.unfetchable, err = s.countVisibleUnfetchablePullRequests(ctx)
 			return err
 		},
 		func(ctx context.Context) (err error) {
@@ -233,14 +234,18 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 			return err
 		},
 		func(ctx context.Context) (err error) {
+			ctx = store.WithOwnerRules(ctx, liveSocketRoute, []store.OwnerRule{delivery.OwnerManagesSessionGroups})
 			pop.groups, err = delivery.ListSessionGroups(ctx, pool)
 			return err
 		},
 	}
 	if withMeasures {
-		independent = append(independent, func(ctx context.Context) (err error) {
-			pop.unownedP0, err = delivery.ListUnownedP0(ctx, pool, "")
-			return err
+		independent = append(independent, func(ctx context.Context) error {
+			return store.AsOwnerIn(ctx, pool, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+				var err error
+				pop.unownedP0, err = delivery.ListUnownedP0(ctx, q, "")
+				return err
+			})
 		})
 	}
 	if withWaiting {

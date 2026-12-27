@@ -1,6 +1,16 @@
 import { describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { type Envelope, legacyDispatchIssueSubject } from "@legion/contracts";
+import {
+  AskFollowerEventPayloadSchema,
+  type DispatchEvent,
+  type Envelope,
+  type IssueDetails,
+  IssueReleasedEventPayloadSchema,
+  IssueRoleHoldersChangedEventPayloadSchema,
+  legacyDispatchIssueSubject,
+  SubscriptionRemovedEventPayloadSchema,
+  ThreadFollowerEventPayloadSchema,
+} from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { decode } from "@toon-format/toon";
@@ -15,6 +25,7 @@ import {
   replyWith,
   senderLabel,
 } from "../delivery";
+import { logSummary } from "../dispatch-commands/render-issue";
 import {
   DISPATCH_IN_PROCESS_DEADLINE_MS,
   DispatchWriteUnsettledError,
@@ -2381,23 +2392,242 @@ describe("renderInbound with skipNothing", () => {
     });
   });
 
-  test("renders a follower change and a subscription removal that name another session as events", () => {
-    const thread = "5a660655-04ad-4ce0-8a9b-93dd03c412b7";
-    for (const [type, payload] of [
-      ["thread.follower_added", { comment_id: thread, session_id: "ses_someone_else", by: human }],
-      ["ask.follower_removed", { ask_id: "ask-1", session_id: "ses_someone_else", by: human }],
-      ["subscription.removed", { session_id: "ses_someone_else", by: human, topics: [] }],
-    ] as const) {
-      const rendered = told(dispatchEvent(type, payload, human));
+  test.each([
+    {
+      type: "subscription.remove_requested",
+      payload: { by: human, topics: [] },
+      schema: SubscriptionRemovedEventPayloadSchema,
+      fields: [],
+    },
+    {
+      type: "subscription.removed",
+      payload: { by: human, topics: [] },
+      schema: SubscriptionRemovedEventPayloadSchema,
+      fields: [],
+    },
+    {
+      type: "ask.follower_added",
+      payload: { by: human, ask_id: "ask-1" },
+      schema: AskFollowerEventPayloadSchema,
+      fields: ["      ask_id: ask-1"],
+    },
+    {
+      type: "ask.follower_removed",
+      payload: { by: human, ask_id: "ask-1" },
+      schema: AskFollowerEventPayloadSchema,
+      fields: ["      ask_id: ask-1"],
+    },
+    {
+      type: "thread.follower_added",
+      payload: { by: human, comment_id: "comment-1" },
+      schema: ThreadFollowerEventPayloadSchema,
+      fields: ["      comment_id: comment-1"],
+    },
+    {
+      type: "thread.follower_removed",
+      payload: { by: human, comment_id: "comment-1" },
+      schema: ThreadFollowerEventPayloadSchema,
+      fields: ["      comment_id: comment-1"],
+    },
+  ])("$type keeps its public text and renders missing and empty session ids", (kind) => {
+    for (const sessionId of [undefined, "", "ses_someone_else"]) {
+      const payload =
+        sessionId === undefined ? kind.payload : { ...kind.payload, session_id: sessionId };
+      expect(kind.schema.parse(payload)).toEqual(payload);
+      const raw = dispatchEvent(kind.type, payload, human);
+      const rendered = told(raw);
       expect(rendered.skip).toBe(false);
-      expect(decode(rendered.content)).toMatchObject({
-        envoy: { dispatch: { owner: "DSP-1", type } },
-      });
+      expect(rendered.content).toBe(
+        [
+          "envoy:",
+          "  from: dispatch",
+          '  at: "1970-01-01T00:00:00Z"',
+          "  id: dispatch-1",
+          "  dispatch:",
+          "    owner: DSP-1",
+          `    type: ${kind.type}`,
+          "    actor:",
+          "      kind: user",
+          "      id: alice",
+          "    payload:",
+          "      by:",
+          "        kind: user",
+          "        id: alice",
+          ...kind.fields,
+          ...(sessionId ? ["      session_id: ses_someone_else"] : []),
+        ].join("\n")
+      );
+      const ordinary = renderInbound(raw, reader);
+      if (kind.type === "subscription.remove_requested") {
+        expect(ordinary.skip).toBe(false);
+        expect(ordinary.content).toBe(rendered.content);
+      } else {
+        expect(ordinary).toMatchObject({ skip: true, content: "" });
+      }
+      const logEvent = {
+        id: 1,
+        issue_key: "DSP-1",
+        seq: 7,
+        type: kind.type,
+        actor: human,
+        notify: true,
+        created_at: "2026-09-09T00:00:00Z",
+        payload,
+      } as DispatchEvent;
+      expect(logSummary({ key: "DSP-1" } as IssueDetails, [logEvent])).toBe(
+        `Key: DSP-1\nEvents:\n- #7 ${kind.type} · user alice · 2026-09-09T00:00:00Z`
+      );
     }
-    expect(
-      told(dispatchEvent("subscription.removed", { session_id: reader, by: human, topics: [] }))
-        .content
-    ).toBe("Unsubscribed from DSP-1 by alice");
+    if (kind.type === "subscription.removed") {
+      expect(
+        told(dispatchEvent("subscription.removed", { session_id: reader, by: human, topics: [] }))
+          .content
+      ).toBe("Unsubscribed from DSP-1 by alice");
+    }
+  });
+
+  test.each([
+    {
+      name: "a released claim whose session is hidden",
+      type: "issue.released",
+      payload: IssueReleasedEventPayloadSchema.parse({
+        key: "DSP-1",
+        status: "in_progress",
+        repo: null,
+        resolved_repo: null,
+        claim: null,
+        previous_claim: {
+          actor: { kind: "system", id: "dispatch" },
+          at: "2026-09-08T00:00:00Z",
+        },
+        reason: "released",
+      }),
+      shown: {
+        key: "DSP-1",
+        status: "in_progress",
+        previous_claim: {
+          actor: { kind: "system", id: "dispatch" },
+          at: "2026-09-08T00:00:00Z",
+        },
+        reason: "released",
+      },
+    },
+    {
+      name: "a released claim with everything public",
+      type: "issue.released",
+      payload: IssueReleasedEventPayloadSchema.parse({
+        key: "DSP-1",
+        status: "in_progress",
+        repo: null,
+        resolved_repo: null,
+        claim: null,
+        previous_claim: {
+          actor: {
+            kind: "session",
+            id: "session-visible",
+            origin: { session_title: "Implementer" },
+          },
+          at: "2026-09-08T00:00:00Z",
+        },
+        reason: "released",
+      }),
+      shown: {
+        key: "DSP-1",
+        status: "in_progress",
+        previous_claim: {
+          actor: {
+            kind: "session",
+            id: "session-visible",
+            origin: { session_title: "Implementer" },
+          },
+          at: "2026-09-08T00:00:00Z",
+        },
+        reason: "released",
+      },
+    },
+    {
+      name: "no role holders left in the canonical outsider form",
+      type: "issue.role_holders_changed",
+      payload: IssueRoleHoldersChangedEventPayloadSchema.parse({
+        key: "DSP-1",
+        holders: [],
+        previous_holders: [],
+      }),
+      shown: { key: "DSP-1" },
+    },
+    {
+      name: "a visible role holder left in the canonical outsider form",
+      type: "issue.role_holders_changed",
+      payload: IssueRoleHoldersChangedEventPayloadSchema.parse({
+        key: "DSP-1",
+        holders: [
+          { role: "reviewer", session: "session-visible", recorded_at: "2026-09-09T00:00:00Z" },
+        ],
+        previous_holders: [],
+      }),
+      shown: {
+        key: "DSP-1",
+        holders: [
+          { role: "reviewer", session: "session-visible", recorded_at: "2026-09-09T00:00:00Z" },
+        ],
+      },
+    },
+    {
+      name: "role holders with everything public",
+      type: "issue.role_holders_changed",
+      payload: IssueRoleHoldersChangedEventPayloadSchema.parse({
+        key: "DSP-1",
+        holders: [
+          { role: "reviewer", session: "session-visible", recorded_at: "2026-09-09T00:00:00Z" },
+          { role: "implementer", session: "session-private", recorded_at: "2026-09-09T00:00:00Z" },
+        ],
+        previous_holders: [
+          { role: "architect", session: "session-earlier", recorded_at: "2026-09-08T00:00:00Z" },
+        ],
+      }),
+      shown: {
+        key: "DSP-1",
+        holders: [
+          { role: "reviewer", session: "session-visible", recorded_at: "2026-09-09T00:00:00Z" },
+          { role: "implementer", session: "session-private", recorded_at: "2026-09-09T00:00:00Z" },
+        ],
+        previous_holders: [
+          { role: "architect", session: "session-earlier", recorded_at: "2026-09-08T00:00:00Z" },
+        ],
+      },
+    },
+  ])("$name renders as a complete issue event", (kind) => {
+    const raw = dispatchEvent(kind.type, kind.payload, human);
+    for (const rendered of [told(raw), renderInbound(raw, reader)]) {
+      expect(rendered.skip).toBe(false);
+      expect(decode(rendered.content)).toEqual({
+        envoy: {
+          from: "dispatch",
+          at: "1970-01-01T00:00:00Z",
+          id: "dispatch-1",
+          dispatch: {
+            owner: "DSP-1",
+            type: kind.type,
+            actor: { kind: "user", id: "alice" },
+            payload: kind.shown,
+          },
+        },
+      });
+      expect(rendered.content).not.toContain("undefined");
+    }
+    const logEvent = {
+      id: 1,
+      issue_key: "DSP-1",
+      seq: 7,
+      type: kind.type,
+      actor: human,
+      notify: true,
+      created_at: "2026-09-09T00:00:00Z",
+      payload: kind.payload,
+    } as DispatchEvent;
+    expect(logSummary({ key: "DSP-1" } as IssueDetails, [logEvent])).toBe(
+      `Key: DSP-1\nEvents:\n- #7 ${kind.type} · user alice · 2026-09-09T00:00:00Z`
+    );
   });
 
   test("shows the text and the topic of a frame that is no envelope", () => {

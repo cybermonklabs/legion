@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
 func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
@@ -27,7 +31,11 @@ func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
 		"question": "Is the private handbook current?",
 	}, answersSession)
 	declined := f.ask(t, answersSession, "Should the private queue move?")
-	cursor := f.list(t, answersSession, "").Cursor
+	appendProjectlessEvent(t, f)
+	cursors := map[string]string{}
+	for _, login := range []string{"alice", "bob"} {
+		cursors[login] = answersCursor(t, answersSession, browserReads(f, login))
+	}
 	f.answer(t, issueAsk, []string{"Postgres"}, "Postgres", nil)
 	f.answer(t, docAsk, nil, "Yes", nil)
 	f.decline(t, declined, new("Keep the queue here."))
@@ -41,11 +49,7 @@ func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
 		want  int
 	}{{"alice", 5}, {"bob", 0}} {
 		t.Run(reader.login, func(t *testing.T) {
-			read := func(t *testing.T, path string) *httptest.ResponseRecorder {
-				t.Helper()
-				return dispatchRequest(t, f.handler, http.MethodGet, path, nil, reader.login)
-			}
-			checkAnswerAccessReads(t, answersSession, cursor, read, reader.want, func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
+			checkAnswerAccessReads(t, answersSession, cursors[reader.login], browserReads(f, reader.login), reader.want, func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
 				got := make(map[string]bool)
 				for _, item := range items {
 					got[item.ID] = true
@@ -91,16 +95,15 @@ func TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
 	seedMember(t, f.database, f.deps, "alice", "full", "")
-	token := mintPersonalToken(t, f.handler, "alice", "answers-reader", nil).Token
-	cursor := f.list(t, answersSession, "").Cursor
+	read := tokenReads(f, mintPersonalToken(t, f.handler, "alice", "answers-reader", nil).Token)
+	appendProjectlessEvent(t, f)
+	cursor := answersCursor(t, answersSession, read)
 	const words = "Review the transfer with me."
 	message := f.write(t, http.MethodPost, "/api/v1/agents/"+answersSession+"/messages",
 		map[string]any{"body": words, "delivery": "btw"}, "alice")
 	f.publishOutbox(t)
 	makeAnswersProjectPrivate(t, f)
-	checkAnswerAccessReads(t, answersSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
-		return bearerTokenRequest(t, f.handler, http.MethodGet, path, token, nil)
-	}, 1, func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
+	checkAnswerAccessReads(t, answersSession, cursor, read, 1, func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
 		if item := items[0]; item.ID != message || item.Text != words || item.Owner != nil {
 			t.Errorf("read %+v, want the direct message %s without a project owner", item, message)
 		}
@@ -112,6 +115,12 @@ func TestSessionAnswersAtACutIgnoreUnreadablePendingPublication(t *testing.T) {
 	rig := newAsOfRig(t)
 	issue := createInteractionIssue(t, rig.handler, "ANS", "Private publication", "The issue's spec.")
 	f := &answersFixture{handler: rig.handler, database: rig.database, deps: rig.deps, served: rig.served, issue: issue.Key}
+	f.receiver = func(_ context.Context, session string) (model.Actor, error) {
+		if session != answersSession {
+			return model.Actor{Kind: "session", ID: session}, nil
+		}
+		return access.RecipientActor(session, "alice", []string{"ANS"}, false, ""), nil
+	}
 	seedMember(t, f.database, f.deps, "bob", "full", "")
 	f.route(t, "session:"+answersSession)
 	ask := f.ask(t, answersSession, "Which database backs the private queue?")
@@ -122,6 +131,9 @@ func TestSessionAnswersAtACutIgnoreUnreadablePendingPublication(t *testing.T) {
 	rig.settle(t)
 	cut := databaseCut(t, f.database)
 	f.publishOutboxItself(t)
+	if topics := f.destinations(t, "ask.answered", ask); !slices.Contains(topics, contracts.LegacyAgentSubject(answersSession)) {
+		t.Fatalf("the outbox recorded the answer on %v, want the receiving session's topic", topics)
+	}
 
 	target := withAsOf(t, "/api/v1/agents/"+answersSession+"/answers", cut)
 	member := dispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice")
@@ -145,10 +157,10 @@ func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) 
 	t.Parallel()
 	f := newAnswersFixture(t)
 	seedMember(t, f.database, f.deps, "alice", "full", "")
-	token := mintPersonalToken(t, f.handler, "alice", "conversation-answers", nil).Token
+	read := tokenReads(f, mintPersonalToken(t, f.handler, "alice", "conversation-answers", nil).Token)
 	comment := seedConversationFileComment(t, f.database)
 	makeAnswersProjectPrivate(t, f)
-	cursor := f.list(t, conversationSession, "").Cursor
+	cursor := answersCursor(t, conversationSession, read)
 	seedExec(t, f.database, "delivered history of two legacy conversation-file asks", `
 		with first_ask as (
 			insert into asks (artifact_id, author, question, state, answer)
@@ -173,9 +185,7 @@ func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) 
 			select artifact_id, 3, 'comment.created', to_jsonb(reply) from reply
 		) written`, comment, conversationSession, contracts.LegacyAgentSubject(conversationSession))
 
-	checkAnswerAccessReads(t, conversationSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
-		return bearerTokenRequest(t, f.handler, http.MethodGet, path, token, nil)
-	}, 3, func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
+	checkAnswerAccessReads(t, conversationSession, cursor, read, 3, func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
 		want := map[string]string{
 			model.SessionAnswerKindAnswer: "In the shed.", model.SessionAnswerKindDeclined: "Keep it there.",
 			model.SessionAnswerKindComment: "Zebraquill wording here.",
@@ -196,10 +206,10 @@ func TestSessionAnswersKeepStandaloneConversationCommentsForPersonalTokens(t *te
 	t.Parallel()
 	f := newAnswersFixture(t)
 	seedMember(t, f.database, f.deps, "alice", "full", "")
-	token := mintPersonalToken(t, f.handler, "alice", "conversation-comments", nil).Token
+	read := tokenReads(f, mintPersonalToken(t, f.handler, "alice", "conversation-comments", nil).Token)
 	makeAnswersProjectPrivate(t, f)
 	comment := seedConversationFileComment(t, f.database)
-	cursor := f.list(t, conversationSession, "").Cursor
+	cursor := answersCursor(t, conversationSession, read)
 	seedExec(t, f.database, "a delivered standalone comment on the conversation file", `
 		insert into events (artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
 		select artifact_id, 1, 'comment.created', author, to_jsonb(c), true, now(), array[$2::text]
@@ -211,9 +221,170 @@ func TestSessionAnswersKeepStandaloneConversationCommentsForPersonalTokens(t *te
 			t.Errorf("read %+v, want the conversation file's standalone comment %s", item, comment)
 		}
 	}
-	checkAnswerAccessReads(t, conversationSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
+	checkAnswerAccessReads(t, conversationSession, cursor, read, 1, requireComment)
+}
+
+func TestAnAnswersCursorItsReaderCannotSeeIsRefusedAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	seedMember(t, f.database, f.deps, "alice", "full", "")
+	seedMember(t, f.database, f.deps, "bob", "full", "")
+	alice, bob := browserReads(f, "alice"), browserReads(f, "bob")
+	token := tokenReads(f, mintPersonalToken(t, f.handler, "alice", "answers-cursor", nil).Token)
+	f.route(t, "session:"+answersSession)
+	f.comment(t, map[string]any{"body": "The private queue needs an index."}, "alice")
+	f.publishOutbox(t)
+	revoked := answersCursor(t, answersSession, bob)
+	makeAnswersProjectPrivate(t, f)
+	crossed := answersCursor(t, answersSession, alice)
+	newest, _ := f.newestEvent(t)
+	missing := sessionanswers.Position{ID: newest + 1_000_000, CreatedAt: time.Now()}.Cursor()
+	const after = "/api/v1/agents/" + answersSession + "/answers?after="
+
+	for _, tc := range []struct {
+		name, cursor string
+		read         func(*testing.T, string) *httptest.ResponseRecorder
+	}{
+		{"its reader lost the project", revoked, bob},
+		{"another credential of the same person took it", crossed, token},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if control := alice(t, after+url.QueryEscape(tc.cursor)); control.Code != http.StatusOK {
+				t.Fatalf("control: the project's owner reads after the cursor: status=%d body=%s, want 200", control.Code, control.Body)
+			}
+			hidden, absent := tc.read(t, after+url.QueryEscape(tc.cursor)), tc.read(t, after+url.QueryEscape(missing))
+			requireAnswersRefusal(t, "a cursor whose event the reader cannot see", hidden, http.StatusConflict, "ANSWERS_CURSOR_STALE")
+			requireAnswersRefusal(t, "a cursor whose event does not exist", absent, http.StatusConflict, "ANSWERS_CURSOR_STALE")
+			if hidden.Body.String() != absent.Body.String() {
+				t.Fatalf("a hidden event is refused with %s and a missing one with %s, want the same answer", hidden.Body, absent.Body)
+			}
+			reread := tc.read(t, after+url.QueryEscape(answersCursor(t, answersSession, tc.read)))
+			if reread.Code != http.StatusOK {
+				t.Fatalf("after the whole list was read again: status=%d body=%s, want 200", reread.Code, reread.Body)
+			}
+			if changes := decodeBody[displaymodel.SessionAnswersChanges](t, reread); len(changes.Changed) != 0 || len(changes.Removed) != 0 {
+				t.Fatalf("after the whole list was read again: %s, want no change", reread.Body)
+			}
+		})
+	}
+}
+
+func TestAnAnswersCursorNamesNoEventItsReaderCannotSee(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	seedMember(t, f.database, f.deps, "alice", "full", "")
+	seedMember(t, f.database, f.deps, "bob", "full", "")
+	f.route(t, "session:"+answersSession)
+	makeAnswersProjectPrivate(t, f)
+	visible := appendProjectlessEvent(t, f)
+	comment := f.comment(t, map[string]any{"body": "The private queue needs an index."}, "alice")
+	f.publishOutbox(t)
+	hidden := holdCommentPublication(t, f, comment)
+
+	owner, err := sessionanswers.ParseCursor(answersCursor(t, answersSession, browserReads(f, "alice")))
+	if err != nil || owner.ID < hidden.ID || !owner.Unsettled.Equal(hidden.CreatedAt) {
+		t.Fatalf("control: the project's owner reads the cursor %+v (%v), want one at or after the unsettled comment %+v", owner, err, hidden)
+	}
+	bob := browserReads(f, "bob")
+	cursor := answersCursor(t, answersSession, bob)
+	requireAnswersPosition(t, "the outsider's full read", cursor, visible)
+	response := bob(t, "/api/v1/agents/"+answersSession+"/answers?after="+url.QueryEscape(cursor))
+	if response.Code != http.StatusOK {
+		t.Fatalf("the outsider's after read: status=%d body=%s", response.Code, response.Body)
+	}
+	requireAnswersPosition(t, "the outsider's after read", decodeBody[displaymodel.SessionAnswersChanges](t, response).Cursor, visible)
+}
+
+func TestEveryReadersAnswersCursorIsTheNewestEventWhileNothingIsPrivate(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	seedMember(t, f.database, f.deps, "alice", "full", "")
+	seedMember(t, f.database, f.deps, "bob", "full", "")
+	readers := map[string]func(*testing.T, string) *httptest.ResponseRecorder{
+		"alice's browser": browserReads(f, "alice"),
+		"bob's browser":   browserReads(f, "bob"),
+		"alice's token":   tokenReads(f, mintPersonalToken(t, f.handler, "alice", "answers-parity", nil).Token),
+	}
+	f.route(t, "session:"+answersSession)
+	comment := f.comment(t, map[string]any{"body": "The queue needs an index."}, "alice")
+	f.publishOutbox(t)
+	awaitBackgroundWrites(t, f.served)
+	unsettled := holdCommentPublication(t, f, comment)
+	id, createdAt := f.newestEvent(t)
+	want := sessionanswers.Position{ID: id, CreatedAt: createdAt, Unsettled: unsettled.CreatedAt}
+
+	for name, read := range readers {
+		t.Run(name, func(t *testing.T) {
+			cursor := answersCursor(t, answersSession, read)
+			requireAnswersPosition(t, "the full read", cursor, want)
+			response := read(t, "/api/v1/agents/"+answersSession+"/answers?after="+url.QueryEscape(cursor))
+			if response.Code != http.StatusOK {
+				t.Fatalf("the after read: status=%d body=%s", response.Code, response.Body)
+			}
+			requireAnswersPosition(t, "the after read", decodeBody[displaymodel.SessionAnswersChanges](t, response).Cursor, want)
+		})
+	}
+}
+
+func browserReads(f *answersFixture, login string) func(*testing.T, string) *httptest.ResponseRecorder {
+	return func(t *testing.T, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		return dispatchRequest(t, f.handler, http.MethodGet, path, nil, login)
+	}
+}
+
+func tokenReads(f *answersFixture, token string) func(*testing.T, string) *httptest.ResponseRecorder {
+	return func(t *testing.T, path string) *httptest.ResponseRecorder {
+		t.Helper()
 		return bearerTokenRequest(t, f.handler, http.MethodGet, path, token, nil)
-	}, 1, requireComment)
+	}
+}
+
+func answersCursor(t *testing.T, session string, read func(*testing.T, string) *httptest.ResponseRecorder) string {
+	t.Helper()
+	response := read(t, "/api/v1/agents/"+session+"/answers")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read %s answers for a cursor: status=%d body=%s", session, response.Code, response.Body)
+	}
+	return decodeBody[displaymodel.SessionAnswersResponse](t, response).Cursor
+}
+
+func requireAnswersPosition(t *testing.T, what, cursor string, want sessionanswers.Position) {
+	t.Helper()
+	got, err := sessionanswers.ParseCursor(cursor)
+	if err != nil {
+		t.Fatalf("%s carries the cursor %q: %v", what, cursor, err)
+	}
+	if got.ID != want.ID || !got.CreatedAt.Equal(want.CreatedAt) || !got.Unsettled.Equal(want.Unsettled) {
+		t.Fatalf("%s carries the cursor %+v, want %+v", what, got, want)
+	}
+}
+
+func appendProjectlessEvent(t *testing.T, f *answersFixture) sessionanswers.Position {
+	t.Helper()
+	awaitBackgroundWrites(t, f.served)
+	var event sessionanswers.Position
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		insert into events (seq, type, actor, payload, notify, published_at)
+		values (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, now())
+		returning id, created_at
+	`).Scan(&event.ID, &event.CreatedAt); err != nil {
+		t.Fatalf("append an event of no project: %v", err)
+	}
+	return event
+}
+
+func holdCommentPublication(t *testing.T, f *answersFixture, comment string) sessionanswers.Position {
+	t.Helper()
+	var event sessionanswers.Position
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		update events set published_at = null, next_attempt_at = now() + interval '1 hour'
+		where type = 'comment.created' and payload->>'id' = $1
+		returning id, created_at
+	`, comment).Scan(&event.ID, &event.CreatedAt); err != nil {
+		t.Fatalf("hold the publication of comment %s: %v", comment, err)
+	}
+	return event
 }
 
 func makeAnswersProjectPrivate(t *testing.T, f *answersFixture) {

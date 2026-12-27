@@ -80,7 +80,7 @@ func newEdgeRepositories(brokerURL string, account ciphertoken.Account, projects
 
 func newEdgeWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_edge_github_withheld_total",
-		"Frames the edge listener withheld from a session, by reason: not_in_project, project_not_held, ambiguous_key, prototype_key and dispatch_project_unread acknowledged undelivered, answer_unknown acknowledged undelivered with its gap mark owed to the session's next frame")
+		"Frames the edge listener withheld from a session, by reason: not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread and recipient_refused acknowledged undelivered, answer_unknown acknowledged undelivered with its gap mark owed to the session's next frame")
 }
 
 func (e *edgeRepositories) read(ctx context.Context, project string) ([]string, error) {

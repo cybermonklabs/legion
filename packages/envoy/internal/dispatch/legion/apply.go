@@ -343,9 +343,10 @@ func ownRead(reason string, readMade bool) string {
 // The last message of a transaction applies every event of it above the cursor, the held parts'
 // and its own, each field at its last value in sequence order, written where it differs from
 // legion_current's (recordEvents); one legion_reads row of kind `events` at the message's `at`
-// with the bytes of every message of the transaction; the cursor moved to the message's sequence
-// and run, and to the schema version of a boot among the events; the parts deleted; and the
-// batch's announcement on StateChannel, which Postgres sends at the commit.
+// with the bytes of every message of the transaction and the projects of its issues
+// (batchProjects); the cursor moved to the message's sequence and run, and to the schema version of
+// a boot among the events; the parts deleted; and the batch's announcement on StateChannel, which
+// Postgres sends at the commit.
 func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outcome, *owedRead, error) {
 	message := attempt.message
 	project := message.Project
@@ -436,10 +437,14 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		}
 		return finish(outcomeDone)
 	}
+	projects, err := batchProjects(ctx, tx, project, events)
+	if err != nil {
+		return outcomeDone, nil, err
+	}
 	if _, err := recordEvents(ctx, tx, project, message.At, lastValues(events)); err != nil {
 		return outcomeDone, nil, err
 	}
-	if _, err := tx.Exec(ctx, insertRead, project, message.At, true, nil, bytes, readKindEvents, nil); err != nil {
+	if _, err := tx.Exec(ctx, insertRead, project, message.At, true, nil, bytes, readKindEvents, nil, projects); err != nil {
 		return outcomeDone, nil, fmt.Errorf("store the Legion state events of %s: %w", project, err)
 	}
 	var run *string

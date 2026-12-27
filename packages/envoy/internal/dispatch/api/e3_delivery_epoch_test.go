@@ -96,16 +96,18 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 	upsertPR(t, database, second)
 	hub.passQuiet(t)
 	for {
-		frame := client.next(t, "the timeline delta after the access notice")
+		frame := client.next(t, "the timeline snapshot after the access notice")
 		if _, ok := frame.(DeliveryLiveFreshness); ok {
 			continue
 		}
-		delta, ok := frame.(DeliveryLiveDelta)
-		if !ok || delta.Sub != sub {
-			t.Fatalf("frame = %+v; want a delta of %s", frame, sub)
+		renewed, ok := frame.(DeliveryLiveSnapshot)
+		if !ok || renewed.Sub != sub {
+			t.Fatalf("frame = %+v; want a renewed snapshot of %s", frame, sub)
 		}
-		if got := liveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {
-			t.Fatalf("timeline delta upserts %v; want acme/widgets#2", got)
+		for _, pr := range []string{"acme/widgets#1", "acme/widgets#2"} {
+			if _, ok := renewed.Revs.Items["prs"][pr]; !ok {
+				t.Fatalf("renewed timeline snapshot revisions %v omit %s", renewed.Revs.Items, pr)
+			}
 		}
 		break
 	}

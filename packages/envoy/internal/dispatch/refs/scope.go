@@ -383,3 +383,7 @@ func canonicalUUID(id string) (string, bool) {
 	}
 	return parsed.String(), true
 }
+
+func canonicalUUIDArray(param string) string {
+	return `array(select ` + store.CanonicalUUID(`spelled.id`) + ` from unnest(` + param + `::text[]) spelled (id))`
+}

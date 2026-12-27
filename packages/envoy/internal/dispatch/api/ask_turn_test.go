@@ -297,12 +297,24 @@ func TestCommentTurnRequiresAnAskReply(t *testing.T) {
 
 func oneConnectionHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	t.Helper()
+	if deps.Store.Pool.IsRequest() {
+		if deps.System == nil || deps.System.Pool.IsRequest() {
+			t.Fatalf("oneConnectionHandler: a request Store needs an owner System store")
+		}
+		return oneConnectionHandlerOn(t, deps, deps.System.Pool.Config())
+	}
 	return oneConnectionHandlerOn(t, deps, deps.Store.Pool.Config())
 }
 
 func oneConnectionHandlerOn(t *testing.T, deps Deps, config *pgxpool.Config) (http.Handler, uint32) {
 	t.Helper()
-	callStore, pid := oneConnectionStoreOn(t, config)
+	var callStore *store.Store
+	var pid uint32
+	if deps.Store.Pool.IsRequest() {
+		callStore, _, pid, _ = oneConnectionRequestStoreOn(t, config)
+	} else {
+		callStore, pid = oneConnectionStoreOn(t, config)
+	}
 	callDeps := deps
 	callDeps.Store = callStore
 	callDeps.Notices = nil

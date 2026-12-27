@@ -65,4 +65,3 @@ func sameScopeCredential(a, b *listenerwire.SessionCredential) bool {
 	}
 	return a.Equal(*b)
 }
-

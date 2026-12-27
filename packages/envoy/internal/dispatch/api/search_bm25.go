@@ -128,12 +128,13 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 			score, store.QuoteLiteral(searchListKeyword), title))
 	}
 	if kinds&(1<<searchCommentKind) == 0 {
+		ctes = append(ctes, searchBM25StatusComments(projects, p))
 		index := searchBM25Index
 		if allKindMissing {
 			index = searchBM25KindIndex("comment")
 		}
 		if !missing.Has(index) {
-			lists = append(lists, searchBM25RankProjectedComments(projects, p, index))
+			lists = append(lists, searchBM25RankProjectedComments(p, index))
 		}
 	}
 	if !missing.Has(searchBM25NewestIndex) {
@@ -442,7 +443,7 @@ func searchBM25NewestSQLFor(projects searchProjectScope, p searchBM25Params, kin
 			read = `select list, kind, id, written_at, first, second from (` + read + `
   union all
   select ` + store.QuoteLiteral(searchListKeyword) + `, 'comment', candidate.id, candidate.written_at, null::float8, null::float8
-   ` + searchBM25ProjectedComments(projects, p, conditionsAlone) + `
+   ` + searchBM25ProjectedComments(searchBM25StatusCommentsWhere(conditionsAlone), p) + `
   where true` + searchBM25ProjectedCondition(p) + `) newest
   order by written_at desc, id
   limit ` + strconv.Itoa(contracts.SearchKindDepth)
@@ -625,7 +626,7 @@ func searchBM25CountSQL(projects searchProjectScope, kinds searchKinds, p search
 	if kinds&(1<<searchCommentKind) == 0 {
 		matches += `
   union all
-  select 1 ` + searchBM25ProjectedComments(projects, p, "true") + `
+  select 1 ` + searchBM25ProjectedComments(searchBM25CountedStatusComments(projects, p), p) + `
    where ` + searchBM25MatchesOn(p, "projected.search") + searchBM25ProjectedCondition(p)
 	}
 	return `select count(*) from (` + matches + `
@@ -835,11 +836,21 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 		}
 		engine = read
 	}
-	read, ran, err := readBM25As(ctx, tx, parameters, engine)
+	candidates, err := parameters.bm25Candidates(ctx, tx, engine)
 	if err != nil {
-		return read, err
+		return searchBM25Read{}, err
 	}
-	if broadened, ok := engine.broadened(); ok && ran && len(read.ids) == 0 {
+	read := searchBM25Read{engine: engine, path: candidates.path}
+	if candidates.statement != "" {
+		if err := store.AsOwner(ctx, tx, store.OwnerReadsSearchCandidates, func(tx pgx.Tx) error {
+			var err error
+			read, err = candidates.read(ctx, tx)
+			return err
+		}); err != nil {
+			return searchBM25Read{path: candidates.path}, err
+		}
+	}
+	if broadened, ok := engine.broadened(); ok && candidates.statement != "" && len(read.ids) == 0 {
 		if read, err = readBM25Broadened(ctx, tx, parameters, broadened, read, (bound-boundClock.Now().Sub(started))/2); err != nil {
 			return read, err
 		}
@@ -856,22 +867,34 @@ const searchBM25BroadenedSavepoint = "search_broadened_read"
 const searchBroadenedReadEndedLine = "dispatch search: broadened read ended at its bound"
 
 func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters searchParameters, broadened searchEngine, first searchBM25Read, bound time.Duration) (searchBM25Read, error) {
-	if _, err := tx.Exec(ctx, "savepoint "+searchBM25BroadenedSavepoint+"; "+store.StatementTimeoutSetting(bound)); err != nil {
+	candidates, err := parameters.bm25Candidates(ctx, tx, broadened)
+	if err != nil {
 		return searchBM25Read{path: first.path}, err
 	}
-	read, _, err := readBM25As(ctx, tx, parameters, broadened)
+	read := first
+	// AsOwner rolls back a transaction that it cannot give back, so a read that ends at its bound is undone before the
+	// rule ends.
+	err = store.AsOwner(ctx, tx, store.OwnerReadsSearchCandidates, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "savepoint "+searchBM25BroadenedSavepoint+"; "+store.StatementTimeoutSetting(bound)); err != nil {
+			return err
+		}
+		answered, err := candidates.read(ctx, tx)
+		if searchStatementEnded(err) && ctx.Err() == nil {
+			if _, err := tx.Exec(ctx, "rollback to savepoint "+searchBM25BroadenedSavepoint+"; release savepoint "+searchBM25BroadenedSavepoint); err != nil {
+				return err
+			}
+			slog.WarnContext(ctx, searchBroadenedReadEndedLine, "search_id", searchTraceOf(ctx).recordID(),
+				"timeout_ms", store.StatementTimeout(bound).Milliseconds(), "search_key", parameters.logKey)
+			return nil
+		}
+		read = answered
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "release savepoint "+searchBM25BroadenedSavepoint)
+		return err
+	})
 	if err != nil {
-		if !searchStatementEnded(err) || ctx.Err() != nil {
-			return read, err
-		}
-		if _, err := tx.Exec(ctx, "rollback to savepoint "+searchBM25BroadenedSavepoint+"; release savepoint "+searchBM25BroadenedSavepoint); err != nil {
-			return searchBM25Read{path: first.path}, err
-		}
-		slog.WarnContext(ctx, searchBroadenedReadEndedLine, "search_id", searchTraceOf(ctx).recordID(),
-			"timeout_ms", store.StatementTimeout(bound).Milliseconds(), "search_key", parameters.logKey)
-		return first, nil
-	}
-	if _, err := tx.Exec(ctx, "release savepoint "+searchBM25BroadenedSavepoint); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
 	if len(read.ids) == 0 {
@@ -881,26 +904,29 @@ func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters searchParamete
 	return read, nil
 }
 
-func readBM25As(ctx context.Context, tx pgx.Tx, parameters searchParameters, engine searchEngine) (read searchBM25Read, ran bool, err error) {
-	path, err := searchBM25PathFor(ctx, tx, parameters, engine)
+type searchBM25Candidates struct {
+	engine          searchEngine
+	path, statement string
+	arguments       []any
+}
+
+func (p searchParameters) bm25Candidates(ctx context.Context, tx pgx.Tx, engine searchEngine) (searchBM25Candidates, error) {
+	path, err := searchBM25PathFor(ctx, tx, p, engine)
 	if err != nil {
-		return searchBM25Read{}, false, err
+		return searchBM25Candidates{}, err
 	}
-	read = searchBM25Read{engine: engine, path: path.String()}
-	statement, names := parameters.bm25Read(path)
-	if statement == "" {
-		return read, false, nil
-	}
-	rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, names)...)
+	statement, names := p.bm25Read(path)
+	return searchBM25Candidates{engine: engine, path: path.String(), statement: statement, arguments: searchBM25ReadArguments(p, engine, names)}, nil
+}
+
+func (c searchBM25Candidates) read(ctx context.Context, tx pgx.Tx) (searchBM25Read, error) {
+	rows, err := tx.Query(ctx, c.statement, c.arguments...)
 	if err != nil {
-		return searchBM25Read{path: read.path}, true, err
+		return searchBM25Read{path: c.path}, err
 	}
-	answered, err := scanBM25Read(rows, engine)
-	if err != nil {
-		return searchBM25Read{path: read.path}, true, err
-	}
-	answered.path = read.path
-	return answered, true, nil
+	read, err := scanBM25Read(rows, c.engine)
+	read.path = c.path
+	return read, err
 }
 
 func (p searchParameters) bm25Read(path searchBM25Path) (read string, names bool) {

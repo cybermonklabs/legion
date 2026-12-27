@@ -25,9 +25,11 @@ const AskRowColumns = docs.AskColumns + `, ba.id::text, ba.slug, ba.is_primary,
 // whose artifact_id casts to no uuid resolves to no document instead of failing the read with
 // SQLSTATE 22P02.
 var AskRowFrom = `from asks a
+	cross join lateral (select ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + ` as anchor_id,
+		(a.approval->>'artifact_id')::uuid as approval_id offset 0) ask_documents
 	left join artifacts ba on ba.id = a.block_artifact_id
-	left join artifacts aa on aa.id = ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + `
-	left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid`
+	left join artifacts aa on aa.id = ask_documents.anchor_id
+	left join artifacts pa on pa.id = ask_documents.approval_id`
 
 // NewestReply selects the newest comment in the thread of the ask aliased a: the one that
 // committed last, since a comment's created_at is when its insert ran (migration 0065) and every
@@ -80,14 +82,13 @@ end`
 // AskedOfPersonExpression is the one rule for which person a question reaches, resolved as the
 // question is read, in three steps: its explicit recipient, the assignee of its issue when no
 // recipient is named, and the default assignee of the question's project when the issue holds
-// nobody or there is no issue, as for a question on a project document. Every
-// project names a default and the column refuses nothing
-// (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so every question
-// reaches a person.
+// nobody or there is no issue, as for a question on a project document. Every project names a
+// default assignee. A projectless conversation question with no explicit recipient reaches no
+// person, so the expression returns null.
 //
 // The expression requires the ask as a, its issue as i and its project as p. Build those joins
 // from AskedOfPersonJoins: an issue-owned ask has no document row and a document-owned ask has no
-// issue row, so the project must be reached through coalesce(i.project_key, ar.project_key).
+// issue row, so the project must be reached through OwnerProjectJoin's nullable key choice.
 // A missing join fails only at run time.
 //
 // It compares with = rather than wrapping either column in lower(btrim(...)): asks.asked_of,
@@ -99,8 +100,8 @@ const AskedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assi
 // OwnerProjectJoin attaches the projects row as p for a row already joined to its issue as i and
 // its document as ar. Both AskedOfPersonJoins and projectOfComment (api/project_scope.go) append
 // it so the join has one spelling across the module.
-const OwnerProjectJoin = `
-	left join projects p on p.key = coalesce(i.project_key, ar.project_key)`
+var OwnerProjectJoin = `
+	left join projects p on p.key = ` + store.FallbackKey("i.project_key", "ar.project_key")
 
 // AskOwnerProject is the project of the ask's joined issue i or its artifact ar: OwnerProjectJoin's
 // key, cut from the join rather than spelled again, so the join keeps its one spelling.
@@ -121,9 +122,9 @@ var askOwnerProjectByLookup = replacedOnce(AskOwnerProject, "ar.project_key",
 // AskedOfPersonJoins keeps the aliases required by AskedOfPersonExpression in one SQL fragment.
 //
 // Each is an outer join: an issue-owned ask has no document row and a document-owned ask has no
-// issue row. The asks_one_owner constraint guarantees exactly one owner, so coalesce reaches the
-// project either way. The leading newline lets callers append the fragment to `from <table> a`.
-const AskedOfPersonJoins = `
+// issue row. The asks_one_owner constraint guarantees exactly one owner, but a conversation
+// artifact may have no project. The leading newline lets callers append the fragment to `from <table> a`.
+var AskedOfPersonJoins = `
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id` + OwnerProjectJoin
 
@@ -168,8 +169,8 @@ end`
 // WaitingOnExpression, aliased waiting_on so a query ordering by it (the Inbox) names the column
 // rather than evaluating the rule a second time; LastReply still names the newest comment.
 // WaitingOnPerson is AskedOfPersonExpression, the person that turn waits on, aliased
-// waiting_on_person for the same reason; every project names a default assignee, so it is null
-// only for a question whose project row the read could not reach. node_answer is the ask's
+// waiting_on_person for the same reason. It is null for a projectless conversation question with
+// no explicit recipient or when the read cannot reach its project. node_answer is the ask's
 // answer state as its node holds it (asks.NodeAnswerColumn), which scanAskRead lays over the row's:
 // every read of an answer reads the node (R3). Queries selecting them read from AskReadFrom.
 // Event payloads are built from AskRowColumns instead: they carry none of the three. So is the

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -117,7 +118,7 @@ func TestDefinitionTransportUsesCurrentReceivingCredential(t *testing.T) {
 	}
 	resume := func(t *testing.T, wantError bool, wantSends int) {
 		t.Helper()
-		err := rig.served.resumeSideQuestion(t.Context(), defined.ID)
+		err := rig.served.resumeSideQuestion(store.WithSystemWork(t.Context()), defined.ID)
 		if (err != nil) != wantError {
 			t.Fatalf("resume definition: %v, want error=%t", err, wantError)
 		}

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In the graph, a message whose reader may not see the message it answers names neither that message nor its block as its parent.
+time: 2026-12-27T14:55:00Z
+custom:
+  Issue: INFRA-10021

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"runtime"
@@ -170,7 +171,8 @@ type shapedAsk struct {
 	model.NamedDocument
 }
 
-func (a *shapedAsk) shape(reader *displayTreeReader) {
+func (a *shapedAsk) shape(ctx context.Context, reader *displayTreeReader) {
+	a.Ask = visibleApprovalAsk(ctx, a.Ask)
 	a.Options = askOptionReads(a.Ask.Options)
 	a.Answer = askAnswerWithTree(a.Ask.Answer)
 	a.Resolution = askResolutionWithTree(a.Ask.Resolution)
@@ -236,20 +238,20 @@ func askOptionReads(options []model.AskOption) []askOptionRead {
 	return reads
 }
 
-func newShapedAsk(ask model.Ask, trees bool) shapedAsk {
+func newShapedAsk(ctx context.Context, ask model.Ask, trees bool) shapedAsk {
 	read := shapedAsk{Ask: ask}
-	shapeBuilt(trees, read.shape)
+	shapeBuilt(trees, func(reader *displayTreeReader) { read.shape(ctx, reader) })
 	return read
 }
 
-func shapedAsks(asks []model.Ask, reader *displayTreeReader) []shapedAsk {
+func shapedAsks(ctx context.Context, asks []model.Ask, reader *displayTreeReader) []shapedAsk {
 	if asks == nil {
 		return nil
 	}
 	reads := make([]shapedAsk, len(asks))
 	for index := range asks {
 		reads[index].Ask = asks[index]
-		reads[index].shape(reader)
+		reads[index].shape(ctx, reader)
 	}
 	return reads
 }
@@ -384,13 +386,14 @@ func (a *artifactReviewRead) shape(reader *displayTreeReader) {
 	reader.textOf(&a.ReasonTree, a.Reason)
 }
 
-func artifactReviewReads(reviews []model.ArtifactReview, reader *displayTreeReader) []artifactReviewRead {
+func artifactReviewReads(ctx context.Context, source string, reviews []model.ArtifactReview, reader *displayTreeReader) []artifactReviewRead {
 	if reviews == nil {
 		return nil
 	}
 	reads := make([]artifactReviewRead, len(reviews))
 	for index := range reviews {
 		reads[index] = artifactReviewRead{ArtifactReview: reviews[index]}
+		reads[index].Actor = visibleArtifactActor(ctx, source, reads[index].Actor)
 		reads[index].shape(reader)
 	}
 	return reads
@@ -402,26 +405,27 @@ type artifactRead struct {
 	VersionCount *int                                   `json:"version_count,omitempty"`
 }
 
-func (a *artifactRead) shape(reader *displayTreeReader) {
+func (a *artifactRead) shape(ctx context.Context, reader *displayTreeReader) {
+	a.Artifact = visibleArtifactAttribution(ctx, a.Artifact)
 	a.Approval = artifactApprovalWithTree(a.Artifact.Approval)
 	if a.Approval != nil {
 		reader.textOf(&a.Approval.ReasonTree, a.Approval.Reason)
 	}
 }
 
-func newArtifactApprovalRead(approval model.ArtifactApproval, trees bool) displaymodel.ArtifactApprovalWithTree {
-	read := displaymodel.ArtifactApprovalWithTree{ArtifactApproval: approval}
+func newArtifactApprovalRead(ctx context.Context, source string, approval model.ArtifactApproval, trees bool) displaymodel.ArtifactApprovalWithTree {
+	read := displaymodel.ArtifactApprovalWithTree{ArtifactApproval: *visibleArtifactApproval(ctx, source, &approval)}
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		reader.textOf(&read.ReasonTree, approval.Reason)
 	})
 	return read
 }
 
-func artifactReads(artifacts []model.Artifact, reader *displayTreeReader) []artifactRead {
-	return artifactReadsWithVersionCounts(artifacts, nil, reader)
+func artifactReads(ctx context.Context, artifacts []model.Artifact, reader *displayTreeReader) []artifactRead {
+	return artifactReadsWithVersionCounts(ctx, artifacts, nil, reader)
 }
 
-func artifactReadsWithVersionCounts(artifacts []model.Artifact, counts map[string]int, reader *displayTreeReader) []artifactRead {
+func artifactReadsWithVersionCounts(ctx context.Context, artifacts []model.Artifact, counts map[string]int, reader *displayTreeReader) []artifactRead {
 	if artifacts == nil {
 		return nil
 	}
@@ -432,7 +436,7 @@ func artifactReadsWithVersionCounts(artifacts []model.Artifact, counts map[strin
 			count := counts[artifacts[index].ID]
 			reads[index].VersionCount = &count
 		}
-		reads[index].shape(reader)
+		reads[index].shape(ctx, reader)
 	}
 	return reads
 }

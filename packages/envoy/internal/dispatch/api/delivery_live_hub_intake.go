@@ -215,7 +215,7 @@ func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 		_, p0 := g.p0[issueKey]
 		h.dirtyIssueLocked(g, issueKey, p0, now)
 	case "architecture.synced":
-		h.dirtyAllLocked(g, now, deliveryMarkEvent)
+		h.dirtyArchitectureLocked(g, now, deliveryMarkEvent)
 	}
 	if event.Actor.Kind == "session" && event.Actor.ID != "" {
 		origin := event.Actor.Origin
@@ -319,6 +319,25 @@ func (view *deliveryView) showsSessionRetitled(session, title string) bool {
 func (h *deliveryHub) dirtyAllLocked(g *hubGeneration, now time.Time, mark string) {
 	for _, view := range g.views {
 		h.markDirtyLocked(g, view, now, mark)
+	}
+}
+
+func (h *deliveryHub) dirtyArchitectureLocked(g *hubGeneration, now time.Time, mark string) {
+	for _, view := range g.views {
+		if view.showsArchitecture() {
+			h.markDirtyLocked(g, view, now, mark)
+		}
+	}
+}
+
+func (view *deliveryView) showsArchitecture() bool {
+	switch view.spec.kind {
+	case deliveryLiveTimeline:
+		return true
+	case deliveryLiveMeasures:
+		return len(view.spec.query["component"]) > 0
+	default:
+		return false
 	}
 }
 

@@ -2,13 +2,17 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "privacyanswer",
-    srcs = ["guard.go"],
+    srcs = [
+        "guard.go",
+        "required.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/privacyanswer",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/envoybus",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/accessrule",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -27,8 +31,8 @@ go_test(
     deps = select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/envoybus",
             "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -42,8 +46,8 @@ go_test(
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/envoybus",
             "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -57,8 +61,8 @@ go_test(
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/envoybus",
             "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -72,8 +76,8 @@ go_test(
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/envoybus",
             "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -87,8 +91,8 @@ go_test(
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/envoybus",
             "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -102,8 +106,8 @@ go_test(
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/envoybus",
             "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -117,8 +121,8 @@ go_test(
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/envoybus",
             "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -132,8 +136,8 @@ go_test(
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/envoybus",
             "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -147,8 +151,8 @@ go_test(
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/envoybus",
             "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -162,8 +166,8 @@ go_test(
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/envoybus",
             "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",
@@ -177,8 +181,8 @@ go_test(
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/envoybus",
             "//packages/envoy/internal/bus",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/dispatch/access",
             "//packages/envoy/internal/dispatch/events",
             "//packages/envoy/internal/dispatch/model",

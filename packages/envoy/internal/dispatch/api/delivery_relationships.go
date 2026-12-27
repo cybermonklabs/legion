@@ -8,9 +8,9 @@ import (
 )
 
 func (s *server) projectDeliveryRows(ctx context.Context, pop *deliveryPopulation) error {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
-		return nil
+	viewer, err := s.currentViewer(ctx)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return err
 	}
 	var issues, sessions []string
 	for _, rows := range [][]delivery.DeliveryPullRequest{pop.prs, pop.waiting} {
@@ -47,5 +47,131 @@ func (s *server) projectDeliveryRows(ctx context.Context, pop *deliveryPopulatio
 		return rows
 	}
 	pop.prs, pop.waiting = project(pop.prs), project(pop.waiting)
+	if len(pop.unownedP0) > 0 {
+		unownedKeys := make([]string, len(pop.unownedP0))
+		for i, issue := range pop.unownedP0 {
+			unownedKeys[i] = issue.Key
+		}
+		seen, err := seenIssueKeys(ctx, s.deps.Store.Pool, unownedKeys)
+		if err != nil {
+			return err
+		}
+		allowed := make(map[string]bool, len(seen))
+		for _, key := range seen {
+			allowed[key] = true
+		}
+		pop.unownedP0 = slices.DeleteFunc(pop.unownedP0, func(issue delivery.UnownedIssue) bool {
+			return !allowed[issue.Key]
+		})
+	}
 	return nil
+}
+
+func (s *server) countVisibleUnfetchablePullRequests(ctx context.Context) (int, error) {
+	pool := s.deps.Store.Pool
+	viewer, err := s.currentViewer(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if viewerSeesEveryRow(viewer) {
+		return delivery.CountUnfetchablePullRequests(ctx, pool)
+	}
+	rows, err := pool.Query(ctx, `select issue_key from delivery_pull_requests where unfetchable_at is not null`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var total, withoutIssue int
+	var issues []string
+	for rows.Next() {
+		var key *string
+		if err := rows.Scan(&key); err != nil {
+			return 0, err
+		}
+		total++
+		if key == nil {
+			withoutIssue++
+		} else {
+			issues = append(issues, *key)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if total == 0 {
+		return 0, nil
+	}
+	visible := 0
+	if viewer.Open {
+		visible = withoutIssue
+	}
+	if len(issues) == 0 {
+		return visible, nil
+	}
+	hidden, err := hiddenIssueKeys(ctx, pool, issues)
+	if err != nil {
+		return 0, err
+	}
+	for _, key := range issues {
+		if !hidden[key] {
+			visible++
+		}
+	}
+	return visible, nil
+}
+
+func (s *server) projectDeliveryCheckRuns(ctx context.Context, repo string, checks delivery.RunsWithJobs) (delivery.RunsWithJobs, error) {
+	if !viewerHidesRows(ctx) {
+		return checks, nil
+	}
+	var numbers []int32
+	for _, run := range checks.Runs {
+		if run.PRNumber != nil {
+			numbers = append(numbers, int32(*run.PRNumber))
+		}
+	}
+	if len(numbers) == 0 {
+		return checks, nil
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `select number, issue_key from pull_request_heads
+		where lower(repo) = lower($1) and number = any($2::int[]) and issue_key is not null`, repo, numbers)
+	if err != nil {
+		return delivery.RunsWithJobs{}, err
+	}
+	defer rows.Close()
+	type attribution struct {
+		number int
+		issue  string
+	}
+	var attributions []attribution
+	var keys []string
+	for rows.Next() {
+		var linked attribution
+		if err := rows.Scan(&linked.number, &linked.issue); err != nil {
+			return delivery.RunsWithJobs{}, err
+		}
+		attributions = append(attributions, linked)
+		keys = append(keys, linked.issue)
+	}
+	if err := rows.Err(); err != nil {
+		return delivery.RunsWithJobs{}, err
+	}
+	rows.Close()
+	hidden, err := hiddenIssueKeys(ctx, s.deps.Store.Pool, keys)
+	if err != nil {
+		return delivery.RunsWithJobs{}, err
+	}
+	if len(hidden) == 0 {
+		return checks, nil
+	}
+	hiddenNumbers := make(map[int]bool, len(hidden))
+	for _, linked := range attributions {
+		if hidden[linked.issue] {
+			hiddenNumbers[linked.number] = true
+		}
+	}
+	checks.Runs, checks.Jobs = runsWhere(checks.Runs, checks.Jobs, func(run delivery.DeliveryRun) bool {
+		return run.PRNumber == nil || !hiddenNumbers[*run.PRNumber]
+	})
+	return checks, nil
 }

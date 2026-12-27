@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -541,7 +542,7 @@ func TestReceivingRegistrationKeepsCredentialWithoutDispatch(t *testing.T) {
 	}
 }
 
-func TestOnlyKnownPublicClaimsIgnoreNewReceivingStorageFailures(t *testing.T) {
+func TestAServiceClaimOnATokensRegistrationNeedsNoReceivingStorage(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, mode string
@@ -549,8 +550,8 @@ func TestOnlyKnownPublicClaimsIgnoreNewReceivingStorageFailures(t *testing.T) {
 		want       int
 	}{
 		{"public service", bus.PrivacyAnswerOpen, false, http.StatusOK},
-		{"restricted service", bus.PrivacyAnswerRestricted, false, http.StatusServiceUnavailable},
-		{"unknown service", "", false, http.StatusServiceUnavailable},
+		{"restricted service", bus.PrivacyAnswerRestricted, false, http.StatusOK},
+		{"unknown service", "", false, http.StatusOK},
 		{"public broker", bus.PrivacyAnswerOpen, true, http.StatusServiceUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -583,11 +584,123 @@ func TestOnlyKnownPublicClaimsIgnoreNewReceivingStorageFailures(t *testing.T) {
 					fmt.Sprintf(`{"session_id":%q,"role":%q}`, privIntruder, role))
 			}
 			requireStatus(t, response, row.want, "the claim with failed receiving storage")
-			if failures.Load() == 0 {
+			if row.broker && failures.Load() == 0 {
 				t.Fatal("the claim did not reach the receiving storage failure")
+			}
+			entry, _ := rig.deps.sessions.Lookup(privIntruder)
+			credential, known := entry.ReceivingCredential()
+			if !known || !credential.Equal(listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA"}, Broker: true, HeldTo: "INFRA"}) {
+				t.Errorf("the claim left the registration %+v, want the credential its token registered with", entry)
 			}
 		})
 	}
+}
+
+func TestAServiceClaimKeepsTheScopeAndCredentialOfATokensRegistration(t *testing.T) {
+	t.Parallel()
+	const missing, role = "ses_no_such_session", "lead-reviewer"
+	rig := newPrivateRig(t)
+	ctx := testwait.Context(t)
+	registered := listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"PRIV"}, Broker: true, HeldTo: "PRIV"}
+	uses, judged := make(chan listenerwire.SessionCredential, 8), make(chan listenerwire.SessionCredential, 1)
+	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		if request.Item == nil {
+			uses <- request.Credential.Clone()
+			return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+		}
+		var credential listenerwire.SessionCredential
+		if request.Credential != nil {
+			credential = request.Credential.Clone()
+		}
+		select {
+		case judged <- credential:
+		default:
+		}
+		return bus.DispatchSessionAccessAnswer{Allowed: credential.Equal(registered)}, nil
+	})
+	requireNoUse := func(after string) {
+		t.Helper()
+		awaitReceivingReports(t, rig)
+		select {
+		case use := <-uses:
+			t.Errorf("%s reported a use of PRIV's session by %+v, want none", after, use)
+		default:
+		}
+	}
+	rig.makePrivate(t, "PRIV")
+	receiver := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	owner := rig.namedToken(privOwner, "PRIV")
+	registration, err := json.Marshal(listenerwire.SubscribeRequest{
+		SessionID: privOwner, Title: unplacedTitle, Dir: unplacedDir, Topics: []string{privEvent}, SelfSubscribed: true,
+		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "epoch-1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	register := func() *httptest.ResponseRecorder {
+		return rig.call(t, http.MethodPost, owner, "/v1/interests/subscribe", string(registration))
+	}
+	requireStatus(t, register(), http.StatusOK, "PRIV's session's registration")
+	if use := testwait.Receive(t, "the report of the registration's use", uses); !use.Equal(registered) {
+		t.Errorf("the registration reported %+v, want %+v", use, registered)
+	}
+	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, privOwner, role)),
+		http.StatusOK, "the shared bearer's claim of a free role for PRIV's session")
+	if holder := rig.holder(t, role); holder != privOwner {
+		t.Fatalf("the claim of %s names %q, want %s", role, holder, privOwner)
+	}
+	requireNoUse("the shared bearer's claim")
+
+	entry, found, err := rig.deps.sessions.StoredByWriter(ctx, privOwner)
+	credential, recorded := entry.ReceivingCredential()
+	if err != nil || !found || !entry.BrokerToken || !slices.Equal(entry.Projects, []string{"PRIV"}) || !recorded || !credential.Equal(registered) {
+		t.Errorf("the shared bearer's claim left the registration %+v (found=%t err=%v), want its token's projects, broker mark and credential", entry, found, err)
+	}
+	record, found, err := rig.deps.known.Read(ctx, privOwner)
+	if err != nil || !found || !record.ScopeRecorded() || !slices.Equal(record.ScopeProjects(), []string{"PRIV"}) {
+		t.Errorf("the shared bearer's claim left the known-session record %+v (found=%t err=%v), want PRIV's scope", record, found, err)
+	}
+
+	outsider, reader := rig.namedToken(privIntruder, "INFRA"), rig.personToken("ses_priv_reader", "INFRA", "PRIV")
+	send := func(target string) *httptest.ResponseRecorder { return rig.sendTo(t, outsider, target) }
+	requireShown := func(path string) {
+		t.Helper()
+		read := rig.call(t, http.MethodGet, reader, path, "")
+		if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), unplacedTitle) {
+			t.Errorf("GET %s with a token that names PRIV answers %d %s, want the session's title", path, read.Code, read.Body.String())
+		}
+	}
+	requireAsMissing(t, "the INFRA token's read of the live session", http.StatusNotFound, privOwner, missing, rig.reads(t, outsider, "/v1/registry/%s"))
+	requireAsMissing(t, "the INFRA token's list of the live session", http.StatusOK, privOwner, missing, rig.reads(t, outsider, "/v1/sessions?ids=%s"))
+	requireAsMissing(t, "the INFRA token's send to the live session", http.StatusNotFound, privOwner, missing, send)
+	requireShown("/v1/registry/" + privOwner)
+
+	item := routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "for PRIV's session")), privEvent, "")
+	if _, err := rig.harness.client.JS().Publish(privEvent, item); err != nil {
+		t.Fatalf("store PRIV's item: %v", err)
+	}
+	if got := testwait.Receive(t, "the listener's question about PRIV's item", judged); !got.Equal(registered) {
+		t.Fatalf("PRIV's item is judged by %+v, want the credential of the registration, %+v", got, registered)
+	}
+	if frame := receiveFrames(t, receiver, 1)[0]; frame.item.Source != "dispatch" || frame.item.Topic != privEvent {
+		t.Errorf("PRIV's session received %+v, want PRIV's item", frame.item)
+	}
+
+	requireStatus(t, register(), http.StatusOK, "the next registration of PRIV's session")
+	requireNoUse("the next registration under the reported credential")
+	if entry, _ := rig.deps.sessions.Lookup(privOwner); entry.Receiving == nil || !entry.Receiving.Settled || !entry.Receiving.Credential.Equal(registered) {
+		t.Errorf("the next registration stored %+v, want its token's credential with its use reported", entry)
+	}
+
+	stopSession(t, rig.mux, privOwner, "")
+	testwait.Eventually(t, "the copy of the stopped session's record", func() bool {
+		copied, held := rig.deps.known.Get(privOwner)
+		stored, found, err := rig.deps.known.Read(ctx, privOwner)
+		return held && found && err == nil && slices.Equal(copied.ScopeProjects(), stored.ScopeProjects())
+	})
+	requireAsMissing(t, "the INFRA token's read of the stopped session", http.StatusNotFound, privOwner, missing, rig.reads(t, outsider, "/v1/registry/%s?include=stopped"))
+	requireAsMissing(t, "the INFRA token's send to the stopped session", http.StatusNotFound, privOwner, missing, send)
+	requireShown("/v1/registry/" + privOwner + "?include=stopped")
 }
 
 func TestTheReceivingCredentialViewIsDispatchOnly(t *testing.T) {

@@ -42,12 +42,18 @@ func TestARelaySocketRechecksTheStoredNoticeRecipientBeforeForwarding(t *testing
 	}
 	header := bus.RelayFrameHeader(subject, stored.Sequence, streamID, 1, time.Now(), false, bus.RelayGapRetention)
 	headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
-	notice, _, err := relayTooLargeNotice(bus.SessionMessage{Subject: subject, StreamSeq: stored.Sequence, Data: data}, streamID,
-		int64(len(data))+headerBytes, limit, limit-headerBytes, relayNoticeTestIssuedAt)
-	if err != nil {
-		t.Fatal(err)
+	noticeOf := func(data []byte) []byte {
+		t.Helper()
+		notice, _, err := relayTooLargeNotice(bus.SessionMessage{Subject: subject, StreamSeq: stored.Sequence, Data: data}, streamID,
+			int64(len(data))+headerBytes, limit, limit-headerBytes, relayNoticeTestIssuedAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return notice
 	}
+	notice := noticeOf(data)
 	var allowed atomic.Bool
+	var readable atomic.Pointer[json.RawMessage]
 	checked := make(chan bus.SessionMessage, 4)
 	rig.sockets.recipient = func(_ context.Context, receiving string, message bus.SessionMessage) frameVerdict {
 		if receiving != sessionID {
@@ -57,7 +63,7 @@ func TestARelaySocketRechecksTheStoredNoticeRecipientBeforeForwarding(t *testing
 		if !allowed.Load() {
 			return frameGivesBack()
 		}
-		return framePasses()
+		return frameVerdict{action: framePass, projected: readable.Load()}
 	}
 	client, _ := rig.open(t, sessionID)
 	client.subscribeOwn(sessionID)
@@ -94,5 +100,13 @@ func TestARelaySocketRechecksTheStoredNoticeRecipientBeforeForwarding(t *testing
 	publish(notice)
 	if got := client.next(listenerWaitBound(t)); !bytes.Equal(got.data(t), notice) {
 		t.Fatalf("the recovered notice = %.200s, want the original notice unchanged", got.data(t))
+	}
+	original.PayloadSummary = strings.Repeat("readable summary ", limit)
+	narrowed := json.RawMessage(marshalListenerEnvelope(t, original))
+	readable.Store(&narrowed)
+	publish(notice)
+	publish(noticeOf(narrowed))
+	if got := client.next(listenerWaitBound(t)); !bytes.Equal(got.data(t), noticeOf(narrowed)) {
+		t.Fatalf("the notice after Dispatch narrowed the message = %.200s, want only the one built from what the receiver may read", got.data(t))
 	}
 }

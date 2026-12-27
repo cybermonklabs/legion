@@ -81,7 +81,10 @@ func sessionAskCounts(rows []inboxCountRow, viewer string, now time.Time) []sess
 var inboxCountRowsStatement = `
 		with ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
 		select coalesce(a.author->>'kind', ''), coalesce(a.author->>'id', ''), a.issue_key,
-		       ` + inboxsql.WaitingOnExpression + `, ` + inboxsql.AskedOfPersonExpression + `, sn.snoozed_until
+		       ` + inboxsql.WaitingOnExpression + `, ` + inboxsql.AskedOfPersonExpression + `, sn.snoozed_until,
+		       a.kind, a.author, coalesce(i.project_key, ar.project_key, ''),
+		       array(select jsonb_array_elements_text(` + inboxViewer + `::jsonb->'sees')),
+		       ` + access.ViewerFlag(inboxViewer, "open") + `, ` + access.ViewerFlag(inboxViewer, "private") + `
 		` + inboxsql.AskReadFrom + `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $2
 		where ` + inboxsql.InboxListedAsks("$1", inboxViewer)
@@ -107,11 +110,19 @@ func (s *server) readInboxCountRows(r *http.Request, statement, project, login s
 	for rows.Next() {
 		var ask inboxCountRow
 		var person *string
-		if err := rows.Scan(&ask.Author.Kind, &ask.Author.ID, &ask.IssueKey, &ask.WaitingOn, &person, &ask.SnoozedUntil); err != nil {
+		var kind, source string
+		var author model.Actor
+		var viewer model.Viewer
+		if err := rows.Scan(&ask.Author.Kind, &ask.Author.ID, &ask.IssueKey, &ask.WaitingOn, &person, &ask.SnoozedUntil,
+			&kind, &author, &source, &viewer.Sees, &viewer.Open, &viewer.AnyPrivate); err != nil {
 			return nil, err
 		}
 		if person != nil {
 			ask.WaitingOnPerson = *person
+		}
+		if kind == "approval" {
+			projected := visibleArtifactActor(withHeldViewer(r.Context(), viewer), source, author)
+			ask.Author = inboxCountsAuthor{Kind: projected.Kind, ID: projected.ID}
 		}
 		asks = append(asks, ask)
 	}

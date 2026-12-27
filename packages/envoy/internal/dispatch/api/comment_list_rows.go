@@ -259,7 +259,7 @@ func (s *server) buildCommentList(ctx context.Context, who model.Actor, owner ow
 	reader := s.readDisplayTrees(ctx, trees)
 	reads := shapedComments(comments, reader)
 	reader.resolve()
-	rows, err := newCommentListRows(comments, reads, scopes, readerCredential(who))
+	rows, err := newCommentListRows(ctx, comments, reads, scopes, readerCredential(who))
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +366,7 @@ func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 		blocks[index] = newReplyBlockRead(asked[index].ReplyBlock, reader)
 	}
 	reader.resolve()
-	freshRows, err := newCommentListRows(fresh, reads, scopes, credential)
+	freshRows, err := newCommentListRows(ctx, fresh, reads, scopes, credential)
 	if err != nil {
 		return nil, err
 	}
@@ -447,11 +447,14 @@ var replyBlockMember = []byte(`"reply_block":`)
 
 var questionDocumentMember = []byte(`,"question_document":`)
 
-func newCommentListRows(comments []model.Comment, reads []shapedComment, scopes map[string]commentScopes, credential string) ([]*commentListRow, error) {
+func newCommentListRows(ctx context.Context, comments []model.Comment, reads []shapedComment, scopes map[string]commentScopes, credential string) ([]*commentListRow, error) {
 	rows := make([]*commentListRow, len(reads))
 	for index := range reads {
 		encoded, err := json.Marshal(&reads[index])
 		if err != nil {
+			return nil, fmt.Errorf("encode the list answer: %w", err)
+		}
+		if encoded, _, err = redactHiddenActors(ctx, encoded); err != nil {
 			return nil, fmt.Errorf("encode the list answer: %w", err)
 		}
 		read := scopes[comments[index].ID]

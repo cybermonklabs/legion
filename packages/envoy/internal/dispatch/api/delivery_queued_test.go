@@ -413,7 +413,7 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 		t.Fatalf("seed the queued attempt: %v", err)
 	}
 
-	if err := served.settleOwedDeliveries(ctx); err != nil {
+	if err := served.background().SettleDeliveries(ctx); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	attempts := messageAttempts(t, database, messageID)
@@ -793,7 +793,7 @@ func (rig switchRuleRig) strand(t *testing.T, author, body, delivery string, con
 
 func (rig switchRuleRig) sweep(t *testing.T) {
 	t.Helper()
-	if err := rig.served.settleOwedDeliveries(context.Background()); err != nil {
+	if err := rig.served.background().SettleDeliveries(context.Background()); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 }
@@ -836,7 +836,7 @@ func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 	direct := directServer(deps)
 	ctx := context.Background()
 
-	liveness, err := direct.fetchHolderLiveness(ctx, model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s1"}})
+	liveness, err := direct.fetchHolderLiveness(ctx, deps.Store.Pool, *model.ServerViewer, model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s1"}})
 	if err != nil {
 		t.Fatalf("read the holder's liveness: %v", err)
 	}

@@ -103,6 +103,27 @@ func viewerHidesRows(ctx context.Context) bool {
 	return held && !viewerSeesEveryRow(viewer)
 }
 
+// contextSeesEveryRow is false where ctx names no viewer, as viewerHidesRows is, so a check that it skips still runs there.
+func contextSeesEveryRow(ctx context.Context) bool {
+	viewer, held := viewerFrom(ctx)
+	return held && viewerSeesEveryRow(viewer)
+}
+
+// seesEveryProject reports whether the viewer sees every project that exists. viewerSeesEveryRow answers
+// another question: it is false for everybody while any project is private.
+func seesEveryProject(ctx context.Context, q store.Queryer, viewer model.Viewer) (bool, error) {
+	if viewerSeesEveryRow(viewer) {
+		return true, nil
+	}
+	var every bool
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(asof.WithoutCut(ctx), `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(viewer)).Scan(&every)
+	}); err != nil {
+		return false, fmt.Errorf("read whether the caller sees every project: %w", err)
+	}
+	return every, nil
+}
+
 func projectSeen(ctx context.Context) func(project string) bool {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {
@@ -144,9 +165,16 @@ func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 	return seen, nil
 }
 
+func canonicalIDs(param string) string {
+	return `any(array(select ` + store.CanonicalUUID("named.id") + ` from unnest(` + param + `::text[]) named(id)))`
+}
+
 func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held {
+		return false, errNoRequestViewer
+	}
+	if viewerSeesEveryRow(viewer) {
 		return true, nil
 	}
 	var sees bool
@@ -157,6 +185,26 @@ func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	}
 	if err != nil {
 		return false, fmt.Errorf("read whether the caller sees the ask %s: %w", id, err)
+	}
+	return sees, nil
+}
+
+func documentSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
+	viewer, held := viewerFrom(ctx)
+	if !held {
+		return false, errNoRequestViewer
+	}
+	if viewerSeesEveryRow(viewer) {
+		return true, nil
+	}
+	var sees bool
+	err := q.QueryRow(ctx, `select `+access.DocumentClause("a", "$2")+` from artifacts a where a.id::text = $1`,
+		id, access.VisibilityArgument(viewer)).Scan(&sees)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether the caller sees the document %s: %w", id, err)
 	}
 	return sees, nil
 }
@@ -427,9 +475,8 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 			}
 		}
 		notFound, noun := sightNotFound(route)
-		bearerOnly := route.Auth == authBearer
 		return func(w http.ResponseWriter, r *http.Request) {
-			if presented, _ := s.credentialOf(r); bearerOnly && presented == credentialSignIn {
+			if s.signedInAtABearerRoute(r, route) {
 				next(w, r)
 				return
 			}
@@ -477,6 +524,16 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 		}
 	}
 	return next
+}
+
+// signedInAtABearerRoute reports a browser's request on a route that admits a bearer alone. The handler
+// refuses its credential before it reads the row, so the answer says nothing of the row.
+func (s *server) signedInAtABearerRoute(r *http.Request, route apiRoute) bool {
+	if route.Auth != authBearer {
+		return false
+	}
+	presented, _ := s.credentialOf(r)
+	return presented == credentialSignIn
 }
 
 func (s *server) holdOpenViewer(message string, next http.HandlerFunc) http.HandlerFunc {
@@ -539,8 +596,11 @@ var (
 	sightAskStatement      = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from asks a where a.id = $1`
 	sightCommentStatement  = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
 	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
-	sightSessionStatement  = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
-	sightResultStatement   = `select ` + access.IssueProjectClause("c.issue_key", "$2") +
+	// A session that no row records reads as a hidden one: a refusal of the hidden one alone would tell
+	// that it exists. The caller's own session may have no row yet.
+	sightSessionStatement = `select coalesce($2::jsonb->>'session' = $1, false) or exists (
+		select from public.agent_sessions held where held.id = $1 and ` + access.SessionClause("held.id", "$2") + `)`
+	sightResultStatement = `select ` + access.IssueProjectClause("c.issue_key", "$2") +
 		` and (c.check_issue_key is null or ` + access.IssueProjectClause("c.check_issue_key", "$2") + `)
 			from check_results c where c.id = $1`
 	sightHandoffStatement   = `select true from handoffs h where h.id = $1 and $2::jsonb is not null`

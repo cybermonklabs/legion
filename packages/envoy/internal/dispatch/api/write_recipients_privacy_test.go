@@ -86,8 +86,8 @@ func TestWriteRecipientsHideUnreadableSessionIdentities(t *testing.T) {
 			if replayed.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" || !slices.Equal(public.EventIDs, private.EventIDs) {
 				t.Fatalf("write was not replayed: headers=%v audience=%+v", replayed.Header(), private)
 			}
-			if private.Known {
-				t.Fatalf("filtered replay claims a complete audience: %+v", private)
+			if !private.Known {
+				t.Fatalf("leaving out hidden sessions changed whether the replayed audience is complete: %+v", private)
 			}
 			requireRecipientIdentityAbsent(t, private, "hidden-route", "hidden-subscriber")
 			requireRecipientIdentity(t, private, "session", "readable-subscriber", true)
@@ -150,8 +150,8 @@ func TestWriteRecipientsHideUnreadableRolesAndAttemptHolders(t *testing.T) {
 	if answer.Known {
 		t.Fatalf("scrubbed holders claim a complete audience: %+v", answer)
 	}
-	requireRecipientIdentityAbsent(t, answer, "hidden-role", "legion-hidden-reviewer", "hidden-route", "hidden-subscriber")
-	for _, id := range []string{"mixed-role", "readable-role"} {
+	requireRecipientIdentityAbsent(t, answer, "legion-hidden-reviewer", "hidden-route", "hidden-subscriber")
+	for _, id := range []string{"hidden-role", "mixed-role", "readable-role"} {
 		requireRecipientIdentity(t, answer, "role", id, true)
 	}
 	mixed := answer.Items[slices.IndexFunc(answer.Items, func(item model.WriteRecipient) bool { return item.Kind == "role" && item.ID == "mixed-role" })]
@@ -183,11 +183,13 @@ func TestWriteRecipientsHideUnreadableRolesAndAttemptHolders(t *testing.T) {
 		t.Fatal(err)
 	}
 	replayed := audienceOf(t, f.request(t, http.MethodPost, path, body, false, key, false))
-	requireRecipientIdentityAbsent(t, replayed, "hidden-role", "legion-hidden-reviewer", "hidden-route", "hidden-subscriber")
-	requireRecipientIdentity(t, replayed, "role", "mixed-role", true)
+	requireRecipientIdentityAbsent(t, replayed, "legion-hidden-reviewer", "hidden-route", "hidden-subscriber")
+	for _, id := range []string{"hidden-role", "mixed-role"} {
+		requireRecipientIdentity(t, replayed, "role", id, true)
+	}
 }
 
-func TestWriteRecipientsHiddenOnlyAudienceStaysUnknown(t *testing.T) {
+func TestWriteRecipientsAnswerAHiddenOnlyAudienceAsKnownNobody(t *testing.T) {
 	t.Parallel()
 	f := newRecipientPrivacyFixture(t)
 	if _, err := f.db.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'HIDDEN'`); err != nil {
@@ -198,7 +200,7 @@ func TestWriteRecipientsHiddenOnlyAudienceStaysUnknown(t *testing.T) {
 	}
 	answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v2/issues/"+f.issue+"/comments",
 		map[string]any{"body": "Only a hidden route."}, false, uuid.NewString(), false))
-	if answer.Known || len(answer.Items) != 0 || len(answer.EventIDs) == 0 {
-		t.Fatalf("hidden-only audience must be unknown, not known empty: %+v", answer)
+	if !answer.Known || len(answer.Items) != 0 || len(answer.EventIDs) == 0 {
+		t.Fatalf("an audience of hidden sessions alone is %+v, want the known empty audience of an issue with no route", answer)
 	}
 }

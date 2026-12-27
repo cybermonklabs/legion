@@ -29,15 +29,36 @@ import (
 
 func TestSocketsSendWhatMainSendsWithNoPrivateProject(t *testing.T) {
 	t.Parallel()
-	t.Run("L7_all_public_frames_as_on_main_with_no_per_batch_read", publicEventsUseSharedRead)
-	t.Run("D7_all_public_stays_open_with_no_room_read", publicRoomKeepsExistingReadPace)
-	t.Run("A3_all_public_agent_view_as_on_main", publicAgentViewDoesNotReadSession)
-	t.Run("V3_all_public_one_shared_view", publicDeliveryUsesOneView)
+	socketsSendWhatMainSends(t, func(t *testing.T) *store.Store { return storetest.Open(t) })
+	t.Run("rows_with_empty_keys_and_the_fill_paused", func(t *testing.T) {
+		socketsSendWhatMainSends(t, openStoreWithEmptyRowKeys)
+	})
 }
 
-func publicSocketStore(t *testing.T) (*store.Store, *storetest.StatementRecorder) {
+func openStoreWithEmptyRowKeys(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
+	storetest.LeaveRowKeysEmpty(t, database)
+	return database
+}
+
+func socketsSendWhatMainSends(t *testing.T, open func(*testing.T) *store.Store) {
+	for _, state := range []struct {
+		name string
+		run  func(*testing.T, *store.Store)
+	}{
+		{"L7_all_public_frames_as_on_main_with_no_per_batch_read", publicEventsUseSharedRead},
+		{"D7_all_public_stays_open_with_no_room_read", publicRoomKeepsExistingReadPace},
+		{"A3_all_public_agent_view_as_on_main", publicAgentViewDoesNotReadSession},
+		{"V3_all_public_one_shared_view", publicDeliveryUsesOneView},
+		{"P1_all_public_push_as_on_main", publicPushReachesItsReader},
+	} {
+		t.Run(state.name, func(t *testing.T) { state.run(t, open(t)) })
+	}
+}
+
+func publicSocketStore(t *testing.T, database *store.Store) (*store.Store, *storetest.StatementRecorder) {
+	t.Helper()
 	seedPeople(t, database, "alice@example.com", "bob@example.com")
 	recorder := &storetest.StatementRecorder{}
 	traced := tracePublicSocketStore(t, database, recorder)
@@ -59,8 +80,7 @@ func countSocketStatements(statements []string, contains string) int {
 	return count
 }
 
-func publicEventsUseSharedRead(t *testing.T) {
-	database := storetest.Open(t)
+func publicEventsUseSharedRead(t *testing.T, database *store.Store) {
 	seedPeople(t, database, "alice@example.com", "bob@example.com")
 	recorder := &publicSocketBatchRecorder{}
 	database = tracePublicSocketStore(t, database, recorder)
@@ -72,6 +92,7 @@ func publicEventsUseSharedRead(t *testing.T) {
 	timers := &publicSocketBatchClock{Fake: clocktest.New(time.Now())}
 	relay.clock = timers
 	reads := reportRelayReads(relay)
+	parent := createPlainIssue(t, rig.handler, "PARENT")
 	issue := createPlainIssue(t, rig.handler, "OPEN")
 	alice := rig.dialBuild(t, "dev", asUser("alice@example.com"))
 	bob := rig.dialBuild(t, "dev", asUser("bob@example.com"))
@@ -90,8 +111,15 @@ func publicEventsUseSharedRead(t *testing.T) {
 		for id := head - 5; id <= head; id++ {
 			a, event := nextEvent(t, alice, "events")
 			b := eventFeedEvent(t, bob, "events")
-			if event.ID != id || event.Type != "seeded" || event.IssueKey == nil || *event.IssueKey != issue {
-				t.Fatalf("live event = %+v, want seeded event %d of %s", event, id, issue)
+			wantType := "seeded"
+			if id == head {
+				wantType = "issue.updated"
+			}
+			if event.ID != id || event.Type != wantType || event.IssueKey == nil || *event.IssueKey != issue {
+				t.Fatalf("live event = %+v, want %s event %d of %s", event, wantType, id, issue)
+			}
+			if id == head && !strings.Contains(string(event.Payload), parent) {
+				t.Fatalf("parent-naming batch event %d omitted %s: %s", id, parent, event.Payload)
 			}
 			if !reflect.DeepEqual(a, b) {
 				t.Fatalf("two public subscribers saw different frames: alice = %+v, bob = %+v", a, b)
@@ -103,7 +131,7 @@ func publicEventsUseSharedRead(t *testing.T) {
 	sendBatch := func() int64 {
 		t.Helper()
 		before := timers.listenWaits.Load()
-		head := seedPublicSocketBatch(t, database, issue)
+		head := seedPublicSocketBatch(t, database, issue, parent)
 		waitUntil(t, "the relay listener to handle the committed batch notification", func() bool {
 			return timers.listenWaits.Load() == before+1
 		})
@@ -159,9 +187,9 @@ func publicEventsUseSharedRead(t *testing.T) {
 	want := map[string]int{
 		"begin":  1,
 		"commit": 1,
-		"select coalesce((select max(id) from events), 0), (select created_at from events where id = $1)":                                                                                                       1,
-		"select coalesce(newest.id, 0), newest.created_at, pg_current_xact_id()::text from (select 1) one left join lateral (select id, created_at from public.events order by id desc limit 1) newest on true": 1,
-		"select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload from events e left join issues i on i.key = e.issue_key left join artifacts ar on ar.id = e.artifact_id where e.id > $1 and e.id <= $2 and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4)) order by e.id asc limit $3": 1,
+		"select coalesce((select max(id) from events), 0), (select created_at from events where id = $1)":                                                                                                           1,
+		"select coalesce(newest.id, 0), newest.created_at, pg_current_xact_id()::text from (select 1) one left join lateral (select id, created_at from public.events order by id desc limit 1) newest on true":     1,
+		strings.Join(strings.Fields(eventRestrictedSelect+` where e.id > $1 and e.id <= $2 and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4)) order by e.id asc limit $3`), " "): 1,
 		"set local synchronous_commit = off": 1,
 		"with snapshot_bounds as materialized ( select pg_snapshot_xmax(pg_current_snapshot())::text::numeric as nx ), prepared as ( select transaction::text::numeric as x from pg_prepared_xacts where database = current_database() ), holder as ( select min(x + 4294967296 * (floor(nx / 4294967296) + case when x - mod(nx, 4294967296) > 2147483648 then -1 when mod(nx, 4294967296) - x > 2147483648 then 1 else 0 end)) as oldest from ( select backend_xid::text::numeric as x from pg_stat_activity where datid = (select oid from pg_database where datname = current_database()) and pid <> pg_backend_pid() and backend_xid is not null union all select x from prepared ) held, snapshot_bounds ), writer as ( with next as materialized ( select (select nx::text::xid8 from snapshot_bounds)::text::numeric as nx ), locks as materialized ( select l.locktype, l.database, l.relation, l.virtualtransaction, l.pid, l.mode, l.granted, x + 4294967296 * (floor(nx / 4294967296) + case when x - mod(nx, 4294967296) > 2147483648 then -1 when mod(nx, 4294967296) - x > 2147483648 then 1 else 0 end) as xid from ( select *, transactionid::text::numeric as x from pg_locks where (locktype = 'transactionid' and mode = 'ExclusiveLock' and granted) or (locktype = 'relation' and mode = 'RowExclusiveLock' and granted and database = (select oid from pg_database where datname = current_database()) and relation = 'public.events'::regclass) ) l, next ), writers as materialized ( select t.pid, ( select min(x.xid) from locks x where x.virtualtransaction = t.virtualtransaction and x.locktype = 'transactionid' ) as xid from locks t where t.locktype = 'relation' and t.pid is distinct from pg_backend_pid() ) select case when bool_or(xid is null) then 0 else min(xid) end as oldest from writers ) select (case when holder.oldest is null or holder.oldest > coalesce($1::text::numeric, pg_current_xact_id_if_assigned()::text::numeric) then holder.oldest else (select oldest from writer) end)::text from holder": 1,
 	}
@@ -260,7 +288,7 @@ func publicSocketBatchRead(t *testing.T, relay *eventStreamRelay, timers *public
 	}
 }
 
-func seedPublicSocketBatch(t *testing.T, database *store.Store, issue string) int64 {
+func seedPublicSocketBatch(t *testing.T, database *store.Store, issue, parent string) int64 {
 	t.Helper()
 	ctx := context.WithValue(t.Context(), publicSocketBatchSeed{}, true)
 	tx, err := database.Pool.Begin(ctx)
@@ -270,11 +298,17 @@ func seedPublicSocketBatch(t *testing.T, database *store.Store, issue string) in
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `
 		insert into events (issue_key, seq, type, actor, payload, notify)
-		select $1, issues.last_seq + value, 'seeded', jsonb_build_object('kind', 'session', 'id', 'seed'),
-			jsonb_build_object('seq', value, 'pad', repeat('x', $3::int)), false
+		select $1, issues.last_seq + value,
+			case when value = $2::int then 'issue.updated' else 'seeded' end,
+			jsonb_build_object('kind', 'session', 'id', 'seed'),
+			case when value = $2::int
+				then jsonb_build_object('key', $1::text, 'parent', $4::text)
+				else jsonb_build_object('seq', value, 'pad', repeat('x', $3::int))
+			end,
+			false
 		from issues, generate_series(1, $2::int) as value
 		where issues.key = $1
-	`, issue, 6, 0); err != nil {
+	`, issue, 6, 0, parent); err != nil {
 		t.Fatalf("seed six public events of %s: %v", issue, err)
 	}
 	if _, err := tx.Exec(ctx, `update issues set last_seq = last_seq + $2::int where key = $1`, issue, 6); err != nil {
@@ -298,17 +332,17 @@ const publicSocketBatchPersistenceSQL = `
 		or not exists (select 1 from public.events e where e.id = event_horizon.safe and e.created_at = event_horizon.safe_at)
 `
 
-func publicRoomKeepsExistingReadPace(t *testing.T) {
-	database, recorder := publicSocketStore(t)
+func publicRoomKeepsExistingReadPace(t *testing.T, opened *store.Store) {
+	database, recorder := publicSocketStore(t, opened)
 	notices := newNoticeHub(database)
 	clock := clocktest.New(time.Now())
 	first := clock.Now().Add(time.Second)
 	rig := newLiveSocketRig(t, testServerOptions{store: database, notices: notices.hub, documentSocket: true, clock: clock, credentialCheck: time.Second}, nil)
 	delivered := make(chan struct{}, 1)
 	notices.hub.Handle(store.AccessChangedChannel, func(string) { delivered <- struct{}{} })
-	notices.run(t)
 	issue := createPlainIssue(t, rig.handler, "OPEN")
 	document := createIssueDocument(t, rig.handler, issue, "notes", "# Notes\n")
+	notices.run(t)
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	before := len(recorder.Statements())
@@ -326,8 +360,8 @@ func publicRoomKeepsExistingReadPace(t *testing.T) {
 	}
 }
 
-func publicAgentViewDoesNotReadSession(t *testing.T) {
-	database, recorder := publicSocketStore(t)
+func publicAgentViewDoesNotReadSession(t *testing.T, opened *store.Store) {
+	database, recorder := publicSocketStore(t, opened)
 	source := agentstream.NewMemory()
 	const replay = `{"v":1,"kind":"replay","from":"the session's history"}`
 	const live = `{"v":1,"kind":"turn","from":"the session's next batch"}`
@@ -355,8 +389,8 @@ func publicAgentViewDoesNotReadSession(t *testing.T) {
 	}
 }
 
-func publicDeliveryUsesOneView(t *testing.T) {
-	database, _ := publicSocketStore(t)
+func publicDeliveryUsesOneView(t *testing.T, opened *store.Store) {
+	database, _ := publicSocketStore(t, opened)
 	rig := newLiveSocketRig(t, testServerOptions{store: database}, nil)
 	issue := createPlainIssue(t, rig.handler, "OPEN")
 	seedHubSettings(t, database)
@@ -399,8 +433,8 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 	}, held.listen)
 	delivered := make(chan struct{}, 1)
 	notices.hub.Handle(store.AccessChangedChannel, func(string) { signalOnce(delivered) })
-	notices.run(t)
 	issue := createPlainIssue(t, rig.handler, "OPEN")
+	notices.run(t)
 	client := rig.dialBuild(t, "dev", asUser("bob@example.com"))
 	subscribeEvents(t, client, "events", nil)
 	socket := rig.sockets(t, 1)[0]
@@ -457,8 +491,8 @@ func TestPublicAccessChangeRepairsAnAlreadyBoundedReplay(t *testing.T) {
 	}, held.listen)
 	delivered := make(chan struct{}, 1)
 	notices.hub.Handle(store.AccessChangedChannel, func(string) { signalOnce(delivered) })
-	notices.run(t)
 	issue := createPlainIssue(t, rig.handler, "OPEN")
+	notices.run(t)
 	since := eventHead(t, database)
 	seedEvents(t, database, issue, maxLiveReplay, 0)
 	client := rig.dialBuild(t, "dev", asUser("bob"))
@@ -575,7 +609,7 @@ func (gate *socketReplayResetGate) TraceQueryStart(ctx context.Context, _ *pgx.C
 	switch {
 	case data.SQL == access.VisibleProjectsSQL:
 		point = "viewer resolution"
-	case strings.HasPrefix(data.SQL, eventSelect):
+	case strings.HasPrefix(data.SQL, eventColumns):
 		point = "replay query"
 	}
 	if point != "" && gate.used.CompareAndSwap(false, true) {

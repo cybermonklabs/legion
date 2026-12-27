@@ -102,6 +102,32 @@ func unheldRoleTarget(roleToken string, err error) deliveryTarget {
 	return deliveryTarget{redirect: &handoffRedirect[deliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
 }
 
+// vacantRole is the listener's answer for a role that nobody holds, of a project whose stopped agents no daemon
+// answers for.
+func vacantRole(role string) deliveryTarget {
+	return deliveryTarget{resolveError: "no holder for role " + role}
+}
+
+// vacantRoleTarget answers for role as if no session held it. A live holder's own answer does not say whether the
+// role's project answers for its stopped agents, which decides if a vacant role keeps a post, so the listener is
+// asked about a role of the same project whose issue does not exist.
+func (s *server) vacantRoleTarget(ctx context.Context, role string) deliveryTarget {
+	vacant := vacantRole(role)
+	project, _, agent, legion := legionclaim.CutClaimToken(role)
+	if !legion {
+		return vacant
+	}
+	unheld := legionclaim.RoleToken(project, "NONE-0", agent)
+	switch _, err := s.deps.Envoy.Role(ctx, unheld); {
+	case dispatchenvoy.RoleAnswers(err):
+		return deliveryTarget{redirect: &handoffRedirect[deliveryTarget]{keepForRole: role, listenerAnswer: vacant}}
+	case err != nil && !errors.Is(err, dispatchenvoy.ErrNoRoleHolder):
+		return deliveryTarget{resolveError: strings.ReplaceAll(deliveryErrorText(err), unheld, role)}
+	}
+	vacant.unheldRole = role
+	return vacant
+}
+
 func advertisesDelivery(target dispatchenvoy.Session, delivery string) bool {
 	if target.State == dispatchenvoy.StateStopped && len(target.Capabilities) == 0 {
 		return true

@@ -43,7 +43,7 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 		fallthrough
 	case sightPath:
 		if route.ProjectOf == projectPathSession {
-			return hiddenPrivate || login == sightRestricted
+			return login == sightRestricted || hiddenPrivate && login == sightOutsider
 		}
 		return route.Auth != authBearer && login != sightControl && (hiddenPrivate || login == sightRestricted)
 	case sightUntilPrivate:
@@ -60,10 +60,12 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 // sightOutsider and sightControl, once while HIDDEN is private and once after it turned public,
 // and again with the {id} the path's row is written as eight characters. A viewer a row's class
 // refuses meets the gate's own answer and no handler: a sightPath row's 404 of a row nobody holds
-// (sightNotFound), every other class's 403 RESTRICTED_MEMBER. Every other viewer meets no refusal
-// of the gate, and a read's handler runs once, handed HIDDEN's value. A write behind the gate may
-// be refused by its own decoder or keyed layer for the probe body, so a write it passes is held to
-// meeting no refusal of the gate. Each pass's count is held to the rows the server mounts.
+// (sightNotFound), every other class's 403 RESTRICTED_MEMBER. The eight characters are resolved
+// before the gate, for the caller, so a viewer that does not see their row meets the 404 of an id
+// nobody holds. Every other viewer meets no refusal of the gate, and a read's handler runs once,
+// handed HIDDEN's value. A write behind the gate may be refused by its own decoder or keyed layer
+// for the probe body, so a write it passes is held to meeting no refusal of the gate. Each pass's
+// count is held to the rows the server mounts.
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
@@ -102,7 +104,8 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					mux.ServeHTTP(response, sightRequest(route, path, login))
 					refused := sightWalkWant(route, login, hiddenPrivate)
 					switch {
-					case refused && short && route.Sight == sightPath:
+					case short && (refused && route.Sight == sightPath ||
+						route.Sight == sightUntilPrivate && (refused || hiddenPrivate && login == sightOutsider)):
 						if runs != 0 || response.Code != http.StatusNotFound {
 							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want the 404 of an id nobody holds",
 								name, path, login, runs, response.Code, response.Body.String())
@@ -236,21 +239,23 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 		return multipartRequest(t, handler, "/api/v1/agents/"+session+"/artifacts", map[string]string{"name": "shot.png"},
 			"shot.png", "image/png", pngBytes("a shot"), login)
 	}
-	hidden, missing := upload(sightHiddenSession, sightOutsider), upload("session-nobody-has-used-0001", sightOutsider)
-	if hidden.Code != http.StatusNotFound || hidden.Body.String() != missing.Body.String() {
-		t.Errorf("an upload into HIDDEN's session's conversation by %s: %d %s, and into a session nobody has used %d %s; want one 404",
-			sightOutsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
-	}
-	if after := files(); after != before {
-		t.Errorf("%s's refused upload wrote into HIDDEN's session's conversation: %s files, %s before", sightOutsider, after, before)
+	for _, login := range []string{sightOutsider, sightRestricted} {
+		hidden, missing := upload(sightHiddenSession, login), upload("session-nobody-has-used-0001", login)
+		if hidden.Code != http.StatusNotFound || hidden.Body.String() != missing.Body.String() {
+			t.Errorf("an upload into HIDDEN's session's conversation by %s: %d %s, and into a session nobody has used %d %s; want one 404",
+				login, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+		}
+		if after := files(); after != before {
+			t.Errorf("%s's refused upload wrote into HIDDEN's session's conversation: %s files, %s before", login, after, before)
+		}
 	}
 	for session, owner := range map[string]string{"session-of-SEEN-tied-hidden": sightControl, "session-of-SEEN-tied-outsider": sightOutsider} {
-		seedExec(t, fixture.rig.database, "place "+session+" in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, sightSeen)
+		seedExec(t, fixture.rig.database, "place "+session+" in SEEN", `insert into agent_sessions (id, project_key, placed_by_broker, person) values ($1, $2, true, $3)`, session, sightSeen, owner)
 		seedExec(t, fixture.rig.database, "tie "+session+" to "+owner, `insert into session_owners (session_id, login) values ($1, $2)`, session, owner)
 	}
-	if tied, missing := upload("session-of-SEEN-tied-hidden", sightOutsider), upload("session-nobody-has-used-0002", sightOutsider); tied.Code != http.StatusNotFound || tied.Body.String() != missing.Body.String() {
-		t.Errorf("an upload by %s into a SEEN session tied to a person on HIDDEN's list: %d %s, and into a session nobody has used %d %s; want one 404",
-			sightOutsider, tied.Code, tied.Body.String(), missing.Code, missing.Body.String())
+	if tied := upload("session-of-SEEN-tied-hidden", sightOutsider); tied.Code != http.StatusCreated {
+		t.Errorf("an upload by %s into a SEEN session tied to a person on HIDDEN's list: %d %s, want 201, since the session's first project decides who sees it",
+			sightOutsider, tied.Code, tied.Body.String())
 	}
 	if own := upload("session-of-SEEN-tied-outsider", sightOutsider); own.Code != http.StatusCreated {
 		t.Errorf("an upload by %s into a SEEN session tied to itself: %d %s, want 201", sightOutsider, own.Code, own.Body.String())
@@ -259,6 +264,63 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	if taken := upload(sightHiddenSession, sightOutsider); taken.Code != http.StatusCreated {
 		t.Errorf("an upload into HIDDEN's session's conversation by %s once no project is private: %d %s, want 201",
 			sightOutsider, taken.Code, taken.Body.String())
+	}
+}
+
+func TestAnUploadUnderAHiddenFilesNameTakesAFreeSlug(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			session := "session-of-SEEN-with-a-hidden-file-" + version
+			seedExec(t, f.rig.database, "place "+session+" in SEEN", `insert into agent_sessions (id, project_key, placed_by_broker, person) values ($1, $2, true, $3)`,
+				session, sightSeen, sightControl)
+			var hidden string
+			if err := f.rig.database.Pool.QueryRow(t.Context(), `
+				insert into artifacts (session_id, slug, name, kind, created_by)
+				values ($1, 'shot-png', 'shot.png', 'image', jsonb_build_object('kind', 'user', 'id', $2::text, 'project', $3::text))
+				returning id::text
+			`, session, sightControl, sightHidden).Scan(&hidden); err != nil {
+				t.Fatalf("store the file of a credential of HIDDEN: %v", err)
+			}
+			response := multipartRequest(t, f.rig.handler, "/api/"+version+"/agents/"+session+"/artifacts", map[string]string{"name": "shot.png"},
+				"shot.png", "image/png", pngBytes("a shot"), sightOutsider)
+			requireTaken(t, "upload under the hidden file's name", response, http.StatusCreated)
+			created := decodeBody[struct {
+				Artifact struct{ ID, Slug string } `json:"artifact"`
+			}](t, response).Artifact
+			if created.Slug != "shot-png-2" || created.ID == hidden || strings.Contains(response.Body.String(), hidden) {
+				t.Errorf("the upload is %+v beside the hidden file %s, want a file of its own at shot-png-2: %s", created, hidden, response.Body)
+			}
+		})
+	}
+}
+
+func TestARepeatedMarkOfAnAskHiddenSinceAnswersAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	const marker, kept = "bob", "snooze-while-readable"
+	seedMember(t, rig.database, rig.deps, marker, "full", "")
+	ask := rig.openAsk(t, rig.issue(t, privateTestProject, "Holds the ask", nil))
+	snooze := map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)}
+	mark := func(ask, key string) *httptest.ResponseRecorder {
+		return keyedRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks/ask/"+ask, snooze, marker, key)
+	}
+	for attempt := range 2 {
+		response := mark(ask, kept)
+		requireTaken(t, "snooze the readable ask", response, http.StatusOK)
+		if replayed(response) != (attempt == 1) {
+			t.Fatalf("attempt %d replayed=%t", attempt, replayed(response))
+		}
+	}
+	rig.makePrivate(t)
+	for _, key := range []string{kept, "snooze-while-hidden"} {
+		hidden, missing := mark(ask, key), mark(missingAsk, "missing-"+key)
+		if hidden.Code != http.StatusNotFound || missing.Code != hidden.Code || replayed(hidden) != replayed(missing) ||
+			strings.ReplaceAll(hidden.Body.String(), ask, missingAsk) != missing.Body.String() {
+			t.Errorf("under %s a hidden ask's mark answered %d, replayed=%t, %s, and a missing ask's %d, replayed=%t, %s; want one 404",
+				key, hidden.Code, replayed(hidden), hidden.Body, missing.Code, replayed(missing), missing.Body)
+		}
 	}
 }
 

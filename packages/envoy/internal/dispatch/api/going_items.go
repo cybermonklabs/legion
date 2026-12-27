@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -33,7 +34,8 @@ select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.tex
 union all
 select 'issue', i.key, null, i.status, i.assignee,
        (select count(*)::int from issues c where c.parent_key = i.key and c.status <> 'done'),
-       i.claimed_by->>'kind', i.claimed_by->>'id',
+       case when holder.hidden then 'system' else i.claimed_by->>'kind' end,
+       case when holder.hidden then '` + contracts.DispatchHiddenWorkflowActorID + `' else i.claimed_by->>'id' end,
        (select string_agg('#' || p.number || coalesce(' (' || p.state || ')', ''), ', ' order by p.number desc)
                  filter (where p.place <= 10)
                || case when count(*) > 10 then ', and ' || (count(*) - 10) || ' more' else '' end
@@ -51,14 +53,15 @@ select 'issue', i.key, null, i.status, i.assignee,
        i.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[]
   from wanted w
   join issues i on i.key = w.id
+  cross join lateral (select i.claimed_by->>'kind' = 'session' and not ` + access.SessionClause("i.claimed_by->>'id'", "$5") + ` as hidden) holder
  where w.kind = 'issue'`
 
 func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, runes int) (map[string]going.Body, error) {
-	texts, _, err := goingItemTextProtected(ctx, pool, hits, runes)
+	texts, _, err := goingItemTextProtected(ctx, pool, *model.ServerViewer, hits, runes)
 	return texts, err
 }
 
-func goingItemTextProtected(ctx context.Context, pool *store.Pool, hits []going.Hit, runes int) (map[string]going.Body, goingCopyProtection, error) {
+func goingItemTextProtected(ctx context.Context, pool *store.Pool, viewer model.Viewer, hits []going.Hit, runes int) (map[string]going.Body, goingCopyProtection, error) {
 	texts := map[string]going.Body{}
 	var protection goingCopyProtection
 	var kinds, ids, blocks []string
@@ -73,7 +76,7 @@ func goingItemTextProtected(ctx context.Context, pool *store.Pool, hits []going.
 	if len(ids) == 0 {
 		return texts, protection, nil
 	}
-	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes)
+	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, goingCopyProtection{}, err
 	}

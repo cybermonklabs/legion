@@ -25,14 +25,17 @@ func TestParentProtectionUpdateAndChildInsertFinishWithCurrentProtection(t *test
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			t.Cleanup(cancel)
 			seedContentProjects(t, database)
+			const file = "81910021-0000-4000-8000-000000000002"
 			const askID = "81910021-0000-4000-8000-000000000001"
 			const follower = "parent-insert-crossing-follower"
-			changeRow(t, database, `insert into asks (id, issue_key, author, question)
-				values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Move the public owner?')`, askID)
+			changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
+				values ($1, 'writer', 'file', 'File', 'file', '{"kind":"user","id":"carol","project":"SEEDA"}')`, file)
+			changeRow(t, database, `insert into asks (id, artifact_id, author, question)
+				values ($1, $2, '{"kind":"user","id":"carol","project":"SEEDA"}', 'Which project asks?')`, askID, file)
 			var fixtureReady bool
 			if err := database.Pool.QueryRow(ctx, `select
 					not exists (select from projects where visibility <> 'public')
-					and a.issue_key = 'KEYCASE-1' and a.project_key = 'SEEDA'
+					and a.issue_key is null and a.project_key = 'SEEDA'
 					and a.owner is null and a.parties is null and a.reader_person is null
 					and not exists (select from ask_followers where ask_id = a.id)
 				from asks a where a.id = $1`, askID).Scan(&fixtureReady); err != nil || !fixtureReady {
@@ -58,13 +61,18 @@ func TestParentProtectionUpdateAndChildInsertFinishWithCurrentProtection(t *test
 			}
 			first, second := begin(), begin()
 			firstPID, secondPID := first.Conn().PgConn().PID(), second.Conn().PgConn().PID()
-			const parentSQL = `update asks set issue_key = 'KEYCASE-2' where id = $1`
+			const parentSQL = `update asks set question = 'Which project asks now?', edited_at = now() where id = $1`
 			const insertSQL = `insert into ask_followers (ask_id, session_id) values ($1, 'parent-insert-crossing-follower')`
 			firstName, firstSQL := "parent update", parentSQL
 			secondName, secondSQL := "child INSERT", insertSQL
+			parent := first
 			if order.insertFirst {
 				firstName, firstSQL = "child INSERT", insertSQL
 				secondName, secondSQL = "parent update", parentSQL
+				parent = second
+			}
+			if err := asCredential(ctx, parent, "carol", "SEEDB"); err != nil {
+				t.Fatalf("take the parent writer's credential: %v", err)
 			}
 			t.Logf("first backend=%d operation=%s SQL=%s args=[%s]; second backend=%d operation=%s SQL=%s args=[%s]; COMMIT order=[%d %d]",
 				firstPID, firstName, firstSQL, askID, secondPID, secondName, secondSQL, askID, firstPID, secondPID)
@@ -144,7 +152,7 @@ func TestParentProtectionUpdateAndChildInsertFinishWithCurrentProtection(t *test
 			var current bool
 			var protection string
 			if err := database.Pool.QueryRow(ctx, `select
-					a.issue_key = 'KEYCASE-2' and a.project_key = 'SEEDB'
+					a.issue_key is null and a.project_key = 'SEEDB'
 					and a.owner is null and a.parties is null and a.reader_person is null
 					and f.project_key = 'SEEDB'
 					and f.project_key is not distinct from a.project_key

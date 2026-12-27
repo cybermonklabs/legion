@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -17,96 +19,140 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const unreadDeliverySight = "could not read the receiving registration's access: "
+const unreadDeliverySight = "could not read the receiving registration's access"
+
+var errUnreadRecipient = errorf(apicode.EnvoyUnavailable, unreadDeliverySight)
 
 type recipientCheckKey struct{}
 
+// recipientCheck is the receiving credential of each target, and none for a target that names no session which the
+// writer sees.
 type recipientCheck map[string]model.Actor
 
 func (s *server) receivingActor(ctx context.Context, sessionID string) (model.Actor, error) {
+	actor, _, err := s.receivingRegistration(ctx, sessionID)
+	return actor, err
+}
+
+func (s *server) receivingRegistration(ctx context.Context, sessionID string) (actor model.Actor, registered bool, err error) {
 	unknown := model.Actor{Kind: "session", ID: sessionID}
 	if sessionID == "" || s.deps.Envoy == nil {
-		return unknown, nil
+		return unknown, false, nil
 	}
 	registration, err := s.deps.Envoy.SessionAccess(ctx, sessionID)
 	if errors.Is(err, dispatchenvoy.ErrNotFound) {
-		return unknown, nil
+		return unknown, false, nil
 	}
 	if err != nil {
-		return unknown, err
+		return unknown, false, err
 	}
 	credential := registration.Credential
 	if credential == nil {
-		return unknown, nil
+		return unknown, true, nil
 	}
-	return access.RecipientActor(sessionID, credential.Person, credential.Projects, credential.Broker, credential.HeldTo), nil
+	return access.RecipientActor(sessionID, credential.Person, credential.Projects, credential.Broker, credential.HeldTo), true, nil
 }
 
-func (s *server) callerSeesSession(ctx context.Context, sessionID string) (bool, error) {
-	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); !carried {
-		return true, nil
-	}
+func (s *server) callerSeesSession(ctx context.Context, sessionID string) (visible bool, err error) {
 	viewer, err := s.requestViewer(ctx)
 	if err != nil {
 		return false, err
 	}
-	var visible bool
 	err = s.deps.Store.Pool.QueryRow(ctx, `select `+access.SessionClause("$1::text", "$2"),
 		sessionID, access.VisibilityArgument(viewer)).Scan(&visible)
 	return visible, err
 }
 
-func (s *server) prepareRecipientCheck(ctx context.Context, targets []string) (context.Context, error) {
-	if len(targets) == 0 {
+// prepareRecipientCheck reads the receiving credential of each target, and refuses the write while one is unread. An
+// unread credential of added, the sessions that the write may make followers, refuses only a write that adds them
+// (refuseStoredRecipients).
+func (s *server) prepareRecipientCheck(ctx context.Context, targets []string, added ...string) (context.Context, error) {
+	if len(targets)+len(added) == 0 {
 		return ctx, nil
 	}
 	required, err := access.RecipientAccessRequired(ctx, s.deps.Store.Pool)
 	if err != nil || !required {
 		return ctx, err
 	}
-	prepared := make(recipientCheck, len(targets))
+	prepared := make(recipientCheck, len(targets)+len(added))
 	if prior, ok := ctx.Value(recipientCheckKey{}).(recipientCheck); ok {
-		for target, actor := range prior {
-			prepared[target] = actor
-		}
+		maps.Copy(prepared, prior)
 	}
-	for _, target := range targets {
+	for index, target := range slices.Concat(targets, added) {
 		if _, held := prepared[target]; held {
 			continue
 		}
-		sessionID, literalSession := strings.CutPrefix(target, "session:")
-		if !literalSession || !native.ValidSubjectToken(sessionID) {
-			route, err := model.ParseRoute(target)
-			if err != nil {
-				return ctx, err
-			}
-			sessionID = route.ID
-			if route.Kind == "role" {
-				resolved := s.resolveMentionTarget(ctx, target, "btw")
-				sessionID = resolved.attemptSessionID
-			}
-		}
-		prepared[target] = model.Actor{Kind: "session", ID: sessionID}
-		if sessionID == "" {
+		recipient, err := s.prepareRecipient(ctx, target)
+		if index >= len(targets) && errors.Is(err, errUnreadRecipient) {
 			continue
 		}
-		actor, err := s.receivingActor(ctx, sessionID)
-		if err != nil {
-			return ctx, errorf(apicode.EnvoyUnavailable, "%s%s", unreadDeliverySight, err)
-		}
-		visible, err := s.callerSeesSession(ctx, sessionID)
 		if err != nil {
 			return ctx, err
 		}
-		if visible {
-			prepared[target] = actor
-		}
+		prepared[target] = recipient
 	}
 	return context.WithValue(ctx, recipientCheckKey{}, prepared), nil
 }
 
-func (s *server) prepareRecipientRequest(w http.ResponseWriter, r *http.Request, targets []string) (*http.Request, bool) {
-	ctx, err := s.prepareRecipientCheck(r.Context(), targets)
+func (s *server) prepareRecipient(ctx context.Context, target string) (model.Actor, error) {
+	sessionID, literalSession := strings.CutPrefix(target, "session:")
+	if !literalSession || !native.ValidSubjectToken(sessionID) {
+		route, err := model.ParseRoute(target)
+		if err != nil {
+			return model.Actor{}, err
+		}
+		if route.Kind == "role" {
+			return s.prepareRoleHolder(ctx, target, route.ID)
+		}
+		sessionID = route.ID
+	}
+	unknown := model.Actor{Kind: "session", ID: sessionID}
+	if sessionID == "" {
+		return unknown, nil
+	}
+	// A hidden session's registration is read too: a failed read refuses an absent id, so it refuses a hidden one.
+	actor, err := s.receivingActor(ctx, sessionID)
+	if err != nil {
+		return model.Actor{}, s.refuseUnreadRecipient(target, sessionID, err)
+	}
+	visible, err := s.callerSeesSession(ctx, sessionID)
+	if err != nil || !visible {
+		return unknown, err
+	}
+	return actor, nil
+}
+
+func (s *server) prepareRoleHolder(ctx context.Context, target, role string) (model.Actor, error) {
+	vacant := model.Actor{Kind: "session"}
+	if _, err := s.requestViewer(ctx); err != nil {
+		return vacant, err
+	}
+	if project := contracts.RoleProject(role); project != contracts.NoProject && !projectSeen(ctx)(project) {
+		return vacant, nil
+	}
+	holder := s.resolveMentionTarget(ctx, target, "btw").attemptSessionID
+	if holder == "" {
+		return vacant, nil
+	}
+	visible, err := s.callerSeesSession(ctx, holder)
+	if err != nil || !visible {
+		return vacant, err
+	}
+	actor, err := s.receivingActor(ctx, holder)
+	if err != nil {
+		return model.Actor{}, s.refuseUnreadRecipient(target, holder, err)
+	}
+	return actor, nil
+}
+
+func (s *server) refuseUnreadRecipient(target, sessionID string, err error) error {
+	s.log().Warn("dispatch: could not read a receiving registration before a write",
+		"target", target, "session", sessionID, "error", err)
+	return errUnreadRecipient
+}
+
+func (s *server) prepareRecipientRequest(w http.ResponseWriter, r *http.Request, targets []string, added ...string) (*http.Request, bool) {
+	ctx, err := s.prepareRecipientCheck(r.Context(), targets, added...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return r, false
@@ -130,20 +176,58 @@ func (s *server) refuseStoredRecipients(ctx context.Context, q store.Queryer, ta
 	for _, target := range targets {
 		actor, held := prepared[target]
 		if !held {
-			return errorf(apicode.EnvoyUnavailable, "%sthe receiving credential was not prepared before the write", unreadDeliverySight)
+			return errUnreadRecipient
 		}
 		if actor.Credential == nil {
 			continue
 		}
-		allowed, err := access.RecipientMayReadStored(ctx, q, actor, table, id)
+		allowed, err := access.RecipientMayReadStored(ctx, q, actor, table, id, "")
 		if err != nil {
 			return err
 		}
 		if !allowed {
+			noteRefusalItem(ctx, refusalItem{Table: "agent_sessions", ID: actor.ID})
 			return errorf(apicode.SessionOutsideProject, "session %s cannot %s", actor.ID, action)
 		}
 	}
 	return nil
+}
+
+// refuseOutsidersNamed refuses an answer whose text names a session that may not read the question. A session that
+// the writer may not see refuses nothing, as one that does not exist, and neither does an unread registration: the
+// outbox judges the session's copy again at each try.
+func (s *server) refuseOutsidersNamed(ctx context.Context, askID string, targets []string) error {
+	if len(targets) == 0 {
+		return nil
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return err
+	}
+	prepared := recipientCheck{}
+	var read []string
+	for _, target := range targets {
+		sessionID, session := strings.CutPrefix(target, "session:")
+		if !session {
+			continue
+		}
+		visible, err := s.callerSeesSession(ctx, sessionID)
+		if err != nil {
+			return err
+		}
+		if !visible {
+			continue
+		}
+		actor, err := s.receivingActor(ctx, sessionID)
+		if err != nil {
+			s.log().Warn("dispatch: could not read the registration of a session that an answer names",
+				"ask", askID, "session", sessionID, "error", err)
+			continue
+		}
+		prepared[target], read = actor, append(read, target)
+	}
+	return s.refuseStoredRecipients(context.WithValue(ctx, recipientCheckKey{}, prepared), s.deps.Store.Pool,
+		"asks", askID, read, "read this question")
 }
 
 func sessionTarget(actor model.Actor) []string {
@@ -164,8 +248,12 @@ func postRecipientTable(post listenerwire.DispatchPost) (string, error) {
 	}
 }
 
-func (s *server) postRecipientAccess(ctx context.Context, post listenerwire.DispatchPost, sessionID string) (bool, error) {
-	q := s.deps.System.Pool
+func (s *server) postRecipientAccess(ctx context.Context, post listenerwire.DispatchPost, target, sessionID string) (bool, error) {
+	system := s.deps.System
+	if system == nil || system.Pool == nil {
+		return false, errors.New("recipient authorization requires a system store")
+	}
+	q := system.Pool
 	required, err := access.RecipientAccessRequired(ctx, q)
 	if err != nil || !required {
 		return !required && err == nil, err
@@ -174,20 +262,44 @@ func (s *server) postRecipientAccess(ctx context.Context, post listenerwire.Disp
 	if err != nil {
 		return false, err
 	}
-	actor, err := s.receivingActor(ctx, sessionID)
+	actor, registered, err := s.receivingRegistration(ctx, sessionID)
 	if err != nil {
 		return false, err
 	}
-	return access.RecipientMayReadStored(ctx, q, actor, table, post.ID)
+	// The listener keeps this copy or hands it to a daemon, and judges its receiver before either.
+	if !registered {
+		return access.WriterSeesSession(ctx, q, table, post.ID, target, sessionID)
+	}
+	return access.RecipientMayReadStored(ctx, q, actor, table, post.ID, target)
 }
 
-func (s *server) postRecipientFailure(ctx context.Context, post listenerwire.DispatchPost, sessionID string) string {
-	allowed, err := s.postRecipientAccess(ctx, post, sessionID)
+// unseenTarget answers a post for a target that its writer may not see as the listener answers one that does not
+// exist, and asks it nothing.
+func unseenTarget(target, delivery string) ResolvedMention {
+	if role := routeRole(target); role != "" {
+		return resolvedMention(target, delivery, vacantRole(role))
+	}
+	return resolvedMention(target, delivery, unknownSessionTarget(strings.TrimPrefix(target, "session:"), dispatchenvoy.ErrNotFound))
+}
+
+func (s *server) logUnseenTarget(post listenerwire.DispatchPost, target string, attempt int) {
+	s.log().Info("dispatch: a post does not reach what it is addressed to",
+		"post_kind", post.Kind, "post", post.ID, "target", target, "attempt", attempt, "reason", "its writer may not see it")
+}
+
+func (s *server) postRecipientFailure(ctx context.Context, post listenerwire.DispatchPost, target, sessionID string) string {
+	allowed, err := s.postRecipientAccess(ctx, post, target, sessionID)
 	if err != nil {
-		return unreadDeliverySight + err.Error()
+		return s.unreadRecipientFailure(post, sessionID, err)
 	}
 	if !allowed {
 		return contracts.NoLiveSession + " " + sessionID
 	}
 	return ""
+}
+
+func (s *server) unreadRecipientFailure(post listenerwire.DispatchPost, sessionID string, err error) string {
+	s.log().Warn("dispatch: could not read a receiving registration before a send",
+		"post_kind", post.Kind, "post", post.ID, "session", sessionID, "error", err)
+	return unreadDeliverySight
 }

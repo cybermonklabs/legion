@@ -213,6 +213,7 @@ func TestARemovedDocumentReplayMarkerCannotAuthorizeChangedState(t *testing.T) {
 		t.Run(change.name, func(t *testing.T) {
 			tour := newRouteTour(t)
 			route := tour.requireMounted(t, http.MethodDelete, "/artifacts/{id}")
+			seedExec(t, tour.database, "make another project private", `update projects set visibility = 'private', owner = 'bob' where key = $1`, tour.project(t))
 			document := emptyDocument(t, tour.handler, tour.issue(t).Key, "Removed marker notes")
 			awaitSettled(t, tour.database, document.ID)
 			request := tourRequest{Path: map[string]string{"id": document.ID}, As: tourPerson("alice")}

@@ -1302,3 +1302,47 @@ func TestALegionCardSaysWhyItWaits(t *testing.T) {
 			parentCard.Waiting.Since, parentCard.PhaseSince, waited)
 	}
 }
+
+func TestAnIssueThatOnlyHiddenIssuesBlockIsNotListedAsBlocked(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	seedLegionProjects(t, handler, "INFRA", "VAULT")
+	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
+	for number, rank := range []string{"a", "b", "c", "d"} {
+		seedLegionIssue(t, database, "INFRA", number+1, "Public work", rank, nil, "")
+	}
+	seedLegionIssue(t, database, "VAULT", 1, "Private work", "a", nil, "")
+	seedLegionObservation(t, database, "INFRA", legion.AdmissionKey, legion.FieldAdmission, `{"cap": 4, "blocked": [
+		{"issue": "INFRA-1", "blockedBy": ["VAULT-1"]},
+		{"issue": "INFRA-2", "blockedBy": ["VAULT-1", "INFRA-3"]},
+		{"issue": "INFRA-4"}
+	]}`, time.Now().UTC().Add(-time.Hour))
+	makeMessageProjectPrivate(t, deps)
+	seedMember(t, database, deps, "carol@example.com", "full", "")
+	seedMember(t, database, deps, "bob@example.com", "restricted", "INFRA")
+
+	hidden := []legion.BlockedIssue{{Issue: "INFRA-2", BlockedBy: []string{"INFRA-3"}}, {Issue: "INFRA-4"}}
+	for login, want := range map[string][]legion.BlockedIssue{
+		"alice": {
+			{Issue: "INFRA-1", BlockedBy: []string{"VAULT-1"}},
+			{Issue: "INFRA-2", BlockedBy: []string{"VAULT-1", "INFRA-3"}},
+			{Issue: "INFRA-4"},
+		},
+		"carol@example.com": hidden,
+		"bob@example.com":   hidden,
+	} {
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/legion/admission-blocks", nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s lists the admission blocks: %d %s", login, response.Code, response.Body)
+		}
+		answer := decodeStrict[legionAdmissionBlocksResponse](t, response)
+		if len(answer.Projects) != 1 || answer.Projects[0].Admission == nil {
+			t.Fatalf("%s reads the admission blocks %s, want INFRA's one block", login, response.Body)
+		}
+		if got := answer.Projects[0].Admission.Blocked; !slices.EqualFunc(got, want, func(a, b legion.BlockedIssue) bool {
+			return a.Issue == b.Issue && slices.Equal(a.BlockedBy, b.BlockedBy)
+		}) {
+			t.Errorf("%s reads the blocked issues %+v, want %+v", login, got, want)
+		}
+	}
+}

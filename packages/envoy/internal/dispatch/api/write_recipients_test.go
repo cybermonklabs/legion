@@ -609,11 +609,31 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 func TestWriteRecipientsNobodyAndUnknownListener(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
-	empty := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/projects", map[string]any{
-		"key": "EMPTY", "name": "Empty audience", "default_assignee": "alice",
-	}, false, uuid.NewString(), false))
-	if !empty.Known || len(empty.Items) != 0 {
-		t.Fatalf("known empty audience = %#v", empty)
+	for _, state := range []struct {
+		name, key string
+		private   bool
+	}{{"all public", "EMPTY", false}, {"another project private", "FRESH", true}} {
+		t.Run(state.name, func(t *testing.T) {
+			if state.private {
+				if _, err := f.db.Pool.Exec(t.Context(), `update projects set visibility = 'private', owner = 'bob' where key = 'EMPTY'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			response := f.request(t, http.MethodPost, "/api/v1/projects", map[string]any{
+				"key": state.key, "name": "Empty audience", "default_assignee": "alice",
+			}, false, uuid.NewString(), false)
+			if response.Code != http.StatusCreated {
+				t.Fatalf("create project: %d %s", response.Code, response.Body.String())
+			}
+			empty := audienceOf(t, response)
+			var created int64
+			if err := f.db.Pool.QueryRow(t.Context(), `select id from events where project_key = $1 and type = 'project.created'`, state.key).Scan(&created); err != nil {
+				t.Fatal(err)
+			}
+			if !empty.Known || len(empty.Items) != 0 || !slices.Equal(empty.EventIDs, []int64{created}) {
+				t.Fatalf("known empty audience of the new project = %#v, want event %d", empty, created)
+			}
+		})
 	}
 	f.mu.Lock()
 	f.unanswered = true

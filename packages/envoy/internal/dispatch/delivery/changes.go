@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -148,6 +149,50 @@ func ChangesHead(ctx context.Context, q store.Queryer) (ChangeCursor, error) {
 		return ChangeCursor{}, err
 	}
 	return head, nil
+}
+
+// ChangesHeadForViewer reads both the real log head and the newest delivery_changes row visible to
+// viewer under delivery_changes's canonical target predicate in one statement.
+func ChangesHeadForViewer(ctx context.Context, q store.Queryer, viewer model.Viewer) (realHead, visibleHead ChangeCursor, err error) {
+	predicate, err := store.RowSecurityTargetPredicate(store.RowSecurityClasses, "delivery_changes", "dc", store.RowSecurityViewer{
+		Projects: "$1", Open: "$2", Parties: "$3",
+	})
+	if err != nil {
+		return ChangeCursor{}, ChangeCursor{}, err
+	}
+	sees := viewer.Sees
+	if sees == nil {
+		sees = []string{}
+	}
+	parties := []string{}
+	if viewer.Person != "" {
+		parties = append(parties, "person:"+model.CanonicalLogin(viewer.Person))
+	}
+	var realSeq int64
+	var visSeq *int64
+	var visAt *time.Time
+	err = q.QueryRow(ctx, `
+		select
+			coalesce((select seq from delivery_changes order by seq desc limit 1), 0),
+			vis.seq,
+			vis.at
+		from (values (0)) one
+		left join lateral (
+			select dc.seq, dc.at
+			from delivery_changes dc
+			where `+predicate+`
+			order by dc.seq desc
+			limit 1
+		) vis on true
+	`, sees, viewer.Open, parties).Scan(&realSeq, &visSeq, &visAt)
+	if err != nil {
+		return ChangeCursor{}, ChangeCursor{}, err
+	}
+	realHead = ChangeCursor{Seq: realSeq}
+	if visSeq != nil {
+		visibleHead = ChangeCursor{Seq: *visSeq, At: visAt}
+	}
+	return realHead, visibleHead, nil
 }
 
 func PruneChanges(ctx context.Context, pool *store.Pool) (int64, error) {

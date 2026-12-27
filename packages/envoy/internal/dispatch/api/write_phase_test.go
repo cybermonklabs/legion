@@ -458,6 +458,35 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 			t.Fatalf("take the issue's next sequence number: %v", err)
 		}
 	}
+	assertFailedFirstUse := func(t *testing.T, database *store.Store, before map[string]string, from time.Time) map[string]string {
+		t.Helper()
+		const session = "session-0123456789abcdef"
+		var exact bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select count(*) = 1 and coalesce(bool_and(
+				s.id = $1 and s.first_at between $2 and clock_timestamp()
+				and to_jsonb(s) - 'first_at' = jsonb_build_object(
+					'id', $1::text, 'project_key', null, 'placed_by_broker', null, 'person', null,
+					'target_project_keys', '[]'::jsonb, 'seen_before', false,
+					'owner', 'session:' || $1::text, 'parties', '[]'::jsonb)
+			), false)
+			from agent_sessions s
+		`, session, from).Scan(&exact); err != nil || !exact {
+			t.Fatalf("the projectless token's first failed write recorded other than its one use row: exact=%t error=%v", exact, err)
+		}
+		after := databaseFingerprint(t, database)
+		if before["agent_sessions"] == after["agent_sessions"] {
+			t.Fatal("the first failed write recorded no session use")
+		}
+		other := make(map[string]string, len(after)-1)
+		for table, fingerprint := range after {
+			if table != "agent_sessions" {
+				other[table] = fingerprint
+			}
+		}
+		assertUnchanged(t, "the first failed write, apart from its session use", before, other)
+		return after
+	}
 
 	t.Run("a comment whose event collides", func(t *testing.T) {
 		var service *docs.Service
@@ -471,15 +500,28 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		takeNextSeq(t, database, issue.Key)
 		awaitBackgroundWrites(t, served)
 		before := databaseFingerprint(t, database)
-
-		response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
-			"body": "See dispatch://" + issue.Key + ".", "anchor": map[string]any{"artifact": "spec", "quote": "foo"},
-			"actor": sessionActor(),
-		})
+		var from time.Time
+		if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&from); err != nil {
+			t.Fatal(err)
+		}
+		// The shared token is held to no project, so recording its use propagates no project change.
+		send := func() *httptest.ResponseRecorder {
+			return sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+				"body": "See dispatch://" + issue.Key + ".", "anchor": map[string]any{"artifact": "spec", "quote": "foo"},
+				"actor": sessionActor(),
+			})
+		}
+		response := send()
 		if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"INTERNAL"`) {
 			t.Fatalf("comment whose event append collides: status=%d body=%s, want 500 INTERNAL", response.Code, response.Body.String())
 		}
-		assertUnchanged(t, "a comment whose event append failed in its write phase", before, databaseFingerprint(t, database))
+		after := assertFailedFirstUse(t, database, before, from)
+		assertDocumentUnchanged(t, service, issue.PrimaryArtifactID)
+		repeated := send()
+		if repeated.Code != response.Code || repeated.Body.String() != response.Body.String() {
+			t.Errorf("the repeated failed comment answered %d %s, want %d %s", repeated.Code, repeated.Body.String(), response.Code, response.Body.String())
+		}
+		assertUnchanged(t, "the same failed comment from the now-known session", after, databaseFingerprint(t, database))
 		assertDocumentUnchanged(t, service, issue.PrimaryArtifactID)
 	})
 
@@ -494,13 +536,24 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		takeNextSeq(t, database, issue.Key)
 		awaitBackgroundWrites(t, served)
 		before := databaseFingerprint(t, database)
-
-		response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-			"body": "Status: see dispatch://" + issue.Key + ".", "actor": sessionActor(),
-		})
+		var from time.Time
+		if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&from); err != nil {
+			t.Fatal(err)
+		}
+		send := func() *httptest.ResponseRecorder {
+			return sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+				"body": "Status: see dispatch://" + issue.Key + ".", "actor": sessionActor(),
+			})
+		}
+		response := send()
 		if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"INTERNAL"`) {
 			t.Fatalf("message whose event append collides: status=%d body=%s, want 500 INTERNAL", response.Code, response.Body.String())
 		}
-		assertUnchanged(t, "a message whose event append failed in its write phase", before, databaseFingerprint(t, database))
+		after := assertFailedFirstUse(t, database, before, from)
+		repeated := send()
+		if repeated.Code != response.Code || repeated.Body.String() != response.Body.String() {
+			t.Errorf("the repeated failed message answered %d %s, want %d %s", repeated.Code, repeated.Body.String(), response.Code, response.Body.String())
+		}
+		assertUnchanged(t, "the same failed message from the now-known session", after, databaseFingerprint(t, database))
 	})
 }

@@ -41,7 +41,11 @@ type pushTransportFixture struct {
 
 func newPushTransportFixture(t *testing.T) *pushTransportFixture {
 	t.Helper()
-	database := storetest.Open(t)
+	return newPushTransportFixtureOn(t, storetest.Open(t))
+}
+
+func newPushTransportFixtureOn(t *testing.T, database *store.Store) *pushTransportFixture {
+	t.Helper()
 	seedPeople(t, database, "alice", "bob")
 	ctx := testwait.Context(t)
 	var now time.Time
@@ -96,6 +100,22 @@ func newPushTransportFixture(t *testing.T) *pushTransportFixture {
 	return f
 }
 
+func (f *pushTransportFixture) enroll(login string) webpushtest.Subscription {
+	f.t.Helper()
+	device := f.service.Subscribe(f.t)
+	body := pushTestBody(device.Endpoint, "Phone")
+	body["keys"] = map[string]string{
+		"p256dh": base64.RawURLEncoding.EncodeToString(device.P256dh),
+		"auth":   base64.RawURLEncoding.EncodeToString(device.Auth),
+	}
+	registered := f.call(login, http.MethodPost, pushSubscriptionsPath, body)
+	requirePushAnswer(f.t, registered, http.StatusOK, "")
+	if decodeBody[pushSubscriptionRegistration](f.t, registered).ID == "" {
+		f.t.Fatalf("browser enrollment for %s returned no subscription id", login)
+	}
+	return device
+}
+
 func (f *pushTransportFixture) call(login, method, path string, body any) *httptest.ResponseRecorder {
 	f.t.Helper()
 	request := newDispatchRequest(f.t, method, path, body, "")
@@ -122,7 +142,7 @@ func (f *pushTransportFixture) config() push.Config {
 			}
 			return out, err
 		},
-		AskWaitsOn: AskWaitsOn, Key: f.key, Client: f.service.Client(),
+		Key: f.key, Client: f.service.Client(),
 		CanonicalOrigin: testServerURL, EndpointOrigins: []string{f.service.URL()},
 	}
 }
@@ -201,6 +221,17 @@ func requirePushTransportPayload(t *testing.T, request webpushtest.Request, ask,
 	}
 }
 
+func publicPushReachesItsReader(t *testing.T, database *store.Store) {
+	f := newPushTransportFixtureOn(t, database)
+	const ask = "70000000-0000-4000-8000-000000000051"
+	pushSQL(t, f.database, `insert into asks (id, issue_key, author, question)
+		values ($1, 'PUSH-1', '{"kind":"user","id":"alice"}', 'Can we publish the release?')`, ask)
+	f.start(f.config())
+	f.clock.AwaitArmedAt(t, "the public question compared and sent", f.clock.Now().Add(time.Minute))
+	requirePushTransportPayload(t, f.requests(1)[0], ask, "PUSH-1: Release plan", "Can we publish the release?",
+		testServerURL+"/issues/PUSH-1/asks/"+ask, []string{ask})
+}
+
 func TestPushTransportUsesCurrentSourceVisibility(t *testing.T) {
 	t.Parallel()
 	t.Run("revoked source cannot send or leak through another ask", func(t *testing.T) {
@@ -220,8 +251,11 @@ func TestPushTransportUsesCurrentSourceVisibility(t *testing.T) {
 		reached, release := make(chan struct{}), make(chan struct{})
 		var gate sync.Once
 		cfg := f.config()
-		cfg.AskWaitsOn = func(ctx context.Context, q store.Queryer, ask, login string, now time.Time) (bool, error) {
-			if ask == hidden {
+		read := cfg.WaitingPairs
+		reads := 0
+		cfg.WaitingPairs = func(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]push.WaitingPair, error) {
+			reads++
+			if reads == 3 {
 				gate.Do(func() {
 					close(reached)
 					select {
@@ -230,7 +264,7 @@ func TestPushTransportUsesCurrentSourceVisibility(t *testing.T) {
 					}
 				})
 			}
-			return AskWaitsOn(ctx, q, ask, login, now)
+			return read(ctx, q, logins, now)
 		}
 		stop := f.start(cfg)
 		testwait.Receive(t, "queued private ask reached its final source check", reached)
@@ -293,27 +327,214 @@ func TestPushTransportUsesCurrentSourceVisibility(t *testing.T) {
 		}
 	})
 
-	t.Run("restricted projectless party but not an addressed nonparty", func(t *testing.T) {
+	t.Run("revoking a second waiting project between preparation and final check defers without leaking", func(t *testing.T) {
 		f := newPushTransportFixture(t)
+		aliceDevice := f.enroll("alice")
+		const surviving = "70000000-0000-4000-8000-000000000041"
+		const revoked = "70000000-0000-4000-8000-000000000042"
+		const alicePublic = "70000000-0000-4000-8000-000000000043"
+		const alicePrivate = "70000000-0000-4000-8000-000000000044"
+		pushSQL(t, f.database, `update people set member_kind = 'restricted' where email = 'bob'`)
+		pushSQL(t, f.database, `insert into projects (key, name, owner, visibility, default_assignee)
+			values ('HUSH', 'Private notes', 'alice', 'private', 'bob')`)
+		pushSQL(t, f.database, `insert into project_access (project_key, principal_kind, principal, added_by)
+			values ('PUSH', 'person', 'bob', '{"kind":"user","id":"alice"}'),
+			       ('HUSH', 'person', 'bob', '{"kind":"user","id":"alice"}')`)
+		pushSQL(t, f.database, `insert into issues (key, project_key, number, title, created_by, rank)
+			values ('HUSH-1', 'HUSH', 1, 'Private release plan', '{"kind":"user","id":"alice"}', 'U')`)
+		pushSQL(t, f.database, `insert into asks (id, issue_key, author, question, asked_of)
+			values ($1, 'PUSH-1', '{"kind":"user","id":"alice"}', 'Surviving public question?', 'bob'),
+			       ($2, 'HUSH-1', '{"kind":"user","id":"alice"}', 'Revoked private question?', 'bob'),
+			       ($3, 'PUSH-1', '{"kind":"user","id":"alice"}', 'Alice public question?', 'alice'),
+			       ($4, 'HUSH-1', '{"kind":"user","id":"alice"}', 'Alice private question?', 'alice')`,
+			surviving, revoked, alicePublic, alicePrivate)
+		cfg := f.config()
+		read := cfg.WaitingPairs
+		revokedAccess := false
+		cfg.WaitingPairs = func(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]push.WaitingPair, error) {
+			pairs, err := read(ctx, q, logins, now)
+			if err == nil && !revokedAccess && len(logins) == 1 && logins[0] == "bob" {
+				revokedAccess = true
+				if _, execErr := f.database.Pool.Exec(ctx, `delete from project_access
+					where project_key = 'HUSH' and principal_kind = 'person' and principal = 'bob'`); execErr != nil {
+					return nil, execErr
+				}
+			}
+			return pairs, err
+		}
+		f.start(cfg)
+		comparedAt := f.clock.Now()
+		f.clock.AwaitArmedAt(t, "revoked second wait deferred surviving delivery", comparedAt.Add(2*time.Second))
+		if !revokedAccess {
+			t.Fatal("preparation read for Bob did not run")
+		}
+		var bobSent, aliceSent []webpushtest.Request
+		for _, req := range f.service.Requests() {
+			if req.Err != nil {
+				t.Fatalf("push receiver rejected encrypted request: %v", req.Err)
+			}
+			switch req.Endpoint {
+			case f.device.Endpoint:
+				bobSent = append(bobSent, req)
+			case aliceDevice.Endpoint:
+				aliceSent = append(aliceSent, req)
+			default:
+				t.Fatalf("push reached unexpected endpoint %q", req.Endpoint)
+			}
+		}
+		if len(bobSent) != 0 {
+			t.Fatalf("Bob received %d stale pushes after losing second project, want 0", len(bobSent))
+		}
+		if len(aliceSent) != 2 {
+			t.Fatalf("authorized reader Alice received %d pushes, want 2", len(aliceSent))
+		}
+		aliceWant := []string{alicePublic, alicePrivate}
+		for _, req := range aliceSent {
+			var msg struct {
+				Notification struct {
+					Data struct {
+						AskID string `json:"ask_id"`
+					}
+				}
+			}
+			if err := json.Unmarshal(req.Plaintext, &msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg.Notification.Data.AskID == alicePublic {
+				requirePushTransportPayload(t, req, alicePublic, "PUSH-1: Release plan", "Alice public question?",
+					testServerURL+"/issues/PUSH-1/asks/"+alicePublic, aliceWant)
+			} else {
+				requirePushTransportPayload(t, req, alicePrivate, "HUSH-1: Private release plan", "Alice private question?",
+					testServerURL+"/issues/HUSH-1/asks/"+alicePrivate, aliceWant)
+			}
+		}
+		var pending int
+		if err := f.database.Pool.QueryRow(f.ctx, `select count(*) from push_deliveries
+			where login = 'bob' and endpoint = $1 and sent_at is null and attempts = 0`, f.device.Endpoint).
+			Scan(&pending); err != nil || pending != 2 {
+			t.Fatalf("deferred Bob deliveries = %d (%v), want 2", pending, err)
+		}
+		f.clock.Advance(2 * time.Second)
+		f.clock.AwaitArmedAt(t, "next try sent only surviving question", comparedAt.Add(4*time.Second))
+		bobSent = nil
+		for _, req := range f.service.Requests() {
+			if req.Endpoint == f.device.Endpoint {
+				bobSent = append(bobSent, req)
+			}
+		}
+		if len(bobSent) != 1 {
+			t.Fatalf("Bob received %d pushes on next try, want 1", len(bobSent))
+		}
+		requirePushTransportPayload(t, bobSent[0], surviving, "PUSH-1: Release plan", "Surviving public question?",
+			testServerURL+"/issues/PUSH-1/asks/"+surviving, []string{surviving})
+		for _, secret := range []string{revoked, "HUSH", "Private release"} {
+			if strings.Contains(string(bobSent[0].Plaintext), secret) {
+				t.Fatalf("next-try push disclosed revoked project data %q: %s", secret, bobSent[0].Plaintext)
+			}
+		}
+		var sent, deferred int
+		if err := f.database.Pool.QueryRow(f.ctx, `select
+			count(*) filter (where ask_id = $1 and sent_at is not null),
+			count(*) filter (where ask_id = $2 and sent_at is null and attempts = 0)
+			from push_deliveries where endpoint = $3 and login = 'bob'`, surviving, revoked, f.device.Endpoint).
+			Scan(&sent, &deferred); err != nil || sent != 1 || deferred != 1 {
+			t.Fatalf("next try left %d sent surviving and %d deferred revoked deliveries (%v), want 1 and 1", sent, deferred, err)
+		}
+	})
+
+	t.Run("restricted projectless party omits unreadable file name while authorized readers keep it", func(t *testing.T) {
+		f := newPushTransportFixture(t)
+		aliceDevice := f.enroll("alice")
 		const party = "70000000-0000-4000-8000-000000000011"
 		const nonparty = "70000000-0000-4000-8000-000000000012"
+		const ownFileAsk = "70000000-0000-4000-8000-000000000013"
+		const aliceFileAsk = "70000000-0000-4000-8000-000000000014"
 		pushSQL(t, f.database, `update people set member_kind = 'restricted' where email = 'bob'`)
-		var file string
+		var sessionFile, ownFile string
 		if err := f.database.Pool.QueryRow(f.ctx, `insert into artifacts (session_id, slug, name, kind, created_by, last_seq)
-			values ($1, 'notes-png', 'notes.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text), 2)
-			returning id::text`, conversationSession).Scan(&file); err != nil {
+			values ($1, 'notes-png', 'notes.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text), 3)
+			returning id::text`, conversationSession).Scan(&sessionFile); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.database.Pool.QueryRow(f.ctx, `insert into artifacts (session_id, slug, name, kind, created_by, last_seq)
+			values ($1, 'own-png', 'own.png', 'image', '{"kind":"user","id":"bob"}', 1)
+			returning id::text`, conversationSession).Scan(&ownFile); err != nil {
 			t.Fatal(err)
 		}
 		pushSQL(t, f.database, `insert into asks (id, artifact_id, author, question, asked_of)
-			values ($1, $3, '{"kind":"user","id":"bob"}', 'Can I review my notes?', 'bob'),
-			       ($2, $3, '{"kind":"user","id":"alice"}', 'Private projectless question?', 'bob')`, party, nonparty, file)
+			values ($1, $5, '{"kind":"user","id":"bob"}', 'Can I review my notes?', 'bob'),
+			       ($2, $5, '{"kind":"user","id":"alice"}', 'Private projectless question?', 'bob'),
+			       ($3, $6, '{"kind":"user","id":"bob"}', 'Can I review my own file?', 'bob'),
+			       ($4, $5, jsonb_build_object('kind', 'session', 'id', $7::text), 'Can Alice review the notes?', 'alice')`,
+			party, nonparty, ownFileAsk, aliceFileAsk, sessionFile, ownFile, conversationSession)
 		pushSQL(t, f.database, `insert into events (artifact_id, seq, type, actor, payload, notify, created_at)
-			select artifact_id, row_number() over (order by id), 'ask.opened', author, to_jsonb(a), false, created_at
-			from asks a where id in ($1, $2)`, party, nonparty)
+			select artifact_id, row_number() over (partition by artifact_id order by id), 'ask.opened', author, to_jsonb(a), false, created_at
+			from asks a where id in ($1, $2, $3, $4)`, party, nonparty, ownFileAsk, aliceFileAsk)
 		f.start(f.config())
 		f.clock.AwaitArmedAt(t, "projectless source comparison and sends finished", f.clock.Now().Add(time.Minute))
-		requirePushTransportPayload(t, f.requests(1)[0], party, "Agent: notes.png", "Can I review my notes?",
-			testServerURL+"/?item="+party, []string{party})
+		bobByAsk := map[string]webpushtest.Request{}
+		aliceByAsk := map[string]webpushtest.Request{}
+		for _, req := range f.service.Requests() {
+			if req.Err != nil {
+				t.Fatalf("push receiver rejected encrypted request: %v", req.Err)
+			}
+			var msg struct {
+				Notification struct {
+					Title string
+					Data  struct {
+						AskID string `json:"ask_id"`
+					}
+				}
+			}
+			if err := json.Unmarshal(req.Plaintext, &msg); err != nil {
+				t.Fatal(err)
+			}
+			switch req.Endpoint {
+			case f.device.Endpoint:
+				bobByAsk[msg.Notification.Data.AskID] = req
+			case aliceDevice.Endpoint:
+				aliceByAsk[msg.Notification.Data.AskID] = req
+			default:
+				t.Fatalf("push reached unexpected endpoint %q", req.Endpoint)
+			}
+		}
+		if len(bobByAsk) != 2 || len(aliceByAsk) != 1 {
+			t.Fatalf("received %d pushes for Bob and %d for Alice, want 2 and 1", len(bobByAsk), len(aliceByAsk))
+		}
+		partyReq, ok := bobByAsk[party]
+		if !ok {
+			t.Fatalf("Bob missed readable projectless ask %s", party)
+		}
+		var partyMsg struct {
+			Notification struct {
+				Title string
+			}
+		}
+		if err := json.Unmarshal(partyReq.Plaintext, &partyMsg); err != nil {
+			t.Fatal(err)
+		}
+		if partyMsg.Notification.Title == "" {
+			t.Fatal("readable projectless ask push had empty title")
+		}
+		requirePushTransportPayload(t, partyReq, party, partyMsg.Notification.Title, "Can I review my notes?",
+			testServerURL+"/?item="+party, []string{party, ownFileAsk})
+		for _, secret := range []string{"notes.png", "notes-png"} {
+			if strings.Contains(string(partyReq.Plaintext), secret) {
+				t.Fatalf("unreadable file ask push disclosed %q: %s", secret, partyReq.Plaintext)
+			}
+		}
+		ownReq, ok := bobByAsk[ownFileAsk]
+		if !ok {
+			t.Fatalf("Bob missed readable file ask %s", ownFileAsk)
+		}
+		requirePushTransportPayload(t, ownReq, ownFileAsk, "Agent: own.png", "Can I review my own file?",
+			testServerURL+"/?item="+ownFileAsk, []string{party, ownFileAsk})
+		aliceReq, ok := aliceByAsk[aliceFileAsk]
+		if !ok {
+			t.Fatalf("authorized reader Alice missed conversation file ask %s", aliceFileAsk)
+		}
+		requirePushTransportPayload(t, aliceReq, aliceFileAsk, "Agent: notes.png", "Can Alice review the notes?",
+			testServerURL+"/?item="+aliceFileAsk, []string{aliceFileAsk})
 	})
 
 	t.Run("copied reader protection remains independent of the public destination", func(t *testing.T) {
@@ -341,7 +562,7 @@ func TestPushTransportUsesCurrentSourceVisibility(t *testing.T) {
 			testServerURL+"/issues/PUSH-1/asks/"+permittedCopy, []string{permittedCopy})
 	})
 
-	for _, stage := range []string{"waiting projection", "final ask"} {
+	for _, stage := range []string{"waiting projection", "final recheck"} {
 		t.Run("authorization unavailable at "+stage+" recovers through retry", func(t *testing.T) {
 			f := newPushTransportFixture(t)
 			const ask = "70000000-0000-4000-8000-000000000031"
@@ -349,25 +570,18 @@ func TestPushTransportUsesCurrentSourceVisibility(t *testing.T) {
 				values ($1, 'PUSH-1', '{"kind":"user","id":"alice"}', 'Can the authorized delivery recover?')`, ask)
 			cfg := f.config()
 			unavailable := errors.New("source authorization unavailable")
-			if stage == "waiting projection" {
-				read := cfg.WaitingPairs
-				reads := 0
-				cfg.WaitingPairs = func(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]push.WaitingPair, error) {
-					reads++
-					if reads == 2 {
-						return nil, unavailable
-					}
-					return read(ctx, q, logins, now)
+			failRead := 2
+			if stage == "final recheck" {
+				failRead = 3
+			}
+			read := cfg.WaitingPairs
+			reads := 0
+			cfg.WaitingPairs = func(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]push.WaitingPair, error) {
+				reads++
+				if reads == failRead {
+					return nil, unavailable
 				}
-			} else {
-				failed := false
-				cfg.AskWaitsOn = func(ctx context.Context, q store.Queryer, id, login string, now time.Time) (bool, error) {
-					if !failed {
-						failed = true
-						return false, unavailable
-					}
-					return AskWaitsOn(ctx, q, id, login, now)
-				}
+				return read(ctx, q, logins, now)
 			}
 			f.start(cfg)
 			comparedAt := f.clock.Now()

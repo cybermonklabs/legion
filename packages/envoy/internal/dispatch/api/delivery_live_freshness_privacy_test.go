@@ -35,11 +35,19 @@ func TestLiveDeliveryFreshnessProjectsErrorsPerRecipient(t *testing.T) {
 			hideSocketProject(t, rig)
 			seedHubSettings(t, database)
 			raw := "GitHub 502 retry " + public + " after dispatch://" + hidden + " failed"
-			redacted := "GitHub 502 retry " + public + " after failed"
 			if err := delivery.RecordReconcileError(t.Context(), database.Pool, raw); err != nil {
 				t.Fatalf("persist the bootstrap error: %v", err)
 			}
-			want := map[string]string{"alice": raw, "bob": redacted}
+			if err := delivery.RecordEventAt(t.Context(), database.Pool); err != nil {
+				t.Fatalf("persist a bootstrap event timestamp: %v", err)
+			}
+			recorded, err := delivery.GetSettings(t.Context(), database.Pool)
+			if err != nil || recorded.LastEventAt == nil {
+				t.Fatalf("read the bootstrap event timestamp: %+v, %v", recorded, err)
+			}
+			fixed := scopedDeliveryFreshnessError
+			wantError := map[string]*string{"bob": &fixed, "alice": &raw}
+			wantEventAt := map[string]*time.Time{"bob": nil, "alice": recorded.LastEventAt}
 			clients := map[string]*socketClient{}
 			view := timelineRange(clock.Now().Add(-48*time.Hour), clock.Now(), "")
 			order := []string{first, "alice"}
@@ -51,12 +59,12 @@ func TestLiveDeliveryFreshnessProjectsErrorsPerRecipient(t *testing.T) {
 				clients[login] = client
 				client.send(t, deliverySubscribe("timeline", view))
 				snapshot := client.snapshot(t, "timeline")
-				requireLiveFreshnessBody(t, snapshot.Body, new(want[login]), true, login+" bootstrap snapshot")
+				requireLiveFreshnessBody(t, snapshot.Body, wantError[login], true, wantEventAt[login], login+" bootstrap snapshot")
 				if login == "bob" && strings.Contains(string(snapshot.Body), hidden) {
 					t.Fatalf("Bob's actual snapshot body leaked %s: %s", hidden, snapshot.Body)
 				}
 				if i > 0 {
-					requireLiveFreshnessError(t, client, new(want[login]), login+" bootstrap verdict")
+					requireLiveFreshnessError(t, client, wantError[login], login+" bootstrap verdict")
 				}
 				hub.settleConnected(t)
 				requireRawLiveFreshness(t, hub, raw)
@@ -72,7 +80,7 @@ func TestLiveDeliveryFreshnessProjectsErrorsPerRecipient(t *testing.T) {
 				if !ok {
 					t.Fatalf("%s's actual timeline delta has no measures: %+v", login, delta)
 				}
-				requireLiveFreshnessBody(t, measures, new(want[login]), false, login+" timeline delta")
+				requireLiveFreshnessBody(t, measures, wantError[login], false, wantEventAt[login], login+" timeline delta")
 				if login == "bob" && strings.Contains(string(measures), hidden) {
 					t.Fatalf("Bob's actual measures delta leaked %s: %s", hidden, measures)
 				}
@@ -87,18 +95,22 @@ func TestLiveDeliveryFreshnessProjectsErrorsPerRecipient(t *testing.T) {
 				for _, login := range order {
 					clients[login].send(t, deliverySubscribe(kind, other))
 					snapshot := clients[login].snapshot(t, kind)
-					requireLiveFreshnessBody(t, snapshot.Body, new(want[login]), false, login+" "+kind+" snapshot")
-					requireLiveFreshnessError(t, clients[login], new(want[login]), login+" "+kind+" verdict")
+					requireLiveFreshnessBody(t, snapshot.Body, wantError[login], false, wantEventAt[login], login+" "+kind+" snapshot")
+					requireLiveFreshnessError(t, clients[login], wantError[login], login+" "+kind+" verdict")
 				}
 			}
 
 			raw = "GitHub 503 retry " + public + " after dispatch://" + hidden + " failed"
-			want["alice"], want["bob"] = raw, "GitHub 503 retry "+public+" after failed"
 			if err := delivery.RecordReconcileError(t.Context(), database.Pool, raw); err != nil {
 				t.Fatalf("persist a changed reconcile error: %v", err)
 			}
-			for _, login := range []string{order[1], order[0]} {
-				requireLiveFreshnessError(t, clients[login], new(want[login]), login+" changed verdict")
+			hub.waitFreshnessHeard(t, "the hub to hear the changed reconcile error", func(heard deliveryFreshnessHeard) bool {
+				return heard.lastError != nil && *heard.lastError == raw
+			})
+			requireLiveFreshnessError(t, clients["alice"], &raw, "Alice's changed error")
+			for _, login := range order {
+				clients[login].send(t, deliverySubscribe("marker-unchanged", DeliveryLiveView{Kind: "not-a-view"}))
+				clients[login].refusal(t, "marker-unchanged", "INVALID_FRAME")
 			}
 			requireRawLiveFreshness(t, hub, raw)
 
@@ -109,28 +121,26 @@ func TestLiveDeliveryFreshnessProjectsErrorsPerRecipient(t *testing.T) {
 				clients[login] = rig.dialBuild(t, "dev", asUser(login))
 				clients[login].send(t, deliverySubscribe("timeline", view))
 				snapshot := clients[login].snapshot(t, "timeline")
-				requireLiveFreshnessError(t, clients[login], new(want[login]), login+" cached-generation verdict")
-				var held struct {
-					Freshness delivery.DeliveryFreshnessView `json:"freshness"`
-				}
-				if err := json.Unmarshal(snapshot.Body, &held); err != nil {
-					t.Fatalf("decode %s's cached snapshot: %v", login, err)
-				}
-				if held.Freshness.LastError == nil || strings.Contains(*held.Freshness.LastError, hidden) != (login == "alice") {
-					t.Fatalf("%s's cached snapshot freshness = %+v; want its own projection", login, held.Freshness)
-				}
+				requireLiveFreshnessError(t, clients[login], wantError[login], login+" cached-generation verdict")
+				requireLiveFreshnessBody(t, snapshot.Body, wantError[login], true, wantEventAt[login], login+" cached snapshot")
 				requireRawLiveFreshness(t, hub, raw)
+			}
+
+			if err := delivery.RecordReconcileSuccess(t.Context(), database.Pool, clock.Now()); err != nil {
+				t.Fatalf("clear the persisted error before recording long error: %v", err)
+			}
+			for _, login := range []string{order[1], order[0]} {
+				requireLiveFreshnessError(t, clients[login], nil, login+" clear verdict before long error")
 			}
 
 			prefix := "GitHub retry " + public + " after dispatch://" + hidden + " failed "
 			long := prefix + strings.Repeat("é", 1200)
 			cut := prefix + strings.Repeat("é", 1000-len([]rune(prefix)))
-			bobCut := "GitHub retry " + public + " after failed " + strings.Repeat("é", 1000-len([]rune(prefix)))
 			if err := delivery.RecordReconcileError(t.Context(), database.Pool, long); err != nil {
 				t.Fatalf("persist a long reconcile error: %v", err)
 			}
-			requireLiveFreshnessError(t, clients["bob"], &bobCut, "Bob's projected 1000-rune verdict")
-			requireLiveFreshnessError(t, clients["alice"], &cut, "Alice's unmodified 1000-rune verdict")
+			requireLiveFreshnessError(t, clients["bob"], &fixed, "Bob's fixed 1000-rune verdict")
+			requireLiveFreshnessError(t, clients["alice"], &cut, "Alice's 1000-rune verdict")
 			requireRawLiveFreshness(t, hub, cut)
 			settings, err := delivery.GetSettings(t.Context(), database.Pool)
 			if err != nil || settings.LastError == nil || *settings.LastError != long {
@@ -164,7 +174,7 @@ func TestLiveDeliveryFreshnessProjectsErrorsPerRecipient(t *testing.T) {
 
 func TestLiveDeliveryFreshnessKeepsAllPublicErrorText(t *testing.T) {
 	t.Parallel()
-	database, recorder := publicSocketStore(t)
+	database, recorder := publicSocketStore(t, storetest.Open(t))
 	rig := newLiveSocketRig(t, testServerOptions{
 		store: database, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, nil)
@@ -178,10 +188,10 @@ func TestLiveDeliveryFreshnessKeepsAllPublicErrorText(t *testing.T) {
 	view := timelineRange(now.Add(-48*time.Hour), now, "")
 	alice := rig.dialBuild(t, "dev", asUser("alice@example.com"))
 	alice.send(t, deliverySubscribe("timeline", view))
-	requireLiveFreshnessBody(t, alice.snapshot(t, "timeline").Body, &raw, true, "all-public snapshot")
+	requireLiveFreshnessBody(t, alice.snapshot(t, "timeline").Body, &raw, true, nil, "all-public snapshot")
 	bob := rig.dialBuild(t, "dev", asUser("bob@example.com"))
 	bob.send(t, deliverySubscribe("timeline", view))
-	requireLiveFreshnessBody(t, bob.snapshot(t, "timeline").Body, &raw, true, "all-public cached snapshot")
+	requireLiveFreshnessBody(t, bob.snapshot(t, "timeline").Body, &raw, true, nil, "all-public cached snapshot")
 	requireLiveFreshnessError(t, bob, &raw, "all-public cached verdict")
 	before := len(recorder.Statements())
 	raw = "GitHub 503  retry dispatch://" + issue + " later  "
@@ -193,9 +203,63 @@ func TestLiveDeliveryFreshnessKeepsAllPublicErrorText(t *testing.T) {
 	if n := countSocketStatements(recorder.Statements()[before:], "select k.key from unnest"); n != 0 {
 		t.Errorf("all-public error notification made %d issue-visibility reads, want none", n)
 	}
+	if n := countSocketStatements(recorder.Statements(), access.EveryProjectClause("$1")); n != 0 {
+		t.Errorf("with every project public the live views asked %d times whether a reader sees every project, want never", n)
+	}
 }
 
-func requireLiveFreshnessBody(t *testing.T, body json.RawMessage, want *string, timeline bool, what string) {
+func TestFreshnessFramesShareWhetherTheirReaderSeesEveryProject(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice", "bob")
+	recorder := &storetest.StatementRecorder{}
+	clock := clocktest.New(noonToday())
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: tracePublicSocketStore(t, database, recorder), clock: clock,
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	hub := rig.hubOnClock(clock)
+	hidden := createPlainIssue(t, rig.handler, "VAULT")
+	hideSocketProject(t, rig)
+	seedHubSettings(t, database)
+	asked := func() int {
+		return countSocketStatements(recorder.Statements(), access.EveryProjectClause("$1"))
+	}
+	view := timelineRange(clock.Now().Add(-48*time.Hour), clock.Now(), "")
+	clients := make([]*socketClient, 3)
+	var first int
+	for i := range clients {
+		clients[i] = rig.dialBuild(t, "dev", asUser("alice"))
+		clients[i].send(t, deliverySubscribe("timeline", view))
+		clients[i].snapshot(t, "timeline")
+		if i > 0 {
+			requireLiveFreshnessError(t, clients[i], nil, "a verdict before any error")
+		}
+		hub.settleConnected(t)
+		hub.settlePastQuiet(t)
+		if i == 0 {
+			// The event relay has read the log's head by now, so no notice of the hidden project ends the epoch later.
+			first = asked()
+		}
+	}
+	if first == 0 {
+		t.Error("the first snapshot of a reader who sees a private project did not ask whether they see every project")
+	}
+	for _, status := range []string{"502", "503"} {
+		raw := "GitHub " + status + " while reading " + hidden
+		if err := delivery.RecordReconcileError(t.Context(), database.Pool, raw); err != nil {
+			t.Fatalf("persist the error %s: %v", status, err)
+		}
+		for _, client := range clients {
+			requireLiveFreshnessError(t, client, &raw, "the error "+status)
+		}
+	}
+	if again := asked() - first; again != 0 {
+		t.Errorf("two more sockets of one reader and two errors sent to all three asked %d more times whether they see every project, want never", again)
+	}
+}
+
+func requireLiveFreshnessBody(t *testing.T, body json.RawMessage, wantError *string, timeline bool, wantEventAt *time.Time, what string) {
 	t.Helper()
 	var decoded struct {
 		Freshness delivery.DeliveryFreshnessView `json:"freshness"`
@@ -206,12 +270,22 @@ func requireLiveFreshnessBody(t *testing.T, body json.RawMessage, want *string, 
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		t.Fatalf("decode %s: %v", what, err)
 	}
-	if !equalStringPointers(decoded.Freshness.LastError, want) {
-		t.Fatalf("%s last_error = %v, want %v; body = %s", what, decoded.Freshness.LastError, want, body)
+	held := map[string]delivery.DeliveryFreshnessView{"freshness": decoded.Freshness}
+	if timeline {
+		held["measures.freshness"] = decoded.Measures.Freshness
 	}
-	if timeline && !equalStringPointers(decoded.Measures.Freshness.LastError, want) {
-		t.Fatalf("%s measures.last_error = %v, want %v; body = %s", what, decoded.Measures.Freshness.LastError, want, body)
+	for field, got := range held {
+		if !equalStringPointers(got.LastError, wantError) {
+			t.Fatalf("%s %s.last_error = %q, want %q; body = %s", what, field, deref(got.LastError), deref(wantError), body)
+		}
+		if !equalEventTimes(got.LastEventAt, wantEventAt) {
+			t.Fatalf("%s %s.last_event_at = %v, want %v; body = %s", what, field, got.LastEventAt, wantEventAt, body)
+		}
 	}
+}
+
+func equalEventTimes(got, want *time.Time) bool {
+	return (got == nil) == (want == nil) && (got == nil || got.Equal(*want))
 }
 
 func requireLiveFreshnessError(t *testing.T, client *socketClient, want *string, what string) {
@@ -385,7 +459,7 @@ func TestLiveDeliveryFreshnessRechecksAccessBeforeWriting(t *testing.T) {
 	resume := sync.OnceFunc(func() { close(release) })
 	defer resume()
 	gate.Arm(func(query pgx.TraceQueryStartData) bool {
-		return strings.Contains(query.SQL, "select k.key from unnest")
+		return strings.Contains(query.SQL, "select issue_key from delivery_pull_requests where unfetchable_at is not null")
 	}, func(ctx context.Context, _ *pgx.Conn) {
 		signalOnce(blocked)
 		select {
@@ -397,7 +471,7 @@ func TestLiveDeliveryFreshnessRechecksAccessBeforeWriting(t *testing.T) {
 	if err := delivery.RecordReconcileError(t.Context(), database.Pool, raw); err != nil {
 		t.Fatalf("persist the error before the access change: %v", err)
 	}
-	testwait.Receive(t, "the recipient-local issue projection before writing", blocked)
+	testwait.Receive(t, "the recipient-local freshness projection before writing", blocked)
 	epoch = rig.served.socketAccess.Epoch()
 	accessWrite(t, database, "make the project public during the projection", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(t.Context(), tx, rig.served.deps.Events, "VAULT", model.ProjectPublic, model.BrowserActor("alice"), nil)
@@ -466,11 +540,15 @@ func TestLiveDeliveryPipelineProjectsCheckNamesAfterGrouping(t *testing.T) {
 					t.Fatal(err)
 				}
 				requireLivePipelineCheckNames(t, body.PRChecks, hidden, private && login == "bob", 50)
-				if body.Freshness.LastError == nil || *body.Freshness.LastError != diagnostic {
-					t.Fatalf("an unrelated error changed: %+v", body.Freshness)
+				wantError := diagnostic
+				if private && login == "bob" {
+					wantError = scopedDeliveryFreshnessError
+				}
+				if body.Freshness.LastError == nil || *body.Freshness.LastError != wantError {
+					t.Fatalf("pipeline freshness last_error = %v, want %q", body.Freshness.LastError, wantError)
 				}
 				if i > 0 {
-					requireLiveFreshnessError(t, clients[login], new(diagnostic), login+" grouped-check verdict")
+					requireLiveFreshnessError(t, clients[login], &wantError, login+" grouped-check verdict")
 				}
 				hub.settleConnected(t)
 				hub.settlePastQuiet(t)
@@ -647,6 +725,11 @@ func requireRawLiveJobNames(t *testing.T, jobs []delivery.DeliveryRunJob, want .
 	}
 }
 
+const (
+	sealedIssueTitle  = "Sealed merger plan"
+	sealedIssueStatus = "icebox"
+)
+
 func TestLiveDeliveryProjectsSelectionAndUnownedTitlesThroughExpiry(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -659,6 +742,10 @@ func TestLiveDeliveryProjectsSelectionAndUnownedTitlesThroughExpiry(t *testing.T
 	public := createPlainIssue(t, rig.handler, "OPEN")
 	hidden := createPlainIssue(t, rig.handler, "VAULT")
 	hideSocketProject(t, rig)
+	if response := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+hidden,
+		map[string]any{"title": sealedIssueTitle, "status": sealedIssueStatus}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("title the hidden issue: %d %s", response.Code, response.Body.String())
+	}
 	title := "Visible " + hidden + " plain marker"
 	if response := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+public,
 		map[string]any{"title": title, "priority": 0}, "alice"); response.Code != http.StatusOK {
@@ -754,9 +841,14 @@ func TestLiveDeliveryProjectsSelectionAndUnownedTitlesThroughExpiry(t *testing.T
 
 func requireLiveSelectedTitle(t *testing.T, raw json.RawMessage, kind, public, title string, redact, hiddenQuery bool, available int) {
 	t.Helper()
-	wantTitle := title
+	wantPullTitle := title
 	if redact {
-		wantTitle = "Visible plain marker"
+		wantPullTitle = "Visible plain marker"
+		for _, own := range []string{sealedIssueTitle, sealedIssueStatus, "dispatch://", "/issues/"} {
+			if strings.Contains(string(raw), own) {
+				t.Fatalf("the %s view adds %q of the hidden issue that a title names: %s", kind, own, raw)
+			}
+		}
 	}
 	count := available
 	if redact && hiddenQuery {
@@ -772,19 +864,19 @@ func requireLiveSelectedTitle(t *testing.T, raw json.RawMessage, kind, public, t
 			t.Fatalf("selection used hidden raw text: prs=%+v facets=%v, want %d", body.PRs, body.FacetCounts, count)
 		}
 		for _, pr := range body.PRs {
-			if pr.Title != wantTitle || pr.IssueTitle == nil || *pr.IssueTitle != wantTitle {
-				t.Fatalf("selected display title = %+v, want %q", pr, wantTitle)
+			if pr.Title != wantPullTitle || pr.IssueTitle == nil || *pr.IssueTitle != title {
+				t.Fatalf("selected display titles = %+v, want the pull request's %q and its issue's as typed %q", pr, wantPullTitle, title)
 			}
 		}
-		if body.IssueTitles[public] != wantTitle {
-			t.Fatalf("issue title map = %v, want %q", body.IssueTitles, wantTitle)
+		if body.IssueTitles[public] != title {
+			t.Fatalf("issue title map = %v, want %q as typed", body.IssueTitles, title)
 		}
 		measured = body.Measures
 	} else if err := json.Unmarshal(raw, &measured); err != nil {
 		t.Fatal(err)
 	}
-	if len(measured.UnownedP0) != 1 || measured.UnownedP0[0].Key != public || measured.UnownedP0[0].Title != wantTitle {
-		t.Fatalf("completed unowned P0 title = %+v, want %s %q", measured.UnownedP0, public, wantTitle)
+	if len(measured.UnownedP0) != 1 || measured.UnownedP0[0].Key != public || measured.UnownedP0[0].Title != title {
+		t.Fatalf("completed unowned P0 title = %+v, want %s %q as typed", measured.UnownedP0, public, title)
 	}
 	median := measured.Measures.LeadTime.OpenedToMerge.MedianMinutes
 	if count == 0 && median != nil || count > 0 && (median == nil || *median != 120) {

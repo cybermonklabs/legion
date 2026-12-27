@@ -81,25 +81,46 @@ func searchStatusStoredAuthorSQL(id string) string {
 	return `(select c.author from public.comments c where c.id = ` + store.CanonicalUUID(id) + `)`
 }
 
-func searchBM25RankProjectedComments(projects searchProjectScope, p searchBM25Params, index string) string {
+const searchBM25StatusCommentsName = "status_comments"
+
+func searchBM25StatusCommentRows(projects searchProjectScope, p searchBM25Params, comments string) string {
+	only, _ := parseSearchKinds([]string{"comment"})
+	source := searchCandidateKeyed(projects, only, p, "null::tid[]", "array[c.id::text]", 1)
+	// PostgreSQL expects a thousand rows from each call of the function, and a plan whose cost passes jit_above_cost is
+	// compiled before it runs.
+	return `select s.id, s.written_at, c.body
+          from ` + comments + ` c
+         cross join lateral (select k.id, k.written_at from ` + source + ` k limit 1) s
+         where not (select public.dispatch_search_sees_every_project())`
+}
+
+func searchBM25StatusComments(projects searchProjectScope, p searchBM25Params) string {
+	return searchBM25StatusCommentsName + ` as materialized (
+  ` + searchBM25StatusCommentRows(projects, p, "public.dispatch_status_comments()") + `)`
+}
+
+func searchBM25StatusCommentsWhere(gate string) string {
+	return `select s.id, s.written_at, s.body from ` + searchBM25StatusCommentsName + ` s where ` + gate
+}
+
+func searchBM25CountedStatusComments(projects searchProjectScope, p searchBM25Params) string {
+	return searchBM25StatusCommentRows(projects, p, "public.comments") + `
+           and c.deleted_at is null and ` + searchStatusCommentAuthorSQL("c.author")
+}
+
+func searchBM25RankProjectedComments(p searchBM25Params, index string) string {
 	return `(select '` + searchListKeyword + `' as list, 'comment' as kind, candidate.id, candidate.written_at,
           ` + searchBM25TextScoreOf("normalized.text", index) + ` as first, null::float8 as second
-   ` + searchBM25ProjectedComments(projects, p, `numnode(plainto_tsquery('english', $1)) > 0`) + `
+   ` + searchBM25ProjectedComments(searchBM25StatusCommentsWhere(`numnode(plainto_tsquery('english', $1)) > 0`), p) + `
   where projected.search @@ ` + searchBM25AnyWord("$1") + searchBM25ProjectedCondition(p) + `
   order by first, candidate.written_at desc, candidate.id
   limit ` + strconv.Itoa(contracts.SearchKindDepth) + `)`
 }
 
-func searchBM25ProjectedComments(projects searchProjectScope, p searchBM25Params, gate string) string {
-	viewer := searchParam(p.viewer)
-	only, _ := parseSearchKinds([]string{"comment"})
-	source := searchCandidateSource("status", "''", "''", projects, only, p, "", 0, "null::tid[]", "null::text[]")
-	return `from (select s.id, s.written_at, c.body
-          from ` + source + ` s
-          join public.comments c on c.id = ` + store.CanonicalUUID("s.id") + `
-         where ` + gate + `
+func searchBM25ProjectedComments(rows string, p searchBM25Params) string {
+	return `from (` + rows + `
         offset 0) candidate
-   cross join lateral (select public.search_text(` + searchStatusProjectedBodySQL("candidate.body", viewer) + `) as text offset 0) normalized
+   cross join lateral (select public.search_text(` + searchStatusProjectedBodySQL("candidate.body", searchParam(p.viewer)) + `) as text offset 0) normalized
    cross join lateral (select public.search_vector('', normalized.text) as search offset 0) projected`
 }
 

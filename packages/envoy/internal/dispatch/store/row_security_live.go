@@ -85,6 +85,10 @@ func liveRowSecurityRegistry(installed RowSecurityList) RowSecurityList {
 		table.Surface, table.Unkeyed, table.Activated = current.Surface, current.Unkeyed, current.Activated
 		classes[name] = table
 	}
+	for name, table := range classes {
+		table.sessionTuplesBefore = true
+		classes[name] = table
+	}
 	return cloneRowSecurityClasses(classes)
 }
 
@@ -179,6 +183,9 @@ func RowSecurityLiveMigrations() ([]RowSecurityMigration, error) {
 		if evidence, found := goingEvidenceReadPolicy(name); found {
 			fmt.Fprintf(&sql, "drop policy if exists %s on %s;\n", evidence.Name, relation)
 			fmt.Fprintf(&sql, "drop policy if exists %s on %s;\n", goingEvidenceReaderPolicy(name).Name, relation)
+		}
+		if marks, found := ownAgentMarkReadPolicy(name); found {
+			fmt.Fprintf(&sql, "drop policy if exists %s on %s;\n", marks.Name, relation)
 		}
 		sql.WriteString(policy)
 		statements.Policies[name] = sql.String()

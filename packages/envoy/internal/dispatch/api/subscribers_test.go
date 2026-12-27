@@ -80,6 +80,8 @@ type fakeListener struct {
 	filterInterests bool
 	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
 	refuseList func(w http.ResponseWriter, path string) bool
+	// refuseInterest, when set, answers every read of one session's topics.
+	refuseInterest func(w http.ResponseWriter)
 }
 
 type unsubscribeCall struct {
@@ -157,6 +159,10 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 				rows = append(rows, row)
 			}
 			WriteJSON(w, http.StatusOK, rows)
+			return
+		}
+		if state.refuseInterest != nil {
+			state.refuseInterest(w)
 			return
 		}
 		topics, ok := state.interests[sessionID]
@@ -375,7 +381,9 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	s := &server{deps: Deps{Envoy: envoy.New(envoyURL)}}
 
 	response := httptest.NewRecorder()
-	s.writeSubscribers(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil)
+	request = request.WithContext(withHeldViewer(request.Context(), model.Viewer{Person: "alice", Open: true}))
+	s.writeSubscribers(response, request, issueSubscriberBase("TEST-1"))
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -1031,9 +1039,10 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 		event *model.Event
 		err   error
 	}
+	remover := served.requestContext(withRequestViewer(ctx, model.BrowserActor("alice")))
 	completed := make(chan completion, 1)
 	go func() {
-		event, err := served.completeSubscriptionRemoval(ctx, own, session, request.ID, actor)
+		event, err := served.completeSubscriptionRemoval(remover, own, session, request.ID, actor)
 		completed <- completion{event: event, err: err}
 	}()
 	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the removal's completion", completed); answered {

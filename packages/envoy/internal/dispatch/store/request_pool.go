@@ -16,8 +16,9 @@ import (
 )
 
 type requestPart struct {
-	system *Pool
-	form   settingsForm
+	system  *Pool
+	form    settingsForm
+	observe func(ctx context.Context, sql string, args []any)
 }
 
 // OpenRequestPool opens a pool whose connections run as RequestRole and whose SQL requires a viewer.
@@ -78,7 +79,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 			return nil, err
 		}
 	}
-	request := &Pool{pool: opened, sizes: system.sizes, request: &requestPart{system: system, form: form}}
+	request := &Pool{pool: opened, sizes: system.sizes, request: &requestPart{system: system, form: form, observe: observeRequestStatement}}
 	if err := system.adopt(request); err != nil {
 		opened.Close()
 		return nil, err
@@ -186,6 +187,11 @@ func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued 
 	if observe != nil {
 		added = append(added, &pgx.QueuedQuery{SQL: requestViewerStateSQL})
 	}
+	if p.request.observe != nil && settings.form == asRequestRole {
+		for _, query := range queued {
+			p.request.observe(ctx, query.SQL, query.Arguments)
+		}
+	}
 	batch := &pgx.Batch{QueuedQueries: append(added, queued...)}
 	results := p.pool.SendBatch(ctx, batch)
 	if _, err := results.Exec(); err != nil {
@@ -208,9 +214,9 @@ type viewedStatement interface {
 	Exec() (pgconn.CommandTag, error)
 }
 
-type statementEnd func(error) error
+type viewedStatementEnd func(error) error
 
-func (p *Pool) startViewed(ctx context.Context, settings *viewerSettings, sql string, args []any) (viewedStatement, statementEnd, error) {
+func (p *Pool) startViewed(ctx context.Context, settings *viewerSettings, sql string, args []any) (viewedStatement, viewedStatementEnd, error) {
 	if queues(args) {
 		results, err := p.sendViewed(ctx, settings, []*pgx.QueuedQuery{{SQL: sql, Arguments: args}})
 		if err != nil {
@@ -218,21 +224,24 @@ func (p *Pool) startViewed(ctx context.Context, settings *viewerSettings, sql st
 		}
 		return results, func(error) error { return results.Close() }, nil
 	}
-	tx, err := beginStatement(ctx, p.pool, pgx.TxOptions{}, settings, sql)
+	tx, err := p.beginStatement(ctx, pgx.TxOptions{}, settings, sql)
 	if err != nil {
 		return nil, nil, err
 	}
 	return txStatement{ctx: ctx, tx: tx, sql: sql, args: args}, func(failed error) error { return endStatement(ctx, tx, failed) }, nil
 }
 
-func beginStatement(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptions, settings *viewerSettings, sql string) (pgx.Tx, error) {
-	tx, err := beginOn(ctx, pool, options, settings)
+func (p *Pool) beginStatement(ctx context.Context, options pgx.TxOptions, settings *viewerSettings, sql string) (pgx.Tx, error) {
+	tx, err := beginOn(ctx, p.pool, options, settings)
 	if err != nil || settings == nil {
 		return tx, err
 	}
 	if err := observeRequestViewer(ctx, tx, sql); err != nil {
 		rollbackBounded(ctx, tx)
 		return nil, err
+	}
+	if settings.form == asRequestRole {
+		return p.request.observed(tx, nil), nil
 	}
 	return tx, nil
 }
@@ -287,7 +296,7 @@ func (p *Pool) queryViewed(ctx context.Context, settings *viewerSettings, sql st
 
 type viewedRows struct {
 	pgx.Rows
-	end     statementEnd
+	end     viewedStatementEnd
 	release func()
 	ended   bool
 	err     error

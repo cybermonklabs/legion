@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While a project is private, a message to a session that Dispatch has never seen waits for that session again, and the session gets it when it registers, unless a limited member wrote it. A message to a session that its writer may not see reads the same to the writer: it is `queued`, and a second try in the same mode answers `duplicate`. That session gets nothing, is not woken, and does not find the message in its list. A mention of either session fails in the same way for both. An answer to a question keeps each session that its text names in `named_targets`, and its copy waits while the listener cannot read a registration. A session gets no copy when the answer's writer may not see it, unless it asked or follows the question; the log says why. An answer that names a session whose credential may not read the question is refused with `403 SESSION_OUTSIDE_PROJECT`. A follower that the write does not name refuses nothing, so a reply is taken while a follower's registration cannot be read. A post to a role of a private project that its writer may not see fails as a post to a role of a project that does not exist. A hidden session that follows an item gets a comment once when the comment names a role that it holds.
+time: 2026-12-27T15:45:00Z
+custom:
+  Issue: INFRA-10021

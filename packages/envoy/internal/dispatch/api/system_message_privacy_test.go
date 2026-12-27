@@ -292,6 +292,8 @@ func seedSystemMessageConsumerControl(t *testing.T, database *store.Store, issue
 
 func seedSystemMessageConsumerRows(t *testing.T, database *store.Store, message model.SystemMessage) {
 	t.Helper()
+	seedExec(t, database, "the session that the message was delivered to", `insert into agent_sessions (id)
+		values ('summary-reader-session') on conflict do nothing`)
 	seedExec(t, database, "the message's recorded delivery", `insert into message_deliveries
 		(message_id, attempt, delivery, session_id, state)
 		values ($1, 1, 'btw', 'summary-reader-session', 'sent')`, message.ID)

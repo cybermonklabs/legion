@@ -55,6 +55,20 @@ body: |-
   Background rewrites and recovered definitions omit comments, messages and vocabulary that
   another reader of their subject may not see, while first-attempt definitions retain the caller's
   access and all-public model input stays unchanged.
+  Public route-index, schema and lens-catalogue endpoints skip eager caller resolution while
+  retaining system-scoped display-tree reads. Outbox controller-feed delivery distinguishes an
+  ineligible live holder (`ineligible-controller`) from a vacant controller role
+  (`unclaimed-controller`). Dispatch reaches the stored privacy answer and listener session-access
+  service through public `envoybus` wrappers rather than importing Envoy's internal bus package.
+  Deferred summary repairs warn with the message ID and an unverifiable-source reason while
+  retaining their owed rows; held locks and unfinished keys remain quiet. Restricted privacy
+  answers filter unknown references even when the private-project list is empty.
+  Request-pool test runs compare index searches with the owner's plans, detect direct reads of
+  closed server tables, and fail when a search cannot be proved. Optional per-process evidence
+  retains SQL, plans and captured function arguments in private files.
+  Shared event-log relay and replay reads evaluate privacy requirements in the same snapshot,
+  retire open socket viewers on the first transition to restricted before publishing, and resolve
+  each socket's viewer per page while any restriction stands.
 time: 2026-12-25T19:00:00Z
 custom:
   Issue: INFRA-10021

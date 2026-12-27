@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,18 +42,23 @@ type legionHandoffTarget struct {
 	optedOut    bool
 	confirmMiss func() bool
 	read        *legionEntryRead
+	refused     *bool
 	hold        *privateHold
 }
 
 var errLegionEntryUnread = errors.New("the listener could not read the target's Legion agent registry entry, which says whose agent it is")
 
+var errHandoffUnjudged = errors.New("the listener could not learn from Dispatch who may have the message")
+
 type legionHandoff struct {
-	client   *bus.Client
-	registry *store.Registry
-	sessions *session.SessionRegistry
-	agents   *legionAgentRegistry
-	logger   *logging.Logger
-	clock    clock.Clock
+	client        *bus.Client
+	registry      *store.Registry
+	sessions      *session.SessionRegistry
+	agents        *legionAgentRegistry
+	sessionAccess *bus.DispatchSessionAccess
+	privacy       *privacyAnswer
+	logger        *logging.Logger
+	clock         clock.Clock
 }
 
 func (h *legionHandoff) clk() clock.Clock {
@@ -114,6 +120,18 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	default:
 		return nil, nil
 	}
+	verdict, err := h.judgeAgent(ctx, *agent, target.envelope)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errHandoffUnjudged, err)
+	}
+	if verdict.outcome == recipientRefused {
+		h.logger.Info("listener legion hand-off refused by Dispatch for the stopped agent; answering as without one",
+			slog.String("session_id", agent.SessionID), slog.String("topic", target.envelope.Topic), slog.String("event_id", target.envelope.EventID))
+		if target.refused != nil {
+			*target.refused = true
+		}
+		return nil, nil
+	}
 	handoff := legionHandedOff{LegionHandoff: listenerwire.LegionHandoff{
 		OriginalTopic: target.envelope.Topic,
 		TargetSession: agent.SessionID,
@@ -121,6 +139,11 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		Project:       agent.LegionProject,
 		Envelope:      target.envelope,
 	}}
+	handoff.Envelope.Payload = cmp.Or(verdict.payload, handoff.Envelope.Payload)
+	handoff.Envelope.PayloadSummary = cmp.Or(verdict.payloadSummary, handoff.Envelope.PayloadSummary)
+	if verdict.omitInReplyTo {
+		handoff.Envelope.InReplyTo = ""
+	}
 	if target.stampSender {
 		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession)
 	}
@@ -141,6 +164,36 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		slog.String("session_id", agent.SessionID), slog.String("topic", handoff.OriginalTopic), slog.String("event_id", handoff.Envelope.EventID), slog.String("subject", subject),
 		slog.Bool("duplicate", handoff.ack.Duplicate))
 	return &handoff, nil
+}
+
+// judgeAgent asks for an agent that holds no registration, so it states the credential of a broker token of the one
+// project of the agent's registry entry. An entry that places no project lists none, so nothing private is allowed.
+func (h *legionHandoff) judgeAgent(ctx context.Context, agent legionagents.Entry, item contracts.Envelope) (recipientVerdict, error) {
+	if h.sessionAccess == nil || item.Source != "dispatch" {
+		return recipientVerdict{outcome: recipientAllowed}, nil
+	}
+	switch h.privacy.current() {
+	case bus.PrivacyAnswerOpen:
+		return recipientVerdict{outcome: recipientAllowed}, nil
+	case bus.PrivacyAnswerRestricted:
+	default:
+		return recipientVerdict{}, errPrivacyAnswerUnknown
+	}
+	credential := listenerwire.SessionCredential{Broker: true}
+	if project := agentProject(agent); project != "" {
+		credential.Projects, credential.HeldTo = []string{project}, project
+	}
+	answer, err := h.sessionAccess.Request(ctx, bus.DispatchSessionAccessRequest{Session: agent.SessionID, Credential: &credential, Item: &item})
+	if err != nil {
+		return recipientVerdict{}, err
+	}
+	switch current := h.privacy.current(); {
+	case answer.Allowed && current != "":
+		return recipientVerdict{outcome: recipientAllowed, payload: answer.Payload, payloadSummary: answer.PayloadSummary, omitInReplyTo: answer.OmitInReplyTo}, nil
+	case !answer.Allowed && current == bus.PrivacyAnswerRestricted:
+		return recipientVerdict{outcome: recipientRefused}, nil
+	}
+	return recipientVerdict{}, errPrivacyAnswerUnknown
 }
 
 func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
@@ -326,6 +379,11 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 			},
 			clearAttempt: true,
 		})
+		// A failed publish may have stored the hand-off, and a wake beside it would have the message answered twice.
+		// An unjudged hand-off published nothing.
+		if metadata := message.metadata; errors.Is(err, errHandoffUnjudged) && (metadata == nil || metadata.NumDelivered >= consumerMaxDeliver) {
+			return false, read
+		}
 		cfg.messagesNAKed.Inc()
 		message.finalize(true)
 	case handed != nil:

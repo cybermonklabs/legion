@@ -112,11 +112,12 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	rig.sessions = peoplestore.NewPgSessionStore(rig.database.Pool)
 	person := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions}
 	rig.logins = &countedLogins{Identity: person}
+	requests := storetest.Request(t, rig.database)
 	broker := events.NewBroker()
 	rig.documents = docs.New(docs.Deps{Store: rig.database, Events: broker, Identity: person, Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), rig.documents) })
 	deps, err := NewDeps(DepsInput{
-		Store: rig.database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: requests, System: rig.database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: testServerURL, Docs: rig.documents, Events: broker, OIDC: serviceVerifier,
 		BrokerTokens: rig.verifier, CredentialCheck: check, Clock: beats, IdentityCache: identityCache,
 	})
@@ -482,16 +483,6 @@ func TestADocumentSocketHeartbeatRefusesABrokerTokenNoAdmissionRecorded(t *testi
 	}
 }
 
-// A document socket's heartbeat starts only once its admission has recorded what admitted it
-// (whileCallerResolves), so an admission that takes longer than a heartbeat is decided, not cut
-// short. Here a broker token's upgrade waits in its read of the document's project
-// (roomReadBy) behind a lock the row holds on the projects table, while the server's clock
-// moves one heartbeat past the upgrade: no heartbeat is armed while it waits. Let go, the
-// admission admits the socket, which syncs its document and arms its first heartbeat as the
-// admission records itself, and the socket stays open through two heartbeats after that and
-// still serves. Control: start the heartbeat with the request, as before; a heartbeat then comes
-// mid-admission, finds no admission recorded for the broker token (errSocketNotAdmitted) and ends
-// the request, so the upgrade is refused.
 func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T) {
 	t.Parallel()
 	const heartbeat = time.Second
@@ -504,6 +495,12 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
 	rig.broker.Says(token, answer)
 	rig.createSpec(t)
+	settled := httptest.NewRecorder()
+	rig.api.ServeHTTP(settled, caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	if settled.Code != http.StatusOK {
+		t.Fatalf("whoami under the token before its upgrade answered %d %s, want 200", settled.Code, settled.Body.String())
+	}
+	wantSessionUse(t, rig.database, answer.Session, "", "", answer.Person)
 
 	lock, err := rig.database.Pool.Begin(t.Context())
 	if err != nil {

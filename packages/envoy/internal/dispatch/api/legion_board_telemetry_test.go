@@ -245,7 +245,7 @@ func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAc
 	}
 
 	held := newFakeLiveConn()
-	rig.hub.Subscribe(held, subscribeFrame("a", legionView("VAULT")))
+	rig.hub.Subscribe(held, subscribeFrame(t, rig.hub, "a", legionView("VAULT")))
 	held.snapshot(t, "a")
 	rig.waitFor(t, 0, "the listener's first connection", noteIs("connected"))
 	rig.settlePastQuiet(t)

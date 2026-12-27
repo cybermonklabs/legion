@@ -14,9 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type agentResponse struct {
@@ -31,8 +33,7 @@ func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (m
 		from asks a
 		left join issues i on i.key = a.issue_key
 		where a.state = 'open'
-			and a.author->>'kind' = 'session'
-			and a.author->>'id' = any($1::text[])
+			and a.id = any(array(select found.id from public.dispatch_session_ask_keys($1::text[]) found))
 			and (i.key is null or i.closed_at is null)
 		group by a.author->>'id'
 	`, sessionIDs)
@@ -57,15 +58,9 @@ func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (m
 }
 
 const agentLastActivityQuery = `
-		select s.id, e.created_at
-		from unnest($1::text[]) s(id)
-		cross join lateral (
-			select created_at
-			from events
-			where actor->>'kind' = 'session' and actor->>'id' = s.id
-			order by created_at desc
-			limit 1
-		) e
+		select e.actor->>'id', e.created_at
+		from events e
+		where e.id = any(array(select found.id from public.dispatch_session_last_event_keys($1::text[]) found))
 	`
 
 func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (map[string]time.Time, error) {
@@ -142,9 +137,17 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
+	titles, err := s.visibleSessionTitles(r.Context(), s.deps.Store.Pool, sessionIDs)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
 
 	rows := make([]agentResponse, 0, len(sessions))
 	for _, session := range sessions {
+		if title, held := titles[session.SessionID]; held {
+			session.Title = title
+		}
 		var lastActivity *string
 		if createdAt, ok := activity[session.SessionID]; ok {
 			lastActivity = timestampPtr(&createdAt)
@@ -165,7 +168,7 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 		return nil, false
 	}
 
-	roster, err := s.readRouteRoster(r.Context())
+	roster, err := s.readListenerRoster(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
@@ -184,10 +187,9 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 	return roster.sessions, true
 }
 
-const agentRosterScope = "Project-based visibility fails closed while private projects exist and the session-project " +
-	"backfill is unfinished. A signed-in person can still see their own session when a fresh, trusted pod binding " +
-	"matches it and there is no project evidence for the session. A stored session owner takes precedence over " +
-	"the owner attested by the pod."
+const agentRosterScope = "A session's directory identity belongs to its first held project. " +
+	"Later credential use does not move that identity. An unplaced session is visible to full members " +
+	"and its sole person."
 
 type rosterVisibility struct {
 	seen       map[string]bool
@@ -205,26 +207,25 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 		return rosterVisibility{}, err
 	}
 	result := rosterVisibility{seen: seen}
-	canOwn := viewer.Person != "" && viewer.Session == "" && !viewerSeesEveryRow(viewer) && len(seen) < len(ids)
-	if s.deps.PodView == nil || !canOwn && (!withPods || len(seen) == 0) {
+	if s.deps.PodView == nil || !withPods || len(seen) == 0 {
 		return result, nil
 	}
 	result.bindings, result.bindingErr = s.deps.PodView.Bindings(ctx)
-	if result.bindingErr != nil {
-		if !errors.Is(result.bindingErr, podview.ErrNoLocations) {
-			s.log().WarnContext(ctx, "dispatch: cannot read the recorded pod bindings", "error", result.bindingErr)
-		}
-		return result, nil
-	}
-	if canOwn {
-		if err := s.addOwnedPodSessions(ctx, viewer, ids, result); err != nil {
-			return rosterVisibility{}, err
-		}
+	if result.bindingErr != nil && !errors.Is(result.bindingErr, podview.ErrNoLocations) {
+		s.log().WarnContext(ctx, "dispatch: cannot read the recorded pod bindings", "error", result.bindingErr)
 	}
 	return result, nil
 }
 
 func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil, err
+	}
+	return visibleSessions(ctx, pool, ids, viewer)
+}
+
+func visibleSessions(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
 	seen := make(map[string]bool, len(ids))
 	if viewerSeesEveryRow(viewer) || len(ids) == 0 {
 		for _, id := range ids {
@@ -232,7 +233,7 @@ func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewe
 		}
 		return seen, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
+	rows, err := q.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)
 	}
@@ -250,37 +251,83 @@ func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewe
 	return seen, nil
 }
 
-const ownedPodSessionsStatement = `select listed.id
-	from unnest($1::text[], $2::text[]) as listed (id, pod_owner)
-	where not exists (select from session_projects where session_id = listed.id)
-		and not exists (select from session_reached_projects where session_id = listed.id)
-		and coalesce((select projects->listed.id from route_roster_session_projects where id = true), '[]'::jsonb) = '[]'::jsonb
-		and coalesce((select bool_and(login = $3) from session_owners where session_id = listed.id), listed.pod_owner = $3)`
-
-func (s *server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, ids []string, visibility rosterVisibility) error {
-	var candidates, owners []string
-	for _, id := range ids {
-		if binding, ok := visibility.bindings[id]; ok && !visibility.seen[id] {
-			candidates = append(candidates, id)
-			owners = append(owners, binding.Owner)
-		}
-	}
-	if len(candidates) == 0 {
-		return nil
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, ownedPodSessionsStatement, candidates, owners, viewer.Person)
+func (s *server) visibleSessionTitles(ctx context.Context, q store.Queryer, ids []string) (map[string]string, error) {
+	viewer, err := s.requestViewer(ctx)
 	if err != nil {
-		return fmt.Errorf("query the caller's unprojected pod sessions: %w", err)
+		return nil, err
+	}
+	_, copying := ctx.Value(contentProtectionKey{}).(*contentProtection)
+	if viewerSeesEveryRow(viewer) && !copying {
+		return nil, nil
+	}
+	statement := `
+		select listed.id, stored.present, stored.title, ` + access.SessionContentClause("listed.id", "$2")
+	if copying {
+		statement += `, title_source.project_key, title_source.owner, title_source.parties,
+			held.project_key, held.owner, held.parties, held.target_project_keys,
+			(select entry->>'title' from public.route_roster roster,
+				jsonb_array_elements(roster.sessions) entry where entry->>'session_id' = listed.id limit 1)`
+	}
+	statement += `
+		from unnest($1::text[]) listed(id)
+		left join lateral public.session_title_readable(listed.id, $2::jsonb) stored on true`
+	if copying {
+		statement += `
+			left join public.session_titles title_source on title_source.session_id = listed.id
+				and title_source.title = stored.title
+			left join public.agent_sessions held on held.id = listed.id`
+	}
+	rows, err := q.Query(ctx, statement, ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
+	titles := make(map[string]string, len(ids))
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
-			return fmt.Errorf("scan a caller's unprojected pod session: %w", err)
+		var present *bool
+		var title *string
+		var content bool
+		var rosterTitle *string
+		var titleSource, transcriptSource displaymodel.SearchProtection
+		destinations := []any{&id, &present, &title, &content}
+		if copying {
+			destinations = append(destinations, &titleSource.Project, &titleSource.Owner, &titleSource.Parties,
+				&transcriptSource.Project, &transcriptSource.Owner, &transcriptSource.Parties, &transcriptSource.TargetProjectKeys, &rosterTitle)
 		}
-		visibility.seen[id] = true
+		if err := rows.Scan(destinations...); err != nil {
+			return nil, err
+		}
+		if viewerSeesEveryRow(viewer) {
+			if rosterTitle != nil {
+				titles[id] = *rosterTitle
+			} else {
+				titles[id] = ""
+			}
+			collectContentProtection(ctx, transcriptSource)
+			continue
+		}
+		if present != nil && *present {
+			if title == nil {
+				titles[id] = ""
+			} else {
+				titles[id] = *title
+				if copying {
+					collectContentProtection(ctx, titleSource)
+				}
+			}
+		} else if !content {
+			titles[id] = ""
+		} else if copying {
+			if rosterTitle != nil {
+				titles[id] = *rosterTitle
+			} else {
+				titles[id] = ""
+			}
+			collectContentProtection(ctx, transcriptSource)
+		}
 	}
-	return rows.Err()
+	return titles, rows.Err()
 }
 
 type agentStateRow struct {
@@ -344,9 +391,17 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	titles, err := s.visibleSessionTitles(r.Context(), s.deps.Store.Pool, matchedIDs)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	for _, session := range matched {
 		if !visibility.seen[session.SessionID] {
 			continue
+		}
+		if title, held := titles[session.SessionID]; held {
+			session.Title = title
 		}
 		row := agentStateRow{
 			SessionID: session.SessionID, Title: session.Title, Dir: session.Dir, MachineID: session.MachineID,

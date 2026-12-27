@@ -24,24 +24,25 @@ func performTargets(query func(string, ...any)) {
 }
 
 func unreadPerform(query func(string, ...any)) {
-	query(`perform 1 from events for key share; select from artifacts for share;`)                                                        // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
-	query(`select from artifacts for share; perform 1 from events for key share;`)                                                        // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
-	query(`perform 1 from events for key share; execute format_lock('artifacts');`)                                                       // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
-	query(`perform send_sql('select from artifacts for share');`)                                                                         // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
-	query(`perform send_sql($q$select from artifacts for share$q$);`)                                                                     // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
-	query(`perform 1 from events for key share; -- artifacts`)                                                                            // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
-	query(`perform 1 from events for key share; if found then null; else delete from artifacts; end if;`)                                 // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
-	query(`perform 1 from events for key share; begin perform 1 from artifacts; end;`)                                                    // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
-	query(`perform 1 from events for key share; exception when others then perform 1 from artifacts for share;`)                          // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
-	query(`perform 1 from events for key share; end; begin perform 1 from artifacts for share;`)                                          // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
-	query(`perform 1 from events for key share; end $ownerlocks_fragment$; select from artifacts for share;`)                             // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
-	query(`perform 1 from events where exists (select from artifacts) for key share`)                                                     // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
-	query(`perform 1 from public.%s where exists (select from artifacts) for key share;`)                                                 // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
-	query(`create function f() returns void language plpgsql as $$ begin perform 1 from events, artifacts for share of events; end $$`)   // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
-	query(`do $$ begin perform 1 from events where exists (select from artifacts) for key share; end $$`)                                 // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
-	query(`perform 1 from events where exists (with held as (select from artifacts for share) select from held) for key share;`)          // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
-	query(`perform 1 from events for key share; if exists (select from artifacts) then return new; end if;`)                              // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
-	query(`perform 1 from events for key share; if exists (select from artifacts) then raise exception 'missing'; end if; ` + pickTail()) // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
+	query(`perform 1 from events for key share; select from artifacts for share;`)  // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
+	query(`select from artifacts for share; perform 1 from events for key share;`)  // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
+	query(`perform 1 from events for key share; execute format_lock('artifacts');`) // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
+	query(`perform send_sql('select from artifacts for share');`)                   // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
+	query(`perform send_sql($q$select from artifacts for share$q$);`)               // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
+	query(`perform 1 from events for key share; -- artifacts`)
+	query(`perform 1 from events for key share; update asks set artifact_id = null;`)
+	query(`perform 1 from events for key share; if found then null; else delete from artifacts; end if;`) // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
+	query(`perform 1 from events for key share; begin perform 1 from artifacts; end;`)
+	query(`perform 1 from events for key share; exception when others then perform 1 from artifacts for share;`) // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
+	query(`perform 1 from events for key share; end; begin perform 1 from artifacts for share;`)                 // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
+	query(`perform 1 from events for key share; end $ownerlocks_fragment$; select from artifacts for share;`)    // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
+	query(`perform 1 from events where exists (select from artifacts) for key share`)
+	query(`perform 1 from public.%s where exists (select from artifacts) for key share;`)                                               // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
+	query(`create function f() returns void language plpgsql as $$ begin perform 1 from events, artifacts for share of events; end $$`) // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
+	query(`do $$ begin perform 1 from events where exists (select from artifacts) for key share; end $$`)                               // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
+	query(`perform 1 from events where exists (with held as (select from artifacts for share) select from held) for key share;`)        // want `^ownerlocks: the statement in unreadPerform takes a row lock on`
+	query(`perform 1 from events for key share; if exists (select from artifacts) then return new; end if;`)
+	query(`perform 1 from events for key share; if exists (select from artifacts) then raise exception 'missing'; end if; ` + pickTail())
 }
 
 func pickTail() string { return opaqueText() }

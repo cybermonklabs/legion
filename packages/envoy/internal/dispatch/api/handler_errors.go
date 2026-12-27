@@ -92,7 +92,12 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	ctx := r.Context()
 	viewer, limited := restrictedPersonViewer(ctx)
 	if !limited {
-		return original
+		named := *original
+		named.Participants = slices.Clone(original.Participants)
+		for i, participant := range named.Participants {
+			named.Participants[i] = namedActor(ctx, participant)
+		}
+		return &named
 	}
 	filtered := *original
 	filtered.Participants = nil
@@ -126,7 +131,7 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	for _, participant := range original.Participants {
 		if login, ok := actorPerson(participant); ok {
 			if _, visible := slices.BinarySearch(names, login); visible {
-				filtered.Participants = append(filtered.Participants, participant)
+				filtered.Participants = append(filtered.Participants, namedActor(ctx, participant))
 			}
 		}
 	}
@@ -138,6 +143,10 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 }
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	ctx := context.Background()
+	if r != nil {
+		ctx = r.Context()
+	}
 	err = s.uploadRefusal(err)
 	closed := accesslog.ClosedByClient(w, err)
 	var formRefusal *specFormRefusal
@@ -174,7 +183,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &deleted) {
 		code, status := refusalPair(r, apicode.ArtifactDeleted)
 		w.Header().Set("Cache-Control", "no-store")
-		WriteJSON(w, status, deleted.body(code))
+		WriteJSON(w, status, deleted.body(ctx, code))
 		return
 	}
 	// (refuseOpenForeignChildren in issue_parent.go).
@@ -389,7 +398,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	refused, policy := privilegeRefusal(err)
 	if policy {
 		code, noun := apicode.NotFound, "row"
-		if route, mounted := mountedRoute(r.Context()); mounted {
+		if route, mounted := mountedRoute(ctx); mounted {
 			code, noun = sightNotFound(*route)
 		}
 		writeError(w, r, code, noun+" not found")
@@ -415,6 +424,11 @@ func privilegeRefusal(err error) (refused *pgconn.PgError, policy bool) {
 func refusedTable(refused *pgconn.PgError) string {
 	if refused.TableName != "" {
 		return refused.TableName
+	}
+	if rest, ok := strings.CutPrefix(refused.Message, "permission denied for column "); ok {
+		if _, table, found := strings.Cut(rest, " of relation "); found {
+			return strings.Trim(table, `"`)
+		}
 	}
 	for _, prefix := range []string{
 		"permission denied for table ",

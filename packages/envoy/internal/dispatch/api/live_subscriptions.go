@@ -137,9 +137,6 @@ func (stream *liveSubscriptionStream) SendWait(ctx context.Context, frame any) e
 }
 
 func (stream *liveSubscriptionStream) ended(ctx context.Context) error {
-	if stream.stopped.Load() {
-		return errLiveSocketClosed
-	}
 	select {
 	case <-stream.socket.closed:
 		return errLiveSocketClosed

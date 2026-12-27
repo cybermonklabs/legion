@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -135,6 +136,7 @@ type AppContextOptions struct {
 	TestModels                   map[string]reviewer.Model
 	Events                       *events.Broker
 	Notices                      *pglisten.Hub
+	PrivacyAnswer                *privacyanswer.Guard
 	ResolveWriteDestinations     api.WriteDestinationResolver
 	App                          *auth.AppConfig
 	GitHubAPIBase                string
@@ -270,6 +272,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		TestModels:                   opts.TestModels,
 		Events:                       opts.Events,
 		Notices:                      opts.Notices,
+		PrivacyAnswer:                opts.PrivacyAnswer,
 		ResolveWriteDestinations:     opts.ResolveWriteDestinations,
 		MergeWindowRepos:             opts.MergeWindowRepos,
 		MergeWindowQueueCaps:         opts.MergeWindowQueueCaps,

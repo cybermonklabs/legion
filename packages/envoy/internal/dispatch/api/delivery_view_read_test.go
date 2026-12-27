@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/url"
 	"testing"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -32,9 +34,13 @@ func readDeliveryBody(t *testing.T, database *store.Store, kind, query string) j
 		values.Del("from")
 		values.Del("to")
 	}
-	hub := newDeliveryHub(directServer(Deps{Store: database}), t.Context(), now)
+	requests := database
+	if !database.Pool.IsRequest() {
+		requests = storetest.Request(t, database)
+	}
+	hub := newDeliveryHub(directServer(Deps{Store: requests, System: database}), t.Context(), now)
 	var read deliveryViewRead
-	body, err := spec.classes().read(hub, poolguard.WithTransactionTracking(t.Context()), spec, now.Now(), &read)
+	body, err := spec.classes().read(hub, asDeliveryReader(t, database), spec, now.Now(), &read)
 	if err != nil {
 		t.Fatalf("read the %s view of %q: %v", kind, query, err)
 	}
@@ -43,6 +49,12 @@ func readDeliveryBody(t *testing.T, database *store.Store, kind, query string) j
 		t.Fatalf("encode the %s view of %q: %v", kind, query, err)
 	}
 	return encoded
+}
+
+// asDeliveryReader is the context a live view reads in for a full member.
+func asDeliveryReader(t *testing.T, database *store.Store) context.Context {
+	t.Helper()
+	return poolguard.WithTransactionTracking(socketReaderContext(t.Context(), deliveryReader(t, database)))
 }
 
 func decodeDeliveryBody[T any](t *testing.T, database *store.Store, kind, query string) T {

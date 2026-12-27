@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -590,7 +591,8 @@ func TestARouteStatusFilterAnswersAFailedRosterReadAsTheDatabases(t *testing.T) 
 func secondRouteStatusServer(t *testing.T, served *server) (http.Handler, *server) {
 	t.Helper()
 	deps := served.deps
-	deps.Store = storetest.SecondProcess(t, served.deps.Store)
+	deps.System = storetest.SecondProcess(t, served.deps.System)
+	deps.Store = storetest.Request(t, deps.System)
 	deps.Notices = nil
 	mux := http.NewServeMux()
 	other := register(mux, served.lifetime, deps)
@@ -727,5 +729,301 @@ func TestAnOlderListenerAnswerNeverReplacesANewerOne(t *testing.T) {
 	}
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("the listener saw %d calls, want 2: one fetch per server", got)
+	}
+}
+
+const (
+	hiddenHolderLiveRole       = "role:alpha"
+	hiddenHolderStalledRole    = "role:gamma"
+	hiddenHolderSeenRole       = "role:beta"
+	hiddenHolderVacantRole     = "role:nobody"
+	hiddenHolderLiveSession    = "session:" + plannerSessionID
+	hiddenHolderStalledSession = "session:" + interruptTestSession
+)
+
+type hiddenHolderRig struct {
+	handler    http.Handler
+	database   *store.Store
+	served     *server
+	statements *statementCounter
+	issues     map[string]string
+	asks       map[string]string
+	restrict   func()
+}
+
+func newHiddenHolderRig(t *testing.T) *hiddenHolderRig {
+	t.Helper()
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/sessions" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"session_id": plannerSessionID, "state": "live", "last_seen": 1700000000000, "roles": []string{"alpha"}},
+			{"session_id": interruptTestSession, "state": "unresponsive", "last_seen": 1699999000000, "roles": []string{"gamma"}},
+			{"session_id": reviewerSessionID, "state": "live", "last_seen": 1700000000000, "roles": []string{"beta"}},
+		})
+	}))
+	testcleanup.Add(t, listener.Close)
+	rig := &hiddenHolderRig{statements: &statementCounter{}, issues: map[string]string{}, asks: map[string]string{}}
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.URL, clock: clocktest.Held(), tracer: rig.statements,
+	})
+	served.rosters.ttl = pastTheRun
+	rig.handler, rig.database, rig.served = handler, database, served
+	createPlainIssue(t, handler, "VAULT")
+	createPlainIssue(t, handler, "OPEN")
+	for _, route := range []string{hiddenHolderLiveRole, hiddenHolderStalledRole, hiddenHolderSeenRole, hiddenHolderVacantRole, hiddenHolderLiveSession, hiddenHolderStalledSession} {
+		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": "OPEN", "title": "Routed work", "force": true,
+		}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create the issue for %s: %d %s", route, created.Code, created.Body)
+		}
+		key := decodeBody[routedIssue](t, created).Key
+		rig.issues[route], rig.asks[route] = key, openAskAs(t, handler, key, "session-asker", "Which way?")
+		if routed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"route": route}, "alice"); routed.Code != http.StatusOK {
+			t.Fatalf("route %s to %s: %d %s", key, route, routed.Code, routed.Body)
+		}
+	}
+	for _, use := range []store.SessionUse{
+		{Session: plannerSessionID, Person: "alice", Project: "VAULT", Projects: []string{"VAULT"}, Broker: true},
+		{Session: interruptTestSession, Person: "alice", Project: "VAULT", Projects: []string{"VAULT"}, Broker: true},
+		{Session: reviewerSessionID, Person: "alice", Project: "OPEN", Projects: []string{"OPEN"}, Broker: true},
+	} {
+		if settled, err := store.RecordSessionUse(t.Context(), database.Pool, use); err != nil || !settled {
+			t.Fatalf("record the use of %s: settled=%t error=%v", use.Session, settled, err)
+		}
+	}
+	rig.restrict = func() {
+		t.Helper()
+		makeMessageProjectPrivate(t, deps)
+		seedMember(t, database, deps, "carol@example.com", "full", "")
+		seedMember(t, database, deps, "bob@example.com", "restricted", "OPEN")
+	}
+	return rig
+}
+
+func (rig *hiddenHolderRig) visibilityReads(since int) int {
+	rig.statements.mu.Lock()
+	defer rig.statements.mu.Unlock()
+	reads := 0
+	for _, statement := range rig.statements.sent[since:] {
+		if strings.Contains(statement.sql, access.RosterSessionsSQL) {
+			reads++
+		}
+	}
+	return reads
+}
+
+func routeReaches(t *testing.T, body []byte) map[string]string {
+	t.Helper()
+	var answer any
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	reaches := map[string]string{}
+	var visit func(any)
+	visit = func(value any) {
+		switch value := value.(type) {
+		case []any:
+			for _, item := range value {
+				visit(item)
+			}
+		case map[string]any:
+			reach := value
+			if nested, held := value["reach"].(map[string]any); held {
+				reach = nested
+			}
+			route, routed := value["route"].(string)
+			status, judged := reach["route_status"].(string)
+			if routed && judged {
+				var holder *string
+				if named, held := reach["route_holder"].(string); held {
+					holder = &named
+				}
+				reaches[route] = reachText(&status, holder)
+			}
+			for _, member := range value {
+				visit(member)
+			}
+		}
+	}
+	visit(answer)
+	return reaches
+}
+
+func TestARouteHeldByAHiddenSessionReachesNobody(t *testing.T) {
+	t.Parallel()
+	rig := newHiddenHolderRig(t)
+	const nobody = "no_holder null"
+	held := map[string]string{
+		hiddenHolderLiveRole:       "live " + plannerSessionID,
+		hiddenHolderLiveSession:    "live " + plannerSessionID,
+		hiddenHolderStalledRole:    "holder_unresponsive " + interruptTestSession,
+		hiddenHolderStalledSession: "holder_unresponsive " + interruptTestSession,
+		hiddenHolderSeenRole:       "live " + reviewerSessionID,
+		hiddenHolderVacantRole:     nobody,
+	}
+	hidden := map[string]string{
+		hiddenHolderLiveRole:       nobody,
+		hiddenHolderLiveSession:    nobody,
+		hiddenHolderStalledRole:    nobody,
+		hiddenHolderStalledSession: nobody,
+		hiddenHolderSeenRole:       "live " + reviewerSessionID,
+		hiddenHolderVacantRole:     nobody,
+	}
+	lists := []string{"/api/v1/issues?project=OPEN", "/api/v2/issues?project=OPEN"}
+	inboxes := []string{"/api/v1/inbox", "/api/v2/me/inbox?waiting_on=anyone", "/api/v2/asks?include=thread"}
+	check := func(t *testing.T, login string, want map[string]string, targets []string, statements int) {
+		t.Helper()
+		read := func(target string) *httptest.ResponseRecorder {
+			t.Helper()
+			since := rig.statements.mark()
+			response := dispatchRequest(t, rig.handler, http.MethodGet, target, nil, login)
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s reads %s: %d %s", login, target, response.Code, response.Body)
+			}
+			if got := rig.visibilityReads(since); got != statements {
+				t.Errorf("%s's read of %s sent %d statements for the sessions they see, want %d", login, target, got, statements)
+			}
+			return response
+		}
+		for route, reach := range want {
+			for _, target := range []string{
+				"/api/v1/issues/" + rig.issues[route], "/api/v2/issues/" + rig.issues[route] + "?include=reach", "/api/v1/asks/" + rig.asks[route],
+			} {
+				response := read(target)
+				if got := routeReaches(t, response.Body.Bytes())[route]; got != reach {
+					t.Errorf("%s reads %s reaching %q on %s, want %q", login, route, got, target, reach)
+				}
+				if reach == nobody && strings.HasPrefix(route, "role:") &&
+					(strings.Contains(response.Body.String(), plannerSessionID) || strings.Contains(response.Body.String(), interruptTestSession)) {
+					t.Errorf("%s's read of %s names the hidden holder: %s", login, target, response.Body)
+				}
+			}
+		}
+		for _, target := range targets {
+			got := routeReaches(t, read(target).Body.Bytes())
+			for route, reach := range want {
+				if got[route] != reach {
+					t.Errorf("%s reads %s reaching %q on %s, want %q", login, route, got[route], target, reach)
+				}
+			}
+		}
+	}
+	everyList := slices.Concat(lists, inboxes)
+	check(t, "alice", held, everyList, 0)
+	rig.restrict()
+	t.Run("a reader who sees the holders", func(t *testing.T) { check(t, "alice", held, everyList, 1) })
+	t.Run("a full member outside their project", func(t *testing.T) { check(t, "carol@example.com", hidden, everyList, 1) })
+	t.Run("a limited member", func(t *testing.T) { check(t, "bob@example.com", hidden, inboxes, 1) })
+
+	since := rig.statements.mark()
+	agents := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/agents", nil, "carol@example.com")
+	if agents.Code != http.StatusOK || !strings.Contains(agents.Body.String(), reviewerSessionID) {
+		t.Fatalf("the agent list for carol: %d %s, want the session of OPEN", agents.Code, agents.Body)
+	}
+	if got := rig.visibilityReads(since); got != 1 {
+		t.Errorf("the agent list sent %d statements for the sessions its reader sees, want its own one", got)
+	}
+}
+
+func TestARouteStatusFilterJudgesAHiddenHolderAsNobody(t *testing.T) {
+	t.Parallel()
+	rig := newHiddenHolderRig(t)
+	rig.restrict()
+	for login, want := range map[string]map[string][]string{
+		"alice": {
+			"live":                {hiddenHolderLiveRole, hiddenHolderLiveSession, hiddenHolderSeenRole},
+			"holder_unresponsive": {hiddenHolderStalledRole, hiddenHolderStalledSession},
+			"no_holder":           {hiddenHolderVacantRole},
+		},
+		"carol@example.com": {
+			"live":                {hiddenHolderSeenRole},
+			"holder_unresponsive": {},
+			"no_holder":           {hiddenHolderLiveRole, hiddenHolderLiveSession, hiddenHolderStalledRole, hiddenHolderStalledSession, hiddenHolderVacantRole},
+		},
+	} {
+		for status, routes := range want {
+			keys := make([]string, len(routes))
+			for index, route := range routes {
+				keys[index] = rig.issues[route]
+			}
+			slices.Sort(keys)
+			for _, target := range []string{
+				"/api/v1/issues?project=OPEN&route_status=" + status,
+				"/api/v1/issues?project=OPEN&order=rank&limit=20&route_status=" + status,
+				"/api/v2/issues?project=OPEN&sort=rank&limit=20&route_status=" + status,
+			} {
+				rows, total := crossRankListed(t, dispatchRequest(t, rig.handler, http.MethodGet, target, nil, login))
+				got := crossRankRowKeys(rows)
+				slices.Sort(got)
+				if !slices.Equal(got, keys) || total != len(keys) {
+					t.Errorf("%s reads %s as %v of %d, want %v", login, target, got, total, keys)
+				}
+			}
+		}
+	}
+
+	seedExec(t, rig.database, "make the sessions a reader sees unreadable",
+		`alter function public.session_clause_visible(text, jsonb, boolean) rename to session_clause_unreadable`)
+	for _, status := range []string{"live", "no_holder"} {
+		response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues?project=OPEN&route_status="+status, nil, "carol@example.com")
+		if code, _ := refusalOf(t, response); response.Code != http.StatusInternalServerError || code == "ENVOY_UNAVAILABLE" {
+			t.Errorf("route_status=%s with the sessions unreadable: %d %s, want 500 naming no listener failure", status, response.Code, response.Body)
+		}
+	}
+	for _, route := range []string{hiddenHolderLiveRole, hiddenHolderSeenRole, hiddenHolderVacantRole} {
+		response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+rig.issues[route], nil, "carol@example.com")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read the issue of %s with the sessions unreadable: %d %s", route, response.Code, response.Body)
+		}
+		if got := routeReaches(t, response.Body.Bytes())[route]; got != "unknown null" {
+			t.Errorf("%s reaches %q with the sessions unreadable, want unknown null", route, got)
+		}
+	}
+}
+
+func TestARouteRosterResolvesAnUnreadRequestViewer(t *testing.T) {
+	t.Parallel()
+	rig := newHiddenHolderRig(t)
+	rig.restrict()
+	rig.served.deps.ListenerRosterUncached = true
+	reach := func(ctx context.Context) string {
+		t.Helper()
+		roster, err := rig.served.readRouteRoster(ctx)
+		if err != nil {
+			t.Fatalf("read the route roster: %v", err)
+		}
+		route := hiddenHolderLiveSession
+		got := roster.reach(&route)
+		return reachText(got.RouteStatus, got.RouteHolder)
+	}
+	unread := func(login string) context.Context {
+		return rig.served.requestContext(withRequestViewer(t.Context(), model.BrowserActor(login)))
+	}
+
+	if got := reach(t.Context()); got != "live "+plannerSessionID {
+		t.Errorf("a read with no request viewer reaches %q, want the live holder", got)
+	}
+	if got := reach(unread("alice")); got != "live "+plannerSessionID {
+		t.Errorf("an unread viewer that sees the holder reaches %q, want the live holder", got)
+	}
+	outside := unread("carol@example.com")
+	if got := reach(outside); got != "no_holder null" {
+		t.Errorf("an unread viewer that does not see the holder reaches %q, want no_holder null", got)
+	}
+	viewer, err := rig.served.requestViewer(outside)
+	if err != nil {
+		t.Fatalf("read the outsider's viewer: %v", err)
+	}
+	holdListedProject(outside, viewer, "VAULT")
+	if got := reach(outside); got != "live "+plannerSessionID {
+		t.Errorf("a write held to the holder's project reaches %q, want the live holder", got)
+	}
+	unresolved := withRequestViewer(t.Context(), model.Actor{Kind: "user", ID: "carol@example.com"})
+	if roster, err := rig.served.readRouteRoster(unresolved); err == nil {
+		t.Errorf("a roster whose viewer cannot be resolved listed %d sessions, want an error", len(roster.sessions))
 	}
 }

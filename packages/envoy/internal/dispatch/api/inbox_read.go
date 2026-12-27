@@ -460,7 +460,7 @@ func (s *server) commitInboxMarks(
 	}
 	appended := make([]model.Event, 0, len(events))
 	for _, event := range events {
-		written, err := s.appendEvent(ctx, tx, event)
+		written, err := s.appendMarkEvent(ctx, tx, event)
 		if err != nil {
 			return 0, nil, err
 		}

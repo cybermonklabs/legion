@@ -41,6 +41,10 @@ func graphStageRegistry() (RowSecurityList, []string) {
 			tables = append(tables, name)
 		}
 	}
+	for name, table := range classes {
+		table.sessionTuplesBefore = true
+		classes[name] = table
+	}
 	return classes, tables
 }
 

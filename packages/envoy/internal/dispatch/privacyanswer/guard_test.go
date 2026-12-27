@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,7 +30,7 @@ func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
 type guardRig struct {
 	db     *store.Store
-	client *bus.Client
+	client *envoybus.PrivacyAnswer
 	url    string
 	server *testnats.Server
 	js     nats.JetStreamContext
@@ -48,13 +48,22 @@ func newGuardRig(t *testing.T) *guardRig {
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
 	require.NoError(t, err)
-	client := bustest.Client(t, uri, bus.WithEnvironment(testnats.SeedOnly("")))
+	client := connectPrivacyAnswer(t, uri, "")
 	kv := testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: bus.PrivacyAnswerBucket, Storage: nats.MemoryStorage})
 	fake := clocktest.New(time.Now())
 	db := storetest.Open(t)
 	_, err = db.Pool.Exec(t.Context(), `insert into projects(key, name, default_assignee) values ('FIRST', 'First', 'alice'), ('SECOND', 'Second', 'alice')`)
 	require.NoError(t, err)
 	return &guardRig{db: db, client: client, url: uri, server: server, js: js, kv: kv, fake: fake, guard: Guard{Client: client, Clock: clocktest.TimeoutsAtGiveUp(t, fake)}}
+}
+
+func connectPrivacyAnswer(t *testing.T, uri, seed string) *envoybus.PrivacyAnswer {
+	t.Helper()
+	client, err := envoybus.ConnectPrivacyAnswer(t.Name(), []string{uri}, testnats.SeedOnly(seed))
+	require.NoError(t, err)
+	t.Cleanup(func() { testwait.Returns(t, "the privacy-answer connection to close", client.Close) })
+	testwait.Eventually(t, "the privacy-answer connection to connect", client.Connected)
+	return client
 }
 
 func beginGuardTx(t *testing.T, db *store.Store) pgx.Tx {
@@ -65,11 +74,11 @@ func beginGuardTx(t *testing.T, db *store.Store) pgx.Tx {
 	return tx
 }
 
-func answerOf(t *testing.T, client *bus.Client, value string) uint64 {
+func answerOf(t *testing.T, client *envoybus.PrivacyAnswer, value string) uint64 {
 	t.Helper()
-	answer, err := bus.ReadPrivacyAnswer(testwait.Context(t), client)
+	answer, err := client.Read(testwait.Context(t))
 	require.NoError(t, err)
-	require.Equal(t, bus.LeaderPut, answer.Kind)
+	require.Equal(t, envoybus.PrivacyAnswerPut, answer.Kind)
 	require.Equal(t, value, string(answer.Value))
 	return answer.Revision
 }
@@ -80,7 +89,7 @@ func runGuardCall(call func() error) <-chan error {
 	return done
 }
 
-func TestTwoRestrictionsEachPublishAndWaitAcrossDispatchProcesses(t *testing.T) {
+func TestTwoRestrictionsEachPublishAndOnlyTheFirstWaitsAcrossDispatchProcesses(t *testing.T) {
 	r := newGuardRig(t)
 	require.NoError(t, r.guard.Check(t.Context(), r.db))
 	opened := answerOf(t, r.client, bus.PrivacyAnswerOpen)
@@ -90,7 +99,7 @@ func TestTwoRestrictionsEachPublishAndWaitAcrossDispatchProcesses(t *testing.T) 
 	firstRevision := answerOf(t, r.client, bus.PrivacyAnswerRestricted)
 	require.Greater(t, firstRevision, opened)
 
-	other := bustest.Client(t, r.url, bus.WithEnvironment(testnats.SeedOnly("")))
+	other := connectPrivacyAnswer(t, r.url, "")
 	otherGuard := Guard{Client: other, Clock: clocktest.TimeoutsAtGiveUp(t, r.fake)}
 	second := beginGuardTx(t, r.db)
 	secondDone := runGuardCall(func() error { return otherGuard.Restrict(t.Context(), second) })
@@ -110,13 +119,11 @@ func TestTwoRestrictionsEachPublishAndWaitAcrossDispatchProcesses(t *testing.T) 
 	_, err := first.Exec(t.Context(), `update projects set visibility = 'private' where key = 'FIRST'`)
 	require.NoError(t, err)
 	require.NoError(t, first.Commit(t.Context()))
-	r.fake.AwaitArmedAt(t, "the second restriction's own wait", r.fake.Now().Add(35*time.Second))
+	require.NoError(t, testwait.Receive(t, "the second guard to finish with no wait of its own", secondDone))
 	secondRevision := answerOf(t, other, bus.PrivacyAnswerRestricted)
 	require.Greater(t, secondRevision, firstRevision)
 	require.NoError(t, otherGuard.Check(t.Context(), r.db))
 	require.Greater(t, answerOf(t, other, bus.PrivacyAnswerRestricted), secondRevision)
-	r.fake.Advance(35 * time.Second)
-	require.NoError(t, testwait.Receive(t, "the second guard to finish", secondDone))
 	_, err = second.Exec(t.Context(), `update projects set visibility = 'private' where key = 'SECOND'`)
 	require.NoError(t, err)
 	require.NoError(t, second.Commit(t.Context()))
@@ -181,12 +188,150 @@ func TestOpenCheckCASCannotReplaceLaterRestrictedWrite(t *testing.T) {
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
 		return strings.Contains(data.SQL, "public.project_privacy_preparations") && reads.Add(1) == 2
 	}, func(ctx context.Context, _ *pgx.Conn) {
-		_, err := bus.WritePrivacyAnswer(ctx, r.client, bus.PrivacyAnswerRestricted, nil)
+		_, err := r.client.Write(ctx, bus.PrivacyAnswerRestricted, nil)
 		require.NoError(t, err)
 	})
 	checked := &store.Store{Pool: storetest.Traced(t, r.db.Pool, gate, nil)}
 	require.Error(t, r.guard.Check(t.Context(), checked))
 	answerOf(t, r.client, bus.PrivacyAnswerRestricted)
+}
+
+func TestAnOpenCheckHoldsItsAnswerForOneListenerLifetimeFromItsStart(t *testing.T) {
+	r := newGuardRig(t)
+	var ended atomic.Int32
+	r.guard.OnRestricted(func() { ended.Add(1) })
+	require.False(t, r.guard.HeldOpen(), "no check has stored open yet")
+
+	gate := storetest.NewStatementGate()
+	reached, release := make(chan struct{}), make(chan struct{})
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "pg_try_advisory_xact_lock")
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		close(reached)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	})
+	slow := &store.Store{Pool: storetest.Traced(t, r.db.Pool, gate, nil)}
+	done := runGuardCall(func() error { return r.guard.Check(t.Context(), slow) })
+	testwait.Receive(t, "the slow check to reach its lock", reached)
+	const took = 10 * time.Second
+	r.fake.Advance(took)
+	close(release)
+	require.NoError(t, testwait.Receive(t, "the slow check to store open", done))
+	answerOf(t, r.client, bus.PrivacyAnswerOpen)
+	r.fake.Advance(ListenerLifetime - took - time.Nanosecond)
+	require.True(t, r.guard.HeldOpen())
+
+	holder := beginGuardTx(t, r.db)
+	require.NoError(t, store.ExecLockWait(t.Context(), holder, `select pg_advisory_xact_lock(`+lockKey+`)`))
+	require.NoError(t, r.guard.Check(t.Context(), r.db), "a check that does not get the lock")
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	require.Error(t, r.guard.Check(stopped, r.db))
+	r.fake.Advance(time.Nanosecond)
+	require.False(t, r.guard.HeldOpen(), "neither a check without the lock nor a failed one renews the answer")
+	require.Zero(t, ended.Load(), "an answer that expires is no restriction")
+}
+
+func TestARestrictionEndsTheAnswerHeldOpenAtOnce(t *testing.T) {
+	r := newGuardRig(t)
+	var ended atomic.Int32
+	r.guard.OnRestricted(func() { ended.Add(1) })
+	require.NoError(t, r.guard.Check(t.Context(), r.db))
+	require.True(t, r.guard.HeldOpen())
+	_, err := r.db.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'FIRST'`)
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, r.guard.Check(t.Context(), r.db))
+		require.False(t, r.guard.HeldOpen())
+		require.EqualValues(t, 1, ended.Load(), "only the check that ends a held answer tells of it")
+	}
+
+	_, err = r.db.Pool.Exec(t.Context(), `update projects set visibility = 'public' where key = 'FIRST'`)
+	require.NoError(t, err)
+	require.NoError(t, r.guard.Check(t.Context(), r.db))
+	require.True(t, r.guard.HeldOpen())
+	tx := beginGuardTx(t, r.db)
+	done := runGuardCall(func() error { return r.guard.Restrict(t.Context(), tx) })
+	r.fake.AwaitArmedAt(t, "the restriction to wait", r.fake.Now().Add(RestrictWait))
+	require.False(t, r.guard.HeldOpen())
+	require.EqualValues(t, 2, ended.Load())
+	r.fake.Advance(RestrictWait)
+	require.NoError(t, testwait.Receive(t, "the restriction to finish its wait", done))
+}
+
+func TestARestrictionWaitsUnlessOneStandsAlready(t *testing.T) {
+	const private = `update projects set visibility = 'private' where key = 'FIRST'`
+	for _, stands := range []struct {
+		name, sql string
+		isolation pgx.TxIsoLevel
+		waits     bool
+	}{
+		{"a private project", private, pgx.ReadCommitted, false},
+		{"a limited person", `insert into people(email, member_kind) values ('limited@example.com', 'restricted')`, pgx.ReadCommitted, false},
+		{"a private project, read through a snapshot", private, pgx.RepeatableRead, true},
+		{"a project in preparation", `insert into project_privacy_preparations(project_key, revision, state, asked_by, asked_at) values ('FIRST', 1, 'preparing', 'alice', now())`, pgx.ReadCommitted, true},
+	} {
+		t.Run(stands.name, func(t *testing.T) {
+			r := newGuardRig(t)
+			_, err := r.db.Pool.Exec(t.Context(), stands.sql)
+			require.NoError(t, err)
+			tx, err := r.db.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: stands.isolation})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+			done := runGuardCall(func() error { return r.guard.Restrict(t.Context(), tx) })
+			if stands.waits {
+				r.fake.AwaitArmedAt(t, "the restriction to wait", r.fake.Now().Add(RestrictWait))
+				r.fake.Advance(RestrictWait)
+			}
+			require.NoError(t, testwait.Receive(t, "the restriction to finish", done))
+			answerOf(t, r.client, bus.PrivacyAnswerRestricted)
+		})
+	}
+}
+
+func TestNoSocketKeepsAnOpenAnswerWhenARestrictionCommits(t *testing.T) {
+	for _, row := range []struct {
+		name        string
+		hasDatabase bool
+	}{{"a process with its database", true}, {"a process that only the hub answers", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newGuardRig(t)
+			require.NoError(t, r.guard.Check(t.Context(), r.db), "store the open answer")
+			sockets := Guard{Client: connectPrivacyAnswer(t, r.url, ""), Clock: clocktest.TimeoutsAtGiveUp(t, r.fake)}
+			reads := r.db
+			if !row.hasDatabase {
+				reads = unansweringStore(t, r.db)
+			}
+			check := func() {
+				t.Helper()
+				if err := sockets.Check(t.Context(), reads); (err == nil) != row.hasDatabase {
+					t.Fatalf("the check of %s answered %v", row.name, err)
+				}
+			}
+			check()
+			require.True(t, sockets.HeldOpen(), "the other process has just renewed its answer")
+			tx := beginGuardTx(t, r.db)
+			done := runGuardCall(func() error { return r.guard.Restrict(t.Context(), tx) })
+			r.fake.AwaitArmedAt(t, "the restriction to wait", r.fake.Now().Add(RestrictWait))
+			check()
+			require.True(t, sockets.HeldOpen(), "nothing has told the other process")
+			r.fake.Advance(RestrictWait)
+			require.NoError(t, testwait.Receive(t, "the restriction to finish its wait", done))
+			check()
+			require.False(t, sockets.HeldOpen(), "the restriction may commit now, so no process may still hold the answer open")
+		})
+	}
+}
+
+// unansweringStore is db with no way to its database.
+func unansweringStore(t *testing.T, db *store.Store) *store.Store {
+	t.Helper()
+	pool := storetest.Traced(t, db.Pool, storetest.NewStatementGate(), nil)
+	pool.Close()
+	return &store.Store{Pool: pool}
 }
 
 func TestRestrictionRefusesCancellationAndLostTransaction(t *testing.T) {
@@ -252,7 +397,7 @@ func TestMissingBucketAndWriteGrantRefuseRestriction(t *testing.T) {
 				_, err = adminJS.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
 				require.NoError(t, err)
 				testnats.CreateKeyValueOn(t, admin, &nats.KeyValueConfig{Bucket: bus.PrivacyAnswerBucket, Storage: nats.MemoryStorage})
-				r.guard.Client = bustest.Client(t, server.URL(), bus.WithEnvironment(testnats.SeedOnly(seed)))
+				r.guard.Client = connectPrivacyAnswer(t, server.URL(), seed)
 			}
 			for _, setter := range []string{"project", "member"} {
 				tx := beginGuardTx(t, r.db)
@@ -280,10 +425,14 @@ func TestCheckReturnsWithoutHubAndRunChecksOnlyAtTicks(t *testing.T) {
 	r := newGuardRig(t)
 	unavailable := Guard{Clock: r.fake}
 	require.Error(t, unavailable.Check(t.Context(), r.db))
-	disconnected := bustest.Client(t, r.url, bus.WithEnvironment(testnats.SeedOnly("")))
+	require.True(t, unavailable.HeldOpen(), "the database alone says that nothing is restricted")
+	disconnected := connectPrivacyAnswer(t, r.url, "")
 	disconnected.Close()
 	unavailable.Client = disconnected
+	r.fake.Advance(ListenerLifetime)
+	require.False(t, unavailable.HeldOpen())
 	require.Error(t, unavailable.Check(t.Context(), r.db))
+	require.True(t, unavailable.HeldOpen())
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan struct{})

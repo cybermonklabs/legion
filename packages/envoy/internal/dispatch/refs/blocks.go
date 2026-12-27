@@ -2040,7 +2040,7 @@ func BlockTargets(
 	writing.Ancestors = append(writing.Ancestors, ancestors...)
 
 	const ordinaryTargets = `
-		select d.node_id, d.type, a.ref_key, coalesce(a.issue_key, ''), false
+		select d.node_id, d.type, a.id::text, a.ref_key, coalesce(a.issue_key, ''), false
 		from document_blocks d join artifacts a on a.id = d.artifact_id
 		where d.node_id = any($1)`
 	statement, args := ordinaryTargets, []any{elsewhere}
@@ -2054,7 +2054,7 @@ func BlockTargets(
 		}
 		statement = `
 			with targets as materialized (
-				select d.node_id, d.type, a.ref_key, a.issue_key, i.parent_key
+				select d.node_id, d.type, a.id, a.ref_key, a.issue_key, i.parent_key
 				from document_blocks d join artifacts a on a.id = d.artifact_id
 				left join issues i on i.key = a.issue_key
 				where d.node_id = any($1) and (not (d.node_id = any($2)) or (` +
@@ -2069,7 +2069,7 @@ func BlockTargets(
 				from (select distinct issue_key, parent_key from targets
 				      where node_id = any($2) and issue_key is not null) k
 			)
-			select t.node_id, t.type, t.ref_key, coalesce(t.issue_key, ''), coalesce(m.in_tree, false)
+			select t.node_id, t.type, t.id::text, t.ref_key, coalesce(t.issue_key, ''), coalesce(m.in_tree, false)
 			from targets t left join membership m on m.issue_key = t.issue_key and t.node_id = any($2)`
 		args = []any{elsewhere, qualified, access.VisibilityArgument(viewer), VisibilityArg(actor), slices.Concat([]string{writing.Issue}, writing.Ancestors)}
 	}
@@ -2079,14 +2079,14 @@ func BlockTargets(
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var nodeID, typ, document, issue string
+		var nodeID, typ, artifact, document, issue string
 		var sharesTree bool
-		if err := rows.Scan(&nodeID, &typ, &document, &issue, &sharesTree); err != nil {
+		if err := rows.Scan(&nodeID, &typ, &artifact, &document, &issue, &sharesTree); err != nil {
 			return pmdoc.BlockWriting{}, nil, fmt.Errorf("scan a block %s points at: %w", artifactID, err)
 		}
 		target := found[nodeID]
 		target.Types = append(target.Types, typ)
-		target.Document, target.Issue = document, issue
+		target.Artifact, target.Document, target.Issue = artifact, document, issue
 		target.InIssueTree = sharesTree
 		found[nodeID] = target
 	}

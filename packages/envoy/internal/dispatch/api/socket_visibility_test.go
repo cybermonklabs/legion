@@ -157,7 +157,11 @@ func TestADocumentSocketAdmittedDuringAnAccessChangeClosesWithinTheBound(t *test
 	release := sync.OnceFunc(func() { close(resume) })
 	defer release()
 	gate.Arm(func(query pgx.TraceQueryStartData) bool {
-		return len(query.Args) > 0 && query.Args[0] == document.ID && strings.Contains(query.SQL, "artifacts")
+		if query.SQL != socketProjectAccessSQL || len(query.Args) != 2 || query.Args[0] != document.ID {
+			return false
+		}
+		credential, ok := query.Args[1].([]byte)
+		return ok && strings.Contains(string(credential), `"bob"`)
 	}, func(ctx context.Context, _ *pgx.Conn) {
 		signalOnce(changed)
 		select {

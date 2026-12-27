@@ -19,6 +19,7 @@ $$;
 
 alter table only public.live_undelivered_marks_owed enable row level security;
 create policy dispatch_row_security on public.live_undelivered_marks_owed to dispatch_app using (false) with check (false);
+revoke select, insert, update, delete on public.live_undelivered_marks_owed from dispatch_app;
 create policy dispatch_other_roles on public.live_undelivered_marks_owed using (not (select public.dispatch_request_role()));
 
 create function public.live_undelivered_mark_owed() returns trigger

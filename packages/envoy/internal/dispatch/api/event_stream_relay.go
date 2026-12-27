@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -96,8 +97,9 @@ func (g *eventGapReread) due() <-chan time.Time {
 }
 
 type relayedEvent struct {
-	Event   model.Event
-	Encoded []byte
+	Event      model.Event
+	Encoded    []byte
+	Restricted bool
 }
 
 type eventStreamRelay struct {
@@ -112,7 +114,8 @@ type eventStreamRelay struct {
 	afterRead             func(safe int64, gap events.Gap)
 	lagEvery              time.Duration
 
-	running duty.Work
+	running    duty.Work
+	restricted atomic.Bool
 
 	mu         sync.Mutex
 	starting   chan struct{}
@@ -331,7 +334,7 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 		if cursor >= safe {
 			return safe, horizon.Gap(), true
 		}
-		committed, err := r.page(tracked, cursor, at, safe)
+		committed, restricted, err := r.page(tracked, cursor, at, safe)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Warn("dispatch: the event stream relay could not read the committed events; retrying", "error", err)
@@ -351,8 +354,9 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 				slog.Warn("dispatch: the event stream relay could not encode a committed event; retrying", "id", event.ID, "error", err)
 				return 0, events.GapNone, false
 			}
-			relayed[index] = relayedEvent{Event: event, Encoded: encoded}
+			relayed[index] = relayedEvent{Event: event, Encoded: encoded, Restricted: restricted}
 		}
+		r.noteRestricted(restricted)
 		r.publish(g, relayed)
 		if len(committed) < maxEventReplay {
 			return safe, horizon.Gap(), true
@@ -360,7 +364,17 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 	}
 }
 
-func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.Time, through int64) ([]model.Event, error) {
+func (r *eventStreamRelay) noteRestricted(restricted bool) {
+	if restricted {
+		if !r.restricted.Swap(true) {
+			r.server.socketAccess.Invalidate()
+		}
+		return
+	}
+	r.restricted.Store(false)
+}
+
+func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.Time, through int64) ([]model.Event, bool, error) {
 	if r.aroundPage != nil {
 		if ended := r.aroundPage(); ended != nil {
 			defer ended()

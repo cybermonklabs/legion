@@ -15,32 +15,42 @@ import (
 )
 
 var (
-	generatedRowLock = regexp.MustCompile(`\bperform 1 from public\.%s \w+ where [^;]*?\bfor (update|no key update|share|key share)\b`)
-	control          = regexp.MustCompile(`\bend if\b|\b(?:els)?if (.*?) then\b|\belse\b|\breturn\b|\bfor (?:update|key share)\b`)
+	generatedRowLock = regexp.MustCompile(`\b(?:perform 1 from (?:\(select t\.\* from )?|with source_rows as materialized \( ?select %s from )(?:public\.)?%s [^;]*?\bfor (update|no key update|share|key share)\b`)
+	control          = regexp.MustCompile(`\bend if\b|\b(?:els)?if (.*?) then\b|\belse\b|\breturn\b|\bfor (?:(?:no key )?update|key share)\b`)
 	columnChange     = regexp.MustCompile(`\bnew\.%s is distinct from old\.%s|\bfalse\b`)
 	keyChange        = regexp.MustCompile(keyChanged)
-	stampReason      = regexp.MustCompile(keyChanged + `|` + sourceChanged + `|\btg_op = 'insert'|\bnew\.copied_[a-z_]+ is null\b|\b(?:replacing|copy_replacing|was_unfilled)\b`)
+	keyChangeOrNew   = regexp.MustCompile(keyChanged + `|\btg_op = 'insert'`)
+	stampReason      = regexp.MustCompile(keyChanged + `|` + sourceChanged + `|` + copyPending + `|\btg_op = 'insert'|\bnew\.copied_[a-z_]+ is null\b|\b(?:replacing|copy_replacing|was_unfilled)\b`)
+	pendingCopy      = regexp.MustCompile(` and \(%s\.copied_project_keys is null or array_position\(%s\.copied_project_keys, null\) is not null\)$`)
 )
 
 const (
-	keyColumns    = "KeyColumns"
-	columnsRead   = "columnsRead"
-	keyChanged    = "<a key column changed>"
-	sourceChanged = "<a source column changed>"
+	keyColumns       = "KeyColumns"
+	columnsRead      = "columnsRead"
+	keyOrder         = "propagationOrder"
+	everyProjectCopy = "everyProjectCopyPending"
+	keyChanged       = "<a key column changed>"
+	sourceChanged    = "<a source column changed>"
+	copyPending      = "<a copied key is pending>"
 )
 
-func (r *rule) guardFault(statement sqltext.Statement, update bool) string {
+func (r *rule) guardFault(statement sqltext.Statement, update, propagation bool) string {
 	if r.assigned == nil {
 		r.assigned, r.declared = indexValues(r.pass.TypesInfo, r.files)
+		r.passed = indexArguments(r.pass.TypesInfo, r.files, r.declared)
 	}
-	s := &speller{rule: r, spelled: map[types.Object]bool{}, sourced: map[types.Object]bool{}}
+	s := &speller{rule: r, spelled: map[types.Object]bool{}, sourced: map[types.Object]bool{}, answering: map[*types.Func]bool{}}
 	text := sqltext.Collapse(s.format(statement.Expr))
 	switch {
 	case len(rowLockClause.FindAllString(text, -1)) != 1:
 		return "a part spelled into its text takes another lock"
-	case update && !guarded(text, keyChange):
+	case propagation && !guarded(text, keyChangeOrNew):
+		return "it is not taken only for an insert or a change of a key column"
+	case propagation && !s.inKeyOrder(statement.Expr):
+		return "its rows are not taken in the table's KeyOrder"
+	case !propagation && update && !guarded(text, keyChange):
 		return "no change of a key column is tested ahead of its for update"
-	case !update && !guarded(text, stampReason):
+	case !propagation && !update && !guarded(text, stampReason):
 		return "its for key share is not only for an insert, a changed source, a replacement or a row with no keys yet"
 	}
 	return ""
@@ -90,12 +100,25 @@ func only(condition string, reasons *regexp.Regexp) bool {
 type speller struct {
 	*rule
 	spelled, sourced map[types.Object]bool
+	answering        map[*types.Func]bool
 }
 
 const unspelled = "%s"
 
 func (s *speller) format(expression ast.Expr) string {
 	text, _ := s.folded.Text(expression)
+	arguments, formatted := s.arguments(expression)
+	if !formatted {
+		return text
+	}
+	values := make([]any, len(arguments))
+	for index, argument := range arguments {
+		values[index] = s.spell(argument)
+	}
+	return fmt.Sprintf(text, values...)
+}
+
+func (s *speller) arguments(expression ast.Expr) (arguments []ast.Expr, formatted bool) {
 	for _, file := range s.files {
 		if expression.Pos() < file.FileStart || expression.Pos() >= file.FileEnd {
 			continue
@@ -103,25 +126,45 @@ func (s *speller) format(expression ast.Expr) string {
 		ast.Inspect(file, func(node ast.Node) bool {
 			call, ok := node.(*ast.CallExpr)
 			if !ok {
-				return true
+				return !formatted
 			}
 			at := slices.Index(call.Args, expression)
 			if at < 0 || !isFormat(typeutil.Callee(s.pass.TypesInfo, call)) {
-				return true
+				return !formatted
 			}
-			values := make([]any, len(call.Args)-at-1)
-			for index, argument := range call.Args[at+1:] {
-				values[index] = s.spell(argument)
-			}
-			text = fmt.Sprintf(text, values...)
+			arguments, formatted = call.Args[at+1:], true
 			return false
 		})
 	}
-	return text
+	return arguments, formatted
 }
 
 func isFormat(callee types.Object) bool {
 	return callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == "fmt" && (callee.Name() == "Sprintf" || callee.Name() == "Fprintf")
+}
+
+func (s *speller) inKeyOrder(expression ast.Expr) bool {
+	text, _ := s.folded.Text(expression)
+	arguments, _ := s.arguments(expression)
+	table := strings.Count(text[:max(strings.LastIndex(text, "public.%s"), 0)], "%s")
+	if table == 0 || len(arguments) <= table {
+		return false
+	}
+	order, ok := ast.Unparen(arguments[len(arguments)-1]).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	object := s.pass.TypesInfo.ObjectOf(order)
+	_, isParameter := s.passed[object]
+	held := s.assigned[object]
+	return !isParameter && !held.ranged && len(held.expressions) > 0 && !slices.ContainsFunc(held.expressions, func(value ast.Expr) bool {
+		call, ok := ast.Unparen(value).(*ast.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		callee, ok := typeutil.Callee(s.pass.TypesInfo, call).(*types.Func)
+		return !ok || callee.Pkg() != s.pass.Pkg || callee.Name() != keyOrder || types.ExprString(call.Args[0]) != types.ExprString(arguments[table])
+	})
 }
 
 func (s *speller) spell(expression ast.Expr) string {
@@ -135,8 +178,8 @@ func (s *speller) spell(expression ast.Expr) string {
 	switch node := expression.(type) {
 	case *ast.Ident:
 		object := s.pass.TypesInfo.ObjectOf(node)
-		values, local := s.assigned[object]
-		if !local || values.ranged {
+		held, known := s.valuesOf(object)
+		if !known || held.ranged {
 			return unspelled
 		}
 		if s.spelled[object] {
@@ -144,13 +187,25 @@ func (s *speller) spell(expression ast.Expr) string {
 		}
 		s.spelled[object] = true
 		defer delete(s.spelled, object)
-		return s.spellAll(values.expressions)
+		return s.spellAll(held.expressions)
 	case *ast.CompositeLit:
 		return s.spellAll(node.Elts)
 	case *ast.CallExpr:
 		return s.answer(node)
 	}
 	return unspelled
+}
+
+func (s *speller) valuesOf(object types.Object) (values, bool) {
+	held, known := s.assigned[object]
+	given, isParameter := s.passed[object]
+	if !isParameter {
+		return held, known
+	}
+	if len(s.answering) > 0 || len(given.expressions) == 0 {
+		return values{}, false
+	}
+	return values{expressions: slices.Concat(given.expressions, held.expressions), ranged: given.ranged || held.ranged}, true
 }
 
 func (s *speller) spellAll(expressions []ast.Expr) string {
@@ -172,8 +227,9 @@ func (s *speller) answer(call *ast.CallExpr) string {
 		if callee.Pkg() != nil && (callee.Pkg().Path() == "strings" || callee.Pkg().Path() == "slices") {
 			return s.spellAll(call.Args)
 		}
-		declared, ok := s.declared[callee.Origin()]
-		if !ok {
+		function := callee.Origin()
+		declared, ok := s.declared[function]
+		if !ok || s.answering[function] {
 			return unspelled
 		}
 		var answers []ast.Expr
@@ -184,16 +240,29 @@ func (s *speller) answer(call *ast.CallExpr) string {
 			_, literal := node.(*ast.FuncLit)
 			return !literal
 		})
+		s.answering[function] = true
 		text := s.spellAll(answers)
+		delete(s.answering, function)
 		if named, keyed := s.columns(call.Args...); named && only(sqltext.Collapse(text), columnChange) {
 			if keyed {
 				return keyChanged
 			}
 			return sourceChanged
 		}
+		if function.Name() == everyProjectCopy && s.ofTheNewRow(call) && pendingCopy.MatchString(sqltext.Collapse(text)) {
+			return copyPending
+		}
 		return text
 	}
 	return unspelled
+}
+
+func (s *speller) ofTheNewRow(call *ast.CallExpr) bool {
+	if len(call.Args) == 0 {
+		return false
+	}
+	row, ok := s.folded.Text(call.Args[len(call.Args)-1])
+	return ok && row == "new"
 }
 
 func (s *speller) columns(expressions ...ast.Expr) (named, keyed bool) {
@@ -274,7 +343,7 @@ func indexValues(info *types.Info, files map[string]*ast.File) (map[types.Object
 			case len(given) == len(targets):
 				take(target, given[index], false)
 			default:
-				take(target, given[0], false)
+				take(target, given[0], index > 0)
 			}
 		}
 	}
@@ -304,4 +373,57 @@ func indexValues(info *types.Info, files map[string]*ast.File) (map[types.Object
 		})
 	}
 	return assigned, declared
+}
+
+func indexArguments(info *types.Info, files map[string]*ast.File, declared map[*types.Func]*ast.FuncDecl) map[types.Object]values {
+	passed := map[types.Object]values{}
+	give := func(function *types.Func, given []ast.Expr, known bool) {
+		parameters := function.Signature().Params()
+		known = known && !function.Signature().Variadic() && len(given) == parameters.Len()
+		for index := range parameters.Len() {
+			held := passed[parameters.At(index)]
+			if known {
+				held.expressions = append(held.expressions, given[index])
+			} else {
+				held.ranged = true
+			}
+			passed[parameters.At(index)] = held
+		}
+	}
+	for function := range declared {
+		if function.Exported() {
+			give(function, nil, false)
+			continue
+		}
+		for index := range function.Signature().Params().Len() {
+			passed[function.Signature().Params().At(index)] = values{}
+		}
+	}
+	called := map[*ast.Ident]bool{}
+	for _, file := range files {
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.CallExpr:
+				var name *ast.Ident
+				switch fun := ast.Unparen(node.Fun).(type) {
+				case *ast.Ident:
+					name = fun
+				case *ast.SelectorExpr:
+					name = fun.Sel
+				default:
+					return true
+				}
+				if function, ok := info.Uses[name].(*types.Func); ok && declared[function.Origin()] != nil {
+					called[name] = true
+					give(function.Origin(), node.Args, true)
+				}
+			case *ast.Ident:
+				if function, ok := info.Uses[node].(*types.Func); ok && declared[function.Origin()] != nil && !called[node] {
+					give(function.Origin(), nil, false)
+				}
+			}
+			return true
+		})
+	}
+	return passed
 }

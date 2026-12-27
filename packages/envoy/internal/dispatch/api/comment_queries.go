@@ -102,7 +102,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	encoded, err := encodeListAnswer(reads)
+	encoded, err := encodeListAnswer(r.Context(), reads)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -163,7 +163,11 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 	basis.settle()
 	basis.createdAt = timeOrZero(createdAt)
 	if viewerHidesRows(ctx) {
-		basis.sight = listAnswerSight(ctx)
+		hidden, err := s.hiddenCommentRecipients(ctx, owner)
+		if err != nil {
+			return commentListBasis{}, err
+		}
+		basis.sight = listAnswerSight(ctx) + " " + hidden
 	}
 	return basis, nil
 }
@@ -575,6 +579,11 @@ func (s *server) hydrateComments(ctx context.Context, q queryer, who model.Actor
 	if err != nil {
 		return nil, nil, err
 	}
+	if scopeFor != nil {
+		if err := s.hideCommentRecipients(ctx, q, comments); err != nil {
+			return nil, nil, err
+		}
+	}
 	return comments, scopes, nil
 }
 
@@ -701,6 +710,19 @@ func (s *server) hydrateWrittenComment(ctx context.Context, tx pgx.Tx, who model
 	return comments[0], nil
 }
 
+// hydrateAnsweredComment is hydrateWrittenComment for a comment that goes into the write's answer and no event.
+func (s *server) hydrateAnsweredComment(ctx context.Context, tx pgx.Tx, who model.Actor, comment model.Comment) (model.Comment, error) {
+	comment, err := s.hydrateWrittenComment(ctx, tx, who, comment)
+	if err != nil {
+		return model.Comment{}, err
+	}
+	comments := []model.Comment{comment}
+	if err := s.hideCommentRecipients(ctx, tx, comments); err != nil {
+		return model.Comment{}, err
+	}
+	return comments[0], nil
+}
+
 func (s *server) freshComment(ctx context.Context, who model.Actor, id string) (model.Comment, error) {
 	comment, err := s.loadComment(ctx, s.deps.Store.Pool, id)
 	if err != nil {
@@ -708,6 +730,9 @@ func (s *server) freshComment(ctx context.Context, who model.Actor, id string) (
 	}
 	comments, err := s.hydrateCommentSideTables(ctx, s.deps.Store.Pool, who, []model.Comment{comment})
 	if err != nil {
+		return model.Comment{}, err
+	}
+	if err := s.hideCommentRecipients(ctx, s.deps.Store.Pool, comments); err != nil {
 		return model.Comment{}, err
 	}
 	return comments[0], nil

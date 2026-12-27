@@ -3,10 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -21,6 +19,21 @@ type WaitingPair struct {
 	DocumentSlug, DocumentName *string
 	Question                   string
 	AsOf                       time.Time
+}
+
+var (
+	pushArtifactVisible = goingStoredSourceSeen("artifacts", "ar", "viewer.visibility")
+	pushCommentVisible  = goingStoredSourceSeen("comments", "c", "viewer.visibility")
+	pushLastReplyJoin   = pushLastReplyJoinSQL()
+)
+
+func pushLastReplyJoinSQL() string {
+	const anchor = "where c.ask_id = a.id"
+	before, after, found := strings.Cut(inboxsql.LastReplyJoin, anchor)
+	if !found {
+		panic("api: inboxsql.LastReplyJoin no longer filters by c.ask_id = a.id")
+	}
+	return before + anchor + " and " + pushCommentVisible + after
 }
 
 var pushWaitsScope = `
@@ -59,10 +72,12 @@ func WaitingPairs(ctx context.Context, q store.Queryer, logins []string, now tim
 		return nil, nil
 	}
 	rows, err := q.Query(ctx, `with `+pushViewerScope+`
-		select a.id::text, viewer.login, coalesce(p.key, ''), i.key, i.title, ar.slug, ar.name,
+		select a.id::text, viewer.login, coalesce(p.key, ''), i.key, i.title, doc.slug, doc.name,
 		       a.question, statement_timestamp(), `+inboxsql.WaitingOnExpression+`, sn.snoozed_until
-		`+inboxsql.AskReadFrom+`
-		join viewers viewer on viewer.login = `+inboxsql.AskedOfPersonExpression+pushWaitsScope, "", credentials)
+		from asks a`+inboxsql.AskedOfPersonJoins+`
+		join viewers viewer on viewer.login = `+inboxsql.AskedOfPersonExpression+`
+		left join lateral (select ar.slug, ar.name where ar.id is not null and `+pushArtifactVisible+`) doc on true`+
+		pushLastReplyJoin+pushWaitsScope, "", credentials)
 	if err != nil {
 		return nil, err
 	}
@@ -82,27 +97,4 @@ func WaitingPairs(ctx context.Context, q store.Queryer, logins []string, now tim
 		}
 	}
 	return waiting, rows.Err()
-}
-
-// AskWaitsOn rechecks one ask and recipient before a delivery is sent.
-func AskWaitsOn(ctx context.Context, q store.Queryer, askID, login string, now time.Time) (bool, error) {
-	login = model.CanonicalLogin(login)
-	if login == "" {
-		return false, nil
-	}
-	credential, err := pushCredentialArgument(login)
-	if err != nil {
-		return false, err
-	}
-	count := inboxCountRow{WaitingOnPerson: login}
-	err = q.QueryRow(ctx, `with `+pushViewerScope+`
-		select `+inboxsql.WaitingOnExpression+`, sn.snoozed_until
-		`+inboxsql.AskReadFrom+`
-		join viewers viewer on viewer.login = `+inboxsql.AskedOfPersonExpression+pushWaitsScope+`
-		  and a.id = $3`, "", []json.RawMessage{credential}, askID).
-		Scan(&count.WaitingOn, &count.SnoozedUntil)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil && count.waitsOn(login, now), err
 }

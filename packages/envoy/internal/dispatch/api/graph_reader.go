@@ -76,7 +76,12 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 		s.writeAuthenticationError(w, r, err)
 		return r, false
 	}
-	project, _, err := resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r)
+	var project string
+	err = store.AsOwnerIn(r.Context(), s.deps.Store.Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
+		var err error
+		project, _, err = resolve(asof.WithoutCut(r.Context()), q, r)
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
 		return r, false
@@ -118,7 +123,19 @@ func (s *server) requestCredentialArgument(r *http.Request) ([]byte, error) {
 }
 
 func (s *server) viewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error) {
-	return access.Resolve(asof.WithoutCut(ctx), s.deps.System.Pool, caller)
+	ctx = asof.WithoutCut(ctx)
+	viewer, err := access.Resolve(ctx, s.deps.System.Pool, caller)
+	if err != nil || !viewer.SessionTuplesMarked {
+		return viewer, err
+	}
+	ctx, cancel := boundedTransaction(ctx)
+	defer cancel()
+	if !s.knownPublic(ctx, s.deps.System.Pool) {
+		if err := s.drainSessionTuples(ctx, viewer.Session); err != nil {
+			return model.Viewer{}, err
+		}
+	}
+	return viewer, nil
 }
 
 func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer, error) {
@@ -268,6 +285,14 @@ func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
 	return lazy.viewer, lazy.err
 }
 
+func (s *server) currentViewer(ctx context.Context) (model.Viewer, error) {
+	if _, err := s.requestViewer(ctx); err != nil {
+		return model.Viewer{}, err
+	}
+	viewer, _ := viewerFrom(ctx)
+	return viewer, nil
+}
+
 func (s *server) storeViewer(ctx context.Context) (*store.PreparedViewer, error) {
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried {
@@ -276,7 +301,9 @@ func (s *server) storeViewer(ctx context.Context) (*store.PreparedViewer, error)
 	if _, err := s.requestViewer(ctx); err != nil {
 		return nil, err
 	}
-	return lazy.forStore()
+	// Only a write by a credential that lists a project holds one (holdToSight), and what it reads
+	// outside a transaction is judged by that list as its transaction is.
+	return lazy.prepareForStore(true)
 }
 
 func (s *server) transactionViewer(ctx context.Context, tx pgx.Tx, options pgx.TxOptions) (context.Context, *store.PreparedViewer, error) {
@@ -302,12 +329,24 @@ func (s *server) transactionViewer(ctx context.Context, tx pgx.Tx, options pgx.T
 	if lazy.held {
 		read = lazy.viewer
 	} else {
+		work := store.TransactionViewerWorkContext(ctx)
 		started := time.Now()
 		var err error
-		read, err = access.Resolve(asof.WithoutCut(ctx), tx, lazy.caller)
+		read, err = access.Resolve(asof.WithoutCut(work), tx, lazy.caller)
 		accesslog.TimingOf(ctx).AddAccessCheck(time.Since(started))
 		if err != nil {
 			return ctx, nil, err
+		}
+		if read.SessionTuplesMarked {
+			deadline := time.Now().Add(serverTransactionBound)
+			if !s.knownPublic(asof.WithoutCut(work), tx) {
+				return ctx, nil, &store.TransactionViewerRestartError{
+					Deadline: deadline, Expired: sessionTuplesTimeout(),
+					AfterRollback: func(ctx context.Context) error {
+						return s.drainSessionTuples(ctx, read.Session)
+					},
+				}
+			}
 		}
 	}
 	fresh := &lazyViewer{caller: lazy.caller, viewer: read, held: lazy.held, snapshot: true}

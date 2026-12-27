@@ -561,13 +561,18 @@ func SessionReplies(sessionID string) string {
 // would speak for a session it is not.
 const ConnectionProbeHeader = "Envoy-Probe"
 
-// KeptTopicPrefix begins the listener's kept lane: the role messages it kept because it could not
-// deliver them and the drain cursors over them (cmd/listener/role_keep.go). The listener alone
-// publishes under it and reads it, no session may register a topic under it
-// (ReachesPrivateStreamSubject), and no consumer of the notification stream delivers one: the
-// stream carries the prefix (streamCarriedSubjects) where no consumer filter does
-// (StreamSubjects).
+// KeptTopicPrefix begins the listener's kept lane: the role messages that it and Dispatch's outbox
+// kept because no holder could take them, and the drain cursors over them (cmd/listener/role_keep.go).
+// No session may register a topic under it (ReachesPrivateStreamSubject), and nothing delivers one of
+// its messages from a consumer: a consumer that is read filters on StreamSubjects or less, which
+// leaves the lane out, and RetentionDurable, whose filter has it, is never read.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
+
+// UnseenSessionSubject takes Dispatch's queued copy of a message to a session that the message's
+// writer may not see. On the session's own subject the copy would reach the session or wake it. No
+// reader of the kept lane takes this subject, since it names no role's lane, cursor or expiry
+// notice, and the stream still answers a second copy under one message id as a duplicate.
+const UnseenSessionSubject = KeptTopicPrefix + "unseen"
 
 // KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
 // sweep reads the role back from each default copy's subject after this prefix
