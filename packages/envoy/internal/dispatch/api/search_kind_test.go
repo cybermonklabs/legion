@@ -196,6 +196,26 @@ func TestSearchKindHoldsInTheMeaningPath(t *testing.T) {
 		t.Fatalf("kind=message total=%d reachable=%d, want 1 and 1: the issue the query matches is left out",
 			only.Total, only.Reachable)
 	}
+
+	worded := baseIssueMessage(t, database, issue.Key, "alice", "A wibbleflorp turns the plate.")
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+worded, angledVector(0.9, 4))
+	processAllPending(t, database, embedder)
+	requireMovedPostCopied(t, database, worded)
+	for _, count := range []struct{ what, degraded string }{
+		{"with the count's index", ""},
+		{"without the count's index", contracts.SearchDegradedIndexesBuilding},
+	} {
+		searched := handler
+		if count.degraded != "" {
+			dropSearchIndex(t, database, searchBM25CountIndex)
+			searched, _, _ = newTestServer(t, testServerOptions{store: database, embedder: embedder})
+		}
+		found := searchResponse(t, searched, "q=wibbleflorp")
+		if found.Degraded != count.degraded || len(found.Results) != 3 || found.Total != 3 || found.Reachable != 3 {
+			t.Errorf("%s: %d results, total=%d reachable=%d degraded=%q, want 3, 3, 3 and %q: one moved post holds the word, and it counts once",
+				count.what, len(found.Results), found.Total, found.Reachable, found.Degraded, count.degraded)
+		}
+	}
 }
 
 // If this test fails because it is brittle, delete it.

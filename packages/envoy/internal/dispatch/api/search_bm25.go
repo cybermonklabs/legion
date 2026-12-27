@@ -636,14 +636,15 @@ const searchIssueAboveItsDocument = 1e-9
 
 func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
 	count := searchParam(p.count) + `::bigint`
+	const wordedComment = `f.kind = 'comment' and exists (select from legs l where l.kind = f.kind and l.id = f.id and l.list = '` + searchListKeyword + `')`
 	if missing.Has(searchBM25CountIndex) {
 		count = `(select count(*) from fused f
-    where f.kind = 'comment' or exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + searchBM25Counted(projects, kinds, p) + `))`
+    where ` + wordedComment + ` or exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + searchBM25Counted(projects, kinds, p) + `))`
 	}
 	must := searchParam(p.must)
 	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
 	unmatched := `(select count(*) from fused f
-    where f.kind <> 'comment'
+    where not (` + wordedComment + `)
       and not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
 	return `counted as (select ` + count + ` as matched),
 totals as (
