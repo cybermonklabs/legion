@@ -2,7 +2,6 @@ package fencewrite_test
 
 import (
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -26,7 +25,7 @@ func TestTheScopeOfADaemonsTokenPassesTheScopeGate(t *testing.T) {
 		{[]string{oauthwire.ScopeLegionStatus}, ""},
 		{[]string{oauthwire.ScopeLegionStatus, oauthwire.ScopePerson}, fencewrite.ScopeGate},
 	} {
-		if got := fencewrite.OuterRefusal(fencewrite.Route{Method: http.MethodPost, OAuthScopes: c.scopes}); got != c.want {
+		if got := fencewrite.OuterRefusal(fencewrite.Route{OAuthScopes: c.scopes}); got != c.want {
 			t.Errorf("a route with the scopes %v is refused by %q, want %q", c.scopes, got, c.want)
 		}
 	}
