@@ -224,8 +224,8 @@ var searchResultsV2Description = similarIssueDescription + fmt.Sprintf("Full-tex
 
 type searchResultsV2Query struct {
 	pageQuery
-	Q             string     `query:"q"`
-	SimilarTo     string     `query:"similar_to"`
+	Q             *string    `query:"q"`
+	SimilarTo     *string    `query:"similar_to"`
 	Project       []string   `query:"project"`
 	NumberProject string     `query:"number_project"`
 	Status        *string    `query:"status"`
@@ -298,8 +298,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchParameters, *apiError) {
-	text := strings.TrimSpace(query.Q)
-	similar, problem := searchSource(r, text)
+	text, similar, problem := searchSource(r.Context(), query.Q, query.SimilarTo)
 	if problem != nil {
 		return searchParameters{}, problem
 	}

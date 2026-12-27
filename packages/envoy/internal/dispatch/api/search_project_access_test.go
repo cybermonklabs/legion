@@ -214,6 +214,15 @@ func TestSearchSimilarIssueChecksBothSourceAndResults(t *testing.T) {
 				t.Fatalf("%s: hidden or missing source: %d %s", path, response.Code, response.Body.String())
 			}
 		}
+		for _, extra := range []string{"&q=" + projectAccessWord, "&keywords_only=true"} {
+			if response := dispatchRequest(t, f.handler, http.MethodGet, query+"OPEN-1"+extra, nil, "alice"); response.Code != http.StatusBadRequest {
+				t.Errorf("%s: accepted conflicting input %s: %d", path, extra, response.Code)
+			}
+		}
+		ordinary := f.search(t, path+"?q="+projectAccessWord+"&kind=issue", "bob")
+		if !slices.Equal(ordinary.hits, []string{"issue OPEN-1"}) {
+			t.Errorf("%s: ordinary word search returned %v", path, ordinary.hits)
+		}
 		visible := f.search(t, query+"OPEN-1", "alice")
 		if !slices.Equal(visible.hits, []string{"issue VAULT-1"}) {
 			t.Errorf("%s: owner received %v", path, visible.hits)

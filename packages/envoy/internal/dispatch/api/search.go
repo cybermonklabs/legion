@@ -1419,8 +1419,17 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	origin := searchorigin.FromRoute(r, searchRouteOf(r))
 
 	query := r.URL.Query()
-	searchText := strings.TrimSpace(query.Get("q"))
-	similar, problem := searchSource(r, searchText)
+	var words, key *string
+	if q := query["q"]; len(q) > 0 {
+		words = &q[0]
+	}
+	if keys := query["similar_to"]; len(keys) > 1 {
+		writeError(w, r, apicode.InvalidQuery, "give only one similar_to key")
+		return
+	} else if len(keys) == 1 {
+		key = &keys[0]
+	}
+	searchText, similar, problem := searchSource(r.Context(), words, key)
 	if problem != nil {
 		writeError(w, r, problem.code, problem.message)
 		return
@@ -1502,19 +1511,18 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
-func searchSource(r *http.Request, words string) (string, *apiError) {
-	query := r.URL.Query()
-	keys, similar := query["similar_to"]
-	if !similar {
-		return "", searchTextProblem(words)
+func searchSource(ctx context.Context, words, key *string) (string, string, *apiError) {
+	if key == nil {
+		q := strings.TrimSpace(deref(words))
+		return q, "", searchTextProblem(q)
 	}
-	if query.Has("q") || len(keys) != 1 || !text.IsIssueKey(keys[0]) {
-		return "", errorf(apicode.InvalidQuery, "give q or one issue key in similar_to")
+	if words != nil || !text.IsIssueKey(*key) {
+		return "", "", errorf(apicode.InvalidQuery, "give q or one issue key in similar_to")
 	}
-	if _, cut := asof.CutFrom(r.Context()); cut || query.Has("as_of") {
-		return "", errorf(apicode.InvalidQuery, "similar_to searches the present only")
+	if _, cut := asof.CutFrom(ctx); cut {
+		return "", "", errorf(apicode.InvalidQuery, "similar_to searches the present only")
 	}
-	return keys[0], nil
+	return "", *key, nil
 }
 
 func searchTextProblem(searchText string) *apiError {
