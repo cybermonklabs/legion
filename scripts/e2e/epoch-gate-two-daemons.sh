@@ -90,6 +90,10 @@ require_loopback_env db_host LEGION_E2E_PG_DSN 'this proof creates a database' |
 database="epoch_${$}_$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 psql_env LEGION_E2E_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\""
 database_created=1
+if [ -n "${LEGION_EPOCH_SCHEMA:-}" ]; then
+  { printf '\\connect "%s"\nbegin;\n' "$database" && cat -- "$TEST_SRCDIR/$LEGION_EPOCH_SCHEMA" && echo 'commit;'; } |
+    psql_env LEGION_E2E_PG_DSN -X -q -v ON_ERROR_STOP=1 -o /dev/null
+fi
 run_database_url_env PROOF_DSN LEGION_E2E_PG_DSN "$database" 'this proof creates a database' || fail "$PROOF_DSN"
 export PROOF_DSN
 project="E$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n' | tr a-f A-F)"
@@ -140,21 +144,23 @@ EOF
 done
 
 sql() { psql_env LEGION_E2E_PG_DSN -X -qAt -v ON_ERROR_STOP=1 -c "\\connect \"$database\"" -c "$1"; }
+# A wait under Bazel ends with the target's budget, whose TERM comes 5 seconds later.
+wait_end() { echo "${LEGION_DEADLINE_END:-$((EPOCHSECONDS + $1))}"; }
 wait_health() {
-  local pid=$1 port=$2 label=$3
-  for ((i=0; i<120; i++)); do
-    curl -fsS --max-time 2 "http://127.0.0.1:$port/healthz" >/dev/null 2>&1 && return
+  local pid=$1 port=$2 label=$3 end
+  end=$(wait_end 120)
+  until curl -fsS --max-time 2 "http://127.0.0.1:$port/healthz" >/dev/null 2>&1; do
     kill -0 "$pid" 2>/dev/null || fail "$label exited before health"
-    sleep 1
+    ((EPOCHSECONDS < end)) || fail "$label did not serve in the time it had"
+    sleep 0.1
   done
-  fail "$label did not serve within 120 seconds"
 }
 wait_exit() {
-  local pid=$1 expected=$2 label=$3 status=0
-  for ((i=0; i<150; i++)); do
-    kill -0 "$pid" 2>/dev/null || break
-    [ "$i" -lt 149 ] || fail "$label did not exit within 30 seconds"
-    sleep 0.2
+  local pid=$1 expected=$2 label=$3 status=0 end
+  end=$(wait_end 30)
+  while kill -0 "$pid" 2>/dev/null; do
+    ((EPOCHSECONDS < end)) || fail "$label did not exit in the time it had"
+    sleep 0.1
   done
   wait "$pid" || status=$?
   [ "$status" -eq "$expected" ] || fail "$label exited $status, expected $expected"
