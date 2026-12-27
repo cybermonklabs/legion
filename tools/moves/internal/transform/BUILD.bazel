@@ -40,6 +40,8 @@ go_test(
         "goextract_test.go",
         "modpath_test.go",
         "provenance_continuity_test.go",
+        "provenance_standalone_test.go",
+        "provenance_symlinks_test.go",
         "rename_test.go",
         "root_module_scope_test.go",
         "scoped_symbols_test.go",
@@ -60,6 +62,7 @@ go_test(
         "jj",
     ],  # keep
     deps = [
+        "//packages/envoy/crossingscan",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",

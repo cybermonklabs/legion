@@ -218,7 +218,8 @@ The three share dependency versions and an image, not a component boundary.
   A carried map may replace identities only through its pure kind's verified origins and exact list authority.
   Ordinary commits and each patch step can retire permission but never restore it.
   Head comparisons replay on the merge base's program; range comparisons use each layer's first-parent program while preserving the original base's authority.
-  Unresolved local origins and eligible tracked Go symlinks fail closed; deleting a symlink remains possible.
+  Unresolved local origins and eligible tracked Go symlinks fail closed; deleting a symlink or replacing it with a regular file remains possible.
+  The command and the tools' provenance producer share one importer-selection rule in the public stdlib-only `crossingscan` package.
   CI stages only immutable Git data before selection, and executes provenance transforms only inside the network-blocked Bazel sandbox.
   The native command and the sandbox use the same classifier and comparator without importing the tools module into the server module.
 

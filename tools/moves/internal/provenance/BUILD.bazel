@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/moves/internal/provenance",
     visibility = ["//tools/moves:__subpackages__"],
     deps = [
+        "//packages/envoy/crossingscan",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/transform",
@@ -15,7 +16,11 @@ go_library(
 go_test(
     name = "provenance_test",
     size = "small",  # keep
-    srcs = ["provenance_test.go"],
+    srcs = [
+        "provenance_head_test.go",
+        "provenance_symlinks_test.go",
+        "provenance_test.go",
+    ],
     embed = [":provenance"],
     tools = [
         "git",

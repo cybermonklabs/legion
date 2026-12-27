@@ -529,7 +529,14 @@ moves_since_base(name = "moves_since_base")
 
 crossing_inputs = use_repo_rule("//tools/moves/crossing:inputs.bzl", "crossing_inputs")
 
-crossing_inputs(name = "crossing_inputs")
+crossing_inputs(
+    name = "crossing_inputs",
+    lists = [
+        "packages/envoy/cmd/dispatch-modules/crossing.txt",
+        "packages/envoy/cmd/dispatch-modules/shared-kits.txt",
+    ],
+    scan_root = "packages/envoy",
+)
 
 registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_inputs")
 

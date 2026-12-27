@@ -145,3 +145,14 @@ func TestBaselineRuleFormsExcludeCrossingRules(t *testing.T) {
 		}
 	}
 }
+
+func TestABaselineCrossingRuleIsOneError(t *testing.T) {
+	t.Parallel()
+	for _, rule := range []string{cipherRule, reachesRule, stayRule} {
+		text := "loadtest internal/cipher/oauthwire " + rule + " INFRA-1\n"
+		_, err := parseBaseline("baseline.txt", []byte(text), nil)
+		if err == nil || strings.Count(err.Error(), "baseline.txt:1:") != 1 || !strings.Contains(err.Error(), "belongs in "+crossingListFile) {
+			t.Errorf("parseBaseline(%q) = %v; want one error that the crossing rule belongs in %s", text, err, crossingListFile)
+		}
+	}
+}

@@ -26,6 +26,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/dispatch-modules",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/crossingscan",
         "//packages/envoy/internal/dispatch/tables",
         "//packages/envoy/programfile",
         "@in_gopkg_yaml_v3//:yaml_v3",

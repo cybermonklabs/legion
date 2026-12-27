@@ -34,7 +34,7 @@ func TestCrossingCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := prepareCrossingBase(t, root, runfilePath(t, "DISPATCH_CROSSING_BASE_STATE"), runfilePath(t, "DISPATCH_CROSSING_INPUTS"), sandboxTools{
+	base, err := prepareCrossingBase(t, root, runfilePath(t, "DISPATCH_CROSSING_BASE_STATE"), runfilePath(t, "DISPATCH_CROSSING_INPUTS"), sandboxTools{
 		producer:      runfilePath(t, provenanceProgramEnv),
 		bun:           runfilePath(t, "DISPATCH_CROSSING_BUN"),
 		typescriptKey: runfilePath(t, "DISPATCH_CROSSING_TYPESCRIPT_KEY"),
@@ -48,7 +48,7 @@ func TestCrossingCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout bytes.Buffer
-	_, err = checkWithOptions(repo, checkOptions{mode: checkCrossing, exact: true, baseState: state}, &stdout)
+	_, err = checkWithOptions(repo, checkOptions{mode: checkCrossing, exact: true, baseObj: base}, &stdout)
 	t.Log(stdout.String())
 	if err != nil {
 		t.Fatalf("crossing checkout: %v", err)

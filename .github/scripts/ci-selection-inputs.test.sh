@@ -30,6 +30,11 @@ shared_after() {
   git -C "$work" reset -q --hard "$base"
 }
 
+history_targets() {
+  printf '%s' "$2" > "$work/selected.txt"
+  python3 -B "$script" history-targets "$1" "$work/selected.txt"
+}
+
 if [[ "${1:-all}" == all ]]; then
   echo "case: a change to ci.yaml"
   check "names ci.yaml" "$(is "$(shared_after ci.yaml)" .github/workflows/ci.yaml)"
@@ -40,7 +45,25 @@ if [[ "${1:-all}" == all ]]; then
   echo "case: a change to a workflow that runs no Bazel test"
   check "names nothing" "$(is "$(shared_after docs-site.yaml)" "")"
 
-  summary "ci-selection-inputs.py shared"
+  crossing=//packages/envoy/cmd/dispatch-modules:crossing_check
+  echo "case: history targets of a merged range"
+  check "adds the crossing check to another selection" "$(is "$(history_targets merged-range $'//unrelated:check\n')" "$crossing")"
+  check "adds the crossing check to an empty selection" "$(is "$(history_targets merged-range '')" "$crossing")"
+  check "adds the crossing check beside a label it prefixes" "$(is "$(history_targets merged-range "$crossing-other"$'\n')" "$crossing")"
+  check "adds nothing to a selection that holds it" "$(is "$(history_targets merged-range "$crossing"$'\n')" "")"
+  check "adds nothing to a selection that holds it with @" "$(is "$(history_targets merged-range "@$crossing"$'\n')" "")"
+  check "adds nothing to a selection that holds it with @@" "$(is "$(history_targets merged-range "@@$crossing"$'\n')" "")"
+  check "adds nothing to a selection of every target" "$(is "$(history_targets merged-range $'//...\n')" "")"
+
+  echo "case: history targets of a head run"
+  check "adds nothing" "$(is "$(history_targets head $'//unrelated:check\n')" "")"
+
+  echo "case: history targets without a selection file"
+  missing=0
+  python3 -B "$script" history-targets merged-range "$work/missing.txt" > /dev/null 2>&1 || missing=$?
+  check "fails" "$(is "$missing" 1)"
+
+  summary "ci-selection-inputs.py shared and history-targets"
 fi
 
 python3 -B - "$script_dir" "$work" <<'PY'

@@ -113,21 +113,15 @@ func validateContinuity(facts *originContinuity) error {
 }
 
 func (c *checker) crossingOrigins(base *crossingBase, added map[string]moveMap) (*originDocument, error) {
-	if len(added) == 0 && base.mode == "head" && base.stateFile == "" {
-		return &originDocument{}, nil
-	}
-	var data []byte
-	var err error
-	if base.stateFile != "" {
-		data, err = os.ReadFile(filepath.Join(filepath.Dir(base.stateFile), "origins.json"))
-		if errors.Is(err, fs.ErrNotExist) && len(added) == 0 && base.mode == "head" {
+	data := base.origins
+	if data == nil {
+		if len(added) == 0 && base.mode == "head" {
 			return &originDocument{}, nil
 		}
-	} else {
-		data, err = produceCrossingOriginsMode(c.repo.root, base.name, base.mode, os.Getenv("REGISTRY_HEAD_SHA"))
-	}
-	if err != nil {
-		return nil, err
+		var err error
+		if data, err = produceCrossingOriginsMode(c.repo.root, base.name, base.mode, os.Getenv("REGISTRY_HEAD_SHA")); err != nil {
+			return nil, err
+		}
 	}
 	var document originDocument
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -169,43 +163,43 @@ func (c *checker) crossingOrigins(base *crossingBase, added map[string]moveMap) 
 		}
 		seen[origin.ID] = true
 		if origin.Imports == nil || origin.Packages == nil || origin.Dropped == nil || origin.DroppedPackages == nil || origin.NonGoTargets == nil {
-			return nil, fmt.Errorf("origin document map %s: missing map origin evidence", origin.ID)
+			return nil, fmt.Errorf("origin document map %q: missing map origin evidence", origin.ID)
 		}
 		if slices.ContainsFunc(origin.NonGoTargets, func(file string) bool { return !fs.ValidPath(file) }) {
-			return nil, fmt.Errorf("origin document map %s holds invalid list authority", origin.ID)
+			return nil, fmt.Errorf("origin document map %q holds invalid list authority", origin.ID)
 		}
 		if base.mode == "merged-range" {
 			if origin.LayerEnd == nil || (*origin.LayerEnd && len(origin.CompletedLists) != len(crossingBasePaths)) ||
 				(!*origin.LayerEnd && origin.CompletedLists != nil) {
-				return nil, fmt.Errorf("origin document map %s: missing map origin evidence for its completed layer", origin.ID)
+				return nil, fmt.Errorf("origin document map %q: missing map origin evidence for its completed layer", origin.ID)
 			}
 			if *origin.LayerEnd {
 				for _, file := range crossingBasePaths {
 					if data, ok := origin.CompletedLists[file]; !ok || data == nil {
-						return nil, fmt.Errorf("origin document map %s: missing map origin evidence for %s", origin.ID, file)
+						return nil, fmt.Errorf("origin document map %q: missing map origin evidence for %s", origin.ID, file)
 					}
 				}
 			}
 		} else if origin.LayerEnd != nil || origin.CompletedLists != nil || origin.Retired {
-			return nil, fmt.Errorf("head-mode origin document map %s holds merged-range layer evidence", origin.ID)
+			return nil, fmt.Errorf("head-mode origin document map %q holds merged-range layer evidence", origin.ID)
 		}
 		if exists && !slices.Equal(current.NonGoTargets, origin.NonGoTargets) {
-			return nil, fmt.Errorf("origin document map %s list authority differs from the checkout", origin.ID)
+			return nil, fmt.Errorf("origin document map %q list authority differs from the checkout", origin.ID)
 		}
 		if base.mode == "merged-range" {
 			if err := validateContinuity(origin.Gap); err != nil {
-				return nil, fmt.Errorf("origin document map %s gap: %w", origin.ID, err)
+				return nil, fmt.Errorf("origin document map %q gap: %w", origin.ID, err)
 			}
 		} else if origin.Gap != nil {
-			return nil, fmt.Errorf("head-mode origin document map %s holds merged-range gap evidence", origin.ID)
+			return nil, fmt.Errorf("head-mode origin document map %q holds merged-range gap evidence", origin.ID)
 		}
 		directory := movesRegistry + "/" + origin.ID
 		if origin.Retired {
 			if _, statErr := fs.Stat(c.fsys, directory); !errors.Is(statErr, fs.ErrNotExist) {
-				return nil, fmt.Errorf("origin document map %s is retired but its directory remains", origin.ID)
+				return nil, fmt.Errorf("origin document map %q is retired but its directory remains", origin.ID)
 			}
 			if len(origin.Inputs) == 0 {
-				return nil, fmt.Errorf("origin document map %s has no historical registry inputs", origin.ID)
+				return nil, fmt.Errorf("origin document map %q has no historical registry inputs", origin.ID)
 			}
 		} else {
 			inputs := map[string]string{}
@@ -225,33 +219,33 @@ func (c *checker) crossingOrigins(base *crossingBase, added map[string]moveMap) 
 				return nil, err
 			}
 			if !maps.Equal(inputs, origin.Inputs) {
-				return nil, fmt.Errorf("origin document map %s registry inputs differ; stage the comparison again", origin.ID)
+				return nil, fmt.Errorf("origin document map %q registry inputs differ; stage the comparison again", origin.ID)
 			}
 		}
 		froms := map[originImport]bool{}
 		for _, change := range origin.Imports {
 			if !validOriginImport(change.From) || froms[change.From] || slices.ContainsFunc(change.To, func(to originImport) bool { return !validOriginImport(to) }) {
-				return nil, fmt.Errorf("origin document map %s holds an invalid or duplicate import origin", origin.ID)
+				return nil, fmt.Errorf("origin document map %q holds an invalid or duplicate import origin", origin.ID)
 			}
 			froms[change.From] = true
 		}
 		if slices.ContainsFunc(origin.Dropped, func(value originImport) bool { return !validOriginImport(value) }) {
-			return nil, fmt.Errorf("origin document map %s holds an invalid removed import", origin.ID)
+			return nil, fmt.Errorf("origin document map %q holds an invalid removed import", origin.ID)
 		}
 		if slices.ContainsFunc(origin.DroppedPackages, func(value string) bool { return !fs.ValidPath(value) }) {
-			return nil, fmt.Errorf("origin document map %s holds an invalid removed package", origin.ID)
+			return nil, fmt.Errorf("origin document map %q holds an invalid removed package", origin.ID)
 		}
 		packages := map[string]bool{}
 		for _, change := range origin.Packages {
 			if !fs.ValidPath(change.From) || !fs.ValidPath(change.To) || packages[change.From] {
-				return nil, fmt.Errorf("origin document map %s holds an invalid or duplicate package origin", origin.ID)
+				return nil, fmt.Errorf("origin document map %q holds an invalid or duplicate package origin", origin.ID)
 			}
 			packages[change.From] = true
 		}
 	}
 	for id := range added {
 		if !seen[id] {
-			return nil, fmt.Errorf("origin document lacks newly added map %s", id)
+			return nil, fmt.Errorf("origin document lacks newly added map %q", id)
 		}
 	}
 	if base.mode == "merged-range" && len(document.Maps) > 0 {
@@ -263,13 +257,21 @@ func (c *checker) crossingOrigins(base *crossingBase, added map[string]moveMap) 
 	return &document, nil
 }
 
-func produceCrossingOriginsMode(root, base, mode, head string) ([]byte, error) {
-	program := os.Getenv(provenanceProgramEnv)
-	args := []string{"--mode", mode, "--scan-root", tables.EnvoyTree}
+func producerArgs(mode, head, scanRoot, checkout, base string, noLazyFetch bool, lists []string) []string {
+	var args []string
+	if noLazyFetch {
+		args = append(args, "--no-lazy-fetch")
+	}
+	args = append(args, "--mode", mode, "--scan-root", scanRoot)
 	if head != "" {
 		args = append(args, "--head", head)
 	}
-	args = slices.Concat(args, []string{root, base}, crossingBasePaths)
+	return slices.Concat(args, []string{checkout, base}, lists)
+}
+
+func produceCrossingOriginsMode(root, base, mode, head string) ([]byte, error) {
+	program := os.Getenv(provenanceProgramEnv)
+	args := producerArgs(mode, head, tables.EnvoyTree, root, base, false, crossingBasePaths)
 	if program == "" {
 		program = "go"
 		args = slices.Concat([]string{"-C", filepath.Join(root, "tools"), "run", "./moves/cmd/crossing-provenance"}, args)

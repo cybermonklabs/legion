@@ -60,10 +60,10 @@ const (
 )
 
 type checkOptions struct {
-	mode      checkMode
-	exact     bool
-	base      string
-	baseState string
+	mode    checkMode
+	exact   bool
+	base    string
+	baseObj *crossingBase
 }
 
 func checkRepository(repo repository, exact bool, stdout io.Writer) (*lintInput, error) {

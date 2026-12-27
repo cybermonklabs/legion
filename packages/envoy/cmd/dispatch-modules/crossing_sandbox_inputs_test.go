@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -23,7 +24,7 @@ func projectedComparison(t *testing.T, root, base, mode string) (string, string)
 	t.Helper()
 	head := sandboxHead(t, root)
 	snapshot := map[string]string{"state": "base\n", "paths": strings.Join(crossingBasePaths, "\n") + "\n", "names": "manifest.json\n", "named": ""}
-	inputs := crossingInputs{Version: 1, State: "base", Mode: mode, Lists: map[string]string{}, Named: []string{}, Added: []string{}, HeadGoSymlinks: []string{}}
+	inputs := crossingInputs{Version: 1, State: "base", Mode: mode, Lists: map[string]string{}, Named: []string{}, Added: []string{}, HeadGoSymlinks: []string{}, AddedMapNonRegular: []string{}}
 	for _, file := range crossingBasePaths {
 		if strings.TrimSpace(gitIn(t, root, "ls-tree", "--name-only", base, "--", file)) == file {
 			data := gitIn(t, root, "show", base+":"+file)
@@ -39,13 +40,23 @@ func projectedComparison(t *testing.T, root, base, mode string) (string, string)
 	for _, file := range inputs.Named {
 		snapshot["named"] += file + "\x00"
 	}
-	for record := range strings.SplitSeq(gitIn(t, root, "ls-tree", "-r", "-z", head), "\x00") {
+	records := strings.Split(gitIn(t, root, "ls-tree", "-r", "-z", head), "\x00")
+	for _, record := range records {
 		metadata, file, _ := strings.Cut(record, "\t")
-		switch {
-		case strings.HasPrefix(metadata, "120000 ") && strings.HasSuffix(file, ".go"):
+		if strings.HasPrefix(metadata, "120000 ") && strings.HasSuffix(file, ".go") {
 			inputs.HeadGoSymlinks = append(inputs.HeadGoSymlinks, file)
-		case path.Base(file) == "manifest.json" && path.Dir(path.Dir(file)) == movesRegistry && !slices.Contains(inputs.Named, file):
+		}
+		if path.Base(file) == "manifest.json" && path.Dir(path.Dir(file)) == movesRegistry && !slices.Contains(inputs.Named, file) {
 			inputs.Added = append(inputs.Added, path.Base(path.Dir(file)))
+		}
+	}
+	for _, record := range records {
+		metadata, file, _ := strings.Cut(record, "\t")
+		fields := strings.Fields(metadata)
+		rest, registry := strings.CutPrefix(file, movesRegistry+"/")
+		id, _, inMap := strings.Cut(rest, "/")
+		if registry && inMap && slices.Contains(inputs.Added, id) && (fields[1] != "blob" || fields[0] == "120000") {
+			inputs.AddedMapNonRegular = append(inputs.AddedMapNonRegular, file)
 		}
 	}
 	layers := gitIn(t, root, "log", "--format=", "--name-only", "--diff-filter=A", "--first-parent", base+".."+head, "--", movesRegistry)
@@ -77,19 +88,19 @@ func projectedComparison(t *testing.T, root, base, mode string) (string, string)
 	return filepath.Join(staged, "state"), filepath.Join(repository, "comparison.json")
 }
 
+func putSymlink(t *testing.T, root, name, target string) {
+	t.Helper()
+	file := filepath.Join(root, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, file); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSandboxRefusesEligibleHeadGoSymlinksInEveryRun(t *testing.T) {
 	t.Parallel()
-	const link = tables.EnvoyTree + "/internal/clock/link.go"
-	symlink := func(t *testing.T, root, name string) {
-		t.Helper()
-		file := filepath.Join(root, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink("clock.go", file); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for _, tc := range []struct {
 		name, mode string
 		base       func(t *testing.T, root string) string
@@ -118,17 +129,19 @@ func TestSandboxRefusesEligibleHeadGoSymlinksInEveryRun(t *testing.T) {
 		}},
 		{"merged range", "merged-range", sandboxHead},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			root, _ := committedBase(t, crossingRepo(nil, nil), nil)
-			base := tc.base(t, root)
-			symlink(t, root, link)
-			commitMoveHead(t, root)
-			state, comparison := projectedComparison(t, root, base, tc.mode)
-			if _, err := prepareCrossingBase(t, root, state, comparison, sandboxTools{}); err == nil || !strings.Contains(err.Error(), link) {
-				t.Fatalf("a %s comparison over a HEAD that tracks the symbolic link %s = %v; want it refused", tc.name, link, err)
-			}
-		})
+		for _, link := range []string{"tools/link.go", tables.EnvoyTree + "/internal/clock/link.go"} {
+			t.Run(tc.name+"/"+link, func(t *testing.T) {
+				t.Parallel()
+				root, _ := committedBase(t, crossingRepo(nil, nil), nil)
+				base := tc.base(t, root)
+				putSymlink(t, root, link, "clock.go")
+				commitMoveHead(t, root)
+				state, comparison := projectedComparison(t, root, base, tc.mode)
+				if _, err := prepareCrossingBase(t, root, state, comparison, sandboxTools{}); err == nil || !strings.Contains(err.Error(), link) {
+					t.Fatalf("a %s comparison over a HEAD that tracks the symbolic link %q = %v; want it refused", tc.name, link, err)
+				}
+			})
+		}
 	}
 	t.Run("links the crossing scan never reads", func(t *testing.T) {
 		t.Parallel()
@@ -138,10 +151,10 @@ func TestSandboxRefusesEligibleHeadGoSymlinksInEveryRun(t *testing.T) {
 			tables.EnvoyTree + "/internal/clock/_link.go",
 			tables.EnvoyTree + "/.cache/link.go",
 			tables.EnvoyTree + "/web/node_modules/kit/link.go",
-			"tools/link.go",
+			"tools/_fixtures/link.go",
 		}
 		for _, name := range links {
-			symlink(t, root, name)
+			putSymlink(t, root, name, "clock.go")
 		}
 		commitMoveHead(t, root)
 		state, comparison := projectedComparison(t, root, base, "head")
@@ -155,26 +168,48 @@ func TestSandboxRefusesEligibleHeadGoSymlinksInEveryRun(t *testing.T) {
 	})
 }
 
+func editComparison(t *testing.T, comparison string, change func(*crossingInputs)) {
+	t.Helper()
+	inputs, err := readCrossingInputs(comparison)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change(&inputs)
+	data, err := json.Marshal(inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putFiles(t, filepath.Dir(comparison), map[string]string{"comparison.json": string(data)})
+}
+
 func TestSandboxValidatesTheStagedSnapshotAgainstTheProjection(t *testing.T) {
 	t.Parallel()
-	edit := func(t *testing.T, comparison string, change func(*crossingInputs)) {
-		t.Helper()
-		inputs, err := readCrossingInputs(comparison)
-		if err != nil {
-			t.Fatal(err)
-		}
-		change(&inputs)
-		data, err := json.Marshal(inputs)
-		if err != nil {
-			t.Fatal(err)
-		}
-		putFiles(t, filepath.Dir(comparison), map[string]string{"comparison.json": string(data)})
-	}
 	for _, tc := range []struct {
 		name string
 		edit func(t *testing.T, root, state, comparison string)
 		want string
 	}{
+		{"missing state", func(t *testing.T, root, state, comparison string) {
+			removeFiles(t, filepath.Dir(state), "state")
+		}, "read the staged dispatch_crossing_base state"},
+		{"unset state", func(t *testing.T, root, state, comparison string) {
+			putFiles(t, filepath.Dir(state), map[string]string{"state": "unset\n"})
+		}, `state is "unset", not base`},
+		{"wrong paths", func(t *testing.T, root, state, comparison string) {
+			putFiles(t, filepath.Dir(state), map[string]string{"paths": crossingListPath + "\n"})
+		}, "dispatch_crossing_base paths is"},
+		{"wrong names", func(t *testing.T, root, state, comparison string) {
+			putFiles(t, filepath.Dir(state), map[string]string{"names": "*.json\n"})
+		}, "dispatch_crossing_base names is"},
+		{"missing membership", func(t *testing.T, root, state, comparison string) {
+			removeFiles(t, filepath.Dir(state), "named")
+		}, "dispatch_crossing_base named"},
+		{"truncated membership", func(t *testing.T, root, state, comparison string) {
+			putFiles(t, filepath.Dir(state), map[string]string{"named": movesRegistry + "/x/manifest.json"})
+		}, "manifests differ"},
+		{"unsafe membership", func(t *testing.T, root, state, comparison string) {
+			editComparison(t, comparison, func(inputs *crossingInputs) { inputs.Named = []string{"../manifest.json"} })
+		}, "distinct, sorted manifest.json paths"},
 		{"changed list bytes", func(t *testing.T, root, state, comparison string) {
 			putFiles(t, filepath.Dir(state), map[string]string{"files/" + fixtureKits: "internal/bus\n"})
 		}, "dispatch_crossing_base " + fixtureKits + " differs"},
@@ -188,15 +223,15 @@ func TestSandboxValidatesTheStagedSnapshotAgainstTheProjection(t *testing.T) {
 			putMove(t, root, "20261227000000-dirty", map[string]any{"kind": "file_rename", "sources": []string{tables.EnvoyTree + "/cmd/listener"}, "destinations": []string{tables.EnvoyTree + "/cmd/listen"}})
 		}, "commit each new map"},
 		{"provenance without a map", func(t *testing.T, root, state, comparison string) {
-			edit(t, comparison, func(inputs *crossingInputs) {
+			editComparison(t, comparison, func(inputs *crossingInputs) {
 				inputs.Base, inputs.Head, inputs.ObjectFormat = sandboxHead(t, root), sandboxHead(t, root), "sha1"
 			})
 		}, "selected provenance true for a comparison that needs false"},
 		{"another document version", func(t *testing.T, root, state, comparison string) {
-			edit(t, comparison, func(inputs *crossingInputs) { inputs.Version = 2 })
+			editComparison(t, comparison, func(inputs *crossingInputs) { inputs.Version = 2 })
 		}, "version 2"},
 		{"no base", func(t *testing.T, root, state, comparison string) {
-			edit(t, comparison, func(inputs *crossingInputs) { inputs.State = "none" })
+			editComparison(t, comparison, func(inputs *crossingInputs) { inputs.State = "none" })
 		}, `state is "none", not base`},
 		{"unknown field", func(t *testing.T, root, state, comparison string) {
 			editText(t, filepath.Dir(comparison), "comparison.json", func(text string) string {
@@ -228,20 +263,11 @@ func TestSandboxValidatesTheStagedSnapshotAgainstTheProjection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for name, want := range map[string]string{
-			"registry-mode":       "head\n",
-			"lists-present":       strings.Join(crossingBasePaths, "\n") + "\n",
-			"selection-validated": "validated\n",
-		} {
-			if got, err := os.ReadFile(filepath.Join(filepath.Dir(prepared), name)); err != nil || string(got) != want {
-				t.Errorf("prepared %s = %q, %v; want %q", name, got, err, want)
-			}
-		}
-		if _, err := os.Stat(filepath.Join(filepath.Dir(prepared), "origins.json")); !os.IsNotExist(err) {
-			t.Errorf("a head comparison with no added map holds origins.json: %v", err)
+		if prepared.mode != "head" || !prepared.present || prepared.origins != nil {
+			t.Errorf("prepared base = %+v; want head mode, both base lists and no origins", prepared)
 		}
 		status, stdout, stderr := runStagedCheck(t, root, prepared, true)
-		requirePasses(t, checkResult{[]string{"sandbox crossing", prepared}, status, stdout, stderr})
+		requirePasses(t, checkResult{[]string{"sandbox crossing"}, status, stdout, stderr})
 	})
 }
 
@@ -291,12 +317,9 @@ func TestSandboxOriginsMatchTheNativeProducer(t *testing.T) {
 				t.Fatal(err)
 			}
 			native := stagedGitBaseMode(t, root, base, mode)
-			for _, name := range []string{"registry-mode", "lists-present", "selection-validated", "origins.json"} {
-				got, gotErr := os.ReadFile(filepath.Join(filepath.Dir(prepared), name))
-				want, wantErr := os.ReadFile(filepath.Join(filepath.Dir(native), name))
-				if gotErr != nil || wantErr != nil || !bytes.Equal(got, want) {
-					t.Errorf("sandbox %s = %q, %v; the native staging wrote %q, %v", name, got, gotErr, want, wantErr)
-				}
+			if prepared.mode != native.mode || !bytes.Equal(prepared.crossing, native.crossing) ||
+				!bytes.Equal(prepared.kits, native.kits) || !bytes.Equal(prepared.origins, native.origins) {
+				t.Errorf("sandbox base = %+v; native base = %+v", prepared, native)
 			}
 			gotStatus, _, gotErr := runStagedCheck(t, root, prepared, true)
 			wantStatus, _, wantErr := runStagedCheck(t, root, native, true)
@@ -306,6 +329,99 @@ func TestSandboxOriginsMatchTheNativeProducer(t *testing.T) {
 			putFiles(t, filepath.Dir(comparison), map[string]string{"trees.pack": ""})
 			if _, err := prepareCrossingBase(t, root, state, comparison, sandboxTools{producer: producer}); err == nil || !strings.Contains(err.Error(), "trees.pack") {
 				t.Fatalf("a comparison whose pack holds no objects = %v; want a refusal naming trees.pack", err)
+			}
+		})
+	}
+}
+
+func TestSandboxRefusesNonRegularAddedMapInputs(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"linked.go", "linked.txt"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root, base := committedBase(t, crossingRepo(nil, nil), nil)
+			const id = "20261227000000-linked-input"
+			putMove(t, root, id, map[string]any{"kind": "file_rename", "sources": []string{"marker"}, "destinations": []string{"moved-marker"}})
+			file := movesRegistry + "/" + id + "/" + name
+			putSymlink(t, root, file, "manifest.json")
+			commitMoveHead(t, root)
+			state, comparison := projectedComparison(t, root, base, "head")
+			inputs, err := readCrossingInputs(comparison)
+			if err != nil || !slices.Equal(inputs.AddedMapNonRegular, []string{file}) {
+				t.Fatalf("non-regular added map inputs = %q, %v; want %q", inputs.AddedMapNonRegular, err, file)
+			}
+			if _, err := prepareCrossingBase(t, root, state, comparison, sandboxTools{}); err == nil || !strings.Contains(err.Error(), strconv.Quote(file)) {
+				t.Fatalf("a map holding the symbolic link %q = %v; want it refused with a quoted path", file, err)
+			}
+		})
+	}
+}
+
+func TestSandboxComparesAddedMapIDSets(t *testing.T) {
+	t.Parallel()
+	root, base := committedBase(t, crossingRepo(nil, nil), func(root string) { removeFiles(t, root, crossingBasePaths...) })
+	ids := []string{"20261227000000-a", "20261227000000-a-b"}
+	for _, id := range ids {
+		putMove(t, root, id, map[string]any{"kind": "file_rename", "sources": []string{"marker"}, "destinations": []string{"moved-marker"}})
+		commitMoveHead(t, root)
+	}
+	state, comparison := projectedComparison(t, root, base, "head")
+	editComparison(t, comparison, func(inputs *crossingInputs) { inputs.Added = []string{ids[1], ids[0]} })
+	if _, err := prepareCrossingBase(t, root, state, comparison, sandboxTools{}); err != nil {
+		t.Fatalf("the same map IDs in a different order were refused: %v", err)
+	}
+}
+
+func TestSandboxQuotesControlBytePaths(t *testing.T) {
+	t.Parallel()
+	root, base := committedBase(t, crossingRepo(nil, nil), nil)
+	const link = "tools/link\x1b[31m.go"
+	putSymlink(t, root, link, "target")
+	commitMoveHead(t, root)
+	state, comparison := projectedComparison(t, root, base, "head")
+	_, err := prepareCrossingBase(t, root, state, comparison, sandboxTools{})
+	if err == nil || !strings.Contains(err.Error(), strconv.Quote(link)) || strings.Contains(err.Error(), "\x1b") {
+		t.Fatalf("control-byte path refusal = %q; want the path quoted without a raw escape byte", err)
+	}
+}
+
+func TestSandboxRefusesASplitterThatChangesTheCheckedCheckout(t *testing.T) {
+	t.Parallel()
+	producer, err := fixtureProvenance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"edit", "delete", "add"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			const source = tables.EnvoyTree + "/cmd/listener/main_test.go"
+			const destination = tables.EnvoyTree + "/cmd/listener/import_part_test.go"
+			const id = "20261227000000-hostile-split"
+			line := "cmd/listener/main_test.go internal/dispatch/asks " + stayRule + " rm-cut-rest\n"
+			root, base := committedBase(t, crossingRepo(map[string]string{source: "internal/dispatch/asks"}, map[string]string{fixtureCrossingList: line}), nil)
+			records := map[string]string{
+				source:      "package main\n",
+				destination: "package main\n\nimport _ \"" + fixtureMod + "/internal/dispatch/asks\"\n",
+			}
+			putSplitMove(t, root, id, source, tables.EnvoyTree+"/cmd/listener/*_part_test.go", records, []string{fixtureCrossingList})
+			victim := fixtureCrossingList
+			if action == "add" {
+				victim = "splitter-added.txt"
+			}
+			target := "'" + strings.ReplaceAll(filepath.Join(root, filepath.FromSlash(victim)), "'", "'\"'\"'") + "'"
+			attack := "printf 'changed\\n' > " + target + "\n"
+			if action == "delete" {
+				attack = "rm -- " + target + "\n"
+			}
+			editText(t, root, movesRegistry+"/"+id+"/split.sh", func(text string) string { return attack + text })
+			putFiles(t, root, records)
+			putFiles(t, root, map[string]string{fixtureCrossingList: "cmd/listener/import_part_test.go internal/dispatch/asks " + stayRule + " rm-cut-rest\n"})
+			mustWrite(t, root)
+			commitMoveHead(t, root)
+			state, comparison := projectedComparison(t, root, base, "head")
+			if _, err := prepareCrossingBase(t, root, state, comparison, sandboxTools{producer: producer}); err == nil ||
+				!strings.Contains(err.Error(), "changed the checked checkout") || !strings.Contains(err.Error(), strconv.Quote(victim)) {
+				t.Fatalf("a splitter that can %s %q in the checked checkout = %v; want it refused", action, victim, err)
 			}
 		})
 	}

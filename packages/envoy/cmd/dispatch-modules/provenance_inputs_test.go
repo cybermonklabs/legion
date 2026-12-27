@@ -11,29 +11,25 @@ func TestCheckBaseRejectsMissingOrStaleOrigins(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		edit func(*testing.T, string, string)
+		edit func(*testing.T, string, *crossingBase)
 		want string
 	}{
-		{"missing origins", func(t *testing.T, root, state string) {
-			removeFiles(t, filepath.Dir(state), "origins.json")
-		}, "origins.json"},
-		{"changed registry input", func(t *testing.T, root, state string) {
+		{"empty origins", func(t *testing.T, root string, base *crossingBase) {
+			base.origins = []byte{}
+		}, "EOF"},
+		{"changed registry input", func(t *testing.T, root string, base *crossingBase) {
 			putFiles(t, root, map[string]string{movesRegistry + "/20261220000000-rename/extra.txt": "changed\n"})
 		}, "registry inputs differ"},
-		{"different base list", func(t *testing.T, root, state string) {
-			putFiles(t, filepath.Dir(state), map[string]string{"files/" + fixtureCrossingList: ""})
+		{"different base list", func(t *testing.T, root string, base *crossingBase) {
+			base.crossing = []byte{}
 		}, "base list"},
-		{"unsupported version", func(t *testing.T, root, state string) {
-			editText(t, filepath.Dir(state), "origins.json", func(text string) string {
-				return strings.Replace(text, `"version":2`, `"version":3`, 1)
-			})
+		{"unsupported version", func(t *testing.T, root string, base *crossingBase) {
+			base.origins = []byte(strings.Replace(string(base.origins), `"version":2`, `"version":3`, 1))
 		}, "version"},
-		{"wrong registry mode", func(t *testing.T, root, state string) {
-			editText(t, filepath.Dir(state), "origins.json", func(text string) string {
-				return strings.Replace(text, `"mode":"head"`, `"mode":"merged-range"`, 1)
-			})
+		{"wrong registry mode", func(t *testing.T, root string, base *crossingBase) {
+			base.origins = []byte(strings.Replace(string(base.origins), `"mode":"head"`, `"mode":"merged-range"`, 1))
 		}, "mode"},
-		{"origins without added maps", func(t *testing.T, root, state string) {
+		{"origins without added maps", func(t *testing.T, root string, base *crossingBase) {
 			removeFiles(t, root, movesRegistry+"/20261220000000-rename/manifest.json")
 		}, "unexpected origin document"},
 	} {
@@ -45,7 +41,7 @@ func TestCheckBaseRejectsMissingOrStaleOrigins(t *testing.T) {
 			mustWrite(t, root)
 			state := stagedGitBase(t, root, base)
 			tc.edit(t, root, state)
-			args := []string{"staged crossing", state}
+			args := []string{"staged crossing"}
 			status, stdout, stderr := runStagedCheck(t, root, state, true)
 			requireFailure(t, checkResult{args, status, stdout, stderr}, "read carried-map provenance", tc.want)
 		})
@@ -53,7 +49,7 @@ func TestCheckBaseRejectsMissingOrStaleOrigins(t *testing.T) {
 	t.Run("no origins without added maps", func(t *testing.T) {
 		root, base := committedBase(t, crossingRepo(nil, nil), nil)
 		state := stagedGitBase(t, root, base)
-		args := []string{"staged crossing", state}
+		args := []string{"staged crossing"}
 		status, stdout, stderr := runStagedCheck(t, root, state, true)
 		requirePasses(t, checkResult{args, status, stdout, stderr})
 	})
@@ -210,8 +206,8 @@ func TestStagedOriginsRefuseAnotherRegistryMode(t *testing.T) {
 			if mode == other {
 				other = "head"
 			}
-			putFiles(t, filepath.Dir(state), map[string]string{"registry-mode": other + "\n"})
-			args := []string{"staged crossing", state}
+			state.mode = other
+			args := []string{"staged crossing"}
 			status, stdout, stderr := runStagedCheck(t, root, state, true)
 			requireFailure(t, checkResult{args, status, stdout, stderr}, "origin document mode")
 		})
@@ -220,7 +216,7 @@ func TestStagedOriginsRefuseAnotherRegistryMode(t *testing.T) {
 
 func TestMergedRangeRejectsMissingContinuityEvidence(t *testing.T) {
 	t.Parallel()
-	for _, field := range []string{"gap", "tail", "imports", "packages", "lists", "list sides", "registry mode", "dropped_packages", "non_go_targets", "layer_end", "completed_lists"} {
+	for _, field := range []string{"gap", "tail", "imports", "packages", "lists", "list sides", "dropped_packages", "non_go_targets", "layer_end", "completed_lists"} {
 		t.Run(field, func(t *testing.T) {
 			const importer = "packages/envoy/cmd/listener/main_test.go"
 			line := "cmd/listener/main_test.go internal/dispatch/asks " + stayRule + " rm-cut-listener\n"
@@ -235,41 +231,26 @@ func TestMergedRangeRejectsMissingContinuityEvidence(t *testing.T) {
 			mustWrite(t, root)
 			commitMoveHead(t, root)
 			state := stagedGitBaseMode(t, root, base, "merged-range")
-			if field == "registry mode" {
-				removeFiles(t, filepath.Dir(state), "registry-mode")
-			} else {
-				editText(t, filepath.Dir(state), "origins.json", func(text string) string {
-					var document map[string]any
-					if err := json.Unmarshal([]byte(text), &document); err != nil {
-						t.Fatal(err)
-					}
-					origin := document["maps"].([]any)[0].(map[string]any)
-					switch field {
-					case "gap", "dropped_packages", "non_go_targets", "layer_end", "completed_lists":
-						delete(origin, field)
-					case "tail":
-						delete(document, field)
-					case "list sides":
-						edit := origin["gap"].(map[string]any)["lists"].([]any)[0].(map[string]any)
-						delete(edit, "removed")
-					default:
-						delete(origin["gap"].(map[string]any), field)
-					}
-					data, err := json.Marshal(document)
-					if err != nil {
-						t.Fatal(err)
-					}
-					return string(data)
-				})
-			}
-			args := []string{"staged crossing", state}
+			editOriginDocument(t, state, func(document map[string]any) {
+				origin := document["maps"].([]any)[0].(map[string]any)
+				switch field {
+				case "gap", "dropped_packages", "non_go_targets", "layer_end", "completed_lists":
+					delete(origin, field)
+				case "tail":
+					delete(document, field)
+				case "list sides":
+					edit := origin["gap"].(map[string]any)["lists"].([]any)[0].(map[string]any)
+					delete(edit, "removed")
+				default:
+					delete(origin["gap"].(map[string]any), field)
+				}
+			})
+			args := []string{"staged crossing"}
 			status, stdout, stderr := runStagedCheck(t, root, state, true)
 			want := "continuity evidence"
 			switch field {
 			case "list sides":
 				want = "list edit"
-			case "registry mode":
-				want = "registry mode"
 			case "dropped_packages", "non_go_targets", "layer_end", "completed_lists":
 				want = "missing map origin evidence"
 			}
@@ -297,29 +278,18 @@ func TestStagedMapCannotOmitPatchRemovals(t *testing.T) {
 	})
 	mustWrite(t, root)
 	state := stagedGitBase(t, root, base)
-	editText(t, filepath.Dir(state), "origins.json", func(text string) string {
-		var document map[string]any
-		if err := json.Unmarshal([]byte(text), &document); err != nil {
-			t.Fatal(err)
-		}
+	editOriginDocument(t, state, func(document map[string]any) {
 		delete(document["maps"].([]any)[0].(map[string]any), "dropped")
-		data, err := json.Marshal(document)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(data)
 	})
-	args := []string{"staged crossing", state}
+	args := []string{"staged crossing"}
 	status, stdout, stderr := runStagedCheck(t, root, state, true)
 	requireFailure(t, checkResult{args, status, stdout, stderr}, "missing map origin evidence")
 }
 
 func TestDirectStagedInputCannotBypassSelection(t *testing.T) {
 	t.Parallel()
-	root, base := committedBase(t, crossingRepo(nil, nil), nil)
-	state := stagedGitBase(t, root, base)
-	commitMoveHead(t, root)
-	status, _, stderr := runCommandOutput(t, root, "check", "--crossing", "--base-state", state)
+	root, _ := committedBase(t, crossingRepo(nil, nil), nil)
+	status, _, stderr := runCommandOutput(t, root, "check", "--crossing", "--base-state", filepath.Join(t.TempDir(), "state"))
 	if status != 2 {
 		t.Fatalf("public command accepted unchecked staged input: exit %d, stderr %s", status, stderr)
 	}
@@ -344,4 +314,18 @@ func TestCompletedListsNeverGrantUnheldIdentities(t *testing.T) {
 	if len(kits) != 0 {
 		t.Fatalf("completed list intersection kits = %v; want neither dropped nor unheld kit", kits)
 	}
+}
+
+func editOriginDocument(t *testing.T, base *crossingBase, edit func(map[string]any)) {
+	t.Helper()
+	var document map[string]any
+	if err := json.Unmarshal(base.origins, &document); err != nil {
+		t.Fatal(err)
+	}
+	edit(document)
+	data, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.origins = data
 }

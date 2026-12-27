@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -423,39 +424,89 @@ func TestCrossingFilesRefusesOnlyEligibleGoSymlinks(t *testing.T) {
 func TestNativeCrossingRefusesHeadGoSymlinks(t *testing.T) {
 	t.Parallel()
 	for _, route := range []string{"bootstrap", "head without map", "head with map"} {
-		t.Run(route, func(t *testing.T) {
-			var edit func(string)
-			if route == "bootstrap" {
-				edit = func(root string) { removeFiles(t, root, fixtureCrossingList, fixtureKits) }
-			}
-			files := crossingRepo(nil, nil)
-			if route == "head with map" {
-				files["marker"] = "marker\n"
-			}
-			root, base := committedBase(t, files, edit)
-			putFiles(t, root, map[string]string{fixtureCrossingList: "", fixtureKits: "internal/clock\n"})
-			if route == "head with map" {
-				removeFiles(t, root, "marker")
-				putFiles(t, root, map[string]string{"moved-marker": "marker\n"})
-				putMove(t, root, "20261227000003-head-link", map[string]any{
-					"kind": "file_rename", "sources": []string{"marker"}, "destinations": []string{"moved-marker"},
-				})
-			}
-			const file = "packages/envoy/cmd/listener/linked.go"
-			if err := os.Symlink("main.go", filepath.Join(root, filepath.FromSlash(file))); err != nil {
-				t.Fatal(err)
-			}
-			commitMoveHead(t, root)
-			for _, args := range [][]string{
-				{"check", "--crossing"},
-				{"check", "--crossing", "--base", base},
-			} {
-				status, stdout, stderr := runCommandOutput(t, root, args...)
-				requireFailure(t, checkResult{args, status, stdout, stderr}, file, "symbolic link")
-			}
-			status, stdout, stderr := runRegistryModeCommand(t, root, "merged-range", "check", "--crossing", "--base", base)
-			requireFailure(t, checkResult{nil, status, stdout, stderr}, file, "symbolic link")
-		})
+		for _, file := range []string{tables.EnvoyTree + "/cmd/listener/linked.go", "tools/link.go", "tools/_fixtures/link.go"} {
+			t.Run(route+"/"+file, func(t *testing.T) {
+				t.Parallel()
+				var edit func(string)
+				if route == "bootstrap" {
+					edit = func(root string) { removeFiles(t, root, fixtureCrossingList, fixtureKits) }
+				}
+				files := crossingRepo(nil, nil)
+				if route == "head with map" {
+					files["marker"] = "marker\n"
+				}
+				root, base := committedBase(t, files, edit)
+				putFiles(t, root, map[string]string{fixtureCrossingList: "", fixtureKits: "internal/clock\n"})
+				if route == "head with map" {
+					removeFiles(t, root, "marker")
+					putFiles(t, root, map[string]string{"moved-marker": "marker\n"})
+					putMove(t, root, "20261227000003-head-link", map[string]any{
+						"kind": "file_rename", "sources": []string{"marker"}, "destinations": []string{"moved-marker"},
+					})
+				}
+				putSymlink(t, root, file, "main.go")
+				commitMoveHead(t, root)
+				for _, mode := range []string{"head", "merged-range"} {
+					args := []string{"check", "--crossing", "--base", base}
+					status, stdout, stderr := runRegistryModeCommand(t, root, mode, args...)
+					result := checkResult{args, status, stdout, stderr}
+					if file == "tools/_fixtures/link.go" {
+						requirePasses(t, result)
+					} else {
+						requireFailure(t, result, strconv.Quote(file), "symbolic link")
+					}
+				}
+				if file == tables.EnvoyTree+"/cmd/listener/linked.go" {
+					status, stdout, stderr := runCommandOutput(t, root, "check", "--crossing")
+					requireFailure(t, checkResult{nil, status, stdout, stderr}, strconv.Quote(file), "symbolic link")
+				}
+			})
+		}
+	}
+}
+
+func TestNativeCrossingRefusesNonRegularAddedMapInputs(t *testing.T) {
+	t.Parallel()
+	for _, bootstrap := range []bool{false, true} {
+		for _, name := range []string{"link.go", "link.txt"} {
+			t.Run(strconv.FormatBool(bootstrap)+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				var edit func(string)
+				if bootstrap {
+					edit = func(root string) { removeFiles(t, root, crossingBasePaths...) }
+				}
+				root, base := committedBase(t, crossingRepo(nil, nil), edit)
+				const id = "20261227000000-map-link"
+				putMove(t, root, id, map[string]any{"kind": "file_rename", "sources": []string{"marker"}, "destinations": []string{"moved-marker"}})
+				file := movesRegistry + "/" + id + "/" + name
+				putSymlink(t, root, file, "manifest.json")
+				commitMoveHead(t, root)
+				for _, mode := range []string{"head", "merged-range"} {
+					args := []string{"check", "--crossing", "--base", base}
+					status, stdout, stderr := runRegistryModeCommand(t, root, mode, args...)
+					requireFailure(t, checkResult{args, status, stdout, stderr}, strconv.Quote(file), "newly added move map")
+				}
+			})
+		}
+	}
+}
+
+func TestCrossingDiagnosticsQuoteControlBytePaths(t *testing.T) {
+	t.Parallel()
+	const relative = "linked\x1b[31m.go"
+	file := tables.EnvoyTree + "/" + relative
+	_, err := crossingFiles(fstest.MapFS{file: &fstest.MapFile{Mode: fs.ModeSymlink, Data: []byte("target")}})
+	if err == nil || !strings.Contains(err.Error(), strconv.Quote(file)) || strings.Contains(err.Error(), "\x1b") {
+		t.Fatalf("crossingFiles control-byte path refusal = %q; want the path quoted without a raw escape byte", err)
+	}
+	root, base := committedBase(t, crossingRepo(nil, nil), nil)
+	const link = "tools/" + relative
+	putSymlink(t, root, link, "target")
+	commitMoveHead(t, root)
+	status, stdout, stderr := runCommandOutput(t, root, "check", "--crossing", "--base", base)
+	requireFailure(t, checkResult{nil, status, stdout, stderr}, strconv.Quote(link), "symbolic link")
+	if strings.Contains(stderr, "\x1b") {
+		t.Fatalf("native check printed an unquoted escape byte: %q", stderr)
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/crossingscan"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
@@ -77,7 +78,7 @@ func Read(ctx context.Context, checkout, base string, lists []string, options Op
 	if options.ScanRoot != "" && (!fs.ValidPath(options.ScanRoot) || strings.ContainsAny(options.ScanRoot, "\\\r\n")) {
 		return Document{}, fmt.Errorf("invalid scan root %q; want a clean repository-relative directory", options.ScanRoot)
 	}
-	eligible := transform.ImporterEligibility(options.ScanRoot)
+	eligible := crossingscan.ImporterEligibility(options.ScanRoot)
 	r, err := gitx.Open(ctx, checkout)
 	if err != nil {
 		return Document{}, err
@@ -112,7 +113,7 @@ func Read(ctx context.Context, checkout, base string, lists []string, options Op
 	}
 	for _, entry := range headEntries {
 		if entry.Mode == "120000" && eligible(entry.Path) {
-			return Document{}, fmt.Errorf("provenance source %s is not a regular file", entry.Path)
+			return Document{}, fmt.Errorf("provenance source %q is not a regular file", entry.Path)
 		}
 	}
 	entries, err := r.LsTree(ctx, base)
@@ -151,6 +152,12 @@ func Read(ctx context.Context, checkout, base string, lists []string, options Op
 		if baseIDs[id] {
 			continue
 		}
+		prefix := manifest.RegistryDir + "/" + id + "/"
+		for _, entry := range headEntries {
+			if strings.HasPrefix(entry.Path, prefix) && (entry.Type != "blob" || entry.Mode == "120000") {
+				return Document{}, fmt.Errorf("map %q has a non-regular input %q at HEAD", id, entry.Path)
+			}
+		}
 		added = append(added, id)
 		inputs[id] = map[string]string{}
 		err := filepath.WalkDir(filepath.Dir(file), func(full string, entry fs.DirEntry, err error) error {
@@ -158,7 +165,7 @@ func Read(ctx context.Context, checkout, base string, lists []string, options Op
 				return err
 			}
 			if entry.Type()&fs.ModeSymlink != 0 {
-				return fmt.Errorf("map %s input %s is a symbolic link", id, full)
+				return fmt.Errorf("map %q input %q is a symbolic link", id, full)
 			}
 			data, err := os.ReadFile(full)
 			if err != nil {
@@ -211,7 +218,7 @@ func Read(ctx context.Context, checkout, base string, lists []string, options Op
 		}
 	}
 	if len(dirty) > 1 {
-		return Document{}, fmt.Errorf("unordered-move-map: commit newly added maps one at a time; no history orders %s", strings.Join(dirty, ", "))
+		return Document{}, fmt.Errorf("unordered-move-map: commit newly added maps one at a time; no history orders %q", dirty)
 	}
 	registryTree, err := r.EditTree(ctx, base, edits)
 	if err != nil {
@@ -383,7 +390,7 @@ func readRegistryInputs(ctx context.Context, r *gitx.Repo, commit, id string) (m
 	inputs := make(map[string]string, len(entries))
 	for _, entry := range entries {
 		if entry.Type != "blob" || entry.Mode == "120000" {
-			return nil, fmt.Errorf("registry layer %s map %s has a non-regular input %s", commit, id, entry.Path)
+			return nil, fmt.Errorf("registry layer %s map %s has a non-regular input %q", commit, id, entry.Path)
 		}
 		data, err := r.Blob(ctx, entry.OID)
 		if err != nil {

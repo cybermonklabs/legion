@@ -11,117 +11,64 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-func stagedGitBase(t *testing.T, root, commit string) string {
+func stagedGitBase(t *testing.T, root, commit string) *crossingBase {
 	t.Helper()
 	return stagedGitBaseMode(t, root, commit, "head")
 }
 
-func stagedGitBaseMode(t *testing.T, root, commit, mode string) string {
+func stagedGitBaseMode(t *testing.T, root, commit, mode string) *crossingBase {
 	t.Helper()
-	dir := t.TempDir()
-	files := map[string]string{
-		"state":               "base\n",
-		"paths":               strings.Join(crossingBasePaths, "\n") + "\n",
-		"names":               "manifest.json\n",
-		"named":               "",
-		"registry-mode":       mode + "\n",
-		"selection-validated": "validated\n",
-		"lists-present":       "",
-	}
+	base := &crossingBase{name: "staged dispatch_crossing_base", manifests: map[string]bool{}, mode: mode}
 	for _, file := range crossingBasePaths {
 		if listed := gitIn(t, root, "ls-tree", "--name-only", commit, "--", file); strings.TrimSpace(listed) == file {
-			files["files/"+file] = gitIn(t, root, "show", commit+":"+file)
-			files["lists-present"] += file + "\n"
+			data := []byte(gitIn(t, root, "show", commit+":"+file))
+			if file == crossingListPath {
+				base.crossing = data
+			} else {
+				base.kits = data
+			}
 		}
 	}
 	for _, file := range strings.Split(gitIn(t, root, "ls-tree", "-rz", "--name-only", commit), "\x00") {
 		if path.Base(file) == "manifest.json" {
-			files["named"] += file + "\x00"
+			base.manifests[file] = true
 		}
 	}
 	c := &checker{repo: repository{root: root}, fsys: os.DirFS(root)}
-	base, err := c.loadCrossingBase(checkOptions{base: commit})
-	if err == nil && base.present {
-		added, err := c.addedMaps(base)
-		if err == nil && (len(added) > 0 || mode == "merged-range") {
+	if base.crossing != nil && base.kits != nil {
+		if added, err := c.addedMaps(base); err == nil && (len(added) > 0 || mode == "merged-range") {
 			ensureProvenanceFixture(t)
-			data, err := produceCrossingOriginsMode(root, commit, mode, "")
+			origins, err := produceCrossingOriginsMode(root, commit, mode, "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			files["origins.json"] = string(data)
+			base.origins = origins
 		}
 	}
-	putFiles(t, dir, files)
-	return filepath.Join(dir, "state")
+	return base
 }
 
-func runStagedCheck(t *testing.T, root, state string, exact bool) (int, string, string) {
+func runStagedCheck(t *testing.T, root string, base *crossingBase, exact bool) (int, string, string) {
 	t.Helper()
 	repo, err := findRepository(filepath.Join(root, tables.EnvoyTree))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var stdout bytes.Buffer
-	_, err = checkWithOptions(repo, checkOptions{mode: checkCrossing, exact: exact, baseState: state}, &stdout)
+	_, err = checkWithOptions(repo, checkOptions{mode: checkCrossing, exact: exact, baseObj: base}, &stdout)
 	if err != nil {
 		return 1, stdout.String(), err.Error()
 	}
 	return 0, stdout.String(), ""
 }
 
-func TestCheckBaseRejectsMissingOrMismatchedSnapshots(t *testing.T) {
+func TestStagedBaseListsMustParse(t *testing.T) {
 	t.Parallel()
-	root, commit := committedBase(t, crossingRepo(nil, nil), func(root string) {
-		removeFiles(t, root, fixtureCrossingList, fixtureKits)
-	})
-	putFiles(t, root, map[string]string{fixtureCrossingList: "", fixtureKits: "internal/clock\n"})
-	for _, tc := range []struct {
-		name string
-		edit func(*testing.T, string)
-		want string
-	}{
-		{"missing state", func(t *testing.T, dir string) { removeFiles(t, dir, "state") }, "read crossing change_base state"},
-		{"unset", func(t *testing.T, dir string) { putFiles(t, dir, map[string]string{"state": "unset\n"}) }, "not base"},
-		{"explicit no base", func(t *testing.T, dir string) { putFiles(t, dir, map[string]string{"state": "none\n"}) }, "no shrink comparison was made"},
-		{"unknown state", func(t *testing.T, dir string) { putFiles(t, dir, map[string]string{"state": "other\n"}) }, "not base"},
-		{"wrong paths", func(t *testing.T, dir string) {
-			putFiles(t, dir, map[string]string{"paths": crossingListPath + "\n"})
-		}, "paths mismatch"},
-		{"wrong names", func(t *testing.T, dir string) { putFiles(t, dir, map[string]string{"names": "*.json\n"}) }, "names mismatch"},
-		{"missing membership", func(t *testing.T, dir string) { removeFiles(t, dir, "named") }, "read crossing change_base named"},
-		{"truncated membership", func(t *testing.T, dir string) {
-			putFiles(t, dir, map[string]string{"named": "tools/moves/registry/x/manifest.json"})
-		}, "NUL-terminated"},
-		{"unsafe membership", func(t *testing.T, dir string) { putFiles(t, dir, map[string]string{"named": "../manifest.json\x00"}) }, "invalid, duplicate or unsorted"},
-		{"unrecorded base lists", func(t *testing.T, dir string) {
-			putFiles(t, dir, map[string]string{
-				"files/" + crossingListPath: "",
-				"files/" + kitsListPath:     "internal/clock\n",
-			})
-		}, "base list presence"},
-		{"missing selection validation", func(t *testing.T, dir string) {
-			removeFiles(t, dir, "selection-validated")
-		}, "selection-validated"},
-		{"missing presence record", func(t *testing.T, dir string) {
-			removeFiles(t, dir, "lists-present")
-		}, "list presence"},
-		{"malformed base list", func(t *testing.T, dir string) {
-			putFiles(t, dir, map[string]string{
-				"lists-present":             strings.Join(crossingBasePaths, "\n") + "\n",
-				"files/" + crossingListPath: "bad\n",
-				"files/" + kitsListPath:     "internal/clock\n",
-			})
-		}, "at staged dispatch_crossing_base:1"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			state := stagedGitBase(t, root, commit)
-			tc.edit(t, filepath.Dir(state))
-			args := []string{"staged crossing", state}
-			status, stdout, stderr := runStagedCheck(t, root, state, true)
-			requireFailure(t, checkResult{args, status, stdout, stderr}, tc.want)
-		})
-	}
+	root, commit := committedBase(t, crossingRepo(nil, nil), nil)
+	base := stagedGitBase(t, root, commit)
+	base.crossing = []byte("bad\n")
+	status, stdout, stderr := runStagedCheck(t, root, base, true)
+	requireFailure(t, checkResult{[]string{"staged crossing"}, status, stdout, stderr}, "at staged dispatch_crossing_base:1")
 }
 
 func TestCheckRefusesOwnedAndOneProductKits(t *testing.T) {
@@ -243,5 +190,32 @@ func TestNativeBaseRefusesMultipleMergeBases(t *testing.T) {
 	c := &checker{repo: repository{root: root}, fsys: os.DirFS(root)}
 	if _, err := c.loadCrossingBase(checkOptions{base: other}); err == nil || !strings.Contains(err.Error(), "exactly one merge base") {
 		t.Fatalf("multiple merge bases = %v; want a refusal requiring exactly one merge base", err)
+	}
+}
+
+func TestNativeMergedRangeRefusesNonFirstParentBasesBeforeBootstrap(t *testing.T) {
+	t.Parallel()
+	for _, bootstrap := range []bool{false, true} {
+		name := "with lists"
+		if bootstrap {
+			name = "bootstrap"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var edit func(string)
+			if bootstrap {
+				edit = func(root string) { removeFiles(t, root, crossingBasePaths...) }
+			}
+			root, common := committedBase(t, crossingRepo(nil, nil), edit)
+			tree := strings.TrimSpace(gitIn(t, root, "rev-parse", common+"^{tree}"))
+			left := strings.TrimSpace(gitIn(t, root, "commit-tree", tree, "-p", common, "-m", "left"))
+			right := strings.TrimSpace(gitIn(t, root, "commit-tree", tree, "-p", common, "-m", "right"))
+			head := strings.TrimSpace(gitIn(t, root, "commit-tree", tree, "-p", left, "-p", right, "-m", "head"))
+			for _, tip := range []string{left, head} {
+				gitIn(t, root, "checkout", "-q", "--detach", tip)
+				status, stdout, stderr := runRegistryModeCommand(t, root, "merged-range", "check", "--crossing", "--base", right)
+				requireFailure(t, checkResult{[]string{"check", "--crossing", "--base", right}, status, stdout, stderr}, right, "not on the first-parent history")
+			}
+		})
 	}
 }

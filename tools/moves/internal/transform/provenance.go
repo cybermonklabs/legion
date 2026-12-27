@@ -174,7 +174,7 @@ func (trace *originTrace) origins(ctx context.Context, r *gitx.Repo, before, aft
 			dir := old.packageDir(file, imported)
 			if dir == "" {
 				if old.localImport(file, imported, eligible) {
-					return Origins{}, fmt.Errorf("provenance source %s: cannot resolve preexisting local import %q to a package directory", file, imported)
+					return Origins{}, fmt.Errorf("provenance source %q: cannot resolve preexisting local import %q to a package directory", file, imported)
 				}
 				continue
 			}
@@ -272,13 +272,6 @@ func RemovedBetween(ctx context.Context, r *gitx.Repo, before, after string, eli
 	if err != nil {
 		return Removals{}, err
 	}
-	for _, entry := range entries {
-		if entry.Mode == "120000" && eligible(entry.Path) {
-			if _, exists := next.entries[entry.Path]; exists {
-				return Removals{}, fmt.Errorf("provenance source %s is not a regular file", entry.Path)
-			}
-		}
-	}
 	imports, err := removedImports(ctx, r, old, next, changed, eligible)
 	if err != nil {
 		return Removals{}, err
@@ -351,7 +344,7 @@ func removedImports(ctx context.Context, r *gitx.Repo, old, next *originTree, ch
 		for _, imported := range was {
 			dir := old.packageDir(file, imported)
 			if dir == "" && old.localImport(file, imported, eligible) {
-				return nil, fmt.Errorf("provenance source %s: cannot resolve preexisting local import %q to a package directory", file, imported)
+				return nil, fmt.Errorf("provenance source %q: cannot resolve preexisting local import %q to a package directory", file, imported)
 			}
 			if dir == "" {
 				continue
@@ -369,32 +362,6 @@ func removedImports(ctx context.Context, r *gitx.Repo, old, next *originTree, ch
 		}
 	}
 	return dropped, nil
-}
-
-// ImporterEligibility selects Go importers using crossing-scan rules inside scanRoot.
-// An empty root preserves the exclusions used outside an explicit scan root.
-func ImporterEligibility(scanRoot string) func(string) bool {
-	return func(file string) bool {
-		return originProgramFile(file, scanRoot)
-	}
-}
-
-func originProgramFile(file, scanRoot string) bool {
-	scoped := scanRoot != "" && (scanRoot == "." || manifest.Under(file, scanRoot))
-	if scoped && scanRoot != "." {
-		file = strings.TrimPrefix(file, scanRoot+"/")
-	}
-	base := path.Base(file)
-	if !strings.HasSuffix(base, ".go") || strings.HasPrefix(base, "_") {
-		return false
-	}
-	for part := range strings.SplitSeq(file, "/") {
-		if part == "testdata" || part == "node_modules" || strings.HasPrefix(part, ".") ||
-			(!scoped && strings.HasPrefix(part, "_")) {
-			return false
-		}
-	}
-	return true
 }
 
 func compareOriginImport(a, b Import) int {
@@ -418,7 +385,7 @@ type originTree struct {
 func refuseSymlinkImporters(entries []gitx.Entry, eligible func(string) bool) error {
 	for _, entry := range entries {
 		if entry.Mode == "120000" && eligible(entry.Path) {
-			return fmt.Errorf("provenance source %s is not a regular file", entry.Path)
+			return fmt.Errorf("provenance source %q is not a regular file", entry.Path)
 		}
 	}
 	return nil
@@ -445,7 +412,7 @@ func readOriginEntries(ctx context.Context, r *gitx.Repo, entries []gitx.Entry) 
 	work, workspace := out.entries["go.work"]
 	if workspace {
 		if work.Type != "blob" || work.Mode == "120000" {
-			return nil, fmt.Errorf("provenance workspace go.work is not a regular file")
+			return nil, fmt.Errorf("provenance workspace %q is not a regular file", "go.work")
 		}
 		oids = append(oids, work.OID)
 		out.workspace = true
@@ -614,7 +581,7 @@ func (tree *originTree) load(ctx context.Context, r *gitx.Repo, files []string) 
 			continue
 		}
 		if entry.Type != "blob" || entry.Mode == "120000" {
-			return fmt.Errorf("provenance source %s is not a regular file", file)
+			return fmt.Errorf("provenance source %q is not a regular file", file)
 		}
 		oids = append(oids, entry.OID)
 	}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/crossingscan"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
@@ -93,6 +94,7 @@ func (p *policy) crossingRefusals(file, imp string, kits map[string]bool) ([]str
 
 func crossingFiles(fsys fs.FS) ([]string, error) {
 	var files []string
+	eligible := crossingscan.ImporterEligibility(tables.EnvoyTree)
 	err := fs.WalkDir(fsys, tables.EnvoyTree, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -101,9 +103,9 @@ func crossingFiles(fsys fs.FS) ([]string, error) {
 		switch {
 		case entry.IsDir() && name != tables.EnvoyTree && (strings.HasPrefix(base, ".") || base == "testdata" || base == "node_modules"):
 			return fs.SkipDir
-		case !entry.IsDir() && strings.HasSuffix(base, ".go") && !strings.HasPrefix(base, ".") && !strings.HasPrefix(base, "_"):
+		case !entry.IsDir() && eligible(name):
 			if entry.Type()&fs.ModeSymlink != 0 {
-				return fmt.Errorf("eligible Go importer %s is a symbolic link", name)
+				return fmt.Errorf("eligible Go importer %q is a symbolic link", name)
 			}
 			files = append(files, name)
 		}

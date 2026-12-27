@@ -92,6 +92,7 @@ Tests that compile or vet a moved Go tree or run a splitter from registry source
 ### Import origins for crossing comparisons
 
 `go -C tools run ./moves/cmd/crossing-provenance [--no-lazy-fetch] [--mode head|merged-range] [--head <commit>] [--scan-root <path>] <checkout> <base> <list path>...` emits version 2 JSON for the crossing-list comparator.
+A selective checkout used to build this producer also needs `packages/envoy/crossingscan` beside `tools/` and `packages/envoy/go.mod`.
 The default `head` mode starts from the comparison base and composes newly added maps in carry history order; at most one uncommitted map can follow committed maps.
 The `merged-range` mode selects registry-changing commits on the head's first-parent history and starts each layer from that commit's actual first-parent program tree.
 Maps introduced by one merge retain their recursive carry history order.
@@ -107,7 +108,8 @@ The last map of each registry-changing commit also records that commit's exact l
 A map whose registry directory a later commit of the range deletes whole keeps its origins, its historical registry inputs and its exact `non_go_targets`; a partial or uncommitted deletion is refused.
 In `head` mode the registry files the head adds supply the manifests alone: the maps replay on the comparison base's own program tree, so a registry fixture cannot change how extraction resolves modules.
 The output binds the selected mode, base-list bytes and each map's registry inputs.
-Native `dispatch-modules --base` resolves the comparison's merge base in head mode and reads `REGISTRY_MODE` (default `head`) and optional `REGISTRY_HEAD_SHA`.
+In head mode, native `dispatch-modules --base` resolves the comparison's merge base; in merged-range mode it requires the given base on the head's first-parent history before it reads any list.
+It reads `REGISTRY_MODE` (default `head`) and optional `REGISTRY_HEAD_SHA`.
 CI stages plain comparison-list bytes before selection.
 The separate `@crossing_inputs` repository projects immutable Git facts and object packs using read-only Git commands; it executes no map program.
 The native and Bazel callers pass the same explicit scan root to the provenance producer.
@@ -116,8 +118,9 @@ Importer selection does not change package existence or package transport, so a 
 Eligible standalone-module importers are checked even when `go.work` does not select their module.
 They may resolve their own module and supported local replacements without borrowing workspace package ownership.
 Standalone version-specific replacements are unsupported origin evidence and are refused rather than replaced by a wildcard guess.
-Eligible tracked Go symlinks are refused at the checked head, including bootstrap and no-map comparisons.
-A comparison that deletes a preexisting symlink is allowed.
+Eligible tracked Go symlinks are refused at the checked head, including bootstrap and no-map comparisons, by the one rule in `packages/envoy/crossingscan` that the producer and the check share.
+Every entry under a newly added map's registry directory must be a regular file at the checked head.
+A comparison that deletes a preexisting symlink or replaces it with a regular file is allowed.
 Unresolved preexisting local imports fail closed rather than preserve unverified permission.
 `crossing_check` unpacks Git objects in its private temporary directory and invokes the declared provenance executable inside Bazel's network-blocked sandbox.
 Transforms use declared Bun, TypeScript and module inputs there, not host-side staging tools.

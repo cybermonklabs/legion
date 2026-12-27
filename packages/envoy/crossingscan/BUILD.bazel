@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "crossingscan",
+    srcs = ["crossingscan.go"],
+    importpath = "github.com/sjawhar/envoy/crossingscan",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "crossingscan_test",
+    srcs = ["crossingscan_test.go"],
+    deps = [":crossingscan"],
+)

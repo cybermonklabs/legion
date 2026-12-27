@@ -66,11 +66,10 @@ func parseBaseline(name string, data []byte, modules map[string]bool) ([]baselin
 			continue
 		}
 		line := baselineLine{Importer: fields[0], Imported: fields[1], Rule: fields[2], Key: fields[3]}
-		if err := ruleForm(line.Rule, modules); err != nil {
-			problems = append(problems, fmt.Errorf("%s:%d: %w", name, number, err))
-		}
 		if line.Rule == cipherRule || line.Rule == reachesRule || line.Rule == stayRule {
 			problems = append(problems, fmt.Errorf("%s:%d: the crossing rule %s belongs in %s", name, number, line.Rule, crossingListFile))
+		} else if err := ruleForm(line.Rule, modules); err != nil {
+			problems = append(problems, fmt.Errorf("%s:%d: %w", name, number, err))
 		}
 		if !issueKey.MatchString(line.Key) {
 			problems = append(problems, fmt.Errorf("%s:%d: the issue key %q is not <PROJECT>-<number>", name, number, line.Key))

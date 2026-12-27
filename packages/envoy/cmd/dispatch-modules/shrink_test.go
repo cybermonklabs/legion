@@ -148,12 +148,12 @@ func checkAgainst(t *testing.T, root, commit string) []checkResult {
 func checkAgainstMode(t *testing.T, root, commit, mode string) []checkResult {
 	t.Helper()
 	var results []checkResult
-	state := stagedGitBaseMode(t, root, commit, mode)
-	for _, args := range [][]string{{"check", "--base", commit}, {"check", "--exact", "--base", commit}, {"staged crossing", state}, {"staged crossing exact", state}} {
+	base := stagedGitBaseMode(t, root, commit, mode)
+	for _, args := range [][]string{{"check", "--base", commit}, {"check", "--exact", "--base", commit}, {"staged crossing"}, {"staged crossing exact"}} {
 		var status int
 		var stdout, stderr string
 		if strings.HasPrefix(args[0], "staged crossing") {
-			status, stdout, stderr = runStagedCheck(t, root, state, strings.HasSuffix(args[0], "exact"))
+			status, stdout, stderr = runStagedCheck(t, root, base, strings.HasSuffix(args[0], "exact"))
 		} else if mode == "head" {
 			status, stdout, stderr = runCommandOutput(t, root, args...)
 		} else {

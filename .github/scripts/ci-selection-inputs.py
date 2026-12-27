@@ -4,6 +4,7 @@
 Usage:
   ci-selection-inputs.py shared BASE HEAD
   ci-selection-inputs.py run-under HEAD
+  ci-selection-inputs.py history-targets REGISTRY_MODE SELECTED
 
 shared prints each path changed between BASE and HEAD that shapes how every test builds or runs
 while no target declares it, so a change to it must select every target: any *.bazelrc and the
@@ -18,6 +19,11 @@ run-under prints the label of each program HEAD's .bazelrc (and the files it imp
 under with --run_under. Every test runs under it and no test's graph edge reaches it, so the
 selector selects every target when Bazel-diff finds one of these rules affected: its sources, its
 BUILD file and the Starlark it loads all reach its hash.
+
+history-targets prints the crossing check's label when REGISTRY_MODE is merged-range and the
+selection in the file SELECTED holds neither it nor //..., read as Bazel-diff writes it: with or
+without the leading @ or @@ of the main repository. A merged-range run reads the staged history of
+the whole range, so endpoints with equal hashes can still retire and restore a crossing identity.
 
 Each prints one path or label a line, sorted, and nothing when there is none. If configuration
 cannot be followed, the mode prints //... to select every target.
@@ -51,6 +57,7 @@ SHARED_FILES = {
     'bazel/stage-change-base.py',
 }
 SHARED_DIRECTORIES = ('.github/actions/setup-bazel/',)
+HISTORY_TARGET = '//packages/envoy/cmd/dispatch-modules:crossing_check'
 
 
 def git(*args):
@@ -257,8 +264,16 @@ def shared(base, head):
     )
 
 
+def history_targets(mode, selected):
+    if mode != 'merged-range':
+        return []
+    with open(selected, encoding='utf-8') as file:
+        labels = {line.removeprefix('@').removeprefix('@') for line in file.read().splitlines()}
+    return [] if labels & {'//...', HISTORY_TARGET} else [HISTORY_TARGET]
+
+
 def main():
-    modes = {'shared': (shared, 2), 'run-under': (run_under, 1)}
+    modes = {'shared': (shared, 2), 'run-under': (run_under, 1), 'history-targets': (history_targets, 2)}
     if len(sys.argv) < 2 or sys.argv[1] not in modes or len(sys.argv) != 2 + modes[sys.argv[1]][1]:
         sys.exit(__doc__.split('\n\n')[1])
     function, _ = modes[sys.argv[1]]

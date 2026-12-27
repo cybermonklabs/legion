@@ -6,8 +6,10 @@ body: |-
   import origins. Removed imports cannot return through later commits or patches.
   Explicit product ownership prevents an owned package from becoming a shared-kit
   exemption. CI runs move transforms inside Bazel's network-blocked sandbox, not
-  during host-side comparison staging. Missing comparison data, unsupported local
-  origins and eligible tracked Go symlinks fail closed.
+  during host-side comparison staging. Head and merged-range checks refuse the same
+  eligible tracked Go symlinks and nonregular added-map inputs. Deleting a preexisting
+  symlink or replacing it with a regular file remains allowed. Missing comparison
+  data and unsupported local origins fail closed.
 time: 2026-12-20T06:00:00Z
 custom:
   Issue: pr11095
