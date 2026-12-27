@@ -80,8 +80,8 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if gap := plan.Gap; gap != nil {
-		_, err = tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge)
-			values ($1, $2, $3, $4, $5, $5, true)`,
+		_, err = tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge, unmeasured)
+			values ($1, $2, $3, $4, $5, $5, true, false)`,
 			plan.Epoch, int64(gap.First), int64(gap.Last), gap.From, plan.At)
 		if err != nil {
 			fmt.Fprintf(errOut, "ci-purge: write gap: %v\n", err)

@@ -235,7 +235,10 @@ func TestEventWindowRefusesSuccessAfterRecordedPurgeGap(t *testing.T) {
 	w.requireDecision("current projection of the gapped status", false, false)
 	w.status(w.sha, 102, "success", w.at.Add(time.Minute))
 	w.project(w.view())
-	w.requireDecision("status stored after the gap", true, false)
+	w.requireDecision("status created before the gap and stored after it", false, false)
+	w.status(w.sha, 103, "success", w.at.Add(3*time.Minute))
+	w.project(w.view())
+	w.requireDecision("status created after the gap", true, false)
 	w.rejectProjection(stale)
 	w.requireDecision("delayed writer after replacement", true, false)
 }
@@ -259,6 +262,65 @@ func TestEventWindowRefusesSuccessWhileAReceiptIsUncovered(t *testing.T) {
 	w.requireDecision("covered receipt before replacement projection", false, true)
 	w.project(w.view())
 	w.requireDecision("covered receipt with a current projection", true, false)
+}
+
+// A Dispatch of an earlier release reads a status's freshness from its last message, so during a
+// roll it can project a pass on a status GitHub created before a lane gap, with the same gap end
+// this release reads. This release marks its own views (lane_gap_rule), and the shared validator
+// refuses an unmarked view while the head holds a status known before the live gap end, at
+// projection and when the view is served. Churn: this release's views are never refused for it, so
+// a head costs one re-read for each earlier-release view of it, and an unmarked view of a head with
+// no such status stays current.
+// Mutants: no marker on this release's views (its own view is refused on every pass; the churn
+// count fails); no check of unmarked views (the earlier release's pass is served; fails).
+func TestEventWindowRefusesAnEarlierReleasesViewOfAStatusBeforeTheGap(t *testing.T) {
+	w := newEventWindowTest(t)
+	w.status(w.sha, 100, "success", w.at.Add(-time.Minute))
+	passed := w.view()
+	w.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured)
+		values ($1, 101, 101, $2, $3, $3, false)`, w.epoch, w.at.Add(160*time.Second), w.at.Add(161*time.Second))
+	earlier := func(view cievents.WindowChecks) cievents.WindowChecks {
+		t.Helper()
+		evidence := map[string]any{}
+		if err := json.Unmarshal(w.view().Evidence, &evidence); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := evidence["lane_gap_rule"]; !ok {
+			t.Fatalf("this release's view carries no lane_gap_rule: %v", evidence)
+		}
+		delete(evidence, "lane_gap_rule")
+		encoded, err := json.Marshal(evidence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view.Evidence = encoded
+		return view
+	}
+	w.rejectProjection(earlier(passed))
+	w.requireDecision("an earlier release's pass at the live gap end", false, true)
+	refused := 0
+	for range 3 {
+		current := w.view()
+		if wrote, err := recordWindowObservation(w.ctx, w.pool, "acme/widgets", 7, w.sha, current, nil); err != nil {
+			t.Fatal(err)
+		} else if !wrote {
+			var stored bool
+			if err := w.pool.QueryRow(w.ctx, `select exists (select from pull_request_event_window_checks
+				where repo = 'acme/widgets' and number = 7 and head_sha = $1 and ci_window_evidence_current(repo, head_sha, settlement))`, w.sha).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if !stored {
+				refused++
+			}
+		}
+	}
+	if refused != 0 {
+		t.Errorf("this release's own view of a head holding a status from before the gap was refused %d times in 3 passes, want 0", refused)
+	}
+	w.requireDecision("this release's view of the gapped status", false, false)
+	w.status(w.sha, 102, "success", w.at.Add(3*time.Minute))
+	w.project(earlier(w.view()))
+	w.requireDecision("an earlier release's view once every status is known after the gap", true, false)
 }
 
 const windowStatusName = "ci/required"
