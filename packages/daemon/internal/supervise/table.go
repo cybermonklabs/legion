@@ -2262,6 +2262,7 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	}
 	opened := m.deps.Clock.Now()
 	m.clearUpdate()
+	m.askDelivered = roundOpening{}
 	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateOpenedAt = open.Round, open.Reasons, &opened
 	m.claim.UpdateRepository = open.Repository
 	if err := m.persist(ctx); err != nil {

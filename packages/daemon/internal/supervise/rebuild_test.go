@@ -1413,8 +1413,10 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 
 		s.refuseWhere(nil)
 		h.advance(testProbe)
+		h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: testReasons})
+		h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: testReasons + ", now", Restate: true})
 		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskAlreadyDelivered || reached.calls != 1 {
-			t.Fatalf("the row's next run = %v, %v after %d publishes; want it already delivered and one publish", outcome, err, reached.calls)
+			t.Fatalf("the row's next run, after the opening was posted and restated again, = %v, %v after %d publishes; want it already delivered and one publish", outcome, err, reached.calls)
 		}
 		wantStoredMark(t, h, true)
 	})
@@ -1439,6 +1441,27 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		}
 		if reached.calls != 2 {
 			t.Errorf("the two openings were asked %d times, want once each", reached.calls)
+		}
+		wantStoredMark(t, h, true)
+	})
+
+	t.Run("a new opening is asked, though it began at the clock's same instant as the one before it, whose ask was marked", func(t *testing.T) {
+		h, _ := inRound(t)
+		reached := &askPublisher{delivered: true}
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskDelivered {
+			t.Fatalf("the ask of the first opening = %v, %v; want it delivered", outcome, err)
+		}
+		first := *h.claim().UpdateOpenedAt
+		h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
+		h.openUpdate(testRound, testReasons)
+		if again := *h.claim().UpdateOpenedAt; !again.Equal(first) {
+			t.Fatalf("the openings began at %s and %s, want one instant", first, again)
+		}
+		if h.m.View().AskUnmarked {
+			t.Error("the new opening shows a delivered ask before any was made for it")
+		}
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskDelivered || reached.calls != 2 {
+			t.Errorf("the ask of the new opening = %v, %v after %d publishes; want it delivered, the second publish", outcome, err, reached.calls)
 		}
 		wantStoredMark(t, h, true)
 	})

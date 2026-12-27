@@ -623,7 +623,9 @@ function verifyGroup(
     const cohort = readCohort(artifacts.cohort, file, entry, definition);
     if (entry.id === "head-pause") {
       const row = pauseDecisionRow(
-        artifacts.driverLog.split("\n").map((line) => (line.startsWith("\x16") ? line.slice(1) : line))
+        artifacts.driverLog
+          .split("\n")
+          .map((line) => (line.startsWith("\x16") ? line.slice(1) : line))
       );
       if (row === undefined || !isDeepStrictEqual(cohort.rounds, [row]))
         throw new ReceiptError(
@@ -636,7 +638,11 @@ function verifyGroup(
   }
   if (receipt.group !== "head-main-unanswered") {
     if (receipt.report !== undefined)
-      throw new ReceiptError(file, "report-group", "only head-main-unanswered owns report evidence");
+      throw new ReceiptError(
+        file,
+        "report-group",
+        "only head-main-unanswered owns report evidence"
+      );
     return;
   }
   const evidence = receipt.report;

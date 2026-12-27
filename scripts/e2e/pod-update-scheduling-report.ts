@@ -67,8 +67,9 @@ function boundedArray(value: unknown, name: string): ObjectValue[] {
 
 export function rfc3339Nanos(value: unknown): bigint | undefined {
   if (typeof value !== "string") return undefined;
-  const match =
-    /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/.exec(
+    value
+  );
   if (!match) return undefined;
   const seconds = Date.parse(`${match[1]}${match[3]}`);
   if (!Number.isFinite(seconds)) return undefined;
@@ -101,7 +102,9 @@ export function pauseProofFailures(row: ObjectValue): string[] {
     held <= bound ||
     clear - held >= allowance
   )
-    failures.push("independent held/clear gate observations must bound overdue clearance unambiguously");
+    failures.push(
+      "independent held/clear gate observations must bound overdue clearance unambiguously"
+    );
   const decisions = list(row.decisions);
   const times = decisions.map((line) => rfc3339Nanos(line.decidedAt));
   if (decisions.length === 0 || times.some((at) => at === undefined))
@@ -123,10 +126,13 @@ export function pauseProofFailures(row: ObjectValue): string[] {
       loggedOpen / 1000n !== opened / 1000n ||
       loggedBound / 1000n !== bound / 1000n
     )
-      failures.push("decision must retain opening/bound and meet every possible gate-clearance window");
+      failures.push(
+        "decision must retain opening/bound and meet every possible gate-clearance window"
+      );
   }
   const first = times.reduce<bigint | undefined>(
-    (earliest, at) => at !== undefined && (earliest === undefined || at < earliest) ? at : earliest,
+    (earliest, at) =>
+      at !== undefined && (earliest === undefined || at < earliest) ? at : earliest,
     undefined
   );
   const observations = list(row.activeTurnObservations);
@@ -187,7 +193,9 @@ export function pauseProofFailures(row: ObjectValue): string[] {
       claimRead < started ||
       claimRead > at
     )
-      failures.push("active observations must record ordered start, claim-read and probe-completion times");
+      failures.push(
+        "active observations must record ordered start, claim-read and probe-completion times"
+      );
     if (first === undefined) continue;
     if (claimRead !== undefined && claimRead <= first && !matchesClaim(entry))
       failures.push(
@@ -530,7 +538,10 @@ export function evaluate(input: ObjectValue): Report {
       result({ id, type: "decision", status: "inconclusive" });
       continue;
     }
-    if (r.pauseStartedAt !== undefined || holdEvidence.some((hold) => hold.value.kind === "pause")) {
+    if (
+      r.pauseStartedAt !== undefined ||
+      holdEvidence.some((hold) => hold.value.kind === "pause")
+    ) {
       const failures = pauseProofFailures(r);
       if (failures.length > 0) {
         for (const detail of failures) finding(id, "pause-proof", detail);
