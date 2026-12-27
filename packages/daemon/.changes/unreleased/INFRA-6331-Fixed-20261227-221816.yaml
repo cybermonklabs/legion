@@ -7,7 +7,7 @@ body: |-
   A round batches its fixes into one push, and a role does not repeat a passed run on unchanged inputs.
   A role queries Legion's CodeGraph index to explore code and trace impact, reads the source when the index cannot answer, and does not rebuild the index.
   The planner writes `plan_task` blocks, not separate plans.
-  Planners, implementers, testers and reviewers call `handoff_complete` at most once per step and retry it only as directed.
+  Planners, implementers, testers and reviewers call `handoff_complete` at most once per step, and again only as directed.
 time: 2026-12-27T22:18:16Z
 custom:
     Issue: INFRA-6331
