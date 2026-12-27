@@ -138,7 +138,7 @@ func TestARefusedReleaseWritePutsTheReadStatusBackInTheCopy(t *testing.T) {
 	a.shows(child, "backlog", adoptionTree, 2, false)
 	var recorded bool
 	if err := a.store.Pool().QueryRow(context.Background(), `select exists (select 1 from issues where key = $1)`, child).Scan(&recorded); err != nil || !recorded {
-		t.Fatalf("%s recorded before its release = %t (%v), want it recorded: the release enters only a recorded child into the copy", child, recorded, err)
+		t.Fatalf("%s recorded before its release = %t (%v), want it recorded: this case covers a recorded child; an unrecorded one is TestARefusedReleaseWriteOfAnUnrecordedChildLeavesNoTodoDispatchDidNotTake", child, recorded, err)
 	}
 	a.statuses.writeBackErr = &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: "INVALID_STATUS", Message: "todo is refused for this issue"}
 	if recorder := a.release(child); recorder.Code == http.StatusOK {
@@ -150,5 +150,68 @@ func TestARefusedReleaseWritePutsTheReadStatusBackInTheCopy(t *testing.T) {
 	}
 	if status != "backlog" {
 		t.Fatalf("after Dispatch refused the release's write of %s, the copy shows %q, want backlog: the copy keeps no status Dispatch never took", child, status)
+	}
+}
+
+// Option A (the lead's ruling of 2026-12-27, release side 2) enters a child the daemon has not
+// recorded into the copy at todo before the release writes it. When Dispatch refuses that write, the
+// copy shows the child at the status Dispatch holds, no row names it at todo, the parent is judged on
+// that status, and the daemon keeps nothing Dispatch did not take.
+func TestARefusedReleaseWriteOfAnUnrecordedChildLeavesNoTodoDispatchDidNotTake(t *testing.T) {
+	t.Parallel()
+	const child = "LEGION-219"
+	ctx := context.Background()
+	a := newAdoptionHarness(t, 2)
+	a.shows(child, "backlog", adoptionTree, 2, false)
+	var recorded bool
+	if err := a.store.Pool().QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, child).Scan(&recorded); err != nil || recorded {
+		t.Fatalf("%s recorded before its release = %t (%v), want it unrecorded: this case needs a child the daemon has not recorded", child, recorded, err)
+	}
+	var before int64
+	if err := a.store.Pool().QueryRow(ctx, `select coalesce(max(id), 0) from outbox`).Scan(&before); err != nil {
+		t.Fatalf("read the newest outbox row: %v", err)
+	}
+	a.statuses.writeBackErr = &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: "INVALID_STATUS", Message: "todo is refused for this issue"}
+	if recorder := a.release(child); recorder.Code == http.StatusOK {
+		t.Fatalf("release of %s with its write refused = %d %s, want the refusal answered", child, recorder.Code, recorder.Body)
+	}
+	a.apply("pass-after-the-refusal", intake.ControllerTick{})
+
+	var status string
+	if err := a.store.Pool().QueryRow(ctx, `select status from dispatch_issues where key = $1`, child).Scan(&status); err != nil {
+		t.Fatalf("read the copy of %s after Dispatch refused the release's write: %v; want it at backlog, the status Dispatch holds", child, err)
+	}
+	if status != "backlog" {
+		t.Fatalf("after Dispatch refused the release's write of unrecorded %s, the copy shows %q, want backlog: the copy keeps no status Dispatch never took", child, status)
+	}
+	var named []string
+	rows, err := a.store.Pool().Query(ctx, `select payload::text from outbox where id > $1 and payload::text like '%' || $2 || ' (todo)%'`, before, child)
+	if err != nil {
+		t.Fatalf("read the outbox rows that name %s (todo): %v", child, err)
+	}
+	for rows.Next() {
+		var payload string
+		if err := rows.Scan(&payload); err != nil {
+			t.Fatalf("read an outbox row: %v", err)
+		}
+		named = append(named, payload)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the outbox rows that name %s (todo): %v", child, err)
+	}
+	if len(named) != 0 {
+		t.Fatalf("after Dispatch refused the release's write of %s, rows name it at todo, a status that never landed: %v; want the parent judged on backlog, as Dispatch shows it", child, named)
+	}
+	var kept string
+	if err := a.store.Pool().QueryRow(ctx, `select status from issues where key = $1`, child).Scan(&kept); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("read the record of %s: %v", child, err)
+	}
+	if kept == "todo" {
+		t.Fatalf("after Dispatch refused the release's write of %s, the daemon records it at todo, want no record of a status Dispatch did not take", child)
+	}
+	var askers int
+	if err := a.store.Pool().QueryRow(ctx, `select count(*) from own_write_askers where issue = $1 and status = 'todo'`, child).Scan(&askers); err != nil || askers != 0 {
+		t.Fatalf("after Dispatch refused the release's write of %s, own_write_askers holds %d rows of its todo write (%v), want none: Dispatch did not take it", child, askers, err)
 	}
 }
