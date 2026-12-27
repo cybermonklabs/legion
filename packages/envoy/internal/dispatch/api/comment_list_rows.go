@@ -224,13 +224,6 @@ func (c *commentListCache) nearlyFull() bool {
 }
 
 func (s *server) commentListAnswer(ctx context.Context, who model.Actor, owner owner, filter, name string, trees bool, basis commentListBasis) (*commentList, error) {
-	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); !carried {
-		var err error
-		ctx, err = cacheViewerContext(ctx, basis.viewer)
-		if err != nil {
-			return nil, err
-		}
-	}
 	who = scopeCacheReader(ctx, who)
 	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees, sight: basis.sight}
 	if basis.sight == "unresolved" {
