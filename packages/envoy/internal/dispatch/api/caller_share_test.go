@@ -233,8 +233,10 @@ func seedShareProject(t *testing.T, handler http.Handler) string {
 }
 
 // TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused checks every caller
-// kind (person, session named in the actor, session a broker token proves, personal token by its
-// id with two tokens of one owner, service-account token by its jti, and address for the shared
+// kind (person, session named in the actor, session a broker token proves, session a personal token
+// names in its session parameter or its body actor on a person route, with its line naming the token
+// as its credential, personal token by its id with two tokens of one owner, service-account token by
+// its jti, and address for the shared
 // token with no session and for a request with no credential): caller A holds more than 10% of the
 // minute's database time and caller B holds less;
 // each request makes one charge, to the caller it was sent as, of the time its access line cuts to
@@ -391,6 +393,52 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 			},
 		})
 	})
+
+	for _, named := range []struct {
+		name    string
+		request func(t *testing.T, key, token, session string) *http.Request
+	}{
+		{"a session a personal token names in its session parameter", func(t *testing.T, _, token, session string) *http.Request {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/me/reviews?session="+session, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			return req
+		}},
+		{"a session a personal token names in its body actor", func(t *testing.T, key, token, session string) *http.Request {
+			body, err := json.Marshal(map[string]any{"pinned": true, "actor": map[string]string{"kind": "session", "id": session}})
+			if err != nil {
+				t.Fatalf("encode the pin: %v", err)
+			}
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/me/issues/"+key+"/state", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+token)
+			return req
+		}},
+	} {
+		t.Run(named.name, func(t *testing.T) {
+			logged := captureLog(t)
+			fake := clocktest.New(callerShareStartMinute)
+			registry := metrics.New()
+			shares, charged := newObservedShares(registry, fake)
+			handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
+			startShareLedger(t, shares, fake)
+			key := seedShareProject(t, handler)
+			token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
+			const sessionA, sessionB = "session-token-alpha", "session-token-beta"
+			runSingle(t, singleRig{
+				handler: handler, logged: logged, fake: fake, registry: registry, charged: charged,
+				kind: "session", keyA: sessionA, keyB: sessionB, wantStatus: http.StatusOK,
+				requestA: func() *http.Request { return named.request(t, key, token.Token, sessionA) },
+				requestB: func() *http.Request { return named.request(t, key, token.Token, sessionB) },
+			})
+			lines := accessLines(t, logged)
+			last := lines[len(lines)-1]
+			for _, want := range []string{"caller_kind=session caller=" + sessionA + " ", "credential=token:alice"} {
+				if !strings.Contains(last, want) {
+					t.Errorf("the access line of caller A's last request does not carry %q: %s", want, last)
+				}
+			}
+		})
+	}
 
 	t.Run("a personal token by its id and two tokens of one owner", func(t *testing.T) {
 		logged := captureLog(t)

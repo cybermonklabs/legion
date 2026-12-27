@@ -40,9 +40,12 @@ import (
 // session's cancel (pg_cancel_backend), behind which the server's own can still land; and pgx's
 // CancelRequestContextWatcherHandler hands a connection back 100 ms after its cancel whether the
 // cancel landed or not. A late cancel can end the connection's next statement
-// (https://github.com/authzed/spicedb/issues/2434). A connection not kept is closed at the acquire
-// that would hand it out (PrepareConn), before a caller's statement runs on it, rather than at its
-// release (AfterRelease, which pgxpool runs on a goroutine of its own for every release).
+// (https://github.com/authzed/spicedb/issues/2434). A connection not kept has its socket closed
+// as its statement's watch ends (HandleUnwatchAfterCancel), within the bound, also where the
+// statement ended with its result before its cancel was refused or taken, so its backend ends
+// then, not when the pool next hands it out. pgx's own state still reads idle there, so the acquire
+// that would hand it out drops it (PrepareConn) rather than its release (AfterRelease, which
+// pgxpool runs on a goroutine of its own for every release).
 const AbortedStatementBound = 3 * time.Second
 
 const (
@@ -126,6 +129,7 @@ func (a *requestAbort) HandleUnwatchAfterCancel() {
 	a.mu.Unlock()
 	if !cancel.sent || !cancel.delivered || !acknowledged {
 		a.pgConn.CustomData()[abortedKey] = true
+		_ = a.pgConn.Conn().Close()
 	}
 }
 

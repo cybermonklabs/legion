@@ -365,6 +365,46 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			lineCarries: []string{"caller_kind=session caller=session-0123456789abcdef ", "credential=token:owner@d.example"},
 		},
 		{
+			name:    "a session a personal token's request names, by the session",
+			request: direct,
+			note: func(ctx context.Context) {
+				NoteToken(ctx, KindToken, "owner@d.example", "tok-1")
+				NoteActingSession(ctx, "session-acting-0123456789")
+			},
+			kind:        "session",
+			key:         "session-acting-0123456789",
+			lineCarries: []string{"caller_kind=session caller=session-acting-0123456789 ", "credential=token:owner@d.example"},
+			wantCaller:  [2]string{KindToken, "owner@d.example"},
+		},
+		{
+			name:    "a session a service-account token's request names, by the session",
+			request: direct,
+			note: func(ctx context.Context) {
+				NoteToken(ctx, KindService, serviceSubject, "44444444-5555-4666-8777-888888888888")
+				NoteActingSession(ctx, "session-acting-of-a-workload")
+			},
+			kind:        "session",
+			key:         "session-acting-of-a-workload",
+			lineCarries: []string{"caller_kind=session caller=session-acting-of-a-workload ", "credential=service:" + serviceSubject},
+			wantCaller:  [2]string{KindService, serviceSubject},
+		},
+		{
+			name: "a session named on a request made for a person, by the person",
+			request: func(t *testing.T) *http.Request {
+				request, err := http.NewRequestWithContext(WithCaller(t.Context(), KindUser, "alice"), http.MethodGet, "https://dispatch.example/r", nil)
+				if err != nil {
+					t.Fatalf("build the request: %v", err)
+				}
+				return request
+			},
+			note:        func(ctx context.Context) { NoteActingSession(ctx, "session-of-no-token") },
+			kind:        "person",
+			key:         "alice",
+			lineCarries: []string{"caller_kind=user caller=alice "},
+			lineForbids: []string{"credential=", "session-of-no-token"},
+			wantCaller:  [2]string{KindUser, "alice"},
+		},
+		{
 			name:    "a session noted after the shared token, by the session",
 			request: direct,
 			note: func(ctx context.Context) {

@@ -829,7 +829,9 @@
 //     by that person's login.
 //   - session: a session, by the id the line names, whether the request named it or a
 //     broker-issued token proved it; for a delegated broker token, the session that acts for the
-//     token's subject.
+//     token's subject. A personal token's request that names its session, in its session parameter
+//     or its body's actor, on a route that acts for the token's person is charged to that session,
+//     not to the token.
 //   - token: a personal token or a service-account token, by the token's own id (agent_tokens.id or
 //     agent_read_tokens.id, or the verified jti, else the bound pod's uid), never its owner or
 //     subject.
@@ -845,12 +847,16 @@
 // caller_kind=session, caller=<session> and
 // credential=broker-token:<writer>. A line with caller_kind=broker-token is for a broker-issued
 // token that proved no session. Its caller is the person the token acts for, or service:<service>
-// for a token that names no person.
+// for a token that names no person. A personal token's request that names its session on a route
+// that acts for the token's person is logged as that session with credential=token:<owner>
+// (accesslog.NoteActingSession).
 //
-// accesslog.Caller supplies each search record's caller_kind and caller_id. They match the
-// access-log line's caller except where accesslog.NoteBrokerToken noted a broker token that proves
-// a session and no later note replaced it. The line then names the session with
-// credential=broker-token:<writer>, while the record keeps broker-token and the writer.
+// accesslog.Caller supplies each search record's caller_kind and caller_id, and a command run's
+// origin, which its answerer's search records carry. They match the access-log line's caller
+// except where accesslog.NoteBrokerToken noted a broker token that proves a session, or
+// accesslog.NoteActingSession the session a personal token's request named, and no later note
+// replaced it. The line then names the session with credential=broker-token:<writer> or
+// credential=token:<owner>, while the record keeps the token's kind and its writer or owner.
 //
 // At each UTC minute boundary the server logs, at INFO, one line for each caller whose time in the
 // minute that ended is more than a tenth of the time charged in that minute, largest first:

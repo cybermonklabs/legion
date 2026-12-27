@@ -242,12 +242,12 @@ type callerFacts struct {
 	id            string
 	credential    string
 	tokenID       string
-	brokerSession string
+	actingSession string
 }
 
 func (c callerFacts) lineFields() (kind, id, credential string) {
-	if c.kind == KindBrokerToken && c.brokerSession != "" {
-		return KindSession, c.brokerSession, KindBrokerToken + ":" + c.id
+	if c.actingSession != "" {
+		return KindSession, c.actingSession, c.kind + ":" + c.id
 	}
 	return c.kind, c.id, c.credential
 }
@@ -681,7 +681,7 @@ func Note(ctx context.Context, kind, id string) {
 		caller.credential = ""
 	}
 	caller.kind, caller.id = kind, id
-	caller.tokenID, caller.brokerSession = "", ""
+	caller.tokenID, caller.actingSession = "", ""
 	rec.mu.Unlock()
 }
 
@@ -713,7 +713,8 @@ func NoteDeliveryAccept(ctx context.Context, id string, storedAt time.Time, elap
 // agent_tokens.id or agent_read_tokens.id) or a Kubernetes service-account token (KindService,
 // subject, verified jti else bound pod uid). An empty tokenID leaves the charge to the line's
 // address. A later session note (Note with KindSession) promotes this credential to the line's
-// credential field and charges the session, as after Note.
+// credential field and charges the session, as after Note, and so does NoteActingSession, which
+// leaves Caller's answer as it is.
 func NoteToken(ctx context.Context, kind, id, tokenID string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -739,7 +740,28 @@ func NoteBrokerToken(ctx context.Context, writer, session string) {
 		return
 	}
 	rec.mu.Lock()
-	rec.caller = callerFacts{kind: KindBrokerToken, id: writer, brokerSession: session}
+	rec.caller = callerFacts{kind: KindBrokerToken, id: writer, actingSession: session}
+	rec.mu.Unlock()
+}
+
+// NoteActingSession is NoteBrokerToken's session for a token credential that NoteToken noted and
+// that proved no session of its own, where the request names the session the token acts for, on a
+// route that resolves the token's person (api's actingResolvedPerson reads its session parameter,
+// actSessionFromBody its body's actor): the access line writes caller_kind=session
+// caller=<session> credential=<kind>:<id> (token:<owner> or service:<subject>) and Shares charges
+// the session, while Caller keeps returning the token's kind and id, so a search record and a
+// command run's origin keep the token's person. A later Note replaces the caller, as it replaces
+// any. On a request whose caller is no such token (a person, a session, a broker token, the shared
+// token or no credential) it changes nothing.
+func NoteActingSession(ctx context.Context, session string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	if rec.caller.kind == KindToken || rec.caller.kind == KindService {
+		rec.caller.actingSession = session
+	}
 	rec.mu.Unlock()
 }
 
@@ -755,9 +777,10 @@ func WithCaller(ctx context.Context, kind, id string) context.Context {
 // Caller is whom the authentication layer noted on ctx's request (Note, NoteToken,
 // NoteBrokerToken): the kind and the id of the last noting, the id as it was noted, before the
 // line's cut (Clip). A search's record reads it, so a broker token whose proved session was noted
-// through NoteBrokerToken still reports (KindBrokerToken, writer) here until a later Note replaces
+// through NoteBrokerToken still reports (KindBrokerToken, writer) here, and a token whose acting
+// session NoteActingSession noted still reports its own kind and id, until a later Note replaces
 // the caller, keeping search_records' person-visibility rule intact while the access line and
-// Shares name the proved session. A request nothing was noted on, a context no request made and
+// Shares name the session. A request nothing was noted on, a context no request made and
 // one Detached masks answer KindAnonymous and "", which is what the line of a request nothing was
 // noted on names.
 func Caller(ctx context.Context) (kind, id string) {

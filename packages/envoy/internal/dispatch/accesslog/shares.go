@@ -40,16 +40,14 @@ var chargeKindNames = [chargeKinds]string{"person", "session", "token", "address
 func (k chargeKind) String() string { return chargeKindNames[k] }
 
 func (c callerFacts) chargeKey(address string) (chargeKind, string) {
+	if c.actingSession != "" {
+		return chargeSession, Clip(c.actingSession)
+	}
 	switch c.kind {
 	case KindUser:
 		return chargePerson, Clip(c.id)
 	case KindSession:
 		return chargeSession, Clip(c.id)
-	case KindBrokerToken:
-		if c.brokerSession != "" {
-			return chargeSession, Clip(c.brokerSession)
-		}
-		return chargeAddress, Clip(address)
 	case KindToken, KindService:
 		if c.tokenID != "" {
 			return chargeToken, Clip(c.tokenID)
