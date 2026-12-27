@@ -128,14 +128,11 @@ Some differences are owed, and `check` prints them with `: owed, ` and the reaso
 byte limit waits for its owners' bounds and is missing, and on `ENVOY_NOTIFICATIONS` its two keyed
 lanes, `notifications.envoy.brokerwake.>` and `notifications.envoy.notice.>`, and the fast batch
 publishes (`allow_batched`) that only the held streams update sets.
-A create of `ENVOY_NOTIFICATIONS` carries its owner captures, `notifications.envoy.mark.owner.>`
-and `notifications.envoy.ownerwake.>`; an existing stream that lacks one differs, and only the
-held streams update adds it.
 
 `apply` prints one line per item it creates, per key it changes and per store it leaves unmade.
 It moves each differing key to its declared value, or to the server's default where the table declares none, and keeps every other key as the hub holds it.
 It changes nothing when the hub matches the table and never deletes a store or consumer.
-It never adds a keyed lane or an owner capture to a stream that exists, nor turns on fast batch
+It never adds a keyed lane to a stream that exists, nor turns on fast batch
 publishes, which only the held streams update sets, and keeps each one a stream holds; it prints a
 `left stream <name>: <key> is <held>, declared <row>: owed, <reason>` line for each owed key.
 It gives `ENVOY_NOTIFICATIONS`, `KV_envoy_presence` and `KV_envoy_session_positions` a fresh
@@ -145,7 +142,7 @@ Before it makes a consumer of more than one copy, it waits until its stream's as
 leader, no desired placement and every replica current.
 It refuses to lower a byte limit, message limit, bucket history, age, replica count or a consumer's limit of unacknowledged deliveries.
 An unlimited byte, message or age limit counts as greater than a finite one.
-It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them), a missing owner capture and a key that `check` has no rule for.
+It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
 The update it sends keeps the hub's value of each refused key, so the store's other keys and its consumers still apply.
 A stream update the hub refuses for want of file-store room (error code 10047, or 10005 naming insufficient storage) applies none of its keys; `apply` reports the store, still makes and updates its declared consumers, and goes on to the next store.
 A stream the hub refuses to make for want of that room stays unmade with its consumers; `apply` reports the store and goes on to the next one, a reserved store's first creation included.

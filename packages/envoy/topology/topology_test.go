@@ -598,8 +598,6 @@ func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
 		"notifications.envoy.hold.barrier",
 		"notifications.envoy.brokerwake.INFRA",
 		"notifications.envoy.notice.INFRA.ses_a",
-		"notifications.envoy.mark.owner.daemon.ses_a",
-		"notifications.envoy.ownerwake.daemon",
 		"notifications.legion.infra.input.v1.ses_a.message",
 		"private.INFRA.notifications.legion.infra.wake",
 	} {
@@ -627,6 +625,8 @@ func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
 		"notifications.envoy.retire.ses_a.extra",
 		"notifications.envoy.deadletter.ses_a",
 		"notifications.envoy.mark.ses_a",
+		"notifications.envoy.mark.owner.daemon.ses_a",
+		"notifications.envoy.ownerwake.daemon",
 		"notifications.role.INFRA.reviewer",
 		"private.INFRA.notifications.agent.ses_a",
 		"private.INFRA.notifications.legion.wake",
@@ -739,16 +739,12 @@ func notificationFaults(row topology.Store) []string {
 	if !slices.Equal(row.HeldSubjects, lanes) {
 		fault("held subjects %v, want the keyed lanes %v", row.HeldSubjects, lanes)
 	}
-	owners := []string{"notifications.envoy.mark.owner.>", "notifications.envoy.ownerwake.>"}
-	if !slices.Equal(row.CreateOnlySubjects, owners) {
-		fault("create-only subjects %v, want the owner captures %v", row.CreateOnlySubjects, owners)
-	}
-	for _, subject := range slices.Concat(row.HeldSubjects, row.CreateOnlySubjects) {
+	for _, subject := range row.HeldSubjects {
 		if !slices.Contains(config.Subjects, subject) {
 			fault("held subject %s outside the row's subjects", subject)
 		}
-		if slices.Contains(row.CreateConfig().Subjects, subject) != slices.Contains(owners, subject) {
-			fault("a create sends %s: %t", subject, slices.Contains(row.CreateConfig().Subjects, subject))
+		if slices.Contains(row.CreateConfig().Subjects, subject) {
+			fault("a create sends the held subject %s", subject)
 		}
 	}
 	return found
@@ -769,7 +765,6 @@ func TestTheNotificationRowHoldsItsBehavioralContract(t *testing.T) {
 		{"no fast batches", func(row *topology.Store) { row.AllowBatched = false }},
 		{"atomic batches", func(row *topology.Store) { row.AllowAtomic = true }},
 		{"a held capture applied", func(row *topology.Store) { row.HeldSubjects = row.HeldSubjects[1:] }},
-		{"no owner captures on a create", func(row *topology.Store) { row.CreateOnlySubjects = nil }},
 	} {
 		faulted := rowNamed(t, topology.Stream)
 		stream := *faulted.Stream
@@ -927,16 +922,15 @@ func TestOnlyTheReadersBucketsAndTheNotificationStreamCarryAStreamID(t *testing.
 }
 
 type pinnedStore struct {
-	Name               string                `json:"name"`
-	BackedUp           bool                  `json:"backed_up,omitempty"`
-	Config             nats.StreamConfig     `json:"config"`
-	AllowAtomic        bool                  `json:"allow_atomic,omitempty"`
-	AllowBatched       bool                  `json:"allow_batched,omitempty"`
-	HeldSubjects       []string              `json:"held_subjects,omitempty"`
-	CreateOnlySubjects []string              `json:"create_only_subjects,omitempty"`
-	Reserved           bool                  `json:"reserved,omitempty"`
-	Copied             bool                  `json:"copied,omitempty"`
-	Consumers          []nats.ConsumerConfig `json:"consumers,omitempty"`
+	Name         string                `json:"name"`
+	BackedUp     bool                  `json:"backed_up,omitempty"`
+	Config       nats.StreamConfig     `json:"config"`
+	AllowAtomic  bool                  `json:"allow_atomic,omitempty"`
+	AllowBatched bool                  `json:"allow_batched,omitempty"`
+	HeldSubjects []string              `json:"held_subjects,omitempty"`
+	Reserved     bool                  `json:"reserved,omitempty"`
+	Copied       bool                  `json:"copied,omitempty"`
+	Consumers    []nats.ConsumerConfig `json:"consumers,omitempty"`
 }
 
 type pinnedRendering struct {
@@ -950,7 +944,7 @@ func render(t *testing.T, stores []topology.Store, inputs topology.Inputs) pinne
 	rendering := pinnedRendering{Version: topology.Version, Inputs: topology.InputsDigest(inputs)}
 	for _, store := range stores {
 		pinned := pinnedStore{Name: store.Name(), BackedUp: store.BackedUp, Config: store.Config(), AllowAtomic: store.AllowAtomic, AllowBatched: store.AllowBatched,
-			HeldSubjects: store.HeldSubjects, CreateOnlySubjects: store.CreateOnlySubjects, Reserved: store.Reserved, Copied: store.Copied}
+			HeldSubjects: store.HeldSubjects, Reserved: store.Reserved, Copied: store.Copied}
 		for _, consumer := range store.Consumers {
 			pinned.Consumers = append(pinned.Consumers, consumer.Config)
 		}

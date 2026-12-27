@@ -209,11 +209,6 @@ type Store struct {
 	// one the stream does not hold, and keeps each one it holds, and Check reports one the stream
 	// lacks as owed.
 	HeldSubjects []string
-	// CreateOnlySubjects are captures of Stream's that a create of the stream carries but that only
-	// the held streams update adds to an existing stream: Apply makes the stream with them and keeps
-	// each one it holds, and refuses one an existing stream lacks, which Check reports as a
-	// difference.
-	CreateOnlySubjects []string
 	// Reserved is whether the row is one the topology Job holds until its stack's cut,
 	// ENVOY_MAILBOXES' or ENVOY_NOTIFICATIONS': under the hold, an apply sends no create or update
 	// of its store or of its consumers, and makes only each declared consumer the store lacks.

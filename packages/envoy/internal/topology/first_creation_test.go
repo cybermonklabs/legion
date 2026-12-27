@@ -45,9 +45,9 @@ func owings(changes []reconcile.Change) map[changeKey]reconcile.Owing {
 }
 
 // Under the hold, on a stack that has not cut, Apply makes a reserved row's absent stream where
-// nothing withholds the captures its create adds: one create of the complete row, its create-only
-// captures included and its keyed lanes left out, which a read back finds equal to the row, then
-// the row's declared consumers. It owes the keyed lanes and the fast batches to the held update.
+// nothing withholds the captures its create adds: one create of the complete row, its keyed lanes
+// left out, which a read back finds equal to the row, then the row's declared consumers. It owes the
+// keyed lanes and the fast batches to the held update.
 // ENVOY_NOTIFICATIONS' row takes a fixture max_msg_size in place of the one production's
 // measurement owes. The breaks it catches are a first creation that asks nothing, a create short of
 // its row and a declared consumer left unmade.
@@ -62,7 +62,7 @@ func applyMakesAReservedRowsAbsentStreamNothingWithholds(t *testing.T, h *hub) {
 		t.Fatalf("Withheld was asked about %v, want ENVOY_NOTIFICATIONS' captures once", asked.asked)
 	}
 	captures := asked.asked[0]
-	for _, want := range []string{"notifications.envoy.mark.owner.>", "notifications.envoy.ownerwake.>", "notifications.envoy.hold.barrier", "notifications.agent.>"} {
+	for _, want := range []string{"notifications.envoy.hold.barrier", "notifications.agent.>"} {
 		if !slices.Contains(captures, want) {
 			t.Fatalf("Withheld was asked about ENVOY_NOTIFICATIONS' captures %v, which lack %s", captures, want)
 		}
@@ -254,26 +254,24 @@ func TestApplyOwesAWithheldRowsAbsentStream(t *testing.T) {
 }
 
 // A standing stream whose row adds a withheld capture is sent no update: Apply keeps its subjects
-// and its lower byte limit, returns the subjects owed with the reason, whether an update or only a
-// create carries the capture, and raises the next row. Without the hold the byte limit is owed too,
-// since no update sets it; under the hold it is refused, as each other difference of a held row is.
-// Check owes the subjects alone, so a limit that drifts is still reported. A row that adds a capture
-// nothing withholds is updated, and one whose stream holds the withheld capture already is left as it
-// is. The breaks it catches are a capture added by an update, a withheld row that hides another
-// difference from Check, and an unchanged row owed.
+// and its lower byte limit, returns the subjects owed with the reason, and raises the next row.
+// Without the hold the byte limit is owed too, since no update sets it; under the hold it is refused,
+// as each other difference of a held row is. Check owes the subjects alone, so a limit that drifts is
+// still reported. A row that adds a capture nothing withholds is updated, and one whose stream holds
+// the withheld capture already is left as it is. The breaks it catches are a capture added by an
+// update, a withheld row that hides another difference from Check, and an unchanged row owed.
 func TestApplySendsNoUpdateOfAWithheldRow(t *testing.T) {
 	t.Parallel()
 	const kept, added = "test.WIDENED.kept.>", "test.WIDENED.added.>"
 	for _, row := range []struct {
-		name       string
-		reserved   bool
-		createOnly []string
-	}{{"without the hold", false, nil}, {"under the hold", true, nil}, {"a create-only capture", false, []string{added}}} {
+		name     string
+		reserved bool
+	}{{"without the hold", false}, {"under the hold", true}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := startServer(t, 1<<30)
 			widened, plain := plainRow("WIDENED", 4<<20), plainRow("PLAIN", 2<<20)
-			widened.Stream.Subjects, widened.Reserved, widened.CreateOnlySubjects = []string{kept, added}, row.reserved, row.createOnly
+			widened.Stream.Subjects, widened.Reserved = []string{kept, added}, row.reserved
 			for _, held := range []topology.Store{plainRow("WIDENED", 1<<20), plainRow("PLAIN", 1<<20)} {
 				if held.Name() == "WIDENED" {
 					held.Stream.Subjects = []string{kept}
@@ -309,7 +307,7 @@ func TestApplySendsNoUpdateOfAWithheldRow(t *testing.T) {
 				t.Fatalf("Check returned %v (%v), want the byte limit as a difference and the subjects owed", differences, err)
 			}
 
-			widened.Reserved, widened.CreateOnlySubjects = false, nil
+			widened.Reserved = false
 			if changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{widened}, reconcile.Options{Withheld: withholds("test.WIDENED.other.>")}); err != nil || len(changes) != 2 {
 				t.Fatalf("apply of a capture nothing withholds returned %v (%v), want the subjects and the byte limit set", changes, err)
 			}

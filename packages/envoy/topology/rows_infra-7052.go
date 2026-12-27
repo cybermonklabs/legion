@@ -38,8 +38,6 @@ const (
 	catchupWitness       = "notifications.envoy.catchup.witness"
 	brokerWakeCaptures   = "notifications.envoy.brokerwake.>"
 	noticeCaptures       = "notifications.envoy.notice.>"
-	markOwnerCaptures    = "notifications.envoy.mark.owner.>"
-	ownerWakeCaptures    = "notifications.envoy.ownerwake.>"
 	notificationsBarrier = "notifications.envoy.hold.barrier"
 )
 
@@ -73,17 +71,11 @@ func notificationSubjects() []string {
 		notificationsBarrier,
 		brokerWakeCaptures,
 		noticeCaptures,
-		markOwnerCaptures,
-		ownerWakeCaptures,
 	}
 }
 
 func heldNotificationSubjects() []string {
 	return []string{brokerWakeCaptures, noticeCaptures}
-}
-
-func ownerNotificationCaptures() []string {
-	return []string{markOwnerCaptures, ownerWakeCaptures}
 }
 
 func clickHouseNotificationFilters() []string {
@@ -277,18 +269,17 @@ func rowsINFRA7052() []Store {
 			Owner:  "LINUX-2194",
 			Source: "dispatch://INFRA-7052/spec#b-storage-provisioning (R4): ClickHouse's clickhouse-notifications with the configuration internal/bus.ClickHouseDurableConfig gives it, every filter of internal/bus.ClickHouseFilters, at the stream's copies",
 		}},
-		AllowBatched:       true,
-		HeldSubjects:       heldNotificationSubjects(),
-		CreateOnlySubjects: ownerNotificationCaptures(),
-		Reserved:           true,
-		Owner:              "INFRA-7052",
-		Writer:             "Envoy's publishers through internal/bus: the listener's publish route, Dispatch's outbox and the Legion daemon",
-		WriteRule:          "one message per Nats-Msg-Id inside the 72-hour duplicate window; a message leaves only by age, and a full stream refuses a new one (discard new)",
-		BackedUp:           true,
-		Measured:           &MeasuredStore{Bytes: 5_497_365_664, Subjects: 149_620, EvaluatedAt: measuredAt},
-		Sizing:             notificationSizing(),
-		MaxMsgSizeOwed:     notificationMaxMsgSize(),
-		Source:             "dispatch://INFRA-7052/spec#b-storage-bytes: ⌈10 × the 7-day maximum ÷ 0.5⌉ over testdata/measured-2026-12-10.json; age, duplicate window and consumer cap from internal/bus's streamCfg; subjects internal/bus.StreamCarriedSubjects and the captures of dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\", the held ones only by the held streams update; max_msgs_per_subject -1, allow_atomic absent and allow_batched declared, owed to the held streams update; max_msg_size owed to production's measurement of the largest retained source (MaxMsgSizeOwed)",
+		AllowBatched:   true,
+		HeldSubjects:   heldNotificationSubjects(),
+		Reserved:       true,
+		Owner:          "INFRA-7052",
+		Writer:         "Envoy's publishers through internal/bus: the listener's publish route, Dispatch's outbox and the Legion daemon",
+		WriteRule:      "one message per Nats-Msg-Id inside the 72-hour duplicate window; a message leaves only by age, and a full stream refuses a new one (discard new)",
+		BackedUp:       true,
+		Measured:       &MeasuredStore{Bytes: 5_497_365_664, Subjects: 149_620, EvaluatedAt: measuredAt},
+		Sizing:         notificationSizing(),
+		MaxMsgSizeOwed: notificationMaxMsgSize(),
+		Source:         "dispatch://INFRA-7052/spec#b-storage-bytes: ⌈10 × the 7-day maximum ÷ 0.5⌉ over testdata/measured-2026-12-10.json; age, duplicate window and consumer cap from internal/bus's streamCfg; subjects internal/bus.StreamCarriedSubjects and the captures of dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\", the held ones only by the held streams update; max_msgs_per_subject -1, allow_atomic absent and allow_batched declared, owed to the held streams update; max_msg_size owed to production's measurement of the largest retained source (MaxMsgSizeOwed)",
 	}
 	mailboxMsgSize, mailboxMsgSizeOwed := mailboxMaxMsgSize(notifications)
 	return []Store{

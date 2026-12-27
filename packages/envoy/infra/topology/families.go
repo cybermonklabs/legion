@@ -32,8 +32,6 @@ var gatedFamilies = []string{
 	"notifications.envoy.hold.barrier",
 	"notifications.envoy.brokerwake.>",
 	"notifications.envoy.notice.>",
-	"notifications.envoy.mark.owner.>",
-	"notifications.envoy.ownerwake.>",
 	"notifications.envoy.control.>",
 }
 

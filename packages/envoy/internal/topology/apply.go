@@ -216,10 +216,9 @@ func unansweredWrite(err error, changes ...Change) error {
 // as any other store. A stream is made without its keyed lanes, the subjects only the held streams
 // update adds (topology.Store.HeldSubjects), and an existing one keeps each it holds; for each the
 // stream lacks, and for its fast batches (topology.Store.AllowBatched), which Apply neither sets
-// nor clears, Apply returns a change that names the field as owed (Change.Owed). A stream is made
-// with its create-only captures (topology.Store.CreateOnlySubjects), and Apply refuses one an
-// existing stream lacks. A table whose subjects overlap is refused before any request. It sends no
-// create or update of a withheld row's stream (Options.Withheld).
+// nor clears, Apply returns a change that names the field as owed (Change.Owed). A table whose
+// subjects overlap is refused before any request. It sends no create or update of a withheld row's
+// stream (Options.Withheld).
 //
 // It never lowers a byte limit, a message limit, a per-subject message limit (a bucket's history),
 // an age, a replica count or a consumer's limit of unacknowledged deliveries, where a limit of 0 or

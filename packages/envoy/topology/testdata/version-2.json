@@ -35,9 +35,7 @@
           "notifications.envoy.catchup.witness",
           "notifications.envoy.hold.barrier",
           "notifications.envoy.brokerwake.\u003e",
-          "notifications.envoy.notice.\u003e",
-          "notifications.envoy.mark.owner.\u003e",
-          "notifications.envoy.ownerwake.\u003e"
+          "notifications.envoy.notice.\u003e"
         ],
         "retention": "limits",
         "max_consumers": 24000,
@@ -63,10 +61,6 @@
       "held_subjects": [
         "notifications.envoy.brokerwake.\u003e",
         "notifications.envoy.notice.\u003e"
-      ],
-      "create_only_subjects": [
-        "notifications.envoy.mark.owner.\u003e",
-        "notifications.envoy.ownerwake.\u003e"
       ],
       "reserved": true,
       "consumers": [

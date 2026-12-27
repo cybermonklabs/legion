@@ -155,9 +155,8 @@ func (c comparison[C]) heldRefusals(stream, consumer string) []error {
 }
 
 const (
-	heldSubjectOwed   = "only the held streams update adds this keyed lane, with the stack's lane key set"
-	batchedOwed       = "the held streams update turns fast batch publishes on, since a listener build that updates the stream with nats.go's StreamConfig turns them off"
-	createOnlyRefused = "a create of the stream carries this capture, but only the held streams update adds it to a stream that exists"
+	heldSubjectOwed = "only the held streams update adds this keyed lane, with the stack's lane key set"
+	batchedOwed     = "the held streams update turns fast batch publishes on, since a listener build that updates the stream with nats.go's StreamConfig turns them off"
 )
 
 func heldSubjectDifference(stream, subject string) Difference {
@@ -175,7 +174,7 @@ func createdOwed(store topology.Store) []Difference {
 	return owed
 }
 
-func declaredSubjects(store topology.Store, deployed []string) (subjects, lanes, createOnly []string) {
+func declaredSubjects(store topology.Store, deployed []string) (subjects, lanes []string) {
 	subjects = store.Config().Subjects
 	for _, subject := range store.HeldSubjects {
 		if !slices.Contains(deployed, subject) {
@@ -183,13 +182,7 @@ func declaredSubjects(store topology.Store, deployed []string) (subjects, lanes,
 			lanes = append(lanes, subject)
 		}
 	}
-	for _, subject := range store.CreateOnlySubjects {
-		if !slices.Contains(deployed, subject) {
-			subjects = slices.DeleteFunc(subjects, func(s string) bool { return s == subject })
-			createOnly = append(createOnly, subject)
-		}
-	}
-	return subjects, lanes, createOnly
+	return subjects, lanes
 }
 
 func unresolvedReason(store topology.Store) string {
@@ -229,14 +222,12 @@ func compareStream(store topology.Store, held rawConfig, withheld Withholding) (
 		declared.MaxBytes = deployed.MaxBytes
 	}
 	var owed []Difference
-	subjects, lanes, createOnly := declaredSubjects(store, deployed.Subjects)
+	subjects, lanes := declaredSubjects(store, deployed.Subjects)
 	declared.Subjects = subjects
-	lacks := func(subject string) bool { return !slices.Contains(deployed.Subjects, subject) }
-	why := withheld.reason(slices.Concat(slices.DeleteFunc(slices.Clone(subjects), func(s string) bool { return !lacks(s) }), createOnly))
+	why := withheld.reason(slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool { return slices.Contains(deployed.Subjects, subject) }))
 	if why != "" {
-		owed = append(owed, Difference{Stream: store.Name(), Field: "subjects", Declared: show(slices.Concat(subjects, createOnly)), Deployed: show(deployed.Subjects),
-			Owed: why, Owing: OwedWithheld})
-		declared.Subjects, createOnly = deployed.Subjects, nil
+		owed = append(owed, Difference{Stream: store.Name(), Field: "subjects", Declared: show(subjects), Deployed: show(deployed.Subjects), Owed: why, Owing: OwedWithheld})
+		declared.Subjects = deployed.Subjects
 	}
 	for _, subject := range lanes {
 		owed = append(owed, heldSubjectDifference(store.Name(), subject))
@@ -269,9 +260,6 @@ func compareStream(store topology.Store, held rawConfig, withheld Withholding) (
 			}
 			c.Metadata[topology.StreamIDMetadataKey] = id.New()
 		})
-	}
-	for _, subject := range createOnly {
-		f.add("subjects", subject, shown("absent"), createOnlyRefused, nil)
 	}
 	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: f, keys: keys, owed: owed, withheld: why}, nil
 }

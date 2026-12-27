@@ -17,10 +17,10 @@ type Capture struct {
 }
 
 // AddedCaptures reads each store of stores through conn and returns, without a write, the subjects
-// Apply would add to its stream under options: every subject of a stream it would make, its
-// create-only captures included and its keyed lanes left out, and each subject its update would set
-// on a stream that lacks it. A reserved stream Apply holds or does not make, a copied bucket and an
-// unresolved store add nothing. It reads as Apply does, and does not ask options.Withheld.
+// Apply would add to its stream under options: every subject of a stream it would make, its keyed
+// lanes left out, and each subject its update would set on a stream that lacks it. A reserved stream
+// Apply holds or does not make, a copied bucket and an unresolved store add nothing. It reads as
+// Apply does, and does not ask options.Withheld.
 func AddedCaptures(ctx context.Context, conn Requester, stores []topology.Store, options Options) ([]Capture, error) {
 	var added []Capture
 	for _, store := range stores {
@@ -45,7 +45,7 @@ func AddedCaptures(ctx context.Context, conn Requester, stores []topology.Store,
 			if err != nil {
 				return added, fmt.Errorf("read %s: %w", named(name, ""), err)
 			}
-			declared, _, _ := declaredSubjects(store, deployed.Subjects)
+			declared, _ := declaredSubjects(store, deployed.Subjects)
 			for _, subject := range declared {
 				if !slices.Contains(deployed.Subjects, subject) {
 					subjects = append(subjects, subject)

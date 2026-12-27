@@ -51,7 +51,7 @@ func TestApplyProvisionsEachStoreOnAHubOfThree(t *testing.T) {
 		{"an unresolved store is left unmade, then made at a fixture capacity", applyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity},
 		{"an owed max_msg_size is left as the hub holds it", applyLeavesAnOwedMaxMsgSizeAsTheHubHoldsIt},
 		{"ClickHouse's notifications durable is made with every filter", applyMakesClickHouseNotificationsWithEveryFilter},
-		{"the keyed lanes and fast batches are left to the held update and a missing owner capture refused", applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdateAndRefusesAMissingOwnerCapture},
+		{"the keyed lanes and fast batches are left to the held update, and a listener's stream owes the protected captures alone", applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdate},
 		{"a consumer is made only once its stream's replicas are assigned and current", applyMakesAConsumerOnlyOnceItsStreamsReplicasAreAssignedAndCurrent},
 		{"a copied bucket an older create made is stamped, its refused limit kept", applyStampsACopiedBucketAnOlderCreateMadeAndKeepsOnlyItsRefusedLimit},
 		{"a reserved row's absent stream is made where nothing withholds it", applyMakesAReservedRowsAbsentStreamNothingWithholds},
@@ -290,13 +290,13 @@ func applyMakesClickHouseNotificationsWithEveryFilter(t *testing.T, h *hub) {
 }
 
 // Apply makes ENVOY_NOTIFICATIONS, at a fixture max_msg_size, with every capture but its two keyed
-// lanes, the owner captures included, and with no fast batches, so that Check owes the lanes and
-// the fast batches to the held streams update and finds nothing else. On a stream that exists
-// without an owner capture, Apply adds none and refuses it, and Check names it as a difference, not
-// as owed. Once the held update adds all of them, Apply and Check find nothing. The break it catches
-// is an owner capture left out of the create or owed rather than refused, and a keyed lane made or
-// refused.
-func applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdateAndRefusesAMissingOwnerCapture(t *testing.T, h *hub) {
+// lanes and with no fast batches, so that Check owes the lanes and the fast batches to the held
+// streams update and finds nothing else. On a stream with the captures a listener makes it with, as
+// production's is, Check asks about the protected captures the row adds and about no other, and
+// finds nothing that is not owed. Once the held update adds the lanes and the fast batches, Apply and
+// Check find nothing. The breaks it catches are a keyed lane made or refused, and a capture in the
+// row that is neither production's nor one of those families.
+func applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdate(t *testing.T, h *hub) {
 	row := atFixtureMsgSize(rowNamed(t, topology.Stream))
 	h.applied(t, []topology.Store{row})
 	modern, err := h.modernAdmin(t).Stream(testwait.Context(t), row.Name())
@@ -305,15 +305,9 @@ func applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdateAndRefusesAMissingOwne
 	}
 	made := modern.CachedInfo().Config
 	lanes := []string{"notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"}
-	owners := []string{"notifications.envoy.mark.owner.>", "notifications.envoy.ownerwake.>"}
 	for _, subject := range lanes {
 		if slices.Contains(made.Subjects, subject) {
 			t.Fatalf("Apply made %s with the keyed lane %s", row.Name(), subject)
-		}
-	}
-	for _, subject := range owners {
-		if !slices.Contains(made.Subjects, subject) {
-			t.Fatalf("Apply made %s without the owner capture %s", row.Name(), subject)
 		}
 	}
 	if made.AllowBatchPublish || !streamID.MatchString(made.Metadata[topology.StreamIDMetadataKey]) {
@@ -335,24 +329,25 @@ func applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdateAndRefusesAMissingOwne
 		t.Fatalf("Check owes %v, want %v", owed, wantOwed)
 	}
 
-	without := made
-	without.Subjects = slices.DeleteFunc(slices.Clone(made.Subjects), func(subject string) bool { return subject == "notifications.envoy.ownerwake.>" })
-	if _, err := h.modernAdmin(t).UpdateStream(testwait.Context(t), without); err != nil {
-		t.Fatalf("drop the owner capture of %s: %v", row.Name(), err)
+	listeners := made
+	listeners.Subjects = bus.StreamCarriedSubjects()
+	if _, err := h.modernAdmin(t).UpdateStream(testwait.Context(t), listeners); err != nil {
+		t.Fatalf("give %s the captures of a listener's stream: %v", row.Name(), err)
 	}
 	h.settle(t, []topology.Store{row})
-	missing := changeKey{row.Name(), "", "subjects"}
-	if got := differenceKeys(h.check(t, []topology.Store{row})); !slices.Equal(got, []changeKey{missing}) {
-		t.Fatalf("Check on the stream without its owner capture returned %v, want the subjects difference alone, not owed", got)
+	asked := withholding{answer: func([]string) string { return "withheld" }}
+	differences, err = reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, asked.why)
+	if err != nil || slices.ContainsFunc(differences, func(d reconcile.Difference) bool { return d.Owed == "" }) {
+		t.Fatalf("Check on a listener's stream returned %v (%v), want only owed differences", differences, err)
 	}
-	changes, err := h.apply(t, []topology.Store{row})
-	refused := findingsOf(err)
-	if len(changes) > 0 || len(refused.refused) != 1 || len(refused.other)+len(refused.rooms)+len(refused.missing) > 0 ||
-		refused.refused[0].Field != "subjects" || refused.refused[0].Declared != `"notifications.envoy.ownerwake.>"` {
-		t.Fatalf("apply on the stream without its owner capture returned %v (%v), want the capture refused alone", changes, err)
+	protected := []string{
+		"private.*.notifications.legion.*.wake", "notifications.envoy.agentinput.cut", "notifications.envoy.context.>",
+		"notifications.envoy.retire.*", "notifications.envoy.fanout.owner.>", "notifications.envoy.authority.>",
+		"notifications.envoy.deadletter.*.*", "notifications.envoy.deadletter.r.*.*", "notifications.envoy.catchup.visibility",
+		"notifications.envoy.catchup.witness", "notifications.envoy.hold.barrier",
 	}
-	if config := h.stream(t, row.Name()); slices.Contains(config.Subjects, "notifications.envoy.ownerwake.>") {
-		t.Fatalf("apply added the owner capture to %s, which only the held update adds", row.Name())
+	if len(asked.asked) != 1 || !sameSet(asked.asked[0], protected) {
+		t.Fatalf("Check on a listener's stream asked about the captures %v, want %v once", asked.asked, protected)
 	}
 
 	held := made

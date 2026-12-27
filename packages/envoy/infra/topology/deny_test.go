@@ -33,8 +33,6 @@ var notificationFamilies = []string{
 	"notifications.envoy.catchup.visibility",
 	"notifications.envoy.catchup.witness",
 	"notifications.envoy.hold.barrier",
-	"notifications.envoy.mark.owner.>",
-	"notifications.envoy.ownerwake.>",
 }
 
 const topologyKey = "UTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
