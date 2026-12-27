@@ -186,6 +186,7 @@ def inventory_control(nested):
     (out / 'inventory.json').write_text(json.dumps(clean) + '\n')
     print('clean inventory:', clean, flush=True)
     assert clean_code == 0 and clean['coverage'], clean
+    assert run('inventory-expunge', ['bazel', 'clean', '--expunge']) == 0
 
 
 nested = Path('packages/envoy-client/src/__tests__/inventory-control')

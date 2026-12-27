@@ -12,7 +12,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        measure: [split, cleanup]
+        include:
+          - measure: split
+            mode: --retime-split
+            source: d8b260598fb8102140f1fbe14beeb9e8aef244b2
+          - measure: cleanup
+            mode: --retime-cleanup
+            source: d8b260598fb8102140f1fbe14beeb9e8aef244b2
+          - measure: inventory
+            mode: --inventory-only
+            source: 84ba49bc38514c1f5cbf4c41c2215da8c777749c
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 30
@@ -25,15 +34,15 @@ jobs:
         run: mv probe "$RUNNER_TEMP/dispatch-io-split-probe"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: d8b260598fb8102140f1fbe14beeb9e8aef244b2
+          ref: ${{ matrix.source }}
           persist-credentials: false
       - uses: ./.github/actions/setup-bazel
-      - name: Compare ${{ matrix.measure }} on the merged SeaweedFS base
+      - name: Verify ${{ matrix.measure }}
         env:
-          LEGION_BASE_SHA: d8b260598fb8102140f1fbe14beeb9e8aef244b2
+          LEGION_BASE_SHA: ${{ matrix.source }}
           SEAWEEDFS_MERGE_SHA: d8b260598fb8102140f1fbe14beeb9e8aef244b2
-          MEASURE: ${{ matrix.measure }}
-        run: python3 "$RUNNER_TEMP/dispatch-io-split-probe/.github/scripts/probe-dispatch-io-split/run.py" "--retime-$MEASURE"
+          MODE: ${{ matrix.mode }}
+        run: python3 "$RUNNER_TEMP/dispatch-io-split-probe/.github/scripts/probe-dispatch-io-split/run.py" "$MODE"
       - name: Upload split verification receipts
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
