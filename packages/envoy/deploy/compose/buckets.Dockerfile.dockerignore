@@ -8,6 +8,7 @@
 !packages/envoy/infra/go.work
 !packages/envoy/infra/go.work.sum
 !packages/envoy/**/*.go
+!packages/envoy/natslayout/reviewed/*.json
 packages/envoy/**/*_test.go
 packages/envoy/**/testdata
 packages/envoy/**/node_modules
