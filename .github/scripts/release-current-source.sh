@@ -11,6 +11,19 @@ fi
 git fetch --quiet --tags origin refs/heads/main
 main=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
 git merge-base --is-ancestor "$GITHUB_SHA" "$main"
+if [[ ${2:-} == --worker ]]; then
+  source=$(python3 -I "$(dirname -- "${BASH_SOURCE[0]}")/worker-inputs.py" --source "$main")
+  [[ $source =~ ^[0-9a-f]{40}$ ]]
+  if git merge-base --is-ancestor "$source" "$GITHUB_SHA"; then
+    :
+  elif [ "$?" -eq 1 ]; then
+    printf 'A newer worker or package input at %s supersedes %s.\n' "$source" "$GITHUB_SHA" >&2
+    printf 'current=false\n'
+    exit 0
+  else
+    exit 1
+  fi
+fi
 
 prefix=${1:?release tag prefix}
 [[ $prefix =~ ^[a-z][a-z-]*-v$ ]]

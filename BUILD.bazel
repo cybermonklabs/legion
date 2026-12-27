@@ -407,6 +407,7 @@ tool_harness_test(
         ".github/scripts/release-bump.sh",
         ".github/scripts/release-current-source.sh",
         ".github/scripts/release-plan.sh",
+        ".github/scripts/release-retry.sh",
     ],
     tools = [
         "changie",
@@ -422,15 +423,21 @@ tool_harness_test(
     src = ".github/scripts/worker-inputs.test.sh",
     data = [
         ".dockerignore",
+        ".github/scripts/release-current-source.sh",
+        ".github/scripts/release-plan.sh",
         ".github/scripts/worker-inputs.py",
         ".github/workflows/release.yaml",
         ".github/workflows/release-ordered.yaml",
+        ".github/workflows/worker-image.yaml",
         "//bazel/images:images.MODULE.bazel",
         "//bazel/images:worker_notice_sources.bzl",
         "//packages/daemon:docker/worker.Dockerfile",
     ],
     tags = ["block-network"],
-    tools = ["git"],
+    tools = [
+        "git",
+        "pyyaml",
+    ],
 )
 
 # keep

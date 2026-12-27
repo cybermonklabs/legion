@@ -5,6 +5,8 @@ on:
       family:
         required: true
         type: string
+      worker_source:
+        type: string
     secrets:
       PRIVATE_NAME_TERMS:
         required: false
@@ -14,7 +16,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.event_name == 'push' && format('release-production-{0}', inputs.family) || format('release-test-{0}-{1}', github.run_id, inputs.family) }}
+  group: ${{ github.event_name == 'push' && format('release-production-{0}-{1}', inputs.family, inputs.worker_source) || format('release-test-{0}-{1}', github.run_id, inputs.family) }}
   cancel-in-progress: false
   queue: max
 
@@ -134,7 +136,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           sparse-checkout: .github/scripts
-      - name: Check the release source after acquiring the production lock
+      - name: Check the release source after entering the family queue
         id: source
         env:
           FAMILY: ${{ inputs.family }}
@@ -151,6 +153,10 @@ jobs:
 
   plan_legion:
     needs: source
+    concurrency:
+      group: ${{ github.event_name == 'push' && 'release-production' || format('release-plan-{0}', github.run_id) }}
+      cancel-in-progress: false
+      queue: max
     if: >-
       always() && !cancelled() && inputs.family == 'worker' &&
       needs.source.result == 'success' && needs.source.outputs.current == 'true'
@@ -265,7 +271,7 @@ jobs:
 
 
   pi_envoy_build:
-    needs: source
+    needs: [source, plan_legion]
     if: &production_worker >-
       always() && !cancelled() && github.event_name == 'push' && inputs.family == 'worker' &&
       needs.source.result == 'success' && needs.source.outputs.current == 'true'
@@ -342,7 +348,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   pi_legion_build:
-    needs: source
+    needs: [source, plan_legion]
     if: *production_worker
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -418,7 +424,7 @@ jobs:
 
 
   claude_envoy_build:
-    needs: source
+    needs: [source, plan_legion]
     if: *production_worker
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -537,6 +543,7 @@ jobs:
     outputs:
       image: ${{ steps.image.outputs.name }}
       digest: ${{ steps.archive.outputs.digest }}
+      version: ${{ needs.plan_legion.outputs.version }}
       pi_legion_version: ${{ needs.plan_legion.outputs.pi_legion_version }}
       pi_envoy_version: ${{ needs.plan_legion.outputs.pi_envoy_version }}
     steps:
@@ -760,6 +767,10 @@ jobs:
     if: >-
       always() && !cancelled() && github.event_name == 'push' && inputs.family == 'listener' &&
       needs.envoy_archive_build.result == 'success'
+    concurrency: &publish_queue
+      group: release-production
+      cancel-in-progress: false
+      queue: max
     uses: ./.github/workflows/release-envoy-listener.yaml
     secrets:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
@@ -780,6 +791,7 @@ jobs:
     if: >-
       always() && !cancelled() && github.event_name == 'push' && inputs.family == 'infra' &&
       needs.infra_build.result == 'success' && needs.infra_build.outputs.version != ''
+    concurrency: *publish_queue
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
       contents: write
@@ -794,6 +806,7 @@ jobs:
   publish:
     needs: [source, plan_legion, legion_build, pi_envoy_build, pi_legion_build, claude_envoy_build, worker_image]
     if: *production_worker
+    concurrency: *publish_queue
     uses: ./.github/workflows/worker-image.yaml
     permissions:
       contents: write

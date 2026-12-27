@@ -7,6 +7,10 @@ on:
     inputs:
       request_id:
         type: string
+      publish_test_images:
+        type: choice
+        options: [none, worker, listener, all]
+        default: none
 
 permissions: {}
 cache-mode: read
@@ -310,8 +314,43 @@ jobs:
       - *upload_archive
       - *image_credential_tripwire
 
+  worker_source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      source: ${{ steps.inputs.outputs.source }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          sparse-checkout: .github
+          persist-credentials: false
+      - id: inputs
+        run: |
+          source=$GITHUB_SHA
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            source=$(python3 -I .github/scripts/worker-inputs.py --source "$GITHUB_SHA")
+          else
+            printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/test-source"
+          fi
+          [[ $source =~ ^[0-9a-f]{40}$ ]]
+          printf 'source=%s\n' "$source" >> "$GITHUB_OUTPUT"
+      - if: >-
+          github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' &&
+          (inputs.publish_test_images == 'worker' || inputs.publish_test_images == 'listener' || inputs.publish_test_images == 'all')
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: test-publication-${{ github.run_attempt }}-${{ inputs.publish_test_images }}
+          path: ${{ runner.temp }}/test-source
+          if-no-files-found: error
+      - run: .github/scripts/release-push.sh no-credential
+
   release:
-    if: always() && !cancelled()
+    needs: worker_source
+    if: always() && !cancelled() && needs.worker_source.result == 'success' && needs.worker_source.outputs.source != ''
     uses: ./.github/workflows/release-ordered.yaml
     cache-mode: write
     permissions:
@@ -324,6 +363,7 @@ jobs:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
     with:
       family: worker
+      worker_source: ${{ needs.worker_source.outputs.source }}
 
   envoy_release:
     needs: [envoy_image_build, merge_window_docker, intake_receiver_docker]

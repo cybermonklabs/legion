@@ -115,6 +115,10 @@ on:
     inputs:
       request_id:
         type: string
+      publish_test_images:
+        type: choice
+        options: [none, worker, listener, all]
+        default: none
 permissions: {}
 jobs:
   envoy_image_build:
@@ -148,8 +152,13 @@ jobs:
     runs-on: ubuntu-24.04
     permissions: *build_permissions
     steps: *build_steps
+  worker_source:
+    runs-on: ubuntu-24.04
+    permissions: *build_permissions
+    steps: *build_steps
   release:
-    if: always() && !cancelled()
+    needs: worker_source
+    if: always() && !cancelled() && needs.worker_source.result == 'success' && needs.worker_source.outputs.source != ''
     uses: ./.github/workflows/release-ordered.yaml
     cache-mode: write
     permissions:
@@ -162,6 +171,7 @@ jobs:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
     with:
       family: worker
+      worker_source: ${{ needs.worker_source.outputs.source }}
   envoy_release:
     needs: [envoy_image_build, merge_window_docker, intake_receiver_docker]
     if: >-
@@ -210,6 +220,8 @@ name: Order package releases
 on:
   workflow_call:
     inputs:
+      worker_source:
+        type: string
       family:
         type: string
         required: true
@@ -220,7 +232,7 @@ on:
         required: false
 permissions: {}
 concurrency:
-  group: ${{ github.event_name == 'push' && format('release-production-{0}', inputs.family) || format('release-test-{0}-{1}', github.run_id, inputs.family) }}
+  group: ${{ github.event_name == 'push' && format('release-production-{0}-{1}', inputs.family, inputs.worker_source) || format('release-test-{0}-{1}', github.run_id, inputs.family) }}
   cancel-in-progress: false
   queue: max
 jobs:
@@ -351,9 +363,20 @@ jobs:
         with:
           persist-credentials: false
       - run: echo hello
+  plan_legion:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    concurrency:
+      group: ${{ github.event_name == 'push' && 'release-production' || format('release-plan-{0}', github.run_id) }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - run: echo prepare
   publish:
     needs: [pi_legion_publish]
     if: always() && github.event_name == 'push' && inputs.family == 'worker' && needs.pi_legion_publish.result == 'success'
+    concurrency: {group: release-production, cancel-in-progress: false, queue: max}
     uses: ./.github/workflows/worker-image.yaml
     permissions:
       contents: write
@@ -385,6 +408,7 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" "$RUNNER_TEMP/notes/release-notes.md"
   envoy_publish:
     if: github.event_name == 'push' && inputs.family == 'listener'
+    concurrency: {group: release-production, cancel-in-progress: false, queue: max}
     uses: ./.github/workflows/release-envoy-listener.yaml
     secrets:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
@@ -397,6 +421,7 @@ jobs:
       attestations: write
   infra_publish:
     if: github.event_name == 'push' && inputs.family == 'infra'
+    concurrency: {group: release-production, cancel-in-progress: false, queue: max}
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
       contents: write
@@ -641,13 +666,24 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" add-asset legion-envoy-v1.0.0 "$RUNNER_TEMP/grants/legion-envoy-v1.0.0/dispatch-grant.json"
 YAML
   cat >> "$dir/release-envoy-listener.yaml" <<'YAML'
-  publish_test_images:
+  test_intent:
     if: >-
       github.event.workflow_run.path == '.github/workflows/release.yaml' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.head_branch != github.event.repository.default_branch &&
       github.event.workflow_run.event == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    steps:
+      - run: echo request
+  publish_test_images:
+    needs: test_intent
+    if: >-
+      always() && !cancelled() && needs.test_intent.result == 'success' &&
+      (needs.test_intent.outputs.selection == 'worker' || needs.test_intent.outputs.selection == 'listener' ||
+       needs.test_intent.outputs.selection == 'all')
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -691,7 +727,7 @@ run_check "$root"
 if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 8 credentialed job(s) and 10 build job(s) across 7 workflows keep credentials out of jobs that run dependency code')"
+  "$(contains "$out" 'check-release-credentials: 8 credentialed job(s) and 11 build job(s) across 7 workflows keep credentials out of jobs that run dependency code')"
 
 echo "case: the Dispatch archive builder cannot receive a credential"
 root=$(fixture dispatch-input-builder-credential)
@@ -1112,12 +1148,16 @@ root=$(fixture production-manual-input)
 mutate "$root/$RELEASE" $'      request_id:\n        type: string\n' $'      request_id:\n        type: boolean\n'
 run_check "$root"
 check "rejects a change to the manual release input" "$(is "$status" 1)"
-check "requires the manual request ID to be a string" "$(contains "$out" 'workflow_dispatch must accept only the string request_id input')"
+check "requires the manual request ID to be a string" "$(contains "$out" 'workflow_dispatch must accept the string request_id and opt-in test image selection')"
+root=$(fixture automatic-manual-release)
+mutate "$root/$RELEASE" 'default: none' 'default: all'
+run_check "$root"
+check "rejects default test publication" "$(is "$status" 1)"
 
 echo "case: each release family retains its pending runs and uses a separate queue"
 queue_diagnostic='concurrency must use the family key for production and manual releases with cancel-in-progress: false and queue: max'
 root=$(fixture cancel-true)
-mutate "$root/$ORDERED" $'  cancel-in-progress: false\n' $'  cancel-in-progress: true\n'
+mutate "$root/$ORDERED" $'  cancel-in-progress: false\n' $'  cancel-in-progress: true\n' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "refuses cancellation of production" "$(contains "$out" "$queue_diagnostic")"
@@ -1125,7 +1165,7 @@ for queue in default single; do
   root=$(fixture "queue-$queue")
   replacement=
   if [ "$queue" = single ]; then replacement=$'  queue: single\n'; fi
-  mutate "$root/$ORDERED" $'  queue: max\n' "$replacement"
+  mutate "$root/$ORDERED" $'  queue: max\n' "$replacement" 1
   run_check "$root"
   check "rejects the $queue queue" "$(is "$status" 1)"
   check "requires the ordered queue to retain pending releases" "$(contains "$out" "$queue_diagnostic")"
@@ -1133,7 +1173,7 @@ done
 for group in production manual; do
   root=$(fixture "queue-shared-$group")
   if [ "$group" = production ]; then
-    mutate "$root/$ORDERED" "format('release-production-{0}', inputs.family)" "'release-production'"
+    mutate "$root/$ORDERED" "format('release-production-{0}-{1}', inputs.family, inputs.worker_source)" "format('release-production-{0}', inputs.family)"
   else
     mutate "$root/$ORDERED" "format('release-test-{0}-{1}', github.run_id, inputs.family)" "format('release-test-{0}', github.run_id)"
   fi
@@ -1141,6 +1181,36 @@ for group in production manual; do
   check "rejects sharing the $group queue across families" "$(is "$status" 1)"
   check "requires family in the $group queue key" "$(contains "$out" "$queue_diagnostic")"
 done
+
+root=$(fixture queue-split-worker-cutover)
+mutate "$root/$ORDERED" "&& 'release-production' ||" "&& 'release-production-worker' ||"
+run_check "$root"
+check "refuses allowing worker releases to bypass the existing production queue" "$(is "$status" 1)"
+check "reports the unsafe worker cutover key" "$(contains "$out" 'worker planning must share the production queue')"
+
+publisher_queue='    concurrency: {group: release-production, cancel-in-progress: false, queue: max}'
+for signer in listener infra; do
+  root=$(fixture "queue-missing-$signer")
+  call="    uses: ./.github/workflows/release-envoy-$signer.yaml"
+  mutate "$root/$ORDERED" "$publisher_queue"$'\n'"$call" "$call"
+  run_check "$root"
+  check "rejects a $signer publisher that can overlap an earlier release" "$(is "$status" 1)"
+done
+
+root=$(fixture queue-worker-missing)
+mutate "$root/$ORDERED" "$publisher_queue"$'\n    uses: ./.github/workflows/worker-image.yaml' '    uses: ./.github/workflows/worker-image.yaml'
+run_check "$root"
+check "rejects a worker publisher outside the production queue" "$(is "$status" 1)"
+
+root=$(fixture queue-nested-signer)
+mutate "$root/$INFRA" $'  publish:\n' $'  publish:\n'"$publisher_queue"$'\n'
+run_check "$root"
+check "rejects a signer that waits for its caller's queue" "$(is "$status" 1)"
+
+root=$(fixture queue-nats)
+mutate "$root/$RELEASE" $'  nats_publish:\n' $'  nats_publish:\n'"$publisher_queue"$'\n'
+run_check "$root"
+check "rejects serializing NATS with versioned releases" "$(is "$status" 1)"
 
 root=$(fixture ordered-native-trigger)
 mutate "$root/$ORDERED" $'  workflow_call:\n' $'  push:\n    branches: [main]\n  workflow_call:\n'
@@ -1188,13 +1258,13 @@ mutate "$root/$RELEASE" $'    permissions: &build_permissions\n      contents: r
   $'    permissions: &build_permissions\n      contents: read\n      deployments: write\n'
 run_check "$root"
 check "rejects any write permission in an independent build" "$(is "$status" 1)"
-for job in envoy_image_build merge_window_docker intake_receiver_docker nats_hub_build loadtest_image_build; do
+for job in envoy_image_build merge_window_docker intake_receiver_docker nats_hub_build loadtest_image_build worker_source; do
   check "names the read-only scope of $job" "$(contains "$out" "job '$job' must grant contents: read only")"
 done
 
 root=$(fixture independent-image-tripwire)
-mutate "$root/$RELEASE" $'    steps: *build_steps\n  release:\n' \
-  $'    steps:\n      - run: echo build\n  release:\n'
+mutate "$root/$RELEASE" $'    steps: *build_steps\n  worker_source:\n' \
+  $'    steps:\n      - run: echo build\n  worker_source:\n'
 run_check "$root"
 check "rejects a moved build without a tripwire even if no step matches a dependency pattern" "$(is "$status" 1)"
 check "names the missing tripwire" "$(contains "$out" "job 'loadtest_image_build'.*its last step must be the tripwire")"
@@ -1205,19 +1275,19 @@ run_check "$root"
 check "rejects a release secret in the NATS build" "$(is "$status" 1)"
 check "names the secret boundary" "$(contains "$out" "job 'nats_hub_build' may hold no secret but GITHUB_TOKEN")"
 
-echo "case: the worker release caller starts without waiting for another job"
+echo "case: the worker release caller waits only for its source key"
 
 root=$(fixture caller-push-only)
-mutate "$root/$RELEASE" $'    if: always() && !cancelled()\n' $'    if: always() && !cancelled() && github.event_name == \'push\'\n'
+mutate "$root/$RELEASE" '    if: always() && !cancelled() && needs.worker_source' "    if: always() && !cancelled() && github.event_name == 'push' && needs.worker_source"
 run_check "$root"
 check "rejects a caller that skips manual releases" "$(is "$status" 1)"
 check "names the exact caller condition" "$(contains "$out" "job 'release' must use only these conditions")"
 
 root=$(fixture caller-cross-family)
-mutate "$root/$RELEASE" $'  release:\n' $'  release:\n    needs: envoy_image_build\n'
+mutate "$root/$RELEASE" '    needs: worker_source' '    needs: [worker_source, envoy_image_build]'
 run_check "$root"
 check "rejects waiting for an unrelated build before the worker release" "$(is "$status" 1)"
-check "names the worker caller's independence" "$(contains "$out" "job 'release' must have no needs")"
+check "names the worker caller's independence" "$(contains "$out" "job 'release' must need worker_source only")"
 
 root=$(fixture listener-caller-failed-image)
 mutate "$root/$RELEASE" "needs.intake_receiver_docker.result == 'success'" "needs.intake_receiver_docker.result != 'cancelled'"
@@ -1299,14 +1369,14 @@ mutate "$root/$ORDERED" $'      family:\n        type: string\n        required:
   $'      family:\n        type: string\n        required: false\n'
 run_check "$root"
 check "rejects a reusable caller with no required family" "$(is "$status" 1)"
-check "names the ordered input contract" "$(contains "$out" 'the ordered workflow must accept only its required string family input')"
+check "names the ordered input contract" "$(contains "$out" 'the ordered workflow must accept only its required family and worker source key')"
 
 root=$(fixture ordered-declaration-nats)
 mutate "$root/$ORDERED" $'        required: true\n    secrets:\n' \
   $'        required: true\n      nats_digest:\n        type: string\n    secrets:\n'
 run_check "$root"
 check "rejects passing a NATS digest into an ordered release" "$(is "$status" 1)"
-check "the ordered input contract excludes NATS" "$(contains "$out" 'the ordered workflow must accept only its required string family input')"
+check "the ordered input contract excludes NATS" "$(contains "$out" 'the ordered workflow must accept only its required family and worker source key')"
 
 echo "case: only the release caller can enter the ordered workflow"
 root=$(fixture ordered-call-other-caller)
@@ -2298,6 +2368,10 @@ mutate "$root/$LISTENER" "github.event.workflow_run.event == 'workflow_dispatch'
 run_check "$root"
 check "rejects a top-level alternative" "$(contains "$out" 'must use a conjunction')"
 
+root=$(fixture test-image-no-intent)
+mutate "$root/$LISTENER" "needs.test_intent.outputs.selection == 'worker'" "true"
+run_check "$root"
+check "rejects publishing a successful measurement-only build" "$(is "$status" 1)"
 root=$(fixture test-image-checkout)
 mutate "$root/$LISTENER" $'      - name: Push the test image\n' $'      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          persist-credentials: false\n      - name: Push the test image\n'
 run_check "$root"

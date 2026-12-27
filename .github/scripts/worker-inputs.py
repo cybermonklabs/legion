@@ -302,12 +302,16 @@ def configuration_changed(path, base, head):
         return previous["legion"] != current["legion"]
     if path in WORKER_WORKFLOW_SECTIONS:
         groups = WORKER_WORKFLOW_SECTIONS[path]
-        return workflow_inputs(before, groups) != workflow_inputs(after, groups)
+        current = workflow_inputs(after, groups)
+        try:
+            return workflow_inputs(before, groups) != current
+        except KeyError:
+            return True
     name = NOTICE_RULES[path]
     return notice_inputs(before, name) != notice_inputs(after, name)
 
 
-def changed(base_ref, head_ref):
+def changed(base_ref, head_ref, release_paths=()):
     base, head = tree(base_ref), tree(head_ref)
     sources = context_sources(read_blob(head, DOCKERFILE))
     ignore = next((path for path in IGNORE_FILES if path in head), None)
@@ -321,6 +325,8 @@ def changed(base_ref, head_ref):
     for path in head.keys() | base.keys():
         if head.get(path) == base.get(path):
             continue
+        if any(path == source or (source.endswith("/") and path.startswith(source)) for source in release_paths):
+            return True
         if path == DOCKERFILE or path in IGNORE_FILES or external_input(path):
             return True
         if path == RELEASE_TARGETS or path in WORKER_WORKFLOW_SECTIONS or path in NOTICE_RULES:
@@ -338,12 +344,36 @@ def changed(base_ref, head_ref):
     return False
 
 
+def source_key(ref):
+    commit = git("rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}").decode().strip()
+    workflow = git("show", f"{commit}:.github/workflows/release-ordered.yaml", lazy_fetch=True).decode()
+    env = sections(sections(workflow, 0)["env"], 2)
+    paths = ["packages/daemon/.changes/unreleased/"]
+    for name in ("PI_LEGION_VERSION_ARGS", "PI_ENVOY_VERSION_ARGS", "CLAUDE_ENVOY_VERSION_ARGS"):
+        args = env[name].split()
+        inputs = args[args.index("--") + 1:]
+        if not inputs or not all(re.fullmatch(r"[\w./-]+", path) for path in inputs):
+            raise ValueError(f"unsupported package paths in {name}")
+        paths.extend(inputs)
+    while True:
+        parents = git("rev-list", "--parents", "-1", commit).decode().split()
+        if len(parents) == 1 or changed(parents[1], commit, paths):
+            return commit
+        commit = parents[1]
+
+
 def main():
     parser = argparse.ArgumentParser(description="Compare worker build inputs in two Git commits.")
+    parser.add_argument("--source", action="store_true", help="Find the last first-parent worker or package input change.")
     parser.add_argument("base")
-    parser.add_argument("head")
+    parser.add_argument("head", nargs="?")
     args = parser.parse_args()
+    if args.source == bool(args.head):
+        parser.error("use --source REF or BASE HEAD")
     try:
+        if args.source:
+            print(source_key(args.base))
+            return 0
         result = changed(args.base, args.head)
     except KeyError as exc:
         print(f"worker-inputs: missing build input {exc}", file=sys.stderr)

@@ -13,7 +13,7 @@ It publishes the immutable commit tag before the Legion archives.
 The stable version tag becomes available after the regular GitHub Release contains its complete archive set and image digest.
 The next worker publisher repairs a missing stable tag from that completed release without rebuilding the image.
 
-For a test image, [run the release workflow on your ref](../deployment.md).
+For a test image, [run the release workflow on your ref](../deployment.md) with `-f publish_test_images=worker`.
 The publisher records the `test-<full commit SHA>` tag and its digest without a production attestation.
 The worker planner compares the source with the last public Legion release.
 It follows the Dockerfile's repository copies and bind mounts through the effective `.dockerignore`.
@@ -49,9 +49,16 @@ It needs Linux user and mount namespaces, `unshare`, `mount`, `curl`, `unzip`, `
 inside the namespace it runs as root, so it does not prove a launch as the built image's uid 1000.
 Pin deployments only to an attested digest from `main`.
 Read a failed build's log before you retry it.
-Retry only the newest push-triggered production release with `gh run rerun <run-id> --failed`.
-`release-ordered.yaml` keeps a separate queue for version assignment, versioned artifacts and publication for each release family.
-After acquiring its queue slot, a release rejects sources outside `main` and sources older than a reserved tag in its own family.
+Fetch `main` and run `bash .github/scripts/release-retry.sh <run-id>` for the failed push at its tip.
+The worker queue key is the last first-parent change to worker inputs, daemon release notes or paths that determine the plugin versions.
+Unrelated pushes share that queue, so a pending build can finish and the next run can skip it.
+Different worker revisions can build at the same time.
+The planner reads versions under `release-production` and releases the queue before the image and archives build.
+The publisher takes the same queue and checks the latest input change and reserved versions again.
+It writes nothing for a superseded worker.
+The Listener and infrastructure hold their own build queues and enter `release-production` only to publish.
+NATS publishes its commit tag independently.
+Each publisher rechecks its source against `main` and its family's reserved tags after entering the production queue.
 Each planner compares inputs with the last published release, so an admitted run includes changes from skipped or cancelled predecessors.
 
 The build has no prerequisites outside this repository.

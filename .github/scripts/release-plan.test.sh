@@ -176,6 +176,46 @@ grep -qx 'skip=true' <<< "$result"
 grep -qx 'previous=2.0.1' <<< "$result"
 echo 'PASS: only changed worker inputs require a patch, and older sources cannot advance a released worker'
 
+git switch --quiet main
+git tag legion-v2.3.0
+printf 'another change\n' >> worker/tool
+git commit -qam 'chore: change the worker again'
+result=$(worker_plan)
+grep -qx 'version=2.3.1' <<< "$result"
+grep -qx 'previous=2.0.1' <<< "$result"
+echo 'PASS: a new source advances beyond a higher interrupted reservation without moving the notes boundary'
+
+cat > "$work/bin/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  'api repos/{owner}/{repo}/actions/runs/23') cat "$RETRY/run" ;;
+  'api repos/{owner}/{repo}/commits/main --jq .sha') git rev-parse main ;;
+  'run rerun 23 --failed') echo retry >> "$RETRY/writes" ;;
+  *) exit 2 ;;
+esac
+SH
+retry() {
+  env PATH="$work/bin:$PATH" RETRY="$work" bash "$root/release-retry.sh" 23
+}
+run_record() {
+  jq -n --arg sha "$1" --arg event "$2" \
+    '{head_sha:$sha,head_branch:"main",path:".github/workflows/release.yaml",event:$event,status:"completed",conclusion:"failure"}' > "$work/run"
+}
+run_record "$(git rev-parse HEAD)" push
+if retry; then exit 1; fi
+mkdir -p .github/scripts
+cp "$root/release-retry.sh" .github/scripts/
+git add .github/scripts
+git commit -qm 'install the retry gate'
+if retry; then exit 1; fi
+run_record "$(git rev-parse HEAD)" workflow_dispatch
+if retry; then exit 1; fi
+test ! -e "$work/writes"
+run_record "$(git rev-parse HEAD)" push
+retry
+test "$(<"$work/writes")" = retry
+echo 'PASS: only failed jobs of the post-cutover main push are eligible for retry'
+
 test "$(source_is_current "$tool_source")" = current=false
 git remote set-url origin "$work/no-such-repo"
 if source_is_current "$tool_source"; then

@@ -135,6 +135,14 @@ while IFS= read -r tag; do
     break
   fi
 done <<< "$reserved"
+while IFS= read -r tag; do
+  candidate=${tag#"$prefix"}
+  [[ $candidate =~ $semver ]] || continue
+  if [[ $candidate != "$version" && $(printf '%s\n' "$candidate" "$version" | sort -V | tail -n 1) == "$candidate" ]]; then
+    version=${candidate%.*}.$((${candidate##*.} + 1))
+  fi
+  break
+done <<< "$tags"
 # An interrupted publish may reserve an npm version without publishing a GitHub
 # release. Leave the notes boundary alone, but never assign that version to new bytes.
 for name in "${npm_packages[@]}"; do

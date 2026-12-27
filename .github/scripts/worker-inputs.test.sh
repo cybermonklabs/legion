@@ -9,7 +9,7 @@ if [[ -z ${TEST_TMPDIR:-} ]]; then
 fi
 mkdir -- "$work/repo"
 cd -- "$work/repo"
-git init -q
+git init -q -b main
 
 dockerfile=packages/daemon/docker/worker.Dockerfile
 mkdir -p -- "${dockerfile%/*}"
@@ -55,8 +55,33 @@ write "$plugin" base
 write "$tool" base
 write docs/site/package.json '{}'
 write packages/proof-editor/proof-sdk-fixture.tgz base
+write .github/workflows/release.yaml $'jobs:\n  legacy:\n    runs-on: ubuntu-24.04'
+commit 'old release layout'
+cp "$root/.github/workflows/release.yaml" .github/workflows/
 commit 'published worker'
 published=$(git rev-parse HEAD)
+test "$(python3 "$scripts/worker-inputs.py" --source HEAD)" = "$published"
+echo 'PASS: the cutover from the old workflow starts a new worker queue'
+git tag legion-v2.0.0
+printf '%s\n' legion-v2.0.0 > "$work/public"
+cat > "$work/gh" <<'SH'
+#!/usr/bin/env bash
+[[ $1 == api && $2 == repos/example/project/releases/tags/* && $3 == --jq ]] || exit 2
+if grep -Fxq "${2##*/}" "$PUBLIC"; then
+  echo public
+else
+  echo 'gh: Not Found (HTTP 404)' >&2
+  exit 1
+fi
+SH
+chmod +x "$work/gh"
+expect_plan() {
+  local result
+  result=$(env PATH="$work:$PATH" PUBLIC="$work/public" GITHUB_REPOSITORY=example/project \
+    bash "$scripts/release-plan.sh" legion-v packages/daemon "$work/notes" --worker-inputs --)
+  grep -qxF "$1" <<< "$result"
+}
+expect_plan skip=true
 
 expect false 'same commit' "$published" "$published"
 write "$role" updated
@@ -64,15 +89,68 @@ expect false 'worktree edit outside both revisions' "$published" HEAD
 commit 'change a role prompt'
 missed=$(git rev-parse HEAD)
 expect true 'role prompt' "$published" "$missed"
+source_key() {
+  python3 "$scripts/worker-inputs.py" --source "$1"
+}
+test "$(source_key HEAD)" = "$missed"
+expect_plan version=2.0.1
 
 write README.md updated
 commit 'unrelated successor'
 expect false 'unrelated immediate successor' "$missed" HEAD
 expect true 'role change survives an unpublished predecessor' "$published" HEAD
+test "$(source_key HEAD)" = "$missed"
+git remote add origin "$work/repo"
+writer_check=$(python3 - "$root/.github/workflows/worker-image.yaml" <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1]) as file:
+    steps = yaml.safe_load(file)["jobs"]["publish"]["steps"]
+[check] = [step["run"] for step in steps if step.get("id") == "source"]
+print(check)
+PY
+)
+current() {
+  : > "$work/accepted"
+  env GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_SHA="$1" GITHUB_WORKSPACE="$root" \
+    GITHUB_OUTPUT="$work/accepted" bash -eo pipefail -c "$writer_check" || return
+  if grep -Fxq current=false "$work/accepted"; then
+    test "$(wc -l < "$work/accepted")" -eq 1 || return 1
+  else
+    for package in pi_envoy pi_legion claude; do
+      grep -Fxq "$package=true" "$work/accepted" || return 1
+    done
+  fi
+  grep '^current=' "$work/accepted"
+}
+test "$(current "$missed")" = current=true
+expect_plan version=2.0.1
+git tag legion-v2.0.1 "$missed"
+expect_plan version=2.0.2
+printf '%s\n' legion-v2.0.1 >> "$work/public"
+expect_plan skip=true
+echo 'PASS: an unrelated push shares the build queue and admits a delayed publisher'
 
 write "$plugin" updated
 commit 'change an embedded plugin'
 expect true 'embedded Pi Legion plugin' HEAD^ HEAD
+plugin_source=$(git rev-parse HEAD)
+test "$(source_key HEAD)" = "$plugin_source"
+test "$(current "$missed")" = current=false
+test "$(current "$plugin_source")" = current=true
+expect_plan version=2.0.2
+git tag legion-v2.0.2 "$plugin_source"
+expect_plan version=2.0.2
+test "$(current "$missed")" = current=false
+test "$(current "$plugin_source")" = current=true
+printf '%s\n' legion-v2.0.2 >> "$work/public"
+expect_plan skip=true
+write "$plugin" base
+commit 'revert the plugin after publication'
+test "$(source_key HEAD)" = "$(git rev-parse HEAD)"
+test "$(current "$missed")" = current=false
+echo 'PASS: a newer worker can finish first; neither a retry nor a revert revives the old publisher'
 
 write packages/pi-legion/.changes/unreleased/new-version.yaml 'kind: Fixed'
 commit 'change the planned version of the embedded plugin'
@@ -89,6 +167,14 @@ write packages/daemon/internal/api/fixture_test.go ignored
 write docs/worker-notes.md ignored
 commit 'touch excluded leaves in copied directories'
 expect false 'changelog, test data, Go test and docs' HEAD^ HEAD
+test "$(source_key HEAD)" = "$(git rev-parse HEAD)"
+write packages/daemon/internal/api/fixture_test.go updated
+commit 'fix: update a daemon test alone'
+test "$(source_key HEAD)" = "$(git rev-parse HEAD^)"
+write packages/claude-envoy/src/plugin.ts changed
+commit 'fix: change a jointly released package outside the worker'
+test "$(source_key HEAD)" = "$(git rev-parse HEAD)"
+echo 'PASS: package version inputs separate queues but an excluded test does not'
 
 write docs/site/package.json '{"fixture": true}'
 commit 'change the re-included workspace manifest'
@@ -114,6 +200,7 @@ PY
 replace .github/workflows/release.yaml packages/envoy/docker/loadtest.Dockerfile packages/envoy/docker/loadtest-trial.Dockerfile
 commit 'change the Loadtest build recipe'
 expect false 'unrelated release workflow job' HEAD^ HEAD
+test "$(source_key HEAD)" = "$(git rev-parse HEAD^)"
 
 old_workflow=$(git rev-parse HEAD^:.github/workflows/release.yaml)
 git config uploadpack.allowFilter true

@@ -242,6 +242,8 @@ def test_image_tags():
     listener = yaml.safe_load((workflows / "release-envoy-listener.yaml").read_text())
     assert "publish_test_images" in listener["jobs"], "release workflow cannot publish test images"
     [step] = [s for s in listener["jobs"]["publish_test_images"]["steps"] if s.get("name") == "Publish test images"]
+    [intent] = [s for s in listener["jobs"]["test_intent"]["steps"] if s.get("id") == "request"]
+    [preflight] = [s for s in listener["jobs"]["publish_test_images"]["steps"] if s.get("id") == "preflight"]
     repo, sha, digest = "example/project", "7" * 40, "sha256:" + "8" * 64
     root = work / "test-images"
     (root / "oci").mkdir(parents=True)
@@ -266,18 +268,53 @@ fi
 """)
         binary.chmod(0o755)
     calls, summary = root / "calls", root / "summary"
+    gh = root / "gh"
+    gh.write_text("""#!/bin/bash
+test "$*" = 'api --paginate repos/example/project/actions/runs/23/artifacts?per_page=100' || exit 2
+printf '%s\\n' "$ARTIFACTS"
+""")
+    gh.chmod(0o755)
+    output = root / "output"
 
-    def run(head, worker_digest=digest):
+    def request(*artifacts):
+        output.write_text("")
+        env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", GITHUB_REPOSITORY=repo,
+                   GITHUB_OUTPUT=str(output), RUN_ID="23", ATTEMPT="2",
+                   ARTIFACTS=json.dumps({"artifacts": [{"name": name, "expired": False} for name in artifacts]}))
+        subprocess.run(["bash", "-eo", "pipefail", "-c", intent["run"]], cwd=root, env=env, check=True)
+        return dict(line.split("=", 1) for line in output.read_text().splitlines())["selection"]
+
+    def run(head, worker_digest=digest, selection="all"):
         calls.write_text("")
         summary.write_text("")
         env = dict(os.environ, PATH=f"{work / 'bin'}:{os.environ['PATH']}", CALLS=str(calls),
                    DIGEST=digest, WORKER_DIGEST=worker_digest, RUNNER_TEMP=str(root),
-                   GITHUB_STEP_SUMMARY=str(summary), GITHUB_REPOSITORY=repo, HEAD_SHA=head)
-        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=root,
-                              env=env, capture_output=True, text=True)
+                   GITHUB_STEP_SUMMARY=str(summary), GITHUB_REPOSITORY=repo, HEAD_SHA=head,
+                   SELECTION=selection, GITHUB_OUTPUT=str(output))
+        for current in (preflight, step):
+            result = subprocess.run(["bash", "-eo", "pipefail", "-c", current["run"]], cwd=root,
+                                    env=env, capture_output=True, text=True)
+            if result.returncode:
+                break
+        return result
 
     assert run("latest").returncode != 0 and not calls.read_text(), calls.read_text()
-    result = run(sha)
+    for artifacts in ((), ("worker-oci", "envoy-image-oci-amd64"), ("test-publication-1-all",),
+                      ("test-publication-2-other",)):
+        selection = request(*artifacts)
+        assert selection == "none", artifacts
+        assert run(sha, selection=selection).returncode != 0 and not calls.read_text()
+    for name in names:
+        archive = root / "oci" / f"{name}.oci.tar"
+        archive.rename(root / "missing")
+        assert run(sha).returncode != 0 and not calls.read_text(), (name, calls.read_text())
+        (root / "missing").rename(archive)
+    for selected, count, excluded in (("worker", 1, "/envoy"), ("listener", 4, "-worker")):
+        result = run(sha, selection=request(f"test-publication-2-{selected}"))
+        assert result.returncode == 0 and calls.read_text().count("skopeo copy ") == count, result
+        assert excluded not in calls.read_text(), calls.read_text()
+    print("PASS: no publication intent or incomplete archive set makes zero writes; test families opt in separately")
+    result = run(sha, selection=request("test-publication-2-all"))
     assert result.returncode == 0, result
     log = calls.read_text().splitlines()
     listener, loadtest, worker = ("ghcr.io/example/project/envoy", "ghcr.io/example/project/loadtest",
@@ -635,25 +672,54 @@ def publisher_inputs():
     [check] = [step["run"] for step in publish_steps("worker-image.yaml") if step.get("id") == "validated"]
     jobs = yaml.safe_load((workflows / "release-ordered.yaml").read_text())["jobs"]
     builds = {name: {"result": "success", "outputs": {}} for name in jobs["publish"]["needs"]}
-    builds["plan_legion"]["outputs"] = {"skip": "true", "previous": "35.4.1", "version": ""}
+    builds["source"]["outputs"] = {"current": "true"}
+    builds["plan_legion"]["outputs"] = {"skip": "true", "previous": "35.4.1", "notes": "false"}
     for name in ("legion_build", "worker_image"):
         builds[name]["result"] = "skipped"
-    for name in ("pi_envoy_build", "pi_legion_build"):
-        builds[name]["outputs"]["resolved_version"] = "1.2.3"
-    result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", check],
-                            env=dict(os.environ, BUILDS=json.dumps(builds)), capture_output=True, text=True)
-    assert result.returncode == 0, result
-    for broken in ({}, builds | {"plan_legion": {"result": "success", "outputs": {}}},
-                   builds | {"worker_image": {"result": "success", "outputs": {}}}):
-        result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", check],
-                                env=dict(os.environ, BUILDS=json.dumps(broken)), capture_output=True, text=True)
-        assert result.returncode != 0, (broken, result)
-    print("PASS: unchanged workers are valid and missing release records are refused")
+    for name in ("pi_envoy_build", "pi_legion_build", "claude_envoy_build"):
+        builds[name]["outputs"] = {"skip": "true", "notes": "false", "resolved_version": "1.2.3"}
+
+    def validate(ok, payload):
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", check],
+                                env=dict(os.environ, GITHUB_REPOSITORY="example/project", BUILDS=json.dumps(payload)),
+                                capture_output=True, text=True)
+        assert (result.returncode == 0) == ok, (payload, result)
+
+    validate(True, builds)
+    builds["plan_legion"]["outputs"]["version"] = ""
+    validate(True, builds)
+    validate(False, {})
+    validate(False, builds | {"worker_image": {"result": "success", "outputs": {}}})
+    pair = {"pi_legion_version": "1.2.3", "pi_envoy_version": "1.2.3"}
+    builds["plan_legion"]["outputs"].update(pair, skip="false", version="35.4.2")
+    builds["legion_build"] = {"result": "success", "outputs": dict(pair, version="35.4.2", notes="false")}
+    builds["worker_image"] = {"result": "success", "outputs": dict(pair, image="ghcr.io/example/project-worker",
+                                                                    version="35.4.2", digest="sha256:" + "3" * 64)}
+    builds["pi_legion_build"]["outputs"].update(skip="false", version="1.2.3")
+    validate(True, builds)
+    for name, job in builds.items():
+        validate(False, {key: value for key, value in builds.items() if key != name})
+        for field in job["outputs"]:
+            if field == "resolved_version" and name == "claude_envoy_build":
+                continue
+            outputs = {key: value for key, value in job["outputs"].items() if key != field}
+            validate(False, builds | {name: job | {"outputs": outputs}})
+    validate(False, builds | {"worker_image": {"result": "success",
+                   "outputs": builds["worker_image"]["outputs"] | {"image": "ghcr.io/other/project-worker"}}})
+    for name in ("worker_image", "legion_build"):
+        for field in (*pair, "version"):
+            other = builds[name]["outputs"] | {field: "9.9.9"}
+            validate(False, builds | {name: builds[name] | {"outputs": other}})
+    print("PASS: skips may omit version; required version, image, source and plugin proofs fail closed")
 
 
 def worker_cache():
     steps = yaml.safe_load((workflows / "release-ordered.yaml").read_text())["jobs"]["worker_image"]["steps"]
     [read_version] = [step for step in steps if step.get("id") == "image"]
+    [export] = [step["with"] for step in steps if step.get("with", {}).get("outputs", "").startswith("type=oci,")]
+    assert export.get("cache-to") == "type=inline" and "worker.oci.tar" in export["outputs"]
+    assert export["cache-from"] == "${{ steps.image.outputs.cache_from }}"
+    assert export["labels"].count("dev.legion.omp-version=") == 1
     root = work / "worker-cache"
     scripts = root / ".github/scripts"
     scripts.mkdir(parents=True)

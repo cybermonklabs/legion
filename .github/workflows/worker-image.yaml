@@ -46,30 +46,45 @@ jobs:
           BUILDS: ${{ inputs.builds }}
         run: |
           jq -e '
-            def semver: type == "string" and test("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$");
-            def optional_version: . == null or . == "" or semver;
-            def digest: type == "string" and test("^sha256:[0-9a-f]{64}$");
+            def semver: type == "string" and test("\\A(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\z");
+            def digest: type == "string" and test("\\Asha256:[0-9a-f]{64}\\z");
+            def plan:
+              (.notes == "true" or .notes == "false") and
+              (if .skip == "true" then (.version == null or .version == "") and .notes == "false"
+               else .skip == "false" and (.version | semver) end);
             def job: type == "object" and
               (.result == "success" or .result == "failure" or .result == "cancelled" or .result == "skipped") and
               (.outputs | type == "object");
             . as $builds |
             all(["source", "plan_legion", "legion_build", "pi_envoy_build", "pi_legion_build",
                  "claude_envoy_build", "worker_image"][]; $builds[.] | job) and
-            .source.result == "success" and
+            .source.result == "success" and .source.outputs.current == "true" and
             (if .plan_legion.result == "success" then
-               (.plan_legion.outputs.previous | semver) and
-               ((.plan_legion.outputs.skip == "true" and .plan_legion.outputs.version == "" and
-                 .legion_build.result == "skipped" and .worker_image.result == "skipped") or
-                (.plan_legion.outputs.skip == "false" and (.plan_legion.outputs.version | semver) and
-                 .legion_build.result != "skipped" and .worker_image.result != "skipped"))
+               (.plan_legion.outputs | plan and (.previous | semver)) and
+               (if .plan_legion.outputs.skip == "true" then
+                  .legion_build.result == "skipped" and .worker_image.result == "skipped"
+                else
+                  (.plan_legion.outputs.pi_envoy_version | semver) and
+                  (.plan_legion.outputs.pi_legion_version | semver) and
+                  .legion_build.result != "skipped" and .worker_image.result != "skipped"
+                end)
              else .legion_build.result == "skipped" and .worker_image.result == "skipped" end) and
-            (if .legion_build.result == "success" then
-               .legion_build.outputs.version == .plan_legion.outputs.version else true end) and
-            (if .worker_image.result == "success" then
-               (.worker_image.outputs.image | type == "string" and length > 0) and
-               (.worker_image.outputs.digest | digest) else true end) and
-            all(["pi_envoy_build", "pi_legion_build", "claude_envoy_build"][];
-                $builds[.].outputs.version | optional_version)
+            all([.legion_build, .worker_image][]; .result != "success" or
+                (.outputs.version == $builds.plan_legion.outputs.version and
+                 .outputs.pi_legion_version == $builds.plan_legion.outputs.pi_legion_version and
+                 .outputs.pi_envoy_version == $builds.plan_legion.outputs.pi_envoy_version)) and
+            (.legion_build.result != "success" or .legion_build.outputs.notes == .plan_legion.outputs.notes) and
+            (.worker_image.result != "success" or
+               (.worker_image.outputs.image == ("ghcr.io/" + env.GITHUB_REPOSITORY + "-worker") and
+                (.worker_image.outputs.digest | digest))) and
+            all([.pi_envoy_build, .pi_legion_build, .claude_envoy_build][];
+                .result != "skipped" and (.result != "success" or (.outputs | plan))) and
+            all([.pi_envoy_build, .pi_legion_build][]; .result != "success" or
+                ((.outputs.resolved_version | semver) and
+                 (.outputs.skip == "true" or .outputs.resolved_version == .outputs.version))) and
+            (.plan_legion.outputs.skip != "false" or
+             ((.pi_envoy_build.result != "success" or .pi_envoy_build.outputs.resolved_version == .plan_legion.outputs.pi_envoy_version) and
+              (.pi_legion_build.result != "success" or .pi_legion_build.outputs.resolved_version == .plan_legion.outputs.pi_legion_version)))
           ' <<< "$BUILDS" >/dev/null
       - id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,11 +96,17 @@ jobs:
       - name: Check for a newer release before publishing
         id: source
         run: |
-          for family in legion-v pi-envoy-v pi-legion-v claude-envoy-v; do
+          current=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-v --worker)
+          if [ "$current" = current=false ]; then
+            printf 'current=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          test "$current" = current=true
+          printf 'current=true\n' >> "$GITHUB_OUTPUT"
+          for family in pi-envoy-v pi-legion-v claude-envoy-v; do
             result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" "$family")
             value=${result#current=}
             case "$family" in
-              legion-v) printf 'current=%s\n' "$value" ;;
               pi-envoy-v) printf 'pi_envoy=%s\n' "$value" ;;
               pi-legion-v) printf 'pi_legion=%s\n' "$value" ;;
               claude-envoy-v) printf 'claude=%s\n' "$value" ;;
@@ -254,11 +275,11 @@ jobs:
         id: worker_pair
         if: >-
           !cancelled() && steps.source.outputs.current == 'true' && fromJSON(inputs.builds).worker_image.result == 'success' &&
-          steps.repaired.outcome != 'failure' &&
+          steps.repaired.outcome != 'failure' && fromJSON(inputs.builds).claude_envoy_build.result == 'success' &&
           fromJSON(inputs.builds).pi_envoy_build.result == 'success' && fromJSON(inputs.builds).pi_legion_build.result == 'success' &&
           (env.PI_ENVOY == '' || steps.pi_envoy.outcome == 'success') &&
           (env.PI_LEGION == '' || steps.pi_legion.outcome == 'success') &&
-          (env.CLAUDE == '' || steps.claude_names.outcome == 'success')
+          (fromJSON(inputs.builds).claude_envoy_build.outputs.skip == 'true' || steps.claude_names.outcome == 'success')
         env:
           WORKER_PI_ENVOY: ${{ fromJSON(inputs.builds).worker_image.outputs.pi_envoy_version }}
           WORKER_PI_LEGION: ${{ fromJSON(inputs.builds).worker_image.outputs.pi_legion_version }}

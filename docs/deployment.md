@@ -503,13 +503,16 @@ A 422 to a keyed dispatch may be the key's fault, which GitHub answers where a w
 Before that send, the relay marks the attempt answered, so nothing it records holds a later identical dispatch, which goes out at once. That send carries no `request_id`, so no look could tell its run from another agent's, and the relay never answers gh with a run it found by listing. An identical dispatch made while that send is in flight finds the new read, which takes no key, and goes out as written with nothing journaled: the relay records no keyed attempt for a send that carried no key.
 Where that send's answer is lost, or GitHub answers it with a 5xx, the call fails with the relay's own answer, a 502 for a lost answer and GitHub's status for a 5xx. Its message says that the outcome is unknown and a run may have started, to check `gh run list --workflow <w> --event workflow_dispatch` (`<w>` the workflow dispatched) before dispatching again, and carries GitHub's 422 message. Where the relay's new read showed the workflow without `request_id`, the message also says that the workflow would need to declare it, as a string input carried in its `run-name`, to have its dispatches keyed; where that read failed, it says nothing of it, since the workflow may declare it already and the 422 be the agent's own.
 The `release.yaml`, `docs-pages.yaml` and `test-target.yaml` dispatches declare `request_id` and carry it in their run names.
-To build test images, run `gh workflow run release.yaml --ref <branch-or-tag>` on a ref other than `main`.
-The release workflow builds the Listener, worker and loadtest images at that commit without registry write permission.
-After the build succeeds, the "Publish the Envoy Listener release" workflow on `main` pushes only `test-<full commit SHA>` tags.
-Find its `Publish test images · <full commit SHA>` run and use the digest of the image you need from the run summary.
+To build test images without publishing them, run `gh workflow run release.yaml --ref <branch-or-tag>` on a ref other than `main`.
+Add `-f publish_test_images=worker` for the worker test tag, `-f publish_test_images=listener` for the Listener and loadtest tags, or `-f publish_test_images=all` for all three.
+The builds have no registry write permission.
+On a successful run, the "Publish the Envoy Listener release" workflow on `main` checks the request for that attempt and all requested image archives before it pushes any `test-<full commit SHA>` tag.
+Read the selected digests in the `Publish test images · <full commit SHA>` run summary.
 Production releases run only on a push to `main`.
-Retry only the newest push-triggered release after this cutover with `gh run rerun <run-id> --failed`.
-An older rerun keeps its original workflow and trigger and can replace the newest pending release.
+Before switching to the ordered publisher, let earlier release runs finish.
+A rerun executes the workflow from the original revision, so never rerun a release from before the switch.
+After correcting the cause of a failed run, fetch `main` and run `bash .github/scripts/release-retry.sh <run-id>` from the repository.
+It retries failed jobs only for the push at the current `main` commit, and refuses revisions without the retry guard.
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.

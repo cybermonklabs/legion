@@ -5,7 +5,7 @@ A tag is mutable; the daemon must know exactly what it probed, so a tag referenc
 
 Where the digest is published:
 
-- the `test-<full commit SHA>` tag from a [manual release workflow run](../deployment.md) on that ref;
+- the `test-<full commit SHA>` tag from a [manual release workflow run](../deployment.md) with `publish_test_images=worker` or `all`;
 
 - the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run, written only after that digest's attestation verifies (`gh release view legion-v<version> --json body -q .body`);
 
@@ -13,13 +13,13 @@ Where the digest is published:
 
 The production worker build exports an image without registry write access.
 The publisher in `worker-image.yaml` requires Pi Envoy and Pi Legion publication and any required Claude Envoy content scan before attesting the worker digest and adding the commit tag.
-It reuses that tag only when the expected digest and source attestation match.
-The same job adds the Legion version tag, attests the Legion archives, and names the image in the release.
+It reuses that tag only after checking its source attestation and, for a different rebuild digest, the release and embedded plugin versions.
+The same job attests the Legion archives and names the image in the release before adding the version tag.
 It refuses to replace an existing tag with a different digest.
 
 Manual test builds do not add a production attestation.
 A registry tag does not establish provenance, even if its name matches a production commit.
-Agent-infra verifies the digest's attestation before accepting a deployment pin.
+Verify the digest's attestation before accepting a deployment pin.
 To accept a digest only when a run on `main` built it from commit `<C>`, the commit its `sha-` tag names:
 
 ```bash
@@ -30,7 +30,7 @@ gh attestation verify oci://ghcr.io/cybermonklabs/legion-worker@sha256:… --rep
 ```
 
 This human-facing command states the whole acceptance policy.
-The Legion release follower adds `--format json` when it parses the verified certificate fields; that changes output only, not what the command accepts:
+For machine-readable certificate fields, add `--format json` without changing the acceptance policy:
 
 - `--cert-identity` matches the identity exactly.
   `--signer-workflow` matches it only as a prefix, so it would also accept a workflow whose path merely starts with `worker-image.yaml`.
