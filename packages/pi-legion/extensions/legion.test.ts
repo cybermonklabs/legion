@@ -1092,17 +1092,23 @@ describe.skipIf(skip)("a final workspace save", () => {
   }, 7_000);
 
   test("a wall clock that steps back during a write's status read does not stretch its wait", async () => {
-    onTestFinished(() => setSystemTime());
-    const { socket, requests } = await recordSocket([disabled, enabled, recorded], () => {
-      if (requests.length === 2) setSystemTime(new Date(Date.now() - 3_000));
+    // The status read answers 400 ms after it is asked, as the wall clock steps back 3 s; the save
+    // then never answers. The call must still end within its 2.5 s.
+    const status = Promise.withResolvers<string>();
+    const { socket, requests } = await recordSocket([disabled, status.promise, null], () => {
+      if (requests.length !== 2) return;
+      setTimeout(() => {
+        setSystemTime(new Date(Date.now() - 3_000));
+        status.resolve(enabled);
+      }, 400);
     });
     const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
+    const started = performance.now();
     await toolResults(pane, "stepped-clock");
-    expect(requests).toHaveLength(3);
-    expect(requests[2].includes(Buffer.from("stepped-clock"))).toBe(true);
-    // Field 4 asks vwsd to wait 2000 ms, not 2000 ms plus the 3 s the clock stepped back.
-    expect(requests[2].includes(Buffer.from("20d00f", "hex"))).toBe(true);
-  });
+    const elapsed = performance.now() - started;
+    expect(requests.some((request) => request.includes(Buffer.from("stepped-clock")))).toBe(true);
+    expect(elapsed).toBeLessThan(2_750);
+  }, 7_000);
 
   test("a wall clock that steps back during shutdown does not stretch omp's 2 s", async () => {
     onTestFinished(() => setSystemTime());

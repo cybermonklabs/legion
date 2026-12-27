@@ -329,11 +329,12 @@ export class WorkspaceSaves {
    */
   async wrote(sessionId: string, toolCallId: string): Promise<string> {
     const probed = this.availability !== true;
-    const started = Date.now();
+    const started = performance.now();
     const enabled = await this.check(sessionId);
     if (enabled !== true) return noSaveLine(enabled);
-    // A wall clock that steps back during the status read must not stretch the wait past 2 s.
-    const left = SAVE_WAIT_MS - (Date.now() - started);
+    // performance.now() does not move when the wall clock steps, so the status read always counts
+    // against SAVE_WAIT_MS; the wait vwsd gets is whole ms and never above SAVE_WAIT_MS.
+    const left = Math.floor(SAVE_WAIT_MS - (performance.now() - started));
     const waitMs = probed ? Math.min(SAVE_WAIT_MS, Math.max(1, left)) : SAVE_WAIT_MS;
     const answer = await requestSave(
       this.socket,
