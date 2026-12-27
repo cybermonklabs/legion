@@ -21,6 +21,8 @@ import CipherProof.Proof.RowSteps
 import CipherProof.Proof.SetupLoops
 import CipherProof.Proof.ErrorfPolicy
 import CipherProof.Proof.PolicyRow
+import CipherProof.Proof.PolicyDuplicate
+import CipherProof.Proof.Covers
 import CipherProof.Controls.ProfileRow
 import CipherProof.Controls.SliceRange
 

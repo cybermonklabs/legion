@@ -55,6 +55,9 @@ Perennial.CipherBridge.wp_NewEntityUID
 Perennial.CipherBridge.wp_uid
 Perennial.CipherBridge.wp_Policy_Effect
 Perennial.CipherBridge.wp_scopedEntity
+Perennial.CipherBridge.wp_slices_Index
+Perennial.CipherBridge.wp_slices_Contains
+Perennial.CipherBridge.wp_scopeCovers
 
 # The loop over the credentials. The last theorem is for every list of rows and assumes nothing about
 # fmt.Errorf. The two before it are given what Errorf returns.
@@ -136,6 +139,8 @@ Perennial.CipherBridge.rowsKept_empty
 Perennial.CipherBridge.ownStored_insert
 Perennial.CipherBridge.wp_policy_row_views
 Perennial.CipherBridge.rowsKept_retainsExactly
+# The loop's first error return, for an id that an earlier row has. It comes before the parser.
+Perennial.CipherBridge.wp_policy_body_error_duplicate
 
 # Package initialisation. The theorems named _initialised have no premise about another package. Those
 # before them are given the initialisers of the packages that theirs imports.
