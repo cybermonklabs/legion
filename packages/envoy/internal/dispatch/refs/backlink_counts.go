@@ -323,13 +323,29 @@ func rowNamesNoNode(column string) string { return column + ` is null` }
 // (migrations 20261109215947 and 20261125163553). An ask holds a follower row per session, so the
 // follower row that carries a followed_by is the one of the session the tuple reaches.
 func projectionCarries(table, fromKind, alias string) string {
-	session := ""
+	extra := ""
 	// kept for one release: asks-arms
 	if table == "ask_followers" {
-		session = ` and projected.session_id = ` + alias + `.to_id`
+		extra = ` and projected.session_id = ` + alias + `.to_id`
+	}
+	if table == "comments" {
+		extra += ` and not ` + model.OwnerlessCommentSQL("projected")
 	}
 	return `exists (select 1 from ` + table + ` projected
-		where projected.node_kind = '` + fromKind + `' and projected.node_address = ` + alias + `.from_id` + session + `)`
+		where projected.node_kind = '` + fromKind + `' and projected.node_address = ` + alias + `.from_id` + extra + `)`
+}
+
+func notDirectCommentID(id string) string {
+	return `not exists (select 1 from comments direct_comment where direct_comment.id = ` + id + ` and ` + model.OwnerlessCommentSQL("direct_comment") + ` offset 0)`
+}
+
+func notDirectMessageID(id string) string {
+	return `not exists (select 1 from messages direct_message where direct_message.id = ` + id + ` and direct_message.issue_key is null offset 0)`
+}
+
+func notDirectPostRef(kind, id string) string {
+	return `not (` + kind + ` = 'comment' and exists (select 1 from comments direct_comment where direct_comment.id::text = ` + id + ` and ` + model.OwnerlessCommentSQL("direct_comment") + ` offset 0))` +
+		` and not (` + kind + ` = 'message' and exists (select 1 from messages direct_message where direct_message.id::text = ` + id + ` and direct_message.issue_key is null offset 0))`
 }
 
 // blockRefCarries is projectionCarries for a link, whose projection row is the block_refs row of
@@ -589,9 +605,13 @@ func (a backlinkArm) storedSQL(target backlinkTarget) string {
 	}
 	relations := `t.kind = '` + a.kind + `' and t.from_kind in (` + store.QuoteLiterals(stored) + `)
 			and ` + graphstore.AddressKindSQL(`t.from_kind`, `t.from_id`) + ` in (` + store.QuoteLiterals(a.storedFrom) + `)`
+	where := `r.asserted and ` + liveVisibleNodeOf(`r.from_kind`, `r.from_id`)
+	if slices.Contains(a.storedFrom, graphstore.KindComment) || slices.Contains(a.storedFrom, graphstore.KindMessage) {
+		where += ` and ` + notDirectPostRef(`r.from_kind`, `r.from_id`)
+	}
 	return target.readOnce(func(toIDIs string) string {
 		return currentRelations(target.kind, toIDIs, relations)
-	}, `r.asserted and `+liveVisibleNodeOf(`r.from_kind`, `r.from_id`))
+	}, where)
 }
 
 // authoredByReasoning is the arm that counts, on a person's or a session's node, the authored_by
@@ -667,14 +687,14 @@ var backlinkArms = map[string][]backlinkArm{
 			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, tupleKind: graphstore.TupleAnchoredTo, projectedIn: "asks"},
 		// comments_anchor_artifact, on the same cast the join makes; the store states the same
 		// fact as a comment's anchored_to, answered while the comment's row carries its node.
-		{kind: "anchored_to", from: `artifacts a join comments c on (c.anchor->>'artifact_id')::uuid = a.id`, toID: `a.ref_key`,
+		{kind: "anchored_to", from: `artifacts a join comments c on (c.anchor->>'artifact_id')::uuid = a.id`, where: `not ` + model.OwnerlessCommentSQL("c"), toID: `a.ref_key`,
 			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, tupleKind: graphstore.TupleAnchoredTo, projectedIn: "comments"},
 		// asks_artifact_id, and the ask's owned_by in the store, which go as an ask's anchored_to does.
 		// kept for one release: asks-arms
 		{kind: "owned_by", from: `artifacts a join asks k on k.artifact_id = a.id`, toID: `a.ref_key`,
 			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, tupleKind: graphstore.TupleOwnedBy, projectedIn: "asks"},
 		// comments_artifact_id, and the comment's owned_by in the store.
-		{kind: "owned_by", from: `artifacts a join comments c on c.artifact_id = a.id`, toID: `a.ref_key`,
+		{kind: "owned_by", from: `artifacts a join comments c on c.artifact_id = a.id`, where: `not ` + model.OwnerlessCommentSQL("c"), toID: `a.ref_key`,
 			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, tupleKind: graphstore.TupleOwnedBy, projectedIn: "comments"},
 		// The document_blocks primary key (artifact_id, block_id). The store states a block's
 		// membership of its document as in_document, which the view renders as this part_of,
@@ -687,7 +707,7 @@ var backlinkArms = map[string][]backlinkArm{
 	},
 	"ask": {
 		// comments_ask_id_text.
-		{kind: "replies_to", from: `comments c`, where: `c.ask_id is not null`, toID: `c.ask_id::text`,
+		{kind: "replies_to", from: `comments c`, where: `c.ask_id is not null and not ` + model.OwnerlessCommentSQL("c"), toID: `c.ask_id::text`,
 			fromKind: "comment", fromID: `c.id::text`},
 		// ask_blocks_ask_id_text. The view's arm counts a current part only, so this one carries
 		// its position filter.
@@ -697,23 +717,23 @@ var backlinkArms = map[string][]backlinkArm{
 	},
 	"comment": {
 		// comments_reply_to_text.
-		{kind: "replies_to", from: `comments c`, where: `c.reply_to is not null`, toID: `c.reply_to::text`,
+		{kind: "replies_to", from: `comments c`, where: `c.reply_to is not null and not ` + model.OwnerlessCommentSQL("c"), toID: `c.reply_to::text`,
 			fromKind: "comment", fromID: `c.id::text`},
 		// comments_answers_text, partial on answers is not null.
-		{kind: "answers", from: `comments c`, where: `c.answers is not null`, toID: `c.answers::text`,
+		{kind: "answers", from: `comments c`, where: `c.answers is not null and not ` + model.OwnerlessCommentSQL("c"), toID: `c.answers::text`,
 			fromKind: "comment", fromID: `c.id::text`},
 		// comment_blocks_comment_id_text. The view's arm counts a current block only, so this
 		// one carries its position filter.
-		{kind: "part_of", from: `comment_blocks b`, where: `b.position is not null`, toID: `b.comment_id::text`,
+		{kind: "part_of", from: `comment_blocks b`, where: `b.position is not null and ` + notDirectCommentID(`b.comment_id`), toID: `b.comment_id::text`,
 			fromKind: "comment_block", fromID: `b.node_id`},
 		lensStandsOn,
 	},
 	"message": {
 		// messages_in_reply_to_text.
-		{kind: "replies_to", from: `messages m`, where: `m.in_reply_to is not null`, toID: `m.in_reply_to::text`,
+		{kind: "replies_to", from: `messages m`, where: `m.in_reply_to is not null and m.issue_key is not null`, toID: `m.in_reply_to::text`,
 			fromKind: "message", fromID: `m.id::text`},
 		// message_blocks_message_id_text, with the view's position filter.
-		{kind: "part_of", from: `message_blocks b`, where: `b.position is not null`, toID: `b.message_id::text`,
+		{kind: "part_of", from: `message_blocks b`, where: `b.position is not null and ` + notDirectMessageID(`b.message_id`), toID: `b.message_id::text`,
 			fromKind: "message_block", fromID: `b.node_id`},
 		lensStandsOn,
 	},
@@ -787,18 +807,18 @@ var backlinkArms = map[string][]backlinkArm{
 	// null, and neither carries a position filter, as the view's arms do not. A lens invoked on an
 	// item's block points at it too.
 	"comment_block": {
-		{kind: "replies_to", from: `comments c`, where: `c.replies_to_block is not null`, addressIs: ` not like 'ask/%'`, toID: `c.replies_to_block`,
+		{kind: "replies_to", from: `comments c`, where: `c.replies_to_block is not null and not ` + model.OwnerlessCommentSQL("c"), addressIs: ` not like 'ask/%'`, toID: `c.replies_to_block`,
 			fromKind: "comment", fromID: `c.id::text`},
 		lensStandsOn,
 	},
 	"ask_block": {
-		{kind: "replies_to", from: `comments c`, where: `c.replies_to_block is not null`, addressIs: ` like 'ask/%'`, toID: `c.replies_to_block`,
+		{kind: "replies_to", from: `comments c`, where: `c.replies_to_block is not null and not ` + model.OwnerlessCommentSQL("c"), addressIs: ` like 'ask/%'`, toID: `c.replies_to_block`,
 			fromKind: "comment", fromID: `c.id::text`},
 		lensStandsOn,
 	},
 	"message_block": {
 		// messages_replies_to_block, partial on replies_to_block is not null.
-		{kind: "replies_to", from: `messages m`, where: `m.replies_to_block is not null`, toID: `m.replies_to_block`,
+		{kind: "replies_to", from: `messages m`, where: `m.replies_to_block is not null and m.issue_key is not null`, toID: `m.replies_to_block`,
 			fromKind: "message", fromID: `m.id::text`},
 		lensStandsOn,
 	},
@@ -861,7 +881,14 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 			arms = append(arms, issueCommentBlockArm(target, exclude))
 			continue
 		}
-		arms = append(arms, arm(itemBlockLinks(item), itemBlockCurrent,
+		rest := itemBlockCurrent
+		switch item {
+		case ItemComment:
+			rest += ` and ` + notDirectCommentID(`r.comment_id`)
+		case ItemMessage:
+			rest += ` and ` + notDirectMessageID(`r.message_id`)
+		}
+		arms = append(arms, arm(itemBlockLinks(item), rest,
 			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)))
 	}
 	return arms
@@ -895,7 +922,7 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2)` + exclude + `
 			and not ` + heldByABlock("r") + `
 			offset 0`
-	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
+	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen)+` and `+notDirectPostRef(`r.from_kind`, `r.from_id`))
 }
 
 // blockTupleArm is the same links as the block_refs arm, in the store: every current relation a

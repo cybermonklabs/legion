@@ -1,5 +1,7 @@
 package refs
 
+import "github.com/sjawhar/envoy/internal/dispatch/model"
+
 func issueCommentBlockArm(target backlinkTarget, exclude string) string {
 	return `select r.to_id from (
 		with links as materialized (
@@ -14,6 +16,9 @@ func issueCommentBlockArm(target backlinkTarget, exclude string) string {
 		select r.to_id from links r join current_blocks b
 			on b.comment_id = r.comment_id and b.block_id = r.block_id
 		where ` + issueCommentBlockVisibility() + `
+		and r.comment_id not in (select direct_comment.id from comments direct_comment
+			where direct_comment.id = any(array(select distinct comment_id from links))
+			and ` + model.OwnerlessCommentSQL("direct_comment") + `)
 	) r`
 }
 
@@ -45,5 +50,6 @@ func heldIssueMentionsArm(target backlinkTarget, exclude string) string {
 	)
 	offset 0`
 	return `select r.to_id from (` + rows + `) r where ` +
-		VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen)
+		VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen) +
+		` and ` + notDirectPostRef(`r.from_kind`, `r.from_id`)
 }

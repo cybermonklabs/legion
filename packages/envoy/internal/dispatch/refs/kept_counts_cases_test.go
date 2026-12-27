@@ -864,7 +864,7 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 	}
 	var want []string
 	for _, relation := range keptCountedRelations {
-		for _, event := range keptCountEvents {
+		for _, event := range keptCountEventsFor(relation) {
 			want = append(want, relation+" backlink_mark_"+relation+"_"+event)
 		}
 	}

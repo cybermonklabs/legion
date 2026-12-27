@@ -519,14 +519,22 @@ var keptCountKeysSQL = func() string {
 	sources := []string{
 		`select case r.from_kind when 'lens_block' then 'block' else r.from_kind end,
 			case r.from_kind when 'artifact' then (select a.ref_key from artifacts a where a.id::text = r.from_id) else r.from_id end
-			from targets t join refs r on r.to_kind = t.to_kind and r.to_id = t.to_id`,
+			from targets t join refs r on r.to_kind = t.to_kind and r.to_id = t.to_id
+			where ` + notDirectPostRef(`r.from_kind`, `r.from_id`),
 		`select 'block', b.from_node from targets t join block_refs b on b.to_kind = t.to_kind and b.to_id = t.to_id`,
 		`select 'block', g.from_id from targets t join graph_tuples g on g.to_kind = t.to_kind and g.to_id = t.to_id
 			and g.from_kind = 'block' collate "C" and g.to_kind <> 'value'`,
 	}
 	for _, kind := range itemKinds {
 		tables, _ := kind.tables()
-		sources = append(sources, `select '`+kind.BlockKind()+`', r.from_node from targets t join `+tables.refs+` r on r.to_kind = t.to_kind and r.to_id = t.to_id`)
+		filter := ""
+		switch kind {
+		case ItemComment:
+			filter = ` where ` + notDirectCommentID(`r.comment_id`)
+		case ItemMessage:
+			filter = ` where ` + notDirectMessageID(`r.message_id`)
+		}
+		sources = append(sources, `select '`+kind.BlockKind()+`', r.from_node from targets t join `+tables.refs+` r on r.to_kind = t.to_kind and r.to_id = t.to_id`+filter)
 	}
 	return `
 		with targets (to_kind, to_id) as (
@@ -573,6 +581,10 @@ func keptPendingReach(taken string) string {
 		`select b.to_kind, b.to_id from pending_taken t join block_refs b on t.kind = 'document_block'
 			and b.to_kind in ('ask', 'ask_block') and b.to_id = t.key and b.to_types is not null`,
 		`select r.to_kind, r.to_id from pending_taken t join refs r on t.kind = 'artifact' and r.from_kind = 'artifact' and r.from_id = t.key`,
+		`select r.to_kind, r.to_id from pending_comment c join refs r on r.from_kind = 'comment' and r.from_id = c.id::text`,
+		`select r.to_kind, r.to_id from pending_comment c join comment_block_refs r on r.comment_id = c.id`,
+		`select r.to_kind, r.to_id from pending_message m join refs r on r.from_kind = 'message' and r.from_id = m.id::text`,
+		`select r.to_kind, r.to_id from pending_message m join message_block_refs r on r.message_id = m.id`,
 	}
 	for _, kind := range itemKinds {
 		tables, _ := kind.tables()
@@ -589,6 +601,10 @@ func keptPendingReach(taken string) string {
 			select split_part(t.key, ':', 1), substr(t.key, strpos(t.key, ':') + 1) from pending_taken t where t.kind = 'graph_node'
 		), pending_item (kind, item, block) as (
 			select t.kind, split_part(t.key, '/', 1), substr(t.key, strpos(t.key, '/') + 1) from pending_taken t where t.kind like '%_block_row'
+		), pending_comment (id) as materialized (
+			select case when t.kind = 'comment' then t.key::uuid end from pending_taken t where t.kind = 'comment'
+		), pending_message (id) as materialized (
+			select case when t.kind = 'message' then t.key::uuid end from pending_taken t where t.kind = 'message'
 		), pending_linked (to_kind, to_id) as (
 			` + strings.Join(linked, "\n\t\t\tunion all\n\t\t\t") + `
 		), pending_reached (ask) as materialized (

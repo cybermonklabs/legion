@@ -20,12 +20,15 @@ const KeptCountsChannel = "dispatch_backlink_marks"
 
 var keptCountedRelations = []string{
 	"artifacts", "ask_block_refs", "ask_blocks", "block_refs", "comment_block_refs", "comment_blocks",
-	"document_blocks", "graph_nodes", "graph_tuples", "message_block_refs", "message_blocks", "refs",
+	"comments", "document_blocks", "graph_nodes", "graph_tuples", "message_block_refs", "message_blocks",
+	"messages", "refs",
 }
 
 var keptCountTables = []string{"backlink_counts", "backlink_marks", "backlink_pending", "backlink_count_epochs"}
 
 var keptCountEvents = []string{"insert", "update", "delete", "truncate"}
+
+var keptPostCountEvents = []string{"update", "delete", "truncate"}
 
 var keptCountGuards = []store.StorageTrigger{
 	{Table: "backlink_marks", Name: "backlink_marks_guard"},
@@ -61,7 +64,7 @@ var keptCountStorage = func() string {
 	}.SQL()
 }()
 
-const keptCountManifest = "b75680b6aee3ca1c4f266effe1ebbb6c"
+const keptCountManifest = "f177e377ab57de92f557fc8499511adb"
 
 var keptCountManifestSQL = func() string {
 	var triggers []string
@@ -81,10 +84,22 @@ var keptCountManifestSQL = func() string {
 	) manifest`
 }()
 
+// keptCountEventsFor returns the trigger events marked on relation.
+// Comments and messages omit an insert trigger because direct posts and broadcasts
+// are inserted with no issue or document and would flood backlink_pending; every
+// writer inserts refs and block refs in the same transaction after the post row
+// or later, so those tables mark any ask link themselves.
+func keptCountEventsFor(relation string) []string {
+	if relation == "comments" || relation == "messages" {
+		return keptPostCountEvents
+	}
+	return keptCountEvents
+}
+
 func keptCountTriggers() []store.StorageTrigger {
 	triggers := slices.Clone(keptCountGuards)
 	for _, relation := range keptCountedRelations {
-		for _, event := range keptCountEvents {
+		for _, event := range keptCountEventsFor(relation) {
 			triggers = append(triggers, store.StorageTrigger{Table: relation, Name: "backlink_mark_" + relation + "_" + event})
 		}
 	}
