@@ -23,7 +23,7 @@ cp -- "$(dirname -- "${BASH_SOURCE[0]}")/downloader.cfg" "$config"
   if [[ ${TESTED_SHA:-} =~ ^[0-9a-f]{40}$ ]]; then
     # A workspace's 1 GiB development cap cannot hold the full CI graph. The home rc loads
     # after the workspace rc, so the head and the historical base get the hosted heap budget.
-    echo "startup --host_jvm_args=-Xmx4g"
+    echo "startup --host_jvm_args=-Xmx6g"
     # The historical base must use the same Go module source policy as the head.
     echo 'common:ci --repo_env=GOPROXY=https://proxy.golang.org|direct'
     printf 'common --build_metadata=COMMIT_SHA=%s\n' "$TESTED_SHA"
