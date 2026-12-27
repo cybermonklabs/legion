@@ -16,7 +16,7 @@ import {
 import { type Selection, selectionParams } from "../../../../shared/contract";
 import { hours, type TimeParts } from "../../../../shared/timeline";
 import { readActivity } from "../../api";
-import { LoadError, useNow } from "../../receipt";
+import { CoverageNotice, LoadError, useNow } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { sourceAge } from "./source-age";
 
@@ -45,6 +45,7 @@ const dollars = new Intl.NumberFormat("en-US", {
 });
 const panel = `min-w-0 rounded-lg border ${card} p-4`;
 const heading = "mb-3 text-sm font-semibold";
+const mergesHeading = "Merges by day";
 /** The tool table lists this many classes and sums the rest. */
 const tableClasses = 12;
 
@@ -74,7 +75,6 @@ function TimeBar({ value }: { value: TimeParts | null }) {
   );
 }
 
-/** What each source of the page's numbers is called beside a number it feeds. */
 const sourceLabels: Record<keyof Experiment["sources"], string> = {
   sessions: "Sessions",
   calls: "Tool and model calls",
@@ -82,7 +82,6 @@ const sourceLabels: Record<keyof Experiment["sources"], string> = {
   grades: "Grades",
 };
 
-/** What each kind of merge is called in the list of merged pull requests. */
 const kindLabels: Record<MergeKind, string> = {
   proof: "Adds a proof",
   proofChange: "Changes a proof",
@@ -94,19 +93,19 @@ function Stat({
   label,
   value,
   detail,
-  ages,
+  notes,
 }: {
   label: string;
   value: string;
   detail: string;
-  ages: readonly string[];
+  notes: readonly string[];
 }) {
   return (
     <div>
       <dt className={`text-xs font-medium ${textMutedOnSurface}`}>{label}</dt>
       <dd className="text-2xl font-semibold tabular-nums">{value}</dd>
       <dd className={`text-xs ${textSecondaryOnSurface}`}>{detail}</dd>
-      {ages.map((text) => (
+      {notes.map((text) => (
         <dd key={text} className={`text-xs ${textMutedOnSurface}`}>
           {text}
         </dd>
@@ -115,8 +114,7 @@ function Stat({
   );
 }
 
-/** The age of each source that feeds a section's numbers, where that source's data is old. */
-function SourceAges({ texts }: { texts: readonly string[] }) {
+function Notes({ texts }: { texts: readonly string[] }) {
   return texts.map((text) => (
     <p key={text} className={`mb-3 text-xs ${textMutedOnSurface}`}>
       {text}
@@ -184,7 +182,7 @@ function ToolTable({
 }
 
 export function ExperimentPage({ experiment }: { experiment: Experiment }) {
-  const { delivered, graded, total, roles, receipt, perProof, cost } = experiment;
+  const { delivered, graded, total, roles, receipt, perProof, cost, tools } = experiment;
   const waiting = timeOf(total.parts, "waiting");
   const work = timeOf(total.parts, "work");
   const now = useNow(30_000);
@@ -198,43 +196,61 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
       );
       return text === null ? [] : [text];
     });
+  const noProof = delivered.proofs === 0 ? "No delivered proof" : "Unknown";
+  const costedHours =
+    tools === null
+      ? null
+      : `${clock.format(new Date(tools.from))} to ${clock.format(new Date(tools.through))} UTC`;
+  const unmeasured =
+    total.unmeasured === 0
+      ? []
+      : [
+          `${count.format(total.unmeasured)} session${total.unmeasured === 1 ? "" : "s"} not measured; their work is not counted.`,
+        ];
   return (
     <main className="@container grid min-w-0 gap-4">
+      <CoverageNotice receipt={receipt} />
       <section className={panel} aria-label="Summary">
-        <dl className="grid grid-cols-2 gap-4 @min-[40rem]:grid-cols-4">
+        <dl className="grid grid-cols-2 gap-4 @min-[40rem]:grid-cols-3 @min-[64rem]:grid-cols-5">
           <Stat
             label="Delivered proofs"
             value={delivered.proofs === null ? "Unknown" : count.format(delivered.proofs)}
             detail={
-              delivered.proofChanges === null
-                ? `${count.format(delivered.merges)} merges; kinds unknown, see the notes below`
-                : `${count.format(delivered.merges)} merges, ${count.format(delivered.proofChanges)} change a proof`
+              delivered.merges === null
+                ? `Merges unknown; see ${mergesHeading}`
+                : delivered.proofChanges === null
+                  ? `${count.format(delivered.merges)} merges; kinds unknown, see ${mergesHeading}`
+                  : `${count.format(delivered.merges)} merges, ${count.format(delivered.proofChanges)} change a proof`
             }
-            ages={ages("merges")}
+            notes={ages("merges")}
           />
           <Stat
             label="Agent work"
             value={work === null ? "Unknown" : hours(work)}
             detail={`${count.format(total.sessions)} sessions; ${waiting === null ? "waiting unknown" : `${hours(waiting)} waiting`}`}
-            ages={ages("sessions")}
+            notes={[...ages("sessions"), ...unmeasured]}
           />
           <Stat
             label="Work per delivered proof"
-            value={perProof.workMs === null ? "Unknown" : hours(perProof.workMs)}
+            value={perProof.workMs === null ? noProof : hours(perProof.workMs)}
             detail="Agent work divided by delivered proofs"
-            ages={ages("sessions", "merges")}
+            notes={[...ages("sessions", "merges"), ...unmeasured]}
           />
           <Stat
             label="Model cost"
             value={cost?.usd == null ? "Unknown" : dollars.format(cost.usd)}
+            detail={costedHours ?? "Not read yet"}
+            notes={ages("calls")}
+          />
+          <Stat
+            label="Cost per delivered proof"
+            value={perProof.usd === null ? noProof : dollars.format(perProof.usd)}
             detail={
-              cost === null
-                ? "Not read yet"
-                : perProof.usd === null
-                  ? "Cost per delivered proof unknown; see the notes below"
-                  : `${dollars.format(perProof.usd)} per delivered proof`
+              costedHours === null
+                ? "Model cost not read yet"
+                : `Model cost from ${costedHours} divided by the delivered proofs merged in those hours`
             }
-            ages={ages("calls", "merges")}
+            notes={ages("calls", "merges")}
           />
         </dl>
       </section>
@@ -243,7 +259,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
         <h3 id="experiment-roles" className={heading}>
           Where the agents' time goes, by role
         </h3>
-        <SourceAges texts={ages("sessions", "calls")} />
+        <Notes texts={[...ages("sessions", "calls"), ...unmeasured]} />
         <div className="mb-3 flex flex-wrap gap-x-4 gap-y-1 text-xs">
           {parts.slice(0, 5).map(({ key, label, fill }) => (
             <span key={key} className="inline-flex items-center gap-1.5">
@@ -325,18 +341,18 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
         </ul>
       </section>
 
-      {experiment.tools && (
+      {tools && (
         <section className={panel} aria-labelledby="experiment-tools">
           <h3 id="experiment-tools" className={heading}>
             Tool time by kind of call
           </h3>
-          <SourceAges texts={ages("calls")} />
+          <Notes texts={ages("calls")} />
           <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
             The hours that tool calls ran, by the telemetry pipeline's kind of call, from{" "}
-            {clock.format(new Date(experiment.tools.from))} to{" "}
-            {clock.format(new Date(experiment.tools.through))} UTC, in whole hours.
+            {clock.format(new Date(tools.from))} to {clock.format(new Date(tools.through))} UTC, in
+            whole hours.
           </p>
-          <ToolTable tools={experiment.tools} roles={roles.map((role) => role.role)} />
+          <ToolTable tools={tools} roles={roles.map((role) => role.role)} />
           {experiment.others && experiment.others.sessions > 0 && (
             <div className={`mt-4 rounded-md bg-surface-muted p-3 text-sm`}>
               <p className="font-medium">
@@ -358,18 +374,18 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
         </section>
       )}
 
-      {delivered.repositories.length > 0 && (
-        <section className={panel} aria-labelledby="experiment-delivered">
-          <h3 id="experiment-delivered" className={heading}>
-            Merges by day
-          </h3>
-          <SourceAges texts={ages("merges")} />
-          {delivered.reason !== null && (
-            <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
-              Kinds unknown: {delivered.reason}.
-            </p>
-          )}
-          {delivered.days.length === 0 ? (
+      <section className={panel} aria-labelledby="experiment-delivered">
+        <h3 id="experiment-delivered" className={heading}>
+          {mergesHeading}
+        </h3>
+        <Notes texts={ages("merges")} />
+        {delivered.reason !== null && (
+          <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
+            {delivered.merges === null ? "Merges unknown" : "Kinds unknown"}: {delivered.reason}.
+          </p>
+        )}
+        {delivered.merges !== null &&
+          (delivered.days.length === 0 ? (
             <p className={textSecondaryOnSurface}>No pull request merged in this window.</p>
           ) : (
             <table className="w-full text-sm tabular-nums">
@@ -396,7 +412,8 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                 ))}
               </tbody>
             </table>
-          )}
+          ))}
+        {delivered.merges !== null && (
           <details className="mt-3">
             <summary className={`cursor-pointer text-sm ${linkText}`}>
               The {count.format(delivered.pulls.length)} merged pull requests
@@ -418,15 +435,15 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
               ))}
             </ol>
           </details>
-        </section>
-      )}
+        )}
+      </section>
 
       {graded.repositories.length > 0 && (
         <section className={panel} aria-labelledby="experiment-graded">
           <h3 id="experiment-graded" className={heading}>
             Graded output of main
           </h3>
-          <SourceAges texts={ages("grades")} />
+          <Notes texts={ages("grades")} />
           <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
             Each CI grade of main: the functions whose proof and link both built, and the boot
             points. The push time is when the graded commit reached main; the grade time is when its

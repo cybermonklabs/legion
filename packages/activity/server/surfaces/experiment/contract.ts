@@ -9,25 +9,28 @@ const dollars = z.number().nonnegative();
 /** A class of tool call as the pipeline names it, and its time. */
 const classTime = z.strictObject({ class: z.string().min(1), ms: milliseconds });
 
+const mergeKinds = ["proof", "proofChange", "other", "unknown"] as const;
+
 /**
  * What a merged pull request did, by the framework's rule: `proof` when it raises the number of
  * proved functions (a delivered proof), `proofChange` when it changes a function's proof file
  * and proves no new function, `other` for any other change, and `unknown` when the store holds
  * no changed files of it.
  */
-export const mergeKinds = ["proof", "proofChange", "other", "unknown"] as const;
 export type MergeKind = (typeof mergeKinds)[number];
 
-/**
- * One source of the page's numbers. `observedAt` is when the store was read for the data shown
- * (null when it was never read); `reason` says why the last refresh did not update it, when its
- * data is older than the rest of this data set. A reader compares `observedAt` with the
- * receipt's `ageLimitSeconds` to tell old data.
- */
 const sourceSchema = z.strictObject({
   observedAt: timestampSchema.nullable(),
   reason: z.string().min(1).nullable(),
 });
+
+/**
+ * One source of the page's numbers. `observedAt` is when the store was read for the data shown
+ * (null when it was never read); `reason` says why the last refresh did not update it, when its
+ * data is older than the rest of this data set or was never read. A reader compares `observedAt`
+ * with the receipt's `ageLimitSeconds` to tell old data.
+ */
+export type ExperimentSource = z.infer<typeof sourceSchema>;
 
 /** One session of the selected experiments, with the issue and role that Legion gives it. */
 const sessionSchema = z.strictObject({
@@ -63,7 +66,7 @@ export const experimentSchema = z.strictObject({
   receipt: receiptSchema,
   /**
    * The experiment's CI grades of `main`, shown beside the merges, as the telemetry pipeline
-   * loads them (LINUX-4116), by push time. `added` is the change from `from`, the last grade pushed
+   * loads them, by push time. `added` is the change from `from`, the last grade pushed
    * before the window or else the first in it, to `through`, the newest grade pushed in it; null
    * when the window holds no grade. `coversWindow` is true when `from` is before the window.
    */
@@ -95,21 +98,26 @@ export const experimentSchema = z.strictObject({
   /**
    * The merged pull requests of the experiments' repositories in the window, each with its kind
    * by the framework's rule. A delivered proof is a merge of kind `proof`, counted once however
-   * many functions it proves. A count is null while a merge it would hold has kind `unknown`.
+   * many functions it proves. A count is null while a merge it would hold has kind `unknown`, and
+   * every count is null while the merges are.
    */
   delivered: z.strictObject({
     /** The framework's rule for a delivered proof, in words. */
     rule: z.string().min(1),
-    /** The experiments' repositories; an experiment with no repository has no delivered proofs. */
+    /** The experiments' repositories; with none, the merges are unknown. */
     repositories: z.array(z.string().min(1)),
-    merges: count,
+    /** Null when the merges were not read for the whole window, as `reason` says. */
+    merges: count.nullable(),
     /** Delivered proofs: merges of kind `proof`. */
     proofs: count.nullable(),
     /** Merges of kind `proofChange`. */
     proofChanges: count.nullable(),
     /** Merges whose changed files the store does not hold. */
     unknown: count,
-    /** Why some merges' kinds are unknown, where any is. */
+    /**
+     * Why counts are unknown, where any is: the merges were not read for the whole window, or
+     * some merges' kinds are unknown.
+     */
     reason: z.string().min(1).nullable(),
     /** Each UTC day of the window with a merge, by the day it merged. */
     days: z.array(
@@ -143,13 +151,22 @@ export const experimentSchema = z.strictObject({
       top: z.array(sessionSchema),
       /** Null when model cost was not read. */
       usd: dollars.nullable(),
+      /** The role's sessions whose work is not measured; their work is not in `parts`. */
+      unmeasured: count,
     })
   ),
-  total: z.strictObject({ sessions: count, parts: timePartsSchema.nullable() }),
+  total: z.strictObject({
+    sessions: count,
+    parts: timePartsSchema.nullable(),
+    /** Sessions whose work is not measured; their work is not in `parts`. */
+    unmeasured: count,
+  }),
   /**
-   * Agent work and model cost for each delivered proof: the totals divided by `delivered.proofs`.
-   * Null when there is no delivered proof, when either input is unknown, or, for the cost, when
-   * tool time and cost do not cover the whole window yet.
+   * Agent work for each delivered proof: agent work over the window divided by
+   * `delivered.proofs`. Model cost for each delivered proof: the cost of the hours `tools.from`
+   * to `tools.through` divided by the delivered proofs merged in those hours. Each is null when
+   * its total or its proofs are unknown, also when the pull requests were last read inside its
+   * span, or when there is no such delivered proof.
    */
   perProof: z.strictObject({ workMs: milliseconds.nullable(), usd: dollars.nullable() }),
   /**
