@@ -186,25 +186,25 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 }
 
 func rolesWhoseOwnClaimIsHeld(ctx context.Context, tx pgx.Tx, issue string) ([]string, error) {
-	rows, err := tx.Query(ctx, `select token, role from claim_holds where issue = $1 and consumed_at is null`, issue)
+	rows, err := tx.Query(ctx, `select token from claim_holds where consumed_at is null`)
 	if err != nil {
 		return nil, fmt.Errorf("read the standing claim holds of %s: %w", issue, err)
 	}
-	holds, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
-		var hold [2]string
-		err := row.Scan(&hold[0], &hold[1])
-		return hold, err
-	})
+	tokens, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("read the standing claim holds of %s: %w", issue, err)
 	}
 	roles := []string{}
-	for _, hold := range holds {
-		token := claim.Token(hold[0])
-		held, inIssue := token.Issue()
+	for _, held := range tokens {
+		token := claim.Token(held)
+		project, projected := token.Project()
+		key, inIssue := token.Issue()
 		slot, slotted := token.Slot()
-		if inIssue && slotted && held == issue && string(slot) == hold[1] {
-			roles = append(roles, hold[1])
+		if !projected || !inIssue || !slotted || key != issue {
+			continue
+		}
+		if own, err := claim.NewToken(project, issue, claim.Role(slot)); err == nil && own == token {
+			roles = append(roles, string(slot))
 		}
 	}
 	return roles, nil

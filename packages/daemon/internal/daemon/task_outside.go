@@ -305,6 +305,10 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 			if err != nil || !allowed {
 				return err
 			}
+			held, err := w.issuePersonHeld(ctx, attempt.TeamIssue, "task queue: a person hold of the team issue refuses its outside task's launch")
+			if err != nil || held {
+				return err
+			}
 			return w.runSelectedTask(ctx, client, source, slot, attempt)
 		}
 	}

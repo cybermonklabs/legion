@@ -326,8 +326,8 @@ func TestTheUpgradeRepairsWayBackRefusesWhatAnEarlierReleaseCannotKeep(t *testin
 			seed: `insert into project_pauses (project, began_at, by_kind, reason, holds_controller) values ('TEST', now(), 'operator', 'down', true)`},
 		{name: "a standing claim hold", seed: `insert into claim_holds (conversion_id, token, class, project, role, tree_epoch, claim_generation, held_at)
 			select conversion_id, 'legion-test-test-7-implementer', 'operator', 'TEST', 'implementer', 1, 1, now() from upgrade_cutover`},
-		{name: "a standing person hold", seed: `insert into person_holds (conversion_id, issue, generation, plan_version, held_at)
-			select conversion_id, 'TEST-7', 1, 1, now() from upgrade_cutover`},
+		{name: "a standing person hold", seed: `insert into person_holds (conversion_id, issue, generation, plan_version, held_at, captured_seq)
+			select conversion_id, 'TEST-7', 1, 1, now(), 1 from upgrade_cutover`},
 		{name: "a pending effect", seed: `insert into effect_reconciliations (conversion_id, operation, project, reason)
 			select conversion_id, 'suspend', 'TEST', 'the suspend may have been sent' from upgrade_cutover`},
 		{name: "a converted store", seed: `update upgrade_cutover set state = 'converted'`},

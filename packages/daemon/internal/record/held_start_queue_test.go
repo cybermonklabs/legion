@@ -34,6 +34,8 @@ func TestEnqueueStartQueuesANewStartBehindTheStartOwedToAHeldClaim(t *testing.T)
 		released  bool
 		next      claim.Role
 		replaced  bool
+		noIssue   bool
+		holdRole  claim.Role
 	}{
 		{name: "a wake of the held claim", key: "LEGION-401", hold: "standing", owed: claim.RoleImplementer, next: claim.RoleImplementer},
 		{name: "a start of another role of the held claim's issue", key: "LEGION-402", hold: "standing", owed: claim.RoleImplementer, next: claim.RoleTester},
@@ -44,6 +46,10 @@ func TestEnqueueStartQueuesANewStartBehindTheStartOwedToAHeldClaim(t *testing.T)
 		{name: "a wake of a claim with no hold", key: "LEGION-405", owed: claim.RoleImplementer, next: claim.RoleImplementer, replaced: true},
 		{name: "a wake of a role's own claim while a keyed claim of that role is held", key: "LEGION-407", hold: "standing", holdKeyed: true,
 			owed: claim.RoleImplementer, next: claim.RoleImplementer, replaced: true},
+		{name: "a wake of the held claim whose hold names no issue", key: "LEGION-408", hold: "standing", noIssue: true,
+			owed: claim.RoleImplementer, next: claim.RoleImplementer},
+		{name: "a wake of the held claim whose hold names another role", key: "LEGION-409", hold: "standing", holdRole: claim.RoleTester,
+			owed: claim.RoleImplementer, next: claim.RoleImplementer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			owed := SuperviseRequest{Op: "start", Tree: tc.key, Role: tc.owed, Generation: 1, Phase: phase.Implementing,
@@ -69,11 +75,18 @@ func TestEnqueueStartQueuesANewStartBehindTheStartOwedToAHeldClaim(t *testing.T)
 				must(t, err)
 				if tc.hold != "" {
 					consumed := tc.hold == "consumed"
+					issue, role := tc.key, tc.owed
+					if tc.noIssue {
+						issue = ""
+					}
+					if tc.holdRole != "" {
+						role = tc.holdRole
+					}
 					if _, err := tx.Exec(ctx, `insert into claim_holds (conversion_id, token, class, project, tree, issue, role, tree_epoch,
 							claim_generation, held_at, owed_start_row, consumed_at, consumed_by, consumed_by_session, consumption_id)
-						select c.conversion_id, $1, 'operator', 'legion', $2, $2, $5, 1, 1, now(), $3,
+						select c.conversion_id, $1, 'operator', 'legion', $2, $6, $5, 1, 1, now(), $3,
 							case when $4 then now() end, case when $4 then 'operator' end, case when $4 then '' end, case when $4 then 'resume-1' end
-						from upgrade_cutover c where c.state <> 'reversed'`, string(token), tc.key, heldID, consumed, string(tc.owed)); err != nil {
+						from upgrade_cutover c where c.state <> 'reversed'`, string(token), tc.key, heldID, consumed, string(role), issue); err != nil {
 						t.Fatalf("record the hold of %s: %v", token, err)
 					}
 				}
