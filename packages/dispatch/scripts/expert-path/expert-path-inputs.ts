@@ -20,6 +20,7 @@ import {
   type TimingMarkName,
   type WritePressName,
 } from "../../web/src/lib/timing-contract";
+import { jsonLogFields, logFields, wholeNumber } from "../dispatch-log-line";
 
 const REQUEST = "dispatch: request";
 const FLEET = "dispatch: every live server process serves one build; announced it";
@@ -128,11 +129,6 @@ function number(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
 }
 
-function integer(value: unknown): number | undefined {
-  const n = number(typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value);
-  if (n !== undefined && Number.isSafeInteger(n)) return n;
-}
-
 function attemptCount(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
 }
@@ -173,70 +169,29 @@ export function addIssueAskAttribution(
   }
 }
 
-function slogFields(line: string): Record<string, unknown> {
-  const fields: Record<string, unknown> = {};
-  const token = /(?:^|\s)([a-zA-Z][\w.-]*)=("(?:[^"\\]|\\.)*"|[^\s"]*)/gy;
-  for (let start = 0; start < line.length; ) {
-    token.lastIndex = start;
-    const match = token.exec(line);
-    if (match === null) break;
-    start = token.lastIndex;
-    const [, key, raw] = match;
-    if (key === undefined || raw === undefined || !Object.hasOwn(LOG_FIELDS, key)) continue;
-    try {
-      if (raw.startsWith('"')) fields[key] = JSON.parse(raw);
-      else if (
-        key === "plugin_receipt_to_accept_ms" &&
-        /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(raw)
-      )
-        fields[key] = Number(raw);
-      else fields[key] = raw;
-    } catch {
-      if (key === "envoy_stored_at" || key === "plugin_receipt_to_accept_ms") fields[key] = null;
-    }
-  }
-  return fields;
-}
-
-const LOG_FIELDS = {
-  msg: true,
-  time: true,
-  method: true,
-  route: true,
-  path: true,
-  caller_kind: true,
-  caller: true,
-  status: true,
-  elapsed_ms: true,
-  db_ms: true,
-  db_calls: true,
-  db_wait_ms: true,
-  roster_wait_ms: true,
-  web_build: true,
-  aborted: true,
-  message_id: true,
-  request_id: true,
-  envoy_envelope_id: true,
-  envoy_stored_at: true,
-  plugin_receipt_to_accept_ms: true,
-  event_id: true,
-  target_session: true,
-  source: true,
-  outcome: true,
-  commit: true,
-};
-
 interface LogFields {
-  fields: Record<string, unknown> | undefined;
+  fields: Readonly<Record<string, unknown>> | undefined;
   entry: Record<string, unknown> | undefined;
+  message: unknown;
 }
 
 function unwrapLog(raw: unknown): LogFields {
   const entry = record(raw);
   const line = typeof raw === "string" ? raw : entry?.textPayload;
   const fields =
-    typeof line === "string" ? slogFields(line.trim()) : (record(entry?.jsonPayload) ?? entry);
-  return { fields, entry };
+    typeof line === "string" ? textFields(line) : (record(entry?.jsonPayload) ?? entry);
+  return { fields, entry, message: fields?.message ?? fields?.msg };
+}
+
+const DECIMAL = /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
+
+function textFields(line: string): Readonly<Record<string, unknown>> | undefined {
+  const text = line.trim();
+  const fields = logFields(text);
+  const ms = fields?.plugin_receipt_to_accept_ms;
+  return !text.startsWith("{") && typeof ms === "string" && DECIMAL.test(ms)
+    ? { ...fields, plugin_receipt_to_accept_ms: Number(ms) }
+    : fields;
 }
 
 function logPod(entry: Record<string, unknown> | undefined): string | undefined {
@@ -245,7 +200,7 @@ function logPod(entry: Record<string, unknown> | undefined): string | undefined 
 
 type AcceptTiming = "missing" | "malformed" | { storedAt: string; receiptToAccept: number };
 
-function projectAcceptTiming(fields: Record<string, unknown>): AcceptTiming {
+function projectAcceptTiming(fields: Readonly<Record<string, unknown>>): AcceptTiming {
   const { envoy_stored_at: storedAt, plugin_receipt_to_accept_ms: rawMs } = fields;
   if (storedAt === undefined && rawMs === undefined) return "missing";
   const ms = number(rawMs);
@@ -293,10 +248,16 @@ function requestSession(segment: string | undefined): string | undefined {
   return text(segment?.replaceAll(/%3a/gi, ":"), sessionPattern);
 }
 
-function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
-  if (fields?.msg !== REQUEST || fields.aborted === true || fields.aborted === "true") return;
+function requestLog({ fields, entry, message: lineMessage }: LogFields): RequestRow | undefined {
+  if (
+    fields === undefined ||
+    lineMessage !== REQUEST ||
+    fields.aborted === true ||
+    fields.aborted === "true"
+  )
+    return;
   const { route, path, method } = fields;
-  const status = integer(fields.status);
+  const status = wholeNumber(fields.status);
   if (typeof route !== "string" || typeof path !== "string") return;
   if (method !== "GET" && method !== "POST" && method !== "PUT") return;
   let kind: RequestRow["kind"];
@@ -395,7 +356,7 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
         ? entry.timestamp
         : "";
   const at = timestamp(handlerTime);
-  const elapsed = integer(fields.elapsed_ms);
+  const elapsed = wholeNumber(fields.elapsed_ms);
   if (at === undefined || elapsed === undefined || caller === undefined) {
     throw new TimingError(
       "A supported Dispatch request lacks its time, elapsed milliseconds or caller."
@@ -427,10 +388,10 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
     pod: logPod(entry),
     loggedAt: timestamp(entry?.timestamp) === undefined ? undefined : String(entry?.timestamp),
     insertId: text(entry?.insertId, sourceIdPattern),
-    db: integer(fields.db_ms),
-    dbCalls: integer(fields.db_calls),
-    dbWait: integer(fields.db_wait_ms),
-    rosterWait: integer(fields.roster_wait_ms),
+    db: wholeNumber(fields.db_ms),
+    dbCalls: wholeNumber(fields.db_calls),
+    dbWait: wholeNumber(fields.db_wait_ms),
+    rosterWait: wholeNumber(fields.roster_wait_ms),
   };
 }
 
@@ -446,12 +407,13 @@ export function projectListener(raw: unknown): ListenerRow | undefined {
   return listenerLog(unwrapLog(raw));
 }
 
-function listenerLog({ fields, entry }: LogFields): ListenerRow | undefined {
+function listenerLog({ fields, entry, message }: LogFields): ListenerRow | undefined {
   if (
-    fields?.msg !== LISTENER_SEND ||
+    fields === undefined ||
+    message !== LISTENER_SEND ||
     fields.source !== "dispatch" ||
     fields.outcome !== "accepted" ||
-    integer(fields.status) !== 200
+    wholeNumber(fields.status) !== 200
   )
     return;
   const envelope = text(fields.event_id, envelopePattern);
@@ -474,8 +436,8 @@ export interface FleetAnnouncement {
 }
 
 export function projectFleet(raw: unknown): FleetAnnouncement | undefined {
-  const { entry, fields } = unwrapLog(raw);
-  if (fields?.msg !== FLEET) return;
+  const { entry, fields, message } = unwrapLog(raw);
+  if (message !== FLEET || fields === undefined) return;
   const commit = text(fields.commit, commitPattern);
   const at = timestamp(fields.time) ?? timestamp(entry?.timestamp);
   if (commit && at !== undefined) return { commit, at };
@@ -485,12 +447,17 @@ export type LogRow = RequestRow | ListenerRow;
 
 function projectLogEntry(entry: unknown): LogRow | undefined {
   const log = unwrapLog(entry);
-  if (log.fields?.msg === REQUEST) return requestLog(log);
-  if (log.fields?.msg === LISTENER_SEND) return listenerLog(log);
+  if (log.message === REQUEST) return requestLog(log);
+  if (log.message === LISTENER_SEND) return listenerLog(log);
 }
 
 export function projectLogLine(source: string): LogRow | undefined {
-  return projectLogEntry(source.startsWith("{") ? parseJSON(source, "The log file") : source);
+  if (!source.startsWith("{")) return projectLogEntry(source);
+  return projectLogEntry(
+    jsonLogFields(source) ??
+      record(parseJSON(source, "The log file")) ??
+      fail("The log file returned invalid JSON.")
+  );
 }
 
 function* projectLogEntries(entries: unknown[]): Generator<LogRow> {
@@ -514,7 +481,7 @@ export type JournalEvent = { id: number; at: number; message: string; session: s
 
 export function journalPosition(raw: unknown): { id: number; at: number } {
   const event = record(raw);
-  const id = integer(event?.id);
+  const id = wholeNumber(event?.id);
   const at = timestamp(event?.created_at);
   if (id === undefined || id < 1 || at === undefined) {
     throw new TimingError("A Dispatch event lacks a supported ID or creation time.");
@@ -547,7 +514,7 @@ export function projectJournal(
     }
   } else if (kind === "message.delivery" || kind === "message.accepted") {
     const message = text(payload?.message_id, uuidPattern)?.toLowerCase();
-    const attempt = integer(payload?.attempt);
+    const attempt = wholeNumber(payload?.attempt);
     if (!message || attempt === undefined || attempt < 1 || payload?.session_id !== session) return;
     const base = { ...position, message, session, attempt };
     if (kind === "message.delivery") {
@@ -575,8 +542,8 @@ export function projectTurn(raw: unknown): Turn {
   const row = record(raw);
   const session = text(row?.session_id, sessionPattern);
   const host = text(row?.host, sessionPattern);
-  const seq = integer(row?.seq);
-  const at = integer(row?.ts_ms);
+  const seq = wholeNumber(row?.seq);
+  const at = wholeNumber(row?.ts_ms);
   if (
     !session ||
     !host ||
@@ -594,7 +561,7 @@ export function projectTurn(raw: unknown): Turn {
 export function projectLoad(raw: unknown): { host: string; at: number } {
   const row = record(raw);
   const host = text(row?.host, sessionPattern);
-  const at = integer(row?.loaded_ms);
+  const at = wholeNumber(row?.loaded_ms);
   if (host === undefined || at === undefined || at > 8.64e15) {
     throw new TimingError("The transcript freshness query returned an invalid host or load time.");
   }
@@ -747,14 +714,17 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     message: text(context.message_id, uuidPattern)?.toLowerCase(),
     requestAttempts:
       name === TIMING_MARK.send
-        ? integer(context.request_attempts)
+        ? wholeNumber(context.request_attempts)
         : namedRequest
           ? attempts
           : undefined,
     published:
-      typeof context.published_at_ms === "number" ? integer(context.published_at_ms) : undefined,
+      typeof context.published_at_ms === "number"
+        ? wholeNumber(context.published_at_ms)
+        : undefined,
     publishMissing: context.published_at_ms === undefined,
-    relayed: typeof context.relayed_at_ms === "number" ? integer(context.relayed_at_ms) : undefined,
+    relayed:
+      typeof context.relayed_at_ms === "number" ? wholeNumber(context.relayed_at_ms) : undefined,
     roundTrip: number(context.round_trip_ms),
     arrivalToDraw: number(context.arrival_to_draw_ms),
     missing: context.count === 1 && isDisplayMissingReason(reason) ? reason : undefined,

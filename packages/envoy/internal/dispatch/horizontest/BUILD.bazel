@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "horizontest",
@@ -8,7 +8,19 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/logtest",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "horizontest_test",
+    size = "small",
+    srcs = ["horizontest_test.go"],
+    embed = [":horizontest"],
+    deps = [
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/logging",
     ],
 )

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 type bootConfig struct {
@@ -63,6 +64,7 @@ type bootConfig struct {
 	SignInGroup                   string
 	SignInDomain                  string
 	NATSDisabled                  bool
+	NATSCredential                natscred.Credential
 	NATSReplicas                  int
 	TestHooksEnabled              bool
 	TestCutoverHoldDirectory      string

@@ -10,11 +10,11 @@ A rolling update is supported, under two preconditions; the server checks the fi
 A session cookie, or the sign-in's state cookie, minted by one process is presented to whichever process the next request reaches, and every stored refresh token is [sealed under a key derived from the current key](/legion/dispatch/server/identity/).
 Unset, each process mints a key of its own in its own data directory (`cmd/dispatch/startup_auth.go`, `auth.LoadOrCreateSigningKey`), which no other process holds.
 The server refuses that through the registry of live server processes (`internal/dispatch/processes`, migration `0135`):
-once a process has bound its port, and before it serves, it registers the fingerprint of each of its keys (none reveals its key), and it refuses to start, logging `msg="dispatch: register this server process"` at ERROR with an error that names the other process and the rotation steps, and exiting 1, when a live process's key set does not share its own both ways:
+once a process has bound its port, and before it serves, it registers the fingerprint of each of its keys (none reveals its key), and it refuses to start, logging `dispatch: register this server process` at ERROR with an error that names the other process and the rotation steps, and exiting 1, when a live process's key set does not share its own both ways:
 the other's current key among its keys, and its current key among the other's.
 The refusal stands only beside a process that stays live:
 refused, a process logs at WARN which live process refuses it and waits up to the [registry's admission limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) for that process to stop heartbeating, trying again at each [heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), before it exits 1, serving nothing meanwhile (a SIGTERM or Ctrl-C during the wait is a clean stop:
-the process logs `msg="dispatch: stopped while waiting for admission to the registry of live server processes"` at INFO and exits 0).
+the process logs `dispatch: stopped while waiting for admission to the registry of live server processes` at INFO and exits 0).
 So a restart after a kill, whose dead process's row still counts as live, starts once that row lapses, while a live process, heartbeating at the [registry's heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), keeps refusing.
 `DISPATCH_TEST_PROCESS_HEARTBEAT` replaces the [default heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) for an end-to-end test, the live window staying three beats of it, and a deployment never sets it.
 A process with a minted key therefore refuses beside any live process, and a process refuses beside it;
@@ -22,7 +22,7 @@ processes that share one data directory share its key and start.
 A pod rolled with a changed secret beside pods that hold only the old key refuses the same way, so the roll stalls on the new pod while the old ones keep serving.
 Each step of a [rotation](/legion/dispatch/server/identity/) passes the check beside processes still on the step before.
 A process whose heartbeat lapsed (frozen, or cut from the database, for longer than the live window) or whose row was pruned drops out of the registry while it runs, so a process started meanwhile is checked without it;
-the first one checks its keys again before it counts as live once more, and beside a live process whose keys it does not share it logs `msg="dispatch: this server process no longer shares its signing keys with a live server process"` at ERROR, stops serving as a SIGTERM stops it (the listener closes at once, the requests in flight are answered, its row is deleted), and exits 1.
+the first one checks its keys again before it counts as live once more, and beside a live process whose keys it does not share it logs `dispatch: this server process no longer shares its signing keys with a live server process` at ERROR, stops serving as a SIGTERM stops it (the listener closes at once, the requests in flight are answered, its row is deleted), and exits 1.
 
 **Every release keeps the build before it working** (see [Two builds at once](#two-builds-at-once)):
 a rolling update runs the old build and the new build against one database and one NATS at once, and the page and the `dispatch` command of either build reach either process.

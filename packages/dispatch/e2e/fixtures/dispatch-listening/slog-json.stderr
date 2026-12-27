@@ -1,0 +1,2 @@
+{"time":"2026-12-18T17:50:20.86Z","level":"INFO","msg":"dispatch: registered this server process","instance":"360808f3-3ade-4a75-9df4-234061a9fb59"}
+{"time":"2026-12-18T17:50:20.86Z","level":"INFO","msg":"dispatch: listening","addr":"127.0.0.1:17431","since_start_ms":40795}

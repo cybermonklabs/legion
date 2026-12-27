@@ -7,23 +7,41 @@ import (
 	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-func logLineNamesDeadlock(line string) bool {
-	if store.TextNamesSQLState(line, pgerrcode.DeadlockDetected) {
-		return true
-	}
-	for rest := line; ; {
-		_, after, found := strings.Cut(rest, "sqlstate=")
-		if !found {
-			return false
+func loggedDeadlocks(output string) []string {
+	byField := map[string]bool{}
+	for _, line := range logtest.ServerLinesEitherForm(output) {
+		for _, code := range sqlStateFields(line) {
+			if store.SQLStateOf(code).Is(pgerrcode.DeadlockDetected) {
+				byField[line.Raw] = true
+			}
 		}
-		value, _, _ := strings.Cut(after, " ")
-		if store.SQLStateOf(strings.TrimSpace(value)).Is(pgerrcode.DeadlockDetected) {
-			return true
-		}
-		rest = after
 	}
+	var deadlocks []string
+	for line := range strings.Lines(output) {
+		line = strings.TrimSuffix(line, "\n")
+		if byField[line] || store.TextNamesSQLState(line, pgerrcode.DeadlockDetected) {
+			deadlocks = append(deadlocks, strings.TrimSpace(line))
+		}
+	}
+	return deadlocks
+}
+
+func sqlStateFields(line logtest.Line) []string {
+	var codes []string
+	for _, name := range []string{"sqlstate", "error.sqlstate"} {
+		if code, ok := line.Field(name); ok {
+			codes = append(codes, code)
+		}
+	}
+	if fault, ok := line.Attrs["error"].(map[string]any); ok {
+		if code, ok := fault["sqlstate"].(string); ok {
+			codes = append(codes, code)
+		}
+	}
+	return codes
 }
 
 func TestOnlyALoggedDeadlockReadsAsADeadlock(t *testing.T) {
@@ -34,34 +52,49 @@ func TestOnlyALoggedDeadlockReadsAsADeadlock(t *testing.T) {
 	}{
 		{
 			name:     "pgx's error text",
-			line:     `level=ERROR msg="dispatch: move the issue" error="ERROR: deadlock detected (SQLSTATE ` + pgerrcode.DeadlockDetected + `)"`,
+			line:     `time=2026-12-20T19:41:43.223Z level=ERROR msg="dispatch: move the issue" error="ERROR: deadlock detected (SQLSTATE 40P01)"`,
 			deadlock: true,
 		},
 		{
-			name:     "a failed request, logged with docs.LoggedFault",
-			line:     `level=ERROR msg="dispatch: request failed" error.sqlstate=` + pgerrcode.DeadlockDetected + ` error.types="[*fmt.wrapError *pgconn.PgError]"`,
+			name:     "a room failure's sqlstate, JSON",
+			line:     `{"time":"2026-12-20T19:40:40.184617998Z","severity":"WARNING","message":"dispatch: a document room failed","room":"DEMO/spec-md","error":"postgres","sqlstate":"40P01"}`,
 			deadlock: true,
 		},
 		{
-			name:     "the sqlstate field last on its line",
-			line:     `level=WARN msg="dispatch: a document room failed" room=r error=postgres sqlstate=` + pgerrcode.DeadlockDetected + "\n",
+			name:     "a room failure's sqlstate, text",
+			line:     `time=2026-12-20T19:41:43.223Z level=WARN msg="dispatch: a document room failed" room=DEMO/spec-md error=postgres sqlstate=40P01`,
 			deadlock: true,
 		},
 		{
-			name: "another code in the sqlstate field",
-			line: `level=ERROR msg="dispatch: request failed" error.sqlstate=` + pgerrcode.SerializationFailure + ` error.types="[*pgconn.PgError]"`,
+			name:     "a failed request's error.sqlstate, JSON",
+			line:     `{"time":"2026-12-20T19:40:40.184708808Z","severity":"ERROR","message":"dispatch: API handler failed","error":{"sqlstate":"40P01","types":["*fmt.wrapError","*pgconn.PgError"]}}`,
+			deadlock: true,
+		},
+		{
+			name:     "a failed request's error.sqlstate, text",
+			line:     `time=2026-12-20T19:41:43.224Z level=ERROR msg="dispatch: API handler failed" error.sqlstate=40P01 error.types="[*fmt.wrapError *pgconn.PgError]"`,
+			deadlock: true,
+		},
+		{
+			name: "another code in error.sqlstate, JSON",
+			line: `{"time":"2026-12-20T19:40:40.184736948Z","severity":"ERROR","message":"dispatch: API handler failed","error":{"sqlstate":"40001","types":["*fmt.wrapError","*pgconn.PgError"]}}`,
+		},
+		{
+			name: "the deadlock code's characters in a room's name, JSON",
+			line: `{"time":"2026-12-20T19:40:40.184757288Z","severity":"WARNING","message":"dispatch: a document room failed","room":"DEMO-40P01/spec-md","error":"unclassified"}`,
 		},
 		{
 			name: "another code in pgx's error text",
-			line: `level=ERROR msg="dispatch: move the issue" error="ERROR: could not serialize access due to concurrent update (SQLSTATE ` + pgerrcode.SerializationFailure + `)"`,
+			line: `time=2026-12-20T19:41:43.223Z level=ERROR msg="dispatch: move the issue" error="ERROR: could not serialize access due to concurrent update (SQLSTATE 40001)"`,
 		},
 		{
-			name: "an id that holds the deadlock code's characters",
-			line: `level=INFO msg="dispatch: request" path=/api/v1/issues/X-` + pgerrcode.DeadlockDetected + `9 status=200`,
+			name: "an id that holds the deadlock code's characters, text",
+			line: `time=2026-12-20T19:41:43.223Z level=INFO msg="dispatch: request" path=/api/v1/issues/X-40P019 status=200`,
 		},
 	} {
-		if got := logLineNamesDeadlock(row.line); got != row.deadlock {
-			t.Errorf("%s: logLineNamesDeadlock = %v, want %v:\n%s", row.name, got, row.deadlock, row.line)
+		got := loggedDeadlocks(row.line + "\n")
+		if want := map[bool]int{true: 1, false: 0}[row.deadlock]; len(got) != want {
+			t.Errorf("%s: loggedDeadlocks found %d lines, want %d:\n%s", row.name, len(got), want, row.line)
 		}
 	}
 }

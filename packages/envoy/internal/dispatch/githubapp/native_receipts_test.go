@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubreceipts"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -293,25 +294,25 @@ func TestNativeCostCountsALinkedUsersReadsAsNoInstallations(t *testing.T) {
 				}
 			}
 			limit := func(n int64) *int64 { return &n }
-			write("manifest.json", githubrate.NativeManifest{
+			write("manifest.json", githubreceipts.NativeManifest{
 				Schema: githubrate.ManifestSchema, Registration: "Invented prospective approval of this test's interval",
 				ApprovedAt: start.Add(-time.Hour), Start: start, End: end, Revision: identity.Revision, App: "4242",
 				Caller: judged, Repositories: []string{"acme/widgets"}, Installations: []string{"7"},
 				Population: "test-senders", Membership: "membership.json", Receipts: []string{"receipts.jsonl"},
-				Budgets: []githubrate.NativeBudget{
+				Budgets: []githubreceipts.NativeBudget{
 					{Installation: "7", API: "rest", Unit: githubrate.RESTRequests, Limit: limit(1)},
 					{Installation: "7", API: "graphql", Unit: githubrate.GraphQLPoints, Limit: limit(7)},
 				},
 			})
-			write("membership.json", githubrate.NativeMembership{
-				Schema: githubrate.MembershipSchema, Evidence: "Invented census of this test's one process", Population: "test-senders",
+			write("membership.json", githubreceipts.NativeMembership{
+				Schema: githubreceipts.MembershipSchema, Evidence: "Invented census of this test's one process", Population: "test-senders",
 				Start: start.Add(-time.Minute), End: end.Add(time.Minute),
-				Participants: []githubrate.NativeParticipant{{ProcessIdentity: identity, Joined: start.Add(-time.Minute)}},
+				Participants: []githubreceipts.NativeParticipant{{ProcessIdentity: identity, Joined: start.Add(-time.Minute)}},
 			})
 			if err := os.WriteFile(filepath.Join(dir, "receipts.jsonl"), []byte(out.String()), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			result := githubrate.ReadNativeCost(filepath.Join(dir, "manifest.json"))
+			result := githubreceipts.ReadNativeCost(filepath.Join(dir, "manifest.json"))
 			if result.Verdict != row.verdict || result.Complete != row.user {
 				t.Fatalf("verdict %s complete %v, want %s: %+v\n%s", result.Verdict, result.Complete, row.verdict, result, out.String())
 			}

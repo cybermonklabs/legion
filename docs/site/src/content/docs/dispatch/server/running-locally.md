@@ -17,14 +17,14 @@ The server then binds nothing.
 It serves on that socket, and `DISPATCH_LISTEN_HOST` and `DISPATCH_PORT`, when set and not empty, must name the socket's address (`DISPATCH_PORT=0` never does).
 A descriptor that is not a listening TCP socket, or a setting that names another address, refuses the boot, and nothing is bound in its place.
 `DISPATCH_SERVER_URL` is not derived from the socket.
-Either way the server logs `msg="dispatch: listening" addr=<host:port> since_start_ms=<n>` once it serves.
+Either way the server logs `dispatch: listening` with `addr` (`<host:port>`) and `since_start_ms` once it serves.
 Use the milliseconds since the process started to time the [search coverage fill and recount](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/embedqueue/counts.go).
 
 ### Profiling
 
 Set `DISPATCH_PPROF_PORT` to a port to serve the Go profiler (`net/http/pprof`) on `127.0.0.1:<port>`, on a mux of its own, apart from the server's routes.
 It binds the loopback address only, so nothing outside the pod reaches it; unset or empty, nothing listens.
-`0` serves it on a port the kernel chooses, which the server logs as `msg="dispatch: pprof listening" addr=127.0.0.1:<port>`: a test harness asks for that, since a port it picked and let go of is any program's to take before the server binds it.
+`0` serves it on a port the kernel chooses, which the server logs in `addr` (`127.0.0.1:<port>`) of its `dispatch: pprof listening` line: a test harness asks for that, since a port it picked and let go of is any program's to take before the server binds it.
 Any other value that is not a port 1-65535, or a port already taken, refuses startup naming the variable.
 The profiler binds after the publisher's notification-stream start check but before database migrations and the rest of boot.
 The listener closes at once when the process is told to stop, cutting off a profile in flight, so it never delays the shutdown (and the shutdown's own drain cannot be profiled).
