@@ -743,6 +743,19 @@ class SkippedNameTests(unittest.TestCase):
         self.assertTrue([line for line in compare.report(document)
                          if line.startswith("skipped:") and self.OTHER in line])
 
+    def test_a_cached_result_of_the_named_target_answers_no_skip(self):
+        """Only with --subset, where the named target is no target of the inventory, can that
+        result reach a verdict; nothing says that this run ran the test there."""
+        document = self.expecting(runs_in=[self.OTHER])
+        document["targets"].pop()
+        runs = [self.pair(full()), self.pair(reference())]
+        for run in runs:
+            run["targets"][-1]["cached"] = True
+        found = compare.compare(document, runs[:1], references=runs[1:], subset=True)
+        self.assertEqual(found["skips"], [])
+        self.assertTrue([row for row in named(found, "test-skipped")
+                         if "TestD" in row["detail"]], found["findings"])
+
     def test_a_skip_the_named_target_also_skipped_is_a_finding(self):
         """Nothing ran it: both attempts of the pair are in the list and neither ended it."""
         document = self.judged(runs_in=[self.OTHER], there="skip")

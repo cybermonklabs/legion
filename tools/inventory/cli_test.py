@@ -97,6 +97,8 @@ class Scene:
 
     def build(self, *extra, unreadable="unknown.txt"):
         gathered = ["--unreadable", self.path(unreadable)] if unreadable else []
+        if "--commit" not in extra:
+            gathered += ["--commit", "c0ffee"]
         return cli.main(["build", "--plan", self.path("plan.json"),
                          "--census", self.path("census.jsonl"), "--cases", self.path("cases.jsonl"),
                          "--lists", self.path("lists"), "--testlogs", self.path("testlogs"),

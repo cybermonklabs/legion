@@ -646,12 +646,9 @@ def build(plan_doc, *, census, cases, bun_rows, lists_dir, shard_lists_dir, run_
         unknown.append("the plan does not say which tests no full run selects, so nothing "
                        "accounts for a target the inventory holds no list for")
     planned_at = plan_doc.get("commit")
-    if not planned_at:
-        unknown.append("the plan does not say which commit its rule graph is of, so a target "
-                       "added since would be in no list")
-    elif commit and planned_at != commit:
-        unknown.append(f"the plan's rule graph is of {planned_at} and this evidence of {commit}, "
-                       "so a target added between them would be in no list")
+    if not planned_at or planned_at != commit:
+        unknown.append(f"the plan's rule graph is of {planned_at or 'no commit it names'} and this "
+                       f"evidence of {commit}, so a target added between them would be in no list")
     evidence_run = read = None
     if bep is None:
         unknown.append("no build event file of the run that wrote the reports was given, so "

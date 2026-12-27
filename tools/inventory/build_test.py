@@ -648,7 +648,7 @@ class ConditionalTests(unittest.TestCase):
                              "variant": variant(Label=label, Run="^TestC$"), "unknown": []}
                             for label in labels or ["//p:api_test"]]}
 
-    def declared(self, *, runs_in=(), other=None):
+    def declared(self, *, runs_in=(), other=None, cached=False):
         """The target of a run that skipped TestC, declared with these targets that run it, beside
         the other target, whose own result of TestC is `other`."""
         results = {"//p:api_test": "skip", **({self.OTHER: other} if other else {})}
@@ -656,7 +656,8 @@ class ConditionalTests(unittest.TestCase):
             scene = Scene(temp)
             for label, result in results.items():
                 scene.list_of(label, DECLARED)
-                scene.report(label, go_report([("TestC", result)]))
+                scene.report(label, go_report([("TestC", result)]),
+                             cached=cached and label == self.OTHER)
             document = scene.build(
                 self._plan(*results),
                 census=[census_answer(label, ["TestC"]) for label in results],
@@ -679,6 +680,13 @@ class ConditionalTests(unittest.TestCase):
         target = self.declared(runs_in=[self.OTHER], other="pass")
         self.assertEqual(target["status"], "complete", target["unknown"])
         self.assertEqual(tests_by_name(target)["TestC"]["conditional"]["runs_in"], [self.OTHER])
+
+    def test_a_cached_result_of_the_named_target_answers_no_skip(self):
+        for cached, unknown in ((False, False), (True, True)):
+            with self.subTest(cached=cached):
+                target = self.declared(runs_in=[self.OTHER], other="pass", cached=cached)
+                self.assertEqual(bool([line for line in target["unknown"]
+                                       if "did not end it" in line]), unknown, target["unknown"])
 
     def test_a_skip_the_named_target_did_not_end_leaves_the_target_unknown(self):
         for other in ("skip", "panic", None):
