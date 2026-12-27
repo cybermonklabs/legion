@@ -45,7 +45,7 @@ interface StallPane extends Omit<LegionPane, "resume"> {
   readonly roundReport: string;
   readonly owedAnswers: () => LegionOwed[];
   readonly recordReads: () => number;
-  readonly askReads: () => AskReadKind[];
+  readonly askReads: () => readonly AskRead[];
   readonly resume: (
     replies: readonly Reply[],
     prompt: string | readonly (string | StallStep)[]
@@ -73,11 +73,16 @@ export const COMPLETE_ROUTE = "/legion/v1/handoff/complete";
 export const OWED_ROUTE = "/legion/v1/claims/owed";
 export const TASK_ROUTE = "/legion/v1/claims/task";
 const TURN_OUTCOME_ROUTE = "/legion/v1/claims/turn-outcome";
-const READY_ROUTE = "/legion/v1/claims/ready";
-const REGISTER_ROUTE = "/legion/v1/claims/register";
+export const READY_ROUTE = "/legion/v1/claims/ready";
+export const REGISTER_ROUTE = "/legion/v1/claims/register";
 export const ASKS_ROUTE = "/api/v1/asks/open";
 
 type AskReadKind = "arming" | "turn-end" | "self-check";
+
+interface AskRead {
+  readonly gap: number;
+  readonly kind: AskReadKind;
+}
 
 interface Walked {
   readonly request: Request;
@@ -120,13 +125,17 @@ function askReadKinds(
   requests: readonly Request[],
   turns: readonly Request[],
   queries: readonly URLSearchParams[]
-): AskReadKind[] {
+): AskRead[] {
   const queryOf = recordedWith(requests, ASKS_ROUTE, queries);
   return turnsBeforeEach(requests, turns, (path) => path === ASKS_ROUTE).map(
-    ({ request, turnsBefore }) => {
-      if (queryOf.get(request)?.has("since")) return "self-check";
-      return turnsBefore === 0 ? "arming" : "turn-end";
-    }
+    ({ request, turnsBefore }) => ({
+      gap: turnsBefore,
+      kind: queryOf.get(request)?.has("since")
+        ? "self-check"
+        : turnsBefore === 0
+          ? "arming"
+          : "turn-end",
+    })
   );
 }
 

@@ -23,9 +23,6 @@ type versionPassHookAnswer struct {
 func noLiveProcessWaited(context.Context, versions.Querier) ([]string, error) { return nil, nil }
 
 func (s *server) runVersionPassHook(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	ctx := poolguard.WithTransactionTracking(r.Context())
 	pool := s.deps.Store.Pool
 	var answer versionPassHookAnswer
