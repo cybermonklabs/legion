@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,5 +123,57 @@ func TestAirlockPlaceholderAsksTheTokenEndpointForTheRunsPlaceholder(t *testing.
 	minting, _, _ := placeholderBroker(t, http.StatusOK, token)
 	if grant, err := placeholderClient(t, minting.URL).AirlockPlaceholder(t.Context()); err == nil {
 		t.Fatalf("AirlockPlaceholder against an access token's answer = %+v; want it refused as no placeholder", grant)
+	}
+}
+
+func TestAirlockPlaceholderKeepsDistinctProxyPassword(t *testing.T) {
+	t.Parallel()
+	const held = "agent-secrets-placeholder-result-QqRrSsTtUuVvWwXxYyZz0123456789ab"
+	const password = "airlock-rs-AaBbCcDdEeFfGgHhIiJjKkLl01234567"
+	answer := c8Answer(held)
+	release := answer[oauthwire.ExtraProxy].(oauthwire.AirlockRelease)
+	release.ProxyPassword = password
+	answer[oauthwire.ExtraProxy] = release
+	broker, _, _ := placeholderBroker(t, http.StatusOK, answer)
+	grant, err := placeholderClient(t, broker.URL).AirlockPlaceholder(t.Context())
+	if err != nil {
+		t.Fatalf("AirlockPlaceholder: %v", err)
+	}
+	if grant.Placeholder != held || grant.Release.Names[oauthwire.AirlockResultsName].Value != held {
+		t.Error("the result grant did not preserve the application placeholder")
+	}
+	if grant.Release.ProxyPassword != password {
+		t.Error("the result grant did not preserve the separate proxy password")
+	}
+}
+
+func TestAirlockPlaceholderRefusesInvalidResultGrant(t *testing.T) {
+	t.Parallel()
+	const held = "agent-secrets-placeholder-result-QqRrSsTtUuVvWwXxYyZz0123456789ab"
+	const password = "airlock-AaBbCcDdEeFfGgHhIiJjKkLl01234567"
+	for _, c := range []struct {
+		name, proxyPassword, resultValue, reason string
+	}{
+		{"empty password", "", held, "proxy_password"},
+		{"short password", strings.Repeat("a", 21), held, "proxy_password"},
+		{"long password", strings.Repeat("a", 44), held, "proxy_password"},
+		{"non-ASCII password", password + "é", held, "proxy_password"},
+		{"workflow escape", password + "%0A", held, "proxy_password"},
+		{"mismatched result value", password, password, "no placeholder of a result grant"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			answer := c8Answer(held)
+			release := answer[oauthwire.ExtraProxy].(oauthwire.AirlockRelease)
+			release.ProxyPassword = c.proxyPassword
+			name := release.Names[oauthwire.AirlockResultsName]
+			name.Value = c.resultValue
+			release.Names[oauthwire.AirlockResultsName] = name
+			answer[oauthwire.ExtraProxy] = release
+			broker, _, _ := placeholderBroker(t, http.StatusOK, answer)
+			grant, err := placeholderClient(t, broker.URL).AirlockPlaceholder(t.Context())
+			if grant != nil || err == nil || !strings.Contains(err.Error(), c.reason) {
+				t.Fatalf("invalid result grant was not refused with a diagnostic containing %q", c.reason)
+			}
+		})
 	}
 }

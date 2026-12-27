@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/going/chips"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -469,7 +470,10 @@ func TestSuggestionsAreGradedWhereEachStands(t *testing.T) {
 						ID: ids[index], Artifact: document.ID, Quote: s.quote, Suggestion: &Suggested{ReplaceWith: s.with},
 					}
 				}
-				text, open := withSuggestions(after, document, map[string]bool{"a": true, "b": true})
+				text, open, err := withSuggestions(after, document, map[string]bool{"a": true, "b": true})
+				if err != nil {
+					t.Fatal(err)
+				}
 				if open != 2 || text != test.want {
 					t.Errorf("withSuggestions = %q, %d open; want %q, 2 open", text, open, test.want)
 				}
@@ -501,7 +505,10 @@ func gradeDocument01(t *testing.T, doc StoredDocument, ids [3]string, blockOf fu
 		after.Comments[ids[index]] = StoredComment{ID: ids[index], Artifact: doc.ID, Quote: s.quote, Block: blockOf(s.quote), Suggestion: &Suggested{ReplaceWith: s.with}}
 		fresh[ids[index]] = true
 	}
-	text, open := withSuggestions(after, doc, fresh)
+	text, open, err := withSuggestions(after, doc, fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if open != 3 {
 		t.Errorf("withSuggestions read %d open suggestions; want 3", open)
 	}
@@ -551,7 +558,11 @@ func TestASuggestionStandsOnTheBlockItWasMadeOn(t *testing.T) {
 		t.Helper()
 		least := ""
 		size := len(spec.Text) + 1
-		for _, offset := range blockPlaces(spec.Text) {
+		offsets, err := blockPlaces(spec.Text, spec.SchemaVersion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, offset := range offsets {
 			body := spec.Text[offset.From:offset.To]
 			if !strings.Contains(body, text) || len(body) >= size {
 				continue
@@ -574,7 +585,10 @@ func TestASuggestionStandsOnTheBlockItWasMadeOn(t *testing.T) {
 		{"anchored to a block the index does not hold", "no-such-block", "Back-links in ticket specs", "a link back to the ticket it belongs to"},
 	} {
 		after := &Store{Comments: map[string]StoredComment{"a": {ID: "a", Artifact: spec.ID, Quote: "issue", Block: row.block, Suggestion: &Suggested{ReplaceWith: "ticket"}}}}
-		text, _ := withSuggestions(after, spec, map[string]bool{"a": true})
+		text, _, err := withSuggestions(after, spec, map[string]bool{"a": true})
+		if err != nil {
+			t.Fatal(err)
+		}
 		if !strings.Contains(text, row.holds) || strings.Contains(text, row.lacks) {
 			t.Errorf("the suggestion of issue %s reads %q; want it to hold %q and not %q", row.name, text, row.holds, row.lacks)
 		}
@@ -586,6 +600,55 @@ func TestASuggestionStandsOnTheBlockItWasMadeOn(t *testing.T) {
 	}
 	if titleFirst, passed := gradeDocument01(t, spec, [3]string{"c", "b", "a"}, blockOf); !passed || titleFirst != headingFirst {
 		t.Errorf("with the title's id first, the spec reads %q; want %q, as with the heading's first", titleFirst, headingFirst)
+	}
+}
+
+// TestAVersionDeclaringANewerSchemaVersionIsRefusedBeforeItsBlocksAreParsed: on the seeded store,
+// ReadStore reads the schema version DEMO-3's spec declares, the one that reads the tree its text
+// renders (pmdoc.DocumentSince), and a suggestion anchored to a block of the spec is graded on it.
+// With the version declaring a schema version this build does not read, the block's place is not
+// read from a parse of the version: the suggestion row names the refusal and the declared version.
+func TestAVersionDeclaringANewerSchemaVersionIsRefusedBeforeItsBlocksAreParsed(t *testing.T) {
+	_, seed, _, before := seededStore(t)
+	var spec StoredDocument
+	for _, d := range before.Documents {
+		if d.Issue == "DEMO-3" && d.Slug == "spec" {
+			spec = d
+		}
+	}
+	tree, err := pmdoc.Parse(spec.Text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := pmdoc.DocumentSince(tree); spec.SchemaVersion != want {
+		t.Fatalf("ReadStore read DEMO-3's spec as declaring schema version %d; want %d, the one that reads its text", spec.SchemaVersion, want)
+	}
+	blocks := sortedKeys(spec.Blocks)
+	if len(blocks) == 0 {
+		t.Fatal("the index of DEMO-3's spec holds no block")
+	}
+	fresh := map[string]bool{"a": true}
+	suggestion := StoredComment{ID: "a", Artifact: spec.ID, Quote: "issue", Block: blocks[0], Suggestion: &Suggested{ReplaceWith: "ticket"}}
+	want := Want{Item: "DEMO-3/spec", Field: FieldSuggestion, Holds: []string{"ticket"}}
+	for _, row := range []struct {
+		name     string
+		declared int
+		refused  bool
+	}{
+		{"as stored", spec.SchemaVersion, false},
+		{"declaring a newer schema version", pmdoc.SchemaVersion() + 1, true},
+	} {
+		document := spec
+		document.SchemaVersion = row.declared
+		after := &Store{Documents: map[string]StoredDocument{spec.ID: document}, Comments: map[string]StoredComment{"a": suggestion}}
+		got := seededRow(seed, after, want, nil, fresh)
+		named := fmt.Sprintf("declares schema version %d", row.declared)
+		if row.refused && !strings.Contains(got, named) {
+			t.Errorf("the suggestion row on DEMO-3's spec %s reads %q; want a refusal that names %q", row.name, got, named)
+		}
+		if !row.refused && got != "" {
+			t.Errorf("the suggestion row on DEMO-3's spec %s reads %q; want it met", row.name, got)
+		}
 	}
 }
 

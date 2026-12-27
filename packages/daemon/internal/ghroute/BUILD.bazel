@@ -3,8 +3,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "ghroute",
     srcs = [
+        "alias.go",
         "dir.go",
         "help.go",
+        "private_names.go",
         "reads.go",
         "remotes.go",
         "route.go",

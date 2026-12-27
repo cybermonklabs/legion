@@ -555,7 +555,9 @@ func readEndStateBlocks(ctx context.Context, a *api, docs []replayEndDoc, local 
 }
 
 // queryEndState reads each written document's version, size and anchors over Postgres, and
-// returns the local id of every document that exists locally, by its logged id.
+// returns the local id of every document that exists locally, by its logged id. A version's size
+// is the one Dispatch serves (versions.Form.SizeOf, of the database's form, versionForm), and the
+// bytes of a file whose row records none.
 func (rr *replayRun) queryEndState(ctx context.Context, logged []string) ([]replayEndDoc, map[string]string, error) {
 	if rr.pg == "" {
 		return nil, nil, errors.New("no Postgres URL")
@@ -565,16 +567,21 @@ func (rr *replayRun) queryEndState(ctx context.Context, logged []string) ([]repl
 		return nil, nil, fmt.Errorf("postgres: %w", err)
 	}
 	defer conn.Close(context.Background())
+	form, err := versionForm(ctx, conn)
+	if err != nil {
+		return nil, nil, fmt.Errorf("artifact_versions: %w", err)
+	}
+	latestVersion := `select coalesce(max(number), 0),
+				coalesce((select coalesce(` + form.SizeOf("") + `, octet_length(content), 0) from public.artifact_versions
+					where artifact_id = $1 order by number desc limit 1), 0)
+				from public.artifact_versions where artifact_id = $1`
 	docs := make([]replayEndDoc, 0, len(logged))
 	locals := make(map[string]string, len(logged))
 	for _, id := range logged {
 		d := replayEndDoc{ArtifactID: id, Anchors: []replayEndAnchor{}}
 		if local, ok := rr.localNow(replayRef{idArtifact, id}); ok {
 			locals[id] = local
-			if err := conn.QueryRow(ctx, `select coalesce(max(number), 0),
-				coalesce((select coalesce(size, octet_length(markdown), octet_length(content), 0) from public.artifact_versions
-					where artifact_id = $1 order by number desc limit 1), 0)
-				from public.artifact_versions where artifact_id = $1`, local).Scan(&d.Version, &d.Size); err != nil {
+			if err := conn.QueryRow(ctx, latestVersion, local).Scan(&d.Version, &d.Size); err != nil {
 				return nil, nil, fmt.Errorf("artifact_versions: %w", err)
 			}
 			rows, err := conn.Query(ctx, `select coalesce(anchor->>'quote', ''), coalesce(anchor->>'block_id', '') from public.comments

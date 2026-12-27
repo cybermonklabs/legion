@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -407,7 +408,7 @@ func TestAFillStopsAtAnEventItsRulesCannotRead(t *testing.T) {
 	})
 	after := textversionstest.WriteIssue(t, database, broker, 2)
 
-	err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool))
+	err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm)
 	if !errors.Is(err, errUnreadablePayload) || !strings.Contains(err.Error(), fmt.Sprintf("event %d", unreadable.ID)) {
 		t.Fatalf("the fill answered %v; want the rules' unreadable payload, naming event %d", err, unreadable.ID)
 	}
@@ -438,7 +439,7 @@ func TestAnIssueWithAnEmptyPrimaryDocumentIDHasVersionsThatNameNone(t *testing.T
 	ids := textversionstest.CommitEvents(t, database, broker,
 		event("issue.created", "Rotate the signing keys"), event("issue.updated", "Rotate the signing keys, then audit"))
 
-	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("the fill answered %v; want the issue's two versions written", err)
 	}
 	textversionstest.RequireOnlyRowsOf(t, database, textversionstest.OneEach(ids...))
@@ -547,7 +548,7 @@ func TestOnlyAnIDTheFillCastsMustBeAUUID(t *testing.T) {
 			id := textversionstest.CommitEvents(t, database, broker, event)[0]
 			after := textversionstest.WriteIssue(t, database, broker, 3)
 
-			err := FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool))
+			err := FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm)
 			if !test.stops {
 				if err != nil {
 					t.Fatalf("the fill answered %v; want every event's rows written", err)
@@ -891,7 +892,7 @@ var fakeStart = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 // waits run on the wall clock, and its batches compute the reach with database's margin
 // (store.Store.TextVersionsReachMargin), so the reach it stores and the one database reads agree.
 func testFiller(database *store.Store, horizon *events.Horizon, logs io.Writer) *filler {
-	fill := newFiller(database.Pool, horizon, clock.Real(), database.TextVersionsReachMargin)
+	fill := newFiller(database.Pool, horizon, clock.Real(), database.TextVersionsReachMargin, versions.HeadForm)
 	fill.logger = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	fill.rest = func(context.Context, time.Duration) error { return nil }
 	return fill

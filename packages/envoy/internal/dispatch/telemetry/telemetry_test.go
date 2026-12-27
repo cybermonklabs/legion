@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -343,6 +344,36 @@ func TestAClickHouseRefusalCarriesItsExceptionCode(t *testing.T) {
 	var refused *Error
 	if !errors.As(err, &refused) || refused.Code != 999 || !IsCode(err, 999) || IsCode(err, 1) {
 		t.Fatalf("Exec of a refused statement = %v, want an *Error with exception 999", err)
+	}
+}
+
+// A client made for one address sends every statement there, whatever its URL's host resolves
+// to: here a reserved name that resolves to nothing. The control: the plain client of the same URL
+// reaches no server.
+func TestAClientAtAnAddressSendsEveryStatementThere(t *testing.T) {
+	t.Parallel()
+	var asked atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		fmt.Fprint(w, "1\n")
+	}))
+	t.Cleanup(server.Close)
+	_, port, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "http://replica.example.invalid:" + port
+	client := NewClientAt(base, Login{User: "job"}, "127.0.0.1")
+	for range 3 {
+		if answer, err := client.Query(context.Background(), "SELECT 1"); err != nil || answer != "1\n" {
+			t.Fatalf("Query through the client at 127.0.0.1 = %q, %v", answer, err)
+		}
+	}
+	if asked.Load() != 3 {
+		t.Fatalf("the server took %d statements, want 3", asked.Load())
+	}
+	if _, err := NewClient(base, Login{User: "job"}).Query(context.Background(), "SELECT 1"); err == nil {
+		t.Fatal("control: the plain client reached a server through a name that resolves to nothing")
 	}
 }
 

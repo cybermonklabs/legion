@@ -1242,7 +1242,13 @@ describe("DispatchClient's writes", () => {
       "TradeRetryingError",
       () => new TradeRetryingError("the secrets broker answered 503 temporarily_unavailable"),
     ],
-    ["TradeUnansweredError", () => new TradeUnansweredError("this machine's pool identity")],
+    [
+      "TradeUnansweredError",
+      () =>
+        new TradeUnansweredError(
+          "the trade of this machine's pool identity has had no answer yet: this machine has received no response headers since its runtime began reading the body of its request to the secrets broker 1.0 s ago"
+        ),
+    ],
     [
       "RegistrationPendingError",
       () =>

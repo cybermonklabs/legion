@@ -143,6 +143,11 @@ export function liveAgentSession(session: string): LiveAgentSession | undefined 
   );
 }
 
+/** The host's roster (`AgentRegistry`), read at each call; empty on a host without the export. */
+export function hostAgentRoster(): readonly host.AgentRef[] {
+  return host.AgentRegistry?.global().list() ?? [];
+}
+
 /**
  * Whether the host is compacting `session` now, read off its live `AgentSession` (18.12.2), whose
  * getters the declared host surface leaves out:

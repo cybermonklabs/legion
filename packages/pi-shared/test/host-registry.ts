@@ -15,6 +15,10 @@ export interface TestSessionCommand {
 export interface TestAgentRef {
   readonly id: string;
   readonly kind: "main" | "sub" | "advisor";
+  readonly parentId?: string;
+  readonly ancestors?: readonly string[];
+  /** The id of the main session whose subagent tree the agent joined. */
+  readonly history?: { readonly rootSessionId?: string };
   readonly session: {
     readonly sessionManager: { getSessionId(): string };
     /** The live session's `slashCommands` and `promptTemplates`, which pi-envoy's commands

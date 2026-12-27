@@ -299,6 +299,10 @@ export interface TradedToken {
    *  there; the identity is stricter on purpose, since this client cannot tell whether another
    *  entry trades as the same person. */
   readonly identity: string;
+  /** When the client trades again for `token`, as it reckoned that moment when the token landed
+   *  (`BrokerTokenClient.renewalOf`), in epoch milliseconds; undefined where the client holds
+   *  another token by now. */
+  readonly renewsAt?: number | undefined;
 }
 
 /**
@@ -372,11 +376,13 @@ async function tradedToken(
     );
   }
   const { session, variables } = keyOf(env, own, read);
+  const token = await tokenFor(client, entry, made.signIn, signal, waitForReady);
   return {
-    token: await tokenFor(client, entry, made.signIn, signal, waitForReady),
+    token,
     key: client.key,
     session: own,
     identity: JSON.stringify([session, variables, made.signIn]),
+    renewsAt: client.renewalOf(token),
   };
 }
 
@@ -394,6 +400,28 @@ export function brokerTokenFor(
 ): (signal?: AbortSignal, waitForReady?: boolean) => Promise<TradedToken> {
   // The shared client, which asks for no scope: the NATS auth service refuses a read-only token.
   return (signal, waitForReady) => tradedToken(env, sessionName(session), { signal, waitForReady });
+}
+
+/**
+ * The live token the one client {@link clientFor} keeps for a caller of `env` acting as the
+ * session `own` holds now, and the key it is bound to, with no trade and no wait
+ * (`BrokerTokenClient.inHand`); undefined where that client holds none live or was never made. A
+ * NATS connection's authenticator, which cannot wait, reads it where its own token has lapsed, so
+ * a CONNECT presents the token another caller's renewal landed rather than none.
+ */
+export function heldTokenFor(env: BrokerEnvironment, own: string): TradedToken | undefined {
+  const key = keyOf(env, own);
+  const made = CLIENTS.get(key.session)?.get(key.variables)?.made;
+  const client = made?.client;
+  const token = client?.inHand();
+  if (made === undefined || client === undefined || token === undefined) return undefined;
+  return {
+    token,
+    key: client.key,
+    session: own,
+    identity: JSON.stringify([key.session, key.variables, made.signIn]),
+    renewsAt: client.renewalOf(token),
+  };
 }
 
 /** Has the client at `key` drop `token`, or the token it holds where `token` is undefined. Looked
@@ -526,6 +554,7 @@ export function brokerCredential(
       }
       return {
         placeholder: held.placeholder,
+        proxyPassword: held.proxyPassword,
         proxyUrl: held.proxyUrl,
         caCertificate: held.caCertificate,
         hosts: approve.hosts,

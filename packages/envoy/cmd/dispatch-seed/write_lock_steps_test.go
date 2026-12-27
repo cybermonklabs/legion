@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // seedLockWait bounds how long a step of the lock order test waits for the seed's backend to
@@ -231,6 +232,8 @@ func newSeedLockFixture(t *testing.T) *seedLockFixture {
 		run: &seedRun{
 			database: storetest.SingleConnection(t, database),
 			out:      io.Discard,
+			// The database is storetest's, which holds this release's schema.
+			form: versions.HeadForm,
 			plan: &seedPlan{
 				vocabulary: newVocabulary(),
 				random:     newRandom(),

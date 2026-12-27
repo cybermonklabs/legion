@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // TestAMentionWhoseFarEndIsPastTheBoundLeavesOutItsTuple is this change's R2 at the bound
@@ -57,7 +58,7 @@ func TestAMentionWhoseFarEndIsPastTheBoundLeavesOutItsTuple(t *testing.T) {
 	}
 
 	blocks := []model.ArtifactBlock{{ID: blockID, Type: "paragraph", From: 0, To: len(markdown)}}
-	_, won, write, err := IndexBlocks(ctx, tx, citer, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{})
+	_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, citer, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{})
 	if err != nil || !won {
 		t.Fatalf("index the version (won %v): %v", won, err)
 	}

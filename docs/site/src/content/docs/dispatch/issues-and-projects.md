@@ -70,6 +70,7 @@ In a project where Dispatch keeps the parent-status rule, a closed issue has no 
 it, at any depth and in any project. The deployment lists those projects
 (`DISPATCH_PARENT_STATUS_RULE_PROJECTS`). Under the rule:
 
+<<<<<<< HEAD
 - Dispatch refuses to close an issue while an issue below it is open, including in Backlog.
 - Dispatch refuses to put an open issue under a closed parent if the parent or a closed ancestor
   belongs to a listed project. Reopen the parent first, choose an open parent, or leave the issue
@@ -89,6 +90,44 @@ dialog distinguishes direct children from open issues below a closed child. It o
 - **Move them with it**: each open issue below it closes too.
 - **Unlink them**: each open child stops being a child of this issue and keeps its status. The
   page offers it only when each issue that stops the close is a child.
+||||||| 51a11bc9573c
+- **Move them with it**: each open issue under it whose status is in another group takes the new
+  status too. The groups are not started (Triage, Icebox, Backlog), in work and done. So a child in
+  Icebox stays there when its parent moves to Backlog.
+- **Unlink them**: each open child stops being a child of this issue and keeps its status.
+- **Move the parents into work too**: each parent that is not in work moves to In progress.
+=======
+- Dispatch refuses to close an issue while an issue below it is open, including in Backlog.
+- Dispatch refuses to put an open issue under a closed parent if the parent or a closed ancestor
+  belongs to a listed project. Reopen the parent first, choose an open parent, or leave the issue
+  without a parent.
+- A person or the child's project controller can request new work by reopening a closed child in or below a listed project.
+  The controller's broker credential must prove its registered session; it does not need `controller_p0` for this write.
+  Reopening it also moves each closed ancestor in a listed project to In progress.
+  If Legion rolls back its own acceptance close, Dispatch lets that project's daemon restore only the status it closed from.
+
+A parent can stay in Triage, Icebox or Backlog while its children are in work.
+
+In a listed project, a child runs in Legion if it or a same-project ancestor carries the `legion` label.
+The managing architect can move an unstarted, unpaused child from Triage to Todo using the broker credential for its current session.
+Repeating Todo on a child already in Todo does not start another run.
+Dispatch refuses other agent moves, whether they target one child or include children in a cascade.
+Only a person or the project's controller can park a Legion child, or move a Legion root to Backlog.
+The controller can do this without permission to set priority P0.
+The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog.
+Removing the `legion` label from any issue also needs a person or the project's controller.
+To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
+When the daemon reports a hold, `start_hold_reason` gives its reason, such as `design_gate` for a hold on approval.
+
+Before the page closes an issue with an open child, it asks Dispatch what the close would do,
+even in a project that does not enforce the rule. If the close needs no confirmation, the page
+saves it even if you leave before Dispatch answers. When an open issue blocks the close, the
+dialog distinguishes direct children from open issues below a closed child. It offers:
+
+- **Move them with it**: each open issue below it closes too.
+- **Unlink them**: each open child stops being a child of this issue and keeps its status. The
+  page offers it only when each issue that stops the close is a child.
+>>>>>>> 3cb3e25b5c220036f22fe68ba282f8caece6c965
 - **Keep as it is** or **Cancel**: nothing changes. Escape does the same, and so does leaving the
   page while the dialog is open: a question nobody answers changes nothing.
 

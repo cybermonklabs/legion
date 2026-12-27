@@ -158,7 +158,7 @@ import {
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
 import type { MergeBotShadowV2, MergeBotStagingsV2 } from "@legion/contracts/dispatch-api-v2";
-import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
+import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
   mayHaveReachedServer,
@@ -1219,14 +1219,13 @@ interface WriteCall {
 /** How a write goes through Cipher's proxy (`#throughProxy`): the credential every attempt
  *  presents in the client's own credential's place, which answers `Authorization: DPoP
  *  <placeholder>` and has no identity and no `stale`, and the transport members of each request —
- *  the proxy, its user info the placeholder, and the one authority this request trusts. */
+ *  the proxy with its password in the URL's user info, and the one authority this request trusts. */
 interface ProxyTransport {
   readonly credential: RequestCredential;
   readonly init: { readonly proxy: string; readonly tls: { readonly ca: string } };
 }
 
-/** `url`'s scheme and host alone, for a text that names it: never its user info, which for the
- *  proxy is the placeholder. */
+/** `url`'s scheme and host alone, for a text that names it: never its user info. */
 function originOf(url: string): string {
   const parsed = new URL(url);
   return `${parsed.protocol}//${parsed.host}`;
@@ -3022,16 +3021,18 @@ export class DispatchClient {
       const via = route === undefined ? undefined : this.#throughProxy(route, this.#url(path));
       return await this.#write("POST", path, WRITE_ROWS.reviewArtifact, body, { via });
     } catch (error) {
-      throw this.#refusalOfNoRoute(error, path, (route) =>
-        reviewNoRouteRefusal(this.#baseUrl, route, version)
+      throw scrubError(
+        this.#refusalOfNoRoute(error, path, (route) =>
+          reviewNoRouteRefusal(this.#baseUrl, route, version)
+        )
       );
     }
   }
 
   /**
    * How a write to `url` goes through Cipher's proxy on `route`, the approve route of a person's
-   * sign-in (`RequestCredential.approveRoute`): the proxy's URL with the placeholder as its
-   * password, the route's authority as the one certificate the proxy is trusted by, and a
+   * sign-in (`RequestCredential.approveRoute`): the proxy's URL with its password in the user info,
+   * the route's authority as the one certificate the proxy is trusted by, and a
    * credential that presents `Authorization: DPoP <placeholder>` in place of the client's own,
    * which the proxy swaps for the approve token it holds and signs a proof for with its own key.
    * No proof of any key of this process goes with it: the token is bound to the broker pod's key,
@@ -3056,7 +3057,12 @@ export class DispatchClient {
     }
     const proxy = new URL(route.proxyUrl);
     proxy.username = "agent";
-    proxy.password = route.placeholder;
+    proxy.password = route.proxyPassword;
+    const proxyBasic = Buffer.from(`${proxy.username}:${route.proxyPassword}`).toString("base64");
+    holdSecret(proxyBasic, Date.now());
+    // Fetch sends Basic proxy auth from the URL. Redact both forms before excerpts cut the text.
+    this.#sent.note({ Authorization: route.proxyPassword });
+    this.#sent.note({ Authorization: `Basic ${proxyBasic}` });
     const credential: RequestCredential = {
       scheme: "DPoP",
       headers: () => ({ Authorization: `DPoP ${route.placeholder}` }),
@@ -5402,7 +5408,7 @@ export class DispatchClient {
   /**
    * The refusal Cipher's proxy wrote itself to a write sent through it on `via`, inside the tunnel
    * or to its CONNECT: its `status` and `code` (its `Cipher-Proxy-Code`), the proxy by its origin
-   * (never the placeholder in its user info), and its `text` redacted as every excerpt is. Its
+   * (never its user info), and its `text` redacted as every excerpt is. Its
    * words follow `state` and `event` (`proxyEvent`'s reading of this answer): while no attempt may
    * have reached Dispatch (`nothing-sent`), the proxy refused (`proxy-refused`) or failed
    * (`proxy-failed`) before any byte left it, so nothing reached Dispatch, with the proxy's advice

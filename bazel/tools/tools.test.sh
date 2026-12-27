@@ -27,6 +27,9 @@
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
+# - for shfmt, which no PATH holds: LEGION_TEST_SHFMT is a runfile that prints its row's release
+#   and prints a script's syntax tree with `--to-json -ln bash`, as scripts/e2e/lib/source-scan.ts
+#   reads it;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it;
 # - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
@@ -162,6 +165,13 @@ case $tool in
     echo "tools.test.sh $tool: quint run on the Rust backend with rust-evaluator-v$evaluator passed: $out"
     ;;
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
+  shfmt)
+    case ${LEGION_TEST_SHFMT:-} in "$runfiles"/*) ;; *) fail "LEGION_TEST_SHFMT is '${LEGION_TEST_SHFMT:-}', which is no runfile" ;; esac
+    prints "v$release" "$LEGION_TEST_SHFMT" --version
+    tree=$(echo 'echo control' | "$LEGION_TEST_SHFMT" --to-json -ln bash 2>&1) || fail "shfmt --to-json failed: $tree"
+    [[ $tree =~ \"Type\":[[:space:]]*\"File\" ]] || fail "shfmt --to-json printed '$tree', which is no File syntax tree"
+    echo "tools.test.sh $tool: shfmt --to-json prints a File syntax tree"
+    ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
   tmux)
     names LEGION_TEST_TMUX tmux

@@ -143,7 +143,7 @@ var Anchors = []Anchor{
 	{"G16", "envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go", "\"/api/v1/me/reviews\""},
 	{"G16", "envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go", "Response: model.MyReviewsResponse{}"},
 	{"G17", "envoy/internal/dispatch/api/spec_terms.go", "func (f SpecForm) approvedSpecTexts("},
-	{"G17", "envoy/internal/dispatch/api/spec_terms.go", "const definitionJoinsQuery ="},
+	{"G17", "envoy/internal/dispatch/api/spec_terms.go", "var definitionJoinsQuery ="},
 	{"G18", "envoy/internal/dispatch/texttreefill/texttreefill.go", "textSource(kindReview, \"artifact_reviews\", \"reason\")"},
 	{"G18", "envoy/internal/dispatch/texttreefill/texttreefill.go", "func readSource("},
 	{"G19", "envoy/internal/dispatch/api/artifact_removal.go", "func artifactIsUntouched("},

@@ -54,13 +54,29 @@ import (
 // outside a git repository, has no Dir and no Owner either, so cmd/legion's runGh reads it to add
 // no interval to a help call of `run watch` (ghRunWatchArgs).
 type Target struct {
-	Dir           string
-	Owner         string
-	Repo          string
-	Command       []string
-	Sent          *leakguard.GhSent
-	WritesNothing bool
-	PrintsOnly    bool
+	Dir                 string
+	Owner               string
+	Repo                string
+	Command             []string
+	Sent                *leakguard.GhSent
+	WritesNothing       bool
+	PrivateNames        bool           // This write to Legion needs the separate private-name rules file.
+	PrivateNamesGraphQL bool           // A GraphQL write whose repository may need a node lookup.
+	FileArguments       []FileArgument // For a protected write, the operands to replace with scanned copies.
+	RewrittenArgs       []string       // Non-nil only when an endpoint was expanded.
+	PrintsOnly          bool
+}
+
+// TargetOptions are worker-only checks; the daemon's GitHub tool does not use them.
+type TargetOptions struct {
+	PrivateNames bool
+	ReadBranch   func() (string, error)
+}
+
+// FileArgument names a file path at the end of an argument in the original argv.
+type FileArgument struct {
+	Index int
+	Path  string
 }
 
 // printsOnly is TargetOf's target of a command gh only prints for — `gh --version` and `gh -h`,
@@ -124,28 +140,41 @@ var sentFileOptions = map[string]leakguard.StdinUse{
 // answer.) The options are read in the order their names sort, since a parse holds each option's
 // values together and not the argv's order across options, and a report that named two files
 // must name them the same way twice.
-func sentFiles(command []string, parsed ghArgs) *leakguard.GhSent {
+func sentFiles(command []string, parsed ghArgs, privateNames bool) *leakguard.GhSent {
 	sent := &leakguard.GhSent{}
 	for _, name := range slices.Sorted(maps.Keys(sentFileOptions)) {
 		use, option := sentFileOptions[name], "--"+name
 		for _, value := range parsed.values[name] {
-			path, field := value, ""
-			if use == leakguard.StdinField {
-				fieldName, after, found := strings.Cut(value, "=")
-				if !found || !strings.HasPrefix(after, "@") {
-					// A field given a literal value, and `gh project field-list --field <name>`,
-					// name no file.
-					continue
+			path, field := sentFileValue(value, use)
+			if privateNames && path != "" && path != "-" {
+				// One file can be sent as both a literal field and a JSON request body.
+				file := leakguard.GhFile{Option: option, Path: path, Field: field}
+				if !slices.Contains(sent.Files, file) {
+					sent.Files = append(sent.Files, file)
 				}
-				path, field = strings.TrimPrefix(after, "@"), fieldName
+			} else {
+				sent.Names(option, path, field, use)
 			}
-			sent.Names(option, path, field, use)
 		}
 	}
 	if parsed.booleans["json"] && slices.Equal(command, []string{"workflow", "run"}) {
 		sent.UsesStdin(leakguard.StdinRequestBody)
 	}
 	return sent
+}
+
+func sentFileValue(value string, use leakguard.StdinUse) (path, field string) {
+	if use != leakguard.StdinField {
+		return value, ""
+	}
+	field, path, ok := strings.Cut(value, "=")
+	if !ok {
+		return "", ""
+	}
+	if path, ok = strings.CutPrefix(path, "@"); !ok {
+		return "", ""
+	}
+	return path, field
 }
 
 // CallerToken is the first of GH_TOKEN and GITHUB_TOKEN that env sets, in gh's own order, and
@@ -225,7 +254,7 @@ func CallerToken(env map[string]string) string {
 // where gh would send no token of the bundle's, and a GH_TOKEN or GITHUB_TOKEN, which gh sends in
 // place of any directory's token, are errors, and so is a command of refusedCommands and an
 // option of refusedOptions on any leaf.
-func TargetOf(argv []string, env map[string]string, help func(path []string) (string, error), remotes func() ([]Remote, error), dirFor func(owner, name string) (string, error)) (Target, error) {
+func TargetOf(argv []string, env map[string]string, help func(path []string) (string, error), remotes func() ([]Remote, error), dirFor func(owner, name string) (string, error), options ...TargetOptions) (Target, error) {
 	if host := env["GH_HOST"]; host != "" && !strings.EqualFold(host, "github.com") {
 		return Target{}, fmt.Errorf("GH_HOST names %s, so it sends no token; unset GH_HOST", Shown(host, "another host than github.com"))
 	}
@@ -342,17 +371,65 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if err := sel.fromOwnRepository(cmd, parsed, env, remotes); err != nil {
 		return Target{}, err
 	}
-	sent := sentFiles(cmd.path, parsed)
 	reads := writesNothing(argv, cmd.path)
+	graphQLRead := !reads && graphQLQueryRead(argv)
 	fallback := ""
-	if reads || graphQLQueryRead(argv) {
+	if reads || graphQLRead {
 		fallback = env["GH_CONFIG_DIR"]
 	}
 	dir, err := sel.dir(dirFor, fallback)
 	if err != nil {
 		return Target{}, err
 	}
-	return Target{Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path, Sent: sent, WritesNothing: reads}, nil
+	var privateNames, graphQL bool
+	var content leakguard.GhAPIContent
+	var expandedEndpoint string
+	if len(options) != 0 && options[0].PrivateNames {
+		if cmd.isAPI() && env["GH_REPO"] == "" {
+			expandedEndpoint, err = privateNamesBranchEndpoint(parsed, options[0].ReadBranch)
+			if err != nil {
+				return Target{}, err
+			}
+			if expandedEndpoint != "" {
+				parsed.positionals[0] = expandedEndpoint
+			}
+		}
+		privateNames, content, err = privateNamesWrite(cmd, parsed, sel.named)
+		if err != nil {
+			return Target{}, err
+		}
+		graphQL = privateNamesGraphQLCandidate(cmd, parsed, graphQLRead)
+	}
+	sent := sentFiles(cmd.path, parsed, privateNames || graphQL)
+	if cmd.isAPI() && (graphQL || content != "") {
+		sent.API = &leakguard.GhAPIRequest{
+			Endpoint:    parsed.positionals[0],
+			Input:       lastOption(parsed, "input"),
+			Method:      privateNamesAPIMethod(parsed),
+			Content:     content,
+			RawFields:   parsed.values["raw-field"],
+			TypedFields: parsed.values["field"],
+		}
+	}
+	if privateNames || graphQL {
+		sent.AttachedText = parsed.attachedText
+		// File options can only occur after the command name, in the contiguous tail of rest.
+		for i := range parsed.files {
+			parsed.files[i].Index += len(argv) - len(rest)
+		}
+	} else {
+		parsed.files = nil
+	}
+	var rewritten []string
+	if expandedEndpoint != "" {
+		rewritten = slices.Clone(argv)
+		rewritten[parsed.firstPositional+len(argv)-len(rest)] = expandedEndpoint
+	}
+	return Target{
+		Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path,
+		Sent: sent, WritesNothing: reads, PrivateNames: privateNames, PrivateNamesGraphQL: graphQL, FileArguments: parsed.files,
+		RewrittenArgs: rewritten,
+	}, nil
 }
 
 // cannotPlace is TargetOf's refusal of an argument it cannot place: name, what it is, and why,
@@ -428,8 +505,11 @@ func (c *ghCommand) findsSubcommand(args []string) bool {
 // value given each option that takes one, by long name, the last value given each boolean option
 // but --help, by long name, and whether gh only prints the leaf's help.
 type ghArgs struct {
-	positionals []string
-	values      map[string][]string
+	positionals     []string
+	firstPositional int
+	values          map[string][]string
+	files           []FileArgument
+	attachedText    []string
 	// booleans are the boolean options given but --help, by long name, each at its last value,
 	// which is the one pflag keeps (`gh workflow run --json --json=false` reads no inputs). They
 	// are kept apart from values, every option of which is read for what it selects
@@ -451,6 +531,7 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 	api, leaf := c.isAPI(), c.quoted()
 	parsed := ghArgs{values: map[string][]string{}, booleans: map[string]bool{}}
 	for i := 0; i < len(args); i++ {
+		at := i
 		arg := args[i]
 		switch {
 		case arg == "--":
@@ -464,6 +545,9 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 				rest = nil
 			} else if c.passthrough && len(rest) > 1 {
 				rest = rest[:1]
+			}
+			if len(parsed.positionals) == 0 && len(rest) > 0 {
+				parsed.firstPositional = i + 1
 			}
 			parsed.positionals = append(parsed.positionals, rest...)
 			return parsed, nil
@@ -493,6 +577,7 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 				if err := parsed.set(name, flag, value, arg, api); err != nil {
 					return ghArgs{}, err
 				}
+				parsed.recordContentOption(name, value, i, i == at)
 			}
 		case strings.HasPrefix(arg, "-") && arg != "-":
 			// pflag's shorthands, each in turn: `-f=value` gives any its value; a boolean or an
@@ -532,10 +617,14 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 					if err := parsed.set(name, flag, value, arg, api); err != nil {
 						return ghArgs{}, err
 					}
+					parsed.recordContentOption(name, value, i, i == at)
 				}
 				shorts = rest
 			}
 		default:
+			if len(parsed.positionals) == 0 {
+				parsed.firstPositional = i
+			}
 			parsed.positionals = append(parsed.positionals, arg)
 		}
 	}

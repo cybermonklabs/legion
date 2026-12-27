@@ -20,9 +20,17 @@
 #                                                       with fresh sequences and write IDs; reads status and writer
 #                 v1-status-change-include-children     POST /api/v1/issues/{key}/status-change include_children
 #                 v1-status-change-include-children-dry-run  same as a dry run
+<<<<<<< HEAD
 #                 v1-status-change-include-parent-ignored  POST /api/v1/issues/{key}/status-change with
 #                                                       include_parent, which does nothing any more: taken as the
 #                                                       call without it, and nothing above moves
+||||||| 51a11bc9573c
+#                 v1-status-change-include-parent       POST /api/v1/issues/{key}/status-change include_parent
+=======
+#                 v1-status-change-include-parent-ignored  POST /api/v1/issues/{key}/status-change with
+#                                                       include_parent, which does nothing any more: taken as the
+#                                                       call without it: the parent stays closed
+>>>>>>> 3cb3e25b5c220036f22fe68ba282f8caece6c965
 #                 cli-issue-update-include-children     dispatch issue-update --status done --include-children
 #                 close-rule                            spawns a separate stack that keeps the parent-status
 #                                                       rule in one project, on a fresh database, and runs
@@ -985,11 +993,20 @@ run_close() {
     fi
   fi
 
+<<<<<<< HEAD
   # 7. POST /api/v1/issues/{key}/status-change with include_parent, which does nothing any more but
   # clients of earlier releases still send: taken as the same call without it. The child moves to
   # in_progress and its closed parent stays done, since this stack keeps the parent-status rule in
   # no project and include_parent moves nothing any more.
   row="v1-status-change-include-parent-ignored"
+||||||| 51a11bc9573c
+  # 7. POST /api/v1/issues/{key}/status-change with include_parent (reopening done parent + child)
+  row="v1-status-change-include-parent"
+=======
+  # 7. The legacy include_parent field is ignored. The project's parent-status rule is off,
+  # so the parent stays closed and records only the child's status transition.
+  row="v1-status-change-include-parent-ignored"
+>>>>>>> 3cb3e25b5c220036f22fe68ba282f8caece6c965
   make_tree 1
   person_send POST "/api/v1/issues/${tree_root}/status-change" '{"status":"done","include_children":true}'
   fixture_want_status 200 "alice closes ${tree_root} and ${tree_child} before include_parent"
@@ -1001,6 +1018,7 @@ run_close() {
   send POST "/api/v1/issues/${tree_child}/status-change" "$(jq -cn --argjson a "$(actor_json)" \
     '{status: "in_progress", include_parent: true, actor: $a}')"
   if [[ "$status" != "200" ]]; then
+<<<<<<< HEAD
     row_fail "$row" "$status" "$(api_code)" "want 200, the call taken without include_parent; got $(api_error)"
   elif check_issue_status_and_actor "$row" "$tree_child" "in_progress"; then
     get "/api/v1/issues/${tree_root}"
@@ -1011,6 +1029,31 @@ run_close() {
     else
       row_fail "$row" "$status" "ASSERT_STATUS" "${tree_root} did not stay done at sequence ${root_seq}: $(body)"
     fi
+||||||| 51a11bc9573c
+    row_fail_http "$row"
+  elif check_issue_status_and_actor "$row" "$tree_root" "in_progress" &&
+       check_issue_status_and_actor "$row" "$tree_child" "in_progress"; then
+    row_pass "$row"
+=======
+    row_fail "$row" "$status" "$(api_code)" "want 200, the call taken without include_parent; got $(api_error)"
+  elif check_issue_status_and_actor "$row" "$tree_child" "in_progress"; then
+    get "/api/v1/issues/${tree_root}"
+    if [[ "$status" != "200" ]]; then
+      row_fail_http "$row"
+    elif ! jq -e --argjson seq "$((root_seq + 1))" '.status == "done" and .last_seq == $seq' "$work/body" >/dev/null; then
+      row_fail "$row" "$status" "ASSERT_STATUS" "${tree_root} must stay done and advance by one event from sequence ${root_seq}: $(body)"
+    else
+      get "/api/v1/issues/${tree_root}/events?after=${root_seq}&limit=2"
+      if [[ "$status" != "200" ]]; then
+        row_fail_http "$row"
+      elif jq -e --arg child "$tree_child" 'length == 1 and (.[0] |
+        .type == "child.status" and .payload == {child_key: $child, from: "done", to: "in_progress"})' "$work/body" >/dev/null; then
+        row_pass "$row"
+      else
+        row_fail "$row" "$status" "ASSERT_CHILD_EVENT" "${tree_root} must record only the reopen of ${tree_child}: $(body)"
+      fi
+    fi
+>>>>>>> 3cb3e25b5c220036f22fe68ba282f8caece6c965
   fi
 
   # 8. dispatch issue-update --status done --include-children on a root with an open child

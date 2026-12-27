@@ -139,9 +139,9 @@ const ASK_QUESTION_CONTRACT =
   "a grant, a setting of their own account) says what the act is, what it changes and how to do it, and gives no recommendation.";
 
 const ASK_OPTIONS_CONTRACT =
-  "Offer only real choices that obey the applicable constraints. Put each in a separate " +
-  "selectable option with a label and its consequence. Do not invent alternatives for a " +
-  "free-text question or a request for one act. " +
+  "The options field may be omitted. Offer only real choices that obey the applicable " +
+  "constraints. Put each in a separate selectable option with a label and its consequence. " +
+  "Do not invent alternatives for a free-text question or a request for one act. " +
   "For a request for one act, Done and Can't are optional completion responses.";
 
 const RELEASE_ASK_OPTIONS = [
@@ -1663,6 +1663,7 @@ export const dispatchToolSpecs = [
       "it holds (resolution kind withdrawn, naming the closer), and reopening it brings exactly " +
       "those asks back. " +
       "Dispatch puts the statuses in three groups: not started (triage, icebox, backlog), in work " +
+<<<<<<< HEAD
       "(todo, in_progress, testing, needs_review, retro) and done. A closed issue has no open " +
       "issue below it. Where Dispatch keeps this rule for a project, it refuses with 409 " +
       "PARENT_STATUS_CONFLICT a close of an issue of that project while any issue below it is " +
@@ -1674,6 +1675,32 @@ export const dispatchToolSpecs = [
       "done, and with expected_sequence when it is not, and include_children does not go with " +
       "unlink_children. With status done, include_children closes the open issues under the " +
       "issue together with it. " +
+||||||| 51a11bc9573c
+      "(todo, in_progress, testing, needs_review, retro) and done. A parent is done only when each " +
+      "child is done, and while a child is in work its parent is in work. Where Dispatch keeps " +
+      "this rule, it refuses a status or parent change that breaks it with 409 " +
+      "PARENT_STATUS_CONFLICT, which names each issue that holds it. include_children, " +
+      "unlink_children and include_parent tell Dispatch what to do with those issues. Each goes " +
+      "with status alone, with reason when the status is done, and with expected_sequence when " +
+      "it is not, and include_children does not go with unlink_children. With status done, " +
+      "include_children closes the open issues under the issue together with it. " +
+=======
+      "(todo, in_progress, testing, needs_review, retro) and done. A closed issue has no open " +
+      "issue below it. Where Dispatch keeps this rule for a project, it refuses with 409 " +
+      "PARENT_STATUS_CONFLICT a close of an issue of that project while any issue below it is " +
+      "open, and a create or a move of an open issue to a place below a closed issue of that " +
+      "project; the refusal names each issue that holds the rule. A status change that reopens " +
+      "an issue moves each closed issue above it in such a project to in_progress in the same " +
+      "write. In a listed Legion tree, a child that has not started or been paused can be moved to todo " +
+      "by its managing architect on a proven session. Other agent status changes on those children and " +
+      "agent reopens of closed children are refused with STATUS_WRITE_NOT_PERMITTED. Only a person or " +
+      "the project's controller removes the legion label (LEGION_LABEL_NOT_PERMITTED). " +
+      "include_children and unlink_children tell Dispatch what to do with the open issues under " +
+      "the issue. Each goes with status alone, with reason when the status is done, and with " +
+      "expected_sequence when it is not, and include_children does not go with unlink_children. " +
+      "With status done, include_children closes the open issues under the issue together with it " +
+      "if the caller may close each of them. " +
+>>>>>>> 3cb3e25b5c220036f22fe68ba282f8caece6c965
       "A closed issue still takes messages and comments, though not asks or artifacts; of this " +
       "tool's fields it takes only a board move " +
       "(before, after), components, " +

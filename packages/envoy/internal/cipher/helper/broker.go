@@ -1821,8 +1821,8 @@ func isLauncherInvalid(err error) bool {
 // ended the login (settleRefused). In identity mode there is no refresh loop and no file: the
 // trade loop is what holds the credential, so the drop wakes it instead
 // (cipherclient.Client.Wake) and it trades again at once. Without that wake the helper would
-// answer NO_CREDENTIAL to every register and sign until the loop's own renewal came round — ten
-// minutes at a 900 s token, fifty-five at an hour's.
+// answer NO_CREDENTIAL to every register and sign until the loop's own renewal came round, at half
+// the token's life: seven and a half minutes at a 900 s token, thirty at an hour's.
 func (b *Broker) clearOnInvalid(ctx context.Context, cred *machineCredential, err error) error {
 	if !isLauncherInvalid(err) {
 		return err

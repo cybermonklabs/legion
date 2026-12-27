@@ -352,7 +352,7 @@ func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 // It times no compute: the route's read builds the body inside its one transaction, so the whole
 // of it is the recompute's read stage.
 func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	answer, err := h.server.readLegionIssue(ctx, spec.issue)
+	answer, err := h.server.readLegionIssue(ctx, spec.issue, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -13,28 +13,43 @@ import (
 	"time"
 )
 
-// request paces each request and retries after a spent rate budget resets. With a token command it
-// renews the token before sending if it is due for renewal or the request waited for a rate-limit
-// reset. On a first 401 it renews the token and sends the request once more.
+// request is respond, and reads the response body whole, at most inputLimit bytes.
 func (c *apiClient) request(ctx context.Context, method, path string, body any) ([]byte, http.Header, error) {
+	resp, sent, err := c.respond(ctx, method, path, body)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
+	if err != nil || len(b) > inputLimit {
+		return nil, nil, fmt.Errorf("GitHub %s: response unreadable or exceeds %d bytes", sent, inputLimit)
+	}
+	return b, resp.Header, nil
+}
+
+// respond paces each request and retries after a spent rate budget resets. With a token command it
+// renews the token before sending if it is due for renewal or the request waited for a rate-limit
+// reset. On a first 401 it renews the token and sends the request once more. It gives GitHub's 2xx
+// response, whose body the caller reads and closes, with the path of the request it sent.
+func (c *apiClient) respond(ctx context.Context, method, path string, body any) (*http.Response, string, error) {
 	canRenew := true
 	for {
 		held, err := c.budget.pace(ctx, path)
 		if err != nil {
-			return nil, nil, err
+			return nil, "", err
 		}
 		if c.tokenCommand != "" && (held || !time.Now().Before(c.tokenRenewAt)) {
 			if err := c.renewToken(ctx); err != nil {
-				return nil, nil, err
+				return nil, "", err
 			}
 		}
 		req, err := c.newRequest(ctx, method, path, body)
 		if err != nil {
-			return nil, nil, err
+			return nil, "", err
 		}
 		resp, err := c.http.Do(req)
 		if err != nil {
-			return nil, nil, requestFailed(method, req.URL.Path, err)
+			return nil, "", requestFailed(method, req.URL.Path, err)
 		}
 		c.budget.note(resp.Header)
 		if c.budget.refused(resp) {
@@ -44,27 +59,23 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any) 
 		if resp.StatusCode == http.StatusUnauthorized && c.tokenCommand != "" {
 			_ = resp.Body.Close()
 			if !canRenew {
-				return nil, nil, fmt.Errorf("GitHub %s %s: HTTP 401 again with the new token --github-token-command gave (exit 0)", method, req.URL.Path)
+				return nil, "", fmt.Errorf("GitHub %s %s: HTTP 401 again with the new token --github-token-command gave (exit 0)", method, req.URL.Path)
 			}
 			if err := c.renewToken(ctx); err != nil {
-				return nil, nil, err
+				return nil, "", err
 			}
 			canRenew = false
 			continue
 		}
-		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			var answer struct {
 				Message string `json:"message"`
 			}
 			_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&answer)
-			return nil, nil, &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message}
+			_ = resp.Body.Close()
+			return nil, "", &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message}
 		}
-		b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
-		if err != nil || len(b) > inputLimit {
-			return nil, nil, fmt.Errorf("GitHub %s: response unreadable or exceeds %d bytes", req.URL.Path, inputLimit)
-		}
-		return b, resp.Header, nil
+		return resp, req.URL.Path, nil
 	}
 }
 

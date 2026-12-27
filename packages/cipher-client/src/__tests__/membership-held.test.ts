@@ -59,7 +59,6 @@ async function clientOf(
       read: async () => ({ token: "subject", tokenType: SUBJECT_TOKEN_TYPE_KUBERNETES }),
       describe: () => "a scripted identity",
     },
-    renewBeforeMs: 60_000,
     log: () => {},
     sleep,
     ...(clock === undefined ? {} : { now: () => clock.now }),

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // TestTheKeywordFillReadsEveryEventOfTheSeededHistory: the keyword fill (textversions) reads, of
@@ -27,7 +28,7 @@ func TestTheKeywordFillReadsEveryEventOfTheSeededHistory(t *testing.T) {
 	fixture := Seed(t, database.Pool, Spec{Project: "LEGION", Trees: 4, Now: now, Unobserved: 2, Queued: true,
 		InBacklogOrIcebox: true, Merged: true, Filings: true})
 
-	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool)); err != nil {
+	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("the keyword fill refused the seeded history: %v", err)
 	}
 	var newest, comments, asks int64
@@ -120,7 +121,7 @@ func TestASeedLeavesNoStoredKeywordReachAboveItsEvents(t *testing.T) {
 		t.Fatalf("after the seed the keyword fill's stored reach is %s, above the seeded events of %s to %s; want it nulled",
 			reach.UTC().Format(time.RFC3339), fixture.From.Format(time.RFC3339), fixture.To.Format(time.RFC3339))
 	}
-	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool)); err != nil {
+	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("the keyword fill refused the seeded history: %v", err)
 	}
 	var newest int64

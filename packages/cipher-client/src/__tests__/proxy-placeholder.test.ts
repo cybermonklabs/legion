@@ -8,6 +8,8 @@
 // the client's injected clock, so no row sleeps.
 
 import { expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { scrub } from "@legion/contracts/held-secrets";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import { newDpopKey } from "../dpop";
@@ -105,6 +107,7 @@ test("a sign-in is traded for the proxy placeholder and how the session reaches 
       const held = await client.proxyPlaceholder();
       expect(held, row).toEqual({
         placeholder: PLACEHOLDER,
+        proxyPassword: PLACEHOLDER,
         proxyUrl: "http://proxy.example:3128",
         caCertificate: AUTHORITY,
         names: { DISPATCH_APPROVE_TOKEN: { hosts: ["dispatch.example"] } },
@@ -121,6 +124,23 @@ test("a sign-in is traded for the proxy placeholder and how the session reaches 
     } finally {
       broker.stop();
     }
+  }
+});
+
+test("the proxy password is read independently of the application placeholder and held for redaction", async () => {
+  const password = `airlock-${randomBytes(16).toString("hex")}-a-`;
+  const broker = stubBroker(() => ({
+    body: placeholderAnswer((answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = password;
+    }),
+  }));
+  try {
+    const held = await (await personClient(broker.url)).proxyPlaceholder();
+    expect(held.placeholder).toBe(PLACEHOLDER);
+    expect(held.proxyPassword).toBe(password);
+    expect(scrub(`proxy password: ${password}`)).toBe("proxy password: <withheld>");
+  } finally {
+    broker.stop();
   }
 });
 
@@ -147,8 +167,29 @@ test("an answer that is not a proxy placeholder is refused and never handed out"
     "no proxy": (answer) => {
       delete answer.proxy;
     },
-    "a proxy password other than the placeholder": (answer) => {
-      (answer.proxy as Record<string, unknown>).proxy_password = "another";
+    "no proxy password": (answer) => {
+      delete (answer.proxy as Record<string, unknown>).proxy_password;
+    },
+    "a non-string proxy password": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = 42;
+    },
+    "an empty proxy password": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = "";
+    },
+    "a distinct proxy password shorter than 22 ASCII characters": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = "p".repeat(21);
+    },
+    "a proxy password with URL punctuation": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = `${"p".repeat(22)}@`;
+    },
+    "a proxy password with a non-ASCII letter": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = `${"p".repeat(22)}é`;
+    },
+    "a proxy password with a trailing newline": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = `${"p".repeat(22)}\n`;
+    },
+    "a proxy password longer than 43 ASCII characters": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = "p".repeat(44);
     },
     "a proxy URL that is no http URL": (answer) => {
       (answer.proxy as Record<string, unknown>).proxy_url = "ftp://proxy.example";

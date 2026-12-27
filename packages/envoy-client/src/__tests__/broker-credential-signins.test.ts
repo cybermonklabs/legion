@@ -581,6 +581,8 @@ test("a process that turns the person trade off writes Dispatch as the machine w
   ]);
 });
 
+const PROXY_PASSWORD = fixtureSecret("airlock");
+
 /** A broker that answers or refuses proxy placeholder trades, and answers every other trade
  *  with an access token and the given scope. It keeps each trade and its proof's thumbprint. */
 function placeholderBroker({
@@ -614,7 +616,7 @@ function placeholderBroker({
           proxy: {
             proxy_url: "http://proxy.example:3128",
             ca_certificate: "-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n",
-            proxy_password: placeholder,
+            proxy_password: PROXY_PASSWORD,
             names: {
               [PROXY_APPROVE_NAME]: {
                 value: placeholder,
@@ -718,6 +720,7 @@ test("a sign-in whose token lacks approve trades the placeholder", async () => {
 
   const route = await resolution.credential.approveRoute?.();
   expect(route?.placeholder.startsWith(PLACEHOLDER_PREFIX)).toBe(true);
+  expect(route?.proxyPassword).toBe(PROXY_PASSWORD);
   expect(route?.proxyUrl).toBe("http://proxy.example:3128");
   expect(route?.hosts).toEqual(["dispatch.example"]);
   expect(

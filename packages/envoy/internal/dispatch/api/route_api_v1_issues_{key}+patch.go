@@ -37,10 +37,23 @@ var _ = declareRoute(routeDecl{
 		"OAUTH_SCOPE_REQUIRED with WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"p0\". A priority or parent PATCH takes "+
 		"the deployment dependency lock before any owner lock. Creation under a parent and each status-change "+
 		"unlink take the same lock. It keeps priority and parent links stable until commit, including the "+
+<<<<<<< HEAD
 		"inputs to each descendant’s issue.updated event. "+childReopenRuleText+
 		acceptanceUndoRuleText+
 		"This route ignores the cascade and dry-run options of POST /api/v1/issues/{key}/status-change. "+
 		"The Legion daemon sends refuse_open_foreign_children on sign_off and close_root. The "+
+||||||| 51a11bc9573c
+		"inputs to each descendant’s issue.updated event. The parent status rule checks only pairs that change. A changed status checks "+
+		"the issue against its parent and direct children. A changed parent checks the issue against its new "+
+		"parent. Repeating its current status does not change a pair. This route ignores the cascade and "+
+		"dry-run options of POST /api/v1/issues/{key}/status-change. The Legion daemon sends this flag on "+
+		"sign_off and close_root. The "+
+=======
+		"inputs to each descendant’s issue.updated event. "+childReopenRuleText+
+		acceptanceUndoRuleText+childStatusRightsText+legionLabelRightsText+
+		"This route ignores the cascade and dry-run options of POST /api/v1/issues/{key}/status-change. "+
+		"The Legion daemon sends refuse_open_foreign_children on sign_off and close_root. The "+
+>>>>>>> 3cb3e25b5c220036f22fe68ba282f8caece6c965
 		"closer is the resolution actor. The reason is Withdrawn by the close of <KEY>. Dispatch emits one "+
 		"ask.resolved per withdrawn ask before issue.closed. The live document reflects the resolved state. "+
 		"During a mixed-version rollout, Dispatch writes state=\"resolved\" to the live ask block. The next "+

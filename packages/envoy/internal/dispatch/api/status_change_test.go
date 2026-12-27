@@ -993,7 +993,96 @@ func TestIncludeParentIsAcceptedAndIgnored(t *testing.T) {
 				rig.requireIssue(t, parent, "backlog", "")
 			})
 		}
+<<<<<<< HEAD
 	}
+||||||| 51a11bc9573c
+		write := statusChangeOf(named, map[string]any{"status": "todo", "include_parent": true})
+		requireStatusChange(t, write.String(), rig.send(t, write), http.StatusOK, wantAnswer(
+			wantChange{named, "todo", lower, seq[named], seq[named] + 1},
+			wantChange{upper, "in_progress", top, seq[upper], seq[upper] + 2},
+			wantChange{lower, "in_progress", upper, seq[lower], seq[lower] + 2},
+			wantChange{named, "todo", lower, seq[named], seq[named] + 1},
+		))
+		rig.requireIssue(t, top, "in_progress", "")
+		rig.requireIssue(t, upper, "in_progress", top)
+		rig.requireIssue(t, lower, "in_progress", upper)
+		rig.requireIssue(t, named, "todo", lower)
+		moved := func(key string) string {
+			return optionComment(key, fmt.Sprintf("Dispatch moved this issue from `backlog` to `in_progress`, because alice's status change of %s passed `include_parent`.", named))
+		}
+		requireComments(t, rig.database, []string{top, upper, lower, named}, moved(upper), moved(lower),
+			namedComment(named, "alice", "`include_parent`", movedLine(upper, "backlog", "in_progress", optionIncludeParent),
+				movedLine(lower, "backlog", "in_progress", optionIncludeParent)))
+	})
+
+	t.Run("a done ancestor is reopened", func(t *testing.T) {
+		parent := rig.file(t, "Ancestor closed", "in_progress", "")
+		named := rig.file(t, "Issue reopened under it", "done", parent)
+		setIssueStatus(t, rig.handler, parent, "done")
+		reopen := statusChangeOf(named, map[string]any{"status": "backlog"})
+		requireStatusChange(t, reopen.String(), rig.send(t, reopen), http.StatusConflict, wantConflict([]ruleHolder{
+			{parent, "Ancestor closed", "done", "parent", parent + " (done) is the parent of " + named + " and is done"},
+		}))
+		seq := map[string]int{parent: issueLastSeq(t, rig.database, parent), named: issueLastSeq(t, rig.database, named)}
+		write := statusChangeOf(named, map[string]any{"status": "backlog", "include_parent": true})
+		requireStatusChange(t, write.String(), rig.send(t, write), http.StatusOK, wantAnswer(
+			wantChange{named, "backlog", parent, seq[named], seq[named] + 1},
+			wantChange{parent, "in_progress", "", seq[parent], seq[parent] + 2},
+			wantChange{named, "backlog", parent, seq[named], seq[named] + 1},
+		))
+		rig.requireIssue(t, parent, "in_progress", "")
+		rig.requireIssue(t, named, "backlog", parent)
+		requireComments(t, rig.database, []string{parent, named}, optionComment(parent,
+			fmt.Sprintf("Dispatch moved this issue from `done` to `in_progress`, because alice's status change of %s passed `include_parent`.", named)),
+			namedComment(named, "alice", "`include_parent`", movedLine(parent, "done", "in_progress", optionIncludeParent)))
+	})
+
+	t.Run("an ancestor in work is kept, and the issue gets no comment", func(t *testing.T) {
+		parent := rig.file(t, "Ancestor kept in work", "in_progress", "")
+		named := rig.file(t, "Issue started under it", "backlog", parent)
+		seq := issueLastSeq(t, rig.database, named)
+		write := statusChangeOf(named, map[string]any{"status": "todo", "include_parent": true})
+		requireStatusChange(t, write.String(), rig.send(t, write), http.StatusOK, wantAnswer(
+			wantChange{named, "todo", parent, seq, seq + 1},
+			wantChange{named, "todo", parent, seq, seq + 1},
+		))
+		requireComments(t, rig.database, []string{parent, named})
+	})
+=======
+	}
+}
+
+func TestIncludeParentPatchResumesAfterTheNamedStep(t *testing.T) {
+	t.Parallel()
+	rig := newRepeatRig(t)
+	parent := rig.file(t, "Parent stays on the backlog", "backlog", "")
+	named := rig.file(t, "Child moves to todo", "backlog", parent)
+	write := ruleWrite{http.MethodPatch, "/api/v2/issues/" + named, map[string]any{
+		"status": "todo", "include_parent": true,
+	}}
+	const key = "resume-include-parent"
+	resume := rig.stopAfterStep(t, write, key, 0)
+	held := rig.keyRow(t, key)
+	if held.status != nil || !slices.Equal(held.pointKeys(), []string{named}) || held.point.Finished {
+		t.Fatalf("the first write left %+v with recovery point %+v; want only the named step committed and no answer", held, held.point)
+	}
+	rig.requireIssue(t, parent, "backlog", "")
+	rig.requireIssue(t, named, "todo", parent)
+
+	rig.lapse(t, key)
+	answer := rig.keyedStatusChange(t, write, key)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("retry after the lease lapsed: status=%d body=%s", answer.Code, answer.Body.String())
+	}
+	if got := changedOf(t, answer); !slices.Equal(got, []string{named + " todo under " + parent}) {
+		t.Fatalf("retry changed entries: %v, want only %s in todo under %s", got, named, parent)
+	}
+	if recovered := rig.keyRow(t, key); recovered.attempt != 2 || recovered.point == nil || !recovered.point.Finished {
+		t.Fatalf("the retry left %+v with recovery point %+v; want the second attempt to finish", recovered, recovered.point)
+	}
+	rig.requireIssue(t, parent, "backlog", "")
+	resume()
+>>>>>>> 3cb3e25b5c220036f22fe68ba282f8caece6c965
 }
 
 // statusChangeCase is a call with one option over issues it seeds first, in a state that keeps

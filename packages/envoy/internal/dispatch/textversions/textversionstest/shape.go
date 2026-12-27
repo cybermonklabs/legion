@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // ProductionKind is one kind of item of production's keyword table: the rows, the items they are
@@ -374,14 +375,14 @@ func (w *shapeWriter) measureFirstSpec(n int) {
 	issue := w.issues[n]
 	var bytes int64
 	if err := w.database.Pool.QueryRow(t.Context(), `
-		select pg_column_size($2::text) + pg_column_size(issue_search_vector($1, $2, a.markdown))
+		select pg_column_size($2::text) + pg_column_size(issue_search_vector($1, $2, `+versions.TextOf("a")+`))
 		  from artifact_versions a where a.artifact_id = $3::uuid and a.number = 1`,
 		issue.Key, issue.Title, issue.Artifact).Scan(&bytes); err != nil {
 		t.Fatalf("measure the first version of %s: %v", issue.Key, err)
 	}
-	versions := len(w.plan.steps[n])
-	w.rowBytes += float64(bytes) * float64(versions)
-	w.rows += float64(versions)
+	issueVersions := len(w.plan.steps[n])
+	w.rowBytes += float64(bytes) * float64(issueVersions)
+	w.rows += float64(issueVersions)
 }
 
 // specVersion writes issue's next spec version in tx and answers its artifact.version event: the
@@ -494,9 +495,10 @@ type Execer interface {
 // of its issues' spec versions.
 func WriteDifferingSpecVector(t Failer, db Execer, version SpecVersion) {
 	t.Helper()
+	search := versions.SearchOf("")
 	if tag, err := db.Exec(t.Context(), `
-		update artifact_versions set search = ts_delete(search, (tsvector_to_array(search))[1])
-		 where artifact_id = $1::uuid and number = $2 and length(search) > 0`, version.Artifact, version.Number); err != nil || tag.RowsAffected() != 1 {
+		update artifact_versions set `+versions.SetSearch("ts_delete("+search+", (tsvector_to_array("+search+"))[1])")+`
+		 where artifact_id = $1::uuid and number = $2 and length(`+search+`) > 0`, version.Artifact, version.Number); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("write the differing document vector of %s's version %d: %v, %d rows", version.Issue, version.Number, err, tag.RowsAffected())
 	}
 }
