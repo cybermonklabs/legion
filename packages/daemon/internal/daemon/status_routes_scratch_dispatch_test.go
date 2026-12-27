@@ -230,6 +230,7 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	t.Logf("row 6: set_status of %s with no expectedSequence answered %d %s", waiting, status, bytes.TrimSpace(body))
 
 	reruns := []string{commented, iceboxed, unreached}
+	commentedReleaseAt := scratchIssueOf(t, baseURL, commented).LastSeq
 	if status, body = d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: architectGrant(), Issues: reruns}, false); status != http.StatusOK {
 		t.Fatalf("release_children of %v = %d; body %s", reruns, status, body)
 	}
@@ -365,6 +366,7 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	for _, want := range []statusWriteLine{
 		{"set_status", waiting, "todo", controllerCaller, landedAt},
 		{"release_children", first, "todo", architectCaller, firstAt},
+		{"release_children", commented, "todo", architectCaller, commentedReleaseAt},
 	} {
 		only(statusWriteLandedLine, want)
 	}
@@ -400,7 +402,7 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 			named[line.issue] += len(each)
 		}
 	}
-	for issue, want := range map[string]int{foreign: 0, foreignChild: 0, waveMember: 0, commented: 0, waiting: 3} {
+	for issue, want := range map[string]int{foreign: 0, foreignChild: 0, waveMember: 0, commented: 1, waiting: 3} {
 		if named[issue] != want {
 			t.Errorf("the log holds %d status-write lines naming %s, want %d", named[issue], issue, want)
 		}
