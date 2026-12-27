@@ -10,7 +10,7 @@ func (writer) Write(batch any) error { return nil }
 
 // plantedStoreWrite is the plant: a writer of the store the register does not list.
 func plantedStoreWrite(batch any) error {
-	return graphstore.Write(batch) // want `^storewriters: outbox/plant\.go#plantedStoreWrite writes the store \(graphstore\.Write at internal/dispatch/outbox/plant\.go:13\) and graphstoretest\.StoreWriteCallSites does not list it`
+	return graphstore.Write(batch) // want `^storewriters: outbox/plant\.go#plantedStoreWrite writes the store \(graphstore\.Write at internal/dispatch/outbox/plant\.go:13\) and the register StoreWriteCallSites does not list it`
 }
 
 // passOn hands a writer on as a value.
@@ -25,7 +25,7 @@ func otherWrite(w writer) error {
 
 // rawInsert writes the store with a statement of its own.
 func rawInsert() string {
-	return "INSERT INTO\n\t\tgraph_nodes (kind) VALUES ($1)" // want `^storewriters: outbox/plant\.go#rawInsert writes the store with a statement of its own \(insert into graph_nodes at internal/dispatch/outbox/plant\.go:28\): graphstore is the one place that writes graph_nodes and graph_tuples, so the statement moves behind one of its writers \(graphstoretest\.WriteFunctions\) and the site calls that writer$`
+	return "INSERT INTO\n\t\tgraph_nodes (kind) VALUES ($1)" // want `^storewriters: outbox/plant\.go#rawInsert writes the store with a statement of its own \(insert into graph_nodes at internal/dispatch/outbox/plant\.go:28\): graphstore is the one place that writes graph_nodes and graph_tuples, so the statement moves behind one of its writers \(WriteFunctions\) and the site calls that writer$`
 }
 
 // rawUpdate is a statement under the schema's name, outside any function.

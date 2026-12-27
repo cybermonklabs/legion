@@ -2,7 +2,7 @@ package testpg
 
 import (
 	"context"
-	"fmt"
+	"runtime/debug"
 	"testing"
 	"time"
 
@@ -40,7 +40,7 @@ func WaitsBehindTheBarrier(t testing.TB, pool store.TxPool, write func(context.C
 	writing, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := running(writing, write)
-	var returned error
+	var returned writerResult
 	early := false
 	waited := testwait.Holds(BarrierWaitBound, testwait.Poll, func() bool {
 		select {
@@ -56,15 +56,17 @@ func WaitsBehindTheBarrier(t testing.TB, pool store.TxPool, write func(context.C
 		}
 		return blocked
 	})
-	if early {
-		t.Logf("the writer returned while the barrier was held: %v", returned)
-		return false
-	}
 	cancel()
 	release()
+	if early {
+		returned.report(t, "the writer returned while the barrier was held")
+		return false
+	}
 	select {
-	case err := <-done:
-		t.Logf("the writer answered, once its context ended and the barrier was let go: %v", err)
+	case returned := <-done:
+		if !returned.report(t, "the writer answered, once its context ended and the barrier was let go") {
+			return false
+		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("the writer did not return once its context ended and the barrier was let go")
 	}
@@ -75,24 +77,52 @@ func ReturnsUnheld(t testing.TB, write func(context.Context) error) bool {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	done := running(ctx, write)
 	select {
-	case err := <-running(ctx, write):
-		t.Logf("the writer answered with no barrier held: %v", err)
-		return true
+	case returned := <-done:
+		return returned.report(t, "the writer answered with no barrier held")
 	case <-time.After(BarrierWaitBound):
+		cancel()
+		select {
+		case returned := <-done:
+			returned.report(t, "the writer answered once its unheld context ended")
+		case <-time.After(30 * time.Second):
+			t.Fatal("the writer did not return once its unheld context ended")
+		}
 		return false
 	}
 }
 
-func running(ctx context.Context, write func(context.Context) error) <-chan error {
-	done := make(chan error, 1)
+type writerResult struct {
+	err        error
+	panicValue any
+	panicStack []byte
+}
+
+func (r writerResult) report(t testing.TB, what string) bool {
+	t.Helper()
+	if r.panicStack != nil {
+		t.Errorf("%s: panic: %v\n%s", what, r.panicValue, r.panicStack)
+		return false
+	}
+	t.Logf("%s: %v", what, r.err)
+	return true
+}
+
+func running(ctx context.Context, write func(context.Context) error) <-chan writerResult {
+	done := make(chan writerResult, 1)
 	go func() {
+		var result writerResult
+		returned := false
 		defer func() {
-			if p := recover(); p != nil {
-				done <- fmt.Errorf("panic: %v", p)
+			if !returned {
+				result.panicValue = recover()
+				result.panicStack = debug.Stack()
 			}
+			done <- result
 		}()
-		done <- write(ctx)
+		result.err = write(ctx)
+		returned = true
 	}()
 	return done
 }

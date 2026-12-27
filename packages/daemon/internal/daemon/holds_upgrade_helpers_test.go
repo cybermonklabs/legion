@@ -41,8 +41,19 @@ func openHeldUpgradePredecessor(t *testing.T) *store.Store {
 	if at < 1 {
 		t.Fatal("the obsolete-holds migration and its predecessor schema must both be embedded")
 	}
-	applyMigrationsByHand(t, st, all[:at])
+	applyMigrationsByHand(t, st, withPlanColumns(all[:at], all))
 	return st
+}
+
+func applyObsoleteHoldsByHand(t *testing.T, st *store.Store) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(m migrations.Migration) bool {
+		return !strings.HasSuffix(m.Name, "_obsolete_holds.up.sql")
+	}))
 }
 
 func assertHeldUpgradeEpisode(t *testing.T, pool *store.Pool, key string, generation uint64, subject string, episode int64) {
@@ -118,13 +129,7 @@ func seedHeldEntryForUpgrade(t *testing.T, st *store.Store) record.Run {
 	}); err != nil {
 		t.Fatalf("load the predecessor's held testing step: %v", err)
 	}
-	failed := supervise.Claim{Token: token, Project: "legion", Issue: key, Tree: key, TreeEpoch: 1,
-		Role: role, Generation: 1, ServingGeneration: generation, State: supervise.StateFailed,
-		Failure: "the launch budget ran out", FailureCause: supervise.CauseLaunchRefused,
-		FailedAt: now, Budgets: supervise.Budgets{LaunchFailures: 3}}
-	if err := st.PutClaim(ctx, failed); err != nil {
-		t.Fatalf("record the failed testing claim: %v", err)
-	}
+	putFailedClaimAsMain(t, pool, failedClaimAsMain{token: token, key: key, role: role, generation: int64(generation)}, now)
 	var state, from, taskState, reason, kind string
 	var place int
 	if err := pool.QueryRow(ctx, `select i.phase, i.held_from, t.state, t.hold_reason, t.running_kind, t.position
@@ -186,4 +191,24 @@ func bootAndDeliverPointsDueBy(t *testing.T, pool *store.Pool, key string, later
 		}
 	}
 	return len(due)
+}
+
+type failedClaimAsMain struct {
+	token                claim.Token
+	key                  string
+	role                 claim.Role
+	generation, given    int64
+	session, sessionFile string
+}
+
+func putFailedClaimAsMain(t *testing.T, pool *store.Pool, c failedClaimAsMain, at time.Time) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file,
+		state, serving_generation, given_entry, served_entry, failure, failure_cause, failed_at,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $2, $3, 1, 1, $4, $5, $6, $7, $8, $8, 'the launch budget ran out', $9, $10, 3, 0, 0, 0)`,
+		string(c.token), c.key, string(c.role), c.session, c.sessionFile, string(supervise.StateFailed), c.generation, c.given,
+		string(supervise.CauseLaunchRefused), at); err != nil {
+		t.Fatalf("record the failed %s claim as main's daemon did: %v", c.role, err)
+	}
 }

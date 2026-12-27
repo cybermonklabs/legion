@@ -143,6 +143,12 @@ stop() {
   stop_one bazel-remote 5
 }
 
+cache_prefix() {
+  if [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [[ "${GITHUB_REF_NAME:-}" == scratch/* ]]; then
+    printf 'scratch\n'
+  fi
+}
+
 start() {
   local binary=$1 version=$2 grpc http deadline pid status=0 prefix=
   require BAZEL_REMOTE_GRPC_ADDRESS BAZEL_REMOTE_HTTP_ADDRESS BAZEL_REMOTE_WAIT_SECONDS RUNNER_TEMP HOME
@@ -159,9 +165,7 @@ start() {
   [ ! -e "$RUNNER_TEMP/bazel-remote.pid" ] ||
     fail "$RUNNER_TEMP/bazel-remote.pid already exists: an earlier start in this job left bazel-remote's process state"
   trap stop EXIT
-  if [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [[ "${GITHUB_REF_NAME:-}" == scratch/* ]]; then
-    prefix=scratch
-  fi
+  prefix=$(cache_prefix)
   # bazel-remote's S3 client sends each request over HTTPS to the endpoint's own host, with the
   # bucket in the path, signed for R2's region, auto, with no proxy between. It reads the key from
   # its environment, never from its command line, and an empty session token, so a token the step
@@ -205,7 +209,9 @@ start() {
   # slower. A failed read retries from the bytes it has (--remote_retries), and each retryable
   # failed call counts toward the failure circuit breaker, which bounds what a failing cache costs:
   # once at least 10 remote calls were made in a 60-second window and more than 10 percent of them
-  # failed, Bazel rejects every later remote call of the command.
+  # failed, Bazel rejects remote calls for 60 s, then admits one call without retries. A retryable
+  # failure of that call starts another 60 s. Its success, or an error that Bazel does not retry,
+  # lets the command use the cache again.
   # Each Bazel command holds at most 100 calls to the cache at once: one connection
   # (--remote_max_connections) of 100 calls (--remote_max_concurrency_per_connection, set to Bazel
   # 8.9.0's default so that an upgrade that changes the default does not move the bound). Bazel's
@@ -226,6 +232,7 @@ start() {
     echo "common --experimental_remote_failure_rate_threshold=10"
     echo "common --experimental_remote_failure_window_interval=60s"
     echo "common --experimental_remote_min_call_count_to_compute_failure_rate=10"
+    echo "common --experimental_remote_circuit_breaker_recovery_delay=60s"
     echo "common --remote_max_connections=1"
     echo "common --remote_max_concurrency_per_connection=100"
   } >> "$HOME/.bazelrc"
@@ -311,11 +318,24 @@ drain() {
   done
 }
 
+capture() {
+  require RUNNER_TEMP GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_JOB
+  local log="$RUNNER_TEMP/bazel-remote.log" output="$RUNNER_TEMP/bazel-bep" scope pending
+  [ -r "$log" ] || return 0
+  drain
+  pending=$(pending_uploads "$log")
+  scope=$(cache_prefix)
+  mkdir -p "$output"
+  python3 "$(dirname "${BASH_SOURCE[0]}")/cache-access.py" "$log" "$output/cache-access.jsonl" \
+    "github:$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT:$GITHUB_JOB" "${scope:-shared}" "$pending"
+}
+
 verb=${1:-}
 case "$verb" in
   decide) [ "$#" -eq 1 ] || usage; decide ;;
   start) [ "$#" -eq 3 ] || usage; start "$2" "$3" ;;
   drain) [ "$#" -eq 1 ] || usage; drain ;;
+  capture) [ "$#" -eq 1 ] || usage; capture ;;
   stop) [ "$#" -eq 1 ] || usage; stop ;;
   *) usage ;;
 esac

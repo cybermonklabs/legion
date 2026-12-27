@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  `//packages/daemon/internal/daemon:daemon_plugin_pack_test` takes the pi-envoy and pi-legion
+  release tarballs that `:daemon_plugin_releases` packs in a Bazel action, and no longer packs them
+  itself. Before the Go binary started, the label copied its whole runfiles tree and published the
+  Bun install for that pack, inside its 120 s deadline. On a loaded runner that setup took 25 to
+  45 s, and `TestTheRealPluginsOnTheRealOhMyPi`'s `omp models` call, which starts last, got only
+  what was left of the binary's time and was killed. The label now declares `tar`, which unpacks
+  the tarballs, in place of `bun`, `bun_checkout` and `source_tree`. `:daemon_step_models_chain_plugins`
+  is now those tarballs merged with the claude-envoy build of `:daemon_claude_envoy_build`, at the
+  same paths, so each plugin is packed once for both tests.
+time: 2026-12-24T21:20:25Z
+custom:
+  Issue: INFRA-8089
