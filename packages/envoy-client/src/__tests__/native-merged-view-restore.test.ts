@@ -760,34 +760,40 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
     const a1 = await storeCopy(cluster, harness, N5Z.user, direct(ZERO, ALPHA, "A1"));
     await positionWhen(harness, N5Z.user, "A1 durable", (p) => p.mailbox_seq === a1.seq);
     const seen = await observe(cluster, open, N5Z.user);
-    const watch = await watchPosition(harness, N5Z.user);
-    try {
-      catchup.hold("tail");
-      const identity = await restore(0);
-      const from = n.host.events().length;
-      const b1 = await storeCopy(cluster, harness, W5Z.user, direct(ZERO, BRAVO, "B1"));
-      const marker = await storeMarker(N5Z);
-      const a2 = await storeCopy(cluster, harness, N5Z.user, direct(ZERO, ALPHA, "A2"));
-      const rebuilt = await rebuildComplete(N5Z);
-      expect([b1.seq < marker, marker < a2.seq, a2.seq < rebuilt]).toEqual([true, true, true]);
-      await decideLive(N5Z, n, seen, [marker, a2.seq, rebuilt]);
-      await until("A2 handled", () => called(n.host, ZERO, from).includes(a2.digest));
-      expect(called(n.host, ZERO, from)).toEqual([b1.digest, a2.digest]);
-      await until("A2's position written", () =>
-        watch.writes.some(
-          (write) => write.mailbox_stream_id === identity && write.read_seq >= a2.seq
-        )
-      );
-      const atMarker = watch.writes.find(
-        (write) => write.mailbox_stream_id === identity && write.read_seq === marker
-      );
-      expect(atMarker).toMatchObject({ mailbox_seq: marker, outcome: "accounted" });
-      const a3 = await takenLive(N5Z, n, direct(ZERO, ALPHA, "A3"));
-      expect(a3.previous).toBe(rebuilt);
-      expect(called(n.host, ZERO, from)).toEqual([b1.digest, a2.digest, a3.digest]);
-    } finally {
-      watch.stop();
-    }
+    catchup.hold("tail");
+    const identity = await restore(0);
+    const from = n.host.events().length;
+    const b1 = await storeCopy(cluster, harness, W5Z.user, direct(ZERO, BRAVO, "B1"));
+    const marker = await storeMarker(N5Z);
+    const a2 = await storeCopy(cluster, harness, N5Z.user, direct(ZERO, ALPHA, "A2"));
+    const rebuilt = await rebuildComplete(N5Z);
+    expect([b1.seq < marker, marker < a2.seq, a2.seq < rebuilt]).toEqual([true, true, true]);
+    // The bucket keeps the key's last write alone, so A2 stays with the host until the write at the
+    // marker is read.
+    n.host.holdCalls([a2.digest]);
+    await decideLive(N5Z, n, seen, [marker, a2.seq, rebuilt]);
+    await until("A2 with the host", () => n.host.heldCalls().includes(a2.digest));
+    await positionWhen(
+      harness,
+      N5Z.user,
+      "the marker's position",
+      (p) =>
+        p.mailbox_stream_id === identity &&
+        p.read_seq === marker &&
+        p.mailbox_seq === marker &&
+        p.outcome === "accounted"
+    );
+    n.host.answerHeld(a2.digest);
+    await positionWhen(
+      harness,
+      N5Z.user,
+      "A2's position",
+      (p) => p.mailbox_stream_id === identity && p.read_seq >= a2.seq
+    );
+    expect(called(n.host, ZERO, from)).toEqual([b1.digest, a2.digest]);
+    const a3 = await takenLive(N5Z, n, direct(ZERO, ALPHA, "A3"));
+    expect(a3.previous).toBe(rebuilt);
+    expect(called(n.host, ZERO, from)).toEqual([b1.digest, a2.digest, a3.digest]);
   });
 
   test("(6) the first tail answer for the new identity is unavailable, as catch-up answers a failed recovery-metadata read: it establishes no identity, writes no position, activates nothing and hands the host nothing, the library asks again, and after the successful answer naming restored_through the outcomes of case 4's second run hold", async () => {
