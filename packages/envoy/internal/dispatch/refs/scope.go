@@ -22,8 +22,12 @@ var (
 	commentOwnScopeJoin = `left join asks k on k.id = c.ask_id ` + askScopeJoin
 )
 
+func presentDocument(id string) string {
+	return `(select scope_present.id from artifacts scope_present where scope_present.id = ` + id + `)`
+}
+
 func commentOwnScopeOf(askDocument string) string {
-	return `coalesce(` + store.CastableUUID(`c.anchor->>'artifact_id'`) + `, c.artifact_id, ` + askDocument + `)`
+	return `coalesce(` + presentDocument(store.CastableUUID(`c.anchor->>'artifact_id'`)) + `, ` + presentDocument(`c.artifact_id`) + `, ` + askDocument + `)`
 }
 
 var commentScopeSelect = `select ` + commentOwnScope + `::text, c.reply_to::text, cs.id::text`
@@ -45,7 +49,7 @@ type ScopeMeta struct {
 }
 
 func askDocuments(ask string) string {
-	return ask + `.block_artifact_id, ` + store.CastableUUID(ask+`.anchor->>'artifact_id'`) + `, ` + ask + `.artifact_id`
+	return presentDocument(ask+`.block_artifact_id`) + `, ` + presentDocument(store.CastableUUID(ask+`.anchor->>'artifact_id'`)) + `, ` + presentDocument(ask+`.artifact_id`)
 }
 
 func askSelectsOnlyItsSpec(ask, spec string) string {
