@@ -3,8 +3,11 @@ package api
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -252,8 +255,8 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 	stale := DaemonAPIVersion() - 1
 	h.makeStale(t, worker.token, worker.session, worker.secret, stale)
 	c := h.stored(worker.token)
-	if c.State != supervise.StateIdle || c.UpdateRound != "" {
-		t.Fatalf("the stale worker is %s in round %q, want it idle in no round", c.State, c.UpdateRound)
+	if c.State != supervise.StateIdle || c.UpdateRound != "" || c.RecordedSessionBackend() != runtime.BackendOmp {
+		t.Fatalf("the stale worker is %s in round %q on %q, want it idle in no round on Oh My Pi", c.State, c.UpdateRound, c.RecordedSessionBackend())
 	}
 	sentence := claim.StalePluginContract(stale, DaemonAPIVersion()).Message
 	issue := worker.issue
@@ -539,4 +542,167 @@ func holdInDecision(t *testing.T, h *harness, machine *supervise.Machine, token 
 		t.Fatalf("the machine of %s decides nothing while its probe waits, want the closed stream's decision", token)
 	}
 	return release
+}
+
+func TestStaleCodexOutcomesAreRecordedWithoutSettlingBackgroundWork(t *testing.T) {
+	for _, markHold := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hold marked %t", markHold), func(t *testing.T) {
+			h := newDrainHarness(t)
+			worker := staleIdleWorker(t, h)
+			seedCompactionBackend(t, h, worker.token, runtime.BackendCodex, h.stored(worker.token).SessionFile)
+			m, _ := h.supervisor.Machine(worker.token)
+			if markHold {
+				if err := m.Handle(h.ctx, supervise.StalePlugin{Claim: worker.token}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := h.stored(worker.token)
+			report := claim.TurnOutcomeRequest{
+				AgentCaller: claim.AgentCaller{ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret},
+				Generation:  before.Generation, Sequence: 1, Outcome: claim.TurnRefused,
+				HTTPStatus: 429, Unprompted: true, Message: "rate limited",
+			}
+			for range 2 {
+				response, answer := h.turnOutcome(report)
+				if response.Code != http.StatusOK || answer != (claim.TurnOutcomeResponse{RefusedRun: 1}) {
+					t.Fatalf("native outcome = %d %s (%+v), want 200 with one refusal and no failure", response.Code, response.Body, answer)
+				}
+			}
+			after := h.stored(worker.token)
+			if len(after.TurnOutcomes) != 1 || after.TurnOutcomes[0].Generation != before.Generation ||
+				after.TurnOutcomes[0].Sequence != 1 || !after.TurnOutcomes[0].Refused ||
+				after.ProviderErrorRun != 1 || after.Generation != before.Generation || after.State != before.State {
+				t.Fatalf("after the native outcome and replay: %+v", after)
+			}
+			report.Outcome, report.Sequence, report.HTTPStatus = claim.TurnClean, 2, 0
+			if response, answer := h.turnOutcome(report); response.Code != http.StatusOK || answer != (claim.TurnOutcomeResponse{}) {
+				t.Fatalf("clean outcome = %d %s (%+v), want ordinary 200", response.Code, response.Body, answer)
+			}
+			after = h.stored(worker.token)
+			activity, _, err := h.store.ClaimActivity(h.ctx, worker.token, before.Generation)
+			if err != nil || supervise.ReplacementHold(after, activity, nil) != supervise.HoldUnreported {
+				t.Fatalf("outcome changed the missing-activity hold: %+v, %v", activity, err)
+			}
+			report.Outcome, report.Sequence, report.HTTPStatus = claim.TurnRefused, 3, 400
+			if response, answer := h.turnOutcome(report); response.Code != http.StatusOK ||
+				answer != (claim.TurnOutcomeResponse{RefusedRun: 1, Failed: true}) {
+				t.Fatalf("fatal provider outcome = %d %s (%+v), want ordinary 200 with failure", response.Code, response.Body, answer)
+			}
+			if after := h.stored(worker.token); after.State != supervise.StateFailed || after.FailureCause != supervise.CauseProviderError {
+				t.Fatalf("native admission deferred a genuine provider failure: %+v", after)
+			}
+		})
+	}
+}
+
+func TestStaleCodexOutcomeRejectsOtherIdentitiesAndMalformedBodies(t *testing.T) {
+	h := newDrainHarness(t)
+	worker := staleIdleWorker(t, h)
+	seedCompactionBackend(t, h, worker.token, runtime.BackendCodex, h.stored(worker.token).SessionFile)
+	before := h.stored(worker.token)
+	good := claim.TurnOutcomeRequest{
+		AgentCaller: claim.AgentCaller{ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret},
+		Generation:  before.Generation, Sequence: 1, Outcome: claim.TurnRefused,
+		HTTPStatus: 400, Unprompted: true, Carried: "outbox:" + string(worker.token),
+	}
+	for _, row := range []struct {
+		name   string
+		change func(*claim.TurnOutcomeRequest)
+		status int
+	}{
+		{"wrong secret", func(r *claim.TurnOutcomeRequest) { r.Secret = "another secret" }, http.StatusForbidden},
+		{"wrong session", func(r *claim.TurnOutcomeRequest) { r.SessionID = "ses_another" }, http.StatusForbidden},
+		{"another generation", func(r *claim.TurnOutcomeRequest) { r.Generation++ }, http.StatusConflict},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			report := good
+			row.change(&report)
+			response, _ := h.turnOutcome(report)
+			if response.Code != row.status {
+				t.Fatalf("refused report = %d %s, want %d", response.Code, response.Body, row.status)
+			}
+		})
+	}
+	for _, row := range []struct{ name, body string }{
+		{"a field the route does not read", fmt.Sprintf(`{"claimToken":%q,"sessionId":%q,"secret":%q,"generation":%d,"sequence":1,"outcome":"clean","unread":true}`,
+			worker.token, worker.session, worker.secret, before.Generation)},
+		{"a session that is no string", fmt.Sprintf(`{"claimToken":%q,"sessionId":7,"secret":%q,"generation":%d,"sequence":1,"outcome":"clean"}`,
+			worker.token, worker.secret, before.Generation)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := h.request(http.MethodPost, "/legion/v1/claims/turn-outcome", row.body, nil)
+			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "invalid request body") {
+				t.Fatalf("the malformed report = %d %s, want 400 for its body", response.Code, response.Body)
+			}
+		})
+	}
+	after := h.stored(worker.token)
+	if len(after.TurnOutcomes) != 0 || after.ProviderErrorRun != before.ProviderErrorRun ||
+		after.State != before.State || after.Generation != before.Generation || after.Pending != nil {
+		t.Fatalf("rejected reports changed the claim or task custody: %+v", after)
+	}
+}
+
+func TestAStaleCodexOutcomeWhoseClaimMovesAfterAuthenticationIsRefused(t *testing.T) {
+	stale := DaemonAPIVersion() - 1
+	for _, row := range []struct {
+		name string
+		move func(*testing.T, *harness, *supervise.Machine)
+	}{
+		{"a re-registration issues another secret", func(t *testing.T, h *harness, m *supervise.Machine) {
+			c := m.Claim()
+			if err := m.Handle(h.ctx, supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: c.Session,
+				SessionFile: c.SessionFile, CapabilityHash: secretHash("the next secret"), PluginContract: stale}); err != nil {
+				t.Fatalf("re-register %s: %v", c.Token, err)
+			}
+		}},
+		{"the process is lost and launched again", func(t *testing.T, h *harness, m *supervise.Machine) {
+			before := m.Claim()
+			h.relaunch(before.Token)
+			if after := m.Claim(); after.Generation == before.Generation {
+				t.Fatalf("the relaunch left the claim at generation %d", after.Generation)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := newDrainHarness(t)
+			worker := staleIdleWorker(t, h)
+			seedCompactionBackend(t, h, worker.token, runtime.BackendCodex, h.stored(worker.token).SessionFile)
+			m, _ := h.supervisor.Machine(worker.token)
+			var moved *supervise.Claim
+			log := slog.New(outcomeRetireLog{Handler: slog.NewTextHandler(io.Discard, nil), retire: func() {
+				row.move(t, h, m)
+				c := h.stored(worker.token)
+				moved = &c
+			}})
+			h.serveWith(Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, PluginRelaunchable: true, Log: log})
+			report := claim.TurnOutcomeRequest{
+				AgentCaller: claim.AgentCaller{ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret},
+				Generation:  m.Claim().Generation, Sequence: 1, Outcome: claim.TurnRefused, HTTPStatus: 1400, Unprompted: true,
+			}
+			response, _ := h.turnOutcome(report)
+			if moved == nil {
+				t.Fatal("the claim did not move between authentication and the decision")
+			}
+			wantRefusal(t, response, claim.InvalidSecret.Status, claim.InvalidSecret.Message)
+			after := h.stored(worker.token)
+			if len(after.TurnOutcomes) != 0 || after.ProviderErrorRun != moved.ProviderErrorRun ||
+				after.State != moved.State || after.Generation != moved.Generation || !reflect.DeepEqual(after.Pending, moved.Pending) {
+				t.Fatalf("the refused report changed the moved claim to %+v, want %+v", after, *moved)
+			}
+		})
+	}
+}
+
+func TestStaleCodexBootOutcomeKeepsItsExistingAdmission(t *testing.T) {
+	h := newDrainHarness(t)
+	worker := staleIdleWorker(t, h)
+	seedCompactionBackend(t, h, worker.token, runtime.BackendCodex, h.stored(worker.token).SessionFile)
+	response, answer := h.turnOutcome(claim.TurnOutcomeRequest{
+		BootCaller: claim.BootCaller{BootToken: h.bootToken(worker.token)},
+		Generation: h.stored(worker.token).Generation, Sequence: 1, Outcome: claim.TurnClean,
+	})
+	if response.Code != http.StatusOK || answer != (claim.TurnOutcomeResponse{}) {
+		t.Fatalf("boot outcome = %d %s (%+v), want ordinary 200", response.Code, response.Body, answer)
+	}
 }

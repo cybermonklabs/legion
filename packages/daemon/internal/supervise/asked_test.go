@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -246,6 +247,72 @@ func TestLateCodexCarriedRefusalRecoversTheTaskAfterTheNextStart(t *testing.T) {
 	h.advance(promptRetryFirst)
 	if got := h.wantPrompts(2)[1].DeliveryID; got != askedDelivery.ID {
 		t.Fatalf("the retry sends %s, want %s", got, askedDelivery.ID)
+	}
+}
+
+func TestStaleNativeCarriedRefusalRecoversButDoesNotSendTheTask(t *testing.T) {
+	h := carriedTaskEnded(t, runtime.BackendCodex)
+	h.m.mu.Lock()
+	h.m.deps.PluginRelaunchable = true
+	h.m.claim.PluginContract = h.deps.PluginContract - 1
+	h.m.claim.CapabilityHash = []byte("native-capability")
+	h.m.mu.Unlock()
+	h.must(StreamTurnStart{Claim: h.token})
+	refusal := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1,
+		Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429,
+		NativeCaller: &TurnOutcomeIdentity{Session: h.claim().Session, CapabilityHash: []byte("native-capability")}}
+	for range 2 {
+		answer, err := h.m.HandleTurnOutcome(h.ctx, refusal)
+		if err != nil || answer != (TurnOutcomeAnswer{RefusedRun: 1}) {
+			t.Fatalf("the stale native outcome and replay = %+v, %v; want one refusal and no failure", answer, err)
+		}
+	}
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.advance(promptRetryFirst)
+	h.wantPrompts(1)
+	if p := h.store.load(h.token).Pending; p == nil || p.ID != askedDelivery.ID ||
+		!p.ConfirmedAt.IsZero() || p.ProviderErrorRetries != 1 || p.ProviderErrorNote == "" {
+		t.Fatalf("after backoff the stale worker holds %+v, want its exact task unconfirmed with one retry", p)
+	}
+	if c := h.claim(); c.ProviderErrorRun != 1 || len(c.TurnOutcomes) != 1 || c.State != StateIdle {
+		t.Fatalf("after the native outcome, replay and backoff: %+v", c)
+	}
+}
+
+func TestStaleNativeOutcomeRechecksIdentityBeforeRecoveringCarriedTask(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		change func(*Claim)
+	}{
+		{"session", func(c *Claim) { c.Session = "another-session" }},
+		{"empty session", func(c *Claim) { c.Session = "" }},
+		{"generation", func(c *Claim) { c.Generation++ }},
+		{"capability", func(c *Claim) { c.CapabilityHash = []byte("next-capability") }},
+		{"backend", func(c *Claim) { c.SessionRun.Backend = runtime.BackendOmp }},
+		{"no live launch", func(c *Claim) { c.Locator = nil }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := carriedTaskEnded(t, runtime.BackendCodex)
+			h.m.mu.Lock()
+			h.m.claim.PluginContract = h.deps.PluginContract - 1
+			h.m.claim.CapabilityHash = []byte("native-capability")
+			r := RequestTurnOutcome{Claim: h.token, Generation: h.m.claim.Generation, Sequence: 1,
+				Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429,
+				NativeCaller: &TurnOutcomeIdentity{Session: h.m.claim.Session, CapabilityHash: []byte("native-capability")}}
+			row.change(&h.m.claim)
+			h.m.mu.Unlock()
+			before := h.claim()
+			if _, err := h.m.HandleTurnOutcome(h.ctx, r); err == nil {
+				t.Fatal("an outcome authenticated before the identity changed was accepted")
+			}
+			h.m.Wait()
+			after := h.claim()
+			if len(after.TurnOutcomes) != 0 || after.ProviderErrorRun != before.ProviderErrorRun ||
+				!reflect.DeepEqual(after.Pending, before.Pending) || h.armed(TimerPromptRetry) {
+				t.Fatalf("the refused identity changed outcomes or task custody: before %+v; after %+v", before, after)
+			}
+			h.wantPrompts(1)
+		})
 	}
 }
 

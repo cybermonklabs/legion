@@ -314,7 +314,7 @@ func (s *server) exit(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 	var req claim.TurnOutcomeRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireGeneration(w, r, req.Generation) {
+	if !s.readBody(w, r, &req, s.turnOutcomeSecretCheck) || !s.requireGeneration(w, r, req.Generation) {
 		return
 	}
 	if req.Sequence == 0 {
@@ -325,7 +325,7 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("outcome %q is neither %q nor %q", req.Outcome, claim.TurnClean, claim.TurnRefused))
 		return
 	}
-	token, m, ok := s.turnOutcomeCaller(w, r, req)
+	token, m, nativeCaller, ok := s.turnOutcomeCaller(w, r, req)
 	if !ok {
 		return
 	}
@@ -346,6 +346,7 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 		Claim: token, Generation: req.Generation, Sequence: req.Sequence,
 		Refused: req.Outcome == claim.TurnRefused, Message: req.Message,
 		HTTPStatus: status, Unprompted: req.Unprompted, Code: code, Carried: req.Carried,
+		NativeCaller: nativeCaller,
 	})
 	if err != nil {
 		var refused *supervise.RefusedError
@@ -359,17 +360,18 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerTurnOutcome, http.StatusOK, claim.TurnOutcomeResponse{RefusedRun: answer.RefusedRun, Failed: answer.Failed})
 }
 
-func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req claim.TurnOutcomeRequest) (claim.Token, *supervise.Machine, bool) {
+func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req claim.TurnOutcomeRequest) (claim.Token, *supervise.Machine, *supervise.TurnOutcomeIdentity, bool) {
 	if caller, named := req.Caller(); named {
 		switch caller := caller.(type) {
 		case claim.BootCaller:
-			return s.claimByBootToken(w, r, caller, req.Generation, bootTurnOutcome)
+			token, m, ok := s.claimByBootToken(w, r, caller, req.Generation, bootTurnOutcome)
+			return token, m, nil, ok
 		case claim.AgentCaller:
 			return s.turnOutcomeBySecret(w, r, caller)
 		}
 	}
 	s.refuse(w, r, http.StatusBadRequest, "a turn outcome names its caller with claimToken, sessionId and secret, or with bootToken; give one")
-	return "", nil, false
+	return "", nil, nil, false
 }
 
 func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation uint64, operation bootOperation) (claim.Token, *supervise.Machine, bool) {
@@ -424,21 +426,24 @@ func (s *server) refuseStaleGeneration(w http.ResponseWriter, r *http.Request, n
 	s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
 }
 
-func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, caller claim.AgentCaller) (claim.Token, *supervise.Machine, bool) {
+func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, caller claim.AgentCaller) (claim.Token, *supervise.Machine, *supervise.TurnOutcomeIdentity, bool) {
 	if !s.requireFields(w, r,
 		field{"claimToken", string(caller.ClaimToken)}, field{"sessionId", caller.SessionID}, field{"secret", caller.Secret},
 	) {
-		return "", nil, false
+		return "", nil, nil, false
 	}
-	m, _, ok := s.authenticated(caller.ClaimToken, caller.Secret)
+	m, held, ok := s.authenticated(caller.ClaimToken, caller.Secret)
 	if !ok {
 		s.refuseReportClaim(w, r, caller.ClaimToken, caller.Secret)
-		return "", nil, false
+		return "", nil, nil, false
+	}
+	if held.PluginContract != DaemonAPIVersion() && held.RecordedSessionBackend() == runtime.BackendCodex {
+		return caller.ClaimToken, m, &supervise.TurnOutcomeIdentity{Session: caller.SessionID, CapabilityHash: held.CapabilityHash}, true
 	}
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
-		return "", nil, false
+		return "", nil, nil, false
 	}
-	return caller.ClaimToken, m, true
+	return caller.ClaimToken, m, nil, true
 }
 
 const claimRetired = "CLAIM_RETIRED"
@@ -577,19 +582,29 @@ func (s *server) refuseIfStaleClaimFailure(w http.ResponseWriter, r *http.Reques
 	return true
 }
 
-func (s *server) claimSecretCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
+func (s *server) claimOfBody(body []byte) (supervise.Claim, bool) {
 	var id struct {
 		ClaimToken claim.Token `json:"claimToken"`
 		Secret     string      `json:"secret"`
 	}
 	if json.Unmarshal(body, &id) != nil || id.ClaimToken == "" || id.Secret == "" {
-		return false
+		return supervise.Claim{}, false
 	}
 	m, _, ok := s.authenticated(id.ClaimToken, id.Secret)
 	if !ok {
-		return false
+		return supervise.Claim{}, false
 	}
-	return s.refuseIfStaleClaim(w, r, m.Claim())
+	return m.Claim(), true
+}
+
+func (s *server) claimSecretCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
+	c, ok := s.claimOfBody(body)
+	return ok && s.refuseIfStaleClaim(w, r, c)
+}
+
+func (s *server) turnOutcomeSecretCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
+	c, ok := s.claimOfBody(body)
+	return ok && c.RecordedSessionBackend() != runtime.BackendCodex && s.refuseIfStaleClaim(w, r, c)
 }
 
 type field struct{ name, value string }

@@ -213,6 +213,10 @@ A fact passes through one pipeline:
   `worker_background_hours` bounds only the tick's naming of a worker whose own background work runs on.
   A held refresh produces no dedicated notice, issue message, alert or telling log, and has no telling timer or stored told state.
   Held re-registration keeps the normal 200 body, and readiness and accepted activity keep exactly empty 204 responses.
+  A stale native Codex launch may also report its existing secret-authenticated turn outcome without a previously marked hold.
+  The serialized recorder checks the current capability, exact session, generation, recorded backend and live launch before ordinary recording and its existing 200 response.
+  That outcome supplies no activity evidence, so it cannot settle the background hold.
+  Boot-token callers and other backends retain their outcome admission rules.
   Authentication, session, body and authenticated-generation checks still apply, and unrelated routes keep their stale-contract refusals.
 
 - A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.

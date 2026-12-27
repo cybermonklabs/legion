@@ -6,6 +6,11 @@ body: |-
     re-register with the normal 200 response and send readiness and activity reports with
     exactly empty 204 responses while the refresh waits. Authentication, session, body and
     authenticated-generation checks remain in place. The project controller keeps its immediate refresh.
+    Native Codex launches may also send their existing secret-authenticated turn outcomes despite
+    a contract mismatch, without a marked hold. Serialized recording rechecks the capability,
+    exact session, generation, recorded backend and live launch. The ordinary 200 outcome and
+    provider policy remain unchanged; an outcome does not establish background settlement.
+    Contract entry 20261227065450 (native-codex-outcome-drain) changes no wire shape or API floor.
     A fresh matching zero-work report removes the background hold when no turn runs. It posts no
     eager refresh: the pending refresh follows the existing boot, sweep or task path and pacing,
     or retries when a turn it awaited ends. Eligible idle claims refresh too. Held tasks remain

@@ -8929,8 +8929,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARelaunchRecordsAReportOlderThanATurnTheAgentSaysItIsInAsNoReport"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARelaunchRecordsAReportOlderThanTheCutTurnAsNoReport"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestARelaunchRecordsAStalePluginRelaunch"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestARelaunchRecordsAndDoesNotWait"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARelaunchRecordsAtAParkedWakesTurn"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARelaunchRecordsEveryLetGoKindInEveryClaimState"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARelaunchRecordsNoReportOfAnEarlierLaunch"]	300	-

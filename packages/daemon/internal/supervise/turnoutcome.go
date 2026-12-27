@@ -3,8 +3,10 @@ package supervise
 import (
 	"cmp"
 	"context"
+	"crypto/subtle"
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -63,6 +65,17 @@ func (c Claim) LastRefusal() string {
 
 func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestTurnOutcome)
+	if caller := r.NativeCaller; caller != nil {
+		c := &m.claim
+		if !HoldsCapability(c.State) || c.Locator == nil || c.Session == "" || c.Session != caller.Session ||
+			c.RecordedSessionBackend() != runtime.BackendCodex || len(c.CapabilityHash) == 0 ||
+			subtle.ConstantTimeCompare(c.CapabilityHash, caller.CapabilityHash) != 1 {
+			return claim.InvalidSecret
+		}
+		if pass, err := m.fenceRequest("turn outcome", r.Generation, caller.Session); !pass {
+			return err
+		}
+	}
 	m.turnOutcomeFailed = false
 	o := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Message: r.Message}
 	codex := m.claim.RecordedSessionBackend() == runtime.BackendCodex

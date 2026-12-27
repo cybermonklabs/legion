@@ -384,15 +384,22 @@ type RequestExit struct {
 }
 
 type RequestTurnOutcome struct {
-	Claim      claim.Token
-	Generation uint64
-	Sequence   uint64
-	Refused    bool
-	Message    string
-	HTTPStatus int
-	Unprompted bool
-	Code       string
-	Carried    string
+	Claim        claim.Token
+	Generation   uint64
+	Sequence     uint64
+	Refused      bool
+	Message      string
+	HTTPStatus   int
+	Unprompted   bool
+	Code         string
+	Carried      string
+	NativeCaller *TurnOutcomeIdentity
+}
+
+// TurnOutcomeIdentity binds a stale native outcome to the capability and session authenticated by the API.
+type TurnOutcomeIdentity struct {
+	Session        string
+	CapabilityHash []byte
 }
 
 type RequestCompact struct{ Claim claim.Token }

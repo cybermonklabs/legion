@@ -160,13 +160,19 @@ A pane that has run no turn since its launch has sent no report, so it waits on 
 
 A stale caller's registration, but for a re-registration a hold accepts (above), is refused 409 with `pi-legion speaks daemon API contract <got>; this daemon requires <want>: the daemon is relaunching
 this process onto the current plugin` (or, when it registered no contract at all, `pi-legion registered no daemon API contract; this daemon requires <want>: …`).
-Its other calls but the three below get the same sentence — a claim route answers `{"error": …}`, a credential or workflow route `{"code":"STALE_PLUGIN_CONTRACT","error": …}` — logged `api: refused a call from a process on another plugin contract`;
+Its other calls but the drain calls below get the same sentence — a claim route answers `{"error": …}`, a credential or workflow route `{"code":"STALE_PLUGIN_CONTRACT","error": …}` — logged `api: refused a call from a process on another plugin contract`;
 the operator's own controller instead gets `…: run legion controller start with legion and legiond from this daemon's release`, since there is no pod for the daemon to relaunch it in.
-Three calls of a stale worker are served, so that its old plugin can report while its relaunch is held: its `claims/ready`, its `claims/activity`, and, while the hold stands, a re-registration of its recorded session, which is answered with a new secret.
+The drain serves a stale worker's `claims/ready`, `claims/activity`, and, while the hold stands, a re-registration of its recorded session, which is answered with a new secret.
 Its activity report reaches the store through the claim's own machine, which checks the generation the request's secret authenticated and then the session, as it checks a ready: a report of a generation the claim has left or of another session is refused 403.
 Held re-registration returns the existing 200 registration body and secret, without a new drain field.
 Readiness and accepted activity return exactly empty 204 responses, without JSON.
 The normal deployed plugin readers need no bundle update, and this drain changes no request shape or `DaemonAPIFloor`.
+A native Codex launch may also submit its existing secret-authenticated `claims/turn-outcome` despite a contract mismatch, without a previously marked hold.
+The machine checks the current capability, exact session, launch generation, recorded Codex backend and live launch before recording.
+An accepted report uses ordinary outcome history, duplicate handling, carried-task recovery and provider-error policy, and returns the existing 200 body with `refusedRun` and `failed`.
+Malformed native report bodies remain decoder failures answered 400.
+An outcome establishes no background settlement: a launch with no activity evidence remains held as `unreported`.
+Boot-token outcome callers and other backends retain their admission rules.
 Other routes retain their stale-contract checks, and a refused task read must neither execute the task on the old plugin nor end that client.
 Rollback decoding compatibility does not establish work protection on an earlier daemon.
 Keep the protecting daemon while acknowledged work runs unless an authorized action ends that work.
