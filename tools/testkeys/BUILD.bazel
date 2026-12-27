@@ -30,6 +30,7 @@ go_test(
         "captured_test.go",
         "ci_test.go",
         "cquery_test.go",
+        "options_test.go",
     ],
     data = [
         "//:.bazelrc",

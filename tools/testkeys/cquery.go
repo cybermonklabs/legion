@@ -149,19 +149,19 @@ func (g *graph) unexplained(root, test *configuredRule, config int) string {
 	return ""
 }
 
-// launch is how a public test runs its Go test binary: the binary's rule, the arguments it gets, those
-// before it that the programs around it get, each rule whose env the binary may run with, the rules
-// of the public test itself, and how many public tests share the binary's tests out.
+// runners are the rules that can stand between a public Go test and its binary, each with the attribute
+// that names the rule it runs, or none where it runs a script with its arguments.
+var runners = map[string]string{"sh_binary": "", "sh_test": "", "service_test": "test", "service_test_binary": "test", "timed_service_test": "service"}
+
+// launch is how a public test runs its Go test binary: the binary's rule, the rules from the public test
+// down to the one that runs the binary, and how many public tests share the binary's tests out.
 type launch struct {
-	test   *configuredRule
-	args   []string
-	runner []string
-	envs   []*queryRule
-	public []*queryRule
-	shards int
+	test    *configuredRule
+	runners []*configuredRule
+	shards  int
 }
 
-var namedInArgs = regexp.MustCompile(`^\$\((?:rootpath|rlocationpath|location|execpath) ([^@ )][^ )]*)\)$`)
+var expansion = regexp.MustCompile(`\$\((?:rootpath|rlocationpath|location|execpath)s? ([^@ )][^ )]*)\)`)
 
 func absolute(pkg, label string) string {
 	switch {
@@ -175,15 +175,30 @@ func absolute(pkg, label string) string {
 
 // launched reads how the target root runs its binary. The macros of this repository wrap a Go test
 // rule in a public test that names it in its arguments, and what follows the name is the binary's
-// (bazel/go/wrapper.sh). A part of another test shares that test's rule, so only the public test
-// says what the part passes.
+// (bazel/go/wrapper.sh). A test with services runs a chain of rules, each with attributes of its own: a
+// timed_service_test names the service rule, which starts the servers and names the rule that sets up
+// the tools (bazel/go/test_pipeline.bzl). A part of another test shares that test's binary, so only
+// these rules say what the part passes. A shell rule that the arguments name can run the binary too.
 func (g *graph) launched(root *configuredRule) (*launch, error) {
-	args := root.attr("args").StringListValue
-	if root.isTest() {
-		return &launch{test: root, args: args, envs: []*queryRule{&root.queryRule}, shards: 1}, nil
+	out := &launch{shards: 1}
+	for r := root; ; {
+		next, known := runners[r.RuleClass]
+		if !known {
+			return nil, fmt.Errorf("%s is a %s, and testkeys does not know how that runs a Go test binary", r.label(), r.RuleClass)
+		}
+		out.runners = append(out.runners, r)
+		if next == "" {
+			break
+		}
+		label := r.attr(next).StringValue
+		rule, why := g.follow(r, label)
+		if rule == nil {
+			return nil, fmt.Errorf("the attribute %s = %q of %s leads to no rule that runs the test: %s", next, label, r.label(), cmp.Or(why, "it is a file"))
+		}
+		r = rule
 	}
+	args := root.attr("args").StringListValue
 	pkg, _, _ := strings.Cut(root.Name, ":")
-	out := &launch{envs: []*queryRule{&root.queryRule}, public: []*queryRule{&root.queryRule}, shards: 1}
 	for i, arg := range args {
 		if arg == "--shard" && out.test == nil && i+2 < len(args) {
 			n, err := strconv.Atoi(args[i+2])
@@ -192,8 +207,8 @@ func (g *graph) launched(root *configuredRule) (*launch, error) {
 			}
 			out.shards = n
 		}
-		m := namedInArgs.FindStringSubmatch(arg)
-		if m == nil {
+		m := expansion.FindStringSubmatch(arg)
+		if m == nil || m[0] != arg {
 			continue
 		}
 		rule, why := g.follow(root, absolute(pkg, m[1]))
@@ -201,20 +216,45 @@ func (g *graph) launched(root *configuredRule) (*launch, error) {
 		case why != "":
 			return nil, errors.New(why)
 		case rule == nil:
-			continue
 		case rule.isTest() && out.test != nil:
 			return nil, fmt.Errorf("the arguments of %s name more than one Go test binary, %s and %s", root.label(), out.test.label(), rule.label())
 		case rule.isTest():
-			out.test, out.args, out.runner = rule, args[i+1:], args[:i]
-		case strings.HasPrefix(rule.Name, pkg+":"):
-			out.public = append(out.public, &rule.queryRule)
+			out.test = rule
+		case rule.RuleClass == "sh_binary":
+			out.runners = append(out.runners, rule)
 		}
-		out.envs = append(out.envs, &rule.queryRule)
 	}
 	if out.test == nil {
 		return nil, fmt.Errorf("the arguments of %s name no Go test binary", root.label())
 	}
 	return out, nil
+}
+
+// named are the files of the checkout that a runner runs, or that its arguments and environment name. A
+// rule that these name, such as a tool or a Go program that checks the output, stays a name in the key.
+func (g *graph) named(r *configuredRule) (files []string, why string) {
+	labels, why := g.files(r, "srcs")
+	texts := slices.Clone(r.attr("args").StringListValue)
+	for _, d := range r.attr("env").StringDictValue {
+		texts = append(texts, d.Value)
+	}
+	pkg, _, _ := strings.Cut(r.Name, ":")
+	for _, m := range expansion.FindAllStringSubmatch(strings.Join(texts, "\n"), -1) {
+		label := absolute(pkg, m[1])
+		switch at := slices.IndexFunc(r.Inputs, func(in configured) bool { return in.Label == label }); {
+		case at < 0:
+			why = cmp.Or(why, fmt.Sprintf("%s names %s, which cquery does not show it take", r.label(), label))
+		case r.Inputs[at].Config == 0:
+			labels = append(labels, label)
+		}
+	}
+	for _, label := range labels {
+		if name, ours := strings.CutPrefix(strings.TrimPrefix(label, "@@"), "//"); ours {
+			dir, base, _ := strings.Cut(name, ":")
+			files = append(files, path.Join(dir, base))
+		}
+	}
+	return files, why
 }
 
 // readBazelCquery reads the output of
@@ -330,12 +370,21 @@ func (g *graph) view(root *configuredRule, run *launch) *bazelView {
 		}
 		return &out
 	}
-	var embedded, libraries []*queryRule
+	var embedded, libraries, ran []*queryRule
 	for _, r := range g.closure(run.test, "embed") {
 		embedded = append(embedded, read(r))
 	}
 	for _, r := range g.closure(run.test, "embed", "deps") {
 		libraries = append(libraries, read(r))
 	}
-	return viewOf(read(run.test), embedded, libraries, run)
+	var named []string
+	for _, r := range run.runners {
+		files, why := g.named(r)
+		out := r.queryRule
+		out.unread = why
+		ran, named = append(ran, &out), append(named, files...)
+	}
+	v := viewOf(read(run.test), embedded, libraries, ran)
+	v.named, v.shards = named, run.shards
+	return v
 }
