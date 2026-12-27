@@ -406,11 +406,13 @@ test("a reply that is only a #id of a document reserved for its author links tha
   );
   const reply = await createComment(issue.key, { body: "#q2", reply_to: root.id }, author);
   const reserved = await sql(`
-    insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-    select 'artifact', ref_key, 'artifact', 'author', 'live', now(), '{"kind":"user","id":"alice"}', 0
-    from artifacts where id = ${sqlLiteral(artifact.id)}::uuid
-    on conflict (kind, id) do update set visibility = excluded.visibility, made_by = excluded.made_by
-    returning visibility`);
+    with reserved as (
+      insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+      select 'artifact', ref_key, 'artifact', 'author', 'live', now(), '{"kind":"user","id":"alice"}', 0
+      from artifacts where id = ${sqlLiteral(artifact.id)}::uuid
+      on conflict (kind, id) do update set visibility = excluded.visibility, made_by = excluded.made_by
+      returning visibility
+    ) select visibility from reserved`);
   expect(reserved).toBe("author");
 
   for (const { cards, login } of [
