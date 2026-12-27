@@ -19,7 +19,7 @@ import (
 )
 
 func TestForcedOrderAHeldConsumerWaitsForItsExactPullSubscription(t *testing.T) {
-	cluster := testnats.StartClusterConfigOnMemoryFilesystem(t, 3, "trace: true\n")
+	cluster := testnats.StartClusterConfig(t, 3, "trace: true\n")
 	servers := &forcedorder.Servers{
 		Topology: forcedorder.Topologies[1], Servers: cluster.Servers, Cluster: cluster,
 		URL: cluster.URL(), Hooks: testnats.Hook(t),

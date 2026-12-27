@@ -22,7 +22,7 @@ import (
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the pull's connection at that hook's ClientPublish point.
 func TestForcedOrderAPullWaitsForItsConsumersExactPullSubscription(t *testing.T) {
 	skipOnARefusedServer(t)
-	cluster := testnats.StartClusterConfigOnMemoryFilesystem(t, 3, "trace: true\n")
+	cluster := testnats.StartClusterConfig(t, 3, "trace: true\n")
 	r := startForcedRigOn(t, &forcedorder.Servers{
 		Topology: forcedorder.Topologies[1], Servers: cluster.Servers, Cluster: cluster, URL: cluster.URL(), Hooks: testnats.Hook(t),
 	})
