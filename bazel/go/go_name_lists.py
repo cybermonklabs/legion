@@ -44,7 +44,7 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    that build that runs the package with no -test.run and hands tests to its parts by a
    `-test.skip` takes it in that skip, every part's names, not only those it hands over by name.
    A tagged wrapper of that build (--tagged), each of its shards among them, runs its tag's tests
-   (tagged_tests), or those its own -test.run names, which Go reads in place of the tag's filter,
+   (tagged_filter), or those its own -test.run names, which Go reads in place of the tag's filter,
    so its skip takes each of those a part names, and a wrapper with no -test.skip takes none.
    Rule 4 holds the skip to the parts' lists from the other side, so a list dropped from the skip,
    or a name two lists take, runs once, not twice. A part of another build runs a test again on
@@ -122,8 +122,8 @@ GO_TEST_FUNC = re.compile(r"^func ((?:Test|Fuzz|Example)(?:[^\Wa-z]\w*)?)\(", re
 
 GO_BENCHMARK_FUNC = re.compile(r"^func (Benchmark(?:[^\Wa-z]\w*)?)\(", re.M)
 GO_BUILD_LINE = re.compile(r"^//go:build +(.+?) *$", re.M)
-TEST_LINE = re.compile(r"^func[ \t\r\f\v]+((?:Test|Fuzz|Example)(?:[^a-z\n][A-Za-z0-9_]*)?)[ \t\r\f\v]*\(", re.M)
-BUILD_LINE_OR_PACKAGE = re.compile(r"^[ \t]*(?://go:build(.*)|package[ \t])", re.M)
+TAG_OR_PACKAGE_LINE = re.compile(r"[ \t\r\f\v]*(?://go:build(.*)|package[ \t\r\f\v])")
+TAGGED_TEST_LINE = re.compile(r"func[ \t\r\f\v]+(?=(?:Test|Fuzz|Example)(?:[^a-z][A-Za-z0-9_]*)?[ \t\r\f\v]*\()([^(]*)")
 GO_TOP_FUNC = re.compile(r"^func\b", re.M)
 GO_BRACE = re.compile(r"[{}]")
 RACE_ENABLED = re.compile(r"\braceEnabled\b")
@@ -544,18 +544,20 @@ def built_tests(builds: set) -> dict:
 
 
 @cache
-def tagged_tests(package: str, tag: str) -> frozenset:
-    """The tests a tagged wrapper of `package` names, as tools/tagged-tests picks them: those of each
-    _test.go file whose first `//go:build` line above its package clause is `tag` alone. A
-    `// +build` line counts for nothing, and a test's line inside a raw string or a comment counts,
-    since that tool reads lines and no Go."""
+def tagged_filter(package: str, tag: str) -> str:
+    """The `-test.run` that tools/tagged-tests gives a tagged wrapper of `package`: a list of the tests
+    of each _test.go file that is not hidden and whose first `//go:build` line above its package
+    clause is `tag` alone. That tool reads lines and no Go, so a test's line inside a raw string or a
+    comment counts, a `// +build` line does not, and a name it reads can be a pattern."""
     names = set()
     for path in sorted(Path(package).glob("*_test.go")):
-        text = path.read_text(errors="replace")
-        header = BUILD_LINE_OR_PACKAGE.search(text)
+        if path.name.startswith(".") or path.is_dir():
+            continue
+        lines = [line.removesuffix("\r") for line in path.read_bytes().decode(errors="replace").split("\n")]
+        header = next(filter(None, map(TAG_OR_PACKAGE_LINE.match, lines)), None)
         if header and (header.group(1) or "").strip() == tag:
-            names.update(name.strip() for name in TEST_LINE.findall(text))
-    return frozenset(names - {"TestMain"})
+            names.update(found.group(1).rstrip(" \t\r\f\v") for found in map(TAGGED_TEST_LINE.match, lines) if found)
+    return f"^({'|'.join(sorted(names - {'TestMain'}))})$"
 
 
 
@@ -1106,17 +1108,25 @@ def go_tests(saved=None, *, graph=None) -> dict:
 
 
 def alternatives(pattern: str) -> list:
-    """The alternatives of an anchored `^(A|B)$` (bazel/go/defs.bzl's anchored), else the pattern."""
+    """The alternatives of an anchored `^(A|B)$` (bazel/go/defs.bzl's anchored), split as selector
+    splits them, else the pattern."""
     whole = re.fullmatch(r"\^\((.*)\)\$", pattern)
-    return whole.group(1).split("|") if whole and "(" not in whole.group(1) else [pattern]
+    if not whole or "(" in whole.group(1):
+        return [pattern]
+    return [alternative for alternative, _ in selector(whole.group(1))]
+
+
+def wholes(pattern: str) -> list:
+    """The regular expressions of a selector's alternatives that take whole tests: go test compiles
+    each of its own, so a flag such as `(?i)` reaches no other, and one that names a subtest takes no
+    whole test."""
+    return [re.compile(top) for alternative, top in selector(pattern) if top == alternative]
 
 
 def matched(pattern: str, names: set) -> set:
-    """The names a selector takes whole, as go test matches them: each alternative is a regular
-    expression of its own, so a flag such as `(?i)` reaches no other, and one that names a subtest
-    takes no name."""
-    wholes = [re.compile(top) for alternative, top in selector(pattern) if top == alternative]
-    return {name for name in names if any(whole.search(name) for whole in wholes)}
+    """The names a selector takes whole. A pattern is read only where a name is left to take."""
+    each = wholes(pattern) if names else []
+    return {name for name in names if any(whole.search(name) for whole in each)}
 
 
 def select_go_names(names: set, run: str | None, skip: str | None) -> set:
@@ -1161,6 +1171,12 @@ def selector(pattern: str) -> tuple:
     return tuple(tops)
 
 
+def listed_as(alternative: str) -> str:
+    """The pattern of one alternative of an anchored list, which names a test whole."""
+    return f"^(?:{alternative})$"
+
+
+@cache
 def refusal(flag: str, pattern: str) -> str | None:
     """Why no rule can read a selector as the whole tests Go runs or skips by it, or None."""
     tops = [top for _, top in selector(pattern)]
@@ -1168,7 +1184,9 @@ def refusal(flag: str, pattern: str) -> str | None:
         return (f"its {flag} names a subtest, in {pattern}: name the whole test, since Go runs the parent of a "
                 "subtest it runs and skips no parent of one it skips")
     try:
-        matched("|".join(tops), set())
+        for top in tops if flag == "-test.bench" else [pattern]:
+            for reading in {top, *(listed_as(name) for name in alternatives(top) if name != top)}:
+                wholes(reading)
     except re.error as error:
         return f"this check cannot read its {flag}, {pattern}: {error}: write it as Python's re reads it too"
     return None
@@ -1183,7 +1201,7 @@ def named(pattern: str, have: set) -> list:
     if listed == [pattern]:
         return [(pattern, matched(pattern, have))]
     return [(alternative, {alternative} & have if PLAIN_NAME.fullmatch(alternative)
-             else matched(f"^(?:{alternative})$", have)) for alternative in listed]
+             else matched(listed_as(alternative), have)) for alternative in listed]
 
 
 GO_TEST_BOOL_FLAGS = frozenset({"test.artifacts", "test.benchmem", "test.failfast", "test.fullpath", "test.fuzzworker",
@@ -1316,8 +1334,10 @@ def main() -> str | None:
     names_of = {}
 
     for label, test in sorted(rules.items()):
-        refused = [why for flag in ("-test.run", "-test.skip", "-test.bench")
-                   if (why := refusal(flag, flag_value(test.args, flag) or ""))]
+        selectors = {flag: flag_value(test.args, flag) or "" for flag in ("-test.run", "-test.skip", "-test.bench")}
+        if test.tag is not None and flag_value(test.args, "-test.run") is None:
+            selectors["tag's -test.run"] = tagged_filter(test.package, test.tag)
+        refused = [why for flag, pattern in selectors.items() if (why := refusal(flag, pattern))]
         for why in refused:
             report_filter(label, why)
         if refused:
@@ -1449,7 +1469,8 @@ def main() -> str | None:
                     continue
                 both = names_of[part]
                 if test.tag is not None:
-                    both = both & (tagged_tests(package, test.tag) if run is None else names_of.get(label, set()))
+                    both = (both & names_of.get(label, set()) if run is not None else
+                            set().union(*(hit for _, hit in named(tagged_filter(package, test.tag), both))))
                 skipped = set().union(*(hit for _, hit in named(skip, both))) if skip else set()
                 for name in sorted(both - skipped):
                     report_filter(label, f"{fault} {name}, which {part} runs by its -test.run in the same build, so "
