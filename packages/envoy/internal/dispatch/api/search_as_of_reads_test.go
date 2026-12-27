@@ -460,7 +460,7 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 		t.Fatalf("commit the load of the windows: %v", err)
 	}
 	if !compact {
-		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum full public.embeddings`); err != nil {
+		if _, err := database.Pool.Exec(ctx, `vacuum full public.embeddings`); err != nil {
 			t.Fatalf("rewrite embeddings after the load of the windows: %v", err)
 		}
 	}

@@ -1113,10 +1113,8 @@ func (c *asOfSyntheticCorpus) copyWindows(ctx context.Context, database *store.S
 		}
 		return row, nil
 	})
-	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
-		_, err := tx.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows)
-		return err
-	}); err != nil {
+	_, err := database.Pool.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows)
+	if err != nil {
 		return fmt.Errorf("copy windows %d to %d: %w", from, to, err)
 	}
 	return nil

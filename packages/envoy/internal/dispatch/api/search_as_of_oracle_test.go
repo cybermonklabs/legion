@@ -950,11 +950,11 @@ func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, keepMes
 
 func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 	t.Helper()
-	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		if !few {
-			_, err := tx.Exec(t.Context(), `delete from graph_nodes where source_event = -7`)
-			return err
+	if !few {
+		if _, err := database.Pool.Exec(t.Context(), `delete from graph_nodes where source_event = -7`); err != nil {
+			t.Fatal(err)
 		}
+	} else if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		for _, part := range []struct{ kind, from string }{
 			{"issue", "select key as id from public.issues"},
 			{"artifact", "select ref_key as id from public.artifacts"},
