@@ -220,7 +220,7 @@ func unansweredUntil(sends int, last, ended error) error {
 	return fmt.Errorf("%d sends drew no answer when the wait ended: %w: %w", sends, last, ended)
 }
 
-const firstReadLimit = 630 * time.Millisecond
+const firstReadLimit = 630 * time.Nanosecond // kit break drain-2: a unit slip; no local answer comes within it
 
 type firstReadLimitKey struct{}
 
