@@ -65,7 +65,10 @@ filegroup(
     )
     for group in [
         "Evidence",
+        "Attempt",
         "Lifetime",
+        "Settlement",
+        "Ownership",
     ]
 ]
 

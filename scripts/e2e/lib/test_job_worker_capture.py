@@ -89,7 +89,7 @@ def run():
                 fields=Path("/proc",str(row["pid"]),"stat").read_bytes().rsplit(b") ",1)[1].split()
                 if fields[0] not in (b"Z",b"X"):
                     active.append(row["pid"])
-            except FileNotFoundError:
+            except (FileNotFoundError,ProcessLookupError):
                 pass
         (s/"delete-active").write_text(json.dumps(active))
         (s/"deleted").touch()
@@ -198,12 +198,12 @@ def run():
             def ignore_term(_number,_frame):
                 (s/"reader-term").touch()
             signal.signal(signal.SIGTERM,ignore_term)
-        if mode=="escaped-grandchild" and name in ("cache","probe"):
+        if mode in ("escaped-grandchild","group-descendant") and name in ("cache","probe"):
             descendant=subprocess.Popen([sys.executable,"-c",
                 "import sys,time; from pathlib import Path; end=time.monotonic()+8; p=Path(sys.argv[1]); "
                 "exec('while time.monotonic()<end and not p.exists():\\n time.sleep(.01)')",
                 str(s/"dispose")],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,start_new_session=True)
+                stderr=subprocess.DEVNULL,start_new_session=mode=="escaped-grandchild")
             with (s/"calls").open("a") as f:
                 f.write(json.dumps({"pid":descendant.pid,"kind":"descendant","argv":[],"context":context,"namespace":ns,"time":time.monotonic()})+"\n")
         if mode=="acquire-stop":
@@ -278,9 +278,11 @@ run()
 
 
 WRAPPER = r'''#!/usr/bin/env python3
-import ctypes, json, os, runpy, signal, subprocess, sys, time
+import ctypes, errno, json, os, runpy, signal, subprocess, sys, time
 from pathlib import Path
 s=Path(os.environ["CAPTURE_CONTROL_STATE"])
+(s/"collector-pid.tmp").write_text(str(os.getpid()))
+(s/"collector-pid.tmp").replace(s/"collector-pid")
 collector=sys.argv[1]
 sys.argv=sys.argv[1:]
 (s/"collector-argv").write_text(json.dumps(sys.argv))
@@ -336,10 +338,28 @@ if mode=="startup-refusal":
         def prctl(self,*args):
             return -1
     ctypes.CDLL=lambda *a,**k: Refused()
+refused={}
+def audit(event,args):
+    if mode=="owned-tree" and event in ("os.listdir","os.scandir") and isinstance(args[0],(str,bytes,os.PathLike)) and os.fsdecode(args[0])=="/proc":
+        (s/"whole-proc-scan").touch()
+        raise PermissionError(errno.EACCES,"whole-machine process discovery is refused")
+    if event=="open" and isinstance(args[0],(str,bytes,os.PathLike)):
+        path=os.fsdecode(args[0])
+        if path in refused:
+            raise OSError(refused[path],"owned process read refused",path)
+sys.addaudithook(audit)
 real_popen=subprocess.Popen
 class Boundary(real_popen):
     def __init__(self,args,*rest,**kw):
         super().__init__(args,*rest,**kw)
+        with (s/"owned-readers").open("a") as out:
+            out.write(str(self.pid)+"\n")
+        if "logs" in args and mode in ("unreadable-owned-stat","missing-owned-stat",
+                                       "unreadable-owned-children","missing-owned-children"):
+            pid=self.pid if mode.endswith("-stat") else os.getpid()
+            suffix="stat" if mode.endswith("-stat") else "task/"+str(pid)+"/children"
+            refused["/proc/"+str(pid)+"/"+suffix]=errno.ENOENT if mode.startswith("missing-") else errno.EACCES
+            os.kill(os.getpid(),signal.SIGTERM)
         if mode=="acquire-stop" and "logs" in args:
             end=time.monotonic()+4
             while not (s/"acquire-ready").exists() and time.monotonic()<end:
@@ -348,6 +368,20 @@ class Boundary(real_popen):
                 raise RuntimeError("acquisition child handshake failed")
             (s/"signal-during-acquire").touch()
             os.kill(os.getpid(),signal.SIGTERM)
+
+    def wait(self,*args,**kw):
+        if mode=="group-descendant" and "logs" in self.args:
+            for line in (s/"calls").read_text().splitlines():
+                row=json.loads(line)
+                if row["kind"]!="descendant":
+                    continue
+                try:
+                    fields=Path("/proc",str(row["pid"]),"stat").read_bytes().rsplit(b") ",1)[1].split()
+                except (FileNotFoundError,ProcessLookupError):
+                    continue
+                if int(fields[2])==self.pid and fields[0] not in (b"Z",b"X"):
+                    (s/"leader-reaped-active").touch()
+        return super().wait(*args,**kw)
 subprocess.Popen=Boundary
 runpy.run_path(collector,run_name="__main__")
 '''
@@ -413,22 +447,12 @@ def extract(path):
     return "".join(output)
 
 
-def collector_pid(parent, path):
-    expected = str(path).encode()
-    matches = []
-    for entry in os.listdir("/proc"):
-        if not entry.isdecimal():
-            continue
-        try:
-            fields = Path("/proc", entry, "stat").read_bytes().rsplit(b") ", 1)[1].split()
-            argv = Path("/proc", entry, "cmdline").read_bytes().split(b"\0")
-            if int(fields[1]) == parent and expected in argv:
-                matches.append(int(entry))
-        except (OSError, ValueError, IndexError):
-            continue
-    if len(matches) != 1:
-        raise SetupProblem(f"{len(matches)} collectors are children of the script: {matches}")
-    return matches[0]
+def collector_pid(state, parent):
+    pid=int((state/"collector-pid").read_text())
+    fields=Path("/proc",str(pid),"stat").read_bytes().rsplit(b") ",1)[1].split()
+    if int(fields[1])!=parent:
+        raise SetupProblem(f"recorded collector {pid} is not a child of {parent}")
+    return pid
 
 
 class CaptureRig(unittest.TestCase):
@@ -526,17 +550,25 @@ class CaptureRig(unittest.TestCase):
         active = []
         end = time.monotonic()+10
         while time.monotonic()<end:
+            owned={child.pid for child in self.children}
+            for state in self.states:
+                for name in ("collector-pid","owned-readers"):
+                    path=state/name
+                    if path.exists():
+                        owned.update(int(pid) for pid in path.read_text().split())
+                calls=state/"calls"
+                if calls.exists():
+                    owned.update(json.loads(line)["pid"] for line in calls.read_text().splitlines())
             active = []
-            for entry in os.listdir("/proc"):
-                if not entry.isdecimal() or int(entry)==os.getpid():
-                    continue
+            for pid in owned:
                 try:
-                    cmd=Path("/proc",entry,"cmdline").read_bytes()
-                    state=Path("/proc",entry,"stat").read_bytes().rsplit(b") ",1)[1].split()[0]
-                    if str(self.root).encode() in cmd and state not in (b"Z",b"X"):
-                        active.append(entry)
-                except (OSError, IndexError):
+                    fields=Path("/proc",str(pid),"stat").read_bytes().rsplit(b") ",1)[1].split()
+                    if fields[0] not in (b"Z",b"X"):
+                        active.append(pid)
+                except (FileNotFoundError,ProcessLookupError):
                     pass
+                except (OSError,IndexError) as err:
+                    failures.append(f"owned process {pid}: {err}")
             if not active:
                 break
             time.sleep(.01)
@@ -682,6 +714,8 @@ class EvidenceTests(CaptureRig):
                 self.assertIn("missing container imageID",err)
             self.assert_deleted_settled(state,work)
 
+
+class AttemptTests(CaptureRig):
     def test_missing_retry_accounting_waits_for_delayed_watch(self):
         code,out,err,state,work=self.consumer("delayed-retry")
         self.assertEqual(code,0,(out,err))
@@ -757,10 +791,10 @@ class LifetimeTests(CaptureRig):
         child,state,work=self.start_consumer("collector-killed")
         self.reached(state,"active")
         self.reached(state,"liveness-gate")
-        pid=collector_pid(child.pid,ROOT/"scripts/e2e/lib/job-worker-capture.py")
+        pid=collector_pid(state,child.pid)
         handle=os.pidfd_open(pid)
         try:
-            if collector_pid(child.pid,ROOT/"scripts/e2e/lib/job-worker-capture.py")!=pid:
+            if collector_pid(state,child.pid)!=pid:
                 raise SetupProblem("the collector changed between its selection and the kill")
             signal.pidfd_send_signal(handle,signal.SIGKILL)
             if not select.select([handle],[],[],5)[0]:
@@ -825,6 +859,8 @@ class LifetimeTests(CaptureRig):
         self.assertGreaterEqual(int((state/"watch-count").read_text()),2)
         self.assert_deleted_settled(state,work)
 
+
+class SettlementTests(CaptureRig):
     def test_stop_settles_normal_and_escaped_readers(self):
         for mode in ("stop","escaped-grandchild"):
             child,state,work=self.start_consumer(mode,"pack")
@@ -906,6 +942,36 @@ class LifetimeTests(CaptureRig):
         self.wait_marker(state,"active")
         self.dispose()
         self.assertIsNotNone(child.returncode)
+
+
+class OwnershipTests(CaptureRig):
+    def test_owned_tree_discovery_requires_no_machine_scan(self):
+        code,out,err,state,work=self.consumer("owned-tree","pack")
+        self.assertEqual(code,0,(out,err))
+        self.assertFalse((state/"whole-proc-scan").exists())
+        self.assert_deleted_settled(state,work)
+
+    def test_exited_leader_retains_its_group_until_descendant_settles(self):
+        code,out,err,state,work=self.consumer("group-descendant","pack")
+        self.assertEqual(code,0,(out,err))
+        rows=[json.loads(line) for line in (state/"calls").read_text().splitlines()]
+        self.assertTrue(any(row["kind"]=="descendant" for row in rows),rows)
+        self.assertFalse((state/"leader-reaped-active").exists())
+        self.assert_deleted_settled(state,work)
+
+    def test_unreadable_owned_process_retains_job_and_work(self):
+        runs=[(mode,*self.start_consumer(mode,"pack"))
+              for mode in ("unreadable-owned-stat","missing-owned-stat",
+                           "unreadable-owned-children","missing-owned-children")]
+        for mode,child,state,work in runs:
+            with self.subTest(mode=mode):
+                code,out,err=self.finish_consumer(child,state)
+                self.assertEqual(code,2,(out,err))
+                self.assertIn("reader settlement unproved",err)
+                self.assertFalse((state/"deleted").exists())
+                self.assertTrue((work/"capture/unsettled").exists())
+                self.assertFalse((work/"capture/settled").exists())
+                self.assertFalse((work/"capture/probe.log").exists())
 
 
 if __name__ == "__main__":

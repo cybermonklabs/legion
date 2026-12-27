@@ -33,6 +33,9 @@ Settled log files are renamed into place, without allocating a whole-log copy.
 
 The helper requires Linux Python 3, `waitid(WNOWAIT)`, readable `/proc` and child-subreaper support.
 The collector resets `SIGCHLD` to `SIG_DFL` and enables `prctl(PR_SET_CHILD_SUBREAPER, 1)` before acquiring readers.
+Process discovery starts from the acquired reader PIDs and the collector's direct and adopted children.
+It follows `/proc/<pid>/task/<tid>/children` across each owned process's threads, never the machine's process list.
+An unreadable owned process or child list leaves settlement unproved; it does not count as absence.
 It writes `unsettled` before its first acquisition.
 Each reader starts a new session, while stop handlers only set a flag so acquisition is published before unwind.
 An unreaped leader pins `PGID == PID` until the collector seals signaling before `wait` releases the identity.
@@ -59,10 +62,15 @@ Missing settlement proof, including collector startup refusal or `SIGKILL`, reta
 `//scripts/e2e/lib:job_worker_context_test` checks context selection and the split of requests between the manager and the worker.
 It starts no process that outlives a call, so it runs on the build service, in CI or in an issue pod.
 
-`//scripts/e2e/lib:job_worker_capture_evidence_test` checks which worker evidence each script accepts.
-`//scripts/e2e/lib:job_worker_capture_lifetime_test` checks that the collector and its readers end before the Job is deleted.
+`//scripts/e2e/lib:job_worker_capture_evidence_test` checks invocation, image and route evidence.
+`//scripts/e2e/lib:job_worker_capture_attempt_test` checks attempt accounting and authoritative log selection.
+`//scripts/e2e/lib:job_worker_capture_lifetime_test` checks collector startup, death and watch lifetime.
+`//scripts/e2e/lib:job_worker_capture_settlement_test` checks stop, finish and reader settlement before Job deletion.
+`//scripts/e2e/lib:job_worker_capture_ownership_test` checks owned-tree discovery, group identity and refusal when process reads fail.
 `//scripts/e2e/lib:job_worker_scripts_test` runs both scripts from start to end, with dry runs and refused inputs.
-These three signal and reap processes, so they run on the Linux host that starts Bazel, and never in an issue pod.
+Its dry-run controls insert a real create into private script copies and require the dry-run assertion to reject it.
+The routed cases require both create and delete on the manager.
+These native tests signal and reap processes, so they run on the Linux host that starts Bazel, and never in an issue pod.
 That host needs a readable `/proc`, pidfd support, child subreapers and `waitid(WNOWAIT)`.
 CI has one.
 

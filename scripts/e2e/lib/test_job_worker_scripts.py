@@ -41,6 +41,11 @@ if any(arg.startswith("--dry-run=") for arg in a):
 if "create" in a:
     shutil.copyfile(a[a.index("-f")+1],s/"manifest.yaml")
     if os.environ["CAPTURE_TEST_FAMILY"]=="cache":
+        with (s/"calls").open("a") as out:
+            out.write(json.dumps({"pid":os.getpid(),"kind":"manager","argv":a,
+                "context":a[a.index("--context")+1] if "--context" in a else "manager",
+                "namespace":a[a.index("-n")+1] if "-n" in a else "",
+                "time":time.monotonic()})+"\n")
         print(json.dumps(admitted()))
         raise SystemExit(0)
 if "get" in a and "job" in a and any(".status.conditions" in arg for arg in a):
@@ -143,6 +148,12 @@ exec {python} "$@"
         self.assertEqual(code, 0, (out, err))
         self.assertIn("pass:", out)
         self.assert_manifest(state, family)
+        calls = [json.loads(line) for line in (state / "calls").read_text().splitlines()]
+        for verb in ("create", "delete"):
+            requests = [row for row in calls if verb in row["argv"]]
+            self.assertEqual(len(requests), 1, (verb, calls))
+            self.assertEqual((requests[0]["context"], requests[0]["namespace"]),
+                             ("manager", "fixture-builds"), requests)
         argv = json.loads((state / "collector-argv").read_text())
         self.assertEqual(argv[argv.index("--worker-context") + 1], "worker")
         self.assertEqual(argv[argv.index("--manager-workload") + 1], "job-fixture-job-manager-uid")
@@ -155,7 +166,11 @@ exec {python} "$@"
         self.assertEqual(code, 0, (out, err))
         self.assert_manifest(state, family)
         self.assertFalse((state / "collector-argv").exists())
-        self.assertFalse((state / "calls").exists())
+        requests = state / "calls"
+        real_calls = [json.loads(line) for line in requests.read_text().splitlines()] if requests.exists() else []
+        creates = [row for row in real_calls if "create" in row["argv"]]
+        self.assertEqual(creates, [], "dry run created a Job: " + json.dumps(creates))
+        self.assertEqual(real_calls, [])
         calls = [json.loads(line) for line in (state / "setup-calls").read_text().splitlines()]
         self.assertEqual(sum("--dry-run=" + side in call for call in calls), 1)
 
@@ -202,6 +217,28 @@ exec {python} "$@"
 
     def test_cache_bad_image(self):
         self.bad_image("cache")
+
+
+class DryRunControls(unittest.TestCase):
+    def test_extra_create_is_observed(self):
+        for family in ("pack", "cache"):
+            for side in ("client", "server"):
+                with self.subTest(family=family, side=side):
+                    class ExtraCreate(FullScriptTests):
+                        def runTest(inner):
+                            name = "pack-memory-job.sh" if family == "pack" else "repository-cache-burst-job.sh"
+                            script = inner.tree / "scripts/e2e" / name
+                            script.write_text(script.read_text().replace(
+                                "  exit 0\nfi\n",
+                                '  kubectl -n "$namespace" create -o json -f "$manifest"\n  exit 0\nfi\n',
+                                1))
+                            inner.dry_run(family, side)
+
+                    result = unittest.TestResult()
+                    ExtraCreate().run(result)
+                    self.assertFalse(result.errors, result.errors)
+                    self.assertEqual(len(result.failures), 1, result.failures)
+                    self.assertIn("dry run created a Job:", result.failures[0][1])
 
 
 if __name__ == "__main__":

@@ -84,32 +84,61 @@ class WorkerReaders:
         reader["output"].unlink(missing_ok=True)
         reader["error"].unlink(missing_ok=True)
 
-    def proc_table(self):
-        rows = []
-        for entry in os.listdir("/proc"):
-            if not entry.isdecimal():
-                continue
-            try:
-                fields = Path("/proc", entry, "stat").read_bytes().rsplit(b") ", 1)[1].split()
-                rows.append((int(entry), fields[0].decode("ascii", "replace"), int(fields[1]), int(fields[2])))
-            except (FileNotFoundError, ProcessLookupError, PermissionError, IndexError, ValueError):
-                continue
-        return rows
+    def children(self, pid):
+        task = Path("/proc", str(pid), "task")
+        children = set()
+        threads = list(task.iterdir())
+        if not threads:
+            raise OSError(errno.ESRCH, "owned process has no readable threads", str(pid))
+        for thread in threads:
+            children.update(int(value) for value in (thread / "children").read_bytes().split())
+        leaders = []
+        for child in children:
+            status = Path("/proc", str(child), "status").read_bytes().splitlines()
+            tgid = next(int(line.split()[1]) for line in status if line.startswith(b"Tgid:"))
+            if tgid == child:
+                leaders.append(child)
+        return leaders
 
-    def members(self, group):
-        return [(pid, state, parent) for pid, state, parent, pgrp in self.proc_table() if pgrp == group]
+    def members(self, group, limit):
+        other_leaders = {reader["process"].pid for reader in self.readers
+                         if not reader["sealed"] and reader["process"].pid != group}
+        pending = [(group, self.pid)]
+        pending.extend((pid, self.pid) for pid in self.children(self.pid) if pid not in other_leaders)
+        rows = {}
+        while pending:
+            if time.monotonic() >= limit:
+                raise OSError(errno.ETIMEDOUT, "owned process discovery did not finish", str(group))
+            pid, parent = pending.pop()
+            if pid in rows:
+                continue
+            fields = Path("/proc", str(pid), "stat").read_bytes().rsplit(b") ", 1)[1].split()
+            if int(fields[1]) != parent:
+                raise OSError(errno.EAGAIN, "owned process changed parent during discovery", str(pid))
+            rows[pid] = (fields[0], parent, int(fields[2]))
+            if parent == self.pid and os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+                continue
+            pending.extend((child, pid) for child in self.children(pid))
+        if any(pid not in other_leaders and pid not in rows for pid in self.children(self.pid)):
+            raise OSError(errno.EAGAIN, "owned process was adopted during discovery", str(group))
+        return [(pid, state, parent) for pid, (state, parent, pgrp) in rows.items() if pgrp == group]
 
-    def direct_children(self):
-        return [pid for pid, _, parent, _ in self.proc_table() if parent == self.pid]
+    def group_members(self, group, limit):
+        try:
+            return self.members(group, limit)
+        except (OSError, ValueError, IndexError, StopIteration):
+            return None
 
     def settle(self, reader):
         if reader["sealed"]:
             return reader["status"] is not None
         group = reader["group"]
         process = reader["process"]
+        limit = time.monotonic() + 4.0
         if self.exited(reader):
-            remaining = self.members(group)
-            if all(pid == process.pid and state in ("Z", "X") for pid, state, _ in remaining):
+            remaining = self.group_members(group, limit)
+            if remaining is not None and all(pid == process.pid and state in (b"Z", b"X")
+                                             for pid, state, _ in remaining):
                 reader["sealed"] = True
                 reader["group"] = None
                 reader["status"] = process.wait(timeout=0.1)
@@ -127,14 +156,15 @@ class WorkerReaders:
             pass
         limit = time.monotonic() + 4.0
         while time.monotonic() < limit:
-            for pid, state, parent in self.members(group):
-                if pid != process.pid and state in ("Z", "X") and parent == self.pid:
+            for pid, state, parent in self.group_members(group, limit) or ():
+                if pid != process.pid and state in (b"Z", b"X") and parent == self.pid:
                     try:
                         os.waitpid(pid, os.WNOHANG)
                     except ChildProcessError:
                         pass
-            remaining = self.members(group)
-            if all(pid == process.pid and state in ("Z", "X") for pid, state, _ in remaining) and self.exited(reader):
+            remaining = self.group_members(group, limit) if self.exited(reader) else None
+            if (remaining is not None
+                    and all(pid == process.pid and state in (b"Z", b"X") for pid, state, _ in remaining)):
                 reader["sealed"] = True
                 reader["group"] = None
                 reader["status"] = process.wait(timeout=0.1)
@@ -152,14 +182,11 @@ class WorkerReaders:
                 if err.errno == errno.ECHILD:
                     return True
                 raise
-            adopted = [pid for pid in self.direct_children() if pid not in owned]
-            if not adopted and not owned:
-                try:
-                    os.waitpid(-1, os.WNOHANG)
-                except ChildProcessError as err:
-                    if err.errno == errno.ECHILD:
-                        return True
-                    raise
+            try:
+                adopted = [pid for pid in self.children(self.pid) if pid not in owned]
+            except (OSError, ValueError, IndexError, StopIteration):
+                time.sleep(0.01)
+                continue
             for pid in adopted:
                 try:
                     os.kill(pid, signal.SIGKILL)
