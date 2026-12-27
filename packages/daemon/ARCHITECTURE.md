@@ -297,6 +297,10 @@ A fact passes through one pipeline:
   The worker lane's tick deletes ids a week old, longer than a machine keeps any owed result, so no id is forgotten while its result can still be written.
   Like an owed claim write, an owed result lives in the daemon's process, so a daemon that restarts before the store takes it loses it.
 
+- An update round opens over an issue pod only while a role waits for a new pod, when the issue's repository was corrected, or when the controller asks with `replace_pod`.
+  Any other difference between a pod and what the daemon would make now opens none: a round interrupts running work and can take commits that no role had pushed, and a pod keeps working with what it was made with.
+  A role that its pod cannot run has no other way to a new pod, and a pod of the repository that the issue left can never run its next step.
+
 - Before an update round suspends a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID, because shutdown can report a turn's end before the runtime sees the pod displaced, and that end must not retire the task the resumed session still needs.
   The claim's state machine restores the record when it is built, before a timer or event can settle the task, even after a refused write; claim writes within the daemon's process keep it, and letting the held process go clears it.
   The sweep reconciles it apart from the replacement notices, which a success may already have deleted.
@@ -372,6 +376,10 @@ A fact passes through one pipeline:
   A 404 saying GitHub knows no such commit is not evidence that the role file is absent (`commitUnknown` and `roleFileMissing` in `internal/daemon/repository_role.go`).
   The daemon trusts a held commit for at most an hour from when it learned it (`knownHead`), so a push it never hears steers role-file reads to an older commit at most until an hour after the daemon learned the commit it holds; other events, such as a heard push, can end that trust sooner.
   The boot gate checks that Oh My Pi resolves every task agent and skill that Legion's role prompts and pi-legion's shipped skills and agents name (root `ARCHITECTURE.md`, "Skills, in `skills/`").
+
+- Where a Claude Code role's environment holds `ANTHROPIC_API_KEY`, that environment alone decides where its model calls go, and no settings file does, the repository's included (`HoldModelRoute` in `internal/claudelaunch`).
+  This is no guard of the key: the repository's code runs as the role and can read what the role can.
+  A role that has only an `apiKeyHelper` or only `ANTHROPIC_AUTH_TOKEN` is outside it: `HoldModelRoute` acts only on `ANTHROPIC_API_KEY`, and with only a helper Claude Code would ignore that command and have no key.
 
 ## Build and deploy
 

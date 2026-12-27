@@ -144,7 +144,8 @@ jobs:
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REF" = refs/heads/main
           notes="$RUNNER_TEMP/release-notes"
-          plans='{}'
+          targets=$(.github/scripts/release-push.sh legion-targets)
+          plans=$(jq -cn --arg targets "$targets" '{legion_targets: ($targets | split("\n"))}')
           record_plan() {
             local family=$1 result entry
             shift

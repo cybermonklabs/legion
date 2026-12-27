@@ -566,26 +566,31 @@ func TestASearchWorkerBatchErrorRollsBackWithoutClosingItsSession(t *testing.T) 
 	}
 }
 
-// The fill holds the search items lock and not the worker's lease. A worker waiting behind it holds
-// the lease, so another worker is refused instead of joining the lock queue. The fill reads before
-// the person's last edit and the worker after it; the table must finish with the newer text.
+// The BM25 counts fill (store.FillBM25CountsWhen) holds the search items lock and not the worker's
+// lease. A worker waiting behind it holds the lease, so another worker is refused instead of joining
+// the lock queue. The fill's batch stands inside its wait for the comment's row, which the test's
+// transaction holds, when a person edits the comment. The fill then counts the words of the text it
+// finds in the row, and the worker writes the edited text after it: the row and its word counts must
+// finish with that newer text.
 //
 // Negative control: a worker batch that takes the lease and not the search items lock waits on the row
-// the fill writes rather than on the lock, and fails the check that its wait is on an advisory lock.
-func TestASearchWorkerWaitsForTheFillAndWritesTheNewerRead(t *testing.T) {
+// the test holds rather than on the lock, and fails the check that its wait is on an advisory lock.
+func TestASearchWorkerWaitsForTheCountsFillAndWritesTheNewerRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
 	key := searchItemKey{"comment", uuid.NewString()}
-	searchItemsCommit(t, database, "store the comment the fill will read",
-		[]searchItemsStatement{insertSearchComment(key.id, "The original comment.")})
+	padding := strings.Repeat(" padding", 520)
+	newer := "The harbor is the newer text." + padding
+	searchItemsCommit(t, database, "store a comment long enough for the fill to count its words",
+		[]searchItemsStatement{insertSearchComment(key.id, "The orchard is the older text."+padding)})
 	drainSearchItems(t, ctx, database)
-	searchItemsCommit(t, database, "leave a changed comment for the fill", []searchItemsStatement{
-		searchItemsSQL(`update comments set body = 'The fill reads this text.' where id = $1`, key.id),
-		searchItemsSQL(`update search_items_fill set kind = 'comment', id = '', done = false, completed_at = null`),
+	searchItemsCommit(t, database, "leave the comment's counts for the fill", []searchItemsStatement{
+		searchItemsSQL(`delete from search_items_bm25_terms where kind = $1 and id = $2`, key.kind, key.id),
+		searchItemsSQL(`update search_items_bm25_terms_fill set kind = '', id = '', done = false, completed_at = null`),
 	})
-	fill := newSearchWorkerProcess(t, database, "search-items-fill")
+	fill := newSearchWorkerProcess(t, database, "bm25-counts-fill")
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -595,22 +600,22 @@ func TestASearchWorkerWaitsForTheFillAndWritesTheNewerRead(t *testing.T) {
 	if err := holder.QueryRow(ctx, `
 		select pg_backend_pid() from search_items where kind = $1 and id = $2 for update`,
 		key.kind, key.id).Scan(&holderPID); err != nil {
-		t.Fatalf("hold the row the fill will write: %v", err)
+		t.Fatalf("hold the row whose words the fill will count: %v", err)
 	}
 	filled := make(chan error, 1)
 	fill.start(t, func(ctx context.Context, database *store.Store) {
-		_, err := database.FillSearchItems(ctx)
+		_, err := database.FillBM25CountsWhen(ctx, nil)
 		filled <- err
 	})
-	fillPID := testwait.Until(t, "the fill to wait inside its write of the comment", func() (int32, bool) {
+	fillPID := testwait.Until(t, "the fill to wait for the comment's row inside its batch", func() (int32, bool) {
 		pid := blockedSearchWorkerBackend(t, database, fill.application, holderPID)
 		return pid, pid != 0
 	})
 	if held, err := duty.LeaseHeld(ctx, database.Pool, "search-items-worker"); err != nil || held {
 		t.Fatalf("the fill left the worker lease held=%v, %v; want false", held, err)
 	}
-	searchItemsCommit(t, database, "change the comment after the fill read it", []searchItemsStatement{
-		searchItemsSQL(`update comments set body = 'The worker reads the newer text.' where id = $1`, key.id),
+	searchItemsCommit(t, database, "change the comment while the fill's batch waits", []searchItemsStatement{
+		searchItemsSQL(`update comments set body = $2 where id = $1`, key.id, newer),
 	})
 	worker := newSearchWorkerProcess(t, database, "search-worker-after-fill")
 	worker.start(t, runOneSearchItemsDrain)
@@ -647,13 +652,21 @@ func TestASearchWorkerWaitsForTheFillAndWritesTheNewerRead(t *testing.T) {
 		t.Errorf("the standby worker took the shared lock %d times; want none", takes)
 	}
 	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("release the fill's write: %v", err)
+		t.Fatalf("let the comment's row go: %v", err)
 	}
-	if err := testwait.Receive(t, "the fill to finish after its write is released", filled); err != nil {
-		t.Fatalf("fill search items: %v", err)
+	if err := testwait.Receive(t, "the fill to finish after the comment's row is free", filled); err != nil {
+		t.Fatalf("fill the BM25 counts: %v", err)
 	}
-	if state, held := awaitSearchItem(t, database, key); !held || state.text != "The worker reads the newer text." {
+	if state, held := awaitSearchItem(t, database, key); !held || state.text != newer {
 		t.Errorf("the row after the fill and worker reads %+v, held=%v; want the worker's newer text", state, held)
+	}
+	var lexemes []string
+	if err := database.Pool.QueryRow(ctx, `select lexemes from search_items_bm25_terms where kind = $1 and id = $2`,
+		key.kind, key.id).Scan(&lexemes); err != nil {
+		t.Fatalf("read the comment's word counts: %v", err)
+	}
+	if !slices.Contains(lexemes, "harbor") || slices.Contains(lexemes, "orchard") {
+		t.Errorf("the comment's word counts hold %v; want the newer text's: harbor and no orchard", lexemes)
 	}
 }
 

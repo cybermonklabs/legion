@@ -19,11 +19,11 @@ import (
 )
 
 // A worker batch that holds the worker's lease still waits for the search items lock before it reads,
-// so a fill batch's write and the worker's are still one after the other, and the newer read is
-// the one written. The test's transaction takes the search items lock as a fill batch takes it
-// (store's fillSearchItemsBatch) and a comment changes. One process's worker, started then, tries
-// for the lease and queues behind the test's transaction, and the comment's row stays as it was
-// while the test holds the lock. Once the test commits, the batch writes the changed row.
+// so it writes nothing beside a batch of the BM25 counts fill. The test's transaction takes the
+// search items lock as such a batch takes it (store's fillBM25CountsBatch) and a comment changes.
+// One process's worker, started then, tries for the lease and queues behind the test's transaction,
+// and the comment's row stays as it was while the test holds the lock. Once the test commits, the
+// batch writes the changed row.
 //
 // Negative control: a worker batch that takes the lease and not the search items lock writes the row
 // while the test holds the lock.

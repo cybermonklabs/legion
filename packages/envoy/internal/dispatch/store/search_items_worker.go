@@ -68,7 +68,7 @@ const searchItemsWorkerLease = "search-items-worker"
 // socket closing) would otherwise keep the worker's lease and the search items lock, and every
 // process's worker would be refused or wait until it came back. It covers only those idle gaps: a
 // backend that sends a read to a frozen client, or waits on a lock, is not idle, so a batch behind a
-// fill batch is not ended. It is far above the longest gap a batch leaves, the time the client takes
+// batch of the BM25 counts fill is not ended. It is far above the longest gap a batch leaves, the time the client takes
 // to name the items a batch read and to build its write, which
 // api's TestTwoSearchWorkersLockWaitsUnderLoad logs.
 const SearchItemsWorkerIdleTimeout = 30 * time.Second
@@ -156,7 +156,7 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form)
 		if len(ids) == 0 {
 			continue
 		}
-		read, err := readSearchItems(ctx, tx, source, source.byIDsQuery, ids)
+		read, err := readSearchItems(ctx, tx, source, ids)
 		if err != nil {
 			return 0, err
 		}
