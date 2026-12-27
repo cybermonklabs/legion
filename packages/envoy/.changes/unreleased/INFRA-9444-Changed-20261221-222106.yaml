@@ -16,6 +16,10 @@ body: |-
   permissions callbacks before the command decides whether to retry a refused grant.
   A recognized permissions refusal remains in a timed-out read's error, so `--admit-wait=0`
   stops at that refusal instead of treating the read as a reason to retry.
+  The topology grant (`natsgrant.Topology()`) gains the info, create and update of
+  `KV_envoy_merge_state`, `KV_envoy_webhook_redelivery` and `KV_envoy_presence`: a topology
+  `permissions` user that holds a copy of the earlier grant is refused them until its copy is
+  taken again.
   With `ENVOY_STREAMS_OPERATOR_MADE=1`, both lookups of a bucket open name its maker when the bucket
   disappears between them, and so does a later read of the stream of a bucket that is lost after
   its open, unless it is a copied bucket.
