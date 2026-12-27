@@ -50,10 +50,8 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 					case "keyed_handler_refusal":
 						run.refuseNotice(true)
 						t.Cleanup(func() { run.refuseNotice(false) })
-					case "router_no_route", "decoder_metadata":
+					case "router_no_route", "render_failure", "decoder_metadata":
 						run.transport.setFault(fault)
-					case "render_failure":
-						run.client.setRenderFailure(true)
 					}
 					run.start()
 					run.retained(1)
@@ -69,16 +67,10 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 					case "decoder_metadata":
 						wantStatus, wantCode = http.StatusBadRequest, "NOTICE_ARTIFACT_REFUSAL_INVALID"
 					}
-					if fault == "render_failure" {
-						if calls := run.transport.forKey(run.row.key()); len(calls) != 0 {
-							t.Fatalf("the coded render-failure client sent %d HTTP notices, want none", len(calls))
-						}
-					} else {
-						calls := run.transport.forKey(run.row.key())
-						run.answer(calls, 0, wantStatus, wantCode, "")
-						if fault == "router_no_route" && !dispatch.NoRoute(&dispatch.Error{Status: calls[0].status, Code: calls[0].code, Message: calls[0].message}) {
-							t.Fatalf("the real router answered %d %s %q, want genuine no-route", calls[0].status, calls[0].code, calls[0].message)
-						}
+					calls := run.transport.forMarker(run.row.marker())
+					run.answer(calls, 0, wantStatus, wantCode, "")
+					if fault == "router_no_route" && !dispatch.NoRoute(&dispatch.Error{Status: calls[0].status, Code: calls[0].code, Message: calls[0].message}) {
+						t.Fatalf("the real router answered %d %s %q, want genuine no-route", calls[0].status, calls[0].code, calls[0].message)
 					}
 					var saved retentionRequestKey
 					if fault == "keyed_handler_refusal" {
@@ -99,7 +91,7 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 						}
 						run.status(wantStatus)
 						run.laterPending()
-						calls := run.transport.forKey(run.row.key())
+						calls = run.transport.forMarker(run.row.marker())
 						run.answer(calls, 1, http.StatusForbidden, "PROJECT_SCOPE", "?1")
 						if got := run.content(); got != afterIndependent {
 							t.Fatalf("replayed refusal wrote content/events/recipients: before=%+v after=%+v", afterIndependent, got)
@@ -116,20 +108,15 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 						if old := run.requestKey(http.StatusForbidden); !old.created.Before(time.Now().Add(-24*time.Hour)) || old.digest != saved.digest {
 							t.Fatalf("aged key = %+v, want the original digest older than 24 hours", old)
 						}
-					case "render_failure":
-						run.client.setRenderFailure(false)
 					default:
 						run.transport.setFault("")
 					}
 					run.retry()
 					run.finished(true)
-					calls := run.transport.forKey(run.row.key())
+					calls = run.transport.forMarker(run.row.marker())
 					last := 1
-					switch fault {
-					case "keyed_handler_refusal":
+					if fault == "keyed_handler_refusal" {
 						last = 2
-					case "render_failure":
-						last = 0
 					}
 					run.answer(calls, last, http.StatusCreated, "", "")
 					if len(calls) != last+1 {
@@ -193,7 +180,7 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 				run.client.setArtifactCode("CAP_EXCEEDED")
 				run.retry()
 				run.finished(true)
-				calls := run.transport.forKey(run.row.key())
+				calls := run.transport.forMarker(run.row.marker())
 				run.answer(calls, 0, http.StatusCreated, "", "")
 				if len(calls) != 1 {
 					t.Fatalf("repaired local metadata sent %d requests, want one", len(calls))
@@ -235,9 +222,9 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 				run.transport.setFault("handler_404")
 				run.start()
 				testwait.Eventually(t, "the missing-issue request to receive its answer", func() bool {
-					return len(run.transport.forKey(run.row.key())) != 0
+					return len(run.transport.forMarker(run.row.marker())) != 0
 				})
-				calls := run.transport.forKey(run.row.key())
+				calls := run.transport.forMarker(run.row.marker())
 				run.answer(calls, 0, http.StatusNotFound, "ISSUE_NOT_FOUND", "")
 				testwait.Eventually(t, "the handler refusal to finish the original row", func() bool {
 					return !run.exists(run.row.id)
@@ -248,7 +235,7 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 					})
 					run.status("testing")
 				}
-				calls = run.transport.forKey(run.row.key())
+				calls = run.transport.forMarker(run.row.marker())
 				refusal := &dispatch.Error{Status: calls[0].status, Code: calls[0].code, Message: calls[0].message}
 				if dispatch.NoRoute(refusal) {
 					t.Fatalf("a real handler's missing issue was classified as no-route: %v", refusal)
@@ -348,12 +335,12 @@ func (fixture *retentionFixture) scenario(t *testing.T, kind string, artifact bo
 			map[string]string{"kind": "ordinary", "status": "testing", "observedStatus": "needs_review"})
 	}
 	run.transport = &retentionTransport{
-		base: fixture.signed, key: run.row.key(),
+		t: t, base: fixture.signed, key: run.row.key(), marker: run.row.marker(),
 		missingIssue: dispatch.BearerTransport(fixture.scratch.token, nil),
 	}
 	run.client = &retentionDispatch{
 		Client: dispatch.New(fixture.scratch.base, api.DaemonAPIVersion(), run.transport),
-		key:    run.row.key(), issue: run.issue, artifactCode: "CAP_EXCEEDED",
+		issue:  run.issue, artifactCode: "CAP_EXCEEDED",
 	}
 	run.runner = &outbox{
 		dispatchProject: "LEGION", pool: fixture.pool, records: record.NewStore(), dispatch: run.client,
@@ -691,16 +678,9 @@ type retentionNoticeCall struct{ body, key string }
 
 type retentionDispatch struct {
 	dispatch.Client
-	mu                       sync.Mutex
-	key, issue, artifactCode string
-	renderFailure            bool
-	calls                    []retentionNoticeCall
-}
-
-func (client *retentionDispatch) setRenderFailure(fail bool) {
-	client.mu.Lock()
-	defer client.mu.Unlock()
-	client.renderFailure = fail
+	mu                  sync.Mutex
+	issue, artifactCode string
+	calls               []retentionNoticeCall
 }
 
 func (client *retentionDispatch) setArtifactCode(code string) {
@@ -722,11 +702,7 @@ func (client *retentionDispatch) Artifacts(ctx context.Context, issue string) ([
 func (client *retentionDispatch) PostNoticeComment(ctx context.Context, issue, body, key string, refusal *dispatchbody.ArtifactRefusal) error {
 	client.mu.Lock()
 	client.calls = append(client.calls, retentionNoticeCall{body: body, key: key})
-	fail := client.renderFailure && key == client.key
 	client.mu.Unlock()
-	if fail {
-		return &dispatch.Error{Status: http.StatusInternalServerError, Code: "NOTICE_RENDER_FAILED", Message: "the generated source holds a delivering party"}
-	}
 	return client.Client.PostNoticeComment(ctx, issue, body, key, refusal)
 }
 
@@ -743,14 +719,16 @@ func (client *retentionDispatch) noticeCalls(marker string) []retentionNoticeCal
 }
 
 type retentionHTTPCall struct {
-	key, original, sent, code, message, replay, echo string
-	status                                           int
+	key, body, original, sent, code, message, replay, echo string
+	status                                                 int
 }
 
 type retentionTransport struct {
+	t            *testing.T
 	base         http.RoundTripper
 	missingIssue http.RoundTripper
 	key          string
+	marker       string
 	mu           sync.Mutex
 	fault        string
 	calls        []retentionHTTPCall
@@ -774,11 +752,21 @@ func (transport *retentionTransport) RoundTrip(request *http.Request) (*http.Res
 	if closeErr != nil {
 		return nil, closeErr
 	}
+	var input struct {
+		Body string `json:"body"`
+	}
+	if err := json.Unmarshal(raw, &input); err != nil {
+		return nil, fmt.Errorf("decode outgoing notice request: %w", err)
+	}
 	transport.mu.Lock()
 	fault := transport.fault
 	transport.mu.Unlock()
 	sent := raw
-	target := request.Header.Get("Idempotency-Key") == transport.key
+	target := strings.Contains(input.Body, transport.marker)
+	if target && request.Header.Get("Idempotency-Key") != transport.key {
+		transport.t.Errorf("original row's outgoing notice request used Idempotency-Key %q, want %q",
+			request.Header.Get("Idempotency-Key"), transport.key)
+	}
 	if target && fault == "decoder_metadata" {
 		if bytes.Contains(raw, []byte(`"artifact_refusal":`)) {
 			sent = bytes.Replace(raw, []byte(`"code":"CAP_EXCEEDED"`), []byte(`"code":"INVALID-TOKEN"`), 1)
@@ -807,8 +795,15 @@ func (transport *retentionTransport) RoundTrip(request *http.Request) (*http.Res
 	if target && fault == "handler_404" {
 		next = transport.missingIssue
 	}
-	response, err := next.RoundTrip(cloned)
-	if err != nil {
+	var response *http.Response
+	if target && fault == "render_failure" {
+		response = &http.Response{
+			StatusCode: http.StatusInternalServerError,
+			Header:     http.Header{"Content-Type": {"application/json"}, "Idempotency-Key": {request.Header.Get("Idempotency-Key")}},
+			Body:       io.NopCloser(strings.NewReader(`{"code":"NOTICE_RENDER_FAILED","error":"the generated source holds a delivering party"}`)),
+			Request:    cloned,
+		}
+	} else if response, err = next.RoundTrip(cloned); err != nil {
 		return nil, err
 	}
 	answer, err := io.ReadAll(response.Body)
@@ -829,7 +824,7 @@ func (transport *retentionTransport) RoundTrip(request *http.Request) (*http.Res
 	}
 	transport.mu.Lock()
 	transport.calls = append(transport.calls, retentionHTTPCall{
-		key: request.Header.Get("Idempotency-Key"), original: string(raw), sent: string(sent),
+		key: request.Header.Get("Idempotency-Key"), body: input.Body, original: string(raw), sent: string(sent),
 		status: response.StatusCode, code: decoded.Code, message: decoded.Message,
 		replay: response.Header.Get("Idempotency-Replayed"), echo: response.Header.Get("Idempotency-Key"),
 	})
@@ -837,12 +832,12 @@ func (transport *retentionTransport) RoundTrip(request *http.Request) (*http.Res
 	return response, nil
 }
 
-func (transport *retentionTransport) forKey(key string) []retentionHTTPCall {
+func (transport *retentionTransport) forMarker(marker string) []retentionHTTPCall {
 	transport.mu.Lock()
 	defer transport.mu.Unlock()
 	var calls []retentionHTTPCall
 	for _, call := range transport.calls {
-		if call.key == key {
+		if strings.Contains(call.body, marker) {
 			calls = append(calls, call)
 		}
 	}

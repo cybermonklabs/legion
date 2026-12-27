@@ -197,9 +197,13 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 			if err := pool.QueryRow(context.Background(), "select payload::text from outbox where id=$1", legacyID).Scan(&original); err != nil {
 				t.Fatal(err)
 			}
-			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)), log: quietLogger(), now: func() time.Time { return now }, coreNow: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+			requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
+			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), requests), log: quietLogger(), now: func() time.Time { return now }, coreNow: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 			if err := runner.RunOnce(context.Background()); err != nil {
 				t.Fatal(err)
+			}
+			if keys := requests.noticeKeys(); !slices.Equal(keys, []string{messageKey("LEGION", legacyID)}) {
+				t.Fatalf("%s/%s sent keys %q, want the original legacy row's key", row.name, kind, keys)
 			}
 			var retained string
 			var retainedAt time.Time
@@ -213,6 +217,9 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 			runner.now = func() time.Time { return now.Add(outboxLease + time.Second) }
 			if err := runner.RunOnce(context.Background()); err != nil {
 				t.Fatal(err)
+			}
+			if keys := requests.noticeKeys(); !slices.Equal(keys, []string{messageKey("LEGION", legacyID)}) {
+				t.Fatalf("%s/%s recovery sent keys %q, want only the original attempt under its row's key", row.name, kind, keys)
 			}
 			var comments []struct {
 				ID   string `json:"id"`

@@ -238,12 +238,35 @@ func TestANoticeRouteChecksRawInputBeforeEscaping(t *testing.T) {
 		wireActor = `","actor":{"kind":"session","id":"legion-daemon:TEST"}`
 	)
 	path := "/api/v2/issues/" + rig.issue + "/notice-comments"
-	expanded := strings.Repeat(strings.Repeat("&", 30000)+"\n\n", 5) + strings.Repeat("&", 24000) + "\n\na<>\u2028\u2029" + suffix
+	for _, extra := range []int{0, 1} {
+		const body = "wire-only boundary" + suffix
+		encoded, err := json.Marshal(rig.input(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire := append(encoded, bytes.Repeat([]byte(" "), 1048748+extra-len(encoded))...)
+		before := rig.fingerprint()
+		response := rig.serve(rig.raw(http.MethodPost, path, "notice-daemon", "", wire))
+		if extra == 0 {
+			requireNoticeAnswer(t, response, http.StatusCreated, "")
+			if got := decodeBody[model.Comment](t, response).Body; got != body {
+				t.Fatal("the wire-bound request did not store its complete small canonical body")
+			}
+		} else {
+			requireNoticeAnswer(t, response, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE")
+			if before != rig.fingerprint() {
+				t.Fatal("wire-only overflow wrote content")
+			}
+		}
+	}
+	expanded := strings.Repeat(strings.Repeat("&", 30000)+"\n\n", 5) + strings.Repeat("&", 24000) + "\n\na<>\\\u2028\u2029\\" + suffix
 	canonical := len(wireHead) + len(wireActor) + len("}")
 	for _, char := range expanded {
 		switch char {
 		case '&', '<', '>', '\u2028', '\u2029':
 			canonical += len(`\u0026`)
+		case '\\':
+			canonical += len(`\\`)
 		case '\n':
 			canonical += len(`\n`)
 		default:
@@ -260,7 +283,8 @@ func TestANoticeRouteChecksRawInputBeforeEscaping(t *testing.T) {
 		{"one byte over the base inside the metadata reserve", `,"artifact_refusal":{"status":400,"code":"A"}`, 1},
 	} {
 		body := strings.Repeat("y", padding+row.over) + "\n\n" + expanded
-		wire := wireHead + strings.ReplaceAll(body, "\n", `\n`) + wireActor + row.metadata + "}"
+		wireBody := strings.ReplaceAll(body, `\`, `\\`)
+		wire := wireHead + strings.ReplaceAll(wireBody, "\n", `\n`) + wireActor + row.metadata + "}"
 		if len(wire) >= 1<<19 {
 			t.Fatalf("%s: the wire request is %d bytes, want one far under the physical ceiling", row.name, len(wire))
 		}
@@ -311,16 +335,25 @@ func TestANoticeRouteChecksRawInputBeforeEscaping(t *testing.T) {
 		body := strings.Repeat("x\n\n", count) + "<!-- legion-outbox:7 -->"
 		input := rig.input(body)
 		input["artifact_refusal"] = map[string]any{"status": 599, "code": "Z"}
+		before := rig.fingerprint()
 		response := rig.send("notice-daemon", "", input)
 		if count == 32767 {
 			requireNoticeAnswer(t, response, 201, "")
 		} else {
 			requireNoticeAnswer(t, response, 400, "CAP_EXCEEDED")
+			if after := rig.fingerprint(); after != before {
+				t.Fatalf("raw block-count refusal changed content: %s -> %s", before, after)
+			}
 		}
 	}
-	input := rig.input("<>&\\😀\u2028\u2029" + suffix)
+	const additiveBody = "<>&\\😀\u2028\u2029" + suffix
+	input := rig.input(additiveBody)
 	input["unknown_additive"] = map[string]any{"kept": true}
-	requireNoticeAnswer(t, rig.send("notice-daemon", "", input), 201, "")
+	response := rig.send("notice-daemon", "", input)
+	requireNoticeAnswer(t, response, 201, "")
+	if got := decodeBody[model.Comment](t, response).Body; got != additiveBody {
+		t.Fatalf("ignored additive member changed the stored body to %q, want %q", got, additiveBody)
+	}
 }
 
 func TestANoticeRouteRecoversOneCommentAfterALostAnswer(t *testing.T) {

@@ -264,6 +264,10 @@ func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T)
 	hookRowMadeAt(t, restarted, pool, finalHook, time.Now())
 	hookRowMadeAt(t, restarted, pool, testerHook, time.Now())
 	later := drainAt(t, restarted, 20*time.Minute, "the prompts that end 20 minutes later")
+	restarted, sup = restartedHookRunner(t, pool, publisher, posted)
+	failedClaim(t, sup, claim.RoleImplementer)
+	drainAt(t, restarted, 59*time.Minute, "the restarted daemon before the implementer's hour ends")
+
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
 		t.Fatalf("hook-prompt rows left = %d, want both later prompts finished", left)
 	}

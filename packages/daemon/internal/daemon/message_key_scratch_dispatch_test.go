@@ -348,11 +348,15 @@ type requestLog struct {
 	base     http.RoundTripper
 	mu       sync.Mutex
 	requests []string
+	keys     []string
 }
 
 func (l *requestLog) RoundTrip(req *http.Request) (*http.Response, error) {
 	l.mu.Lock()
 	l.requests = append(l.requests, req.Method+" "+req.URL.Path)
+	if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/notice-comments") {
+		l.keys = append(l.keys, req.Header.Get("Idempotency-Key"))
+	}
 	l.mu.Unlock()
 	return l.base.RoundTrip(req)
 }
@@ -361,6 +365,12 @@ func (l *requestLog) all() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.requests)
+}
+
+func (l *requestLog) noticeKeys() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.keys)
 }
 
 func TestANoticePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing.T) {
@@ -376,12 +386,20 @@ func TestANoticePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing.
 	id := r.postStopped(t, issue, record.MessagePost{Body: body})
 	marker := record.MessageMarker(id)
 	want := strings.Repeat(`dispatch\://role/a `, 1760) + "\n\n" + strings.Repeat("x", 12000) + "\n\n" + marker
-	direct := dispatch.New(scratch.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
 	requireWhole := func() {
 		t.Helper()
-		bodies, err := direct.NoticeBodiesSince(context.Background(), issue, time.Now().Add(-time.Hour))
-		if err != nil || len(bodies) != 1 || bodies[0].Event != "comment.created" || bodies[0].Body != want {
-			t.Fatalf("the complete notice after recovery = %#v, %v; want one independently expected whole comment", bodies, err)
+		var comments []struct {
+			Body string `json:"body"`
+		}
+		dispatchCall(t, scratch.base, http.MethodGet, "/api/v1/issues/"+issue+"/comments", nil, &comments)
+		var marked []string
+		for _, comment := range comments {
+			if strings.Contains(comment.Body, marker) {
+				marked = append(marked, comment.Body)
+			}
+		}
+		if !slices.Equal(marked, []string{want}) {
+			t.Errorf("the issue holds %d complete notices for row %d, want one independently expected whole comment", len(marked), id)
 		}
 	}
 	requireWhole()
@@ -430,11 +448,7 @@ func endRequestKey(t *testing.T, d *scratchDispatch, key string) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	var login string
-	if err := db.QueryRow(context.Background(), "select login from request_keys where idempotency_key=$1", key).Scan(&login); err != nil {
-		t.Fatal(err)
-	}
-	aged, err := db.Exec(context.Background(), "update request_keys set created_at=now()-interval '25 hours' where idempotency_key=$1 and login=$2", key, login)
+	aged, err := db.Exec(context.Background(), "update request_keys set created_at=now()-interval '25 hours' where idempotency_key=$1 and login=$2", key, scratchBrokerOperator)
 	if err != nil || aged.RowsAffected() != 1 {
 		t.Fatalf("age request key %s: %d rows, %v; want its one row", key, aged.RowsAffected(), err)
 	}
@@ -491,13 +505,20 @@ func TestANoticeAnOlderDaemonPostedAsAMessageIsNotPostedAgain(t *testing.T) {
 	unkeyedID := newestRowID(t, pool)
 	postAs(t, d, issue, "messages", keyed.Posted(keyedID), messageKey("LEGION", keyedID))
 	postAs(t, d, issue, "messages", unkeyed.Posted(unkeyedID), "")
+	if saved := scratchKeyOf(t, d.database, messageKey("LEGION", keyedID)); saved.status != http.StatusCreated || !saved.committed || saved.expired {
+		t.Fatalf("the older daemon's keyed message has %+v, want a live committed 201 under the upgraded daemon's login", saved)
+	}
 	requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(d.base, api.DaemonAPIVersion(), requests), log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := outboxRows(t, pool); got != 0 {
-		t.Fatalf("after the run: %d rows, want both rows settled", got)
+		var retained string
+		if err := pool.QueryRow(context.Background(), "select coalesce(string_agg(id::text || ': ' || last_error, '; ' order by id), '') from outbox where "+notStateRows).Scan(&retained); err != nil {
+			t.Fatal(err)
+		}
+		t.Errorf("after the run: %d rows, want both rows settled; retained %s", got, retained)
 	}
 	if posts := sentPosts(t, requests); len(posts) != 0 {
 		t.Errorf("the upgraded daemon sent %q, want no post of a notice already on the issue", posts)
@@ -530,7 +551,13 @@ func TestALongNoticeIsFoundWholeInEitherEventKind(t *testing.T) {
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, long, now))
 		id := newestRowID(t, pool)
 		postAs(t, d, issue, route, long.Posted(id), messageKey("LEGION", id))
+		if saved := scratchKeyOf(t, d.database, messageKey("LEGION", id)); saved.status != http.StatusCreated || !saved.committed || saved.expired {
+			t.Fatalf("%s's key before expiry = %+v, want the upgraded daemon's live committed 201", route, saved)
+		}
 		endRequestKey(t, d, messageKey("LEGION", id))
+		if saved := scratchKeyOf(t, d.database, messageKey("LEGION", id)); !saved.expired {
+			t.Fatalf("%s's original key did not expire under the upgraded daemon's login: %+v", route, saved)
+		}
 		issues[route] = issue
 	}
 	requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
@@ -568,7 +595,8 @@ func newestRowID(t *testing.T, pool *store.Pool) int64 {
 
 func postAs(t *testing.T, d *scratchDispatch, issue, route, body, key string) {
 	t.Helper()
-	response, err := http.DefaultClient.Do(daemonPostRequest(t, d, issue, route, body, key))
+	client := &http.Client{Transport: signedScratchDaemonTransport(t, "LEGION", nil)}
+	response, err := client.Do(daemonPostRequest(t, d, issue, route, body, key))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -601,7 +629,6 @@ func daemonPostRequest(t *testing.T, d *scratchDispatch, issue, route, body, key
 		t.Fatal(err)
 	}
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+d.token)
 	if key != "" {
 		request.Header.Set("Idempotency-Key", key)
 	}

@@ -297,7 +297,16 @@ func runEnlargedNoticeAuthorCorrectionRules(t *testing.T, rig *noticeReceiverRig
 			}
 			commentID = comment.ID
 			current := row.source
+			foreignInput := rig.input("bravo" + strings.TrimPrefix(row.source, "alpha"))
+			foreignInput["actor"] = model.Actor{Kind: "session", ID: "legion-daemon:OTHER"}
+			foreignRaw := noticeEditJSON(t, foreignInput)
 			for route := range routes {
+				t.Run(routes[route].name+"/other project's daemon", func(t *testing.T) {
+					refused(t, comment.ID, http.StatusForbidden, "PROJECT_SCOPE", func() *httptest.ResponseRecorder {
+						response, _ := send(t, route, comment.ID, "notice-other-daemon", "", foreignRaw, "")
+						return response
+					})
+				})
 				for _, keyed := range []bool{false, true} {
 					t.Run(fmt.Sprintf("%s/keyed=%t", routes[route].name, keyed), func(t *testing.T) {
 						for change := range 2 {
