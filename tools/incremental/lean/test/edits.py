@@ -91,8 +91,12 @@ EDITS = {
         ],
     ),
     "more-start-up": (
-        "a module that names nobody does something more at the start",
-        [replace("Garden/StartMore.lean", "-/\n", "-/\n\ninitialize Garden.gate.modify (· + 1)\n")],
+        "what an import does at the start is another thing, and nobody names it",
+        [replace("Garden/StartMore.lean", "modify (· + 1)", "modify (· + 2)")],
+    ),
+    "precedence": (
+        "a notation binds more strongly, so that its users are read in another way",
+        [replace("Garden/Syntax.lean", "infixl:60", "infixl:65")],
     ),
     "hint": ("a hint for the unifier points to something else", [replace("Garden/Hint.lean", "b ≟ seedBag", "b ≟ bulbBag")]),
     "instance": (

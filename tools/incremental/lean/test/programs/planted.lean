@@ -10,6 +10,7 @@ The plug-in with one thing left out on purpose, to show that the tests can fail:
 - `deaf=KIND`: the same for the questions of one of Lake's kinds.
 - `stale`: `records`, on which the answers for all rest, never changes.
 - `still`: the graph below a module, on which what it sees rests, never changes.
+- `blind`: what a module asks where Lean lost track of its reads, all that is below it, never changes.
 - `shared`: every module gets the answers of the module that asked first.
 -/
 
@@ -29,7 +30,8 @@ def main (args : List String) : IO UInt32 := do
   | "empty" => serve backend fun c => standpoint {c with modules := c.modules.filter fun m => !m.loaded.contrib.consts.isEmpty}
   | "deaf" => deafTo ["resolve", "const"]
   | "stale" => serve backend (digest := return .absent)
-  | "still" => serve {backend with graph := fun m => return (← backend.graph m).map fun _ => .absent}
+  | "still" => serve {backend with below := fun m => return (← backend.below m).map fun b => {b with graph := .absent}}
+  | "blind" => serve {backend with below := fun m => return (← backend.below m).map fun b => {b with deep := .absent}}
   | "shared" =>
     let first ← IO.mkRef none
     serve {backend with answerer := fun m => do

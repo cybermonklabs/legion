@@ -20,6 +20,7 @@ FAULTS = {
     "deaf": "so an answer for all from before the import was compiled must not be used after it (test 11)",
     "stale": "nor must one that is kept as long as the records are the same",
     "still": "and so must the graph, on which that rests",
+    "blind": "and that changes with a theorem that it never asked for",
     "shared": "an answer for one module is not given to another (test 5)",
 }
 

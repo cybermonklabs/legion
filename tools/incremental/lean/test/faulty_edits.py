@@ -20,8 +20,10 @@ import edits
 from run_edits import HERE, Builds, built, errors, replace_tree, verdict
 
 FAULTS = ["order", "flags", "empty", "still", "stale"]
-# the kinds that the garden's modules ask, of which the answer for all can change
-KINDS = ["const", "resolve", "ns", "entry", "scope", "modEntries", "inst", "spec", "whole", "tables", "inits", "extra", "closureLoads"]
+# The kinds that the garden's modules ask, of which the answer for all can change. `scope` is not among them: what an open
+# namespace adds reaches a compile only through the state of the extension, and `inst` and `whole` ask for that with all its
+# scoped entries (`ContribWriter.lean` of the fork). So no edit can show a wrong answer to `scope` alone.
+KINDS = ["const", "resolve", "ns", "entry", "modEntries", "inst", "spec", "whole", "tables", "inits", "extra", "closureLoads"]
 
 
 def one(options, nothing, fault):

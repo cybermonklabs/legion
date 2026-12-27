@@ -32,9 +32,18 @@ structure Compiled where
   /-- Puts its files in their places and takes its record in, so that answers change. The server does this in one step with
   the line that says that the module ended. -/
   settle : IO Unit := pure ()
+  /-- Lean lost track of what it read of its imports, so that it needs all that is below it to be the same. -/
+  lost : Bool := false
   /-- What may be missing from the questions, each a sentence. -/
   missing : Array String := #[]
   ms : Nat := 0
+
+/-- Whether a flag of a trace says only that Lean lost track of which data of the imports the compile read. Its result is
+good while every byte below it is the same: then `lake build` leaves such a module alone too. The other flags are of reads
+that reach further. -/
+def lostImports : TraceFlag → Bool
+  | .heartbeats | .recorderHeap | .incrLoaded | .serverImports | .treeIncomplete | .io => true
+  | .sealed | .runtime => false
 
 /-- What the read record at `file` says that the compile used, besides the imports of `setup`, the scratch directory
 `stage` and the setup file: files and directories, and what no question can stand for. -/
@@ -111,8 +120,10 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
   let trace ← ofExcept "its question trace" (Trace.decode? bytes)
   -- the reads that no question stands for, as Lake's decision refuses them (`candidateFailure`, `searchFreeRefusal?`)
   let strict ← mayBeStrict spec
+  let lost := trace.flags.any (lostImports ·.1)
   for (flag, detail) in trace.flags do
-    unless flag == .sealed && clockOnly strict trace.sealedReaders do missing := missing.push s!"{flag.label}: {detail}"
+    unless lostImports flag || flag == .sealed && clockOnly strict trace.sealedReaders do
+      missing := missing.push s!"{flag.label}: {detail}"
   unless trace.searchFree do missing := missing.push "it could load an import through the search path"
   let (used, inParts, unread) ← readsOf p reads spec.setup stage mod.setupFile
   -- as Lake's own check (`SelfCheck`): the answers that the compile saw are the ones that the records of its imports give
@@ -138,7 +149,8 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
     p.readRecord m
   return {
     settle
-    outputs := outputs.map fun (n, f) => (n, outputOf mod.pkg f), questions := trace.questions, used, inParts, missing := missing ++ unread
+    outputs := outputs.map fun (n, f) => (n, outputOf mod.pkg f), questions := trace.questions, used, inParts, lost
+    missing := missing ++ unread
     ms := (← IO.monoMsNow) - start }
 
 end LeanPlug

@@ -41,6 +41,10 @@ A build changes few records, so the engine asks for all these answers again only
 After each compile the plug-in works out every answer again from the records of the imports, and compares it with what the compile saw.
 Where they differ, the record is called incomplete and is never used.
 
+Where a command runs out of heartbeats, Lean no longer says what of the imports counted.
+Such a module also asks `below M`: every byte of what is below it.
+It is then kept as long as nothing there changed, which is when `lake build` leaves it alone.
+
 ## Where a compile writes
 
 Each compile writes into a directory of its own below `.lake/build/leanplug`.

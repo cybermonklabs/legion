@@ -11,6 +11,8 @@ import LeanPlug.Compile
   takes time for each module below `M`, so it rests on:
 - `graph M`: the same as found from the imports of `M` alone (`LeanPlug.Below.graph`).
 - `records`: which records the project has (`LeanPlug.Records.digest`).
+- `below M`: every byte below `M` (`LeanPlug.Below.deep`). A module asks this where Lean lost track of what it read of its
+  imports (`LeanPlug.lostImports`).
 
 The answer for all to a question of Lake's kinds is `LeanPlug.Records.free`. It rests on `records`.
 -/
@@ -33,6 +35,7 @@ inductive Ask where
   | compile (m : Name)
   | sees (m : Name)
   | graph (m : Name)
+  | below (m : Name)
   | records
   | lake (q : Question)
   /-- One that this plug-in does not know, from another version of it. -/
@@ -49,6 +52,7 @@ def Ask.ofJson (q : Json) : Except String Ask := do
     | "own", .arr #[.str "compile", .str m] => .compile m.toName
     | "own", .arr #[.str "sees", .str m] => .sees m.toName
     | "own", .arr #[.str "graph", .str m] => .graph m.toName
+    | "own", .arr #[.str "below", .str m] => .below m.toName
     | "own", .arr #[.str "records", _] => .records
     | "own", .arr #[.str kind, .str key] => (ofText? kind key).elim .unknown .lake
     | _, _ => .unknown
@@ -106,8 +110,8 @@ structure Backend where
   identity : Name → IO (Option String)
   /-- The files that say what a module imports. -/
   sources : Name → IO (Array String)
-  /-- `Below.graph` of what a module imports, or why it may not be kept. -/
-  graph : Name → IO (Except String Digest)
+  /-- What is below a module, or why it may not be kept. -/
+  below : Name → IO (Except String Below)
   /-- What a module sees, with `Closure.outside?` of it, or why it may not be kept. -/
   sees : Name → IO (Except String (Closure × Option Digest))
   /-- What answers for a module, or why it may not be kept. -/
@@ -167,6 +171,12 @@ def made : Json := Json.mkObj [("made", .null)]
 /-- What stands for all that an answer for all reads. -/
 def records : Json := own "records" ""
 
+/-- An answer that is found from the imports of `m` and what is below them. -/
+def Server.fromImports (s : Server) (m : Name) (part : Below → Digest) : IO Json := do
+  let .ok b ← s.known (s.backend.below m) | return .null
+  let files := (← s.backend.sources m).map fun f => Json.mkObj [("file", .str f)]
+  return Json.mkObj [("answer", .str (part b).hex), ("complete", .bool true), ("rests_on", .arr (files.push made))]
+
 /-- The answer to a question that is not one of Lake's kinds. -/
 def Server.answer (s : Server) : Ask → IO Json
   | .units => return Json.mkObj [("value", ← s.units)]
@@ -174,16 +184,14 @@ def Server.answer (s : Server) : Ask → IO Json
   | .asks m =>
     return Json.mkObj [("value", Json.mkObj [("asks", .arr (← s.known (s.backend.asks m))),
       ("complete", .str "what Lean asks of a module's imports is known only once it has compiled")])]
-  | .mayKeep m => return match ← s.known (s.backend.graph m) with | .ok _ => .str "yes" | .error _ => .null
+  | .mayKeep m => return match ← s.known (s.backend.below m) with | .ok _ => .str "yes" | .error _ => .null
   | .compile m => return ((← s.known (s.backend.identity m)).map Json.str).getD .null
   | .sees m => do
     let .ok (c, outside?) ← s.seeing (s.backend.sees m) | return .null
     return Json.mkObj [("answer", .str (s.view c outside?).hex), ("complete", .bool true),
       ("rests_on", .arr #[own "graph" m.toString])]
-  | .graph m => do
-    let .ok d ← s.known (s.backend.graph m) | return .null
-    let files := (← s.backend.sources m).map fun f => Json.mkObj [("file", .str f)]
-    return Json.mkObj [("answer", .str d.hex), ("complete", .bool true), ("rests_on", .arr (files.push made))]
+  | .graph m => s.fromImports m (·.graph)
+  | .below m => s.fromImports m (·.deep)
   | .records => return Json.mkObj [("answer", .str (← s.digest).hex),
       ("complete", .bool true), ("rests_on", .arr #[made])]
   | .lake _ | .unknown => return .null
@@ -303,10 +311,13 @@ def Server.ran (s : Server) (m : Name) (c : Compiled) : IO Unit := do
     s.say (failed why)
     return
   let file (f : String) : Json := Json.mkObj [("file", .str f)]
-  let used := c.used.map fun
+  let mut used := c.used.map fun
     | .file f => file f
     | .absent f => .arr #[file f, .bool false]
     | .dir d => Json.mkObj [("dir", .str d)]
+  if c.lost then
+    let all := match ← s.backend.below m with | .ok b => .str b.deep.hex | .error _ => .null
+    used := used.push (.arr #[own "below" m.toString, all])
   -- another closure changes the list of its modules, and the engine asks in this order until an answer differs
   let (first, others) := c.questions.partition fun (q, _) => q.kind.ofClosure && q.kind != .module
   let facts ← s.facts (first ++ others)
@@ -354,7 +365,7 @@ def Project.backend (p : Project) : Backend := {
   places := p.places
   identity := fun m => return some (compileIdentity (p.inputs (← p.current m))).hex
   sources := fun m => return #[p.name (← p.current m).module.leanFile]
-  graph := fun m => return (← p.mayKeep (← p.current m)).map (·.graph) |>.mapError (·.render)
+  below := fun m => return (← p.mayKeep (← p.current m)).mapError (·.render)
   sees := fun m => return (← p.seen (← p.current m)).map (fun s => (s.closure, s.outside?)) |>.mapError (·.render)
   answerer := fun m => return (← p.answerer (← p.current m)).map (·.2) |>.mapError (·.render) }
 
