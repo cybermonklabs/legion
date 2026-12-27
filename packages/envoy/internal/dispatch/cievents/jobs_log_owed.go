@@ -18,9 +18,11 @@ const jobLogOwedEffect = "ci_job_log_owed"
 // (ci_job_logs_owed): the job-log reader (joblogrefusals.Reader) wakes on it.
 const JobLogOwedChannel = "dispatch_ci_job_log_owed"
 
-// RefusalMarkStep is the name of the step a workflow runs only after one of its scripts met a GitHub
-// rate refusal and carried on. A job that ran it is owed a read of its log as a failed job is,
-// though it passed.
+// RefusalMarkStep is the name of the step a workflow runs after one of its scripts met a GitHub
+// rate refusal and carried on, and in every job that took a GitHub App token the infrastructure
+// mints, whose refusals count in each job that spends it. A job that ran it is owed a read of its
+// log as a failed job is, though it passed; the step prints only the marks, so such a job with no
+// refusal counts none.
 const RefusalMarkStep = "github-rate-refusal"
 
 func init() { Register(JobLogOwedHandler()) }

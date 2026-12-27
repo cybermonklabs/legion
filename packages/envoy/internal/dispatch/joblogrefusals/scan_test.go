@@ -150,6 +150,51 @@ func TestScanCountsAMarkOnlyInTheStepThatPrintsTheMarksFile(t *testing.T) {
 	}
 }
 
+// A job that took a minted App token runs the mark step whether or not a refusal was met, so its
+// log is read: a refused mint counts once, by the mark the mint's script wrote, and a job whose
+// mint was answered counts nothing. Mutants: the mint step's own copy of the mark counted (Lines 2;
+// fails); the mark step not known (the refused mints count nothing; fails).
+func TestScanCountsARefusedMintByItsMarkAndAnAnsweredMintNone(t *testing.T) {
+	mintStep := []string{
+		"2026-12-27T18:00:00.0000000Z ##[group]Run .github/scripts/deploy-app-token.sh",
+		"2026-12-27T18:00:00.0000001Z .github/scripts/deploy-app-token.sh",
+		"2026-12-27T18:00:00.0000002Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}",
+		"2026-12-27T18:00:00.0000003Z ##[endgroup]",
+	}
+	markStep := []string{
+		`2026-12-27T18:00:03.0000000Z ##[group]Run cat -- "$RUNNER_TEMP/github-rate-refusals"`,
+		`2026-12-27T18:00:03.0000001Z cat -- "$RUNNER_TEMP/github-rate-refusals"`,
+		"2026-12-27T18:00:03.0000002Z shell: /usr/bin/bash -e {0}",
+		"2026-12-27T18:00:03.0000003Z ##[endgroup]",
+	}
+	for _, c := range []struct {
+		name   string
+		answer []string
+		marks  []string
+		want   []Finding
+	}{
+		{"a mint GitHub answered", []string{"2026-12-27T18:00:02.0000000Z Minted the App token."}, nil, nil},
+		{"a mint refused at the primary limit", []string{
+			`2026-12-27T18:00:02.0000000Z {"message":"API rate limit exceeded for installation ID 176680058.","documentation_url":"https://docs.github.com/rest/overview/resources-in-the-rest-api#rate-limiting","status":"403"}`,
+			"2026-12-27T18:00:02.0000001Z github-rate-refusal class=primary credential=app-key:deploy-app",
+			"2026-12-27T18:00:02.0000002Z ##[warning]class=primary credential=app-key:deploy-app",
+			"2026-12-27T18:00:02.0000003Z ##[error]Process completed with exit code 22.",
+		}, []string{"2026-12-27T18:00:03.1000000Z github-rate-refusal class=primary credential=app-key:deploy-app"},
+			[]Finding{{Class: Primary, Credential: "app-key:deploy-app", Lines: 1}}},
+		{"a mint refused with a bare 429", []string{
+			"2026-12-27T18:00:02.0000000Z curl: (22) The requested URL returned error: 429",
+			"2026-12-27T18:00:02.0000001Z github-rate-refusal class=secondary credential=app-key:settings-app",
+			"2026-12-27T18:00:02.0000002Z ##[error]Process completed with exit code 22.",
+		}, []string{"2026-12-27T18:00:03.1000000Z github-rate-refusal class=secondary credential=app-key:settings-app"},
+			[]Finding{{Class: Secondary, Credential: "app-key:settings-app", Lines: 1}}},
+	} {
+		lines := slices.Concat(mintStep, c.answer, markStep, c.marks, []string{"2026-12-27T18:00:04.0000000Z Cleaning up orphan processes"})
+		if got := scanLines(t, lines...); !slices.Equal(got, c.want) {
+			t.Errorf("%s: Scan = %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
 // A failed job's log that quotes refusal text holds no refusal: a shell test that prints a stub's
 // output, a go test failure naming its fixtures, a shell's trace, a diff of a fixture file.
 // Mutants: the line-start rule dropped (the shell test's stub line counts; fails); the quoted lines

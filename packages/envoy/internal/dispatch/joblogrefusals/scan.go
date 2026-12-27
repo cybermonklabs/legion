@@ -5,7 +5,7 @@
 // written.
 //
 // A line counts only in the shape a client prints GitHub's answer, after the time GitHub writes
-// before it, any "##[error]" or "##[warning]", and "GitHub API: ", which agent-infra's
+// before it, any "##[error]" or "##[warning]", and "GitHub API: ", which a deployment's
 // check-affirmation.sh puts before gh's words: gh's "gh: <message> (HTTP 403)" (or 429) under
 // `gh api` and "HTTP 403: <message> (https://api.github.com/<path>)" under its other commands,
 // GraphQL's "GraphQL: <message>", or under `gh api graphql` "gh: <message>" with no status,

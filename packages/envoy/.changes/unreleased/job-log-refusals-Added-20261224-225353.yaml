@@ -2,7 +2,8 @@ kind: Added
 body: |-
   Dispatch reads once the log of each workflow job the CI lane delivers completed with the
   conclusion failure or timed_out, cancelled after one of its steps ran, or with a run of a step
-  named `github-rate-refusal`, and writes one JSON line
+  named `github-rate-refusal`, which a workflow runs after a script marked a refusal and in every
+  job that took a GitHub App token the infrastructure mints, and writes one JSON line
   `github_job_log_refusal` for each class of GitHub rate refusal the log holds (primary, secondary,
   graphql or git_transport), with the job's repository, ids and the credential the refusal names. A
   line counts only in the shape a client prints GitHub's answer in, or with the request ID GitHub's
