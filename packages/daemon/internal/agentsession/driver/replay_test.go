@@ -72,10 +72,6 @@ func FuzzReplayStoredEvents(f *testing.F) {
 		if len(tail) != 0 {
 			snap.Head.Spec.Parent = &tail[0].Session
 		}
-		snap.Head.State = sessionlog.StateOpen
-		if len(wire)%2 != 0 {
-			snap.Head.State = sessionlog.StateEnded
-		}
 		for i := range tail {
 			ev := &tail[i]
 			body, err := event.ValidBody(ev.Body)

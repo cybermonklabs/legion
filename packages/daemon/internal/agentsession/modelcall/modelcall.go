@@ -1,6 +1,3 @@
-// Package modelcall makes a turn's model call over agentloop.Call: it tries the routes an agent's
-// definition resolves to, in order, records each attempt, and maps a failure to the code its turn
-// ends with. It owns the OpenTelemetry span of each model call.
 package modelcall
 
 import (
@@ -22,10 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
-// Request is what one model call sends to one route: History is the previous request's messages in
-// this window and Input what was added since, so the provider's cache mark falls where the previous
-// request wrote its entry. ToolChanges limit the tools the model may call without changing Tools;
-// a route whose model cannot render them fails its attempt (Call).
 type Request struct {
 	System          string
 	HeadDigest      string
@@ -43,9 +36,6 @@ type Request struct {
 	OnWait          func(until time.Time)
 }
 
-// Route is one model a call may try: the route the definition resolved to, the agentloop model
-// that calls it, from its provider's entry the account it is billed to and its API version, and
-// the deployment's entry for the model (vision, image limit, remote compaction).
 type Route struct {
 	agentdef.Route
 	Model               agentloop.Model
@@ -54,7 +44,6 @@ type Route struct {
 	Entry               agentdef.ModelEntry
 }
 
-// Routes is each of the definition's routes with the deployment's model for it.
 func Routes(d agentdef.Deployment, def agentdef.Definition) ([]Route, error) {
 	resolved, err := d.Resolve(def)
 	if err != nil {
@@ -73,15 +62,13 @@ func Routes(d agentdef.Deployment, def agentdef.Definition) ([]Route, error) {
 	return out, nil
 }
 
-// Session names the session a call is made for, on its span.
 type Session struct {
 	ID, Root uuid.UUID
 	Agent    string
 }
 
-// Attempt is one route tried: its result, or the error that kept the call from being made, and the
-// code the turn would end with if this were the last attempt (empty for a reply).
 type Attempt struct {
+	ID             string
 	Route          Route
 	Result         agentloop.CallResult
 	Err            error
@@ -90,13 +77,10 @@ type Attempt struct {
 	ReplayHead     string
 }
 
-// Answered reports whether the attempt brought a usable reply, including a reply whose prose
-// was cut at its output bound.
 func (a Attempt) Answered() bool {
 	return a.Err == nil && a.Code != event.CodeCancelled && (a.Result.Fault == "" || a.Code == event.CodeOutputLimit)
 }
 
-// ServedModel is the model the provider says served the call, else the model asked for.
 func (a Attempt) ServedModel() string {
 	if a.Result.Step.Model != "" {
 		return a.Result.Step.Model
@@ -104,46 +88,29 @@ func (a Attempt) ServedModel() string {
 	return a.Route.Model.ID
 }
 
-// Outcome is a call over its routes: every attempt in order, the one that answered (nil for
-// none), and the turn code when none answered.
 type Outcome struct {
 	Attempts []Attempt
 	Answer   *Attempt
 	Code     event.TurnCode
 }
 
-// Caller makes one model call; agentloop.Call in production.
 type Caller func(context.Context, agentloop.CallRequest) (agentloop.CallResult, error)
 
-// Client makes a session's model calls. A nil Model calls agentloop.Call, and a nil Tracer takes
-// the global tracer provider's.
 type Client struct {
 	Model            Caller
 	Tracer           trace.Tracer
 	Session          Session
 	CostLimit, Spent float64
 	RequirePrice     bool
+	BeforeAttempt    func(context.Context) error
 }
 
 const tracerName = "github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 
-// ErrContextWindow is the error of an attempt that was not made: the request's input tokens are
-// more than the route's known context window.
 var ErrContextWindow = errors.New("the request is larger than this model's context window")
 
-// ErrHistoryNeedsCompaction is recorded without making another provider request.
 var ErrHistoryNeedsCompaction = errors.New("the provider already refused this context window; compact it before sending it again")
 
-// Call tries routes in order until one answers, sending each the history build projects for it.
-// A history refusal records the rejected prefix before retrying once without opaque items.
-// A route whose deployment entry names a context window smaller than inputTokens (0 if unknown)
-// is skipped as an attempt
-// with ErrContextWindow and the code context_overflow, with no request and no span, and the call
-// goes on to the next route. After each attempt, and before the next, it hands the attempt to
-// record, so the attempt is in the log before another model is called; an error from build or
-// record ends the call with that error, since a driver that lost its lease must call no more. A
-// cancelled context ends the call at once. After provider-reported context overflow, only a
-// route with a known larger window can try the same request. Other failures fall through.
 func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build func(Route) (Request, error), record func(Attempt) error) (Outcome, error) {
 	if len(routes) == 0 {
 		return Outcome{}, errors.New("modelcall: no route to call")
@@ -223,6 +190,12 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 				overflowWindow = window
 			}
 		}
+		var refused *agentloop.AttemptGuardError
+		if errors.As(a.Err, &refused) {
+			out.Attempts = append(out.Attempts, a)
+			c.Spent += a.Result.AttemptUsage().CostUSD
+			return out, a.Err
+		}
 		out.Attempts = append(out.Attempts, a)
 		c.Spent += a.Result.AttemptUsage().CostUSD
 		if record != nil {
@@ -254,6 +227,7 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 }
 
 func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, route Route, req Request) Attempt {
+	id := uuid.NewString()
 	ctx, span := tracer.Start(ctx, "chat "+route.Model.ID, trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(
 			attribute.String("gen_ai.operation.name", "chat"),
@@ -267,22 +241,23 @@ func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, r
 		))
 	defer span.End()
 	result, err := call(ctx, agentloop.CallRequest{
-		Model:        route.Model,
-		System:       req.System,
-		History:      req.History,
-		Input:        req.Input,
-		Prefix:       req.Prefix,
-		Tools:        req.Tools,
-		ToolChoice:   req.ToolChoice,
-		ToolChanges:  req.ToolChanges,
-		OutputTokens: outputBudget(route, req),
-		StreamLimit:  maxStreamBytes,
-		ReplyLimit:   maxReplyBytes,
-		Time:         req.Time,
-		OnText:       req.OnText,
-		OnWait:       req.OnWait,
+		Model:         route.Model,
+		System:        req.System,
+		History:       req.History,
+		Input:         req.Input,
+		Prefix:        req.Prefix,
+		Tools:         req.Tools,
+		ToolChoice:    req.ToolChoice,
+		ToolChanges:   req.ToolChanges,
+		OutputTokens:  outputBudget(route, req),
+		StreamLimit:   maxStreamBytes,
+		ReplyLimit:    maxReplyBytes,
+		Time:          req.Time,
+		OnText:        req.OnText,
+		OnWait:        req.OnWait,
+		BeforeAttempt: c.BeforeAttempt,
 	})
-	a := Attempt{Route: route, Result: result, Err: err, ReplayHead: req.HeadDigest}
+	a := Attempt{ID: id, Route: route, Result: result, Err: err, ReplayHead: req.HeadDigest}
 	a.Code = code(ctx, a)
 	u := result.AttemptUsage()
 	span.SetAttributes(
@@ -358,17 +333,15 @@ func failure(a Attempt) string {
 	return fmt.Sprintf("%s: %s", a.Result.Fault, a.Result.Detail)
 }
 
-// Usage converts one attempt's priced counts into the durable event form.
 func Usage(u agentloop.Usage) event.Usage {
 	return event.Usage{Input: u.Input, Output: u.Output, CacheWrite: u.CacheWrite,
 		CacheRead: u.CacheRead, Reasoning: u.Reasoning, CostUSD: u.CostUSD, Metered: u.Metered, Estimated: u.Estimated}
 }
 
-// ReplyEvent records what held the log up to requestSeq: its reply and raw output, or its fault
-// with no reply. An output-limit reply retains prose but never schedules unfinished tool calls.
 func ReplyEvent(turn, step int, requestSeq int64, a Attempt) (event.Event, error) {
 	r := a.Result
 	body := event.ModelReply{
+		AttemptID:   a.ID,
 		RequestSeq:  requestSeq,
 		Turn:        turn,
 		Step:        step,

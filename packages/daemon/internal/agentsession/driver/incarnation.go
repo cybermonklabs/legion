@@ -6,13 +6,25 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
 func (s *session) checkIncarnations() error {
+	head, err := s.log().Head(s.ctx(), s.id)
+	if err != nil {
+		return err
+	}
+	var fenced []string
 	var byExecutor map[string][]string
 	for _, call := range s.state.Calls {
 		if call.Placement != core.PlaceExecutor || call.Status != core.Started {
+			continue
+		}
+		if s.callFenced(head, call.ID) {
+			fenced = append(fenced, string(call.ID))
 			continue
 		}
 		id := s.startedOn[call.ID]
@@ -23,6 +35,11 @@ func (s *session) checkIncarnations() error {
 			byExecutor = make(map[string][]string)
 		}
 		byExecutor[id] = append(byExecutor[id], string(call.ID))
+	}
+	if len(fenced) != 0 {
+		if err := s.settle(executor.Reconciliation{Missing: fenced}); err != nil {
+			return err
+		}
 	}
 	if len(byExecutor) == 0 {
 		return nil
@@ -51,6 +68,14 @@ func (s *session) checkIncarnations() error {
 		s.recordIncarnation(id, seen)
 	}
 	return nil
+}
+
+func (s *session) callFenced(head sessionlog.Head, id core.CallID) bool {
+	executorID, incarnation := s.startedOn[id], s.startedIncarnation[id]
+	if executorID == "" || incarnation == "" {
+		return false
+	}
+	return head.Reapers[executorID+"/"+incarnation].Fenced
 }
 
 func (s *session) recordIncarnation(id string, seen map[string]uuid.UUID) {
