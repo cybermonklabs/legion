@@ -43,19 +43,6 @@ export const mergeMigrations: readonly Migration[] = [
   },
 ];
 
-/**
- * Deletes the merge facts and changed files of every repository the store hides
- * (`hidden_repositories`, names as `<owner>/<repo>`, compared without case), synchronously, in
- * `experiment_merge_facts` and `experiment_merge_files` only. The step of surface
- * `experiment-merges` attaches it as its `dropHidden` once `RefreshStep` has that hook.
- */
-export function dropHiddenMerges(db: Database): void {
-  for (const table of ["experiment_merge_facts", "experiment_merge_files"])
-    db.run(
-      `DELETE FROM ${table} WHERE lower(repo) IN (SELECT lower(repository) FROM hidden_repositories)`
-    );
-}
-
 const deliveredRule =
   "A delivered proof is a merged pull request of the experiment's repository that lowers the count of placeholders (`sorry` or `admit`, outside comments and strings) in a function's proof file (`Proof.lean`), or adds a proof file with none. It counts once, however many files it changes. A merge that changes a proof file and lowers no count changes a proof and is not a delivered proof. The counts are evidence of a proof, not proof of a net rise in verified functions; the CI grades, where they can be read, are the verification beside them. A merge whose evidence the store does not hold in full is unknown, never counted as no proof.";
 

@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { WriteGeneration } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import { readGraded } from "./graded";
-import { dropHiddenGrades, gradeMigrations, gradesRefresh, gradesSurface } from "./grades";
+import { gradeMigrations, gradesRefresh, gradesSurface } from "./grades";
 
 const at = (iso: string) => Date.parse(iso);
 const from = at("2026-12-26T12:00:00Z");
@@ -243,18 +243,4 @@ test("the grades refresh keeps with each grade whether the registry admits its r
   (write as WriteGeneration)(db, "g2");
   const [repository] = readGraded(db, ["linux-exp-one"], from, to).repositories;
   expect([repository?.before?.functions, repository?.grades[0]?.functions]).toEqual([80, null]);
-});
-
-test("dropping hidden repositories deletes their grades and keeps a listed repository's", () => {
-  const db = model();
-  db.run("CREATE TABLE hidden_repositories (repository TEXT PRIMARY KEY) STRICT");
-  db.run("INSERT INTO hidden_repositories VALUES ('Acme/Linux-Exp-Two')");
-  grades(db, [
-    { repo: "acme/linux-exp-one", pushed: "2026-12-27T06:00:00Z" },
-    { repo: "acme/linux-exp-two", pushed: "2026-12-27T06:00:00Z" },
-  ]);
-  dropHiddenGrades(db);
-  expect(db.query("SELECT repo FROM experiment_grades").all()).toEqual([
-    { repo: "acme/linux-exp-one" },
-  ]);
 });

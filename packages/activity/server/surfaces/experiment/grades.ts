@@ -97,17 +97,6 @@ function experimentRepositories(db: Database) {
     .map(({ id }) => id);
 }
 
-/**
- * Deletes the grades of every repository the store hides (`hidden_repositories`, names as
- * `<owner>/<repo>`, compared without case), synchronously, in `experiment_grades` only. The grades
- * step attaches it as its `dropHidden` once `RefreshStep` has that hook.
- */
-export function dropHiddenGrades(db: Database): void {
-  db.run(
-    "DELETE FROM experiment_grades WHERE lower(repo) IN (SELECT lower(repository) FROM hidden_repositories)"
-  );
-}
-
 export function gradesRefresh(store: StoreReader): readonly RefreshStep[] {
   return [
     {

@@ -2,13 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { migrations as pullsMigrations } from "../pulls/schema";
 import type { MergeKind } from "./contract";
-import {
-  dropHiddenMerges,
-  mergeFactsSurface,
-  mergeMigrations,
-  proofsMergedIn,
-  readMerges,
-} from "./merges";
+import { mergeFactsSurface, mergeMigrations, proofsMergedIn, readMerges } from "./merges";
 
 const at = (isoTime: string) => Date.parse(isoTime);
 const from = at("2026-12-25T00:00:00Z");
@@ -570,31 +564,4 @@ describe("the age of the merges the page shows", () => {
     expect(source).toEqual({ observedAt: new Date(to).toISOString(), reason: null });
     expect(delivered.unknown).toBe(1);
   });
-});
-
-test("dropping hidden repositories deletes their merge facts and files, and keeps a listed repository's", () => {
-  const db = model();
-  db.run("CREATE TABLE hidden_repositories (repository TEXT PRIMARY KEY) STRICT");
-  db.run("INSERT INTO hidden_repositories VALUES ('Acme/Linux-Exp-Two')");
-  for (const [factsRepo, number] of [
-    [repo, 1],
-    ["acme/linux-exp-two", 2],
-  ] as const) {
-    db.run("INSERT INTO experiment_merge_facts VALUES (?, ?, ?, ?)", [
-      factsRepo,
-      number,
-      `sha-${number}`,
-      from,
-    ]);
-    db.run(
-      "INSERT INTO experiment_merge_files VALUES (?, ?, 'Proof.lean', 'Proof.lean', 'modified', 1, 0)",
-      [factsRepo, number]
-    );
-  }
-  dropHiddenMerges(db);
-  const left = (table: string) => db.query(`SELECT repo, number FROM ${table}`).all();
-  expect([left("experiment_merge_facts"), left("experiment_merge_files")]).toEqual([
-    [{ repo, number: 1 }],
-    [{ repo, number: 1 }],
-  ]);
 });
