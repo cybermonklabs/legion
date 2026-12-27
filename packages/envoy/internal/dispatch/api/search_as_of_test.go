@@ -467,31 +467,21 @@ func TestAnIssueSearchAtACutOfOneProjectReadsThatProjectAlone(t *testing.T) {
 	sent := searchStatementSent(t, statements, w.handler,
 		withAsOf(t, "/api/v1/search/results?"+issues(url.Values{"project": {project}}).Encode(), cut), cut.String(), "meaning statements",
 		func(sql string) bool { return strings.Contains(sql, "meaning_issue_candidates") }, cutRoutedPageCheck(0))
-	reach := len(sent.Args) - (2*len(meaningVectorArmKinds) + 1)
-	var named []string
-	for at := reach; at < len(sent.Args)-1; at++ {
-		projects, ok := sent.Args[at].([]string)
-		if !ok {
-			t.Fatalf("the statement's argument $%d is %#v, want an arm's array of projects", at+1, sent.Args[at])
-		}
-		named = append(named, projects...)
-	}
-	if slices.Sort(named); !slices.Equal(slices.Compact(named), []string{project}) {
-		t.Fatalf("the arms' arrays of the issue search of %s at the cut name %v, want %s alone", project, named, project)
-	}
 	run := func(args []any) searchAnswer {
 		return searchAnswer{SearchResponse: cutReadResponse(t, w.database, explaintest.Statement{SQL: sent.SQL, Args: args}, 0)}
 	}
 	if read := run(sent.Args); read.hit("issue", w.issue) == nil || read.hit("issue", near) != nil {
 		t.Errorf("the statement the issue search of %s at the cut sent answers %+v, want %s and not %s", project, read.Results, w.issue, near)
 	}
-	dropped := slices.Clone(sent.Args)
-	for at := reach; at < len(dropped)-1; at++ {
-		dropped[at] = slices.DeleteFunc(slices.Clone(dropped[at].([]string)), func(name string) bool { return name == project })
+	renamed := slices.Clone(sent.Args)
+	at := slices.Index(renamed, any(project))
+	if at < 0 {
+		t.Fatalf("the issue search of %s at the cut binds its project nowhere", project)
 	}
-	if read := run(dropped); read.hit("issue", w.issue) != nil {
-		t.Errorf("the statement with %s dropped from every arm's arrays still finds %s: %+v, so the arrays do not bound the scoped read",
-			project, w.issue, read.Results)
+	renamed[at] = other
+	if read := run(renamed); read.hit("issue", w.issue) != nil || read.hit("issue", near) == nil {
+		t.Errorf("control: the statement bound to %s answers %+v, want %s and not %s, so its bound project is what limits it",
+			other, read.Results, near, w.issue)
 	}
 }
 

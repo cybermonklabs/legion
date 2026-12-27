@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -520,7 +521,7 @@ func TestTheQueueTakesEachSliceByItsState(t *testing.T) {
 		return items
 	}
 	q := queueOf(false)
-	want := []string{"exact document EXAC", "exact issue EXAC", "exact issue MISS", "none ask ", "none comment ", "walk document WALK", "walk issue COLD cold", "walk issue WALK"}
+	want := []string{"exact document EXAC", "exact issue EXAC", "exact issue MISS", "walk document WALK", "walk issue COLD cold", "walk issue WALK"}
 	if got := describe(q); !slices.Equal(got, want) {
 		t.Errorf("the queue holds %q, want %q", got, want)
 	}
@@ -561,19 +562,19 @@ func TestTheReachReadsTheProjectsItsSearchReads(t *testing.T) {
 	equal("a caller who reads every project reads every project", meaningVectorReadProjects(search(func(p *searchParameters) { p.viewer = model.Viewer{All: true} })), []string(nil))
 }
 
-// TestVectorArmsReadEmbeddingsExactlyUntilTheFillRecordsDone holds the arms' source rule: until
-// meaning_vectors_fill has recorded itself done (meaningVectorsFilled), an arm reads every project
-// the search reads exactly (meaningVectorReachBeforeFill), from embeddings
-// (searchMeaningVectorArmAt), so it finds a vector meaning_vectors lacks, as one written
-// before migration 20261212052520 is lacking until the fill copies it; once the record reads done,
-// the arm's exact item (meaningItemArm.statement) reads meaning_vectors.
-func TestVectorArmsReadEmbeddingsExactlyUntilTheFillRecordsDone(t *testing.T) {
+// TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone holds where a server with its vector arms
+// on finds its vectors: until meaning_vectors_fill has recorded itself done, a search finds a vector
+// that meaning_vectors lacks, as it lacks one written before the table existed until the fill copies
+// it; once the record reads done, the search reads meaning_vectors.
+func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
+	t.Parallel()
 	const earlierTitle, laterTitle = "Sextant calibration log", "Chronometer winding log"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		issueEmbeddingText(earlierTitle, ""): angledVector(0.95, 2),
 		issueEmbeddingText(laterTitle, ""):   angledVector(0.9, 3),
+		"barometer":                          queryVector(),
 	}}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, meaningVectors: NewMeaningVectorResidency()})
 	ctx := t.Context()
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "VLKA", "name": "Vector A",
@@ -598,46 +599,18 @@ func TestVectorArmsReadEmbeddingsExactlyUntilTheFillRecordsDone(t *testing.T) {
 	if want := []string{earlier, later}; !slices.Equal(vectors, slices.Sorted(slices.Values(want))) || !slices.Equal(copies, []string{later}) {
 		t.Fatalf("fixture: embeddings holds %v and meaning_vectors %v, want both vectors and only %s's copy", vectors, copies, later)
 	}
-	arm := &meaningVectorArmKind{
-		name: "probe", kind: "issue", search: searchIssueKind, selection: "v.id",
-		live: func(string) string { return "true" }, readable: "true",
-		filters:    func(searchWindow) string { return "" },
-		projection: "probe_rows as (select id, distance from probe_candidates)\n",
-	}
-	saved := meaningVectorArmKinds
-	meaningVectorArmKinds = []*meaningVectorArmKind{arm}
-	testcleanup.Add(t, func() { meaningVectorArmKinds = saved })
-	parameters := searchParameters{viewer: model.Viewer{Sees: []string{"VLKA"}}}
-	statement := func(reach meaningVectorReach) (string, []any) {
-		p := meaningVectorParams{first: 12}
-		return `with q as materialized (select $1::text, $2::text, $3::text, $4::text,
-	  $5::text, $6::text, $7::text, $8::text, $10::text),
-` + meaningVectorGraphs(p) + searchMeaningVectorArm(arm, searchSince, 1, p) +
-				`select coalesce(array_agg(id order by distance), '{}') from probe_rows`,
-			append([]any{"", "", "", "", "", "", "", "", embed.Literal(queryVector()), "", embedder.Identity()}, meaningVectorBindings(reach)...)
-	}
-	read := func(reach meaningVectorReach) []string {
+	found := func() []string {
 		t.Helper()
-		query, arguments := statement(reach)
+		const target = "/api/v1/search/results?q=barometer&kind=issue"
 		var ids []string
-		if err := database.Pool.QueryRow(ctx, query, arguments...).Scan(&ids); err != nil {
-			t.Fatalf("run the arm: %v", err)
+		for _, result := range decodeBody[displaymodel.SearchResponse](t, wantStatus(t, target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusOK)).Results {
+			ids = append(ids, result.ID)
 		}
 		return ids
 	}
 
-	if served.meaningVectorsFilled(ctx) {
-		t.Fatal("the server read the fill done before it recorded done")
-	}
-	before, err := meaningVectorReachBeforeFill(ctx, database.Pool, parameters)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(before.exact, map[int][]string{searchIssueKind: {"VLKA"}}) || before.walked != nil || before.skipped != nil {
-		t.Errorf("before the fill the reach is %#v, want VLKA read exactly and nothing walked or skipped", before)
-	}
-	if got := read(before); !slices.Equal(got, []string{earlier, later}) {
-		t.Errorf("the exact read before the fill found %v, want %s then %s: %s's vector is in embeddings alone", got, earlier, later, earlier)
+	if got := found(); !slices.Equal(got, []string{earlier, later}) {
+		t.Errorf("before the fill records done the search found %v, want %s then %s: %s's vector is in embeddings alone", got, earlier, later, earlier)
 	}
 
 	if _, err := database.Pool.Exec(ctx, `update public.meaning_vectors_fill set done = true`); err != nil {
@@ -647,9 +620,8 @@ func TestVectorArmsReadEmbeddingsExactlyUntilTheFillRecordsDone(t *testing.T) {
 		filled := served.meaningVectorsFilled(ctx)
 		return filled, filled
 	})
-	exact := vectorPartsItem(t, vectorPartsProbeArm("probe"), meaningExactItem, "", false, embedder.Identity(), "VLKA")
-	if _, got := vectorPartsRun(t, vectorPartsTx(t, database), exact); !slices.Equal(got, []string{later}) {
-		t.Errorf("the exact item after the fill found %v, want only %s: it reads meaning_vectors", got, later)
+	if got := found(); !slices.Equal(got, []string{later}) {
+		t.Errorf("once the fill records done the search found %v, want only %s: it reads meaning_vectors", got, later)
 	}
 }
 

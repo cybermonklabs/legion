@@ -2820,15 +2820,13 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
 						page := parameters
 						page.offset = offset
-						arguments := withMeaningVectorChoiceWhere(t, ctx, fixture.database, page, statement.meaning,
-							bm25ReadAnswered(t, ctx, fixture.database, page, bind(page)))
+						arguments := bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
 						original := reference(t, key)
 						if !addedRead {
 							whole := parameters
 							whole.limit = 1 << 20
 							reachable := readStatementAnswer(t, ctx, fixture.database, live,
-								withMeaningVectorChoiceWhere(t, ctx, fixture.database, whole, statement.meaning,
-									bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole))), settings)
+								bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole)), settings)
 							requireWholeAnswer(t, reachable)
 							added = re9AddedIssues(t, ctx, fixture.database, reachable.items, original.items, parameters.text)
 							addedRead = true
@@ -3001,12 +2999,10 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				}
 				arguments, settings := searchQueryArguments(ctx, parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
 				live := searchAsOfKeywordQuery(versions, statement.ranksFirst, parameters.kinds, statement.inline)
-				liveArguments := arguments
 				if statement.meaning {
 					arguments = searchMeaningQueryArguments(ctx, parameters, vectors[0], w.embedder.Identity())
 					settings = searchScanSettings(searchMeaningScan, searchStatementBound)
-					live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds, true)
-					liveArguments = withMeaningVectorChoice(t, ctx, w.database, parameters, slices.Clip(arguments))
+					live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
 				}
 				if statement.scoped {
 					live = searchAsOfMeaningScopedQuery(versions, statement.ranksFirst, parameters.kinds)
@@ -3034,7 +3030,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					name:       fmt.Sprintf("%s, %s, limit %d offset %d", statement.name, filter.name, page.limit, page.offset),
 					unfiltered: unfiltered,
 					live:       live,
-					arguments:  liveArguments,
+					arguments:  arguments,
 					settings:   settings,
 					main:       mainAnswer,
 				})

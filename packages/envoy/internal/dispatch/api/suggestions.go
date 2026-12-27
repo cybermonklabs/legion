@@ -836,7 +836,7 @@ func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, picked relatedTerms, matches relatedMatches,
 	vector []float32, excluded []string, trees bool,
 ) (displaymodel.SearchResponse, model.Viewer, error) {
-	vectorsFilled := s.meaningVectorsFilled(ctx)
+	armsRun := s.meaningVectorArmsRun(ctx)
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, model.Viewer{}, err
@@ -851,8 +851,8 @@ func (s *server) relatedMeaningSearch(
 	}
 	identity := s.deps.Embedder.Identity()
 	meaning := []any{embed.Literal(vector), searchMeaningFloor, identity}
-	scope := searchParameters{project: project, viewer: viewer, clock: s.clock()}.withStatementArms()
-	if vectorsFilled && s.deps.MeaningVectors != nil {
+	if armsRun {
+		scope := searchParameters{project: project, viewer: viewer, clock: s.clock()}.withStatementArms()
 		queue, err := s.runRelatedMeaningQueue(ctx, tx, scope, searchMeaningVectorArms, meaningVectorReadProjects(scope), vector, identity)
 		if err != nil {
 			return displaymodel.SearchResponse{}, model.Viewer{}, err
@@ -865,12 +865,7 @@ func (s *server) relatedMeaningSearch(
 	if err != nil {
 		return displaymodel.SearchResponse{}, model.Viewer{}, err
 	}
-	reach, err := meaningVectorReachBeforeFill(ctx, tx, scope)
-	if err != nil {
-		return displaymodel.SearchResponse{}, model.Viewer{}, err
-	}
-	response, err := s.relatedSearch(ctx, tx, relatedMeaningStatementFor(filled), project, viewer, picked, matches, excluded, trees,
-		meaningVectorBindings(reach), meaning...)
+	response, err := s.relatedSearch(ctx, tx, relatedMeaningStatementFor(filled), project, viewer, picked, matches, excluded, trees, nil, meaning...)
 	return response, viewer, err
 }
 

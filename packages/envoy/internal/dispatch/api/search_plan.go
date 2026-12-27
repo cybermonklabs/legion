@@ -27,11 +27,10 @@ type SearchPlanRequest struct {
 	// as the model of the vectors it reads, and "" for KeywordsOnly.
 	Embedder string
 	// MeaningVectorArms is whether the server whose search this explains has its meaning arms on
-	// (DISPATCH_MEANING_VECTOR_ARMS=on). Where it does, the search's arms run as its meaning queue,
-	// every arm once the meaning_vectors fill is done and the document and comment arms before it,
-	// and this explains each item; where it does not, the issue, ask and message arms read every
-	// project exactly from embeddings in the one statement and the document and comment arms do not
-	// run, as before the fill.
+	// (DISPATCH_MEANING_VECTOR_ARMS=on). Where it does and the meaning_vectors fill is done, every
+	// arm of the search runs as its meaning queue, and this explains each item. Otherwise the issue,
+	// ask and message arms walk the graphs of embeddings in the one statement, and the document and
+	// comment arms do not run.
 	MeaningVectorArms bool
 }
 
@@ -91,11 +90,11 @@ var errSearchPlanNoStatement = errors.New("explain a search: its words give Post
 // the keyword statement, which KeywordsOnly explains, while every slot is held.
 //
 // Its arms take the search's test of the switch and the fill (meaningQueueArms): with
-// request.MeaningVectorArms off, or before the fill, the issue, ask and message arms read every
-// project exactly from embeddings in the page. The statement is the one a server whose search
-// indexes are all built sends: a search answered degraded indexes_building reads around the
-// missing ones in another statement (searchParameters.statements). The plans are the ones Postgres
-// makes for these arguments.
+// request.MeaningVectorArms off, or before the fill, the search has no queue, and its one statement
+// walks the graphs of embeddings. The statement is the one a server whose search indexes are all
+// built sends: a search answered degraded indexes_building reads around the missing ones in another
+// statement (searchParameters.statements). The plans are the ones Postgres makes for these
+// arguments.
 func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPlanRequest) (SearchPlan, error) {
 	parameters, err := searchPlanParameters(request)
 	if err != nil {
@@ -117,14 +116,13 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 	if keys, _ := searchKeyForms(parameters.text); len(keys) == 0 && engine.nodes == 0 {
 		return SearchPlan{}, errSearchPlanNoStatement
 	}
-	explaining := &server{}
-	filled := false
 	var arms []*meaningVectorArmKind
-	if !request.KeywordsOnly {
-		if filled, err = store.ReadMeaningVectorsFillDone(ctx, tx); err != nil {
+	if !request.KeywordsOnly && request.MeaningVectorArms {
+		filled, err := store.ReadMeaningVectorsFillDone(ctx, tx)
+		if err != nil {
 			return SearchPlan{}, fmt.Errorf("explain a search: %w", err)
 		}
-		arms = meaningQueueArms(parameters, request.MeaningVectorArms, filled)
+		arms = meaningQueueArms(parameters, filled)
 	}
 	statements := parameters.statements()
 	var plan SearchPlan
@@ -136,10 +134,7 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 		scan = searchMeaningScan
 		forms := &statements.searchMeaningForms
 		if len(arms) > 0 {
-			forms = statements.vectors
-			if filled {
-				forms = statements.bound
-			}
+			forms = statements.bound
 		}
 		plan.Statement, plan.Shape = meaningStatementFor(forms, "", false, false)
 		if len(arms) > 0 {
@@ -160,21 +155,14 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 		return SearchPlan{}, fmt.Errorf("explain a search: run its capped count: %w", err)
 	}
 	plan.Arguments = searchBM25StatementArguments(plan.Arguments, read, false)
-	if !request.KeywordsOnly {
-		var queue *meaningQueue
-		if len(arms) > 0 {
-			queue = explaining.newMeaningQueue(parameters, arms, meaningVectorReadProjects(parameters), deadline, request.Embedder, nil)
-			queue.explain = true
-			if err := queue.join(ctx, tx, request.Vector); err != nil {
-				return SearchPlan{}, fmt.Errorf("explain a search: run its meaning queue: %w", err)
-			}
-			plan.Items = queue.plans
+	if len(arms) > 0 {
+		queue := (&server{}).newMeaningQueue(parameters, arms, meaningVectorReadProjects(parameters), deadline, request.Embedder, nil)
+		queue.explain = true
+		if err := queue.join(ctx, tx, request.Vector); err != nil {
+			return SearchPlan{}, fmt.Errorf("explain a search: run its meaning queue: %w", err)
 		}
-		inline, err := meaningInlineReach(ctx, tx, parameters, queue, filled)
-		if err != nil {
-			return SearchPlan{}, fmt.Errorf("explain a search: %w", err)
-		}
-		plan.Arguments = searchMeaningUnreadBound(plan.Statement, meaningPageBindings(plan.Arguments, queue, false, filled, inline))
+		plan.Items = queue.plans
+		plan.Arguments = searchMeaningUnreadBound(plan.Statement, meaningPageBindings(plan.Arguments, queue))
 	}
 	var explained []byte
 	if err := tx.QueryRow(ctx, "explain (analyze, format json) "+plan.Statement, plan.Arguments...).Scan(&explained); err != nil {
