@@ -2324,8 +2324,9 @@ packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 
 ## dispatch-build-prepare.sh and the two-build scenarios
 
-`dispatch-build-prepare.sh` prepares earlier Dispatch builds from Git history for the browser
-cross-build test. The Go two-build tests described below use Bazel outputs instead.
+`dispatch-build-prepare.sh` prepares earlier Dispatch builds from Git history for
+`version-pass-beside.sh`, which runs Go two-build tests outside Bazel. The Go two-build tests that
+Bazel runs, described below, take their builds as Bazel outputs instead.
 
 ```bash
 packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
@@ -2431,14 +2432,16 @@ cache settings `GOPATH`, `GOCACHE`, `GOMODCACHE`, `GOPROXY` and `GOTOOLCHAIN`, a
 reads no Go environment file, and `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`,
 `GIT_ATTR_NOSYSTEM=1` and `core.attributesFile=/dev/null` in the command's scope, so no git that the
 script, `dispatch-build-prepare.sh`'s fetch or a build runs reads the system's or the caller's
-configuration or attributes. The checkout's own `.git/config` and `.git/info/attributes` still apply
-to the archive of `<commit>` that `build-dispatch-build.sh` makes, so run the script in a fresh checkout.
+configuration or attributes. The checkout's own `.git/config`, `.git/info/attributes` and replace refs
+(`refs/replace/`) still apply to the archive of `<commit>` that `build-dispatch-build.sh` makes, so run
+the script in a fresh checkout.
 No other variable of the caller (`GOFLAGS`, `GOWORK`, `GOEXPERIMENT`,
 `GOENV`, a `DISPATCH_`, `ENVOY_TEST_` or `TEST_` variable, `LEGION_TEST_CHECKOUT`) reaches a build or
 `go test` but `DISPATCH_BUILD_CACHE`, a cache of builds that the caller is trusted to keep: the caller
 can neither skip the read-back's restore or a control nor put another build, binary, CLI bundle or
 source in place of this checkout's and `<commit>`'s, save through that cache or the checkout's own git
-settings. It checks that `bun` is on `PATH`, and that a `pg_dump` and a `pg_restore` of the test server's major version or later run:
+settings and replace refs. It checks that `bun` is on `PATH`, and that a `pg_dump` and a `pg_restore`
+of the test server's major version or later run:
 `PATH`'s, else those of `@postgresql//:psql`, which it builds and puts first on `PATH`. `--tools` makes
 those checks alone and stops. `dispatch-build-prepare.sh` takes `TWO_BUILDS_PREVIOUS` and the caller's
 `DISPATCH_BUILD_CACHE`, and `go test` takes `DISPATCH_TEST_DATABASE_URL` and `DISPATCH_PREVIOUS_BUILD`. It

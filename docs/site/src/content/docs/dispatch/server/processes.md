@@ -694,10 +694,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Each call of the pass first reads the live processes (`processes.LackingVersionForms`), and a call that finds one with no row in `server_process_version_forms`, a process of an earlier build, writes nothing and logs `dispatch: version pass waits for every live process to read delta rows`, naming each such process by its commit and instance, once each time that set changes.
   So the first delta row is written once the roll has replaced every process of the earlier build.
   From then on, the lowest build a rollback can go to is the first release that carries migration `20261222010750_server_processes_version_forms`: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it (`internal/dispatch/files/backfill.go`, `nextVersion`).
-  A release from `legion-envoy-v46.0.0` up to the last one before this release fills `task_run_starts` by reading every version: if any version with text lacks it, that release's start-up or `migrate` step reads every version over deltas and can pass the 30-second statement timeout.
-  Before a rollback to one of them, the query below must answer `false`.
-  If it answers `true`, run this release's `migrate`, or, with `DISPATCH_MIGRATE_STEP` off, start one process of it, so that its fill writes the missing records.
-  A version the fill cannot read keeps the answer `true`: the fill logs `dispatch: defer task run starts for an unreadable version` with the document and the first such version, and each such version must be repaired before the rollback.
+  A deployment that must keep a rollback past the delta-reading release open starts every process with `DISPATCH_VERSION_PASS=off`, which writes no delta row, until it no longer needs it.
+  The two-build test reads every version the previous release wrote back through this release as the previous release answered it, and each build reads every version the other writes (`twobuild_versions_test.go`).
+
+- **A rollback to a build that fills task run starts by reading every version.**
+  A release from `legion-envoy-v46.0.0` up to the last one before this release does so in its start-up or `migrate` step: if any version with text lacks its `task_run_starts`, that step reads every version over deltas and can pass the 30-second statement timeout.
+  Before a rollback to one of them, this query must answer `false`:
 
   ```sql
   select exists (
@@ -707,8 +709,17 @@ So for each surface the two builds share, this is what build N+1 may change whil
       and coalesce(octet_length(v.markdown), f.text_length, 0) > 0);
   ```
 
-  A deployment that must keep a rollback past the delta-reading release open starts every process with `DISPATCH_VERSION_PASS=off`, which writes no delta row, until it no longer needs it.
-  The two-build test reads every version the previous release wrote back through this release as the previous release answered it, and each build reads every version the other writes (`twobuild_versions_test.go`).
+  If it answers `true`, run this release's `migrate`, or, with `DISPATCH_MIGRATE_STEP` off, start one process of it, so that its fill writes the missing records.
+  A version the fill cannot read keeps the answer `true`: the fill logs `dispatch: defer task run starts for an unreadable version` with the document and the first such version.
+  Repair the text of that version, and in the same transaction clear what the fill stored for the later versions of its document, which it counted from the unreadable version on:
+
+  ```sql
+  update artifact_version_forms f set task_run_starts = null
+    from artifact_versions v
+   where v.id = f.version_id and v.artifact_id = '<document>' and v.number >= <version>;
+  ```
+
+  Then run the fill again the same way, and repeat this for each version it still names, until the query answers `false`.
 
 - **NATS.**
   Dispatch does not create, reconcile or keep `ENVOY_NOTIFICATIONS` across a roll.

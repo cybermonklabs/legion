@@ -32,11 +32,11 @@ var repackSourceLine = regexp.MustCompile(`(?m)^versions-repack-check: source_st
 
 // TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts runs the real binary's
 // versions-repack-check against a source login whose statement, idle-in-transaction and idle
-// timeouts are production's read login's divided by 30, on one document of 64 versions of about
+// timeouts are production's read login's divided by 30, on one document of 192 versions of about
 // 1 MiB each, which the default --batch-bytes reads in several batches. Writing that document
 // into the command's own cluster takes longer than the login's statement timeout, so a read that
 // stayed open while the copy was written would be cancelled. The command exits 0 with
-// `versions-repack-check: ok`, copies the 64 versions, and prints scratch writes that took longer
+// `versions-repack-check: ok`, copies the 192 versions, and prints scratch writes that took longer
 // than the login's statement timeout.
 func TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts(t *testing.T) {
 	t.Parallel()
@@ -68,7 +68,7 @@ func TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts(t *testing.T) {
 	for line := 0; body.Len() < 1<<20; line++ {
 		fmt.Fprintf(&body, "Line %d of the long document, zanzibar, holds the words %x and %x.\n", line, line*7919, line*104729)
 	}
-	const versions = 64
+	const versions = 192
 	for n := 1; n <= versions; n++ {
 		statement, args, err := dispatchversions.Insert(dispatchversions.InsertParams{
 			Columns:       "artifact_id, number, authors",
