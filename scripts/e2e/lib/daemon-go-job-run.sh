@@ -204,16 +204,25 @@ daemon_go_module_downloads() {
     LC_ALL=C sort
 }
 
-daemon_go_database_env() {
-  local kind=$1 bun_dsn=$2
-  local -n assignments=$3
-  # shellcheck disable=SC2034
-  case "$kind" in
-    postgres) assignments=() ;;
-    pg_stat) assignments=(DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL) ;;
-    postgres_bun) assignments=(LEGION_TEST_PG_DSN="$bun_dsn" DISPATCH_TEST_DATABASE_URL="$bun_dsn" BROKER_TEST_DATABASE_URL="$bun_dsn") ;;
-    *) echo "database the Job does not run: $kind" >&2; return 3 ;;
+# daemon_go_database_from KIND prints the setting a step's `env` takes for its database, or nothing.
+daemon_go_database_from() {
+  case "$1" in
+    postgres | postgres_bun) ;;
+    pg_stat) echo DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL ;;
+    *) echo "database the Job does not run: $1" >&2; return 3 ;;
   esac
+}
+
+# daemon_go_on_database KIND BUN_DSN COMMAND... runs COMMAND with the URLs of KIND's server in its
+# environment: every user of the machine can read a process's arguments.
+daemon_go_on_database() {
+  local kind=$1 bun_dsn=$2
+  shift 2
+  if [ "$kind" = postgres_bun ]; then
+    LEGION_TEST_PG_DSN="$bun_dsn" DISPATCH_TEST_DATABASE_URL="$bun_dsn" BROKER_TEST_DATABASE_URL="$bun_dsn" "$@"
+  else
+    "$@"
+  fi
 }
 
 daemon_go_setup_error() {
@@ -406,10 +415,10 @@ daemon_go_script_step() {
     receipts=$scratch/script-receipts/step-$n.txt
     { mkdir -p "$step_tmp" "${receipts%/*}" && : >"$receipts"; } || return 3
     set +e
-    env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL -u BROKER_TEST_DATABASE_URL -u DISPATCH_PG_STAT_DATABASE_URL \
+    DATABASE_URL="${database_server%/*}/$database?sslmode=disable" \
+      env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL -u BROKER_TEST_DATABASE_URL -u DISPATCH_PG_STAT_DATABASE_URL \
       -u LEGION_TEST_PG_DSN -u LEGION_E2E_PG_DSN -u LEGION_TEST_NATS_URL -u LEGION_TEST_NATS_MONITOR_URL -u JOB_NATS_SERVER \
-      PATH="$path" TMPDIR="$step_tmp" GOTOOLCHAIN=local LEGION_E2E_CASE_RECEIPTS="$receipts" \
-      DATABASE_URL="${database_server%/*}/$database?sslmode=disable" "$@" \
+      PATH="$path" TMPDIR="$step_tmp" GOTOOLCHAIN=local LEGION_E2E_CASE_RECEIPTS="$receipts" "$@" \
       bash "$script" </dev/null 2>&1 | tee -a "$logged"
     statuses=("${PIPESTATUS[@]}")
     set -e
@@ -467,12 +476,13 @@ daemon_go_step_record() {
 
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages status port nats_pid='' server postgresql
-  local -a race=() database=() go_flags=() go_test=() setup_failed_steps=() comparison_env=()
+  local database_kind database_from
+  local -a race=() go_flags=() go_test=() setup_failed_steps=() comparison_env=()
   local fixtures_dir=$scratch/fixtures comparison_notice=''
   # shellcheck disable=SC1091
-  source "$(dirname "$0")/report-port.sh"
+  source "$(dirname "${BASH_SOURCE[0]}")/report-port.sh"
   # shellcheck disable=SC1091
-  source "$(dirname "$0")/pinned-toolchain.sh"
+  source "$(dirname "${BASH_SOURCE[0]}")/pinned-toolchain.sh"
   if ! mkdir -p "$out/artifacts" "$scratch/bin" "$scratch/nats" "$fixtures_dir"; then
     daemon_go_setup_error "$fixtures_dir" "The Job could not create its setup directories."
     return 3
@@ -625,12 +635,13 @@ daemon_go_main() {
       go_test=(go -C "$dir" test)
       : >"$logged"
       names=$(jq -c '.tests' <<<"$step")
-      daemon_go_database_env "$(jq -r '.database // "postgres"' <<<"$step")" "$bun_dsn" database || return 3
+      database_kind=$(jq -r '.database // "postgres"' <<<"$step")
+      database_from=$(daemon_go_database_from "$database_kind") || return 3
       whole=$(jq -r '.whole_package // false' <<<"$step")
       step_status=0
       if [ "$whole" = true ]; then
-        if ! listing=$("${step_env[@]}" \
-          "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
+        if ! listing=$(daemon_go_on_database "$database_kind" "$bun_dsn" "${step_env[@]}" \
+          ${database_from:+"$database_from"} "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
           printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
           cat "$errors" >&2
           return 3
@@ -667,8 +678,8 @@ daemon_go_main() {
           local -a skip=()
           skip_pattern=$(jq -r --slurpfile ci_only <(printf '%s' "$ci_only") '. + ($ci_only[0] | keys) | join("|")' <<<"$pg_names")
           [ -z "$skip_pattern" ] || skip=(-skip "^($skip_pattern)\$")
-          daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" \
-            "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
+          daemon_go_on_database "$database_kind" "$bun_dsn" daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" \
+            ${database_from:+"$database_from"} "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
           step_status=$status
         fi
         if [ -n "$pg_pattern" ]; then
@@ -683,9 +694,10 @@ daemon_go_main() {
           [ -n "$invocation" ] || continue
           pattern=$(jq -r '.tests | join("|")' <<<"$invocation")
           mapfile -t group_packages < <(jq -r '.packages[]' <<<"$invocation")
-          daemon_go_database_env "$(jq -r '.database' <<<"$invocation")" "$bun_dsn" database || return 3
-          daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" \
-            "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${group_packages[@]}" || return 3
+          database_kind=$(jq -r '.database' <<<"$invocation")
+          database_from=$(daemon_go_database_from "$database_kind") || return 3
+          daemon_go_on_database "$database_kind" "$bun_dsn" daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" \
+            ${database_from:+"$database_from"} "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${group_packages[@]}" || return 3
           [ "$status" -eq 0 ] || step_status=$status
         done <<<"$invocations"
       fi
