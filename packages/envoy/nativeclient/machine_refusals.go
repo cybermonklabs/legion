@@ -97,7 +97,11 @@ func (m *Machine) deadLetterAnswer(c *contextState, now time.Time, ans listenerw
 			return
 		}
 		m.passWork(c, it.frame)
-		m.queueWrite(c, native.OutcomeRefused)
+		outcome := native.OutcomeRefused
+		if d.reason == native.UnopenedReason {
+			outcome = native.OutcomeGap
+		}
+		m.queueWrite(c, outcome)
 	case ref == nil || retryable(ref.Code):
 		d.hold = true
 		m.arm(c, TimerDeadLetter, now.Add(m.refusalWait(c, ref)))

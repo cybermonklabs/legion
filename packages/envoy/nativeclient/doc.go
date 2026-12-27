@@ -94,6 +94,11 @@
 // Pending host work and nonterminal dead-letter answers remain barriers.
 // A lost progress request leaves the same completed prefix reportable in a later tail check or
 // inherited read, including when the predecessor returns the excluded copy again.
+// A copy that the host ends as unopened (HostUnopened) takes the same path in its turn, with
+// native.UnopenedReason as its dead letter's reason: once that is stored, an own-session copy is
+// written with outcome gap and the source pair kept, and a predecessor's progress passes it. One
+// that has left the stream has no dead letter, and copy_not_found passes it as above. A role copy
+// ended so sends a refusal receipt of that reason under the pair the copy came under.
 // An envelope with no format field is format 1. Supported envelopes are decoded strictly; a
 // malformed one is a permanent refusal. A higher format blocks later work for that context with
 // no receipt, position advance or dead letter. CountNewerFormat counts it and Host.WaitsForNewerReader

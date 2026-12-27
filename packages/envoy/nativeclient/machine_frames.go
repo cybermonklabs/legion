@@ -214,6 +214,7 @@ func (m *Machine) decodeCopy(f *native.Frame, data []byte) (*Copy, *deadLetter, 
 	return &Copy{
 		MailboxSubject:    f.Subject,
 		MailboxSeq:        f.Sequence,
+		StoredAt:          f.StoredAt(),
 		PublicationDigest: cp.PublicationDigest,
 		Origin:            origin,
 		Envelope:          env,

@@ -397,6 +397,16 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 		m.count(c, CountStaleAnswer, "host")
 		return
 	}
+	if outcome == HostUnopened && it.copy != nil {
+		c.hostWaiting = false
+		m.disarm(c, TimerHost)
+		if it.copy.Replay != "" || c.replacing != "" || it.frame.MailboxStreamID != c.pos.MailboxStreamID {
+			c.item = nil
+			return
+		}
+		it.ticket, it.copy, it.refusal = 0, nil, &deadLetter{reason: native.UnopenedReason}
+		return
+	}
 	if outcome != HostApplied && outcome != HostAlreadyApplied {
 		c.hostWaiting = true
 		m.arm(c, TimerHost, now.Add(m.periods.Retry))

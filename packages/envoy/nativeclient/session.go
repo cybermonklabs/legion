@@ -137,8 +137,11 @@ type Host interface {
 	// Handle shows the host one copy, keyed by the receiving session and c.PublicationDigest.
 	// HostApplied only once the host's durable record holds the message, HostAlreadyApplied when
 	// it already held it, and HostWait or an error while it cannot answer: nothing advances then,
-	// and the same copy comes again after Periods.Retry. A replay's copy (c.Replay) moves no
-	// position, whatever the answer.
+	// and the same copy comes again after Periods.Retry. HostUnopened ends the wait for a message
+	// the agent never opened, which the library never does itself: the copy is then finished as a
+	// gap, neither handled nor refused, once its dead letter of the reason unopened is stored, or
+	// a role copy's refusal receipt of that reason is durable. c.StoredAt is the time the host
+	// counts the wait from. A replay's copy (c.Replay) moves no position, whatever the answer.
 	Handle(ctx context.Context, c Copy) (HostOutcome, error)
 	// ReportGap shows the host one gap, as a gap and never as a handled message, keyed by the
 	// receiving session and, for a role mailbox's gap, g.RoleGap.Digest, and for a challenge's
@@ -940,7 +943,7 @@ func (s *Session) deliver(e Deliver) {
 	s.tasks.Go(func() {
 		ctx := context.WithValue(s.ctx, handleCallKey{}, handleCall{context: e.Context, ticket: e.Ticket})
 		outcome, err := s.host.Handle(ctx, e.Copy)
-		s.post(func() { s.hostAnswered(e.Context, e.Ticket, outcome, err) })
+		s.post(func() { s.hostAnswered(e.Context, e.Ticket, outcome, err, true) })
 	})
 }
 
@@ -957,7 +960,7 @@ func (s *Session) reportGap(e ReportGap) {
 			err = ctx.Err()
 		}
 		cancel()
-		s.post(func() { s.hostAnswered(e.Context, e.Ticket, outcome, err) })
+		s.post(func() { s.hostAnswered(e.Context, e.Ticket, outcome, err, false) })
 	})
 }
 
@@ -976,13 +979,12 @@ func (s *Session) askContextIsNew(e AskContextIsNew) {
 	})
 }
 
-// hostAnswered hands the machine the host's answer for ticket: an error, or an outcome that is
-// none of the four, is HostError.
-func (s *Session) hostAnswered(cid string, ticket uint64, outcome HostOutcome, err error) {
+func (s *Session) hostAnswered(cid string, ticket uint64, outcome HostOutcome, err error, allowUnopened bool) {
 	switch {
 	case err != nil:
 		outcome = HostError
 	case outcome == HostApplied, outcome == HostAlreadyApplied, outcome == HostWait, outcome == HostError:
+	case allowUnopened && outcome == HostUnopened:
 	default:
 		outcome = HostError
 	}

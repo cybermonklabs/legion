@@ -354,6 +354,8 @@ const (
 	HostWait HostOutcome = "wait"
 	// HostError: the host failed; nothing advances.
 	HostError HostOutcome = "error"
+	// HostUnopened: the host ends the wait for a copy the agent never opened; only Handle takes it.
+	HostUnopened HostOutcome = native.UnopenedReason
 )
 
 // Effect is one thing the driver does for the machine. Only this package's types are Effects.
@@ -702,11 +704,14 @@ const (
 	CountChangeIDFailed = "change_id_failed"
 )
 
-// Copy is one copy as the host handler receives it: its mailbox and sequence, its publication
-// digest, its verified origin, whether it is an operator's replay, and its decoded envelope.
+// Copy is one copy as the host handler receives it: its mailbox and sequence, its stored time,
+// its publication digest, its verified origin, whether it is an operator's replay, and its
+// decoded envelope.
 type Copy struct {
-	MailboxSubject    string
-	MailboxSeq        uint64
+	MailboxSubject string
+	MailboxSeq     uint64
+	// StoredAt is when the mailbox stream stored the copy, to the nanosecond in UTC.
+	StoredAt          time.Time
 	PublicationDigest string
 	// Origin is the verified origin native.ReadOrigin reads from the accepted frame alone: the
 	// Envoy-Origin-Subject and Envoy-Origin-Project fan-out or the role service wrote, and for the

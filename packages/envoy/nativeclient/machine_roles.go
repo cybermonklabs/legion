@@ -862,6 +862,17 @@ func (m *Machine) roleHostAnswer(c *contextState, mb *roleMailbox, now time.Time
 		m.disarmTimer(mb.timer(c, TimerHost))
 		return
 	}
+	if e := it.entry; outcome == HostUnopened && e.copy != nil {
+		mb.hostWaiting = false
+		m.disarmTimer(mb.timer(c, TimerHost))
+		if mb.replacing != "" {
+			mb.item = nil
+			return
+		}
+		it.ticket, e.refusal = 0, &deadLetter{reason: native.UnopenedReason}
+		mb.queue = append(mb.queue, receipt{seq: e.frame.Sequence, storedAt: e.frame.StoredAt(), refusal: &native.RoleReceiptRefusal{Reason: native.UnopenedReason}})
+		return
+	}
 	if outcome != HostApplied && outcome != HostAlreadyApplied {
 		mb.hostWaiting = true
 		m.armTimer(mb.timer(c, TimerHost), now.Add(m.periods.Retry))
