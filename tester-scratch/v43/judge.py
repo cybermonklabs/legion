@@ -4,7 +4,7 @@ import json,re,sys,os
 D=sys.argv[1]
 M={
  'c01':[r'/refused|\[1 2 3 4 6',r'lane_window_test\.go:\d+: .*holds events \[1 2 3 4 6 7 8'], 'c02':[r'holds events \[1 2 3 4 6 7 8'],
- 'c03':[r'holds events \[1 2 3 4\], want each once in order \[1 2 3 4 5'], 'c04':[r'holds events \[1 1 2 3',r'19 20 1 2 3 4'],
+ 'c03':[r'holds events \[1 2 3 4\], want each once in order \[1 2 3 4 5'], 'c04':[r'holds events \[1 1 2 3',r'19 20 1[ \]]'],
  'c05':[r'40 items, outcome \{Sent:40 Stored:8 Err:bus: the fast batch stopped'], 'c06':[r'once the stream takes batches'], 'c07':[r'batch 0: 41 items'],
  'c08':[r'a batch to the old server = \{Sent:40'], 'c09':[r'a batch to the old server = \{Sent:40',r'a batch to the old server = \{Sent:1 '],
  'c10':[r'counted published that the stream does not hold'], 'c11':[r'/healthz with the outbox.s inbox refused = 200|/healthz .*= 200'],

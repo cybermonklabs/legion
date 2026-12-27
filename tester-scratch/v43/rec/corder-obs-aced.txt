@@ -1,0 +1,17 @@
+Tester's own runs at aced53b6c783dffd516572d49191c9d500d350f6 (tree ae3773f2), 2026-12-27, against Verification v43.
+
+FAIL: "a Dispatch started while NATS is down ... once NATS is up its outbox's subscription is confirmed and the outbox sends" does not hold on every start. Found by the reviewer's reading; reproduced here.
+- Cause: Outbox.wakeOnConnectionChange (internal/dispatch/outbox/lease.go) asks for ConnectionChanged again only after a wake, and does not then read Connected. The reply path reports pending and then confirmed. A confirmation that lands between the wake and the next read is on neither channel, so the standby is not woken and waits with no timer.
+- Run: TestAStandbyWhoseConnectionConfirmsBetweenTheWatchersReadsTakesTheHold (the tester's, go test -count=1 with an overlay, issue pod) forces that order with a stand-in for the connection's two methods, on a real Postgres and NATS. 15 s after the confirmation and a commit of 3 events nothing was published, with Connected true. Once the test woke the standby by hand, all 3 were published. Two runs, both failed the same way.
+- Limit: the order was forced. The drive of the real program did not meet it: a Dispatch started with NATS down sent its 22 waiting events when NATS came back. How often it happens by itself was not measured.
+
+What else ran at this head, all as v43 says:
+- Named cases on the remote route: 163 of 163 passed, none skipped (outbox 46, bus 94, cmd/dispatch 18, natsgrant 3, containment 2). gs://theorem-build-io/out/legion/20261227T211656Z-aced53b6c783-f759/artifacts.tar.gz, sha256 a3fcbf17f9068786fe837060b610059eefb0044407377292a04ded3b911e7d2c.
+- nats-server 2.10.29: //packages/envoy/internal/dispatch/outbox:outbox_natslive_test passed.
+- The roll of two real builds, main 8c236b76 and this head: passed.
+- Real programs in the pod: a kill before the record, a holder paused past its hold, two NATS restarts, a start with NATS down, and starts with ENVOY_MACHINE_ID unset, empty, set and malformed. Each event was stored once and in order.
+- A whole Dispatch with ENVOY_MACHINE_ID unset, under a grant without the inbox row: 40 single publishes answered under _INBOX., no batch.
+- One /readyz answer of 503 in the pod, 1 s after a first start, while /healthz read 200 with no refusal. It came from the database half of /readyz, whose checks are main's. 160 later samples on two fresh databases were all 200. Which part was missing was not recorded.
+
+Test gap, for the next head: with a session's send made to wait for only the first topic send of the earlier event (plan_chains.go:132), every test of order_test.go and lane_window_test.go passes.
+The duty, infra/aws and infra/gcp cases passed at 565b5de3 and were not run again here.
