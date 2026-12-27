@@ -1801,6 +1801,7 @@ echo "case: rule 5 holds a tagged wrapper's skip to the parts that share its bin
 defaults
 printf '//go:build smoke\n// +build smoke\n\npackage daemon\n\nimport "testing"\n\nfunc TestSmokeLong(t *testing.T) {}\n\nfunc TestSmokeWide(t *testing.T) {}\n' \
   > "$root/$dir/smoke_long_test.go"
+printf 'package daemon\n\n//go:build smoke\n\nimport "testing"\n\nfunc TestLateLine(t *testing.T) {}\n' > "$root/$dir/late_line_test.go"
 printf '// +build smoke\n\npackage daemon\n\nimport "testing"\n\nfunc TestLegacyLine(t *testing.T) {}\n' \
   > "$root/$dir/legacy_line_test.go"
 shared_part() {
@@ -1864,11 +1865,11 @@ run_check shared_skip_leaks
 check "exits 1 while the part inherits the wrapper's skip" "$(is "$status" 1)"
 check "names that test as run nowhere" \
   "$(contains "$out" "^$pkg:daemon_shared_test: its -test.skip takes TestSmokeLong, which no other Go test target")"
-extra="$(shared_wrapper)"$'\n'"$(shared_part daemon_other_tests -test.run '^TestB[/]?$$')"$'\n'"$(
+extra="$(shared_wrapper)"$'\n'"$(shared_part daemon_other_tests -test.run '^TestB.*$$')"$'\n'"$(
   shared_part daemon_long_ten_test -test.run '^(TestSmokeLong)$$' -test.count=10
-  shared_part daemon_legacy_test -test.run '^(TestLegacyLine)$$')"$'\n'
+  shared_part daemon_legacy_test -test.run '^(TestLateLine|TestLegacyLine)$$')"$'\n'
 run_check shared_not_twice
-check "exits 0 while the parts run tests outside the wrapper's tag, one under a legacy line alone and one by a pattern whose slash is in brackets, and its test in another run shape" \
+check "exits 0 while the parts run tests outside the wrapper's tag, one under a legacy line alone, one whose //go:build line is below the package clause and one by a pattern, and its test in another run shape" \
   "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
 extra="$(shared_wrapper -test.run '^(TestSmokeWide)$$')"$'\n'"$long_part"$'\n'
@@ -1911,37 +1912,21 @@ run_check shared_skip_of_a_subtest
 check "exits 1 while one alternative of a -test.skip names a subtest, which would run nowhere" "$(is "$status" 1)"
 check "names the wrapper and the flag" "$(contains "$out" "^$pkg:daemon_shared_test: its -test.skip names a subtest")"
 check "names it once, not once for each shard" "$(is "$(grep -c . <<<"$out")" 1)"
-extra="$(shared_wrapper -test.run '^TestSmokeLong$$/(?i)child')"$'\n'"$long_part"$'\n'
-run_check shared_run_of_a_flagged_subtest
-check "exits 1 while a -test.run names a subtest by a pattern Python cannot read" "$(is "$status" 1)"
-check "names the wrapper and the flag" "$(contains "$out" "^$pkg:daemon_shared_test: its -test.run names a subtest")"
-check "says nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
-extra="$(shared_wrapper -test.skip '^TestSmoke(?i)long$$')"$'\n'"$long_part"$'\n'
-run_check shared_unread_skip
-check "exits 1 while a -test.skip is a pattern Python cannot read" "$(is "$status" 1)"
-check "names the wrapper and the flag" "$(contains "$out" "^$pkg:daemon_shared_test: this check cannot read its -test.skip")"
-check "says nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
-extra="$(shared_wrapper -test.skip '^(TestSmoke[L|M]ong)$$')"$'\n'"$long_part"$'\n'
-run_check shared_bar_in_brackets
-check "exits 0 while a list's name holds a bar in brackets" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-extra="$(shared_wrapper -test.skip '^(TestSmokeLong|TestSmoke\|Wide)$$')"$'\n'"$long_part"$'\n'
-run_check shared_escaped_bar
-check "exits 1 while a list's name holds an escaped bar, which no test's name has" "$(is "$status" 1)"
-check "names the wrapper and the whole name" \
-  "$(contains "$out" '^//packages/daemon/internal/daemon:daemon_shared_test: its -test.skip names TestSmoke\\|Wide, which no _test.go file')"
-check "says nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
 both_part=$(shared_part daemon_both_test -test.run '^(TestSmokeLong|TestSmokeWide)$$')
-extra="$(shared_wrapper -test.skip '(?i)^testsmokewide$$|^testsmokelong$$')"$'\n'"$both_part"$'\n'
-run_check shared_flag_of_one_alternative
-check "exits 1 while the flag of one alternative of a skip does not reach the next" "$(is "$status" 1)"
-check "names the test the skip lacks" \
-  "$(twice daemon_shared_test "its -test.skip does not take" TestSmokeLong daemon_both_test)"
-check "names nothing of the test the skip takes" "$(is "$(grep -c TestSmokeWide, <<<"$out")" 0)"
-extra="$(shared_wrapper -test.skip '(?i)^testsmokewide$$|(?i)^testsmokelong$$')"$'\n'"$both_part"$'\n'
-run_check shared_flag_of_each_alternative
-check "the control: exits 0 once each alternative has the flag" "$(is "$status" 0)"
-check "the control says nothing" "$(is "$out" "")"
+for form in '^TestSmoke(Long|Wide)$$' '(^TestSmokeLong$$)|(^(TestSmokeWide|TestSmokeWide.*)$$)' '^TestSmokeLon.|^TestSmokeWide'; do
+  extra="$(shared_wrapper -test.skip "$form")"$'\n'"$both_part"$'\n'
+  run_check shared_skip_form
+  check "exits 0 while the skip $form takes both of the part's tests" "$(is "$status" 0)"
+  check "says nothing" "$(is "$out" "")"
+done
+for form in '(?i)^testsmokelong$$|^TestSmokeWide$$' '^(TestSmoke[L|M]ong|TestSmokeWide)$$' '^(TestSmoke[[]Long|TestSmokeWide)$$' \
+  '^(TestSmokeLong|TestSmoke\|Wide)$$' '^TestSmoke\w+$$' '^TestSmoke Long$$' '^TestSmoke*$$' '^TestSmokeLong$$/(?i)child' '^(TestSmokeLong$$'; do
+  extra="$(shared_wrapper -test.skip "$form")"$'\n'"$both_part"$'\n'
+  run_check shared_skip_refused
+  check "exits 1 while the skip is $form, which this check does not read as Go does" "$(is "$status" 1)"
+  check "names the wrapper and the flag" "$(contains "$out" "^$pkg:daemon_shared_test: its -test.skip, ")"
+  check "says nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
+done
 printf '//go:build smoke\n\npackage daemon\n\nconst fixture = `\nfunc TestB(t *testing.T) {}\n`\n' > "$root/$dir/smoke_fixture_test.go"
 extra="$(shared_wrapper)"$'\n'"$(shared_part daemon_other_tests -test.run '^(TestB)$$')"$'\n'
 run_check shared_name_in_a_fixture
@@ -1955,15 +1940,18 @@ for line in 'func Test.(t *testing.T) {}' 'func\rTestB (t *testing.T) {}'; do
   check "names that test as run twice" \
     "$(twice daemon_shared_test "it gives no -test.skip to take" TestB daemon_other_tests)"
 done
-printf '//go:build smoke\n\npackage daemon\n\nconst fixture = `\nfunc Test[(t *testing.T) {}\n`\n' > "$root/$dir/smoke_fixture_test.go"
-run_check shared_unread_filter
-check "exits 1 while the tag's own filter is no regular expression" "$(is "$status" 1)"
-check "names the wrapper and the filter" "$(contains "$out" "^$pkg:daemon_shared_test: this check cannot read its tag's -test.run")"
+for name in 'Test[' 'Test B' 'Test\w'; do
+  printf '//go:build smoke\n\npackage daemon\n\nconst fixture = `\nfunc %s(t *testing.T) {}\n`\n' "$name" > "$root/$dir/smoke_fixture_test.go"
+  run_check shared_filter_refused
+  check "exits 1 while the tag's own filter holds $name, which this check does not read as Go does" "$(is "$status" 1)"
+  check "names the wrapper and the filter" "$(contains "$out" "^$pkg:daemon_shared_test: its tag's -test.run, ")"
+  check "says nothing else" "$(is "$(grep -vc "_test: its tag's -test.run, " <<<"$out")" 0)"
+done
 mv "$root/$dir/smoke_fixture_test.go" "$root/$dir/.smoke_fixture_test.go"
 run_check shared_hidden_fixture
 check "the control: exits 0 once that file is hidden, which the wrapper does not read" "$(is "$status" 0)"
 check "the control says nothing" "$(is "$out" "")"
-rm "$root/$dir/smoke_long_test.go" "$root/$dir/legacy_line_test.go" "$root/$dir/.smoke_fixture_test.go"
+rm "$root/$dir/smoke_long_test.go" "$root/$dir/legacy_line_test.go" "$root/$dir/late_line_test.go" "$root/$dir/.smoke_fixture_test.go"
 extra=
 
 echo "case: rules 3 and 4 count a part's test only where the part's own build compiles it"
