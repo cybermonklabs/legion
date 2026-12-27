@@ -278,6 +278,18 @@ func TestNilStartupKeepsItsEightySecondContext(t *testing.T) {
 	}
 }
 
+type judgeAccessToken string
+
+func (a judgeAccessToken) Read() (string, error) { return string(a), nil }
+
+func TestAccessAccountReadsRunWithNoGiveUpSet(t *testing.T) {
+	t.Parallel()
+	err := checkJudgeAccessAccount(testwait.Context(t), "http://127.0.0.1:1", "EX-42", "0ca0c519-0940-43a0-8d2d-ea8e99a2a34a", judgeAccessToken("access-token"), nil)
+	if err == nil || !strings.Contains(err.Error(), "did not return 401") {
+		t.Fatalf("the access-account reads of a Dispatch that does not answer = %v, want the control's own error", err)
+	}
+}
+
 func TestAccessBodyRemainsArmedUntilItIsReadAndClosed(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.Held()
