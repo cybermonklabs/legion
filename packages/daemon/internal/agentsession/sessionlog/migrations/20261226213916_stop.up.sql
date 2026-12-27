@@ -697,6 +697,14 @@ begin
         return 'ok';
     elsif event_kind = 'processes_ended' then
         cut := (event_body ->> 'cutoff')::bigint;
+        -- A drain challenge is answered once, whatever the report's scope: a different
+        -- observation under that challenge is never a new one.
+        if coalesce(event_body ->> 'drain_id', '') <> ''
+            and exists (select 1 from public.events e where e.session_id = sid
+                and e.kind = 'processes_ended' and e.body ->> 'drain_id' = event_body ->> 'drain_id'
+                and e.body <> event_body) then
+            raise sqlstate 'P1008' using message = 'stale_report: another observation already answered that drain';
+        end if;
         if cut is null or cut > head then
             raise sqlstate 'P1008' using message = 'stale_report: the cutoff is above the head';
         end if;
@@ -745,13 +753,20 @@ begin
         if entry is null or g <> gen or (entry -> 'lost') @> to_jsonb(g) or (entry ->> 'last_started')::bigint > cut then
             raise sqlstate 'P1008' using message = format('stale_report: generation %s cutoff %s', g, cut);
         end if;
-        -- A drained report is the instance's authenticated empty, so it is recorded even when it
-        -- moves no cutoff: a generation with no start has nothing to move, and its handed-off
-        -- rights are discharged by the report's own row.
-        if (entry ->> 'cutoff')::bigint = cut and (coalesce(event_body ->> 'drain_id', '') = ''
-            or exists (select 1 from public.events e where e.session_id = sid
-                and e.kind = 'processes_ended'
-                and e.body ->> 'drain_id' = event_body ->> 'drain_id')) then
+        -- A drain challenge is answered once: the same observation again is a repeat, and a
+        -- different one under that challenge is never a new observation. A report without a
+        -- challenge is a repeat when it moves no cutoff.
+        if coalesce(event_body ->> 'drain_id', '') <> '' then
+            if exists (select 1 from public.events e where e.session_id = sid
+                and e.kind = 'processes_ended' and e.body ->> 'drain_id' = event_body ->> 'drain_id'
+                and e.body <> event_body) then
+                raise sqlstate 'P1008' using message = 'stale_report: another observation already answered that drain';
+            end if;
+            if exists (select 1 from public.events e where e.session_id = sid
+                and e.kind = 'processes_ended' and e.body ->> 'drain_id' = event_body ->> 'drain_id') then
+                return 'repeat';
+            end if;
+        elsif (entry ->> 'cutoff')::bigint = cut then
             return 'repeat';
         end if;
         update public.sessions set reapers = jsonb_set(reapers, array[key, 'cutoff'], to_jsonb(cut)) where id = sid;

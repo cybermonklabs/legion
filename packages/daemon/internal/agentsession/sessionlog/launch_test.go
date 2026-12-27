@@ -405,6 +405,14 @@ func TestLossAndRetirementDischargeNothing(t *testing.T) {
 	if err != nil || (again != first && again != 0) {
 		t.Fatalf("a repeat of the group report: %d, %v; want its first sequence %d or nothing written", again, err, first)
 	}
+	// A different observation under the same challenge is never a new one.
+	conflicting := mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor, event.ProcessesEnded{
+		Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
+		Generation:  1, Scope: "session_cgroup", CgroupID: 7, RequestSeq: request, Cutoff: 1,
+		DrainID: &drain.DrainID})
+	if _, err := l.AppendEvidence(ctx, sid, reporter, conflicting); !errors.Is(err, ErrStaleReport) {
+		t.Fatalf("a different observation under the same drain: %v, want ErrStaleReport", err)
+	}
 	if seen := settlements(t, l, sid); seen != 1 {
 		t.Fatalf("the group report and its retry wrote %d settlements; want exactly one", seen)
 	}

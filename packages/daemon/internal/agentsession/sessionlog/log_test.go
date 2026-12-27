@@ -940,7 +940,7 @@ func TestACreateWithAKeyTheParentHoldsMakesOneChild(t *testing.T) {
 	}
 	other := child
 	other.Key = "task-call-2"
-	second, err := l.Create(ctx, testOwner, other)
+	second, err := createUnder(t, l, testOwner, other)
 	if err != nil || second == ids[0] {
 		t.Fatalf("a create under another key: %s, %v; want a new child", second, err)
 	}
