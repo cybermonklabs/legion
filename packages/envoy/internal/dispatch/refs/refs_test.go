@@ -66,6 +66,17 @@ func createReferenceArtifact(t *testing.T, tx pgx.Tx, issueKey, project, slug st
 	return id, refKey
 }
 
+// storeReferenceVersion stores a version of a document, which each row that an index of that version writes belongs to.
+func storeReferenceVersion(t *testing.T, tx pgx.Tx, artifact string, number int) {
+	t.Helper()
+	if _, err := tx.Exec(context.Background(), `
+		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1::uuid, $2, '', '[]')
+		on conflict (artifact_id, number) do nothing
+	`, artifact, number); err != nil {
+		t.Fatalf("store version %d of %s: %v", number, artifact, err)
+	}
+}
+
 func createReferenceComment(t *testing.T, tx pgx.Tx, issueKey string) string {
 	t.Helper()
 	var id string
@@ -196,6 +207,7 @@ func TestABlockTargetAtTheGrammarsBoundIsStoredWhole(t *testing.T) {
 			citer, _ := createReferenceArtifact(t, tx, "", "ACME", "citer")
 			citingBlock := random(t, text.MaxBlockIDBytes)
 			blocks := []model.ArtifactBlock{{ID: citingBlock, Type: "paragraph", From: 0, To: len(markdown)}}
+			storeReferenceVersion(t, tx, citer, 1)
 			if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, citer, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{}); err != nil {
 				t.Fatalf("write the reference at the bound from a block of %d bytes: %v", text.MaxBlockIDBytes, err)
 			}
@@ -270,6 +282,7 @@ func TestEveryTargetAtTheGrammarsBoundIsStoredWhole(t *testing.T) {
 	}
 	citingBlock := random(t, text.MaxBlockIDBytes)
 	blocks := []model.ArtifactBlock{{ID: citingBlock, Type: "paragraph", From: 0, To: len(markdown)}}
+	storeReferenceVersion(t, tx, citer, 1)
 	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, citer, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("write the references at the bound from a block of %d bytes: %v", text.MaxBlockIDBytes, err)
 	}

@@ -646,21 +646,10 @@ sh_binary(
         ),
     )
     for build, pin in [
-        ("base", "BASE_COMMIT"),
         ("first_rollout", "FIRST_ROLLOUT_COMMIT"),
-        ("include_parent", "INCLUDE_PARENT_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
-        ("rank_first", "RANK_FIRST_COMMIT"),
-        ("retry_rollback", "RETRY_ROLLBACK_COMMIT"),
-        ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]
 ]
-
-dispatch_release_build(
-    name = "issue_create_producer",
-    source = "@dispatch_issue_create_source//:release",
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
-)
 
 sh_binary(
     name = "backend_count_check",

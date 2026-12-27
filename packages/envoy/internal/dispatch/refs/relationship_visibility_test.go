@@ -43,6 +43,7 @@ func TestGraphReferenceVisibilityUsesCanonicalSourceAndRecordedGraphRows(t *test
 			copied_project_keys, copied_owner_required, copied_parties) values
 			('issue', 'VOPEN-1', 'issue', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0,
 			 'VHID', '{}', false, '{}', '{}', false, '{}')`,
+		`set local session_replication_role = origin`,
 	} {
 		if _, err := seed.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)

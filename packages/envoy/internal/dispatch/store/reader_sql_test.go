@@ -16,7 +16,7 @@ func readerExec(t *testing.T, tx pgx.Tx, statement string) {
 	}
 }
 
-func readerWantStrings(t *testing.T, q Queryer, statement string, want []string) {
+func readerStrings(t *testing.T, q Queryer, statement string) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), statement)
 	if err != nil {
@@ -26,7 +26,12 @@ func readerWantStrings(t *testing.T, q Queryer, statement string, want []string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got, want) {
+	return got
+}
+
+func readerWantStrings(t *testing.T, q Queryer, statement string, want []string) {
+	t.Helper()
+	if got := readerStrings(t, q, statement); !slices.Equal(got, want) {
 		t.Errorf("%s = %v, want %v", statement, got, want)
 	}
 }

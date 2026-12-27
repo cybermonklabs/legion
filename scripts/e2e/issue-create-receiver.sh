@@ -22,8 +22,6 @@ esac
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/print-log.sh
 . "$root/scripts/e2e/lib/print-log.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
-. "$root/scripts/e2e/lib/merge-base.sh"
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
 finish() {
   local status=$1
@@ -56,9 +54,7 @@ printf 'PostgreSQL host: %s; evidence: %s\n' "$host" "$evidence"
 
 mapfile -t inherited < <(compgen -e)
 dispatch_bin=${DISPATCH_BIN:-}
-base_bin=${BASE_BIN:-}
 broker_bin=${BROKER_BIN:-}
-base_commit=${BASE_COMMIT:-8d2eb38266121b187acf5710b430b5fb2e18a838}
 for name in "${inherited[@]}"; do
   case "$name" in
     DISPATCH_* | ENVOY_* | NATS_* | BROKER_* | AGENT_SECRETS_* | PERSON_SIGNIN_* | ISSUE_CREATE_*) unset "$name" ;;
@@ -77,15 +73,6 @@ absolute_binary() {
   printf '%s/%s\n' "$(cd "$(dirname "$1")" && pwd)" "$(basename "$1")"
 }
 stage=build
-if [ "$scope" = true ]; then
-  base_bin=''
-elif [ -z "$base_bin" ]; then
-  fetch_base_commit "$root" "$base_commit" || fail 'cannot fetch the compatible pre-migration producer'
-  mkdir "$work/base"
-  (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'cannot archive the pre-migration producer'
-  base_bin=$work/bin/dispatch-base
-  go -C "$work/base/packages/envoy" build -buildvcs=false -tags testhooks -o "$base_bin" ./cmd/dispatch
-else base_bin=$(absolute_binary "$base_bin"); fi
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/dispatch-head
   go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$dispatch_bin" ./cmd/dispatch
@@ -106,7 +93,7 @@ run_case() {
       export DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
     }
     export_databases
-    export ISSUE_CREATE_BASE_BIN="$base_bin" ISSUE_CREATE_DISPATCH_BIN="$binary" ISSUE_CREATE_BROKER_BIN="$broker"
+    export ISSUE_CREATE_DISPATCH_BIN="$binary" ISSUE_CREATE_BROKER_BIN="$broker"
     if [ "$scope" = true ]; then export ISSUE_CREATE_SCOPE_CASE="$label"; fi
     export ISSUE_CREATE_EVIDENCE_DIR="$evidence/$label" TMPDIR="$work/tmp"
     cd "$root/packages/envoy/cmd/dispatch"
@@ -187,14 +174,14 @@ print_log "$evidence/baseline.log"
 [ "$status" -eq 0 ] || fail "real-process baseline exited $status"
 missing=$(go_tests_passed "$evidence/baseline.log" TestIssueCreateReceiverLive) || fail "$missing printed no PASS line"
 if [ "$baseline_only" = true ]; then
-  printf 'Baseline only: seven mutation controls were not run. This is not the whole approved check.\n'
+  printf 'Baseline only: six mutation controls were not run. This is not the whole approved check.\n'
   run_end
   exit 0
 fi
 
 stage='control-sources'
 copy_control_sources
-for control in v1-only owner unknown-off no-person backfill other-project pod-name; do
+for control in v1-only owner unknown-off no-person other-project pod-name; do
   stage="control-$control"
   fixture=$root/scripts/e2e/testdata/issue-create-receiver-$control.patch
   apply_control "$control" "$fixture"
@@ -208,7 +195,6 @@ for control in v1-only owner unknown-off no-person backfill other-project pod-na
     owner) assertion='ASSERT on-p0-only-v1-root FAIL' ;;
     unknown-off) assertion='ASSERT yes-refuses-before-serving: startup did not terminate within 15s' ;;
     no-person) assertion='ASSERT on-person-v1-root FAIL' ;;
-    backfill) assertion='ASSERT migration-preserves-every-token-scope: before and after differ' ;;
     other-project)
       assertion='ASSERT on-controller-other-project-v1-root FAIL'
       cause='ASSERT on-controller-other-project-v1-root ok=false {"status":201'

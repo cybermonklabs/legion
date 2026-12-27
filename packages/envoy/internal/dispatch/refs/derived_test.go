@@ -32,6 +32,7 @@ func TestDerivedStampSourceSeqIsTheStampingEventsID(t *testing.T) {
 	}
 	located := text.ExtractAt(markdown, text.NewOrigins(server))
 	blocks := []model.ArtifactBlock{{ID: "b-stamp", Type: "paragraph", From: 0, To: len(markdown)}}
+	storeReferenceVersion(t, tx, document, 1)
 	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, document, 1, time.Now(), markdown, blocks, located, nil, text.NewOrigins(server), TypedFacts{}); err != nil {
 		t.Fatalf("index the document's blocks: %v", err)
 	}

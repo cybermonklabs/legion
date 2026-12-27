@@ -294,6 +294,7 @@ func TestAVersionWriteOwesADocumentItsWindowsAndWritingThemClearsIt(t *testing.T
 		{"b1", "heading", "# Marked"},
 		{"b2", "paragraph", "The first paragraph."},
 	})
+	storeReferenceVersion(t, tx, artifact, 1)
 	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, artifact, 1, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("index version 1: %v", err)
 	}
@@ -314,6 +315,7 @@ func TestAVersionWriteOwesADocumentItsWindowsAndWritingThemClearsIt(t *testing.T
 		{"b1", "heading", "# Marked"},
 		{"b2", "paragraph", "The first paragraph, rewritten."},
 	})
+	storeReferenceVersion(t, tx, artifact, 2)
 	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, artifact, 2, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("index version 2: %v", err)
 	}
@@ -329,6 +331,7 @@ func TestADocumentWhoseVersionHoldsNoBlockIsListedAndWindowed(t *testing.T) {
 	ctx := context.Background()
 	tx := windowFixture(t)
 	empty, _ := createReferenceArtifact(t, tx, "", "WIND", "empty-md")
+	storeReferenceVersion(t, tx, empty, 1)
 	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, empty, 1, time.Now(), "", nil, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("index version 1 of the empty document: %v", err)
 	}
@@ -350,6 +353,7 @@ func TestADocumentWhoseVersionHoldsNoBlockIsListedAndWindowed(t *testing.T) {
 	if windows := windowRowsOf(t, tx, DocumentWindowKind, emptied); len(windows) == 0 {
 		t.Fatalf("version 1 of the emptied document left it unwindowed")
 	}
+	storeReferenceVersion(t, tx, emptied, 2)
 	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, emptied, 2, time.Now(), "", nil, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("index version 2 of the emptied document: %v", err)
 	}

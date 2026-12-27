@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -110,9 +111,12 @@ type copyTable struct {
 	columns []string
 }
 
+// loadFixture stores its rows without their keys: its callers measure plans and answers that read no key, and the
+// stamps that give a row its keys take about ten minutes for the 412,993 rows of the largest fixture.
 func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[string][][]any) {
 	t.Helper()
 	ctx := context.Background()
+	keylesstest.DropConstraints(t, pool)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the fixture: %v", err)
@@ -142,6 +146,25 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	}
 	if err := testdb.ExecSetupMaintenance(ctx, pool, "analyze "+strings.Join(names, ", ")); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
+	}
+}
+
+// stampKeys turns on again, in each of the tables that has it, the trigger that gives a new row its keys.
+func stampKeys(t testing.TB, tx pgx.Tx, tables ...string) {
+	t.Helper()
+	rows, err := tx.Query(context.Background(), `select tgrelid::regclass::text from pg_trigger
+		where tgname = 'zz_row_security_stamp' and tgrelid = any($1::text[]::regclass[])`, tables)
+	if err != nil {
+		t.Fatalf("read which tables stamp their keys: %v", err)
+	}
+	stamped, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read which tables stamp their keys: %v", err)
+	}
+	for _, table := range stamped {
+		if _, err := tx.Exec(context.Background(), "alter table "+table+" enable trigger zz_row_security_stamp"); err != nil {
+			t.Fatalf("turn the stamp of %s on: %v", table, err)
+		}
 	}
 }
 

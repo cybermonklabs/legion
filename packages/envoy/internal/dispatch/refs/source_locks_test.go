@@ -42,11 +42,13 @@ func TestReferenceClearsLockDroppedTargetsWithoutGraphTuples(t *testing.T) {
 				}
 				remaining = `select count(*) from refs where from_kind = 'artifact' and from_id = $1::text`
 			case "document blocks", "opened ask ties":
+				storeReferenceVersion(t, seed, artifact, 2)
 				if _, err := seed.Exec(ctx, `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version) values ($1::uuid, $2, $3, 'comment_block', $4, $5, 1)`, artifact, block, refKey+"#"+block, address, edgeKind); err != nil {
 					t.Fatal(err)
 				}
 				if mode == "document blocks" {
-					if _, err := seed.Exec(ctx, `insert into document_block_versions (artifact_id, version) values ($1::uuid, 1)`, artifact); err != nil {
+					if _, err := seed.Exec(ctx, `insert into document_block_versions (artifact_id, version) values ($1::uuid, 1)
+						on conflict (artifact_id) do update set version = excluded.version`, artifact); err != nil {
 						t.Fatal(err)
 					}
 				}

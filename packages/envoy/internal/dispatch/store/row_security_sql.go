@@ -458,10 +458,12 @@ func contentRowSecurityLockTable(name string) (string, bool) {
 	return "", false
 }
 
-// RowSecurityContentMigrations renders columns before stampers and isolates each busy table's policies.
-func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
+// RowSecurityContentMigrations renders columns before stampers and isolates each busy table's policies. dropped holds
+// the classes of the tables that these migrations protect and that a later one drops.
+func RowSecurityContentMigrations(dropped RowSecurityList) ([]RowSecurityMigration, error) {
 	classes := beforeSessionTuples(contentSQLRegistry())
-	statements, err := rowSecuritySQL(classes, contentSQLTables())
+	maps.Copy(classes, dropped)
+	statements, err := rowSecuritySQL(classes, slices.AppendSeq(contentSQLTables(), maps.Keys(dropped)))
 	if err != nil {
 		return nil, err
 	}

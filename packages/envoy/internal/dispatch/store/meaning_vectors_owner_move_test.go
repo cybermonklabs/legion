@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func TestMeaningVectorMoveIsHiddenUntilRepair(t *testing.T) {
@@ -11,6 +13,7 @@ func TestMeaningVectorMoveIsHiddenUntilRepair(t *testing.T) {
 		t.Run(map[bool]string{false: "queued repair", true: "disabled owner trigger control"}[control], func(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
+			keylesstest.DropConstraints(t, db.Pool)
 			ctx := context.Background()
 			execFixture(t, ctx, db, "create destination", `insert into projects(key,name,default_assignee) values ('MVTO','Destination','alice@example.test')`)
 			execFixture(t, ctx, db, "seed source", `insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)

@@ -353,18 +353,16 @@ func createSearchCopiedTargetMessage(t *testing.T, f accessFixture, issue, sourc
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+	seedExec(t, f.database, "the undelivered event's note", `insert into outbox_role_undelivered_notes
+		(event_id, role, issue_key, artifact_id, event_type, keeps, reason, window_opened_at)
+		values ($1, 'reviewer', $2, $3, 'artifact.created', 1, 'expired', now())`, event.ID, issue, document)
 	served := directServer(f.deps)
-	_, err = served.postSystemMessage(ctx, model.Actor{Kind: "system", ID: "dispatch-outbox"},
-		model.SystemMessage{ID: message, IssueKey: issue, Body: body})
-	if err != nil {
+	if _, err := served.postSystemMessage(ctx, model.Actor{Kind: "system", ID: "dispatch-outbox"}, model.SystemMessage{
+		ID: message, IssueKey: issue, Body: body, UndeliveredRole: "reviewer", UndeliveredEventIDs: []int64{event.ID},
+	}); err != nil {
 		t.Fatal(err)
 	}
-	seedExec(t, f.database, "the posted undelivered summary's source identity", `insert into outbox_role_undelivered_notes
-		(event_id, role, issue_key, artifact_id, event_type, keeps, reason, window_opened_at, message_id, posted_at)
-		values ($1, 'reviewer', $2, $3, 'artifact.created', 1, 'expired', now(), $4, now())`, event.ID, issue, document, message)
-	if taken, repaired, err := f.database.DrainUndeliveredMarks(ctx); err != nil || taken != 1 || repaired != 1 {
-		t.Fatalf("repair the copied search source took=%d repaired=%d error=%v, want one of each", taken, repaired, err)
-	}
+	seedExec(t, f.database, "the note's post", `update outbox_role_undelivered_notes set message_id = $2, posted_at = now() where event_id = $1`, event.ID, message)
 	return message
 }
 

@@ -81,6 +81,9 @@ func seedAskEdits(t *testing.T) askEditFixture {
 	if _, err := tx.Exec(ctx, `update events set target_project_keys = '{EHIDE}' where id = any($1::bigint[])`, fixture.hidden); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := tx.Exec(ctx, `set local session_replication_role = origin`); err != nil {
+		t.Fatal(err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}

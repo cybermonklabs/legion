@@ -109,6 +109,7 @@ func insertPrefixBlock(t *testing.T, tx pgx.Tx, artifactID, refKey, blockID, exc
 func insertPrefixBlockText(t *testing.T, tx pgx.Tx, artifactID, blockID string, version int, body *string) {
 	t.Helper()
 	ctx := context.Background()
+	storeReferenceVersion(t, tx, artifactID, version)
 	if _, err := tx.Exec(ctx, `
 		insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, $2, $3, $4)
 	`, artifactID, blockID, version, body); err != nil {

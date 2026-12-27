@@ -387,7 +387,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		seedProjectAndIssues(t, ctx, db, "CONC", "CONC-1")
 		insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_1", t0900)
 		insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 2, "ses_1", t1000)
-		if err := db.Migrate(ctx); err != nil {
+		if err := store.MigrateOlderRowsForTest(t, ctx, db); err != nil {
 			t.Fatalf("migrate to head: %v", err)
 		}
 
@@ -471,7 +471,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			`, t1100); err != nil {
 				t.Fatalf("seed non-session event: %v", err)
 			}
-			if err := db.Migrate(ctx); err != nil {
+			if err := store.MigrateOlderRowsForTest(t, ctx, db); err != nil {
 				t.Fatalf("migrate to head: %v", err)
 			}
 
@@ -727,7 +727,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		seedProjectAndIssues(t, ctx, db, "CONC", "CONC-1")
 		insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_1", t0900)
 		insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 2, "ses_1", t1000)
-		if err := db.Migrate(ctx); err != nil {
+		if err := store.MigrateOlderRowsForTest(t, ctx, db); err != nil {
 			t.Fatalf("migrate to head: %v", err)
 		}
 
@@ -971,7 +971,7 @@ func TestAWriterOfSeveralIssuesAndSessionsWaitsForAtMostOneFillBatch(t *testing.
 		insertSessionEventRaw(t, ctx, db.Pool, "P-2", 1, "S2", base.Add(2*time.Minute))
 		insertSessionEventRaw(t, ctx, db.Pool, "P-2", 2, "S2", base.Add(3*time.Minute))
 		insertSessionEventRaw(t, ctx, db.Pool, "P-3", 1, "S3", base.Add(4*time.Minute))
-		if err := db.Migrate(ctx); err != nil {
+		if err := store.MigrateOlderRowsForTest(t, ctx, db); err != nil {
 			t.Fatalf("migrate to head: %v", err)
 		}
 		db.IssueSessionsFillRows = 2
@@ -1193,7 +1193,7 @@ func TestTheFillNeverDeadlocksWithAWriter(t *testing.T) {
 		syncIssueLastSeq(t, ctx, db, "A")
 		syncIssueLastSeq(t, ctx, db, "B")
 		syncIssueLastSeq(t, ctx, db, "C")
-		if err := db.Migrate(ctx); err != nil {
+		if err := store.MigrateOlderRowsForTest(t, ctx, db); err != nil {
 			t.Fatalf("migrate to head: %v", err)
 		}
 		db.IssueSessionsFillRows = 2

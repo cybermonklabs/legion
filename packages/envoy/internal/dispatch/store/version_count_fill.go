@@ -16,7 +16,7 @@ func FillVersionCounts(ctx context.Context, pool *Pool) (int64, error) {
 	var after *string
 	for {
 		rows, last, err := fillVersionCountsBatch(ctx, pool, after)
-		if isForeignKeyViolation(err) {
+		if isRemovedArtifact(err) {
 			slog.Info("dispatch: artifact_version_counts fill batch met an artifact a removal deleted, reading the batch again", "batches", batches)
 			continue
 		}
@@ -93,8 +93,8 @@ const versionCountFillStatement = `
 		on conflict (artifact_id) do nothing
 	`
 
-func isForeignKeyViolation(err error) bool {
-	return ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation)
+func isRemovedArtifact(err error) bool {
+	return ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) || RefusedByKeyCheck(err, "artifact_version_counts")
 }
 
 func isDeadlock(err error) bool {

@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func waitsForKeys(t *testing.T, database *Store, classes RowSecurityList, table string) bool {
@@ -30,6 +32,7 @@ func installStamps(t *testing.T, database *Store, tables ...string) {
 func TestASuggestionWaitsForTheAskThatReservesIt(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedContentProjects(t, database)
 	installStamps(t, database, "write_suggestions")
 	const ask = "95000000-0000-4000-8000-000000000001"

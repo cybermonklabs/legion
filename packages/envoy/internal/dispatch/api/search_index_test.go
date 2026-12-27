@@ -1137,9 +1137,9 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // TestEverySearchStatementReadsEachGrowingTableThroughAnIndex checks the keyword and meaning
 // statements of the present for each kind set, and their preceding BM25 reads. It checks generic
 // and value-aware plans for index conditions on growing tables, except ordered HNSW and BM25
-// scans and bitmap GIN scans. Whole reads of projects and the single-row fill markers
-// session_projects_filled and embeddings_project_key_backfill are also allowed. It checks the
-// count's search_items index and meaning arms.
+// scans and bitmap GIN scans. Whole reads of projects and the single-row fill marker
+// embeddings_project_key_backfill are also allowed. It checks the count's search_items index and
+// meaning arms.
 //
 // The fixture is newDocumentSearchFixture's two thousand documents, and two thousand each of
 // issues, comments, asks and messages and ten thousand document blocks beside them
@@ -1192,7 +1192,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 				_, method = catalog.of(t, node.Index)
 			}
 			switch {
-			case relation == "projects", relation == "session_projects_filled", relation == "embeddings_project_key_backfill":
+			case relation == "projects", relation == "embeddings_project_key_backfill":
 			case node.Type == "Index Scan" && method == "hnsw" && strings.Contains(node.OrderBy, "<=>"):
 			case node.Type == "Bitmap Index Scan" && method == "gin":
 			case bm25 && node.Type == "Index Scan" && method == "bm25" && strings.Contains(node.OrderBy, "<@>"):

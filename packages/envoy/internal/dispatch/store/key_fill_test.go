@@ -2,14 +2,17 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
@@ -117,7 +120,8 @@ func TestAKeyFillGoesOnFromTheBatchThatCommittedLast(t *testing.T) {
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
 	const rows = 3000
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica;
+			alter table issue_sessions drop constraint issue_sessions_row_security_key_check`); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `insert into issue_sessions (issue_key, session_id, first_at)
@@ -259,6 +263,62 @@ func TestTheSessionFillStoresEachSessionThatWroteBeforeItsRow(t *testing.T) {
 	}
 	if done, err := database.KeyFillsDone(ctx); err != nil || !done {
 		t.Errorf("KeyFillsDone answers %t (%v), want true", done, err)
+	}
+}
+
+func TestThePassOverLaterSessionEventsGoesOnAfterARestart(t *testing.T) {
+	t.Parallel()
+	const pass = "agent_sessions_later_events"
+	database := openTestStore(t)
+	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('PASS', 'Pass', 'alice')`)
+	changeRow(t, database, `insert into issues (key, project_key, number, title, created_by, rank) values ('PASS-1', 'PASS', 1, 'Passed', '{"kind":"user","id":"alice"}', 'a')`)
+	changeRow(t, database, `insert into agent_sessions (id, person) values ('first', 'carol'), ('last', 'carol')`)
+	changeRow(t, database, `insert into events (issue_key, type, actor, payload, notify, seq)
+		select 'PASS-1', 'issue.updated', case n when 1 then '{"kind":"session","id":"first","owner":"dave"}'
+			when 1000 then '{"kind":"session","id":"last","owner":"dave"}' else '{"kind":"user","id":"alice"}' end::jsonb,
+			jsonb_build_object('text', repeat('x', 1000)), false, n from generate_series(1, 1000) n order by n`)
+	shared := func() (sessions string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(string_agg(id, ' ' order by id), '') from agent_sessions where person is null`).Scan(&sessions); err != nil {
+			t.Fatal(err)
+		}
+		return sessions
+	}
+	var reached []int64
+	fill := func(ctx context.Context, stop func()) error {
+		return database.FillKeysInBackground(ctx, discardLog, clock.Real(), func(time.Duration, int64) time.Duration {
+			var next int64
+			var done bool
+			err := database.Pool.QueryRow(t.Context(), `select next_block, done_at is not null from key_fills where table_name = $1`, pass).Scan(&next, &done)
+			if err == nil && !done && next > 0 {
+				reached = append(reached, next)
+				stop()
+			}
+			return 0
+		})
+	}
+	stopped, stop := context.WithCancel(t.Context())
+	defer stop()
+	if err := fill(stopped, stop); !errors.Is(err, context.Canceled) || len(reached) != 1 {
+		t.Fatalf("the server that stops in the middle of the pass answers %v after the places %v, want one place", err, reached)
+	}
+	if got := shared(); got != "first" {
+		t.Fatalf("in the middle of the pass the sessions of more than one person are %q, want the first alone", got)
+	}
+	if err := CheckRowSecurityKeys(t.Context(), database.Pool); !errors.Is(err, ErrKeysNotHeld) {
+		t.Errorf("in the middle of the pass the switch check answers %v, want ErrKeysNotHeld", err)
+	}
+	if err := fill(t.Context(), func() {}); err != nil {
+		t.Fatalf("the next server's fill: %v", err)
+	}
+	if reached = slices.Compact(reached); len(reached) < 2 || reached[1] <= reached[0] {
+		t.Errorf("the pass reached the places %v, want it to go on from the first", reached)
+	}
+	if got := shared(); got != "first last" {
+		t.Errorf("after the pass the sessions of more than one person are %q, want both", got)
+	}
+	if err := CheckRowSecurityKeys(t.Context(), database.Pool); err != nil {
+		t.Errorf("after the pass the switch check answers %v", err)
 	}
 }
 

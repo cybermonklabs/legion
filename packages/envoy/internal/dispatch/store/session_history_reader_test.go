@@ -291,7 +291,7 @@ func TestTheMigrationsLeaveSessionHistoryIncomplete(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, sessionHistoryVersion-1)
 	changeRow(t, database, `insert into agent_sessions (id, person) values ('held', 'carol')`)
-	migrateAbove(t, database, sessionHistoryVersion-1, latestVersion)
+	migrateAbove(t, database, sessionHistoryVersion-1, migrationBefore(t, keyFillsEnded))
 	wantStoredText(t, database, `select (select count(*) from session_history_complete)::text || ' ' ||
 		coalesce(public.dispatch_session_reader_person(person, first_at, false), 'nobody') from agent_sessions where id = $1`, "held", "0 nobody")
 }

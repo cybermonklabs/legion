@@ -33,7 +33,7 @@ func insertScopeDocument(t *testing.T, tx pgx.Tx, issueKey, slug string, primary
 	t.Helper()
 	return insertScopeRow(t, tx, "document "+slug, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ($1, 'ACME', $2, $2, 'doc', $3, '{"kind":"user","id":"alice"}')
+		values ($1, (select project_key from issues where key = $1), $2, $2, 'doc', $3, '{"kind":"user","id":"alice"}')
 		returning id::text
 	`, issueKey, slug, primary)
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -45,6 +46,8 @@ func newKeptWorld(t *testing.T) *keptWorld {
 	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
+	// The count reads refs, nodes and tuples whatever they name, so the cases write them for items that no table holds.
+	keylesstest.DropConstraints(t, database.Pool)
 	second, err := store.Open(ctx, database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the second process's pool: %v", err)

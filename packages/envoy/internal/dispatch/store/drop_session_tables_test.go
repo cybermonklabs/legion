@@ -12,7 +12,7 @@ import (
 
 const (
 	keepSessionRestrictions = 20261229100003
-	dropSessionTables       = 20261229100004
+	dropSessionTables       = 20261229100005
 )
 
 var oldSessionTables = []string{"route_roster_session_projects", "session_projects", "session_projects_filled", "session_reached_projects"}
@@ -70,12 +70,37 @@ func TestTheSessionTablesGoOnceTheirRestrictionsStandInTheSessionsRow(t *testing
 	}
 }
 
+func TestAPairThatIsWrittenAfterTheCopyDoesNotKeepTheSessionTables(t *testing.T) {
+	t.Parallel()
+	database := openOldSessionStore(t)
+	changeRow(t, database, `insert into agent_sessions (id, target_project_keys) values ('anns', '{OLDB}')`)
+	changeRow(t, database, `insert into session_owners (session_id, login) values ('anns', 'ann@example.com')`)
+	if err := database.migrate(t.Context(), migrationsThrough(t, keepSessionRestrictions)); err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, `update projects set visibility = 'private', owner = 'bob@example.com' where key = 'OLDA'`)
+	var written int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from session_reached_projects where session_id = 'anns' and project_key = 'OLDA'`).Scan(&written); err != nil || written != 1 {
+		t.Fatalf("the change of owner wrote %d pairs (%v), want the one of the access that ann lost", written, err)
+	}
+	if err := database.migrate(t.Context(), migrationsThrough(t, dropSessionTables)); err != nil {
+		t.Fatal(err)
+	}
+	if standing := standingSessionTables(t, database); len(standing) != 0 {
+		t.Errorf("the old tables %q stand", standing)
+	}
+	var projects string
+	if err := database.Pool.QueryRow(t.Context(), `select target_project_keys::text from agent_sessions where id = 'anns'`).Scan(&projects); err != nil || projects != "{OLDB}" {
+		t.Errorf("the session holds the projects %s (%v), want {OLDB} as before", projects, err)
+	}
+}
+
 func TestARestrictionOnlyTheOldSessionTablesHoldKeepsThemAll(t *testing.T) {
 	t.Parallel()
 	for _, held := range []struct{ name, change, message string }{
 		{"a pair that its session's row lacks", `update agent_sessions set target_project_keys = '{OLDA}' where id = 'with-a-row'`, "agent_sessions lacks 1 projects"},
-		{"a project that the roster lists", `insert into route_roster_session_projects (id, projects) values (true, '{"with-a-row":["OLDA"]}')
-			on conflict (id) do update set projects = excluded.projects`, "route_roster_session_projects lists a project"},
+		{"a project that the roster lists", `insert into route_roster (id, answered, sessions, sent_at, expires_at)
+			values (true, true, '[{"session_id":"with-a-row","projects":["OLDA"]}]', now(), now() + interval '1 hour')`, "route_roster_session_projects lists a project"},
 	} {
 		t.Run(held.name, func(t *testing.T) {
 			t.Parallel()

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -43,8 +44,11 @@ func TestSessionTuplesProof10WorkerRunsAfterFillsAndWhilePausedPrivate(t *testin
 	if _, err := database.StepSessionTuples(WithSessionStepRowsForTest(t.Context(), 13), "orphaned-request"); err != nil {
 		t.Fatal(err)
 	}
-	clock.Set(clock.Armed()[0])
 	testwait.Until(t, "the job to finish a request that never returned", func() (bool, bool) {
+		// A step that a busy server cut off runs again only at the worker's next poll.
+		if armed := clock.Armed(); len(armed) > 0 {
+			clock.Set(armed[0])
+		}
 		done := !sessionTupleMarked(t, database, "orphaned-request")
 		return done, done
 	})
@@ -128,6 +132,7 @@ func TestSessionTuplesProof14EachStepReadsOnlyItsOwnIndexRange(t *testing.T) {
 
 func TestSessionTuplesFillSkipsOnlyExistingUnfilledSessionBeforeTupleFill(t *testing.T) {
 	database, _ := openSessionTuplesStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	sessionTupleSeed(t, database, "unfilled", 201, 0, 0)
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {

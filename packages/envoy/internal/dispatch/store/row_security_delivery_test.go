@@ -20,7 +20,7 @@ func TestDeliveryRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{
 			name:   "delivery-operational",
 			path:   "migrations/20261226065701_delivery_operational_row_security.up.sql",
-			render: func() (string, error) { return RowSecuritySettledDeliverySQL(deliveryMigrationRegistry) },
+			render: renderDeliveryStage,
 		},
 		{
 			name:   "repository-mapping",
@@ -54,10 +54,10 @@ func TestDeliveryRowSecurityRenderingIgnoresLaterActivation(t *testing.T) {
 		name   string
 		render func() (string, error)
 	}{
-		{"content", RowSecurityContentSQL},
+		{"content", renderContentStages},
 		{"graph", RowSecurityGraphSQL},
 		{"live", RowSecurityLiveSQL},
-		{"delivery", func() (string, error) { return RowSecuritySettledDeliverySQL(deliveryMigrationRegistry) }},
+		{"delivery", renderDeliveryStage},
 		{"repository-mapping", func() (string, error) { return RowSecurityRepositoryMappingSQL(repositoryMappingMigrationRegistry) }},
 	}
 	render := func() []string {
@@ -136,9 +136,7 @@ func TestDeliveryRowSecurityServerTablesRefuseRequestReadsAndWrites(t *testing.T
 	database := openTestStore(t)
 	names := []string{
 		"delivery_changes_pending", "delivery_session_group_members", "delivery_session_groups", "delivery_settings",
-		"merge_bot_judgements", "merge_bot_marks", "merge_bot_outcome_claims", "merge_bot_staging_claims",
-		"merge_bot_staging_prefixes", "merge_bot_tree_claims", "merge_window_passes", "merge_window_queues",
-		"pull_request_deploys", "pull_request_texts",
+		"merge_bot_marks", "merge_window_passes",
 	}
 	relationshipSeed(t, database, names)
 	for _, name := range names {
@@ -295,11 +293,6 @@ func TestDeliveryMaintenanceTriggersKeepRequestWritesAndPrivateStorage(t *testin
 		{"filings", "issue_filings_changed", "delivery_changes_pending",
 			`insert into issue_filings (project_key, issue_key, filed_at, filer_role, class)
 			 values ('SURFACE', 'SURFACE-951', now(), 'controller', 'by_the_controller')`},
-		{"prefixes", "merge_bot_index_staging_prefixes", "merge_bot_staging_prefixes",
-			`insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, sha)
-			 values ('acme/maintenance', '00000000-0000-4000-8000-000000000955',
-			 '00000000-0000-4000-8000-000000000956', 'base',
-			 '[{"number":951,"head":"maintenance-head"}]', '[]', 'built')`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			for _, control := range []bool{false, true} {

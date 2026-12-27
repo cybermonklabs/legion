@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -199,6 +200,7 @@ func TestBuildSearchIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) 
 func TestABM25IndexBuiltOverRowsLogsTheRepackItNeeds(t *testing.T) {
 	ctx := context.Background()
 	empty := withoutSearchIndexes(t)
+	keylesstest.DropConstraints(t, empty.Pool)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	if built, err := empty.BuildSearchIndexes(ctx); err != nil || !slices.Equal(built, searchIndexNames()) {
@@ -209,6 +211,7 @@ func TestABM25IndexBuiltOverRowsLogsTheRepackItNeeds(t *testing.T) {
 	}
 
 	held := withoutSearchIndexes(t)
+	keylesstest.DropConstraints(t, held.Pool)
 	if _, err := held.Pool.Exec(ctx, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
 		values ('comment', '7d1c1a4e-0000-4000-8000-000000000001', now(), 'comment', '7d1c1a4e-0000-4000-8000-000000000001',
 		        'runners queued', to_tsvector('english', 'runners queued'))`); err != nil {
@@ -539,6 +542,7 @@ func awaitIndexValid(t *testing.T, store *Store, name string, oid uint32, pid in
 func TestASearchIndexBuildWhoseContextEndsRunsOnToAValidIndex(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
+	keylesstest.DropConstraints(t, store.Pool)
 	slow := slowSearchIndex(t, store, false)
 	pid, oid := endSlowBuildInMidway(t, store, slow)
 	awaitIndexValid(t, store, slow.Name, oid, pid)
@@ -549,6 +553,7 @@ func TestASearchIndexBuildWhoseContextEndsRunsOnToAValidIndex(t *testing.T) {
 func TestASecondSearchIndexBuildFindsTheKeyHeldWhileAnEndedBuildRunsOn(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
+	keylesstest.DropConstraints(t, store.Pool)
 	slow := slowSearchIndex(t, store, false)
 	pid, oid := endSlowBuildInMidway(t, store, slow)
 	built, err := store.buildSearchIndexes(context.Background(), []SearchIndex{slow})
@@ -566,6 +571,7 @@ func TestASecondSearchIndexBuildFindsTheKeyHeldWhileAnEndedBuildRunsOn(t *testin
 func TestASearchIndexBuildStoppedBeforeItsStatementIsSentLeavesNothingRunning(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
+	keylesstest.DropConstraints(t, store.Pool)
 	slow := slowSearchIndex(t, store, false)
 	if _, err := store.Pool.Exec(ctx, "create index concurrently search_index_test_slow on search_items ((length(id) / 0))"); err == nil {
 		t.Fatal("the build meant to fail at its first row built the index")
@@ -617,6 +623,7 @@ func TestASearchIndexBuildStoppedBeforeItsStatementIsSentLeavesNothingRunning(t 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
 func TestAnOutlivedBM25BuildOverRowsLogsTheRepackItNeeds(t *testing.T) {
 	store := openTestStore(t)
+	keylesstest.DropConstraints(t, store.Pool)
 	slow := slowBM25SearchIndex(t, store)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
@@ -658,6 +665,7 @@ func slowBM25SearchIndex(t *testing.T, store *Store) SearchIndex {
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
 func TestASearchIndexBuildThatRunsOnAndFailsLogsItsError(t *testing.T) {
 	store := openTestStore(t)
+	keylesstest.DropConstraints(t, store.Pool)
 	failing := slowSearchIndex(t, store, true)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
@@ -709,6 +717,7 @@ func (closeAfterBuild) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data p
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
 func TestAnOutlivedSearchIndexBuildThatBuiltItsIndexAndThenFailedSaysSo(t *testing.T) {
 	store := openTestStore(t)
+	keylesstest.DropConstraints(t, store.Pool)
 	slow := slowSearchIndex(t, store, false)
 	breaking := storeWithPool(t, store.Pool.Config().ConnString(), func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = closeAfterBuild{}
@@ -746,6 +755,7 @@ func TestASearchIndexBuildOutlastsTheTimeoutsADatabaseDefaultSets(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
+	keylesstest.DropConstraints(t, store.Pool)
 	slow := slowSearchIndex(t, store, false)
 	var database string
 	if err := store.Pool.QueryRow(ctx, "select current_database()").Scan(&database); err != nil {
@@ -773,6 +783,7 @@ func TestASearchIndexBuildOutlastsTheTimeoutsADatabaseDefaultSets(t *testing.T) 
 func TestExecNonTransactionalUnderTheCallersContextLeavesABuildItEndsInvalid(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
+	keylesstest.DropConstraints(t, store.Pool)
 	slow := slowSearchIndex(t, store, false)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -827,6 +838,7 @@ func TestASearchIndexBuildSendsItsClientNoMessage(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := withoutSearchIndexes(t)
+	keylesstest.DropConstraints(t, store.Pool)
 	index := commentBM25Index(t, store)
 	var mu sync.Mutex
 	var notices []string
@@ -864,6 +876,7 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 	t.Parallel()
 	ctx := context.Background()
 	store := withoutSearchIndexes(t)
+	keylesstest.DropConstraints(t, store.Pool)
 	index := commentBM25Index(t, store)
 	var database string
 	if err := store.Pool.QueryRow(ctx, "select current_database()").Scan(&database); err != nil {

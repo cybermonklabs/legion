@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -93,6 +94,8 @@ func TestTheFillLabelsEveryEmbeddingRowStoredBeforeTheColumn(t *testing.T) {
 	if stored == 0 {
 		t.Fatal("the fixture stored no embeddings row of a searched kind, so this test proves nothing")
 	}
+	storetest.ReopenKeyFills(t, database)
+	keylesstest.DropConstraints(t, database.Pool)
 	if _, err := database.Pool.Exec(ctx, "update embeddings set project_key = null"); err != nil {
 		t.Fatalf("unlabel the stored rows: %v", err)
 	}
@@ -153,6 +156,8 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 	if stored == 0 {
 		t.Fatal("the fixture stored no embeddings row of a searched kind, so this test proves nothing")
 	}
+	storetest.ReopenKeyFills(t, database)
+	keylesstest.DropConstraints(t, database.Pool)
 	if _, err := database.Pool.Exec(ctx, "update embeddings set project_key = null"); err != nil {
 		t.Fatalf("unlabel the stored rows: %v", err)
 	}

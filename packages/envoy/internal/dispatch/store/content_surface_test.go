@@ -581,7 +581,7 @@ func contentWriterKeyCase() rowSecurityKeyCase {
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
 			for _, use := range []SessionUse{
-				{Session: "writer", Person: "carol", Project: "ALPHA", Projects: []string{"ALPHA"}, Broker: true},
+				{Session: "writer", Person: "carol", Project: "ALPHA", Projects: []string{"ALPHA", "GAMMA"}, Broker: true},
 				{Session: "recipient", Person: "dave", Project: "BETA", Projects: []string{"BETA"}, Broker: true},
 			} {
 				if _, err := RecordSessionUse(context.Background(), database.Pool, use); err != nil {
@@ -593,7 +593,7 @@ func contentWriterKeyCase() rowSecurityKeyCase {
 				('10000000-0000-4000-8000-000000000002', 'person:dave', '{"kind":"user","id":"carol"}', 'owner words'),
 				('10000000-0000-4000-8000-000000000003', 'person:dave', 'null', 'unknown writer words')`)
 			contentExec(t, database, `insert into events (type, actor, payload, notify, seq, created_at)
-				values ('session.updated', '{"kind":"session","id":"writer","project":"GAMMA","origin":{"session_title":"credential title"}}',
+				values ('session.updated', '{"kind":"session","id":"writer","owner":"carol","project":"GAMMA","origin":{"session_title":"credential title"}}',
 					'{}', false, 1, clock_timestamp())`)
 		},
 		Move: func(t *testing.T, database *Store) {

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
@@ -160,6 +161,7 @@ func TestShortCardRefusesUnknownSourceKinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	keylesstest.DropConstraints(t, database.Pool)
 	if _, err := database.Pool.Exec(t.Context(), `insert into going_request_sources (request_id, kind, item_id) values ($1::uuid, 'unknown', 'not-an-item')`, asked.ID); err != nil {
 		t.Fatal(err)
 	}

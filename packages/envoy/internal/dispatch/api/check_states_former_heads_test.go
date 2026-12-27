@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -739,6 +740,7 @@ func TestARepositoryChangeAloneAdmitsALinkedHead(t *testing.T) {
 				rig.exec(t, `update projects set default_repo = 'acme/widgets' where key = 'WIDG'`)
 			},
 			after: func(t *testing.T, rig *checkStatesRig) {
+				keylesstest.DropConstraints(t, rig.database.Pool)
 				rig.exec(t, `update issues set project_key = 'WIDG' where key = $1`, rig.issue)
 			},
 		},

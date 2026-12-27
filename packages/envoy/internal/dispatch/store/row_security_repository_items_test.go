@@ -325,7 +325,7 @@ func TestStoredPullRequestsTakeTheirItemClaimsInTheKeyFill(t *testing.T) {
 	changeRow(t, database, `alter table pull_request_heads disable trigger user;
 		update pull_request_heads set target_project_keys = null, target_owner_required = null, target_parties = null;
 		alter table pull_request_heads enable trigger user`)
-	migrateAbove(t, database, repositoryItemClaimsVersion-1, latestVersion)
+	migrateAbove(t, database, repositoryItemClaimsVersion-1, migrationBefore(t, keyFillsEnded))
 	changeRow(t, database, `update pull_request_heads set title = 'An earlier build renames it' where number = 3`)
 	settleItems(t, database)
 	renamed := itemTargetsOf(t, database.Pool, `select 'renamed head' as place, to_jsonb(t) as held from pull_request_heads t where t.number = 3`)["renamed head"]
@@ -472,13 +472,13 @@ func TestTheSharedStagesRenderTheSameWithTheItemClaims(t *testing.T) {
 		maps.Copy(RowSecurityClasses, original)
 	})
 	stages := map[string]func() (string, error){
-		"content":            RowSecurityContentSQL,
+		"content":            renderContentStages,
 		"graph":              RowSecurityGraphSQL,
 		"live":               RowSecurityLiveSQL,
 		"document revisions": RowSecurityDocumentRevisionsSQL,
 		"search maintenance": func() (string, error) { return RowSecurityClasses.stampSQL("search_coverage_issues") },
 		"issue sessions":     func() (string, error) { return RowSecurityIssueSessionsSQL(RowSecurityClasses) },
-		"delivery":           func() (string, error) { return RowSecuritySettledDeliverySQL(deliveryMigrationRegistry) },
+		"delivery":           renderDeliveryStage,
 		"repository mapping": func() (string, error) { return RowSecurityRepositoryMappingSQL(repositoryMappingMigrationRegistry) },
 	}
 	render := func() map[string]string {

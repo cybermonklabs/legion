@@ -110,7 +110,7 @@ func TestTheRefsOneSourceMigrationsOweNothingAndStartTheSeedsCursor(t *testing.T
 		values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which way for CORE-1?', 'q1', $1)
 		returning id::text`, document)
 
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, store); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 

@@ -93,7 +93,7 @@ func TestIssueRowSecurityActivationSchedulesNoRewriteFill(t *testing.T) {
 	fixture.Seed(t, database)
 	fixture.Verify(t, database, "seed")
 
-	fills := rowSecurityKeyFills()
+	fills := allKeyFills()
 	index := slices.IndexFunc(fills, func(fill keyFill) bool { return fill.table == "issues" })
 	if index < 0 {
 		t.Fatal("the installed issues relation is absent from the canonical key fill schedule")

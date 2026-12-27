@@ -119,6 +119,44 @@ func TestEachVersionOfAConversationFileIsItsWritersOwn(t *testing.T) {
 	}
 }
 
+// A file that a person without a project began enters the project of the conversation's
+// agent with the agent's first version, and the rows made from the file follow it.
+func TestTheKeyOfAConversationFileFollowsItsAgent(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{files: filestest.NewMemory()})
+	path := "/api/v1/agents/" + brokerTestSession + "/artifacts"
+	var file string
+	for index, turn := range []struct {
+		writer, project string
+		write           func() *httptest.ResponseRecorder
+	}{
+		{"a person without a project", "none", func() *httptest.ResponseRecorder {
+			return multipartRequest(t, rig.handler, path, map[string]string{"name": "notes.txt"}, "notes.txt", "text/plain", []byte("Version 1"), "alice")
+		}},
+		{"the agent", brokerTestProject, func() *httptest.ResponseRecorder {
+			return rig.serve(rig.caller.presentingUpload(t, path, scopedToken, "notes.txt", "text/plain", []byte("Version 2")))
+		}},
+	} {
+		answer := turn.write()
+		requireTaken(t, turn.writer+" writes to the file", answer, http.StatusCreated)
+		written := decodeBody[artifactUploadResponse](t, answer)
+		if index == 0 {
+			file = written.Artifact.ID
+		}
+		if written.Artifact.ID != file || written.Version.Number != index+1 {
+			t.Fatalf("%s wrote version %d of %s, want version %d of %s", turn.writer, written.Version.Number, written.Artifact.ID, index+1, file)
+		}
+		var held, copied string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(a.subject_project, 'none'), coalesce(c.project_key, 'none')
+			from artifacts a join artifact_version_counts c on c.artifact_id = a.id where a.id = $1`, file).Scan(&held, &copied); err != nil {
+			t.Fatal(err)
+		}
+		if held != turn.project || copied != turn.project {
+			t.Errorf("after the write of %s the file is in %s and its count in %s, want %s for both", turn.writer, held, copied, turn.project)
+		}
+	}
+}
+
 func TestALimitedMemberCannotTakeAColleaguesTextByWritingToTheFile(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{files: filestest.NewMemory()})

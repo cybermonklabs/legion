@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -32,6 +33,7 @@ func TestKeptExpiryPassRepairsALegacySummaryAfterItsLateMark(t *testing.T) {
 		values ($1, 'reviewer', 'HOME-1', 'comment.created', 1, 'expired', now())`, event); err != nil {
 		t.Fatal(err)
 	}
+	keylesstest.DropConstraints(t, rig.database.Pool)
 	const message = "66666666-6666-4666-8666-666666666666"
 	if _, err := rig.database.Pool.Exec(ctx, `insert into messages (id, issue_key, author, body)
 		values ($1, 'HOME-1', '{"kind":"system","id":"dispatch-outbox"}', 'earlier summary')`, message); err != nil {

@@ -1,45 +1,116 @@
 package store
 
 import (
+	"cmp"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 )
 
 var updateKeyConstraints = flag.Bool("update-key-constraints", false, "write the migrations that add the constraints on stored keys")
 
-func TestTheKeyConstraintsMigrationMatchesItsGenerator(t *testing.T) {
-	for _, migration := range []struct {
-		name, header string
-		render       func() (string, error)
-	}{
-		{"20261229110001_row_security_key_constraints.up.sql", `
--- Adds what holds the stored keys: on each keyed table a check that a row has all of its keys, and beside each
--- foreign key to an issue a second one that holds the copied project to the issue's. NOT VALID reads no stored
--- row, so each table is locked only for a moment. The server validates them once it runs.
-`, RowSecurityClasses.constraintsSQL},
-	} {
-		rendered, err := migration.render()
-		if err != nil {
-			t.Fatal(err)
+func (c keyConstraint) addSQL() string {
+	return fmt.Sprintf("alter table public.%s add constraint %s %s not valid;", pgx.Identifier{c.Table}.Sanitize(), pgx.Identifier{c.Name}.Sanitize(), c.Definition)
+}
+
+// keyConstraintMigrations gives each table of the held list files of its own, so that no transaction holds one of these
+// tables while it waits for the next. A check locks the readers of its table out. A foreign key locks only writers out,
+// but those of issues too, so its file takes both tables first, in the order in which one write takes them.
+func keyConstraintMigrations(classes RowSecurityList) ([]RowSecurityMigration, error) {
+	constraints, err := classes.keyConstraints()
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(constraints, func(a, b keyConstraint) int {
+		return cmp.Compare(classes[a.Table].place(), classes[b.Table].place())
+	})
+	var checks, otherChecks, keys, otherKeys []keyConstraint
+	for _, constraint := range constraints {
+		check := strings.HasPrefix(constraint.Definition, "check ")
+		switch held := heldRelations[constraint.Table]; {
+		case check && held:
+			checks = append(checks, constraint)
+		case check:
+			otherChecks = append(otherChecks, constraint)
+		case !strings.Contains(constraint.Definition, ` references public."issues" (`):
+			return nil, fmt.Errorf("%s refers to another table than issues, which its migration does not lock", constraint.Name)
+		case held:
+			keys = append(keys, constraint)
+		default:
+			otherKeys = append(otherKeys, constraint)
 		}
-		path, want := "migrations/"+migration.name, "-- "+migration.name+"\n--"+migration.header+rendered
+	}
+	var migrations []RowSecurityMigration
+	add := func(name, header, lock string, constraints ...keyConstraint) {
+		var up strings.Builder
+		fmt.Fprintf(&up, "-- %s.up.sql\n--\n%sset local lock_timeout = '500ms';\n\n%s", name, header, lock)
+		for _, constraint := range constraints {
+			up.WriteString(constraint.addSQL() + "\n")
+		}
+		migrations = append(migrations, RowSecurityMigration{Name: name, Up: up.String()})
+	}
+	lockWithIssues := func(constraints ...keyConstraint) string {
+		tables := []string{"issues"}
+		for _, constraint := range constraints {
+			tables = append(tables, constraint.Table)
+		}
+		slices.SortStableFunc(tables, func(a, b string) int { return cmp.Compare(classes[a].place(), classes[b].place()) })
+		return "lock table public." + strings.Join(slices.Compact(tables), ",\n    public.") + " in share row exclusive mode;\n\n"
+	}
+	for index, check := range checks {
+		add(fmt.Sprintf("202612291101%02d_row_security_key_check_%s", index+1, check.Table), fmt.Sprintf(`-- Adds the check that a row of %s has all of its keys. NOT VALID reads no stored row: the server
+-- validates the check once it runs. This locks no other existing table.
+`, check.Table), "", check)
+	}
+	add("20261229110200_row_security_key_checks", `-- Adds to each other keyed table the check that a row has all of its keys. NOT VALID reads no stored row: the
+-- server validates the checks once it runs. This takes the tables in the order in which one write takes them, and
+-- none of them is one that long reads hold.
+`, "", otherChecks...)
+	for index, key := range keys {
+		add(fmt.Sprintf("202612291103%02d_row_security_issue_project_%s", index+1, key.Table), fmt.Sprintf(`-- Adds the foreign key that holds the project that a row of %s copied to the project of its issue. NOT
+-- VALID reads no stored row: the server validates the key once it runs. Writers of both tables wait until the
+-- commit, and readers do not. The tables are locked first, in the order in which one write takes them.
+`, key.Table), lockWithIssues(key), key)
+	}
+	add("20261229110400_row_security_issue_projects", `-- Adds to each other table with an issue the foreign key that holds the copied project to the issue's. NOT VALID
+-- reads no stored row: the server validates the keys once it runs. Writers of these tables wait until the commit,
+-- and readers do not. The tables are locked first, in the order in which one write takes them.
+`, lockWithIssues(otherKeys...), otherKeys...)
+	return migrations, nil
+}
+
+func TestTheKeyConstraintsMigrationMatchesItsGenerator(t *testing.T) {
+	migrations, err := keyConstraintMigrations(RowSecurityClasses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, migration := range migrations {
+		path := "migrations/" + migration.Name + ".up.sql"
+		paths = append(paths, path)
 		if *updateKeyConstraints {
-			if err := os.WriteFile(path, []byte(want), 0o644); err != nil {
+			if err := os.WriteFile(path, []byte(migration.Up), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}
 		held, err := os.ReadFile(path)
-		if err != nil || string(held) != want {
+		if err != nil || string(held) != migration.Up {
 			t.Errorf("%s differs from its generator (%v); write it with -run %s -update-key-constraints", path, err, t.Name())
 		}
+	}
+	if held, err := filepath.Glob("migrations/20261229110[1-4]*.up.sql"); err != nil || !slices.Equal(held, paths) {
+		t.Errorf("the migrations that add key constraints are %q (%v), want those of the generator: %q", held, err, paths)
 	}
 }
 
@@ -82,5 +153,86 @@ func TestTheBackgroundFillValidatesEveryConstraintThatNoStoredRowBreaks(t *testi
 	}
 	if held, err := database.KeysHeld(t.Context()); !held || err != nil {
 		t.Errorf("the keys are held: %t (%v), want them held", held, err)
+	}
+}
+
+func TestWritesGoOnWhileAConstraintOnStoredKeysIsValidated(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('KEYS', 'Keys', 'alice')`)
+	changeRow(t, database, `insert into issues (key, project_key, number, title, created_by, rank) values ('KEYS-1', 'KEYS', 1, 'Keyed', '{"kind":"user","id":"alice"}', 'a')`)
+	changeRow(t, database, `insert into comments (issue_key, author, body) values ('KEYS-1', '{"kind":"user","id":"alice"}', 'keyed')`)
+	constraints, err := RowSecurityClasses.keyConstraints()
+	if err != nil {
+		t.Fatal(err)
+	}
+	validated := 0
+	for _, constraint := range constraints {
+		if constraint.Table != "comments" {
+			continue
+		}
+		validated++
+		validation, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := validation.Exec(t.Context(), constraint.validateSQL()); err != nil {
+			t.Fatalf("validate %s: %v", constraint.Name, err)
+		}
+		for _, write := range []string{
+			`update comments set body = body || ' again'`,
+			`insert into comments (issue_key, author, body) values ('KEYS-1', '{"kind":"user","id":"alice"}', 'beside it')`,
+			`update issues set title = title || ' again'`,
+			`insert into issues (key, project_key, number, title, created_by, rank) select 'KEYS-' || count(*) + 1, 'KEYS', count(*) + 1, 'Beside it', '{"kind":"user","id":"alice"}', 'b' || count(*) from issues`,
+		} {
+			if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(t.Context(), `set local lock_timeout = '2s'`); err != nil {
+					return err
+				}
+				_, err := tx.Exec(t.Context(), write)
+				return err
+			}); err != nil {
+				t.Errorf("while %s is validated, %s: %v", constraint.Name, write, err)
+			}
+		}
+		if err := validation.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if validated != 2 {
+		t.Errorf("comments has %d constraints on its stored keys, want its check and its second foreign key", validated)
+	}
+}
+
+func TestTheSwitchCheckAsksForEveryPolicyOfTheDatabase(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	rows, err := database.Pool.Query(t.Context(), `select c.relname::text || ' ' || coalesce(p.polname, 'no policy')
+		from pg_class c left join pg_policy p on p.polrelid = c.oid
+		where c.relnamespace = 'public'::regnamespace and c.relrowsecurity and not c.relispartition`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stands, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, policies, err := RowSecurityClasses.heldPolicies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	for index, table := range tables {
+		asked = append(asked, table+" "+policies[index])
+	}
+	for _, policy := range stands {
+		if !slices.Contains(asked, policy) {
+			t.Errorf("the check does not ask for the policy %s, which stands in the database", policy)
+		}
+	}
+	for _, policy := range asked {
+		if !slices.Contains(stands, policy) {
+			t.Errorf("the check asks for the policy %s, which does not stand in the database", policy)
+		}
 	}
 }

@@ -589,7 +589,7 @@ func TestKeptCountRequestReaderSurvivesLiveReaderActivation(t *testing.T) {
 						t.Fatal("reader-only update committed without its pending source")
 					}
 					read("the changed reader before a worker", 2, 1, 0)
-					if err := database.Migrate(f.ctx); err != nil {
+					if err := database.MigrateThrough(f.ctx, 20261227140000); err != nil {
 						t.Fatal(err)
 					}
 					read("the final migrations before a worker", 2, 1, 0)

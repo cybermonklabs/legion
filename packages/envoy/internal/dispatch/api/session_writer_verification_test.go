@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func mintSessionWriter(t *testing.T, rig *privateProjectRig, person, project string) string {
@@ -259,6 +261,8 @@ func TestTheBackfillGivesAStoredTitleAndSessionTheirProjects(t *testing.T) {
 	const stored = "legacy-stored-title-session"
 	const absent = "legacy-missing-title-session"
 	const title = "The last title writer's private words"
+	storetest.ReopenKeyFills(t, rig.database)
+	keylesstest.DropConstraints(t, rig.database.Pool)
 	seedExec(t, rig.database, "immutable broker session projects", `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys)
 		select id, $1, true, 'alice', array[$1] from unnest($2::text[]) id`, brokerTestProject, []string{stored, absent})
 	tx, err := rig.database.Pool.Begin(t.Context())

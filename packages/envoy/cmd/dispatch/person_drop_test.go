@@ -107,6 +107,7 @@ func TestADropByAPersonScopedBrokerTokenUnderTheBaseStays(t *testing.T) {
 	agentEdits(t, previous, specB, map[string]string{"op": "delete", "block": "q-agent"})
 	settledDocument(t, ctx, previous, database, specA)
 	settledDocument(t, ctx, previous, database, specB)
+	awaitKeyFills(t, openReleaseDB(t, databaseURL), previous)
 	stopProcess(t, previous)
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(500 * time.Millisecond) {
 		var live int

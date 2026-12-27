@@ -12,13 +12,14 @@ import (
 
 const (
 	readLoginPolicy = "dispatch_read_public"
-	readLoginPermit = "dispatch_read_permit"
-	readDumpPolicy  = "dispatch_read_export"
 	readLimitedRole = "dispatch_row_limited"
 )
 
-// ReadLoginSQL renders final migration DDL for the named canonical tables, or all tables when nil.
-// It refuses classes whose stored keys have not been supplied by their owning migration.
+// ReadLoginSQL renders what restricts the read login on the named tables, or on all of them when nil. A table with
+// policies gets one more, which only narrows what the login reads. A table of the server's own work without row
+// security is taken from the login: to switch row security on there would hide its rows from every request too. The dump
+// login may still hold the limited role from an older grants Job, so the policy lets it through. Neither login's role
+// has to exist, since the grants Job makes them. ReadLoginSQL refuses a table that no migration has given its keys.
 func ReadLoginSQL(tables []string) (string, error) {
 	return readLoginSQL(RowSecurityClasses, tables)
 }
@@ -35,6 +36,7 @@ func readLoginSQL(classes RowSecurityList, tables []string) (string, error) {
 	}
 	sort.Strings(tables)
 	var sql strings.Builder
+	var withheld []string
 	for _, name := range tables {
 		table, ok := classes[name]
 		if !ok {
@@ -48,12 +50,59 @@ func readLoginSQL(classes RowSecurityList, tables []string) (string, error) {
 			return "", err
 		}
 		relation := pgx.Identifier{"public", name}.Sanitize()
-		fmt.Fprintf(&sql, "alter table %s enable row level security;\n", relation)
-		fmt.Fprintf(&sql, "create policy %s on %s as restrictive for select to %s using (pg_catalog.pg_has_role(current_user, '%s', 'USAGE') or (%s));\n", readLoginPolicy, relation, readLimitedRole, readDumpRole, predicate)
-		fmt.Fprintf(&sql, "create policy %s on %s as permissive for select to %s using (true);\n", readLoginPermit, relation, readLimitedRole)
-		fmt.Fprintf(&sql, "create policy %s on %s as permissive for select to %s using (true);\n", readDumpPolicy, relation, readDumpRole)
+		switch {
+		case classes.policied(name):
+			fmt.Fprintf(&sql, "create policy %s on %s as restrictive for select to %s\n\tusing ((select coalesce(pg_catalog.pg_has_role(current_user, pg_catalog.to_regrole('%s')::oid, 'USAGE'), false)) or (%s));\n", readLoginPolicy, relation, readLimitedRole, readDumpRole, predicate)
+		case table.Class == RowSecurityServer:
+			withheld = append(withheld, relation)
+		case table.Class != RowSecurityNone:
+			return "", fmt.Errorf("read login: public.%s holds keys and has no policies", name)
+		}
+	}
+	if len(withheld) > 0 {
+		fmt.Fprintf(&sql, "do $$ begin\n\tif pg_catalog.to_regrole('%[1]s') is not null then\n\t\trevoke select on %[2]s from %[1]s;\n\tend if;\nend $$;\n", readRole, strings.Join(withheld, ", "))
 	}
 	return sql.String(), nil
+}
+
+// readerNamedNodes lists the columns by which a row names a graph node, by kind and id.
+var readerNamedNodes = map[string][][2]string{
+	"ask_block_refs":     {{"to_kind", "to_id"}},
+	"block_refs":         {{"to_kind", "to_id"}},
+	"comment_block_refs": {{"to_kind", "to_id"}},
+	"graph_tuples":       {{"from_kind", "from_id"}, {"to_kind", "to_id"}},
+	"message_block_refs": {{"to_kind", "to_id"}},
+	"refs":               {{"from_kind", "from_id"}, {"to_kind", "to_id"}},
+	"workflow_tuples":    {{"to_kind", "to_id"}},
+	"write_suggestions":  {{"suggested_kind", "suggested_id"}},
+}
+
+// commandBarTable says whether a table is one of the command bar's own. Every question to it is a node that its author
+// keeps, so the login reads none of its rows.
+func commandBarTable(name string) bool { return strings.HasPrefix(name, "going_") }
+
+// readerKeptPredicate leaves out a node that its author keeps from everybody else, and each row that names one. It asks
+// for the node that may be read, and not whether a kept one exists: the login's own policy hides a kept node, so that
+// question always answers no. The graph stores a lens's finding as a block whose id starts with the lens's, and a
+// reference to it says lens_block.
+func readerKeptPredicate(name, alias string) string {
+	column := func(name string) string {
+		if alias == "" {
+			return pgx.Identifier{name}.Sanitize()
+		}
+		return pgx.Identifier{alias, name}.Sanitize()
+	}
+	if name == "graph_nodes" {
+		return " and " + column("visibility") + " <> 'author'"
+	}
+	var predicate strings.Builder
+	for _, node := range readerNamedNodes[name] {
+		kind, id := column(node[0]), column(node[1])
+		fmt.Fprintf(&predicate, " and (%[1]s <> all (array['constraint', 'interaction', 'lens', 'lens_block', 'risk']) and (%[1]s <> 'block' or %[2]s not like 'lens/%%')"+
+			" or exists (select from public.graph_nodes named where named.kind = case %[1]s when 'lens_block' then 'block' else %[1]s end"+
+			" and named.id = %[2]s and named.visibility <> 'author'))", kind, id)
+	}
+	return predicate.String()
 }
 
 func readerPredicate(classes RowSecurityList, name, alias string) (string, error) {
@@ -76,6 +125,9 @@ func readerPredicate(classes RowSecurityList, name, alias string) (string, error
 			return "", fmt.Errorf("read login: public.%s has an incompatible partition parent", name)
 		}
 	}
+	if commandBarTable(name) {
+		return "false", nil
+	}
 	if name == "projects" {
 		column := pgx.Identifier{"visibility"}.Sanitize()
 		if alias != "" {
@@ -92,7 +144,7 @@ func readerPredicate(classes RowSecurityList, name, alias string) (string, error
 	if err != nil {
 		return "", fmt.Errorf("read login: public.%s: %w", name, err)
 	}
-	return predicate, nil
+	return predicate + readerKeptPredicate(name, alias), nil
 }
 
 // CheckPolicyRole refuses attributes, memberships, owned objects and explicit privileges on the policy-only role.

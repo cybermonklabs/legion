@@ -21,7 +21,7 @@ func TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue(t *testing
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, store); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 
@@ -45,7 +45,7 @@ func TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed(t *testing.T) {
 	owed := assertOwedIn(t, store, "refs_decisions_forms_owed", owedSource{"comment", fixture.comment})
 	enqueued := owed[owedSource{"comment", fixture.comment}]
 
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, store); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 

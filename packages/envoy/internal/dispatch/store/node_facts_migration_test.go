@@ -171,7 +171,7 @@ func TestTheWrittenVersionBackfillFillsOlderRows(t *testing.T) {
 	assertWrittenVersion(t, store, "a comment the trigger recorded", "comments", raced, new(2))
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, store); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	assertWrittenVersion(t, store, "a comment written between versions 1 and 2", "comments", comment, new(1))
@@ -204,7 +204,7 @@ func TestComponentFactsSeedEveryComponentUnrecorded(t *testing.T) {
 		t.Fatalf("seed components: %v", err)
 	}
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, store); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	rows, err := store.Pool.Query(ctx, `

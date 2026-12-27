@@ -21,7 +21,7 @@ func TestMigrate0084KeepsEveryOwedSettlementAndStartsWithNoPendingAuthors(t *tes
 		t.Fatalf("seed a document owing a settlement at 0083: %v", err)
 	}
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, store); err != nil {
 		t.Fatalf("migrate through 0084: %v", err)
 	}
 

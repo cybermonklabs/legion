@@ -12,9 +12,12 @@ import (
 
 func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool, repo string, production Production) {
 	t.Helper()
-	for _, table := range []string{"pull_request_deploys", "deploys"} {
-		if _, err := pool.Exec(ctx, "delete from "+table); err != nil {
-			t.Fatalf("clear %s: %v", table, err)
+	for _, statement := range []string{
+		`update delivery_pull_requests set deploy_id = null, deploy_merge_sha = null, deploy_attributed_at = null where deploy_id is not null`,
+		`delete from deploys`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
 		}
 	}
 	epoch := time.Unix(0, 0)
@@ -69,8 +72,9 @@ func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool,
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		select lower($1), number, merge, deploy from unnest($2::int[], $3::text[], $4::bigint[]) as attributed(number, merge, deploy)`,
+	if _, err := pool.Exec(ctx, `update delivery_pull_requests pr set deploy_id = attributed.deploy, deploy_merge_sha = attributed.merge, deploy_attributed_at = now()
+		from unnest($2::int[], $3::text[], $4::bigint[]) as attributed(number, merge, deploy)
+		where lower(pr.repo) = lower($1) and pr.number = attributed.number`,
 		repo, numbers, merges, deploys); err != nil {
 		t.Fatalf("attribute the pull requests of %s: %v", repo, err)
 	}

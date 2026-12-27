@@ -399,6 +399,7 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	servedMigrations := readForwardRepairMigrations(t, conn)
 	servedPublications := waitForForwardRepairPublications(t, conn, beforeServedWrites, "the served build's writes")
 
+	awaitKeyFills(t, openReleaseDB(t, databaseURL), procR)
 	procF := start(failed)
 	failedInstances := forwardRepairInstances(t, conn, 2)
 	var failedInstance string

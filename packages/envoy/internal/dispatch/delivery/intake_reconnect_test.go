@@ -139,10 +139,7 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
 		t.Fatalf("record the deploy of run 9777: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		select 'acme/widgets', $1, $2, id from deploys where run_id = 9777`, handlerFinishedNumber, fmt.Sprintf("%040x", handlerFinishedNumber)); err != nil {
-		t.Fatalf("attribute acme/widgets#%d: %v", handlerFinishedNumber, err)
-	}
+	attributeToRun(t, ctx, pool, "acme/widgets", handlerFinishedNumber, 9777)
 	deployed := deployedIssue
 	if err := UpsertPullRequestHead(ctx, pool, nil, attributedHeadRow(handlerFinishedNumber, &deployed, sourceTitleBody)); err != nil {
 		t.Fatalf("store acme/widgets#%d as opened: %v", handlerFinishedNumber, err)

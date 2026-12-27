@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -65,6 +66,7 @@ func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedPriorityProject(t, database, "FLD")
 	seedPriorityProject(t, database, "FLDB")
 	createPriorityNode(t, database, "fld-alpha")
@@ -259,7 +261,7 @@ func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testi
 
 	oldTx := holdOlderTransaction(t, database)
 
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateThrough(ctx, versionBefore(t, keyFillsEnded)); err != nil {
 		t.Fatalf("apply the fields' migrations: %v", err)
 	}
 	before, err := CensusPriorityMembers(ctx, database)
@@ -416,7 +418,7 @@ func TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers(t *testing.T)
 		t.Fatalf("%d rows of priority_members are of issues that are gone before the fields' migrations, want 2", gone)
 	}
 
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateThrough(ctx, versionBefore(t, keyFillsEnded)); err != nil {
 		t.Fatalf("apply the fields' migrations: %v", err)
 	}
 	before, err := CensusPriorityMembers(ctx, database)

@@ -2,26 +2,19 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: dispatch-build-test.sh [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>] [--tool <runfile>]... --wrapper <wrapper.sh> (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>) <inner> [<argument>...]" >&2
+  echo "usage: dispatch-build-test.sh [--declare <VARIABLE>=<runfile>]... [--tool <runfile>]... --wrapper <wrapper.sh> --tagged <tagged-tests> <tag> <package> <inner> [<argument>...]" >&2
   exit 2
 }
 
 declared=()
 tools=()
-base_build=
 wrapper=
 wrapper_args=()
-test=
 while (($# > 0)); do
   case "$1" in
   --declare)
     (($# >= 2)) && [[ "$2" =~ ^[A-Z_][A-Z0-9_]*=[^/].*$ ]] || usage
     declared+=("$2")
-    shift 2
-    ;;
-  --base-build)
-    (($# >= 2)) && [[ -n "$2" ]] || usage
-    base_build=$2
     shift 2
     ;;
   --tool)
@@ -38,16 +31,6 @@ while (($# > 0)); do
     (($# >= 4)) || usage
     wrapper_args+=(--tagged "$2" "$3" "$4")
     shift 4
-    ;;
-  --check)
-    (($# >= 2)) || usage
-    wrapper_args+=(--check "$2")
-    shift 2
-    ;;
-  --test)
-    (($# >= 2)) || usage
-    test=$2
-    shift 2
     ;;
   --*) usage ;;
   *) break ;;
@@ -80,22 +63,10 @@ if ((${#tools[@]} > 0)); then
   export PATH="$TEST_TMPDIR/bin:$PATH"
 fi
 
-if [[ -n "$base_build" ]]; then
-  [[ -x "$TEST_SRCDIR/$base_build/envoy-dispatch" ]] || {
-    echo "dispatch-build-test.sh: the base build $base_build holds no executable envoy-dispatch" >&2
-    exit 2
-  }
-  mkdir -p "$TEST_TMPDIR/tmp"
-  ln -sfn "$TEST_SRCDIR/$base_build/envoy-dispatch" "$TEST_TMPDIR/tmp/base-dispatch"
-  export TMPDIR="$TEST_TMPDIR/tmp"
-fi
-
 filter=()
-[[ -z "$test" ]] || filter=(-test.run "^$test\$")
-
 dedicated=${DISPATCH_TWOBUILD_DEDICATED_TESTS:-}
 if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
-  [[ -z "$test" && $dedicated =~ ^Test[A-Za-z0-9_]+(,Test[A-Za-z0-9_]+)*$ &&
+  [[ $dedicated =~ ^Test[A-Za-z0-9_]+(,Test[A-Za-z0-9_]+)*$ &&
     $TEST_TOTAL_SHARDS =~ ^[1-9][0-9]*$ && ${TEST_SHARD_INDEX:-} =~ ^(0|[1-9][0-9]*)$ ]] || usage
   IFS=, read -r -a cases <<< "$dedicated"
   count=${#cases[@]}

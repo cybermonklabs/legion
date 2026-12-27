@@ -770,6 +770,12 @@ func deleteWithReferrers(ctx context.Context, tx pgx.Tx, table, column string, v
 		return err
 	}
 	for _, r := range referrers {
+		// The rows that a key of two columns holds are those of the table's key of one column.
+		if r.columns != 1 && slices.ContainsFunc(referrers, func(one referrer) bool {
+			return one.columns == 1 && one.table == r.table && one.column == r.column && one.referenced == r.referenced
+		}) {
+			continue
+		}
 		if r.columns != 1 {
 			return fmt.Errorf("%s refers to %s through a foreign key of %d columns, which this delete does not follow", r.table, table, r.columns)
 		}

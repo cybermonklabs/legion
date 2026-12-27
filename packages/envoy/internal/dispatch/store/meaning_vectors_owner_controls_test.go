@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func TestMeaningVectorEachOwnerProjectTrigger(t *testing.T) {
@@ -22,6 +24,7 @@ func TestMeaningVectorEachOwnerProjectTrigger(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
+			keylesstest.DropConstraints(t, db.Pool)
 			ctx := context.Background()
 			exec := func(statement string, args ...any) {
 				t.Helper()

@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  Twelve tables that the release before no longer reads are gone: the copies of merge bot marks, queue
+  reads, staging prefixes and deploy attributions, `pull_request_texts`, and the old records of a
+  session's projects. Before a table goes, its migration compares it with the table that took its
+  rows, and refuses on a difference. Dispatch cannot be rolled back past the release before this one.
+time: 2026-12-29T10:01:00Z
+custom:
+  Issue: INFRA-10022

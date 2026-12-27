@@ -30,8 +30,8 @@ func TestUndeliveredDocumentNoticeRetainsTheCopiedDocumentProject(t *testing.T) 
 	}
 	var document string
 	if err := rig.database.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-		values ('T-1', 'SECRET', 'private-notes', 'Private notes', 'doc', '{"kind":"user","id":"alice"}')
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('SECRET', 'private-notes', 'Private notes', 'doc', '{"kind":"user","id":"alice"}')
 		returning id::text
 	`).Scan(&document); err != nil {
 		t.Fatal(err)

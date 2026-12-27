@@ -44,7 +44,7 @@ func TestMigrate0064To0066RecordApprovalHandBacks(t *testing.T) {
 		t.Fatalf("seed pre-0064 approval ask: %v", err)
 	}
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, store); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	var requestedVersion *int

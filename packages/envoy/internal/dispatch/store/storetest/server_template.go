@@ -41,7 +41,7 @@ var openSet = struct {
 	migrate func(databaseURL string) error
 }{openScheme, sync.OnceValues(templateDigest), migrateWithThisTree}
 
-var templateForm = strings.Join(slices.Concat([]string{testdb.WithoutJIT("<template>")}, templateSteps, searchIndexStatements(), retiredIndexSteps()), "\n")
+var templateForm = strings.Join(slices.Concat([]string{testdb.WithoutJIT("<template>")}, templateSteps, searchIndexStatements(), retiredIndexSteps(), []string{"end the key fills"}), "\n")
 
 func searchIndexStatements() []string {
 	var statements []string

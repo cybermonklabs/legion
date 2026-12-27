@@ -46,7 +46,7 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 	if !kept {
-		report.Absence(pass, token.NoPos, "api declares no %s, the Keep a person gives a decision node: TestNoReadReachesTheDecisionsDocument (cmd/dispatch/document_gone_test.go) drives it across a release", keep)
+		report.Absence(pass, token.NoPos, "api declares no %s, the Keep a person gives a decision node", keep)
 	}
 	return nil, nil
 }

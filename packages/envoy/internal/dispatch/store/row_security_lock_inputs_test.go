@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -339,6 +340,7 @@ func TestRowSecurityLockBodyEmptyInputIsCallableAndClosed(t *testing.T) {
 func lockBodyStore(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	for index, id := range []string{lockBodyOlder, lockBodyLater, lockBodyUnused} {
 		plant(t, database, "comments", map[string]any{
 			"id": id, "issue_key": "LOCKPRIVATE-1", "body": "hidden source", "author": map[string]any{"kind": "user", "id": "source-writer"},

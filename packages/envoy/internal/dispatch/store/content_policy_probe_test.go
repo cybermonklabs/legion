@@ -307,6 +307,7 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		row["kind"] = "'read'"
 	case "outbox_role_copy_expiries":
 		row["settled_at"] = "'2026-01-02'"
+		row["event_id"] = "(select id from events where issue_key = " + QuoteLiteral(issue) + " order by id limit 1)"
 	case "outbox_role_undelivered_notes":
 		row["event_id"] = "(select id from events where issue_key = " + QuoteLiteral(issue) + " order by id limit 1)"
 	case "document_edit_notices":

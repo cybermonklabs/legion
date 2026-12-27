@@ -1,6 +1,7 @@
 package mergebotstore_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -8,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-func TestStagingMemberPrefixesMatchRetainedIndex(t *testing.T) {
+func TestStagingMemberPrefixesFindOnlyABuiltStaging(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
 	staging := mergebot.Staging{
@@ -22,12 +23,9 @@ func TestStagingMemberPrefixesMatchRetainedIndex(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), `select merge_bot_member_keys(members) from merge_bot_stagings where repo=$1 and id=$2`, staging.Repo, staging.ID).Scan(&prefixes); err != nil {
 		t.Fatal(err)
 	}
-	var retained []string
-	if err := pool.QueryRow(t.Context(), `select array_agg(prefix_key order by prefix_length) from merge_bot_staging_prefixes where repo=$1 and staging=$2`, staging.Repo, staging.ID).Scan(&retained); err != nil {
-		t.Fatal(err)
-	}
-	if len(prefixes) != 3 || len(retained) != 0 {
-		t.Fatalf("unbuilt staging prefixes = %v, retained %v; want three computed and none eligible", prefixes, retained)
+	want := []string{`[[7, "first"]]`, `[[7, "first"], [8, "second"]]`, `[[7, "first"], [8, "second"], [9, "third"]]`}
+	if !slices.Equal(prefixes, want) {
+		t.Fatalf("staging prefixes = %v; want %v", prefixes, want)
 	}
 	const lookup = `select count(*) from merge_bot_stagings where repo=$1 and merge_bot_member_keys(members) @> $2::text[] and sha is not null`
 	var matched int
@@ -39,17 +37,6 @@ func TestStagingMemberPrefixesMatchRetainedIndex(t *testing.T) {
 	}
 	if built, err := s.RecordStagingBuild(t.Context(), staging.Repo, staging.ID, "commit", "tree", []string{"one", "two", "commit"}); err != nil || !built {
 		t.Fatalf("build staging: %t, %v", built, err)
-	}
-	if err := pool.QueryRow(t.Context(), `select array_agg(prefix_key order by prefix_length) from merge_bot_staging_prefixes where repo=$1 and staging=$2`, staging.Repo, staging.ID).Scan(&retained); err != nil {
-		t.Fatal(err)
-	}
-	if len(retained) != len(prefixes) {
-		t.Fatalf("built prefixes = %v, retained %v; want the same ordered prefixes", prefixes, retained)
-	}
-	for i := range prefixes {
-		if prefixes[i] != retained[i] {
-			t.Fatalf("prefix %d = %s, retained %s", i, prefixes[i], retained[i])
-		}
 	}
 	if err := pool.QueryRow(t.Context(), lookup, staging.Repo, prefixes[1:2]).Scan(&matched); err != nil || matched != 1 {
 		t.Fatalf("built staging matches = %d, %v; want one", matched, err)

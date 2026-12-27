@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 var graphRowSecurityDevelopmentCases = []string{"visible-project", "hidden-source", "hidden-target", "unset-viewer", "unfilled-limited"}
@@ -24,7 +26,7 @@ func TestGraphRowSecurityRenderingIgnoresLaterActivation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	contentBefore, err := RowSecurityContentSQL()
+	contentBefore, err := renderContentStages()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +35,7 @@ func TestGraphRowSecurityRenderingIgnoresLaterActivation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	contentAfter, err := RowSecurityContentSQL()
+	contentAfter, err := renderContentStages()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,6 +309,7 @@ func TestGraphRowSecurityHidesRowsOfEitherHiddenEndpoint(t *testing.T) {
 		return table.View || table.Class == RowSecurityServer
 	})
 	relationshipSeed(t, database, keyed)
+	keylesstest.DropConstraints(t, database.Pool)
 	for _, name := range keyed {
 		table := RowSecurityClasses[name]
 		t.Run(name, func(t *testing.T) {

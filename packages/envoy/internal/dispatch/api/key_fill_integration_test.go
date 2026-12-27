@@ -240,6 +240,7 @@ func keyFillsFirstWait(t *testing.T, database *store.Store, fake *clocktest.Fake
 func TestTheKeyFillLeavesTheRestOfTheTimeAfterEachBatch(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	storetest.ReopenKeyFills(t, database)
 	seedExec(t, database, "a count of the committed batches", `
 		create table key_fill_saves (place bigint generated always as identity);
 		create function count_key_fill_save() returns trigger language plpgsql as $$
@@ -268,6 +269,7 @@ func TestTheKeyFillLeavesTheRestOfTheTimeAfterEachBatch(t *testing.T) {
 func TestTheKeyFillWaitsForTheWriteAheadLogItsBatchWrote(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	storetest.ReopenKeyFills(t, database)
 	var start string
 	if err := database.Pool.QueryRow(t.Context(), `select pg_current_wal_insert_lsn()::text`).Scan(&start); err != nil {
 		t.Fatal(err)
@@ -284,6 +286,7 @@ func TestTheKeyFillWaitsForTheWriteAheadLogItsBatchWrote(t *testing.T) {
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAPausedKeyFillSaysSoOnceForEachPause(t *testing.T) {
 	database := storetest.Open(t)
+	storetest.ReopenKeyFills(t, database)
 	plantUnkeyedHandoffs(t, database)
 	pauseAfterFirstHandoffs(t, database)
 	setKeyFillPaused(t, database, true)

@@ -1318,6 +1318,13 @@ func migrateAbove(t *testing.T, store *Store, after, maxVersion int) {
 	applyAbove(t, store, shippedMigrations(t), after, maxVersion)
 }
 
+// migrateOlderRows migrates a database that holds rows of an older release as far as the release before this one. The
+// migrations from keyFillsEnded on refuse such a database until its key fills have ended.
+func migrateOlderRows(t *testing.T, ctx context.Context, store *Store) error {
+	t.Helper()
+	return store.migrateThrough(ctx, migrationFiles, migrationBefore(t, keyFillsEnded))
+}
+
 func applyAbove(t *testing.T, store *Store, migrations []pgmigrate.Migration, after, maxVersion int) {
 	t.Helper()
 	applyAboveWith(t, store, migrations, after, maxVersion, (*Store).applyMigration)
@@ -1727,7 +1734,7 @@ func TestMigrate0015BackfillsIssueRanksByProjectCreationOrder(t *testing.T) {
 		t.Fatalf("seed pre-rank issues: %v", err)
 	}
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, store); err != nil {
 		t.Fatalf("migrate through 0015: %v", err)
 	}
 
@@ -1776,7 +1783,7 @@ func TestMigrate0009BackfillsProjectAndRefKeyFrom0007(t *testing.T) {
 	seedGraphAt0007(t, store)
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, store); err != nil {
 		t.Fatalf("migrate through 0009: %v", err)
 	}
 	for _, check := range []struct {
@@ -1811,7 +1818,7 @@ func TestMigrate0009BackfillsProjectAndRefKeyFrom0007(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, `select applied_at from schema_migrations where version = 9`).Scan(&appliedAt); err != nil {
 		t.Fatalf("read 0009 migration record: %v", err)
 	}
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, store); err != nil {
 		t.Fatalf("migrate through 0009 again: %v", err)
 	}
 	var appliedAgain time.Time
@@ -1837,7 +1844,7 @@ func TestMigrate0009DropsMalformedArtifactReferences(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, store); err != nil {
 		t.Fatalf("migrate malformed artifact reference: %v", err)
 	}
 	var count int
@@ -1967,7 +1974,7 @@ func TestMigrate0031RewritesNullAskOptionsToEmptyArrays(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, store); err != nil {
 		t.Fatalf("migrate through 0031: %v", err)
 	}
 	var rowOptions, openedOptions, previousOptions string
@@ -2015,7 +2022,7 @@ func TestMigrate0035FoldsActionAsksIntoQuestions(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, store); err != nil {
 		t.Fatalf("migrate through 0035: %v", err)
 	}
 	var kind, options, answer string
@@ -2494,7 +2501,7 @@ func TestMigrateLegionCurrentHoldsTheNewestRowOfEachFieldAlreadyStoredAndKeepsIt
 	observe("INFRA-2", "phase", `null`, hour(3))
 	observe("INFRA-2", "phase", `"testing"`, hour(1))
 
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, store); err != nil {
 		t.Fatalf("migrate through legion_current: %v", err)
 	}
 	current := func() []string {
@@ -2577,7 +2584,7 @@ func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T)
 	observe("INFRA-2", "phase", `"testing"`, hour(1))
 	observe("INFRA-2", "phase", `"reviewing"`, hour(5))
 
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, store); err != nil {
 		t.Fatalf("migrate through legion_current's changed_at and its fill: %v", err)
 	}
 	current := func() []string {

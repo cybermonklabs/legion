@@ -53,7 +53,8 @@ const catalogOfTheSchema = `
 // migrated from empty file by file. That store leaves out the set's baselines
 // (pgmigrate.WithoutBaselines), since the subject is the order the files run in: a store built
 // from a baseline holds some triggers' conditions as pg_dump writes them back, the same meaning in
-// another text.
+// another text. Both stores stop before keyFillsEnded, which refuses a store with rows until the
+// server has filled their keys.
 func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -91,7 +92,7 @@ func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *
 	`); err != nil {
 		t.Fatalf("store rows at %d: %v", before, err)
 	}
-	if err := upgraded.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, upgraded); err != nil {
 		t.Fatalf("migrate a store at %d: %v", before, err)
 	}
 	var recorded []int
@@ -108,16 +109,16 @@ func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *
 		select (select count(*) from issue_external_links) || ' ' ||
 			(select string_agg(repo || '#' || number || ' ' || coalesce(github_read_at::text, 'unread'), ' ') from pull_request_heads) || ' ' ||
 			(select count(*) from delivery_pull_requests) || ' ' ||
-			(select count(*) from pull_request_reads_owed) || ' ' || (select count(*) from pull_request_texts)
+			(select count(*) from pull_request_reads_owed)
 	`).Scan(&rows); err != nil {
 		t.Fatalf("read the rows after the migrations: %v", err)
 	}
-	if want := "2 acme/widgets#7 unread 1 0 0"; rows != want {
-		t.Errorf("after the migrations the store holds %q (links, head rows, timeline rows, owed reads, texts), want %q", rows, want)
+	if want := "2 acme/widgets#7 unread 1 0"; rows != want {
+		t.Errorf("after the migrations the store holds %q (links, head rows, timeline rows, owed reads), want %q", rows, want)
 	}
 
 	fresh := openEmptyTestStore(t)
-	if err := fresh.migrate(ctx, pgmigrate.WithoutBaselines(migrationFiles, "migrations")); err != nil {
+	if err := fresh.migrateThrough(ctx, pgmigrate.WithoutBaselines(migrationFiles, "migrations"), migrationBefore(t, keyFillsEnded)); err != nil {
 		t.Fatalf("migrate a store from empty, file by file: %v", err)
 	}
 	var upgradedCatalog, freshCatalog string

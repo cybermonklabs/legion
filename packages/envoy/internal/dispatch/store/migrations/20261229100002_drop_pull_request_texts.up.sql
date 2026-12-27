@@ -3,7 +3,8 @@
 -- Drops pull_request_texts, which held a pull request's title, body and commit messages. The
 -- release before this one neither reads nor writes it, and nothing holds a copy of its words, so a
 -- row in it stops the drop. Its foreign key names pull_request_heads, whose readers wait until the
--- commit.
+-- commit. attribution_reading() goes too: it reads the definition of the table's trigger function,
+-- which was its only caller.
 set local lock_timeout = '500ms';
 
 lock table public.pull_request_heads, public.pull_request_texts in access exclusive mode;
@@ -20,3 +21,4 @@ $$;
 
 drop table public.pull_request_texts;
 drop function public.pull_request_texts_keys();
+drop function public.attribution_reading();

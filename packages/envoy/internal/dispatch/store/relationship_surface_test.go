@@ -6,6 +6,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func TestRepositoryGraphWorkflowPoliciesRejectHiddenRows(t *testing.T) {
@@ -14,6 +16,7 @@ func TestRepositoryGraphWorkflowPoliciesRejectHiddenRows(t *testing.T) {
 	database := openTestStore(t)
 	relationshipCatalog(t, database, names)
 	relationshipSeed(t, database, names)
+	keylesstest.DropConstraints(t, database.Pool)
 	for _, name := range names {
 		table := RowSecurityClasses[name]
 		if table.View || table.Class == RowSecurityNone {

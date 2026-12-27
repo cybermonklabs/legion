@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func TestGraphRelationshipsRequireBothEndpointProjects(t *testing.T) {
@@ -327,6 +329,7 @@ func TestHiddenAncestorPriorityMutationMaintainsVisibleDescendants(t *testing.T)
 func TestPriorityMemberHelperRequiresVisiblePriorityTarget(t *testing.T) {
 	ctx := context.Background()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	graphRelationshipExec(t, database.Pool, `
 		insert into projects (key, name, default_assignee, visibility) values
 			('SECRET', 'Hidden ancestors', 'alice@d.example', 'private'), ('SURFACE', 'Visible descendants', 'alice@d.example', 'public');

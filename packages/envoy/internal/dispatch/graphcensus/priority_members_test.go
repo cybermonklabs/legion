@@ -393,7 +393,7 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 		t.Fatal(err)
 	}
 
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateThrough(ctx, versionBefore(t, keyFillsEnded)); err != nil {
 		t.Fatalf("migrate corpus database: %v", err)
 	}
 }
@@ -424,6 +424,9 @@ func versionBefore(t *testing.T, first int) int {
 	}
 	return before
 }
+
+// keyFillsEnded refuses a database that holds rows until the server of the release before it has filled their keys.
+const keyFillsEnded = 20261229095900
 
 func openBefore(t *testing.T, first int) *store.Store {
 	t.Helper()
@@ -712,7 +715,7 @@ func fillWhileWritesContinue(t *testing.T, database *store.Store, fill fillRace,
 
 	oldTx := holdOlderTransaction(t, database)
 
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateThrough(ctx, versionBefore(t, keyFillsEnded)); err != nil {
 		t.Fatalf("apply the migrations: %v", err)
 	}
 	if done("right after the migrations") {

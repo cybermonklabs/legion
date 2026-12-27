@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func TestUndeliveredMarksRepairAfterTheIdentityFillFinished(t *testing.T) {
@@ -16,6 +18,7 @@ func TestUndeliveredMarksRepairAfterTheIdentityFillFinished(t *testing.T) {
 	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = gate
 	})
+	keylesstest.DropConstraints(t, database.Pool)
 	ctx := t.Context()
 	first := seedLiveNote(t, database)
 	var second int64
@@ -126,6 +129,7 @@ func TestUndeliveredMarksKeepAMarkCommittedDuringTheDrain(t *testing.T) {
 		config.MaxConns = 2
 		config.ConnConfig.Tracer = gate
 	})
+	keylesstest.DropConstraints(t, database.Pool)
 	ctx := t.Context()
 	event := seedLiveNote(t, database)
 	const message = "62626262-6262-4262-8262-626262626262"
@@ -182,6 +186,7 @@ func TestUndeliveredMarksRetainUnverifiedSourcesWithoutBlockingLaterMarks(t *tes
 		t.Run(problem, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			keylesstest.DropConstraints(t, database.Pool)
 			ctx := t.Context()
 			event := seedLiveNote(t, database)
 			const message = "63636363-6363-4363-8363-636363636363"
@@ -249,6 +254,7 @@ func TestUndeliveredMarksDeferALockedMessageAndRepairTheNextOne(t *testing.T) {
 		t.Run(lock, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			keylesstest.DropConstraints(t, database.Pool)
 			ctx := t.Context()
 			event := seedLiveNote(t, database)
 			plant(t, database, "issues", map[string]any{"key": "HOME-2", "project_key": "HOME", "number": 2})
@@ -315,6 +321,7 @@ func TestUndeliveredMarksDeferALockedMessageAndRepairTheNextOne(t *testing.T) {
 func TestUndeliveredMarksDeferAnOwnerWithoutLockingItsMessage(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	ctx := t.Context()
 	event := seedLiveNote(t, database)
 	plant(t, database, "issues", map[string]any{"key": "HOME-2", "project_key": "HOME", "number": 2})

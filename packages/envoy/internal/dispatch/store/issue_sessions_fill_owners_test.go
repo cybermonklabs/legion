@@ -19,7 +19,7 @@ func TestIssueSessionsFillGivesWayToAHeldOwnerWithoutDelayingItsWrite(t *testing
 		insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
 			('OWNERFILL-1', 1, 'comment.created', '{"kind":"session","id":"first"}', '{}', false, '2026-10-01 09:00:00+00'),
 			('OWNERFILL-2', 1, 'comment.created', '{"kind":"session","id":"second"}', '{}', false, '2026-10-01 10:00:00+00');`)
-	if err := database.Migrate(ctx); err != nil {
+	if err := migrateOlderRows(t, ctx, database); err != nil {
 		t.Fatal(err)
 	}
 	writer, err := database.Pool.Begin(ctx)

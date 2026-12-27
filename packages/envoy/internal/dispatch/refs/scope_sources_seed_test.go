@@ -302,6 +302,7 @@ func buildScopeSeedScale(t *testing.T, tx pgx.Tx) string {
 	ctx := context.Background()
 	quiet := []string{"issues", "asks", "comments", "messages"}
 	setUserTriggers(t, tx, false, quiet...)
+	stampKeys(t, tx, quiet...)
 	createReferenceProject(t, tx, "ACME")
 	for number := 1; number <= scopeSeedScaleIssues; number++ {
 		insertSeedIssue(t, tx, fmt.Sprintf("ACME-%d", number), "ACME", number)

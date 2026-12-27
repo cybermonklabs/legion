@@ -28,6 +28,10 @@ func plant(t *testing.T, database *Store, table string, values map[string]any) {
 		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 			return err
 		}
+		// The planted row can lack its keys (keylesstest.DropConstraints).
+		if _, err := tx.Exec(ctx, `alter table public.`+table+` drop constraint if exists `+table+`_row_security_key_check`); err != nil {
+			return err
+		}
 		var defaults string
 		if err := tx.QueryRow(ctx, `
 			select coalesce(jsonb_object_agg(a.attname, case t.typcategory
@@ -165,6 +169,23 @@ func changeRow(t *testing.T, database *Store, statement string, args ...any) {
 	if _, err := database.Pool.Exec(context.Background(), statement, args...); err != nil {
 		t.Fatalf("%s: %v", statement, err)
 	}
+}
+
+func requireKeyCheckRefuses(t *testing.T, database *Store, table, statement string, args ...any) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), statement, args...); !RefusedByKeyCheck(err, table) {
+		t.Fatalf("%s %v returned %v, want the refusal of %s", statement, args, err, keyCheckName(table))
+	}
+}
+
+// addKeyCheck gives a table that plant took it from its check again, which then holds for every later write.
+func addKeyCheck(t *testing.T, database *Store, table string) {
+	t.Helper()
+	constraints, err := RowSecurityClasses.keyConstraints()
+	if err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, constraints[slices.IndexFunc(constraints, func(c keyConstraint) bool { return c.Name == keyCheckName(table) })].addSQL())
 }
 
 func TestTheKeyOfEveryTableCanBeReadFromItsParents(t *testing.T) {

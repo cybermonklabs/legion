@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -21,18 +22,23 @@ type keyConstraint struct {
 	Table, Name, Definition string
 }
 
-func (c keyConstraint) addSQL() string {
-	return fmt.Sprintf("alter table public.%s add constraint %s %s not valid;", pgx.Identifier{c.Table}.Sanitize(), pgx.Identifier{c.Name}.Sanitize(), c.Definition)
-}
-
 func (c keyConstraint) validateSQL() string {
 	return fmt.Sprintf("alter table public.%s validate constraint %s;", pgx.Identifier{c.Table}.Sanitize(), pgx.Identifier{c.Name}.Sanitize())
+}
+
+func keyCheckName(table string) string { return table + "_row_security_key_check" }
+
+// RefusedByKeyCheck says whether err is the refusal of a row without its keys by the check of one of these tables. A row
+// whose parent was removed at the same moment has no keys, and PostgreSQL tests a check before a foreign key, so a
+// write that expects the refusal of its foreign key can get this one.
+func RefusedByKeyCheck(err error, tables ...string) bool {
+	state := ReadSQLState(err)
+	return state.Is(pgerrcode.CheckViolation) && slices.ContainsFunc(tables, func(table string) bool { return state.PgError().ConstraintName == keyCheckName(table) })
 }
 
 // keyConstraints lists what holds the stored keys: on each keyed table a check that a row has all of its keys, and
 // beside each foreign key to a parent whose own keys never change (FixedKeys) a second one that holds the copied key to
 // the parent's. A parent that can move passes its new key on after its own write, so no foreign key can hold a copy of it.
-//
 func (l RowSecurityList) keyConstraints() ([]keyConstraint, error) {
 	var constraints []keyConstraint
 	for _, name := range slices.Sorted(maps.Keys(l)) {
@@ -40,7 +46,7 @@ func (l RowSecurityList) keyConstraints() ([]keyConstraint, error) {
 		if !table.installed() || table.TargetOnly {
 			continue
 		}
-		check := keyConstraint{Table: name, Name: name + "_row_security_key_check"}
+		check := keyConstraint{Table: name, Name: keyCheckName(name)}
 		if len(table.CustomKeyColumns) != 0 {
 			if !slices.Equal(table.CustomKeyColumns, searchRecordKeyColumns) {
 				return nil, fmt.Errorf("row security: %s has key columns of its own, and none of them says that its row is filled", name)
@@ -80,21 +86,6 @@ func (l RowSecurityList) keyConstraints() ([]keyConstraint, error) {
 		}
 	}
 	return constraints, nil
-}
-
-// constraintsSQL adds each constraint without a read of the stored rows. It takes the tables in the order in which one
-// write takes them (LockOrder), so it waits for a writer and does not deadlock with one.
-func (l RowSecurityList) constraintsSQL() (string, error) {
-	constraints, err := l.keyConstraints()
-	if err != nil {
-		return "", err
-	}
-	slices.SortStableFunc(constraints, func(a, b keyConstraint) int { return cmp.Compare(l[a.Table].place(), l[b.Table].place()) })
-	var sql strings.Builder
-	for _, constraint := range constraints {
-		sql.WriteString(constraint.addSQL() + "\n")
-	}
-	return sql.String(), nil
 }
 
 // validateKeyConstraints reads the stored rows for each constraint of keyConstraints that is not validated yet, those of
@@ -185,12 +176,54 @@ func foreignKeyActionsSQL(key RowSecurityForeignKey) (string, error) {
 	return sql.String(), nil
 }
 
-// CheckRowSecurityKeys refuses with ErrKeysNotHeld until the database holds the keys of every stored row: each table that
-// RowSecurityClasses gives a policy has row security and that policy, and so has each of its partitions, also one that a
-// server made while it ran; each constraint of keyConstraints is validated; each key fill has ended; and no mark of a row
+// CheckRowSecurityKeys refuses with ErrKeysNotHeld until the database holds the keys of every stored row: each table with
+// stored keys, and each that is closed to requests, has row security and the policies of its class, and so has each of
+// its partitions, also one that a server made while it ran; each constraint of keyConstraints is validated; each key fill has ended; and no mark of a row
 // whose keys are still to be repaired is open. The refusal states no count, since its reader may see less than all rows.
 func CheckRowSecurityKeys(ctx context.Context, q Queryer) error {
 	return checkRowSecurityKeys(ctx, q, RowSecurityClasses)
+}
+
+// closedByTheirMigration are tables that no request may read or write, and that the class list does not mark as closed.
+var closedByTheirMigration = []string{
+	"github_repository_identity_cursor", "github_repository_observations", "live_undelivered_marks_owed", "podview_metric_refreshes",
+	"pull_request_item_claim_marks", "pull_request_item_heads", "pull_request_items", "server_process_excerpts_owed_by_document",
+	"session_tuple_marks",
+}
+
+// closed says whether a table has row security and lets no request through.
+func (l RowSecurityList) closed(name string) bool {
+	return l[name].Class == RowSecurityServer && l[name].Activated || slices.Contains(closedByTheirMigration, name)
+}
+
+// policied says whether a table has row security and policies, a partition as its parent has.
+func (l RowSecurityList) policied(name string) bool {
+	table := l[name]
+	if table.PartitionOf != "" {
+		return l.policied(table.PartitionOf)
+	}
+	return !table.View && (l.closed(name) || !table.TargetOnly && table.installed())
+}
+
+// heldPolicies answers, pair by pair, each table that has policies and the name of one of them.
+func (l RowSecurityList) heldPolicies() (tables, policies []string, err error) {
+	for _, name := range slices.Sorted(maps.Keys(l)) {
+		if l[name].PartitionOf != "" || !l.policied(name) {
+			continue
+		}
+		if l.closed(name) {
+			tables, policies = append(tables, name, name), append(policies, RowSecurityPolicyName, "dispatch_other_roles")
+			continue
+		}
+		metadata, err := RowSecurityMetadataFor(l, name)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, policy := range metadata.Policies {
+			tables, policies = append(tables, name), append(policies, policy.Name)
+		}
+	}
+	return tables, policies, nil
 }
 
 func checkRowSecurityKeys(ctx context.Context, q Queryer, classes RowSecurityList) error {
@@ -198,21 +231,11 @@ func checkRowSecurityKeys(ctx context.Context, q Queryer, classes RowSecurityLis
 	if err != nil {
 		return err
 	}
-	var policyTables, policies, constraintTables, names []string
-	for _, name := range slices.Sorted(maps.Keys(classes)) {
-		table := classes[name]
-		if table.View || table.PartitionOf != "" || table.TargetOnly || table.Surface != "" && !table.Activated ||
-			!table.installed() && table.Class != RowSecurityServer {
-			continue
-		}
-		metadata, err := RowSecurityMetadataFor(classes, name)
-		if err != nil {
-			return err
-		}
-		for _, policy := range metadata.Policies {
-			policyTables, policies = append(policyTables, name), append(policies, policy.Name)
-		}
+	policyTables, policies, err := classes.heldPolicies()
+	if err != nil {
+		return err
 	}
+	var constraintTables, names []string
 	for _, constraint := range constraints {
 		constraintTables, names = append(constraintTables, constraint.Table), append(names, constraint.Name)
 	}
@@ -227,7 +250,10 @@ func checkRowSecurityKeys(ctx context.Context, q Queryer, classes RowSecurityLis
 		{"has no row security, or lacks the policy", `
 			select coalesce(part.relid::regclass::text, wanted.name), wanted.policy
 			from unnest($1::text[], $2::text[]) wanted(name, policy)
-			left join lateral pg_catalog.pg_partition_tree(to_regclass(format('public.%I', wanted.name))) part on true
+			left join lateral (
+				select to_regclass(format('public.%I', wanted.name)) as relid
+				union select partition.relid from pg_catalog.pg_partition_tree(to_regclass(format('public.%I', wanted.name))) partition
+			) part on true
 			left join pg_catalog.pg_class c on c.oid = part.relid
 			where c.relrowsecurity is not true
 			   or not exists (select from pg_catalog.pg_policy rule where rule.polrelid = c.oid and rule.polname = wanted.policy)
