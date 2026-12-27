@@ -337,6 +337,40 @@ func TestAPlacementOnABlockTwoReadableDocumentsHeldNamesOneDocumentInEveryRead(t
 	}
 }
 
+// The page checks a list's rows in batches. A placement's block is looked up with every block the
+// whole list's placed items stand on, not with those of its own batch: here the two risks stand
+// further apart than the first batch reaches, so each batch alone would look up one block and name
+// the document that moved away.
+func TestAPlacementOnThePageIsLookedUpWithTheBlocksOfItsWholeList(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	s := beginReferencedBySeed(t, database)
+	createReferenceProject(t, s.tx, "ACME")
+	const from, to, list = "ACME-1", "ACME-2", "ACME-3"
+	for _, key := range []string{from, to, list} {
+		s.issue(key, nil, s.at(0))
+	}
+	moved, _ := s.indexedDocument(from, "two-md", s.at(1), "A note that moved.\n")
+	s.moveDocument(moved, to)
+	s.indexedDocument(from, "two-md", s.at(2), "A note at the reused address.\n")
+	s.indexedDocument(from, "beside-md", s.at(3), "A note beside.\n")
+	placed := s.placedReasoning(graphstore.KindRisk, 1, from+"/two-md#b1", list)
+	for at := range referencedByFirstChecks {
+		citing := fmt.Sprintf("ACME-%d", 10+at)
+		s.issue(citing, nil, s.at(0))
+		s.mention(graphstore.KindIssue, citing, list, s.at(150))
+	}
+	s.placedReasoning(graphstore.KindRisk, 100, from+"/beside-md#b1", list)
+	s.commit()
+
+	want := "dispatch://" + from + "/artifact/two-md#b-b1"
+	for what, got := range placementReads(t, database, referencedByAlice, list, graphstore.KindRisk, placed, false) {
+		if got.Parent == nil || got.Parent.Ref != want {
+			t.Errorf("%s gives %s; want the parent at %s", what, placementLine(got), want)
+		}
+	}
+}
+
 // The same order over any number of documents that held one address and moved away. A block looked up
 // alone takes the one whose row is oldest, before the document at the address. Looked up with other blocks
 // it takes the document at the address, or where none stands there the oldest of those that a looked-up
