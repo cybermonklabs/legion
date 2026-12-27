@@ -62,6 +62,35 @@ _TABLES = [
     "TestRouteFactsReportsOrphanAndEmptyEntries",
 ]
 
+_WALKS = [
+    "TestACallOutsideTheLayerTablesLoopIsReported",
+    "TestALayerTableBuiltByACallIsReported",
+    "TestTheLayerTableIsReadRowByRow",
+    "TestALoopLeftWhereNoVerdictDecidesIsReported",
+    "TestTheCheckAdmitsTheWritersOfItsOwnLayersAlone",
+    "TestACallHandedAnotherValueThanItsCallsIsReported",
+    "TestTheResolutionAloneReachesWhatItsListAdmits",
+    "TestTheWritesWalkRunsNoRuleAtCallAndReadsPastALeadingComment",
+    "TestASQLTheFoldCannotReadPassesOnlyAsItsConstantsOrItsPin",
+]
+
+_SQL_DEPS = [
+    "TestAnUnpinnableRequiredHoldCannotBeRemoved",
+    "TestServedVariadicSettersProveEmptyActualCalls",
+    "TestADepsReadPinOfADatabaseMethodCoversThatMethodAlone",
+    "TestAnEditOfASQLHelperBeneathAWriterReadsEntryMovesItsBeneathPin",
+    "TestRepeatedCollectionCallsKeepSQLPinsAndRenderedTexts",
+    "TestExhaustedDepsReadCannotMatchAnEmptyPin",
+    "TestAVariableOnlyInitAssignsIsALeafAndAnyOtherAssignmentRefusesAPin",
+    "TestLiteralPinsCoverSQLHelperDependencies",
+    "TestUnfollowedCollectionsSupplyPinsAndNamedLeaves",
+    "TestNestedSQLSuppliersValidateDirectStatements",
+    "TestReturnedCallbackOriginsSurviveProductionFiltering",
+    "TestInitializerCollectionConversionsAndClipKeepTheirStorage",
+    "TestTupleContextCallbacksKeepParentEffectsAndUnknownOrigins",
+    "TestAFollowedCallReadsNoArgumentItsResultDrops",
+]
+
 go_library(
     name = "capabilitycensus",
     srcs = [
@@ -187,7 +216,7 @@ go_analysis_test(
             "TestBuiltReadFunctionsPinReturnedCollectionsBehindACallback",
             "TestDepsReadPinsTheSQLHelperItActuallySends",
             "TestMainStoresPinTheSQLHelperTheyActuallySend",
-        ] + _HEAVY + _SHARED + _JUDGES + _FORWARDS + _PINS + _SQL_FORMS + _TABLES),
+        ] + _HEAVY + _SHARED + _JUDGES + _FORWARDS + _PINS + _SQL_FORMS + _TABLES + _WALKS + _SQL_DEPS),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/postgres:extensions.bzl",
@@ -199,6 +228,7 @@ go_analysis_test(
     ],
     embed = [":capabilitycensus"],
     shared_inner = True,  # keep
+    tags = ["cpu:4"],  # keep
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
         "//packages/envoy/internal/lint/internal/program",
@@ -271,10 +301,20 @@ go_test_part(
     of = "capabilitycensus_test",
     args = [
         "-test.run",
-        anchored([
-            "TestDepsReadPinsTheSQLHelperItActuallySends",
-            "TestMainStoresPinTheSQLHelperTheyActuallySend",
-        ]),
+        anchored(["TestDepsReadPinsTheSQLHelperItActuallySends"]),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_main_sql_helpers_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        anchored(["TestMainStoresPinTheSQLHelperTheyActuallySend"]),
     ],
     deadline = 60,
     shared = True,
@@ -431,6 +471,32 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_TABLES),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_walks_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        anchored(_WALKS),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_sql_deps_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        anchored(_SQL_DEPS),
     ],
     deadline = 60,
     shared = True,
