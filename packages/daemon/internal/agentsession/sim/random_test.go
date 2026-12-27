@@ -689,7 +689,8 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	budget := time.Until(deadline).Round(time.Millisecond)
 	t.Logf("schedule %s: %s left in the test context at start", p.name, budget)
 	w.agent = []byte("---\nname: sim\nmodel: [fake/m1]\n---\nYou run tools when asked.\n")
-	xl := &execLog{log: db.exec, gate: newGate(), hold: func(string) bool { return false }, started: w.started}
+	xl := &execLog{log: db.exec, gate: newGate(), hold: func(string) bool { return false }, started: w.started,
+		prestart: parentage.prestart}
 	w.m = newMachine(t, xl, w.tools)
 	gl := &gatewayLog{Log: db.log, gate: newGate(), hold: func(string) bool { return false }, dup: w.dup}
 	w.front = newFront(t, w.ctx, gl, "sim-executor")

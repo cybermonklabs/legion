@@ -314,12 +314,19 @@ type execLog struct {
 	gate    *gate
 	hold    func(key string) bool
 	started func(call string, epoch, seq int64)
+	// prestart, when set, is called with each tool_started before the row is written. The
+	// executor keeps the tool's child held until that write commits, so the child is live and has
+	// not run the tool yet, whatever happens to it afterwards.
+	prestart func(ev event.Event)
 }
 
 func (l *execLog) held(key string) bool { return l.hold == nil || l.hold(key) }
 
 func (l *execLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
 	for _, ev := range evs {
+		if ev.Kind == event.KindToolStarted && l.prestart != nil {
+			l.prestart(ev)
+		}
 		if key := "write/" + callOf(ev); ev.Kind == event.KindToolStarted && l.held(key) {
 			if err := l.gate.wait(ctx, key); err != nil {
 				return nil, err
