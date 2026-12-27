@@ -208,6 +208,10 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	if asked.branch == "" && asked.cursor == nil && asked.before == nil {
 		var title string
 		if err := tx.QueryRow(ctx, `select title from issues where key=$1`, key).Scan(&title); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				writeError(w, r, apicode.IssueNotFound, "issue not found")
+				return
+			}
 			s.writeHandlerError(w, r, err)
 			return
 		}
