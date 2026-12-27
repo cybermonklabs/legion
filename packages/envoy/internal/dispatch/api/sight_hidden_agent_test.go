@@ -5,8 +5,10 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -32,7 +34,9 @@ const (
 
 var hiddenAgentTexts = []string{sightHiddenSession, "HIDDEN's session", "2027-01-15T08:00:00", "1800000000000"}
 
-func seedHiddenAgentInSeen(t *testing.T, tour *routeTour, f *sightFixture) projectFixture {
+// seedHiddenAgentInSeen names HIDDEN's agent and HIDDEN's items in every place of SEEN that can hold them, while HIDDEN is
+// still public. It answers SEEN's rows that hold them beside those of f.seen.
+func seedHiddenAgentInSeen(t *testing.T, tour *routeTour, f *sightFixture) []projectFixture {
 	t.Helper()
 	tour.listener.mu.Lock()
 	for _, session := range tour.listener.sessions {
@@ -59,12 +63,16 @@ func seedHiddenAgentInSeen(t *testing.T, tour *routeTour, f *sightFixture) proje
 			ID string `json:"id"`
 		}](t, response).ID
 	}
-	agent := func(path string, body map[string]any, status int) *httptest.ResponseRecorder {
+	agentSends := func(method, path string, body map[string]any, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		body["actor"] = map[string]any{"kind": "session", "id": f.hiddenSession}
-		response := tour.serve(caller.presenting(t, http.MethodPost, path, token, body))
-		requireTaken(t, "POST "+path+" as HIDDEN's agent", response, status)
+		response := tour.serve(caller.presenting(t, method, path, token, body))
+		requireTaken(t, method+" "+path+" as HIDDEN's agent", response, status)
 		return response
+	}
+	agent := func(path string, body map[string]any, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		return agentSends(http.MethodPost, path, body, status)
 	}
 	person := func(method, path string, body any, status int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -154,7 +162,131 @@ func seedHiddenAgentInSeen(t *testing.T, tour *routeTour, f *sightFixture) proje
 		}
 		return nil
 	})
-	return byRole
+
+	byAgent, withdrawn := f.seen, f.seen
+	at = "/api/v1/issues/" + f.seen.issue
+	byAgent.ask = byRole.ask
+	byAgent.comment = idOf(agent(at+"/comments", map[string]any{"body": "A remark that the agent corrects."}, http.StatusCreated))
+	agentSends(http.MethodPatch, "/api/v1/comments/"+byAgent.comment, map[string]any{"body": "A remark that the agent corrected."}, http.StatusOK)
+	agent("/api/v1/comments/"+byAgent.comment+"/resolve", map[string]any{}, http.StatusOK)
+	byAgent.message = idOf(agent(at+"/messages", map[string]any{"body": "A note that the agent corrects."}, http.StatusCreated))
+	agentSends(http.MethodPatch, "/api/v1/messages/"+byAgent.message, map[string]any{"body": "A note that the agent corrected."}, http.StatusOK)
+	byAgent.document = decodeBody[artifactUploadResponse](t, agent(at+"/artifacts",
+		map[string]any{"name": "agent-notes.md", "content": "# Notes\n\nThe agent's notes."}, http.StatusCreated)).Artifact.ID
+	withdrawn.comment = idOf(agent(at+"/comments", map[string]any{"body": "A remark that the agent takes back."}, http.StatusCreated))
+	agentSends(http.MethodDelete, "/api/v1/comments/"+withdrawn.comment, map[string]any{}, http.StatusOK)
+	withdrawn.message = idOf(agent(at+"/messages", map[string]any{"body": "A note that the agent takes back."}, http.StatusCreated))
+	agentSends(http.MethodDelete, "/api/v1/messages/"+withdrawn.message, map[string]any{}, http.StatusOK)
+	filed := f.seen
+	filed.issue = createdIssue(t, "file SEEN's issue as HIDDEN's agent", agent("/api/v1/issues",
+		map[string]any{"project": sightSeen, "title": "What the agent files", "force": true}, http.StatusCreated)).Key
+	inItsPersonsName := tour.serve(caller.presenting(t, http.MethodPost, at+"/comments", token, map[string]any{"body": "A remark of the agent's person."}))
+	requireTaken(t, "comment through HIDDEN's agent in its person's name", inItsPersonsName, http.StatusCreated)
+
+	seedHiddenItemsInSeen(t, tour, f)
+	agent("/api/v1/issues/"+f.hidden.issue+"/claim", map[string]any{}, http.StatusOK)
+	for _, login := range []string{sightControl, sightOutsider, sightRestricted} {
+		for _, issue := range []string{f.seen.issue, f.hidden.issue} {
+			root := createThreadComment(t, tour.handler, issue, map[string]any{"body": "A question of " + login + "."}, login).ID
+			agent("/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The agent's reply.", "reply_to": root}, http.StatusCreated)
+		}
+	}
+	f.hiddenTexts = append(slices.Clone(hiddenAgentTexts), hiddenItemTexts(t, f)...)
+	return []projectFixture{byRole, byAgent, withdrawn, filed}
+}
+
+// seedHiddenItemsInSeen ties f.seen.issue to HIDDEN's items on every side: its parent, its blocker, an issue that it blocks,
+// a pull request of HIDDEN's issue that it links, and references both ways. f.hiddenChild stays its only child.
+func seedHiddenItemsInSeen(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	person := func(method, path string, body map[string]any, login string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		response := dispatchRequest(t, tour.handler, method, path, body, login)
+		requireTaken(t, method+" "+path+" as "+login, response, status)
+		return response
+	}
+	file := func(title string, body map[string]any) string {
+		t.Helper()
+		body["project"], body["title"], body["force"] = sightHidden, title, true
+		return createdIssue(t, "file "+title, dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", body, "alice")).Key
+	}
+	before := file("HIDDEN's work before SEEN's", map[string]any{})
+	file("HIDDEN's work after SEEN's", map[string]any{"blocked_by": []string{f.seen.issue}})
+	person(http.MethodPatch, "/api/v1/issues/"+f.hidden.issue, map[string]any{"priority": 1}, "alice", http.StatusOK)
+	person(http.MethodPatch, "/api/v1/issues/"+f.seen.issue, map[string]any{"parent": f.hidden.issue, "blocked_by": []string{before}}, "alice", http.StatusOK)
+
+	const pullRequest = "https://github.com/acme/hidden/pull/18"
+	writePullRequestHeads(t, tour.database, pullRequestHead{repo: "acme/hidden", number: 18, state: "merged", issue: f.hidden.issue,
+		url: pullRequest, mergedAt: &mergedHeadsAt})
+	seedExec(t, tour.database, "link SEEN's issue to the pull request of HIDDEN's", `insert into issue_external_links (issue_key, url, kind)
+		values ($1, $2, 'url')`, f.seen.issue, pullRequest)
+
+	addresses := func(of projectFixture) string {
+		issue := "dispatch://" + of.issue
+		return strings.Join([]string{
+			issue, issue + "/ask/" + of.ask, issue + "/comment/" + of.comment, issue + "/message/" + of.message,
+			"dispatch://" + of.key + "/artifact/" + f.lookup(`select slug from artifacts where id::text = $1`, of.document),
+		}, " and ")
+	}
+	createReferenceAPIComment(t, tour.handler, f.hidden.issue, "HIDDEN's reading: "+addresses(f.seen)+".")
+	createReferenceAPIComment(t, tour.handler, f.seen.issue, "SEEN's reading: "+addresses(f.hidden)+".")
+	if second := createProjectDocument(t, tour.handler, sightSeen, "notes.md", "# Notes\n\nSEEN's second version reads "+addresses(f.hidden)+".\n"); second.ID != f.seen.document {
+		t.Fatalf("a second notes.md of SEEN is the document %s, want a second version of %s", second.ID, f.seen.document)
+	}
+
+	for _, login := range []string{sightOutsider, sightRestricted} {
+		person(http.MethodPut, "/api/v1/me/issues/"+f.hidden.issue+"/state", map[string]any{"pinned": true}, login, http.StatusOK)
+		person(http.MethodPut, "/api/v1/me/agents/"+f.hiddenSession+"/state", map[string]any{"pinned": true}, login, http.StatusOK)
+		person(http.MethodPut, "/api/v1/me/documents/"+f.hidden.document+"/read", map[string]any{"version": 1}, login, http.StatusOK)
+		answered := createReferenceAPIAsk(t, tour.handler, f.hidden.issue, "Which way does HIDDEN go for "+login+"?")
+		person(http.MethodPost, "/api/v1/asks/"+answered.ID+"/answer", map[string]any{"text": "The way of " + login + "."}, login, http.StatusOK)
+	}
+}
+
+// hiddenItemTexts reads the keys, ids and titles that HIDDEN's items hold and no other item does.
+func hiddenItemTexts(t *testing.T, f *sightFixture) []string {
+	t.Helper()
+	rows, err := f.rig.database.Pool.Query(t.Context(), `
+		select text from (
+			select unnest(array[key, title]) as text, project_key = $1 as hidden from issues
+			union all select unnest(array[id::text, name]), coalesce(subject_project = $1, false) or coalesce(session_id = $2, false) from artifacts
+			union all select unnest(array[id::text, question]), coalesce(project_key = $1, false) from asks
+			union all select id::text, coalesce(project_key = $1, false) from comments
+			union all select id::text, coalesce(project_key = $1, false) from messages
+		) named
+		where btrim(text) <> '' group by text having bool_and(hidden) order by text`, sightHidden, f.hiddenSession)
+	if err != nil {
+		t.Fatalf("read what names HIDDEN's items: %v", err)
+	}
+	texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read what names HIDDEN's items: %v", err)
+	}
+	for what, want := range map[string]string{"issue": f.hidden.issue, "child": f.hiddenChild, "document": f.hidden.document,
+		"question": f.hidden.ask, "comment": f.hidden.comment, "message": f.hidden.message} {
+		if !slices.Contains(texts, want) {
+			t.Fatalf("what names HIDDEN's items lacks its %s %s: %q", what, want, texts)
+		}
+	}
+	return texts
+}
+
+// hiddenTextsIn answers each id and title of HIDDEN's agent, and each key, id and title of HIDDEN's items, that text holds.
+func (f *sightFixture) hiddenTextsIn(text string) []string {
+	var found []string
+	for _, hidden := range f.hiddenTexts {
+		if strings.Contains(text, hidden) {
+			found = append(found, hidden)
+		}
+	}
+	return found
+}
+
+// hiddenIn says whether text holds something of HIDDEN that the request itself did not name.
+func (f *sightFixture) hiddenIn(text string, call sightCall) bool {
+	return slices.ContainsFunc(f.hiddenTextsIn(text), func(hidden string) bool {
+		return !slices.ContainsFunc(call.sent, func(sent string) bool { return strings.Contains(sent, hidden) })
+	})
 }
 
 type shownAgentText struct {
@@ -173,10 +305,8 @@ func (text shownAgentText) endsIn(fields ...string) bool {
 	})
 }
 
-func shownAgentTexts(body string) []shownAgentText {
-	names := func(text string) bool {
-		return slices.ContainsFunc(hiddenAgentTexts, func(name string) bool { return strings.Contains(text, name) })
-	}
+func (f *sightFixture) shownHiddenTexts(body string, call sightCall) []shownAgentText {
+	names := func(text string) bool { return f.hiddenIn(text, call) }
 	if !names(body) {
 		return nil
 	}
@@ -262,103 +392,225 @@ func hiddenAgentExceptions() []agentTextRule {
 	}
 }
 
+// hiddenAgentPlaces are the places that the API's document declares without a name: a time, and a member of an event's payload.
 func hiddenAgentPlaces() []agentTextRule {
-	in := func(fields ...string) func(string, shownAgentText) bool {
-		return func(_ string, text shownAgentText) bool { return text.endsIn(fields...) }
-	}
-	on := func(suffix string, fields ...string) func(string, shownAgentText) bool {
-		return func(route string, text shownAgentText) bool {
-			return strings.HasSuffix(route, suffix) && text.endsIn(fields...)
-		}
-	}
 	return []agentTextRule{
-		{what: "the holder of a claim", holds: in("claim.actor.id")},
-		{what: "the claim holder's last sign of life", holds: on("/issues/{key}", "last_seen")},
-		{what: "the claimant of a question's issue", holds: in("claimant")},
-		{what: "the session that an issue's route reaches", holds: in("route_holder")},
-		{what: "the recorder of a check result", holds: in("results[].session")},
-		{what: "the holder of a role", holds: in("holders[].session")},
-		{what: "the agent of a step", holds: on("/steps", "steps[].session", "items[].session")},
-		{what: "the agent of a handoff's step", holds: in("step_session")},
-		{what: "the controller of a project", holds: on("/controller", "session")},
-		{what: "a project's controller for status writes", holds: in("status_session")},
-		{what: "a follower of a question", holds: in("followers[].session_id")},
-		{what: "a recipient of a broadcast", holds: on("/broadcasts/{id}", "recipients[].session_id")},
-		{what: "the session that a comment's route reached", holds: in("payload.suppressed_route_session_id")},
-		{what: "the configured new-issue session", holds: on("/settings/new-issue", "session")},
+		{what: "the claim holder's last sign of life", holds: func(route string, text shownAgentText) bool {
+			return strings.HasSuffix(route, "/issues/{key}") && text.endsIn("last_seen")
+		}},
+		{what: "the session that a comment's route reached", holds: func(_ string, text shownAgentText) bool {
+			return text.endsIn("payload.suppressed_route_session_id")
+		}},
 	}
 }
 
-// TestNoAnswerNamesAHiddenProjectsAgent walks every GET row that the server mounts, at rows of SEEN that name HIDDEN's
-// agent in each place where a row can. No answer shows a reader outside HIDDEN the agent's id, title or last_seen, but for
-// hiddenAgentExceptions. The control is a reader who sees HIDDEN and finds the agent in each of hiddenAgentPlaces.
+// hiddenNameMember matches the members of an answer that name an agent or an item, by an id, a key or a title.
+var hiddenNameMember = regexp.MustCompile(`(^|_)(id|ids|key|keys|session|sessions|issue|issues|ask|comment|document|item|items|node|ref|root|` +
+	`title|titles|name|names|target|route|holder|claimant|href|address|subject|slug|blocks|agent|source|to|from|parent|blocked_by|triggered_by|` +
+	`waited_on_by|in_reply_to|answers|needs)$`)
+
+// answerTypes reads which members an answer declares, from the API's own document of one version.
+type answerTypes struct{ document map[string]any }
+
+func answerTypesOf(t *testing.T, version apiVersion) answerTypes {
+	t.Helper()
+	tree, _ := readOpenAPITreeOf(t, version)
+	document, isObject := tree.(map[string]any)
+	if !isObject {
+		t.Fatalf("the document of /api/v%d is %T, want an object", version, tree)
+	}
+	return answerTypes{document}
+}
+
+func (types answerTypes) answer(pattern string) map[string]any {
+	return openAPIAt(types.document, "paths", pattern, "get", "responses", "200", "content", "application/json", "schema")
+}
+
+type answerArm struct {
+	holder string
+	named  bool
+	schema map[string]any
+}
+
+// arms follows the references and unions of a schema. An actor takes the name of the member that holds it, so that each
+// member that can hold one is a field of its own.
+func (types answerTypes) arms(schema map[string]any, holder, member string, named bool) []answerArm {
+	if reference, refers := schema["$ref"].(string); refers {
+		name := strings.TrimPrefix(reference, "#/components/schemas/")
+		held := name
+		if name == "Actor" {
+			held = holder + "." + member
+		}
+		return types.arms(openAPIAt(types.document, "components", "schemas", name), held, member, true)
+	}
+	arms := []answerArm{{holder, named, schema}}
+	for _, union := range []string{"allOf", "anyOf", "oneOf"} {
+		inner, _ := schema[union].([]any)
+		for _, arm := range inner {
+			if arm, isObject := arm.(map[string]any); isObject {
+				arms = append(arms, types.arms(arm, holder, member, named)...)
+			}
+		}
+	}
+	return arms
+}
+
+func (types answerTypes) declared(schema map[string]any, holder, member string, within []string, add func(field string)) {
+	for _, arm := range types.arms(schema, holder, member, false) {
+		inside := within
+		if arm.named {
+			if slices.Contains(within, arm.holder) {
+				continue
+			}
+			inside = append(slices.Clone(within), arm.holder)
+		}
+		properties, _ := arm.schema["properties"].(map[string]any)
+		for name, inner := range properties {
+			if inner, isObject := inner.(map[string]any); isObject {
+				types.declared(inner, arm.holder, name, inside, add)
+			}
+		}
+		for _, elements := range []string{"items", "additionalProperties"} {
+			if inner, isObject := arm.schema[elements].(map[string]any); isObject {
+				types.declared(inner, arm.holder, member, inside, add)
+			}
+		}
+		_, listed := arm.schema["enum"]
+		_, fixed := arm.schema["const"]
+		if openAPITypeHolds(arm.schema["type"], "string") && !listed && !fixed && arm.schema["format"] != "date-time" && hiddenNameMember.MatchString(member) {
+			add(arm.holder + "." + member)
+		}
+	}
+}
+
+func (types answerTypes) shown(schema map[string]any, holder, member string, value any, visit func(field, text string)) {
+	for _, arm := range types.arms(schema, holder, member, false) {
+		switch value := value.(type) {
+		case map[string]any:
+			properties, _ := arm.schema["properties"].(map[string]any)
+			values, _ := arm.schema["additionalProperties"].(map[string]any)
+			for name, inner := range value {
+				if property, declared := properties[name].(map[string]any); declared {
+					types.shown(property, arm.holder, name, inner, visit)
+				} else if values != nil {
+					types.shown(values, arm.holder, member, inner, visit)
+				}
+			}
+		case []any:
+			if items, declared := arm.schema["items"].(map[string]any); declared {
+				for _, inner := range value {
+					types.shown(items, arm.holder, member, inner, visit)
+				}
+			}
+		case string:
+			visit(arm.holder+"."+member, value)
+		}
+	}
+}
+
+type hiddenRead struct {
+	route apiRoute
+	call  sightCall
+}
+
+func (read hiddenRead) name() string { return read.route.Method + " " + read.route.Pattern }
+
+func eachHiddenRead[T any](reads []hiddenRead, answer func(hiddenRead) T) []T {
+	answers, next := make([]T, len(reads)), make(chan int)
+	var workers sync.WaitGroup
+	for range 8 {
+		workers.Go(func() {
+			for at := range next {
+				answers[at] = answer(reads[at])
+			}
+		})
+	}
+	for at := range reads {
+		next <- at
+	}
+	close(next)
+	workers.Wait()
+	return answers
+}
+
+// fieldsThatNameNothingHidden are the declared fields that no row can fill with something of HIDDEN, each with its reason.
+var fieldsThatNameNothingHidden = map[string]string{}
+
+// TestNoAnswerNamesAHiddenProjectsAgent sends every GET row that the server mounts, at rows of SEEN that name HIDDEN's agent
+// and items in each place where a row can, and at HIDDEN's own rows. No answer to a full member without the grant, a limited
+// member or a token of SEEN holds the agent's id, title or last_seen, or the key, id or title of an item, but for what the
+// request itself named and hiddenAgentExceptions. A member of HIDDEN is the control: every field that an answer declares and
+// that can name an agent or an item shows one, in an answer that the full member gets too.
 func TestNoAnswerNamesAHiddenProjectsAgent(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
-	var byRole projectFixture
+	var naming []projectFixture
 	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) {
-		seedHiddenSession(t, tour, f)
-		seedConfiguredHiddenSession(t, tour, f)
-		byRole = seedHiddenAgentInSeen(t, tour, f)
+		seedHiddenReads(t, tour, f)
+		naming = seedHiddenAgentInSeen(t, tour, f)
 	})
 	awaitBackgroundWrites(t, f.rig.served)
-	walk := func(login string, found func(route apiRoute, call sightCall, text shownAgentText)) {
-		t.Helper()
-		answered := 0
-		for _, route := range f.rig.served.routes() {
-			if route.Method != http.MethodGet || strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") ||
-				route.Sight == sightUntilPrivate && login != sightRestricted {
-				continue
+
+	var reads []hiddenRead
+	var routes []apiRoute
+	for _, route := range f.rig.served.routes() {
+		if route.Method != http.MethodGet || strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
+			continue
+		}
+		routes = append(routes, route)
+		targets := map[string]bool{}
+		for _, of := range append([]projectFixture{f.seen, f.hidden}, naming...) {
+			for _, call := range f.calls(route, of) {
+				if !targets[call.target] {
+					targets[call.target] = true
+					reads = append(reads, hiddenRead{route, call})
+				}
 			}
-			for _, of := range []projectFixture{f.seen, byRole} {
-				for _, call := range f.calls(route, of) {
-					response := f.serve(route, call, login)
-					if response.Code == http.StatusOK {
-						answered++
-					}
-					for _, text := range shownAgentTexts(response.Body.String()) {
-						found(route, call, text)
-					}
+		}
+	}
+
+	type answer struct {
+		code  int
+		texts []shownAgentText
+	}
+	token := newReportReadWorker(t, f.rig, sightSeen, sightOutsider)
+	exceptions, needed, reported := hiddenAgentExceptions(), map[string]bool{}, map[string]bool{}
+	admitted := make([]bool, len(reads))
+	for _, reader := range []struct {
+		name string
+		send func(read hiddenRead) *httptest.ResponseRecorder
+	}{
+		{"a full member without the grant", func(read hiddenRead) *httptest.ResponseRecorder { return f.serve(read.route, read.call, sightOutsider) }},
+		{"a limited member", func(read hiddenRead) *httptest.ResponseRecorder { return f.serve(read.route, read.call, sightRestricted) }},
+		{"a token of SEEN", func(read hiddenRead) *httptest.ResponseRecorder {
+			return f.rig.serve(token.Broker.presenting(t, http.MethodGet, read.call.target, token.Token, nil))
+		}},
+	} {
+		answered := 0
+		for at, got := range eachHiddenRead(reads, func(read hiddenRead) answer {
+			response := reader.send(read)
+			return answer{response.Code, f.shownHiddenTexts(response.Body.String(), read.call)}
+		}) {
+			if got.code == http.StatusOK {
+				answered++
+				admitted[at] = admitted[at] || reader.name == "a full member without the grant"
+			}
+			name := reads[at].name()
+			for _, text := range got.texts {
+				if at := slices.IndexFunc(exceptions, func(exception agentTextRule) bool { return exception.holds(name, text) }); at >= 0 {
+					needed[exceptions[at].what] = true
+					continue
+				}
+				if key := reader.name + " " + name + " " + text.event + " " + text.field; !reported[key] {
+					reported[key] = true
+					t.Errorf("%s at %s to %s: the field %q shows %q of HIDDEN: %.300q (event %q)", name, reads[at].call.target, reader.name,
+						text.field, f.hiddenTextsIn(text.value), text.value, text.event)
 				}
 			}
 		}
 		if answered == 0 {
-			t.Fatalf("no GET row answered %s, so the walk shows nothing", login)
+			t.Fatalf("no GET row answered %s, so the walk shows nothing", reader.name)
 		}
-	}
-	nameOf := func(route apiRoute) string { return route.Method + " " + route.Pattern }
-
-	type answer struct {
-		route apiRoute
-		call  sightCall
-	}
-	places, foundAt := hiddenAgentPlaces(), map[string]answer{}
-	walk(sightControl, func(route apiRoute, call sightCall, text shownAgentText) {
-		for _, place := range places {
-			if _, found := foundAt[place.what]; !found && place.holds(nameOf(route), text) {
-				foundAt[place.what] = answer{route, call}
-			}
-		}
-	})
-	for _, place := range places {
-		if _, found := foundAt[place.what]; !found {
-			t.Errorf("no answer shows %s %s, so the walk could not see it leak", sightControl, place.what)
-		}
-	}
-
-	exceptions, needed, reported := hiddenAgentExceptions(), map[string]bool{}, map[string]bool{}
-	for _, login := range []string{sightOutsider, sightRestricted} {
-		walk(login, func(route apiRoute, call sightCall, text shownAgentText) {
-			name := nameOf(route)
-			if at := slices.IndexFunc(exceptions, func(exception agentTextRule) bool { return exception.holds(name, text) }); at >= 0 {
-				needed[exceptions[at].what] = true
-				return
-			}
-			if key := login + " " + name + " " + text.event + " " + text.field; !reported[key] {
-				reported[key] = true
-				t.Errorf("%s at %s as %s: the field %q shows HIDDEN's agent: %.300q (event %q)", name, call.target, login, text.field, text.value, text.event)
-			}
-		})
 	}
 	for _, exception := range exceptions {
 		if !needed[exception.what] {
@@ -366,16 +618,117 @@ func TestNoAnswerNamesAHiddenProjectsAgent(t *testing.T) {
 		}
 	}
 
-	f.hiddenNoLonger(t)
-	for _, place := range places {
-		at, found := foundAt[place.what]
-		if !found {
+	places := hiddenAgentPlaces()
+	types := map[apiVersion]answerTypes{apiV1: answerTypesOf(t, apiV1), apiV2: answerTypesOf(t, apiV2)}
+	shown := func(read hiddenRead, login string) map[string]bool {
+		response := f.serve(read.route, read.call, login)
+		schema := types[read.route.Version].answer(read.route.Pattern)
+		var body any
+		if response.Code != http.StatusOK || schema == nil || json.Unmarshal(response.Body.Bytes(), &body) != nil {
+			return nil
+		}
+		fields := map[string]bool{}
+		types[read.route.Version].shown(schema, "", "", body, func(field, text string) {
+			if f.hiddenIn(text, read.call) {
+				fields[field] = true
+			}
+		})
+		for _, text := range f.shownHiddenTexts(response.Body.String(), read.call) {
+			for _, place := range places {
+				if place.holds(read.name(), text) {
+					fields[place.what] = true
+				}
+			}
+			if _, member, inPayload := strings.Cut(text.field, "payload."); inPayload {
+				fields["LOG "+text.event+" "+member] = true
+			}
+		}
+		return fields
+	}
+	firstAt, answers := map[string]map[string]int{}, map[string]bool{}
+	for at, fields := range eachHiddenRead(reads, func(read hiddenRead) map[string]bool { return shown(read, sightControl) }) {
+		if !admitted[at] {
 			continue
 		}
-		response := f.serve(at.route, at.call, sightOutsider)
-		if !slices.ContainsFunc(shownAgentTexts(response.Body.String()), func(text shownAgentText) bool { return place.holds(nameOf(at.route), text) }) {
-			t.Errorf("with every project public, %s at %s does not show %s %s: %d %.600s", nameOf(at.route), at.call.target,
-				sightOutsider, place.what, response.Code, response.Body.String())
+		name := reads[at].name()
+		answers[name] = true
+		if firstAt[name] == nil {
+			firstAt[name] = map[string]int{}
+		}
+		for field := range fields {
+			if _, found := firstAt[name][field]; !found {
+				firstAt[name][field] = at
+			}
+		}
+	}
+	for _, place := range places {
+		if !slices.ContainsFunc(slices.Collect(maps.Values(firstAt)), func(fields map[string]int) bool { _, found := fields[place.what]; return found }) {
+			t.Errorf("no answer shows a member of HIDDEN %s, so the walk could not see it leak", place.what)
+		}
+	}
+	logged := map[string]bool{}
+	for _, fields := range firstAt {
+		for field := range fields {
+			if text, isLog := strings.CutPrefix(field, "LOG "); isLog {
+				logged[text] = true
+				delete(fields, field)
+			}
+		}
+	}
+	t.Logf("payload members that show HIDDEN: %q", slices.Sorted(maps.Keys(logged)))
+	empty, excused := map[string][]string{}, map[string]bool{}
+	for _, route := range routes {
+		name, schema := route.Method+" "+route.Pattern, types[route.Version].answer(route.Pattern)
+		if schema == nil {
+			continue
+		}
+		if _, blind := sightBlindExempt[name]; !answers[name] && !blind && route.Sight != sightOwn {
+			t.Errorf("%s answers a full member at no row of the walk, so the walk could not see it leak", name)
+			continue
+		}
+		if !answers[name] {
+			continue
+		}
+		types[route.Version].declared(schema, "", "", nil, func(field string) {
+			if _, found := firstAt[name][field]; found {
+				return
+			}
+			if _, stated := fieldsThatNameNothingHidden[field]; stated {
+				excused[field] = true
+				return
+			}
+			if !slices.Contains(empty[field], route.Pattern) {
+				empty[field] = append(empty[field], route.Pattern)
+			}
+		})
+	}
+	for _, field := range slices.Sorted(maps.Keys(empty)) {
+		t.Errorf("%s shows a member of HIDDEN nothing of HIDDEN, so the walk could not see it leak, at %s", field, strings.Join(empty[field], " "))
+	}
+	for field, reason := range fieldsThatNameNothingHidden {
+		if !excused[field] {
+			t.Errorf("fieldsThatNameNothingHidden needs no %s (%s)", field, reason)
+		}
+	}
+
+	f.hiddenNoLonger(t)
+	fieldsAt := map[int][]string{}
+	for _, fields := range firstAt {
+		for field, at := range fields {
+			fieldsAt[at] = append(fieldsAt[at], field)
+		}
+	}
+	filled := slices.Sorted(maps.Keys(fieldsAt))
+	again := make([]hiddenRead, len(filled))
+	for at, place := range filled {
+		again[at] = reads[place]
+	}
+	for at, fields := range eachHiddenRead(again, func(read hiddenRead) map[string]bool { return shown(read, sightOutsider) }) {
+		for _, field := range slices.Sorted(slices.Values(fieldsAt[filled[at]])) {
+			if !fields[field] {
+				t.Errorf("with every project public, %s at %s shows the full member nothing of HIDDEN in %s, so its silence before proves nothing",
+					again[at].name(), again[at].call.target, field)
+			}
 		}
 	}
 }
