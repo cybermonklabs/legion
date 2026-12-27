@@ -169,7 +169,7 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	WriteJSON(w, http.StatusCreated, withSuggestions(askMentionResponse{
-		shapedAsk: newShapedAsk(ask, wantsDisplayTrees(r)), People: people,
+		shapedAsk: newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)), People: people,
 	}, advice, suggestions))
 }
 
@@ -365,7 +365,7 @@ func (s *server) openAsk(
 	var followed graphstore.Uncaused
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		var err error
-		followed, err = follow.Queue(b, graphstore.NoEvent)
+		followed, err = follow.Queue(r.Context(), b, graphstore.NoEvent)
 		return err
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -461,7 +461,7 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)))
 }
 
 func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (model.Ask, bool) {
@@ -1143,8 +1143,9 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		Followers: followers,
 		askReach:  reaches[ask.ID],
 	}}
+	projectApprovalThread(r.Context(), ask, &read.askThread)
 	read.Ask.Ask = ask
-	read.Ask.shape(reader)
+	read.Ask.shape(r.Context(), reader)
 	reader.resolve()
 	if atCut {
 		if err := s.threadsAtTheCut(r.Context(), []*askThread{&read.askThread}, []string{""}, trees); err != nil {

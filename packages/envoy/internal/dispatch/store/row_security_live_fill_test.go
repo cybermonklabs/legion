@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestLiveFillRepairsVerifiedMessagesAndTheirCopiedEvents(t *testing.T) {
@@ -152,5 +154,73 @@ func TestRefreshCopiedRowSecurityKeepsUnknownSourcePending(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select target_project_keys is null and array_position(copied_project_keys, null) is not null
 		from messages where id = $1`, reply).Scan(&pending); err != nil || !pending {
 		t.Fatalf("unknown source became empty protection: pending=%t (%v)", pending, err)
+	}
+}
+
+func TestUndeliveredIdentityFillTakesOwnerBeforeMessage(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	event := seedLiveNote(t, database)
+	const message = "74747474-7474-4474-8474-747474747474"
+	changeRow(t, database, `insert into messages (id, issue_key, author, body)
+		values ($1, 'HOME-1', '{"kind":"system","id":"dispatch-outbox"}', 'summary')`, message)
+	changeRow(t, database, `update outbox_role_undelivered_notes set message_id = $2, posted_at = now() where event_id = $1`, event, message)
+	var fill keyFill
+	for _, candidate := range liveRowSecurityKeyFills(nil) {
+		if candidate.progress == "messages_undelivered_identities" {
+			fill = candidate
+		}
+	}
+	if fill.table == "" {
+		t.Fatal("the live identity fill is absent")
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	if err := LockOwner(ctx, holder, IssueOwner("HOME-1")); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		done <- database.fillTable(ctx, discardLog, RowSecurityClasses, fill)
+	}()
+	defer func() {
+		cancel()
+		_ = holder.Rollback(context.Background())
+		if done != nil {
+			testwait.ReceiveInCleanup(t, "the identity fill to stop", done)
+		}
+	}()
+	testwait.UntilBeforeAnswer(t, "the identity fill to wait on its owner", "the identity fill", done, func() (bool, bool) {
+		var waiting bool
+		if err := holder.QueryRow(ctx, `select exists (select from pg_locks
+			where locktype = 'advisory' and not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	if _, err := holder.Exec(ctx, `select id from messages where id = $1 for no key update nowait`, message); err != nil {
+		t.Fatalf("identity fill locked its message before its owner: %v", err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the identity fill to finish", done); err != nil {
+		t.Fatal(err)
+	}
+	done = nil
+	var role string
+	var ids []int64
+	if err := database.Pool.QueryRow(ctx, `select undelivered_role, undelivered_event_ids from messages where id = $1`, message).
+		Scan(&role, &ids); err != nil || role != "reviewer" || !slices.Equal(ids, []int64{event}) {
+		t.Fatalf("owner-guarded identity role=%q ids=%v (%v), want reviewer and its source", role, ids, err)
+	}
+	if record := readKeyFill(t, database, fill.progress); !record.done || record.filled != 1 {
+		t.Fatalf("identity fill progress %+v, want one committed repair and done", record)
 	}
 }

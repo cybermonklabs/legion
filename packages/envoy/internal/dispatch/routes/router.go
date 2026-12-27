@@ -422,24 +422,30 @@ func (ctx *AppContext) ConflictWorker() *api.ForwardMergeWorker {
 const oauthStateTTL = oauthStateMaxAge * time.Second
 
 type router struct {
-	ctx           *AppContext
-	retainedHeld  *semaphore.Weighted
-	assets        *assetCache
-	eventHead     func(context.Context) (int64, error)
-	pagePolicies  pagePolicies
-	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
-	cspReportRate *rate.Limiter
-	apiV1Ending   apiV1Ending
+	ctx                *AppContext
+	retainedHeld       *semaphore.Weighted
+	assets             *assetCache
+	eventHead          func(context.Context) (int64, error)
+	pagePolicies       pagePolicies
+	pageLogin          func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
+	repositoryGate     func(login string) api.RepositoryGate
+	repositoryItemGate func(login string) api.RepositoryItemGate
+	observedPRQueuer   func(login string) api.ObservedPullRequestQueuer
+	cspReportRate      *rate.Limiter
+	apiV1Ending        apiV1Ending
 }
 
 func newRouter(ctx *AppContext) *router {
 	return &router{
-		ctx:           ctx,
-		retainedHeld:  semaphore.NewWeighted(maxRetainedBytesHeld),
-		assets:        newAssetCache(maxCachedAssetBytes),
-		pagePolicies:  pagePolicies{byTag: make(map[string]string)},
-		cspReportRate: rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
-		apiV1Ending:   newAPIV1Ending(ctx.apiV1End),
+		ctx:                ctx,
+		retainedHeld:       semaphore.NewWeighted(maxRetainedBytesHeld),
+		assets:             newAssetCache(maxCachedAssetBytes),
+		pagePolicies:       pagePolicies{byTag: make(map[string]string)},
+		repositoryGate:     api.BrowserRepositoryGate(ctx.apiDeps),
+		repositoryItemGate: api.BrowserRepositoryItemGate(ctx.apiDeps),
+		observedPRQueuer:   api.BrowserObservedPullRequestQueuer(ctx.apiDeps),
+		cspReportRate:      rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
+		apiV1Ending:        newAPIV1Ending(ctx.apiV1End),
 	}
 }
 
@@ -706,7 +712,25 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
-	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub, r.ctx.gitHubFacts)
+	var facts githubapi.Facts
+	if r.ctx.gitHubFacts != nil {
+		facts = browserGitHubFacts{inner: r.ctx.gitHubFacts, deps: r.ctx.apiDeps, login: login}
+	}
+	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub, facts, r.repositoryGate(login), r.repositoryItemGate(login), r.observedPRQueuer(login))
+}
+
+type browserGitHubFacts struct {
+	inner githubapi.Facts
+	deps  api.Deps
+	login string
+}
+
+func (f browserGitHubFacts) PullRequest(ctx context.Context, repository string, number int) (githubapi.PullRequest, bool, error) {
+	return f.inner.PullRequest(api.BrowserRepositoryReadContext(ctx, f.deps, f.login), repository, number)
+}
+
+func (f browserGitHubFacts) Head(ctx context.Context, repository, sha string) (githubapi.Head, bool, error) {
+	return f.inner.Head(api.BrowserRepositoryReadContext(ctx, f.deps, f.login), repository, sha)
 }
 
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {

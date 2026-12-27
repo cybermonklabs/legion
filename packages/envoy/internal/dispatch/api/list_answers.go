@@ -81,6 +81,7 @@ func (c *listAnswerCache) answered() uint64 {
 }
 
 func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body listAnswerBytes) {
+	passProjectedAnswer(w)
 	w.Header().Set("Content-Type", "application/json")
 	if gzipped {
 		w.Header().Set("Content-Encoding", compressedEncoding)
@@ -121,12 +122,16 @@ func (s *server) writePastListAnswer(w http.ResponseWriter, r *http.Request, cut
 	writeListAnswerBytes(w, false, encoded)
 }
 
-func encodeListAnswer(body any) (listAnswerBytes, error) {
+func encodeListAnswer(ctx context.Context, body any) (listAnswerBytes, error) {
 	var encoded bytes.Buffer
 	if err := json.NewEncoder(&encoded).Encode(body); err != nil {
 		return nil, fmt.Errorf("encode the list answer: %w", err)
 	}
-	return encoded.Bytes(), nil
+	redacted, _, err := redactHiddenActors(ctx, encoded.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("encode the list answer: %w", err)
+	}
+	return redacted, nil
 }
 
 func gzipListAnswer(encoded listAnswerBytes) (listAnswerBytes, error) {
@@ -161,9 +166,9 @@ func listAnswerSight(ctx context.Context) string {
 	request := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	credential, _ := refs.VisibilityArg(request.caller).([]byte)
 	digest := sha256.New()
-	_, _ = fmt.Fprintf(digest, "person=%q\nsession=%q\nopen=%t\nrestricted=%t\nall=%t\nheld_to=%q\nprivate=%t\nprojects=%q\nlisted=%q\ncredential=%s\n",
+	_, _ = fmt.Fprintf(digest, "person=%q\nsession=%q\nopen=%t\nrestricted=%t\nall=%t\nheld_to=%q\nprivate=%t\nprojects=%q\nevery_project=%t\nlisted=%q\ncredential=%s\n",
 		viewer.Person, viewer.Session, viewer.Open, viewer.Restricted, viewer.All, viewer.HeldTo,
-		viewer.AnyPrivate, viewer.Sees, viewer.Lists, credential)
+		viewer.AnyPrivate, viewer.Sees, viewer.EveryProject, viewer.Lists, credential)
 	return hex.EncodeToString(digest.Sum(nil))
 }
 

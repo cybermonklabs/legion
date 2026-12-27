@@ -164,7 +164,7 @@ func assertRelationshipSnapshot(t *testing.T, ctx context.Context, conn *pgx.Con
 	}
 	projects := []string{brokerTestProject}
 	if hiddenVisible {
-		projects = append(projects, privateTestProject)
+		projects = []string{"*", brokerTestProject, privateTestProject}
 	}
 	if settings[0] != "dispatch_app" || !slices.Equal(strings.Split(settings[1], ","), projects) ||
 		settings[2] != strconv.FormatBool(open) || settings[3] != person || settings[4] != session || settings[5] != heldTo {

@@ -115,13 +115,24 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 	t.Helper()
 	allocated := map[string][]string{}
 	for name, entry := range RowSecurityClasses {
-		if entry.View || !entry.Keyed() || entry.Surface != "" && !entry.Activated {
+		if entry.View || !entry.Keyed() || entry.TargetOnly || entry.Surface != "" && !entry.Activated {
 			continue
 		}
 		if entry.Unkeyed {
 			t.Errorf("%s of the surface %s holds no key columns yet", name, entry.Surface)
 		}
 		allocated[entry.Surface] = append(allocated[entry.Surface], name)
+	}
+	targets := targetOnlyRelations(RowSecurityClasses)
+	for name, entry := range RowSecurityClasses {
+		if entry.View || !entry.Keyed() || !entry.TargetOnly && entry.Surface != "" && !entry.Activated {
+			continue
+		}
+		home := slices.Contains(allocated[entry.Surface], name)
+		target := slices.Contains(targets, name)
+		if home == target || target != entry.TargetOnly {
+			t.Errorf("%s has home-key coverage=%t and target-only coverage=%t, want exactly its canonical proof population", name, home, target)
+		}
 	}
 	if len(allocated) == 0 {
 		t.Fatal("no surface owns a keyed relation")
@@ -244,13 +255,7 @@ func requireRowSecurityExpectedKeys(t *testing.T, database *Store, tables []stri
 	var batch pgx.Batch
 	for index, table := range tables {
 		metadata := rowSecurityMetadataOf(t, table)
-		stored := make([]string, len(metadata.Columns))
-		expected := make([]string, len(metadata.Columns))
-		for index, column := range metadata.Columns {
-			stored[index] = "t." + pgx.Identifier{column.Name}.Sanitize()
-			expected[index] = "k." + pgx.Identifier{"key_" + column.Name}.Sanitize()
-		}
-		differs := "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(expected, ", ") + ") from (" + metadata.ExpectedKeys + ") k)"
+		differs := rowSecurityExpectedKeyDifferenceSQL(metadata)
 		counts[index].table = table
 		batch.Queue("select count(*) filter (where " + differs + "), count(*) filter (where (" + metadata.Complete + ") is not true) from " +
 			pgx.Identifier{"public", table}.Sanitize() + " t").QueryRow(func(row pgx.Row) error {
@@ -271,6 +276,16 @@ func requireRowSecurityExpectedKeys(t *testing.T, database *Store, tables []stri
 			t.Errorf("%d rows of %s have no complete key: %s", count.incomplete, count.table, rowSecurityKeyRows(t, database, []string{count.table})[count.table])
 		}
 	}
+}
+
+func rowSecurityExpectedKeyDifferenceSQL(metadata RowSecurityMetadata) string {
+	stored := make([]string, len(metadata.Columns))
+	expected := make([]string, len(metadata.Columns))
+	for index, column := range metadata.Columns {
+		stored[index] = "t." + pgx.Identifier{column.Name}.Sanitize()
+		expected[index] = "k." + pgx.Identifier{"key_" + column.Name}.Sanitize()
+	}
+	return "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(expected, ", ") + ") from (" + metadata.ExpectedKeys + ") k)"
 }
 
 func statesItsOwnKey(table string) bool {

@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -62,6 +63,17 @@ type comparisonReader struct {
 	completionMark    uint64
 	answeredElsewhere map[[2]string]bool
 	eventsArrive      *bool
+
+	captureItemIdentities bool
+	itemHeads             map[delivery.AttributedHead]bool
+	itemMerges            map[delivery.MergedPullRequest]bool
+	itemBases             map[resultItemBasis]bool
+	itemCI                map[string]map[ciHeadKey]bool
+	itemSubjects          map[string]resultItemSubjects
+	itemNewest            map[string]resultItemNewest
+	needItemSubjects      bool
+	itemChecks            map[string]resultItemProjection
+	itemReadErr           error
 }
 
 type applyKey struct {
@@ -70,6 +82,31 @@ type applyKey struct {
 
 type comparisonKey struct {
 	issue, when, branches, repo string
+}
+
+type resultItemBasis struct {
+	issue string
+	when  string
+	basis model.CheckBasis
+}
+
+type resultItemSubjects struct {
+	subjects []checkStateSubject
+	hidden   map[ciHeadKey]bool
+}
+
+type resultItemNewest struct {
+	head   delivery.NewestHead
+	hidden bool
+	found  bool
+}
+
+type resultItemProjection struct {
+	bases         map[model.CheckBasis]bool
+	ci            map[ciHeadKey]bool
+	notCounted    map[string]bool
+	hiddenResults int
+	issueCI       bool
 }
 
 const noCommitNamed = ""
@@ -107,8 +144,9 @@ func (c comparison) namedCommit() (model.CheckBasis, bool) {
 }
 
 type headSubject struct {
-	basis model.CheckBasis
-	repo  string
+	basis      model.CheckBasis
+	repo       string
+	itemHidden bool
 }
 
 func noBases(reason string) comparison {
@@ -156,6 +194,7 @@ func newComparisonReader(ctx context.Context, s *server, at string, repos map[st
 		completionMark: s.commitPulls.Completions(),
 	}
 	reader.fills.readOnly, reader.fills.answers, reader.fills.messages = reader.readOnly, &reader.answers, &reader.messages
+	reader.fills.items = reader
 	return reader
 }
 
@@ -182,6 +221,9 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	}
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
+	if c.captureItemIdentities {
+		c.captureItemProjection(*check)
+	}
 	return nil
 }
 
@@ -291,6 +333,9 @@ func (c *comparisonReader) clearHeadComparisons() {
 	clear(c.landingSets)
 	clear(c.merges)
 	c.headGeneration = c.fills.generation
+	clear(c.itemHeads)
+	clear(c.itemSubjects)
+	clear(c.itemNewest)
 }
 
 func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.CheckBlock) comparison {
@@ -337,6 +382,7 @@ func (c *comparisonReader) afterMergeBases(ctx context.Context, check displaymod
 		return noBases(model.ReasonReadFailed)
 	}
 	compared := own.comparison()
+	c.rememberItemBranch(check.IssueKey, check.When, repo, compared.bases, own.merge)
 	known, unread := own.merge.state == mergeHeld, own.unread
 	linked := c.linkedMergeCandidates(ctx, check.IssueKey)
 	for _, name := range linked.repos {
@@ -391,6 +437,7 @@ func (c *comparisonReader) repositoryBranchBases(ctx context.Context, check disp
 	if check.When == checkWhenAfterMerge {
 		selection := c.afterMergeIn(ctx, check.IssueKey, repo, linked)
 		compared := selection.comparison()
+		c.rememberItemBranch(check.IssueKey, check.When, repo, compared.bases, selection.merge)
 		if c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo)) {
 			if len(compared.bases) == 0 {
 				compared.reason = model.ReasonReadFailed
@@ -438,6 +485,7 @@ func (c *comparisonReader) branchesIn(ctx context.Context, check displaymodel.Ch
 		merge = c.mergeOn(ctx, check.IssueKey, repo, defaultBranch, linked)
 	}
 	compared := branchComparison(defaultBranch, merge)
+	c.rememberItemBranch(check.IssueKey, check.When, repo, compared.bases, merge)
 	if linked {
 		compared.bases[0].Repo = repo
 	}
@@ -481,6 +529,11 @@ func branchReadReason(read delivery.RepositoryRead) string {
 }
 
 func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.CheckBlock) {
+	if c.captureItemIdentities {
+		c.needItemSubjects = slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
+			return slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool { return result.CIAbsent })
+		})
+	}
 	if c.at != noCommitNamed {
 		return
 	}
@@ -1138,4 +1191,281 @@ func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 	delete(c.branchFetches, memo)
 	c.commits[memo] = comparedBranchCommit{answer: answer, stored: stored}
 	return answer
+}
+
+func (c *comparisonReader) rememberItemBasis(issue, when, repo string, basis model.CheckBasis, hidden bool) {
+	if !c.captureItemIdentities {
+		return
+	}
+	key := resultItemBasisKey(issue, when, repo, basis)
+	if c.itemBases == nil {
+		c.itemBases = make(map[resultItemBasis]bool)
+	}
+	c.itemBases[key] = hidden
+}
+
+func (c *comparisonReader) rememberItemBranch(issue, when, repo string, bases []model.CheckBasis, merge mergeAnswer) {
+	for _, basis := range bases {
+		if basis.MergeCommit != "" {
+			c.rememberItemBasis(issue, when, repo, basis, merge.itemHidden)
+		}
+	}
+}
+
+func resultItemBasisKey(issue, when, repo string, basis model.CheckBasis) resultItemBasis {
+	if basis.Kind == model.CheckBasisPullRequest {
+		basis.Repo = ""
+	} else {
+		if basis.Repo != "" {
+			repo = basis.Repo
+		}
+		basis.Repo = strings.ToLower(repo)
+	}
+	return resultItemBasis{issue: issue, when: when, basis: basis}
+}
+
+func (c *comparisonReader) itemBasisHidden(issue, when, repo string, basis model.CheckBasis) bool {
+	if basis.Kind == model.CheckBasisNamed || basis.PullRequest == nil && basis.MergeCommit == "" {
+		return false
+	}
+	hidden, found := c.itemBases[resultItemBasisKey(issue, when, repo, basis)]
+	if !found && c.itemReadErr == nil {
+		c.itemReadErr = errors.New("result comparison basis has no captured item decision")
+	}
+	return !found || hidden
+}
+
+func (p resultItemProjection) projectBasis(basis model.CheckBasis) (model.CheckBasis, bool) {
+	if !p.bases[basis] {
+		return basis, true
+	}
+	if basis.Kind == model.CheckBasisBranch {
+		basis.MergeCommit = ""
+		return basis, true
+	}
+	return basis, false
+}
+
+func (p resultItemProjection) projectBases(bases []model.CheckBasis) []model.CheckBasis {
+	for index, basis := range bases {
+		projected, visible := p.projectBasis(basis)
+		if visible && projected == basis {
+			continue
+		}
+		kept := make([]model.CheckBasis, index, len(bases))
+		copy(kept, bases[:index])
+		if visible {
+			kept = append(kept, projected)
+		}
+		for _, rest := range bases[index+1:] {
+			if projected, visible := p.projectBasis(rest); visible {
+				kept = append(kept, projected)
+			}
+		}
+		return kept
+	}
+	return bases
+}
+
+func (p resultItemProjection) ciHidden(ci *model.CheckCI) bool {
+	if ci == nil {
+		return false
+	}
+	if ci.Case == ciCaseNotDerivedAt {
+		return p.issueCI
+	}
+	if ci.Commit == "" {
+		return false
+	}
+	return p.ci[ciHeadKeyOf(ci.Repo, ci.Commit)]
+}
+
+func (c *comparisonReader) captureItemProjection(check displaymodel.CheckBlock) {
+	projection := resultItemProjection{}
+	decisions := c.itemCI[check.BlockID]
+	if check.CI != nil && check.CI.Case == ciCaseNotDerivedAt {
+		for _, hidden := range decisions {
+			projection.issueCI = projection.issueCI || hidden
+		}
+	}
+	captureBasis := func(basis model.CheckBasis) {
+		if !c.itemBasisHidden(check.IssueKey, check.When, check.Repo, basis) {
+			return
+		}
+		if projection.bases == nil {
+			projection.bases = make(map[model.CheckBasis]bool)
+		}
+		projection.bases[basis] = true
+	}
+	captureCI := func(ci *model.CheckCI) {
+		if ci == nil || ci.Commit == "" || ci.Case == ciCaseNotDerivedAt {
+			return
+		}
+		hidden, found := decisions[ciHeadKeyOf(ci.Repo, ci.Commit)]
+		if !found {
+			if ci.Case != ciCaseNoHead && c.itemReadErr == nil {
+				c.itemReadErr = errors.New("result CI head has no captured item decision")
+			}
+			return
+		}
+		if hidden {
+			if projection.ci == nil {
+				projection.ci = make(map[ciHeadKey]bool)
+			}
+			projection.ci[ciHeadKeyOf(ci.Repo, ci.Commit)] = true
+		}
+	}
+	for _, basis := range check.ComparedWith {
+		captureBasis(basis)
+	}
+	for _, subject := range check.PassStands.Subjects {
+		captureBasis(subject.Basis)
+		captureCI(subject.CI)
+	}
+	for _, result := range check.Results {
+		if result.CommitStands != nil && result.CommitStands.Basis != nil {
+			captureBasis(*result.CommitStands.Basis)
+		}
+		if strings.HasPrefix(result.ID, ciResultIDPrefix) {
+			repo := check.Repo
+			if result.CommitRepo != nil {
+				repo = *result.CommitRepo
+			}
+			captureCI(&model.CheckCI{Repo: repo, Commit: result.CommitSHA})
+			if projection.ci[ciHeadKeyOf(repo, result.CommitSHA)] {
+				projection.hiddenResults++
+			}
+		}
+		if result.CIAbsent && result.NotCounted != "" && result.CommitRepo != nil {
+			key := ciHeadKeyOf(*result.CommitRepo, result.CommitSHA)
+			read := c.headCI[check.BlockID][key]
+			if decisions[key] && read != nil && read.State == model.CIStateUnread && result.NotCounted == read.Detail {
+				if projection.notCounted == nil {
+					projection.notCounted = make(map[string]bool)
+				}
+				projection.notCounted[result.ID] = true
+			}
+		}
+	}
+	captureCI(check.CI)
+	if c.itemChecks == nil {
+		c.itemChecks = make(map[string]resultItemProjection)
+	}
+	c.itemChecks[check.BlockID] = projection
+}
+
+func (c *comparisonReader) projectItemIdentities(ctx context.Context, checks []displaymodel.CheckBlock) error {
+	if !c.captureItemIdentities {
+		return nil
+	}
+	if c.itemReadErr != nil {
+		return c.itemReadErr
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for index := range checks {
+		check := &checks[index]
+		projection := c.itemChecks[check.BlockID]
+		compared := check.ComparedWith
+		check.ComparedWith = projection.projectBases(compared)
+		if len(compared) != 0 && len(check.ComparedWith) == 0 {
+			check.ComparedNothing = model.ReasonNoPullRequestOrBranch
+		}
+		if projection.ciHidden(check.CI) {
+			check.CI = nil
+		}
+		if check.ResultCount != nil && projection.hiddenResults != 0 {
+			count := *check.ResultCount - projection.hiddenResults
+			check.ResultCount = &count
+		}
+		var removed map[string]bool
+		resultsCopied := false
+		for i := range check.Results {
+			result := check.Results[i]
+			if strings.HasPrefix(result.ID, ciResultIDPrefix) {
+				repo := check.Repo
+				if result.CommitRepo != nil {
+					repo = *result.CommitRepo
+				}
+				if projection.ci[ciHeadKeyOf(repo, result.CommitSHA)] {
+					if removed == nil {
+						removed = make(map[string]bool)
+					}
+					removed[result.ID] = true
+					continue
+				}
+			}
+			if projection.notCounted[result.ID] {
+				if !resultsCopied {
+					check.Results = slices.Clone(check.Results)
+					resultsCopied = true
+				}
+				check.Results[i].NotCounted = "this read has no verified evidence for the result's repository and commit"
+			}
+			if result.CommitStands == nil || result.CommitStands.Basis == nil {
+				continue
+			}
+			basis := *result.CommitStands.Basis
+			projected, visible := projection.projectBasis(basis)
+			if visible && projected == basis {
+				continue
+			}
+			if !resultsCopied {
+				check.Results = slices.Clone(check.Results)
+				resultsCopied = true
+			}
+			stands := *result.CommitStands
+			stands.Basis = nil
+			if visible {
+				stands.Basis = &projected
+			}
+			check.Results[i].CommitStands = &stands
+		}
+		if len(removed) != 0 {
+			if !resultsCopied {
+				check.Results = slices.Clone(check.Results)
+			}
+			check.Results = slices.DeleteFunc(check.Results, func(result displaymodel.CheckResult) bool { return removed[result.ID] })
+			check.PassStands.Results = withoutItemResults(check.PassStands.Results, removed)
+			if len(check.PassStands.Results) == 0 {
+				check.PassStands.Commit = ""
+			}
+		}
+		subjectsCopied := false
+		for i, subject := range check.PassStands.Subjects {
+			projected, visible := projection.projectBasis(subject.Basis)
+			hideCI := projection.ciHidden(subject.CI)
+			results := withoutItemResults(subject.Results, removed)
+			if visible && projected == subject.Basis && !hideCI && len(results) == len(subject.Results) {
+				continue
+			}
+			if !subjectsCopied {
+				check.PassStands.Subjects = slices.Clone(check.PassStands.Subjects)
+				subjectsCopied = true
+			}
+			if !visible {
+				check.PassStands.Subjects[i].Basis = model.CheckBasis{}
+				continue
+			}
+			check.PassStands.Subjects[i].Basis = projected
+			check.PassStands.Subjects[i].Results = results
+			if hideCI {
+				check.PassStands.Subjects[i].CI = nil
+			}
+		}
+		if subjectsCopied {
+			check.PassStands.Subjects = slices.DeleteFunc(check.PassStands.Subjects, func(subject model.PassStandsSubject) bool {
+				return subject.Basis.Kind == ""
+			})
+		}
+	}
+	return c.itemReadErr
+}
+
+func withoutItemResults(ids []string, removed map[string]bool) []string {
+	if !slices.ContainsFunc(ids, func(id string) bool { return removed[id] }) {
+		return ids
+	}
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return removed[id] })
 }

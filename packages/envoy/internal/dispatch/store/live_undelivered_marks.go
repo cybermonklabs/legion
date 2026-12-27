@@ -102,6 +102,22 @@ func (s *Store) DrainUndeliveredMarks(ctx context.Context) (taken, repaired int,
 }
 
 func repairUndeliveredMark(ctx context.Context, tx pgx.Tx, message string) (resolved, changed bool, err error) {
+	var ownerIssue *string
+	err = tx.QueryRow(ctx, `select issue_key from public.messages where id = $1::uuid`, message).Scan(&ownerIssue)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && ownerIssue == nil {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	owners := []Owner{IssueOwner(*ownerIssue)}
+	held, err := TryLockOwners(ctx, tx, owners...)
+	if err != nil {
+		return false, false, err
+	}
+	if len(held) == 0 {
+		return false, false, nil
+	}
 	var issue, role *string
 	var authorKind, authorID string
 	var recordedIDs []int64
@@ -114,7 +130,7 @@ func repairUndeliveredMark(ctx context.Context, tx pgx.Tx, message string) (reso
 	if err != nil {
 		return false, false, err
 	}
-	if issue == nil || authorKind != "system" || authorID != "dispatch-outbox" || (role == nil) != (recordedIDs == nil) {
+	if issue == nil || *issue != *ownerIssue || authorKind != "system" || authorID != "dispatch-outbox" || (role == nil) != (recordedIDs == nil) {
 		return false, false, nil
 	}
 	_, noteComplete, _ := RowSecurityKeyCheck(RowSecurityClasses, "outbox_role_undelivered_notes")
@@ -147,14 +163,25 @@ func repairUndeliveredMark(ctx context.Context, tx pgx.Tx, message string) (reso
 	if len(ids) == 0 || !agree || strings.TrimSpace(sourceRole) == "" || role != nil && (*role != sourceRole || !slices.Equal(recordedIDs, ids)) {
 		return false, false, nil
 	}
-	_, eventComplete, _ := RowSecurityKeyCheck(RowSecurityClasses, "events")
-	rows, err = tx.Query(ctx, `select id, (`+eventComplete+`) is true and copied_reader_people is not null,
-		issue_key = $2 or (issue_key is null and exists (select from public.artifacts a where a.id = events.artifact_id and a.issue_key = $2))
-		from public.events where id = any($1::bigint[]) order by id for key share nowait`, ids, *issue)
+	rows, err = tx.Query(ctx, `select id from public.events where id = any($1::bigint[]) order by id for key share nowait`, ids)
 	if err != nil {
 		return false, false, err
 	}
-	sources := make([]int64, 0, len(ids))
+	sources, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return false, false, err
+	}
+	if !slices.Equal(ids, sources) {
+		return false, false, nil
+	}
+	_, eventComplete, _ := RowSecurityKeyCheck(RowSecurityClasses, "events")
+	rows, err = tx.Query(ctx, `select id, (`+eventComplete+`) is true and copied_reader_people is not null,
+		issue_key = $2 or (issue_key is null and exists (select from public.artifacts a where a.id = events.artifact_id and a.issue_key = $2))
+		from public.events where id = any($1::bigint[]) order by id`, ids, *issue)
+	if err != nil {
+		return false, false, err
+	}
+	sources = sources[:0]
 	for rows.Next() {
 		var id int64
 		var complete bool
@@ -186,14 +213,14 @@ func repairUndeliveredMark(ctx context.Context, tx pgx.Tx, message string) (reso
 			return false, false, err
 		}
 	}
-	if err := RefreshCopiedRowSecurity(ctx, tx, "messages", "t.id = $1::uuid", message); err != nil {
+	if err := RefreshCopiedRowSecurityUnderOwners(ctx, tx, owners, "messages", "t.id = $1::uuid", message); err != nil {
 		return false, false, err
 	}
-	if err := RefreshCopiedRowSecurity(ctx, tx, "events",
+	if err := RefreshCopiedRowSecurityUnderOwners(ctx, tx, owners, "events",
 		"t.type like 'message.%' and coalesce(t.payload ->> 'message_id', t.payload ->> 'id') = $1", message); err != nil {
 		return false, false, err
 	}
-	if err := RefreshCopiedRowSecurity(ctx, tx, "events",
+	if err := RefreshCopiedRowSecurityUnderOwners(ctx, tx, owners, "events",
 		"t.type = 'role.undelivered' and t.payload ->> 'role' = $1 and t.payload ->> 'event_id' in (select event_id::text from unnest($2::bigint[]) event_id)",
 		sourceRole, ids); err != nil {
 		return false, false, err

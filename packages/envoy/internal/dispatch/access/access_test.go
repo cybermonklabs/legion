@@ -93,7 +93,7 @@ func seededCallers() []seededCaller {
 		{"bob's token naming PRIV and OTHER", personalToken(bob, "PRIV", "OTHER"), model.Viewer{Person: bob, Restricted: true, Sees: []string{"OTHER", "PRIV"}, AnyPrivate: true, Lists: []string{"PRIV", "OTHER"}}},
 		{"bob's token naming OTHER and PRIV", personalToken(bob, "OTHER", "PRIV"), model.Viewer{Person: bob, Restricted: true, Sees: []string{"OTHER", "PRIV"}, AnyPrivate: true, Lists: []string{"OTHER", "PRIV"}}},
 		{"a service-account token naming PRIV and OTHER", model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{Projects: []string{"PRIV", "OTHER"}}},
-			model.Viewer{Open: true, Sees: []string{"OTHER", "PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV", "OTHER"}}},
+			model.Viewer{Open: true, Sees: []string{"OTHER", "PRIV", "PUB"}, EveryProject: true, AnyPrivate: true, Lists: []string{"PRIV", "OTHER"}}},
 		{"a token fixed to PRIV", model.Actor{Project: new("PRIV"), Credential: &model.Credential{Projects: []string{"PRIV"}}},
 			model.Viewer{Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}, HeldTo: "PRIV"}},
 	}
@@ -236,7 +236,7 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"ListsClause":                ListsClause("p.key", "$1"),
 		"IssueProjectClause":         IssueProjectClause("i.key", "$1"),
 		"ItemOwnerClause":            ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
-		"OwnedRowClause":             OwnedRowClause("p.key", "a.session_id", "$1"),
+		"OwnedRowClause":             OwnedRowClause("p.key", "a.parties", "$1"),
 		"ConversationFilePostClause": ConversationFilePostClause("p.key", "a.session_id", "$1"),
 		"MessageClause":              MessageClause("m", "$1"),
 		"BroadcastClause":            BroadcastClause("b.id", "$1"),
@@ -501,5 +501,5 @@ func TestRoleProjectSQLReadsAsRoleProject(t *testing.T) {
 func viewersEqual(a, b model.Viewer) bool {
 	return a.Person == b.Person && a.Session == b.Session && a.Restricted == b.Restricted &&
 		a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate && a.HeldTo == b.HeldTo &&
-		slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists)
+		a.EveryProject == b.EveryProject && slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists)
 }

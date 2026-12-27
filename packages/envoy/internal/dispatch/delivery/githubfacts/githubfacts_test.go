@@ -1,6 +1,7 @@
 package githubfacts_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,12 +11,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -82,7 +88,10 @@ func poll(t *testing.T, client *githubapp.Client, pool *store.Pool, path string)
 	t.Helper()
 	response := httptest.NewRecorder()
 	githubapi.ProxyREST(response, httptest.NewRequest(http.MethodGet, githubapi.Prefix+path, nil), client, githubfacts.Store{DB: pool},
-		func(string, string) (githubapi.Gate, error) { return githubapi.Gate{}, nil })
+		func(context.Context, string) (refs.RepositoryUse, error) { return refs.RepositoryUse{}, nil },
+		func(context.Context, string, api.RepositoryItem) (api.RepositoryItemUse, error) {
+			return api.RepositoryItemUse{}, nil
+		})
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status %d body %s, want 200", path, response.Code, response.Body.String())
 	}
@@ -311,4 +320,98 @@ func TestARerunSuiteListsOnlyItsNewestAttemptsRuns(t *testing.T) {
 		`{"check_runs":[{"id":5,"name":"build","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":6}}]}`)
 	wantAnswer(t, "the re-run head's workflow runs", poll(t, client, database.Pool, runsPath), `{"total_count":1,"workflow_runs":[`+ciWorkflow+`]}`)
 	wantGitHubReads(t, fake, 0, "the CI record holds the re-run head whole")
+}
+
+func TestAStoredCheckPollKeepsCompleteIntegrityUnderTheRequestRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, change string
+		stored       bool
+	}{
+		{"whole", "", true},
+		{"uncovered status only", `insert into ci_receipt_debts
+			(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at)
+			values ('acme/web', 1, '` + headSHA + `', 'status', 0, 'a status nobody needs', 0, 'status-debt', 99, 1, now())`, true},
+		{"uncovered check", `insert into ci_receipt_debts
+			(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at)
+			values ('acme/web', 1, '` + headSHA + `', 'check_run', 3, 'protected gap context', 0, 'check-debt', 99, 1, now())`, false},
+		{"a status-only lane hold", `insert into ci_lane_head_holds
+			(generation, repo, head_sha, held_at, cause_kind, cause_delivery)
+			values (1, 'acme/web', '` + headSHA + `', now(), 'status', 'held-status')`, true},
+		{"a check lane hold", `insert into ci_lane_head_holds
+			(generation, repo, head_sha, held_at, cause_kind, cause_delivery)
+			values (1, 'acme/web', '` + headSHA + `', now(), 'check_run', 'held-check')`, false},
+		{"a repair that gave up", `update ci_check_runs set status = 'in_progress', conclusion = null,
+			last_delivery_at = now() - interval '3 days', first_delivery_at = now() - interval '3 days',
+			first_stored_at = now() - interval '3 days', read_at = now(), read_status = 200 where check_run_id = 3;
+			update ci_check_suites set last_delivery_at = now() - interval '2 days', first_stored_at = now() - interval '2 days',
+				ok_read_at = null where check_suite_id = 6;
+			update ci_workflow_runs set last_delivery_at = now() - interval '2 days', first_stored_at = now() - interval '2 days',
+				ok_read_at = null where check_suite_id = 6`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			cieventstest.New(t, database.Pool).Head(ciRecordRuns()...)
+			cieventstest.ServeForTest(t, database.Pool)
+			storeHead(t, database.Pool, 704, headSHA, "open", "Work", time.Now())
+			if tc.change != "" {
+				if _, err := database.Pool.Exec(t.Context(), tc.change); err != nil {
+					t.Fatalf("change integrity: %v", err)
+				}
+			}
+			if tc.name == "a repair that gave up" {
+				var found bool
+				if err := database.Pool.QueryRow(t.Context(), `select exists (select from ci_repair_needs
+					where repo = 'acme/web' and head_sha = $1 and gave_up_at <= now() and kind <> 'status')`, headSHA).Scan(&found); err != nil || !found {
+					t.Fatalf("the real repair view holds the give-up: %t, %v", found, err)
+				}
+			}
+			requests := storetest.Request(t, database)
+			ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Person: "reader@example.com", Open: true}),
+				"a stored GitHub check read", []store.OwnerRule{store.OwnerReadsGitHubFactSettings, store.OwnerReadsGitHubFactIntegrity})
+			tx, err := requests.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var role string
+			if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole {
+				t.Fatalf("content role is %q, %v, want %s", role, err, store.RequestRole)
+			}
+			view, err := cievents.ReadWholeChecks(ctx, tx, "acme/web", headSHA)
+			if err != nil {
+				t.Fatalf("read request-role checks: %v", err)
+			}
+			for _, gap := range view.Missing {
+				if gap.Reason == cievents.GapRepairGaveUp || gap.Reason == cievents.GapCICopyNotApplied {
+					if gap.Name != "" || gap.SuiteID != 0 {
+						t.Errorf("owner integrity returned an identity: %+v", gap)
+					}
+				}
+			}
+			if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole {
+				t.Fatalf("role after integrity is %q, %v, want %s", role, err, store.RequestRole)
+			}
+			_ = tx.Rollback(ctx)
+			_, stored, err := (githubfacts.Store{DB: requests.Pool}).Head(ctx, "acme/web", headSHA)
+			if err != nil || stored != tc.stored {
+				t.Fatalf("stored check answer = %t, %v, want %t", stored, err, tc.stored)
+			}
+			client, fake := newGitHub(t)
+			response := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodGet, githubapi.Prefix+checksPath, nil).WithContext(ctx)
+			githubapi.ProxyREST(response, request, client, githubfacts.Store{DB: requests.Pool},
+				func(context.Context, string) (refs.RepositoryUse, error) { return refs.RepositoryUse{}, nil },
+				func(context.Context, string, api.RepositoryItem) (api.RepositoryItemUse, error) {
+					return api.RepositoryItemUse{}, nil
+				})
+			from, reads := githubapi.SourceGitHub, 1
+			if tc.stored {
+				from, reads = githubapi.SourceStored, 0
+			}
+			if response.Code != http.StatusOK || response.Header().Get(githubapi.SourceHeader) != from {
+				t.Errorf("poll answered %d %v %s, want %s 200", response.Code, response.Header(), response.Body.String(), from)
+			}
+			wantGitHubReads(t, fake, reads, "incomplete integrity is no stored answer, not an empty answer")
+		})
+	}
 }

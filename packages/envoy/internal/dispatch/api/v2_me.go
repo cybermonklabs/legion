@@ -796,7 +796,7 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 			return 0, nil, fmt.Errorf("lock the changed marks' projects: %w", err)
 		}
 		for _, event := range events {
-			written, err := s.appendEvent(ctx, tx, event)
+			written, err := s.appendMarkEvent(ctx, tx, event)
 			if err != nil {
 				return 0, nil, err
 			}

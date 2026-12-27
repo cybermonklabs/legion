@@ -30,9 +30,8 @@ func TestIssueSurfaceHidesUnseenIssuesUnderRLS(t *testing.T) {
 	hiddenChild := rig.issue(t, privateTestProject, "Secret child title", map[string]any{"parent": focus})
 	dependent := rig.issue(t, brokerTestProject, "Visible dependent", map[string]any{"blocked_by": []string{focus}})
 	hiddenDependent := rig.issue(t, privateTestProject, "Secret dependent title", map[string]any{"blocked_by": []string{focus}})
-	moved := rig.issue(t, brokerTestProject, "Secret ancestor with public key prefix", map[string]any{"priority": 2})
-	movedChild := rig.issue(t, brokerTestProject, "Visible child with moved ancestor", map[string]any{"parent": moved})
-	seedExec(t, rig.database, "place the ancestor in the private project without changing its key", `update issues set project_key=$2 where key=$1`, moved, privateTestProject)
+	ancestor := rig.issue(t, privateTestProject, "Secret second priority ancestor", map[string]any{"priority": 2})
+	ancestorChild := rig.issue(t, brokerTestProject, "Visible child with private ancestor", map[string]any{"parent": ancestor})
 	seedExec(t, rig.database, "link external issue references", `insert into issue_external_links(issue_key,url,kind) values
 		($1,'https://github.com/example/rls/issues/10','url'),
 		($1,'https://github.com/example/rls/issues/11','url'),
@@ -45,8 +44,8 @@ func TestIssueSurfaceHidesUnseenIssuesUnderRLS(t *testing.T) {
 	inside := func(path string) *httptest.ResponseRecorder {
 		return rig.asPerson(t, http.MethodGet, path, nil)
 	}
-	hidden := []string{parent, blocker, hiddenChild, hiddenDependent, moved,
-		"Secret priority ancestor", "Secret outside blocker", "Secret child title", "Secret dependent title", "Secret ancestor with public key prefix"}
+	hidden := []string{parent, blocker, hiddenChild, hiddenDependent, ancestor,
+		"Secret priority ancestor", "Secret outside blocker", "Secret child title", "Secret dependent title", "Secret second priority ancestor"}
 	concealed := func(response *httptest.ResponseRecorder) {
 		t.Helper()
 		requireTaken(t, "read the visible issue surface", response, http.StatusOK)
@@ -141,8 +140,8 @@ func TestIssueSurfaceHidesUnseenIssuesUnderRLS(t *testing.T) {
 		checkFields(decodeBody[model.Issue](t, inside("/api/v2/issues/"+focus+"?exclude=artifacts")), true)
 	})
 
-	t.Run("lists totals pages and moved ancestor", func(t *testing.T) {
-		wantPublic := []string{visibleBlocker, focus, child, dependent, movedChild}
+	t.Run("lists totals pages and private ancestor", func(t *testing.T) {
+		wantPublic := []string{visibleBlocker, focus, child, dependent, ancestorChild}
 		slices.Sort(wantPublic)
 		for _, path := range []string{"/api/v1/issues", "/api/v2/issues", "/api/v2/projects/" + brokerTestProject + "/issues"} {
 			readPage := func(response *httptest.ResponseRecorder) ([]displaymodel.IssueSummary, int) {
@@ -165,8 +164,8 @@ func TestIssueSurfaceHidesUnseenIssuesUnderRLS(t *testing.T) {
 					!slices.Equal(row.BlockedBy, []string{visibleBlocker}) || !slices.Equal(row.Needs, []string{visibleBlocker})) {
 					t.Errorf("list projection lost priority or kept hidden identities: %+v", row)
 				}
-				if row.Key == movedChild && (row.Parent != nil || row.PriorityFrom != nil || row.ResolvedPriority == nil || *row.ResolvedPriority != 2) {
-					t.Errorf("moved-prefix ancestor projection = %+v", row)
+				if row.Key == ancestorChild && (row.Parent != nil || row.PriorityFrom != nil || row.ResolvedPriority == nil || *row.ResolvedPriority != 2) {
+					t.Errorf("private ancestor projection = %+v", row)
 				}
 			}
 			slices.Sort(keys)
@@ -226,11 +225,11 @@ func TestIssueSurfaceHidesUnseenIssuesUnderRLS(t *testing.T) {
 		}
 		concealed(outside("/api/v1/issues"))
 		for _, version := range []string{"v1", "v2"} {
-			response := outside("/api/" + version + "/issues/" + movedChild)
+			response := outside("/api/" + version + "/issues/" + ancestorChild)
 			concealed(response)
 			issue := decodeBody[model.Issue](t, response)
 			if issue.Parent != nil || issue.PriorityFrom != nil || issue.ResolvedPriority == nil || *issue.ResolvedPriority != 2 {
-				t.Errorf("detail reveals moved-prefix ancestor or loses its priority: %+v", issue)
+				t.Errorf("detail reveals private ancestor or loses its priority: %+v", issue)
 			}
 		}
 	})

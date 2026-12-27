@@ -292,6 +292,19 @@ func (s *server) resolveBroadcastSessions(
 			dispatchenvoy.ErrUnavailable, decided, len(requested), budget, ctx.Err(),
 		)
 	}
+	titles, err := s.visibleSessionTitles(ctx, requested)
+	if err != nil {
+		return nil, err
+	}
+	for _, sessionID := range requested {
+		if session, resolved := live[sessionID]; resolved {
+			if title, replaced := titles[sessionID]; replaced {
+				session.Title = title
+				live[sessionID] = session
+			}
+			noteRefusalItem(ctx, refusalItem{Table: "session_titles", ID: sessionID})
+		}
+	}
 	return live, nil
 }
 

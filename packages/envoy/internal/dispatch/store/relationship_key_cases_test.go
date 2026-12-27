@@ -15,7 +15,7 @@ func init() {
 func relationshipKeyCases(t *testing.T, _ *Store) []rowSecurityKeyCase {
 	t.Helper()
 	for _, name := range relationshipSurfaceRelations(t) {
-		if table := RowSecurityClasses[name]; table.Activated && !table.View && table.Keyed() && table.Unkeyed {
+		if table := RowSecurityClasses[name]; table.Activated && !table.View && table.Keyed() && !table.TargetOnly && table.Unkeyed {
 			t.Errorf("activated relationship relation %s has no installed key columns", name)
 		}
 	}
@@ -41,9 +41,6 @@ func relationshipKeyCases(t *testing.T, _ *Store) []rowSecurityKeyCase {
 			WriteOld:          relationshipImmovableOldWrites,
 			Verify:            relationshipVerifyImmovableKeys,
 		},
-	}
-	if RowSecurityClasses["delivery_session_group_members"].Activated {
-		cases = append(cases, relationshipSessionMemberKeyCase())
 	}
 	if RowSecurityClasses["repo_projects"].Activated {
 		cases = append(cases, relationshipRepositoryMappingKeyCase())

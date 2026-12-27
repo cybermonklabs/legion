@@ -177,8 +177,18 @@ The vacuum after a baseline sets `statement_timeout`, and `transaction_timeout` 
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
 
 The runner takes the exclusive locks for `20261223223505_document_block_position` on `document_blocks` and `20261225194950_issue_row_security` on `issues` with `NOWAIT`.
+It does the same for each table-specific `content_columns_*` and `content_policy_*` migration named by `contentRowSecurityLockTable`.
 If a transaction holds the table, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
-The recorded SQL and schema stay unchanged.
+The content files set a 500 ms lock timeout for later statements in the attempt.
+The recorded SQL and schema of the two earlier migrations stay unchanged.
+
+Content protection columns are nullable, have no default and precede every stamper that can read them.
+Before the stampers are installed, earlier builds write their original columns and existing authorization still applies.
+The stampers and propagators are installed together after every parent has its new columns, before any content policy is enabled.
+Each policy file adds restrictions without forcing row security on the owner, and retains the compatibility policy for non-request logins.
+Named operator grants follow the policies.
+An image rollback leaves the additive columns and triggers in place.
+`TestContentMigrationBoundariesKeepOlderWritesAndNeverBroadenReads` writes and reads `comments` and `messages` after each of these files, and `TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation` refuses an exclusive lock on a held table beside any other existing relation.
 
 The Dispatch server starts serving before building the optional indexes that `deferredIndexVersion` names.
 Until each is valid, the reads it serves use a narrower index or scan their table.
@@ -750,6 +760,60 @@ It takes about as long as building every search index (above) plus the copy.
 Stopped mid-way, it leaves the table's rows and indexes as they were, but its trigger stays on `search_items` and copies every write into its log table until it is cleared; a later run that finds it says so (`the table "search_items" already has a trigger called repack_trigger`).
 `drop extension pg_repack cascade` then `create extension pg_repack` clears it; dropping the trigger takes `ACCESS EXCLUSIVE` on `search_items`, so run it under `set lock_timeout = '1s'` and try again until it goes through, rather than queue every search behind it.
 After it, the scores of multi-word queries on the bm25 indexes equal the scores from text, and the indexes stay so until the next build over a heap with such chains.
+
+## Key fill
+
+One background job of the server (`api.RunKeyFill`) fills the keys of rows stored before their table had key columns.
+The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes its batches and the progress that `key_fills` holds.
+
+`key_fill_control` holds one row, whose `paused` says whether that job may run.
+Its migration makes the row: paused on a database where `projects`, `issues`, `events` or `agent_sessions` holds a row, and not paused on a new one.
+No server writes the row afterwards, so a restart or a later release keeps what the operator chose.
+The job reads `paused` before each batch, so a pause takes effect at the next batch.
+While the fill is paused, the job fills no row and reads the row again every five minutes, plus up to 10%; each process that runs it logs `dispatch: the key fill is paused` once for each pause.
+`store.KeyFillsDone` answers false while the fill is paused, even where every table has its `done_at`.
+If the row is missing, the job logs an error and stops until the process restarts, and `store.KeyFillsDone` answers false.
+The pause and the pace belong to the job alone: a direct call of `Store.FillKeys` reads neither.
+
+Session tuple marks are separate from that pause.
+`api.RunSessionTuples` starts independently of the finite embedding and key fills, and checks `session_tuple_marks` every second for the process's lifetime.
+It drains marks while the key fill is paused and after all fills end.
+With no private project, no latest privacy preparation in `preparing` or `committed`, and no limited member, each step uses the key fill's duty and WAL pace.
+Otherwise it drains without the pace.
+`KeyFillsDone` also answers false while any mark exists.
+
+A session change counts up to 201 naming tuples under its row lock, then makes or resets its mark before it touches other tables, including its node.
+Up to 200 tuples are stamped in that commit when no mark exists; a session's node leaves those tuples to the session once the session has a row.
+Before the tuple fill starts, an existing unfilled session's first keys may pass over tuples, but a session-row insert never does.
+`StepSessionTuples` locks the mark and advances a committed cursor over `graph_tuples_as_of_in`, then `graph_tuples_as_of_out` excluding values.
+Both lists order by `kind, at desc, seq desc` after their fixed session address.
+The step updates by `seq`, waits for concurrent tuple versions, and sets the fill's lock and transaction timeouts so it gives way before a deadlock check.
+The request-side loop is owned by the session-use path; `SessionTuplesMarkedSQL` is an owner-only primary-key question and is never cached in process memory.
+
+After each batch, one that failed included, the job sleeps under `DISPATCH_KEY_FILL_DUTY` (default `0.25`) and `DISPATCH_KEY_FILL_WAL_BYTES_PER_SECOND` (default `2097152` bytes).
+WAL is measured for the whole cluster, including other writers.
+The [meaning vector fill](#meaning-vectors) has a duty and a rate of its own, and neither fill knows of the other.
+So with both running at their defaults, they can spend up to half of the time in batches and average up to 4 MiB of WAL a second between them.
+Where their batches overlap, each also counts the other's WAL and sleeps longer, so both take longer to finish.
+Run one at a time where the database has little room.
+
+To run the fill on an existing database, as the tables' owner:
+
+1. Read `select paused from key_fill_control;` and check for orphaned excerpt rows whose document is gone:
+   `select count(*) from reference_excerpt_owed o where not exists (select 1 from artifacts a where a.id = o.artifact_id);` and
+   `select count(*) from reference_excerpt_freshness f where not exists (select 1 from artifacts a where a.id = f.artifact_id);`.
+   An orphaned row never receives keys and keeps the fill open; if either count is non-zero, run the orphan sweep in `refs/rebuild.go` before starting the fill.
+
+2. If the meaning vector fill is running, pause it with `update meaning_vectors_fill set paused = true;`, which also holds back each partition's first index build.
+
+3. Start the key fill with `update key_fill_control set paused = false;`.
+   Once the embeddings project-key fill that precedes this job is done, the first batch can start up to five and a half minutes later, when the job next reads the row.
+
+4. Watch the `dispatch: key fill` log, replication lag and free storage, and read `select table_name, next_block, filled, done_at from key_fills order by table_name;`.
+   To pause the fill, run `update key_fill_control set paused = true;`.
+   Set `paused = false` to go on from the last committed batch.
+
+5. Once every table has its `done_at`, set `paused = false` on `meaning_vectors_fill` if step 2 paused it.
 
 ## Meaning vectors
 

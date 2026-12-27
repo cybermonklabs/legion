@@ -309,7 +309,7 @@ func requireTheOwedRunLockOrder(t *testing.T) {
 	run := olderPodRun(t, database, alice, "", "who answers this?", "One ")
 	request := lockstep.HoldRow(t, database, &lockstep.Hold{
 		Name: "the run's going_requests row", Step: lockstep.StepProjection, Taken: true,
-		Statement: "select id::text, author, project, words, created_at, ends_at from going_requests",
+		Statement: "select id::text, author, case when project_key = project or (project_key is null and owner is null) then project else '' end, words, created_at, ends_at from going_requests",
 		Unlocked:  []string{"going_events", "graph_nodes", "graph_tuples"},
 	}, `select 1 from going_requests where id = $1::uuid for update`, run)
 	now := time.Now()

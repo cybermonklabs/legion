@@ -59,6 +59,9 @@ func scanRequestViewerState(row pgx.Row, sql string) (RequestViewerStateForTest,
 	if err := row.Scan(&state.Role, &state.Viewer.Sees, &state.Viewer.Person, &state.Viewer.Session, &state.Viewer.HeldTo, &state.Viewer.Open); err != nil {
 		return RequestViewerStateForTest{}, fmt.Errorf("store: read the request viewer state: %w", err)
 	}
+	if sees := state.Viewer.Sees; len(sees) != 0 && sees[0] == EveryProjectTarget {
+		state.Viewer.EveryProject, state.Viewer.Sees = true, sees[1:]
+	}
 	return state, nil
 }
 

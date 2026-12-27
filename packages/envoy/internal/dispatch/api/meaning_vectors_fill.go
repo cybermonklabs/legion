@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -12,30 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type MeaningVectorsPacing struct {
-	Duty              float64
-	WALBytesPerSecond int64
-}
+var DefaultMeaningVectorsPacing = FillPacing{Duty: 0.25, WALBytesPerSecond: 2 << 20}
 
-var DefaultMeaningVectorsPacing = MeaningVectorsPacing{Duty: 0.25, WALBytesPerSecond: 2 << 20}
-
-const MeaningVectorsMinDuty = 0.001
-
-func (p MeaningVectorsPacing) pause(elapsed time.Duration, walBytes int64) time.Duration {
-	dutyWait := float64(elapsed) * (1/p.Duty - 1)
-	walWait := float64(walBytes)/float64(p.WALBytesPerSecond)*float64(time.Second) - float64(elapsed)
-	wait := max(dutyWait, walWait, 0)
-	if wait >= math.MaxInt64 {
-		return math.MaxInt64
-	}
-	return time.Duration(wait)
-}
-
-func RunMeaningVectorsFill(ctx context.Context, database *store.Store, leases duty.Leases, pacing MeaningVectorsPacing) {
+func RunMeaningVectorsFill(ctx context.Context, database *store.Store, leases duty.Leases, pacing FillPacing) {
 	runMeaningVectorsFillOn(ctx, clock.Real(), database, leases, pacing)
 }
 
-func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pacing MeaningVectorsPacing) {
+func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pacing FillPacing) {
 	saidPaused := false
 	runLeasedFill(ctx, c, leases, "meaning-vectors-fill", fillLoop{
 		fill: func(ctx context.Context) (int64, error) {

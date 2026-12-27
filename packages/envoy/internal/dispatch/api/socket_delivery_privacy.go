@@ -159,7 +159,7 @@ func (s *server) projectDeliveryFrame(ctx context.Context, frame queuedDeliveryF
 		return frame.wire, nil
 	}
 	lastError := *fresh.Freshness.LastError
-	if err := projectRelationshipText(ctx, s.deps.Store.Pool, &lastError); err != nil {
+	if err := s.projectRelationshipText(ctx, s.deps.Store.Pool, &lastError); err != nil {
 		return nil, err
 	}
 	fresh.Freshness.LastError = &lastError

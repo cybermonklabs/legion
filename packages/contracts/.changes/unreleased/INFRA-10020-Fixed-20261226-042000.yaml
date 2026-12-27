@@ -5,6 +5,8 @@ body: |-
   groups and omitted pull-request identities in merge reports.
   The description of `PATCH /api/v2/me/marks/{kind}/{id}` says that a keyed agent mark
   replays its first mark and unread count, and when that replay is withheld.
+  Changed-reference metadata distinguishes a recorded project, a projectless target
+  and older entries whose placement requires a current-item visibility check.
 time: 2026-12-26T04:20:00Z
 custom:
   Issue: INFRA-10020

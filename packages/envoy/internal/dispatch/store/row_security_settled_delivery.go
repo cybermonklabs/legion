@@ -2,18 +2,11 @@ package store
 
 import "fmt"
 
-// RowSecuritySettledDeliverySQL installs the remaining delivery policies after session-member protection is installed.
+// RowSecuritySettledDeliverySQL installs every settled delivery policy, including both server-only session-group tables.
 func RowSecuritySettledDeliverySQL(installed RowSecurityList) (string, error) {
-	member, found := installed["delivery_session_group_members"]
-	if !found || !member.Activated || member.Unkeyed {
-		return "", fmt.Errorf("row security: settled delivery policies require installed session-member protection")
-	}
 	classes := cloneRowSecurityClasses(installed)
-	names := make([]string, 0, len(deliveryRowSecurityRelations)-1)
+	names := make([]string, 0, len(deliveryRowSecurityRelations))
 	for _, name := range deliveryRowSecurityRelations {
-		if name == "delivery_session_group_members" {
-			continue
-		}
 		table, found := classes[name]
 		if !found {
 			return "", fmt.Errorf("row security: settled delivery relation %s has no canonical class", name)

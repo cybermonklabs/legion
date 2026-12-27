@@ -234,6 +234,11 @@ func (p *privateProjects) current() ([]string, bool) {
 	return view.projects, true
 }
 
+func (p *privateProjects) public() bool {
+	projects, readable := p.current()
+	return readable && len(projects) == 0
+}
+
 func (p *privateProjects) unknown() int64 {
 	if _, ok := p.current(); ok {
 		return 0

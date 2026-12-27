@@ -488,6 +488,11 @@ func TestAChangedOrMissingTriggerOrFunctionChangesTheStorageIdentity(t *testing.
 			w.asWorker(`update backlink_counts set count = count + 1 where target_id = $1`, w.ids.ask)
 			w.exec(`alter function public.block_pointer_targets(text, text) set search_path = public`)
 		}, false},
+		{"dispatch_block_type_pointer_targets replaced", func(w *keptWorld) {
+			w.pointer()
+			w.asWorker(`update backlink_counts set count = count + 1 where target_id = $1`, w.ids.ask)
+			w.exec(`create or replace function public.dispatch_block_type_pointer_targets(p_block_type text, p_attribute_name text) returns text[] language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$ select array['nothing'] $$`)
+		}, false},
 		{"backlink_mark_ask_blocks replaced by one that lets a misnamed part through", func(w *keptWorld) {
 			misnamed := `insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 				values ($1::uuid, 'bz', 'ask/' || $2 || '#bz', 9, 'paragraph', 's', 'e', 1, now())`
@@ -1166,11 +1171,11 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 		}},
 		{"a change found only through other rows, expanded in the snapshot after it", func(w *keptWorld) {
 			private := "00000000-0000-4000-8000-0000000000a1"
-			w.replica(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('artifact', $1, 'ask', $2, 'cites');
+			w.write(`insert into artifacts (id, slug, name, kind, created_by, ref_key, project_key)
+					values ($1::uuid, 'private', 'Private', 'doc', '{}', 'KEPT/private', 'KEPT');
 				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 					values ('artifact', 'KEPT/private', 'doc', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0);
-				insert into artifacts (id, slug, name, kind, created_by, ref_key, project_key)
-					values ($1::uuid, 'private', 'Private', 'doc', '{}', 'KEPT/private', 'KEPT')`, private, w.ids.ask)
+				insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('artifact', $1, 'ask', $2, 'cites')`, private, w.ids.ask)
 			w.settle()
 			for _, found := range []struct{ name, statement string }{
 				{"a cited block removed from its comment", keptSQL(`update comment_blocks set position = null, removed_at = now() where comment_id = $1::uuid`, w.ids.comment)},

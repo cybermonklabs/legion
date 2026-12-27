@@ -15,6 +15,7 @@ import (
 type CursorFill struct {
 	name, table, article                                           string
 	gone                                                           error
+	doneField                                                      func(PriorityFillStates) *bool
 	recompute                                                      string
 	last                                                           string
 	beganLine, waitingLine, fillingLine, finishedLine, nothingLine string
@@ -46,11 +47,15 @@ func (f *CursorFill) cursorQuery() string {
 }
 
 func (f *CursorFill) Done(ctx context.Context, s *Store) (bool, error) {
-	var done bool
-	if err := s.Pool.QueryRow(ctx, "select done from "+f.table).Scan(&done); err != nil {
+	state, err := s.PriorityFillsDone(ctx)
+	if err != nil {
 		return false, fmt.Errorf("read whether the %s fill is finished: %w", f.name, progressRowGone(f.gone, err))
 	}
-	return done, nil
+	done := f.doneField(state)
+	if done == nil {
+		return false, fmt.Errorf("read whether the %s fill is finished: %w", f.name, progressRowGone(f.gone, pgx.ErrNoRows))
+	}
+	return *done, nil
 }
 
 func (f *CursorFill) Run(ctx context.Context, s *Store) (int64, error) {

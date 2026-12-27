@@ -270,7 +270,10 @@ func commentsShadow(cut string) string {
 //     carries none, as no message was edited then.
 //   - deleted_at and deleted_by: the present values (decision 14).
 //   - search: what the messages_search trigger computes, from the body at the cut.
-//   - Every other column: the row's, which no write changes after the insert. replies_to_quote and
+//   - Stored protection, writer provenance and undelivered source identities: the present row's,
+//     including NULLs. Repairs attach verified identities without a dated content event; a cut
+//     must neither erase those identities nor turn an unresolved source into known-empty.
+//   - Other content columns: the row's, which no write changes after the insert. replies_to_quote and
 //     replies_to_occurrence (20261125133328) are among them: the reply's insert writes them beside
 //     replies_to_block, and no edit changes them. A direct Send's request key is not in messages: a
 //     read at a cut reads it from message_send_request_keys (CutReadTables). The shadow does not
@@ -298,7 +301,9 @@ func messagesShadow(cut string) string {
 		m.target_owner_required, m.target_parties,
 		m.copied_project_keys, m.copied_owner_required, m.copied_parties,
 		m.writer_project, m.writer_person, m.writer_recorded, m.writer_decides,
-		m.writer_project_known, m.writer_origin, m.recipient_project
+		m.writer_project_known, m.writer_origin, m.recipient_project,
+		m.undelivered_role, m.undelivered_event_ids, m.reader_person,
+		m.copied_reader_people
 	from public.messages m
 	left join lateral (
 		select r.id, r.payload from (` + postEvents("m.id", messageStateList) + `) r
@@ -405,7 +410,8 @@ func messageDeliveriesShadow(cut string) string {
 		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at,
 		d.error_author, d.project_key, d.owner, d.parties,
 		d.target_project_keys, d.target_owner_required, d.target_parties,
-		d.copied_project_keys, d.copied_owner_required, d.copied_parties
+		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
+		d.reader_person, d.copied_reader_people
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id
 	left join lateral (

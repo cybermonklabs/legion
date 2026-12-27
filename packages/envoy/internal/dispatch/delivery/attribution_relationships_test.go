@@ -1,9 +1,35 @@
 package delivery
 
 import (
+	"context"
+	"errors"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+const (
+	outcomesOfPullRequest  = `merge_bot_outcomes where repo = $1 and number = $2`
+	changesOfPullRequest   = `delivery_changes where repo = $1 and ref = ($2::integer)::text and kind = 'pull_request'`
+	targetsDeliveryProject = `["` + deliveryProject + `"]`
+)
+
+func requireTargets(t *testing.T, ctx context.Context, q store.Queryer, what, rows, repo string, number int, want string) {
+	t.Helper()
+	var held []string
+	if err := q.QueryRow(ctx, `
+		select coalesce(array_agg(distinct coalesce(to_jsonb(target_project_keys)::text, 'unknown')), '{}') from `+rows,
+		repo, number).Scan(&held); err != nil {
+		t.Fatalf("read the targets of %s: %v", what, err)
+	}
+	if !slices.Equal(held, []string{want}) {
+		t.Fatalf("%s hold the targets %q, want every row to hold %s", what, held, want)
+	}
+}
 
 func TestPullRequestHeadCopiesLiveKeysBeforeCommit(t *testing.T) {
 	t.Parallel()
@@ -22,10 +48,11 @@ func TestPullRequestHeadCopiesLiveKeysBeforeCommit(t *testing.T) {
 	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `insert into merge_bot_outcomes(repo,number,head,kind,ended_at,target_project_key)
-		values($1,$2,$3,'landed',now(),'KLEFT')`, head.Repo, head.Number, head.HeadSHA); err != nil {
+	if _, err := pool.Exec(ctx, `insert into merge_bot_outcomes(repo,number,head,kind,ended_at)
+		values($1,$2,$3,'landed',now())`, head.Repo, head.Number, head.HeadSHA); err != nil {
 		t.Fatal(err)
 	}
+	requireTargets(t, ctx, pool, "the outcomes before their pull request moved", outcomesOfPullRequest, head.Repo, head.Number, `["KLEFT"]`)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -35,80 +62,75 @@ func TestPullRequestHeadCopiesLiveKeysBeforeCommit(t *testing.T) {
 	if _, err := upsertPullRequestHeadInTx(ctx, tx, nil, head); err != nil {
 		t.Fatal(err)
 	}
-	var target string
-	if err := tx.QueryRow(ctx, `select target_project_key from merge_bot_outcomes where repo=$1 and number=$2`, head.Repo, head.Number).Scan(&target); err != nil || target != "KRIGHT" {
-		t.Fatalf("uncommitted outcome target = %q, %v; want KRIGHT", target, err)
-	}
+	requireTargets(t, ctx, tx, "the outcomes in the transaction that moved their pull request", outcomesOfPullRequest, head.Repo, head.Number, `["KRIGHT"]`)
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `select target_project_key from merge_bot_outcomes where repo=$1 and number=$2`, head.Repo, head.Number).Scan(&target); err != nil || target != "KLEFT" {
-		t.Fatalf("rolled-back outcome target = %q, %v; want KLEFT", target, err)
-	}
+	requireTargets(t, ctx, pool, "the outcomes after that transaction rolled back", outcomesOfPullRequest, head.Repo, head.Number, `["KLEFT"]`)
 }
 
 func TestDeliveryPullRequestKeyFailureRollsBackAttribution(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	left := seedHeadIssue(t, ctx, pool, 8102)
-	pr := DeliveryPullRequest{Repo: "acme/widgets", Number: 8102, Title: "work", URL: "https://github.com/acme/widgets/pull/8102", Author: "alice", IssueKey: &left}
+	pr := DeliveryPullRequest{Repo: "acme/widgets", Number: 8102, Title: left + ": work", URL: "https://github.com/acme/widgets/pull/8102", Author: "alice", IssueKey: &left}
+	pr.Attribution = ownHead(pr.Repo, AttributionInputs{TitleOnlyKeys: []string{left}, TitleKeys: []string{left}})
 	if err := UpsertPullRequest(ctx, pool, pr); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `update delivery_changes set target_project_key='old-target'
-		where repo=$1 and ref=$2 and kind='pull_request'`, pr.Repo, "8102"); err != nil {
-		t.Fatal(err)
-	}
+	// The stamp sets the array in a before trigger, which a column list on this trigger would not see.
 	if _, err := pool.Exec(ctx, `create function refuse_relationship_key() returns trigger language plpgsql as $$
 		begin raise exception 'relationship key refused'; end $$;
-		create trigger refuse_relationship_key before update of target_project_key on delivery_changes
-		for each row execute function refuse_relationship_key()`); err != nil {
+		create trigger refuse_relationship_key after update on delivery_changes
+		for each row when (old.target_project_keys is distinct from new.target_project_keys)
+		execute function refuse_relationship_key()`); err != nil {
 		t.Fatal(err)
 	}
-	pr.IssueKey = nil
-	if err := UpsertPullRequest(ctx, pool, pr); err == nil {
-		t.Fatal("attribution committed after its dependent key update was refused")
+	pr.Author = "bob"
+	if err := UpsertPullRequest(ctx, pool, pr); err != nil {
+		t.Fatalf("store a new author, which moves no key: %v", err)
+	}
+	requireTargets(t, ctx, pool, "the changes before the attribution moved", changesOfPullRequest, pr.Repo, pr.Number, targetsDeliveryProject)
+	pr.Title, pr.IssueKey, pr.Attribution = "renamed work", nil, ownHead(pr.Repo, AttributionInputs{})
+	err := UpsertPullRequest(ctx, pool, pr)
+	var refused *pgconn.PgError
+	if !errors.As(err, &refused) || refused.Message != "relationship key refused" {
+		t.Fatalf("clear the attribution while its dependent key update is refused: %v, want that refusal", err)
 	}
 	var issue string
 	if err := pool.QueryRow(ctx, `select issue_key from delivery_pull_requests where repo=$1 and number=$2`, pr.Repo, pr.Number).Scan(&issue); err != nil || issue != left {
 		t.Fatalf("attribution after refused key = %q, %v; want %s", issue, err, left)
 	}
+	requireTargets(t, ctx, pool, "the changes after the refused key", changesOfPullRequest, pr.Repo, pr.Number, targetsDeliveryProject)
 }
 
 func TestDeliveryPullRequestCopiesLiveKeysBeforeCommit(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 8103)
-	pr := DeliveryPullRequest{Repo: "acme/widgets", Number: 8103, Title: "work", URL: "https://github.com/acme/widgets/pull/8103", Author: "alice", IssueKey: &issue}
+	pr := DeliveryPullRequest{Repo: "acme/widgets", Number: 8103, Title: issue + ": work", URL: "https://github.com/acme/widgets/pull/8103", Author: "alice", IssueKey: &issue}
+	pr.Attribution = ownHead(pr.Repo, AttributionInputs{TitleOnlyKeys: []string{issue}, TitleKeys: []string{issue}})
 	if err := UpsertPullRequest(ctx, pool, pr); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `update delivery_changes set target_project_key='old-target'
-		where repo=$1 and ref='8103' and kind='pull_request'`, pr.Repo); err != nil {
-		t.Fatal(err)
-	}
+	requireTargets(t, ctx, pool, "the changes before the attribution was cleared", changesOfPullRequest, pr.Repo, pr.Number, targetsDeliveryProject)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	pr.IssueKey = nil
+	if err := LockPullRequestHead(ctx, tx, pr.Repo, pr.Number); err != nil {
+		t.Fatal(err)
+	}
+	pr.Title, pr.IssueKey, pr.Attribution = "work", nil, ownHead(pr.Repo, AttributionInputs{})
 	if err := upsertPullRequestRow(ctx, tx, pr, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	var stale int
-	if err := tx.QueryRow(ctx, `select count(*) from delivery_changes where repo=$1 and ref='8103'
-		and kind='pull_request' and target_project_key is distinct from ''`, pr.Repo).Scan(&stale); err != nil || stale != 0 {
-		t.Fatalf("uncommitted stale delivery targets = %d, %v; want none", stale, err)
-	}
+	requireTargets(t, ctx, tx, "the changes in the transaction that cleared the attribution", changesOfPullRequest, pr.Repo, pr.Number, `[]`)
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var target string
-	if err := pool.QueryRow(ctx, `select target_project_key from delivery_changes where repo=$1 and ref='8103'
-		and kind='pull_request' order by seq limit 1`, pr.Repo).Scan(&target); err != nil || target != "old-target" {
-		t.Fatalf("rolled-back delivery target = %q, %v; want old-target", target, err)
-	}
+	requireTargets(t, ctx, pool, "the changes after that transaction rolled back", changesOfPullRequest, pr.Repo, pr.Number, targetsDeliveryProject)
 }
 
 func TestStoredAttributionMovesCopyEveryLiveKey(t *testing.T) {
@@ -118,34 +140,31 @@ func TestStoredAttributionMovesCopyEveryLiveKey(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			issue := seedHeadIssue(t, ctx, pool, 8104)
-			const number = 8104
+			const repo, number = "acme/widgets", 8104
 			if name != "move unheaded" {
-				head := attributedHeadRow(number, &issue, sourceTitleBody)
+				head, outcomeTargets := attributedHeadRow(number, nil, sourceNone), `[]`
 				if name == "move head" {
+					head, outcomeTargets = attributedHeadRow(number, &issue, sourceTitleBody), targetsDeliveryProject
 					head.State = "merged"
-				} else {
-					head.IssueKey = nil
 				}
 				if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := pool.Exec(ctx, `insert into merge_bot_outcomes(repo,number,head,kind,ended_at,target_project_key)
-					values($1,$2,$3,'landed',now(),'old-target')`, head.Repo, number, head.HeadSHA); err != nil {
+				if _, err := pool.Exec(ctx, `insert into merge_bot_outcomes(repo,number,head,kind,ended_at)
+					values($1,$2,$3,'landed',now())`, head.Repo, number, head.HeadSHA); err != nil {
 					t.Fatal(err)
 				}
+				requireTargets(t, ctx, pool, "the outcomes before the stored attribution moved", outcomesOfPullRequest, repo, number, outcomeTargets)
 			}
 			merged := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 			if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-				Repo: "acme/widgets", Number: number, Title: "work", URL: "https://github.com/acme/widgets/pull/8104",
+				Repo: repo, Number: number, Title: "work", URL: "https://github.com/acme/widgets/pull/8104",
 				Author: "alice", IssueKey: &issue, MergedAt: &merged,
-				Attribution: ownHead("acme/widgets", AttributionInputs{}),
+				Attribution: ownHead(repo, AttributionInputs{}),
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := pool.Exec(ctx, `update delivery_changes set target_project_key='old-target'
-				where repo='acme/widgets' and ref='8104' and kind='pull_request'`); err != nil {
-				t.Fatal(err)
-			}
+			requireTargets(t, ctx, pool, "the changes before the stored attribution moved", changesOfPullRequest, repo, number, targetsDeliveryProject)
 			if n, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100); err != nil || n != 1 {
 				t.Fatalf("stored attribution moved %d rows, %v; want one", n, err)
 			}
@@ -153,16 +172,9 @@ func TestStoredAttributionMovesCopyEveryLiveKey(t *testing.T) {
 			if err := pool.QueryRow(ctx, `select issue_key from delivery_pull_requests where repo='acme/widgets' and number=8104`).Scan(&issueAfter); err != nil || issueAfter != nil {
 				t.Fatalf("stored attribution = %v, %v; want none", issueAfter, err)
 			}
-			var stale int
-			if err := pool.QueryRow(ctx, `select count(*) from delivery_changes where repo='acme/widgets' and ref='8104'
-				and kind='pull_request' and target_project_key is distinct from ''`).Scan(&stale); err != nil || stale != 0 {
-				t.Fatalf("stale delivery-change targets = %d, %v; want none", stale, err)
-			}
-			if name == "move head" {
-				var target string
-				if err := pool.QueryRow(ctx, `select target_project_key from merge_bot_outcomes where repo='acme/widgets' and number=8104`).Scan(&target); err != nil || target != "" {
-					t.Fatalf("head-move outcome target = %q, %v; want empty", target, err)
-				}
+			requireTargets(t, ctx, pool, "the changes after the stored attribution moved", changesOfPullRequest, repo, number, `[]`)
+			if name != "move unheaded" {
+				requireTargets(t, ctx, pool, "the outcomes after the stored attribution moved", outcomesOfPullRequest, repo, number, `[]`)
 			}
 			if n, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100); err != nil || n != 0 {
 				t.Fatalf("repeated stored attribution moved %d rows, %v; want none", n, err)

@@ -7,6 +7,7 @@ const OwnerWritesTextReferences OwnerRule = "derive references from a write's te
 
 // OwnerStatesDerivedGraph writes text-derived links and the identities and facts recorded in
 // a party's name. Their hidden ends must not refuse a permitted write or retain obsolete links.
+// It also counts the kinds that a lens holds, so a kind hidden from its writer still refuses a second one.
 const OwnerStatesDerivedGraph OwnerRule = "state text-derived links and party facts"
 
 // OwnerRecordsReachedSession records the session a stored delivery attempt reached. The sender

@@ -1,0 +1,585 @@
+package delivery
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+func TestReconcileReadsObservedPullRequestWordsEvenWhenLinksDecide(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, citation string
+		existing       bool
+		body           string
+		commits        []string
+	}{
+		{name: "queued pull request with an exact link"},
+		{name: "existing head with an exact link and unread commits", existing: true},
+		{name: "existing head with a cited issue link and unread commits", existing: true, citation: "https://github.com/acme/gadgets/issues/60"},
+		{name: "body words behind an exact link", body: "Work.\n\nDispatch: HIDE-1", commits: []string{"feat: work"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newItemProtectionRig(t)
+			const number = 781
+			pull := firstSourcePull{title: "Work", branch: "work", body: tc.body, commits: []string{"feat: work\n\nDispatch: HIDE-1"}}
+			if tc.commits != nil {
+				pull.commits = tc.commits
+			}
+			link := firstSourceURL(number)
+			if tc.citation != "" {
+				link, pull.body = tc.citation, "Closes "+tc.citation+"."
+			}
+			rig.link(t, rig.own, link)
+			fake := newFakeGitHub(t)
+			reads := serveFirstSourcePull(t, fake, number, &pull)
+			client := fake.newTestClient()
+			attributor := NewAttributor()
+			if tc.existing {
+				if err := attributor.RefreshPullRequestHead(rig.ctx, rig.pool, client, nil, nil, gadgetsRepo, number, time.Now()); err != nil {
+					t.Fatalf("ordinary refresh: %v", err)
+				}
+				if got := reads.Load(); got != 0 {
+					t.Fatalf("the fixture's ordinary link-decided refresh read commits %d times, want 0", got)
+				}
+			}
+			if err := QueueObservedPullRequest(rig.ctx, rig.pool, gadgetsRepo, number); err != nil {
+				t.Fatalf("queue observed pull request: %v", err)
+			}
+			reconcile := NewReconcile(rig.pool, client, nil, attributor)
+			if err := reconcile.reconcilePullRequestHeads(rig.ctx, time.Now()); err != nil {
+				t.Fatalf("reconcile observed pull request: %v", err)
+			}
+			if got := reads.Load(); got != 1 {
+				t.Errorf("commit-list reads = %d, want 1 even when a link decides attribution", got)
+			}
+			var unread bool
+			var commits []string
+			if err := rig.pool.QueryRow(rig.ctx, `
+				select item_claims_unread, array(select jsonb_array_elements_text(own_inputs->'inputs'->'CommitKeys'))
+				from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&unread, &commits); err != nil {
+				t.Fatalf("read completed input evidence: %v", err)
+			}
+			if unread {
+				t.Error("completed input evidence remains unread")
+			}
+			if tc.commits == nil && !slices.Contains(commits, hiddenIssue) {
+				t.Errorf("completed commit inputs %v omit %s", commits, hiddenIssue)
+			}
+			for _, reader := range []struct {
+				projects []string
+				hidden   bool
+			}{
+				{[]string{deliveryProject, "GDGT"}, true},
+				{[]string{deliveryProject, "GDGT", "HIDE"}, false},
+			} {
+				use, err := ReadGitHubItemUse(rig.ctx, rig.pool, gadgetsRepo, "number", fmt.Sprint(number), reader.projects, false)
+				if err != nil || use.Hidden != reader.hidden || use.UnobservedKind {
+					t.Errorf("after complete reconcile, projects=%v use=%+v err=%v, want hidden=%t and known kind", reader.projects, use, err, reader.hidden)
+				}
+			}
+			queued, err := ListObservedUnreadPullRequests(rig.ctx, rig.pool, 10, time.Now())
+			if err != nil || slices.Contains(queued, PullRequestKey{Repo: gadgetsRepo, Number: number}) {
+				t.Errorf("completed item remains queued: %+v, %v", queued, err)
+			}
+			var deliveries int
+			if err := rig.pool.QueryRow(rig.ctx, `select count(*) from delivery_pull_requests where lower(repo) = $1 and number = $2`, gadgetsRepo, number).Scan(&deliveries); err != nil || deliveries != 0 {
+				t.Errorf("open PR repair fabricated %d delivery rows, err=%v, want 0", deliveries, err)
+			}
+		})
+	}
+}
+
+func TestReconcileKeepsObservedPullRequestUnreadWhenCommitReadFails(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	const number = 782
+	rig.link(t, rig.own, firstSourceURL(number))
+	fake := newFakeGitHub(t)
+	pull := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}}
+	var refuse atomic.Bool
+	refuse.Store(true)
+	serveFirstSourcePullWith(t, fake, number, &pull, func(w http.ResponseWriter) bool {
+		if !refuse.Load() {
+			return false
+		}
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+		return true
+	})
+	if err := QueueObservedPullRequest(rig.ctx, rig.pool, gadgetsRepo, number); err != nil {
+		t.Fatal(err)
+	}
+	r := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
+	now := time.Now()
+	if err := r.reconcilePullRequestHeads(rig.ctx, now); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	var unread, absentInputs bool
+	if err := rig.pool.QueryRow(rig.ctx, `select item_claims_unread, own_inputs is null from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&unread, &absentInputs); err != nil {
+		t.Fatal(err)
+	}
+	if !unread || !absentInputs {
+		t.Errorf("failed complete read left unread=%t absentInputs=%t, want both true", unread, absentInputs)
+	}
+	refuse.Store(false)
+	if err := r.reconcilePullRequestHeads(rig.ctx, now.Add(15*time.Minute)); err != nil {
+		t.Fatalf("retry reconcile: %v", err)
+	}
+	if err := rig.pool.QueryRow(rig.ctx, `select item_claims_unread, own_inputs is null from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&unread, &absentInputs); err != nil {
+		t.Fatal(err)
+	}
+	if unread || absentInputs {
+		t.Errorf("successful retry left unread=%t absentInputs=%t, want both false", unread, absentInputs)
+	}
+}
+
+func TestReconcileCompletesObservedInputsOnlyFromAWholeCommitList(t *testing.T) {
+	t.Parallel()
+	const number = 786
+	for _, tc := range []struct {
+		name     string
+		merged   bool
+		commits  int
+		complete bool
+	}{
+		{"a merged pull request whose list holds 250 commits", true, 250, true},
+		{"a merged pull request with one commit more than its list holds", true, 251, false},
+		{"an open pull request whose comparison fills its last page", false, 500, true},
+		{"an open pull request with one commit more than its comparison pages", false, 501, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newItemProtectionRig(t)
+			rig.link(t, rig.own, firstSourceURL(number))
+			commits := make([]any, tc.commits)
+			for index := range commits {
+				commits[index] = map[string]any{"sha": fmt.Sprintf("%040x", index+1), "commit": map[string]any{"message": "feat: work"}}
+			}
+			commits[len(commits)-1] = map[string]any{"sha": firstSourceHead(number), "commit": map[string]any{"message": "feat: work\n\nDispatch: HIDE-1"}}
+			page := func(w http.ResponseWriter, r *http.Request, commits []any) []any {
+				number, err := strconv.Atoi(r.URL.Query().Get("page"))
+				if err != nil {
+					t.Errorf("read the page of %s: %v", r.URL, err)
+					return nil
+				}
+				end := min(number*100, len(commits))
+				if end < len(commits) {
+					w.Header().Set("Link", fmt.Sprintf(`<%s?per_page=100&page=%d>; rel="next"`, githubtest.URL(r, r.URL.Path), number+1))
+				}
+				return commits[(number-1)*100 : end]
+			}
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/acme/gadgets/pulls/786", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, firstSourcePullJSON(number, firstSourcePull{title: "Work", branch: "work", merged: tc.merged}))
+			})
+			fake.handle("GET /repos/acme/gadgets/pulls/786/commits", func(w http.ResponseWriter, r *http.Request) {
+				mustEncode(t, w, page(w, r, commits[:min(250, len(commits))]))
+			})
+			fake.handle("GET /repos/acme/gadgets/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
+				mustEncode(t, w, map[string]any{"commits": page(w, r, commits)})
+			})
+			if err := QueueObservedPullRequest(rig.ctx, rig.pool, gadgetsRepo, number); err != nil {
+				t.Fatal(err)
+			}
+			reconcile := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
+			err := reconcile.readObservedItemClaims(rig.ctx, PullRequestKey{Repo: gadgetsRepo, Number: number}, time.Now(), newCallBudget(attributionBackfillCalls))
+			if (err == nil) != tc.complete {
+				t.Fatalf("the read answered %v, want it complete: %t", err, tc.complete)
+			}
+			var saved bool
+			if err := rig.pool.QueryRow(rig.ctx, `select own_inputs is not null from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&saved); err != nil || saved != tc.complete {
+				t.Errorf("the read saved its inputs: %t, %v; want %t", saved, err, tc.complete)
+			}
+			for _, reader := range []struct {
+				projects []string
+				hidden   bool
+			}{
+				{[]string{deliveryProject, "GDGT"}, true},
+				{[]string{deliveryProject, "GDGT", "HIDE"}, !tc.complete},
+			} {
+				use, err := ReadGitHubItemUse(rig.ctx, rig.pool, gadgetsRepo, "number", strconv.Itoa(number), reader.projects, false)
+				if err != nil || use.Hidden != reader.hidden {
+					t.Errorf("a reader of %v gets %+v, %v; want hidden %t", reader.projects, use, err, reader.hidden)
+				}
+			}
+		})
+	}
+}
+
+func TestRetainedItemClaimsDropRemovedLinksWithoutDroppingOwnWords(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	const number = 783
+	pull := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work\n\nDispatch: HIDE-1"}}
+	rig.link(t, rig.own, firstSourceURL(number))
+	fake := newFakeGitHub(t)
+	serveFirstSourcePull(t, fake, number, &pull)
+	if err := QueueObservedPullRequest(rig.ctx, rig.pool, gadgetsRepo, number); err != nil {
+		t.Fatal(err)
+	}
+	r := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
+	if err := r.reconcilePullRequestHeads(rig.ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.pool.Exec(rig.ctx, `delete from pull_request_heads where lower(repo) = $1 and number = $2`, gadgetsRepo, number); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.pool.Exec(rig.ctx, `delete from issue_external_links where issue_key = $1 and url = $2`, rig.own, firstSourceURL(number)); err != nil {
+		t.Fatal(err)
+	}
+	var claims []string
+	if err := rig.pool.QueryRow(rig.ctx, `select item_claim_issue_keys from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&claims); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(claims, rig.own) || !slices.Contains(claims, hiddenIssue) {
+		t.Errorf("retained claims after link removal = %v, want own-word %s but not removed link %s", claims, hiddenIssue, rig.own)
+	}
+}
+
+func TestReconcileDoesNotCompleteObservedInputsAtAnOvertakenHead(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	const number = 784
+	pull := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}}
+	rig.link(t, rig.own, firstSourceURL(number))
+	newer := firstSourceMerged.Add(time.Minute)
+	if err := UpsertPullRequestHead(rig.ctx, rig.pool, nil, PullRequestHead{
+		Repo: gadgetsRepo, Number: number, HeadSHA: firstSourceHead(number), HeadRef: "work", BaseRef: "main",
+		Title: "Work", URL: firstSourceURL(number), State: "open", EventAt: &firstSourceMerged,
+		IssueKey: &rig.own, AttributionSource: "external_link", AttributionComplete: true, CheckedAt: &firstSourceMerged,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	serveFirstSourcePullWith(t, fake, number, &pull, func(http.ResponseWriter) bool {
+		if _, err := rig.pool.Exec(rig.ctx, `update pull_request_heads set head_sha = $3, event_at = $4 where repo = $1 and number = $2`,
+			gadgetsRepo, number, firstSourceHead(number+1), newer); err != nil {
+			t.Errorf("advance concurrent head: %v", err)
+		}
+		return false
+	})
+	r := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
+	err := r.readObservedItemClaims(rig.ctx, PullRequestKey{Repo: gadgetsRepo, Number: number}, time.Now(), newCallBudget(attributionBackfillCalls))
+	if err == nil {
+		t.Fatal("overtaken input read returned no error")
+	}
+	var head string
+	var unread, absentInputs bool
+	if err := rig.pool.QueryRow(rig.ctx, `
+		select h.head_sha, i.item_claims_unread, i.own_inputs is null
+		from pull_request_heads h join pull_request_items i on i.repo = lower(h.repo) and i.number = h.number
+		where h.repo = $1 and h.number = $2`, gadgetsRepo, number).Scan(&head, &unread, &absentInputs); err != nil {
+		t.Fatal(err)
+	}
+	if head != firstSourceHead(number+1) || !unread || !absentInputs {
+		t.Errorf("overtaken read left head=%s unread=%t absentInputs=%t, want newer head and no completion", head, unread, absentInputs)
+	}
+}
+
+func TestReconcileComparesCommitsWhenTheListDoesNotProveTheObservedHead(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	const number = 785
+	pull := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work\n\nDispatch: HIDE-1"}}
+	rig.link(t, rig.own, firstSourceURL(number))
+	fake := newFakeGitHub(t)
+	serveFirstSourcePullWith(t, fake, number, &pull, func(w http.ResponseWriter) bool {
+		mustEncode(t, w, []any{map[string]any{"sha": firstSourceHead(number + 1), "commit": map[string]any{"message": "an unrelated later head"}}})
+		return true
+	})
+	var compared atomic.Int32
+	fake.handle("GET /repos/acme/gadgets/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
+		compared.Add(1)
+		mustEncode(t, w, map[string]any{"commits": firstSourceCommitsJSON(number, pull)})
+	})
+	if err := QueueObservedPullRequest(rig.ctx, rig.pool, gadgetsRepo, number); err != nil {
+		t.Fatal(err)
+	}
+	r := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
+	budget := newCallBudget(attributionBackfillCalls)
+	if err := r.readObservedItemClaims(rig.ctx, PullRequestKey{Repo: gadgetsRepo, Number: number}, time.Now(), budget); err != nil {
+		t.Fatal(err)
+	}
+	if got := compared.Load(); got != 1 || budget.spent != 3 {
+		t.Errorf("comparison reads=%d spent=%d, want 1 and 3 (payload, list, comparison)", got, budget.spent)
+	}
+	use, err := ReadGitHubItemUse(rig.ctx, rig.pool, gadgetsRepo, "number", fmt.Sprint(number), []string{deliveryProject, "GDGT"}, false)
+	if err != nil || !use.Hidden {
+		t.Errorf("head-proven commit's hidden issue disappeared: use=%+v err=%v", use, err)
+	}
+}
+
+func TestReconcileObservedUnreadBackoffAndFairness(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	now := firstSourceMerged.Add(time.Hour)
+	const failingRepo, laterRepo = gadgetsRepo, "acme/widgets"
+	const failingNumber, laterNumber, freshNumber = 1, 2, 3
+	laterURL := func(number int) string {
+		return fmt.Sprintf("https://github.com/%s/pull/%d", laterRepo, number)
+	}
+	rig.link(t, rig.own, firstSourceURL(failingNumber))
+	rig.link(t, rig.away, laterURL(laterNumber))
+	claimMarkExec(t, rig.pool, `
+		insert into pull_request_item_claim_marks (repo, number, head_sha, own_unread)
+		select $1, n, 'unread-head-' || n, true from generate_series(1, $2::int) n`,
+		failingRepo, attributionBackfillRows)
+	if err := settleItemMarks(rig.ctx, rig.pool); err != nil {
+		t.Fatal(err)
+	}
+	if err := QueueObservedPullRequest(rig.ctx, rig.pool, failingRepo, failingNumber); err != nil {
+		t.Fatal(err)
+	}
+	if err := QueueObservedPullRequest(rig.ctx, rig.pool, laterRepo, laterNumber); err != nil {
+		t.Fatal(err)
+	}
+	pull := firstSourcePull{
+		title: "Visible work", branch: "work", commits: []string{"feat: ok"},
+		headRepo: laterRepo, baseRepo: laterRepo,
+	}
+	fake := newFakeGitHub(t)
+	fake.installationRepos = []string{failingRepo, laterRepo}
+	fake.handle("GET /repos/acme/gadgets/pulls/{number}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	serve := func(number int) {
+		t.Helper()
+		path := fmt.Sprintf("/repos/%s/pulls/%d", laterRepo, number)
+		fake.handle("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
+			payload := firstSourcePullJSON(number, pull)
+			payload["html_url"] = laterURL(number)
+			mustEncode(t, w, payload)
+		})
+		fake.handle("GET "+path+"/commits", func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, firstSourceCommitsJSON(number, pull))
+		})
+	}
+	serve(laterNumber)
+	r := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
+	prefix := make([]PullRequestKey, attributionBackfillRows)
+	for index := range prefix {
+		prefix[index] = PullRequestKey{Repo: failingRepo, Number: index + 1}
+	}
+	selected, err := ListObservedUnreadPullRequests(rig.ctx, rig.pool, attributionBackfillRows, now)
+	if err != nil || !slices.Equal(selected, prefix) {
+		t.Fatalf("first batch = %+v, %v, want the failing prefix %+v", selected, err, prefix)
+	}
+	if err := r.reconcileObservedItemClaims(rig.ctx, now); err != nil {
+		t.Fatalf("first reconcile pass: %v", err)
+	}
+	backedOff := observedUnreadState{
+		unread: true, ownUnread: true, goneSince: now, retryAfter: now.Add(15 * time.Minute),
+	}
+	for _, key := range prefix {
+		requireObservedUnreadState(t, rig, key, backedOff)
+	}
+	later := PullRequestKey{Repo: laterRepo, Number: laterNumber}
+	requireObservedUnreadState(t, rig, later, observedUnreadState{unread: true})
+	use, err := ReadGitHubItemUse(rig.ctx, rig.pool, failingRepo, "number", "1", []string{deliveryProject, "GDGT"}, false)
+	if err != nil || !use.Hidden {
+		t.Fatalf("backed-off unread item became visible: use=%+v err=%v", use, err)
+	}
+	queuedNow, err := ListObservedUnreadPullRequests(rig.ctx, rig.pool, attributionBackfillRows+1, now.Add(time.Minute))
+	if err != nil || !slices.Equal(queuedNow, []PullRequestKey{later}) {
+		t.Fatalf("next batch = %+v, %v, want only the later readable item %+v", queuedNow, err, later)
+	}
+
+	rig.link(t, rig.away, laterURL(freshNumber))
+	if err := QueueObservedPullRequest(rig.ctx, rig.pool, laterRepo, freshNumber); err != nil {
+		t.Fatal(err)
+	}
+	serve(freshNumber)
+	fresh := PullRequestKey{Repo: laterRepo, Number: freshNumber}
+	wantOrder := append([]PullRequestKey{later, fresh}, prefix...)
+	dueOrder, err := ListObservedUnreadPullRequests(rig.ctx, rig.pool, len(wantOrder), now.Add(15*time.Minute))
+	if err != nil || !slices.Equal(dueOrder, wantOrder) {
+		t.Fatalf("fresh-first order at retry_after = %+v, %v, want %+v", dueOrder, err, wantOrder)
+	}
+	if err := deferObservedItemRead(rig.ctx, rig.pool, fresh, now.Add(-15*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.reconcileObservedItemClaims(rig.ctx, now.Add(time.Minute)); err != nil {
+		t.Fatalf("second reconcile pass: %v", err)
+	}
+	for _, key := range []PullRequestKey{later, fresh} {
+		requireObservedUnreadState(t, rig, key, observedUnreadState{hasInputs: true})
+		use, err := ReadGitHubItemUse(rig.ctx, rig.pool, key.Repo, "number", strconv.Itoa(key.Number), []string{deliveryProject, "GDGT"}, false)
+		if err != nil || use.Hidden || use.UnobservedKind {
+			t.Errorf("completed later item %+v remained unavailable: use=%+v err=%v", key, use, err)
+		}
+	}
+	for _, key := range prefix {
+		requireObservedUnreadState(t, rig, key, backedOff)
+	}
+
+	if err := deferObservedItemRead(rig.ctx, rig.pool, prefix[0], now.Add(16*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	beforeDue, err := ListObservedUnreadPullRequests(rig.ctx, rig.pool, len(prefix), now.Add(32*time.Minute-time.Microsecond))
+	if err != nil || !slices.Equal(beforeDue, prefix[1:]) {
+		t.Fatalf("before the later retry is due = %+v, %v, want %+v", beforeDue, err, prefix[1:])
+	}
+	wantOrder = append(slices.Clone(prefix[1:]), prefix[0])
+	dueOrder, err = ListObservedUnreadPullRequests(rig.ctx, rig.pool, len(prefix), now.Add(32*time.Minute))
+	if err != nil || !slices.Equal(dueOrder, wantOrder) {
+		t.Fatalf("due-time order = %+v, %v, want %+v", dueOrder, err, wantOrder)
+	}
+}
+
+func TestReconcileObservedUnreadRateLimitDoesNotDeferItem(t *testing.T) {
+	t.Parallel()
+	rig := newUnreadRemovalRig(t)
+	rig.removeUnreadHead(t)
+	rig.drain(t)
+	now := firstSourceMerged.Add(time.Hour)
+	fake := newFakeGitHub(t)
+	fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d", unreadRemovalNumber), func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("Retry-After", "600")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+	})
+	r := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
+	err := r.reconcileObservedItemClaims(rig.ctx, now)
+	if limited, ok := githubapp.AsRateLimit(err); !ok || limited.Status != http.StatusForbidden || limited.Wait != 10*time.Minute {
+		t.Fatalf("rate-limited pass returned %v, want GitHub's 403 limit with a ten-minute wait", err)
+	}
+	key := PullRequestKey{Repo: gadgetsRepo, Number: unreadRemovalNumber}
+	requireObservedUnreadState(t, rig.itemProtectionRig, key, observedUnreadState{unread: true, ownUnread: true})
+	rig.requireHidden(t, "after a rate limit", true)
+	queued, err := ListObservedUnreadPullRequests(rig.ctx, rig.pool, 1, now)
+	if err != nil || !slices.Equal(queued, []PullRequestKey{key}) {
+		t.Fatalf("rate-limited item left the due batch: %+v, %v", queued, err)
+	}
+}
+
+func TestReconcileObservedUnreadBackoffGrowsAndClearsOnCompleteRead(t *testing.T) {
+	t.Parallel()
+	rig := newUnreadRemovalRig(t)
+	rig.removeUnreadHead(t)
+	rig.drain(t)
+	now := firstSourceMerged.Add(time.Hour)
+	key := PullRequestKey{Repo: gadgetsRepo, Number: unreadRemovalNumber}
+	var refuse atomic.Bool
+	refuse.Store(true)
+	r := rig.serve(t, &firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}}, func(w http.ResponseWriter) bool {
+		if !refuse.Load() {
+			return false
+		}
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+		return true
+	})
+	for _, tc := range []struct {
+		at, retry time.Duration
+	}{
+		{0, 15 * time.Minute},
+		{15 * time.Minute, 30 * time.Minute},
+		{30 * time.Minute, time.Hour},
+		{2 * time.Hour, 4 * time.Hour},
+		{72 * time.Hour, 96 * time.Hour},
+	} {
+		if err := r.reconcileObservedItemClaims(rig.ctx, now.Add(tc.at)); err != nil {
+			t.Fatalf("reconcile after %s: %v", tc.at, err)
+		}
+		requireObservedUnreadState(t, rig.itemProtectionRig, key, observedUnreadState{
+			unread: true, ownUnread: true, goneSince: now, retryAfter: now.Add(tc.retry),
+		})
+		rig.requireHidden(t, "after a refused read", true)
+	}
+	refuse.Store(false)
+	if err := r.reconcileObservedItemClaims(rig.ctx, now.Add(96*time.Hour)); err != nil {
+		t.Fatalf("complete read at retry_after: %v", err)
+	}
+	requireObservedUnreadState(t, rig.itemProtectionRig, key, observedUnreadState{hasInputs: true})
+	rig.requireHidden(t, "after a complete read", false)
+}
+
+func TestReconcileObservedUnreadNewWordsResetBackoff(t *testing.T) {
+	t.Parallel()
+	rig := newUnreadRemovalRig(t)
+	rig.removeUnreadHead(t)
+	rig.drain(t)
+	now := firstSourceMerged.Add(time.Hour)
+	key := PullRequestKey{Repo: gadgetsRepo, Number: unreadRemovalNumber}
+	fake := newFakeGitHub(t)
+	var missing atomic.Bool
+	missing.Store(true)
+	pull := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}}
+	fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d", unreadRemovalNumber), func(w http.ResponseWriter, _ *http.Request) {
+		if missing.Load() {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+			return
+		}
+		mustEncode(t, w, firstSourcePullJSON(unreadRemovalNumber, pull))
+	})
+	fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d/commits", unreadRemovalNumber), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, firstSourceCommitsJSON(unreadRemovalNumber, pull))
+	})
+	r := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
+	if err := r.reconcileObservedItemClaims(rig.ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	backedOff := observedUnreadState{
+		unread: true, ownUnread: true, goneSince: now, retryAfter: now.Add(15 * time.Minute),
+	}
+	requireObservedUnreadState(t, rig.itemProtectionRig, key, backedOff)
+	claimMarkExec(t, rig.pool, `
+		insert into pull_request_item_claim_marks (repo, number, own_issue_keys)
+		values ($1, $2, array[$3::text])`, gadgetsRepo, unreadRemovalNumber, rig.own)
+	rig.drain(t)
+	requireObservedUnreadState(t, rig.itemProtectionRig, key, backedOff)
+
+	rig.removeUnreadHead(t)
+	rig.drain(t)
+	requireObservedUnreadState(t, rig.itemProtectionRig, key, observedUnreadState{unread: true, ownUnread: true})
+	rig.requireHidden(t, "after settling new unread words", true)
+	queued, err := ListObservedUnreadPullRequests(rig.ctx, rig.pool, 1, now.Add(time.Minute))
+	if err != nil || !slices.Equal(queued, []PullRequestKey{key}) {
+		t.Fatalf("new unread words did not retry immediately: %+v, %v", queued, err)
+	}
+	missing.Store(false)
+	if err := r.reconcileObservedItemClaims(rig.ctx, now.Add(time.Minute)); err != nil {
+		t.Fatalf("read new words before the old retry_after: %v", err)
+	}
+	requireObservedUnreadState(t, rig.itemProtectionRig, key, observedUnreadState{hasInputs: true})
+	rig.requireHidden(t, "after reading the new words", false)
+}
+
+type observedUnreadState struct {
+	unread, ownUnread, hasInputs bool
+	goneSince, retryAfter        time.Time
+}
+
+func requireObservedUnreadState(t *testing.T, rig *itemProtectionRig, key PullRequestKey, want observedUnreadState) {
+	t.Helper()
+	var got observedUnreadState
+	var goneSince, retryAfter *time.Time
+	if err := rig.pool.QueryRow(rig.ctx, `
+		select item_claims_unread, own_claims_unread, own_inputs is not null,
+			item_claims_gone_since, item_claims_retry_after
+		from pull_request_items where repo = $1 and number = $2`,
+		key.Repo, key.Number).Scan(&got.unread, &got.ownUnread, &got.hasInputs, &goneSince, &retryAfter); err != nil {
+		t.Fatal(err)
+	}
+	if goneSince != nil {
+		got.goneSince = goneSince.UTC()
+	}
+	if retryAfter != nil {
+		got.retryAfter = retryAfter.UTC()
+	}
+	if got != want {
+		t.Fatalf("observed item %+v = %+v, want %+v", key, got, want)
+	}
+}

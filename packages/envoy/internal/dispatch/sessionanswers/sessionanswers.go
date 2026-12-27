@@ -332,7 +332,7 @@ func postOwnerJoins(post string, atCut bool) string {
 
 func rowReadable(table, alias, viewer string) string {
 	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
-		Projects: "array(select jsonb_array_elements_text(" + viewer + "::jsonb->'sees'))",
+		Projects: access.ViewerProjects(viewer),
 		Open:     access.ViewerFlag(viewer, "open"),
 		Parties:  "array['person:' || " + access.ViewerPerson(viewer) + "]",
 	})

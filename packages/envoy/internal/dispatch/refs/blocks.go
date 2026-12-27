@@ -547,6 +547,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 		if len(beside.Nodes) > 0 || len(beside.Tuples) > 0 {
 			indexing.stated = graphstore.PlanUncaused(beside.Nodes, nil)
 			indexing.stated.Tuples = append(indexing.stated.Tuples, beside.Tuples...)
+			indexing.stated.SourceLocks.Append(beside.SourceLocks)
 		}
 		return indexing, nil
 	}
@@ -579,6 +580,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 		indexing.stated.Tuples = append(indexing.stated.Tuples, graphstore.UncausedTuple{Tuple: tuple})
 	}
 	indexing.stated.Tuples = append(indexing.stated.Tuples, beside.Tuples...)
+	indexing.stated.SourceLocks.Append(beside.SourceLocks)
 	indexing.held = BlockIndex{blocks: texts.held, respellable: texts.respellable, links: heldLinks, stand: index.stand.indexedAt(version.Number, rule), placed: placed}
 	return indexing, nil
 }
@@ -920,6 +922,16 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 		graphstore.QueueNodes(batch, b.stated)
 		return
 	}
+	var inputs store.GraphSourceLockInputs
+	if err := b.stated.AppendSourceLocks(&inputs, batch.Run()); err != nil {
+		batch.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
+		return
+	}
+	if err := b.appendReferenceSourceLocks(&inputs); err != nil {
+		batch.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
+		return
+	}
+	store.QueueGraphSourceLocks(batch, store.OwnerWritesTextReferences, inputs)
 	artifactID, version := b.artifactID, b.version
 	if !b.part {
 		b.queueStand(batch)
@@ -1573,6 +1585,7 @@ func citedBlocks(ctx context.Context, q store.Queryer, artifactID string, ids []
 			select a.ref_key || '#' || t.id as node_id
 			from unnest($2::text[]) as t (id)
 			cross join (select ref_key from artifacts where id = $1::uuid) a
+			offset 0
 		) b
 		where exists (select 1 from refs r where r.to_kind = 'block' and r.to_id = b.node_id)
 		   or exists (select 1 from block_refs r where r.to_kind = 'block' and r.to_id = b.node_id)
@@ -2042,7 +2055,7 @@ func BlockTargets(
 	writing.Ancestors = append(writing.Ancestors, ancestors...)
 
 	const ordinaryTargets = `
-		select d.node_id, d.type, a.ref_key, coalesce(a.issue_key, ''), false
+		select d.node_id, d.type, a.id::text, a.ref_key, coalesce(a.issue_key, ''), false
 		from document_blocks d join artifacts a on a.id = d.artifact_id
 		where d.node_id = any($1)`
 	statement, args := ordinaryTargets, []any{elsewhere}
@@ -2056,7 +2069,7 @@ func BlockTargets(
 		}
 		statement = `
 			with targets as materialized (
-				select d.node_id, d.type, a.ref_key, a.issue_key, i.parent_key
+				select d.node_id, d.type, a.id, a.ref_key, a.issue_key, i.parent_key
 				from document_blocks d join artifacts a on a.id = d.artifact_id
 				left join issues i on i.key = a.issue_key
 				where d.node_id = any($1) and (not (d.node_id = any($2)) or (` +
@@ -2071,7 +2084,7 @@ func BlockTargets(
 				from (select distinct issue_key, parent_key from targets
 				      where node_id = any($2) and issue_key is not null) k
 			)
-			select t.node_id, t.type, t.ref_key, coalesce(t.issue_key, ''), coalesce(m.in_tree, false)
+			select t.node_id, t.type, t.id::text, t.ref_key, coalesce(t.issue_key, ''), coalesce(m.in_tree, false)
 			from targets t left join membership m on m.issue_key = t.issue_key and t.node_id = any($2)`
 		args = []any{elsewhere, qualified, access.VisibilityArgument(viewer), VisibilityArg(actor), slices.Concat([]string{writing.Issue}, writing.Ancestors)}
 	}
@@ -2081,14 +2094,14 @@ func BlockTargets(
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var nodeID, typ, document, issue string
+		var nodeID, typ, artifact, document, issue string
 		var sharesTree bool
-		if err := rows.Scan(&nodeID, &typ, &document, &issue, &sharesTree); err != nil {
+		if err := rows.Scan(&nodeID, &typ, &artifact, &document, &issue, &sharesTree); err != nil {
 			return pmdoc.BlockWriting{}, nil, fmt.Errorf("scan a block %s points at: %w", artifactID, err)
 		}
 		target := found[nodeID]
 		target.Types = append(target.Types, typ)
-		target.Document, target.Issue = document, issue
+		target.Artifact, target.Document, target.Issue = artifact, document, issue
 		target.InIssueTree = sharesTree
 		found[nodeID] = target
 	}
@@ -2123,7 +2136,8 @@ func blockFirstVersion(alias, artifact, block string) string {
 // whose block index is owed first holds (OwedBlockNode).
 func madeThereSQL(artifact, version string) string {
 	return `(` + version + ` = 1 or exists (
-		select 1 from document_indexed_versions i where i.artifact_id = ` + artifact + ` and i.version = ` + version + ` - 1
+		select 1 from (select (` + artifact + `)::uuid as artifact_id, (` + version + `) - 1 as version offset 0) previous
+		join document_indexed_versions i on i.artifact_id = previous.artifact_id and i.version = previous.version
 	))`
 }
 
@@ -2389,8 +2403,9 @@ func writeStatedBlock(alias string) string {
 // version known to hold a block that version deleted, which is the version a removed block's own
 // node belongs to (RemovedBlockNode) and the version a lens on it names it at (pinnedParentSQL).
 func indexedBelowSQL(artifact, version string) string {
-	return `(select max(indexed.version) from document_indexed_versions indexed
-		where indexed.artifact_id = ` + artifact + ` and indexed.version < ` + version + `)`
+	return `(select max(indexed.version)
+		from (select (` + artifact + `)::uuid as artifact_id, (` + version + `)::integer as version offset 0) before_version
+		join document_indexed_versions indexed on indexed.artifact_id = before_version.artifact_id and indexed.version < before_version.version)`
 }
 
 // uniqueBlocks keeps the first block of each id, in order, as the node GET …/blocks addresses by

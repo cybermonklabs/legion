@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -34,7 +35,7 @@ func keyedSourceColumn(relation string) string {
 	switch relation {
 	case "issues", "projects":
 		return "key"
-	case "messages", "comments", "asks", "broadcasts", "artifacts", "definitions", "check_results", "handoffs", "going_requests", "going_runs", "search_records":
+	case "messages", "comments", "asks", "broadcasts", "artifacts", "definitions", "check_results", "handoffs", "going_requests", "going_runs", "search_records", "agent_sessions":
 		return "id"
 	}
 	return ""
@@ -47,6 +48,9 @@ func keyedPathSource(r *http.Request) (relation, id string) {
 	}
 	if strings.Contains(route.Pattern, "/going-runs/{id}") {
 		return "going_runs", r.PathValue("id")
+	}
+	if strings.Contains(route.Pattern, "/going-requests/{id}") {
+		return "going_requests", r.PathValue("id")
 	}
 	if strings.Contains(route.Pattern, "/search-records/{id}/opened-hits") {
 		return "search_records", r.PathValue("id")
@@ -223,6 +227,10 @@ func (s *server) writeKeyedPathMissing(w http.ResponseWriter, r *http.Request) {
 		writeGoingRunNotFound(w, r)
 		return
 	}
+	if relation == "going_requests" {
+		writeGoingRequestNotFound(w, r)
+		return
+	}
 	if relation == "search_records" {
 		s.writeHandlerError(w, r, errorf(apicode.SearchRecordNotFound,
 			"no search record has the id %s: a search stores its record once it has answered, so a hit opened at once may be sent again a moment later", id))
@@ -363,6 +371,10 @@ func (s *server) authorizeKeyedAnswer(w http.ResponseWriter, r *http.Request, he
 		return false
 	}
 	if relation == "going_requests" {
+		if pathRelation, _ := keyedPathSource(r); pathRelation == "going_requests" {
+			writeGoingRequestNotFound(w, r)
+			return false
+		}
 		s.writeHandlerError(w, r, errProjectNotFound())
 		return false
 	}
@@ -400,10 +412,10 @@ func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer
 			}
 		}
 	}
-	if held.finished && relation == "issues" && id != "" {
+	if (held.finished || (held.recovery != nil && held.status != nil && *held.status >= http.StatusBadRequest)) && relation == "issues" && id != "" {
 		var visible bool
 		if err := s.deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, id).Scan(&visible); err != nil {
-			return false, fmt.Errorf("read a finished status change's primary issue: %w", err)
+			return false, fmt.Errorf("read a status change's primary issue: %w", err)
 		}
 		return visible, nil
 	}
@@ -422,7 +434,7 @@ func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer
 		return visible, nil
 	}
 	predicate, err := store.RowSecuritySourcePredicate(store.RowSecurityClasses, "request_keys", "k", store.RowSecurityViewer{
-		Projects: "$3", Open: "$4", Parties: "$5",
+		Projects: access.ViewerProjects("$3"), Open: "$4", Parties: "$5",
 	})
 	if err != nil {
 		return false, err
@@ -431,16 +443,12 @@ func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer
 	if viewer.Person != "" {
 		parties = append(parties, "person:"+model.CanonicalLogin(viewer.Person))
 	}
-	sees := viewer.Sees
-	if sees == nil {
-		sees = []string{}
-	}
 	var visible bool
 	if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			select coalesce(`+predicate+`, false) from request_keys k
 			where k.login = $1 and k.idempotency_key = $2
-		`, held.login, held.key, sees, viewer.Open, parties).Scan(&visible)
+		`, held.login, held.key, access.VisibilityArgument(viewer), viewer.Open, parties).Scan(&visible)
 	}); err != nil {
 		return false, fmt.Errorf("read whether the caller sees what a keyed answer holds: %w", err)
 	}

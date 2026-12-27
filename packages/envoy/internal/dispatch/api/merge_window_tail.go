@@ -18,22 +18,25 @@ func (s *server) getMergeWindowTail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NotFound, repo+" is not a repository the merge window serves in this process")
 		return
 	}
-	pool, err := s.readyPool()
+	ctx, pool, viewer, err := s.beginItemRead(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	tail, err := delivery.ReadWindowTail(r.Context(), pool, repo, s.deps.MergeWindowQueueCaps, s.clock().Now())
+	defer pool.Rollback(ctx)
+	tail, err := delivery.ReadWindowTailIn(ctx, pool, repo, s.deps.MergeWindowQueueCaps, s.clock().Now())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.callerViewer(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	var numbers []int
+	for _, entry := range tail.Building {
+		numbers = append(numbers, entry.Number)
 	}
-	visible, err := readMergeBotVisibility(r.Context(), pool, viewer, repo)
+	for _, entry := range tail.Remove {
+		numbers = append(numbers, entry.Number)
+	}
+	visible, err := s.readMergeBotVisibility(ctx, pool, viewer, repo, numbers)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

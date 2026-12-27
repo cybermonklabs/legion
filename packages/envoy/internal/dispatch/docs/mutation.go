@@ -528,6 +528,13 @@ func WithPointerCaller(ctx context.Context, caller model.Actor) context.Context 
 	return context.WithValue(ctx, pointerCallerKey{}, caller)
 }
 
+type pointerTargetsKey struct{}
+
+// WithPointerTargets calls note for each other document resolved by a written block's pointer.
+func WithPointerTargets(ctx context.Context, note func(artifactID string)) context.Context {
+	return context.WithValue(ctx, pointerTargetsKey{}, note)
+}
+
 func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
 	if err := pmdoc.CheckBlockPointers(tree, prior, func(pointers []pmdoc.BlockPointer) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
 		address, err := addressOfDocument(ctx, tx, artifactID)
@@ -535,7 +542,15 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 			return pmdoc.BlockWriting{}, nil, err
 		}
 		caller, _ := ctx.Value(pointerCallerKey{}).(model.Actor)
-		return refs.BlockTargets(ctx, tx, artifactID, address, offsetBlocks(offsets), pointers, caller)
+		writing, targets, err := refs.BlockTargets(ctx, tx, artifactID, address, offsetBlocks(offsets), pointers, caller)
+		if note, held := ctx.Value(pointerTargetsKey{}).(func(artifactID string)); held {
+			for _, target := range targets {
+				if target.Artifact != "" {
+					note(target.Artifact)
+				}
+			}
+		}
+		return writing, targets, err
 	}); err != nil {
 		return err
 	}

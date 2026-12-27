@@ -112,6 +112,7 @@ type broken struct {
 	record text.Ref
 	named  naming
 	issue  string
+	source string
 }
 
 type naming struct {

@@ -19,8 +19,8 @@ func TestKeptBacklinkCountsDoNotReuseAnAllProjectsCountForANarrowerViewer(t *tes
 		sql  string
 		args []any
 	}{
-		{`insert into projects (key, name, default_assignee) values
-			('KBOPEN', 'Visible', 'alice@d.example'), ('KBHID', 'Hidden', 'alice@d.example')`, nil},
+		{`insert into projects (key, name, default_assignee, visibility) values
+			('KBOPEN', 'Visible', 'alice@d.example', 'public'), ('KBHID', 'Hidden', 'alice@d.example', 'private')`, nil},
 		{`insert into issues (key, project_key, number, title, created_by, rank) values
 			('KBOPEN-1', 'KBOPEN', 1, 'Visible', '{"kind":"user","id":"alice"}', 'a'),
 			('KBHID-1', 'KBHID', 1, 'Hidden', '{"kind":"user","id":"alice"}', 'a')`, nil},

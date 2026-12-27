@@ -17,9 +17,7 @@ func socketReaderContext(ctx context.Context, reader model.Actor) context.Contex
 	}
 	viewer := *reader.Viewer
 	ctx = withReadViewer(ctx, &lazyViewer{caller: reader, viewer: viewer})
-	return store.WithViewer(ctx, store.Viewer{
-		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
-	})
+	return store.WithViewer(ctx, storeViewerOf(viewer))
 }
 
 func (s *server) socketReadContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -94,4 +92,8 @@ func epochEnded(epoch <-chan struct{}) bool {
 	default:
 		return false
 	}
+}
+
+func systemLogRead(ctx context.Context) context.Context {
+	return store.WithSystemWork(ctx)
 }
