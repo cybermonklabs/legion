@@ -685,9 +685,10 @@ It also holds **Reaches N**: every agent session that receives this ask's answer
   **Unfollow** removes one, after you confirm.
 - **Via issue subscription** (or **via document subscription**). Sessions subscribed to everything
   on the issue or document. **Unsubscribe** asks the agent's program to end the subscription, after
-  you confirm. The session stays in the list and reads **Unsubscribe requested** in place of the
-  button until its program reports that it ended the subscription, or until Envoy no longer knows
-  the session. Until the report the answer and replies can still reach it. [The issue's
+  you confirm. The session moves to the front of this group and reads **Unsubscribe requested** in
+  place of the button until its program reports that it ended the subscription, or until Envoy no
+  longer knows the session. Until the report the answer and replies can still reach it. A session
+  that also follows the ask is listed under **Followers** alone, without this mark. [The issue's
   header](/legion/dispatch/issues-and-projects/#the-header) says what to do when a request stays. A
   session subscribed through a wider topic shows that topic and has no control.
 
