@@ -54,6 +54,8 @@ Each receipt names its analyzer and the packages whose validations it requires (
 An uncached test run does not recompile Go packages to read their type information.
 The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:code_rules_vet`, fail on findings from the package builds for their platform and build tags.
 `//packages/envoy:code_rules_vet_tag_sets` checks that the configured tag sets cover the Linux builds reported by `bazel/go/go_build_tags.py`.
+The tag sets stand in `bazel/go/tags.bzl`, and the packages of other modules are built without those tags, once for every tag set.
+`//bazel/go:own_tags_test` fails where a file of another module names one of them in a build constraint.
 On shared development boxes, use the [Envoy development recipe](../../packages/envoy/README.md#development) for a direct code-rule vet that reuses Go's build cache without hiding changes in build-excluded files.
 Each Bazel package that holds Go files or a `go_sleeps.txt` has a small `:go_sleep_test` target (`packages/envoy/internal/lint/testsleep/defs.bzl`).
 It checks the package's test files, regardless of build tags or module, against the allowed sleeps in `go_sleeps.txt` beside `BUILD.bazel`.
