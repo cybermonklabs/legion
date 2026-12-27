@@ -129,7 +129,7 @@ func owedIndexBuildReads(database *store.Store) func(context.Context) ([]store.O
 		if err != nil {
 			return nil, err
 		}
-		return append(owed, declared...), nil
+		return append(owed, declared[:0]...), nil
 	}
 }
 
