@@ -13,7 +13,7 @@ const recoveredLine = "Posted by tools/vm/farm-runner.py: the launcher started t
 
 // A launch whose Stage started comment the farm runner posted late, after its own post failed,
 // starts its visit at the launch its `Launched at:` line states (migration
-// 20261226070000_stage_visits_recovered_launch). TL-41 is VLX-4845's architect visits: posted at
+// 20261227063200_stage_visits_recovered_launch). TL-41 is VLX-4845's architect visits: posted at
 // 20:00 for a 10:00 launch, so its worker's 11:30 hand-off joins and ends it rather than making a
 // visit of its own while the launch's visit stays open. TL-42's launch ends at its Stage ended
 // comment, posted before the recovery post. The post time still wins for a comment that is no
