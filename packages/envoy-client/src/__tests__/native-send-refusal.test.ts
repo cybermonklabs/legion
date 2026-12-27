@@ -110,24 +110,47 @@ function recipientSubject(): string {
       });
     }
 
+    /** A sending session each of whose charges `gate` holds. */
+    async function heldCharges() {
+      const gate = connectionGate();
+      const current = await sender(gate);
+      gate.hold("charge");
+      return { gate, current };
+    }
+
+    /** Holds that no send before now charged: the only charge at the gate, which holds them in the
+     *  order they were sent, is that of a deliverable send on `subject` made now. The send is
+     *  then stored, after every message an earlier one published there. */
+    async function chargesFirst(
+      current: NativeSession,
+      gate: ConnectionGate,
+      subject: string,
+      body = envelopeBody(subject, SENDER.sid)
+    ): Promise<void> {
+      const result = current.prepareSend(subject, body);
+      if (result.type !== "prepared") throw new Error("the deliverable body was refused");
+      const publishing = result.send.publish();
+      await until("its charge", () => gate.held("charge").length > 0);
+      expect(gate.held("charge")).toHaveLength(1);
+      gate.release("charge");
+      expect(await settled("the deliverable send", publishing)).toMatchObject({ type: "stored" });
+    }
+
     test("an empty send fails to its sender before anything is charged or published, and no empty message reaches a recipient", async () => {
-      const current = await sender();
+      const { gate, current } = await heldCharges();
       const subject = recipientSubject();
-      const before = charges();
       expect(current.prepareSend(subject, new Uint8Array())).toEqual({
         type: "refused",
         refusal: { reason: "empty" },
       });
-      expect(charges()).toBe(before);
-      await fence(current, subject);
+      await chargesFirst(current, gate, subject);
       const stored = await notificationsOn(harness, subject);
       expect(stored).toHaveLength(1);
       expect(stored.filter((message) => message.data.length === 0)).toEqual([]);
     });
 
     test("a send on a subject no notification has fails to its sender before anything is charged or published: one nats.js refuses, one that is no literal subject, one of another service such as a role send's, and one past the subject bound", async () => {
-      const current = await sender();
-      const before = charges();
+      const { gate, current } = await heldCharges();
       const subjects = {
         "no subject": "",
         "white space": `notifications.agent.${PROJECT}.a b`,
@@ -147,11 +170,11 @@ function recipientSubject(): string {
       expect(refused).toEqual(
         Object.fromEntries(Object.keys(subjects).map((name) => [name, "subject"]))
       );
-      expect(charges()).toBe(before);
+      await chargesFirst(current, gate, recipientSubject());
     });
 
     test("a body no recipient can read fails to its sender before anything is charged or published: bytes that are no UTF-8, a leading byte-order mark, no JSON, and JSON that is no envelope", async () => {
-      const current = await sender();
+      const { gate, current } = await heldCharges();
       const subject = recipientSubject();
       const envelope = envelopeBody(subject, SENDER.sid);
       const bodies: Record<string, Uint8Array> = {
@@ -160,7 +183,6 @@ function recipientSubject(): string {
         "no JSON": new TextEncoder().encode("hello"),
         "no envelope": new TextEncoder().encode(JSON.stringify({ payload_summary: "hello" })),
       };
-      const before = charges();
       const refusals: Record<string, PreparedSendResult> = {};
       for (const [name, body] of Object.entries(bodies)) {
         refusals[name] = current.prepareSend(subject, body);
@@ -186,8 +208,7 @@ function recipientSubject(): string {
           },
         },
       });
-      expect(charges()).toBe(before);
-      await fence(current, subject);
+      await chargesFirst(current, gate, subject);
       expect(await notificationsOn(harness, subject)).toHaveLength(1);
     });
 
@@ -195,7 +216,7 @@ function recipientSubject(): string {
     // space, as Go's `unicode.IsSpace` reads it, leaves such a message with no text to read, and the
     // listener's `Envelope.Validate` refuses it as a reader would.
     test("a send whose summary is only white space and that has no payload fails to its sender as `envelope` before anything is charged or published, and a one-line send with a summary is stored", async () => {
-      const current = await sender();
+      const { gate, current } = await heldCharges();
       const subject = recipientSubject();
       const blanks: Record<string, string> = {
         spaces: "   ",
@@ -203,7 +224,6 @@ function recipientSubject(): string {
         "a next line (U+0085), which Go reads as white space and trim does not": "\u0085",
         "an ideographic space (U+3000)": "\u3000",
       };
-      const before = charges();
       const refusals: Record<string, PreparedSendResult> = {};
       for (const [name, summary] of Object.entries(blanks)) {
         refusals[name] = current.prepareSend(
@@ -218,19 +238,8 @@ function recipientSubject(): string {
       expect(refusals).toEqual(
         Object.fromEntries(Object.keys(blanks).map((name) => [name, refused]))
       );
-      expect(charges()).toBe(before);
-
-      const line = current.prepareSend(
-        subject,
-        envelopeBody(subject, SENDER.sid, { payload_summary: "a one-line message" })
-      );
-      if (line.type !== "prepared") throw new Error("the one-line send was refused");
-      expect(await settled("the one-line send", line.send.publish())).toMatchObject({
-        type: "stored",
-      });
-      // The rig's observer sees the charge beside the service, so it can lag the send.
-      await until("the one-line send's charge seen", () => charges() > before);
-      expect(charges()).toBe(before + 1);
+      const line = envelopeBody(subject, SENDER.sid, { payload_summary: "a one-line message" });
+      await chargesFirst(current, gate, subject, line);
       const stored = await notificationsOn(harness, subject);
       expect(stored).toHaveLength(1);
       const envelope = JSON.parse(new TextDecoder().decode(stored[0]?.data)) as Envelope;

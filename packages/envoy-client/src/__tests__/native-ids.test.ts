@@ -221,7 +221,7 @@ function readAhead(): { readonly random: RandomBytes; upcoming(count: number): s
     ]);
   });
 
-  test("with no sender rate set, a send still asks catch-up for its charge, the service takes no token, writes nothing and answers uncounted, and the send is stored on that answer", async () => {
+  test("with no sender rate set, each send asks catch-up for its charge, also after one was answered uncounted: the service takes no token, writes nothing and answers uncounted, and the send is stored on that answer", async () => {
     const clock = drivenClock(START_MS);
     const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
     const session = await startSession({ cluster, user: UNRATED, clock, host });
@@ -230,20 +230,23 @@ function readAhead(): { readonly random: RandomBytes; upcoming(count: number): s
     const budgets = async () => (await jsm.streams.info("KV_envoy_sender_budget")).state.last_seq;
     const before = await budgets();
     const subject = agentSubject(PROJECT, "sess-ids-unrated-recipient");
-    const result = session.prepareSend(subject, envelopeBody(subject, UNRATED.sid));
-    if (result.type !== "prepared") throw new Error("the body was refused");
-    expect(await settled("the send", result.send.publish())).toMatchObject({
-      type: "stored",
-      counted: false,
-    });
-    const charges = service.requestsOf("charge", UNRATED);
-    expect(charges).toHaveLength(1);
-    const answer = await until("the charge's answer", () => charges[0]?.answer);
-    expect(decodeCatchup("CatchupChargeAnswer", answer)).toMatchObject({
-      result: { counted: false },
-    });
+    for (const sent of [1, 2]) {
+      const result = session.prepareSend(subject, envelopeBody(subject, UNRATED.sid));
+      if (result.type !== "prepared") throw new Error("the body was refused");
+      expect(await settled("the send", result.send.publish())).toMatchObject({
+        type: "stored",
+        counted: false,
+      });
+      const answer = await until("the charge's answer", () => {
+        return service.requestsOf("charge", UNRATED)[sent - 1]?.answer;
+      });
+      expect(decodeCatchup("CatchupChargeAnswer", answer)).toMatchObject({
+        result: { counted: false },
+      });
+      expect(service.requestsOf("charge", UNRATED)).toHaveLength(sent);
+    }
     expect(await budgets()).toBe(before);
-    expect(await notificationsOn(harness, subject)).toHaveLength(1);
+    expect(await notificationsOn(harness, subject)).toHaveLength(2);
   });
 
   test("A's catch-up request and the test session's request with the same request id, sent first through the test session's own endpoint, are both served, each stored under its own authenticated session and context", async () => {
