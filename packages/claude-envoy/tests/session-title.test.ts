@@ -805,7 +805,7 @@ test.each(["stale", "abort"] as const)(
       ),
       abort.signal,
     )
-    await checking.promise
+    await settled("the foreground lookup reaching the held verification", checking.promise)
     if (change === "stale") current = false
     else abort.abort()
     resume.resolve()

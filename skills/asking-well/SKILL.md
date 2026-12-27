@@ -23,6 +23,7 @@ The answer settles only that question: cite it as `skill://using-dispatch` says,
 Make routine implementation choices within the approved request yourself.
 When the default is clear, use it. Record the choice with the work as `skill://using-dispatch` describes.
 Ask when the remaining question needs the person's authority, taste, risk judgment or something only they can provide.
+Do not ask a person to approve a secrets-broker request, renew a broker grant or open the broker's approval page: a request that waits for a person is already in their Dispatch Inbox (`skill://agent-secrets`).
 
 ## 2. Draft an answerable question
 
@@ -100,17 +101,22 @@ Read `skill://asking-well/references/examples.md` for examples, block syntax and
 
 ## 3. Get a fresh reading of the draft
 
-1. **Give the draft to a fresh subagent.** Give it what the recipient will see, including any inline material. Leave out your working context.
+1. **Give the draft to a fresh subagent.** Start it with this skill, so that it applies items 2 to 5 itself, and give it what the recipient will see, including any inline material. Leave out your working context.
 
-2. **Check what the person can answer.** Ask the reader to name the decision or act and the current state from the draft alone, check the draft against section 2 and cut what the reader does not need.
+2. **Refuse an ask for a broker approval.** Ask the reader to refuse a draft whose purpose, in any words, is to get the person to approve a secrets-broker request, renew a broker grant or open the broker's approval page.
+   A question about a request the person already decided, such as why they denied it or which secrets they allow instead, is not such an ask.
+   On a refusal, ask for that approval in no ask, comment or message: a request that waits for a person is already in their Dispatch Inbox.
+   Continue other work and read the decision with `agent-secrets status <request_id>`.
+
+3. **Check what the person can answer.** Ask the reader to name the decision or act and the current state from the draft alone, check the draft against section 2 and cut what the reader does not need.
    The ask must remain answerable without links.
    Omit any introduction of yourself.
 
-3. **Check the reading length.** Ask the reader to count the visible words and check the 20-second reading target.
+4. **Check the reading length.** Ask the reader to count the visible words and check the 20-second reading target.
 
-4. **Check the sources.** Ask the reader to open every link, check claims against the cited sources and confirm that the person can open each named record.
+5. **Check the sources.** Ask the reader to open every link, check claims against the cited sources and confirm that the person can open each named record.
 
-5. **Fix valid findings.** Read the review with the `wait` tool.
+6. **Fix valid findings.** Read the review with the `wait` tool.
 
 ## 4. Put the checked draft where the person can answer
 
