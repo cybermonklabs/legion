@@ -299,11 +299,10 @@ func TestAnInstructionAndAControlAreStoredOnceAndTheirRetriesAnswerDuplicate(t *
 	require.Equal(t, uint64(2), r.messages(t))
 }
 
-// The daemon's agent-input instruction and its state row, each stored under the daemon's grant
-// through a proxy that records the subject of every publish the daemon's connection sends, go out
-// as those two publishes and nothing else, and the stream holds each once. It catches a Stored
-// that asks for a charge of a sender budget before it publishes: the proxy reads that request on
-// its way to the server, whether the server then takes it or refuses it.
+// The daemon's agent-input instruction and its state row, each stored under the daemon's grant, are
+// all that the daemon's connection publishes, and the stream holds each once. It catches a Stored
+// that asks for a charge of a sender budget before it publishes: the wire shows that request,
+// though the daemon's grant does not hold its subject and the server refuses it.
 func TestAStoredMessageTakesNoCharge(t *testing.T) {
 	t.Parallel()
 	r := startRig(t)
@@ -311,17 +310,15 @@ func TestAStoredMessageTakesNoCharge(t *testing.T) {
 	require.NoError(t, err)
 	state := contracts.LegionStateSubject(token)
 	r.createStream(t, nil, instruction, state)
-	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
-	p, _ := publisher(t, r.daemonAt(t, proxy.URL()))
-	proxy.TakeSubjects(t)
+	conn, wire := r.wiredAt(t, r.cluster.Servers[0].URL())
+	p, _ := publisher(t, conn)
 
 	for _, row := range []row{newRow(t, instruction, "input:INFRA:uncharged"), newRow(t, state, "state:INFRA:uncharged")} {
 		stored, err := row.stored(r.ctx, p)
 		require.NoError(t, err, row.subject)
 		require.Equal(t, publish.ResultStored, stored.Result, row.subject)
 	}
-	sent := proxy.TakeSubjects(t)
-	require.Equal(t, []string{instruction, state}, sent, "the subjects the daemon's connection published")
+	require.Equal(t, []string{instruction, state}, wire.published(), "the subjects the daemon's connection published")
 	require.Equal(t, uint64(2), r.messages(t))
 }
 
@@ -707,7 +704,6 @@ func TestAConnectionLostWhileAPublishWaitsForItsAcknowledgementIsNoAcknowledgeme
 		testwait.Receive(t, "the stored publish's acknowledgement held", ack.Held())
 		c.lose(conn)
 		requireOutage(t, testwait.Receive(t, "the publish whose connection was "+c.name, answered), publish.ReasonNoAcknowledgement)
-		ack.Drop()
 		require.Equal(t, uint64(i+1), r.messages(t))
 	}
 	conn := r.daemonAt(t, proxy.URL())
@@ -720,17 +716,16 @@ func TestAConnectionLostWhileAPublishWaitsForItsAcknowledgementIsNoAcknowledgeme
 
 // A subject neither builder made, an id NewPublicationID did not make for the subject and an
 // envelope that does not validate or names another topic are each refused before anything is
-// published, and the stream holds nothing. It catches a Publisher that publishes any subject the
-// stream captures under notifications.legion., one that takes an id without its nonce or for
-// another destination, which a session could take first, and one that stores an envelope its
-// readers would refuse.
+// published: the wire shows the one row that Stored then takes, and nothing before it. It catches a
+// Publisher that publishes any subject the stream captures under notifications.legion., one that
+// takes an id without its nonce or for another destination, which a session could take first, and
+// one that stores an envelope its readers would refuse.
 func TestASubjectNoBuilderMadeOrAMalformedIDIsRefusedWithNothingPublished(t *testing.T) {
 	t.Parallel()
 	r := startRig(t)
 	state := contracts.LegionStateSubject(token)
 	r.createStream(t, nil, state)
-	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
-	conn := r.daemonAt(t, proxy.URL())
+	conn, wire := r.wiredAt(t, r.cluster.Servers[0].URL())
 	p, _ := publisher(t, conn)
 	const dedupeKey = "state:INFRA:refused"
 	good := newRow(t, state, dedupeKey)
@@ -791,9 +786,10 @@ func TestASubjectNoBuilderMadeOrAMalformedIDIsRefusedWithNothingPublished(t *tes
 	_, err = publish.ParseNonce(strings.ToUpper(string(nonce)))
 	require.Error(t, err)
 
-	require.NoError(t, conn.FlushWithContext(r.ctx))
-	require.Empty(t, proxy.TakeSubjects(t), "the subjects the daemon's connection published")
-	require.Zero(t, r.messages(t))
+	_, err = good.stored(r.ctx, p)
+	require.NoError(t, err)
+	require.Equal(t, []string{state}, wire.published(), "the subjects the daemon's connection published: that of the one row Stored takes")
+	require.Equal(t, uint64(1), r.messages(t))
 }
 
 // A subscriber that answers in the stream's place is not the stream: an answer that names another

@@ -36,8 +36,7 @@ func TestTheInitialFenceKeepsAPreConstructorDenialOutOfTheFirstCall(t *testing.T
 	t.Cleanup(release)
 	const sentinel = "initial.frontier.block"
 	heard := make(chan struct{}, 2)
-	dial := &pingDialer{pings: make(chan struct{}, 100)}
-	conn := r.daemonAt(t, proxy.URL(), natsgo.SetCustomDialer(dial), natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+	conn, wire := r.wiredAt(t, proxy.URL(), natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
 		if strings.Contains(err.Error(), sentinel) {
 			close(blocked)
 			<-released
@@ -52,14 +51,14 @@ func TestTheInitialFenceKeepsAPreConstructorDenialOutOfTheFirstCall(t *testing.T
 	p, fake := publisher(t, conn)
 	const managed = "first-managed-call"
 	held := proxy.Withhold(subject, managed)
-	for len(dial.pings) != 0 {
-		<-dial.pings
+	for len(wire.pings) != 0 {
+		<-wire.pings
 	}
 	row := newRow(t, subject, managed)
 	answer := make(chan error, 1)
 	go func() { _, err := row.stored(r.ctx, p); answer <- err }()
 	select {
-	case <-dial.pings:
+	case <-wire.pings:
 	case <-held.Held():
 	case <-testwait.Context(t).Done():
 		t.Fatal("the first managed call neither fenced nor published")
@@ -71,7 +70,6 @@ func TestTheInitialFenceKeepsAPreConstructorDenialOutOfTheFirstCall(t *testing.T
 	testwait.Receive(t, "the raw denial delivered once", heard)
 	fake.Advance(publish.DefaultAcknowledgementWait)
 	requireOutage(t, testwait.Receive(t, "the first managed call's own answer", answer), publish.ReasonNoAcknowledgement)
-	held.Drop()
 	require.Empty(t, heard)
 	require.Zero(t, r.messages(t))
 }

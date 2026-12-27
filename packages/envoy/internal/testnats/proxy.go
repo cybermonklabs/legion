@@ -29,7 +29,6 @@ type Proxy struct {
 	stop              context.CancelFunc
 	closing           sync.Once
 	rate              int
-	recordSubjects    bool
 	smallClientWindow bool
 
 	mu             sync.Mutex
@@ -41,7 +40,6 @@ type Proxy struct {
 	atGate         map[string]bool
 	withholds      []*Withheld
 	replies        []*Withheld
-	subjects       []string
 	keepServerEnds bool
 	pullRequests   []PullRequest
 	keptDeliveries []KeptDelivery
@@ -60,10 +58,6 @@ func ProxyClock(c clock.Clock) ProxyOption {
 
 func ProxyRate(bytesPerSecond int) ProxyOption {
 	return func(p *Proxy) { p.rate = bytesPerSecond }
-}
-
-func ProxyRecordSubjects() ProxyOption {
-	return func(p *Proxy) { p.recordSubjects = true }
 }
 
 func ProxySmallClientWindow() ProxyOption {
@@ -114,28 +108,6 @@ func (p *Proxy) SetLatency(rtt time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.delay = rtt / 2
-}
-
-// TakeSubjects returns the subjects published through the proxy since the last call. It fails the
-// test of a proxy that records none, whose empty result would falsely prove that nothing was
-// published.
-func (p *Proxy) TakeSubjects(t testing.TB) []string {
-	t.Helper()
-	if !p.recordSubjects {
-		t.Fatalf("the proxy at %s records no subjects: start it with ProxyRecordSubjects", p.listener.Addr())
-		return nil
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	subjects := p.subjects
-	p.subjects = nil
-	return subjects
-}
-
-func (p *Proxy) recordSubject(subject string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.subjects = append(p.subjects, subject)
 }
 
 func (p *Proxy) relaying(serverToClient bool) (time.Duration, []*Withheld) {
@@ -251,15 +223,6 @@ func (w *Withheld) Release() {
 	for _, op := range w.ops {
 		op.queue.put(op.data)
 	}
-	w.ops = nil
-}
-
-// Drop ends the hold and loses what it held back, as a network that dropped it would.
-func (w *Withheld) Drop() {
-	w.proxy.stopWithholding(w)
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.released = true
 	w.ops = nil
 }
 
@@ -474,9 +437,6 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 		reader = src.RemoteAddr().String()
 		operations.pulled = func(pull PullRequest) { p.recordPull(c, pull) }
 		operations.subscribed = func(sid, subject []byte) { p.recordSubscription(c, sid, subject) }
-		if p.recordSubjects {
-			operations.record = p.recordSubject
-		}
 	}
 	go func() {
 		defer queue.close()
@@ -542,7 +502,6 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 
 type clientOperations struct {
 	server     bool
-	record     func(subject string)
 	line       []byte
 	skip       bool
 	passed     bool
@@ -656,9 +615,6 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 				out = append(out, s.line...)
 			}
 			return out
-		}
-		if s.record != nil {
-			s.record(string(s.line[subject[0]:subject[1]]))
 		}
 		s.payload = size + len("\r\n")
 		if name := s.line[subject[0]:subject[1]]; !s.server && bytes.HasPrefix(name, []byte(pullRequestSubjects)) {

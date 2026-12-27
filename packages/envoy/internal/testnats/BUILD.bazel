@@ -170,13 +170,11 @@ go_test(
     srcs = [
         "duplicate_window_test.go",
         "header_block_test.go",
-        "proxy_drop_test.go",
-        "proxy_subjects_test.go",
     ],
     data = [],  # keep
-    embed = [":testnats"],
     race = "on",  # keep
     deps = [
+        ":testnats",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
