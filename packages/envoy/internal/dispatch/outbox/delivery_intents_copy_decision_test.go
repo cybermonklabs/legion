@@ -201,9 +201,9 @@ func TestACopyGoesOutWhileARoleMentionTheSessionDoesNotHoldIsStillPending(t *tes
 // A mention of a role nobody holds is kept for the role's next holder, and its attempt settles
 // queued and names no session. That gave the comment to nobody yet, so a copy decided after the keep
 // still goes to the issue's claimant and to an ask's follower. A session that has claimed the role
-// by then is the one the kept mention goes to, and gets no copy beside it.
+// by then is the one the kept mention is meant for, and gets no copy beside it.
 //
-// The first try of an event decides these copies while the mention is still pending. NATS refuses
+// The first try of an event can decide these copies while the mention is pending. NATS refuses
 // that try here, and the outbox rests on it with the mention kept before the role moves or a second
 // try is let go, so no copy decided before the keep is still on its way.
 func TestAMentionKeptForAnUnheldRoleTakesNoOtherSessionsCopy(t *testing.T) {
