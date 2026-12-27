@@ -626,11 +626,9 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
 			r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
-			answer, conflict := api.WriteMountFailure(w, req, err)
-			if !conflict {
+			failMount(w, req, err, "revoke session", codeSessionFailed, func() {
 				slog.Warn("dispatch: revoke sessions failed", "email", email, "error", err)
-			}
-			writeCodeError(answer, http.StatusInternalServerError, "revoke session", codeSessionFailed)
+			})
 			return
 		}
 	}
@@ -641,6 +639,14 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	w.Header().Add("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func failMount(w http.ResponseWriter, req *http.Request, err error, message, code string, logFailure func()) {
+	answer, conflict := api.WriteMountFailure(w, req, err)
+	if !conflict {
+		logFailure()
+	}
+	writeCodeError(answer, http.StatusInternalServerError, message, code)
 }
 
 type writeMountLoginKey struct{}
@@ -707,11 +713,11 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	if database := r.ctx.apiDeps.Store; database != nil {
 		restricted, err := api.RestrictedMember(req.Context(), database, login)
 		if err != nil {
-			answer, conflict := api.WriteMountFailure(w, req, err)
-			if !conflict && !accesslog.ClosedByClient(w, err) {
-				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", docs.LoggedFault(err))
-			}
-			writeCodeError(answer, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
+			failMount(w, req, err, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name(), func() {
+				if !accesslog.ClosedByClient(w, err) {
+					slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", docs.LoggedFault(err))
+				}
+			})
 			return
 		}
 		if restricted {

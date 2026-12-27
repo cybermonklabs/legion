@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func documentErrorCode(err error) (apicode.Code, bool) {
@@ -140,10 +139,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	err = s.uploadRefusal(err)
 	var ownConflict bool
 	if r != nil {
-		if answer, _ := r.Context().Value(answeredWriteErrorKey{}).(*answeredWriteError); answer != nil {
-			ownConflict = store.AttemptFrom(r.Context()).RefusedWith(err)
-			w = errorStatusWriter{ResponseWriter: w, answer: answer, err: err, ownConflict: ownConflict}
-		}
+		w, ownConflict = WriteMountFailure(w, r, err)
 	}
 	closed := accesslog.ClosedByClient(w, err)
 	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the

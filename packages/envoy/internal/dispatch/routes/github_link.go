@@ -141,11 +141,9 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	}
 	if connections := r.ctx.apiDeps.GitHubConnections; connections != nil {
 		if err := connections.StartLink(req.Context(), nonce, email, principal, githubLinkTTL); err != nil {
-			answer, conflict := api.WriteMountFailure(w, req, err)
-			if !conflict {
+			failMount(w, req, err, "pending link", codeGitHubLinkStartFailed, func() {
 				slog.Error("dispatch: record a GitHub account link's start failed", "email", email, "error", err)
-			}
-			writeCodeError(answer, http.StatusInternalServerError, "pending link", codeGitHubLinkStartFailed)
+			})
 			return
 		}
 	}
@@ -295,11 +293,9 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err != nil {
-		answer, conflict := api.WriteMountFailure(w, req, err)
-		if !conflict {
+		failMount(w, req, err, "the pending link could not be read", codeGitHubLinkFailed, func() {
 			slog.Error("dispatch: take a GitHub account link's pending flow failed", "email", email, "error", err)
-		}
-		writeCodeError(answer, http.StatusInternalServerError, "the pending link could not be read", codeGitHubLinkFailed)
+		})
 		return
 	}
 	work, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), githubLinkCompletionTimeout)
@@ -317,9 +313,9 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	}
 	if err := connections.CompleteLink(work, claim, user, tokens, client); err != nil {
 		if errors.Is(err, store.ErrGitHubLinkOutcomeUnknown) {
-			slog.Error("dispatch: a GitHub account link's outcome is unknown", "email", email, "error", err)
-			answer, _ := api.WriteMountFailure(w, req, err)
-			writeCodeError(answer, http.StatusInternalServerError, "GitHub may have been linked. Open Settings to see whether it is connected.", codeGitHubLinkOutcomeUnknown)
+			failMount(w, req, err, "GitHub may have been linked. Open Settings to see whether it is connected.", codeGitHubLinkOutcomeUnknown, func() {
+				slog.Error("dispatch: a GitHub account link's outcome is unknown", "email", email, "error", err)
+			})
 			return
 		}
 		revokeUnkeptGitHubToken(work, client, tokens.AccessToken)
@@ -327,9 +323,9 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 			writeCodeError(w, http.StatusConflict, "the GitHub link was ended while it completed; start again in Settings", codeGitHubLinkEnded)
 			return
 		}
-		slog.Error("dispatch: record a GitHub account link failed", "email", email, "error", err)
-		answer, _ := api.WriteMountFailure(w, req, err)
-		writeCodeError(answer, http.StatusInternalServerError, "the link could not be recorded", codeGitHubLinkFailed)
+		failMount(w, req, err, "the link could not be recorded", codeGitHubLinkFailed, func() {
+			slog.Error("dispatch: record a GitHub account link failed", "email", email, "error", err)
+		})
 		return
 	}
 	slog.Info("dispatch: GitHub account linked", "email", email, "github_user_id", user.ID, "origin", flow.Origin)
