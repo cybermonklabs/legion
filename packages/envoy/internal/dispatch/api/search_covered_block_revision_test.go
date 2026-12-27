@@ -2,11 +2,15 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -116,5 +120,40 @@ func TestTheCoveredBlockPickJudgesEachBlockByItsRevision(t *testing.T) {
 		if hit := found(answer, post); hit != nil && hit.BlockID != nil && *hit.BlockID != second {
 			t.Errorf("%s: the hit of %s names block %s, want %s, whose text at R2 holds the query's word", when, post, *hit.BlockID, second)
 		}
+	}
+}
+
+func TestABlockPastTheVectorBoundFailsNoSearch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newMovedMeaningRig(t, testServerOptions{}, "BOUND")
+	words := make([]string, 110_000)
+	for at := range words {
+		words[at] = fmt.Sprintf("w%06d", at)
+	}
+	long := strings.Join(words, " ")
+	var refused *pgconn.PgError
+	if _, err := rig.database.Pool.Exec(ctx, `select to_tsvector('english', $1::text)`, long); !errors.As(err, &refused) || refused.Code != "54000" {
+		t.Fatalf("the vector of the long block is taken (%v), want PostgreSQL to refuse it as too long", err)
+	}
+	post := baseIssueMessage(t, rig.database, rig.issue, "alice", "Alpha lynx notes.\n\n"+long)
+	windowOwedOwners(t, rig.deps)
+	embedMovedPostAs(t, rig.database, post, embed.BedrockModel, rig.project, relatedWordsVector("lynx"))
+	var blocks []string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select array_agg(b.block_id order by b.position) from comment_blocks b
+		 where b.comment_id = $1::uuid and b.position is not null
+		   and not exists (select from comment_block_texts x where x.comment_id = b.comment_id and x.block_id = b.block_id)
+	`, post).Scan(&blocks); err != nil || len(blocks) != 2 {
+		t.Fatalf("the blocks of %s with no recorded text are %v (%v), want both", post, blocks, err)
+	}
+	seedExec(t, rig.database, "windows that cover both blocks", `
+		update moved_comment_vectors set covers = $2::text[] where comment_id = $1::uuid
+	`, post, blocks)
+
+	answer := movedArmSearch(t, rig.handler, "lynx", "alice", rig.project, nil)
+	requireFoundByMeaning(t, "one covered block past the bound", answer, post)
+	if hit := found(answer, post); hit != nil && hit.BlockID != nil && *hit.BlockID != blocks[0] {
+		t.Errorf("the hit names block %s, want %s, which holds the query's word", *hit.BlockID, blocks[0])
 	}
 }

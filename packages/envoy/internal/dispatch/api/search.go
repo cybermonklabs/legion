@@ -2348,7 +2348,7 @@ type searchCoveredPick struct {
 const searchCoveredPickQuery = `
 	select distinct on (c.hit) c.hit, c.block_id
 	  from unnest($1::integer[], $2::text[], $3::text[], $4::integer[], $5::text[]) as c (hit, block_id, text, ord, query)
-	 order by c.hit, ts_rank_cd(to_tsvector('english', search_text(c.text)), c.query::tsquery) desc, c.ord`
+	 order by c.hit, ts_rank_cd(search_vector('', search_text(c.text)), c.query::tsquery) desc, c.ord`
 
 func pickCoveredCommentBlocks(ctx context.Context, db store.Queryer, response *displaymodel.SearchResponse, picks []searchCoveredPick) error {
 	if len(picks) == 0 {
