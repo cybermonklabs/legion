@@ -201,6 +201,7 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 	maps.Copy(successor.connected, state.connected)
 	maps.Copy(successor.writers, state.writers)
 	maps.Copy(successor.issueAdmissions, state.issueAdmissions)
+	successor.closed, successor.closedRead = state.closed, state.closedRead
 	successor.updateClasses = carried
 	successor.pendingUpdates = state.pendingUpdates
 	successor.queuedBytes = carriedBytes

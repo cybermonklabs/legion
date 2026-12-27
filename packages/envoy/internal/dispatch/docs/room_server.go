@@ -41,6 +41,20 @@ func (r *roomServer) closeRoom(ctx context.Context, room string, force bool) err
 	})
 }
 
+func (r *roomServer) closeFoundRoom(ctx context.Context, room string, found *crdt.Doc) error {
+	return r.closeWhenFree(ctx, room, func() error {
+		live := r.GetDoc(room)
+		if found != nil && live != found {
+			return nil
+		}
+		err := r.closeHeld(room, func() error { return r.Server.CloseRoom(room, true) })
+		if errors.Is(err, websocket.ErrRoomInUse) {
+			found = live
+		}
+		return err
+	})
+}
+
 const (
 	roomInUseFirstWait   = time.Millisecond
 	roomInUseLongestWait = 50 * time.Millisecond

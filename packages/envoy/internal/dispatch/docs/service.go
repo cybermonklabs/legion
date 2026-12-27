@@ -2026,11 +2026,12 @@ func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, insta
 	}
 	if instance == nil {
 		record()
+		found := s.srv.GetDoc(room)
 		if persist {
 			s.persistClosedLastActor(ctx, room, snapshot)
 			persist = false
 		}
-		s.closeRoomForIssue(ctx, room)
+		s.closeRoomForIssue(ctx, room, found)
 	} else {
 		closeKnown := func() error {
 			var wait time.Duration
@@ -2053,6 +2054,9 @@ func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, insta
 					}
 				} else if !errors.Is(closeErr, websocket.ErrRoomInUse) {
 					return closeErr
+				}
+				if s.stopping.Load() {
+					return ErrServiceUnavailable
 				}
 				wait = roomInUseBackoff.Next(wait)
 				if err := clock.Real().Sleep(ctx, wait); err != nil {
@@ -2142,12 +2146,13 @@ func (s *Service) setRoomIssueOpen(ctx context.Context, room string, read issueR
 	state := s.lockExistingState(room)
 	if state == nil {
 		if notified {
-			s.closeRoomForIssue(ctx, room)
+			s.closeRoomForIssue(ctx, room, s.srv.GetDoc(room))
 		}
 		return
 	}
 	alreadyClosed := state.closed
 	change := recordIssueChangeLocked(state, read)
+	found, held := s.srv.GetDoc(room), s.roomHeld(room)
 	var (
 		snapshot  closeSnapshot
 		reopenSeq uint64
@@ -2173,7 +2178,9 @@ func (s *Service) setRoomIssueOpen(ctx context.Context, room string, read issueR
 		s.persistClosedLastActor(ctx, room, snapshot)
 	}
 	if closes {
-		s.closeRoomForIssue(ctx, room)
+		if held {
+			s.closeRoomForIssue(ctx, room, found)
+		}
 		change.cancel()
 		if !notified {
 			s.hooks.countRecheckedIssueClose(room)
@@ -2224,8 +2231,8 @@ func (s *Service) persistClosedLastActor(ctx context.Context, room string, snaps
 	}
 }
 
-func (s *Service) closeRoomForIssue(ctx context.Context, room string) {
-	if err := s.srv.closeRoom(ctx, room, true); err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
+func (s *Service) closeRoomForIssue(ctx context.Context, room string, found *crdt.Doc) {
+	if err := s.srv.closeFoundRoom(ctx, room, found); err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 		s.log().Warn("dispatch: close a document room of an issue that closed or reopened",
 			"room", room, "error", err)
 	}

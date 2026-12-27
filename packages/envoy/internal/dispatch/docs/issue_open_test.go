@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -2083,6 +2084,28 @@ func TestAListenerReconnectRevokesAnOldWritableAdmissionOnAnAlreadyClosedRecord(
 	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
 }
 
+type queuedUpdate struct {
+	class          *queuedClass
+	update         []byte
+	seq            uint64
+	contentChanged bool
+	durable        bool
+}
+
+func copyQueuesLocked(state *roomState) (queued []queuedUpdate, parked []parkedBytes) {
+	for _, class := range state.updateClasses {
+		queued = append(queued, queuedUpdate{
+			class: class, update: bytes.Clone(class.update), seq: class.seq,
+			contentChanged: class.contentChanged, durable: class.durable,
+		})
+	}
+	parked = slices.Clone(state.parked)
+	for i := range parked {
+		parked[i].update = bytes.Clone(parked[i].update)
+	}
+	return queued, parked
+}
+
 func TestARepeatedIssueWakeKeepsClosedIssueCreditAndPendingBytes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2122,10 +2145,9 @@ func TestARepeatedIssueWakeKeepsClosedIssueCreditAndPendingBytes(t *testing.T) {
 	beforeSeq := state.creditSeq.Load()
 	beforeTimer := state.settle
 	beforeArmed := service.isSettleTimerArmed(beforeTimer)
-	beforeClasses := slices.Clone(state.updateClasses)
-	beforeParked := slices.Clone(state.parked)
+	beforeQueued, beforeParked := copyQueuesLocked(state)
 	service.unlockState(artifactID, state)
-	if len(beforeClasses) == 0 {
+	if len(beforeQueued) == 0 {
 		t.Fatal("the room queued no pending update before the repeat")
 	}
 	if len(beforeParked) == 0 {
@@ -2146,7 +2168,8 @@ func TestARepeatedIssueWakeKeepsClosedIssueCreditAndPendingBytes(t *testing.T) {
 	}
 	state = service.lockExistingState(artifactID)
 	sameCredit := reflect.DeepEqual(state.lastActor, beforeActor) && state.creditSeq.Load() == beforeSeq
-	sameQueues := reflect.DeepEqual(beforeClasses, state.updateClasses) && reflect.DeepEqual(beforeParked, state.parked)
+	afterQueued, afterParked := copyQueuesLocked(state)
+	sameQueues := reflect.DeepEqual(beforeQueued, afterQueued) && reflect.DeepEqual(beforeParked, afterParked)
 	sameTimer := state.settle == beforeTimer && service.isSettleTimerArmed(beforeTimer)
 	service.unlockState(artifactID, state)
 	if !sameCredit || !sameQueues || !sameTimer || !reflect.DeepEqual(beforePending, room.PendingStats()) {
@@ -2515,7 +2538,7 @@ func TestASocketsRoomLoadIgnoresAnOlderReadOnTheRecordThatReplacedItsOwn(t *test
 	if successor == nil || successor == state {
 		t.Fatal("the failed room's record was not replaced, so nothing here is tested")
 	}
-	successor.recordIssueLocked(issueRead{open: false, at: older})
+	successor.closed, successor.closedRead = true, older
 	service.unlockState(artifactID, successor)
 	letGo()
 	requireScopeAndText(t, awaitConnectedBrowser(t, dialed, "alice"), "alice", "read-write", "Room cap probe.\n")
@@ -2981,4 +3004,248 @@ func TestARefusedAppendRetriesWhileARebuildMarkerStands(t *testing.T) {
 	if got := snapshots.Load(); got != 1 {
 		t.Fatalf("the refused close read its snapshot %d times, want one", got)
 	}
+}
+
+func TestAFailedRoomsReplacementRecordKeepsItsIssueReadAgainstAnOlderWake(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocuments(t, database, 1)[0]
+	service, server := newHeldAppendsService(t, database)
+	older := time.Now()
+	parked, sockets, letGo := parkRegisteredSocket(t, service)
+	dialed := connectBrowserAsync(server.URL, artifactID, "alice")
+	awaitSocketParked(t, parked)
+	socket := testwait.Receive(t, "the registered socket's context", sockets)
+	state := service.lockExistingState(artifactID)
+	if state == nil {
+		t.Fatal("the registered socket holds no record")
+	}
+	service.unlockState(artifactID, state)
+	service.failRoom(artifactID, errors.New("the registered socket's room failed"))
+	testwait.Returns(t, "the failed record to hand over", service.evictions.Wait)
+	successor := service.lockExistingState(artifactID)
+	if successor == nil || successor == state {
+		t.Fatal("the failed room's record was not replaced, so nothing here is tested")
+	}
+	service.unlockState(artifactID, successor)
+	service.setRoomIssueOpen(poolguard.WithTransactionTracking(context.Background()), artifactID, issueRead{open: false, at: older}, true)
+	if err := context.Cause(socket); err != nil {
+		t.Fatalf("a wake that read the issue before the socket did revoked it after its room failed: %v", err)
+	}
+	if recordReadsClosed(service, artifactID) {
+		t.Fatal("the replacement record took a read older than the one the failed record held")
+	}
+	letGo()
+	requireScopeAndText(t, awaitConnectedBrowser(t, dialed, "alice"), "alice", "read-write", "Room cap probe.\n")
+}
+
+func TestARefusedAppendsCloseEndsAtShutdownWhileARebuildMarkerStands(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocuments(t, database, 1)[0]
+	service, _ := newHeldAppendsService(t, database)
+	holdRoomsResident(t, service)
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the empty room: %v", err)
+	}
+	instance := service.instanceOf(service.srv.GetDoc(artifactID))
+	if instance == nil {
+		t.Fatal("the refusal has no room")
+	}
+	waited := make(chan struct{})
+	var once sync.Once
+	inject := service.srv.OnInject
+	service.srv.OnInject = func(ctx context.Context, info websocket.InjectInfo) error {
+		err := inject(ctx, info)
+		if info.Room == artifactID && errors.Is(err, errRoomRebuilding) {
+			once.Do(func() { close(waited) })
+		}
+		return err
+	}
+	testcleanup.Add(t, func() { service.rebuilding.Delete(artifactID) })
+	service.rebuilding.Store(artifactID, struct{}{})
+	service.refuseClosedIssueAppend(artifactID, instance, time.Now())
+	testwait.Receive(t, "the refused append's close to find the rebuild marker", waited)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := service.Shutdown(ctx); err != nil {
+		t.Fatalf("the shutdown waited for a refused append's close that waits for a rebuild: %v", err)
+	}
+	testwait.Returns(t, "the refused append's close to end while the rebuild marker stands", service.evictions.Wait)
+	if _, stands := service.rebuilding.Load(artifactID); !stands {
+		t.Fatal("the rebuild marker left before the close ended, so nothing here is tested")
+	}
+}
+
+func TestAnIssueWakeThatFoundItsRoomInUseLeavesTheReplacementOpen(t *testing.T) {
+	t.Parallel()
+	ctx := poolguard.WithTransactionTracking(context.Background())
+	for _, c := range []struct {
+		name string
+		wake func(service *Service, artifactID string)
+	}{
+		{"loaded when recorded", func(service *Service, _ string) { service.issueOpenChanged(ctx, "DOC-1") }},
+		{"loading when recorded", func(service *Service, artifactID string) { service.closeRoomForIssue(ctx, artifactID, nil) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocuments(t, database, 1)[0]
+			service, server := newHeldAppendsService(t, database)
+			holdRoomsResident(t, service)
+			alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "Room cap probe.\n")
+			original := service.srv.GetDoc(artifactID)
+			pinned, replace := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			letReplace := func() { once.Do(func() { close(replace) }) }
+			testcleanup.Add(t, letReplace)
+			var closeErr error
+			applied := make(chan error, 1)
+			go func() {
+				applied <- service.srv.Apply(withOwnerVerified(context.Background()), artifactID, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
+					close(pinned)
+					<-replace
+					closeErr = service.srv.Server.CloseRoomWithin(artifactID, held, true)
+				})
+			}()
+			testwait.Receive(t, "another caller to pin the original room", pinned)
+			retried := make(chan struct{})
+			var attempts atomic.Int32
+			beforeClose := service.srv.beforeClose
+			service.srv.beforeClose = func(room string) {
+				if beforeClose != nil {
+					beforeClose(room)
+				}
+				if room == artifactID && attempts.Add(1) == 2 {
+					close(retried)
+				}
+			}
+			writeIssueClosed(t, database, "DOC-1", true)
+			woken := make(chan struct{})
+			go func() {
+				defer close(woken)
+				c.wake(service, artifactID)
+			}()
+			testwait.Receive(t, "the wake to find the original room in use", retried)
+			gate := service.srv.acquireGate(artifactID)
+			gate.Lock()
+			var opened sync.Once
+			letClose := func() {
+				opened.Do(func() {
+					gate.Unlock()
+					service.srv.releaseGate(artifactID, gate)
+				})
+			}
+			testcleanup.Add(t, letClose)
+			letReplace()
+			if err := testwait.Receive(t, "the other caller to close the original room", applied); err != nil && !errors.Is(err, websocket.ErrNoChanges) {
+				t.Fatalf("release the original room: %v", err)
+			}
+			if closeErr != nil {
+				t.Fatalf("close the original room: %v", closeErr)
+			}
+			requireEnds(t, alice, "the original room closed")
+			bob := connectWithScope(t, server.URL, artifactID, "bob", "readonly", "Room cap probe.\n")
+			replacement := service.srv.GetDoc(artifactID)
+			if replacement == nil || replacement == original {
+				t.Fatal("the fresh browser did not load a replacement room")
+			}
+			closes := requireRoomCounters(t, service, artifactID).RoomCloses
+			letClose()
+			testwait.Receive(t, "the wake to finish", woken)
+			if service.srv.GetDoc(artifactID) != replacement {
+				t.Fatal("the wake closed a room that loaded after it recorded the issue's change")
+			}
+			requireSameIssueRoom(t, service, artifactID, replacement, closes, bob)
+		})
+	}
+}
+
+func TestAnIssueWakeThatWaitsToStoreItsCreditLeavesTheReplacementOpen(t *testing.T) {
+	t.Parallel()
+	for _, loaded := range []bool{true, false} {
+		t.Run(fmt.Sprintf("loadedWhenRecorded=%t", loaded), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			artifactID := createDocuments(t, database, 1)[0]
+			service, server := newHeldAppendsService(t, database)
+			holdRoomsResident(t, service)
+			if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+				t.Fatalf("load the room: %v", err)
+			}
+			original := service.srv.GetDoc(artifactID)
+			if original == nil || connectedBrowsers(service, artifactID) != 0 {
+				t.Fatal("the wake has no original room without browsers")
+			}
+			recordRowEditSource(t, service, artifactID, model.Actor{Kind: "user", ID: "bob"})
+			recordRoomEditSource(service, artifactID, model.Actor{Kind: "user", ID: "alice"})
+			unload := func() {
+				t.Helper()
+				sweepIdleRoomsNow(service)
+				if service.srv.GetDoc(artifactID) != nil {
+					t.Fatal("the original room is still resident, so nothing here is tested")
+				}
+			}
+			if !loaded {
+				unload()
+			}
+			holder, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the transaction that holds the document: %v", err)
+			}
+			defer holder.Rollback(ctx)
+			if err := lockDocumentRoom(ctx, holder, artifactID); err != nil {
+				t.Fatalf("hold the document as an append does: %v", err)
+			}
+			handled := closeIssueOnItsOwnGoroutine(t, service, "DOC-1")
+			storetest.WaitForLockWaiters(t, holder, 1)
+			requireRecordClosed(t, service, artifactID)
+			if loaded {
+				unload()
+			}
+			carol := connectWithScope(t, server.URL, artifactID, "carol", "readonly", "Room cap probe.\n")
+			replacement := service.srv.GetDoc(artifactID)
+			if replacement == nil || replacement == original {
+				t.Fatal("the browser did not load a replacement while the wake waited for the document")
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("release the document: %v", err)
+			}
+			awaitNotifiedClose(t, handled)
+			if service.srv.GetDoc(artifactID) != replacement {
+				t.Fatal("the wake closed a room that loaded while it waited to store its credit")
+			}
+			requireRoomAnswers(t, carol, "the replacement that loaded while the wake waited")
+		})
+	}
+}
+
+func TestARefusedAppendWithoutAnInstanceClosesTheRoomThatLoadedWhileItReadTheRow(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocuments(t, database, 1)[0]
+	service, server := newHeldAppendsService(t, database)
+	holdRoomsResident(t, service)
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the first room: %v", err)
+	}
+	parked, release := parkCloseBetweenItsSnapshotReads(service, artifactID)
+	var once sync.Once
+	letGo := func() { once.Do(func() { close(release) }) }
+	testcleanup.Add(t, letGo)
+	writeIssueClosed(t, database, "DOC-1", true)
+	service.refuseClosedIssueAppend(artifactID, nil, time.Now())
+	awaitCloseParked(t, parked)
+	sweepIdleRoomsNow(service)
+	if service.srv.GetDoc(artifactID) != nil {
+		t.Fatal("the first room is still resident, so nothing here is tested")
+	}
+	bob := connectWithScope(t, server.URL, artifactID, "bob", "readonly", "Room cap probe.\n")
+	letGo()
+	waitForRefusedAppendClose(t, service)
+	if service.srv.GetDoc(artifactID) != nil {
+		t.Fatal("the refusal left the room that loaded while it read the row")
+	}
+	requireEnds(t, bob, "the refusal with no known instance closes the room by its name")
 }

@@ -391,11 +391,13 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   Admission holds the room's record before reading the issue, and issue reads are ordered by when they started, so a delayed read cannot replace a newer one.
   A socket registered before it joins is cancelled when its admission is revoked, even if the room's close fails.
   A room with no record still closes on a wake.
+  A wake closes only the room that was loaded or loading when it recorded the change, so a room that a browser loads while the wake waits stays open.
   A browser's append also reads the issue's state in its own transaction.
   The append is refused when its room took the edit more than 2 seconds (`closeMargin`) after the close committed.
   The issue-close test admits an edit that the room took before then, even when its append reaches the database after the close.
   Once stored, the document's next settlement saves it, whether or not the issue is closed.
-  An append the issue refuses always closes the room instance that took it, even if the issue reopened before the close ran.
+  An append the issue refuses closes the room instance that took it, even if the issue reopened before the close ran.
+  If that instance is already gone, the refusal changes nothing, and the issue's own wake ends the connections whose admission it revokes.
   For a known room instance, it pins that document before recording the refusal and closes only that instance, so an idle unload cannot swap in a replacement room before the close.
   Its earlier issue read cannot replace a newer read recorded by a waiting admission.
   A close through `PATCH` stamps `closed_at` again after it has written the blocks of the asks it withdraws, just before its events and its commit, so the 2 seconds count from about the commit.
