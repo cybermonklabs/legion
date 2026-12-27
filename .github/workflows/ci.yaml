@@ -617,8 +617,9 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          # Job control, so that each bazel command is a process group this step can end as a whole:
-          # with a trap set, bash runs the command in a subshell of its own rather than replacing it.
+          # Job control, so that each bazel command is a process group of its own: a backgrounded
+          # function runs in a subshell, and bazel run starts testkeys as a child of its own, so the
+          # pid this step waits for is not the whole of what it started.
           set -m
           target=//packages/envoy/internal/cistore:cistore_test
           # The job's own Bazel, as "Build and test" takes it.
