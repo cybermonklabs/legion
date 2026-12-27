@@ -507,9 +507,6 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	default:
 		m.class = classDue
 	}
-	if mintHeld && m.class == classDue {
-		m.class, m.wake = classHeld, sooner(m.wake, state.mintRetryAt)
-	}
 	if state.pending != m.fingerprint && state.completed != m.fingerprint {
 		state.failures = 0
 	}
@@ -517,11 +514,12 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		switch {
 		case state.decided == m.fingerprint:
 			m.fill = true
-		case m.class == classCurrent && mintHeld:
-			m.wake = sooner(m.wake, state.mintRetryAt)
 		case m.class == classCurrent:
 			m.class = classDue
 		}
+	}
+	if mintHeld && m.class == classDue {
+		m.class, m.wake = classHeld, sooner(m.wake, state.mintRetryAt)
 	}
 	m.state = state
 }

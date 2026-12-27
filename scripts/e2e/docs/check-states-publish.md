@@ -89,7 +89,9 @@ Each item below names a case and how it is driven, then what must hold for it to
 - `new-result` — a pass of `k2` at H2, then a second pass of it
 
   `k2` at H2 stored `yes` from the tester after the first, and one envelope of it; after the second, stored `yes` again, naming a later event, and one envelope of that.
-  The case then retracts the two passes, so that the fail `test-handoff` records at H2 counts there alone: `k2` at H2 stored `no` for `no_result`, and one envelope of it
+  The case then retracts the two passes, the older one first, so that the fail `test-handoff` records at H2 counts there alone.
+  In the other order, a settle between the two would find another deciding result and publish one more event.
+  After both: `k2` at H2 stored `no` for `no_result`, and one envelope of it
 
 - `test-handoff` — a fail of `k2` at H2, then at once `dispatch handoff-write --issue ACME-1 --phase test --body-file -`
 

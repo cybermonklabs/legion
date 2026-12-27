@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1097,18 +1096,6 @@ func TestTheBacklogStaysQuietWhenItsFirstReadFails(t *testing.T) {
 	wantQuiet(t, "the settle that reads CI again", events, true)
 }
 
-type unreadableHead struct {
-	cievents.Reader
-	head string
-}
-
-func (r unreadableHead) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
-	if sha == r.head {
-		return cievents.Head{}, errors.New("the CI record of this head does not answer")
-	}
-	return r.Reader.Read(ctx, repo, sha)
-}
-
 // TestAHeadWhoseCICannotBeReadSilencesNoOtherHead: k3 passed at two heads. The read of H1's CI fails
 // in the settle that reads a failure of the job at H2. H2 publishes its one no, and H1 publishes
 // nothing and keeps its yes. It fails where a failed read counts for the check at every head.
@@ -1119,29 +1106,13 @@ func TestAHeadWhoseCICannotBeReadSilencesNoOtherHead(t *testing.T) {
 		rig.ci.webhook(ciJobRepository, head, checkStatesJob, int64(901+index), "completed", "success", ciRunCompletedAt)
 		writeHead(t, rig.database, ciJobRepository, 70+index, head, "open", rig.issue)
 	}
-	settleOwed(t, rig)
-	wantState := func(what, head, state string) {
-		t.Helper()
-		if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, head, "k3"); !held || row.state != state {
-			t.Fatalf("%s: k3 at %.6s is published as %+v (held=%t), want %s", what, head, row, held, state)
-		}
-	}
-	wantState("before the failed read", eachHeadH1, "yes")
-	wantState("before the failed read", eachHeadH2, "yes")
+	wantEvents(t, "k3 at both heads", settleOwed(t, rig), stateWant{"k3", eachHeadH1, "yes", ""}, stateWant{"k3", eachHeadH2, "yes", ""})
 
-	rig.settler.evidence = unreadableHead{Reader: rig.settler.evidence, head: eachHeadH1}
-	completed, err := time.Parse(time.RFC3339, ciRunCompletedAt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rig.ci.webhook(ciJobRepository, eachHeadH2, checkStatesJob, 903, "completed", "failure", completed.Add(5*time.Minute).Format(time.RFC3339))
+	rig.settler.evidence = unreadCI{Reader: rig.settler.evidence, head: eachHeadH1}
+	rig.ci.webhook(ciJobRepository, eachHeadH2, checkStatesJob, 903, "completed", "failure", ciTime(t, ciRunCompletedAt).Add(5*time.Minute).Format(time.RFC3339))
 	rig.owe(t, rig.issue)
-	events := settleOwed(t, rig)
-	if len(events) != 1 || len(eventsOfCheck(events, "k3", eachHeadH2)) != 1 {
-		t.Fatalf("the settle that reads one head's failure and not the other's CI published %v, want one event, of k3 at H2", eventLines(events))
-	}
-	wantState("after it", eachHeadH1, "yes")
-	wantState("after it", eachHeadH2, "no")
+	wantEvents(t, "the settle that reads one head's failure and not the other's CI", settleOwed(t, rig), stateWant{"k3", eachHeadH2, "no", "fail"})
+	wantPublished(t, "after it", rig, "k3", ciJobRepository, eachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{ciResultRole}})
 }
 
 func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {

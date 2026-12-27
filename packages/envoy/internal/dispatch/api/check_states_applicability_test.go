@@ -275,21 +275,40 @@ func TestASettleWaitsForTheRetryOfAFailedRead(t *testing.T) {
 	rig.owe(t, rig.issue)
 	rig.exec(t, `update check_states_owed set failures = 1, due_at = now() + interval '1 hour' where issue_key = $1`, rig.issue)
 	rig.exec(t, `update check_state_serials set basis_owed = pg_current_xact_id() where issue_key = $1`, rig.issue)
-	retryAt := func() (due time.Time) {
-		t.Helper()
-		if err := rig.database.Pool.QueryRow(t.Context(), `select due_at from check_states_owed where issue_key = $1`, rig.issue).Scan(&due); err != nil {
-			t.Fatalf("read the mark's due time: %v", err)
-		}
-		return due
-	}
-	reads, due := 0, retryAt()
+	reads, marks := 0, marksHeld(t, rig.database, rig.issue)
 	other := rig.settlerOf(t, rig.served.deps, "another process", checkStatesHooks{afterMarks: func(string) { reads++ }})
 	ran, failed, owed := other.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue)
-	if !ran || failed || owed || reads != 0 || !retryAt().Equal(due) {
-		t.Fatalf("a settle inside the retry wait: ran=%t failed=%t owed=%t, %d reads, due at %s; want a turn that reads nothing and leaves %s", ran, failed, owed, reads, retryAt(), due)
+	left := marksHeld(t, rig.database, rig.issue)
+	if !ran || failed || owed || reads != 0 || len(marks) != 1 || len(left) != 1 || left[0].id != marks[0].id || !left[0].dueAt.Equal(marks[0].dueAt) {
+		t.Fatalf("a settle inside the retry wait: ran=%t failed=%t owed=%t, %d reads, the marks %+v; want a turn that reads nothing and leaves %+v", ran, failed, owed, reads, left, marks)
 	}
 	rig.exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.issue)
 	if ran, failed, _ := other.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue); !ran || failed || reads == 0 {
 		t.Fatalf("the settle at the retry time: ran=%t failed=%t, %d reads; want one that reads", ran, failed, reads)
+	}
+}
+
+// TestASettleOfAnIssueWhoseParentsAreTooDeepPublishes: no read of the repository of an issue whose
+// parent chain passes the cap can succeed, so the settle goes on without one. The issue's passed
+// check is published, and no mark waits for a retry. It fails where that read counts as a failed one.
+func TestASettleOfAnIssueWhoseParentsAreTooDeepPublishes(t *testing.T) {
+	t.Parallel()
+	const first, ancestors = 1000, refs.IssueDepthCap + 1
+	rig := newCheckStatesRig(t, checkStatesBlock("c", ciCheckOrdinary, "The ordinary check passes."))
+	rig.exec(t, `
+		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
+		select $1 || '-' || n, $1, n, 'Ancestor ' || n, case when n > $2 then $1 || '-' || (n - 1) end,
+			'{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
+		from generate_series($2::int, $2::int + $3::int - 1) n order by n`, ciJobProject, first, ancestors)
+	rig.exec(t, `update issues set parent_key = $2 where key = $1`, rig.issue, fmt.Sprintf("%s-%d", ciJobProject, first+ancestors-1))
+	if _, err := refs.IssueRepository(t.Context(), rig.database.Pool, rig.issue); !errors.Is(err, refs.ErrIssueRepoTooDeep) {
+		t.Fatalf("precondition: the repository of an issue with %d ancestors is read with %v, want %v", ancestors, err, refs.ErrIssueRepoTooDeep)
+	}
+	writeSettlerBranchHead(t, rig, ciJobRepository, 2, settlerWholeBranch, "", formerB, formerSecond(0))
+	storedResult(t, rig, "c", "tester", "pass", formerB, "")
+	settleOwed(t, rig)
+	wantPublished(t, "the issue whose parents are too deep", rig, "c", ciJobRepository, formerB, routeYes)
+	if left := marksOf(t, rig.database, rig.issue); left != 0 {
+		t.Fatalf("the settle left %d marks, want none", left)
 	}
 }
