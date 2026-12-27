@@ -1,0 +1,6 @@
+kind: Changed
+body: >-
+  Issue reads, lists, write answers, status change answers and replayed write answers name no issue the reader cannot read in `unmet_blockers`; `eligible` is unchanged. `issue.eligibility_changed` is written with Dispatch's own system actor, so it names no person of a hidden project.
+time: 2026-12-27T19:06:43Z
+custom:
+  Issue: INFRA-3570

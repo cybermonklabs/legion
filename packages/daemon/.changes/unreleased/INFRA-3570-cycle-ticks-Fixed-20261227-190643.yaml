@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  A controller tick the earlier release queued with a `blocked[].cycle` row now decodes after the upgrade: migration `20261227174427` strips `cycle` from queued controller notices. Before, such a tick was retried for ever and held every later tick of its project.
+time: 2026-12-27T19:06:43Z
+custom:
+  Issue: INFRA-3570
