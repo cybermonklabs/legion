@@ -45,15 +45,19 @@ func inFlightHeadsHeld() []CloseWaitHeadView {
 func withInFlightHeads(state State) State {
 	issues := maps.Clone(state.Issues)
 	keys := slices.Sorted(maps.Keys(issues))
-	if len(keys) > 0 {
-		issue := issues[keys[0]]
-		wait := CloseWaitView{}
-		if issue.CloseWait != nil {
-			wait = *issue.CloseWait
+	// Only an issue that already waits carries a head still in flight: giving a close wait to an
+	// issue that has none would move what the other bands and strips take, which is not this
+	// entry's change.
+	for _, key := range keys {
+		issue := issues[key]
+		if issue.CloseWait == nil {
+			continue
 		}
+		wait := *issue.CloseWait
 		wait.InFlight = inFlightHeadsHeld()
 		issue.CloseWait = &wait
-		issues[keys[0]] = issue
+		issues[key] = issue
+		break
 	}
 	state.Issues = issues
 	return state
