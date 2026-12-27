@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -153,7 +154,7 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	t.Parallel()
-	for _, pass := range []string{"document-search-fill", "issue-sessions-fill", "dashboard-assets"} {
+	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassDecisionsPhase1, readiness.PassDashboardAssets} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
@@ -415,7 +416,7 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
 	seedLegacyBootReviews(t, db, 1)
-	migrateSQL(t, db, `update search_items_fill set done = false, completed_at = null`)
+	migrateSQL(t, db, `update search_items_bm25_terms_fill set kind = '', id = '', done = false, completed_at = null`)
 	unlock := holdServingRegistry(t, db)
 	p := stepProcess(t, db, env)
 	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock($1)%", 1, p.Process)
@@ -438,8 +439,8 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 	if !migrateRead[bool](t, db, `select content_sha256 is null from artifact_reviews`) {
 		t.Error("the review repair ran while the assets were absent")
 	}
-	if migrateRead[bool](t, db, `select done from search_items_fill`) {
-		t.Error("the search items fill ran while the assets were absent")
+	if migrateRead[bool](t, db, `select done from search_items_bm25_terms_fill`) {
+		t.Error("the BM25 counts fill ran while the assets were absent")
 	}
 
 	releaseResult(t, env, 0, "", "migrate")
@@ -448,8 +449,8 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 1 {
 		t.Errorf("registered processes after publish = %d, want 1", n)
 	}
-	testwait.Eventually(t, "the repairs and search items fill to run after registration", func() bool {
-		return migrateRead[bool](t, db, `select (select done from search_items_fill)
+	testwait.Eventually(t, "the repairs and the BM25 counts fill to run after registration", func() bool {
+		return migrateRead[bool](t, db, `select (select done from search_items_bm25_terms_fill)
 			and exists (select from artifact_reviews where content_sha256_source = 'backfill')`)
 	})
 }
@@ -650,7 +651,7 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 
-	tables := []string{"release_pass_receipts", "document_search_backfill", "session_titles_backfill", "issue_sessions_fill", "dashboard_build_assets"}
+	tables := []string{"release_pass_receipts", "dashboard_build_assets"}
 	readScans := func() map[string]int64 {
 		return postgresTableStats(t, db, `seq_scan + coalesce(idx_scan, 0)`, tables)
 	}

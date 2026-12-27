@@ -255,6 +255,7 @@ def stop(*_):
 
 signal.signal(signal.SIGTERM, stop)
 note("boot")
+print("coverage counts recounted", flush=True)
 server = HTTPServer(("127.0.0.1", 0), Handler, bind_and_activate=False)
 server.socket.close()
 server.socket = socket.socket(fileno=int(os.environ["DISPATCH_LISTEN_FD"]))

@@ -6,7 +6,7 @@ Run a Go test, Bun suite, or shell or Python harness through its Bazel target:
 bazel test //packages/daemon/internal/api:api_test                 # one Go test target
 bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild)
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
-bazel test //bazel/go:go_name_lists_test                            # one shell harness
+bazel test //bazel/go:go_name_lists_test                            # one shell harness, in its six parts
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target, and the Go test name lists (bazel/go/go_name_lists.py)
 ```
@@ -19,6 +19,21 @@ The GitHub `ci` job runs on pull requests and on the merge bot's staging pushes.
 It builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.
+
+The Linux helper in `tools/ci-retire` retires completed temporary inventory and selector work without changing the trusted checkout, caches or completion records.
+It records an inventory's original raw Bazel workspace, output base and server only when that inventory invokes raw Bazel.
+When no outer raw invocation occurs, it removes the validated temporary source and scratch without starting Bazel to query or expunge an output base.
+The selector's batch output needs no live server, but its registered source and output identities still need to match before removal.
+Cleanup refuses uncertain ownership or a live owned process.
+The command exits with the first eligible failure it observes: a signal, the work's exit, a terminal setup failure or a cleanup failure.
+A stored initialization or registration refusal becomes eligible when the lifetime adopts it after work has completed.
+Settlement covers the command's own session.
+Cleanup stops the inventory's own server.
+Callers must keep detached readers and nested servers' files outside the scratch being retired.
+Server registration has a five-second acceptance and Git-command deadline.
+The registry validates one registration at a time, and waiting for another validation counts against that deadline.
+A claimed registration finishes its reads before its caller can begin cleanup; that deadline does not make synchronous filesystem reads interruptible.
+
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
 Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
@@ -60,6 +75,8 @@ The group joins only the per-package filegroups for the files it reads.
 Every test target declares its non-source reads in `data`.
 A Bun target copies its declared files into `$TEST_TMPDIR` and links to the declared outputs of the frozen install, `@bun_checkout//:store`.
 A target that requires dependencies to resolve inside the copy extracts the same archive there.
+Bun build inputs can be read-only, and a staged copy can keep those permissions.
+A fixture can derive a changed file by creating it in the build's own staging directory instead of reopening a staged input.
 
 When `with-tools.sh` or `bazel run //bazel/tools:publish_bun_checkout` publishes the frozen install on Linux, it locks the checkout directory itself, so publishers sharing a checkout take turns without a lock file or write access to the checkout's parent.
 The publisher stages missing install members in an ignored `.bun-checkout.*` directory at the checkout root so it can rename them into place on the same filesystem.
