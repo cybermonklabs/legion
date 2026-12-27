@@ -21,15 +21,15 @@ const (
 
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
 // it drains the queue 20261201082432's triggers fill (store.DrainSearchItemsQueue) once at start,
-// then on each signal of wake, a wake on EventsChannel, at most once each searchItemsWorkerGap, and
-// drains again at once while a batch comes back full, until ctx ends. A statement that queued a row
-// notifies that channel at its commit (migration 20261222175301_search_items_queue_notify), as
-// every commit that appends an event does, so the worker also wakes on events that queued nothing:
-// each pass first reads whether the queue holds a row (store.SearchItemsQueued), which takes no
-// lock, and drains only where it does. Between passes it sends no statement. The boot registers
-// wake on the process's listener hub before the hub runs (cmd/dispatch's configureWakes), and the
-// hub signals it after each LISTEN too (pglisten.Hub.Wake), so rows whose notification reached no
-// process while the hub had no connection are drained then. The boot starts it in every process
+// then on each signal of wake, a wake on EventsChannel, at most once each searchItemsWorkerGap,
+// until ctx ends. A statement that queued a row notifies that channel at its commit (migration
+// 20261222175301_search_items_queue_notify), as every commit that appends an event does, so the
+// worker also wakes on events that queued nothing: each pass first reads whether the queue holds a
+// row (store.SearchItemsQueued), which takes no lock, and drains only where it does. Between passes
+// it sends no statement. The boot registers wake on the process's listener hub before the hub runs
+// (cmd/dispatch's configureWakes), and the hub signals it after each LISTEN too
+// (pglisten.Hub.Wake), so rows whose notification reached no process while the hub had no
+// connection are drained then. The boot starts it in every process
 // (cmd/dispatch/startup_store_loops.go).
 //
 // It takes no lease. Each batch takes, first in its own transaction, the one advisory lock every
@@ -37,9 +37,10 @@ const (
 // processes' workers and the fill write the table one batch at a time, and each batch reads the
 // live tables only once it holds the lock.
 //
-// A read or a batch that fails is logged and the queue rows stay, since they go only with a
+// A read or a drain that fails is logged and the queue rows stay, since they go only with a
 // batch's commit, and the worker tries again after searchItemsWorkerRetry; ctx ending is how the
-// loop stops and is no failure.
+// loop stops and is no failure. A batch of several rows that the statement_timeout ends fails no
+// drain, which goes on with fewer rows (store.DrainSearchItemsQueue).
 func RunSearchItemsWorker(ctx context.Context, database *store.Store, wake <-chan struct{}) {
 	duty.RunWoken(ctx, searchItemsWorker(database, wake, clock.Real()))
 }
@@ -66,19 +67,13 @@ func drainSearchItemsQueue(ctx context.Context, database *store.Store) bool {
 	if !queued {
 		return true
 	}
-	for ctx.Err() == nil {
-		taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
-		if err != nil {
-			if ctx.Err() == nil {
-				slog.Error("dispatch: a search items worker batch failed; its queue rows wait for the worker's retry", "error", err)
-			}
-			return false
+	if _, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil {
+		if ctx.Err() == nil {
+			slog.Error("dispatch: a search items worker batch failed; its queue rows wait for the worker's retry", "error", err)
 		}
-		if taken < store.SearchItemsQueueBatch {
-			return true
-		}
+		return false
 	}
-	return false
+	return true
 }
 
 const searchItemsFillLease = "search-items-fill"

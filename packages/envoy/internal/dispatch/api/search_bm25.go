@@ -1159,13 +1159,6 @@ func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 	if s.deps.SearchItemsWorkerRuns {
 		return nil
 	}
-	for {
-		taken, err := s.deps.Store.DrainSearchItemsQueue(ctx, versions.HeadForm)
-		if err != nil {
-			return err
-		}
-		if taken < store.SearchItemsQueueBatch {
-			return nil
-		}
-	}
+	_, err := s.deps.Store.DrainSearchItemsQueue(ctx, versions.HeadForm)
+	return err
 }
