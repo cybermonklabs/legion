@@ -125,9 +125,15 @@ type Delivery struct {
 	ProviderErrorRetries    int
 	ProviderErrorNote       string
 	UpdateRetryRevision     *WorkRevision
+	UpdateRetryAfter        RetryAfterTurn
 	RoundNamed              bool
 	Agent                   plan.AgentID
 	StartAt                 StartAt
+}
+
+type RetryAfterTurn struct {
+	Generation uint64 `json:"generation,omitempty"`
+	Sequence   uint64 `json:"sequence,omitempty"`
 }
 
 // IssuedSend is a send of its delivery this daemon issued, kept with the delivery so that a daemon
@@ -137,11 +143,15 @@ type Delivery struct {
 // and its Answered mark only in the write that carries its answer's count and the end of the
 // silent run.
 //
-// A delivery's UpdateRetryRevision is set only on a retry of a phase assignment whose carried turn
-// an invalidation outdated. It holds the work revision the retry stands at, which the retry's first
-// send in a launch moves to the revision that send goes out at; each send's RetryRevision holds the
-// revision it went out at. Only a result of a send whose RetryRevision is the delivery's may
-// complete the assignment. Nil means no such retry, so a stored zero is a revision, not an absence.
+// A delivery's UpdateRetryRevision is set only on a retry of a Codex phase assignment whose turn an
+// update answer of that turn outdated: the answer ends what the turn may complete, not the
+// assignment it carried. It holds the work revision the retry stands at, which the retry's first
+// send in a launch moves, with the assignment's own revision, to the revision that send goes out
+// at. A later send of the same launch holds the first send's revision, since the worker's shim
+// answers it with the result of the send before it, under the later send's own ID. Only a result
+// of a send whose RetryRevision is the delivery's may complete the assignment, and completion still
+// needs the assignment's revision to be the claim's. Nil means no such retry, so a stored zero is a
+// revision, not an absence.
 type IssuedSend struct {
 	Request       string
 	Generation    uint64
@@ -1239,8 +1249,6 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	prompted := runtime.NewSend(d.ID)
 	live, retry := m.issued, d.UpdateRetryRevision
 	if retry != nil && m.retryRevisionMayMove(d.ID) {
-		// The first send of the retry in this launch, not the turn an update answer outdated, may
-		// complete the assignment, at the revision it goes out at.
 		revision := m.claim.WorkRevision
 		m.claim.Pending.UpdateRetryRevision, m.claim.Pending.PhaseAssignmentRevision = &revision, revision
 	}
