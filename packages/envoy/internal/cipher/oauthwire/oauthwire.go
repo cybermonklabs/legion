@@ -331,6 +331,10 @@ const NotHeldUntilPassed int64 = 1
 
 const MaxValidFor = 8 * time.Second
 
+// ValidForSkew is how long before a token's expiry the broker stops counting an introspection
+// answer's validity (Introspection.ValidFor): an answer holds no later than exp less ValidForSkew.
+const ValidForSkew = time.Second
+
 // Introspection is what the broker knows about one of its access tokens: the RFC 7662 answer the
 // broker's introspection route serialises and a resource server reads a presented token back
 // through (internal/ciphertoken). The broker's tokens are opaque, so everything here comes from

@@ -2355,7 +2355,7 @@ export const dispatchToolSpecs = byOrderThenName([
       "The check owner's issue receives the event and lists the result. " +
       "If either issue is closed, only after_merge and default_branch checks accept new results. " +
       "A pass cannot report failed, skipped or excluded cases. " +
-      "For a before_merge pass from a run, give --negative-control. Dispatch returns 400 NEGATIVE_CONTROL_REQUIRED if it is missing, empty or only whitespace. " +
+      "For a pass from a run of a check of any when, give --negative-control. Dispatch returns 400 NEGATIVE_CONTROL_REQUIRED if it is missing, empty or only whitespace. A fail can omit it. " +
       "Use the check's canonical reference if CHECK_AMBIGUOUS lists more than one document. " +
       "A versioned reference (…#b-<id>@v<N>) returns 400 UNKNOWN_CHECK if that version does not contain the check's current words. " +
       "If the words match but the block index still cannot confirm them after one retry, Dispatch returns 409 BLOCK_INDEX_OWED and records nothing. " +
@@ -2442,9 +2442,9 @@ export const dispatchToolSpecs = byOrderThenName([
       negative_control: z
         .string()
         .describe(
-          "Required for a before_merge pass from a run. Omit it when using carried_from. Say how you broke the behavior and saw the check fail. " +
-            "Remove the property the check proves or use an input the rule must reject. Missing or invalid input alone is not enough. " +
-            "A fail, after_merge pass or default_branch pass can omit it."
+          "Required with issue for every pass from a run, whatever the check's when. A fail can omit it. " +
+            "Omit it with project, and with carried_from, which copies the source pass's control. Say how you broke the behavior and saw the check fail. " +
+            "Remove the property the check proves or use an input the rule must reject. Missing or invalid input alone is not enough."
         )
         .optional(),
       failed: z
@@ -2626,15 +2626,30 @@ export const dispatchToolSpecs = byOrderThenName([
       "\n\nCI can prove a before_merge check only when it has a negative control and no run command. " +
       `${CHECK_PROVED_BY_CI}. Dispatch reads the named check run at each required head. ` +
       "A result you record for an absent job counts only at the repository and commit Dispatch verified. " +
+      "One selection rule serves the results, the stored check states and the merge gate in both event mode and legacy mode. " +
       "In event mode, Dispatch uses its CI record of GitHub events, repairs and backfills. It does not query GitHub for CI. " +
-      "The same selection rule serves the results, check state and merge gate. In legacy mode, Dispatch reads CI from GitHub. " +
-      "\n\nIn event mode, Dispatch's own runs and GitHub commit statuses prove no check. " +
-      "Only the selected GitHub App's runs count. In .dispatch/ci-checks.yaml, an entry in apps overrides app_id. The default is GitHub Actions. " +
-      "The named run takes precedence over the checks map. If Dispatch uses the map, every mapped run must pass. " +
-      "Use workflows to select one workflow file for a name. Without that entry, a workflow_dispatch run does not count. " +
-      "A skipped run never replaces a result. Dispatch ignores copies of jobs that a partial rerun did not run when it can identify them. " +
-      "If Dispatch cannot choose among eligible runs, ambiguous lists the runs and explains how to resolve them. " +
-      "A gap in the record that affects the run name returns read_failed, even if the record contains a run. " +
+      "A GitHub commit status proves no check. In event mode, neither does a run that Dispatch writes itself. " +
+      "In legacy mode, this read takes check runs from GitHub. The stored check states and the merge gate take them from the listener's CI record. " +
+      "Each GitHub Actions suite's workflow file, event and attempts also come from that record. " +
+      "\n\nIn both modes, only the selected GitHub App's runs count. " +
+      "In .dispatch/ci-checks.yaml, an entry in apps overrides app_id. The default is GitHub Actions (App 15368). " +
+      "Dispatch uses the version of .dispatch/ci-checks.yaml from the newest import of the repository's default branch, not the pull request's copy. It keeps each version, so a check resolves the same at a head before and after a rename. " +
+      "The named run takes precedence over the checks map. If Dispatch uses the map, every mapped run must pass, and a missing mapped run reads absent. " +
+      "An entry in checks names only check runs that each prove the old name, never a roll-up of other jobs and never a packed leg whose tests move from run to run. " +
+      "\n\nOf GitHub Actions runs, only those that GitHub counts for the pull request count: push, pull_request, pull_request_review, pull_request_target, deployment, deployment_status or an unknown event. " +
+      "A run of another event, such as workflow_dispatch, proves nothing unless workflows names its workflow file for that name. " +
+      "With a workflows entry, only runs of that workflow count for the name at every head, whatever their event. " +
+      "A skipped run never replaces a run of its name. " +
+      "Within one suite, Dispatch ignores copies of jobs that a partial rerun did not run when recorded attempts allow it. " +
+      "Runs of one suite that all concluded alike decide. Otherwise, where a suite holds one job of the name, its newest recorded attempt decides. " +
+      "Runs of an App other than GitHub Actions have no workflow file, so the name's latest counting run decides. " +
+      "\n\nAmong suites of one workflow file, the newest suite and the suite of the name's latest non-skipped run decide when they give one outcome. " +
+      "Otherwise ambiguous lists each run and its recovery. " +
+      "For runs of two or more workflow files, add a workflows entry for the name. " +
+      "For two or more runs of the name in one attempt of one suite, use distinct job names or push a new head. " +
+      "When earlier attempts of a suite are not recorded, push a new head. " +
+      "For two suites of one workflow file with two outcomes, rerun the job in the newest workflow run or push a new head. " +
+      "A gap in the record or missing suite facts that affect the run name return read_failed, even if the record contains a run. " +
       "\n\nDispatch reads again when a push changes the head. " +
       "Read each head's `Pull request line:` and the run's conclusion, output and URL when available. " +
       "The line says `the CI run the check names` if it cannot include the full run name. " +
@@ -2693,7 +2708,7 @@ export const dispatchToolSpecs = byOrderThenName([
       json: z
         .boolean()
         .describe(
-          "With issue, print the full response and ignore brief. A CI-derived result has actor.kind github_app and the App slug in actor.id. " +
+          "With issue, print the full response and ignore brief. Each check carries repo for its own issue's resolved repository, omitted when unresolved or with --as-of. A CI-derived result has actor.kind github_app and the App slug in actor.id. " +
             "Historical-read notices go to standard error. With project, print result records with their in-toto statements in `.[].attestation`. " +
             "With reads, print the run_reads array or a notice if the server omits it."
         )

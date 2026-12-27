@@ -180,9 +180,10 @@ type Options struct {
 	// those calls depend on, each read once per watch interval. Nil counts nothing.
 	CarriedCalls, CarriedGrants *metrics.Gauge
 	// GitHubCalls is broker_airlock_github_calls_total (NewGitHubCalls), which counts each call the
-	// proxy forwards to GitHubAPIHost and GitHub answers, by the installation whose token it
-	// carries, the configured name it is handled for and whether it is a repeat (githubCalls). Nil
-	// counts nothing and keeps no repeat identity.
+	// proxy forwards to GitHubAPIHost and each repository owner lookup it sends there to forward
+	// one, once GitHub answers it, by the installation whose token it carries, the configured name
+	// it is handled for and whether it is a repeat (githubCalls). Nil counts nothing and keeps no
+	// repeat identity.
 	GitHubCalls *metrics.Counter
 	// Dial is how every upstream connection is made; nil is a net.Dialer. It is handed the
 	// address the proxy resolved and checked, never a host name, so a replacement of it
