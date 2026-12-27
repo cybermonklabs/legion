@@ -297,10 +297,11 @@ the one process that calls Slack's `chat.postMessage`, never the session's. The 
 variable in the daemon's pods under `runtime.kubernetes.pod.env`, as in
 `SLACK_POST_SECRET_NAME: LEGION_SLACK_BOT_TOKEN` (under the tmux runtime, in
 `runtime.tmux.pane_env`), and stores the token in the broker's store with owner `shared`, tier
-`agent` and `--requesters` naming the service the daemon's pods prove (under the tmux runtime, the
-service of the box's machine identity, which each pane trades as), such as
+`agent` and `--requesters` naming the service the daemon's pods prove, such as
 `--requesters legion-daemon`, so the broker grants it at once to that service's sessions, the
-Legion daemon's pods and its controller's among them, and to no other. Without that list, the
+Legion daemon's pods and its controller's among them, and to no other. Under the tmux runtime a
+pane's token acts for the person its box's exchange entry names and proves no service, so there
+the list names that person, which also admits that person's other sessions. Without that list, the
 broker grants a shared agent-tier secret to any session that asks. Where the variable is unset,
 empty or not an uppercase secret name (capital letters and digits joined by single underscores),
 the tool asks the broker nothing and posts nothing. The app's token serves Legion's own pods: a

@@ -6,7 +6,7 @@ body: |-
     sets the variable before it runs this release: in Legion's own pods under
     `runtime.kubernetes.pod.env` (under the tmux runtime, `runtime.tmux.pane_env`), to
     `LEGION_SLACK_BOT_TOKEN`, whose `requesters` tag names the service those pods prove (under tmux,
-    the service of the box's machine identity), and in any
+    the person the box's exchange entry names, since a pane proves no service), and in any
     other agent session to the secret of that deployment's own Slack bot, or not at all. The tool's
     description, its broker messages and the envoy skill's Slack reference name the variable and the
     secret that was asked for. When the broker's client runs the poster without that secret's
