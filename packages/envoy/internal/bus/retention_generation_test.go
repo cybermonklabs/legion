@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -393,6 +392,16 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestADifferingRetentionDurableIsNotUpdatedAndBlocksTheSwitch(t *testing.T) {
 	t.Parallel()
+	for _, row := range clocksOfAStart {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireDifferingRetentionDurableKept(t, row.stands, row.options(t)...)
+		})
+	}
+}
+
+func requireDifferingRetentionDurableKept(t *testing.T, clockStands bool, options ...ConnectOption) {
+	t.Helper()
 	cluster, js := startClusterJetStream(t)
 	cfg := *streamCfg
 	cfg.Replicas = 1
@@ -408,14 +417,14 @@ func TestADifferingRetentionDurableIsNotUpdatedAndBlocksTheSwitch(t *testing.T) 
 	}
 	creates := testnats.StartUnansweredRelayOn(t, cluster.URLs()[0], jsAPI("CONSUMER.CREATE", Stream, RetentionDurable))
 	logs := captureLogs()
-	options := answered(t, withRetentionDurable(), WithInterestRetention(true), WithClock(clocktest.New(time.Now())), WithLogger(logs.logger))
+	options = append(options, withRetentionDurable(), WithInterestRetention(true), WithLogger(logs.logger))
 	started := runCall(func() (*Client, error) { return ConnectOwningStream([]string{creates.URL()}, options...) })
 	client, err := started.await(t, "the start beside the differing durable to end")
 	if err != nil {
 		t.Fatalf("start beside the differing durable: %v", err)
 	}
 	t.Cleanup(client.Close)
-	if sent := creates.Sent(); sent != 2 {
+	if sent := creates.Sent(); sent < 2 || clockStands && sent != 2 {
 		t.Fatalf("creates sent = %d, want 2: one in each of the start's two steps, and none after a refusal", sent)
 	}
 	info, err := js.ConsumerInfo(Stream, durable.Durable)

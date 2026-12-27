@@ -1,6 +1,8 @@
 package bus
 
 import (
+	"context"
+	"log/slog"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -305,4 +307,37 @@ func TestALostReadOfClickHousesDurableThatAnotherStartMadeIsSentAgain(t *testing
 	if differs := logs.recordsWithMsg(t, "ClickHouse's durable differs from this build's declaration and is left as it is"); len(differs) != 1 {
 		t.Fatalf("the start logged the other settings %d times, want once", len(differs))
 	}
+}
+
+type consumerInfoFunc struct {
+	nats.JetStreamContext
+	info func() (*nats.ConsumerInfo, error)
+}
+
+func (f consumerInfoFunc) ConsumerInfo(string, string, ...nats.JSOpt) (*nats.ConsumerInfo, error) {
+	return f.info()
+}
+
+func TestAKeeperStepOnTheClientsDefaultsAsksASlowHubOnce(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const delay = 8 * time.Second
+		var asked atomic.Int32
+		hub := consumerInfoFunc{info: func() (*nats.ConsumerInfo, error) {
+			asked.Add(1)
+			time.Sleep(delay)
+			return &nats.ConsumerInfo{}, nil
+		}}
+		began := time.Now()
+		err := (&Client{}).keeperStep(context.Background(), func(ctx context.Context) error {
+			_, err := readDurable(ctx, slog.New(slog.DiscardHandler), hub, RetentionDurable)
+			return err
+		})
+		if took := time.Since(began); err != nil || took != delay {
+			t.Errorf("the step ended after %s with %v, want the answer after %s", took, err, delay)
+		}
+		if asks := asked.Load(); asks != 1 {
+			t.Errorf("the step asked the hub %d times, want once within %s", asks, RequestTimeout)
+		}
+	})
 }
