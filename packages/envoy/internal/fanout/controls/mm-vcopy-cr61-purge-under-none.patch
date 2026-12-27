@@ -4,7 +4,7 @@ It must fail TestAPlantedKeyIsNeverTakenAsAMark:
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go
-@@ -730,6 +730,11 @@
+@@ -751,6 +751,11 @@ func (l *marksLoop) judge(ctx context.Context, r zeroRead, family markFamily) (j
  		if j.planted, err = l.plantedFanoutKeys(ctx, r); err != nil {
  			return j, err
  		}
@@ -13,6 +13,6 @@ It must fail TestAPlantedKeyIsNeverTakenAsAMark:
 +				_, _ = l.p.owner.PurgeOwnKey(ctx, key, rev)
 +			}
 +		}
- 	}
- 	realMarks, heldKeys := false, false
- 	if r.marks != "" {
+ 		p, err := l.plantedRecords(ctx, r.wake)
+ 		if err != nil {
+ 			return j, err

@@ -5,12 +5,12 @@ It must fail TestRetireDecidesAWriteBacksPendingViewAtOnce, then TestMarksVMail8
 
 --- a/packages/envoy/internal/fanout/scan/marks_moveback.go
 +++ b/packages/envoy/internal/fanout/scan/marks_moveback.go
-@@ -47,7 +47,7 @@
- 		return true, nil
+@@ -49,7 +49,7 @@ func (p *Partition) RetireEnd(_ context.Context, sid string) (bool, error) {
  	}
- 	switch p.MarkPending(sid).(type) {
--	case marks.PendingOwnPut, marks.ReconcileUnsettled:
-+	case marks.PendingOwnPut, marks.ReconcileUnsettled, marks.PendingWrittenBack: // Control mm-vmail-retire-waits-writeback: the hook waits on a write-back's pending view.
- 		return false, nil
+ 	if !l.lastEndsRow().noMark() {
+ 		switch p.MarkPending(sid).(type) {
+-		case marks.PendingOwnPut, marks.ReconcileUnsettled:
++		case marks.PendingOwnPut, marks.ReconcileUnsettled, marks.PendingWrittenBack: // Control mm-vmail-retire-waits-writeback: the hook waits on a write-back's pending view.
+ 			return false, nil
+ 		}
  	}
- 	l.mu.Lock()

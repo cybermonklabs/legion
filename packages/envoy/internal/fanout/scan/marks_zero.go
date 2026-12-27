@@ -41,10 +41,12 @@ import (
 // identity, and then both ends-identity records. An unreadable identity record of envoy_fanout or
 // wake-key is purged once its hold has stood UnreadablePurgeAfter. Fan-out takes envoy_fanout's
 // mark-family keys as its own only where wake-key reads or the object reads present; otherwise each
-// such key is planted and the planted_key series names it.
+// such key is planted and the planted_key series names it. While the object reads present and
+// envoy_session_marks is missing on a stack with no copy and no wake-key, it writes nothing, since a
+// held restore can bring marks back.
 
 // DefaultUnreadablePurgeAfter is how long partition 0 holds an unreadable identity record of
-// envoy_fanout or wake-key before it purges it: an hour, the reconcile's held alert's.
+// envoy_fanout or wake-key before it purges it.
 const DefaultUnreadablePurgeAfter = time.Hour
 
 // zeroEvery is the longest partition 0's tasks and the repair report wait between two steps.
@@ -63,11 +65,15 @@ const (
 )
 
 // holdPlantedKey is the reconcile's hold of a mark-family key fan-out takes as planted, of a
-// setting of none that meets a mark.* record, and of a failed marks-on read that would judge one.
+// marks-on object read absent that meets a mark.* record, and of a failed read that would judge one.
 const holdPlantedKey = "planted_key"
 
-// objectHoldKey is the planted_key series' key while the marks-on read that would judge a key fails.
-const objectHoldKey = "marks-on-object"
+// The planted_key series' keys while a read that would judge a mark key fails and that failure holds:
+// objectHoldKey for the marks-on object, recordsHoldKey for the mark.* records.
+const (
+	objectHoldKey  = "marks-on-object"
+	recordsHoldKey = "mark-records"
+)
 
 // The streams and subjects of the mark stores as partition 0 reads them.
 const (
@@ -497,22 +503,15 @@ func (l *marksLoop) ensureWakeKey(ctx context.Context) (wakeKeyRead, error) {
 // anyMark reports whether a listing across every partition finds a mark.* in
 // envoy_session_marks or a markcopy.* in envoy_fanout.
 func (l *marksLoop) anyMark(ctx context.Context) (bool, error) {
-	if marksID, err := l.streamID(ctx, marksKVStream); err != nil {
+	records, err := l.listMarkRecords(ctx)
+	switch {
+	case errors.Is(err, bus.ErrNoStream):
+	case err != nil:
 		return false, err
-	} else if marksID != "" {
-		listing, err := l.p.client.ListSubjects(ctx, marksKVStream, marksKeySubject(native.MarkRecordKeyPrefix+">"))
-		if err != nil {
-			return false, err
-		}
-		if len(listing.Subjects) > 0 {
-			return true, nil
-		}
+	case len(records.Subjects) > 0:
+		return true, nil
 	}
-	listing, err := l.p.client.ListSubjects(ctx, fanoutStateStream, fanoutSubject(native.MarkCopyKeyPrefix+">"))
-	if err != nil {
-		return false, err
-	}
-	return len(listing.Subjects) > 0, nil
+	return l.lists(ctx, fanoutStateStream, fanoutSubject(native.MarkCopyKeyPrefix+">"))
 }
 
 // createWakeKey creates wake-key at expectation 0 with fresh random bytes and first_wake_owed set,
@@ -578,11 +577,13 @@ func (l *marksLoop) runEvery(ctx context.Context, step func(context.Context)) {
 	}
 }
 
-// zeroRead is what one step of partition 0's tasks read: envoy_fanout's identity, each mark
-// store's, "" where it does not exist, whether its end durable exists, wake-key, and the marks-on
-// object where wake-key does not read as fan-out's own.
+// zeroRead is what one step of partition 0's tasks read: envoy_fanout's identity, wake-key, the
+// marks-on object where wake-key does not read as fan-out's own, each mark store's identity, ""
+// where it does not exist, whether envoy_session_marks' did not answer (marksUnread), and whether
+// the end durable exists.
 type zeroRead struct {
 	fanout, marks, ends string
+	marksUnread         bool
 	durable             bool
 	wake                wakeKeyRead
 	object              marksobject.State
@@ -609,7 +610,14 @@ func (l *marksLoop) zeroObserve(ctx context.Context) (zeroRead, error) {
 	if r.fanout, err = l.streamID(ctx, fanoutStateStream); err != nil {
 		return r, err
 	}
+	if r.wake, err = l.readWakeKey(ctx); err != nil {
+		return r, err
+	}
+	if !l.ownWake(r.wake) {
+		r.object, r.objectErr = l.objectState(ctx)
+	}
 	if r.marks, err = l.streamID(ctx, marksKVStream); err != nil {
+		r.marksUnread = true
 		return r, err
 	}
 	if r.ends, err = l.streamID(ctx, endsKVStream); err != nil {
@@ -620,13 +628,24 @@ func (l *marksLoop) zeroObserve(ctx context.Context) (zeroRead, error) {
 			return r, err
 		}
 	}
-	if r.wake, err = l.readWakeKey(ctx); err != nil {
-		return r, err
-	}
-	if !l.ownWake(r.wake) {
-		r.object, r.objectErr = l.objectState(ctx)
-	}
 	return r, nil
+}
+
+// holdUnread is a step in which envoy_session_marks' status did not answer: while the marks-on
+// object reads absent, the planted keys are judged from what does, so a listing of mark.* that does
+// not answer shuts the gate where it holds it.
+func (l *marksLoop) holdUnread(ctx context.Context, r zeroRead) {
+	if !r.marksUnread || r.family(l.ownWake(r.wake)) != familyPlanted {
+		return
+	}
+	j, err := l.judge(ctx, r, familyPlanted)
+	if err != nil {
+		return
+	}
+	l.notePlanted(j.planted)
+	if j.holdGate {
+		l.shutGate(ctx, r)
+	}
 }
 
 // zeroStep is one step of partition 0's tasks.
@@ -636,6 +655,7 @@ func (l *marksLoop) zeroStep(ctx context.Context) {
 		if ctx.Err() == nil {
 			l.p.log.Debug("partition 0's tasks could not read the mark stores; they read them again", "error", err)
 		}
+		l.holdUnread(ctx, r)
 		return
 	}
 	own := l.ownWake(r.wake)
@@ -669,6 +689,8 @@ func (l *marksLoop) zeroStep(ctx context.Context) {
 	case j.holdGate:
 		l.shutGate(ctx, r)
 		return
+	case j.undecided:
+		return
 	case !own && j.neverOn && missing:
 		l.settleBeforeBuckets(ctx, r)
 		return
@@ -697,22 +719,22 @@ func (l *marksLoop) zeroStep(ctx context.Context) {
 }
 
 // judgement is partition 0's judgement of the stack's mark keys while wake-key does not read as
-// fan-out's own: the planted keys it names, with their revisions, whether the stack is never-on, and
+// fan-out's own: the planted keys it names, with their revisions, whether the stack is never-on,
 // whether a setting of none or an absent object meets a stack that still has marks, which holds the
-// partitions' gate.
+// partitions' gate, and whether the step can decide nothing and writes nothing.
 type judgement struct {
-	planted  map[string]uint64
-	neverOn  bool
-	holdGate bool
+	planted   map[string]uint64
+	neverOn   bool
+	holdGate  bool
+	undecided bool
 }
 
 // judge judges the stack's mark keys. Once wake-key reads as fan-out's own every key is a real
 // mark's. A failed marks-on read judges nothing and names the object. Otherwise, with the object
-// absent, each mark-family key of envoy_fanout is planted, and wake-key too under none; a mark.*
-// record that does not decode is planted, while one that decodes holds the gate, as does a listing
-// of mark.* that fails while envoy_session_marks exists, or, under a listed wake-key, a missing
-// envoy_session_marks while marks-identity stands. The stack is never-on where no real mark.*,
-// markcopy.* or held.* key is listed and no wake-key fan-out takes as its own stands.
+// absent, each mark-family key of envoy_fanout is planted, wake-key too, and mark.* holds the gate
+// as plantedRecords says. The stack is never-on where no real mark.*, markcopy.* or held.* key is
+// listed and no wake-key fan-out takes as its own stands; with the object present and
+// envoy_session_marks missing that is undecided, since a held restore can bring marks back.
 func (l *marksLoop) judge(ctx context.Context, r zeroRead, family markFamily) (judgement, error) {
 	var j judgement
 	switch family {
@@ -724,57 +746,42 @@ func (l *marksLoop) judge(ctx context.Context, r zeroRead, family markFamily) (j
 		j.planted = map[string]uint64{objectHoldKey: 0}
 		return j, nil
 	}
-	planted := family == familyPlanted
-	if planted {
+	if family == familyPlanted {
 		var err error
 		if j.planted, err = l.plantedFanoutKeys(ctx, r); err != nil {
 			return j, err
 		}
+		p, err := l.plantedRecords(ctx, r.wake)
+		if err != nil {
+			return j, err
+		}
+		maps.Copy(j.planted, p.records)
+		j.holdGate, j.undecided = p.holdGate, p.unlisted
+		if p.unlisted && p.holdGate {
+			j.planted[recordsHoldKey] = 0
+		}
+		switch {
+		case j.holdGate || j.undecided:
+			return j, nil
+		case r.marks == "":
+			j.neverOn = true
+			return j, nil
+		}
+		held, err := l.lists(ctx, marksKVStream, marksKeySubject(native.HeldKeyPrefix+">"))
+		j.neverOn = !held
+		return j, err
 	}
-	realMarks, heldKeys := false, false
-	if r.marks != "" {
-		listing, err := l.p.client.ListSubjects(ctx, marksKVStream, marksKeySubject(native.MarkRecordKeyPrefix+">"))
-		if err != nil {
-			if planted {
-				j.holdGate = true
-				return j, nil
-			}
-			return j, err
-		}
-		for subject := range listing.Subjects {
-			key := strings.TrimPrefix(subject, marksKeySubject(""))
-			if !planted {
-				realMarks = true
-				break
-			}
-			decodes, revision := l.recordDecodes(ctx, key)
-			if decodes {
-				j.holdGate = true
-			}
-			j.planted[key] = revision
-		}
-		held, err := l.p.client.ListSubjects(ctx, marksKVStream, marksKeySubject(native.HeldKeyPrefix+">"))
-		if err != nil {
-			return j, err
-		}
-		heldKeys = len(held.Subjects) > 0
-	} else if planted && r.wake.state != wakeAbsent {
-		k, err := l.readFanoutKey(ctx, native.MarksIdentityKey)
-		if err != nil {
-			return j, err
-		}
-		j.holdGate = k.found || k.unreadable
+	if r.wake.state != wakeAbsent {
+		return j, nil
 	}
-	realCopies := false
-	if !planted {
-		any, err := l.p.client.ListSubjects(ctx, fanoutStateStream, fanoutSubject(native.MarkCopyKeyPrefix+">"))
-		if err != nil {
-			return j, err
-		}
-		realCopies = len(any.Subjects) > 0
+	if r.marks == "" {
+		copies, err := l.lists(ctx, fanoutStateStream, fanoutSubject(native.MarkCopyKeyPrefix+">"))
+		j.undecided = !copies
+		return j, err
 	}
-	j.neverOn = !realMarks && !realCopies && !heldKeys && (r.wake.state == wakeAbsent || planted)
-	return j, nil
+	found, err := l.markKeys(ctx)
+	j.neverOn = !found
+	return j, err
 }
 
 // plantedFanoutKeys are envoy_fanout's mark-family keys with their revisions, each planted while the

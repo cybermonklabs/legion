@@ -5,7 +5,7 @@ It must fail TestRetireEndsTheMarkBeforeItAnswersDone, then TestMarksVMail8:
 
 --- a/packages/envoy/internal/fanout/scan/marks_moveback.go
 +++ b/packages/envoy/internal/fanout/scan/marks_moveback.go
-@@ -75,7 +75,7 @@
+@@ -78,7 +78,7 @@ func (p *Partition) RetireEnd(_ context.Context, sid string) (bool, error) {
  		job.finished, job.done = true, done
  		l.mu.Unlock()
  	})
@@ -13,4 +13,4 @@ It must fail TestRetireEndsTheMarkBeforeItAnswersDone, then TestMarksVMail8:
 +	return true, nil // Control mm-vmail-retire-done-early: retire is done once its end is started, before it is written.
  }
  
- // retireEnd is the job of retire's end (m) of session sid, and reports whether it is done. Under a
+ // retireEnd is the job of retire's end (m) of session sid, and reports whether it is done. It reads

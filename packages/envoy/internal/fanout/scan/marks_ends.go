@@ -26,8 +26,9 @@ import (
 // an answered key. An end that cannot apply yet, of a session whose own put is in flight, one whose
 // write was refused for room, whose reads failed or whose derivation waits on an authority read,
 // waits in the end retry list, tried again with a backoff from one second to one minute, and every
-// other end and source goes on. An end the reader delivers while the marks gate is shut is not
-// taken: the reader reads every end key again once the gate opens.
+// other end and source goes on. An end the reader delivers while the partition's state
+// (marks_endstate.go) or the reconcile's gate holds its ends is not taken: the reader reads every end
+// key again once neither does.
 
 // The defaults of MarksLoopConfig's keeps.
 const (
@@ -114,7 +115,7 @@ func endCWork(sid string) string   { return "c:" + sid }
 
 // startEnds starts the ends step beside the partition's steps until the partition halts.
 func (l *marksLoop) startEnds() {
-	if !l.configured || !l.cfg.Setting {
+	if !l.configured {
 		return
 	}
 	e := &l.ends
@@ -214,14 +215,15 @@ func (l *marksLoop) runEnds(ctx context.Context) {
 }
 
 // endsPass is one pass of the ends step and answers when it is due next, zero for no sooner than
-// endsIdle. While the gate is shut it takes no end. Once it opens, the reader opens on the
-// partition's end durable, the answered walk runs before any end is answered, every marked
-// session's end (c) is checked, and the reader reads every end key again; then each entry of the
-// retry list that is due is tried, and the removals that are due run.
+// endsIdle. While the partition's state lets no end apply, or the reconcile's gate is shut, it takes
+// none. Once both let it, the reader opens on the partition's end durable, the answered walk runs
+// before any end is answered, every marked session's end (c) is checked, and the reader reads every
+// end key again; then each entry of the retry list that is due is tried, and the removals that are
+// due run.
 func (l *marksLoop) endsPass(ctx context.Context, activated *bool) time.Time {
 	p := l.p
 	e := &l.ends
-	if _, on := l.gate.MarksOn(ctx).(On); !on {
+	if l.endsStateDue(ctx) != endsApply || l.gateHeld(ctx) {
 		e.gateOn.Store(false)
 		return time.Time{}
 	}
@@ -342,30 +344,32 @@ func (l *marksLoop) endsReady(ctx context.Context) (MarkStore, []byte, native.Ma
 // answered under an identity they do not both name.
 func (l *marksLoop) endsIdentityNamed(ctx context.Context, s MarkStore) bool {
 	e := &l.ends
-	ends := s.Identity().Ends
 	e.mu.Lock()
 	named := e.named
 	e.mu.Unlock()
-	if named == ends {
-		return true
+	return named == s.Identity().Ends || l.readEndsIdentities(ctx, s)
+}
+
+// readEndsIdentities is endsIdentityNamed read now, which it keeps in named.
+func (l *marksLoop) readEndsIdentities(ctx context.Context, s MarkStore) bool {
+	ends := s.Identity().Ends
+	names := func(read func(context.Context, string) (store.FanoutKey, error)) bool {
+		k, err := read(ctx, native.EndsIdentityKey)
+		if err != nil || !k.Found {
+			return false
+		}
+		rec, err := native.DecodeIdentityRecord(k.Value)
+		return err == nil && rec.StreamID == ends
 	}
-	fanout, err := s.ReadFanoutKey(ctx, native.EndsIdentityKey)
-	if err != nil || !fanout.Found {
-		return false
+	named := ""
+	if names(s.ReadFanoutKey) && names(s.ReadMarksKey) {
+		named = ends
 	}
-	marked, err := s.ReadMarksKey(ctx, native.EndsIdentityKey)
-	if err != nil || !marked.Found {
-		return false
-	}
-	a, errA := native.DecodeIdentityRecord(fanout.Value)
-	b, errB := native.DecodeIdentityRecord(marked.Value)
-	if errA != nil || errB != nil || a.StreamID != ends || b.StreamID != ends {
-		return false
-	}
+	e := &l.ends
 	e.mu.Lock()
-	e.named = ends
+	e.named = named
 	e.mu.Unlock()
-	return true
+	return named != ""
 }
 
 // applyKeyed applies w's end key.

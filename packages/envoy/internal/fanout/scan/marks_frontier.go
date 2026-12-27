@@ -20,12 +20,13 @@ import (
 // nothing clears it. Every checkpoint commit carries it as ends_frontier_at.
 
 // frontierState is the marks loop's ends frontier and the facts holdsEnds weighs, each changed on
-// the partition's goroutine alone but markStateHeld, posted and published.
+// the partition's goroutine alone but state, posted and published.
 type frontierState struct {
 	value marks.EndsFrontier
-	// gated and stateHeld are MarksGate's state as the last drain copied it: the reconcile's gate
-	// shut, and the last read of the mark state answering Held.
-	gated, stateHeld bool
+	// gated and row are what the last drain copied: whether the reconcile's gate is shut, and the
+	// row of the partition's last reading of its state.
+	gated bool
+	row   endsRow
 	// endCWaits are the sessions whose end (c) waits on an authority read that has not answered.
 	endCWaits map[string]bool
 	// pending are the partition's pending views, by session.
@@ -36,8 +37,8 @@ type frontierState struct {
 	recovered listenerwire.FanoutCheckpoint
 	stored    time.Time
 
-	// markStateHeld is whether MarksGate's last read of the mark state answered Held.
-	markStateHeld atomic.Bool
+	// state is the partition's last reading of its state (marks_endstate.go), nil before the first.
+	state atomic.Pointer[endsReading]
 	// posted are the end (c) waits put on the hand-off, under postMu.
 	postMu sync.Mutex
 	posted map[string]bool
@@ -56,18 +57,24 @@ type frontierReading struct {
 // between a server's clock and a program's, since two servers' clocks can differ by twice it.
 const owedSkew = 2 * contracts.ClockSkewBound
 
-// holdsEnds reports whether the partition defers an end check for the position through, from its
-// own state alone: the activation's hold, until the reconcile's listings have returned and each
-// listed session is settled or held; a session the reconcile has not settled or holds in
-// markheld.<sid>; MarksGate's holds as the last drain copied them; a view a write-back left
-// pending; a mark's own put still in flight once the checkpoint may pass its source; and a session
-// whose end (c) waits on an authority read. It runs on the partition's goroutine.
+// holdsEnds reports whether the partition defers an end check for the position through, from what it
+// keeps in memory alone. A state in which no mark can stand defers none, whatever else holds. A state
+// that lets no end apply defers each, and so does one the partition has not read yet, so no commit
+// clears the frontier between an activation and that read. Otherwise these defer one: the activation's
+// hold, until the reconcile's listings have returned and each listed session is settled or held; a
+// session the reconcile has not settled or holds in markheld.<sid>; the reconcile's gate as the last
+// drain copied it; a view a write-back left pending; a mark's own put still in flight once the
+// checkpoint may pass its source; and a session whose end (c) waits on an authority read. It runs on
+// the partition's goroutine.
 func (l *marksLoop) holdsEnds(through uint64) bool {
 	if !l.configured {
 		return false
 	}
 	r, f := &l.restore, &l.frontier
-	if !r.listed || len(r.unsettled) > 0 || len(r.held) > 0 || f.gated || f.stateHeld || len(f.endCWaits) > 0 {
+	if f.row.noMark() {
+		return false
+	}
+	if f.row.holds() || !r.listed || len(r.unsettled) > 0 || len(r.held) > 0 || f.gated || len(f.endCWaits) > 0 {
 		return true
 	}
 	for _, v := range f.pending {
@@ -97,16 +104,16 @@ func (p *Partition) commitsThrough() uint64 {
 	return p.settled
 }
 
-// observeFrontier observes the frontier after a drain of the views hand-off: it copies MarksGate's
-// holds, and a hold that begins with no frontier sets it from a read of the oldest owed source made
-// now (owedFrontier).
+// observeFrontier observes the frontier after a drain of the views hand-off: it copies the gate and
+// the row of the partition's state, and a hold that begins with no frontier sets it from a read of the
+// oldest owed source made now (owedFrontier).
 func (p *Partition) observeFrontier(ctx context.Context) {
 	l := p.marks
 	if !l.configured {
 		return
 	}
 	f := &l.frontier
-	f.gated, f.stateHeld = l.restore.gated.Load(), f.markStateHeld.Load()
+	f.gated, f.row = l.restore.gated.Load(), l.lastEndsRow()
 	next, needOwed := f.value.Observe(l.holdsEnds(p.commitsThrough()))
 	if needOwed {
 		next = p.owedFrontier(ctx, next)
@@ -314,12 +321,6 @@ func (l *marksLoop) serveEndCWait(sid string, waiting bool) {
 		f.endCWaits = map[string]bool{}
 	}
 	f.endCWaits[sid] = true
-}
-
-// noteMarkState keeps whether MarksGate's read of the mark state answered Held.
-func (l *marksLoop) noteMarkState(answer GateAnswer) {
-	_, held := answer.(Held)
-	l.frontier.markStateHeld.Store(held)
 }
 
 // endsLag is the partition's lag on ends at now, from the earlier of its frontier and the last

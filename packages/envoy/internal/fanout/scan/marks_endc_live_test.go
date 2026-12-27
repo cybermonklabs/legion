@@ -159,8 +159,8 @@ func TestAnEndCWhenTheSessionRetiresItsContexts(t *testing.T) {
 
 // End (c) is derived again at each start and takeover from leader reads of the stored heads: a
 // session whose contexts all retire by its own retirement while the marks are stopped, their heads
-// decided and passed by an owner with ENVOY_FANOUT_MARKS off, so the new owner never takes them as
-// sources, ends (c) at the start; one whose contexts retire after the deposed owner stopped and
+// decided and passed by an owner that does no mark work, as a release from before it does, so the new
+// owner never takes them as sources, ends (c) at the start; one whose contexts retire after the deposed owner stopped and
 // before the new owner's takeover derives its ends, held there by BeforeTakeoverEndC, ends (c) at
 // the takeover; a mark of binding 1 over contexts all of binding 0 and live stands at the start,
 // and one whose binding-0 contexts all retired during the stop ends (c).
@@ -184,9 +184,9 @@ func TestEndCIsDerivedAgainAtStartAndTakeover(t *testing.T) {
 	s1.Retire()
 	s2.Retire()
 	last := r0.Retire()
-	off := w.activate(t, 0, w.marksConfig("fanout-off", &scan.MarksLoopConfig{}), 0)
+	markless := w.activate(t, 0, w.config("fanout-markless"), 0)
 	w.awaitCheckpoint(t, 0, last)
-	off.stop()
+	markless.stop()
 	reached, released := make(chan struct{}), make(chan struct{})
 	cfg := w.marksConfig("fanout-b", marksOn())
 	cfg.MarksHooks.BeforeTakeoverEndC = func(uint32) {

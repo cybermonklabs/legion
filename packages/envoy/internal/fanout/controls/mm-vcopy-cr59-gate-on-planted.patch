@@ -4,11 +4,12 @@ It must fail TestAPlantedKeyIsNeverTakenAsAMark:
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go
-@@ -730,6 +730,7 @@
- 		if j.planted, err = l.plantedFanoutKeys(ctx, r); err != nil {
+@@ -756,7 +756,7 @@ func (l *marksLoop) judge(ctx context.Context, r zeroRead, family markFamily) (j
  			return j, err
  		}
-+		j.holdGate = len(j.planted) > 0
- 	}
- 	realMarks, heldKeys := false, false
- 	if r.marks != "" {
+ 		maps.Copy(j.planted, p.records)
+-		j.holdGate, j.undecided = p.holdGate, p.unlisted
++		j.holdGate, j.undecided = p.holdGate || len(j.planted) > 0, p.unlisted
+ 		if p.unlisted && p.holdGate {
+ 			j.planted[recordsHoldKey] = 0
+ 		}

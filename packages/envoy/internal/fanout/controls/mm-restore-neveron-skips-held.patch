@@ -2,14 +2,15 @@ Control mm-restore-neveron-skips-held of marks-v-copy (beyond the Verification's
 It must fail TestNoGateOnANeverOnStack:
   go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestNoGateOnANeverOnStack$' ./internal/fanout/scan/
 
---- a/packages/envoy/internal/fanout/scan/marks_zero.go
-+++ b/packages/envoy/internal/fanout/scan/marks_zero.go
-@@ -757,7 +757,7 @@
- 		if err != nil {
- 			return j, err
- 		}
--		heldKeys = len(held.Subjects) > 0
-+		heldKeys = len(held.Subjects) < 0
- 	} else if planted && r.wake.state != wakeAbsent {
- 		k, err := l.readFanoutKey(ctx, native.MarksIdentityKey)
- 		if err != nil {
+--- a/packages/envoy/internal/fanout/scan/marks_endstate.go
++++ b/packages/envoy/internal/fanout/scan/marks_endstate.go
+@@ -192,9 +192,6 @@ func (l *marksLoop) markKeys(ctx context.Context) (bool, error) {
+ 	if err != nil || len(records.Subjects) > 0 {
+ 		return true, err
+ 	}
+-	if held, err := l.lists(ctx, marksKVStream, marksKeySubject(native.HeldKeyPrefix+">")); err != nil || held {
+-		return true, err
+-	}
+ 	return l.lists(ctx, fanoutStateStream, fanoutSubject(native.MarkCopyKeyPrefix+">"))
+ }
+ 

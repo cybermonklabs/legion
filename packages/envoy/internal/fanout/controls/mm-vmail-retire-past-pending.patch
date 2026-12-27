@@ -6,15 +6,16 @@ It must fail TestRetireWaitsForAPendingMarksOutcome, then TestMarksVMail8:
 
 --- a/packages/envoy/internal/fanout/scan/marks_moveback.go
 +++ b/packages/envoy/internal/fanout/scan/marks_moveback.go
-@@ -46,15 +46,12 @@
- 	if !l.configured || !l.cfg.Setting {
+@@ -48,16 +48,13 @@ func (p *Partition) RetireEnd(_ context.Context, sid string) (bool, error) {
  		return true, nil
  	}
--	switch p.MarkPending(sid).(type) {
--	case marks.PendingOwnPut, marks.ReconcileUnsettled:
-+	// Control mm-vmail-retire-past-pending: the hook decides while the mark's write is pending.
-+	if _, unsettled := p.MarkPending(sid).(marks.ReconcileUnsettled); unsettled {
- 		return false, nil
+ 	if !l.lastEndsRow().noMark() {
+-		switch p.MarkPending(sid).(type) {
+-		case marks.PendingOwnPut, marks.ReconcileUnsettled:
++		// Control mm-vmail-retire-past-pending: the hook decides while the mark's write is pending.
++		if _, unsettled := p.MarkPending(sid).(marks.ReconcileUnsettled); unsettled {
+ 			return false, nil
+ 		}
  	}
  	l.mu.Lock()
  	defer l.mu.Unlock()
@@ -24,7 +25,7 @@ It must fail TestRetireWaitsForAPendingMarksOutcome, then TestMarksVMail8:
  	if job, ok := l.retires[sid]; ok {
  		if !job.finished {
  			return false, nil
-@@ -101,7 +98,9 @@
+@@ -106,7 +103,9 @@ func (l *marksLoop) retireEnd(ctx context.Context, sid string) bool {
  	}
  	pending := p.MarkPending(sid)
  	switch pending.(type) {

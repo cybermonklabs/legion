@@ -47,12 +47,21 @@ func (w *zeroWorld) requireRefusedOff(t *testing.T, what, sid string) {
 	}
 }
 
-// deleteEndDurable deletes partition 0's end durable as the operator.
-func deleteEndDurable(t *testing.T, w *zeroWorld) {
+// deleteEndDurable deletes partition's end durable as the operator.
+func (w *marksWorld) deleteEndDurable(t *testing.T, partition uint32) {
 	t.Helper()
 	stream := "KV_" + native.EndsBucket
-	if err := w.ops.JetStream(stream).DeleteConsumer(testnats.Context(t), stream, "envoy-fanout-"+native.EndsBucket+"-p0"); err != nil {
-		t.Fatalf("delete partition 0's end durable: %v", err)
+	if err := w.ops.JetStream(stream).DeleteConsumer(testnats.Context(t), stream, scan.EndReaderConsumerConfig(partition).Durable); err != nil {
+		t.Fatalf("delete partition %d's end durable: %v", partition, err)
+	}
+}
+
+// provisionEndDurable makes partition's end durable again as the operator.
+func (w *marksWorld) provisionEndDurable(t *testing.T, partition uint32) {
+	t.Helper()
+	stream := "KV_" + native.EndsBucket
+	if _, err := w.ops.JetStream(stream).CreateConsumer(testnats.Context(t), stream, scan.EndReaderConsumerConfig(partition)); err != nil {
+		t.Fatalf("make partition %d's end durable: %v", partition, err)
 	}
 }
 
@@ -74,7 +83,7 @@ func TestBeforeTheBucketsMarksAreRefusedOff(t *testing.T) {
 	t.Run("the end durable missing: refused off", func(t *testing.T) {
 		t.Parallel()
 		w := startZeroWorld(t, zeroOptions{marks: true, object: marksobjectNone})
-		deleteEndDurable(t, w)
+		w.deleteEndDurable(t, 0)
 		sid := w.sessionIn(t, "ses_durable", 0)
 		w.owned(t, sid, ctxN(1), 1)
 		w.start(t, 0, w.marksConfig("replica-0", w.marks(t, true)), 0, nil)
@@ -119,6 +128,11 @@ func TestBeforeTheBucketsMarksAreRefusedOff(t *testing.T) {
 			a := r.MarkStats().GuardLastAnswer
 			return a, a == scan.GuardAnswered
 		})
+		awaitGate(t, r.Partition)
+		settled, ok := w.reconciled(t)
+		if !ok || settled.MarksStreamID == "" {
+			t.Fatalf("marks-reconciled reads %+v (found %t) before the loss, want it naming both stores", settled, ok)
+		}
 		// A held restore left envoy_session_marks absent and envoy_fanout empty of wake-key.
 		deleteStream(t, w, "KV_"+native.MarksBucket)
 		fanouttest.HeldPurge(t, w.ops, "$KV."+native.FanoutBucket+"."+native.WakeKeyKey)
@@ -128,5 +142,8 @@ func TestBeforeTheBucketsMarksAreRefusedOff(t *testing.T) {
 		})
 		id, _ := w.mark(t, sid, 1, 1)
 		w.requireNoAnswer(t, "with envoy_session_marks missing and the object present", sid, id, 3*time.Second)
+		if m, ok := w.reconciled(t); !ok || m != settled {
+			t.Fatalf("marks-reconciled reads %+v (found %t) with envoy_session_marks missing and the object present, want it as it stood, %+v", m, ok, settled)
+		}
 	})
 }

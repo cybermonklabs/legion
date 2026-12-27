@@ -89,8 +89,8 @@ func (noHolds) HoldPosition(string) (protocol.Position, bool) { return protocol.
 // MarksLoopConfig is the marks loop's configuration (Config.Marks), distinct from the marks store
 // adapter's (store.MarksConfig).
 type MarksLoopConfig struct {
-	// Setting is ENVOY_FANOUT_MARKS: off, every mark is refused off and the start guard probes
-	// nothing.
+	// Setting is ENVOY_FANOUT_MARKS: off, every new mark is refused off and the start guard probes
+	// nothing; the ends of a mark that stands still apply.
 	Setting bool
 	// OwnerLanes are the owner tokens ENVOY_FANOUT_OWNER_LANES lists: a mark of any other owner is
 	// refused off, since that owner would get no restore wake.
@@ -197,9 +197,7 @@ func (g MarksGate) MarksOn(ctx context.Context) GateAnswer {
 	if off, refused := g.loop.offBeforeState(""); refused {
 		return off
 	}
-	answer := g.loop.markState(ctx)
-	g.loop.noteMarkState(answer)
-	if answer != (On{}) {
+	if answer := g.loop.markState(ctx); answer != (On{}) {
 		return answer
 	}
 	if g.loop.gateHeld(ctx) {
@@ -314,6 +312,9 @@ type marksLoop struct {
 	retires map[string]*retireJob
 	// frontier is the partition's ends frontier (marks_frontier.go).
 	frontier frontierState
+	// recordsListed is whether a listing of mark.* has answered since the activation
+	// (marks_endstate.go).
+	recordsListed atomic.Bool
 	// standing is the standing marks of views, published at each change of one (marks_stats.go).
 	standing atomic.Pointer[[]StandingMark]
 	// heldWakes are the mark wakes held while wake-key does not read (marks_wakes.go).

@@ -11,9 +11,15 @@ func (p *Partition) EndsFrontier() (time.Time, bool) { return p.marks.EndsFronti
 // HoldsEnds is holdsEnds for the position p's next checkpoint commits; on p's goroutine.
 func (p *Partition) HoldsEnds() bool { return p.marks.holdsEnds(p.commitsThrough()) }
 
-// DrainMarks serves p's views hand-off and observes its frontier, as each drain does; on p's
+// EndsRow reads p's state now and answers its row of the copy rules' table "What each state allows
+// an end".
+func (p *Partition) EndsRow(ctx context.Context) int { return int(p.marks.endsState(ctx)) }
+
+// DrainMarks reads p's state as a pass of the ends step does, which a stepped partition does not
+// run, then serves its views hand-off and observes its frontier, as each drain does; on p's
 // goroutine.
 func (p *Partition) DrainMarks(ctx context.Context) {
+	p.marks.endsState(ctx)
 	p.serveMarks()
 	p.observeFrontier(ctx)
 }

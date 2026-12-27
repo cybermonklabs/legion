@@ -4,14 +4,12 @@ It must fail TestBeforeTheBucketsMarksAreRefusedOff:
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go
-@@ -730,6 +730,10 @@
- 		if j.planted, err = l.plantedFanoutKeys(ctx, r); err != nil {
+@@ -756,7 +756,7 @@ func (l *marksLoop) judge(ctx context.Context, r zeroRead, family markFamily) (j
  			return j, err
  		}
-+		if r.wake.state != wakeAbsent {
-+			j.holdGate = true
-+			return j, nil
-+		}
- 	}
- 	realMarks, heldKeys := false, false
- 	if r.marks != "" {
+ 		maps.Copy(j.planted, p.records)
+-		j.holdGate, j.undecided = p.holdGate, p.unlisted
++		j.holdGate, j.undecided = p.holdGate || r.wake.state != wakeAbsent, p.unlisted
+ 		if p.unlisted && p.holdGate {
+ 			j.planted[recordsHoldKey] = 0
+ 		}

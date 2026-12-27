@@ -4,6 +4,7 @@ package scan_test
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -75,9 +76,11 @@ func writtenBackView(streamID string, seq uint64) protocol.PendingView {
 // the activation's hold while the reconcile's markcopy.* listing is held, the reconcile's gate (shut
 // after a new identity, by an unreadable identity record and by a wake-key lost with
 // envoy_fanout), a listed session the reconcile has not settled, a markheld.<sid> session, a view a
-// write-back left pending, an end (c) waiting on an authority read, and a failed marks-on read.
-// The gate holds whatever the setting and the start guard answer; the setting off with no gate
-// holds nothing.
+// write-back left pending, an end (c) waiting on an authority read, and each state of the copy rules'
+// table "What each state allows an end" that lets no end apply: a mark store wake-key's stack cannot
+// read, and a failed marks-on read with no wake-key. In a state in which no mark can stand nothing
+// holds, once the partition has read it. The gate holds whatever the setting and the start guard
+// answer; the setting off with no gate holds nothing.
 func TestTheFrontierFollowsTheHoldPredicate(t *testing.T) {
 	t.Parallel()
 	t.Run("a scripted run through each hold, one after another and two at once", func(t *testing.T) {
@@ -173,9 +176,11 @@ func TestTheFrontierFollowsTheHoldPredicate(t *testing.T) {
 	t.Run("the gate shut with the start guard refused", func(t *testing.T) {
 		t.Parallel()
 		w := startMarksWorld(t, fanouttest.Options{})
+		// The guard probes on the storage connection; the marks store adapter reads on the pinned one.
 		conn, proxy := w.rig.ConnectFanout(t, 0)
 		proxy.RefuseRequests("$JS.API.STREAM.INFO.KV_"+native.MarksBucket, "")
-		p, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, w.marksConfig("fanout-a", marksOn())), 0)
+		_, pinned := w.rig.ConnectFanout(t, 0)
+		p, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, pinned, w.marksConfig("fanout-a", marksOn())), 0)
 		if err != nil {
 			t.Fatalf("activate partition 0: %v", err)
 		}
@@ -190,6 +195,73 @@ func TestTheFrontierFollowsTheHoldPredicate(t *testing.T) {
 		s.step("the gate shut with the start guard refused", true)
 		p.ShutGate(false)
 		s.step("the gate opened with the start guard refused", false)
+	})
+
+	t.Run("a mark store that wake-key's stack cannot read", func(t *testing.T) {
+		t.Parallel()
+		w := startMarksWorld(t, fanouttest.Options{})
+		p := w.stepped(t, w.marksConfig("fanout-a", marksOn()))
+		s := frontierSteps{t: t, w: w, p: p, ctx: testnats.Context(t)}
+		p.PostRestore("", scan.RestoreChange{Listed: true})
+		s.step("both mark stores, the end durable and both ends-identity records read", false)
+		record, ok := w.marksKey(t, native.EndsIdentityKey)
+		if !ok {
+			t.Fatal("envoy_session_marks holds no ends-identity")
+		}
+		for _, lost := range []struct {
+			what          string
+			lose, restore func()
+		}{
+			{"envoy_session_marks' ends-identity that does not decode",
+				func() { w.put(t, native.MarksBucket, native.EndsIdentityKey, []byte("not an identity record")) },
+				func() { w.put(t, native.MarksBucket, native.EndsIdentityKey, record) }},
+			{"the end durable missing",
+				func() { w.deleteEndDurable(t, 0) },
+				func() { w.provisionEndDurable(t, 0) }},
+		} {
+			lost.lose()
+			held := s.step(lost.what, true)
+			s.same(lost.what+", read again", s.step(lost.what+", read again", true), held)
+			lost.restore()
+			s.step(lost.what+", repaired", false)
+		}
+	})
+
+	t.Run("a stack on which no mark can stand holds nothing, whatever else holds", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			name   string
+			object int
+		}{
+			{"the marks-on object absent", http.StatusNotFound},
+			{"the object present before the first turn-on", http.StatusOK},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				w := startZeroWorld(t, zeroOptions{marks: true, object: row.object})
+				listing := newSeamHold(t)
+				config := w.marksConfig("fanout-a", w.marks(t, false))
+				config.MarksHooks.BeforeMarkcopyListing = listing.wait
+				p := w.stepped(t, config)
+				s := frontierSteps{t: t, w: w.marksWorld, p: p, ctx: testnats.Context(t)}
+				listing.await(t, "the activation's markcopy.* listing to be held")
+				s.check("the activation's hold before the partition has read that state", true)
+				s.step("the activation's hold once it has", false)
+				p.ShutGate(true)
+				s.step("a shut gate", false)
+			})
+		}
+	})
+
+	t.Run("a marks-on read that fails with no wake-key", func(t *testing.T) {
+		t.Parallel()
+		w := startZeroWorld(t, zeroOptions{marks: true, object: http.StatusForbidden})
+		p := w.stepped(t, w.marksConfig("fanout-a", w.marks(t, false)))
+		s := frontierSteps{t: t, w: w.marksWorld, p: p, ctx: testnats.Context(t)}
+		p.PostRestore("", scan.RestoreChange{Listed: true})
+		s.step("the failed marks-on read", true)
+		w.object.status.Store(http.StatusNotFound)
+		s.step("the object read absent", false)
 	})
 
 	t.Run("a view set again from pending at a restart", func(t *testing.T) {

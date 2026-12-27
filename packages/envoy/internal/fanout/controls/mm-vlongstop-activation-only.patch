@@ -5,9 +5,9 @@ It must fail TestALaterHoldSetsAFreshFrontier, then TestMarksVLongStop8:
 
 --- a/packages/envoy/internal/fanout/scan/marks_frontier.go
 +++ b/packages/envoy/internal/fanout/scan/marks_frontier.go
-@@ -108,7 +108,8 @@
+@@ -115,7 +115,8 @@ func (p *Partition) observeFrontier(ctx context.Context) {
  	f := &l.frontier
- 	f.gated, f.stateHeld = l.restore.gated.Load(), f.markStateHeld.Load()
+ 	f.gated, f.row = l.restore.gated.Load(), l.lastEndsRow()
  	next, needOwed := f.value.Observe(l.holdsEnds(p.commitsThrough()))
 -	if needOwed {
 +	// Control mm-vlongstop-activation-only: the frontier is set only at an activation.
@@ -15,7 +15,7 @@ It must fail TestALaterHoldSetsAFreshFrontier, then TestMarksVLongStop8:
  		next = p.owedFrontier(ctx, next)
  	}
  	l.setFrontier(next)
-@@ -122,7 +123,7 @@
+@@ -129,7 +130,7 @@ func (p *Partition) observeAtCommit(through uint64) {
  		return
  	}
  	next, needOwed := l.frontier.value.Observe(l.holdsEnds(through))

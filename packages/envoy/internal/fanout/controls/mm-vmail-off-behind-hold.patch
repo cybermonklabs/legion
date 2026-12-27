@@ -4,7 +4,7 @@ It must fail TestRefusedOffComesAheadOfEveryHold:
 
 --- a/packages/envoy/internal/fanout/scan/marks_loop.go
 +++ b/packages/envoy/internal/fanout/scan/marks_loop.go
-@@ -189,6 +189,9 @@
+@@ -194,15 +194,15 @@ type MarksGate struct {
  // MarksOn answers the gate now; it reads the mark stores and wake-key past the setting and the
  // guard, and waits for the reconcile's first read of the identities.
  func (g MarksGate) MarksOn(ctx context.Context) GateAnswer {
@@ -14,8 +14,7 @@ It must fail TestRefusedOffComesAheadOfEveryHold:
  	if off, refused := g.loop.offBeforeState(""); refused {
  		return off
  	}
-@@ -197,9 +200,6 @@
- 	if answer != (On{}) {
+ 	if answer := g.loop.markState(ctx); answer != (On{}) {
  		return answer
  	}
 -	if g.loop.gateHeld(ctx) {
@@ -26,7 +25,7 @@ It must fail TestRefusedOffComesAheadOfEveryHold:
  
 --- a/packages/envoy/internal/fanout/scan/marks_apply.go
 +++ b/packages/envoy/internal/fanout/scan/marks_apply.go
-@@ -87,7 +87,7 @@
+@@ -89,7 +89,7 @@ func (p *Partition) stepMark(src protocol.Source, before marks.Pending, w protoc
  		return
  	}
  	job := &markJob{sid: sid, owner: owner, src: src, before: prior, pending: before, mailboxes: p.checkpoint.MailboxStreamID}

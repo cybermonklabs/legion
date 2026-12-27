@@ -5,18 +5,18 @@ It must fail TestTheFrontierFollowsTheHoldPredicate, its scripted row, then Test
 
 --- a/packages/envoy/internal/fanout/scan/marks_frontier.go
 +++ b/packages/envoy/internal/fanout/scan/marks_frontier.go
-@@ -35,6 +35,7 @@
+@@ -36,6 +36,7 @@ type frontierState struct {
  	// recovered one's until the first commit.
  	recovered listenerwire.FanoutCheckpoint
  	stored    time.Time
 +	holds     int
  
- 	// markStateHeld is whether MarksGate's last read of the mark state answered Held.
- 	markStateHeld atomic.Bool
-@@ -107,13 +108,30 @@
+ 	// state is the partition's last reading of its state (marks_endstate.go), nil before the first.
+ 	state atomic.Pointer[endsReading]
+@@ -114,13 +115,30 @@ func (p *Partition) observeFrontier(ctx context.Context) {
  	}
  	f := &l.frontier
- 	f.gated, f.stateHeld = l.restore.gated.Load(), f.markStateHeld.Load()
+ 	f.gated, f.row = l.restore.gated.Load(), l.lastEndsRow()
 -	next, needOwed := f.value.Observe(l.holdsEnds(p.commitsThrough()))
 +	holding := l.holdsEnds(p.commitsThrough())
 +	// Control mm-vlongstop-move-on-partial-end: the frontier is taken again when one of two holds ends.
@@ -34,7 +34,7 @@ It must fail TestTheFrontierFollowsTheHoldPredicate, its scripted row, then Test
 +func (l *marksLoop) holdCount() int {
 +	r, f := &l.restore, &l.frontier
 +	n := len(r.unsettled) + len(r.held) + len(f.endCWaits) + len(f.pending)
-+	for _, held := range []bool{!r.listed, f.gated, f.stateHeld} {
++	for _, held := range []bool{!r.listed, f.gated, f.row.holds()} {
 +		if held {
 +			n++
 +		}

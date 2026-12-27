@@ -4,7 +4,7 @@ It must fail TestNoGateOnANeverOnStack:
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go
-@@ -672,7 +672,7 @@
+@@ -694,7 +694,7 @@ func (l *marksLoop) zeroStep(ctx context.Context) {
  	case !own && j.neverOn && missing:
  		l.settleBeforeBuckets(ctx, r)
  		return
@@ -13,7 +13,7 @@ It must fail TestNoGateOnANeverOnStack:
  		l.settleNeverOn(ctx, r)
  	}
  	if !own {
-@@ -717,9 +717,6 @@
+@@ -739,9 +739,6 @@ func (l *marksLoop) judge(ctx context.Context, r zeroRead, family markFamily) (j
  	var j judgement
  	switch family {
  	case familyOwn:
@@ -23,12 +23,13 @@ It must fail TestNoGateOnANeverOnStack:
  	case familyUnknown:
  		j.planted = map[string]uint64{objectHoldKey: 0}
  		return j, nil
-@@ -773,7 +770,7 @@
- 		}
- 		realCopies = len(any.Subjects) > 0
+@@ -771,9 +768,6 @@ func (l *marksLoop) judge(ctx context.Context, r zeroRead, family markFamily) (j
+ 		j.neverOn = !held
+ 		return j, err
  	}
--	j.neverOn = !realMarks && !realCopies && !heldKeys && (r.wake.state == wakeAbsent || planted)
-+	j.neverOn = !realMarks && !realCopies && !heldKeys
- 	return j, nil
- }
- 
+-	if r.wake.state != wakeAbsent {
+-		return j, nil
+-	}
+ 	if r.marks == "" {
+ 		copies, err := l.lists(ctx, fanoutStateStream, fanoutSubject(native.MarkCopyKeyPrefix+">"))
+ 		j.undecided = !copies

@@ -6,13 +6,13 @@ It must fail TestTheFrontierFollowsTheHoldPredicate, its unanswered row first:
 
 --- a/packages/envoy/internal/fanout/scan/marks_frontier.go
 +++ b/packages/envoy/internal/fanout/scan/marks_frontier.go
-@@ -67,7 +67,8 @@
+@@ -74,7 +74,8 @@ func (l *marksLoop) holdsEnds(through uint64) bool {
+ 	if f.row.noMark() {
  		return false
  	}
- 	r, f := &l.restore, &l.frontier
--	if !r.listed || len(r.unsettled) > 0 || len(r.held) > 0 || f.gated || f.stateHeld || len(f.endCWaits) > 0 {
+-	if f.row.holds() || !r.listed || len(r.unsettled) > 0 || len(r.held) > 0 || f.gated || len(f.endCWaits) > 0 {
 +	// Control mm-frontier-predicate-misses-unanswered: an end (c) waiting on an authority read holds nothing.
-+	if !r.listed || len(r.unsettled) > 0 || len(r.held) > 0 || f.gated || f.stateHeld {
++	if f.row.holds() || !r.listed || len(r.unsettled) > 0 || len(r.held) > 0 || f.gated {
  		return true
  	}
  	for _, v := range f.pending {

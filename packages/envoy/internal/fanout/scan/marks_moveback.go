@@ -38,17 +38,20 @@ type retireJob struct {
 // own put, or its mark's job still runs, it reports not done, so the end is decided from the record
 // as that write's outcome leaves it and no answer of that mark follows retire's done; while the
 // reconcile has not settled the session it reports not done; a write-back's pending view it decides
-// at once. Each call that finds no job running answers the last job's outcome once, and a call
-// after a done or a not done starts a new job. With ENVOY_FANOUT_MARKS off no mark applies and it
-// reports done.
+// at once. Where the partition last read a state in which no mark can stand, the job decides alone,
+// since a reconcile that cannot list the mark stores there settles no session. Each call that finds
+// no job running answers the last job's outcome once, and a call after a done or a not done starts a
+// new job.
 func (p *Partition) RetireEnd(_ context.Context, sid string) (bool, error) {
 	l := p.marks
-	if !l.configured || !l.cfg.Setting {
+	if !l.configured {
 		return true, nil
 	}
-	switch p.MarkPending(sid).(type) {
-	case marks.PendingOwnPut, marks.ReconcileUnsettled:
-		return false, nil
+	if !l.lastEndsRow().noMark() {
+		switch p.MarkPending(sid).(type) {
+		case marks.PendingOwnPut, marks.ReconcileUnsettled:
+			return false, nil
+		}
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -78,17 +81,19 @@ func (p *Partition) RetireEnd(_ context.Context, sid string) (bool, error) {
 	return false, nil
 }
 
-// retireEnd is the job of retire's end (m) of session sid, and reports whether it is done. Under a
-// shut gate, a session the reconcile has not settled and a pending put of this process it does
-// nothing. A compare-and-set refused because another write landed first, a deposed owner's
-// written-back create among them, or a put settled lost, is decided again from the record a leader
-// read then shows, never reporting done while that read shows a standing record.
+// retireEnd is the job of retire's end (m) of session sid, and reports whether it is done. It reads
+// the partition's state first: where no mark can stand it is done with no end, and where the state
+// lets no end apply it is not done. Under a shut gate, a session the reconcile has not settled and a
+// pending put of this process it does nothing. A compare-and-set refused because another write landed
+// first, a deposed owner's written-back create among them, or a put settled lost, is decided again
+// from the record a leader read then shows, never reporting done while that read shows a standing
+// record.
 func (l *marksLoop) retireEnd(ctx context.Context, sid string) bool {
 	p := l.p
-	switch g := l.gate.MarksOn(ctx).(type) {
-	case Off:
-		return g.Reason == offNoBuckets
-	case Held:
+	if row := l.endsState(ctx); row != endsApply {
+		return row.noMark()
+	}
+	if l.gateHeld(ctx) {
 		return false
 	}
 	contexts, err := l.sessionContexts(ctx, sid)

@@ -5,16 +5,16 @@ It must fail TestRetireWaitsForAnUnsettledSession, then TestMarksVMail8:
 
 --- a/packages/envoy/internal/fanout/scan/marks_moveback.go
 +++ b/packages/envoy/internal/fanout/scan/marks_moveback.go
-@@ -47,7 +47,7 @@
- 		return true, nil
+@@ -49,7 +49,7 @@ func (p *Partition) RetireEnd(_ context.Context, sid string) (bool, error) {
  	}
- 	switch p.MarkPending(sid).(type) {
--	case marks.PendingOwnPut, marks.ReconcileUnsettled:
-+	case marks.PendingOwnPut: // Control mm-vmail-hook-before-settle: the hook decides before the reconcile settled the session.
- 		return false, nil
+ 	if !l.lastEndsRow().noMark() {
+ 		switch p.MarkPending(sid).(type) {
+-		case marks.PendingOwnPut, marks.ReconcileUnsettled:
++		case marks.PendingOwnPut: // Control mm-vmail-hook-before-settle: the hook decides before the reconcile settled the session.
+ 			return false, nil
+ 		}
  	}
- 	l.mu.Lock()
-@@ -101,8 +101,10 @@
+@@ -106,8 +106,10 @@ func (l *marksLoop) retireEnd(ctx context.Context, sid string) bool {
  	}
  	pending := p.MarkPending(sid)
  	switch pending.(type) {

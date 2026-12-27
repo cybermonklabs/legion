@@ -157,6 +157,13 @@ func (w *marksWorld) startPinnedVia(t *testing.T, cfg scan.Config, before func(*
 	if err != nil {
 		t.Fatalf("activate partition 0 as %s: %v", cfg.Holder, err)
 	}
+	runUntilEnd(t, p)
+	return p, proxy, pinned
+}
+
+// runUntilEnd runs p, partition 0's owner, until the test ends.
+func runUntilEnd(t *testing.T, p *scan.Partition) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- p.Run(ctx) }()
@@ -167,7 +174,6 @@ func (w *marksWorld) startPinnedVia(t *testing.T, cfg scan.Config, before func(*
 		}
 		p.Close()
 	})
-	return p, proxy, pinned
 }
 
 // awaitGate waits until p's marks gate answers On.
