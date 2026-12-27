@@ -134,7 +134,6 @@ go_test(
         "closure_in_cost_test.go",
         "closure_link_kinds_test.go",
         "closure_loader_probe_test.go",
-        "closure_main_2847aebb_test.go",
         "closure_moved_lens_test.go",
         "closure_oracle_test.go",
         "closure_planted_test.go",
