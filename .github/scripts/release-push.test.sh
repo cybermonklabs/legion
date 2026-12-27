@@ -135,9 +135,8 @@ fi
 # repository's private-name rules over what each write to GitHub publishes,
 # through the gitleaks it fetches unless $RELEASE_PUSH_LEAK_ENGINE names an
 # engine to run instead. The archive-reuse cases package this stand-in in a
-# fixture archive. The other cases run it directly. It reads the flags the
-# lane passes and exits 1 when the rule file is missing or holds no `title =`
-# line, as gitleaks exits 1 when it
+# fixture archive. It reads the flags the lane passes and exits 1 when the rule
+# file is missing or holds no `title =` line, as gitleaks exits 1 when it
 # cannot load its configuration, and otherwise exits the --exit-code value when
 # standard input holds $LEAK_REFUSE and 0 when it does not. It writes a line of
 # its own on stderr when it refuses, which no refusal of the lane's may repeat.
@@ -909,19 +908,39 @@ if [ "$1" = fetch ]; then
 fi
 exec "$PIN_REAL_GIT" "$@"
 GIT
-chmod +x "$pp/bin/git"
+cat > "$pp/bin/rm" <<'RM'
+#!/usr/bin/env bash
+git --version > /dev/null
+exec "$PIN_REAL_RM" "$@"
+RM
+cat > "$pp/bin/leak-engine" <<'ENGINE'
+#!/usr/bin/env bash
+git --version > /dev/null
+if [ -s "$PIN_GIT_KEYS" ]; then
+  printf 'key\n' >> "$PIN_GUARD_CALLS"
+else
+  printf 'guard\n' >> "$PIN_GUARD_CALLS"
+fi
+exec "$PIN_REAL_LEAK_ENGINE" "$@"
+ENGINE
+chmod +x "$pp/bin/git" "$pp/bin/rm" "$pp/bin/leak-engine"
 pin_real_git=$(command -v git)
+pin_real_rm=$(command -v rm)
 push_pin() {
   local tag=$1
   shift
   : > "$pp/fetch-keys"
   : > "$pp/fetches"
   : > "$pp/git-keys"
-  deploy_run "$pp/a" GITHUB_SHA="$release" PATH="$pp/bin:$PATH" PIN_REAL_GIT="$pin_real_git" \
-    PIN_FETCH_KEYS="$pp/fetch-keys" PIN_FETCHES="$pp/fetches" PIN_GIT_KEYS="$pp/git-keys" "$@" -- push-pin "$tag"
+  : > "$pp/guard-calls"
+  deploy_run "$pp/a" GITHUB_SHA="$release" PATH="$pp/bin:$PATH" PIN_REAL_GIT="$pin_real_git" PIN_REAL_RM="$pin_real_rm" \
+    PIN_FETCH_KEYS="$pp/fetch-keys" PIN_FETCHES="$pp/fetches" PIN_GIT_KEYS="$pp/git-keys" \
+    RELEASE_PUSH_LEAK_ENGINE="$pp/bin/leak-engine" PIN_REAL_LEAK_ENGINE="$work/bin/leak-engine" \
+    PIN_GUARD_CALLS="$pp/guard-calls" "$@" -- push-pin "$tag"
   fetch_keys=$(<"$pp/fetch-keys")
   fetches=$(<"$pp/fetches")
   git_keys=$(<"$pp/git-keys")
+  guard_calls=$(<"$pp/guard-calls")
 }
 # The origin's hook refuses a push under deploy_run's PUSH_NEED_KEY with no key file in TMPDIR,
 # and takes one with the key there.
@@ -965,6 +984,8 @@ check "pushes: the key and the pinned host keys were owner-only while the push r
   "$(contains "$seen" '^600 key$')"
 check "pushes: the recorder the refused cases read sees the key once push-pin writes it" \
   "$(contains "$git_keys" '/key$')"
+check "pushes: neither the guard nor any git call before it sees the key" \
+  "$([ -n "$guard_calls" ] && [[ $guard_calls != *key* ]] && echo true || echo false)"
 check "pushes: nothing is left in TMPDIR, so the key is gone" "$(is "$left" 0)"
 push_pin legion-envoy-v9.9.9
 check "a re-run writes the same commit, so its push exits 0 and leaves the branch where it was" \
@@ -1023,9 +1044,9 @@ printf 'PREVIOUS_RELEASE_COMMIT=%s\n' "$old_pin" >> "$pp/a/packages/envoy/script
 git -C "$pp/a" commit -q -am "two pins"
 twice=$(git -C "$pp/a" rev-parse HEAD)
 git -C "$pp/a" tag legion-envoy-v9.9.11
-deploy_run "$pp/a" GITHUB_SHA="$twice" -- push-pin legion-envoy-v9.9.11
-check "a pins file giving PREVIOUS_RELEASE_COMMIT twice: exits non-zero with an ::error::, pushing nothing" \
-  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: .*gives PREVIOUS_RELEASE_COMMIT no single commit')|$seen" 'true|' || echo false)"
+push_pin legion-envoy-v9.9.11 GITHUB_SHA="$twice"
+check "a pins file giving PREVIOUS_RELEASE_COMMIT twice refuses before key creation and leaves the pin unchanged" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: .*gives PREVIOUS_RELEASE_COMMIT no single commit')|$git_keys|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true|||0|$pin_head" || echo false)"
 pin_commit legion-envoy-v9.9.11
 check "pin-commit, a pins file giving PREVIOUS_RELEASE_COMMIT twice: exits non-zero with an ::error::" \
   "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: .*gives PREVIOUS_RELEASE_COMMIT no single commit' || echo false)"
@@ -1197,8 +1218,8 @@ leak_pin_tag="legion-envoy-v9.9.12-$leak_host"
 git -C "$pp/a" tag "$leak_pin_tag" "$release"
 pin_head_before=$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)
 push_pin "$leak_pin_tag" LEAK_REFUSE="$leak_host"
-check "the pin push, refused over the branch name and message: exits 1, no push ran, and release-pin is where it was" \
-  "$(is "$rc|$seen|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)" "1||$pin_head_before")"
+check "the private-name guard runs and refuses before any key exists, leaving release-pin unchanged" \
+  "$([ "$rc" = 1 ] && [[ $out == *'private-name rules refused'* ]] && [ -n "$guard_calls" ] && [[ $guard_calls != *key* ]] && is "$git_keys|$seen|$left|$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin || echo none)" "||0|$pin_head_before" || echo false)"
 push_pin "$leak_pin_tag"
 check "the pin push, a passing engine: exits 0 and origin holds release-pin" \
   "$(is "$rc|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" >/dev/null && echo held)" "0|held")"
