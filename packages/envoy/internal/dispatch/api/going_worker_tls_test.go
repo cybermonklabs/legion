@@ -253,6 +253,12 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 				if token != "" {
 					t.Error("refused leased chat authorization returned a credential")
 				}
+				workerTLSRequireRefusalEnd(t, db, good, run, agentwire.StateStopped, agentwire.CodeGrantEnded)
+				request.Run, request.LeaseToken = run.ID, run.LeaseToken
+				_, err = good.Call(ctx, request)
+				workerTLSRequireCode(t, err, agentwire.CodeStaleLease)
+				run = newLease(t)
+				s7Exec(t, db, tc.write, run.ID)
 				beforeRoutes, beforeDecisions := routes.Load(), decisions.Load()
 				request.Run, request.LeaseToken = run.ID, run.LeaseToken
 				answer, err := good.Call(ctx, request)
