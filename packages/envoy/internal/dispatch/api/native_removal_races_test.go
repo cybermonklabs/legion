@@ -135,6 +135,9 @@ func TestAClientRetryAndASweepPassCompleteARemovalOnce(t *testing.T) {
 							}
 							require.NotContains(t, reached, lane+"_ended", "the attempt ended before its step %s\nclient:\n%s\nsweep:\n%s", step, frame.logs, sweep.logs)
 							point := testwait.Receive(t, "a removal schedule point", points)
+							if strings.HasPrefix(point.name, lane+"_") {
+								require.Equal(t, lane+"_"+step, point.name, "the attempt left its order of steps\nclient:\n%s\nsweep:\n%s", frame.logs, sweep.logs)
+							}
 							reached[point.name] = point.release
 						}
 					}
