@@ -472,7 +472,7 @@ func TestAReportPastTheReportersSlotsIsKeptOwedAndPublished(t *testing.T) {
 	rig := newWakeCopiesRig(t)
 	client := rig.harness.client
 	slotsTakenByNoLegionWakes(t, rig)
-	target, dedupeKey := "ses_owed_past_slots_"+id.New(), id.New()
+	target, dedupeKey := "ses_owed_past_slots_"+id.New(), messageKeyOf(id.New())
 	rig.agentOf(t, target, wakeRowProject)
 	reportAgentWake(rig.deps, logging.NewWithWriter("test", &lockedBuffer{}), target, dedupeKey, legionEntryRead{})
 	if copies := storedWakeCopies(t, client, wakeKindAgent, target); len(copies) != 0 {
@@ -493,7 +493,7 @@ func TestAReportPastTheSlotsIsCountedWhenItsRecordCannotBeWritten(t *testing.T) 
 	slotsTakenByNoLegionWakes(t, rig)
 	target := "ses_owed_record_failed_" + id.New()
 	closeOwedWakes(t, h)
-	reportAgentWake(rig.deps, logging.NewWithWriter("test", &lockedBuffer{}), target, id.New(), legionEntryRead{})
+	reportAgentWake(rig.deps, logging.NewWithWriter("test", &lockedBuffer{}), target, messageKeyOf(id.New()), legionEntryRead{})
 	if copies := storedWakeCopies(t, h.client, wakeKindAgent, target); len(copies) != 0 {
 		t.Errorf("an unresolved wake while ACME was private published %v", copies)
 	}
@@ -519,7 +519,7 @@ func TestASendRoutesWakeWhosePublishFailsIsKeptOwedAndPublished(t *testing.T) {
 		awaitNoWakeInFlight(t, reporter)
 	})
 	rig.deps.wakes = reporter
-	target, dedupeKey := "ses_owed_failed_publish_"+id.New(), id.New()
+	target, dedupeKey := "ses_owed_failed_publish_"+id.New(), messageKeyOf(id.New())
 	rig.agentOf(t, target, wakeRowProject)
 	logs := &lockedBuffer{}
 	reportAgentWake(rig.deps, logging.NewWithWriter("test", logs), target, dedupeKey, legionEntryRead{})
@@ -546,7 +546,7 @@ func TestAResolvedWakeWhoseCopyCannotBeStoredIsLostAtTheStreamsMaximumAge(t *tes
 	slotsTakenByNoLegionWakes(t, rig)
 	target := "ses_owed_unstored_" + id.New()
 	rig.agentOf(t, target, wakeRowProject)
-	reportAgentWake(rig.deps, logging.NewWithWriter("test", &lockedBuffer{}), target, id.New(), legionEntryRead{})
+	reportAgentWake(rig.deps, logging.NewWithWriter("test", &lockedBuffer{}), target, messageKeyOf(id.New()), legionEntryRead{})
 	sweepOwedWakes(t, rig.deps.handoff)
 	closed, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
 	if err != nil {

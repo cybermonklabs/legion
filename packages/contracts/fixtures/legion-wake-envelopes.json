@@ -43,13 +43,13 @@
       "copies": [
         {
           "subject": "notifications.legion.wake",
-          "msg_id": "legion.wake.agent.ses_fixture_agent_public.fixture-message",
+          "msg_id": "legion.wake.agent.ses_fixture_agent_public.envoy.caller.fixture-message",
           "envelope": {
-            "event_id": "4d431f923f0ff4f33f0f24f27d65b248",
+            "event_id": "aebdbeb41f759133d01773c8f574673e",
             "source": "envoy",
-            "source_event_id": "4d431f923f0ff4f33f0f24f27d65b248",
+            "source_event_id": "aebdbeb41f759133d01773c8f574673e",
             "topic": "notifications.legion.wake",
-            "dedupe_key": "legion.wake.agent.ses_fixture_agent_public.fixture-message",
+            "dedupe_key": "legion.wake.agent.ses_fixture_agent_public.envoy.caller.fixture-message",
             "issued_at": 1798070400000,
             "payload_summary": "legion wake: agent_message ses_fixture_agent_public",
             "payload": "{\"kind\":\"agent_message\",\"session\":\"ses_fixture_agent_public\",\"at\":1798070400000}",
@@ -58,13 +58,13 @@
         },
         {
           "subject": "notifications.legion.acme.wake",
-          "msg_id": "legion.wake.agent.ses_fixture_agent_public.fixture-message:notifications.legion.acme.wake",
+          "msg_id": "legion.wake.agent.ses_fixture_agent_public.envoy.caller.fixture-message:notifications.legion.acme.wake",
           "envelope": {
-            "event_id": "4d431f923f0ff4f33f0f24f27d65b248",
+            "event_id": "aebdbeb41f759133d01773c8f574673e",
             "source": "envoy",
-            "source_event_id": "4d431f923f0ff4f33f0f24f27d65b248",
+            "source_event_id": "aebdbeb41f759133d01773c8f574673e",
             "topic": "notifications.legion.acme.wake",
-            "dedupe_key": "legion.wake.agent.ses_fixture_agent_public.fixture-message",
+            "dedupe_key": "legion.wake.agent.ses_fixture_agent_public.envoy.caller.fixture-message",
             "issued_at": 1798070400000,
             "payload_summary": "legion wake: agent_message ses_fixture_agent_public",
             "payload": "{\"kind\":\"agent_message\",\"session\":\"ses_fixture_agent_public\",\"at\":1798070400000}",
@@ -136,13 +136,13 @@
       "copies": [
         {
           "subject": "private.ACME.notifications.legion.acme.wake",
-          "msg_id": "legion.wake.agent.ses_fixture_agent_private.fixture-message:private.ACME.notifications.legion.acme.wake",
+          "msg_id": "legion.wake.agent.ses_fixture_agent_private.envoy.caller.fixture-message:private.ACME.notifications.legion.acme.wake",
           "envelope": {
-            "event_id": "fdf423e56c4a14b7dd15d422cf5a82b9",
+            "event_id": "f44d9cacf94bda2a3879ebb0eb95ac5c",
             "source": "envoy",
-            "source_event_id": "fdf423e56c4a14b7dd15d422cf5a82b9",
+            "source_event_id": "f44d9cacf94bda2a3879ebb0eb95ac5c",
             "topic": "private.ACME.notifications.legion.acme.wake",
-            "dedupe_key": "legion.wake.agent.ses_fixture_agent_private.fixture-message",
+            "dedupe_key": "legion.wake.agent.ses_fixture_agent_private.envoy.caller.fixture-message",
             "issued_at": 1798070400000,
             "payload_summary": "legion wake: agent_message ses_fixture_agent_private",
             "payload": "{\"kind\":\"agent_message\",\"session\":\"ses_fixture_agent_private\",\"at\":1798070400000}",

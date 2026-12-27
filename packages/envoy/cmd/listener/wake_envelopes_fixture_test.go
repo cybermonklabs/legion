@@ -59,7 +59,7 @@ func TestTheWakeEnvelopesFixtureIsWhatTheListenerStores(t *testing.T) {
 			project wakeProject
 		}{
 			{wakeReport{Kind: wakeKindRole, Role: role, At: at.UnixMilli(), Kept: true}, sweptRoleWakeID(role, at), roleWakeProject(role)},
-			{wakeReport{Kind: wakeKindAgent, Session: agent, At: at.UnixMilli()}, agentWakeID(agent, "fixture-message"), projectWake("acme")},
+			{wakeReport{Kind: wakeKindAgent, Session: agent, At: at.UnixMilli()}, agentWakeID(agent, messageKeyOf("fixture-message")), projectWake("acme")},
 			{wakeReport{Kind: wakeKindFollowed, Session: follower, Topic: topic, At: at.UnixMilli()}, followedWakeID(follower, topic, at), projectWake("acme")},
 		} {
 			store := wakeStore{}

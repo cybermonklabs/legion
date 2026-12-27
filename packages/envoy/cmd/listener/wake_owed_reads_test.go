@@ -186,7 +186,7 @@ func TestOwedWakeRetryTimeIsSharedByTwoListeners(t *testing.T) {
 	clk := handoffClock(t, first)
 	const session = "ses_owed_shared_schedule"
 	ctx := testwait.Context(t)
-	if err := first.owe(ctx, owedWake{Key: agentWakeID(session, "shared-schedule"),
+	if err := first.owe(ctx, owedWake{Key: agentWakeID(session, messageKeyOf("shared-schedule")),
 		Report: wakeReport{Session: session, Kind: wakeKindAgent, At: time.Now().UnixMilli()}}); err != nil {
 		t.Fatal(err)
 	}

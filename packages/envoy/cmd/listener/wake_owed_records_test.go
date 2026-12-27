@@ -77,7 +77,7 @@ func TestCoalescingKeepsTheNewerWakeAndTheEarliestDeadline(t *testing.T) {
 			first := clk.Now()
 			report := wakeReport{Session: "ses_owed_coalesced", Kind: wakeKindAgent, At: first.UnixMilli()}
 			owe := func(key string) {
-				if err := h.owe(testwait.Context(t), owedWake{Key: agentWakeID(report.Session, key), Report: report}); err != nil {
+				if err := h.owe(testwait.Context(t), owedWake{Key: agentWakeID(report.Session, messageKeyOf(key)), Report: report}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -99,7 +99,7 @@ func TestCoalescingKeepsTheNewerWakeAndTheEarliestDeadline(t *testing.T) {
 				rig.agentOf(t, report.Session, wakeRowProject)
 				settleLandedSession(t, h, report.Session)
 				requirePrivateWakeAlone(t, "after replacing the older wake", storedWakeCopies(t, h.client, wakeKindAgent, report.Session),
-					wakeRaised{kind: wakeKindAgent, name: report.Session, key: agentWakeKeyOf(report.Session, "newer")}, owedPrivateLane)
+					wakeRaised{kind: wakeKindAgent, name: report.Session, key: agentWakeKeyOf(report.Session, messageKeyOf("newer"))}, owedPrivateLane)
 			} else {
 				clk.Set(first.Add(4 * time.Minute))
 				sweepOwedWakes(t, h)
@@ -148,7 +148,7 @@ func TestAnUnchangedRetryRenewsTheRecordButDoesNotMoveTheDeadline(t *testing.T) 
 	clk := handoffClock(t, h)
 	first := clk.Now()
 	report := wakeReport{Session: "ses_owed_renewal", Kind: wakeKindAgent, At: time.Now().UnixMilli()}
-	if err := h.owe(testwait.Context(t), owedWake{Key: agentWakeID(report.Session, "renew"), Report: report}); err != nil {
+	if err := h.owe(testwait.Context(t), owedWake{Key: agentWakeID(report.Session, messageKeyOf("renew")), Report: report}); err != nil {
 		t.Fatal(err)
 	}
 	revision := owedBucketInfo(t, rig).State.LastSeq
@@ -216,7 +216,7 @@ func TestAnOwedWakeChecksItsDeadlineAfterTheRegistryLookup(t *testing.T) {
 			first := clk.Now()
 			deadline := first.Add(h.bound())
 			report := wakeReport{Kind: wakeKindAgent, Session: target, At: time.Now().UnixMilli()}
-			key := agentWakeID(target, "lookup-crossing")
+			key := agentWakeID(target, messageKeyOf("lookup-crossing"))
 			if err := h.owe(ctx, owedWake{Key: key, Report: report}); err != nil {
 				t.Fatal(err)
 			}

@@ -3,28 +3,51 @@ package launcher
 import (
 	"context"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-var newMemoryGuard = memoryguard.New
-
-var newGuest = memoryguard.NewGuest
-
-var newCensus = memoryguard.NewCensus
-
 const guestSessionDrain = roleNamespaceDrain + time.Second
 
 func controllerSessionDrain(stopGrace time.Duration) time.Duration { return stopGrace + time.Second }
 
-var containerInit = func() bool { return os.Getpid() == 1 }
+func (c Config) firstProcess() bool {
+	if c.containerInit != nil {
+		return c.containerInit()
+	}
+	return os.Getpid() == 1
+}
+
+func (c Config) buildMemoryGuard(guard memoryguard.Config) *memoryguard.Guard {
+	if c.newMemoryGuard != nil {
+		return c.newMemoryGuard(guard)
+	}
+	return memoryguard.New(guard)
+}
+
+func (c Config) buildGuest(guest memoryguard.GuestConfig) *memoryguard.Guest {
+	if c.newGuest != nil {
+		return c.newGuest(guest)
+	}
+	return memoryguard.NewGuest(guest)
+}
+
+func (c Config) buildCensus(census memoryguard.CensusConfig) *memoryguard.Census {
+	if c.newCensus != nil {
+		return c.newCensus(census)
+	}
+	return memoryguard.NewCensus(census)
+}
 
 const maxWaitingMemoryKills = 32
 
@@ -36,7 +59,7 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 	if !singleRole {
 		logf = managers[0].log.linef
 	}
-	if !containerInit() {
+	if !cfg.firstProcess() {
 		logf("launcher: memory guard: off reason=the launcher is pid %d, not the container's first process, so it neither sees nor owns every process of the container",
 			os.Getpid())
 		close(done)
@@ -71,15 +94,15 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 	var watch, census func(context.Context)
 	if cfg.runsGuest() {
 		logf("launcher: memory guard: off reason=the pod runs in a microVM, whose own kernel stops one process")
-		watch = newGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: drain}).Run
+		watch = cfg.buildGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: drain}).Run
 	} else {
-		guard := newMemoryGuard(memoryguard.Config{Classify: classify, Sink: sink, Logf: logf, Start: start, IssuePod: !controllerPod})
+		guard := cfg.buildMemoryGuard(memoryguard.Config{Classify: classify, Sink: sink, Logf: logf, Start: start, IssuePod: !controllerPod})
 		for _, m := range managers {
 			m.memoryGuard = guard
 		}
 		watch = guard.Run
 		if !controllerPod {
-			census = newCensus(memoryguard.CensusConfig{Classify: classify, Logf: logf}).Run
+			census = cfg.buildCensus(memoryguard.CensusConfig{Classify: classify, Logf: logf}).Run
 		}
 	}
 	var running sync.WaitGroup
@@ -119,11 +142,12 @@ const (
 )
 
 type podClassifier struct {
-	launcher   int
-	exe        string
-	testPGData []string
-	managers   []*manager
-	pids       *pidGuard
+	launcher            int
+	exe                 string
+	testPGData          []string
+	testPGBootstrapUser string
+	managers            []*manager
+	pids                *pidGuard
 }
 
 func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard) *podClassifier {
@@ -135,7 +159,11 @@ func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard) *pod
 			paths = append(paths, again)
 		}
 	}
-	return &podClassifier{launcher: os.Getpid(), exe: exe, testPGData: paths, managers: managers, pids: pids}
+	classifier := &podClassifier{launcher: os.Getpid(), exe: exe, testPGData: paths, managers: managers, pids: pids}
+	if account, err := user.LookupId(strconv.Itoa(os.Geteuid())); err == nil {
+		classifier.testPGBootstrapUser = account.Username
+	}
+	return classifier
 }
 
 type runningRole struct {
@@ -166,6 +194,7 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 			whole = append(whole, p.PID)
 		}
 	}
+	testPGRoots := whole[len(trees):]
 	protectTrees(t, whole, protected)
 	protectServers(t, servers, protected)
 
@@ -236,7 +265,13 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 		if !found {
 			role = byNamespace[p.PIDNamespace]
 		}
-		if class := (memoryguard.Class{Role: role, Protected: protected[p.PID], Session: session[p.PID], Agent: agents[p.PID], WarmUp: sets[p.PID]}); class != (memoryguard.Class{}) {
+		testPGClient := false
+		if slices.Contains(testPGRoots, p.PPID) {
+			postmaster, _ := t.Get(p.PPID)
+			testPGClient = postmaster.Exe == p.Exe && c.testPGClientTitle(argument(p, 0))
+		}
+		if class := (memoryguard.Class{Role: role, Protected: protected[p.PID], Session: session[p.PID],
+			Agent: agents[p.PID], WarmUp: sets[p.PID], TestPGClient: testPGClient}); class != (memoryguard.Class{}) {
 			classes[p.PID] = class
 		}
 	}
@@ -399,6 +434,46 @@ func codegraphBuild(p *memoryguard.Process) bool {
 func (c *podClassifier) isTestPG(t *memoryguard.Table, pid int) bool {
 	cwd, err := t.Cwd(pid)
 	return err == nil && slices.Contains(c.testPGData, cwd)
+}
+
+func (c *podClassifier) testPGClientTitle(title string) bool {
+	title, ok := strings.CutPrefix(title, "postgres: ")
+	if !ok || strings.HasPrefix(title, "autovacuum worker ") || strings.HasPrefix(title, "walsender ") {
+		return false
+	}
+	user, rest, _ := strings.Cut(title, " ")
+	database, rest, _ := strings.Cut(rest, " ")
+	host, activity, _ := strings.Cut(rest, " ")
+	if user == "" || database == "" ||
+		strings.IndexFunc(user, unicode.IsSpace) >= 0 || strings.IndexFunc(database, unicode.IsSpace) >= 0 {
+		return false
+	}
+	if host == "[local]" {
+		if c.testPGBootstrapUser == "" || user == c.testPGBootstrapUser {
+			return false
+		}
+	} else if !testPGLoopbackHost(host) {
+		return false
+	}
+	for word := range strings.FieldsSeq(activity) {
+		if word == "[local]" || testPGLoopbackHost(word) {
+			return false
+		}
+	}
+	return true
+}
+
+func testPGLoopbackHost(host string) bool {
+	port, ok := strings.CutPrefix(host, "127.0.0.1(")
+	if !ok {
+		return false
+	}
+	port, ok = strings.CutSuffix(port, ")")
+	if !ok {
+		return false
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && n != 0
 }
 
 func roleShim(t *memoryguard.Table, init *memoryguard.Process, exe string) *memoryguard.Process {

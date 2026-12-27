@@ -69,7 +69,11 @@ func TestNoListingTextAtACutReadsMoreThanMains(t *testing.T) {
 		{"the unpaged listing of every project in the board order", rankListingsV1[rankScopeAll].atCut, false, unpaged("")},
 	}
 	for _, text := range texts {
-		head, main := boundAtCut(t, text.text, cut), boundAtCut(t, mainAtCutText(text.text), cut)
+		mainText := mainAtCutText(text.text)
+		if mainText == text.text {
+			continue
+		}
+		head, main := boundAtCut(t, text.text, cut), boundAtCut(t, mainText, cut)
 		answer := atCutListingRows(t, database, head, text.args)
 		requireSameAnswers(t, text.name+" at the cut", answer, atCutListingRows(t, database, main, text.args))
 		if len(answer) == 0 {

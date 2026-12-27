@@ -246,8 +246,8 @@ func TestTheDaemonWritesAStoppedClaimsSessionsToTheAgentRegistryAtBoot(t *testin
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
-		Generation: 4, State: supervise.StateRetired, Session: "ses_retired", SessionFile: "/sessions/ses_retired.jsonl",
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
+		Generation: 4, State: supervise.StateQueued, Session: "ses_retired", SessionFile: "/sessions/ses_retired.jsonl",
 		Abandoned: supervise.AbandonedSession{Session: "ses_retired_before", SessionFile: "/sessions/ses_retired_before.jsonl", Why: "a fresh session"}}); err != nil {
 		t.Fatalf("put the retired claim: %v", err)
 	}

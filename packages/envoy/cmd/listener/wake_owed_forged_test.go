@@ -69,7 +69,7 @@ func TestARecordNoListenerBuiltStoresNoWake(t *testing.T) {
 		t.Fatalf("write the record that names an envelope: %v", err)
 	}
 	misfiled := owedRecordJSON(t, map[string]any{
-		"key": agentWakeKeyOf(other, "misfiled"), "report": agentReportJSON(t, other), "owed_at": 1,
+		"key": agentWakeKeyOf(other, messageKeyOf("misfiled")), "report": agentReportJSON(t, other), "owed_at": 1,
 	})
 	misfiledKey := owedWakeKey(wakeReport{Kind: wakeKindAgent, Session: victim + "_elsewhere"})
 	if _, err := bucket.Put(misfiledKey, misfiled); err != nil {
@@ -144,7 +144,7 @@ authorization {
 
 	victim := "ses_owed_edge_victim"
 	key := owedWakeKey(wakeReport{Kind: wakeKindAgent, Session: victim})
-	forged := owedRecordJSON(t, map[string]any{"key": agentWakeKeyOf(victim, "forged-by-edge"), "report": agentReportJSON(t, victim), "owed_at": 1})
+	forged := owedRecordJSON(t, map[string]any{"key": agentWakeKeyOf(victim, messageKeyOf("forged-by-edge")), "report": agentReportJSON(t, victim), "owed_at": 1})
 	if err := edge.Publish("$KV."+bus.OwedWakeBucket+"."+key, forged); err != nil {
 		t.Fatalf("the edge's publish of %s: %v", key, err)
 	}

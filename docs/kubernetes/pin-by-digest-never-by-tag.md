@@ -5,48 +5,21 @@ A tag is mutable; the daemon must know exactly what it probed, so a tag referenc
 
 Where the digest is published:
 
-- the job summary of every run that pushes the image or keeps the one its `sha-` tag already names:
-  `release.yaml`'s run on `main` or a dispatched `Worker Image` run (Actions → the run → Summary).
-  A `publish=false` dispatch probes the image without publishing it.
+- the `test-<full commit SHA>` tag from a [manual release workflow run](../deployment.md) on that ref;
 
 - the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run, written only after that digest's attestation verifies (`gh release view legion-v<version> --json body -q .body`);
 
-- `docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` for a `sha-` or `<legion version>` worker-image tag.
+- `docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` for the `sha-<12 hex of commit>` production tag, the Legion version tag, or a `test-` tag.
 
-A run that pushes the worker image publishes its `sha-<12 hex of the built commit>` tag.
-This includes `release.yaml` runs and dispatched `Worker Image` runs.
-Every run with `publish` enabled reads that tag first.
-A non-release run that finds the tag reads only its digest, keeps that image and attests nothing: it reads no attestations or labels, even on `main`.
-Only a release's own build may move an existing tag.
-It keeps the image only when `main`'s attestation for that commit verifies under the command below and its `org.opencontainers.image.version` label equals the release's version; otherwise it builds, pushes and moves the tag.
-With no tag, a run builds, pushes and attests its own image, subject to release.yaml's plugin-pair gate.
-Registry and attestation read failures other than not found fail the job instead of causing a rebuild.
-A release pushes its image before it attests it.
-A non-release run keeps that image even before its attestation exists, so it cannot replace the image in that interval.
+The production worker build exports an image without registry write access.
+The publisher in `worker-image.yaml` requires Pi Envoy and Pi Legion publication and any required Claude Envoy content scan before attesting the worker digest and adding the commit tag.
+It reuses that tag only when the expected digest and source attestation match.
+The same job adds the Legion version tag, attests the Legion archives, and names the image in the release.
+It refuses to replace an existing tag with a different digest.
 
-Only a `main` run adds a `<legion version>` tag, through `release.yaml`'s `worker_image_release` job.
-It tags the exact digest that the run's `worker_image` job pushed or kept.
-The `publish` job must release that version in the same run.
-The attest-only call must succeed, or report `skipped` together with the build call's `kept=true`.
-When the build call kept an image, both jobs of the attest-only call skip, so the call reports `skipped`.
-A failed or cancelled call remains refused even with `kept=true`, as does a skipped call without it.
-The digest's attestation must verify against the command's policy below before the version tag is added.
-A run from another ref publishes only the `sha-` worker-image tag and changes no release.
-The package also currently holds `sha256-<image digest hex>` OCI referrer indexes from earlier proof runs;
-each holds an attestation, not a worker image, so inspecting one does not print a worker-image digest.
-
-A tag does not say which run published it.
-A dispatched `Worker Image` run of a branch publishes the `sha-` tag of the branch's head too.
-A pull request can edit the workflow, whose token can push, to point a `sha-` tag at any digest already in the package.
-The digest's GitHub artifact attestation does say.
-A dispatched `Worker Image` run attests only the digest it built and pushed with `actions/attest-build-provenance` and stores the attestation with GitHub.
-`release.yaml` uses a second call after `publish`, and on `main` attests an image it built only when both plugins that image links are on npm; the call attests nothing when the build call kept an image.
-Its Sigstore certificate carries what the run's OIDC token says, which no workflow edit can change:
-its identity is the workflow file at the ref it was read from, and its source ref and source digest are the ref and commit the run started on.
-A dispatch, also on `main`, that finds the tag keeps it and attests nothing.
-The image therefore carries `main`'s attestation only where a run on `main` built it.
-If another run pushed a non-release commit's tag first, a later run on `main` keeps it without adding `main`'s attestation.
-Agent-infra's legion-pins check refuses a hand pin of that image: pin a release's image, or the image of a later `main` commit whose tag `main`'s own run pushed first.
+Manual test builds do not add a production attestation.
+A registry tag does not establish provenance, even if its name matches a production commit.
+Agent-infra verifies the digest's attestation before accepting a deployment pin.
 To accept a digest only when a run on `main` built it from commit `<C>`, the commit its `sha-` tag names:
 
 ```bash
@@ -73,3 +46,13 @@ A pull request run attests nothing.
 A pull request that edits the workflow to attest anyway gets `refs/pull/<n>/merge` in both the identity and the source ref, and a run dispatched from another branch gets `refs/heads/<branch>` in both, so the first two policy flags each refuse them.
 
 The attestation is separate from the image's own BuildKit provenance, which the build keeps off (`provenance: false`).
+
+To verify a Legion archive published by this workflow, use the same signer and source checks:
+
+```bash
+gh attestation verify <legion-archive.tar.gz> --repo cybermonklabs/legion \
+  --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/worker-image.yaml@refs/heads/main \
+  --source-ref refs/heads/main --source-digest <release-commit> --deny-self-hosted-runners
+```
+
+Older Legion archives signed by the top-level publisher use `release.yaml` as their signer instead.

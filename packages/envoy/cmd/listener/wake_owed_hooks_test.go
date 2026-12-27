@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -84,6 +86,10 @@ func settleLandedSession(t *testing.T, h *legionHandoff, session string) {
 }
 
 func owedWakeBoundOf(h *legionHandoff) time.Duration { return h.bound() }
+
+func messageKeyOf(dedupeKey string) bus.MsgKey {
+	return bus.MsgIDKey(contracts.Envelope{DedupeKey: dedupeKey})
+}
 
 func watchOwedWakeRetries(t *testing.T, h *legionHandoff) func() int64 {
 	t.Helper()
