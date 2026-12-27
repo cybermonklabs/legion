@@ -1,11 +1,10 @@
 package apicode
 
-// Condition names one condition a request can be refused for. A v2 route but a row of the
-// INFRA-979 tree, which keeps its /api/v1 answers, and a test hook,
-// declares a refusal it answers as a Refusal, a (condition, code) pair, so one condition gets
-// one code on every route that declares it (dispatch://INFRA-4071/spec R7). Like a Code it is a
-// struct with an unexported field, so a string does
-// not convert to one.
+// Condition names one condition a request can be refused for. A v2 route declares a refusal it
+// answers as a Refusal, a (condition, code) pair, so one condition gets one code on every route
+// that declares it; a row marked OfINFRA979, which keeps its /api/v1 answers, and a test hook
+// declare none. Like a Code it is a struct with an unexported field, so a string does not convert
+// to one.
 type Condition struct {
 	name string
 }
@@ -852,15 +851,15 @@ var (
 	SourceMapReadsAtCapacity = Condition{"source map reads at capacity"}
 )
 
-// The conditions many v2 routes share (R4, R5 and R7 of dispatch://INFRA-4071/spec).
+// The conditions many v2 routes share.
 var (
 	// PathUnknown is a path under /api/v2 that no route serves.
 	PathUnknown = Condition{"path unknown"}
 	// QueryKeyUndeclared is a query key the route does not declare.
 	QueryKeyUndeclared = Condition{"query key undeclared"}
-	// AsOfUnreadable is an as_of the gate cannot read, one sent more than once, or a cut later than
-	// the database's present time (asOfGate), on the one /api/v2 row that answers as_of, GET
-	// /api/v2/me/inbox (dispatch://INFRA-1152/artifact/plan-md, decision 18).
+	// AsOfUnreadable is an as_of the gate cannot read, one sent more than once, or a cut later
+	// than the database's present time (asOfGate), on the one /api/v2 row that answers as_of, GET
+	// /api/v2/me/inbox.
 	AsOfUnreadable = Condition{"as_of unreadable"}
 	// QueryOwnersConflict is a query that names two owners, an issue and a document, where the
 	// route reads one (GET /api/v2/me/inbox's issue and artifact).
@@ -915,7 +914,7 @@ var (
 )
 
 // The conditions of the lists of issues' continuations (GET /api/v2/issues and GET
-// /api/v2/projects/{key}/issues; dispatch://INFRA-7641/spec R1), in the order a request is
+// /api/v2/projects/{key}/issues), in the order a request is
 // checked for them: an offset beside a continuation, then the later page's token and the
 // continuation's row it names.
 var (

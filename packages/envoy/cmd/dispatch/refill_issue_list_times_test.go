@@ -13,8 +13,6 @@ import (
 // deleted=0 written=3 and exits 0; run again it writes nothing. An argument exits 2 and writes
 // nothing, so the run after it still writes the three rows. That the refill leaves every issue
 // its own row is store's TestRefillIssueListTimesWritesBackWhatNoTriggerWrote.
-//
-// Base verdict: fails at the base commit, whose command table holds no refill-issue-list-times.
 func TestTheRefillIssueListTimesCommandWritesBackWhatNoTriggerWrote(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -25,9 +25,6 @@ import (
 //   - 200 with Link rel="next" (a build that declares continuations, as dispatch-two-builds-same):
 //     a continuation created by one build's first page must walk every later page on the other
 //     build, answering each issue once in its order, in both directions on both routes.
-//
-// Base verdict: fails at the base commit (this build itself refuses continuation=true with 400
-// QUERY_KEY_UNKNOWN and answers no Link rel="next").
 func TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt(t *testing.T) {
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)

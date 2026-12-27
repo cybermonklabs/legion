@@ -1,6 +1,6 @@
 -- 20261204160000_issue_continuations.up.sql
 --
--- The kept lists of the continued /api/v2 issue lists (dispatch://INFRA-7641/spec, "The tables").
+-- The kept lists of the continued /api/v2 issue lists.
 -- A first page of GET /api/v2/issues or GET /api/v2/projects/{key}/issues sent with
 -- continuation=true, with rows after the page, keeps the keys of its whole filtered list here, in
 -- the order it read them, in the transaction that reads the page. Each later page reads its own
@@ -23,9 +23,10 @@
 -- (continuation.KeyRowsStatement). One row for each key would write up to 178,000 rows and index
 -- entries at the first page of the largest list at ten times today's data, and one array for each
 -- continuation would make each later page detoast the whole list. A continuation's key rows go
--- with its row (on delete cascade). The keys are compressed by lz4: the largest list's first page
--- at ten times writes its 714 rows in about 29 ms, where the default pglz took 62 ms, for about 45%
--- more WAL, and rows of 1,000 or 2,500 keys took longer than either.
+-- with its row (on delete cascade). The keys are compressed by lz4 where the server offers it: the
+-- largest list's first page at ten times writes its 714 rows in about 29 ms, where the default pglz
+-- took 62 ms, for about 45% more WAL, and rows of 1,000 or 2,500 keys took longer than either. A
+-- server built without lz4 refuses the setting, so there the column keeps the server's default.
 --
 -- No foreign key to issues: a kept key takes no lock on an issue row, so no write of an issue
 -- waits on a continuation, and production deletes no issue. A later page reads its keys' issues
@@ -39,15 +40,15 @@
 --
 -- issue_continuations_expires_at is the sweep's index: the maintenance pass deletes the
 -- continuations whose expires_at is at or before now(), oldest expires_at first and at most 1,000
--- in a pass, and the cascade deletes their key rows (dispatch://INFRA-7641/spec, "Expiry"). A
--- later page judges the expiry itself, so no read waits for the delete, and the tables hold the
--- continuations of the last 15 minutes rather than every one ever made.
+-- in a pass, and the cascade deletes their key rows. A later page judges the expiry itself, so no
+-- read waits for the delete, and the tables hold the continuations of the last 15 minutes rather
+-- than every one ever made.
 --
 -- Two new tables and their indexes: the migration locks only the relations it creates, the
 -- foreign key's SHARE ROW EXCLUSIVE included, which falls on issue_continuations, and it reads,
 -- locks and rewrites no existing table or row. The release before this one neither reads nor
 -- writes these tables, so it serves beside this one on the migrated database, as a rolling update
--- requires of a migration (cmd/dispatch/README.md, "Two builds at once").
+-- requires of a migration (docs/site, dispatch/server/processes.md, "Two builds at once").
 create table issue_continuations (
   id uuid primary key,
   owner text not null,
@@ -72,6 +73,14 @@ create table issue_continuation_keys (
   -- chunk stays integer: it is a place in the list divided by 250, below total.
   -- squawk-ignore prefer-bigint-over-int
   chunk integer not null check (chunk >= 0),
-  keys text[] compression lz4 not null check (cardinality(keys) between 1 and 250),
+  keys text[] not null check (cardinality(keys) between 1 and 250),
   primary key (continuation_id, chunk)
 );
+
+do $$
+begin
+  if exists (select from pg_settings where name = 'default_toast_compression' and 'lz4' = any (enumvals)) then
+    alter table issue_continuation_keys alter column keys set compression lz4;
+  end if;
+end;
+$$;

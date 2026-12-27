@@ -185,8 +185,6 @@ func builtPage(t *testing.T, what string, answer httpAnswer) builtIssuePage {
 // writes each changed_after page it reads there, the load client's fixtures. Beside a base build,
 // which DISPATCH_BASE_SERVER names, it reads the base's refusal of each filter as an unknown query
 // key and writes the one of changed_after as base-refused.json.
-//
-// Base verdict: fails at the base commit (each filter is 400 QUERY_KEY_UNKNOWN).
 func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

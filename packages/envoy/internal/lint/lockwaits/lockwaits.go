@@ -240,6 +240,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/store/cursor_fill.go":                         {"lockPriorityMembers", "lockPriorityMembersQuery"},
 	"internal/dispatch/store/github_link_flow.go":                    {"lockPendingLink"},
 	"internal/dispatch/store/github_snippets.go":                     {"lockSnippetCachePublication"},
+	"internal/dispatch/store/issue_list_times.go":                    {"RefillIssueListTimes", "issueListTimesLockStatement"},
 	"internal/dispatch/store/machine_login_revocations.go":           {"LockMachineLoginApprovals"},
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",

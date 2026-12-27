@@ -20,10 +20,15 @@ body: |-
   stay reads (`readWritesNothing`, with `issueContinuationWriteNote`) so read-only tokens can walk a
   continued list. The maintenance sweep (`RunMaintenanceSweep`) deletes up to 1,000 expired
   continuations oldest `expires_at` first per pass (`sweepIssueContinuations`), and the access-log
-  line logs `continuation=first` or `continuation=later` without any token value. Migrations
-  `20261218234549_issues_rank_list_order` and `20261218234550_drop_issues_rank_order` replace
-  `issues_rank_order` with `issues_rank_list_order`, the same keys with `include (project_key,
-  status)`, so a first page in `sort=rank` or `sort=-rank` reads its list by an index-only scan.
+  line logs `continuation=first` or `continuation=later` without any token value. Migration
+  `20261218234549_issues_rank_list_order` builds `issues_rank_list_order`, the keys of
+  `issues_rank_order` with `include (project_key, status)`, so a first page in `sort=rank` or
+  `sort=-rank` reads its list by an index-only scan; `issues_rank_order` stays for the release
+  before. The kept keys are compressed by `lz4` where the server offers it. A continued list takes
+  each filter of the two lists, the Board's `q`, `open_asks`, `unread`, `claim` and `roots` among
+  them, whose issues its first page reads as sets rather than one issue at a time. `priority=` and
+  `advances=` beside `route_status` or `pinned=true` read the stored membership in a continued first
+  page, where a list read without `continuation=true` walks each issue's parent chain.
   The key statement of a first page with `continuation=true` reads `advances=none&advances=any`
   (without `own=true`) and `priority=` of every level with `none` as no filter, since each keeps
   every issue its reader may read; a list read without `continuation=true` tests each issue against
@@ -33,14 +38,15 @@ body: |-
   `closed_to=` over the plain list tests each key against it, rather than reading every issue's row
   for the time. `envoy-dispatch refill-issue-list-times` writes the table again from `issues`, in
   one transaction that locks out writes of `issues`, after writes that fired no trigger.
-  The continuation cost harness rejects incomplete measurement walks and missing page-counter
+  The continuation cost harness times each filter of the two lists, counts the keys of its groups
+  before any timing and refuses, on the seed, a group that would make no continuation, holds each
+  group to its own limit, rejects incomplete measurement walks and missing page-counter
   pairs, samples table growth across both callers, and measures qualifying labeled time windows
-  in the dirty state too. Copy runs and `continuation-writes` refuse, before any change, a login
-  that is not a superuser and a server before PostgreSQL 18, and name each other unmet need from
-  one list (`continuation-writes-capabilities.sql`): the settings, and each function outside
-  `pg_catalog` the write phases call by its argument types, so an installed `pg_walinspect` 1.0,
-  which lacks `pg_get_wal_block_info`, is refused by name; a missing `pg_walinspect` counts as
-  held before the boot alone, whatever a role, database or URL option sets. Copy runs print no
+  in the dirty state too. A measurement window whose counters show no row read of one of the two
+  continuation tables is measured again, and the judge refuses it; a walk that reads a key twice is
+  refused. Copy runs refuse, before any change, a login that is not a superuser, and name each other
+  unmet need: PostgreSQL 18 and a primary whose sessions can write. They read the database their URL
+  names whatever `PG*` variable is exported, print no
   `psql` or libpq diagnostic of a call that holds the copy's credentials, refuse with status 65,
   before `psql` runs, a database URL in the forms the README lists that put
   part of a credential into another field, or one that does not parse or whose values a libpq
@@ -49,8 +55,8 @@ body: |-
   between two equal pg_control reads, and joined cancellation, and keeps a missed span's earliest
   start until a read that finds the checkpointer asleep shows the count settled. A measurement
   window must settle in both phases, and puts autovacuum back on also where turning it off failed.
-  Interrupted write measurements restore trigger and autovacuum settings under bounded cleanup and
-  retain WAL with a connection-owned temporary slot. The Job runs each phase's `loadgen` through
+  The run ignores SIGPIPE, so the end of its output's reader does not end it before it puts autovacuum
+  back. The Job runs `loadgen` through
   `stack.sh loadgen`, which now replaces itself with `loadgen`; a stop, even one that comes as the
   phase starts, sends that process its TERM once its fork has exec'd `stack.sh` (or after 1000
   polls 10 ms apart) and waits for it and for its log's last line. `stack.sh seed --corpus

@@ -1762,14 +1762,12 @@ func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
 	}
 }
 
-// A continued list names its page on its request line through the server's whole chain
-// (dispatch://INFRA-7641 plan section 5): a first page with continuation=true, on either list, is
-// continuation=first; a later page by its page_token is continuation=later; page_token beside
-// offset=x, which the decoder refuses before any handler runs, is later; continuation=true beside
-// offset=5, refused PAGE_TOKEN_OFFSET, is first; and ?continuation=false&offset=250 carries no
-// field. The field comes last on each line, and no line names the value of page_token.
-//
-// Base verdict: fails at the base commit (no request line names the continuation's page).
+// A continued list names its page on its request line through the server's whole chain: a first
+// page with continuation=true, on either list, is continuation=first; a later page by its
+// page_token is continuation=later; page_token beside offset=x, which the decoder refuses before
+// any handler runs, is later; continuation=true beside offset=5, refused PAGE_TOKEN_OFFSET, is
+// first; and ?continuation=false&offset=250 carries no field. The field comes last on each line,
+// and no line names the value of page_token.
 func TestAContinuedListNamesItsPageOnTheAccessLine(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})

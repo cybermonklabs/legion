@@ -39,9 +39,6 @@ func keptKeysEnds(keys []string) string {
 // past place 2,500 and past place 20,000 as before them. A later page's read of the kept keys
 // (readKeptKeys) at limit 250 across the middle cut at place 2,375, across the top cuts at places
 // 19,875 and 39,875, and at the list's end answers the list's keys at those places.
-//
-// Base verdict: fails at the base commit (no migration creates issue_continuations, and no key
-// statement keeps a list).
 func TestTheKeyRowsOfAListPastTwentyThousandKeysHoldEachKeyInItsPlace(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -121,8 +118,6 @@ func TestTheKeyRowsOfAListPastTwentyThousandKeysHoldEachKeyInItsPlace(t *testing
 // one less answers all but the last key with a rel="next" whose token names that place, and keeps
 // one continuation of the whole list; its next page answers the last key at that offset, with no
 // rel="next".
-//
-// Base verdict: fails at the base commit (continuation=true is refused 400 QUERY_KEY_UNKNOWN).
 func TestAFirstPageOfExactlyItsLimitKeepsNothingAndOneMoreKeepsTheList(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -237,8 +232,6 @@ func TestAFirstPageOfExactlyItsLimitKeepsNothingAndOneMoreKeepsTheList(t *testin
 // second, of the two rows a page at place 200 with limit=100 reads. The same later page then answers
 // 410 PAGE_TOKEN_EXPIRED with the message of a list that expired (readKeptKeys' errKeptKeysGone),
 // no member of the list and no rel="next".
-//
-// Base verdict: fails at the base commit (continuation=true is refused 400 QUERY_KEY_UNKNOWN).
 func TestALaterPageWhoseKeyRowIsGoneAnswersThatItsListExpired(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -287,8 +280,6 @@ func TestALaterPageWhoseKeyRowIsGoneAnswersThatItsListExpired(t *testing.T) {
 // under, with its events and its pins. The same page then answers 410 PAGE_TOKEN_EXPIRED with the
 // message of a list that keeps an issue the caller may no longer read (the short read by key that
 // inKeptOrder answers), no member of the list and no rel="next".
-//
-// Base verdict: fails at the base commit (continuation=true is refused 400 QUERY_KEY_UNKNOWN).
 func TestALaterPageWhoseKeptIssueIsGoneAnswersThatItsListLostIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -31,7 +31,7 @@ type IssueListTimesRefill struct {
 func (s *Store) RefillIssueListTimes(ctx context.Context) (IssueListTimesRefill, error) {
 	var refill IssueListTimesRefill
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, issueListTimesLockStatement); err != nil {
+		if err := ExecLockWait(ctx, tx, issueListTimesLockStatement); err != nil {
 			return fmt.Errorf("lock issues for the refill of issue_list_times: %w", err)
 		}
 		tag, err := tx.Exec(ctx, issueListTimesOrphansStatement)

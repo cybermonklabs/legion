@@ -204,9 +204,6 @@ func readMayWrite(row, verb, table, statement string) bool {
 // and which keeps no continuation, is one of the others, and must be a row of the table, so the
 // walk shows it refused rather than missing. An update or a delete of either table is a read's
 // write under no row.
-//
-// Base verdict: fails at the base commit (readMayWrite reads no row, and allows neither insert
-// under any).
 func TestTheDriveAllowsTheContinuationInsertOnTheTwoIssueListsAlone(t *testing.T) {
 	t.Parallel()
 	inserts := []string{"insert issue_continuations", "insert issue_continuation_keys"}

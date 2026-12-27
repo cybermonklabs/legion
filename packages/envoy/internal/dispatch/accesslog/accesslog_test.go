@@ -1037,16 +1037,14 @@ func TestAnIssueListsLineNamesTheParametersItsQueryUsesAndNoTextOfTheCaller(t *t
 	}
 }
 
-// The two issue lists of /api/v2 name the page of a continued list on their line
-// (dispatch://INFRA-7641 plan section 5): continuation=later on a request whose query holds
-// page_token, whatever else it holds, an empty one or one beside continuation=true among them, and
-// continuation=first on one whose query holds no page_token and continuation=true. The field comes
-// after every field the line carried before it, on a request its handler answered and on one it
-// refused alike, since the recorder reads the query itself, as it reads query_keys. A query with
-// continuation=false, or with neither key, carries no field; so does a request to another route
-// whose query holds either key; and no line names the value of page_token.
-//
-// Base verdict: fails at the base commit (no line names the continuation's page).
+// The two issue lists of /api/v2 name the page of a continued list on their line:
+// continuation=later on a request whose query holds page_token, whatever else it holds, an empty
+// one or one beside continuation=true among them, and continuation=first on one whose query holds
+// no page_token and continuation=true. The field comes after every field the line carried before
+// it, on a request its handler answered and on one it refused alike, since the recorder reads the
+// query itself, as it reads query_keys. A query with continuation=false, or with neither key,
+// carries no field; so does a request to another route whose query holds either key; and no line
+// names the value of page_token.
 func TestTheRecorderWritesTheContinuationPage(t *testing.T) {
 	const token = "AWJ1c3QtYS10b2tlbi12YWx1ZS10aGF0LWxlYWtz"
 	for _, row := range []struct {

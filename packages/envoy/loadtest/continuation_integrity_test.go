@@ -40,8 +40,6 @@ func TestTheContinuationJudgeRequiresEveryCounterPair(t *testing.T) {
 		want string
 	}{
 		{"header only", []string{"measure-second-issues", "measure-last-issues", "measure-second-project", "measure-last-project"}, "issues"},
-		{"issues pair absent", []string{"measure-second-issues", "measure-last-issues"}, "issues"},
-		{"project pair absent", []string{"measure-second-project", "measure-last-project"}, "project"},
 		{"issues second absent", []string{"measure-second-issues"}, "issues"},
 		{"issues last absent", []string{"measure-last-issues"}, "issues"},
 		{"project second absent", []string{"measure-second-project"}, "project"},

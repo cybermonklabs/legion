@@ -150,9 +150,6 @@ func TestTheIssueListTimesMigrationFillsEveryIssueStoredBeforeIt(t *testing.T) {
 // that write commits, the refill deletes the orphan row and writes the three rows the triggers
 // missed, and leaves the row the committed write's trigger already wrote, so every issue then has
 // exactly its own row. A second refill of a table that kept up writes nothing.
-//
-// Base verdict: fails at the base commit, which has no RefillIssueListTimes, so the test does not
-// compile.
 func TestRefillIssueListTimesWritesBackWhatNoTriggerWrote(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

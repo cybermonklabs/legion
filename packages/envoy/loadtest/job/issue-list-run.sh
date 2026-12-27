@@ -498,12 +498,11 @@
 set -Eeuo pipefail
 
 job_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-# shellcheck source=run-common.sh
-. "$job_dir/run-common.sh" issue-list-run ISSUE_LIST out/explain
 hex40='^[0-9a-f]{40}$'
 bucket_re='^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)*$'
 run_re='^[A-Za-z0-9._-]+$'
 pg_bin=/usr/lib/postgresql/18/bin
+
 
 stream_tests=(
   TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault
@@ -532,18 +531,92 @@ seed_rel=packages/envoy/internal/dispatch/store/storetest/issuelistseed
 loadtest_rel=packages/envoy/loadtest
 
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
+note() { printf 'issue-list-run: %s\n' "$*" >&2; }
+
+
+
+
+
+
+
+
 
 
 render_mode() {
   disk=claim
   case $1 in
     load)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
       class=build-nosandbox disk=local-ssd deadline=14400 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     heap-only)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
       class=default deadline=7200 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     v2-explain)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
       class=default deadline=16200 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     v2-tenfold)
@@ -574,12 +647,58 @@ render_mode() {
       class=build-nosandbox disk=local-ssd deadline=26400 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     check-stream)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
       class=build-nosandbox-spot deadline=21600 cpu_request=8 cpu_limit=8 memory=16Gi timed=true
       ;;
     v1-same)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
       class=spot deadline=23400 cpu_request=4 cpu_limit=8 memory=16Gi timed=false
       ;;
     lint-counts)
+
+
+
+
+
+
+
+
       class=spot deadline=7200 cpu_request=4 cpu_limit=8 memory=24Gi timed=false
       ;;
     scale-tests)
@@ -588,6 +707,22 @@ render_mode() {
     *) return 1 ;;
   esac
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 render() {
   local mode=${1:-} class disk deadline cpu_request cpu_limit memory timed session title rendered
@@ -660,6 +795,10 @@ render() {
 }
 
 
+
+finished=false
+err_line="" err_cmd=""
+
 v2_retain_visibility() {
   [ "${mode:-}" = v2-tenfold ] && [ -n "${LOADTEST_ROOT:-}" ] || return 0
   local dir=$LOADTEST_ROOT/runs/issue-lists file
@@ -680,10 +819,97 @@ v2_retain_visibility() {
   fi
 }
 
-stop_started() {
-  stop_test_pg
+
+
+
+copy_logs() {
+  [ -n "${bucket:-}" ] && [ -d "${work:-}" ] || return 0
   v2_retain_visibility
+  local dirs=() d
+  for d in out root/logs root/pg/log testpg; do [ ! -d "$work/$d" ] || dirs+=("$d"); done
+  ((${#dirs[@]} > 0)) || return 0
+
+
+  if tar -C "$work" --exclude='testpg/data' --exclude='out/explain' --exclude='*.tgz' --exclude='*.gz' -czf "$work/logs.tgz" "${dirs[@]}" 2>/dev/null &&
+    gcloud storage cp --quiet "$work/logs.tgz" "$bucket/logs.tgz" >/dev/null 2>&1; then
+    note "the logs are at $bucket/logs.tgz"
+  else
+    note "the logs could not be copied to $bucket/logs.tgz"
+  fi
 }
+
+
+stop_test_pg() {
+  [ -n "${test_pgdata:-}" ] || return 0
+  "$pg_bin/pg_ctl" -D "$test_pgdata" -m fast -w stop >/dev/null 2>&1 || true
+  test_pgdata=""
+}
+
+
+
+
+finish() {
+  local status=$1 why=${2:-}
+  finished=true
+  stop_test_pg
+  copy_logs
+  if ((status == 0)); then
+    printf 'issue-list-run: %s pass\n' "$mode"
+  else
+    printf 'issue-list-run: %s fail: %s\n' "$mode" "$why"
+  fi
+  exit "$status"
+}
+
+
+fail() {
+  note "FAILED: $*"
+  finish 4 "$*"
+}
+
+
+
+
+on_exit() {
+  local rc=$?
+  [ "$finished" = false ] || return 0
+  finished=true
+  stop_test_pg
+  copy_logs
+  printf 'issue-list-run: %s fail: the run stopped at line %s (%s) with status %s\n' "$mode" "${err_line:-?}" "${err_cmd:-?}" "$rc"
+  ((rc >= 128)) || rc=4
+  exit "$rc"
+}
+
+
+
+upload() {
+  local f
+  for f in "$@"; do
+    gcloud storage cp --quiet "$f" "$bucket/$(basename -- "$f")" >/dev/null || fail "could not copy $f to $bucket"
+  done
+}
+
+
+
+logged() {
+  local name=$1
+  shift
+  "$@" 2>&1 | tee "$out/$name.log"
+  return "${PIPESTATUS[0]}"
+}
+
+
+fetch_commit() {
+  git -C "$src" cat-file -e "$1^{commit}" 2>/dev/null && return 0
+  local try
+  for try in 1 2 3 4 5; do
+    git -C "$src" fetch -q --depth 1 origin "$1" && return 0
+    sleep $((try * 10))
+  done
+  fail "could not fetch $1 from $(git -C "$src" remote get-url origin)"
+}
+
 
 export_base() {
   rm -rf -- "$1"
@@ -692,10 +918,90 @@ export_base() {
 }
 
 
+
+
+cgroup_reading() {
+  local cpu mem peak c=/sys/fs/cgroup
+  if [ -r "$c/cpu.max" ]; then
+    cpu=$(cat "$c/cpu.max")
+    mem=$(cat "$c/memory.max" 2>/dev/null || echo -)
+    peak=$(cat "$c/memory.peak" 2>/dev/null || echo -)
+  else
+    cpu="$(cat "$c/cpu/cpu.cfs_quota_us" 2>/dev/null || echo -) $(cat "$c/cpu/cpu.cfs_period_us" 2>/dev/null || echo -)"
+    mem=$(cat "$c/memory/memory.limit_in_bytes" 2>/dev/null || echo -)
+    peak=$(cat "$c/memory/memory.max_usage_in_bytes" 2>/dev/null || echo -)
+  fi
+  printf 'at=%s cpu_requested=%s cpu_limit=%s memory_limit_bytes=%s cgroup_cpu="%s" cgroup_memory_limit=%s cgroup_memory_peak=%s nproc=%s mem_total="%s" dev_shm_bytes=%s\n' \
+    "$(date -u +%FT%TZ)" "${ISSUE_LIST_CPU_REQUESTED:-?}" "$cpus" "${ISSUE_LIST_MEMORY_BYTES:-?}" "$cpu" "$mem" "$peak" \
+    "$(nproc)" "$(awk '/^MemTotal:/ { print $2, $3 }' /proc/meminfo)" "$(df -B1 --output=size /dev/shm 2>/dev/null | tail -n 1 | tr -d ' ' || echo -)"
+}
+
+
+
+test_pg_port=5432
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+start_test_pg() {
+  local version extensions settings collation ci=$src/.github/scripts/postgres-service-settings.sh options
+  options=$(bash "$ci" --command) || fail "$ci --command printed no command line"
+  [[ $options == "postgres -c "* ]] || fail "$ci --command printed '$options', not a postgres command line"
+  options=${options#postgres }
+  test_pgdata=$work/testpg/data
+  mkdir -p -- "$work/testpg" "$work/locale"
+  localedef -i en_US -f UTF-8 "$work/locale/en_US.UTF-8" >"$work/testpg/localedef.log" 2>&1 ||
+    fail "localedef could not compile en_US.UTF-8 into $work/locale (testpg/localedef.log)"
+  LOCPATH=$work/locale "$pg_bin/initdb" -D "$test_pgdata" -U postgres --auth=trust -E UTF8 --locale-provider=libc --locale=en_US.UTF-8 \
+    >"$work/testpg/initdb.log" 2>&1 || fail "initdb of the Job's Postgres failed (testpg/initdb.log)"
+  cat >>"$test_pgdata/postgresql.conf" <<EOF
+
+# issue-list-run.sh: on 127.0.0.1 alone, no socket path; CI's settings are pg_ctl's -o.
+listen_addresses = '127.0.0.1'
+port = $test_pg_port
+unix_socket_directories = ''
+EOF
+  LOCPATH=$work/locale "$pg_bin/pg_ctl" -D "$test_pgdata" -o "$options" -l "$work/testpg/postgres.log" -w -t 120 start >/dev/null ||
+    fail "the Job's Postgres did not start (testpg/postgres.log)"
+  test_db="postgres://postgres@127.0.0.1:$test_pg_port/postgres?sslmode=disable"
+  version=$("$pg_bin/psql" -X -At -d "$test_db" -c 'select version()') || fail "the Job's Postgres answers no select version()"
+  [[ $version == "PostgreSQL 18"* ]] || fail "the Job's Postgres is '$version', not PostgreSQL 18"
+  extensions=$("$pg_bin/psql" -X -At -d "$test_db" -c "select name || ' ' || default_version from pg_available_extensions where name in ('vector', 'btree_gin', 'pg_stat_statements') order by name") ||
+    fail "the Job's Postgres lists no extensions"
+  grep -q '^vector ' <<<"$extensions" || fail "the Job's Postgres has no pgvector (vector), which Dispatch's migrations create"
+  settings=$("$pg_bin/psql" -X -At -d "$test_db" -c "select string_agg(name || '=' || setting, ' ' order by name) from pg_settings where source = 'command line'") ||
+    fail "the Job's Postgres lists no settings"
+  collation=$("$pg_bin/psql" -X -At -d "$test_db" -c "select 'datcollate=' || datcollate || ' datctype=' || datctype || ' datlocprovider=' || datlocprovider::text from pg_database where datname = 'postgres'") ||
+    fail "the Job's Postgres names no collation of its database postgres"
+  printf "version: %s\navailable extensions:\n%s\nstarted with: pg_ctl -o '%s' (.github/scripts/postgres-service-settings.sh --command)\nsettings from its command line: %s\ndatabase postgres: %s\n" \
+    "$version" "  ${extensions//$'\n'/$'\n  '}" "$options" "$settings" "$collation" >"$out/testpg.txt"
+  upload "$out/testpg.txt"
+}
+
+
+
 build_api_test() { build_test_binary "$1" "$api_rel" "$2" "$3"; }
+
 build_test_binary() {
   (cd -- "$1/packages/envoy" && GOWORK=off go test -c -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
 }
+
+
+
+
+
 
 run_tests() {
   local bin=$1 dir=$2 name=$3 re t rc=0
@@ -705,7 +1011,6 @@ run_tests() {
     echo "$*"
   ))\$"
   note "$name: $*${test_block:+ with DISPATCH_ISSUE_STREAM_TEST_BLOCK=$test_block}"
-  # shellcheck disable=SC2154 # start_test_pg (run-common.sh) sets test_db
   (cd -- "$dir" && DISPATCH_TEST_DATABASE_URL=$test_db DISPATCH_ISSUE_LIST_SCALE_TESTS=1 DISPATCH_ISSUE_STREAM_TEST_BLOCK=${test_block:-} \
     "$bin" -test.count=1 -test.v -test.timeout="$test_timeout" -test.run "$re") >"$out/$name.test.log" 2>&1 || rc=$?
   upload "$out/$name.test.log"
@@ -716,7 +1021,23 @@ run_tests() {
   note "$name: the test binary exited $rc; $(awk -F '\t' -v n="$name" '$1 == n { printf "%s %s; ", $2, $3 }' "$verdicts")"
 }
 
+
+
+
+test_verdict() {
+  awk -v t="$2" '
+    $1 == "---" && $2 == "SKIP:" && index($3, t "/") == 1 { sub_skip = 1 }
+    $1 == "---" && $3 == t { v = $2; sub(/:$/, "", v) }
+    END { if (v == "") v = "none"; else if (sub_skip && v == "PASS") v = "SKIP"; print v }' "$1"
+}
+
+
 verdict_of() { awk -F '\t' -v n="$1" -v t="$2" '$1 == n && $2 == t { v = $3 } END { print (v == "" ? "none" : v) }' "$verdicts"; }
+
+
+
+
+
 
 finish_tests() {
   local report=$1 at=$2 why=""
@@ -734,6 +1055,8 @@ finish_tests() {
   finish 4 "$why ($report)"
 }
 
+
+
 declare -A test_files=()
 locate_test_files() {
   local t f
@@ -745,6 +1068,7 @@ locate_test_files() {
   done
 }
 
+
 run_of() {
   if [ "$1" = "$heap_test" ]; then
     echo heap
@@ -755,6 +1079,8 @@ run_of() {
   fi
 }
 
+
+
 doc_base_verdict() {
   awk -v t="$2" '
     /^\/\// { if (sub(/^\/\/ Base verdict: /, "")) { split($0, w, " "); v = w[1] }; next }
@@ -762,7 +1088,15 @@ doc_base_verdict() {
     { v = "" }' "$1"
 }
 
+
 field() { awk -v k="$2" '{ for (i = 1; i <= NF; i++) if (index($i, k "=") == 1) { print substr($i, length(k) + 2); found = 1; exit } } END { if (!found) print "-" }' <<<"$1"; }
+
+
+
+
+
+
+
 
 
 measure_block() {
@@ -796,6 +1130,8 @@ measure_block() {
   upload "$out/block.tsv"
 }
 
+
+
 block_rule() {
   awk -F '\t' 'NR > 1 && $1 ~ /^[0-9]+$/ { n++; b[n] = $1; d[n] = $5; if ($5 !~ /^[0-9]+$/) missing = 1; if ($1 + 0 > maxb) { maxb = $1 + 0; maxd = $5 } }
     END {
@@ -805,6 +1141,8 @@ block_rule() {
       print best
     }' "$out/block.tsv"
 }
+
+
 
 base_tree_for_tests() {
   local tree=$work/base-tree t f seams=$api_rel/issue_list_stream_seams_test.go seed=packages/envoy/internal/dispatch/store/storetest/issuelistseed
@@ -908,6 +1246,7 @@ run_check_stream() {
   [ "$rule" != none ] || fail "a reading of the block B is missing (block.tsv)"
   finish_tests check-stream.md "at the head, "
 }
+
 
 
 run_v1_same() {
@@ -1036,6 +1375,9 @@ run_scale_tests() {
 }
 
 
+
+
+
 lint_gowork() {
   local tree=$1 dir work use module
   module=$(cd -- "$tree/packages/envoy" && pwd -P)
@@ -1054,6 +1396,9 @@ lint_gowork() {
   done
   echo off
 }
+
+
+
 
 lint_side() {
   local side=$1 tree=$2 gowork rc=0 typecheck
@@ -1076,6 +1421,7 @@ run_lint_counts() {
   [ -n "$pin" ] || fail "tools/quality/internal/tools/golangci.go names no GolangciVersion at $head_commit"
   lint_dir=$work/golangci-lint-$pin lint_bin=$lint_dir/golangci-lint lint_config=$work/golangci.base.yml
   mkdir -p -- "$lint_dir"
+
   (cd -- "$lint_dir" && logged lint-install env GOBIN="$lint_dir" GOWORK=off GOFLAGS= go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$pin") ||
     fail "go install golangci-lint@$pin failed (lint-install.log)"
   version=$("$lint_bin" version --short) || fail "golangci-lint version --short failed"
@@ -1128,11 +1474,16 @@ run_lint_counts() {
 }
 
 
+
+
+
 stack_psql() {
   local db=$1
   shift
   PGOPTIONS='-c statement_timeout=0' "$pg_bin/psql" -X -q -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$pg_port" -U postgres -d "$db" "$@"
 }
+
+
 
 jsonlog_files() {
   local files=()
@@ -1142,12 +1493,21 @@ jsonlog_files() {
   ((${#files[@]} == 0)) || printf '%s\n' "${files[@]}"
 }
 
+
+
 jsonlog_sizes() {
   local f
   while IFS= read -r f; do
     [ -z "$f" ] || printf '%s %s\n' "$(stat -c %s -- "$f")" "$f"
   done <<<"$(jsonlog_files)"
 }
+
+
+
+
+
+
+
 
 # shellcheck disable=SC2016 # jq's program, whose $-words are its own
 statement_filter='fromjson? // empty
@@ -1161,6 +1521,10 @@ statement_filter='fromjson? // empty
       or (($text | test("^with\\b")) and ($text | test("\\b(insert|update|delete)\\b") | not)))
   | select(($text | test("^fetch\\b")) or (.sql | test("\\bissues\\b"; "i")))'
 
+
+
+
+
 window_bytes() {
   local size file from
   while read -r size file; do
@@ -1172,9 +1536,15 @@ window_bytes() {
   done <<<"$2"
 }
 
+
 window_statements() {
   window_bytes "$1" "$2" | jq -R -c "$statement_filter"
 }
+
+
+
+
+
 
 # shellcheck disable=SC2016 # jq's program, whose $-words are its own
 window_work_mem() {
@@ -1182,6 +1552,12 @@ window_work_mem() {
     | select((.dbname // "") == "dispatch" and (.application_name // "") != "psql")
     | .message | capture("set_config\\(\\s*'"'"'work_mem'"'"'\\s*,\\s*'"'"'(?<v>[^'"'"']+)'"'"'\\s*,\\s*true\\s*\\)").v' | tail -n 1
 }
+
+
+
+
+
+
 
 keep_form_statements() {
   jq -s -c --slurpfile background "$2" '
@@ -1196,6 +1572,10 @@ keep_form_statements() {
        window_reads: $read, dropped_as_loops: ($read - ($own | length)), dropped_as_repeats: (($own | length) - ($kept | length))}' "$1"
 }
 
+
+
+
+
 mix_forms() {
   local err=${2%.jsonl}.err
   "$lt/stack.sh" loadgen issue-list-forms -mix "$1" -issue-list-corpus "$LOADTEST_ROOT/issue-list-corpus.json" >"$2" 2>"$err" ||
@@ -1203,6 +1583,24 @@ mix_forms() {
   [ -s "$2" ] || fail "loadgen issue-list-forms printed no form of $1"
   upload "$2"
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 # shellcheck disable=SC2016 # jq's program, whose $-words are its own
 plan_terms='def terms: ."Execution Time" as $exec
@@ -1221,6 +1619,11 @@ plan_terms='def terms: ."Execution Time" as $exec
        batches: (."Hash Batches" // ."HashAgg Batches"), original_batches: ."Original Hash Batches", planned_partitions: ."Planned Partitions",
        peak_memory_kb: ."Peak Memory Usage", disk_kb: ."Disk Usage", rows: (."Actual Rows" * ."Actual Loops"), loops: ."Actual Loops"}];'
 
+
+
+
+
+
 form_headers() {
   local form=$1 who=$2 encoding=$3 trees=$4 file=$5 ident tokens=$LOADTEST_ROOT/tokens.json
   case $who in
@@ -1236,6 +1639,14 @@ form_headers() {
     [ "$trees" != true ] || printf 'Dispatch-Trees: 1\n'
   } >"$file"
 }
+
+
+
+
+
+
+
+
 
 explain_request() {
   local mix_form=$1 page=$2 rate=$3 path=$4 who=$5 encoding=$6 trees=$7 form=$1 before after status bytes ttfb total code work_mem
@@ -1263,9 +1674,17 @@ explain_request() {
   note "explain: $form answered $status, $bytes bytes: $(jq -r '"\(.statements | map(select(.sql | test("^\\s*fetch\\s"; "i") | not)) | length) statements and \(.fetches) fetches of its own, of the window'"'"'s \(.window_reads) reads (\(.dropped_as_loops) dropped as the loops'"'"', \(.dropped_as_repeats) as repeats)"' "$dir/$form.statements.json")"
 }
 
+
+
+
 # shellcheck disable=SC2016 # jq's definition, whose $-words are its own
 path_with_def='def with($key; $value): ($path | index("?")) as $at
   | $path[:$at] + "?" + ([$path[$at + 1:] | split("&")[] | select(startswith($key + "=") | not)] + ["\($key)=\($value)"] | join("&"));'
+
+
+
+
+
 
 last_page_path() {
   { gzip -dc <"$1" 2>/dev/null || cat -- "$1"; } | jq -r --arg path "$2" "$path_with_def"'
@@ -1276,12 +1695,21 @@ last_page_path() {
     else empty end' 2>/dev/null || true
 }
 
+
+
+
 explain_statement_timeout=60s
+
+
+
+
+
 
 explain_forms() {
   local pages=$1 mixes=$2 dir=$out/explain how_pages="" version extensions titles folds="none"
   mkdir -p -- "$dir"
   logged explain-reset "$lt/stack.sh" reset "$out/explain-dispatch.log" || fail "stack.sh reset before the forms' EXPLAIN failed (explain-reset.log)"
+
 
   version=$(stack_psql dispatch -c 'select version()') || fail "the stack's database answers no select version()"
   extensions=$(stack_psql dispatch -c "select extname || ' ' || extversion from pg_extension order by extname") || fail "the stack's database lists no extensions"
@@ -1332,6 +1760,12 @@ explain_forms() {
   upload "$out/explain.md" "$out/explain-forms.jsonl" "$out/explain-plans.jsonl" "$out/explain.tgz" "$out/explain-dispatch.log"
 }
 
+
+
+
+
+
+
 explain_pass() {
   local dir=$1 pages=$2 rate form who path encoding trees before after last item sql args plan i work_mem n=0
   shift 2
@@ -1344,6 +1778,8 @@ explain_pass() {
     sleep 0.25
   done
   [ -n "$(jsonlog_files)" ] || fail "the stack's Postgres wrote no jsonlog file in $LOADTEST_ROOT/pg/log"
+
+
 
   before=$(jsonlog_sizes)
   sleep 10
@@ -1365,6 +1801,8 @@ explain_pass() {
   done < <(jq -r '[.form, (.rate | tostring), .path, .identity, .encoding, (.trees | tostring)] | @tsv' "$@")
   stack_psql postgres -c 'alter system reset log_min_duration_statement' -c 'alter system reset log_destination' \
     -c 'select pg_reload_conf()' >/dev/null || fail "could not turn the stack Postgres's statement log off"
+
+
 
   jq -c '.form as $f | (.work_mem // "") as $w | .statements | to_entries[] | select(.value.sql | test("^\\s*fetch\\s"; "i") | not)
     | {form: $f, i: .key, args: .value.args, work_mem: $w,
@@ -1405,6 +1843,8 @@ explain_pass() {
         n=$((n + 1))
         jq -n -c --arg form "$form" --argjson i "$i" --arg plan "$plan" --arg error "$(sed -n 1p "$dir/$form.$i.$plan.err")" \
           '{form: $form, statement: $i, plan: $plan, error: $error}' >>"$dir/plans.jsonl"
+
+
         sed 's/explain (analyze, buffers, format json)/explain (format json)/' "$dir/$form.$i.$plan.sql" >"$dir/$form.$i.$plan.shape.sql"
         stack_psql dispatch -f "$dir/$form.$i.$plan.shape.sql" >"$dir/$form.$i.$plan.shape.json" 2>>"$dir/$form.$i.$plan.err" ||
           note "explain: $form statement $i, the $plan plan, could not be planned either ($dir/$form.$i.$plan.err)"
@@ -1413,6 +1853,12 @@ explain_pass() {
   done <"$dir/todo.jsonl"
   explain_errors=$((explain_errors + n))
 }
+
+
+
+
+
+
 
 capture_fixture() {
   local file pages
@@ -1438,8 +1884,18 @@ capture_fixture() {
   upload "$file"
 }
 
+
+
+
+
+
+
+
+
+
 load_setup() {
   local named built
+
   [ "$side" != base ] || fetch_commit "$base_commit"
   case $side in
     base) dispatch_commit=$base_commit ;;
@@ -1466,7 +1922,7 @@ load_setup() {
   go_harness=$(go version "$LOADTEST_ROOT/bin/loadgen") || fail "go version reads no Go release from bin/loadgen"
   cp -- "$LOADTEST_ROOT/bin/envoy-dispatch.json" "$out/envoy-dispatch.json"
   upload "$out/setup.log" "$out/envoy-dispatch.json"
-  case $mode in load | v2-tenfold) disk_reading disk_on_local_ssd ;; esac
+  case $mode in load | v2-tenfold) disk_reading ;; esac
   logged start "$lt/stack.sh" start || fail "stack.sh start failed (start.log)"
   pg_port=$(jq -er .ports.postgres "$stack_json") || fail "stack.json records no Postgres port"
   dispatch_port=$(jq -er .ports.dispatch "$stack_json") || fail "stack.json records no Dispatch port"
@@ -1481,10 +1937,14 @@ load_setup() {
   cp -- "$LOADTEST_ROOT/issue-list-corpus.json" "$out/issue-list-corpus.json"
   cp -- "$LOADTEST_ROOT/logs/seed-issue-lists.log" "$out/seed-issue-lists.log"
   upload "$out/seed.log" "$out/seed.meta.json" "$out/issue-list-corpus.json" "$out/seed-issue-lists.log"
-  check_stack_collation "$pg_port" dispatch_seed
-  pg_locale=$(awk -F '\t' 'NR == 2 { printf "datlocprovider=%s datcollate=%s datctype=%s", $4, $2, $3 }' "$out/collation-dispatch_seed.tsv")
+  pg_locale=$(stack_psql postgres -c "select 'datlocprovider=' || datlocprovider::text || ' datcollate=' || datcollate || ' datctype=' || datctype from pg_database where datname = 'dispatch_seed'") ||
+    fail "the stack's Postgres names no locale of the seeded template dispatch_seed"
   printf '%s\n%s\n' "$pg_locale" "'a' < 'B' in its collation: $(stack_psql dispatch_seed -c "select 'a' < 'B'")" >"$out/locale.txt"
   upload "$out/locale.txt"
+  [ "$pg_locale" = "datlocprovider=c datcollate=en_US.UTF-8 datctype=en_US.UTF-8" ] ||
+    fail "the seeded template is in $pg_locale, not libc en_US.UTF-8 (locale.txt)"
+
+
 
   forms=$out/issue-list-forms.jsonl
   scheduled_forms=$out/issue-list-scheduled-forms.jsonl
@@ -1497,8 +1957,22 @@ load_setup() {
   [ "$requests" = "$named" ] || fail "the mix's rates sum to $requests a second, and its header names --requests $named"
 }
 
+
+
+
+
+
+
 fills_v2=(priority_members_fill issue_resolved_fill)
 fills_load=(priority_members_fill priority_members_fields_fill priority_members_order_fill issue_resolved_fill)
+
+
+
+
+
+
+
+
 
 fills_done() {
   local table present state
@@ -1518,6 +1992,11 @@ fills_done() {
   upload "$out/fills.txt"
   cat -- "$out/fills.txt" >&2
 }
+
+
+
+
+
 
 load_step() {
   local f
@@ -1544,6 +2023,7 @@ load_step() {
   ! grep -q 'IS SET ASIDE' "$out/step.log" || fail "the step was set aside: its generator did not keep its schedule (step.log)"
   grep -q 'step issue-lists done in' "$out/step.log" || fail "run-step.sh did not say the step was done (step.log)"
   gzip -1 -c "$step/dispatch.log" >"$out/dispatch.log.gz"
+
   tar -C "$LOADTEST_ROOT/runs" --exclude=issue-lists/dispatch.log -czf "$out/step.tgz" issue-lists
   for f in TABLES.md summary.json meta.json run.log; do
     [ ! -f "$step/$f" ] || cp -- "$step/$f" "$out/$f"
@@ -1551,33 +2031,62 @@ load_step() {
   upload "$out/TABLES.md" "$out/summary.json" "$out/meta.json" "$out/run.log" "$out/dispatch.log.gz" "$out/step.tgz"
 }
 
-disk_on_local_ssd() {
-  [[ $1 == /dev/md* ]] ||
-    fail "the stack's data directory is on '$1', not the node's local SSD array (/dev/md*): the pod ran on a machine without local SSD (disk.txt)"
+
+
+
+
+
+
+disk_reading() {
+  local pgdata=$LOADTEST_ROOT/pg/data dev
+  dev=$(findmnt -no SOURCE --target "$pgdata" 2>/dev/null || true)
+  {
+    printf 'data directory: %s\n' "$pgdata"
+    findmnt -no SOURCE,FSTYPE,OPTIONS --target "$pgdata" || true
+    df -h "$pgdata" || true
+  } >"$out/disk.txt" 2>&1
+  "$pg_bin/pg_test_fsync" -s 5 -f "$pgdata/../pg_test_fsync.out" >"$out/pg_test_fsync.txt" 2>&1 ||
+    note "pg_test_fsync failed (pg_test_fsync.txt)"
+  rm -f -- "$pgdata/../pg_test_fsync.out"
+  upload "$out/disk.txt" "$out/pg_test_fsync.txt"
+  [[ $dev == /dev/md* ]] ||
+    fail "the stack's data directory is on '$dev', not the node's local SSD array (/dev/md*): the pod ran on a machine without local SSD (disk.txt)"
 }
 
-notify_sampler=""
+
+
+
+
+
+notify_sampler="" wal_sampler=""
 disk_watch_start() {
-  local notify_sql
+  local notify_sql wal_sql
   notify_sql="select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), l.pid, l.granted,
   coalesce(a.state, ''), coalesce(a.wait_event_type, ''), coalesce(a.wait_event, ''),
   coalesce(extract(epoch from now() - a.xact_start)::numeric(10, 3)::text, ''),
   left(regexp_replace(coalesce(a.query, ''), '\s+', ' ', 'g'), 60)
   from pg_locks l left join pg_stat_activity a using (pid)
   where l.locktype = 'object' and l.classid = 'pg_database'::regclass and l.objid = 0"
+  wal_sql="select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), backend_type, context,
+  coalesce(writes, 0), coalesce(write_time, 0), coalesce(fsyncs, 0), coalesce(fsync_time, 0)
+  from pg_stat_io where object = 'wal'"
   printf 'at\tpid\tgranted\tstate\twait_event_type\twait_event\txact_s\tquery\n' >"$out/notify-lock.tsv"
+  printf 'at\tbackend_type\tcontext\twrites\twrite_ms\tfsyncs\tfsync_ms\n' >"$out/wal-io.tsv"
   (while :; do stack_psql postgres -F $'\t' -c "$notify_sql" >>"$out/notify-lock.tsv" 2>/dev/null || true; sleep 1; done) &
   notify_sampler=$!
-  wal_io_start "$pg_port"
+  (while :; do stack_psql postgres -F $'\t' -c "$wal_sql" >>"$out/wal-io.tsv" 2>/dev/null || true; sleep 15; done) &
+  wal_sampler=$!
 }
 disk_watch_stop() {
   [ -n "$notify_sampler" ] || return 0
-  kill "$notify_sampler" 2>/dev/null || true
-  wait "$notify_sampler" 2>/dev/null || true
-  notify_sampler=""
-  wal_io_stop
+  kill "$notify_sampler" "$wal_sampler" 2>/dev/null || true
+  wait "$notify_sampler" "$wal_sampler" 2>/dev/null || true
+  notify_sampler="" wal_sampler=""
   upload "$out/notify-lock.tsv" "$out/wal-io.tsv"
 }
+
+
+
 
 disk_report() {
   local from=$1 to=$2 window_s
@@ -1596,6 +2105,11 @@ disk_report() {
     "$(grep -m1 '^ *fdatasync ' "$out/pg_test_fsync.txt" | tr -s ' ')"
 }
 
+
+
+
+
+
 report_head() {
   printf '# %s run %s, the %s\n\n' "$1" "$run" "$side"
   printf 'Harness %s; base %s, head %s; Dispatch built at %s (the %s); the runtime: Dispatch'"'"'s server built with %s and the harness'"'"'s loadgen with %s, on the kernel %s; %s, its seeded template %s; %s sessions, %s writes/s and %s requests/s, %s warm-up and %s window%s.\n\n' \
@@ -1611,6 +2125,8 @@ run_load() {
   explain_forms "" "$(basename -- "$mix")" "$forms"
   load_step
   capture_fixture
+
+
 
   from=$(jq -er .window_start "$step/meta.json") || fail "the step's meta.json names no window_start"
   to=$(jq -er .window_end "$step/meta.json") || fail "the step's meta.json names no window_end"
@@ -1648,6 +2164,18 @@ run_load() {
 }
 
 
+
+
+
+
+
+
+
+
+
+
+
+
 v2_gate_mix=routes-INFRA-7548-v2-priority-gate.txt
 v2_gate_bound_ms=300
 v2_gate_judged=3
@@ -1655,7 +2183,13 @@ v2_gate_refer_ms=235
 v2_fill_hold=issue-list-fill-hold
 v2_fill_hold_pid=""
 
+
 v2_explain_how="How: one request of each form of routes-INFRA-7548-v2-tenfold.txt and of routes-INFRA-7548-v2-priority-gate.txt (a form both name once) at its first page, and one of its last page as a form of its own, <form>-last, where its first page is not its last (offset= the last multiple of the page's limit below the first page's total, or, where the total is null, changed_after= the first page's changed_through), one at a time, on a clone of the seeded template; then the forms of routes-INFRA-7548-v2-priority-gate.txt so again with the boot fills of priority_members and issue_resolved not done (The query-plan gate's priority forms, below); each statement of a request (explain.md says which are its own) but a cursor's fetches prepared and run under EXPLAIN (ANALYZE, BUFFERS) with its logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, at the work_mem the read's transaction set where the request's window holds its set_config of work_mem (a plain /api/v2 read's: the record's work_mem), in a transaction rolled back. The server time is elapsed_ms, db_ms and db_calls of the request's line of Dispatch's log (explain-dispatch.log, and explain-not-done-dispatch.log for the pass with the fills not done, by its User-Agent loadgen-issue-list/<form>). After each pass's requests, with the statement log off, each page of a gate form is read again on the same server as the same reader: one warm-up read, which is reported and not judged, then $v2_gate_judged reads, one at a time, each with the User-Agent loadgen-issue-list/<form>~<n> (0 the warm-up); the gate judges the median of their server times. Shared hit and read are the top node's buffers, which count every node below it, and the rows the top node's actual rows times its loops. A statement's terms are each CTE, InitPlan and SubPlan that hangs off its main plan's tree, and the main plan: a term's time is its node's actual total time times its actual loops, and its share that time as a percentage of the statement's execution time. A node's time holds every node's below it, and PostgreSQL runs a CTE's plan where its CTE Scan first reads it, so a CTE's time is also inside the time of the term that scans it, the main plan or another CTE: each share is of the whole execution, and the shares do not add up to 100."
+
+
+
+
+
 
 v2_walk_reader_check() {
   local reader largest named found
@@ -1676,6 +2210,8 @@ SQL
   printf 'The walk reader %s is a restricted member on the access list of %s alone in the seeded template.\n' "$reader" "$largest" >"$out/walk-reader.txt"
 }
 
+
+
 v2_fill_states() {
   local table present reading
   for table in "${fills_v2[@]}"; do
@@ -1687,6 +2223,22 @@ v2_fill_states() {
       fail "could not write the reading of $table ($reading)"
   done
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 v2_gate_not_done() {
   local dir=$out/explain-not-done table present said held=0 try
@@ -1733,6 +2285,11 @@ v2_gate_not_done() {
   upload "$out/explain-not-done.tgz" "$out/explain-not-done-dispatch.log"
 }
 
+
+
+
+
+
 v2_gate_reads() {
   local dir=$1 form path who encoding trees n
   while IFS=$'\t' read -r form path who encoding trees; do
@@ -1745,6 +2302,9 @@ v2_gate_reads() {
     | [.form, .path, .identity, .encoding, (.trees | tostring)] | @tsv' "$dir/forms.jsonl")
   note "the gate's timed reads of ${dir#"$out"/} are done"
 }
+
+
+
 
 v2_server_lines() {
   awk 'index($0, "msg=\"dispatch: request\"") && index($0, " user_agent=loadgen-issue-list/") {
@@ -1762,6 +2322,20 @@ v2_server_lines() {
       status: (.[4] | tonumber? // null)}' \
       >"$2" || fail "could not read the forms' request lines from Dispatch's log ($(basename -- "$1"))"
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 v2_explain_report() {
   v2_server_lines "$out/explain-dispatch.log" "$out/explain/server.jsonl"
@@ -1846,6 +2420,15 @@ v2_explain_report() {
   } >"$out/explain-v2.md" || fail "could not write explain-v2.md (explain-v2.json)"
 }
 
+
+
+
+
+
+
+
+
+
 run_v2_explain() {
   load_setup routes-INFRA-7548-v2-tenfold.txt tenfold
   fills_done "${fills_v2[@]}"
@@ -1870,12 +2453,25 @@ run_v2_explain() {
 }
 
 
+
+
+
+
+
 v2_total_pages=20
 v2_chain_pages=2000
 v2_claim_grace_ms=1200000
 
 
 v2_totals_how="How: after the window, stack.sh start-dispatch starts Dispatch again, which the step stopped, on the step's database as the window's writes left it, with no write running, so no total moves while it is read; NATS and the listener keep running, with the sessions the window's load registered. The listener's roster is read (GET /v1/sessions?include=unresponsive): the sessions it lists live or unresponsive, and the roles they hold, as Dispatch judges a route by them. psql runs loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, with its variables from the corpus as the load client renders its placeholders and from that roster, which counts by SQL the issues each form's filters keep that the form's own reader may read: a person's token, every project but the seed's private one, whose chains a count of advances= and own=true cuts at the first issue the reader may not read, while a count of priority= climbs the whole stored chain; person-0, who reads the pinned forms, and person-7, every project; and person-10, its one small project, and person-11, the walk reader, the largest project, their chains cut and climbed alike. Its checks fail the run on a private project other than the seed's, a token person who is not a full member or stands on a private project's list, person-0 or person-7 not seeing every project, person-10 not a restricted member who reads one project, and person-11 not a restricted member who reads the largest project alone. Each form is read one request at a time as the load client sends it (its identity, encoding and User-Agent), as its own reader, the route_status forms first, after which the roster is read again and must not have moved: a form paged by offset at up to $v2_total_pages pages spread evenly over the pages of its count, the first and the last among them, and a changed_after form along its whole chain of changed_through from the corpus's cursor to changed_complete; then each form's first page past its end, by offset at the first multiple of the limit at or past its count, and of a changed_after form from its chain's last changed_through. A page is equal when it answered 200 with its form's count as its total (null for changed_after), and a form passes when it read the first page past its end and every page it read is equal."
+
+
+
+
+
+
+
+
 
 v2_count_vars() {
   local pair
@@ -1894,6 +2490,15 @@ v2_count_vars() {
   )
   ((${#count_vars[@]} == 30)) || fail "the corpus and the roster gave ${#count_vars[@]} of the counts' 30 psql arguments (issue-list-corpus.json, totals/roster-before.json)"
 }
+
+
+
+
+
+
+
+
+
 
 v2_listener_roster() {
   local file=$out/totals/listener-$1.json try=1
@@ -1916,6 +2521,14 @@ v2_listener_roster() {
     fail "the stack's listener answered no list of sessions $1 the route_status forms (totals/listener-$1.json)"
 }
 
+
+
+
+
+
+
+
+
 v2_total_page() {
   local form=$1 k=$2 position=$3 path=$4 count=$5 past_end=$6 body=$work/tmp/totals-page.body parsed
   page_status=$(curl -sS --max-time 300 -H @"$work/tmp/totals-headers" -A "loadgen-issue-list/$form" -o "$body" -w '%{http_code}' \
@@ -1931,6 +2544,15 @@ v2_total_page() {
   page_complete=$(jq -rn --argjson b "$parsed" '$b.changed_complete | if . == null then "none" else tostring end')
   page_through=$(jq -rn --argjson b "$parsed" '$b.changed_through | if . == null then "none" else tostring end')
 }
+
+
+
+
+
+
+
+
+
 
 v2_total_form() {
   local form=$1 path=$2 who=$3 encoding=$4 trees=$5 count limit offset offsets cursor k=0
@@ -1957,6 +2579,8 @@ v2_total_form() {
   [[ $count =~ ^[0-9]+$ ]] || fail "routes-INFRA-7548-v2-tenfold.counts.sql answers $count for $form, which pages by offset (totals/counts.tsv)"
   limit=$(jq -rn --arg path "$path" '$path | capture("[?&]limit=(?<l>[0-9]+)").l')
   [[ $limit =~ ^[1-9][0-9]*$ ]] || fail "the form $form's path $path names no limit"
+
+
   offsets=$(jq -rn --argjson count "$count" --argjson limit "$limit" --argjson most "$v2_total_pages" '
     ([1, (($count + $limit - 1) / $limit | floor)] | max) as $pages
     | [range(0; [$most, $pages] | min) | if $pages <= $most then . else (. * ($pages - 1) / ($most - 1) | round) end]
@@ -1969,6 +2593,14 @@ v2_total_form() {
   offset=$(jq -rn --argjson count "$count" --argjson limit "$limit" '(($count + $limit - 1) / $limit | floor) * $limit')
   v2_total_page "$form" "$k" "$offset" "$(jq -rn --arg path "$path" --arg value "$offset" "$path_with_def"' with("offset"; $value)')" "$count" true
 }
+
+
+
+
+
+
+
+
 
 v2_totals() {
   local dir=$out/totals counts_file=$lt/routes-INFRA-7548-v2-tenfold.counts.sql checks form path who encoding trees
@@ -1984,6 +2616,8 @@ v2_totals() {
     fail "psql did not run routes-INFRA-7548-v2-tenfold.counts.sql (totals/counts.tsv)"
   checks=$(awk -F '\t' '$1 ~ /^check:/ && $2 != "0" { printf "%s %s; ", $1, $2 }' "$dir/counts.tsv")
   [ -z "$checks" ] || fail "the database holds readers the counts do not count for: ${checks}(totals/counts.tsv)"
+
+
   sleep 6
 
   while IFS=$'\t' read -r form path who encoding trees; do
@@ -1999,6 +2633,15 @@ v2_totals() {
   "$lt/stack.sh" loadgen issue-list-totals -forms "$forms" -pages "$dir/pages.jsonl" -json "$out/totals.json" >"$out/totals.md" ||
     fail "loadgen issue-list-totals could not compare the pages' totals with their counts (totals/pages.jsonl)"
 }
+
+
+
+
+
+
+
+
+
 
 # shellcheck disable=SC2016 # jq's definition, whose $-words are its own
 v2_judge_rows_def='def judge_rows:
@@ -2027,12 +2670,26 @@ def judge_groups: judge_rows
       forms: map(select(.kind == "forms") | del(.table, .group, .kind, .from, .to)),
       value_sets: map(select(.kind == "value sets") | del(.table, .group, .kind, .from, .to))});'
 
+
+
 sleep_until_time() {
   sleep "$(awk -v t="$(date -d "$1" +%s.%N)" -v n="$(date +%s.%N)" 'BEGIN { printf "%.3f", (t > n ? t - n : 0) }')"
 }
 
+
+
+
+
 v2_visibility_every_s=2
 v2_visibility_tries=30
+
+
+
+
+
+
+
+
 
 v2_visibility_reading() {
   local file=$1 reading=$2 said try
@@ -2055,7 +2712,19 @@ v2_visibility_reading() {
     from pg_class c join pg_stat_user_tables s on s.relid = c.oid where c.oid = 'public.issues'::regclass" >>"$file"
 }
 
+
+
+
+
+
+
+
+
+
+
+
 v2_visibility_reader() {
+
   local file=$out/visibility/window.jsonl dir=$LOADTEST_ROOT/runs/issue-lists start end
   # shellcheck source=packages/envoy/loadtest/common.sh
   source "$lt/common.sh"
@@ -2067,15 +2736,38 @@ v2_visibility_reader() {
   v2_visibility_reading "$file" "window end"
 }
 
+
+
+
+
+
+
+
+
 v2_start_pages_of_five=3
+
+
+
+
 v2_start_skipped="start state skipped"
+
+
+
+
 
 v2_start_stats="select json_build_object('autovacuum_count', s.autovacuum_count, 'vacuum_count', s.vacuum_count,
     'n_dead_tup', s.n_dead_tup, 'reltuples', c.reltuples,
     'trigger', current_setting('autovacuum_vacuum_threshold')::float8
       + current_setting('autovacuum_vacuum_scale_factor')::float8 * greatest(c.reltuples, 0))
   from pg_class c join pg_stat_user_tables s on s.relid = c.oid where c.oid = 'public.issues'::regclass"
+
 v2_start_options="select coalesce(array_to_string(reloptions, ','), '') from pg_class where oid = 'public.issues'::regclass"
+
+
+
+
+
+
 
 v2_start_updates() {
   local dir=$1
@@ -2098,6 +2790,23 @@ SQL
   v2_visibility_reading "$dir/visibility-start.jsonl" "after the updates" || return 1
   stack_psql dispatch -c "$v2_start_stats" >"$dir/start-after.json"
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 v2_start_state() {
   local dir=${1:-} options back rc=0 why
@@ -2175,6 +2884,18 @@ v2_start_state() {
   note "v2-start-state: $(jq -r '"\(.updated) rows of issues updated with no value moved; \(.not_all_visible_percent)% of its \(.reading.relpages) heap pages not all-visible, no vacuum since the updates, \(.after.n_dead_tup) dead rows under the trigger of \(.after.trigger)"' "$dir/start-state.json")"
 }
 
+
+
+
+
+
+
+
+
+
+
+
+
 run_v2_tenfold() {
   local from to verdict=0 judged totals_failed why="" reader db_issues corpus_issues non_ascii groups_said
   local -a judge
@@ -2250,10 +2971,16 @@ run_v2_tenfold() {
   if [ "$judged" = pass ] && ((totals_failed == 0)); then
     finish 0
   fi
+
+
+
   [ "$judged" = pass ] || why="$(sed -n 's/^loadgen accesslog: //p' "$out/report.log" | sed -n '$p') (report.md)"
   ((totals_failed == 0)) || why="${why:+$why; }$totals_failed forms' totals are not their count by SQL (report.md)"
   finish 3 "$why"
 }
+
+
+
 
 
 # shellcheck disable=SC2016 # jq's definition, whose $-words are its own
@@ -2261,13 +2988,53 @@ heap_only_lsn='
   def lsn: split("/") | map(ascii_downcase | explode | reduce .[] as $c (0; . * 16 + (if $c >= 97 then $c - 87 else $c - 48 end)))
     | .[0] * 4294967296 + .[1];'
 
+
+
+
+
 heap_only_append_columns="last_seq last_event_at last_event_at_seq updated_at"
 
 
 heap_only_added_indexes="issues_list_order issues_project_list_order issues_claimed issues_cross_parents"
 
+
+
+
+
+
+
+
 kinds=(append create status rank)
+
+
+
 kinds_person=person-0
+kinds_text="The kinds phase writes this comment to read the write-ahead log of one event append and of its update of the issue row, alone, while Dispatch and Postgres carry no other load at all."
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 kinds_gate_every_s=10
 kinds_gate_span_s=30
 kinds_gate_limit_s=600
@@ -2286,6 +3053,9 @@ kinds_quiet_s=60
 kinds_flush_s=12
 kinds_rows_every_s=5
 kinds_rows_limit_s=60
+
+
+
 kinds_slot=heap_only_kinds
 
 
@@ -2560,7 +3330,7 @@ kinds_summary() {
                 | with_entries(.value = ((.value - $q[.key] / $q.span_s * $w.span_s) / $n))),
               quiet_records_per_s: $quiet_rate,
               row_readings: ([$after[] | select(.phase == $k and .when == "stopped")][-1].epoch as $stopped
-                | [$after[] | select(.phase == $k and .when == "after")][-2:] | map(.row_counts + {at, after_stop_s: (.epoch - $stopped)}))}
+                | [$after[] | select(.phase == $k and .when == "after")][-2:] | map(row_counts + {at, after_stop_s: (.epoch - $stopped)}))}
             + beside($k)))
     | .append += {issues_updates_per_append: (.append.issues_updates / .append.writes),
         issues_hot_updates_per_append: (.append.issues_hot_updates / .append.writes)}'
@@ -2669,9 +3439,14 @@ claims_report() {
 
 
 heap_only_kinds() {
-  local dir=$out/kinds pgfile=$work/secrets/kinds-pg-url kind n refused=() walinspect table exists
+  local dir=$out/kinds kind n refused=() walinspect table exists
   local -a autovacuum_off=()
-  mkdir -p -- "$dir" "$work/secrets"
+  mkdir -p -- "$dir"
+  : >"$dir/settle.jsonl"
+  : >"$dir/readings.jsonl"
+  : >"$dir/writes.tsv"
+  : >"$dir/after.jsonl"
+  : >"$dir/walstats.jsonl"
   walinspect=$(stack_psql dispatch -c "select count(*) from pg_extension where extname = 'pg_walinspect'") ||
     fail "could not read whether the step's database has pg_walinspect"
   if [ "$walinspect" = 1 ]; then
@@ -2714,7 +3489,7 @@ heap_only_kinds() {
   fi
   kinds_summary "$dir" >"$out/kinds.json" || fail "could not compute kinds.json from the kinds phase's readings (kinds.tgz)"
   tar -C "$out" -czf "$out/kinds.tgz" kinds
-  upload "$out/kinds.json" "$out/kinds.tgz" "$out/kinds-start.log" "$out/kinds-measure.log" "$out/kinds-dispatch.log"
+  upload "$out/kinds.json" "$out/kinds.tgz" "$out/kinds-start.log" "$out/kinds-dispatch.log"
   for kind in "${kinds[@]}"; do
     n=$(awk -F '\t' -v k="$kind" '$1 == k && $3 !~ /^2[0-9][0-9]$/ { n++ } END { print n + 0 }' "$dir/writes.tsv")
     ((n == 0)) && continue
@@ -2723,6 +3498,17 @@ heap_only_kinds() {
   done
   ((${#refused[@]} == 0)) || fail "the kinds phase: writes not answered 2xx in ${refused[*]} (kinds.tgz, kinds/refused.txt)"
 }
+
+
+
+
+
+
+
+
+
+
+
 
 heap_only_summary() {
   local requests
@@ -2799,6 +3585,10 @@ heap_only_summary() {
          kinds: $kinds[0]}'
 }
 
+
+
+
+
 # shellcheck disable=SC2016 # jq's definitions, whose $-words are its own
 heap_only_formats='
   def group: if length <= 3 then . else (.[0:-3] | group) + "," + .[-3:] end;
@@ -2809,6 +3599,20 @@ heap_only_formats='
   def mib: if . == null then "-" else (. / 1048576 * 10 | round) as $t | "\($t / 10 | floor | num).\($t % 10) MiB" end;
   def kib: if . == null then "-" else . / 1024 | num end;
   def pair(f): if . == null then "-" else "\(.[0] | f) / \(.[1] | f)" end;'
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 # shellcheck disable=SC2016 # jq's definitions, whose $-words are its own
 heap_only_walstats='
@@ -2832,6 +3636,9 @@ heap_only_walstats='
     else (.issues_inserts + .issues_updates) / .writes end;
   def cold_per_write: if .issues_updates == null or .issues_hot_updates == null or .writes == null then null
     else (.issues_updates - .issues_hot_updates) / .writes end;'
+
+
+
 
 heap_only_tables() {
   jq -r --arg kinds "${kinds[*]}" "$heap_only_formats$heap_only_walstats"'
@@ -2970,6 +3777,11 @@ heap_only_tables() {
               | if $k.writes == null then $c | num else "\($c | num) / \($c / $k.writes | dec2)" end end] | join(" | ")) |")'
 }
 
+
+
+
+
+
 heap_only_report() {
   local f walstats=/dev/null
   for f in stats-before.json stats-after.json; do
@@ -3002,6 +3814,26 @@ run_heap_only() {
   cat -- "$out/heap-only.md" >&2
   finish 0
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 heap_only_judge() {
   local r doc runs="" unjudged verdict dup
@@ -3207,7 +4039,12 @@ case $mode in
     ;;
 esac
 
-set_end_traps
+trap 'err_line=$LINENO err_cmd=$BASH_COMMAND' ERR
+trap on_exit EXIT
+
+
+
+trap 'exit 143' TERM INT
 
 head_commit=${ISSUE_LIST_COMMIT:-}
 base_commit=${ISSUE_LIST_BASE_COMMIT:-}
@@ -3217,6 +4054,9 @@ quality=${ISSUE_LIST_QUALITY_REPORT:-}
 v2_start=${ISSUE_LIST_V2_START_STATE:-}
 cpus=${ISSUE_LIST_CPUS:-}
 work=${ISSUE_LIST_WORK:-/scratch}
+
+
+
 case $mode in
   v1-same) test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-3h20m} ;;
   *) test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-2h} ;;
@@ -3224,13 +4064,17 @@ esac
 events=${ISSUE_LIST_EVENTS:-20.6}
 sessions=${ISSUE_LIST_SESSIONS:-1000}
 warmup=${ISSUE_LIST_WARMUP:-5m}
+
 case $mode in
   heap-only) duration=${ISSUE_LIST_DURATION:-10m} ;;
   v2-tenfold) duration=${ISSUE_LIST_DURATION:-100m} ;;
   *) duration=${ISSUE_LIST_DURATION:-30m} ;;
 esac
+
 kind_writes=${ISSUE_LIST_KIND_WRITES:-200}
 explain_errors=0
+
+
 
 export HOME=$work/home TMPDIR=$work/tmp GOCACHE=$work/go-build GOMODCACHE=$work/go-mod CLOUDSDK_CONFIG=$work/gcloud
 export GOLANGCI_LINT_CACHE=$work/golangci-cache GOTOOLCHAIN=local

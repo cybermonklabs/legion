@@ -1,8 +1,8 @@
-// Package continuation is what a continued list of Dispatch's /api/v2 issue lists is made of
-// (dispatch://INFRA-7641/spec R1): GET /api/v2/issues and GET /api/v2/projects/{key}/issues sent
-// with continuation=true keep the keys of their whole filtered list, as their first page read it,
-// in the tables issue_continuations and issue_continuation_keys, and each later page reads its own
-// part of that list by the page_token of the rel="next" link the page before it answered.
+// Package continuation is what a continued list of Dispatch's /api/v2 issue lists is made of: GET
+// /api/v2/issues and GET /api/v2/projects/{key}/issues sent with continuation=true keep the keys
+// of their whole filtered list, as their first page read it, in the tables issue_continuations
+// and issue_continuation_keys, and each later page reads its own part of that list by the
+// page_token of the rel="next" link the page before it answered.
 //
 // The package holds the page token's codec (Token, DecodeToken), the statements a later page
 // reads the tables with (HeaderStatement, KeyRowsStatement), and the chunk size and the life of a
@@ -34,8 +34,7 @@ const (
 	ChunkSize = contracts.MaxIssuePageLimit
 	// Life is how long a continuation lives: its expires_at is its first page's transaction time,
 	// now() on the database's clock, plus Life. A reader that reads the largest list at ten times
-	// today's data page after page, at the largest limit, reads it in about a quarter of that
-	// (dispatch://INFRA-7641/spec, "Expiry").
+	// today's data page after page, at the largest limit, reads it in about a quarter of that.
 	Life = 15 * time.Minute
 )
 
@@ -48,10 +47,10 @@ var tokenEncoding = base64.RawURLEncoding.Strict()
 
 var tokenTextSize = tokenEncoding.EncodedLen(tokenSize)
 
-// Token is what a page_token names (dispatch://INFRA-7641/spec, "The token"): a continuation and a
-// place in its kept list. It carries no signature and no encryption: the continuation's row binds
-// its owner, route, path and filters, so a changed place reads only another part of the caller's
-// own list, and a changed expiry is refused while the row stands.
+// Token is what a page_token names: a continuation and a place in its kept list. It carries no
+// signature and no encryption: the continuation's row binds its owner, route, path and filters,
+// so a changed place reads only another part of the caller's own list, and a changed expiry is
+// refused while the row stands.
 type Token struct {
 	ID      uuid.UUID
 	Place   uint32

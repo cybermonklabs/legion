@@ -730,14 +730,16 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			keyFilters.ProjectScan = len(projects) == 1
 		}
 		var stored, drops bool
-		if unfiltered && plainPage && !index {
+		if unfiltered {
 			stored, drops = s.plainListStored(r.Context(), priorities, unsetPriority, namesAdvances)
 		}
 		switch {
-		case unfiltered && plainPage && index && !board:
+		case unfiltered && index && !board:
 			read.continued = v2IssueListTextKey{filters: keyFilters, order: order, continued: true, index: true}
 		case stored:
-			read.continued = v2IssueListTextKey{filters: keyFilters, order: order, continued: true, stored: true, drops: drops}
+			read.continued = v2IssueListTextKey{
+				filters: keyFilters, order: order, pinned: filters.Pinned, routes: routeStatus != "", continued: true, stored: true, drops: drops,
+			}
 		default:
 			read.continued = v2IssueListTextKey{
 				filters: keyFilters, order: order, pinned: filters.Pinned, routes: routeStatus != "", continued: true,

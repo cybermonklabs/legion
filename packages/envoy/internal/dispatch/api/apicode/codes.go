@@ -759,7 +759,7 @@ var (
 	PersonPodToken     = both("PERSON_POD_TOKEN", http.StatusForbidden)
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
 	// AsOfNotServed is an as_of sent to a row that holds no history (asOfGate): a /api/v1 route
-	// that does not answer as_of, and a row of the INFRA-979 tree at either path, whose query the
+	// that does not answer as_of, and a row marked OfINFRA979 at either path, whose query the
 	// decoder does not read. Another /api/v2 row refuses as_of as it refuses any key it does
 	// not declare (QueryKeyUnknown).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
@@ -950,9 +950,8 @@ var (
 
 // The decoder's codes that no route of c8a44f97 answered (decode_v2.go). /api/v1 answers them
 // at the /api/v1 path of a row served in both versions that the decoder reads
-// (apiRoute.decoded), which it reads as it reads the row's /api/v2
-// path (R2 of dispatch://INFRA-4071/spec: a new row is served in both versions by one
-// declaration); another /api/v1 route ignores a key it does not read, as it always did.
+// (apiRoute.decoded), which it reads as it reads the row's /api/v2 path, since a new row is
+// served in both versions by one declaration; another /api/v1 route ignores a key it does not read, as it always did.
 var (
 	// QueryKeyUnknown refuses a query key a decoded route does not declare, before its
 	// handler reads or writes anything. The body has code, error, key (the offending key)
@@ -1030,9 +1029,9 @@ var (
 	GoingRunReadersFull      = v2Only("GOING_RUN_READERS_FULL", http.StatusTooManyRequests)
 
 	// The objects a v2 path names that have no not-found code of their own under /api/v1, each
-	// the 404 of a path whose object does not exist (dispatch://INFRA-4071/spec R7). The broker's
-	// ids answer the broker's own 404 as one of these. AskNotFound also answers an ask its caller
-	// cannot see ([IssueNotFound] says which routes and how).
+	// the 404 of a path whose object does not exist. The broker's ids answer the broker's own 404
+	// as one of these. AskNotFound also answers an ask its caller cannot see ([IssueNotFound]
+	// says which routes and how).
 	AskNotFound               = v2Only("ASK_NOT_FOUND", http.StatusNotFound)
 	AgentTokenNotFound        = v2Only("AGENT_TOKEN_NOT_FOUND", http.StatusNotFound)
 	DeliveryNotFound          = v2Only("DELIVERY_NOT_FOUND", http.StatusNotFound)
@@ -1053,7 +1052,7 @@ var (
 	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
 
 	// The refusals of the lists of issues' continuations (GET /api/v2/issues and GET
-	// /api/v2/projects/{key}/issues; dispatch://INFRA-7641/spec R1): a later page read by its
+	// /api/v2/projects/{key}/issues): a later page read by its
 	// page_token, and an offset beside it or beside a first page's continuation=true.
 	//
 	// PageTokenInvalid is a page_token that does not decode, names no continuation, names another
@@ -1085,7 +1084,7 @@ var (
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes
 // call (brokerCall in the api package), which /api/v2 answers with the broker's message and the
 // members its refusal carries, under the name its error writer gives the code
-// (relayBrokerRefusalV2, refusalPair; dispatch://INFRA-4071/spec R7). /api/v1 names none of them:
+// (relayBrokerRefusalV2, refusalPair). /api/v1 names none of them:
 // it relays the broker's bytes, its code among them, as it always did.
 var (
 	// AgentSecretsRefusalUndeclared is a refusal the broker answered a call with under a code, or
@@ -1167,8 +1166,7 @@ var (
 	// It is answered at the broker's 503 with the broker's Retry-After, the spacing of its reads
 	// of that set, where AccountTokenInvalid is answered 502: nothing is wrong that a deployment
 	// must fix, the call succeeds once the broker reads the set again, and a 502 would carry no
-	// wait, so the caller would ask again sooner than the broker asked
-	// (dispatch://INFRA-6421/spec R2).
+	// wait, so the caller would ask again sooner than the broker asked.
 	IssuerUnavailable = v2Only("ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
 	// RateLimited is the broker's 429 to Dispatch's calls, whose requests, those of the callers
 	// of Dispatch together, spent the broker's bucket for the address they come from, which the
@@ -1191,11 +1189,10 @@ var (
 	ArtifactTextNotFound = v1Only("ARTIFACT_TEXT_NOT_FOUND", http.StatusNotFound)
 
 	// The refusals of a read at a past time that answers as_of: every such /api/v1 route, and the
-	// one /api/v2 row that answers it, GET /api/v2/me/inbox (dispatch://INFRA-1152/artifact/plan-md,
-	// decision 18); the rest of /api/v2 stands at main's freeze (dispatch://INFRA-4071/spec R2).
-	// InvalidAsOf is an as_of the gate cannot read, one sent more than once, or a cut later than
-	// the database's present time (asOfGate); AsOfSearchNotFilled is a search at a cut that the
-	// keyword table's fill has not reached (writeSearchNotFilled).
+	// one /api/v2 row that answers it, GET /api/v2/me/inbox; the rest of /api/v2 stands at main's
+	// freeze. InvalidAsOf is an as_of the gate cannot read, one sent more than once, or a cut
+	// later than the database's present time (asOfGate); AsOfSearchNotFilled is a search at a cut
+	// that the keyword table's fill has not reached (writeSearchNotFilled).
 	InvalidAsOf         = both(contracts.DispatchInvalidAsOf, http.StatusBadRequest)
 	AsOfSearchNotFilled = v1Only(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict)
 

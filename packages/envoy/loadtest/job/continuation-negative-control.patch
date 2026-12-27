@@ -1,5 +1,5 @@
-continuation-negative-control.patch: the negative control of c-continuation-cost (dispatch://INFRA-7641,
-Verification document v7). continuation-run.sh's mode negative-control applies it with `git apply` onto
+continuation-negative-control.patch: the negative control of the continuation cost run.
+continuation-run.sh's mode negative-control applies it with `git apply` onto
 the head it cloned before it builds anything, so loadgen and envoy-dispatch both carry it, and stops
 with exit 4 where `git apply --check` refuses it. It changes continuation.KeyRowsStatement alone: a
 later page reads the key rows of its continuation from chunk 0 to the chunk of its own last place
