@@ -135,7 +135,7 @@ The Job does not run a test if all its selected Bazel targets require Docker, an
 It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
 The Job provides `postgres` and `postgres_pg_stat` and supplies the `postgres_bun` login on its primary server.
 It also provides the ordinary NATS services unless you pass `--no-nats`.
-It does not provide `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_before_starting_state`, `clickhouse_claims`, `clickhouse_migrated`, `clickhouse_replicas`, or `clickhouse_volume`.
+It does not provide `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_before_starting_state`, `clickhouse_claims`, `clickhouse_migrated`, `clickhouse_migrated_in_memory`, `clickhouse_replicas`, or `clickhouse_volume`.
 Tests in `packages/envoy/internal/dispatch/files` are CI only when their Bazel targets require `seaweedfs`.
 This includes tests that do not use SeaweedFS themselves if their only target requires it.
 Older checkouts whose NATS grant target declares `requires-docker` also report those tests as CI only.
@@ -249,6 +249,14 @@ When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
 `--out` must name a new or empty directory.
 The client resolves it as the filesystem does: its parent with each symbolic link followed, so `link/..` is the parent of the link's target, then its last name.
 The client keeps its temporary checkout, Bazel output base, packs and the downloaded artifact archive in a directory of its own under `TMPDIR`, or beside `--out` where `TMPDIR` is unset, and removes it at exit; it refuses a run where it cannot make that directory.
+A client that is killed cannot remove its directory, so each client first removes the directories that such clients left in the same place, and prints the path of each.
+The lock is the proof that a client is dead: each client holds an exclusive `flock` on `client.lock` in its directory for as long as it or a process it started runs, and the kernel frees the lock when they end, however they end.
+A client removes a directory only while it holds that lock itself, so it never removes the directory of a running client, in whichever PID namespace that client runs.
+It also keeps every directory in which anything has changed in the last 60 minutes.
+It keeps a symbolic link, another user's directory, and a directory without a `client.lock`, whatever its age: a client that cannot take its lock leaves none and prints a warning, and a client of a version without the lock left none, so remove such a directory by hand.
+When it cannot read all of a directory, or cannot remove it, it prints a warning and runs on.
+Clients on two machines must not share this place unless its filesystem carries `flock` between them: there a running client's lock looks free, and only the 60 minutes protect its directory.
+Two gVisor sandboxes that mount one volume are two such machines, because each keeps its locks to itself.
 The output directory holds the Job manifest, `config.json` (the configuration the Job reads), `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`, which holds `step-<n>/evidence.tgz` for each script step.
 The same run data, except the manifest, is copied to the run's bucket.
 The Job copies a step's `step-<n>.log` and `step-<n>.stderr.log` to the bucket once the step, and for an Envoy step the `database-skips.sh` checker below, have written them, before it reads the step's results.

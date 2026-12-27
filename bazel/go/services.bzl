@@ -139,6 +139,15 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_migrated_in_memory": struct(
+        label = "//bazel/clickhouse:server_migrated_in_memory",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_migrated_in_memory.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated_in_memory.http}",
+        },
+        data = [],
+    ),
     "clickhouse_volume_migrated": struct(
         label = "//bazel/clickhouse:server_volume_migrated",
         env = {
