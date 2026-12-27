@@ -336,6 +336,12 @@ func (l *noticeListener) acceptedOn(topic string) []listenerPublish {
 	return onTopic(l.accepted, topic)
 }
 
+func (l *noticeListener) acceptedCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.accepted)
+}
+
 func (l *noticeListener) refusedOn(topic string) []listenerPublish {
 	l.mu.Lock()
 	defer l.mu.Unlock()

@@ -257,8 +257,11 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtItsFirstStep(t *te
 	booted(4)
 	startsSettled(t, pool, key, fourthLogs, fourthAt, "fourth")
 	fourth.stop()
-	if n := received(); n != 0 {
-		t.Fatalf("the architect received %d plan-not-taken notices after the fourth boot, want none: Legion added no step to tell it about", n)
+	// The positive control: the listener must have accepted something, so that nothing on the
+	// architect's topic reads as nothing sent rather than as a listener that was never wired.
+	if n, wired := received(), listener.acceptedCount(); n != 0 || wired == 0 {
+		t.Fatalf("the architect received %d plan-not-taken notices after the fourth boot and the listener accepted %d publications in all; want none to the architect, and some accepted, since Legion added no step to tell it about",
+			n, wired)
 	}
 	if launched := launchesOf(rt, tester); len(launched) != 1 {
 		t.Fatalf("after a fourth boot %s was launched %d times, want still once: the boot starts no second step", tester, len(launched))
