@@ -15,8 +15,8 @@ ci_bazel_prepare() {
 
 ci_bazel_run() {
   local command=$1 status=0 remaining=$((ci_bazel_deadline - SECONDS))
-  printf '%s\n' "$command" > "$state/command" || return
   if (( remaining > 0 )); then
+    printf '%s\n' "$command" > "$state/command" || return
     timeout --kill-after=5s "${remaining}s" "$ci_bazel_binary" "$@" || status=$?
   else
     status=124
