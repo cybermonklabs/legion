@@ -1,0 +1,172 @@
+package supervise
+
+import (
+	"errors"
+	"fmt"
+	"testing"
+)
+
+const stopRow = int64(40)
+
+func stoppedAt(t *testing.T, stopped int64, state ClaimState, paced bool) *harness {
+	t.Helper()
+	h := newBareHarness(t)
+	if paced {
+		h.pace = pacedDeps(wakeRate)
+		h.pace(&h.deps)
+	}
+	c := queuedClaim()
+	c.State, c.Generation, c.LastStartRow, c.StoppedStartRow = state, 3, 31, stopped
+	if state == StateLaunching {
+		c.Session, c.SessionFile = session, sessionFile
+	}
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	if paced {
+		ahead := h.machineFor(wakeClaim(secondToken, StateQueued))
+		h.mustPostTo(ahead, RequestSpawn{Claim: secondToken})
+	}
+	return h
+}
+
+func wantRefusedOrNone(t *testing.T, err error) {
+	t.Helper()
+	var refused *RefusedError
+	if err != nil && !errors.As(err, &refused) {
+		t.Fatalf("the launch answered %v, want a refusal or no error", err)
+	}
+}
+
+func TestAStoppedClaimWithNoLaterStartLaunchesNothing(t *testing.T) {
+	t.Parallel()
+	for _, launch := range []struct {
+		name  string
+		state ClaimState
+		paced bool
+		ask   func(h *harness) error
+	}{
+		{name: "a spawn, as a wake or the controller keeper asks", state: StateQueued, ask: func(h *harness) error {
+			return h.handle(RequestSpawn{Claim: h.token})
+		}},
+		{name: "its turn in the wake pacing", state: StateQueued, paced: true, ask: func(h *harness) error {
+			err := h.handle(RequestSpawn{Claim: h.token})
+			h.advance(wakeInterval + wakePart)
+			return err
+		}},
+		{name: "a boot relaunch", state: StateLaunching, ask: func(h *harness) error {
+			if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {
+				return fmt.Errorf("the boot's release of the unfinished launch = %t, %w", released, err)
+			}
+			return h.handle(RequestSpawn{Claim: h.token, Unfinished: true})
+		}},
+		{name: "the task queue's start of a process", state: StateQueued, ask: func(h *harness) error {
+			return h.m.StartTaskProcess(h.ctx, nil)
+		}},
+	} {
+		t.Run(launch.name, func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				name       string
+				stopped    int64
+				starts     int
+				generation uint64
+				state      ClaimState
+			}{
+				{name: "stopped", stopped: stopRow, generation: 3, state: StateQueued},
+				{name: "control: no stop", starts: 1, generation: 4, state: StateLaunching},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					h := stoppedAt(t, tc.stopped, launch.state, launch.paced)
+
+					err := launch.ask(h)
+
+					if tc.stopped == 0 && err != nil {
+						t.Fatalf("the launch of the claim no stop released answered %v", err)
+					}
+					wantRefusedOrNone(t, err)
+					h.wantStarts(h.token, tc.starts)
+					for where, got := range map[string]Claim{"the machine": h.claim(), "the store": h.store.load(h.token)} {
+						if got.Generation != tc.generation || got.State != tc.state {
+							t.Fatalf("%s holds the claim at generation %d, %s; want generation %d, %s",
+								where, got.Generation, got.State, tc.generation, tc.state)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestAStartHandedOverAfterTheStopRunsAndAnOlderOneDoesNot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		stopped int64
+		row     int64
+		starts  int
+	}{
+		{name: "a start queued before the stop", stopped: stopRow, row: 35},
+		{name: "the stop's own row", stopped: stopRow, row: stopRow},
+		{name: "a start queued after the stop", stopped: stopRow, row: 41, starts: 1},
+		{name: "control: no stop, a start of an older row", row: 35, starts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := stoppedAt(t, tc.stopped, StateQueued, false)
+			if err := h.m.StartedBy(h.ctx, tc.row, nil); err != nil {
+				t.Fatalf("hand start row %d over: %v", tc.row, err)
+			}
+
+			err := h.handle(RequestSpawn{Claim: h.token})
+
+			wantRefusedOrNone(t, err)
+			h.wantStarts(h.token, tc.starts)
+			if got := h.store.load(h.token).LastStartRow; got != tc.row {
+				t.Fatalf("the claim's last start row is %d, want %d, the row handed over", got, tc.row)
+			}
+		})
+	}
+}
+
+func TestAnAskedRetryOfAStoppedClaimStartsItAndReleasesTheStop(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		ask     func(h *harness) Event
+		starts  int
+		stopped int64
+	}{
+		{name: "the operator's retry", starts: 1, ask: func(h *harness) Event {
+			return RequestAskedRetry{Claim: h.token, By: AskedByOperator}
+		}},
+		{name: "the controller's retry", starts: 1, ask: func(h *harness) Event {
+			return RequestAskedRetry{Claim: h.token, By: AskedByController}
+		}},
+		{name: "the operator's retry in a new session", starts: 1, ask: func(h *harness) Event {
+			return RequestAskedRetry{Claim: h.token, By: AskedByOperator, FreshSession: true}
+		}},
+		{name: "the controller's fresh session", starts: 1, ask: func(h *harness) Event {
+			return RequestFreshSession{Claim: h.token, By: AskedByController}
+		}},
+		{name: "control: a spawn", stopped: stopRow, ask: func(h *harness) Event {
+			return RequestSpawn{Claim: h.token}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := stoppedAt(t, stopRow, StateQueued, false)
+
+			wantRefusedOrNone(t, h.handle(tc.ask(h)))
+
+			h.wantStarts(h.token, tc.starts)
+			for where, got := range map[string]Claim{"the machine": h.claim(), "the store": h.store.load(h.token)} {
+				if got.StoppedStartRow != tc.stopped {
+					t.Fatalf("%s records the stop at row %d after the request, want %d", where, got.StoppedStartRow, tc.stopped)
+				}
+			}
+		})
+	}
+}

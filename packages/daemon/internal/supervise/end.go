@@ -218,5 +218,7 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	return m.revive(ctx, "fresh session", exemptWake(ev) && m.keptPlace.IsZero(), true, nil, StartWork{}, why, nil)
+	return m.revive(ctx, "fresh session", exemptWake(ev) && m.keptPlace.IsZero(), true, nil, StartWork{}, why, func() {
+		m.claim.StoppedStartRow = 0
+	})
 }

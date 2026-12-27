@@ -3,10 +3,18 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -22,20 +30,31 @@ const (
 	effectPod   = "pod-a"
 )
 
-// effectPods gives the fake runtime the issue-pod teardown the release's delete uses.
 type effectPods struct {
 	*fake.Runtime
+	mu    sync.Mutex
+	trees []string
 }
 
-func (p effectPods) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
+func (p *effectPods) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
 	settle ...func(context.Context, runtime.ActRead) error) error {
+	p.mu.Lock()
+	p.trees = append(p.trees, issue+" under "+tree)
+	p.mu.Unlock()
 	return p.Runtime.EndIssuePod(ctx, issue, authorize, settle...)
+}
+
+func (p *effectPods) deletedUnder() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.trees)
 }
 
 type effectRig struct {
 	t            *testing.T
 	st           *store.Store
 	rt           *fake.Runtime
+	pods         *effectPods
 	r            effectReconciler
 	project      string
 	claimProject string
@@ -49,8 +68,19 @@ func newEffectRig(t *testing.T) *effectRig {
 		t.Fatal(err)
 	}
 	rt := fake.NewRuntime()
-	return &effectRig{t: t, st: st, rt: rt, project: testpg.Project, claimProject: claimProject,
-		r: effectReconciler{store: st, project: testpg.Project, runtime: effectPods{Runtime: rt}, log: quietLogger()}}
+	pods := &effectPods{Runtime: rt}
+	sup := newSupervisor(context.Background(), st, claimProject, testpg.Project, t.TempDir(), quietLogger())
+	sup.deps = supervise.Deps{
+		Runtime: pods, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
+		Limits: supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second,
+			Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract: api.DaemonAPIVersion(),
+		Worker:         func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+	}
+	t.Cleanup(sup.stop)
+	return &effectRig{t: t, st: st, rt: rt, pods: pods, project: testpg.Project, claimProject: claimProject,
+		r: effectReconciler{store: st, project: testpg.Project, runtime: pods, machines: sup, log: quietLogger()}}
 }
 
 func (r *effectRig) sweep() effectBlockedIssues {
@@ -58,24 +88,38 @@ func (r *effectRig) sweep() effectBlockedIssues {
 	return r.r.reconcile(context.Background())
 }
 
-func (r *effectRig) claim(issue string, role claim.Role, incarnation string) claim.Token {
+func effectLocator(token claim.Token, incarnation, pane string) runtime.Locator {
+	return runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: incarnation,
+		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: pane}}
+}
+
+func (r *effectRig) token(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.claimProject, issue, role)
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	return token
+}
+
+func (r *effectRig) claim(issue string, role claim.Role, incarnation string) claim.Token {
+	r.t.Helper()
+	token := r.token(issue, role)
 	ctx := context.Background()
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.claimProject, issue, treelifecycle.AuthorityOperator); err != nil {
 		r.t.Fatalf("admit the tree of %s: %v", token, err)
 	}
+	state := supervise.StateIdle
+	if incarnation == "" {
+		state = supervise.StateQueued
+	}
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: r.claimProject, Tree: issue, Issue: issue,
-		Role: role, Generation: 1, State: supervise.StateIdle,
+		Role: role, Generation: 1, State: state, Session: "ses_" + strings.ToLower(issue),
 		BootTokenHash: supervise.HashBootToken("effects-" + string(token))}); err != nil {
 		r.t.Fatalf("put %s: %v", token, err)
 	}
 	if incarnation != "" {
-		locator, err := json.Marshal(runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token,
-			Incarnation: incarnation, Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}})
+		locator, err := json.Marshal(effectLocator(token, incarnation, "%1"))
 		if err != nil {
 			r.t.Fatal(err)
 		}
@@ -89,19 +133,37 @@ func (r *effectRig) claim(issue string, role claim.Role, incarnation string) cla
 
 func (r *effectRig) seed(effect store.EffectReconciliation) int64 {
 	r.t.Helper()
+	locator := ""
+	if effect.Locator != nil {
+		encoded, err := json.Marshal(effect.Locator)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		locator = string(encoded)
+	}
 	var id int64
 	if err := r.st.Pool().QueryRow(context.Background(), `insert into effect_reconciliations
-		(conversion_id, operation, project, issue, claim_token, incarnation, outbox_row, lease_token,
+		(conversion_id, operation, project, issue, claim_token, incarnation, locator, outbox_row, lease_token,
 			lease_until, attempts, next_at, payload, release_id, pod_uid, reason)
-		select c.conversion_id, $1, $2, $3, $4, $5, nullif($6::bigint, 0), $7, now() - interval '1 minute', 1,
-			now() + interval '1 minute', nullif($8::text, '')::jsonb, nullif($9::bigint, 0), $10, $11
+		select c.conversion_id, $1, $2, $3, $4, $5, nullif($6::text, '')::jsonb, nullif($7::bigint, 0), $8,
+			now() - interval '1 minute', 1, now() + interval '1 minute', nullif($9::text, '')::jsonb,
+			nullif($10::bigint, 0), $11, $12
 		from upgrade_cutover c where c.state <> 'reversed' returning id`,
-		string(effect.Operation), r.project, effect.Issue, string(effect.Claim), effect.Incarnation,
+		string(effect.Operation), r.project, effect.Issue, string(effect.Claim), effect.Incarnation, locator,
 		effect.OutboxRow, effectLease, string(effect.Payload), effect.ReleaseID, effect.PodUID,
 		"the call may have been sent").Scan(&id); err != nil {
 		r.t.Fatalf("seed the %s effect: %v", effect.Operation, err)
 	}
 	return id
+}
+
+func (r *effectRig) processEffect(operation store.EffectOperation, token claim.Token, issue string, captured *runtime.Locator) int64 {
+	r.t.Helper()
+	effect := store.EffectReconciliation{Operation: operation, Issue: issue, Claim: token, Locator: captured}
+	if captured != nil {
+		effect.Incarnation = captured.Incarnation
+	}
+	return r.seed(effect)
 }
 
 func (r *effectRig) obligation(releaseID int64, stage, podUID string) int64 {
@@ -114,6 +176,16 @@ func (r *effectRig) obligation(releaseID int64, stage, podUID string) int64 {
 		r.t.Fatalf("seed the release obligation: %v", err)
 	}
 	return id
+}
+
+func (r *effectRig) obligationSettledAs(id int64) string {
+	r.t.Helper()
+	var as string
+	if err := r.st.Pool().QueryRow(context.Background(),
+		"select coalesce(settled_as, '') from release_obligations where id = $1", id).Scan(&as); err != nil {
+		r.t.Fatalf("read release obligation %d: %v", id, err)
+	}
+	return as
 }
 
 func (r *effectRig) settlement(id int64) (state, outcome, reason, evidence string) {
@@ -153,48 +225,83 @@ func (r *effectRig) wantPending(id int64, reason string) {
 	}
 }
 
-func TestASuspendEffectSettlesOnTheIncarnationGoneWithItsSessionKept(t *testing.T) {
+func (r *effectRig) failSettlementsOf(table, when string) func() {
+	r.t.Helper()
+	ctx := context.Background()
+	if _, err := r.st.Pool().Exec(ctx, fmt.Sprintf(`create function effect_settlement_fault() returns trigger
+		language plpgsql as $fault$ begin raise exception 'the settlement of %s failed'; end $fault$;
+		create trigger effect_settlement_fault before update on %s for each row when (%s)
+			execute function effect_settlement_fault()`, table, table, when)); err != nil {
+		r.t.Fatalf("make the settlement of %s fail: %v", table, err)
+	}
+	return func() {
+		r.t.Helper()
+		if _, err := r.st.Pool().Exec(ctx, fmt.Sprintf(`drop trigger effect_settlement_fault on %s;
+			drop function effect_settlement_fault()`, table)); err != nil {
+			r.t.Fatalf("let the settlement of %s succeed again: %v", table, err)
+		}
+	}
+}
+
+func TestASuspendEffectSettlesOnTheIncarnationGoneWithTheClaimsKeptSession(t *testing.T) {
 	t.Parallel()
 	rig := newEffectRig(t)
 	token := rig.claim(effectIssue, claim.RoleImplementer, "31001:900001")
 	rig.rt.ScriptProbeOf(token, fake.ProbeResult{Kind: runtime.Gone})
-	rig.rt.ScriptLaunchSession(token, "ses_kept")
-	id := rig.seed(store.EffectReconciliation{Operation: store.EffectSuspend, Issue: effectIssue,
-		Claim: token, Incarnation: "31001:900001"})
+	captured := effectLocator(token, "31001:900001", "%1")
+	id := rig.processEffect(store.EffectSuspend, token, effectIssue, &captured)
 
 	rig.sweep()
 
-	evidence := rig.wantSettled(id, effectGone)
-	if !strings.Contains(evidence, "ses_kept") {
-		t.Fatalf("the evidence is %s, want the kept session named", evidence)
+	evidence := rig.wantSettled(id, "gone")
+	if !strings.Contains(evidence, `"session": "ses_test-7"`) {
+		t.Fatalf("the evidence is %s, want the session the claim keeps named", evidence)
 	}
-	if stops := rig.rt.CallsOf("Stop"); len(stops) != 0 {
-		t.Fatalf("the sweep stopped %+v, want nothing stopped once the runtime showed the incarnation gone", stops)
+	if stops, released := rig.rt.CallsOf("Stop"), rig.rt.CallsOf("Release"); len(stops)+len(released) != 0 {
+		t.Fatalf("the sweep stopped %+v and released %+v, want nothing ended once the runtime showed the incarnation gone",
+			stops, released)
 	}
 }
 
-func TestASuspendEffectWithoutEvidenceStopsTheIncarnationOnceAndKeepsItsSession(t *testing.T) {
+func TestASuspendEffectOnAProcessItsMachineHoldsStopsItThroughTheMachineOnceAndKeepsItsSession(t *testing.T) {
 	t.Parallel()
 	rig := newEffectRig(t)
 	token := rig.claim(effectIssue, claim.RoleImplementer, "31001:900001")
 	rig.rt.ScriptProbeOf(token, fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: runtime.Alive})
-	id := rig.seed(store.EffectReconciliation{Operation: store.EffectSuspend, Issue: effectIssue,
-		Claim: token, Incarnation: "31001:900001"})
+	captured := effectLocator(token, "31001:900001", "%1")
+	id := rig.processEffect(store.EffectSuspend, token, effectIssue, &captured)
 	seedHoldOf(t, rig, token)
 	rows := rig.outboxRows()
 
 	rig.sweep()
 	rig.sweep()
 
-	rig.wantSettled(id, effectStopped)
-	if stops := rig.rt.CallsOf("Stop"); len(stops) != 1 || stops[0].Locator.Incarnation != "31001:900001" {
-		t.Fatalf("the two sweeps stopped %+v, want the named incarnation stopped once", stops)
+	evidence := rig.wantSettled(id, "stopped")
+	released := rig.rt.CallsOf("Release")
+	if len(released) != 1 || released[0].Released.Locator == nil || released[0].Released.Locator.Incarnation != "31001:900001" {
+		t.Fatalf("the two sweeps released %+v, want the claim's machine to end incarnation 31001:900001 once", released)
 	}
-	if released := rig.rt.CallsOf("Release"); len(released) != 0 {
-		t.Fatalf("the sweep released %+v, want the session kept: a stop, never a release", released)
+	if stops := rig.rt.CallsOf("Stop"); len(stops) != 0 {
+		t.Fatalf("the sweeps stopped %+v outside the claim's machine, want its process ended by its machine alone", stops)
+	}
+	if spawned := rig.rt.CallsOf("Spawn"); len(spawned) != 0 {
+		t.Fatalf("the machine spawned %+v after the stop, want the stopped claim left without a process", spawned)
+	}
+	var state, session string
+	var located bool
+	if err := rig.st.Pool().QueryRow(context.Background(), `select state, session, locator is not null from claims where token = $1`,
+		string(token)).Scan(&state, &session, &located); err != nil {
+		t.Fatal(err)
+	}
+	if state != "queued" || session != "ses_test-7" || located {
+		t.Fatalf("the stored claim is %s in session %q with a process recorded %t, want it queued with its session ses_test-7 kept and no process",
+			state, session, located)
 	}
 	if now := rig.outboxRows(); now != rows {
-		t.Fatalf("the outbox holds %d rows, want the %d it held: the hold keeps the stopped incarnation from relaunching", now, rows)
+		t.Fatalf("the outbox holds %d rows, want the %d it held: the sweep writes no start", now, rows)
+	}
+	if !strings.Contains(evidence, `"stoppedBy": "machine"`) || !strings.Contains(evidence, `"session": "ses_test-7"`) {
+		t.Fatalf("the evidence is %s, want the stop named as the claim's machine's and the kept session named", evidence)
 	}
 	var consumed bool
 	if err := rig.st.Pool().QueryRow(context.Background(),
@@ -223,21 +330,17 @@ func TestALaunchUncertainEffectAdoptsTheRegisteredIncarnationAndCallsAGoneOneAbs
 	gone := rig.claim("TEST-8", claim.RoleTester, "31002:900002")
 	rig.rt.ScriptProbeOf(registered, fake.ProbeResult{Kind: runtime.Alive})
 	rig.rt.ScriptProbeOf(gone, fake.ProbeResult{Kind: runtime.Gone})
-	adopted := rig.seed(store.EffectReconciliation{Operation: store.EffectLaunchUncertain, Issue: effectIssue,
-		Claim: registered, Incarnation: "31001:900001"})
-	absent := rig.seed(store.EffectReconciliation{Operation: store.EffectLaunchUncertain, Issue: "TEST-8",
-		Claim: gone, Incarnation: "31002:900002"})
+	adoptedAt, absentAt := effectLocator(registered, "31001:900001", "%1"), effectLocator(gone, "31002:900002", "%1")
+	adopted := rig.processEffect(store.EffectLaunchUncertain, registered, effectIssue, &adoptedAt)
+	absent := rig.processEffect(store.EffectLaunchUncertain, gone, "TEST-8", &absentAt)
 	rows := rig.outboxRows()
 
 	rig.sweep()
 
-	rig.wantSettled(adopted, effectAdopted)
-	rig.wantSettled(absent, effectAbsent)
+	rig.wantSettled(adopted, "adopted")
+	rig.wantSettled(absent, "absent")
 	if now := rig.outboxRows(); now != rows {
-		t.Fatalf("the outbox holds %d rows, want the %d it held: the claim's ordinary start makes the launch eligible, and the sweep writes no start", now, rows)
-	}
-	if spawned := rig.rt.CallsOf("Spawn"); len(spawned) != 0 {
-		t.Fatalf("the sweep spawned %+v, want no launch of its own", spawned)
+		t.Fatalf("the outbox holds %d rows, want the %d it held: the sweep writes no start", now, rows)
 	}
 }
 
@@ -247,8 +350,8 @@ func TestAnUncertainProbeKeepsTheLaunchEffectPendingWithItsReason(t *testing.T) 
 	token := rig.claim(effectIssue, claim.RoleImplementer, "31001:900001")
 	rig.rt.ScriptProbeOf(token, fake.ProbeResult{Kind: runtime.Uncertain, Detail: "the pane answered nothing"},
 		fake.ProbeResult{Kind: runtime.Uncertain, Detail: "the pane answered nothing"})
-	id := rig.seed(store.EffectReconciliation{Operation: store.EffectLaunchUncertain, Issue: effectIssue,
-		Claim: token, Incarnation: "31001:900001"})
+	captured := effectLocator(token, "31001:900001", "%1")
+	id := rig.processEffect(store.EffectLaunchUncertain, token, effectIssue, &captured)
 
 	rig.sweep()
 	rig.sweep()
@@ -256,24 +359,94 @@ func TestAnUncertainProbeKeepsTheLaunchEffectPendingWithItsReason(t *testing.T) 
 	rig.wantPending(id, "uncertain")
 }
 
-func TestASuperviseStartEffectHoldsASecondSpawnWhileItsIncarnationMayExist(t *testing.T) {
+func TestASuperviseStartEffectSettlesOnItsRunningIncarnationAndWaitsOnAnUnreadOne(t *testing.T) {
 	t.Parallel()
 	rig := newEffectRig(t)
 	running := rig.claim(effectIssue, claim.RoleImplementer, "31001:900001")
 	unread := rig.claim("TEST-8", claim.RoleTester, "31002:900002")
 	rig.rt.ScriptProbeOf(running, fake.ProbeResult{Kind: runtime.Alive})
 	rig.rt.ScriptProbeOf(unread, fake.ProbeResult{Kind: runtime.Uncertain, Detail: "the pod list could not be read"})
-	alive := rig.seed(store.EffectReconciliation{Operation: store.EffectSuperviseStart, Issue: effectIssue,
-		Claim: running, Incarnation: "31001:900001"})
-	uncertain := rig.seed(store.EffectReconciliation{Operation: store.EffectSuperviseStart, Issue: "TEST-8",
-		Claim: unread, Incarnation: "31002:900002"})
+	runningAt, unreadAt := effectLocator(running, "31001:900001", "%1"), effectLocator(unread, "31002:900002", "%1")
+	alive := rig.processEffect(store.EffectSuperviseStart, running, effectIssue, &runningAt)
+	uncertain := rig.processEffect(store.EffectSuperviseStart, unread, "TEST-8", &unreadAt)
 
 	rig.sweep()
 
-	rig.wantSettled(alive, effectRunning)
+	rig.wantSettled(alive, "running")
 	rig.wantPending(uncertain, "no second spawn")
-	if spawned := rig.rt.CallsOf("Spawn"); len(spawned) != 0 {
-		t.Fatalf("the sweep spawned %+v, want no spawn while an incarnation of the claim may exist", spawned)
+}
+
+func TestAClaimProcessEffectProbesTheLocatorItsRowCaptured(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		now  func(seed int) string
+	}{
+		{name: "the claim's locator cleared", now: func(int) string { return "" }},
+		{name: "the claim moved to another incarnation", now: func(seed int) string { return fmt.Sprintf("3100%d:900009", seed) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newEffectRig(t)
+			suspended := rig.claim(effectIssue, claim.RoleImplementer, tc.now(1))
+			launched := rig.claim("TEST-8", claim.RoleTester, tc.now(2))
+			started := rig.claim("TEST-9", claim.RoleReviewer, tc.now(3))
+			suspendAt := effectLocator(suspended, "31001:900001", "%7")
+			launchAt := effectLocator(launched, "31002:900002", "%7")
+			startAt := effectLocator(started, "31003:900003", "%7")
+			suspend := rig.processEffect(store.EffectSuspend, suspended, effectIssue, &suspendAt)
+			launch := rig.processEffect(store.EffectLaunchUncertain, launched, "TEST-8", &launchAt)
+			start := rig.processEffect(store.EffectSuperviseStart, started, "TEST-9", &startAt)
+
+			rig.sweep()
+
+			rig.wantSettled(suspend, "stopped")
+			if stops := rig.rt.CallsOf("Stop"); len(stops) != 1 || stops[0].Locator.Incarnation != "31001:900001" ||
+				stops[0].Locator.Tmux == nil || stops[0].Locator.Tmux.Pane != "%7" {
+				t.Fatalf("the sweep stopped %+v, want only the captured incarnation 31001:900001 in pane %%7 stopped", stops)
+			}
+			rig.wantPending(launch, "31002:900002")
+			rig.wantPending(start, "31003:900003")
+			probed := map[string]bool{}
+			for _, call := range rig.rt.CallsOf("Probe") {
+				probed[call.Locator.Incarnation] = true
+			}
+			for _, want := range []string{"31001:900001", "31002:900002", "31003:900003"} {
+				if !probed[want] {
+					t.Fatalf("the sweep probed %v, want the runtime asked about the captured incarnation %s", probed, want)
+				}
+			}
+
+			rig.rt.ScriptProbeOf(launched, fake.ProbeResult{Kind: runtime.Gone})
+			rig.rt.ScriptProbeOf(started, fake.ProbeResult{Kind: runtime.Gone})
+			rig.sweep()
+
+			rig.wantSettled(launch, "absent")
+			rig.wantSettled(start, "absent")
+		})
+	}
+}
+
+func TestAClaimProcessEffectWithNoKnownLocatorStaysPendingAndAsksTheRuntimeNothing(t *testing.T) {
+	t.Parallel()
+	rig := newEffectRig(t)
+	suspended := rig.claim(effectIssue, claim.RoleImplementer, "")
+	launched := rig.claim("TEST-8", claim.RoleTester, "")
+	started := rig.claim("TEST-9", claim.RoleReviewer, "")
+	suspend := rig.seed(store.EffectReconciliation{Operation: store.EffectSuspend, Issue: effectIssue,
+		Claim: suspended, Incarnation: "31001:900001"})
+	launch := rig.seed(store.EffectReconciliation{Operation: store.EffectLaunchUncertain, Issue: "TEST-8",
+		Claim: launched, Incarnation: "31002:900002"})
+	start := rig.seed(store.EffectReconciliation{Operation: store.EffectSuperviseStart, Issue: "TEST-9", Claim: started})
+
+	rig.sweep()
+	rig.sweep()
+
+	rig.wantPending(suspend, "no locator of incarnation 31001:900001")
+	rig.wantPending(launch, "no locator of incarnation 31002:900002")
+	rig.wantPending(start, "names no incarnation")
+	if called := rig.rt.Methods(); len(called) != 0 {
+		t.Fatalf("the sweeps called the runtime %v, want nothing asked of it without a locator", called)
 	}
 }
 
@@ -283,22 +456,17 @@ func TestAReleaseTeardownDeletesItsRecordedPodOnceAndSettlesItsObligation(t *tes
 	rig.rt.ScriptIssuePod(effectIssue, effectPod)
 	owed := rig.obligation(55, "recorded", effectPod)
 	id := rig.seed(store.EffectReconciliation{Operation: store.EffectReleaseTeardown, Issue: effectIssue,
-		ReleaseID: 55, PodUID: effectPod})
+		ReleaseID: 55, PodUID: effectPod, Payload: []byte(`{"tree": "TEST-7"}`)})
 
 	rig.sweep()
 	rig.sweep()
 
-	rig.wantSettled(id, effectDeleted)
+	rig.wantSettled(id, "deleted")
 	if ended := rig.rt.CallsOf("EndIssuePod"); len(ended) != 1 || ended[0].Issue != effectIssue {
 		t.Fatalf("the two sweeps ended %+v, want the issue's pod deleted once", ended)
 	}
-	var as string
-	if err := rig.st.Pool().QueryRow(context.Background(), "select coalesce(settled_as, '') from release_obligations where id = $1", owed).
-		Scan(&as); err != nil {
-		t.Fatal(err)
-	}
-	if as != effectDeleted {
-		t.Fatalf("the release obligation settled as %q, want %q", as, effectDeleted)
+	if as := rig.obligationSettledAs(owed); as != "deleted" {
+		t.Fatalf("the release obligation settled as %q, want deleted", as)
 	}
 }
 
@@ -311,7 +479,7 @@ func TestAReleaseTeardownNeverDeletesAReplacementPod(t *testing.T) {
 
 	rig.sweep()
 
-	evidence := rig.wantSettled(id, effectReplacement)
+	evidence := rig.wantSettled(id, "replacement")
 	if !strings.Contains(evidence, "pod-b") {
 		t.Fatalf("the evidence is %s, want the pod the issue runs in now named", evidence)
 	}
@@ -329,7 +497,7 @@ func TestAReleaseTeardownOfAGonePodIsDone(t *testing.T) {
 
 	rig.sweep()
 
-	rig.wantSettled(id, effectAbsent)
+	rig.wantSettled(id, "absent")
 	if ended := rig.rt.CallsOf("EndIssuePod"); len(ended) != 0 {
 		t.Fatalf("the sweep ended %+v, want no delete where there is no pod", ended)
 	}
@@ -341,11 +509,11 @@ func TestAReleaseTeardownWithNoVerifiedTargetSendsNoDeleteAndBlocksAReplacementP
 	rig.rt.ScriptIssuePod(effectIssue, effectPod)
 	owed := rig.obligation(55, "committed", "")
 	id := rig.seed(store.EffectReconciliation{Operation: store.EffectReleaseTeardown, Issue: effectIssue,
-		ReleaseID: 55})
+		ReleaseID: 55, Payload: []byte(`{"tree": "TEST-7"}`)})
 
 	blocked := rig.sweep()
 
-	rig.wantPending(id, effectTeardownTargetUnknown)
+	rig.wantPending(id, "teardown target unknown")
 	if !blocked[effectIssue] {
 		t.Fatalf("the sweep blocked %v, want %s blocked while its teardown target is unknown", blocked, effectIssue)
 	}
@@ -363,9 +531,145 @@ func TestAReleaseTeardownWithNoVerifiedTargetSendsNoDeleteAndBlocksAReplacementP
 	if blocked := rig.sweep(); blocked[effectIssue] {
 		t.Fatalf("the sweep still blocks %s once the release recorded its target", effectIssue)
 	}
-	rig.wantSettled(id, effectDeleted)
+	rig.wantSettled(id, "deleted")
 	if ended := rig.rt.CallsOf("EndIssuePod"); len(ended) != 1 {
 		t.Fatalf("the sweeps ended %+v, want the recorded target deleted once", ended)
+	}
+}
+
+func TestAReleaseTeardownWhosePodCannotBeReadSendsNoDeleteBlocksAReplacementPodAndReadsAgain(t *testing.T) {
+	t.Parallel()
+	rig := newEffectRig(t)
+	owed := rig.obligation(55, "recorded", effectPod)
+	id := rig.seed(store.EffectReconciliation{Operation: store.EffectReleaseTeardown, Issue: effectIssue,
+		ReleaseID: 55, PodUID: effectPod, Payload: []byte(`{"tree": "TEST-7"}`)})
+
+	blocked := rig.sweep()
+
+	rig.wantPending(id, "teardown target unknown")
+	if !blocked[effectIssue] {
+		t.Fatalf("the sweep blocked %v, want %s blocked while its pod cannot be read", blocked, effectIssue)
+	}
+	if ended := rig.rt.CallsOf("EndIssuePod"); len(ended) != 0 {
+		t.Fatalf("the sweep ended %+v, want no delete without a verified target", ended)
+	}
+	if as := rig.obligationSettledAs(owed); as != "" {
+		t.Fatalf("the release obligation settled as %q while the pod was unread, want it owed", as)
+	}
+
+	rig.rt.ScriptIssuePod(effectIssue, effectPod)
+	if blocked := rig.sweep(); blocked[effectIssue] {
+		t.Fatalf("the sweep still blocks %s once the runtime read its pod", effectIssue)
+	}
+	rig.wantSettled(id, "deleted")
+	if ended := rig.rt.CallsOf("EndIssuePod"); len(ended) != 1 {
+		t.Fatalf("the sweeps ended %+v, want the target deleted once the runtime read it", ended)
+	}
+	if as := rig.obligationSettledAs(owed); as != "deleted" {
+		t.Fatalf("the release obligation settled as %q, want deleted", as)
+	}
+}
+
+func TestATeardownWhoseSettlementFailsLeavesNothingHalfSettled(t *testing.T) {
+	t.Parallel()
+	for _, fails := range []struct {
+		name, table, when string
+	}{
+		{name: "the effect's write fails", table: "effect_reconciliations", when: "new.state = 'settled'"},
+		{name: "the obligation's write fails", table: "release_obligations", when: "new.settled_at is not null"},
+	} {
+		for _, target := range []struct {
+			name string
+			row  string
+		}{
+			{name: "the target only in the obligation", row: ""},
+			{name: "the target in the effect row", row: effectPod},
+		} {
+			t.Run(fails.name+", "+target.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newEffectRig(t)
+				rig.rt.ScriptIssuePod(effectIssue, effectPod)
+				owed := rig.obligation(55, "recorded", effectPod)
+				id := rig.seed(store.EffectReconciliation{Operation: store.EffectReleaseTeardown, Issue: effectIssue,
+					ReleaseID: 55, PodUID: target.row, Payload: []byte(`{"tree": "TEST-7"}`)})
+				recovered := rig.failSettlementsOf(fails.table, fails.when)
+
+				rig.sweep()
+
+				state, _, _, _ := rig.settlement(id)
+				as := rig.obligationSettledAs(owed)
+				if state != "pending" || as != "" {
+					t.Fatalf("after the failed settlement the effect is %s and the obligation settled as %q, want both still owed",
+						state, as)
+				}
+				if ended := rig.rt.CallsOf("EndIssuePod"); len(ended) != 1 {
+					t.Fatalf("the sweep ended %+v, want the verified target deleted once", ended)
+				}
+
+				recovered()
+				if blocked := rig.sweep(); blocked[effectIssue] {
+					t.Fatalf("the next sweep blocks %s, want the teardown settled from what the runtime reads", effectIssue)
+				}
+				rig.wantSettled(id, "absent")
+				if as := rig.obligationSettledAs(owed); as != "absent" {
+					t.Fatalf("the release obligation settled as %q, want absent with its effect", as)
+				}
+				if ended := rig.rt.CallsOf("EndIssuePod"); len(ended) != 1 {
+					t.Fatalf("the sweeps ended %+v, want the pod deleted once", ended)
+				}
+			})
+		}
+	}
+}
+
+func TestATeardownStaysPendingAndBlockedWhileTheReleaseObligationsCannotBeRead(t *testing.T) {
+	t.Parallel()
+	rig := newEffectRig(t)
+	rig.rt.ScriptIssuePod(effectIssue, effectPod)
+	owed := rig.obligation(55, "recorded", effectPod)
+	id := rig.seed(store.EffectReconciliation{Operation: store.EffectReleaseTeardown, Issue: effectIssue,
+		ReleaseID: 55, PodUID: effectPod, Payload: []byte(`{"tree": "TEST-7"}`)})
+	ctx := context.Background()
+	if _, err := rig.st.Pool().Exec(ctx, "alter table release_obligations rename to release_obligations_unread"); err != nil {
+		t.Fatal(err)
+	}
+
+	blocked := rig.sweep()
+
+	rig.wantPending(id, "teardown target unknown")
+	if !blocked[effectIssue] {
+		t.Fatalf("the sweep blocked %v, want %s blocked while its release obligations cannot be read", blocked, effectIssue)
+	}
+	if ended := rig.rt.CallsOf("EndIssuePod"); len(ended) != 0 {
+		t.Fatalf("the sweep ended %+v, want no delete it could not settle with its obligation", ended)
+	}
+
+	if _, err := rig.st.Pool().Exec(ctx, "alter table release_obligations_unread rename to release_obligations"); err != nil {
+		t.Fatal(err)
+	}
+	rig.sweep()
+	rig.wantSettled(id, "deleted")
+	if as := rig.obligationSettledAs(owed); as != "deleted" {
+		t.Fatalf("the release obligation settled as %q, want deleted with its effect", as)
+	}
+}
+
+func TestATeardownDeletesUnderTheTreeItsRecordNamesAndWaitsWhereNoneIsNamed(t *testing.T) {
+	t.Parallel()
+	rig := newEffectRig(t)
+	rig.rt.ScriptIssuePod(effectIssue, effectPod)
+	rig.rt.ScriptIssuePod("TEST-8", "pod-b")
+	named := rig.seed(store.EffectReconciliation{Operation: store.EffectReleaseTeardown, Issue: effectIssue,
+		ReleaseID: 55, PodUID: effectPod, Payload: []byte(`{"tree": "TEST-1"}`)})
+	unnamed := rig.seed(store.EffectReconciliation{Operation: store.EffectReleaseTeardown, Issue: "TEST-8",
+		ReleaseID: 56, PodUID: "pod-b"})
+
+	rig.sweep()
+
+	rig.wantSettled(named, "deleted")
+	rig.wantPending(unnamed, "names no tree")
+	if deleted := rig.pods.deletedUnder(); len(deleted) != 1 || deleted[0] != "TEST-7 under TEST-1" {
+		t.Fatalf("the sweep deleted %v, want only TEST-7's pod deleted under the tree TEST-1 its record names", deleted)
 	}
 }
 
@@ -380,12 +684,14 @@ func TestAWorkspaceRemovalSettlesOnThePodsWorkspaceAndWaitsWhileItIsUnread(t *te
 	present := rig.seed(store.EffectReconciliation{Operation: store.EffectWorkspaceRemoval, Issue: effectIssue})
 	removed := rig.seed(store.EffectReconciliation{Operation: store.EffectWorkspaceRemoval, Issue: "TEST-8"})
 	unread := rig.seed(store.EffectReconciliation{Operation: store.EffectWorkspaceRemoval, Issue: "TEST-9"})
+	podless := rig.seed(store.EffectReconciliation{Operation: store.EffectWorkspaceRemoval, Issue: "TEST-10"})
 
 	rig.sweep()
 
-	rig.wantSettled(present, effectPresent)
-	rig.wantSettled(removed, effectRemoved)
-	rig.wantPending(unread, "workspace")
+	rig.wantSettled(present, "present")
+	rig.wantSettled(removed, "removed")
+	rig.wantPending(unread, "could not be read")
+	rig.wantPending(podless, "holds no pod of TEST-10")
 }
 
 func TestANoticeStaysPendingBecauseNoClientReadsItsReceipt(t *testing.T) {
@@ -397,9 +703,9 @@ func TestANoticeStaysPendingBecauseNoClientReadsItsReceipt(t *testing.T) {
 	rig.sweep()
 	rig.sweep()
 
-	rig.wantPending(keyed, effectReceiptUnreadable)
-	rig.wantPending(keyless, effectReceiptUnreadable)
-	if _, _, reason, _ := rig.settlement(keyed); !strings.Contains(reason, record.OutboxKey(4201)) {
+	rig.wantPending(keyed, "receipt not readable")
+	rig.wantPending(keyless, "receipt not readable")
+	if _, _, reason, _ := rig.settlement(keyed); !strings.Contains(reason, "legion-outbox:4201") {
 		t.Fatalf("the pending reason is %q, want the notice's own idempotency key named", reason)
 	}
 	if called := rig.rt.Methods(); len(called) != 0 {
@@ -416,5 +722,81 @@ func TestTheSweepLeavesTheClaimsOfBlockedIssuesOutOfThePodUpdates(t *testing.T) 
 	}
 	if all := withoutBlockedIssues(claims, nil); len(all) != 3 {
 		t.Fatalf("with nothing blocked the sweep kept %+v, want every claim", all)
+	}
+}
+
+func (r *pauseDaemonRig) pendingProcessEffect(operation store.EffectOperation, c supervise.Claim, captured runtime.Locator) int64 {
+	r.t.Helper()
+	locator, err := json.Marshal(captured)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var id int64
+	if err := r.pool.QueryRow(r.ctx, `insert into effect_reconciliations (conversion_id, operation, project, issue,
+			claim_token, incarnation, locator, outbox_row, lease_token, lease_until, attempts, next_at, reason)
+		select conversion_id, $1, $2, $3, $4, $5, $6::jsonb, 4201, 'lease-4b71', $7, 1, $7,
+			'the old executor held this start under a lease when the upgrade removed it'
+		from upgrade_cutover where state <> 'reversed' returning id`,
+		string(operation), r.cfg.Project, c.Issue, string(c.Token), captured.Incarnation, string(locator),
+		r.clock.Now().UTC()).Scan(&id); err != nil {
+		r.t.Fatalf("seed the pending %s effect of %s: %v", operation, c.Token, err)
+	}
+	return id
+}
+
+func (r *pauseDaemonRig) effectState(id int64) (state, outcome string) {
+	r.t.Helper()
+	if err := r.pool.QueryRow(r.ctx, `select state, coalesce(outcome, '') from effect_reconciliations where id = $1`, id).
+		Scan(&state, &outcome); err != nil {
+		r.t.Fatalf("read effect %d: %v", id, err)
+	}
+	return state, outcome
+}
+
+func TestAQueuedClaimLaunchesNothingWhileAPendingEffectNamesAnIncarnationOfIt(t *testing.T) {
+	t.Parallel()
+	r := newPauseScopeRig(t)
+	effected, free := r.issue(1), r.issue(2)
+	waiting, control := r.token(effected, claim.RoleImplementer), r.token(free, claim.RoleImplementer)
+	held := r.stopped(effected, claim.RoleImplementer)
+	r.seed(r.root(effected, phase.Implementing), held)
+	r.seed(r.root(free, phase.Implementing), r.stopped(free, claim.RoleImplementer))
+	captured := *pauseRigPodLocator(waiting, effected)
+	captured.Sandbox.PodUID = "pod-the-old-executor-may-have-started"
+	captured.Incarnation = runtime.SandboxIncarnation(captured.Sandbox.PodUID, 1)
+	effect := r.pendingProcessEffect(store.EffectSuperviseStart, held, captured)
+	r.boot()
+	for _, issue := range []string{effected, free} {
+		r.enqueue(issue, record.SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer, Generation: 1,
+			Task: "Resume the existing phase work.", WakeKind: pods.WakeRoleMessage})
+	}
+
+	r.awaitLaunch(control, 1)
+	r.twoSweeps()
+	noSecondSpawn := func(when string) {
+		t.Helper()
+		if launched := len(r.rt.launchesOf(waiting)); launched != 0 {
+			t.Fatalf("%s %s was launched %d times, want none while the runtime may still run incarnation %s of it",
+				when, waiting, launched, captured.Incarnation)
+		}
+		if state, outcome := r.effectState(effect); state != "pending" {
+			t.Fatalf("%s the effect is %s as %q, want it pending while the runtime shows the incarnation", when, state, outcome)
+		}
+	}
+	noSecondSpawn("through its start and two sweeps")
+
+	r.rebooted(2, control, waiting)
+	r.twoSweeps()
+	noSecondSpawn("through a reboot and two sweeps")
+
+	r.rt.ScriptProbeOf(waiting, fake.ProbeResult{Kind: runtime.Gone})
+	r.twoSweeps()
+	if state, outcome := r.effectState(effect); state != "settled" || outcome != "absent" {
+		t.Fatalf("once the runtime reads the incarnation gone the effect is %s as %q, want it settled absent", state, outcome)
+	}
+	r.awaitLaunch(waiting, 1)
+	r.twoSweeps()
+	if launched := len(r.rt.launchesOf(waiting)); launched != 1 {
+		t.Fatalf("after the effect settled %s was launched %d times, want its one start run once", waiting, launched)
 	}
 }

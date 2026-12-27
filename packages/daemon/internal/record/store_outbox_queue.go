@@ -117,6 +117,10 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 	if !json.Valid(row.Payload) {
 		return fmt.Errorf("enqueue the start of %s: payload is not JSON", row.Issue)
 	}
+	ownClaimHeld, err := rolesWhoseOwnClaimIsHeld(ctx, tx, row.Issue)
+	if err != nil {
+		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
+	}
 	if _, err := tx.Exec(ctx, `with issue_claims as materialized (
 			select token, project, issue, state, release_stopped from claims where issue = $1),
 		owed as (
@@ -132,9 +136,9 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 						and payload->>'role' <> ($2::jsonb)->>'role'
 						and payload->>'role' = any($6::text[]) and ($2::jsonb)->>'role' = any($6::text[]), false)
 					and (lease_until is null or lease_until <= $3)
-					and not exists (select from claim_holds hold where hold.consumed_at is null
-						and case when outbox.payload ? 'claim' then hold.token = outbox.payload->>'claim'
-							else hold.issue = outbox.issue and hold.role = outbox.payload->>'role' end)
+					and not case when outbox.payload ? 'claim'
+						then exists (select from claim_holds hold where hold.consumed_at is null and hold.token = outbox.payload->>'claim')
+						else coalesce(outbox.payload->>'role' = any($9::text[]), false) end
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
 			returning attempts, next_at, last_error, created_at, payload),
@@ -175,10 +179,35 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			coalesce(owed.created_at, now()), '', null
 		from (values (1)) as caller(one) left join owed on true`,
 		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles,
-		string(supervise.StateQueued), string(claim.RoleArchitect)); err != nil {
+		string(supervise.StateQueued), string(claim.RoleArchitect), ownClaimHeld); err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil
+}
+
+func rolesWhoseOwnClaimIsHeld(ctx context.Context, tx pgx.Tx, issue string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select token, role from claim_holds where issue = $1 and consumed_at is null`, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read the standing claim holds of %s: %w", issue, err)
+	}
+	holds, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var hold [2]string
+		err := row.Scan(&hold[0], &hold[1])
+		return hold, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the standing claim holds of %s: %w", issue, err)
+	}
+	roles := []string{}
+	for _, hold := range holds {
+		token := claim.Token(hold[0])
+		held, inIssue := token.Issue()
+		slot, slotted := token.Slot()
+		if inIssue && slotted && held == issue && string(slot) == hold[1] {
+			roles = append(roles, hold[1])
+		}
+	}
+	return roles, nil
 }
 
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {

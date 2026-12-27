@@ -98,6 +98,9 @@ type Options struct {
 	TakeTask             TaskTaker
 	ClaimReady           func(c supervise.Claim)
 	ClaimRegistered      func(c supervise.Claim)
+	// HoldConsumed hears of each claim whose upgrade repair hold a resume consumed, after the
+	// claim's machine let out what the hold held.
+	HoldConsumed         func(c supervise.Claim)
 	HandoffCompleted     func(issue, task string)
 	ConfirmReportedMerge func(ctx context.Context, pr record.PullRequest, head, mergeCommit string) (bool, error)
 	WorkingCopyArg       func(issue record.Issue, branch string) string
@@ -189,6 +192,7 @@ type server struct {
 	taskTaker                TaskTaker
 	claimReady               func(c supervise.Claim)
 	claimRegistered          func(c supervise.Claim)
+	holdConsumed             func(c supervise.Claim)
 	handoffCompleted         func(issue, task string)
 	confirmReportedMerge     func(context.Context, record.PullRequest, string, string) (bool, error)
 	workingCopyArg           func(issue record.Issue, branch string) string
@@ -290,6 +294,7 @@ func newServer(opts Options) *server {
 		dispatch:                 opts.Dispatch,
 		taskTaker:                opts.TakeTask,
 		claimReady:               opts.ClaimReady,
+		holdConsumed:             opts.HoldConsumed,
 		claimRegistered:          opts.ClaimRegistered,
 		handoffCompleted:         opts.HandoffCompleted,
 		confirmReportedMerge:     opts.ConfirmReportedMerge,

@@ -8,11 +8,13 @@ package api
 // naming the hold's class and its conversion, and start nothing.
 // `POST /legion/v1/agents/resume` (api.ClaimRequest, a controller grant, 20261125182642's shape)
 // and `POST /legion/v1/operator/claims/{token}/resume` (no body, the operator token) come back as
-// the consumers of such a hold, each answering its door's ordinary answer. An operator consumes a
-// hold of either class, the controller only a `controller` hold; the other way answers 409
-// `CLAIM_HELD`. A claim with no hold answers 409 `CLAIM_NOT_HELD`, and an identity the claim no
-// longer has answers 409 `HOLD_STALE`; neither starts anything. A hold already consumed answers
-// the first consumption and starts nothing. `POST /legion/v1/agents/suspend`,
+// the consumers of such a hold, each answering its door's ordinary answer. While a project release
+// holds, each answers 409 `PROJECT_RELEASED` with api.ProjectReleaseHeldSentence and consumes
+// nothing, as 20261221094715 says of a resume. An operator consumes a hold of either class, the
+// controller only a `controller` hold; the other way answers 409 `CLAIM_HELD`. A claim with no
+// hold answers 409 `CLAIM_NOT_HELD`, and an identity the claim no longer has answers 409
+// `HOLD_STALE`; neither starts anything. A resume of a hold already consumed answers its door's
+// ordinary answer again and starts nothing. `POST /legion/v1/agents/suspend`,
 // `POST /legion/v1/operator/claims/{token}/suspend` and
 // `POST /legion/v1/operator/claims/{token}/forget-session` stay removed (20261225163407).
 const claimHoldResumeContract = 20261227105611

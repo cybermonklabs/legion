@@ -1,17 +1,25 @@
 kind: Added
 body: |-
   The daemon keeps the records of the v36 upgrade repair (migration `20261227053450_upgrade_repair`)
-  and honours them: a claim whose deliberate stop the conversion kept starts nothing (a spawn, a
-  retry, a deliver, a wake or a boot relaunch parks or answers 409 `CLAIM_HELD`) until an
-  authorized `POST /legion/v1/operator/claims/{token}/resume` (`legion claims resume --claim`) or,
-  for a controller's hold, `POST /legion/v1/agents/resume` consumes it once (contract entry
-  `20261227105611`); a task or issue a person holds launches nothing until a person releases it,
-  and a sibling task still runs; each pause keeps the controller scope it began with, so a pause
-  an earlier release opened leaves the controller running and a new operator pause stops it until
-  its authorized resume; each sweep settles an external call the conversion found uncertain once,
-  with evidence. A daemon refuses, before any write, a store with a lossy v36 migration pending
-  and no converted or native cutover, and a daemon that does not keep these records takes no
-  leader epoch on a store that has them.
+  and honours them. A claim whose deliberate stop the conversion kept as a hold starts nothing (a
+  spawn, a retry, a fresh session, a deliver, a wake or a boot relaunch parks or answers 409
+  `CLAIM_HELD`) until an authorized resume consumes the hold once: `legion claims resume --claim
+  <token>` (`POST /legion/v1/operator/claims/{token}/resume`) for either class of hold, or the
+  controller's `POST /legion/v1/agents/resume` for a controller's hold (contract entry
+  `20261227105611`). A claim that `claims stop` stopped before the upgrade (its stop mark,
+  `claims.stopped_start_row`) launches nothing automatically until a start newer than the stop is
+  handed to it, or an operator's or the controller's retry or fresh session asks for it. A task or
+  issue a person holds launches nothing, while a sibling task still runs, and only a person's move
+  of the issue to `todo` releases the hold; a controller's `todo` releases none. Each
+  pause keeps the controller scope it began with: an operator's new pause stops the controller until
+  its authorized resume, and the controller's own pause leaves it running. A pause open at the
+  upgrade that a release which ran the controller under every pause opened leaves the controller
+  running; an operator pause that began after migration `20261225235302` was applied (such as one
+  `legion-v36.0.0` opened), or a pause with a recorded stop of the controller, keeps the controller
+  stopped until its resume. Each sweep settles an external call the conversion found uncertain
+  once, with evidence. A daemon refuses, before any write, a store with a lossy v36 migration
+  pending and no converted or native upgrade cutover, and a daemon that does not keep these records
+  takes no leader epoch on a store that has them.
 time: 2026-12-27T12:23:43Z
 custom:
   Issue: INFRA-3570

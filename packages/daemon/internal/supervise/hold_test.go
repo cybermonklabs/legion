@@ -1,6 +1,8 @@
 package supervise
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -221,4 +223,116 @@ func TestASecondConsumptionOrOneOfAClaimWithNoHoldStartsNothing(t *testing.T) {
 		h.must(RequestSpawn{Claim: h.token})
 		h.wantStarts(h.token, 1)
 	})
+}
+
+func heldAtGeneration3(t *testing.T, class string, state ClaimState, paced bool) *harness {
+	t.Helper()
+	h := newBareHarness(t)
+	if paced {
+		h.pace = pacedDeps(wakeRate)
+		h.pace(&h.deps)
+	}
+	c := heldClaim(class)
+	c.State, c.Generation = state, 3
+	if state == StateLaunching {
+		c.Session, c.SessionFile = session, sessionFile
+	}
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	if paced {
+		ahead := h.machineFor(wakeClaim(secondToken, StateQueued))
+		h.mustPostTo(ahead, RequestSpawn{Claim: secondToken})
+	}
+	return h
+}
+
+func TestAParkedLaunchOfAHeldClaimWritesNoTryAndItsConsumptionWritesOne(t *testing.T) {
+	t.Parallel()
+	for _, park := range []struct {
+		name   string
+		stored ClaimState
+		paced  bool
+		ask    func(h *harness)
+		parked ClaimState
+	}{
+		{name: "a spawn", stored: StateQueued, parked: StateQueued, ask: func(h *harness) {
+			h.must(RequestSpawn{Claim: h.token})
+		}},
+		{name: "a retry", stored: StateQueued, parked: StateQueued, ask: func(h *harness) {
+			h.must(RequestAskedRetry{Claim: h.token, By: AskedByController})
+		}},
+		{name: "a boot relaunch", stored: StateLaunching, parked: StateQueued, ask: func(h *harness) {
+			if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {
+				h.t.Fatalf("the boot's release of the unfinished launch = %t, %v; want it released", released, err)
+			}
+			h.must(RequestSpawn{Claim: h.token, Unfinished: true})
+		}},
+		{name: "its turn in the wake pacing", stored: StateQueued, paced: true, parked: StateLaunching, ask: func(h *harness) {
+			h.must(RequestSpawn{Claim: h.token})
+			h.advance(wakeInterval + wakePart)
+		}},
+	} {
+		t.Run(park.name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("held", func(t *testing.T) {
+				t.Parallel()
+				h := heldAtGeneration3(t, "operator", park.stored, park.paced)
+				park.ask(h)
+				h.wantStarts(h.token, 0)
+				for where, got := range map[string]Claim{"the machine": h.claim(), "the store": h.store.load(h.token)} {
+					if got.Generation != 3 || got.State != park.parked {
+						t.Fatalf("%s holds the parked claim at generation %d, %s; want generation 3, %s: a parked launch writes no try",
+							where, got.Generation, got.State, park.parked)
+					}
+				}
+
+				h.must(ConsumeHold{Claim: h.token, By: AskedByOperator})
+
+				h.wantStarts(h.token, 1)
+				if got := h.store.load(h.token).Generation; got != 4 {
+					t.Fatalf("the consumed hold's launch left the claim at generation %d, want 4: one try", got)
+				}
+			})
+			t.Run("control: no hold", func(t *testing.T) {
+				t.Parallel()
+				h := heldAtGeneration3(t, "", park.stored, park.paced)
+				park.ask(h)
+				h.wantStarts(h.token, 1)
+				if got := h.store.load(h.token).Generation; got != 4 {
+					t.Fatalf("the launch left the claim at generation %d, want 4", got)
+				}
+			})
+		})
+	}
+}
+
+func TestAConsumedHoldLaunchesNothingForAStartItsIssueHasLeft(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		left   bool
+		starts int
+	}{
+		{name: "the issue left the start's phase while the hold stood", left: true},
+		{name: "control: the start still stands", starts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessOf(t, heldClaim("operator"))
+			stands := true
+			h.m.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return stands, nil }
+			h.must(RequestSpawn{Claim: h.token, Start: StartWork{Phase: phase.Implementing, Generation: 1}})
+			h.wantStarts(h.token, 0)
+			stands = !tc.left
+
+			err := h.handle(ConsumeHold{Claim: h.token, By: AskedByOperator})
+
+			if tc.left != errors.Is(err, ErrStartLeft) || !tc.left && err != nil {
+				t.Fatalf("the consumption answered %v, want ErrStartLeft=%t", err, tc.left)
+			}
+			h.wantStarts(h.token, tc.starts)
+		})
+	}
 }

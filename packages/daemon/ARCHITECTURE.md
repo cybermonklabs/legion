@@ -11,7 +11,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Envoy deliveries cue the affected issue to read again.
   Boot and reconnect subscribe before listing active issues, then read each issue's current state.
-  Ordinary reread notices can be combined. Reports and other actionable events keep their receipt identities.
+  Ordinary reread notices can be combined.
+  Reports and other actionable events keep their receipt identities.
 
 - The daemon still applies intake facts from Envoy deliveries, API writes and supervision events.
   Handlers include admission (`internal/admit`), the blocker mirror (`internal/blockers`) and the retained phase workflow (`internal/workflow`, with its core in `internal/core`).
@@ -40,9 +41,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   `internal/issuelock` locks only within one process, so it does not hold two daemons apart.
   After the hold and the migrations, each boot takes its project's next leader epoch (`pg.Pool.TakeEpoch`), and each write's opening batch reads it under the gate's shared key: a write of an older epoch commits nothing, and its daemon exits with status 1.
   Only the migrations, the epoch take and the claim index build write without that gate.
+  The `leader_admission` trigger refuses a leader epoch to a daemon that does not set the admission contract under the migration lock (`pg.TakeEpochTx`), so an older daemon takes no epoch.
 
 - The daemon's Postgres tables are its alone, and its schema is embedded and forward-only, so it migrates with nothing but itself.
   It brings the schema forward before it serves, and builds the indexes of `claims` in `store`'s `claimIndexes` beside the serving API rather than in a migration (`store.Store.BuildClaimIndexes`): a migration runs before the daemon serves, where an index build would stop every claim write while it reads the table.
+  Before it migrates, a boot refuses, before any write, a store with a lossy v36 migration pending and no converted or native upgrade cutover (`store.Store.RefuseLossyUpgrade`).
   That holds for each migration after the base of `store`'s guard (`TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone`); some migrations in the base build indexes of `claims`, `20261205105245_claims_reads` among them.
   The newest of them, `20261211045931_issues_lingering_roots`, builds `claims_issue_lifecycle`: claim writes wait for it within the migration step's own bound, and an operator may build it beforehand with `create index concurrently`, which the migration then skips.
 
@@ -51,6 +54,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - One state machine per role claim (`internal/supervise`) is the only place process facts, agent facts, timers and API requests meet.
   It holds its lock through each runtime call, so an event during a relaunch meets the claim the relaunch left.
   It reads no configuration and knows no runtime's implementation; a runtime reports process facts only.
+
+- A standing claim hold of the upgrade repair (`claim_holds`) gates every start of its claim, whatever asks for it, until its authorized resume consumes the hold (`legion claims resume --claim`, or the controller's resume of a controller's hold).
+- A claim that `claims stop` released (`claims.stopped_start_row` above zero) launches nothing automatically while its last handed start is at or below that stop row; a start queued after the stop, an operator's or controller's retry, or a fresh session lets it run again (`supervise/stopfence.go`).
 
 - Tasks that reuse an agent wait for that agent to be free.
   An independent task with an available agent may start while another task is running.
@@ -129,7 +135,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Dispatch groups a failure with reports from checks whose launches it had already confirmed and that attest one of the same task attempts.
   It sends the findings together and returns each named unmerged task once.
-  An applicable CI failure goes to the implementation fix immediately. Later findings go to that active fix.
+  An applicable CI failure goes to the implementation fix immediately.
+  Later findings go to that active fix.
   An accepted historical report remains readable while the current attempt keeps its own evidence.
 
 - The branch belongs to the task and stays stable across plan edits.
@@ -140,8 +147,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Cancellation of unmerged implementation requires a remote tag that Dispatch verifies reaches the retained revision.
   The tag stays available and the architect closes any pull request Dispatch identifies as obsolete.
 
-- A review report carries its exact checked revision. A repeat review receives the previous report and revision for the same task.
-  A GitHub review serves the repository's merge rules. The worker's Dispatch report supplies the task verdict.
+- A review report carries its exact checked revision.
+  A repeat review receives the previous report and revision for the same task.
+  A GitHub review serves the repository's merge rules.
+  The worker's Dispatch report supplies the task verdict.
 
 - For a retained phase run, a CI settlement relays conclusions to the workers and moves no issue's phase.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
@@ -150,7 +159,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The merger works on the assigned pull request at its recorded head under the repository's rules.
   Its retro can run alongside it and holds neither the merge nor the close.
   Dispatch verifies close from protected delivery, current check passes, closed children and the absence of open defects and requests.
-  A defect found after delivery goes into the issue's next change. Cancellation and manual close convey neither delivery nor a pass.
+  A defect found after delivery goes into the issue's next change.
+  Cancellation and manual close convey neither delivery nor a pass.
 
 - The daemon submits no pull request merge and changes no merge setting.
   A merger report can lead the daemon to read GitHub.
@@ -158,7 +168,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 ### The pure cores and their runner
 
-- `internal/core` holds pure decisions. A transition reads no clock, database, network or random source and starts no goroutine.
+- `internal/core` holds pure decisions.
+  A transition reads no clock, database, network or random source and starts no goroutine.
 
 - `internal/corerun` is the one runner of the cores and holds no core's rules: it applies each event under its subject's lock, commits the next state with the effects in one transaction and delivers the obligation points, through the one `corerun.Core` interface a core's adapter implements.
 

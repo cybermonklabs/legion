@@ -43,22 +43,21 @@ func (a PauseActor) validate() error {
 }
 
 type Pause struct {
-	ID      int64
-	Project string
-	Since   time.Time
-	By      PauseActor
-	Reason  string
-	EndedAt time.Time
-	EndedBy PauseActor
-	// Controller is the pause's controller scope, fixed when the pause began: an operator's pause
-	// stops the controller, and a pause that began before the controller could be stopped, or the
-	// controller's own pause, does not.
-	Controller bool
+	ID              int64
+	Project         string
+	Since           time.Time
+	By              PauseActor
+	Reason          string
+	EndedAt         time.Time
+	EndedBy         PauseActor
+	holdsController bool
 }
 
 func (p Pause) Ended() bool { return !p.EndedAt.IsZero() }
 
-func (p Pause) HoldsController() bool { return p.Controller }
+// HoldsController is whether the pause holds the controller, stored when the pause began
+// (project_pauses.holds_controller).
+func (p Pause) HoldsController() bool { return p.holdsController }
 
 type AlreadyPausedError struct {
 	Standing Pause
@@ -342,7 +341,7 @@ func scanPause(row pgx.Row) (Pause, error) {
 	var byKind, endedByKind string
 	var ended *time.Time
 	if err := row.Scan(&p.ID, &p.Project, &p.Since, &byKind, &p.By.Session, &p.Reason, &ended,
-		&endedByKind, &p.EndedBy.Session, &p.Controller); err != nil {
+		&endedByKind, &p.EndedBy.Session, &p.holdsController); err != nil {
 		return Pause{}, err
 	}
 	p.By.Kind, p.EndedBy.Kind = PauseActorKind(byKind), PauseActorKind(endedByKind)

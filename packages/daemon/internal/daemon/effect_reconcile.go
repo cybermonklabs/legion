@@ -1,16 +1,19 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 const (
@@ -28,24 +31,31 @@ const (
 const (
 	effectTeardownTargetUnknown = "teardown target unknown"
 	effectReceiptUnreadable     = "receipt not readable"
+	effectNoSecondSpawn         = "no second spawn while an incarnation of the claim may exist"
 )
 
 const effectLane = "reconcile the upgrade's uncertain effects"
 
 type effectBlockedIssues map[string]bool
 
+type effectMachines interface {
+	MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error)
+}
+
 type effectReconciler struct {
-	store   *store.Store
-	project string
-	runtime runtime.Runtime
-	log     *slog.Logger
+	store    *store.Store
+	project  string
+	runtime  runtime.Runtime
+	machines effectMachines
+	log      *slog.Logger
 }
 
 type effectReading struct {
-	outcome  string
-	evidence map[string]string
-	reason   string
-	blocks   bool
+	outcome    string
+	evidence   map[string]string
+	reason     string
+	blocks     bool
+	obligation int64
 }
 
 func effectSettles(outcome string, evidence map[string]string) effectReading {
@@ -54,8 +64,13 @@ func effectSettles(outcome string, evidence map[string]string) effectReading {
 
 func effectPends(reason string) effectReading { return effectReading{reason: reason} }
 
+func effectBlocks(reason string) effectReading {
+	return effectReading{blocks: true, reason: effectTeardownTargetUnknown + ": " + reason}
+}
+
 type effectPass struct {
-	owed map[int64]store.ReleaseObligation
+	owed   map[int64]store.ReleaseObligation
+	unread error
 }
 
 func (s *supervision) reconcileEffects(ctx context.Context) effectBlockedIssues {
@@ -63,7 +78,7 @@ func (s *supervision) reconcileEffects(ctx context.Context) effectBlockedIssues 
 		return nil
 	}
 	return effectReconciler{store: s.supervisor.store, project: s.supervisor.dispatchProject,
-		runtime: s.runtime, log: s.log}.reconcile(ctx)
+		runtime: s.runtime, machines: s.supervisor, log: s.log}.reconcile(ctx)
 }
 
 func withoutBlockedIssues(claims []supervise.Claim, blocked effectBlockedIssues) []supervise.Claim {
@@ -71,6 +86,27 @@ func withoutBlockedIssues(claims []supervise.Claim, blocked effectBlockedIssues)
 		return claims
 	}
 	return slices.DeleteFunc(slices.Clone(claims), func(c supervise.Claim) bool { return blocked[c.Issue] })
+}
+
+func effectLaunchGate(st *store.Store, next func(context.Context, supervise.Claim) error) func(context.Context, supervise.Claim) error {
+	return func(ctx context.Context, c supervise.Claim) error {
+		held := ""
+		if c.Locator != nil {
+			held = c.Locator.Incarnation
+		}
+		effect, pending, err := st.PendingProcessEffectOf(ctx, c.Token, held)
+		if err != nil {
+			return fmt.Errorf("launch %s: %w", c.Token, err)
+		}
+		if pending {
+			return wait.Routine(wait.Errorf("launch %s waits: its %s effect %d may still run incarnation %s; %s",
+				c.Token, effect.Operation, effect.ID, effect.Incarnation, effectNoSecondSpawn))
+		}
+		if next == nil {
+			return nil
+		}
+		return next(ctx, c)
+	}
 }
 
 func (r effectReconciler) reconcile(ctx context.Context) effectBlockedIssues {
@@ -111,8 +147,9 @@ func (r effectReconciler) openPass(ctx context.Context, rows []store.EffectRecon
 		return pass
 	}
 	owed, err := r.store.PendingReleaseObligations(ctx, r.project)
-	if err != nil && ctx.Err() == nil {
-		r.log.Error(effectLane+": read the pending release obligations", "error", err)
+	if err != nil {
+		pass.unread = err
+		return pass
 	}
 	for _, obligation := range owed {
 		pass.owed[obligation.ReleaseID] = obligation
@@ -139,114 +176,158 @@ func (r effectReconciler) read(ctx context.Context, row store.EffectReconciliati
 }
 
 type effectProcess struct {
-	locator  *runtime.Locator
+	locator  runtime.Locator
 	observed runtime.Observation
-	recorded bool
+	machine  *supervise.Machine
+	session  string
 	unread   string
 }
 
-func (r effectReconciler) process(ctx context.Context, row store.EffectReconciliation) effectProcess {
-	if row.Claim == "" || row.Incarnation == "" {
-		return effectProcess{}
+func (r effectReconciler) process(ctx context.Context, row store.EffectReconciliation) (effectProcess, func()) {
+	done := func() {}
+	switch {
+	case row.Claim == "":
+		return effectProcess{unread: "the row names no claim, so the runtime cannot be asked about a process of it"}, done
+	case row.Incarnation == "":
+		return effectProcess{unread: fmt.Sprintf("the row names no incarnation of claim %s, so the runtime cannot be asked whether one runs",
+			row.Claim)}, done
 	}
-	c, found, err := r.store.ReadClaim(ctx, row.Claim)
+	m, release, found, err := r.machines.MachineOf(ctx, row.Claim)
 	if err != nil {
-		return effectProcess{unread: "the claim could not be read: " + err.Error()}
+		return effectProcess{unread: "the claim could not be read: " + err.Error()}, done
 	}
-	if !found || c.Locator == nil || c.Locator.Incarnation != row.Incarnation {
-		return effectProcess{}
+	var held supervise.Claim
+	if found {
+		done, held = release, m.View().Claim
 	}
-	observed, err := r.runtime.Probe(ctx, *c.Locator)
+	p := effectProcess{session: held.Session}
+	captured := row.Locator
+	switch {
+	case held.Locator != nil && held.Locator.Claim == row.Claim && held.Locator.Incarnation == row.Incarnation:
+		p.locator, p.machine = *held.Locator, m
+	case captured == nil:
+		p.unread = fmt.Sprintf("no locator of incarnation %s is recorded, and claim %s runs %s, so the runtime cannot be asked whether it runs",
+			row.Incarnation, row.Claim, effectHeldWord(held.Locator))
+		return p, done
+	case captured.Claim != row.Claim || captured.Incarnation != row.Incarnation:
+		p.unread = fmt.Sprintf("the captured locator names incarnation %s of %s, not the row's incarnation %s of %s",
+			captured.Incarnation, captured.Claim, row.Incarnation, row.Claim)
+		return p, done
+	default:
+		p.locator = *captured
+	}
+	if p.session == "" {
+		if namer, ok := r.runtime.(runtime.LaunchSessionNamer); ok {
+			p.session, _ = namer.LaunchSession(p.locator)
+		}
+	}
+	observed, err := r.runtime.Probe(ctx, p.locator)
 	if err != nil {
-		return effectProcess{locator: c.Locator, recorded: true,
-			unread: "the runtime could not be asked about the incarnation: " + err.Error()}
+		p.unread = fmt.Sprintf("the runtime could not be asked about incarnation %s: %s", row.Incarnation, err)
+		return p, done
 	}
-	return effectProcess{locator: c.Locator, observed: observed, recorded: true}
+	p.observed = observed
+	return p, done
+}
+
+func effectHeldWord(held *runtime.Locator) string {
+	if held == nil {
+		return "no process"
+	}
+	return "incarnation " + held.Incarnation
 }
 
 func (r effectReconciler) suspended(ctx context.Context, row store.EffectReconciliation) effectReading {
-	process := r.process(ctx, row)
-	if process.unread != "" {
-		return effectPends(process.unread)
+	p, done := r.process(ctx, row)
+	defer done()
+	if p.unread != "" {
+		return effectPends(p.unread)
 	}
-	if !process.recorded {
-		return effectSettles(effectGone, map[string]string{"incarnation": row.Incarnation,
-			"claim": "records no process of this incarnation"})
+	evidence := map[string]string{"incarnation": row.Incarnation, "probe": string(p.observed.Kind),
+		"session": cmp.Or(p.session, "none recorded")}
+	if p.observed.Kind == runtime.Gone && p.session != "" {
+		return effectSettles(effectGone, evidence)
 	}
-	if session, named := r.launchSession(*process.locator); process.observed.Kind == runtime.Gone && named {
-		return effectSettles(effectGone, map[string]string{"incarnation": row.Incarnation,
-			"probe": string(process.observed.Kind), "session": session})
+	if p.machine != nil {
+		if err := p.machine.Handle(ctx, supervise.RequestStop{Claim: row.Claim, By: supervise.AskedByDaemon}); err != nil {
+			return effectPends("the claim's machine could not stop the incarnation: " + err.Error())
+		}
+		evidence["stoppedBy"] = "machine"
+		return effectSettles(effectStopped, evidence)
 	}
-	if err := r.runtime.Stop(ctx, *process.locator); err != nil {
+	if err := r.runtime.Stop(ctx, p.locator); err != nil {
 		return effectPends("the incarnation could not be stopped: " + err.Error())
 	}
-	return effectSettles(effectStopped, map[string]string{"incarnation": row.Incarnation,
-		"probe": string(process.observed.Kind), "session": "kept"})
-}
-
-func (r effectReconciler) launchSession(loc runtime.Locator) (string, bool) {
-	namer, ok := r.runtime.(runtime.LaunchSessionNamer)
-	if !ok {
-		return "", false
-	}
-	return namer.LaunchSession(loc)
+	evidence["stoppedBy"] = "runtime"
+	return effectSettles(effectStopped, evidence)
 }
 
 func (r effectReconciler) launched(ctx context.Context, row store.EffectReconciliation, alive string) effectReading {
-	process := r.process(ctx, row)
-	if process.unread != "" {
-		return effectPends(process.unread + "; no second spawn while an incarnation of the claim may exist")
+	p, done := r.process(ctx, row)
+	defer done()
+	if p.unread != "" {
+		return effectPends(p.unread + "; " + effectNoSecondSpawn)
 	}
-	if !process.recorded {
-		return effectSettles(effectAbsent, map[string]string{"incarnation": row.Incarnation,
-			"claim": "records no process of this incarnation"})
-	}
-	switch process.observed.Kind {
+	switch p.observed.Kind {
 	case runtime.Alive:
-		return effectSettles(alive, map[string]string{"incarnation": row.Incarnation, "probe": string(runtime.Alive)})
+		if p.machine != nil {
+			return effectSettles(alive, map[string]string{"incarnation": row.Incarnation, "probe": string(runtime.Alive)})
+		}
+		return effectPends(fmt.Sprintf("the runtime runs incarnation %s, which claim %s does not hold; %s",
+			row.Incarnation, row.Claim, effectNoSecondSpawn))
 	case runtime.Gone:
 		return effectSettles(effectAbsent, map[string]string{"incarnation": row.Incarnation, "probe": string(runtime.Gone)})
 	}
-	return effectPends(fmt.Sprintf("the runtime reads incarnation %s as %s (%s); no second spawn while an incarnation of the claim may exist",
-		row.Incarnation, process.observed.Kind, process.observed.Detail))
+	return effectPends(fmt.Sprintf("the runtime reads incarnation %s as %s (%s); %s",
+		row.Incarnation, p.observed.Kind, p.observed.Detail, effectNoSecondSpawn))
 }
 
 func (r effectReconciler) tornDown(ctx context.Context, row store.EffectReconciliation, pass effectPass) effectReading {
+	if pass.unread != nil {
+		return effectBlocks("the release obligations could not be read, so the delete waits for the record it settles with: " +
+			pass.unread.Error())
+	}
 	pods, ok := r.runtime.(runtime.IssuePodReader)
 	if !ok {
-		return effectReading{blocks: true,
-			reason: effectTeardownTargetUnknown + ": this runtime cannot read the pod of an issue"}
+		return effectBlocks("this runtime cannot read the pod of an issue")
 	}
 	now, read := pods.IssuePod(row.Issue)
+	owed, owes := pass.owed[row.ReleaseID]
 	target := row.PodUID
-	if target == "" {
-		if owed, found := pass.owed[row.ReleaseID]; found && owed.Stage == "recorded" {
-			target = owed.PodUID
-		}
+	if target == "" && owes && owed.Stage == "recorded" {
+		target = owed.PodUID
 	}
 	if target == "" {
-		return effectReading{blocks: true, reason: fmt.Sprintf("%s: release %d recorded no pod, and the issue runs in %s",
-			effectTeardownTargetUnknown, row.ReleaseID, effectPodWord(now, read))}
+		return effectBlocks(fmt.Sprintf("release %d recorded no pod, and the issue runs in %s",
+			row.ReleaseID, effectPodWord(now, read)))
 	}
 	if !read {
-		return effectPends(fmt.Sprintf("the pod of %s could not be read, so the delete of %s has no verified target",
+		return effectBlocks(fmt.Sprintf("the pod of %s could not be read, so the delete of %s has no verified target",
 			row.Issue, target))
 	}
+	settles := func(outcome string, evidence map[string]string) effectReading {
+		read := effectSettles(outcome, evidence)
+		if owes {
+			read.obligation = owed.ID
+		}
+		return read
+	}
 	if now == "" {
-		r.settleObligation(ctx, row, pass, effectAbsent)
-		return effectSettles(effectAbsent, map[string]string{"target": target, "pod": "none"})
+		return settles(effectAbsent, map[string]string{"target": target, "pod": "none"})
 	}
 	if now != target {
-		r.settleObligation(ctx, row, pass, effectReplacement)
-		return effectSettles(effectReplacement, map[string]string{"target": target, "pod": now})
+		return settles(effectReplacement, map[string]string{"target": target, "pod": now})
 	}
 	suspender, ok := r.runtime.(runtime.IssueSuspender)
 	if !ok {
-		return effectReading{blocks: true,
-			reason: effectTeardownTargetUnknown + ": this runtime cannot delete the pod of an issue"}
+		return effectBlocks("this runtime cannot delete the pod of an issue")
+	}
+	tree, unnamed := r.treeOf(ctx, row)
+	if tree == "" {
+		return effectPends(fmt.Sprintf("the delete of %s waits: %s", target, unnamed))
 	}
 	deleted := false
-	err := suspender.SuspendIssue(ctx, row.Issue, r.treeOf(ctx, row), func(context.Context) (bool, error) {
+	err := suspender.SuspendIssue(ctx, row.Issue, tree, func(context.Context) (bool, error) {
 		at, read := pods.IssuePod(row.Issue)
 		deleted = read && at == target
 		return deleted, nil
@@ -257,8 +338,7 @@ func (r effectReconciler) tornDown(ctx context.Context, row store.EffectReconcil
 	if !deleted {
 		return effectPends(fmt.Sprintf("the pod of %s was no longer %s when the delete took its turn", row.Issue, target))
 	}
-	r.settleObligation(ctx, row, pass, effectDeleted)
-	return effectSettles(effectDeleted, map[string]string{"target": target, "pod": target})
+	return settles(effectDeleted, map[string]string{"target": target, "pod": target})
 }
 
 func effectPodWord(pod string, read bool) string {
@@ -271,30 +351,29 @@ func effectPodWord(pod string, read bool) string {
 	return pod
 }
 
-func (r effectReconciler) settleObligation(ctx context.Context, row store.EffectReconciliation, pass effectPass, as string) {
-	owed, found := pass.owed[row.ReleaseID]
-	if !found {
-		return
-	}
-	if _, err := r.store.SettleReleaseObligation(ctx, owed.ID, as); err != nil && ctx.Err() == nil {
-		r.log.Error(effectLane+": settle the release obligation of a teardown", "obligation", owed.ID,
-			"release", row.ReleaseID, "as", as, "error", err)
-	}
-}
-
-func (r effectReconciler) treeOf(ctx context.Context, row store.EffectReconciliation) string {
+func (r effectReconciler) treeOf(ctx context.Context, row store.EffectReconciliation) (string, string) {
 	var payload struct {
 		Tree string `json:"tree"`
 	}
-	if len(row.Payload) > 0 && json.Unmarshal(row.Payload, &payload) == nil && payload.Tree != "" {
-		return payload.Tree
-	}
-	if row.Claim != "" {
-		if c, found, err := r.store.ReadClaim(ctx, row.Claim); err == nil && found && c.Tree != "" {
-			return c.Tree
+	if len(row.Payload) > 0 {
+		if err := json.Unmarshal(row.Payload, &payload); err != nil {
+			return "", "the row's payload, which names the tree to delete under, could not be read: " + err.Error()
+		}
+		if payload.Tree != "" {
+			return payload.Tree, ""
 		}
 	}
-	return row.Issue
+	if row.Claim == "" {
+		return "", "the row names no tree and no claim, so the tree to delete under is not known"
+	}
+	c, found, err := r.store.ReadClaim(ctx, row.Claim)
+	if err != nil {
+		return "", "the claim, which names the tree to delete under, could not be read: " + err.Error()
+	}
+	if !found || c.Tree == "" {
+		return "", fmt.Sprintf("the row names no tree, and claim %s names none", row.Claim)
+	}
+	return c.Tree, ""
 }
 
 func (r effectReconciler) workspaceRemoved(ctx context.Context, row store.EffectReconciliation) effectReading {
@@ -307,7 +386,8 @@ func (r effectReconciler) workspaceRemoved(ctx context.Context, row store.Effect
 		return effectPends("the workspace in the pod of " + row.Issue + " could not be read: " + err.Error())
 	}
 	if work.PodUID == "" {
-		return effectSettles(effectRemoved, map[string]string{"pod": "none"})
+		return effectPends("the runtime holds no pod of " + row.Issue +
+			", and a kept issue volume brings the workspace back in the issue's next pod, so whether it is removed cannot be read")
 	}
 	if work.Head == "" {
 		return effectSettles(effectRemoved, map[string]string{"pod": work.PodUID, "workspace": "absent"})
@@ -325,11 +405,11 @@ func (r effectReconciler) noticed(row store.EffectReconciliation) effectReading 
 
 func (r effectReconciler) settle(ctx context.Context, row store.EffectReconciliation, read effectReading) {
 	settled, err := r.store.SettleEffect(ctx, store.EffectSettlement{ID: row.ID, LeaseToken: row.LeaseToken,
-		Outcome: read.outcome, Evidence: read.evidence})
+		Outcome: read.outcome, Evidence: read.evidence, ReleaseObligation: read.obligation})
 	if err != nil {
 		if ctx.Err() == nil {
 			r.log.Error(effectLane+": settle a call the old executor may have sent", "row", row.ID,
-				"operation", row.Operation, "outcome", read.outcome, "error", err)
+				"operation", row.Operation, "outcome", read.outcome, "obligation", read.obligation, "error", err)
 		}
 		return
 	}
@@ -340,7 +420,7 @@ func (r effectReconciler) settle(ctx context.Context, row store.EffectReconcilia
 	}
 	r.log.Info(effectLane+": settled a call the old executor may have sent", "row", row.ID,
 		"operation", row.Operation, "issue", row.Issue, "claim", row.Claim, "outcome", read.outcome,
-		"evidence", read.evidence)
+		"evidence", read.evidence, "obligation", read.obligation)
 }
 
 func (r effectReconciler) keepPending(ctx context.Context, row store.EffectReconciliation, reason string) {

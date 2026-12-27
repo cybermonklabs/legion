@@ -41,6 +41,10 @@ const takeLeaderShared = `select pg_advisory_xact_lock_shared(1208002, hashtext(
 const takeAgentSessionWorkspace = `select pg_advisory_xact_lock(hashtext('legion.agentsession.workspace'), hashtext($1::text))`
 
 func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
+	return takeLock(ctx, q, key, params...)
+}
+
+func takeLock(ctx context.Context, q Querier, key Key, params ...any) error {
 	sql, err := takeSQL(key)
 	if err != nil {
 		return err

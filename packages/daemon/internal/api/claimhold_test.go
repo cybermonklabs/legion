@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const heldIssue = "LEGION-209"
@@ -48,8 +49,6 @@ func consumptionOf(t *testing.T, h *harness, token claim.Token) (by, session, id
 	return by, session, id
 }
 
-// stoppedPair gives a held claim and a control claim of the same issue, each stopped and queued,
-// so a retry or a spawn of either runs nothing but what the request itself starts.
 func stoppedPair(t *testing.T, h *harness) (held, control claim.Token) {
 	t.Helper()
 	seedIssueAt(t, h, heldIssue, phase.Implementing)
@@ -269,4 +268,60 @@ func TestADuplicateResumeAnswersTheFirstConsumptionAndAStaleOneIsRefused(t *test
 			t.Fatalf("the resume of a claim with no hold made %d launches, want none", got-spawns)
 		}
 	})
+}
+
+func TestAResumeAfterAParkedLaunchOfAHeldClaimConsumesTheHoldAndLaunchesOnce(t *testing.T) {
+	t.Parallel()
+	for _, park := range []struct {
+		name string
+		ask  func(token claim.Token) supervise.Event
+	}{
+		{"a spawn, as a wake or a boot relaunch asks", func(token claim.Token) supervise.Event {
+			return supervise.RequestSpawn{Claim: token}
+		}},
+		{"a retry the controller asks of the machine", func(token claim.Token) supervise.Event {
+			return supervise.RequestAskedRetry{Claim: token, By: supervise.AskedByController}
+		}},
+	} {
+		t.Run(park.name, func(t *testing.T) {
+			t.Parallel()
+			h := freshSessionHarness(t, &phaseRestarter{})
+			held, _ := stoppedPair(t, h)
+			holdOf(t, h, held, store.HoldByOperator)
+			m := h.supervisor.restart(t, held)
+			before, _, err := h.store.ReadClaim(h.ctx, held)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spawns := len(h.runtime.CallsOf("Spawn"))
+
+			if err := m.Handle(h.ctx, park.ask(held)); err != nil {
+				t.Fatalf("the launch the hold parks answered %v", err)
+			}
+			if got := len(h.runtime.CallsOf("Spawn")); got != spawns {
+				t.Fatalf("the held claim's launch made %d launches, want none while the hold stands", got-spawns)
+			}
+			parked, _, err := h.store.ReadClaim(h.ctx, held)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if parked.Generation != before.Generation || parked.State != before.State {
+				t.Errorf("the parked launch moved the claim from generation %d, %s to generation %d, %s; want it as it was",
+					before.Generation, before.State, parked.Generation, parked.State)
+			}
+
+			recorder := resumeByOperator(h, held)
+
+			if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
+				t.Fatalf("the operator's resume after the parked launch = %d; body %s", recorder.Code, recorder.Body)
+			}
+			if heldNow(t, h, held) {
+				t.Fatal("the resume left the hold standing")
+			}
+			m.Wait()
+			if got := len(h.runtime.CallsOf("Spawn")); got != spawns+1 {
+				t.Fatalf("the resume made %d launches, want the one the hold parked", got-spawns)
+			}
+		})
+	}
 }

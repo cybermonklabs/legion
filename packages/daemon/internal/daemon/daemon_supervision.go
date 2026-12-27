@@ -173,7 +173,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup.deps = supervise.Deps{
 		Runtime:              rt,
 		Conns:                conns,
-		Store:                pruning(gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
+		Store:                pruning(gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, effectLaunchGate(st, p.checkLaunch)), runtime.SecretsDir(cfg.StateDir), log),
 		CheckProcessStart:    p.checkProcessStart,
 		OrderProcessStart:    p.orderProcessStart,
 		Specs:                specs,
@@ -417,7 +417,9 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	reconciling, endReconciling := context.WithTimeout(starting, bootOrphanReconcileBound(starting))
 	reconciled := s.reconcileBootOrphans(reconciling)
 	endReconciling()
-	s.reconcileEffects(starting)
+	effecting, endEffecting := context.WithTimeout(starting, bootOrphanReconcileBound(starting))
+	s.reconcileEffects(effecting)
+	endEffecting()
 	if !reconciled {
 		for _, token := range unfinished {
 			s.log.Warn("supervise: unrecorded launch remains uncertain; not relaunching", "claim", token)

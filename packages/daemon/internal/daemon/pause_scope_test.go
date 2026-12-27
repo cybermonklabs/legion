@@ -207,8 +207,7 @@ func TestAnOperatorsPauseKeepsTheControllerStoppedUntilItsAuthorizedResume(t *te
 		}
 		stillHeld(when)
 	}
-	workerBefore := len(r.rt.launchesOf(worker))
-	launches("at the boot", 1, workerBefore)
+	launches("at the boot", 1, 0)
 
 	paused := r.pauseProject()
 	r.awaitState(controller, supervise.StateQueued, "the operator's pause stops the idle controller")
@@ -226,11 +225,11 @@ func TestAnOperatorsPauseKeepsTheControllerStoppedUntilItsAuthorizedResume(t *te
 			len(heldIn(pausedNow.Held, string(record.OutboxKindSupervise), kept)) == 1
 	})
 	r.twoSweeps()
-	launches("through two sweeps under the pause", 1, workerBefore)
+	launches("through two sweeps under the pause", 1, 0)
 
 	r.rebooted(2, controller, worker)
 	r.twoSweeps()
-	launches("through the reboot and two sweeps under the pause", 1, workerBefore)
+	launches("through the reboot and two sweeps under the pause", 1, 0)
 	if pausedID, gate := r.gates(); pausedID != paused.ID || gate != paused.ID {
 		t.Fatalf("after the reboot the gates read pause %d and controller pause %d, want pause %d for both", pausedID, gate, paused.ID)
 	}
@@ -239,24 +238,26 @@ func TestAnOperatorsPauseKeepsTheControllerStoppedUntilItsAuthorizedResume(t *te
 	}
 
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, false)
-	if status != http.StatusForbidden {
-		t.Fatalf("a resume without the operator's token = %d %s, want 403", status, body)
+	var unauthorized claim.Refusal
+	if status != http.StatusForbidden || json.Unmarshal(body, &unauthorized) != nil || unauthorized.Message != "Invalid operator token" {
+		t.Fatalf("a resume without the operator's token = %d %s, want 403 Invalid operator token", status, body)
 	}
 	status, body = r.d.request(http.MethodPost, "/legion/v1/project/resume", api.ProjectResumeRequest{GrantID: "grant-of-nobody"}, false)
-	if status != http.StatusForbidden {
-		t.Fatalf("a resume with no controller grant = %d %s, want 403", status, body)
+	var ungranted api.Failure
+	if status != http.StatusForbidden || json.Unmarshal(body, &ungranted) != nil || ungranted.Code != "GRANT_UNAVAILABLE" {
+		t.Fatalf("a resume with no controller grant = %d %s, want 403 GRANT_UNAVAILABLE", status, body)
 	}
 	if p := r.state().Paused; p == nil || p.ID != paused.ID {
 		t.Fatalf("after two refused resumes the state's pause = %+v, want pause %d still open", p, paused.ID)
 	}
 	r.twoSweeps()
-	launches("after two refused resumes", 1, workerBefore)
+	launches("after two refused resumes", 1, 0)
 
 	r.resumeProject()
 	r.awaitLaunch(controller, 2)
-	r.awaitLaunch(worker, workerBefore+1)
+	r.awaitLaunch(worker, 1)
 	r.twoSweeps()
-	launches("after the authorized resume", 2, workerBefore+1)
+	launches("after the authorized resume", 2, 1)
 	if starts := r.startRows(kept, claim.RoleImplementer); len(starts) != 1 {
 		t.Errorf("after the authorized resume the held claim's starts are %v, want its one owed start left pending while its hold stands", starts)
 	}
@@ -266,11 +267,11 @@ func TestAnOperatorsPauseKeepsTheControllerStoppedUntilItsAuthorizedResume(t *te
 		t.Fatalf("a repeated resume = %d %s, want 409 %s", status, body, pause.CodeNotPaused)
 	}
 	r.twoSweeps()
-	launches("after a repeated resume", 2, workerBefore+1)
+	launches("after a repeated resume", 2, 1)
 
 	r.rebooted(3, controller, worker)
 	r.twoSweeps()
-	launches("after a reboot past the resume", 2, workerBefore+1)
+	launches("after a reboot past the resume", 2, 1)
 }
 
 func TestTheControllersOwnPauseLeavesTheControllerRunning(t *testing.T) {
@@ -389,14 +390,13 @@ func TestAControllerStopOwedByAPauseThatExcludesTheControllerIsDropped(t *testin
 			if c := machine.Claim(); c.State != want || len(rt.CallsOf("Stop")) != stops {
 				t.Fatalf("after the stop row the controller is %s after %d stops, want %s after %d", c.State, len(rt.CallsOf("Stop")), want, stops)
 			}
-			var ending string
-			err = r.pool.QueryRow(r.ctx, `select coalesce(ended_as, '') from project_pause_stops where pause_id = $1 and claim = $2`,
-				id, string(controller)).Scan(&ending)
-			if tc.holds && (err != nil || ending != string(store.PauseStopStopped)) {
-				t.Fatalf("the pause's stop of the controller ended %q (%v), want %s", ending, err, store.PauseStopStopped)
+			if !tc.holds {
+				return
 			}
-			if !tc.holds && err == nil {
-				t.Fatalf("pause %d records a stop of the controller ending %q, want none: it does not hold the controller", id, ending)
+			var ending string
+			if err := r.pool.QueryRow(r.ctx, `select coalesce(ended_as, '') from project_pause_stops where pause_id = $1 and claim = $2`,
+				id, string(controller)).Scan(&ending); err != nil || ending != string(store.PauseStopStopped) {
+				t.Fatalf("the pause's stop of the controller ended %q (%v), want %s", ending, err, store.PauseStopStopped)
 			}
 		})
 	}

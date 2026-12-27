@@ -42,6 +42,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var grants *credential.Grants
 	var claimReady func(supervise.Claim)
 	var claimRegistered func(supervise.Claim)
+	var holdConsumed func(supervise.Claim)
 	var handoffCompleted func(issue, task string)
 	var confirmReportedMerge func(context.Context, record.PullRequest, string, string) (bool, error)
 	var roleHoldersChanged func(context.Context, supervise.Claim) error
@@ -67,6 +68,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
 		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
+		holdConsumed = workflow.claimHoldConsumed
 		handoffCompleted = func(issue, task string) {
 			if workflow.taskIssues != nil && task == "" {
 				workflow.readAdmittedTask(issue)
@@ -168,6 +170,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Experiments:          cfg.ExperimentsDeclared(),
 		ClaimReady:           claimReadyHook(keeper, claimReady),
 		ClaimRegistered:      claimRegistered,
+		HoldConsumed:         holdConsumed,
 		HandoffCompleted:     handoffCompleted,
 		ConfirmReportedMerge: confirmReportedMerge,
 		WorkingCopyArg:       workingCopyArg,

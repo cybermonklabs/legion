@@ -535,11 +535,13 @@ export function daemonApiRecords(
   }));
   const composed = composeEntries(base, entries);
   const newest = composed.at(-1) ?? base;
-  const removed = new Set(
-    entries.flatMap(({ fixture }) =>
-      fixture.routes.filter((change) => change.change === "remove").map((change) => change.route)
-    )
-  );
+  const removed = new Set<string>();
+  for (const { fixture } of entries) {
+    for (const { route, change } of fixture.routes) {
+      if (change === "remove") removed.add(route);
+      else if (change === "add") removed.delete(route);
+    }
+  }
   return {
     last,
     contract: newest.contract,

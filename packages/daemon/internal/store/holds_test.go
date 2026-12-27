@@ -203,7 +203,10 @@ func TestTheControllerConsumesAControllerHoldAndNotAnOperators(t *testing.T) {
 
 func TestAConsumptionIsStaleWhenTheClaimOrItsIssueMovedSinceTheCapture(t *testing.T) {
 	t.Parallel()
-	const locator = `{"runtime":"fake","claim":"legion-test-test-7-implementer","incarnation":"inc-1"}`
+	located := func(token claim.Token, incarnation string) string {
+		return `update claims set locator = '{"runtime":"fake","claim":"` + string(token) + `","incarnation":"` + incarnation +
+			`"}'::jsonb where token = '` + string(token) + `'`
+	}
 	for _, tc := range []struct {
 		name  string
 		moved []string
@@ -224,11 +227,17 @@ func TestAConsumptionIsStaleWhenTheClaimOrItsIssueMovedSinceTheCapture(t *testin
 			moved: []string{`update issues set status = 'backlog' where key = 'TEST-7'`}},
 		{name: "the issue is done", by: HoldByOperator, token: operatorHeld, stale: true,
 			moved: []string{`update issues set phase = 'done', status = 'done' where key = 'TEST-7'`}},
-		{name: "the incarnation the hold captured is gone", by: HoldByOperator, token: operatorHeld, stale: true,
+		{name: "the conversion cleared the locator of the incarnation the hold captured, and nothing launched since",
+			by: HoldByOperator, token: operatorHeld,
 			moved: []string{`update claim_holds set incarnation = 'inc-1' where token = 'legion-test-test-7-implementer'`}},
 		{name: "the incarnation the hold captured still runs", by: HoldByOperator, token: operatorHeld,
 			moved: []string{`update claim_holds set incarnation = 'inc-1' where token = 'legion-test-test-7-implementer'`,
-				`update claims set locator = '` + locator + `'::jsonb where token = 'legion-test-test-7-implementer'`}},
+				located(operatorHeld, "inc-1")}},
+		{name: "another incarnation runs than the one the hold captured", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{`update claim_holds set incarnation = 'inc-1' where token = 'legion-test-test-7-implementer'`,
+				located(operatorHeld, "inc-2")}},
+		{name: "an incarnation runs where the hold captured none", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{located(operatorHeld, "inc-1")}},
 		{name: "the delivery the hold captured is gone", by: HoldByOperator, token: operatorHeld, stale: true,
 			moved: []string{`update claim_holds set delivery_id = 'd-1' where token = 'legion-test-test-7-implementer'`}},
 		{name: "a controller hold of a worker whose claim generation moved", by: HoldByController, token: controllerHeld, stale: true,
@@ -239,8 +248,13 @@ func TestAConsumptionIsStaleWhenTheClaimOrItsIssueMovedSinceTheCapture(t *testin
 			moved: []string{`update claims set role = 'implementer', tree = 'TEST-7', issue = 'TEST-7' where token = 'legion-test-controller'`}},
 		{name: "the controller's own claim is gone", by: HoldByController, token: controllerOwn, stale: true,
 			moved: []string{`delete from claims where token = 'legion-test-controller'`}},
-		{name: "the controller's own claim, whose incarnation the hold captured is gone", by: HoldByController, token: controllerOwn, stale: true,
+		{name: "the controller's own claim, whose captured incarnation's locator the conversion cleared", by: HoldByController, token: controllerOwn,
 			moved: []string{`update claim_holds set incarnation = 'inc-1' where token = 'legion-test-controller'`}},
+		{name: "the controller's own claim, where another incarnation runs than the one the hold captured", by: HoldByController, token: controllerOwn, stale: true,
+			moved: []string{`update claim_holds set incarnation = 'inc-1' where token = 'legion-test-controller'`,
+				located(controllerOwn, "inc-2")}},
+		{name: "the controller's own claim, where an incarnation runs and the hold captured none", by: HoldByController, token: controllerOwn, stale: true,
+			moved: []string{located(controllerOwn, "inc-1")}},
 		{name: "the controller's own claim, whose generation and tree epoch moved, which its comparison does not read",
 			by: HoldByController, token: controllerOwn,
 			moved: []string{`update claims set generation = 9, tree_epoch = 7 where token = 'legion-test-controller'`}},
