@@ -411,7 +411,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
 	at := newRestampAtFirstRead("message_deliveries")
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), tracer: at, relay: true})
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), tracer: at, relay: false})
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
 	if err != nil {
 		t.Fatal(err)
@@ -471,6 +471,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 		`, live, overtaken, unclaimed)
 		return tag.RowsAffected(), err
 	})
+	runRelayBeside(t, served)
 	if err := served.settleOwedDeliveries(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -487,12 +488,10 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	}
 }
 
-// The maintenance loop's pass is what runs the sweep: started as cmd/dispatch starts it, with the
-// server's resume, it sends what a dead process owed without anybody asking.
 func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), relay: true})
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), relay: false})
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
 	if err != nil {
 		t.Fatal(err)
@@ -508,6 +507,7 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	`, author).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
+	runRelayBeside(t, served)
 	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	ticks := clocktest.New(start)
 	leases := sweepLeases(t, database)
