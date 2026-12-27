@@ -115,6 +115,20 @@ func (c *conn) HandleExtensionMethod(ctx context.Context, method string, params 
 			return nil, err
 		}
 		return c.verifyPodDeleted(ctx, actor, p)
+	case legionacp.MethodRetireDirectory:
+		var p legionacp.RetireDirectoryParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return c.retireDirectory(ctx, actor, p)
+	case legionacp.MethodFinishRetire:
+		var p legionacp.FinishRetireParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return c.finishRetire(ctx, actor, p)
+	case legionacp.MethodRetirements:
+		return c.retirements(ctx, actor)
 	}
 	return nil, methodNotFound(method)
 }

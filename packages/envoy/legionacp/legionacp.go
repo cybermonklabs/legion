@@ -468,6 +468,19 @@ type FinishRetireParams struct {
 	Removed      bool  `json:"removed"`
 }
 
+// RetirementsResult lists the directory retirements that stand on one executor, each with the
+// person or service holding it, so a taker can finish its own after a restart.
+type RetirementsResult struct {
+	Retirements []Retirement `json:"retirements"`
+}
+
+type Retirement struct {
+	RetirementID int64  `json:"retirementId"`
+	Directory    string `json:"directory"`
+	Taker        string `json:"taker"`
+	StartedAt    string `json:"startedAt"`
+}
+
 // WorkspaceParams is MethodWorkspace's request: the session's workspace from now on, nil for none
 // (then the session gets only the tools that run beside its driver), and why it changes. A request
 // with no delivery id gets one.

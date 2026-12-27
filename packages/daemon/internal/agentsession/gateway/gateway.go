@@ -54,6 +54,7 @@ type Options struct {
 	PeerUsers           map[uint32]PeerUser
 	PeerSessions        SessionCgroupLookup
 	Pods                Pods
+	Retirements         Retirements
 	PeerCgroupRoot      string
 	Logger              *slog.Logger
 	ConnectionActivity  func(delta int)
