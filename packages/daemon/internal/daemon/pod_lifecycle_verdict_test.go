@@ -37,8 +37,18 @@ var podLifeArms = map[string][]string{
 	"start-lost-answer": {"boot-with-the-first-image", "prepare-the-first-pod", "a-start-loses-its-replacement-answer", "the-boot-settles-the-starts-act-once", "no-controller-took-a-turn"},
 	"start-lost-answer-no-sweep": {"boot-with-the-first-image", "prepare-the-first-pod", "a-start-loses-its-replacement-answer",
 		"the-boot-settles-the-starts-act-once", "no-controller-took-a-turn"},
-	"start-moved-address": {"boot-with-the-first-image", "prepare-the-first-pod", "a-moved-stream-address-replaces-the-pod-only-after-the-turn",
-		"no-controller-took-a-turn"},
+	"move-stream-reachable":    podLifeMoveSteps("the-turn-ends-over-the-old-route-before-one-replacement"),
+	"move-stream-disconnected": podLifeMoveSteps("the-pod-and-claim-outlast-a-move-with-no-route"),
+	"move-stream-idle":         podLifeMoveSteps("the-moved-address-replaces-the-idle-process"),
+	"move-daemon-reachable":    podLifeMoveSteps("the-turn-ends-over-the-old-route-before-one-replacement"),
+	"move-daemon-disconnected": podLifeMoveSteps("the-pod-and-claim-outlast-a-move-with-no-route"),
+	"move-daemon-idle":         podLifeMoveSteps("the-moved-address-replaces-the-idle-process"),
+	"move-envoy-reachable":     podLifeMoveSteps("the-turn-ends-over-the-old-route-before-one-replacement"),
+	"move-envoy-disconnected":  podLifeMoveSteps("the-pod-and-claim-outlast-a-move-with-no-route"),
+	"move-envoy-idle":          podLifeMoveSteps("the-moved-address-replaces-the-idle-process"),
+	"move-nats-reachable":      podLifeMoveSteps("the-turn-ends-over-the-old-route-before-one-replacement"),
+	"move-nats-disconnected":   podLifeMoveSteps("the-pod-and-claim-outlast-a-move-with-no-route"),
+	"move-nats-idle":           podLifeMoveSteps("the-moved-address-replaces-the-idle-process"),
 	"start-unbound-launcher": {"boot-with-the-first-image", "prepare-the-first-pod",
 		"a-start-over-an-unbound-launcher-replaces-the-pod-only-after-the-siblings-turn", "no-controller-took-a-turn"},
 	"start-unbound-launcher-idle": {"boot-with-the-first-image", "prepare-the-first-pod",
@@ -61,6 +71,11 @@ var podLifeArms = map[string][]string{
 		"the-settled-act-starts-the-claim-once", "no-controller-took-a-turn"},
 	"act-stopped": {"boot-with-the-first-image", "prepare-the-first-pod", "an-unsettled-act-holds-a-stopped-claim",
 		"the-settled-act-starts-no-stopped-claim", "no-controller-took-a-turn"},
+}
+
+func podLifeMoveSteps(step string) []string {
+	return []string{"give-the-moved-address-a-route-the-driver-owns", "boot-with-the-first-image", "prepare-the-first-pod", step,
+		"no-controller-took-a-turn"}
 }
 
 type podLifeControl struct {

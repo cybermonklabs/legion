@@ -34,8 +34,12 @@ The fixture's own `kubectl exec` uses the cluster's admin account.
 
 - The four `act-*` arms reproduce a start over an act the release cannot settle.
   Each one leaves the pod deleting under the same finalizer as `unknown-outcome`, and lets the release leave the Sandbox.
-  `act-completion` then waits only for the release's completion. `act-boot` also restarts the daemon. `act-forced` also has the operator start the tester. `act-stopped` also has the operator stop the implementer.
-  For two minutes after the trigger, nothing may suspend the Sandbox or replace its pod. The driver then removes the finalizer, and the act reads as made or not made.
+  `act-completion` then waits only for the release's completion.
+  `act-boot` also restarts the daemon.
+  `act-forced` also has the operator start the tester.
+  `act-stopped` also has the operator stop the implementer.
+  For two minutes after the trigger, nothing may suspend the Sandbox or replace its pod.
+  The driver then removes the finalizer, and the act reads as made or not made.
   After that, the implementer must start exactly once with no operator step, or, in `act-stopped`, not at all.
   The run says `UNKNOWN` when the daemon's records do not hold the act on the pod the release judged, or when the act never reads as made or not made.
 
@@ -45,7 +49,7 @@ These arms check R44's replacement sentence, *"Only the matching pod can be repl
 `start-turn`, `start-writer`, `start-stale` and both `start-lost-answer` arms give the issue's Sandbox a volume claim template the daemon does not render, check that the pod keeps running, and then have the operator start the issue's tester in that pod.
 The start cannot run in the pod, so it replaces it.
 On kind the Agent Sandbox API refuses that change, since a Sandbox's volume claim templates are immutable, so these arms fail before any start; their trigger needs a kept-volume microVM pod.
-`start-moved-address` moves a fixed facet of the pod instead, and the `start-unbound-launcher` arms remove a launcher Secret; no added role or image change is the trigger of any of them.
+The `start-unbound-launcher` arms remove a launcher Secret instead; no added role or image change is the trigger of any of them.
 
 - `start-turn` starts the tester while the implementer's turn runs, and `start-writer` while the implementer's background writer runs.
   For three minutes the pod must stay, the sibling's turn or writer must keep running, and nothing may suspend the Sandbox.
@@ -58,14 +62,32 @@ On kind the Agent Sandbox API refuses that change, since a Sandbox's volume clai
   The next boot must settle the start's recorded act, create the Sandbox once, and run the tester in the new pod.
   `start-lost-answer-no-sweep` runs the same steps on a copy whose update-round sweep settles no recorded act (`pod-lifecycle-kind/cases/start-lost-answer-no-sweep.patch`), as the deletion of the rounds leaves the daemon, so the settle must come from another path.
 
-- `start-moved-address` restarts the daemon with its worker stream on another port while the implementer's turn runs, so a fixed facet of the pod moved.
-  For three minutes the pod must stay and the turn must keep running; once the driver ends the turn, the pod must go after that end.
-
 - `start-unbound-launcher` deletes the launcher Secret of a role other than the implementer and the tester while the implementer's turn runs, checks that the pod keeps running for 20 seconds, and has the operator start the tester.
   The trigger is a planted outside change to a launcher Secret; on kind the production triggers (a kept-volume disk-shape change) cannot fire, because a gVisor issue pod keeps no volume (`issuePod.disk` in `packages/daemon/internal/runtime/sandbox/podkind.go`).
   The start must not suspend the pod while the turn runs; the driver's gate holds the start's suspension to read the start's recorded act, then lets it go.
   The run says `UNKNOWN` in its `FAIL` line when the start recorded no act that gives the unbound launchers as its reason for the judged pod, or when the pod went before the start.
+
 - `start-unbound-launcher-idle` runs the same fault with the implementer between turns, where the replacement is correct: the start must replace the pod, and the tester must run in the new pod.
+
+- `start-stale-unbound`, `start-lost-answer-unbound` and `start-lost-answer-no-sweep-unbound` run the steps of `start-stale` and the two `start-lost-answer` arms with the deleted launcher Secret as the trigger.
+  Each `-idle` control of theirs runs the step of `start-unbound-launcher-idle`.
+
+## Moved addresses
+
+These arms check R20's sentence *"Running agents finish under their original attempts"* across a move of one of the four addresses a pod is handed: the worker stream (`move-stream-*`), the daemon's URL (`move-daemon-*`), Envoy's URL (`move-envoy-*`) and the NATS URL (`move-nats-*`).
+Before the first boot the driver puts the address behind a port it holds, and between two boots it moves the address to a new port.
+Kind proves the ordering only; the proof on the target runtime stays open.
+Each arm says `UNKNOWN` in its `FAIL` line unless pod and process are the ones that came up, nothing replaced them first, the process holds the old address, the old port has the route the arm needs, and the turn runs at the move in the two arms that hold one.
+
+- `move-<address>-reachable` forwards the old port to the new listener.
+  For three minutes the pod, the process and its turn must stay, with no Sandbox suspension and no launch.
+  Once the driver ends the turn, the turn's end must arrive from the process the move found, and the daemon must then replace that process exactly once, at the new address.
+
+- `move-<address>-disconnected` closes the old port, so a connection to it is refused.
+  For three minutes the pod, the process, its claim and its turn must stay, with no Sandbox suspension and no launch: loss of contact does not prove an exit.
+
+- `move-<address>-idle` makes the same move with the implementer between turns: the daemon must replace the process at the new address.
+  The arm reads the new address from the new pod's `--connect` flag for the stream, and from the Sandbox's address record of the new generation for the three others.
 
 ## Run the proof
 
@@ -81,12 +103,13 @@ bash scripts/e2e/pod-lifecycle-kind.sh
 bash scripts/e2e/pod-lifecycle-kind.sh --arms
 bash scripts/e2e/pod-lifecycle-kind.sh --arm recovery
 bash scripts/e2e/pod-lifecycle-kind.sh --starts
+bash scripts/e2e/pod-lifecycle-kind.sh --moves
 bash scripts/e2e/pod-lifecycle-kind.sh --controls
 bash scripts/e2e/pod-lifecycle-kind.sh --control release-stale-uid --control close-read
 ```
 
-With no arguments, the script runs every arm, then every control, then every start arm.
-`--arm` takes an arm or a start arm, and the script fails at the first run that does not end as it must.
+With no arguments, the script runs every arm, then every control, then every start arm, then every move arm.
+`--arm` takes an arm, a start arm or a move arm, and the script fails at the first run that does not end as it must.
 Each run builds the driver and the release command from the recorded commit, extracted afresh, and a control applies its one production patch to that copy.
 A control runs its arm only up to the step it must fail, and skips earlier steps it does not need.
 It passes only when the driver fails with the expected `FAIL` line and, where the patch logs one, the patched code's marker is in a boot's daemon log.

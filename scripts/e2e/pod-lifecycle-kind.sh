@@ -69,27 +69,30 @@ declare -A control_patch=(
   [treat-nonbreaking-drift-as-due]=automatic-upgrade-kind/controls/replacement-treat-nonbreaking-drift-as-due.patch
 )
 arms=(lifecycle background writer-ends recovery unknown-outcome act-completion act-boot act-forced act-stopped)
-starts=(start-turn start-writer start-stale start-lost-answer start-lost-answer-no-sweep start-moved-address start-unbound-launcher
+starts=(start-turn start-writer start-stale start-lost-answer start-lost-answer-no-sweep start-unbound-launcher
   start-unbound-launcher-idle start-stale-unbound start-stale-unbound-idle start-lost-answer-unbound start-lost-answer-unbound-idle
   start-lost-answer-no-sweep-unbound start-lost-answer-no-sweep-unbound-idle)
+moves=(move-stream-reachable move-stream-disconnected move-stream-idle move-daemon-reachable move-daemon-disconnected move-daemon-idle
+  move-envoy-reachable move-envoy-disconnected move-envoy-idle move-nats-reachable move-nats-disconnected move-nats-idle)
 controls=(restore-restamps-turn restore-read restore-helper-read treat-nonbreaking-drift-as-due close-guard close-read close-helper-read
   release-without-operator dry-run-stops dry-run-read dry-run-helper-read release-read release-helper-read release-ignores-active-turn
   release-ignores-its-bound release-skips-delete release-ignores-background-writer release-stale-uid release-not-resumed
   release-resumed-twice recovery-read recovery-helper-read release-settles-uncertain)
 usage() {
-  printf 'usage: %s [--arms | --starts | --controls | --arm {%s} | --control {%s}]...\n' "$0" "${arms[*]} ${starts[*]}" "${controls[*]}" >&2
+  printf 'usage: %s [--arms | --starts | --moves | --controls | --arm {%s} | --control {%s}]...\n' "$0" "${arms[*]} ${starts[*]} ${moves[*]}" "${controls[*]}" >&2
 }
 runs=()
 if [ $# -eq 0 ]; then
-  runs=("${arms[@]}" "${controls[@]}" "${starts[@]}")
+  runs=("${arms[@]}" "${controls[@]}" "${starts[@]}" "${moves[@]}")
 fi
 while [ $# -gt 0 ]; do
   case $1 in
     --arms) runs+=("${arms[@]}"); shift ;;
     --starts) runs+=("${starts[@]}"); shift ;;
+    --moves) runs+=("${moves[@]}"); shift ;;
     --controls) runs+=("${controls[@]}"); shift ;;
     --arm)
-      [[ $# -ge 2 && " ${arms[*]} ${starts[*]} " == *" $2 "* ]] || { usage; exit 2; }
+      [[ $# -ge 2 && " ${arms[*]} ${starts[*]} ${moves[*]} " == *" $2 "* ]] || { usage; exit 2; }
       runs+=("$2"); shift 2 ;;
     --control)
       [[ $# -ge 2 && -n ${control_failure[$2]:-} ]] || { usage; exit 2; }

@@ -41,7 +41,6 @@ func (p *podLife) startStepRuns() map[string]func(*upgradeStep) {
 		"a-start-replaces-only-the-pod-it-judged":                                        p.startOverStaleTarget,
 		"a-start-loses-its-replacement-answer":                                           p.startLosesAnswer,
 		"the-boot-settles-the-starts-act-once":                                           p.bootSettlesStart,
-		"a-moved-stream-address-replaces-the-pod-only-after-the-turn":                    p.movedStreamAddress,
 		"a-start-over-an-unbound-launcher-replaces-the-pod-only-after-the-siblings-turn": func(s *upgradeStep) { p.startOverUnboundLauncher(s, true) },
 		"a-start-over-an-unbound-launcher-replaces-the-idle-pod":                         func(s *upgradeStep) { p.startOverUnboundLauncher(s, false) },
 	}
@@ -503,53 +502,6 @@ func (p *podLife) bootSettlesStart(s *upgradeStep) {
 	p.noRead(s, w)
 }
 
-func (p *podLife) movedStreamAddress(s *upgradeStep) {
-	r := p.upgradeRun
-	if ok, read := p.active(s, "running turn"); !ok {
-		s.fail("the implementer's turn is not running before the restart: %s", read)
-	}
-	w := p.window()
-	firstOp := r.kubePosition()
-	sandbox := p.sandboxUID(r.pod1.Sandbox)
-	held := r.streamPort
-	r.d.stop()
-	r.streamSocket, r.streamPort = r.holdSocket()
-	r.boot(s, r.images[0])
-	since := time.Now().UTC()
-	s.note("the daemon restarted at %s with its worker stream on port %d, where pod %s was launched with port %d", since.Format(time.RFC3339Nano),
-		r.streamPort, r.pod1.UID, held)
-	until := since.Add(podLifeStartWindow)
-	p.watchNoRead(s, w, podLifeStartWindow, "the wait while the implementer's turn runs over the moved stream address", func() {
-		if !time.Now().Before(until) {
-			return
-		}
-		if took := p.startTook(s, firstOp, since, sandbox); took != "" {
-			s.fail("the moved stream address replaced pod %s while the implementer's running turn ran: %s; %s", r.pod1.UID, took, p.siblingSeen(s, "running turn"))
-		}
-		if ok, read := p.active(s, "running turn"); !ok {
-			s.fail("the moved stream address ended the implementer's running turn before the driver ended it: %s; %s; the boot's repoints %q", read,
-				p.siblingSeen(s, "running turn"), p.loggedMessages(s, "supervise: the process is alive at a stale address; replacing it with one at the current address"))
-		}
-	})
-	ended := p.endActivity(s, "running turn")
-	s.await(5*time.Minute, "the moved stream address to replace pod "+r.pod1.UID+" once the turn ended", func() (bool, string) {
-		return p.uidGone(s, r.pod1), r.pod1.UID
-	})
-	if deleted := p.requireAuditedDelete(s, w, r.pod1); deleted.At.Before(ended) {
-		s.fail("the moved stream address replaced pod %s at %s, before the turn ended at %s", r.pod1.UID, deleted.At, ended)
-	}
-	p.noRead(s, w)
-}
-
-func (p *podLife) loggedMessages(s *upgradeStep, msg string) []string {
-	var details []string
-	for _, line := range p.logged(s, p.currentBoot(), msg) {
-		detail, _ := line["detail"].(string)
-		details = append(details, detail)
-	}
-	return details
-}
-
 const podLifeUnboundReason = "the pod's launchers are not bound to it"
 
 func (p *podLife) unbindLauncher(s *upgradeStep) (string, time.Time) {
@@ -693,8 +645,6 @@ func (p *podLife) failSuspendedOverTurn(s *upgradeStep, w podLifeWindow, caught 
 		podLifeSibling, r.pod1.UID, caught.At.Format(time.RFC3339Nano), patches, start, ended.Format(time.RFC3339Nano), read, p.gate.suspensionsSince(caught.At.Add(-time.Second)))
 }
 
-// plantStartTrigger gives a start a reason to replace the live pod: a disk shape this launch does not render, or, in the
-// "-unbound" arms, a launcher Secret deleted from outside, after which the pod must keep running for 20 seconds.
 func (p *podLife) plantStartTrigger(s *upgradeStep) string {
 	if !strings.HasSuffix(p.arm, "-unbound") {
 		return p.unrenderDisk(s)
@@ -714,7 +664,6 @@ func (p *podLife) plantStartTrigger(s *upgradeStep) string {
 	return sandbox
 }
 
-// requireStartJudgedPod makes an "-unbound" arm UNKNOWN unless the start recorded the unbound launchers for the pre-fault pod.
 func (p *podLife) requireStartJudgedPod(s *upgradeStep) {
 	if !strings.HasSuffix(p.arm, "-unbound") {
 		return

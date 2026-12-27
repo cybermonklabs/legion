@@ -53,8 +53,6 @@ func (p *podLife) removeHoldFinalizer() error {
 		"patch", "pod", p.pod1.Name, "--type=json", "-p", `[{"op":"remove","path":"/metadata/finalizers"}]`).Run()
 }
 
-// unsettledActHolds leaves the issue's pod with a release over an act on its volume that nobody can read, fires one trigger
-// that could start the stopped claim, and requires that no start suspends the Sandbox or replaces its pod while the act stands.
 func (p *podLife) unsettledActHolds(s *upgradeStep, trigger string) {
 	r := p.upgradeRun
 	if ok, read := p.active(s, "running turn"); !ok {
@@ -116,7 +114,6 @@ func (p *podLife) unsettledActHolds(s *upgradeStep, trigger string) {
 		podLifeUnsettledWindow, what, u.triggered.Format(time.RFC3339Nano), p.acts.Uncertain.Operation, r.pod1.Sandbox, r.pod1.UID)
 }
 
-// unsettledSetup makes the arm UNKNOWN unless the daemon's store holds the unsettled act on the pod the release judged.
 func (p *podLife) unsettledSetup(s *upgradeStep) {
 	r := p.upgradeRun
 	rows := p.issueActs(s)
@@ -130,7 +127,6 @@ func (p *podLife) unsettledSetup(s *upgradeStep) {
 	s.note("the daemon's records hold the unsettled act: %s", podLifeActLine(rows))
 }
 
-// unsettledBreak names each suspension, Sandbox delete or pod replacement on the issue's Sandbox since the release began.
 func (p *podLife) unsettledBreak(s *upgradeStep) string {
 	r := p.upgradeRun
 	u := p.unsettled
@@ -178,7 +174,6 @@ func (p *podLife) requireUnsettledHeld(s *upgradeStep, when string) {
 	}
 }
 
-// volumeActReading reads the act on the volume as the runtime does (actState, runtime/sandbox/drift.go).
 func (p *podLife) volumeActReading(s *upgradeStep) (string, bool) {
 	r := p.upgradeRun
 	got := strings.Fields(p.kubectl(p.t, nil, "-n", podLifeNamespace, "get", "sandboxes.agents.x-k8s.io", r.pod1.Sandbox, "--ignore-not-found",
@@ -216,8 +211,6 @@ func (p *podLife) loggedSince(s *upgradeStep, msg string, since time.Time, keep 
 	return got
 }
 
-// settledActStarts settles the act (the pod the finalizer held goes, so the Sandbox runs a pod of its own again) and requires
-// want automatic starts of the claim the release stopped, with no operator step after the settlement.
 func (p *podLife) settledActStarts(s *upgradeStep, want int) {
 	r := p.upgradeRun
 	p.requireUnsettledHeld(s, "the settlement")

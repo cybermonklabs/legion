@@ -65,13 +65,14 @@ func TestThePodLifecycleKeepsReleasesAndRecoversLive(t *testing.T) {
 	t.Setenv(upgradeCaseEnv, "dirty")
 	p := newPodLife(t)
 	p.arm = arm
-	if strings.HasPrefix(arm, "start-") {
+	if strings.HasPrefix(arm, "start-") || strings.HasPrefix(arm, "move-") {
 		p.installGate()
 	}
 	defer p.writeReport()
 	runs := p.stepRuns()
 	maps.Copy(runs, p.startStepRuns())
 	maps.Copy(runs, p.actStepRuns())
+	maps.Copy(runs, p.moveStepRuns())
 	for _, name := range plan {
 		run, ok := runs[name]
 		if !ok {
@@ -97,6 +98,7 @@ type podLife struct {
 	gate       *podLifeGate
 	lostActs   []store.PodReplacement
 	unsettled  podLifeUnsettled
+	move       podLifeMove
 }
 
 type podLifeDisk struct {
