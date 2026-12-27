@@ -1,11 +1,17 @@
 /** @stack real the drawer's own bar is read after a navigation cancels the first agents read, which
  *  a recording answers with the cancelled entry */
 import { openAgents, setLiveSessions } from "./agents";
-import { createIssue, createProject } from "./api";
+import { createAsk, createIssue, createProject } from "./api";
 import { openFilterPanel } from "./filters";
 import { openDrawerRow } from "./inbox-drawer";
-import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
-import { replyRowId, seedCommentThread, seedThirteen, THREAD_SESSION } from "./inbox-threads";
+import { inboxPane, inboxRow, paneScroller, selectRow } from "./inbox-pane";
+import {
+  asSession,
+  replyRowId,
+  seedCommentThread,
+  seedThirteen,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { pressOnceTheShellListens } from "./keyboard";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
@@ -160,3 +166,51 @@ async function expectWholeReply(body: Locator): Promise<void> {
   await expect(last).toBeInViewport();
   expect(await clampedParts(turn)).toEqual([]);
 }
+
+// SLOW(>=2s): open a real question and use its menu without a pointer.
+test("the opened Inbox More keeps option and navigation keys inside the menu", async ({ page }) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Mirror plan" });
+  const ask = await createAsk(
+    issue.key,
+    {
+      options: [{ label: "Morning" }, { label: "Evening" }],
+      question: "Which checkpoint should we keep?",
+    },
+    asSession()
+  );
+  await createAsk(issue.key, { question: "What changed in the other reply?" }, asSession());
+  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.goto("/");
+  await selectRow(page, ask.id);
+  const card = inboxPane(page);
+  const more = card.locator("[data-ask-more]");
+  const other = card.getByRole("radio", { exact: true, name: "Other" });
+  const copy = card.getByRole("menuitem", { name: /^Copy reference / });
+  await expect(other).toBeVisible();
+  await expect(more).toHaveCount(1);
+  await paneScroller(page).focus();
+  await more.evaluate((button) => (button as HTMLButtonElement).click());
+  await expect(copy).toBeVisible();
+  await expect.soft(more).toBeFocused();
+  await more.focus();
+  await page.keyboard.press("0");
+  await expect.soft(other).not.toBeChecked();
+  await expect.soft(more).toBeFocused();
+  await copy.focus();
+  const address = page.url();
+  await page.keyboard.press("j");
+  await page.keyboard.press("k");
+  await page.keyboard.press("x");
+  await expect.soft(page).toHaveURL(address);
+  await expect.soft(page.getByRole("toolbar", { name: "Selected rows" })).toHaveCount(0);
+  await expect.soft(copy).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(copy).toHaveCount(0);
+  await expect(more).toBeFocused();
+  await paneScroller(page).focus();
+  await page.keyboard.press("0");
+  await expect(other).toBeChecked();
+  await expect(card.locator("[data-ask-answer]")).toBeFocused();
+});
