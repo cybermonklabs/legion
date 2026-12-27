@@ -1150,11 +1150,19 @@ So a revoke of a read profile's grant withholds its write sibling too.
 A login alias, `{"name": "OWNER_SLACK_LOGIN", "source": "SLACK_LOGIN", "loginAlias": true}`, gives a
 person's own `slack-login` or `google-login` secret a second name. The alias takes its source's
 value, owner, tier, `requesters` and `max-grant`, so a session gets the same answer under both
-names, and the source stays served by its own name. The profiles file is refused when an alias
-names no other `source`, or writes `tier`, `requesters`, `maxGrant`, `github`, `google`, `proxy` or
-`allow`, an empty or `null` value included. The alias is refused `profile-block-mismatch` when its
-source is of another type, no person owns it, it carries a `proxy` or `proxy-narrowed` tag, or
-another profile holds the source's name or is served in its place.
+names, and the source stays served by its own name. With `"replacesSource": true` the alias takes
+its source's name instead: the source is served by the alias's name alone, a request of the old
+name is answered as an unknown name, and a grant of it releases nothing. The release still reads the
+source's stored value and mints under the source's name, so a Slack login keeps its one refresh
+chain. This renames a login for every caller without moving its stored secret: stage the alias
+without the flag, move the callers, then set it. Setting the flag is an edit of the alias's entry,
+so it ends the alias's grants once, as any edit of a profile does; the owner's next request is
+decided as before. The profiles file is refused when an alias names no other `source`, or writes
+`tier`, `requesters`, `maxGrant`, `github`, `google`, `proxy` or `allow`, an empty or `null` value
+included, and when a profile that is no alias writes `replacesSource`. The alias is refused
+`profile-block-mismatch` when its source is of another type, no person owns it, it carries a
+`proxy` or `proxy-narrowed` tag, another profile holds the source's name, or a profile that is no
+alias serves the source through a kind.
 
 The policy's **version** is the SHA-256 of every served secret's name, owner, tier, source, max
 grant, `requesters` list, `scopes` list, `admin` mark, project and project channels, and of the
