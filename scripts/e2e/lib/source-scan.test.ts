@@ -1053,6 +1053,25 @@ describe("the parser", () => {
     expect(run.stdout).toBe("working directory\n");
   });
 
+  test.each([
+    ["none", "", 0],
+    ["two, the last with no newline", '{"tree":{"Type":"File"}}\\n{"tree":{"Type":"File"}}', 2],
+  ])(
+    "a parser that answers one text with %s fails the scan, naming both counts",
+    (_name, answers, count) => {
+      const { run } = scanWith((dir) => {
+        const standIn = join(dir, "bin", "shelltree");
+        writeFileSync(standIn, `#!/bin/sh\n/bin/cat >/dev/null\nprintf '${answers}'\n`, {
+          mode: 0o755,
+        });
+        return standIn;
+      }, 'parseShellText("counted", "echo hi"); console.log("parsed");');
+      expect(run.status).not.toBe(0);
+      expect(run.stdout).toBe("");
+      expect(run.stderr).toContain(`shelltree answered ${count} of 1 texts`);
+    }
+  );
+
   test("a LEGION_TEST_SHELLTREE that names no executable file fails the scan, naming the variable", () => {
     for (const kind of ["missing", "directory", "not-executable"]) {
       const { dir, run } = scanWith((dir) => {
