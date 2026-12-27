@@ -564,11 +564,11 @@ func tupleAt(v ssa.Value, i int) types.Type { return v.Type().(*types.Tuple).At(
 func (g *generator) load(addr ssa.Value, pos token.Pos, t types.Type) []source {
 	switch a := addr.(type) {
 	case *ssa.Alloc:
-		if v := g.p.localVar(a.Pos(), a.Type(), g.fn); v != nil {
+		if v := g.p.localVar(a); v != nil {
 			return g.localRead(v, pos)
 		}
 	case *ssa.FreeVar:
-		if v := g.p.localVar(a.Pos(), a.Type(), g.fn); v != nil {
+		if v := g.p.localVar(a); v != nil {
 			return g.localRead(v, pos)
 		}
 	case *ssa.Global:
@@ -717,14 +717,14 @@ func (g *generator) store(x *ssa.Store) {
 	val := g.srcOf(x.Val)
 	switch a := x.Addr.(type) {
 	case *ssa.Alloc:
-		if v := g.p.localVar(a.Pos(), a.Type(), g.fn); v != nil {
+		if v := g.p.localVar(a); v != nil {
 			if g.p.tracked(v.Type()) {
 				g.storeVar(v, val)
 			}
 			return
 		}
 	case *ssa.FreeVar:
-		if v := g.p.localVar(a.Pos(), a.Type(), g.fn); v != nil {
+		if v := g.p.localVar(a); v != nil {
 			if g.p.tracked(v.Type()) {
 				g.storeVar(v, val)
 			}
@@ -777,9 +777,9 @@ func (g *generator) written(val ssa.Value, srcs []source) []source {
 func (g *generator) addressedVar(addr ssa.Value) *types.Var {
 	switch a := addr.(type) {
 	case *ssa.Alloc:
-		return g.p.localVar(a.Pos(), a.Type(), g.fn)
+		return g.p.localVar(a)
 	case *ssa.FreeVar:
-		return g.p.localVar(a.Pos(), a.Type(), g.fn)
+		return g.p.localVar(a)
 	case *ssa.Global:
 		v, _ := a.Object().(*types.Var)
 		return v

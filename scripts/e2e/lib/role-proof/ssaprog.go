@@ -493,6 +493,7 @@ type ownVarKey struct {
 	root  *ssa.Function
 	local *types.Var
 	t     types.Type
+	slot  ssa.Value
 }
 
 func (p *program) ownVar(key ownVarKey, pos token.Pos, pkg *types.Package, name string, t types.Type) *types.Var {
@@ -518,8 +519,8 @@ func rootOf(fn *ssa.Function) *ssa.Function {
 	return fn
 }
 
-func (p *program) localVar(pos token.Pos, t types.Type, fn *ssa.Function) *types.Var {
-	vars := p.localVars(pos, t, fn)
+func (p *program) localVar(at ssa.Value) *types.Var {
+	vars := p.localVars(at)
 	if len(vars) == 0 {
 		return nil
 	}
@@ -531,8 +532,8 @@ type localKey struct {
 	pos token.Pos
 }
 
-func (p *program) localVars(pos token.Pos, t types.Type, fn *ssa.Function) []*types.Var {
-	root := rootOf(fn)
+func (p *program) localVars(at ssa.Value) []*types.Var {
+	pos, root := at.Pos(), rootOf(at.Parent())
 	pkg := root.Pkg
 	if origin := root.Origin(); origin != nil {
 		pkg = origin.Pkg
@@ -540,7 +541,7 @@ func (p *program) localVars(pos token.Pos, t types.Type, fn *ssa.Function) []*ty
 	if !pos.IsValid() || pkg == nil {
 		return nil
 	}
-	elem := derefType(t)
+	elem := derefType(at.Type())
 	var vars []*types.Var
 	for _, v := range p.locals[localKey{pkg.Pkg, pos}] {
 		if v.IsField() || (v.Pkg() != nil && v.Parent() == v.Pkg().Scope()) {
@@ -556,14 +557,36 @@ func (p *program) localVars(pos token.Pos, t types.Type, fn *ssa.Function) []*ty
 	if len(vars) > 0 || root.Origin() == nil {
 		return vars
 	}
-	for f := fn; f != nil; f = f.Parent() {
+	for f := at.Parent(); f != nil; f = f.Parent() {
 		results := f.Signature.Results()
 		for i := range results.Len() {
 			if r := results.At(i); r.Pos() == pos && types.Identical(r.Type(), elem) {
-				return []*types.Var{p.ownLocal(root, r, elem)}
+				return []*types.Var{p.ownVar(ownVarKey{slot: captured(at)}, pos, pkg.Pkg, r.Name(), elem)}
 			}
 		}
 	}
+	return nil
+}
+
+func captured(v ssa.Value) ssa.Value {
+	for {
+		fv, ok := v.(*ssa.FreeVar)
+		if !ok {
+			return v
+		}
+		v = closureOf(fv.Parent()).Bindings[slices.Index(fv.Parent().FreeVars, fv)]
+	}
+}
+
+func closureOf(fn *ssa.Function) *ssa.MakeClosure {
+	for _, b := range fn.Parent().Blocks {
+		for _, instr := range b.Instrs {
+			if mc, ok := instr.(*ssa.MakeClosure); ok && mc.Fn == fn {
+				return mc
+			}
+		}
+	}
+	defect("the function literal %s captures a variable and no instruction of %s makes its closure", fn, fn.Parent())
 	return nil
 }
 
@@ -630,7 +653,7 @@ func loadsOrSelects(instr ssa.Instruction, op *ssa.Value) bool {
 func (p *program) markAddress(own addresses, fn *ssa.Function, v ssa.Value) {
 	switch a := v.(type) {
 	case *ssa.Alloc, *ssa.FreeVar:
-		for _, lv := range p.localVars(a.Pos(), a.Type(), fn) {
+		for _, lv := range p.localVars(a) {
 			own.vars[lv] = true
 		}
 	case *ssa.Global:

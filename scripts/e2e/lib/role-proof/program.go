@@ -168,7 +168,7 @@ func (p *program) referred(o *object) []reference {
 		}
 		var out []reference
 		for _, fv := range fn.FreeVars {
-			if v := p.localVar(fv.Pos(), fv.Type(), fn); v != nil {
+			if v := p.localVar(fv); v != nil {
 				out = append(out, reference{p.varNodeOf(v), v.Type()})
 			}
 		}
