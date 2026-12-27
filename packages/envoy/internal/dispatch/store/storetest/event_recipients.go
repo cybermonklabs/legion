@@ -14,13 +14,14 @@ type RecipientRow struct {
 	Kind, Addressee, Reason string
 	Place                   int64
 	PersonWords, AtCommit   bool
+	FollowsThread           bool
 }
 
 // ReadRecipientRows reads the event_recipients rows of ids, each event's in place order.
 func ReadRecipientRows(t testing.TB, database *store.Store, ids []int64) map[int64][]RecipientRow {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
-		select event_id, addressee_kind, addressee, reason, place, person_words, at_commit
+		select event_id, addressee_kind, addressee, reason, place, person_words, at_commit, follows_thread
 		from event_recipients where event_id = any($1::bigint[])
 		order by event_id, place
 	`, ids)
@@ -32,7 +33,7 @@ func ReadRecipientRows(t testing.TB, database *store.Store, ids []int64) map[int
 	for rows.Next() {
 		var eventID int64
 		var row RecipientRow
-		if err := rows.Scan(&eventID, &row.Kind, &row.Addressee, &row.Reason, &row.Place, &row.PersonWords, &row.AtCommit); err != nil {
+		if err := rows.Scan(&eventID, &row.Kind, &row.Addressee, &row.Reason, &row.Place, &row.PersonWords, &row.AtCommit, &row.FollowsThread); err != nil {
 			t.Fatalf("read an event_recipients row: %v", err)
 		}
 		recorded[eventID] = append(recorded[eventID], row)
@@ -61,7 +62,7 @@ func WaitPastTheCatchUpMargin(t testing.TB, database *store.Store, at time.Time)
 // MarkWithRows writes eventID's mark and rows as a write records them at its commit: each row
 // written at the commit, with its event's time and whether its event is a person's of the types
 // personWordsTypesSQL lists (model.PersonWordsEventTypesSQL, which storetest may not import). A
-// row's own PersonWords and AtCommit are not read.
+// row's own PersonWords, AtCommit and FollowsThread are not read.
 func MarkWithRows(t testing.TB, database *store.Store, eventID int64, personWordsTypesSQL string, rows []RecipientRow) {
 	t.Helper()
 	batch := &pgx.Batch{}

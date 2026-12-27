@@ -187,6 +187,37 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 	}
 }
 
+// checkFollowersSay appends the event that arrange seeds, once marked as this build's write marks
+// it and once with no mark, as an older build's write leaves it, and holds each session's copy to
+// want: whether it says that the session follows the thread.
+func checkFollowersSay(t *testing.T, arrange func(t *testing.T, database *store.Store, broker *events.Broker) int64, want map[string]bool) {
+	t.Helper()
+	for name, marked := range map[string]bool{"marked": true, "with no mark": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			event := arrange(t, database, events.NewBroker())
+			if !marked {
+				forgetRecipients(t, database, []int64{event})
+			}
+			publisher := &recordingPublisher{}
+			deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
+			if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+				t.Fatalf("scan batch: %v", err)
+			}
+			says := map[string]bool{}
+			for _, item := range publisher.all() {
+				says[item.Topic] = strings.Contains(item.Payload, `"follows_thread":true`)
+			}
+			for session, follows := range want {
+				if got, sent := says[contracts.LegacyAgentSubject(session)]; !sent || got != follows {
+					t.Errorf("the copy to %s: sent=%t follows_thread=%t, want sent with %t", session, sent, got, follows)
+				}
+			}
+		})
+	}
+}
+
 // The copy a failed mention keeps for a session that left the thread is not sent because the
 // session follows it, so it does not say so; a follower's copy of the same reply does.
 func TestACopyKeptForAFailedMentionOfASessionThatLeftDoesNotSayItFollowsTheThread(t *testing.T) {
@@ -194,29 +225,40 @@ func TestACopyKeptForAFailedMentionOfASessionThatLeftDoesNotSayItFollowsTheThrea
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	leaver := model.Actor{Kind: "session", ID: "session-leaver"}
 	stayer := model.Actor{Kind: "session", ID: "session-stayer"}
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
-	root := seedThreadComment(t, database, "T-1", "", alice, nil)
-	seedThreadComment(t, database, "T-1", "", leaver, &root)
-	seedThreadComment(t, database, "T-1", "", stayer, &root)
-	chooseThread(t, database, root, leaver.ID, false)
-	reply := seedThreadComment(t, database, "T-1", "", alice, &root)
-	seedMentionDelivery(t, database, reply, leaver.ID, "failed")
-	appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: reply, ReplyTo: &root}, leaver.ID)
+	checkFollowersSay(t, func(t *testing.T, database *store.Store, broker *events.Broker) int64 {
+		seedIssue(t, database, "T-1", nil)
+		root := seedThreadComment(t, database, "T-1", "", alice, nil)
+		seedThreadComment(t, database, "T-1", "", leaver, &root)
+		seedThreadComment(t, database, "T-1", "", stayer, &root)
+		chooseThread(t, database, root, leaver.ID, false)
+		reply := seedThreadComment(t, database, "T-1", "", alice, &root)
+		seedMentionDelivery(t, database, reply, leaver.ID, "failed")
+		return appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: reply, ReplyTo: &root}, leaver.ID).ID
+	}, map[string]bool{leaver.ID: false, stayer.ID: true})
+}
 
-	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
-	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
-		t.Fatalf("scan batch: %v", err)
-	}
-	says := map[string]bool{}
-	for _, item := range publisher.all() {
-		says[item.Topic] = strings.Contains(item.Payload, `"follows_thread":true`)
-	}
-	for session, follows := range map[string]bool{leaver.ID: false, stayer.ID: true} {
-		if got, sent := says[contracts.LegacyAgentSubject(session)]; !sent || got != follows {
-			t.Fatalf("the copy to %s: sent=%t follows_thread=%t, want sent with %t", session, sent, got, follows)
-		}
+// A session that writes in a thread follows it. Its copy of a reply, of an edit and of a deletion
+// says so, but not where the issue's route or its claim sends the copy anyway: leaving the thread
+// would not stop that one.
+func TestAFollowersCopySaysSoUnlessTheRouteOrTheClaimSendsIt(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	routed := model.Actor{Kind: "session", ID: "session-routed"}
+	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
+	follower := model.Actor{Kind: "session", ID: "session-follower"}
+	for _, eventType := range []string{"comment.created", "comment.edited", "comment.deleted"} {
+		t.Run(eventType, func(t *testing.T) {
+			t.Parallel()
+			checkFollowersSay(t, func(t *testing.T, database *store.Store, broker *events.Broker) int64 {
+				seedIssue(t, database, "T-1", new("session:"+routed.ID))
+				claimIssue(t, database, "T-1", claimant)
+				root := seedThreadComment(t, database, "T-1", "", alice, nil)
+				for _, writer := range []model.Actor{routed, claimant, follower} {
+					seedThreadComment(t, database, "T-1", "", writer, &root)
+				}
+				reply := seedThreadComment(t, database, "T-1", "", alice, &root)
+				return appendCommentEvent(t, database, broker, eventType, alice, model.Comment{ID: reply, ReplyTo: &root}).ID
+			}, map[string]bool{routed.ID: false, claimant.ID: false, follower.ID: true})
+		})
 	}
 }

@@ -135,11 +135,14 @@ func listOf(raw json.RawMessage) []json.RawMessage {
 
 // Arm is one arm of the write's statement: a row of the route table. Order is its place among the
 // arms, Route its number in the table ("1", "2", "3", "4a" … "4f", "5", "6", "7", "8"), and Select a
-// select of (reason, kind, addressee, rank) that may name the statement's CTEs e and owner.
+// select of (reason, kind, addressee, rank) that may name the statement's CTEs e and owner. Where
+// Follows is set, Select also answers follows: whether the addressee is of the comment's thread
+// and has not left it.
 type Arm struct {
-	Order  int
-	Route  string
-	Select string
+	Order   int
+	Route   string
+	Select  string
+	Follows bool
 }
 
 // Arms answers the arms of the route table that event's type, notify, target, actor and payload
@@ -225,7 +228,10 @@ func (a *armBuilder) uuid(id string) (string, bool) {
 	return a.param(parsed.String(), "uuid"), true
 }
 
-const routeOrder = 1
+const (
+	routeOrder    = 1
+	claimantOrder = 2
+)
 
 func (a *armBuilder) route() {
 	a.add(routeOrder, "1", `
@@ -266,7 +272,7 @@ func (a *armBuilder) claimant() {
 	if !a.claims() {
 		return
 	}
-	a.add(2, "2", `
+	a.add(claimantOrder, "2", `
 	select 'claimant' as reason, 'session' as kind, owner.claimant as addressee, 0 as rank
 	from owner
 	where owner.claimant <> ''`)
@@ -331,12 +337,16 @@ func (a *armBuilder) threadMembers() {
 	if a.claims() {
 		conditions = append(conditions, "(reached.how <> '"+HowDocument+"' or owner.claimant = ''"+a.orMentioned(member)+")")
 	}
-	a.add(4, "4a", `
-	select case when reached.how = '`+HowDocument+`' then 'credit' else 'author' end as reason,
-	       'session' as kind, `+member+` as addressee, reached.rank
+	follows := "reached.how <> '" + HowDocument + "'"
+	if a.orMentioned(member) != "" {
+		follows += " and not " + a.left(member)
+	}
+	a.arms = append(a.arms, Arm{Order: 4, Route: "4a", Follows: true, Select: `
+	select case when reached.how = '` + HowDocument + `' then 'credit' else 'author' end as reason,
+	       'session' as kind, ` + member + ` as addressee, reached.rank, ` + follows + ` as follows
 	from owner
-	cross join `+numbered(Recipients("array["+thread+"]"), "key, session_id, how")+` as reached`+
-		where(conditions))
+	cross join ` + numbered(Recipients("array["+thread+"]"), "key, session_id, how") + ` as reached` +
+		where(conditions)})
 }
 
 func (a *armBuilder) documentCredits() {
@@ -507,16 +517,20 @@ func EventThread(eventType string, p Payload) string {
 }
 
 func (a *armBuilder) stays(conditions []string, column string) []string {
-	thread := EventThread(a.event.Type, a.event.Payload)
-	if thread == "" {
+	left := a.left(column)
+	if left == "" {
 		return conditions
 	}
-	id, ok := a.uuid(thread)
+	return append(conditions, "(not "+left+a.orMentioned(column)+")")
+}
+
+func (a *armBuilder) left(column string) string {
+	id, ok := a.uuid(EventThread(a.event.Type, a.event.Payload))
 	if !ok {
-		return conditions
+		return ""
 	}
-	return append(conditions, "(not exists (select 1 from ("+Leaves("array["+id+"]")+") as gone (key, session_id)"+
-		" where gone.session_id = "+column+")"+a.orMentioned(column)+")")
+	return "exists (select 1 from (" + Leaves("array["+id+"]") + ") as gone (key, session_id)" +
+		" where gone.session_id = " + column + ")"
 }
 
 func (a *armBuilder) orMentioned(column string) string {
