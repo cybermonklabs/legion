@@ -18,7 +18,7 @@ use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
 use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant, SystemTime};
@@ -1105,4 +1105,108 @@ fn an_edit_where_the_clock_of_the_store_is_ahead() {
     later();
     scratch.write("in", "2");
     assert_eq!(world.since(&file("in"), ahead, false), Since::Changed);
+}
+
+const MONTH: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// `check --rerun` leaves a second record with the same answers when all is well, and later withdraws only the newest.
+#[test]
+fn a_unit_that_fails_in_a_check_after_one_that_it_passed() {
+    let scratch = Scratch::new();
+    let fails = Cell::new(false);
+    let run = |name: &str| {
+        let mut ran = done(name, Vec::new());
+        if fails.get() {
+            ran.ended = Ended::Failed;
+        }
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    assert_eq!(rerun(&mut scratch.engine(&mut plugin), &[], 1, 1).unwrap(), (1, Vec::new()));
+    fails.set(true);
+    assert_eq!(rerun(&mut scratch.engine(&mut plugin), &[], 1, 1).unwrap().1.len(), 1);
+    let ends = scratch.drive(&mut plugin);
+    assert!(!ends["u"].is_good(), "it fails with these answers: {ends:?}");
+}
+
+/// `collect` reads which records there are, and then removes every file that it did not read.
+#[test]
+fn a_record_that_was_written_while_another_engine_collects() {
+    let scratch = Scratch::new();
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
+    let mut collects = scratch.store();
+    scratch.drive(&mut plugin);
+    collects.collect(MONTH).unwrap();
+    assert_eq!(names(&scratch.store_dir().join("records")).len(), 1, "it is new, and nobody replaced it");
+}
+
+/// `message.rs` says that an output is a file or a directory below the root. Nothing sees to it.
+#[test]
+fn an_output_that_is_not_below_the_root() {
+    let mut harm = Vec::new();
+    for path in [".", "", "d/..", "../beside"] {
+        let scratch = Scratch::new();
+        scratch.write("d/source", "1");
+        scratch.write("../beside", "1");
+        let run = |name: &str| with_path(done(name, Vec::new()), "all", path);
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        let _ = drive(&mut scratch.engine(&mut plugin), &[], 1);
+        scratch.write("a new source", "a day of work");
+        scratch.write("../beside", "2");
+        let _ = drive(&mut scratch.engine(&mut plugin), &[], 1);
+        let left = (names(&scratch.path("")).join(", "), scratch.read("../beside"));
+        if left != ("a new source, d".to_owned(), "2".to_owned()) {
+            harm.push(format!("{path:?} leaves {left:?}"));
+        }
+    }
+    assert!(harm.is_empty(), "{harm:?}");
+}
+
+/// The name of the half that was put back is new for each engine, so no later one finds it and removes it.
+#[test]
+fn what_an_engine_left_that_was_killed_while_it_restored() {
+    let scratch = Scratch::new();
+    scratch.write("lines.txt", &"a line\n".repeat(6_000_000));
+    let engine = || {
+        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        engine.arg("run").arg("--store").arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
+        engine.args(["--", env!("CARGO_BIN_EXE_toy-plugin")]).stdout(Stdio::null());
+        engine
+    };
+    let halves = || names(&scratch.path("")).into_iter().filter(|name| name.contains(".incremental-")).count();
+    assert!(engine().status().unwrap().success());
+    fs::remove_file(scratch.path("upper.txt")).unwrap();
+    let mut killed = engine().spawn().unwrap();
+    while halves() == 0 && killed.try_wait().unwrap().is_none() {}
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+    assert!(engine().status().unwrap().success());
+    assert_eq!(names(&scratch.path("")), ["lines.txt", "upper.txt"]);
+}
+
+#[test]
+fn two_units_that_make_the_same_file_or_one_in_the_other() {
+    for (first, second) in [("out", "out"), ("out", "out/b"), ("out/b", "out")] {
+        let scratch = Scratch::new();
+        let run = |name: &str| {
+            scratch.write("out/b", name);
+            with_path(done(name, Vec::new()), "text", if name == "a" { first } else { second })
+        };
+        let mut plugin = Closures::new(vec![unit("a"), unit("b")], |_, asked| yes(asked), run);
+        for _ in 0..2 {
+            let ends = scratch.drive(&mut plugin);
+            assert!(ends["a"].is_good(), "{ends:?}");
+            assert!(matches!(&ends["b"], End::Failed(_, why) if why.contains("an output of a too")), "{ends:?}");
+        }
+    }
+}
+
+#[test]
+fn a_foreign_file_with_a_large_number_among_the_withdrawals() {
+    let scratch = Scratch::new();
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
+    runs_then_keeps(&scratch, &mut plugin);
+    fs::write(scratch.store_dir().join("withdrawals").join(u64::MAX.to_string()), "").unwrap();
+    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "the store lost withdrawal"));
 }

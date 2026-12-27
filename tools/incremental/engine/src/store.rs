@@ -146,7 +146,7 @@ pub struct Store {
 impl Store {
     /// Opens the directory, and makes it if it is not there.
     pub fn open(dir: &Path) -> Result<Self> {
-        for part in ["records", "objects", "withdrawals", "scratch"] {
+        for part in ["records", "objects", "withdrawals", "scratch", "halves"] {
             fs::create_dir_all(dir.join(part)).on(dir.join(part).display())?;
         }
         let layers = dir.join("layers");
@@ -257,6 +257,17 @@ impl Store {
         questions(new).difference(&questions(old)).cloned().collect()
     }
 
+    /// The records of this unit with the same result for the same answers, itself included.
+    pub fn same(&self, record: &Record) -> Vec<Rc<Record>> {
+        let answers = |record: &Record| -> BTreeSet<(u32, Answer)> {
+            let notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| self.facts.notes.get(*note));
+            notes.map(|note| (note.question, note.answer.clone())).collect()
+        };
+        let of = answers(record);
+        let is_same = |one: &&Rc<Record>| one.outputs == record.outputs && answers(one) == of;
+        self.all(&record.unit).iter().filter(is_same).cloned().collect()
+    }
+
     /// The records of a unit that are older than those.
     pub fn older(&self, unit: &str) -> &[Rc<Record>] {
         self.all(unit).get(LOOKED_AT..).unwrap_or_default()
@@ -275,6 +286,7 @@ impl Store {
         let at_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX).max(self.newest + 1);
         let (name, bytes) = file::write_records(&self.facts, maker, at_ms, &records);
         self.replace(&self.dir.join("records").join(&name), &bytes)?;
+        self.files.insert(name.clone());
         for (place, record) in records.into_iter().enumerate() {
             self.add(Record { id: format!("{name}:{place}"), maker: maker.clone(), at_ms, ..record });
         }
@@ -358,16 +370,20 @@ impl Store {
         let dir = self.dir.join("withdrawals");
         let names = fs::read_dir(&dir).on(dir.display())?.map(|entry| entry.map(|entry| entry.file_name()));
         let names = names.collect::<io::Result<Vec<_>>>().on(dir.display())?;
-        let last = names.iter().filter_map(|name| name.to_str()?.parse::<u64>().ok()).max().unwrap_or(0);
-        while seen.number < last {
-            let path = self.withdrawal(seen.number + 1);
+        let numbers = names.iter().filter_map(|name| name.to_str()?.parse::<u64>().ok());
+        let numbers: BTreeSet<u64> = numbers.filter(|number| *number > seen.number).collect();
+        for number in numbers {
+            let path = self.withdrawal(number);
             let withdrawal = match fs::read(&path) {
                 Ok(bytes) => serde_json::from_slice(&bytes).ok(),
                 Err(error) if error.kind() == ErrorKind::NotFound => None,
                 Err(error) => return Err(error).on(path.display()),
             };
             let withdrawn = Rc::make_mut(&mut seen);
-            withdrawn.number += 1;
+            if number != withdrawn.number + 1 {
+                withdrawn.lost = Some(withdrawn.number + 1);
+            }
+            withdrawn.number = number;
             match withdrawal {
                 Some(Withdrawal::Record { id, why }) => {
                     withdrawn.records.insert(id, why);
@@ -477,16 +493,40 @@ impl Store {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let beside = parent.join(format!(".{name}.incremental-{}", *ENGINE));
         remove(&beside)?;
-        match self.build(content, &beside).on(path.display())? {
+        // An engine that is killed here leaves a half beside the output. The next one in this project finds it by this note.
+        let note = self.dir.join("halves").join(world::digest(beside.as_os_str().as_bytes()));
+        fs::write(&note, beside.as_os_str().as_bytes()).on(note.display())?;
+        let restored = self.restore_beside(content, path, &beside);
+        remove(&note)?;
+        restored
+    }
+
+    /// Removes what engines left in this project that were killed while they put an output back.
+    pub fn clean(&self, root: &Path) -> Result<()> {
+        let dir = self.dir.join("halves");
+        for entry in fs::read_dir(&dir).on(dir.display())? {
+            let note = entry.on(dir.display())?.path();
+            let half = PathBuf::from(OsString::from_vec(fs::read(&note).on(note.display())?));
+            let is_half = half.file_name().is_some_and(|name| name.to_string_lossy().contains(".incremental-"));
+            if is_half && half.starts_with(root) {
+                remove(&half)?;
+                remove(&note)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn restore_beside(&self, content: &str, path: &Path, beside: &Path) -> Result<bool> {
+        match self.build(content, beside).on(path.display())? {
             true => {
                 if path.is_dir() || beside.is_dir() {
                     remove(path)?;
                 }
-                fs::rename(&beside, path).on(path.display())?;
+                fs::rename(beside, path).on(path.display())?;
                 Ok(true)
             }
             false => {
-                remove(&beside)?;
+                remove(beside)?;
                 Ok(false)
             }
         }
@@ -580,7 +620,8 @@ impl Store {
             }
         }
         let day = since(DAY);
-        let records = self.sweep("records", |name, _| !live.contains(name))?;
+        // Another engine can have written a file since this store was opened.
+        let records = self.sweep("records", |name, _| !live.contains(name) && self.files.contains(name))?;
         self.records.values_mut().for_each(|all| all.retain(|record| live.contains(&of(record))));
         let objects = self.sweep("objects", |name, written| !named.contains(name) && written < day)?;
         self.sweep("scratch", |_, written| written < day)?;

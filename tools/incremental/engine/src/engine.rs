@@ -13,6 +13,7 @@ use crate::world::{Moment, Since, World, question_of};
 use crate::{Error, On, Result};
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -39,6 +40,8 @@ pub struct Engine<'a> {
     given: Vec<(Option<String>, Question, Given)>,
     held: HashMap<String, Held>,
     settled: HashMap<String, Settled>,
+    /// The unit that each output in the project is of.
+    made: BTreeMap<PathBuf, String>,
     /// How many decisions there were.
     turn: u64,
     /// The units that run whatever holds.
@@ -169,6 +172,7 @@ impl<'a> Engine<'a> {
         }
         let today = Today::open(&mut store, &maker)?;
         world.remember(store.stamps()?);
+        store.clean(world.root())?;
         Ok(Self {
             world,
             store,
@@ -178,6 +182,7 @@ impl<'a> Engine<'a> {
             given: Vec::new(),
             held: HashMap::new(),
             settled: HashMap::new(),
+            made: BTreeMap::new(),
             turn: 0,
             forced: BTreeSet::new(),
             out: BTreeMap::new(),
@@ -641,14 +646,46 @@ impl<'a> Engine<'a> {
     /// Settles a unit that [`Engine::hold`] said to keep, and changes nothing.
     pub fn settle(&mut self, unit: &str) {
         if let Some((_, outputs)) = self.held.get(unit).and_then(|held| held.kept.clone()) {
-            self.settled.insert(unit.to_owned(), Settled { turn: self.turn, outputs });
+            self.settle_with(unit, outputs);
         }
     }
 
-    /// Forbids the result of this record.
+    /// Forbids the result of this record, and of each that has the same result for the same answers.
     pub fn withdraw(&mut self, record: &Record, why: &str) -> Result<()> {
-        let (id, why) = (record.first().to_owned(), why.to_owned());
-        self.store.withdraw(&Withdrawal::Record { id, why }).map(drop)
+        let ids: BTreeSet<String> = self.store.same(record).iter().map(|one| one.first().to_owned()).collect();
+        for id in ids {
+            self.store.withdraw(&Withdrawal::Record { id, why: why.to_owned() })?;
+        }
+        Ok(())
+    }
+
+    /// Another unit whose output is at one of these paths, or above or below it, with that path.
+    fn other_maker(&self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Option<String> {
+        let paths = outputs.values().filter_map(|kept| match kept {
+            Kept::Path(path, _) => Some(path),
+            Kept::Text(_) => None,
+        });
+        paths.into_iter().find_map(|path| {
+            let place = self.world.place(path);
+            let above = place.ancestors().filter_map(|place| self.made.get(place));
+            let below =
+                self.made.range(place.clone()..).take_while(|(one, _)| one.starts_with(&place)).map(|(_, one)| one);
+            let other = above.chain(below).find(|other| *other != unit)?;
+            Some(format!("{path} is, wholly or in part, an output of {other} too"))
+        })
+    }
+
+    /// Notes the outputs of a unit that has its end.
+    fn settle_with(&mut self, unit: &str, outputs: BTreeMap<String, Kept>) {
+        if self.settled.contains_key(unit) {
+            self.made.retain(|_, other| other != unit);
+        }
+        for kept in outputs.values() {
+            if let Kept::Path(path, _) = kept {
+                self.made.insert(self.world.place(path), unit.to_owned());
+            }
+        }
+        self.settled.insert(unit.to_owned(), Settled { turn: self.turn, outputs });
     }
 
     /// Why the result of this record may not be given to anybody.
@@ -684,9 +721,13 @@ impl<'a> Engine<'a> {
         if self.store.withdrawn()?.number != number {
             return Ok(Verdict::Run(withdrawn()));
         }
+        if let Some(why) = self.other_maker(unit, &outputs) {
+            return Ok(Verdict::Run(Why::Excluded(why)));
+        }
         for (name, kept) in &outputs {
             if let Kept::Path(path, content) = kept
                 && !self.world.has(path, content)
+                && self.world.is_below(path)
                 && !self.store.restore(content, &self.world.place(path))?
             {
                 return Ok(Verdict::Run(Why::OutputLost(name.clone())));
@@ -695,7 +736,7 @@ impl<'a> Engine<'a> {
         if self.store.withdrawn()?.number != number {
             return Ok(Verdict::Run(withdrawn()));
         }
-        self.settled.insert(unit.to_owned(), Settled { turn: self.turn, outputs: outputs.clone() });
+        self.settle_with(unit, outputs.clone());
         self.out.insert(unit.to_owned(), number);
         if let Some(record) = self.held.get(unit).and_then(|held| held.record.as_ref()) {
             self.store.uses(record);
@@ -800,16 +841,20 @@ impl<'a> Engine<'a> {
                     for (name, output) in &ran.outputs {
                         match self.keep(output)? {
                             Ok(kept) => drop(outputs.insert(name.clone(), kept)),
-                            Err(path) => {
+                            Err(why) => {
                                 ran.ended = Ended::Failed;
-                                ran.word = Some(format!("it says that it made {path}, which is not there"));
+                                ran.word = Some(why);
                             }
                         }
+                    }
+                    if let Some(why) = self.other_maker(&unit, &outputs) {
+                        ran.ended = Ended::Failed;
+                        ran.word = Some(why);
                     }
                 }
                 if ran.ended == Ended::Done {
                     self.out.remove(&unit);
-                    self.settled.insert(unit.clone(), Settled { turn: self.turn, outputs: outputs.clone() });
+                    self.settle_with(&unit, outputs.clone());
                 }
                 let (ended, word) = (ran.ended, ran.word.clone());
                 self.ran.insert(unit.clone(), (ran, outputs));
@@ -840,13 +885,16 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// Keeps an output. Gives back the path at which nothing is.
+    /// Keeps an output, or says why that cannot be one.
     fn keep(&self, output: &Output) -> Result<std::result::Result<Kept, String>> {
         Ok(match output {
             Output::Text(text) => Ok(Kept::Text(text.clone())),
+            Output::Path(path) if !self.world.is_below(path) => {
+                Err(format!("it says that it made {path:?}, which is no path below the project"))
+            }
             Output::Path(path) => match self.store.put(&self.world.place(path))? {
                 Some(content) => Ok(Kept::Path(path.clone(), content)),
-                None => Err(path.clone()),
+                None => Err(format!("it says that it made {path}, which is not there")),
             },
         })
     }

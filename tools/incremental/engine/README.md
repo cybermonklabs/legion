@@ -146,6 +146,7 @@ An output that is a symbolic link is kept as what it points to.
 
 An output that is put back replaces all that is at its path, so what you add to a directory that is an output is lost.
 Elsewhere the engine removes nothing.
+An output has to be below the project, and no two units can have the same one, or one inside the other.
 If an older result comes back, what a newer run made besides stays where it is, and a unit that lists the directory sees it.
 
 Stop all work at once when your input ends.
@@ -202,4 +203,5 @@ The store is a directory.
 `incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
 One engine at most works in a project directory at a time; another one ends with an error.
 Several can share a store.
+A program that writes a file through a memory map may leave its times as they were, and the engine then does not see the change.
 The engine compares file times, so the store and the project have to be on file systems with the same clock.

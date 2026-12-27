@@ -117,7 +117,8 @@ pub struct Rerun {
 }
 
 /// Runs up to `count` of these units again that hold now, and gives how many ran and which gave something else. Such a
-/// unit gives another result for the same answers, or its record misses something. That record is withdrawn.
+/// unit gives another result for the same answers, or its record misses something. That record is withdrawn, with each that
+/// says the same.
 pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) -> Result<(usize, Vec<Rerun>)> {
     let holds = status(engine, wanted)?.into_iter().filter(|(_, now)| matches!(now, Now::Holds(_)));
     let holds: Vec<String> = holds.map(|(unit, _)| unit).collect();

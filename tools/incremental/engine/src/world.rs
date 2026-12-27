@@ -326,6 +326,19 @@ impl World {
         }
     }
 
+    /// Whether a path names something below the root, so that an output there can be replaced and nothing else goes with it.
+    pub fn is_below(&self, path: &str) -> bool {
+        let path = Path::new(path);
+        let path = if path.is_absolute() { path.strip_prefix(&self.root).unwrap_or(Path::new("..")) } else { path };
+        let mut parts = path.components().filter(|part| *part != Component::CurDir).peekable();
+        parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_)))
+    }
+
+    /// The root.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Whether this content is at this path.
     pub fn has(&self, path: &str, there: &str) -> bool {
         self.answer(&question_of(path, there)) == Some(Answer::Found(there.to_owned()))
