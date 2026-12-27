@@ -26,6 +26,8 @@ const (
 	defineRecoveryRoom = 30 * time.Second
 	definitionAttempts = 3
 	pendingDefinition  = "d.attempts is not null and d.finished_at is null"
+
+	definitionClaimWait = runHeartbeatLapse - 2*runHeartbeat
 )
 
 type definitionRun struct {
@@ -233,7 +235,7 @@ func (s *server) resumeDefinition(ctx context.Context, id, person string) error 
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("claim a stopped Define: %w", err)
 	}
-	claiming, cancel := context.WithTimeout(s.postContext(), runHeartbeatLapse)
+	claiming, cancel := s.clock().WithTimeout(s.postContext(), definitionClaimWait)
 	defer cancel()
 	run := definitionRun{id: id, person: person, model: s.deps.RewriteDefine.config.Model}
 	var ended bool

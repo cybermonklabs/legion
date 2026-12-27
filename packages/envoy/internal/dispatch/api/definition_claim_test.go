@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -13,6 +14,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -22,6 +26,7 @@ func (rig *rewriteRig) stoppedDefinition() string {
 	rig.t.Helper()
 	askID := rig.ask(rewriteQuestion + " The store holds it.")
 	defined := rig.define("alice", map[string]any{"ask_id": askID, "words": []string{"store"}})
+	testwait.Returns(rig.t, "the first run to end", rig.served.detached.Wait)
 	if _, err := rig.database.Pool.Exec(context.Background(), `
 		update definitions set started_at = now() - $2::interval, heartbeat_at = now() - $2::interval,
 			finished_at = null, definitions = '[]' where id = $1::uuid`,
@@ -82,7 +87,7 @@ func (c *claimCutConn) Read(b []byte) (int, error) {
 
 func TestADefinitionAttemptCountedAsItsCallerLeavesIsRun(t *testing.T) {
 	t.Parallel()
-	rig := newRewriteRig(t, nil)
+	rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: clocktest.TimeoutsAtGiveUp(t, clock.Real())})
 	id := rig.stoppedDefinition()
 	caller, leave := context.WithCancel(t.Context())
 	defer leave()
@@ -121,7 +126,7 @@ func TestADefinitionAttemptCountedAsItsCallerLeavesIsRun(t *testing.T) {
 
 func TestADefinitionAttemptIsNotCountedAfterItsCallerOrTheServerEnded(t *testing.T) {
 	t.Parallel()
-	rig := newRewriteRig(t, nil)
+	rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: clocktest.TimeoutsAtGiveUp(t, clock.Real())})
 	id := rig.stoppedDefinition()
 	live := t.Context()
 	ended, end := context.WithCancel(live)
@@ -148,13 +153,25 @@ func TestADefinitionAttemptIsNotCountedAfterItsCallerOrTheServerEnded(t *testing
 
 func TestAStoppedDefinitionIsClaimedByOneProcessAndNotAfterItsAnswer(t *testing.T) {
 	t.Parallel()
-	rig := newRewriteRig(t, nil)
+	rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: clocktest.TimeoutsAtGiveUp(t, clock.Real())})
 	id := rig.stoppedDefinition()
 	other := directServer(rig.served.deps)
 	testcleanup.Add(t, func() { testwait.Returns(t, "the other process's run to end", other.detached.Wait) })
+	holder, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	if _, err := holder.Exec(t.Context(), `select 1 from definitions where id = $1::uuid for update`, id); err != nil {
+		t.Fatalf("hold the stopped definition: %v", err)
+	}
 	claims := make(chan error, 2)
 	for _, process := range []*server{rig.served, other} {
 		go func() { claims <- process.resumeDefinition(t.Context(), id, "alice") }()
+	}
+	storetest.WaitForLockWaiters(t, holder, cap(claims))
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatalf("let both claims go on: %v", err)
 	}
 	for range cap(claims) {
 		if err := testwait.Receive(t, "both processes' claims", claims); err != nil {
@@ -169,8 +186,60 @@ func TestAStoppedDefinitionIsClaimedByOneProcessAndNotAfterItsAnswer(t *testing.
 	if err := other.resumeDefinition(t.Context(), id, "alice"); err != nil {
 		t.Fatalf("a claim of an answered definition: %v", err)
 	}
-	other.detached.Wait()
+	testwait.Returns(t, "the other process's runs to end", other.detached.Wait)
+	testwait.Returns(t, "the first process's runs to end", rig.served.detached.Wait)
 	if attempts, calls := rig.definitionAttempts(id), rig.defineCalls(); attempts != 2 || calls != 2 {
 		t.Fatalf("%d attempts and %d model calls, want the first run's and one recovered run's", attempts, calls)
+	}
+}
+
+func TestARepeatedDefineIsAnsweredPendingByAStoppingServer(t *testing.T) {
+	t.Parallel()
+	hold, release := heldReply(t)
+	rig := newRewriteRigWith(t, nil, rewriteRigOptions{
+		clock:   clocktest.TimeoutsAtGiveUp(t, clock.Real()),
+		timeout: testwait.UntilGiveUp(t),
+		rules: []modeltest.Rule{{Contains: defineMarker, Once: true, Reply: modeltest.Reply{
+			Text: `{"definitions":[{"words":"store","meaning":"The first run's answer.","links":[]}]}`,
+			Hold: hold,
+		}}},
+	})
+	body := map[string]any{"ask_id": rig.ask("The store keeps the deploy record."), "words": []string{"store"}}
+	const route, key = "/api/v1/definitions", "define-repeated-at-a-stop"
+	created := keyedRequest(t, rig.handler, http.MethodPost, route, body, "alice", key)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("the first process answered %d %s, want 201", created.Code, created.Body)
+	}
+	id := decodeBody[definitionRead](t, created).ID
+	testwait.Until(t, "the first process to call the held model (the calls last read)", func() (int, bool) {
+		calls := rig.defineCalls()
+		return calls, calls == 1
+	})
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		update definitions set started_at = now() - $2::interval, heartbeat_at = now() - $2::interval where id = $1::uuid`,
+		id, intervalOf(runHeartbeatLapse+5*time.Second)); err != nil {
+		t.Fatalf("lapse the first run's heartbeat: %v", err)
+	}
+	mux := http.NewServeMux()
+	deps := rig.served.deps
+	deps.Notices = nil
+	lifetime, stop := context.WithCancel(t.Context())
+	stopping := register(mux, lifetime, deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, stopping) })
+	stop()
+
+	repeated := keyedRequest(t, mux, http.MethodPost, route, body, "alice", key)
+	if repeated.Code != http.StatusCreated || !replayed(repeated) {
+		t.Fatalf("the stopping server answered the repeat %d %s (replayed %v), want 201 replayed", repeated.Code, repeated.Body, replayed(repeated))
+	}
+	if read := decodeBody[definitionRead](t, repeated); read.ID != id || read.State != definitionDefining {
+		t.Fatalf("the stopping server answered the repeat %+v, want definition %s still pending", read, id)
+	}
+	if attempts := rig.definitionAttempts(id); attempts != 1 {
+		t.Fatalf("the stopping server counted attempt %d, which it cannot run", attempts)
+	}
+	release()
+	if read := rig.completedDefinition("alice", definitionRead{ID: id, State: definitionDefining}); read.State != definitionDefined {
+		t.Fatalf("the definition after its first run = %+v, want defined", read)
 	}
 }

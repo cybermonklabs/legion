@@ -32,10 +32,10 @@ test("Define ends (g): another process returns the committed definition after SI
   await checkDefineEnds(browser, testInfo, "g");
 });
 
-const leaseStepMs = 17_000;
+const runAgedMs = 17_000;
 const pageStepMs = 1_000;
 const pauseAheadMs = 10_000;
-const reconnectMs = 25_000;
+const reconnectLimitMs = 25_000;
 
 for (const stops of [1, 3]) {
   // SLOW(>=2s): the case kills live processes and waits for the popover to recover.
@@ -125,8 +125,8 @@ for (const stops of [1, 3]) {
           expect(
             await sql(`with aged as (
               update definitions
-              set started_at = started_at - interval '${leaseStepMs} milliseconds',
-                  heartbeat_at = heartbeat_at - interval '${leaseStepMs} milliseconds'
+              set started_at = started_at - interval '${runAgedMs} milliseconds',
+                  heartbeat_at = heartbeat_at - interval '${runAgedMs} milliseconds'
               where id = ${sqlLiteral(id)} and attempts = ${attempt}
                 and finished_at is null and heartbeat_at >= started_at
               returning id
@@ -134,7 +134,7 @@ for (const stops of [1, 3]) {
             "only the still-pending attempt of the dead process is aged"
           ).toBe("1");
           let steppedMs = 0;
-          while (subscriptions.length === openedBefore && steppedMs < reconnectMs) {
+          while (subscriptions.length === openedBefore && steppedMs < reconnectLimitMs) {
             await page.clock.runFor(pageStepMs);
             steppedMs += pageStepMs;
             await expect
@@ -143,7 +143,7 @@ for (const stops of [1, 3]) {
               })
               .toBe(0);
           }
-          advancedMs += Math.max(steppedMs, leaseStepMs);
+          advancedMs += Math.max(steppedMs, runAgedMs);
         }
         await expect
           .poll(() => subscriptions.filter((path) => path === streamPath).length, {
