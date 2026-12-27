@@ -347,27 +347,31 @@ func (b *rankBoardRig) cutover(told ...*rankProject) {
 
 func (b *rankBoardRig) noCutover(span time.Duration, earlier string, told ...*rankProject) {
 	b.t.Helper()
-	deadline := time.Now().Add(span)
-	for time.Now().Before(deadline) {
+	var broken string
+	if testwait.Holds(span, 200*time.Millisecond, func() bool {
 		for _, path := range []string{"/api/v1/projects", "/api/v2/projects"} {
 			if status, read := dispatchAnswerAs(b.t, earlier, http.MethodGet, path, nil, asPerson); status != http.StatusOK || strings.Contains(string(read), "one_board_order") {
-				b.t.Fatalf("while two builds serve, the earlier process's GET %s answered HTTP %d %s, want 200 with no one_board_order", path, status, read)
+				broken = fmt.Sprintf("while two builds serve, the earlier process's GET %s answered HTTP %d %s, want 200 with no one_board_order", path, status, read)
+				return true
 			}
 		}
 		var stored int
 		if err := b.pool.QueryRow(b.t.Context(), `select count(*) from project_rank_orders where rank_order = 'one_board_order'`).Scan(&stored); err != nil {
 			b.t.Fatal(err)
 		}
-		read := b.readCutover()
-		if read.defaulted != "" || stored != 0 {
-			b.t.Fatalf("a cutover was made while two builds serve: default %q, %d rows hold one_board_order", read.defaulted, stored)
+		if read := b.readCutover(); read.defaulted != "" || stored != 0 {
+			broken = fmt.Sprintf("a cutover was made while two builds serve: default %q, %d rows hold one_board_order", read.defaulted, stored)
+			return true
 		}
 		for _, r := range told {
 			if n := b.cutoverEvents(r.cfg.Project); n != 0 {
-				b.t.Fatalf("%s has %d cutover events while two builds serve", r.cfg.Project, n)
+				broken = fmt.Sprintf("%s has %d cutover events while two builds serve", r.cfg.Project, n)
+				return true
 			}
 		}
-		time.Sleep(200 * time.Millisecond)
+		return false
+	}) {
+		b.t.Fatal(broken)
 	}
 	b.note("for %s while both builds serve: the earlier process's project reads carry no one_board_order, no default of project_rank_orders.rank_order, no row holds one_board_order, no cutover event", span)
 }
