@@ -377,13 +377,16 @@ func runOwned(cmd *exec.Cmd, limit time.Duration, stopOnCancel bool) (int, error
 		select {
 		case err := <-done:
 			if status == 0 {
-				status = exitStatus(err)
+				if stopOnCancel {
+					status = cancellationStatus()
+				}
+				if status == 0 {
+					status = exitStatus(err)
+				}
 			}
 			settleErr := settleSession(sid)
-			if stopOnCancel {
-				if cancelled := cancellationStatus(); cancelled != 0 {
-					status = cancelled
-				}
+			if stopOnCancel && status == 0 {
+				status = cancellationStatus()
 			}
 			return status, errors.Join(signalErr, settleErr)
 		case <-ticker.C:

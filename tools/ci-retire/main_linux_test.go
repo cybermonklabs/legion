@@ -47,7 +47,18 @@ func TestMain(m *testing.M) {
 			delivered := make(chan os.Signal, 1)
 			signal.Notify(delivered, syscall.SIGINT, syscall.SIGTERM)
 			go func() {
-				<-delivered
+				incoming := <-delivered
+				deadline := time.NewTimer(2 * time.Second)
+				defer deadline.Stop()
+				ticker := time.NewTicker(time.Millisecond)
+				defer ticker.Stop()
+				for cancellationStatus() != 128+int(incoming.(syscall.Signal)) {
+					select {
+					case <-ticker.C:
+					case <-deadline.C:
+						return
+					}
+				}
 				_ = os.WriteFile(filepath.Join(procDir, "signal-delivered"), []byte("delivered"), 0600)
 			}()
 			sessionProcRoot = procDir
@@ -711,6 +722,23 @@ func fixtureProcess(role string) int {
 			}
 		}
 	case "clean":
+		if fifo := os.Getenv("CI_RETIRE_FIXTURE_CLEAN_FIFO"); fifo != "" {
+			held, err := os.OpenFile(fifo, os.O_RDWR|syscall.O_NONBLOCK, 0)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 86
+			}
+			defer held.Close()
+			if err := held.SetReadDeadline(time.Now().Add(8 * time.Second)); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 86
+			}
+			var released [1]byte
+			if _, err := io.ReadFull(held, released[:]); err != nil || released[0] != 'r' {
+				fmt.Fprintf(os.Stderr, "fixture cleanup release = %q, want %q (%v)\n", released[:], "r", err)
+				return 86
+			}
+		}
 		if data, err := os.ReadFile(filepath.Join(root, "reader.pid")); err == nil {
 			pid, _ := strconv.Atoi(string(data))
 			if _, _, state := fixtureStat(pid); state != "" && state != "Z" {

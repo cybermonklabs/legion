@@ -25,6 +25,7 @@ It records an inventory's original raw Bazel workspace, output base and server o
 When no outer raw invocation occurs, it removes the validated temporary source and scratch without starting Bazel to query or expunge an output base.
 The selector's batch output needs no live server, but its registered source and output identities still need to match before removal.
 Cleanup refuses uncertain ownership or a live owned process, and preserves the work command's failure status when both work and cleanup fail.
+Settlement covers the command's own session and separately identified Bazel servers; callers must keep detached readers outside the scratch being retired.
 Server registration has a five-second acceptance and Git-command deadline.
 A claimed registration finishes its reads before its caller can begin cleanup; that deadline does not make synchronous filesystem reads interruptible.
 

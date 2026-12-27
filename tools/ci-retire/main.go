@@ -91,7 +91,7 @@ func runLifetime(args []string) (result int) {
 	stopCancellation := beginCancellation()
 	defer stopCancellation()
 	defer func() {
-		if cancelled := cancellationStatus(); cancelled != 0 {
+		if cancelled := cancellationStatus(); result == 0 && cancelled != 0 {
 			result = cancelled
 		}
 	}()
@@ -192,6 +192,9 @@ func runLifetime(args []string) (result int) {
 	}
 	if regErr := stopServers(); regErr != nil {
 		err = errors.Join(err, regErr)
+	}
+	if status == 0 {
+		status = cancellationStatus()
 	}
 	if err != nil {
 		cleanup := diagnostic(fmt.Errorf("cleanup refused or failed: %w", err))
