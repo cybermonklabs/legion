@@ -557,7 +557,6 @@
 ["TestAnUnchangedRegistrationWhoseEntryWriteIsSentAgainCountsOnce"]	270
 ["TestAnUnconfirmedFilterWriteOnAnotherListenerSendsTheNextHeartbeatToTheFullPath"]	270
 ["TestAnUnlistedGoogleIdentityIsRefused"]	270
-["TestAnUnreadableRoleFrameIsNamedInAFewDozenBytes"]	270
 ["TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain"]	270
 ["TestAnUnsubscribeNamingTheClaimsProcessFreesTheRoleAndRemovesItsTopics"]	270
 ["TestAnUnsubscribeThatDoesNotNameTheClaimsProcessFreesNoRole"]	270
