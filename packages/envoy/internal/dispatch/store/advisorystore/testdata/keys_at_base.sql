@@ -96,12 +96,6 @@ select 'owner-lock/project', 'tried', 'transaction', 'project=' || :'project', *
 from fixture_advisory_locks where classid <> 0x4F574E47;
 rollback;
 
--- internal/dispatch/store/migrations/20261115200014_owner_lock_legacy_gate.up.sql:163
-begin;
-select public.owner_lock_fleet(600, 3600) \g /dev/null
-select 'owner-lock-gate', 'tried', 'transaction', '', * from fixture_advisory_locks;
-rollback;
-
 -- internal/dispatch/store/access_rule.go:50,73,97-100
 begin;
 select count(pg_advisory_xact_lock(hashtext('dispatch-session-owner'), hashtext(lost.login)))

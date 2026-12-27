@@ -149,6 +149,15 @@ func makeWriteGuardGraph(graph *lockGraph) *writeGuardGraph {
 		takeOpaque:      map[*types.Var]bool{},
 		sourceChecks:    &rawSourceCounters{},
 	}
+	changesOptions := func(targets ...ast.Expr) {
+		for _, target := range targets {
+			if field, ok := ast.Unparen(target).(*ast.SelectorExpr); ok && guardType(s.info.TypeOf(field.X)) == guardPGX+".TxOptions" {
+				if v := s.variable(field.X); v != nil {
+					s.takeOpaque[v] = true
+				}
+			}
+		}
+	}
 	for _, source := range s.sources {
 		if s.testPackages[source.importPath] {
 			continue
@@ -156,6 +165,7 @@ func makeWriteGuardGraph(graph *lockGraph) *writeGuardGraph {
 		ast.Inspect(source.file, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.RangeStmt:
+				changesOptions(n.Key, n.Value)
 				if v := s.variable(n.Key); v != nil {
 					s.takeOpaque[v] = true
 				}
@@ -169,13 +179,7 @@ func makeWriteGuardGraph(graph *lockGraph) *writeGuardGraph {
 					}
 				}
 			case *ast.AssignStmt:
-				for _, lhs := range n.Lhs {
-					if field, ok := ast.Unparen(lhs).(*ast.SelectorExpr); ok && guardType(s.info.TypeOf(field.X)) == guardPGX+".TxOptions" {
-						if v := s.variable(field.X); v != nil {
-							s.takeOpaque[v] = true
-						}
-					}
-				}
+				changesOptions(n.Lhs...)
 				if len(n.Lhs) == len(n.Rhs) {
 					for i, lhs := range n.Lhs {
 						s.bind(lhs, n.Rhs[i])

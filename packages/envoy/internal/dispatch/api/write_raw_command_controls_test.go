@@ -71,6 +71,8 @@ func Run(ctx any, databaseURL, script string, variables map[string]string, out a
 		{name: "writable begin", old: "AccessMode: pgx.ReadOnly", replacement: "AccessMode: pgx.ReadWrite"},
 		{name: "begin options made writable elsewhere", old: "pgx.TxOptions{AccessMode: pgx.ReadOnly}", replacement: "auditOptions", extra: `var auditOptions = pgx.TxOptions{AccessMode: pgx.ReadOnly}
 func init() { auditOptions.AccessMode = pgx.ReadWrite }`},
+		{name: "begin options made writable by a range", old: "pgx.TxOptions{AccessMode: pgx.ReadOnly}", replacement: "auditOptions", extra: `var auditOptions = pgx.TxOptions{AccessMode: pgx.ReadOnly}
+func init() { for _, auditOptions.AccessMode = range []pgx.TxAccessMode{pgx.ReadWrite} {} }`},
 		{name: "begin options from a call", old: "pgx.TxOptions{AccessMode: pgx.ReadOnly}", replacement: "auditOptions", extra: `var auditOptions = pgx.TxOptions{AccessMode: pgx.ReadOnly}
 func init() { auditOptions, _ = chosen() }
 func chosen() (pgx.TxOptions, error) { return pgx.TxOptions{AccessMode: pgx.ReadWrite}, nil }`},

@@ -401,7 +401,7 @@ func TestTheMigrationScanSeesAPlantedFunction(t *testing.T) {
 		file            *Row
 	}{
 		{"unlisted function", planted, "planted takes pg_advisory_xact_lock with no row", nil, nil},
-		{"wrong key", `create or replace function public.owner_lock_fleet(legacy_window_secs double precision, mark_window_secs double precision) returns boolean language sql as $$ select pg_try_advisory_xact_lock_shared(4242, 0); $$;`, "owner_lock_fleet takes pg_try_advisory_xact_lock_shared with scope or key arguments that do not match owner-lock-gate", nil, nil},
+		{"wrong key", `create or replace function public.priority_members_lock() returns void language sql as $$ select pg_advisory_xact_lock(4242, 0); $$;`, "priority_members_lock takes pg_advisory_xact_lock with scope or key arguments that do not match priority-members", nil, nil},
 		{"wrong prefix", `create function public.planted(p_id text) returns void as $$ select pg_advisory_xact_lock_shared(hashtextextended('meaning_vector:' || p_id, 0)); $$ language sql;`, "planted takes pg_advisory_xact_lock_shared with scope or key arguments that do not match meaning-vectors-owner", &MeaningVectorsOwner, nil},
 		{"listed prefix", `create function public.planted(p_id text) returns void as $$ select pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || p_id, 0)); $$ language sql;`, "", &MeaningVectorsOwner, nil},
 		{"mode the row does not list", `create function public.planted(p_project text) returns void as $$ select pg_advisory_xact_lock_shared(hashtext('issue-rank:' || p_project)); $$ language sql;`, "planted takes pg_advisory_xact_lock_shared in a mode that issue-rank does not list", &IssueRank, nil},

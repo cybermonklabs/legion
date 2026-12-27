@@ -221,10 +221,10 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 }
 
 // QueueLockOwner queues owner's lock on b, a write phase's batch, as the registry's take tracked on
-// it (advisorystore.OwnerWrite), one pg_advisory_xact_lock that reads no fleet and takes no gate
-// (advisorystore.OwnerLockGate). Where the read phase took the lock it returns at once; otherwise
-// it waits past the role's default statement_timeout and keeps any bound the transaction set of
-// its own, as every registry take that waits does (advisorystore's lockwait.go).
+// it (advisorystore.OwnerWrite), one pg_advisory_xact_lock. Where the read phase took the lock it
+// returns at once; otherwise it waits past the role's default statement_timeout and keeps any
+// bound the transaction set of its own, as every registry take that waits does (advisorystore's
+// lockwait.go).
 func QueueLockOwner(b *WriteBatch, owner Owner) {
 	b.queueAdvisory(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), advisorystore.OwnerWrite(owner.LockKey()))
 }

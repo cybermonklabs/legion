@@ -47,7 +47,6 @@ var SQLFunctions = []string{
 	"meaning_vectors_fill_batch",
 	"meaning_vectors_sync",
 	"owner_lock",
-	"owner_lock_fleet",
 	"priority_members_lock",
 	"priority_members_lock_shared",
 }

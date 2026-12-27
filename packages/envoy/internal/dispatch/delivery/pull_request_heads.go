@@ -2028,12 +2028,10 @@ var pullRequestLink = regexp.MustCompile(pullRequestURLPattern)
 // own URL names no row. A closed row is left as it is, since no pass reads one, and so is a row
 // already unread.
 //
-// The caller writes this after the issue write commits, not inside its transaction. That
-// transaction holds the issue's owner lock, and a head write that moves an attribution locks the
-// row first and the owners after it (UpsertPullRequestHead), so a row locked under the owner lock
-// could make each wait for the other. A process that stops between the commit and this write
-// loses the mark, and the link then reaches the row at the pull request's next event, as the
-// attribution inputs no write reaches do; the window's read, owed in the transaction, is not lost.
+// The caller writes this after the issue write commits, not inside its transaction. A process that
+// stops between the commit and this write loses the mark, and the link then reaches the row at the
+// pull request's next event, as the attribution inputs no write reaches do; the window's read, owed
+// in the transaction, is not lost.
 func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Pool, urls []string) error {
 	repos, numbers := linkedPulls(urls)
 	if len(repos) == 0 {

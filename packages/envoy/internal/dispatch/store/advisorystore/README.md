@@ -94,7 +94,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `project-artifacts`
 - `agent-artifacts`
 - `pull-request-link-read`
-- `owner-lock-gate`
 - `owner-lock/artifact`
 - `owner-lock/issue`
 - `owner-lock/project`
