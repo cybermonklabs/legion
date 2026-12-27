@@ -226,23 +226,20 @@ func runValues(p *Package) map[ast.Node]bool {
 			unwrap(call.Fun, func(e ast.Expr) { called[e] = true })
 		}
 	})
-	values, kept := map[ast.Node]bool{}, map[types.Object]bool{}
+	values := map[ast.Node]bool{}
 	each(func(n ast.Node) {
-		e, ok := n.(ast.Expr)
-		if !ok || called[e] {
-			return
-		}
-		if tv := p.Info.Types[e]; tv.IsValue() && isRun(tv.Type) {
-			values[e] = true
-		}
-		if id, ok := e.(*ast.Ident); ok && p.Info.Uses[id] != nil {
-			kept[p.Info.Uses[id]] = true
+		if e, ok := n.(ast.Expr); ok && !called[e] {
+			if tv := p.Info.Types[e]; tv.IsValue() && isRun(tv.Type) {
+				values[e] = true
+			}
 		}
 	})
+	// Each use of such a variable other than to call it is a value of its own above. One of another
+	// type, as in `var run any = t.Run`, does not say what it holds.
 	local := func(to, from ast.Expr) {
 		id, _ := to.(*ast.Ident)
 		v := p.Info.Defs[id]
-		if v != nil && !kept[v] && v.Parent() != v.Pkg().Scope() {
+		if v != nil && isRun(v.Type()) && v.Parent() != v.Pkg().Scope() {
 			unwrap(from, func(e ast.Expr) { delete(values, e) })
 		}
 	}

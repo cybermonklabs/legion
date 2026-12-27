@@ -22,8 +22,8 @@ Where the call names the helper, a function or a method of a value, its names st
 Every other constant name in the source has no key, and `keys` prints it with the reason:
 
 - a loop or a function literal registers it, so the source does not say how often, or its name holds a number that `testing` gives to another (below);
-- its body is the value of a variable, what a call returns, a method of an interface or a function of another module;
-- a function of another module registers it, as a conformance suite of that module does with the test that it is given;
+- its body is the value of a variable, what a call returns, a method of an interface or a function of another module, so the source does not say here which code it runs. The reason is enough: the test around it holds that code;
+- a function of another module registers it, as a conformance suite of that module does with the test that it is given. The reason is enough here too: what it runs is that module's code, which the test around it holds by its version;
 - the subtest around it has no key;
 - the source does not say which name a run gives it: below a subtest whose name the code computes, in a function that only a value or an interface names, given to a function of ours that registers it, or beside another registration of the same name that has the key. The line then starts with `?` and the place, as in `?<package>/<file>:<line>/<name>`.
 

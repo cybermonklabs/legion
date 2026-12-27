@@ -331,6 +331,10 @@ var takers = map[string]string{
 	"PutRun":        `slot, call := plain.Slot[string, func(*testing.T), bool]("taken", none); *slot = t.Run; call()`,
 	"ReflectedRun":  `plain.Reflect(t.Run, "taken", none)`,
 	"InAClosure":    `shared = t; t.Run("x", func(t *testing.T) { giveShared() })`,
+	"GivenOn":       `run := t.Run; plain.All(runList{run}, "taken", none)`,
+	"GivenAsAny":    `var run any = t.Run; plain.Reflect(run, "taken", none)`,
+	"GivenByRef":    `run := t.Run; ref := &run; plain.All(runList{*ref}, "taken", none)`,
+	"GivenLater":    `var run func(string, func(*testing.T)) bool; run = t.Run; plain.All(runList{run}, "taken", none)`,
 }
 
 // keepers are uses beside another module's code that cannot register a subtest, whatever it gets.
