@@ -350,7 +350,7 @@ func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work
 	return keptNotice(issue, claims, work, failed, opening, "The read failed",
 		keptEnded("The pod and its disk stay, and the roles keep working in the pod on its old image and settings.", reasons),
 		"The daemon does not push this work and does not save it. "+
-			"The daemon opens an update round of its own over the pod for a change that stops each role from working in it. "+
+			"The daemon opens an update round of its own over the pod when the issue's repository is corrected. "+
 			"It also opens one for a role that must start in the pod but that the pod does not have. "+
 			"If such a role waited before this read, the daemon opens that round again only after a role of the issue starts or runs a turn, "+
 			"one hour after the read if the read failed, or when the pod moves. "+

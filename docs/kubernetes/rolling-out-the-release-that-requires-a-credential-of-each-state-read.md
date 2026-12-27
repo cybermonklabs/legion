@@ -27,7 +27,8 @@ Roll it out in this order:
    The stale-plugin lane relaunches an Oh My Pi role onto this release's plugin, because the role registered with a contract below this release's.
    No relaunch reaches a Claude Code role's plugin, which is the claude-envoy of the worker image its pod was made from, so this release raises the daemon API floor to its own contract entry (`DaemonAPIFloor`, [Contract discipline](contract-discipline.md#contract-discipline)).
    Every issue pod made before this release records a contract below the floor, or none, and the daemon keeps it.
-   So before you take this release, move each issue whose pod runs a Claude Code role to `backlog` and then to `todo`, which makes a new pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+   So before you take this release, have the roles of each issue whose pod runs a Claude Code role push their work, and move the issue to `backlog`.
+   Move it to `todo` once this release runs and the old pod is gone, which makes a new pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)); a pod that the earlier daemon makes is below the floor again.
    The new pod is made from `runtime.kubernetes.image` and records this release's contract, and its roles resume their sessions on this release's plugin, a Claude Code role on that image's claude-envoy.
    Work a role has not pushed by then goes with the pod's disk, unless that disk is a kept volume.
    A Claude Code role completes no step from the daemon release until its issue has a new pod.
