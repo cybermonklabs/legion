@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 022
 
-group_names=(fresh-install start-checks image-changes install-refusals named-only
+group_names=(fresh-install start-checks image-changes install-refusals named-only named-only-overrides
   earlier-setup interrupted-install adoption adoption-forms
   adoption-approval adoption-refusals adoption-rollback adoption-recovery adoption-interrupted)
 if [[ "$*" == --groups ]]; then
@@ -119,7 +119,7 @@ def compose(words):
         for volume in config["volumes"].values():
             (fake / "volumes" / volume["name"]).touch()
         (fake / "base" / project).write_text(files[0])
-    elif verb == "up" and services == ["role-service", "listener"]:
+    elif verb == "up" and services == ["role-service"]:
         if (fake / "old-configuration").exists():
             sys.exit("provision: the hub runs an older configuration than init rendered")
         if (fake / "fail-provision").exists():
@@ -471,8 +471,9 @@ group_fresh_install() {
     succeeded "a new public installation runs one Dispatch of its release (Compose $version)" fresh_installed
     if [ "$(line_of 'dispatch-guard empty-database')" -lt "$(line_of 'volume create envoy-dispatch-data')" ] &&
       [ "$(line_of 'volume create envoy-dispatch-data')" -lt "$(line_of ' up .* broker')" ] &&
-      [ "$(line_of ' up .* role-service listener')" -lt "$(line_of ' up .* dispatch$')" ]; then
-      pass "it proves the database empty before it makes anything, and starts Dispatch last (Compose $version)"
+      [ "$(line_of ' up .* role-service$')" -lt "$(line_of ' up .* listener$')" ] &&
+      [ "$(line_of ' up .* listener$')" -lt "$(line_of ' up .* dispatch$')" ]; then
+      pass "it proves the database empty before it makes anything, starts role-service before listener, and starts Dispatch last (Compose $version)"
     else fail "the fresh installation's order (Compose $version)"; fi
     single_node stop
     single_node start
@@ -599,6 +600,9 @@ group_named_only() {
     set_line "$setup_env" "${setting%%=*}" "${setting#*=}"
     fresh_refused "a named-only installation with ${setting%%=*}" "${setting%%=*}"
   done
+}
+
+group_named_only_overrides() {
   for setting in ENVOY_ROLE_PROJECT_ACCESS_URL=http://dispatch:8766 ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE=/run/envoy/token/dispatch \
     ENVOY_ROLE_PROJECT_ACCESS_SOCKET=/run/envoy/project-authority/dispatch.sock ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL=socks5h://127.0.0.1:1055 \
     ENVOY_ROLE_PROJECT_ACCESS_OTHER=forbidden 'ENVOY_ROLE_PROJECT_ACCESS_URL=""' 'ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE=""' \
@@ -752,9 +756,10 @@ group_adoption_approval() {
   site 'DISPATCH_TRUSTED_PROXY_RANGES: 100.64.7.0/24'
   touch "$world/fake/fail-provision"
   adopt
-  refused 'adoption whose provisioning fails' 'provisioning, and starting the role service and the listener failed'
-  if [ "$(running envoy-dispatch)" = 1.2.3 ] && [ "$(phase)" = recovered-serving ] && [ "$(<"$world/fake/unit")" = active ]; then
-    pass 'it leaves the running Dispatch and its updater as they were'
+  refused 'adoption whose provisioning fails' 'provisioning, and starting the role service failed'
+  if [ "$(running envoy-dispatch)" = 1.2.3 ] && [ "$(phase)" = recovered-serving ] && [ "$(<"$world/fake/unit")" = active ] &&
+    ! grep -q ' up .* listener$' "$world/fake/docker.log"; then
+    pass 'it leaves the running Dispatch and its updater as they were without starting the listener'
   else fail 'the adoption whose provisioning failed'; fi
   rm "$world/fake/fail-provision"
   adopt

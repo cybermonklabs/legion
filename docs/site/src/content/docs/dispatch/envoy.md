@@ -2297,10 +2297,18 @@ When you do not know the highest one, do not start the setup: after a guess that
 
 **Never restore `envoy_role_leases` alone.**
 This setup restores `envoy_role_leases` only as part of the whole NATS store (`envoy-single-node_nats-data`).
-Where only `envoy_role_leases` is lost, recreate it empty rather than restoring that bucket by itself.
-Before any step that restores, removes or recreates `envoy_role_leases`, stop the listener and any other old-path program persistently so they stay down while the bucket is absent or moving, and start them again only once the role service answers ready (`/readyz` 200); otherwise the old path can write a claim into the new bucket.
+Neither setup writes the closing key.
+Each step here that restores, removes or recreates `envoy_role_leases`, an empty recreation included, stops the listener and every other program that runs the old path before the bucket is absent or moving, in a way that a restart of Docker or of the machine does not undo (`./single-node.sh stop` stops the setup's `listener` and `dispatch`, and `restart: unless-stopped` keeps stopped containers down across restarts).
+Start them again only once `role-service` answers `/readyz` 200, whose start finds `stamp` missing and recovers; otherwise an old-path listener can write a claim of generation 0 into the new bucket and destinations refuse its effect.
+An ordinary start where `envoy_role_leases` still holds its `stamp` needs no such order.
 
-**After restoring either setup volume, or after an unclean machine stop,** keep sessions and any external listeners stopped and raise the generation before serving:
+**To recreate only `envoy_role_leases` empty** (when only that bucket is lost):
+
+1. Run `./single-node.sh stop` and keep any external listener or other old-path program stopped persistently across restarts.
+2. Do not restore `envoy_role_leases` from backup; while those programs stay stopped, run `./single-node.sh start` (which runs `provision` to recreate the empty bucket via `topology apply`, starts `role-service` and waits for `/readyz` 200 so recovery completes, and only then starts `listener` and `dispatch`).
+3. Start any external old-path program only once `role-service` is ready.
+
+**After restoring either setup volume, or after an unclean machine stop,** stop the setup first (`./single-node.sh stop`) and keep sessions and any external old-path programs stopped persistently while restoring the volume, then raise the generation before serving:
 
 ```sh
 ./single-node.sh stop
@@ -2313,7 +2321,7 @@ docker compose -p envoy-single-node -f /var/lib/envoy-single-node/installation/b
 
 `advance` raises the generation by one and prints it.
 While the printed number is not above every generation that a destination recorded, run it again; each run takes a new recovery id.
-Then start the setup (where recreating an empty `envoy_role_leases`, keep the listener stopped until `provision` recreates the bucket and `role-service` answers `/readyz` 200):
+Then start the setup (`./single-node.sh start` runs `provision` and waits for `role-service` to answer `/readyz` 200 before starting `listener` and `dispatch`):
 
 ```sh
 ./single-node.sh start --retained-generation <the highest generation any destination recorded>

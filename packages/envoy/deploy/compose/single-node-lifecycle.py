@@ -623,7 +623,8 @@ class Installation:
                 run("restarting the hub on its new configuration", command + ["restart", "nats"], capture=False)
                 run("waiting for the hub", command + [*up, "--no-deps", "nats"], timeout=PULL, capture=False)
                 break
-        run("provisioning, and starting the role service and the listener", command + [*up, "role-service", "listener"], timeout=BRING_UP, capture=False)
+        run("provisioning, and starting the role service", command + [*up, "role-service"], timeout=BRING_UP, capture=False)
+        run("starting the listener", command + [*up, "listener"], timeout=PULL, capture=False)
 
     def updater(self):
         unit = self.arguments.updater_unit or (self.state or {}).get("updater", {}).get("unit", "")

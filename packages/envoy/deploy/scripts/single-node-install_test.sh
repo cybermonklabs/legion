@@ -1,6 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+group_names=(install-and-compose paths-and-ports users-and-engine)
+if [[ "$*" == --groups ]]; then
+  printf '%s\n' "${group_names[@]}"
+  exit 0
+fi
+selected_groups=()
+if (($# == 0)); then
+  selected_groups=("${group_names[@]}")
+elif (($# == 1)); then
+  for listed in "${group_names[@]}"; do
+    [[ "$1" != "$listed" ]] || selected_groups=("$1")
+  done
+fi
+if ((${#selected_groups[@]} == 0)); then
+  {
+    printf 'usage: single-node-install_test.sh [<group>], <group> one of these (--groups prints them):\n'
+    printf '  %s\n' "${group_names[@]}"
+  } >&2
+  exit 2
+fi
+
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(mktemp -d)
 trap 'chmod -R u+rwx "$root" 2>/dev/null; rm -rf "$root"' EXIT
@@ -135,67 +156,6 @@ made_nothing() {
   fi
 }
 
-new_world install
-env_before=$(cat "$world/compose/.env")
-install --sessions-user alice --dispatch-user bob --state-dir "$world/disk/state"
-if [ "$status" -eq 0 ]; then pass 'an install as root on a rootful engine succeeds'; else fail "the install failed: $output"; fi
-state=$world/disk/state
-directories=("$state" "$state/sessions" "$state/private" "$state/private/dispatch-nats" "$state/private/dispatch-account"
-  "$state/project-authority" "$state/issuer-public" "$state/installation" "$state/installation/guard")
-modes=$("$real_stat" -c '%a' "${directories[@]}" | tr '\n' ' ')
-want_modes="711 2750 750 755 755 2750 2750 700 2750 "
-if [ "$modes" = "$want_modes" ]; then pass 'each directory has its mode'; else fail "the modes are $modes, want $want_modes"; fi
-want_chowns="0:0 $state
-2101:2301 $state/sessions
-2101:2101 $state/private/dispatch-nats
-2101:2101 $state/private/dispatch-account
-2101:2302 $state/private
-999:2303 $state/project-authority
-2101:2304 $state/issuer-public
-2202:999 $state/installation/guard
-2202:2302 $state/installation"
-if [ "$(cat "$world/fake/chown.log")" = "$want_chowns" ]; then pass 'each directory has its owner'; else fail "the owners set were
-$(cat "$world/fake/chown.log")
-want
-$want_chowns"; fi
-if grep -qx 'envoy-sessions:x:2301:alice' "$world/fake/group" && grep -qx -- '--system -- envoy-sessions' "$world/fake/groupadd.log"; then
-  pass 'the group envoy-sessions holds the sessions user alone'
-else fail "the group is $(grep envoy-sessions "$world/fake/group")"; fi
-if grep -qx 'envoy-dispatch:x:2302:bob' "$world/fake/group" && grep -qx -- '--system -- envoy-dispatch' "$world/fake/groupadd.log"; then
-  pass 'the group envoy-dispatch holds the user who starts Dispatch alone'
-else fail "the group is $(grep envoy-dispatch "$world/fake/group")"; fi
-want_env="$env_before
-ENVOY_UID=2101
-ENVOY_GID=2101
-ENVOY_STATE_DIR=$state
-ENVOY_SOCKET_DIR=$state/sessions
-DISPATCH_NATS_TOKEN_DIR=$state/private/dispatch-nats
-ENVOY_ACCOUNT_TOKEN_DIR=$state/private/dispatch-account
-ENVOY_DISPATCH_UID=999
-ENVOY_DISPATCH_GID=999
-ENVOY_DISPATCH_OPERATOR_UID=2202
-ENVOY_PROJECT_AUTHORITY_GID=2303
-ENVOY_ISSUER_PUBLIC_GID=2304
-DISPATCH_PROJECT_VISIBILITY_SOCKET_DIR=$state/project-authority
-ENVOY_ISSUER_PUBLIC_SOCKET_DIR=$state/issuer-public"
-if [ "$(cat "$world/compose/.env")" = "$want_env" ]; then pass 'the env file gains the installation'"'"'s settings'; else fail "the env file is
-$(cat "$world/compose/.env")"; fi
-if grep -qx 'envoy-project-authority:x:2303:envoy-single-node' "$world/fake/group" && grep -qx 'envoy-issuer-public:x:2304:envoy-single-node' "$world/fake/group"; then
-  pass "each socket directory's group holds the setup's user alone"
-else fail "the socket groups are $(grep -E 'authority|issuer' "$world/fake/group")"; fi
-if grep -q 'run --rm --entrypoint id ghcr.io/cybermonklabs/legion/envoy:test-tag -u' "$world/fake/docker.log"; then pass 'the image envoy uid is read from the pinned image'; else fail 'the image was not asked for its envoy uid'; fi
-if grep -qx 'run --rm --network host --entrypoint cat ghcr.io/cybermonklabs/legion/envoy:test-tag /proc/sys/net/ipv4/ip_unprivileged_port_start' "$world/fake/docker.log"; then
-  pass "the unprivileged port start is read on the host's network, where the ports are published"
-else fail "the unprivileged port start was not read on the host's network: $(cat "$world/fake/docker.log")"; fi
-
-env_after=$(cat "$world/compose/.env")
-inodes=$("$real_stat" -c '%i' "${directories[@]}")
-install --sessions-user alice --dispatch-user bob --state-dir "$state"
-if [ "$status" -eq 0 ] && [ "$(cat "$world/compose/.env")" = "$env_after" ] &&
-  [ "$("$real_stat" -c '%i' "${directories[@]}")" = "$inodes" ]; then
-  pass 'a second run changes no setting and makes no directory again'
-else fail "a second run: exit $status: $output"; fi
-
 one_credential_each() {
   local block step
   block=$(awk '/^  provision:$/ { on = 1; next } on && /^  [a-z]/ { exit } on' <<<"$1")
@@ -254,209 +214,280 @@ sys.exit(not good)
 ' "$1"
 }
 
-for docker_flag in DOCKER_COMPOSE_2_40_3:2.40.3 DOCKER_COMPOSE_2_12_2:2.12.2; do
-  variable=${docker_flag%%:*} version=${docker_flag#*:}
-  wrapper=$root/compose-$version
-  if ! make_test_compose "${!variable:-}" "$version" "$wrapper"; then
-    fail "UNKNOWN: no declared Compose $version"
-    continue
-  fi
-  if resolved=$("$wrapper" compose -f "$world/compose/single-node.compose.yml" --env-file "$world/compose/.env" config 2>&1) &&
-    [[ $resolved == *"source: $state/private/dispatch-nats"* && $resolved == *"source: $state/private/dispatch-account"* && $resolved == *"source: $state/sessions"* && $resolved == *'user: 2101:2101'* && $resolved == *'published: "422"'* && $resolved == *'published: "930"'* && $resolved == *'published: "920"'* && $resolved != *ENVOY_ROLE_PROJECT_ACCESS_* ]]; then
-    pass "Compose $version resolves the setup with the installed settings and no implicit project-access mode"
-  else fail "Compose $version: $resolved"; fi
-  if one_credential_each "$resolved"; then
-    pass "Compose $version gives buckets create the buckets seed alone and topology apply the token alone"
-  else fail "Compose $version: a provisioning step sees another step's credential:
+group_install_and_compose() {
+  new_world install
+  env_before=$(cat "$world/compose/.env")
+  install --sessions-user alice --dispatch-user bob --state-dir "$world/disk/state"
+  if [ "$status" -eq 0 ]; then pass 'an install as root on a rootful engine succeeds'; else fail "the install failed: $output"; fi
+  state=$world/disk/state
+  directories=("$state" "$state/sessions" "$state/private" "$state/private/dispatch-nats" "$state/private/dispatch-account"
+    "$state/project-authority" "$state/issuer-public" "$state/installation" "$state/installation/guard")
+  modes=$("$real_stat" -c '%a' "${directories[@]}" | tr '\n' ' ')
+  want_modes="711 2750 750 755 755 2750 2750 700 2750 "
+  if [ "$modes" = "$want_modes" ]; then pass 'each directory has its mode'; else fail "the modes are $modes, want $want_modes"; fi
+  want_chowns="0:0 $state
+2101:2301 $state/sessions
+2101:2101 $state/private/dispatch-nats
+2101:2101 $state/private/dispatch-account
+2101:2302 $state/private
+999:2303 $state/project-authority
+2101:2304 $state/issuer-public
+2202:999 $state/installation/guard
+2202:2302 $state/installation"
+  if [ "$(cat "$world/fake/chown.log")" = "$want_chowns" ]; then pass 'each directory has its owner'; else fail "the owners set were
+$(cat "$world/fake/chown.log")
+want
+$want_chowns"; fi
+  if grep -qx 'envoy-sessions:x:2301:alice' "$world/fake/group" && grep -qx -- '--system -- envoy-sessions' "$world/fake/groupadd.log"; then
+    pass 'the group envoy-sessions holds the sessions user alone'
+  else fail "the group is $(grep envoy-sessions "$world/fake/group")"; fi
+  if grep -qx 'envoy-dispatch:x:2302:bob' "$world/fake/group" && grep -qx -- '--system -- envoy-dispatch' "$world/fake/groupadd.log"; then
+    pass 'the group envoy-dispatch holds the user who starts Dispatch alone'
+  else fail "the group is $(grep envoy-dispatch "$world/fake/group")"; fi
+  want_env="$env_before
+ENVOY_UID=2101
+ENVOY_GID=2101
+ENVOY_STATE_DIR=$state
+ENVOY_SOCKET_DIR=$state/sessions
+DISPATCH_NATS_TOKEN_DIR=$state/private/dispatch-nats
+ENVOY_ACCOUNT_TOKEN_DIR=$state/private/dispatch-account
+ENVOY_DISPATCH_UID=999
+ENVOY_DISPATCH_GID=999
+ENVOY_DISPATCH_OPERATOR_UID=2202
+ENVOY_PROJECT_AUTHORITY_GID=2303
+ENVOY_ISSUER_PUBLIC_GID=2304
+DISPATCH_PROJECT_VISIBILITY_SOCKET_DIR=$state/project-authority
+ENVOY_ISSUER_PUBLIC_SOCKET_DIR=$state/issuer-public"
+  if [ "$(cat "$world/compose/.env")" = "$want_env" ]; then pass 'the env file gains the installation'"'"'s settings'; else fail "the env file is
+$(cat "$world/compose/.env")"; fi
+  if grep -qx 'envoy-project-authority:x:2303:envoy-single-node' "$world/fake/group" && grep -qx 'envoy-issuer-public:x:2304:envoy-single-node' "$world/fake/group"; then
+    pass "each socket directory's group holds the setup's user alone"
+  else fail "the socket groups are $(grep -E 'authority|issuer' "$world/fake/group")"; fi
+  if grep -q 'run --rm --entrypoint id ghcr.io/cybermonklabs/legion/envoy:test-tag -u' "$world/fake/docker.log"; then pass 'the image envoy uid is read from the pinned image'; else fail 'the image was not asked for its envoy uid'; fi
+  if grep -qx 'run --rm --network host --entrypoint cat ghcr.io/cybermonklabs/legion/envoy:test-tag /proc/sys/net/ipv4/ip_unprivileged_port_start' "$world/fake/docker.log"; then
+    pass "the unprivileged port start is read on the host's network, where the ports are published"
+  else fail "the unprivileged port start was not read on the host's network: $(cat "$world/fake/docker.log")"; fi
+
+  env_after=$(cat "$world/compose/.env")
+  inodes=$("$real_stat" -c '%i' "${directories[@]}")
+  install --sessions-user alice --dispatch-user bob --state-dir "$state"
+  if [ "$status" -eq 0 ] && [ "$(cat "$world/compose/.env")" = "$env_after" ] &&
+    [ "$("$real_stat" -c '%i' "${directories[@]}")" = "$inodes" ]; then
+    pass 'a second run changes no setting and makes no directory again'
+  else fail "a second run: exit $status: $output"; fi
+
+  for docker_flag in DOCKER_COMPOSE_2_40_3:2.40.3 DOCKER_COMPOSE_2_12_2:2.12.2; do
+    variable=${docker_flag%%:*} version=${docker_flag#*:}
+    wrapper=$root/compose-$version
+    if ! make_test_compose "${!variable:-}" "$version" "$wrapper"; then
+      fail "UNKNOWN: no declared Compose $version"
+      continue
+    fi
+    if resolved=$("$wrapper" compose -f "$world/compose/single-node.compose.yml" --env-file "$world/compose/.env" config 2>&1) &&
+      [[ $resolved == *"source: $state/private/dispatch-nats"* && $resolved == *"source: $state/private/dispatch-account"* && $resolved == *"source: $state/sessions"* && $resolved == *'user: 2101:2101'* && $resolved == *'published: "422"'* && $resolved == *'published: "930"'* && $resolved == *'published: "920"'* && $resolved != *ENVOY_ROLE_PROJECT_ACCESS_* ]]; then
+      pass "Compose $version resolves the setup with the installed settings and no implicit project-access mode"
+    else fail "Compose $version: $resolved"; fi
+    if one_credential_each "$resolved"; then
+      pass "Compose $version gives buckets create the buckets seed alone and topology apply the token alone"
+    else fail "Compose $version: a provisioning step sees another step's credential:
 $(awk '/^  provision:$/ { on = 1 } on && /^  [a-z]/ && !/^  provision:$/ { exit } on' <<<"$resolved")"; fi
-  if audiences_apart "$resolved"; then
-    pass "Compose $version keeps five audiences apart and gives Dispatch's listener token its hub account"
-  else fail "Compose $version: the audiences, or Dispatch's account at the listener, do not hold:
+    if audiences_apart "$resolved"; then
+      pass "Compose $version keeps five audiences apart and gives Dispatch's listener token its hub account"
+    else fail "Compose $version: the audiences, or Dispatch's account at the listener, do not hold:
 $(grep -E 'AUDIENCE|OIDC_|DISPATCH_PRINCIPAL|NATS_SERVICES|readable-token|--url=' <<<"$resolved")"; fi
-  for form in integrated:single-node.dispatch.compose.yml host:single-node.host-authority.compose.yml named-only:single-node.named-only.compose.yml; do
-    if env DATABASE_URL=postgres://dispatch:password@db.example/dispatch ENVOY_DISPATCH_DATA_VOLUME=dispatch-data DISPATCH_AGENT_TOKEN=token \
-      DISPATCH_SERVER_URL=http://127.0.0.1:910 "$wrapper" compose -f "$world/compose/single-node.compose.yml" -f "$world/compose/${form#*:}" \
-      --env-file "$world/compose/.env" config --format json | authority_wired "${form%%:*}"; then
-      pass "Compose $version wires the role service in the ${form%%:*} form"
-    else fail "Compose $version: ${form#*:} does not wire the role service for ${form%%:*}"; fi
+    for form in integrated:single-node.dispatch.compose.yml host:single-node.host-authority.compose.yml named-only:single-node.named-only.compose.yml; do
+      if env DATABASE_URL=postgres://dispatch:password@db.example/dispatch ENVOY_DISPATCH_DATA_VOLUME=dispatch-data DISPATCH_AGENT_TOKEN=token \
+        DISPATCH_SERVER_URL=http://127.0.0.1:910 "$wrapper" compose -f "$world/compose/single-node.compose.yml" -f "$world/compose/${form#*:}" \
+        --env-file "$world/compose/.env" config --format json | authority_wired "${form%%:*}"; then
+        pass "Compose $version wires the role service in the ${form%%:*} form"
+      else fail "Compose $version: ${form#*:} does not wire the role service for ${form%%:*}"; fi
+    done
+    if unresolved=$(cd "$world/compose" && "$wrapper" compose -f single-node.compose.yml --env-file single-node.env.example config 2>&1); then
+      fail "Compose $version resolved the setup with no installation"
+    elif [[ $unresolved == *ENVOY_IMAGE_TAG* || $unresolved == *ENVOY_UID* || $unresolved == *ENVOY_MACHINE_ID* ]]; then
+      pass "Compose $version refuses the setup before an installation, naming a setting it needs"
+    else fail "Compose $version refused the uninstalled setup without naming a setting: $unresolved"; fi
   done
-  if unresolved=$(cd "$world/compose" && "$wrapper" compose -f single-node.compose.yml --env-file single-node.env.example config 2>&1); then
-    fail "Compose $version resolved the setup with no installation"
-  elif [[ $unresolved == *ENVOY_IMAGE_TAG* || $unresolved == *ENVOY_UID* || $unresolved == *ENVOY_MACHINE_ID* ]]; then
-    pass "Compose $version refuses the setup before an installation, naming a setting it needs"
-  else fail "Compose $version refused the uninstalled setup without naming a setting: $unresolved"; fi
-done
+}
 
-new_world conflict
-echo "DISPATCH_NATS_TOKEN_DIR=/srv/elsewhere" >>"$world/compose/.env"
-installs_as
-refused 'an env file naming another token directory' DISPATCH_NATS_TOKEN_DIR
-made_nothing 'the token directory conflict'
-new_world samedir
-echo "ENVOY_ACCOUNT_TOKEN_DIR=$world/disk/state/private/dispatch-nats" >>"$world/compose/.env"
-installs_as
-refused "Dispatch's two token directories as one" "ENVOY_ACCOUNT_TOKEN_DIR and DISPATCH_NATS_TOKEN_DIR name one directory, $world/disk/state/private/dispatch-nats"
-made_nothing 'the one token directory refusal'
-
-for filesystem in tmpfs ramfs; do
-  new_world "$filesystem"
-  FAKE_FS_TYPE=$filesystem install --sessions-user alice --dispatch-user bob --state-dir "$world/disk/state"
-  refused "a state directory on a $filesystem" "on a $filesystem"
-  made_nothing "the $filesystem refusal"
-done
-if [ "$("$real_stat" -f -c %T /dev/shm)" != tmpfs ]; then
-  fail "UNKNOWN: stat -f -c %T reads /dev/shm as $("$real_stat" -f -c %T /dev/shm), not tmpfs, so the type the script reads is not the one a tmpfs reports here"
-fi
-
-for volatile in /run/user/2201/envoy /run/envoy /tmp/envoy /var/tmp/envoy /dev/shm/envoy; do
-  new_world "volatile${volatile//\//-}"
-  install --sessions-user alice --dispatch-user bob --state-dir "$volatile/state"
-  refused "a state directory under ${volatile%/envoy}" "under"
-done
-
-new_world symlink
-mkdir -p "$world/disk/real"
-ln -s "$world/disk/real" "$world/disk/link"
-install --sessions-user alice --dispatch-user bob --state-dir "$world/disk/link/state"
-refused 'a state directory a symlink reaches' symlink
-made_nothing 'the symlink refusal'
-
-new_world open
-chmod 0777 "$world/disk"
-installs_as
-refused 'a state directory under a directory any user can write' 'can be written by every user'
-[[ $output == *'choose a state directory whose every parent only root can write'* ]] && pass 'the open parent refusal tells the operator what to choose' || fail "the open parent refusal gives no advice: $output"
-made_nothing 'the open parent refusal'
-chmod 0755 "$world/disk"
-chmod 0666 "$world/compose/.env"
-installs_as
-refused 'an env file any user can write' 'can be written by every user'
-[[ $output == *'copy the compose directory into a directory only root, the setup'"'"'s uid and the user who starts Dispatch can write'* ]] && pass 'the env file refusal tells the operator to copy the compose directory' || fail "the env file refusal gives no copy advice: $output"
-chmod 0644 "$world/compose/.env"
-new_world userowned
-FAKE_USER_OWNED=$(realpath "$world/compose") installs_as
-refused "a compose directory a user owns, as a checkout is" "$(realpath "$world/compose"), which holds $world/compose, can be written by the user alice"
-[[ $output == *'run this script and single-node.sh from there'* ]] && pass 'the user-owned compose directory refusal tells the operator to copy it' || fail "the user-owned refusal gives no copy advice: $output"
-made_nothing 'the user-owned compose directory refusal'
-new_world starterenv
-FAKE_STARTER_OWNED=$(realpath "$world/compose/.env") installs_as
-if [ "$status" -eq 0 ]; then pass 'an env file the user who starts Dispatch owns is accepted, as its autodeploy writes it'; else fail "the starter-owned env file: exit $status: $output"; fi
-new_world starterstate
-FAKE_STARTER_OWNED=$(realpath "$world/disk") installs_as
-refused 'a state directory under a directory the user who starts Dispatch can write' "can be written by the user bob"
-made_nothing 'the starter-owned state parent refusal'
-
-new_world clash
-install --sessions-user envoyclash --dispatch-user bob --state-dir "$world/disk/state"
-refused "a sessions user with the image envoy uid" "uid 999"
-made_nothing 'the envoy uid refusal'
-install --sessions-user envoy-single-node --dispatch-user bob --state-dir "$world/disk/state"
-refused "the setup's user as the sessions user" "setup's user"
-
-new_world samestarter
-install --sessions-user alice --dispatch-user alice --state-dir "$world/disk/state"
-refused "the sessions user as the user who starts Dispatch" "is the sessions' user alice"
-made_nothing 'the Dispatch starter refusal'
-new_world nostarter
-install --sessions-user alice --state-dir "$world/disk/state"
-if [ "$status" -eq 2 ] && [[ $output == *"--dispatch-user <user>"* ]]; then pass 'an install naming no user who starts Dispatch is a usage error'; else fail "no --dispatch-user: exit $status: $output"; fi
-made_nothing 'the missing Dispatch starter'
-
-new_world highport
-echo 'NATS_PORT=4222' >>"$world/compose/.env"
-installs_as
-refused 'a published port an unprivileged user may bind' 'sets NATS_PORT to 4222, at or above net.ipv4.ip_unprivileged_port_start (1024)'
-made_nothing 'the high port refusal'
-new_world highdispatch
-echo 'ENVOY_DISPATCH_PORT=8766' >>"$world/compose/.env"
-installs_as
-refused "a new Dispatch's port that an unprivileged user may bind" 'sets ENVOY_DISPATCH_PORT to 8766, at or above'
-made_nothing "the Dispatch port refusal"
-echo 'ENVOY_PROJECT_ACCESS_MODE=named-only' >>"$world/compose/.env"
-installs_as
-if [ "$status" -eq 0 ]; then pass "a named-only setup, which publishes no Dispatch, takes no port of one"; else fail "the named-only install: exit $status: $output"; fi
-for value in '' private; do
-  new_world "mode-${value:-empty}"
-  echo "ENVOY_PROJECT_ACCESS_MODE=$value" >>"$world/compose/.env"
+group_paths_and_ports() {
+  new_world conflict
+  echo "DISPATCH_NATS_TOKEN_DIR=/srv/elsewhere" >>"$world/compose/.env"
   installs_as
-  refused "ENVOY_PROJECT_ACCESS_MODE=${value:-nothing}" 'it is public or named-only'
-  made_nothing "the refusal of ENVOY_PROJECT_ACCESS_MODE=${value:-nothing}"
+  refused 'an env file naming another token directory' DISPATCH_NATS_TOKEN_DIR
+  made_nothing 'the token directory conflict'
+  new_world samedir
+  echo "ENVOY_ACCOUNT_TOKEN_DIR=$world/disk/state/private/dispatch-nats" >>"$world/compose/.env"
+  installs_as
+  refused "Dispatch's two token directories as one" "ENVOY_ACCOUNT_TOKEN_DIR and DISPATCH_NATS_TOKEN_DIR name one directory, $world/disk/state/private/dispatch-nats"
+  made_nothing 'the one token directory refusal'
+
+  for filesystem in tmpfs ramfs; do
+    new_world "$filesystem"
+    FAKE_FS_TYPE=$filesystem install --sessions-user alice --dispatch-user bob --state-dir "$world/disk/state"
+    refused "a state directory on a $filesystem" "on a $filesystem"
+    made_nothing "the $filesystem refusal"
+  done
+  if [ "$("$real_stat" -f -c %T /dev/shm)" != tmpfs ]; then
+    fail "UNKNOWN: stat -f -c %T reads /dev/shm as $("$real_stat" -f -c %T /dev/shm), not tmpfs, so the type the script reads is not the one a tmpfs reports here"
+  fi
+
+  for volatile in /run/user/2201/envoy /run/envoy /tmp/envoy /var/tmp/envoy /dev/shm/envoy; do
+    new_world "volatile${volatile//\//-}"
+    install --sessions-user alice --dispatch-user bob --state-dir "$volatile/state"
+    refused "a state directory under ${volatile%/envoy}" "under"
+  done
+
+  new_world symlink
+  mkdir -p "$world/disk/real"
+  ln -s "$world/disk/real" "$world/disk/link"
+  install --sessions-user alice --dispatch-user bob --state-dir "$world/disk/link/state"
+  refused 'a state directory a symlink reaches' symlink
+  made_nothing 'the symlink refusal'
+
+  new_world open
+  chmod 0777 "$world/disk"
+  installs_as
+  refused 'a state directory under a directory any user can write' 'can be written by every user'
+  [[ $output == *'choose a state directory whose every parent only root can write'* ]] && pass 'the open parent refusal tells the operator what to choose' || fail "the open parent refusal gives no advice: $output"
+  made_nothing 'the open parent refusal'
+  chmod 0755 "$world/disk"
+  chmod 0666 "$world/compose/.env"
+  installs_as
+  refused 'an env file any user can write' 'can be written by every user'
+  [[ $output == *'copy the compose directory into a directory only root, the setup'"'"'s uid and the user who starts Dispatch can write'* ]] && pass 'the env file refusal tells the operator to copy the compose directory' || fail "the env file refusal gives no copy advice: $output"
+  chmod 0644 "$world/compose/.env"
+  new_world userowned
+  FAKE_USER_OWNED=$(realpath "$world/compose") installs_as
+  refused "a compose directory a user owns, as a checkout is" "$(realpath "$world/compose"), which holds $world/compose, can be written by the user alice"
+  [[ $output == *'run this script and single-node.sh from there'* ]] && pass 'the user-owned compose directory refusal tells the operator to copy it' || fail "the user-owned refusal gives no copy advice: $output"
+  made_nothing 'the user-owned compose directory refusal'
+  new_world starterenv
+  FAKE_STARTER_OWNED=$(realpath "$world/compose/.env") installs_as
+  if [ "$status" -eq 0 ]; then pass 'an env file the user who starts Dispatch owns is accepted, as its autodeploy writes it'; else fail "the starter-owned env file: exit $status: $output"; fi
+  new_world starterstate
+  FAKE_STARTER_OWNED=$(realpath "$world/disk") installs_as
+  refused 'a state directory under a directory the user who starts Dispatch can write' "can be written by the user bob"
+  made_nothing 'the starter-owned state parent refusal'
+
+  new_world clash
+  install --sessions-user envoyclash --dispatch-user bob --state-dir "$world/disk/state"
+  refused "a sessions user with the image envoy uid" "uid 999"
+  made_nothing 'the envoy uid refusal'
+  install --sessions-user envoy-single-node --dispatch-user bob --state-dir "$world/disk/state"
+  refused "the setup's user as the sessions user" "setup's user"
+
+  new_world samestarter
+  install --sessions-user alice --dispatch-user alice --state-dir "$world/disk/state"
+  refused "the sessions user as the user who starts Dispatch" "is the sessions' user alice"
+  made_nothing 'the Dispatch starter refusal'
+  new_world nostarter
+  install --sessions-user alice --state-dir "$world/disk/state"
+  if [ "$status" -eq 2 ] && [[ $output == *"--dispatch-user <user>"* ]]; then pass 'an install naming no user who starts Dispatch is a usage error'; else fail "no --dispatch-user: exit $status: $output"; fi
+  made_nothing 'the missing Dispatch starter'
+
+  new_world highport
+  echo 'NATS_PORT=4222' >>"$world/compose/.env"
+  installs_as
+  refused 'a published port an unprivileged user may bind' 'sets NATS_PORT to 4222, at or above net.ipv4.ip_unprivileged_port_start (1024)'
+  made_nothing 'the high port refusal'
+  new_world highdispatch
+  echo 'ENVOY_DISPATCH_PORT=8766' >>"$world/compose/.env"
+  installs_as
+  refused "a new Dispatch's port that an unprivileged user may bind" 'sets ENVOY_DISPATCH_PORT to 8766, at or above'
+  made_nothing "the Dispatch port refusal"
+  echo 'ENVOY_PROJECT_ACCESS_MODE=named-only' >>"$world/compose/.env"
+  installs_as
+  if [ "$status" -eq 0 ]; then pass "a named-only setup, which publishes no Dispatch, takes no port of one"; else fail "the named-only install: exit $status: $output"; fi
+  for value in '' private; do
+    new_world "mode-${value:-empty}"
+    echo "ENVOY_PROJECT_ACCESS_MODE=$value" >>"$world/compose/.env"
+    installs_as
+    refused "ENVOY_PROJECT_ACCESS_MODE=${value:-nothing}" 'it is public or named-only'
+    made_nothing "the refusal of ENVOY_PROJECT_ACCESS_MODE=${value:-nothing}"
+  done
+  new_world noscripts
+  rmdir "$world/scripts"
+  installs_as
+  refused 'a copy without the scripts directory' "there is no $world/scripts"
+  made_nothing 'the missing scripts refusal'
+  new_world userscripts
+  FAKE_USER_OWNED=$(realpath "$world/scripts") installs_as
+  refused 'a scripts directory a user owns' "$world/scripts, can be written by the user alice"
+  made_nothing 'the user-owned scripts refusal'
+  new_world othergroup
+  echo 'ENVOY_ISSUER_PUBLIC_GID=2400' >>"$world/compose/.env"
+  installs_as
+  refused "an env file naming another group for the issuer's socket" 'sets ENVOY_ISSUER_PUBLIC_GID to 2400'
+  made_nothing 'the socket group conflict'
+  new_world loweredstart
+  FAKE_UNPRIVILEGED_PORT_START=900 installs_as
+  refused 'a default port above a lowered net.ipv4.ip_unprivileged_port_start' 'ENVOY_BROKER_PORT is 930 by default, at or above net.ipv4.ip_unprivileged_port_start (900)'
+  made_nothing 'the lowered start refusal'
+  new_world notaport
+  echo 'ENVOY_LISTENER_PORT=9o20' >>"$world/compose/.env"
+  installs_as
+  refused 'a published port that is no number' 'sets ENVOY_LISTENER_PORT to 9o20, which is no port'
+  made_nothing 'the malformed port refusal'
+}
+
+group_users_and_engine() {
+  new_world engines
+  for security in '["name=rootless"]' '["name=seccomp,profile=builtin","name=userns"]'; do
+    FAKE_SECURITY="$security" install --sessions-user alice --state-dir "$world/disk/state"
+    refused "a Docker Engine with $security" 'Docker Engine'
+  done
+  made_nothing 'the engine refusals'
+
+  new_world notroot
+  FAKE_RUN_UID=1000 install --sessions-user alice --dispatch-user bob --state-dir "$world/disk/state"
+  refused 'a run that is not root' 'as root'
+  made_nothing 'the non-root refusal'
+
+  new_world member
+  echo 'envoy-sessions:x:2301:alice,bob' >>"$world/fake/group"
+  installs_as
+  refused 'a sessions group with another member' 'member bob'
+  made_nothing 'the group member refusal'
+  new_world primary
+  echo 'envoy-sessions:x:2301:' >>"$world/fake/group"
+  sed -i 's/^mallory:x:2203:2203:/mallory:x:2203:2301:/' "$world/fake/passwd"
+  installs_as
+  refused "a user whose own group is the sessions group" mallory
+
+  new_world starters
+  echo 'envoy-dispatch:x:2302:bob,mallory' >>"$world/fake/group"
+  installs_as
+  refused "a Dispatch starters' group with another member" 'member mallory'
+  made_nothing "the Dispatch starters' member refusal"
+  new_world starterprimary
+  echo 'envoy-dispatch:x:2302:' >>"$world/fake/group"
+  sed -i 's/^mallory:x:2203:2203:/mallory:x:2203:2302:/' "$world/fake/passwd"
+  installs_as
+  refused "a user whose own group is the Dispatch starters' group" 'mallory has the group envoy-dispatch'
+
+  new_world authoritymember
+  echo 'envoy-project-authority:x:2303:envoy-single-node,mallory' >>"$world/fake/group"
+  installs_as
+  refused "a group of Dispatch's socket with another member" 'member mallory'
+  made_nothing "the socket group's member refusal"
+
+  new_world dockergroup
+  sed -i 's/^docker:x:2400:$/docker:x:2400:alice/' "$world/fake/group"
+  installs_as
+  if [ "$status" -eq 0 ] && [[ $output == *"warning"*"group docker"* ]]; then pass 'a sessions user in the docker group is warned about and installed'; else fail "the docker group case: exit $status: $output"; fi
+
+  new_world reserve
+  sed -i '/^envoy-single-node:/d' "$world/fake/passwd" "$world/fake/group"
+  FAKE_SETUP_GID=998 install --sessions-user alice --dispatch-user bob --state-dir "$world/disk/state"
+  if [ "$status" -eq 0 ] && grep -q -- '--system --uid 998 --user-group' "$world/fake/useradd.log" && grep -q '^ENVOY_UID=998$' "$world/compose/.env"; then
+    pass 'the setup uid is reserved below the image envoy uid 999 it must not share'
+  else fail "the reservation: exit $status: $output; useradd $(cat "$world/fake/useradd.log" 2>/dev/null)"; fi
+}
+
+for selected_group in "${selected_groups[@]}"; do
+  "group_${selected_group//-/_}"
 done
-new_world noscripts
-rmdir "$world/scripts"
-installs_as
-refused 'a copy without the scripts directory' "there is no $world/scripts"
-made_nothing 'the missing scripts refusal'
-new_world userscripts
-FAKE_USER_OWNED=$(realpath "$world/scripts") installs_as
-refused 'a scripts directory a user owns' "$world/scripts, can be written by the user alice"
-made_nothing 'the user-owned scripts refusal'
-new_world othergroup
-echo 'ENVOY_ISSUER_PUBLIC_GID=2400' >>"$world/compose/.env"
-installs_as
-refused "an env file naming another group for the issuer's socket" 'sets ENVOY_ISSUER_PUBLIC_GID to 2400'
-made_nothing 'the socket group conflict'
-new_world loweredstart
-FAKE_UNPRIVILEGED_PORT_START=900 installs_as
-refused 'a default port above a lowered net.ipv4.ip_unprivileged_port_start' 'ENVOY_BROKER_PORT is 930 by default, at or above net.ipv4.ip_unprivileged_port_start (900)'
-made_nothing 'the lowered start refusal'
-new_world notaport
-echo 'ENVOY_LISTENER_PORT=9o20' >>"$world/compose/.env"
-installs_as
-refused 'a published port that is no number' 'sets ENVOY_LISTENER_PORT to 9o20, which is no port'
-made_nothing 'the malformed port refusal'
-
-new_world engines
-for security in '["name=rootless"]' '["name=seccomp,profile=builtin","name=userns"]'; do
-  FAKE_SECURITY="$security" install --sessions-user alice --state-dir "$world/disk/state"
-  refused "a Docker Engine with $security" 'Docker Engine'
-done
-made_nothing 'the engine refusals'
-
-new_world notroot
-FAKE_RUN_UID=1000 install --sessions-user alice --dispatch-user bob --state-dir "$world/disk/state"
-refused 'a run that is not root' 'as root'
-made_nothing 'the non-root refusal'
-
-new_world member
-echo 'envoy-sessions:x:2301:alice,bob' >>"$world/fake/group"
-installs_as
-refused 'a sessions group with another member' 'member bob'
-made_nothing 'the group member refusal'
-new_world primary
-echo 'envoy-sessions:x:2301:' >>"$world/fake/group"
-sed -i 's/^mallory:x:2203:2203:/mallory:x:2203:2301:/' "$world/fake/passwd"
-installs_as
-refused "a user whose own group is the sessions group" mallory
-
-new_world starters
-echo 'envoy-dispatch:x:2302:bob,mallory' >>"$world/fake/group"
-installs_as
-refused "a Dispatch starters' group with another member" 'member mallory'
-made_nothing "the Dispatch starters' member refusal"
-new_world starterprimary
-echo 'envoy-dispatch:x:2302:' >>"$world/fake/group"
-sed -i 's/^mallory:x:2203:2203:/mallory:x:2203:2302:/' "$world/fake/passwd"
-installs_as
-refused "a user whose own group is the Dispatch starters' group" 'mallory has the group envoy-dispatch'
-
-new_world authoritymember
-echo 'envoy-project-authority:x:2303:envoy-single-node,mallory' >>"$world/fake/group"
-installs_as
-refused "a group of Dispatch's socket with another member" 'member mallory'
-made_nothing "the socket group's member refusal"
-
-new_world dockergroup
-sed -i 's/^docker:x:2400:$/docker:x:2400:alice/' "$world/fake/group"
-installs_as
-if [ "$status" -eq 0 ] && [[ $output == *"warning"*"group docker"* ]]; then pass 'a sessions user in the docker group is warned about and installed'; else fail "the docker group case: exit $status: $output"; fi
-
-new_world reserve
-sed -i '/^envoy-single-node:/d' "$world/fake/passwd" "$world/fake/group"
-FAKE_SETUP_GID=998 install --sessions-user alice --dispatch-user bob --state-dir "$world/disk/state"
-if [ "$status" -eq 0 ] && grep -q -- '--system --uid 998 --user-group' "$world/fake/useradd.log" && grep -q '^ENVOY_UID=998$' "$world/compose/.env"; then
-  pass 'the setup uid is reserved below the image envoy uid 999 it must not share'
-else fail "the reservation: exit $status: $output; useradd $(cat "$world/fake/useradd.log" 2>/dev/null)"; fi
 
 if [ "$failures" -ne 0 ]; then
   printf 'single-node-install: %d failed\n' "$failures"

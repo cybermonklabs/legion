@@ -79,6 +79,8 @@ tool_harness_test(
         ":files",
         "//packages/envoy:deploy_compose",
     ],
+    parts = "--groups",
+    shard_count = 3,
     tags = ["x86_64"],
     target_compatible_with = ["@platforms//os:linux"],
     tools = [
@@ -93,6 +95,7 @@ _SINGLE_NODE_LIFECYCLE_GROUPS = [
     "image-changes",
     "install-refusals",
     "named-only",
+    "named-only-overrides",
     "earlier-setup",
     "interrupted-install",
     "adoption",

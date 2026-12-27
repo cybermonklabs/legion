@@ -189,11 +189,17 @@ That list opens `GET /api/v2/projects/{key}/public-visibility` and no other rout
 ### Restores
 
 Neither setup restores `envoy_role_leases` alone.
-It comes back only with the whole NATS store (`aws:NatsService`'s file system).
+It comes back only with the whole NATS store (`aws:NatsService`'s file system), and neither setup writes the closing key.
 Where only `envoy_role_leases` is lost, recreate it empty rather than restoring that bucket by itself.
+An ordinary start where `envoy_role_leases` still holds its `stamp` needs no such order.
 
-Before any step that restores, removes or recreates `envoy_role_leases`, stop `aws:WebhookListener` and any other old-path listener persistently (scale their ECS services to zero desired tasks so ECS does not restart them during the restore or recreation).
-Start them again only after provisioning finishes and `aws:RoleService`'s service is steady and answering ready (`/readyz` 200), or the old path can write a claim into the new bucket.
+Before any step that restores, removes or recreates `envoy_role_leases` (an empty recreation included):
+
+1. Stop `aws:WebhookListener`, every other program that runs the old path, and `aws:RoleService`'s service (`<N>-service`) persistently so ECS, Docker or a host restart does not start them again: update their ECS services to `--desired-count 0` and wait for zero running tasks (`aws ecs wait services-stable`).
+   Do not run `pulumi up` on `aws:WebhookListener` or `aws:RoleService` until step 4: their ECS services pin `desiredCount: 1` without `ignoreChanges`, so a deploy would start them again.
+2. Restore the whole NATS store (`aws:NatsService`'s EFS file system) or the authority's Aurora cluster and raise the holder generation with `roles generation advance` (below), or — when only `envoy_role_leases` is lost — run the `<N>-provision` task once to recreate `envoy_role_leases` empty through `topology apply`.
+3. Scale `aws:RoleService`'s service (`<N>-service`) back to `1` and wait until it is steady and answering ready (`/readyz` 200), so its fresh start finds `stamp` missing and recovers rather than answering from a stale process.
+4. Only then scale `aws:WebhookListener` (and any other old-path listener) back to its normal desired count; starting a listener earlier lets the old path write a claim of generation 0 into the new bucket, whose effects destinations refuse.
 
 After any restore of the authority's database (an Aurora snapshot or point-in-time restore of `aws:SecretsBroker`'s cluster) or of the NATS store (`aws:NatsService`'s file system), raise the holder generation before the role service serves again, as on one machine.
 Run `envoy-infra roles generation advance` with a recovery id of its own for that restore, in a run of the provisioning task:
