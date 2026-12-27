@@ -570,6 +570,7 @@ func TestACanceledLandingMaterializationCanRetry(t *testing.T) {
 	// Not parallel: t.Setenv puts the git wrapper first on PATH.
 	o := mergewindowtest.NewOrigin(t)
 	base, head := o.SHA("main"), o.SHA("m_apart")
+	landed := o.Git(t, o.Clone(t), "rev-parse", head+"^{tree}")
 	h := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
 	completed := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -613,7 +614,7 @@ func TestACanceledLandingMaterializationCanRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	script := fmt.Sprintf("#!/bin/sh\nfor arg do\n if [ \"$arg\" = commit-tree ] && [ -f %s ]; then\n  printf S > %s\n  read -r line < %s || exit 1\n fi\ndone\nexec %s \"$@\"\n", shellword.Word(hold), shellword.Word(signals), shellword.Word(gate), shellword.Word(realGit))
+	script := fmt.Sprintf("#!/bin/sh\nsub=\nfor arg do\n if [ \"$arg\" = commit-tree ]; then sub=commit-tree; fi\n if [ \"$sub $arg\" = \"commit-tree %s\" ] && [ -f %s ]; then\n  printf S > %s\n  read -r line < %s || exit 1\n fi\ndone\nexec %s \"$@\"\n", landed, shellword.Word(hold), shellword.Word(signals), shellword.Word(gate), shellword.Word(realGit))
 	if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
