@@ -109,7 +109,7 @@
     },
     "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n",
     "message_change": {
-      "kind": "fixed message in place of upstream error text",
+      "kind": "fixed message and declared code in place of the broker's malformed code (R2, R7)",
       "pull_request": 11667
     }
   },
@@ -844,7 +844,7 @@
     },
     "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n",
     "message_change": {
-      "kind": "fixed message in place of upstream error text",
+      "kind": "fixed message and declared code in place of the broker's page, which has no code (R2, R7)",
       "pull_request": 11667
     }
   },
@@ -1156,7 +1156,7 @@
         "?1"
       ],
       "Link": [
-        "\u003c/api/v2\u003e; rel=\"successor-version\""
+        "\u003c/api/v2/issues/FIXD-1/results\u003e; rel=\"successor-version\""
       ]
     },
     "body": "{\"code\":\"CHECK_RUN_NOT_SHOWN\",\"error\":\"GitHub refuses Dispatch the read of the check run this result needs\"}\n",

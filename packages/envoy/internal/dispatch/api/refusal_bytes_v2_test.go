@@ -193,11 +193,12 @@ func apiV2ProblemRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 	rows.record(t, "v2/scope-missing", "OAUTH_SCOPE_REQUIRED", http.StatusForbidden, agentRequest(t, handler, http.MethodGet, "/api/v2/nodes", nil, reader.Token), nil)
 
 	large := http.NewServeMux()
+	keyed := v1Route(served, routeDecl{Method: http.MethodPost, Pattern: create, Caller: callerRule{Kind: callerSignedIn}}, nil)
 	large.HandleFunc(http.MethodPost+" "+create, routeContext(withMountedRoute(createRoute, loneCRWarner{},
-		served.keyedWrites(v1Route(served, routeDecl{Method: http.MethodPost, Pattern: create}, nil), func(w http.ResponseWriter, _ *http.Request) {
+		served.gateCallerScopes(keyed, served.keyedWrites(keyed, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, strings.Repeat("x", keyedAnswerKept+1))
-		}))))
+		})))))
 	sendLarge := func() *httptest.ResponseRecorder {
 		return keyedRequest(t, large, http.MethodPost, create, map[string]any{"project": "GOLD", "title": "Large"}, "alice", "fixed-v2-large-answer")
 	}

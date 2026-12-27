@@ -7036,7 +7036,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnIssuesStepRoleIsGatedByItsRowsAndNotTheCopyOfItsPhase"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnOpenStatusWriteIsOneTheRecordHasNotPassedOrMatched"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestAnOutboxKeyNamesItsRowAndItsCreatedAt"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnOwedHolderKeepsTheRecordedWorkerAndEntryWithoutPlanRows"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes"]	300	-
@@ -16434,7 +16433,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAnAnswerThroughTheV2StateRouteRecordsTheAgentsItsTextNames"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_10","go",["TestAnAnswerThroughTheV2StateRouteRecordsTheAgentsItsTextNames"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk"]	300	-
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAnAnswerToAnAskOfADeletedDocumentIsRefused"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_18","go",["TestAnAnswerToAnAskOfADeletedDocumentIsRefused"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestAnAnswerToAnAskWhoseRowNamesARetiredDecisionsDocumentIsTakenAndWritesItNoVersion"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_43","go",["TestAnAnswerToAnAskWhoseRowNamesARetiredDecisionsDocumentIsTakenAndWritesItNoVersion"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAnAnswerToTheFirstRewriteIsRefusedAfterItsRefine"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_32","go",["TestAnAnswerToTheFirstRewriteIsRefusedAfterItsRefine"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAnAnswerUnderTheThresholdIsNotCompressed"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_17","go",["TestAnAnswerUnderTheThresholdIsNotCompressed"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_45","go",["TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused"]]
@@ -16713,8 +16711,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAnswersByHumansOtherThanTheApproverWriteTheirStatesVersionsAndTheApprovalIsCarried"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_12","go",["TestAnswersByHumansOtherThanTheApproverWriteTheirStatesVersionsAndTheApprovalIsCarried"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAnyOtherChangeOfACheckMovesItsWords"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_23","go",["TestAnyOtherChangeOfACheckMovesItsWords"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAppInstallationGitHubFailureAnswers502"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_43","go",["TestAppInstallationGitHubFailureAnswers502"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestAppInstallationGitHubFailureWithALongMessageIsCutToTheBound"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_45","go",["TestAppInstallationGitHubFailureWithALongMessageIsCutToTheBound"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestAppInstallationGitHubFailureWithAPageIsCutToTheBound"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_44","go",["TestAppInstallationGitHubFailureWithAPageIsCutToTheBound"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAppInstallationPathIsHeldToTheNamesGitHubAllows"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_46","go",["TestAppInstallationPathIsHeldToTheNamesGitHubAllows"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAppInstallationWithoutAnAppKeyAnswers503"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_42","go",["TestAppInstallationWithoutAnAppKeyAnswers503"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestApprovalAskFollowsItsRequestingSession"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_31","go",["TestApprovalAskFollowsItsRequestingSession"]]
@@ -17080,7 +17076,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestCreateProjectIssueAndReadPrimaryDocument"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_17","go",["TestCreateProjectIssueAndReadPrimaryDocument"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestCreatingATakenProjectKeyIsRefusedForABearerAndACookie"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_23","go",["TestCreatingATakenProjectKeyIsRefusedForABearerAndACookie"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestCredentialCapabilitiesFollowTheBrokersMetadata"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_14","go",["TestCredentialCapabilitiesFollowTheBrokersMetadata"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestCredentialRouteForwardsBrokerErrorStatusAndBodyVerbatim"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_48","go",["TestCredentialRouteForwardsBrokerErrorStatusAndBodyVerbatim"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestCredentialRouteForwardsBrokerSuccessBodyAndAuth"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_47","go",["TestCredentialRouteForwardsBrokerSuccessBodyAndAuth"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestCredentialRouteRelaysRequestBodyVerbatim"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_2","go",["TestCredentialRouteRelaysRequestBodyVerbatim"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestCredentialRouteTransportFailureIsAgentSecretsUnavailable"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_7","go",["TestCredentialRouteTransportFailureIsAgentSecretsUnavailable"]]
@@ -18582,7 +18577,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheBootReadAnswersWhatTheFullReadAnswers"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_41","go",["TestTheBootReadAnswersWhatTheFullReadAnswers"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_39","go",["TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheBrokersProjectRepositoriesClientReadsThisRoute"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_7","go",["TestTheBrokersProjectRepositoriesClientReadsThisRoute"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_40","go",["TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_4","go",["TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_10","go",["TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheCIPullRequestLineDropsIssueKeysFromTheRunName"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_11","go",["TestTheCIPullRequestLineDropsIssueKeysFromTheRunName"]]
@@ -26865,9 +26859,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T13: judge sees the world and each text, but only X's later texts are eligible"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T15: the credential inventory covers both OpenAPI contracts and controller publication"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: both OpenAPI contracts cover text targets and document routes"]	300	-
-//packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: declared write query metadata supplies no judge text"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: empty v1 multipart query values override form and later values"]	300	-
-//packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: every human-visible request field in both APIs reaches the credential judge"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: multipart query metadata is versioned (v1)"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: multipart query metadata is versioned (v2)"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T42: multiple successful direct report messages leave neither marked"]	300	-

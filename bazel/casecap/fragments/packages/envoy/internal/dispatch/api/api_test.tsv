@@ -1741,7 +1741,6 @@
 ["TestAnAnswerThroughTheV2StateRouteRecordsTheAgentsItsTextNames"]	300
 ["TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk"]	300
 ["TestAnAnswerToAnAskOfADeletedDocumentIsRefused"]	300
-["TestAnAnswerToAnAskWhoseRowNamesARetiredDecisionsDocumentIsTakenAndWritesItNoVersion"]	300
 ["TestAnAnswerToTheFirstRewriteIsRefusedAfterItsRefine"]	300
 ["TestAnAnswerUnderTheThresholdIsNotCompressed"]	300
 ["TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused"]	300
@@ -2020,8 +2019,6 @@
 ["TestAnswersByHumansOtherThanTheApproverWriteTheirStatesVersionsAndTheApprovalIsCarried"]	300
 ["TestAnyOtherChangeOfACheckMovesItsWords"]	300
 ["TestAppInstallationGitHubFailureAnswers502"]	300
-["TestAppInstallationGitHubFailureWithALongMessageIsCutToTheBound"]	300
-["TestAppInstallationGitHubFailureWithAPageIsCutToTheBound"]	300
 ["TestAppInstallationPathIsHeldToTheNamesGitHubAllows"]	300
 ["TestAppInstallationWithoutAnAppKeyAnswers503"]	300
 ["TestApprovalAskFollowsItsRequestingSession"]	300
@@ -2387,7 +2384,6 @@
 ["TestCreateProjectIssueAndReadPrimaryDocument"]	300
 ["TestCreatingATakenProjectKeyIsRefusedForABearerAndACookie"]	300
 ["TestCredentialCapabilitiesFollowTheBrokersMetadata"]	300
-["TestCredentialRouteForwardsBrokerErrorStatusAndBodyVerbatim"]	300
 ["TestCredentialRouteForwardsBrokerSuccessBodyAndAuth"]	300
 ["TestCredentialRouteRelaysRequestBodyVerbatim"]	300
 ["TestCredentialRouteTransportFailureIsAgentSecretsUnavailable"]	300
@@ -3889,7 +3885,6 @@
 ["TestTheBootReadAnswersWhatTheFullReadAnswers"]	300
 ["TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers"]	300
 ["TestTheBrokersProjectRepositoriesClientReadsThisRoute"]	300
-["TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1"]	300
 ["TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking"]	300
 ["TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords"]	300
 ["TestTheCIPullRequestLineDropsIssueKeysFromTheRunName"]	300

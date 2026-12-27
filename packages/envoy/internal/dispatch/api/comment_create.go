@@ -377,10 +377,10 @@ func (s *server) threadHeadFrom(
 }
 
 func (s *server) describeAsk(
-	ctx context.Context, tx pgx.Tx, owner owner, askID *string,
+	ctx context.Context, q queryer, owner owner, askID *string,
 ) (commentThreadTarget, error) {
 	target := commentThreadTarget{AskID: askID}
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select a.question, `+asks.NodeStateOf("a")+`, a.state = '`+asks.StateOpen+`', `+inboxsql.ApprovalMoved+`,
 		       case when a.author->>'kind' = 'session' then a.author->>'id' end
 		from asks a

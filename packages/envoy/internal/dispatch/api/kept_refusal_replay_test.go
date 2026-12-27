@@ -33,7 +33,7 @@ func newKeptReplayRig(t *testing.T, version apiVersion, method, pattern, target 
 	t.Helper()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	row, found := servedRouteOf(served, method, pattern)
-	route := v1Route(served, routeDecl{Method: method, Pattern: pattern}, nil)
+	route := v1Route(served, routeDecl{Method: method, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}}, nil)
 	route.BrokerRelay = found && row.BrokerRelay
 	mux := http.NewServeMux()
 	name := method + " " + pattern
@@ -43,14 +43,14 @@ func newKeptReplayRig(t *testing.T, version apiVersion, method, pattern, target 
 	}
 	rig := &keptReplayRig{served: served, database: database, method: method, pattern: pattern, target: target, answers: map[string]http.HandlerFunc{}}
 	mux.HandleFunc(name, routeContext(withMount(mounted, nil, nil,
-		served.keyedWrites(route, func(w http.ResponseWriter, r *http.Request) {
+		served.gateCallerScopes(route, served.keyedWrites(route, func(w http.ResponseWriter, r *http.Request) {
 			answer, named := rig.answers[r.Header.Get(contracts.IdempotencyKeyHeader)]
 			if !named {
 				t.Errorf("%s ran its handler: the repeat was not answered from its key", name)
 				return
 			}
 			answer(w, r)
-		}))))
+		})))))
 	rig.handler = mux
 	return rig
 }

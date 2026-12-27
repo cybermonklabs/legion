@@ -772,7 +772,7 @@ func TestABrokerFailureAnswersAFixedMessage(t *testing.T) {
 	}))
 	testcleanup.Add(t, broker.Close)
 	handler := newCredentialTestHandler(t, broker.URL)
-	declaredMessage := brokerFixedMessages[brokerDecideOnBrokerPageRefusal.Code]
+	const declaredMessage = "a secret request is decided only on the secrets broker's own page, not through Dispatch"
 	for _, row := range []struct {
 		name, method, target, brokerRoute string
 		answer                            capturedAnswer

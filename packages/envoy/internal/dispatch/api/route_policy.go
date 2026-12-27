@@ -15,10 +15,10 @@ func (route apiRoute) handlerRefusalCodes() []apicode.Code {
 	for _, refusal := range route.Refusals {
 		codes = append(codes, refusal.Code)
 	}
-	if route.Auth != authPublic || len(route.OAuthScopes) > 0 || len(route.Authorities) > 0 {
+	if !route.Caller.Kind.facts().noCredential || len(route.Caller.scopes()) > 0 || len(route.Authorities) > 0 {
 		codes = append(codes, callerCodes...)
 	}
-	actsAsPerson, namesWriter := slices.Contains(route.OAuthScopes, model.ScopePerson), bodyNamesWriter(route.Body)
+	actsAsPerson, namesWriter := slices.Contains(route.Caller.scopes(), model.ScopePerson), bodyNamesWriter(route.Body)
 	if namesWriter || actsAsPerson {
 		codes = append(codes, apicode.ActorSessionMismatch)
 	}

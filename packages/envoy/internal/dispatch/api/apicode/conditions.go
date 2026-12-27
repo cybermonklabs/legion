@@ -679,6 +679,9 @@ var (
 	GoingStreamsFull = Condition{"going streams full"}
 	// RunCredentialNotPersonal is a run start under a credential that cannot act for the person.
 	RunCredentialNotPersonal = Condition{"run credential is not personal"}
+	// RunStartWithoutPersonScope is a run start under a personal credential that does not hold the
+	// person scope, which the run grant's gate (gateRunGrant) refuses in front of the handler.
+	RunStartWithoutPersonScope = Condition{"run start without the person scope"}
 	// GoingRunModeUnknown is an unrecognized mode on a run start.
 	GoingRunModeUnknown = Condition{"going run mode unknown"}
 	// GoingRunMissing names a run that is missing or not the caller's.
@@ -923,13 +926,14 @@ var (
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
 	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
 	// credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the
-	// repositories of private projects, by the api package's provesServiceAlone; and
-	// GET /api/v2/projects/{key}/exclusion-roster, by the read-only broker service configured for
-	// the project. The handler decides it from the caller it resolves, before it reads anything.
+	// repositories of private projects, and GET /api/v2/projects/{key}/exclusion-roster, which only
+	// the read-only broker service configured for the project reads. The route's caller rule
+	// decides it in front of every layer that reads the request.
 	CallerProvesNoService = Condition{"caller proves no service"}
 	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
-	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler
-	// checks the resolved caller with listsServiceAccount before reading anything.
+	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The
+	// route's caller rule (callerProjectRepositoryReader) decides it in front of every layer that
+	// reads the request.
 	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
 	// CallerConsumesNoSessionMoves is a move assignment or consume by an authenticated caller
 	// that is not a listed session watch.

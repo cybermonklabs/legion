@@ -11,7 +11,7 @@ var goingRunMissingRefusal = apicode.Refusal{Condition: apicode.GoingRunMissing,
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/going-runs", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/going-runs", Caller: callerRule{Kind: callerPersonalCredential}, Versions: onlyV2,
 		Sight:       sightOwn,
 		Description: "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation.",
 		Handler:     s.createGoingRun, Resource: "going-runs", Kind: kindCollection, Key: "{id}",
@@ -21,6 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, goingWordsBlankRefusal, valuePastBoundRefusal, bodyProjectMalformedRefusal, goingRunMissingRefusal,
 			{Condition: apicode.RunCredentialNotPersonal, Code: apicode.RunNeedsPersonCredential},
+			{Condition: apicode.RunStartWithoutPersonScope, Code: apicode.OAuthScopeRequired},
 			{Condition: apicode.GoingRunModeUnknown, Code: apicode.RunModeUnknown},
 			{Condition: apicode.GoingRunPredecessorNotLatest, Code: apicode.GoingRunNotLatest},
 			{Condition: apicode.GoingRunPredecessorNotEnded, Code: apicode.GoingRunNotEnded},

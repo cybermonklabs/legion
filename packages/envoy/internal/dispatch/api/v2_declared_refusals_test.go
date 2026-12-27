@@ -123,7 +123,7 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 					sendHeld(t, tour, route, request)
 				})
 			}
-			if route.Auth != authPublic {
+			if !route.Caller.Kind.facts().noCredential {
 				t.Run("no credential", func(t *testing.T) {
 					request := setup
 					request.As = tourCaller{}

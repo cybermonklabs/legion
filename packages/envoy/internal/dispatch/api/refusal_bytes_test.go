@@ -50,9 +50,11 @@ type messageChange struct {
 }
 
 var (
-	upstreamTextReplaced     = messageChange{Kind: "fixed message in place of upstream error text", PullRequest: 11667}
-	limitedTokenRoutesNamed  = messageChange{Kind: "limited-token message", PullRequest: 6997}
-	parentStatusRuleRestated = messageChange{Kind: "parent-status rule's message", PullRequest: 9762}
+	upstreamTextReplaced        = messageChange{Kind: "fixed message in place of upstream error text", PullRequest: 11667}
+	brokerMalformedCodeReplaced = messageChange{Kind: "fixed message and declared code in place of the broker's malformed code (R2, R7)", PullRequest: 11667}
+	brokerPageReplaced          = messageChange{Kind: "fixed message and declared code in place of the broker's page, which has no code (R2, R7)", PullRequest: 11667}
+	limitedTokenRoutesNamed     = messageChange{Kind: "limited-token message", PullRequest: 6997}
+	parentStatusRuleRestated    = messageChange{Kind: "parent-status rule's message", PullRequest: 9762}
 )
 
 type apiRefusalRows map[string]apiRefusalBytes
@@ -247,27 +249,39 @@ func codeRenderingMismatches(t *testing.T, dir string, rendered map[string]map[s
 	return mismatches
 }
 
+// Each code keeps the bytes of every form it is written in: /api/v1's, the plain /api/v2 form a
+// mount with no route and a row OfINFRA979 marks answer, and the RFC 9457 problem a route the
+// rules of /api/v2 bind (v2Bound) answers.
 func TestEachCodeKeepsItsRenderedBytes(t *testing.T) {
 	t.Parallel()
 	rendered := make(map[string]map[string]string)
+	bound := &apiRoute{Version: apiV2, columns: true}
 	for _, code := range apicode.All() {
-		for _, version := range []apiVersion{apiV1, apiV2} {
-			if version == apiV1 && !code.InV1() || version == apiV2 && !code.InV2() {
+		write := func(w http.ResponseWriter, r *http.Request) {
+			if code == apicode.AnswerNotKept {
+				writeErrorAt(w, r, code, http.StatusOK, "m")
+			} else {
+				writeError(w, r, code, "m")
+			}
+		}
+		for _, form := range []struct {
+			name    string
+			written bool
+			handler http.HandlerFunc
+		}{
+			{fmt.Sprintf("v1 %s", code), code.InV1(), withAPIVersion(apiV1, write)},
+			{fmt.Sprintf("v2 %s", code), code.InV2(), withAPIVersion(apiV2, write)},
+			{fmt.Sprintf("v2 problem %s", code), code.InV2(), withMount(&mount{version: apiV2, route: bound}, nil, nil, write)},
+		} {
+			if !form.written {
 				continue
 			}
-			name := fmt.Sprintf("v%d %s", version, code)
+			name := form.name
 			file := codeRenderingsFile(code)
 			if _, exists := rendered[file][name]; exists {
 				t.Fatalf("duplicate code-rendering row %q", name)
 			}
-			handler := withAPIVersion(version, func(w http.ResponseWriter, r *http.Request) {
-				if code == apicode.AnswerNotKept {
-					writeErrorAt(w, r, code, http.StatusOK, "m")
-				} else {
-					writeError(w, r, code, "m")
-				}
-			})
-			row := captureAPIRefusal(serveRefusalRequest(handler, httptest.NewRequest(http.MethodGet, "/api/scratch", nil)))
+			row := captureAPIRefusal(serveRefusalRequest(form.handler, httptest.NewRequest(http.MethodGet, "/api/scratch", nil)))
 			headers, err := json.Marshal(row.Headers)
 			if err != nil {
 				t.Fatal(err)
@@ -543,20 +557,21 @@ func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows) {
 		name, method, target, body, code string
 		status, result                   int
 		input                            any
+		change                           *messageChange
 	}{
-		{"v1/broker-declared", http.MethodPost, "/api/v1/credential-requests/rec1/approve", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, nil},
-		{"v1/broker-undeclared", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", undeclared, "GRANT_SHIFTING", 409, 409, nil},
-		{"v1/broker-code-shape", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", `{"code":"bad-code","error":"a refusal with a nonconforming code"}` + "\n", "AGENT_SECRETS_UNAVAILABLE", 409, 409, nil},
-		{"v1/broker-gateway-html", http.MethodGet, "/api/v1/signins", `<html>Bad Gateway</html>`, "AGENT_SECRETS_UNAVAILABLE", 502, 502, nil},
-		{"v2/broker-declared", http.MethodPut, "/api/v2/credential-requests/rec1/state", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, map[string]any{"state": "approved"}},
-		{"v2/broker-undeclared", http.MethodDelete, "/api/v2/credential-grants/grant1", undeclared, "AGENT_SECRETS_REFUSAL_UNDECLARED", 409, 502, nil},
+		{"v1/broker-declared", http.MethodPost, "/api/v1/credential-requests/rec1/approve", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, nil, &upstreamTextReplaced},
+		{"v1/broker-undeclared", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", undeclared, "GRANT_SHIFTING", 409, 409, nil, &upstreamTextReplaced},
+		{"v1/broker-code-shape", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", `{"code":"bad-code","error":"a refusal with a nonconforming code"}` + "\n", "AGENT_SECRETS_UNAVAILABLE", 409, 409, nil, &brokerMalformedCodeReplaced},
+		{"v1/broker-gateway-html", http.MethodGet, "/api/v1/signins", `<html>Bad Gateway</html>`, "AGENT_SECRETS_UNAVAILABLE", 502, 502, nil, &brokerPageReplaced},
+		{"v2/broker-declared", http.MethodPut, "/api/v2/credential-requests/rec1/state", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, map[string]any{"state": "approved"}, &upstreamTextReplaced},
+		{"v2/broker-undeclared", http.MethodDelete, "/api/v2/credential-grants/grant1", undeclared, "AGENT_SECRETS_REFUSAL_UNDECLARED", 409, 502, nil, &upstreamTextReplaced},
 	} {
 		broker.refuse(row.status, row.body, "")
 		response := dispatchRequest(t, handler, row.method, row.target, row.input, "alice")
 		if calls := broker.calls(); len(calls) != 1 {
 			t.Fatalf("%s: got %v broker calls, want one", row.name, calls)
 		}
-		rows.record(t, row.name, row.code, row.result, response, &upstreamTextReplaced)
+		rows.record(t, row.name, row.code, row.result, response, row.change)
 	}
 
 	own := func(name, key, code string, status int, body any) {

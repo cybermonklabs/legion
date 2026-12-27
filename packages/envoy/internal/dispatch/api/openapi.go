@@ -655,15 +655,15 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	operation.WithID(openAPIOperationID(route.Method, route.Pattern))
 	operation.WithDescription(route.Description)
 
-	extensions := map[string]any{"x-auth": string(route.Auth)}
+	extensions := map[string]any{"x-auth": route.Caller.auth()}
 	if route.Scope != "" {
 		extensions["x-write-scope"] = string(route.Scope)
 	}
-	if len(route.OAuthScopes) > 0 {
-		extensions["x-oauth-scopes"] = []string(route.OAuthScopes)
+	if scopes := route.Caller.scopes(); len(scopes) > 0 {
+		extensions["x-oauth-scopes"] = []string(scopes)
 	}
-	if route.OAuthAlternative != noScopeRule {
-		extensions["x-oauth-alternative"] = route.OAuthAlternative.String()
+	if alternative := route.Caller.alternative(); alternative != noScopeRule {
+		extensions["x-oauth-alternative"] = alternative.String()
 	}
 	if hook {
 		extensions["x-test-hook"] = true
@@ -771,7 +771,7 @@ func (route apiRoute) operationCodes() []apicode.Code {
 		[]apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.ReadOnlyToken})
 	// The service-token gate in front of every route (decideServiceToken) answers a service-account
 	// token that no list admits, on a public route too.
-	if route.Auth == authPublic {
+	if route.Caller.Kind.facts().noCredential {
 		codes = append(codes, apicode.Unauthorized)
 	}
 	if !route.CallerIntrospection {
@@ -792,10 +792,10 @@ func (route apiRoute) operationCodes() []apicode.Code {
 	if !route.DeploysScope {
 		codes = append(codes, apicode.DeploysOnlyToken)
 	}
-	if route.Auth == authBrowser || route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
+	if route.Caller.Kind == callerBrowserSignIn || route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
-	gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
+	gated := len(route.Caller.scopes()) > 0 || len(route.Authorities) > 0
 	if query, err := compileV2Query(route.Query); err == nil {
 		for _, field := range query.fields {
 			switch field.kind {

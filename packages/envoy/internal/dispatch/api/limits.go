@@ -9,16 +9,10 @@ import (
 )
 
 func (s *server) getLimits(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	WriteJSON(w, http.StatusOK, dispatchLimits())
 }
 
 func (s *server) getLimitSet(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	WriteJSON(w, http.StatusOK, model.DispatchLimitSet{
 		DispatchLimits: dispatchLimits(),
 		FileBytes:      files.MaxObjectSize,

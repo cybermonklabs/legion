@@ -17,9 +17,6 @@ import (
 )
 
 func (s *server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	sources, err := querySources(r.Context(), s.deps.Store.Pool, `order by project_key, id`)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -32,9 +29,6 @@ func (s *server) listArchitectureSources(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) listProjectArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	sources, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 order by id`, key)
 	if err != nil {
@@ -51,9 +45,6 @@ func (s *server) listProjectArchitectureSources(w http.ResponseWriter, r *http.R
 }
 
 func (s *server) getArchitectureSource(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	s.log().Warn("dispatch: GET /api/v1/projects/{key}/architecture-source called by a dispatch client older than this release; upgrade it, the route will be removed", "project", key)
 	sources, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 order by id limit 1`, key)
@@ -274,9 +265,6 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	owner, name, err := sourcePathRepo(r)
 	if err != nil {
@@ -300,9 +288,6 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) syncArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	sources, ok := s.syncProjectSources(w, r)
 	if !ok {
 		return
@@ -311,9 +296,6 @@ func (s *server) syncArchitectureSources(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.log().Warn("dispatch: POST /api/v1/projects/{key}/architecture-source/sync called by a dispatch client older than this release; upgrade it, the route will be removed", "project", r.PathValue("key"))
 	sources, ok := s.syncProjectSources(w, r)
 	if !ok {

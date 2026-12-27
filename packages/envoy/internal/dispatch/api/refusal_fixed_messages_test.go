@@ -447,8 +447,9 @@ var keptUpstreamRequests = map[keptUpstreamKey]keptUpstreamRequest{
 	}},
 	{apiV1, apicode.SourceAccess}:           keptUpstreamSync,
 	{apiV1, apicode.DeliverySettingsAccess}: keptUpstreamSync,
-	{apiV1, apicode.CheckRunNotShown}: {"POST /api/v1/projects/{key}/results", "/api/v1/projects/FIXD/results", map[string]any{
-		"commit": keptUpstreamCommit, "check": "build", "verdict": "pass", "observed": "the build passed",
+	{apiV1, apicode.CheckRunNotShown}: {"POST /api/v1/issues/{key}/results", "/api/v1/issues/" + keptUpstreamIssue + "/results", map[string]any{
+		"check": "k1", "role": "implementer", "verdict": "pass", "commit": keptUpstreamCommit,
+		"negative_control": "Broke what the check proves and the run failed.",
 	}},
 	{apiV1, apicode.EnvoyUnavailable}:        keptUpstreamBroadcast,
 	{apiV1, apicode.EnvoyUnsubscribeFailed}:  keptUpstreamBroadcast,
