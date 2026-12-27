@@ -157,7 +157,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   }
   const earlierCommentOutputs = process.env.DISPATCH_E2E_EARLIER_COMMENT_READ;
   if (earlierCommentOutputs !== undefined) {
-    await checkEarlierComment(baseUrlOf(environmentOf(stacks[0])), earlierCommentOutputs, "b");
+    await checkEarlierComment(baseUrlOf(environmentOf(stacks[0])), earlierCommentOutputs, "a");
   }
   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
