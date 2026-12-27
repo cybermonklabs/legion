@@ -10,19 +10,13 @@ body: |-
   The daemon release gate reads a deployment repository of either object format: its
   `--deployment-ref`, the commit GitHub answers, the project manifest's revision and the VM hub's
   files.
-  The Inbox keeps its list mounted when the last row is dismissed, so focus follows the list's
-  visibility. Phone composer tests await the loaded dialog, and Agents round-trip tests await
-  the committed Inbox before returning.
-  Browser tests use the current issue tabs. Agent delivery
-  checks follow the same attempt from the pending send response to its queued record.
   Test tracing records actual batch completions.
   The Inbox columns retain the checkbox label's full gutter without moving its input or row content.
   The new issue page's header and Dashboard share the outline's coverage read, while today's tabs
   keep the plain read without statement trees.
   Script-runner tests require their declared pinned extractor to be executable and distinguish
   archive-pin refusals from bootstrap failures.
-  Summary-read counts include exact batch
-  members, and Spec Change tests observe margin reads before rejecting every additional edit read.
+  Spec Change tests observe margin reads before rejecting every additional edit read.
   Two-build asset walks choose their Delivery visit from the chunks that each page build emits.
   Delivery charts retain their seeded window; only an emitted PR-list chunk adds its two-row
   fixture and List interaction. Task-form tests use row-complete selection units.

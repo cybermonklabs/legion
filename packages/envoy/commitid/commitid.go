@@ -37,8 +37,6 @@ func Formats() iter.Seq[Format] {
 	return slices.Values(formats)
 }
 
-// FormatOf is the format whose full commit id id is: its length is a format's and every digit is
-// lower-case hex.
 func FormatOf(id string) (Format, bool) {
 	for _, f := range formats {
 		if len(id) == f.hexLength && lowerHex(id) {
@@ -74,7 +72,6 @@ var SHA1 = func() Format {
 	return f
 }()
 
-// SHA256 returns the SHA-256 object format if the generated definition supports it.
 func SHA256() (Format, bool) { return FormatNamed("sha256") }
 
 func Valid(id string) bool {

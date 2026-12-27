@@ -70,7 +70,7 @@ func TestCauseMembersTakeAFullCommitIDOfEitherFormat(t *testing.T) {
 		{head: strings.Repeat("g", 64)},
 	} {
 		members, err := parseCauseMembers("12269@" + tc.head)
-		if taken := err == nil && len(members) == 1 && members[0].head == tc.head; taken != tc.taken {
+		if taken := err == nil && len(members) == 1 && members[0].head == tc.head; taken != tc.taken || (err == nil) != tc.taken {
 			t.Errorf("--members 12269@%s: members %+v, error %v; want taken %t", tc.head, members, err, tc.taken)
 		}
 	}

@@ -119,15 +119,6 @@ A role reporting which plugin build it runs reports what that call answers, neve
 
 An unfiltered `legion claims list` shows live claims and the over claims of open or lingering trees: a claim is over once it is queued and its issue has left the workflow for good (`done`, `triage` or `icebox`).
 The token- and issue-keyed operator reads also answer over claims whose trees have ended.
-The `state` and `inTurn` fields of operator claim answers use only the `Legion-Plugin-Contract` request header, never a pod's recorded contract.
-This applies to claim lists and the claim returned by spawn, delivery, stop, retry and close.
-A missing or invalid header, or a contract below `claim-words` (entry `20261225163408`), receives each claim's stored state and no `inTurn`.
-A caller at or above that entry receives the public claim word and mandatory `inTurn`, including `false`.
-Entry `20261226074928` defines this operator-only default so older strict clients can read the answers.
-The current `legion` states its own contract on every operator request.
-A CLI that already uses the claim words but sends no contract header must be upgraded before this daemon: otherwise `claims retry --failed` receives stored `failed` and selects no claim.
-Until that CLI is upgraded, retry a claim explicitly with `legion claims retry --claim <token>`.
-Clients from before the claim words continue to receive their original representation.
 
 The state word of an operator claim answer, and whether it holds `inTurn`, follow the request's `Legion-Plugin-Contract` header alone, never a pod's recorded contract.
 This applies to the claim lists and to the single claim that a spawn, deliver, stop, retry or close answers.

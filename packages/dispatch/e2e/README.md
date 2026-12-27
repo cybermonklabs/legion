@@ -203,7 +203,7 @@ The tree assertions, browser reads, stored reads and evidence helpers live under
 Its four modulo-four row sequences are divided into consecutive subsets of at most two rows, with separate boundaries for the named long readings.
 A subset's rows run in order in one worker, on one database its `beforeAll` empties once, and read the browser in two lazily opened, signed-in contexts that its `afterAll` closes.
 The staged pull-request case keeps its own reset and cleanup.
-The Bazel targets `e2e_full_shard_2195` through `e2e_full_shard_2218` distribute whole subsets through the existing split-spec reporter; they never divide a subset between targets.
+The spec's Bazel targets distribute whole subsets through the existing split-spec reporter; they never divide a subset between targets.
 Each row's fixture is an issue of its own: the row loads it into the priority page's Description with `setMarkdown` from the priority's own text, and opens its version and its paste issue in the issue page by in-app navigation.
 The DisplayVersion record's `display_version.tree` is read from the version editor's DOM, including each task's child blocks in order.
 Run it against one head-built server and web app in Chromium, after the contracts and web builds:

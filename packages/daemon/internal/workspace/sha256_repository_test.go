@@ -89,10 +89,6 @@ func TestAnIssuePodCloneTakesItsOriginsFormat(t *testing.T) {
 	}
 }
 
-// sha1DefaultCloneJJ wraps jj so that jj git clone without --object-hash first fetches the origin
-// into a SHA-1 repository and fails as that fetch fails, as jj 0.44 to 0.47 do: they make the
-// clone's repository SHA-1 unless told otherwise, and git refuses a SHA-256 origin's objects there.
-// jj 0.48 takes the origin's format by itself, and the daemon still runs on jj from 0.44 on.
 func sha1DefaultCloneJJ(t *testing.T, jj, git string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "jj")

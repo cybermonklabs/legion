@@ -228,12 +228,12 @@ func TestAQueueBranchAndAReplacementOfA64DigitIDAreRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			branch := "gh-readonly-queue/main/pr-42-" + strings.Repeat("b", tc.parent)
-			head := strings.Repeat("a", 64)
+			head := strings.Repeat("a", tc.titled)
 			original := mergegroupcancel.Run{ID: 1, HeadBranch: branch, HeadSha: head, Status: "waiting", CreatedAt: created}
 			replacement := mergegroupcancel.Run{
 				ID: 2, HeadBranch: branch, HeadSha: head, Status: "pending", CreatedAt: created.Add(time.Second),
 				Event: "workflow_dispatch", Actor: "github-actions[bot]",
-				DisplayTitle: "CI replacement: run 1, work envoy-go_5, attempt 2, head " + strings.Repeat("a", tc.titled),
+				DisplayTitle: "CI replacement: run 1, work envoy-go_5, attempt 2, head " + head,
 			}
 			asking := mergegroupcancel.Run{ID: 10, HeadBranch: branch, HeadSha: head, Status: "in_progress", CreatedAt: created.Add(time.Minute)}
 			got := mergegroupcancel.DecideStarted(mergegroupcancel.Asking{ID: asking.ID, HeadBranch: branch},

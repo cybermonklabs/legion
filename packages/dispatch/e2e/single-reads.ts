@@ -2,7 +2,7 @@ import type { Page, Response } from "@playwright/test";
 
 const READ_SEVERAL = /^\/api\/v\d+\/reference-reads$/;
 
-export function readsOf(url: URL): URL[] {
+function readsOf(url: URL): URL[] {
   if (!READ_SEVERAL.test(url.pathname)) return [url];
   return url.searchParams.getAll("read").map((read) => new URL(read, url));
 }
