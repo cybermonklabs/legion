@@ -50,9 +50,15 @@ func TestQuarantineCountsOnlyDistinctLeasesOnUnchangedHistoryAndStopsTools(t *te
 			t.Fatalf("count=%d reason=%q error=%v; want count=%d setAside=%v", h.FaultCount, h.QuarantineReason, err, count, setAside)
 		}
 	}
+	// The fixture's reaper reservation already sits in the log, so the unchanged history these
+	// faults share is the head the bootstrap left, not an empty session.
+	setup, err := l.Head(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
 	first := acquire()
-	fault(first, 0)
-	fault(first, 0)
+	fault(first, setup.HeadSeq)
+	fault(first, setup.HeadSeq)
 	check(1, false)
 	release(first)
 	second := acquire()
@@ -65,7 +71,7 @@ func TestQuarantineCountsOnlyDistinctLeasesOnUnchangedHistoryAndStopsTools(t *te
 	}
 	head := seq[len(seq)-1]
 	fault(first, head)
-	fault(second, 0)
+	fault(second, setup.HeadSeq)
 	check(1, false)
 	fault(second, head)
 	check(1, false)

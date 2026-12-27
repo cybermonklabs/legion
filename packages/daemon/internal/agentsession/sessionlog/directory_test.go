@@ -76,6 +76,60 @@ func TestADirectoryRetiresOnceAndOnlyWithoutClaims(t *testing.T) {
 	}
 }
 
+// No role but the log's own functions may write a ticket, a drain or a retirement, and the
+// settlement a role can ask for is the one the database derives, not one it names.
+func TestNoRoleForgesAClosureOrACutoff(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dsn := testdb.Database(t, "legion_sessionlog")
+	l, _ := openLogAt(t, dsn, time.Minute)
+	sid, start := registeredToolWorkspace(t, l, "forge-exec")
+	incarnation := uuid.MustParse(start.ExecutorIncarnation)
+	key := start.ExecutorID + "/" + start.ExecutorIncarnation
+	// An open right of this generation, so a settlement must answer 0 until it is closed.
+	reporter := ExecutorCredential{ExecutorID: start.ExecutorID, Incarnation: incarnation, Token: "test"}
+	epoch := acquire(t, l, sid, "driver")
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, LaunchRequest{AttemptID: uuid.New(),
+		LaunchKind: "helper", Generation: 1, CgroupID: 1, LauncherID: uuid.New()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"agentsession_gateway", "agentsession_driver", "agentsession_executor", "agentsession_reader"} {
+		other := OpenLoginForTest(t, ctx, l, dsn, role)
+		for _, attempt := range []struct {
+			name string
+			sql  string
+			args []any
+		}{
+			{"close a ticket by hand", `update public.launch_tickets set state = 'closed', closed_reason = 'abort' where session_id = $1`, []any{sid}},
+			{"mint a drain by hand", `insert into public.stop_drains (session_id, request_seq, executor_id, incarnation, generation, cutoff) values ($1, 1, 'x', gen_random_uuid(), 1, 99)`, []any{sid}},
+			{"start a retirement by hand", `insert into public.directory_retirements (host, directory, taker) values ('h', '/w', 'person:x@example.com')`, nil},
+			{"raise a cutoff by hand", `update public.sessions set reapers = jsonb_set(reapers, array[$2, 'cutoff'], to_jsonb(9999::bigint)) where id = $1`, []any{sid, key}},
+		} {
+			err := other.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+				_, err := tx.Exec(ctx, pg.Write(attempt.sql, attempt.args...))
+				return err
+			})
+			if err == nil {
+				t.Fatalf("%s could %s", role, attempt.name)
+			}
+		}
+		var covered int64
+		err := other.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Write(`select public.agentsession_settle_reaper($1, $2, $3)`,
+				sid, key, incarnation)).Scan(&covered)
+		})
+		if role == "agentsession_reader" {
+			if err == nil {
+				t.Fatal("the reader settled a session's evidence")
+			}
+			continue
+		}
+		if err != nil || covered != 0 {
+			t.Fatalf("%s asked for a settlement and got %d, %v; want 0 while the reaper's own right is open", role, covered, err)
+		}
+	}
+}
+
 func TestAPlacementIsReadBackOrMissing(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

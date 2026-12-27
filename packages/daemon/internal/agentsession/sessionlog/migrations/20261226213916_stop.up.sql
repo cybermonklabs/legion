@@ -1319,19 +1319,39 @@ end
 $$;
 revoke execute on function public.agentsession_revoke_launch_tickets(uuid) from public;
 grant execute on function public.agentsession_revoke_launch_tickets(uuid)
-    to agentsession_gateway, agentsession_driver, agentsession_executor;
+    to agentsession_gateway, agentsession_driver;
 
-create function public.agentsession_settle_reaper(p_sid uuid, p_key text, p_covered bigint)
-returns void language plpgsql security definer set search_path = public, pg_temp as $$
+-- The cutoff this raises is derived here, never supplied, so a caller cannot clear an
+-- obligation the log still holds. It answers the sequence it covered, or 0 when work is owed.
+create function public.agentsession_settle_reaper(p_sid uuid, p_key text, p_incarnation uuid)
+returns bigint language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    entry jsonb;
+    covered bigint;
+    owed boolean;
 begin
+    select s.reapers -> p_key into entry from public.sessions s where s.id = p_sid for no key update;
+    if entry is null then
+        return 0;
+    end if;
+    select greatest(coalesce((entry ->> 'cutoff')::bigint, 0), coalesce(max(t.seq), 0)),
+        coalesce((entry ->> 'last_started')::bigint, 0) > coalesce((entry ->> 'cutoff')::bigint, 0)
+            or count(*) filter (where t.state <> 'closed') > 0
+            or jsonb_array_length(coalesce(entry -> 'lost', '[]'::jsonb)) > 0
+    into covered, owed
+    from public.launch_tickets t
+    where t.session_id = p_sid and t.incarnation = p_incarnation;
+    if owed or covered = 0 then
+        return 0;
+    end if;
     update public.sessions
-    set reapers = jsonb_set(reapers, array[p_key, 'cutoff'], to_jsonb(greatest(
-        coalesce((reapers -> p_key ->> 'cutoff')::bigint, 0), p_covered)))
+    set reapers = jsonb_set(reapers, array[p_key, 'cutoff'], to_jsonb(covered))
     where id = p_sid and reapers ? p_key;
+    return covered;
 end
 $$;
-revoke execute on function public.agentsession_settle_reaper(uuid, text, bigint) from public;
-grant execute on function public.agentsession_settle_reaper(uuid, text, bigint)
+revoke execute on function public.agentsession_settle_reaper(uuid, text, uuid) from public;
+grant execute on function public.agentsession_settle_reaper(uuid, text, uuid)
     to agentsession_gateway, agentsession_driver, agentsession_executor;
 
 alter table public.launch_tickets
