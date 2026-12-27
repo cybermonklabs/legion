@@ -23,6 +23,7 @@ control() { # control <name> <init body>
 	printf '{"Replace":{"%s":"%s"}}\n' "$sim/zz_stopcontrol_test.go" "$work/$1.go" >"$work/$1.json"
 	build "$work/$1.test" "$work/$1.json"
 }
+failures=0
 expect() { # expect <case> <wanted line> <binary> <extra guest flags> [env...]
 	local name=$1 want=$2 bin=$3 flags=$4
 	shift 4

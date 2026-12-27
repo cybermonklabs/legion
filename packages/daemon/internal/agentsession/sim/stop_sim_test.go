@@ -344,6 +344,15 @@ func checkStop(t *testing.T, ctx context.Context, db *database, sid uuid.UUID, p
 	if p.settlements > 0 && settled != p.settlements {
 		t.Errorf("the log holds %d evidence_settled rows, want %d", settled, p.settlements)
 	}
+	// Main's v120 rule: a reaper's cutoff is the log sequence of its generation's last committed
+	// tool_started, 0 if none. The two schedules whose reaper reports must exist require one.
+	reaperReports, bad := reaperCutoffs(evs)
+	for _, b := range bad {
+		t.Error(b)
+	}
+	if (p.holdConsume || p.replayReport) && reaperReports == 0 {
+		t.Error("UNVERIFIED: no reaper processes_ended in the log, so the cutoff rule was never checked")
+	}
 	if p.holdConsume {
 		// There is no tool to check parentage on, so an empty parentage pass would be green for
 		// nothing. The case stands only on what was observed of the reaper itself.
@@ -449,6 +458,51 @@ func drainedCutoff(evs []event.Event) (int64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// reaperCutoffs checks Main's v120 rule on a run's real log: a reaper's processes_ended (any scope
+// but session_cgroup) carries as its cutoff the log sequence of the last committed tool_started of
+// that exact generation - executor incarnation and generation, as the start row recorded them when
+// it committed - or 0 when the generation started nothing. The history is built in log order from
+// each start's own row, so a later retry of a call in another generation adds an entry and never
+// rewrites an earlier one, and nothing is taken from where a call last ran or from an
+// incarnation-wide watermark: a generation that starts nothing reports 0 even after an earlier
+// generation of the same incarnation started at a high sequence. Main's companion rule is checked
+// in the same pass: a call whose tool_started committed never commits a second one. It returns the
+// number of reaper reports read and every violation.
+func reaperCutoffs(evs []event.Event) (int, []string) {
+	lastStart := map[string]int64{} // incarnation/generation -> seq of its last committed tool_started
+	startedAt := map[string]int64{} // call id -> seq of its committed tool_started
+	reports := 0
+	var bad []string
+	for _, ev := range evs {
+		switch ev.Kind {
+		case event.KindToolStarted:
+			var b event.ToolStarted
+			if json.Unmarshal(ev.Body, &b) != nil {
+				continue
+			}
+			if first, ok := startedAt[b.CallID]; ok {
+				bad = append(bad, fmt.Sprintf("call %s committed a second tool_started at seq %d after its first at seq %d",
+					b.CallID, ev.Seq, first))
+			} else {
+				startedAt[b.CallID] = ev.Seq
+			}
+			lastStart[fmt.Sprintf("%s/%d", b.ExecutorIncarnation, b.Generation)] = ev.Seq
+		case event.KindProcessesEnded:
+			var b event.ProcessesEnded
+			if json.Unmarshal(ev.Body, &b) != nil || b.Scope == "session_cgroup" {
+				continue
+			}
+			reports++
+			key := fmt.Sprintf("%s/%d", b.Incarnation.Incarnation, b.Generation)
+			if want := lastStart[key]; b.Cutoff != want {
+				bad = append(bad, fmt.Sprintf("the reaper report at seq %d for generation %s has cutoff %d; the last tool_started "+
+					"of that generation committed at seq %d (0 means none)", ev.Seq, key, b.Cutoff, want))
+			}
+		}
+	}
+	return reports, bad
 }
 
 // killReapers SIGKILLs every reaper the session's tickets recorded as handed off, as a machine
