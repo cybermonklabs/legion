@@ -338,6 +338,24 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	privateSecretAsk := insertScopeAsk(t, tx, issue, "anchor", secret)
 	privateSecretAskReply := askReplyOf(t, tx, privateSecretAsk)
 	reserveForAuthor(t, tx, "ask", privateSecretAsk)
+	privateBlockAsk := insertScopeBlockAsk(t, tx, issue, notes, "q3")
+	privateBlockAskReply := askReplyOf(t, tx, privateBlockAsk)
+	projectThread := insertScopeComment(t, tx, scopeComment{issueKey: issue, anchor: project})
+	privateBlockAskReplyInThread := insertScopeComment(t, tx, scopeComment{issueKey: issue, askID: privateBlockAsk, replyTo: projectThread})
+	privateBlockAskReplyOnSecretIssue := insertScopeComment(t, tx, scopeComment{issueKey: secretIssue, askID: privateBlockAsk})
+	privateBlockAskReplyOnSecret := insertScopeComment(t, tx, scopeComment{issueKey: issue, anchor: secret, askID: privateBlockAsk, replyTo: projectThread})
+	privateBlockAskReplyOwnedBySecret := insertScopeComment(t, tx, scopeComment{artifactID: secret, askID: privateBlockAsk, replyTo: projectThread})
+	reserveForAuthor(t, tx, "ask", privateBlockAsk)
+	privateProjectAsk := insertScopeAsk(t, tx, nil, "artifact_id", project)
+	privateProjectAskReply := askReplyOf(t, tx, privateProjectAsk)
+	reserveForAuthor(t, tx, "ask", privateProjectAsk)
+	privateSecretBlockAsk := insertScopeBlockAsk(t, tx, issue, secret, "q4")
+	privateSecretBlockAskReply := insertScopeComment(t, tx, scopeComment{issueKey: issue, askID: privateSecretBlockAsk, replyTo: projectThread})
+	reserveForAuthor(t, tx, "ask", privateSecretBlockAsk)
+	privateAskReplyInThread := insertScopeComment(t, tx, scopeComment{issueKey: issue, askID: privateAsk, replyTo: projectThread})
+	privateSecretComment := insertScopeComment(t, tx, scopeComment{issueKey: issue, anchor: secret})
+	privateSecretCommentReply := replyToOf(t, tx, privateSecretComment)
+	reserveForAuthor(t, tx, "comment", privateSecretComment)
 	privateMessage := insertScopeMessage(t, tx, issue)
 	reserveForAuthor(t, tx, "message", privateMessage)
 	secretIssueAsk := insertScopeAsk(t, tx, secretIssue, "", nil)
@@ -420,12 +438,27 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		{"a reply to an ask reserved for its author, of an issue that holds no document, in a thread anchored to a document", Target{"comment", privateBareAskReply}, notes, true},
 		{"a reply to an ask of another issue reserved for its author", Target{"comment", privateOtherAskReply}, otherSpec, true},
 		{"a reply to an ask reserved for its author and anchored to a document reserved for its author", Target{"comment", privateSecretAskReply}, secret, true},
+		{"a reply to an ask reserved for its author on a block of a document", Target{"comment", privateBlockAskReply}, notes, true},
+		{"a reply to an ask reserved for its author on a block of a document, in a thread anchored to another", Target{"comment", privateBlockAskReplyInThread}, notes, true},
+		{"a reply to an ask reserved for its author on a block of a document, of an issue whose spec is reserved for its author", Target{"comment", privateBlockAskReplyOnSecretIssue}, notes, true},
+		{"a reply anchored to a document reserved for its author, to an ask reserved for its author on a block of another", Target{"comment", privateBlockAskReplyOnSecret}, secret, true},
+		{"a reply owned by a document reserved for its author, to an ask reserved for its author on a block of another", Target{"comment", privateBlockAskReplyOwnedBySecret}, secret, true},
+		{"a reply to an ask of a project document reserved for its author", Target{"comment", privateProjectAskReply}, project, true},
+		{"a reply to an ask reserved for its author on a block of a document reserved for its author, in a thread anchored to another", Target{"comment", privateSecretBlockAskReply}, secret, true},
+		{"a reply to an ask reserved for its author, in a thread anchored to a document", Target{"comment", privateAskReplyInThread}, spec, false},
+		{"a reply to a comment reserved for its author and anchored to a document reserved for its author", Target{"comment", privateSecretCommentReply}, secret, true},
 		{"a message reserved for its author", Target{"message", privateMessage}, spec, true},
 		{"an ask of an issue whose spec is reserved for its author", Target{"ask", secretIssueAsk}, secretSpec, true},
 		{"a comment of an issue whose spec is reserved for its author", Target{"comment", secretIssueComment}, secretSpec, true},
 		{"a reply of an issue whose spec is reserved for its author", Target{"comment", secretIssueReply}, secretSpec, true},
 		{"a message of an issue whose spec is reserved for its author", Target{"message", secretIssueMessage}, secretSpec, true},
 		{"an anchored comment of an issue whose spec is reserved for its author", Target{"comment", anchoredOnSecretIssue}, notes, false},
+	}
+	pastReservedAsk := map[Target]string{
+		{"comment", privateOtherAskReply}:         spec,
+		{"comment", privateBlockAskReply}:         spec,
+		{"comment", privateBlockAskReplyInThread}: project,
+		{"comment", privateProjectAskReply}:       spec,
 	}
 
 	scalar := func(t *testing.T, who model.Actor, source Target) string {
@@ -557,7 +590,7 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		return body, block
 	}
 
-	agree := func(t *testing.T, who model.Actor, want func(scope string, reserved bool) string) {
+	agree := func(t *testing.T, who model.Actor, want func(source Target, scope string, reserved bool) string) {
 		t.Helper()
 		who = recordedReader(t, tx, who)
 		credential, err := ScopeReaderArg(who, nil)
@@ -591,7 +624,7 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		_, alone := listed(t, "CommentScopes of the quoting comments alone", credential, quoting)
 		for _, shape := range shapes {
 			reference := scalar(t, who, shape.Target)
-			if expected := want(shape.scope, shape.reserved); reference != expected {
+			if expected := want(shape.Target, shape.scope, shape.reserved); reference != expected {
 				t.Errorf("ScopeOf answers %q for %s; want %q, or the fixture decides nothing", reference, shape.name, expected)
 			}
 			if got := mixed[shape.Target]; got != reference {
@@ -633,9 +666,9 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	}
 	for _, reader := range readers {
 		t.Run(reader.name, func(t *testing.T) {
-			agree(t, reader.who, func(scope string, reserved bool) string {
+			agree(t, reader.who, func(source Target, scope string, reserved bool) string {
 				if reserved && !reader.author {
-					return ""
+					return pastReservedAsk[source]
 				}
 				return scope
 			})
@@ -649,7 +682,7 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	}
 	for _, reader := range readers {
 		t.Run(reader.name+" once nothing is reserved", func(t *testing.T) {
-			agree(t, reader.who, func(scope string, _ bool) string { return scope })
+			agree(t, reader.who, func(_ Target, scope string, _ bool) string { return scope })
 		})
 	}
 
@@ -1326,12 +1359,15 @@ func TestScopePathsOmitOnlyProjectDeniedIntermediaries(t *testing.T) {
 	createReferenceIssue(t, tx, "ACME-1", "ACME")
 	insertResolverIssue(t, tx, "ACME-2", 2)
 	createReferenceIssue(t, tx, "PRIV-1", "PRIV")
+	insertResolverIssue(t, tx, "ACME-4", 4)
 	spec := insertScopeDocument(t, tx, "ACME-1", "spec", true)
 	notes := insertScopeDocument(t, tx, "ACME-1", "notes", false)
 	direct := insertScopeDocument(t, tx, "ACME-1", "direct", false)
 	secret := insertScopeDocument(t, tx, "ACME-1", "secret", false)
 	reserveForAuthor(t, tx, "artifact", documentAddress(t, tx, secret))
 	privateDocument, _ := createReferenceArtifact(t, tx, "", "PRIV", "private")
+	privateSpec, _ := createReferenceArtifact(t, tx, "PRIV-1", "PRIV", "spec")
+	createReferenceArtifact(t, tx, "ACME-4", "PRIV", "spec")
 	hiddenComment := insertScopeComment(t, tx, scopeComment{issueKey: "PRIV-1", anchor: notes})
 	hiddenAsk := insertScopeAsk(t, tx, "PRIV-1", "anchor", privateDocument)
 	root := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-1", anchor: notes})
@@ -1344,6 +1380,14 @@ func TestScopePathsOmitOnlyProjectDeniedIntermediaries(t *testing.T) {
 	secretAsk := insertScopeAsk(t, tx, "PRIV-1", "anchor", secret)
 	hiddenReply := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-1", replyTo: hiddenComment})
 	hiddenAskReply := askReplyOf(t, tx, hiddenAsk)
+	thread := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-1", anchor: direct})
+	reservedBlockAsk := insertScopeBlockAsk(t, tx, "ACME-1", notes, "q1")
+	reservedPrivateAsk := insertScopeAsk(t, tx, "ACME-1", "anchor", privateDocument)
+	reserveForAuthor(t, tx, "ask", reservedBlockAsk)
+	reserveForAuthor(t, tx, "ask", reservedPrivateAsk)
+	reservedAsks := map[string]bool{reservedAsk: true, reservedBlockAsk: true, reservedPrivateAsk: true}
+	reservedAskReplyInThread := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-1", askID: reservedBlockAsk, replyTo: thread})
+	hiddenBlockAsk := insertScopeBlockAsk(t, tx, "PRIV-1", notes, "q2")
 	shapes := []struct {
 		name, id, alice, bob string
 	}{
@@ -1358,6 +1402,14 @@ func TestScopePathsOmitOnlyProjectDeniedIntermediaries(t *testing.T) {
 		{"a project-denied ask with an author-reserved document", askReplyOf(t, tx, secretAsk), secret, ""},
 		{"a direct document before a project-denied reply", insertScopeComment(t, tx, scopeComment{issueKey: "ACME-1", anchor: direct, replyTo: hiddenComment}), direct, direct},
 		{"a direct document before a project-denied ask", insertScopeComment(t, tx, scopeComment{issueKey: "ACME-1", anchor: direct, askID: hiddenAsk}), direct, direct},
+		{"an author-reserved ask on a block, in a readable thread", reservedAskReplyInThread, notes, direct},
+		{"an author-reserved ask on a block, in a project-denied thread", insertScopeComment(t, tx, scopeComment{issueKey: "ACME-1", askID: reservedBlockAsk, replyTo: hiddenComment}), notes, spec},
+		{"an author-reserved ask on a block, on an issue whose spec is project-denied", insertScopeComment(t, tx, scopeComment{issueKey: "ACME-4", askID: reservedBlockAsk}), notes, ""},
+		{"an author-reserved ask anchored to a project-denied document", askReplyOf(t, tx, reservedPrivateAsk), privateDocument, spec},
+		{"a project-denied ask on a block", askReplyOf(t, tx, hiddenBlockAsk), notes, spec},
+		{"a project-denied ask on a block, in a readable thread", insertScopeComment(t, tx, scopeComment{issueKey: "ACME-1", askID: hiddenBlockAsk, replyTo: thread}), notes, direct},
+		{"a project-denied ask of a document", askReplyOf(t, tx, insertScopeAsk(t, tx, nil, "artifact_id", privateDocument)), privateDocument, spec},
+		{"a project-denied ask of another issue", askReplyOf(t, tx, insertScopeAsk(t, tx, "PRIV-1", "", nil)), privateSpec, spec},
 	}
 	readers := []struct {
 		name string
@@ -1412,7 +1464,7 @@ func TestScopePathsOmitOnlyProjectDeniedIntermediaries(t *testing.T) {
 				block := "comment/" + shape.id + "#b1"
 				quote := model.Comment{ID: "00000000-0000-4000-9000-000000000001", RepliesToBlock: &block}
 				for _, comments := range [][]model.Comment{{comment, quote}, {quote}} {
-					rows, err := tx.Query(ctx, `select scoped.id::text, scoped.body_scope, scoped.block_scope from `+CommentScopes(1, `$8`)+` scoped`,
+					rows, err := tx.Query(ctx, `select scoped.id::text, scoped.body_scope, scoped.block_scope, scoped.reader_bound from `+CommentScopes(1, `$8`)+` scoped`,
 						append(CommentScopeArgs(comments), argument)...)
 					if err != nil {
 						t.Fatal(err)
@@ -1420,7 +1472,8 @@ func TestScopePathsOmitOnlyProjectDeniedIntermediaries(t *testing.T) {
 					for rows.Next() {
 						var id string
 						var body, quoted *string
-						if err := rows.Scan(&id, &body, &quoted); err != nil {
+						var bound bool
+						if err := rows.Scan(&id, &body, &quoted, &bound); err != nil {
 							rows.Close()
 							t.Fatal(err)
 						}
@@ -1430,6 +1483,9 @@ func TestScopePathsOmitOnlyProjectDeniedIntermediaries(t *testing.T) {
 						}
 						if got == nil && want != "" || got != nil && *got != want {
 							t.Errorf("CommentScopes answers %v for %s with %d listed rows; want %q", got, id, len(comments), want)
+						}
+						if comment.AskID != nil && reservedAsks[*comment.AskID] && !bound {
+							t.Errorf("CommentScopes calls %s with %d listed rows bound to no reader; its answer reads an author reservation", id, len(comments))
 						}
 					}
 					rows.Close()
@@ -1446,6 +1502,7 @@ func TestScopePathsOmitOnlyProjectDeniedIntermediaries(t *testing.T) {
 	}{
 		{"a project-denied reply", hiddenReply, []Target{{"comment", hiddenComment}, {"issue", "ACME-1"}, {"spec", "ACME-1"}}},
 		{"a project-denied ask", hiddenAskReply, []Target{{"ask", hiddenAsk}, {"issue", "ACME-1"}, {"spec", "ACME-1"}}},
+		{"an author-reserved ask in a readable thread", reservedAskReplyInThread, []Target{{"ask", reservedBlockAsk}, {"comment", thread}, {"issue", "ACME-1"}, {"spec", "ACME-1"}}},
 	} {
 		rows, err := tx.Query(ctx, `select kind, key from scope_cache_dependencies('comment', $1) order by kind, key`, dependent.id)
 		if err != nil {

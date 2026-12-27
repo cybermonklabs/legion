@@ -334,13 +334,13 @@ func requireReferencedByScopeDocuments(t *testing.T, authorVisibility bool) {
 		}
 		for _, parent := range []struct{ kind, id string }{{"comment", root}, {"ask", ask}} {
 			reply := insertScopeComment(t, seed.tx, scopeComment{issueKey: "ACME-2"})
-			column := "reply_to"
+			column, bob := "reply_to", want
 			if parent.kind == "ask" {
-				column = "ask_id"
+				column, bob = "ask_id", spec
 			}
 			execFixture(t, seed.tx, "reply through a private scope source", `update comments set `+column+` = $2::uuid where id = $1::uuid`, reply, parent.id)
 			cite("comment", reply)
-			cases = append(cases, fieldCase{name: "an inaccessible intermediate " + parent.kind, kind: "comment", id: reply, alice: projectDocument, bob: want})
+			cases = append(cases, fieldCase{name: "an inaccessible intermediate " + parent.kind, kind: "comment", id: reply, alice: projectDocument, bob: bob})
 		}
 	}
 	message := seed.message("ACME-3", seed.at(1))
@@ -426,15 +426,21 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 	execFixture(t, seed.tx, "write bob's reader membership", `
 		insert into people (email, member_kind) values ('bob', 'full')
 		on conflict (email) do update set member_kind = excluded.member_kind`)
-	for _, issue := range []string{"ACME-1", "ACME-2", "PRIV-1"} {
+	for _, issue := range []string{"ACME-1", "ACME-2", "ACME-3", "PRIV-1"} {
 		seed.issue(issue, nil, seed.at(0))
 	}
 	spec := insertScopeDocument(t, seed.tx, "ACME-2", "spec", true)
 	document, _ := seed.document("", "readable-ask-scope-md", seed.at(1))
 	direct, _ := seed.document("", "direct-comment-scope-md", seed.at(1))
+	otherSpec := insertScopeDocument(t, seed.tx, "ACME-3", "spec", true)
+	privateSpec, _ := createReferenceArtifact(t, seed.tx, "PRIV-1", "PRIV", "spec")
+	privateDocument, _ := seed.documentIn("PRIV", "", "private-ask-scope-md", seed.at(1))
+	threadDocument, _ := seed.document("", "thread-scope-md", seed.at(1))
+	thread := insertScopeComment(t, seed.tx, scopeComment{issueKey: "ACME-2", anchor: threadDocument})
 	type fieldCase struct {
 		name, kind, id, parentID string
-		direct                   bool
+		alice, bob               string
+		reserved                 bool
 	}
 	var cases []fieldCase
 	minute := 100
@@ -444,22 +450,57 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 		comment := insertScopeComment(t, seed.tx, scopeComment{issueKey: "ACME-2", askID: ask})
 		seed.mention("comment", comment, "ACME-1", seed.at(minute))
 		minute--
-		cases = append(cases, fieldCase{name: askIssue + "/comment", kind: "comment", id: comment})
+		cases = append(cases, fieldCase{name: askIssue + "/comment", kind: "comment", id: comment, alice: document, bob: spec, reserved: true})
 		reply := insertScopeComment(t, seed.tx, scopeComment{issueKey: "ACME-2", replyTo: comment})
 		seed.mention("comment", reply, "ACME-1", seed.at(minute))
 		minute--
-		cases = append(cases, fieldCase{name: askIssue + "/reply", kind: "comment", id: reply, parentID: comment})
+		cases = append(cases, fieldCase{name: askIssue + "/reply", kind: "comment", id: reply, parentID: comment, alice: document, bob: spec, reserved: true})
 		holder := insertScopeComment(t, seed.tx, scopeComment{issueKey: "ACME-2", askID: ask})
 		block := seed.itemBlockLink(ItemComment, holder, "b1", 0, "ACME-1", seed.at(minute))
 		minute--
-		cases = append(cases, fieldCase{name: askIssue + "/comment block holder", kind: "block", id: block, parentID: holder})
+		cases = append(cases, fieldCase{name: askIssue + "/comment block holder", kind: "block", id: block, parentID: holder, alice: document, bob: spec, reserved: true})
 		directComment := insertScopeComment(t, seed.tx, scopeComment{issueKey: "ACME-2", anchor: direct, askID: ask})
 		seed.mention("comment", directComment, "ACME-1", seed.at(minute))
 		minute--
-		cases = append(cases, fieldCase{name: askIssue + "/direct comment scope", kind: "comment", id: directComment, direct: true})
+		cases = append(cases, fieldCase{name: askIssue + "/direct comment scope", kind: "comment", id: directComment, alice: direct, bob: direct, reserved: true})
+	}
+	for _, ask := range []struct {
+		name, id, document string
+		reserved, threaded bool
+	}{
+		{"a reserved ask on a block", insertScopeBlockAsk(t, seed.tx, "ACME-2", document, "q1"), document, true, true},
+		{"a reserved ask of a document", insertScopeAsk(t, seed.tx, nil, "artifact_id", document), document, true, false},
+		{"a reserved ask of another issue", insertScopeAsk(t, seed.tx, "ACME-3", "", nil), otherSpec, true, false},
+		{"a project-denied ask on a block", insertScopeBlockAsk(t, seed.tx, "PRIV-1", document, "q2"), document, false, false},
+		{"a project-denied ask of a document", insertScopeAsk(t, seed.tx, nil, "artifact_id", privateDocument), privateDocument, false, false},
+		{"a project-denied ask of another issue", insertScopeAsk(t, seed.tx, "PRIV-1", "", nil), privateSpec, false, false},
+	} {
+		if ask.reserved {
+			reserveForAuthor(t, seed.tx, "ask", ask.id)
+		}
+		replies := []fieldCase{{name: ask.name, id: insertScopeComment(t, seed.tx, scopeComment{issueKey: "ACME-2", askID: ask.id}), bob: spec}}
+		if ask.threaded {
+			replies = append(replies, fieldCase{name: ask.name + ", in a readable thread",
+				id: insertScopeComment(t, seed.tx, scopeComment{issueKey: "ACME-2", askID: ask.id, replyTo: thread}), bob: threadDocument})
+		}
+		for _, reply := range replies {
+			seed.mention("comment", reply.id, "ACME-1", seed.at(minute))
+			minute--
+			reply.kind, reply.alice, reply.reserved = "comment", ask.document, ask.reserved
+			cases = append(cases, reply)
+		}
 	}
 	seed.commit()
-	requireScopes := func(t *testing.T, bob string) {
+	requireScopes := func(t *testing.T, readableSpec string) {
+		wantOf := func(test fieldCase, who model.Actor) string {
+			switch {
+			case who.Kind == privateAuthor.Kind && who.ID == privateAuthor.ID, who.Viewer.All && !test.reserved:
+				return test.alice
+			case test.bob == spec:
+				return readableSpec
+			}
+			return test.bob
+		}
 		for _, who := range []model.Actor{privateAuthor, privateReader} {
 			who = recordedReader(t, database.Pool, who)
 			if who.ID == privateReader.ID && (who.Viewer == nil || who.Viewer.All || !who.Viewer.AnyPrivate ||
@@ -477,13 +518,7 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 					continue
 				}
 				node := whole[at].Node
-				want := bob
-				if who.Kind == privateAuthor.Kind && who.ID == privateAuthor.ID {
-					want = document
-				}
-				if test.direct {
-					want = direct
-				}
+				want := wantOf(test, who)
 				if test.kind == "comment" {
 					assertReferencedByScopeJSON(t, "ordinary "+test.name+" as "+who.ID, node, want)
 				}
@@ -500,7 +535,7 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 			for _, reader := range []referencedByReader{referencedByAlice, referencedByBob, referencedByAllAlice, referencedByAllBob} {
 				t.Run(string(surface)+"/"+reader.name, func(t *testing.T) {
 					query := referencedByQueryFor("ACME-1", surface, reader)
-					joined, _ := joinPages(t, ctx, database.Pool, reader.actor(), query, 3)
+					joined, _ := joinPages(t, ctx, database.Pool, reader.actor(), query, 5)
 					if len(joined) != len(cases) {
 						t.Errorf("read %d rows; want all %d readable comments and blocks", len(joined), len(cases))
 					}
@@ -511,13 +546,7 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 							continue
 						}
 						node := joined[at].Node
-						want := bob
-						if reader.who.Kind == privateAuthor.Kind && reader.who.ID == privateAuthor.ID {
-							want = document
-						}
-						if test.direct {
-							want = direct
-						}
+						want := wantOf(test, reader.actor())
 						if test.kind == "comment" {
 							assertReferencedByScopeJSON(t, test.name, node, want)
 						}

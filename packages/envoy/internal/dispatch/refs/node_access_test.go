@@ -452,6 +452,13 @@ func TestLoaderScopesSkipOnlyAccessDeniedSources(t *testing.T) {
 	hiddenReservedCommentReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", replyTo: hiddenReservedComment})
 	hiddenCombinedDocumentAsk := insertScopeAsk(t, tx, "PRIV-1", "anchor", combined)
 	hiddenCombinedDocumentAskReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", askID: hiddenCombinedDocumentAsk})
+	directThread := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", anchor: directDocument})
+	hiddenOtherSpec := document("PRIV-2", "PRIV", "spec", true)
+	publicReservedBlockAsk := insertScopeBlockAsk(t, tx, "PUB-1", accessPublicDocument, "q2")
+	reservedAnchorBeforeAsk := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", anchor: reserved, askID: publicReservedBlockAsk, replyTo: directThread})
+	hiddenAnchorBeforeAsk := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", anchor: accessPrivateDocument, askID: publicReservedBlockAsk, replyTo: directThread})
+	reservedOwnerBeforeAsk := insertScopeComment(t, tx, scopeComment{artifactID: reserved, askID: publicReservedBlockAsk, replyTo: directThread})
+	hiddenSpecAfterAsk := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-2", askID: publicReservedBlockAsk})
 	bareComment := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1"})
 	cycleComment := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", replyTo: bareComment})
 	if _, err := tx.Exec(ctx, `update comments set reply_to = $1 where id = $2`, cycleComment, bareComment); err != nil {
@@ -489,11 +496,12 @@ func TestLoaderScopesSkipOnlyAccessDeniedSources(t *testing.T) {
 		select m.id, 'b1', 'message/' || m.id::text || '#b1', 0, 'paragraph', 'sha', 'block', now(), now() from messages m where m.id = $1`, message); err != nil {
 		t.Fatalf("index message block: %v", err)
 	}
-	cases := []struct {
+	type scopeCase struct {
 		name, kind, id         string
 		outsider, insider      string
 		parent, removed, every bool
-	}{
+	}
+	cases := []scopeCase{
 		{name: "ask anchor", kind: "ask", id: hiddenAsk, insider: accessPrivateDocument},
 		{name: "comment anchor", kind: "comment", id: hiddenComment, insider: accessPrivateDocument},
 		{name: "conversation anchor", kind: "comment", id: fileComment, insider: accessConversationFile},
@@ -517,6 +525,10 @@ func TestLoaderScopesSkipOnlyAccessDeniedSources(t *testing.T) {
 		{name: "hidden ask with reserved document", kind: "comment", id: hiddenReservedAskReply, insider: reserved},
 		{name: "hidden comment with reserved document", kind: "comment", id: hiddenReservedCommentReply, insider: reserved},
 		{name: "hidden ask with combined document", kind: "comment", id: hiddenCombinedDocumentAskReply, insider: combined},
+		{name: "reserved comment anchor before author-only ask", kind: "comment", id: reservedAnchorBeforeAsk, insider: reserved, every: true},
+		{name: "hidden comment anchor before author-only ask", kind: "comment", id: hiddenAnchorBeforeAsk, insider: accessPrivateDocument},
+		{name: "reserved comment owner before author-only ask", kind: "comment", id: reservedOwnerBeforeAsk, insider: reserved, every: true},
+		{name: "author-only ask before a hidden issue spec", kind: "comment", id: hiddenSpecAfterAsk, insider: accessPublicDocument},
 		{name: "comment cycle", kind: "comment", id: cycleComment},
 		{name: "reply parent", kind: "comment", id: parentReply, insider: accessPrivateDocument, parent: true},
 		{name: "ask parent", kind: "comment", id: parentAskReply, insider: accessPrivateDocument, parent: true},
@@ -529,6 +541,26 @@ func TestLoaderScopesSkipOnlyAccessDeniedSources(t *testing.T) {
 		{name: "message parent", kind: "message", id: messageReply, insider: hiddenSpec, parent: true},
 		{name: "message reply block parent", kind: "message", id: messageBlockReply, insider: hiddenSpec, parent: true},
 		{name: "message block holder", kind: "message_block", id: "message/" + message + "#b1", insider: hiddenSpec, parent: true},
+	}
+	for _, ask := range []struct {
+		name, id, document string
+		reserved           bool
+	}{
+		{"author-only ask on a block", publicReservedBlockAsk, accessPublicDocument, true},
+		{"author-only ask of a document", insertScopeAsk(t, tx, nil, "artifact_id", accessPublicDocument), accessPublicDocument, true},
+		{"author-only ask of another issue", insertScopeAsk(t, tx, "PUB-2", "", nil), hiddenSpec, true},
+		{"hidden ask on a block", insertScopeBlockAsk(t, tx, "PRIV-1", accessPublicDocument, "q3"), accessPublicDocument, false},
+		{"hidden ask of a document", insertScopeAsk(t, tx, nil, "artifact_id", accessPrivateDocument), accessPrivateDocument, false},
+		{"hidden ask of another issue", insertScopeAsk(t, tx, "PRIV-2", "", nil), hiddenOtherSpec, false},
+	} {
+		if ask.reserved {
+			reserveForAuthor(t, tx, "ask", ask.id)
+		}
+		cases = append(cases,
+			scopeCase{name: ask.name, kind: "comment", id: insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", askID: ask.id}),
+				outsider: spec, insider: ask.document, every: ask.reserved},
+			scopeCase{name: ask.name + " in a readable thread", kind: "comment", id: insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", askID: ask.id, replyTo: directThread}),
+				outsider: directDocument, insider: ask.document, every: ask.reserved})
 	}
 	for _, one := range cases {
 		t.Run(one.name, func(t *testing.T) {

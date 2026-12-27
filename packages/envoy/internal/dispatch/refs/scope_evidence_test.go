@@ -64,11 +64,14 @@ func documentAddress(t *testing.T, tx pgx.Tx, id string) string {
 // all. Six steps more move rows rather than visibility: the anchor of a thread's root, which
 // every reply under it reads, the block of an ask, which its reply reads, and a block placed on
 // the spec for an ask its author keeps that held none, whose reply on the ask's own issue then
-// reads no document for another reader though the ask still selects the same spec.
+// reads the same spec for another reader past the ask instead of in its place: the evidence moves
+// and the scope stays.
 //
-// A reply whose parent or ask belongs to another project reads its own remaining inputs for a
-// reader denied that intermediary. Reserving its issue's spec, and the root past its ask, moves
-// its evidence. The same spec write leaves a reply through its own project unchanged.
+// A reply whose parent belongs to another project, or whose ask does or is reserved for its
+// author, reads its own remaining inputs for a reader denied that intermediary. Reserving the ask
+// and giving it back moves the reply's evidence, and so does reserving what the reply then reads:
+// its issue's spec, the root past its ask, the document of its thread. The same spec write leaves
+// a reply through its own project unchanged.
 //
 // The evidence is read for every source in one statement, by kind, and once more beside the rows
 // of each kind's own table under the alias the evidence's own read of that kind uses, and each
@@ -92,6 +95,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		unrelated = "ACME-5"
 		fallback  = "ACME-6"
 		asking    = "ACME-7"
+		answering = "ACME-8"
 		missing   = "00000000-0000-4000-8000-0000000000ff"
 	)
 	createReferenceProject(t, tx, "ACME")
@@ -101,6 +105,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	insertResolverIssue(t, tx, unrelated, 5)
 	insertResolverIssue(t, tx, fallback, 6)
 	insertResolverIssue(t, tx, asking, 7)
+	insertResolverIssue(t, tx, answering, 8)
 	createPrivateReferenceProject(t, tx, "PRIV")
 	createReferenceIssue(t, tx, "PRIV-1", "PRIV")
 	execFixture(t, tx, "the full readers of the public project", `
@@ -124,6 +129,15 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	askedDocument := insertScopeDocument(t, tx, asking, "asked", false)
 	anchoredAsk := insertScopeAsk(t, tx, asking, "anchor", askedDocument)
 	anchoredAskReply := insertScopeComment(t, tx, scopeComment{issueKey: asking, askID: anchoredAsk})
+	threadDocument := insertScopeDocument(t, tx, asking, "thread", false)
+	thread := insertScopeComment(t, tx, scopeComment{issueKey: asking, anchor: threadDocument})
+	placedAsk := insertScopeBlockAsk(t, tx, asking, askedDocument, "q7")
+	placedAskReply := insertScopeComment(t, tx, scopeComment{issueKey: asking, askID: placedAsk, replyTo: thread})
+	ownedAsk := insertScopeAsk(t, tx, nil, "artifact_id", askedDocument)
+	ownedAskReply := insertScopeComment(t, tx, scopeComment{issueKey: asking, askID: ownedAsk})
+	answeringSpec := insertScopeDocument(t, tx, answering, "answering-spec", true)
+	otherIssueAsk := insertScopeAsk(t, tx, answering, "", nil)
+	otherIssueAskReply := insertScopeComment(t, tx, scopeComment{issueKey: asking, askID: otherIssueAsk})
 
 	root := createReferenceComment(t, tx, issue)
 	reply := replyToOf(t, tx, root)
@@ -151,12 +165,14 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	unrelatedAddress := documentAddress(t, tx, unrelatedDocument)
 	fallbackSpecAddress := documentAddress(t, tx, fallbackSpec)
 	askingSpecAddress := documentAddress(t, tx, askingSpec)
+	threadAddress := documentAddress(t, tx, threadDocument)
 	for _, node := range []struct{ kind, id string }{
 		{"comment", root}, {"comment", reply}, {"ask", issueAsk}, {"message", message},
 		{"artifact", specAddress}, {"artifact", notesAddress}, {"artifact", elsewhereAddress},
 		{"comment", unrelatedComment}, {"artifact", unrelatedAddress},
 		{"artifact", fallbackSpecAddress}, {"comment", fallbackRoot},
 		{"ask", anchoredAsk}, {"artifact", askingSpecAddress},
+		{"ask", placedAsk}, {"artifact", threadAddress}, {"ask", ownedAsk}, {"ask", otherIssueAsk},
 	} {
 		writeNodeVisibility(t, tx, node.kind, node.id, graphstore.VisibilityProject)
 	}
@@ -187,6 +203,9 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		{"the root past another project's ask", Target{"comment", fallbackRoot}},
 		{"a reply through another project's ask", Target{"comment", fallbackAskReply}},
 		{"a reply to an ask anchored to a document", Target{"comment", anchoredAskReply}},
+		{"a reply in a thread to an ask on a block", Target{"comment", placedAskReply}},
+		{"a reply to an ask of a document", Target{"comment", ownedAskReply}},
+		{"a reply to an ask of another issue", Target{"comment", otherIssueAskReply}},
 	}
 	names := map[Target]string{}
 	kinds, ids := make([]string, len(sources)), make([]string, len(sources))
@@ -293,6 +312,13 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	visibility := func(kind, id, to string) func(t *testing.T) {
 		return func(t *testing.T) { writeNodeVisibility(t, tx, kind, id, to) }
 	}
+	each := func(writes ...func(t *testing.T)) func(t *testing.T) {
+		return func(t *testing.T) {
+			for _, write := range writes {
+				write(t)
+			}
+		}
+	}
 	primary := func(document string, is bool) func(t *testing.T) {
 		return func(t *testing.T) {
 			if _, err := tx.Exec(ctx, `update artifacts set is_primary = $2 where id = $1`, document, is); err != nil {
@@ -395,9 +421,9 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		{"move it back", blockOn(blockAsk, notes),
 			moved([]Target{{"ask", blockAsk}, {"comment", blockAskReply}}, scopes(elsewhere, elsewhere), scopes(notes, notes)), true, -1},
 		{"place the reserved issue ask's block on its issue's spec", placeBlock(reservedAsk, spec),
-			[]change{{Target{"comment", reservedAskReply}, scopes(spec, spec), scopes(spec, "")}}, true, -1},
+			[]change{{Target{"comment", reservedAskReply}, scopes(spec, spec), scopes(spec, spec)}}, true, -1},
 		{"take that block away again", placeBlock(reservedAsk, ""),
-			[]change{{Target{"comment", reservedAskReply}, scopes(spec, ""), scopes(spec, spec)}}, true, -1},
+			[]change{{Target{"comment", reservedAskReply}, scopes(spec, spec), scopes(spec, spec)}}, true, -1},
 		{"reserve the spec behind a project-denied intermediary", visibility("artifact", fallbackSpecAddress, graphstore.VisibilityAuthor),
 			[]change{
 				{Target{"comment", fallbackReply}, scopes(privateDocument, fallbackSpec), scopes(privateDocument, "")},
@@ -420,14 +446,40 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 				{Target{"comment", fallbackRoot}, scopes(fallbackSpec, ""), scopes(fallbackSpec, fallbackSpec)},
 				{Target{"comment", fallbackAskReply}, scopes(privateDocument, ""), scopes(privateDocument, fallbackSpec)},
 			}, false, 25},
-		{"reserve the anchored ask a comment replies to", visibility("ask", anchoredAsk, graphstore.VisibilityAuthor),
-			[]change{{Target{"comment", anchoredAskReply}, scopes(askedDocument, askedDocument), scopes(askedDocument, askingSpec)}}, false, -1},
-		{"reserve the spec past that reserved ask", visibility("artifact", askingSpecAddress, graphstore.VisibilityAuthor),
-			[]change{{Target{"comment", anchoredAskReply}, scopes(askedDocument, askingSpec), scopes(askedDocument, "")}}, false, -1},
-		{"give that spec back to its project", visibility("artifact", askingSpecAddress, graphstore.VisibilityProject),
-			[]change{{Target{"comment", anchoredAskReply}, scopes(askedDocument, ""), scopes(askedDocument, askingSpec)}}, false, 28},
-		{"give that ask back to its project", visibility("ask", anchoredAsk, graphstore.VisibilityProject),
-			[]change{{Target{"comment", anchoredAskReply}, scopes(askedDocument, askingSpec), scopes(askedDocument, askedDocument)}}, false, 27},
+		{"reserve the asks comments reply to", each(
+			visibility("ask", anchoredAsk, graphstore.VisibilityAuthor), visibility("ask", placedAsk, graphstore.VisibilityAuthor),
+			visibility("ask", ownedAsk, graphstore.VisibilityAuthor), visibility("ask", otherIssueAsk, graphstore.VisibilityAuthor)),
+			[]change{
+				{Target{"comment", anchoredAskReply}, scopes(askedDocument, askedDocument), scopes(askedDocument, askingSpec)},
+				{Target{"comment", placedAskReply}, scopes(askedDocument, askedDocument), scopes(askedDocument, threadDocument)},
+				{Target{"comment", ownedAskReply}, scopes(askedDocument, askedDocument), scopes(askedDocument, askingSpec)},
+				{Target{"comment", otherIssueAskReply}, scopes(answeringSpec, answeringSpec), scopes(answeringSpec, askingSpec)},
+			}, false, -1},
+		{"reserve the spec and the thread's document past those reserved asks", each(
+			visibility("artifact", askingSpecAddress, graphstore.VisibilityAuthor), visibility("artifact", threadAddress, graphstore.VisibilityAuthor)),
+			[]change{
+				{Target{"comment", anchoredAskReply}, scopes(askedDocument, askingSpec), scopes(askedDocument, "")},
+				{Target{"comment", placedAskReply}, scopes(askedDocument, threadDocument), scopes(askedDocument, "")},
+				{Target{"comment", ownedAskReply}, scopes(askedDocument, askingSpec), scopes(askedDocument, "")},
+				{Target{"comment", otherIssueAskReply}, scopes(answeringSpec, askingSpec), scopes(answeringSpec, "")},
+			}, false, -1},
+		{"give that spec and that document back to their project", each(
+			visibility("artifact", askingSpecAddress, graphstore.VisibilityProject), visibility("artifact", threadAddress, graphstore.VisibilityProject)),
+			[]change{
+				{Target{"comment", anchoredAskReply}, scopes(askedDocument, ""), scopes(askedDocument, askingSpec)},
+				{Target{"comment", placedAskReply}, scopes(askedDocument, ""), scopes(askedDocument, threadDocument)},
+				{Target{"comment", ownedAskReply}, scopes(askedDocument, ""), scopes(askedDocument, askingSpec)},
+				{Target{"comment", otherIssueAskReply}, scopes(answeringSpec, ""), scopes(answeringSpec, askingSpec)},
+			}, false, 28},
+		{"give those asks back to their project", each(
+			visibility("ask", anchoredAsk, graphstore.VisibilityProject), visibility("ask", placedAsk, graphstore.VisibilityProject),
+			visibility("ask", ownedAsk, graphstore.VisibilityProject), visibility("ask", otherIssueAsk, graphstore.VisibilityProject)),
+			[]change{
+				{Target{"comment", anchoredAskReply}, scopes(askedDocument, askingSpec), scopes(askedDocument, askedDocument)},
+				{Target{"comment", placedAskReply}, scopes(askedDocument, threadDocument), scopes(askedDocument, askedDocument)},
+				{Target{"comment", ownedAskReply}, scopes(askedDocument, askingSpec), scopes(askedDocument, askedDocument)},
+				{Target{"comment", otherIssueAskReply}, scopes(answeringSpec, askingSpec), scopes(answeringSpec, answeringSpec)},
+			}, false, 27},
 	}
 
 	history := make([]state, 0, len(steps)+1)
