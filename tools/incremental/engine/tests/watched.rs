@@ -9,7 +9,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// Runs these units with the program. Gives for each what it says: `kept`, `restored`, `ran`, and why.
 struct Project {
@@ -358,4 +359,29 @@ fn the_engine_takes_the_digests_that_the_recorder_made() {
     let stamps = fs::read(project.scratch.store_dir().join("stamps")).unwrap();
     let digest = incremental::world::digest(b"one");
     assert!(String::from_utf8_lossy(&stamps).contains(&digest));
+}
+
+#[test]
+fn a_file_that_the_kit_changed_is_put_back_although_the_kit_was_killed() {
+    let options = ["--watch", "--give", "HAND_OUT", "--accept", "plug-in"];
+    let mut project = Project::new(&["slow=shell:sleep 0.2; cat a.txt"], &options);
+    project.hands_out = true;
+    project.scratch.write("a.txt", "one");
+    project.scratch.write("plan.txt", "level 1");
+    let mut engine = project.engine("check");
+    engine.arg("--root").arg(project.scratch.path("")).args(["--beside", "10"]).args(&project.options);
+    engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&project.units);
+    let mut engine = engine.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let until = Instant::now() + Duration::from_secs(60);
+    while project.scratch.read("plan.txt") == "level 1" && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    engine.kill().unwrap();
+    engine.wait().unwrap();
+    assert_ne!(project.scratch.read("plan.txt"), "level 1", "it was killed in the middle");
+    project.run();
+    assert_eq!(project.scratch.read("plan.txt"), "level 1");
+    project.scratch.write("plan.txt", "level 2");
+    project.run();
+    assert_eq!(project.scratch.read("plan.txt"), "level 2", "it is put back once");
 }

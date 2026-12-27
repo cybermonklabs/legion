@@ -207,6 +207,7 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   `incremental-engine check --beside 20 --watch --accept plug-in …` finds where you did not.
   It changes 20 files that only your program itself read, one at a time, and runs each unit again that was kept.
   Give it a copy of your project and a store of its own.
+  If it is killed, the next command with that store puts the file back that it had changed.
 
 - `parts` works as without `--watch`: a file that you name there goes out of what the engine saw.
 

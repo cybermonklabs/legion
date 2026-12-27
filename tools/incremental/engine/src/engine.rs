@@ -288,6 +288,8 @@ impl<'a> Engine<'a> {
 
     /// Asks the plug-in every question that a layer answers today, and gives how many those are and which answers differ.
     pub fn check(&mut self) -> Result<(usize, Vec<Difference>)> {
+        // As in each other command, a plug-in is first asked for its units. It may learn there what it needs for the rest.
+        self.units(None)?;
         let (now, ended) = (self.now()?, self.ended());
         let (today, mut from) = self.sources();
         today.check(&mut from, now, ended)
@@ -343,6 +345,22 @@ impl<'a> Engine<'a> {
             made
         };
         self.store.reads(units, made, |path| self.world.place(path))
+    }
+
+    /// Whether some path is another one now than when this unit asked for it, by the record that it was kept for or that its
+    /// run made.
+    pub fn sees_another(&self, unit: &str) -> bool {
+        let record = self.used(unit).or_else(|| self.store.records(unit).first().cloned());
+        let Some(record) = record else { return true };
+        let notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| self.store.facts.notes.get(*note));
+        notes.into_iter().any(|note| match self.store.facts.questions.get(note.question) {
+            question @ (Question::File(_)
+            | Question::Link(_)
+            | Question::Dir(_)
+            | Question::DirWithout(..)
+            | Question::Tree(_)) => self.world.answer(question).as_ref() != Some(&note.answer),
+            _ => false,
+        })
     }
 
     /// Whether the plug-in can be asked something now.

@@ -1033,3 +1033,58 @@ fn an_older_record_whose_questions_no_newer_one_has_is_found_for_an_asker() {
     way.set("left");
     assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "only the older record asks what is on the left");
 }
+
+#[test]
+fn units_whose_records_no_one_can_use_do_not_run_once_for_each_level() {
+    for (makes_a_name, most) in [(false, 1), (true, 2)] {
+        let scratch = Scratch::new();
+        scratch.write("data/first", "");
+        let names: Vec<String> = (0..8).map(|level| format!("s{level}")).collect();
+        let units = names.iter().enumerate().map(|(level, name)| match level {
+            0 => unit(name),
+            _ => needs(name, &[&names[level - 1]]),
+        });
+        let run = |name: &str| {
+            let path = format!("data/{name}");
+            scratch.write(&path, name);
+            let mut ran = with_path(done(name, vec![Asked::Alone(Question::Dir(String::new()))]), "text", &path);
+            // The listing of the root is another one for all that ran before this.
+            if makes_a_name && name == "s7" {
+                scratch.write("new", "");
+            }
+            ran.complete = Complete::No("a reason".to_owned());
+            ran
+        };
+        let mut plugin = Closures::new(units.collect(), |_, asked| yes(asked), run);
+        for _ in 0..2 {
+            plugin.started.borrow_mut().clear();
+            assert!(scratch.drive(&mut plugin).values().all(End::is_good));
+            let started: Vec<String> = plugin.started.borrow().iter().flatten().map(|unit| unit.unit.clone()).collect();
+            for name in &names {
+                let count = started.iter().filter(|one| *one == name).count();
+                assert!((1..=most).contains(&count), "{name} ran {count} times: {started:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_check_asks_for_the_units_before_anything_else() {
+    let scratch = Scratch::new();
+    let question = own("text", "in");
+    let listed = Cell::new(false);
+    let answer = |_: Option<&str>, asked: &Question| {
+        listed.set(listed.get() || matches!(asked, Question::Units(None)));
+        match asked {
+            _ if *asked != question => yes(asked),
+            // It learns from its units what this is.
+            _ if listed.get() => layer("1", &[]),
+            _ => Given::Answer(Answer::Unknown),
+        }
+    };
+    let run = |name: &str| done(name, vec![got(question.clone(), "1")]);
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    listed.set(false);
+    assert_eq!(scratch.engine(&mut plugin).check().unwrap(), (1, Vec::new()));
+}
