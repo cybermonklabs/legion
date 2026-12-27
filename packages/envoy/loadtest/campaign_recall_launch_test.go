@@ -16,6 +16,7 @@ import (
 
 const (
 	testLaunchAttempt = "example-d1-c1-rc1"
+	testLaunchHost    = "example-d1-c1"
 	testLaunchClaim   = testLaunchAttempt + "-evidence"
 )
 
@@ -87,8 +88,8 @@ func (f *recallLaunchFixture) read(name string) string {
 }
 
 func (f *recallLaunchFixture) job() *campaignJob {
-	return &campaignJob{Name: testLaunchAttempt, Role: campaignRoleRecall, State: jobCreating, Dir: filepath.Join(f.root, "runs", testLaunchAttempt),
-		Args: []string{campaignRoleRecall, "--namespace", "example", "--check-stage", f.stage, "--check-claim", testLaunchClaim, "--check-claim-bytes", "1024",
+	return &campaignJob{Name: testLaunchAttempt, Role: campaignRoleRecall, State: jobCreating, Host: testLaunchHost, Dir: filepath.Join(f.root, "runs", testLaunchAttempt),
+		Args: []string{campaignRoleRecall, "--deadline", "7200s", "--namespace", "example", "--check-stage", f.stage, "--check-claim", testLaunchClaim, "--check-claim-bytes", "1024",
 			"--check-commit", testFullServerCommit, "--check-file-version", "example-version", "--check-binary-sha", "example-binary"}}
 }
 
@@ -102,7 +103,8 @@ func (f *recallLaunchFixture) campaign(dryRun bool, dumps ...*campaignDump) *cam
 	}
 	version := &campaignRecallVersion{Hash: "example-version", Command: "meaning-recall-check.sh", ContentVersion: "example-content"}
 	return &campaign{dir: state, kube: kubeCampaignCluster{cfg: cfg, dir: state}, out: &bytes.Buffer{}, now: time.Now,
-		st: &campaignState{Config: cfg, Dumps: dumps, RecallVersions: []*campaignRecallVersion{version}},
+		st: &campaignState{Config: cfg, Dumps: dumps, RecallVersions: []*campaignRecallVersion{version},
+			Jobs: []*campaignJob{{Name: testLaunchHost, Role: campaignRolePrepare, State: jobSucceeded, Args: []string{campaignRolePrepare, "--delete-after", stampUTC(time.Now().Add(30 * time.Hour))}}}},
 		prepareRecall: func(context.Context, string, *campaignRecallVersion) (string, string, error) {
 			return f.stage, "example-binary", nil
 		}}
@@ -126,7 +128,7 @@ func TestCampaignRunsTheRecallCheckOnRealInstancesOnlyInADryRunOfTheSeed(t *test
 			f := newRecallLaunchFixture(t)
 			c := f.campaign(tc.dryRun, tc.dumps(f)...)
 			j := f.job()
-			c.st.Jobs = []*campaignJob{j}
+			c.st.Jobs = append(c.st.Jobs, j)
 			proved, created := c.provePreparedRecall(t.Context()), c.create(t.Context(), j)
 			if tc.allowed {
 				if proved != nil || created != nil || j.State != jobRunning {
@@ -152,7 +154,7 @@ func TestCampaignFollowsTheRecallLauncherThatRunsInTheIssuePod(t *testing.T) {
 	f := newRecallLaunchFixture(t)
 	c := f.campaign(true, f.seed)
 	j := f.job()
-	c.st.Jobs = []*campaignJob{j}
+	c.st.Jobs = append(c.st.Jobs, j)
 	if err := c.create(t.Context(), j); err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +205,7 @@ func TestCampaignLaunchThatMakesNoClaimIsACreateThatFailed(t *testing.T) {
 	f.mark("refuses")
 	c := f.campaign(true, f.seed)
 	j := f.job()
-	c.st.Jobs = []*campaignJob{j}
+	c.st.Jobs = append(c.st.Jobs, j)
 	err := c.create(t.Context(), j)
 	if err == nil || !strings.Contains(err.Error(), "the staged binary differs") || j.State != jobCreating {
 		t.Fatalf("a launch refused before its claim gave %v and left the attempt %s", err, j.State)
@@ -243,7 +245,7 @@ func TestCampaignLauncherLostAfterItsClaimLeavesTheAttemptToRecover(t *testing.T
 	f := newRecallLaunchFixture(t)
 	c := f.campaign(true, f.seed)
 	j := f.job()
-	c.st.Jobs = []*campaignJob{j}
+	c.st.Jobs = append(c.st.Jobs, j)
 	if err := c.create(t.Context(), j); err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +283,7 @@ func TestCampaignRebuildsALostRecallStageOnlyAsTheRecordedExecutable(t *testing.
 				return f.stage, tc.binary, nil
 			}
 			j := f.job()
-			c.st.Jobs = []*campaignJob{j}
+			c.st.Jobs = append(c.st.Jobs, j)
 			err := c.create(t.Context(), j)
 			if !slices.Equal(built, []string{testFullServerCommit + " example-version"}) {
 				t.Errorf("the launch built %q", built)
