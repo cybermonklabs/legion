@@ -4,6 +4,7 @@ package helper
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -16,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/go-jose/go-jose/v4"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -187,7 +190,7 @@ func TestSignUnderTheServiceBrokerIsTheSessionOfItsRequester(t *testing.T) {
 	enrolled := map[string]Response{}
 	for id, root := range map[string]int{"session-a": tree.launcher, "session-b": other.Process.Pid, "session-c": outer} {
 		r.callerPID.Store(int64(root))
-		resp := r.call(t, Request{Op: "register", SessionID: &id, WaitSeconds: 5})
+		resp := replyOf(t, startRegister(t, r, &id), `the helper's answer to "register"`)
 		if !resp.OK || resp.State != "enrolled" || resp.RuntimeID != SessionRuntimeID(id) {
 			t.Fatalf("register %s at pid %d: %+v", id, root, resp)
 		}
@@ -216,7 +219,7 @@ func TestSignUnderTheServiceBrokerIsTheSessionOfItsRequester(t *testing.T) {
 	if !signed.OK {
 		t.Fatalf("sign-request from a service of session-b's process: %+v", signed)
 	}
-	ro, err := record.VerifyRequestObject(signed.RequestObject, r.srv.Broker.URL.Raw(), time.Minute, time.Now())
+	ro, err := record.VerifyRequestObject(signed.RequestObject, r.srv.Broker.URL.Raw(), time.Minute, requestObjectIssuedAt(t, signed.RequestObject))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,6 +261,21 @@ func TestSignUnderTheServiceBrokerIsTheSessionOfItsRequester(t *testing.T) {
 	if r.srv.Registry.Get(other.Process.Pid) != nil || r.srv.Registry.Get(tree.launcher) == nil {
 		t.Fatal("unregister from a service of session-b's process must retire session-b, and session-a stays")
 	}
+}
+
+func requestObjectIssuedAt(t *testing.T, compact string) time.Time {
+	t.Helper()
+	signed, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.ES256})
+	if err != nil {
+		t.Fatalf("the request object does not parse: %v", err)
+	}
+	var claims struct {
+		IssuedAt int64 `json:"iat"`
+	}
+	if err := json.Unmarshal(signed.UnsafePayloadWithoutVerification(), &claims); err != nil {
+		t.Fatalf("the request object's claims do not decode: %v", err)
+	}
+	return time.Unix(claims.IssuedAt, 0)
 }
 
 func TestRequesterNamesAProcessAsSignerReadsIt(t *testing.T) {
