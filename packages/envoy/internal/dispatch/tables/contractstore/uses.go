@@ -244,8 +244,11 @@ func seedMark(source, sql string, change Change) bool {
 		return false
 	}
 	for _, statement := range parsed.Stmts {
-		insert := statement.Stmt.GetInsertStmt()
-		if insert == nil || !targetIs(insert.Relation, change.Table) {
+		insert, update := statement.Stmt.GetInsertStmt(), statement.Stmt.GetUpdateStmt()
+		switch {
+		case insert != nil && targetIs(insert.Relation, change.Table):
+		case update != nil && targetIs(update.Relation, change.Table) && len(update.FromClause) == 0:
+		default:
 			return false
 		}
 	}

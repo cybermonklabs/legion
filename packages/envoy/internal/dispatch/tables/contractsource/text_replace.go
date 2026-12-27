@@ -306,6 +306,29 @@ func (p *textReplacer) text(text string, at replaceState) ([]TextPart, replaceSt
 	return addText(parts, string(kept)), at
 }
 
+// pairsQuotes reports a text whose quotes all stand in pairs. Inside quoted text such a pair is one
+// quote of the value, and does not end it.
+func (p *textReplacer) pairsQuotes(parts []TextPart, seen map[int]bool) bool {
+	for _, part := range parts {
+		if part.Rule == 0 {
+			if strings.Contains(strings.ReplaceAll(part.Text, "''", ""), "'") {
+				return false
+			}
+			continue
+		}
+		if seen[part.Rule] {
+			continue
+		}
+		seen[part.Rule] = true
+		for _, choice := range p.reader.rules[part.Rule-1] {
+			if !p.pairsQuotes(choice, seen) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // unread refuses a replacement that text which is not known can take part in. Quoted text that is not
 // known stays inside its quotes unless the replacement writes one.
 func (p *textReplacer) unread(char byte, held int) {
@@ -316,9 +339,8 @@ func (p *textReplacer) unread(char byte, held int) {
 	case TextCatalogName:
 		unknown["text is replaced in a name that this check does not know"] = true
 	case TextQuoted:
-		quoted := slices.ContainsFunc(p.copied.put, func(part TextPart) bool { return part.Rule != 0 || strings.Contains(part.Text, "'") })
 		doubled := old == "'" && len(p.copied.put) == 1 && p.copied.put[0].Text == "''"
-		if quoted && !doubled || old != "'" && strings.Contains(old, "'") || p.copied.more != nil && held == len(old) {
+		if !p.pairsQuotes(p.copied.put, map[int]bool{}) && !doubled || old != "'" && strings.Contains(old, "'") || p.copied.more != nil && held == len(old) {
 			unknown["a quote is written into text that this check cannot read"] = true
 		}
 	case TextNumber:

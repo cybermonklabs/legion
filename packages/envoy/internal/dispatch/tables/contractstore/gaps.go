@@ -110,10 +110,6 @@ func (t *sourceTree) origins() *origins {
 	return origin
 }
 
-func (text sourceText) holeAt(index int) sourceHole {
-	return text.holes[strings.Count(text.text[:index], string(hole))]
-}
-
 // judged reports a text of Go whose known pieces all are in statements that the Go reader judged.
 func (text sourceText) judged(statements string) bool {
 	worded := false

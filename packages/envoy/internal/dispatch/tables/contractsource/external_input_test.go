@@ -110,18 +110,26 @@ const externalInputMain = `func main() {
 
 func loadExternalInput(t *testing.T, files map[string]string) actualBuilderAnalysis {
 	t.Helper()
+	return loadModule(t, "", files, "./...")
+}
+
+func loadModule(t *testing.T, module string, files map[string]string, patterns ...string) actualBuilderAnalysis {
+	t.Helper()
 	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, module), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"go.mod", "go.sum"} {
 		data, err := os.ReadFile(filepath.Join("testdata", "builders", name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(root, name), data, 0o444); err != nil {
+		if err := os.WriteFile(filepath.Join(root, module, name), data, 0o444); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for name, source := range files {
-		path := filepath.Join(root, filepath.FromSlash(name))
+		path := filepath.Join(root, module, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -130,12 +138,12 @@ func loadExternalInput(t *testing.T, files map[string]string) actualBuilderAnaly
 		}
 	}
 	inputs, err := contractsource.ComputeInputs(root, externalInputRevision, contractsource.BuildSelection{
-		GOOS: "linux", GOARCH: "amd64", Patterns: []string{"./..."},
+		GOOS: "linux", GOARCH: "amd64", Patterns: patterns,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := contractsource.Load(context.Background(), root, inputs, "./...")
+	program, err := contractsource.Load(context.Background(), root, inputs, patterns...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,6 +189,25 @@ func externalInputReplace(t *testing.T, source string, replacements ...string) s
 		source = strings.Replace(source, replacements[index], replacements[index+1], 1)
 	}
 	return source
+}
+
+func TestExternalInputSelectedPrograms(t *testing.T) {
+	program := func(statement string) string {
+		return "package main\n\nimport (\n\t\"context\"\n\n\t\"github.com/jackc/pgx/v5\"\n)\n\nfunc main() {\n\tconn, _ := pgx.Connect(context.Background(), \"\")\n\tconn.Exec(context.Background(), \"" + statement + "\")\n}\n"
+	}
+	result := loadModule(t, "packages/envoy", map[string]string{
+		"loadtest/main.go": program("delete from entries"),
+		"cmd/tool/main.go": program("delete from notes"),
+		"cmd/left/main.go": program("delete from tasks"),
+	}, "./loadtest", "./cmd/tool")
+	var statements []string
+	for _, site := range result.artifact.Summary.Sites {
+		statements = append(statements, site.Statements...)
+	}
+	slices.Sort(statements)
+	if want := []string{"delete from entries", "delete from notes"}; !slices.Equal(statements, want) {
+		t.Errorf("the selected programs run %q, want %q", statements, want)
+	}
 }
 
 func TestExternalInputWholeStatementContraction(t *testing.T) {

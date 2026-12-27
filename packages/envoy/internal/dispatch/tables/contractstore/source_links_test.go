@@ -183,7 +183,7 @@ func TestExtractTarSourceLinksDoNotUseExistingHostTargets(t *testing.T) {
 	}
 }
 
-func TestExtractTarMigrationsSourceLinksRefuseAliasesAndCollisions(t *testing.T) {
+func TestExtractTarSourcesRefusesMigrationAliases(t *testing.T) {
 	const prefix = "packages/envoy/internal/dispatch/store/migrations"
 	for _, entries := range [][]sourceLinkTarEntry{
 		{{name: prefix + "/1_alias.up.sql", kind: tar.TypeSymlink, target: "2_real.up.sql"}, {name: prefix + "/2_real.up.sql", data: "select 1;"}},
@@ -192,13 +192,13 @@ func TestExtractTarMigrationsSourceLinksRefuseAliasesAndCollisions(t *testing.T)
 		{{name: prefix + "/1_real.up.sql", data: "select 1;"}, {name: prefix + "/1_real.up.sql", data: "select 2;"}},
 		{{name: prefix + "/1_real.up.sql", kind: tar.TypeFifo}},
 	} {
-		if err := ExtractTarMigrations(sourceLinkTar(t, entries...), t.TempDir()); err == nil {
+		if err := ExtractTarSources(sourceLinkTar(t, entries...), t.TempDir()); err == nil {
 			t.Fatalf("migration link/type/collision silently disappeared: %+v", entries)
 		}
 	}
 	dir := t.TempDir()
 	archive := sourceLinkTar(t, sourceLinkTarEntry{name: "./" + prefix + "/1_real.up.sql", data: "select 1;", kind: tar.TypeRegA})
-	if err := ExtractTarMigrations(archive, dir); err != nil {
+	if err := ExtractTarSources(archive, dir); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, prefix, "1_real.up.sql"))

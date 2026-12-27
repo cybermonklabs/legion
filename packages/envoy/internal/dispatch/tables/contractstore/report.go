@@ -142,18 +142,9 @@ func treeRefusals(label string, source Source, changes []Change) ([]string, erro
 }
 
 // ExtractTarSources preserves protected sources and links, verifying closure before returning success.
-// The destination must be an existing empty directory; partial output after an error is unusable.
+// The destination must be an existing empty directory; partial output after an error is unusable. It
+// refuses an alias among the migrations, which a reader of the schema could leave out.
 func ExtractTarSources(archivePath, dir string) error {
-	return extractTarInputs(archivePath, dir, false)
-}
-
-// ExtractTarMigrations writes migration inputs and refuses migration aliases rather than dropping them.
-// The destination must be an existing empty directory; partial output after an error is unusable.
-func ExtractTarMigrations(archivePath, dir string) error {
-	return extractTarInputs(archivePath, dir, true)
-}
-
-func extractTarInputs(archivePath, dir string, migrations bool) error {
 	file, err := os.Open(archivePath)
 	if err != nil {
 		return err
@@ -196,18 +187,14 @@ func extractTarInputs(archivePath, dir string, migrations bool) error {
 		if !fs.ValidPath(name) || name == "." || strings.Contains(name, "\\") {
 			return fmt.Errorf("invalid historical source archive path %q", header.Name)
 		}
-		if migrations {
-			ancestor := name == migrationDir || strings.HasPrefix(migrationDir, name+"/")
-			if ancestor && header.Typeflag != tar.TypeDir {
+		if name == migrationDir || strings.HasPrefix(migrationDir, name+"/") {
+			if header.Typeflag != tar.TypeDir {
 				return fmt.Errorf("unsupported historical migration archive member %q: migration parents must be directories", name)
 			}
-			if !ancestor && !strings.HasPrefix(name, migrationDir+"/") {
-				continue
-			}
-			if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA && header.Typeflag != tar.TypeDir {
-				return fmt.Errorf("unsupported historical migration archive member %q: migration aliases and special entries are not supported", name)
-			}
-		} else if contractsource.Excluded(name) {
+		} else if strings.HasPrefix(name, migrationDir+"/") && header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA && header.Typeflag != tar.TypeDir {
+			return fmt.Errorf("unsupported historical migration archive member %q: migration aliases and special entries are not supported", name)
+		}
+		if contractsource.Excluded(name) {
 			continue
 		}
 		kind := header.Typeflag

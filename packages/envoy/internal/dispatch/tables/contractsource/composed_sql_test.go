@@ -1290,6 +1290,62 @@ func read(ctx context.Context, conn *pgx.Conn, count int) {
 	}
 	conn.QueryRow(ctx, bind(fragment, "(select max(label) from entries)"))
 }`, "entries", "label", true},
+		{"copycallers", `func fill(ctx context.Context, conn *pgx.Conn, table string, columns []string) {
+	conn.CopyFrom(ctx, pgx.Identifier{table}, columns, pgx.CopyFromRows(nil))
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int, name string) {
+	fill(ctx, conn, "entries", []string{"id", "name"})
+	fill(ctx, conn, "notes", []string{"id", "label"})
+}`, "entries", "label", false},
+		{"copycallersused", `func fill(ctx context.Context, conn *pgx.Conn, table string, columns []string) {
+	conn.CopyFrom(ctx, pgx.Identifier{table}, columns, pgx.CopyFromRows(nil))
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int, name string) {
+	fill(ctx, conn, "entries", []string{"id", "name"})
+	fill(ctx, conn, "entries", []string{"id", "label"})
+}`, "entries", "label", true},
+		{"copycallersopen", `func fill(ctx context.Context, conn *pgx.Conn, table string, columns []string) {
+	conn.CopyFrom(ctx, pgx.Identifier{table}, columns, pgx.CopyFromRows(nil))
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int, name string) {
+	fill(ctx, conn, "entries", []string{"id", "name"})
+	fill(ctx, conn, name, []string{"id"})
+}`, "entries", "label", true},
+		{"placeholderquoted", `var placeholderQuoted = regexp.MustCompile("\\$([0-9]+)")
+
+func bind(fragment string, values ...string) string {
+	return placeholderQuoted.ReplaceAllStringFunc(fragment, func(found string) string {
+		position, _ := strconv.Atoi(found[1:])
+		return values[position-1]
+	})
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int, name string) {
+	fragment := "select id from entries where name = '" + strings.ReplaceAll(name, "'", "''") + "'"
+	for index := range count {
+		fragment += " or name = $" + strconv.Itoa(index)
+	}
+	conn.QueryRow(ctx, bind(fragment, "lower($1)", "''", "null"))
+}`, "entries", "label", false},
+		{"placeholderquotedused", `var placeholderQuotedUsed = regexp.MustCompile("\\$([0-9]+)")
+
+func bind(fragment string, values ...string) string {
+	return placeholderQuotedUsed.ReplaceAllStringFunc(fragment, func(found string) string {
+		position, _ := strconv.Atoi(found[1:])
+		return values[position-1]
+	})
+}
+
+func read(ctx context.Context, conn *pgx.Conn, count int, name string) {
+	fragment := "select id from entries where name = '" + strings.ReplaceAll(name, "'", "''") + "'"
+	for index := range count {
+		fragment += " or name = $" + strconv.Itoa(index)
+	}
+	conn.QueryRow(ctx, bind(fragment, "lower($1)", "'||label||'", "null"))
+}`, "entries", "label", true},
 		{"placeholderopen", `var placeholderOpen = regexp.MustCompile("\\$([0-9]+)")
 
 func bind(fragment string, value string) string {

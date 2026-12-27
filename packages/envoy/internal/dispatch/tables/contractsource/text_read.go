@@ -640,12 +640,6 @@ func (r *textReader) formatted(text string, call *ssa.Call, first int, at ssa.Va
 	return [][]TextPart{addText(parts, text[last:])}
 }
 
-func nameText(text string) bool {
-	return strings.ContainsFunc(text, func(char rune) bool {
-		return char == '_' || char == '$' || char >= 0x80 || char >= '0' && char <= '9' || char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
-	})
-}
-
 func (r *textReader) library(call *ssa.Call, id PrimitiveFunction, frame *textFrame) [][]TextPart {
 	arguments := call.Common().Args
 	if builderReceiver(id) && id.Name == "String" {

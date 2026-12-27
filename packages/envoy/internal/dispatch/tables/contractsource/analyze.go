@@ -437,18 +437,72 @@ func (a *analyzer) copyTarget(site *Site, call executionCall, value ssa.Value) {
 	if a.forwarded(value) {
 		return
 	}
-	parts, known := a.strings(value, call.source)
-	if !known || len(parts) < 1 || len(parts) > 2 {
+	var columns ssa.Value
+	if call.argument.Index+1 < len(call.args) {
+		columns = call.args[call.argument.Index+1]
+	}
+	if dependency, known := a.copied(value, columns, call.source); known {
+		site.Dependencies = append(site.Dependencies, dependency)
+		return
+	}
+	fn := call.source.Parent()
+	callers, known := a.flow.callers(fn)
+	if !known || len(callers) == 0 {
 		site.Unknown = append(site.Unknown, "copy target identifier is unresolved")
 		return
 	}
+	for _, caller := range callers {
+		dependency, known := a.copiedBy(caller, fn, value, columns, call.source)
+		if !known {
+			site.Unknown = append(site.Unknown, "copy target identifier is unresolved")
+			return
+		}
+		site.Dependencies = append(site.Dependencies, dependency)
+	}
+}
+
+// copied reads the table and the columns of one copy. Columns that it cannot read count as all.
+func (a *analyzer) copied(table, columns ssa.Value, consumer ssa.Instruction) (Dependency, bool) {
+	parts, known := a.strings(table, consumer)
+	if !known || len(parts) < 1 || len(parts) > 2 {
+		return Dependency{}, false
+	}
 	dependency := Dependency{Table: strings.TrimPrefix(strings.Join(parts, "."), "public."), AllColumns: true}
-	if call.argument.Index+1 < len(call.args) {
-		if columns, known := a.strings(call.args[call.argument.Index+1], call.source); known && len(columns) != 0 {
-			dependency.AllColumns, dependency.Columns = false, columns
+	if columns != nil {
+		if names, known := a.strings(columns, consumer); known && len(names) != 0 {
+			dependency.AllColumns, dependency.Columns = false, names
 		}
 	}
-	site.Dependencies = append(site.Dependencies, dependency)
+	return dependency, true
+}
+
+// copiedBy reads a copy whose function takes the table or the columns, for one of its callers.
+func (a *analyzer) copiedBy(caller *ssa.CallCommon, fn *ssa.Function, table, columns ssa.Value, consumer ssa.Instruction) (Dependency, bool) {
+	if len(caller.Args) != len(fn.Params) {
+		return Dependency{}, false
+	}
+	held := map[*ssa.Parameter][]ssa.Value{}
+	for index, parameter := range fn.Params {
+		if bound, ok := a.flow.bindings[parameter]; ok {
+			held[parameter] = bound
+		}
+		a.flow.bindings[parameter] = []ssa.Value{caller.Args[index]}
+		if parameter == columns {
+			columns = caller.Args[index]
+		}
+	}
+	a.flow.resolving++
+	defer func() {
+		a.flow.resolving--
+		for _, parameter := range fn.Params {
+			if bound, ok := held[parameter]; ok {
+				a.flow.bindings[parameter] = bound
+			} else {
+				delete(a.flow.bindings, parameter)
+			}
+		}
+	}()
+	return a.copied(table, columns, consumer)
 }
 
 func (a *analyzer) strings(value ssa.Value, consumer ssa.Instruction) ([]string, bool) {

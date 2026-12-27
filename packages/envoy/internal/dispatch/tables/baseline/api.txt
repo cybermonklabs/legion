@@ -455,7 +455,6 @@ place decl documentProjectsByAddress sites=1 writes=
 place decl documentProjectsByID sites=1 writes=
 place decl duplicateEqualLexemesQuery sites=1 writes=
 place decl duplicateKeyLexemesQuery sites=1 writes=
-place decl embeddingProjectKeysFilledQuery sites=1 writes=
 place decl eventColumns sites=1 writes=
 place decl eventSelect sites=1 writes=
 place decl everySuggestion sites=1 writes=
@@ -535,7 +534,6 @@ place decl ownReplyDismissal sites=1 writes=user_threads
 place decl ownedPodSessionsStatement sites=1 writes=
 place decl parentHistoryQuery sites=1 writes=
 place decl parentKeyRead sites=1 writes=
-place decl priorityReadParts sites=1 writes=
 place decl priorityReadQuery sites=1 writes=
 place decl projectDocumentReferencesSQL sites=1 writes=
 place decl projectExclusionRosterSQL sites=1 writes=
@@ -572,7 +570,6 @@ place decl searchAskBlocksMovedStatement sites=1 writes=
 place decl searchBM25ProjectShares sites=1 writes=
 place decl searchCoverageReaderSQL sites=1 writes=
 place decl searchEngineReadingSQL sites=1 writes=
-place decl searchLabelFillDone sites=1 writes=
 place decl searchMeaningAskOwnerRule sites=1 writes=
 place decl searchPresentTexts sites=1 writes=
 place decl searchRecordInsert sites=1 writes=search_records
@@ -677,7 +674,6 @@ place func documentAtAddress sites=1 writes=
 place func dueMarksOf sites=1 writes=
 place func duplicateKeyLexemes sites=1 writes=
 place func eachGoingRun sites=1 writes=
-place func endEmbeddingProjectKeysFilledRead sites=3 writes=
 place func equivalentFallbackVersions sites=1 writes=
 place func eventLogGapsAbove sites=1 writes=
 place func eventSubscriptionCheck sites=1 writes=
@@ -898,7 +894,7 @@ place func searchAsOfVersions sites=3 writes=
 place func searchBM25PathFor sites=1 writes=
 place func searchBM25TextScore sites=1 writes=
 place func searchLabelReadable sites=2 writes=
-place func searchMeaningIssueArm sites=3 writes=
+place func searchMeaningIssueArm sites=2 writes=
 place func searchMeaningIssueArmJoined sites=1 writes=
 place func searchOwnWindowLeg sites=1 writes=
 place func searchOwnedReadable sites=1 writes=
@@ -985,7 +981,6 @@ place func server.documentDeleteCount sites=1 writes=
 place func server.documentRefKey sites=2 writes=
 place func server.editCommentAs sites=2 writes=comment_mentions,comments
 place func server.editMessageAs sites=1 writes=messages
-place func server.embeddingProjectKeysFilled sites=3 writes=
 place func server.eventLogUnbrokenThrough sites=1 writes=
 place func server.eventSeesUnknownReplySource sites=2 writes=
 place func server.finishDefinition sites=1 writes=definitions

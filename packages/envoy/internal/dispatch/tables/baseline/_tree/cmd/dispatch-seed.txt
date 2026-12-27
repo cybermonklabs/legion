@@ -24,6 +24,7 @@ owner func queueRecordExcerptsBeforeFreshness sites=1 writes=refs
 owner func queueRecordExcerptsBeforeOwed sites=1 writes=reference_excerpt_freshness,refs
 owner func recordTaskProgressBeforeRules sites=1 writes=issues
 owner func refreshSearchTermStatsBeforeSnapshots sites=2 writes=search_term_stats,search_term_totals
+owner func seedRun.settleDocumentSearchFill sites=1 writes=document_search_backfill
 owner func seedRun.settleEventCounters sites=4 writes=artifacts,issues,projects
 owner func seedRun.settleOwedWork sites=1 writes=block_grammar_owed
 owner func seedRun.settleTaskProgressOwed sites=1 writes=task_progress_owed
@@ -89,6 +90,7 @@ place func seedRun.reportInboxReader sites=1 writes=
 place func seedRun.reportSubjects sites=3 writes=
 place func seedRun.reportWords sites=1 writes=
 place func seedRun.rowCounts sites=1 writes=
+place func seedRun.settleDocumentSearchFill sites=1 writes=document_search_backfill
 place func seedRun.settleEventCounters sites=5 writes=artifacts,issues,projects
 place func seedRun.settleOwedWork sites=1 writes=block_grammar_owed
 place func seedRun.settleSearchItems sites=1 writes=
