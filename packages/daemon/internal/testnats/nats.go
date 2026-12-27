@@ -97,7 +97,7 @@ func URL(t testing.TB) string {
 func reset(t testing.TB, pool *serverPool) *server {
 	t.Helper()
 	if !mainRuns {
-		t.Fatal("testnats: the package's TestMain must return testnats.Main(m), which shuts down the package's in-process servers and removes the containers its tests left")
+		t.Fatal("testnats: the package's TestMain must return testnats.Main(m), which shuts down the package's in-process servers and ends the image helper, which stops the servers its tests left")
 	}
 	s := take(t, pool)
 	if s.inProcess == nil {

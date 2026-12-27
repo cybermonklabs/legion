@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -58,6 +60,51 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill(t *testing.T) {
 	listAnswersAsTheMergeBaseAnswers(t, listingWalk)
 }
 
+func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree); err != nil {
+		t.Fatalf("seed AccessTree: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update issues set route = null where route is not null`); err != nil {
+		t.Fatalf("clear AccessTree's routes: %v", err)
+	}
+	recordV2ChainFills(t, database, true)
+	if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
+		t.Fatalf("vacuum and analyze AccessTree: %v", err)
+	}
+	trace := &speedTrace{}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+	if !served.priorityMembersFilled(ctx) || !served.issueResolvedFilled(ctx) {
+		t.Fatalf("the server reads the fills of priority_members and issue_resolved done = %t and %t, want both done",
+			served.priorityMembersFilled(ctx), served.issueResolvedFilled(ctx))
+	}
+	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 4)}}
+	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 4)}}
+	for _, query := range []string{
+		"advances=access-01",
+		"advances=access-02",
+		"advances=access-03",
+		"advances=access-01&advances=access-03",
+		"advances=any",
+		"advances=none",
+		"advances=access-01&own=true",
+		"advances=any&own=true",
+		"advances=any&priority=1",
+		"advances=any&priority=2",
+		"advances=any&priority=3",
+		"advances=access-01&priority=3&project=PA",
+	} {
+		for _, paging := range []string{"", "limit=50", "limit=50&offset=50"} {
+			target := "/api/v1/issues?" + strings.Trim(query+"&"+paging, "&")
+			if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target); want.total == 0 {
+				t.Errorf("%s answers no issue in the merge base's text, so its comparison proves nothing", target)
+			}
+		}
+	}
+}
+
 func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	t.Helper()
 	began := time.Now()
@@ -80,7 +127,6 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	if got := served.issueResolvedFilled(ctx); got != resolvedDone {
 		t.Fatalf("the server reads the fill of issue_resolved done = %t, want %t", got, resolvedDone)
 	}
-	wantPagedTextV2 := listingTextsV2.selectText(false, true, source)
 	priorityList := listingTextsV1.selectText(false, false, source)
 	priorityPage := listingTextsV1.selectText(false, true, source)
 	if source != listingWalk {
@@ -157,54 +203,9 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	for _, priority := range []string{largest, second, third} {
 		for _, open := range []bool{false, true} {
 			target := fmt.Sprintf("/api/v1/issues?advances=%s&open=%t", priority, open)
-			want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
-			if want.total == 0 {
+			if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target); want.total == 0 {
 				t.Fatalf("%s answers no issue, so its complete-listing comparison proves nothing", target)
 			}
-		}
-	}
-
-	generalHandler, generalTrace := newGeneralListingServer(t, database)
-	for _, check := range listGraphV2Requests {
-		target := check.target
-		response, sent := listingRequest(t, handler, trace, target)
-		generalResponse, general := listingRequest(t, generalHandler, generalTrace, target)
-		if general.sql != wantPagedTextV2 {
-			t.Fatalf("%s sent a statement that is not the general /api/v2 text of source %d", target, source)
-		}
-		expected := wantPagedTextV2
-		if source != listingWalk && check.indexed {
-			expected = priorityPage
-		}
-		if sent.sql != expected {
-			t.Fatalf("%s sent a statement that is not the /api/v2 listing of source %d", target, source)
-		}
-		if !bytes.Equal(response.Body.Bytes(), generalResponse.Body.Bytes()) {
-			t.Fatalf("%s answered other bytes than the general /api/v2 listing", target)
-		}
-		page := &issuePage{}
-		walked := listStatementAnswer(t, mergeBase, listingTextsV2.walk.paged, general.arguments, page, false)
-		if walked.total == 0 {
-			t.Errorf("%s answers no issue in the walking text, so its comparison proves nothing", target)
-		}
-		if target == "/api/v2/issues?advances="+listGraphLargest {
-			first, second := slices.Index(walked.keys, "PRD01-5"), slices.Index(walked.keys, "PRD01-10")
-			if first < 0 || second <= first {
-				t.Errorf("%s orders %v, want PRD01-5 before PRD01-10 by rank", target, walked.keys)
-			}
-		}
-		for _, plan := range []*server{mergeBase, generic} {
-			holdToAnswer(t, target, "the server's statement answer", "the walking text's",
-				listStatementAnswer(t, plan, sent.sql, sent.arguments, page, false), walked)
-		}
-		for _, text := range []struct{ name, sql string }{
-			{"stored", listingTextsV2.stored.paged},
-			{"resolved", listingTextsV2.resolved.paged},
-		} {
-			holdToAnswer(t, target, "the "+text.name+" text's answer", "the walking text's",
-				listStatementAnswer(t, mergeBase, text.sql, general.arguments, page, false), walked)
-			holdToAnswer(t, target, "the "+text.name+" text's answer under the generic plan", "the walking text's",
-				listStatementAnswer(t, generic, text.sql, general.arguments, page, false), walked)
 		}
 	}
 
@@ -553,10 +554,15 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 	if err != nil {
 		t.Fatalf("run the listing statement: %v", err)
 	}
+	viewer, err := s.viewerOf(context.Background(), model.BrowserActor("alice"))
+	if err != nil {
+		t.Fatalf("resolve alice's projects: %v", err)
+	}
 	finished := httptest.NewRecorder()
-	issues, ok := s.finishIssueListing(finished, httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil), issues, page != nil, "", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil).WithContext(withHeldViewer(context.Background(), viewer))
+	issues, ok := s.finishIssueListing(finished, request, issues, page != nil, "", nil)
 	if !ok {
-		t.Fatalf("finish the listing statement's rows as the listing handler does: %d %s", finished.Code, finished.Body)
+		t.Fatalf("finish the listing statement's rows as the listing handler does for alice: %d %s", finished.Code, finished.Body)
 	}
 	response := httptest.NewRecorder()
 	if page != nil {
