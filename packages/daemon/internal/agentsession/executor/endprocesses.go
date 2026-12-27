@@ -83,15 +83,8 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 
 	// The challenge binds this reading to this instance, generation and request. It is taken
 	// before anything is read, and it is refused while an outside right can still fork.
-	drain, err := e.cfg.Log.ConfirmDrained(ctx, r.Session, reporter, sessionlog.DrainRequest{
-		RequestSeq:  r.RequestSeq,
-		Incarnation: wait.Incarnation.Incarnation,
-		Generation:  gen.number,
-		// Zero names the reaper's own scope. The instance is not passed here: a non-zero cgroup
-		// asks for the session_cgroup scope, whose cutoff is the head a retirement persisted,
-		// and a live generation has had no retirement.
-		CgroupID: 0,
-	})
+	drain, err := e.cfg.Log.ConfirmDrained(ctx, r.Session, reporter,
+		reaperDrain(r.RequestSeq, wait.Incarnation.Incarnation, gen.number))
 	if err != nil {
 		return out, fmt.Errorf("executor: the drain for request %d: %w", r.RequestSeq, err)
 	}
@@ -189,3 +182,23 @@ func owedHere(status sessionlog.StopStatus, executorID string) []sessionlog.Evid
 
 // ErrStaleStop is a request that does not name a pending stop of the session.
 var ErrStaleStop = errors.New("executor: that request is not a pending stop of this session")
+
+// reaperDrain is the challenge request for a generation's own reaper, and groupDrain the one for
+// a whole retired instance. They differ in one field, and that field chooses the scope: the log
+// reads a zero cgroup as the reaper's scope, whose cutoff is that generation's last committed
+// start, and a non-zero one as the session_cgroup scope, whose cutoff is the head persisted by
+// the instance's retirement. Passing a live generation's instance here asks for a scope it has no
+// retirement for, and the log refuses with "the instance is not retired for this stop" — at run
+// time, on a real log, which is why these are two named functions with a test rather than two
+// struct literals a reader must compare.
+func reaperDrain(requestSeq int64, incarnation uuid.UUID, generation int64) sessionlog.DrainRequest {
+	return sessionlog.DrainRequest{
+		RequestSeq: requestSeq, Incarnation: incarnation, Generation: generation, CgroupID: 0,
+	}
+}
+
+func groupDrain(requestSeq int64, incarnation uuid.UUID, generation int64, instance uint64) sessionlog.DrainRequest {
+	return sessionlog.DrainRequest{
+		RequestSeq: requestSeq, Incarnation: incarnation, Generation: generation, CgroupID: instance,
+	}
+}

@@ -130,12 +130,8 @@ func (e *Executor) coverInstance(ctx context.Context, r EndProcesses, reporter s
 	// A fresh challenge for this instance, against the head the retirement persisted. It refuses
 	// while any outside right of the instance can still fork, which is the drain the rule asks
 	// for before the kill.
-	drain, err := e.cfg.Log.ConfirmDrained(ctx, r.Session, reporter, sessionlog.DrainRequest{
-		RequestSeq:  r.RequestSeq,
-		Incarnation: wait.Incarnation.Incarnation,
-		Generation:  wait.Generation,
-		CgroupID:    instance,
-	})
+	drain, err := e.cfg.Log.ConfirmDrained(ctx, r.Session, reporter,
+		groupDrain(r.RequestSeq, wait.Incarnation.Incarnation, wait.Generation, instance))
 	if err != nil {
 		return fmt.Errorf("the group challenge for instance %d: %w", instance, err)
 	}

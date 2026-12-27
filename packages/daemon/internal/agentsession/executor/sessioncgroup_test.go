@@ -157,3 +157,27 @@ func gone(pid int) bool {
 	fields := strings.Fields(body[strings.LastIndexByte(body, ')')+1:])
 	return len(fields) == 0 || fields[0] == "Z" || fields[0] == "X"
 }
+
+// The two drain scopes differ in one field, and getting it wrong fails only against a real log,
+// at run time, on every stop: a live generation has no retirement, so a non-zero cgroup in a
+// reaper drain is refused with "the instance is not retired for this stop". This is the case that
+// would have caught it — the executor passed its generation's instance there until ImplA3's
+// 614c93dfba0b made the field choose the scope.
+func TestAReaperDrainNamesNoInstanceAndAGroupDrainNamesOne(t *testing.T) {
+	t.Parallel()
+	incarnation, instance := uuid.New(), uint64(4242)
+	reaperScope := reaperDrain(7, incarnation, 3)
+	if reaperScope.CgroupID != 0 {
+		t.Fatalf("a reaper drain names instance %d; a non-zero cgroup asks for the group scope", reaperScope.CgroupID)
+	}
+	if reaperScope.Generation != 3 || reaperScope.RequestSeq != 7 || reaperScope.Incarnation != incarnation {
+		t.Fatalf("the reaper drain lost its binding: %+v", reaperScope)
+	}
+	groupScope := groupDrain(7, incarnation, 3, instance)
+	if groupScope.CgroupID != instance {
+		t.Fatalf("a group drain names instance %d; want the retired %d", groupScope.CgroupID, instance)
+	}
+	if groupScope.Generation != 3 || groupScope.RequestSeq != 7 || groupScope.Incarnation != incarnation {
+		t.Fatalf("the group drain lost its binding: %+v", groupScope)
+	}
+}
