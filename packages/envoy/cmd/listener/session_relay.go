@@ -858,6 +858,10 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 	m.moves.epoch = m.bindEpoch
 	m.gaps.epoch = m.bindEpoch
 	m.looks.relayed, m.looks.relays = m.relaysEntry, m.wanted
+	m.looks.recorded = func(sessionID string) bool {
+		_, err := m.sessions.Get(sessionID)
+		return err == nil
+	}
 	m.looks.restarted = func(reason string) { m.consumerCounts().restarted(reason) }
 	m.looks.write = func(recreations []relayRecreation) { m.log.consumersRecreated(recreations) }
 	m.stopChange = cfg.sessions.OnChange(m.onChange)
@@ -992,6 +996,7 @@ func (m *sessionRelays) stop(ctx context.Context) {
 	if !m.runs.wait(ctx) {
 		m.logger.Warn("session relays still running at shutdown")
 	}
+	m.looks.forgetAll()
 	if !m.lines.wait(ctx) {
 		m.logger.Warn("session relay lines, acknowledgements or role receipts still out at shutdown")
 	}
@@ -1481,7 +1486,7 @@ func (m *sessionRelays) relayReturned(ctx context.Context, run *relayRun) {
 // start pending (bus.SessionConsumers.RestartAtFloor): the retry creates a consumer it finds
 // missing at that start rather than pausing, and so does a registration's create meanwhile, so no
 // restart loses the session's position. A restart whose create landed and that gives the relay no
-// start leaves that create with the relay (relayMemory), for its next start. Only a consumer
+// start leaves that create with the relay (relayLooks), for its next start. Only a consumer
 // missing with no start pending (never created, or removed after its inactive threshold)
 // pauses the relay until the next registration.
 //
@@ -1751,8 +1756,6 @@ func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrot
 	return errors.Is(end, errFilterHeld) || errors.Is(end, errFilterMissingUnjudged), cmp.Or(lost, lostConnection(end))
 }
 
-// dropList forgets the consumer that the binding's gain listed, and releases the hold that tells
-// whether a call of this listener made it untrue.
 func (r *relayRun) dropList() {
 	r.listed = nil
 	if r.releaseCalls != nil {
@@ -1764,7 +1767,7 @@ func (m *sessionRelays) looked(ctx context.Context, run *relayRun, start bus.Ses
 	look := consumerLook{by: lookRestart, steps: start.Steps, start: start, runID: run.id}
 	look.findsNothing = ctx.Err() != nil && relayCancelledFor(ctx) != relayCancelNewEpoch
 	if run.relay != nil {
-		look.relayID = run.relay.id
+		look.relay = run.relay.looks
 	}
 	var unconfirmed *bus.UnconfirmedCreateError
 	switch {
@@ -1772,14 +1775,14 @@ func (m *sessionRelays) looked(ctx context.Context, run *relayRun, start bus.Ses
 		look.start = unconfirmed.Start
 	case err != nil:
 		look.start = bus.SessionConsumerStart{}
+		look.pauses = errors.Is(err, bus.ErrSessionConsumerNotFound)
 	}
 	m.looks.look(run.sessionID, look)
 	switch {
 	case look.findsNothing:
 		return
-	case errors.Is(err, bus.ErrSessionConsumerNotFound):
+	case look.pauses:
 		m.consumerCounts().foundNone(ctx, run.sessionID)
-		m.looks.foundNone(run.sessionID)
 	case !look.start.CreatedAt.IsZero():
 		m.consumerCounts().clear(run.sessionID)
 	}

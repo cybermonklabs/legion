@@ -7,33 +7,17 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The oracle of the restart walk, from the words of R1, R2 and R7. The cause of a count and the
-// relay and run that its record names follow who began the replacement. The boundary and the
-// reading follow whose create made the consumer.
-//
-// Under fixed names every consumer has the same name. So while a create of this listener has no
-// answer, the listener cannot tell its consumer from another process's, and a server can answer a
-// create with an equal consumer that another process made. In both cases the oracle allows both
-// answers.
-
 type walkWriter struct {
 	relay, run        string
 	reading, boundary uint64
 }
 
-// walkReason is one right answer for one count: its cause, the pass that its record names (nil for
-// the pass that writes it) and the reading its record has (0 for the writer's).
 type walkReason struct {
 	cause   string
 	names   *walkPass
 	reading uint64
 }
 
-// walkBegun is a replacement that a pass of this listener's relay began. It explains one consumer:
-// the one that its own create was answered with, or else the first that a look finds. Where that is
-// the old consumer again, the replacement did not happen. sure is false where the pass got no answer
-// to the reservation, so it cannot know that it began. at is when the listener last learned of the
-// replacement: a consumer that was read before that does not end it.
 type walkBegun struct {
 	pass     *walkPass
 	awaiting bool
@@ -42,8 +26,6 @@ type walkBegun struct {
 	made     *walkConsumer
 }
 
-// walkRelayState is what one relay owes its next start. Every create of the relay reads a gap here,
-// and no other reading has one.
 type walkRelayState struct {
 	id       string
 	started  bool
@@ -53,7 +35,13 @@ type walkRelayState struct {
 	untold   bool
 	must     bool
 	may      bool
+	ended    bool
 	last     walkWriter
+}
+
+type walkDebt struct {
+	right []walkReason
+	relay *walkRelayState
 }
 
 type walkSentAt struct {
@@ -71,42 +59,44 @@ type walkOracle struct {
 	noneAt   uint64
 	began    *walkBegun
 	sent     []walkSentAt
-	owed     [][]walkReason
+	owed     []walkDebt
 	ended    bool
-	gone     bool
-	recordAt uint64
+	seenAt   uint64
+	seenIn   int
 	ran      walkWriter
 	earlier  walkWriter
 	relay    *walkRelayState
-	orphan   bool
+	relays   []*walkRelayState
 }
 
-func (o *walkOracle) begins(relay string) { o.relay = &walkRelayState{id: relay, raises: []uint64{0}} }
+func (o *walkOracle) begins(relay string) *walkRelayState {
+	o.relay = &walkRelayState{id: relay, raises: []uint64{0}}
+	o.relays = append(slices.Clone(o.relays), o.relay)
+	o.owed = slices.Clone(o.owed)
+	for i := range o.owed {
+		if o.owed[i].relay == nil {
+			o.owed[i].relay = o.relay
+		}
+	}
+	return o.relay
+}
 
 func (o *walkOracle) forget() {
-	o.looked, o.last, o.none, o.missing, o.began, o.sent = false, nil, false, false, nil, nil
-	if o.ended {
-		o.outlives(o.ran)
-		o.ended, o.gone = false, true
-	}
+	o.looked, o.last, o.none, o.missing, o.began, o.sent, o.ended = false, nil, false, false, nil, nil, false
 }
 
-// outlives ends the runs of a session whose record ended. A record written after that, and before a
-// relay runs again, names the last run or none.
-func (o *walkOracle) outlives(last walkWriter) {
-	if last != (walkWriter{}) {
-		o.earlier = last
+func (o *walkOracle) recordEnds() {
+	if o.ran != (walkWriter{}) {
+		o.earlier = o.ran
 	}
 	o.ran = walkWriter{}
 }
 
-// returns is the first look after the session came back: it compares with nothing.
 func (o *walkOracle) returns() {
 	o.last, o.none, o.missing, o.began, o.sent, o.ended = nil, false, false, nil, nil, false
 }
 
-// learns takes what a call read and did, also where the call is no look.
-func (o *walkOracle) learns(step walkStep, now uint64) {
+func (o *walkOracle) learns(step walkStep, now uint64, relay *walkRelayState) {
 	switch step.kind {
 	case walkNone:
 		if step.open && o.began != nil && o.began.made == nil {
@@ -119,23 +109,22 @@ func (o *walkOracle) learns(step walkStep, now uint64) {
 	case walkSent:
 		step.create.ends = o.began
 		o.sent = append(slices.Clone(o.sent), walkSentAt{create: step.create, at: now})
-		if step.create.by == walkRelay && o.relay != nil {
-			o.relay.open = append(slices.Clone(o.relay.open), step.create)
+		if relay != nil {
+			relay.open = append(slices.Clone(relay.open), step.create)
 		}
 	case walkMade:
-		if ends := step.create.ends; ends != nil && ends == o.began && ends.made == nil {
-			ends.made, ends.at = step.consumer, now
+		if ends := step.create.ends; ends != nil && ends.made == nil {
+			ends.made, ends.at, step.consumer.ends = step.consumer, now, ends
 		}
 	}
 }
 
-// settles drops the creates that have an end from those in doubt, once an event is over.
 func (o *walkOracle) settles() {
 	o.sent = slices.DeleteFunc(slices.Clone(o.sent), func(sent walkSentAt) bool { return sent.create.known || o.mode == walkFresh })
-	if r := o.relay; r != nil {
+	for _, r := range o.relays {
 		for _, create := range r.open {
 			if create.known && create.made != nil {
-				r.must = true
+				r.must = r.must || create.gap
 				r.raises = raised(r.raises, []uint64{create.reading})
 			}
 		}
@@ -143,7 +132,6 @@ func (o *walkOracle) settles() {
 	}
 }
 
-// raised is each reading that is right where one of before and one of by are.
 func raised(before, by []uint64) (both []uint64) {
 	for _, a := range before {
 		for _, b := range by {
@@ -155,22 +143,22 @@ func raised(before, by []uint64) (both []uint64) {
 }
 
 func (o *walkOracle) reasons(c *walkConsumer, now uint64) []walkReason {
-	of := func(made *walkCreate, explains bool) (reason walkReason) {
+	of := func(made *walkCreate, began *walkBegun) (reason walkReason) {
 		if made != nil {
 			reason.reading = made.reading
 		}
 		switch {
-		case explains:
-			reason.names = o.began.pass
+		case began != nil:
+			reason.names = began.pass
 		case made != nil:
 			reason.names = made.pass
 		}
 		switch {
 		case made != nil && made.by == walkRepair:
 			reason.cause = consumerRestartRepair
-		case explains && o.began.awaiting:
+		case began != nil && began.awaiting:
 			reason.cause = consumerRestartRedeliver
-		case explains:
+		case began != nil:
 			reason.cause = metrics.Other
 		case o.missing && o.noneAt <= now || o.none:
 			reason.cause = consumerRestartLost
@@ -179,36 +167,40 @@ func (o *walkOracle) reasons(c *walkConsumer, now uint64) []walkReason {
 		}
 		return reason
 	}
-	explains := o.began != nil && (o.began.made == nil || o.began.made == c)
-	right := []walkReason{of(c.by, explains)}
-	if explains && !o.began.sure {
-		right = append(right, of(c.by, false))
+	began := c.ends
+	if began == nil && o.began != nil && o.began.made == nil && !(c.by != nil && c.by.known) {
+		began = o.began
+	}
+	right := []walkReason{of(c.by, began)}
+	if began != nil && !began.sure {
+		right = append(right, of(c.by, nil))
 	}
 	if o.mode == walkFixed {
 		for _, sent := range o.sent {
 			if sent.create != c.by && !sent.create.known {
-				right = append(right, of(sent.create, explains))
+				right = append(right, of(sent.create, began))
 			}
 		}
 	}
 	return right
 }
 
-// finds is a look that finds c, read at the moment now. It returns the right answers where the look
-// counts, and nil where it counts nothing.
-func (o *walkOracle) finds(c *walkConsumer, now uint64) (right []walkReason) {
+func (o *walkOracle) finds(c *walkConsumer, now uint64, relay *walkRelayState) (right []walkReason) {
 	if now < o.lookedAt {
 		return nil
 	}
 	o.lookedAt = now
-	if o.relay != nil {
-		o.relay.closes(o.mode, c)
+	if relay == nil || relay.ended {
+		relay = o.relay
+	}
+	if relay != nil {
+		relay.closes(o.mode, c)
 	}
 	if o.last != c && (o.last != nil || o.none) {
 		right = o.reasons(c, now)
-		o.owed = append(o.owed, right)
+		o.owed = append(slices.Clone(o.owed), walkDebt{right: right, relay: relay})
 	}
-	c.by, o.last, o.none, o.missing = nil, c, false, o.missing && o.noneAt > now
+	c.by, c.ends, o.last, o.none, o.missing = nil, nil, c, false, o.missing && o.noneAt > now
 	if o.began != nil && o.began.at <= now {
 		o.began = nil
 	}
@@ -222,34 +214,32 @@ func (o *walkOracle) relayFoundNone(now uint64) {
 	}
 }
 
-// closes ends the relay's open creates at the first look, or start, that finds a consumer. The next
-// start raises the boundary to the reading of each that made a consumer, and tells its gap.
 func (r *walkRelayState) closes(mode walkMode, c *walkConsumer) {
 	var floor uint64
-	var doubts []uint64
-	found := false
+	var doubts []*walkCreate
+	found, lands := false, false
 	for _, create := range r.open {
 		switch {
 		case create.made != nil && (create.known || mode == walkFresh && create.made == c):
-			floor, r.must = max(floor, create.reading), true
+			floor, r.must = max(floor, create.reading), r.must || create.gap
 		case create.known:
 		case mode == walkFixed || create.made != nil:
-			doubts = append(doubts, create.reading)
-			found = found || create.made == c
+			doubts = append(doubts, create)
+			found = found || create.made == c && create.gap
+			lands = lands || create.made == c
 		}
 	}
 	raises := []uint64{floor}
-	if found {
-		raises, r.must = nil, true
+	if lands {
+		raises, r.must = nil, r.must || found && !slices.ContainsFunc(doubts, func(create *walkCreate) bool { return !create.gap })
 	}
 	for _, doubt := range doubts {
-		raises, r.may = append(raises, max(floor, doubt)), true
+		raises, r.may = append(raises, max(floor, doubt.reading)), r.may || doubt.gap
 	}
 	r.open, r.raises = nil, raised(r.raises, raises)
 }
 
-func (o *walkOracle) starts(a walkAnswer, pass walkPass, boundary uint64, gap bool) (wrong []string) {
-	r := o.relay
+func (o *walkOracle) starts(r *walkRelayState, a walkAnswer, pass walkPass, boundary uint64, gap bool) (wrong []string) {
 	r.closes(o.mode, a.ends)
 	base := a.reading
 	if r.started {
@@ -263,11 +253,8 @@ func (o *walkOracle) starts(a walkAnswer, pass walkPass, boundary uint64, gap bo
 		wrong = append(wrong, fmt.Sprintf("the boundary is %d, want one of %v", boundary, right))
 	}
 	must := r.untold || r.must
-	if may := must || r.may || o.orphan; must && !gap || gap && !may {
+	if may := must || r.may; must && !gap || gap && !may {
 		wrong = append(wrong, fmt.Sprintf("the start tells a gap: %t, want %t", gap, must))
-	}
-	if gap {
-		o.orphan = false
 	}
 	r.started, r.boundary, r.untold, r.must, r.may, r.raises = true, boundary, gap, false, false, []uint64{0}
 	r.last = walkWriter{relay: pass.relay, run: pass.run, reading: a.reading, boundary: boundary}
@@ -275,32 +262,14 @@ func (o *walkOracle) starts(a walkAnswer, pass walkPass, boundary uint64, gap bo
 	return wrong
 }
 
-// writer is what a record names where no pass of its own does: the relay that runs, or the last that
-// ran.
-func (o *walkOracle) writer() walkWriter {
-	if o.relay != nil && o.relay.started {
-		return o.relay.last
+func (o *walkOracle) relayEnds(relay *walkRelayState) {
+	relay.ended = true
+	o.relays = slices.DeleteFunc(slices.Clone(o.relays), func(r *walkRelayState) bool { return r == relay })
+	if o.relay == relay {
+		o.relay = nil
 	}
-	return o.ran
 }
 
-// relayEnds ends the relay. A gap that it did not tell can be told by the next relay, or by none.
-func (o *walkOracle) relayEnds() (writer walkWriter) {
-	writer = o.writer()
-	r := o.relay
-	if r.started {
-		o.ran = r.last
-	}
-	if r.started && o.gone {
-		o.outlives(r.last)
-	}
-	o.orphan = o.orphan || r.untold || r.must || r.may || len(r.open) > 0
-	o.relay = nil
-	return writer
-}
-
-// counted compares the causes that the product counted in one event with the right ones, and keeps
-// for each count only the answers of the cause that the product chose.
 func (o *walkOracle) counted(right [][]walkReason, causes []string) (wrong []string) {
 	first := len(o.owed) - len(right)
 	if len(causes) != len(right) {
@@ -317,12 +286,11 @@ func (o *walkOracle) counted(right [][]walkReason, causes []string) (wrong []str
 			wrong = append(wrong, fmt.Sprintf("counted %s, want %s", causes[i], answers[0].cause))
 			chosen = answers
 		}
-		o.owed[first+i] = chosen
+		o.owed[first+i].right = chosen
 	}
 	return wrong
 }
 
-// record is the record that is right for this answer where this writer writes it.
 func (r walkReason) record(writer walkWriter) walkWriter {
 	if r.reading != 0 {
 		writer.reading = r.reading
@@ -333,23 +301,35 @@ func (r walkReason) record(writer walkWriter) walkWriter {
 	return writer
 }
 
-// wrote compares the records that the product wrote in one event with those owed. all says that no
-// count may stay without its record: the relay started or ended, or no relay is left to write it.
-// Where no relay ran since the session's record began, a record names the last that ran before, or
-// none.
-func (o *walkOracle) wrote(records []walkWriter, writer walkWriter, all bool) (wrong []string) {
-	if len(records) > len(o.owed) || all && len(records) < len(o.owed) {
-		wrong = append(wrong, fmt.Sprintf("wrote %d records, want %d", len(records), len(o.owed)))
-		o.owed = nil
-		return wrong
+func (o *walkOracle) writers(relay *walkRelayState) []walkWriter {
+	switch {
+	case relay != nil && relay.started:
+		return []walkWriter{relay.last}
+	case o.ran != (walkWriter{}):
+		return []walkWriter{o.ran}
+	}
+	return []walkWriter{{}, o.earlier}
+}
+
+func (o *walkOracle) wrote(records []walkWriter, relay *walkRelayState, writers []walkWriter) (wrong []string) {
+	var due, rest []walkDebt
+	for _, debt := range o.owed {
+		if debt.relay == relay {
+			due = append(due, debt)
+		} else {
+			rest = append(rest, debt)
+		}
+	}
+	o.owed = rest
+	if len(records) != len(due) {
+		return []string{fmt.Sprintf("wrote %d records, want %d", len(records), len(due))}
 	}
 	for _, got := range records {
 		var right []walkWriter
-		written := slices.IndexFunc(o.owed, func(owed []walkReason) bool {
-			for _, reason := range owed {
-				right = append(right, reason.record(writer))
-				if writer == (walkWriter{}) {
-					right = append(right, reason.record(o.earlier))
+		written := slices.IndexFunc(due, func(debt walkDebt) bool {
+			for _, reason := range debt.right {
+				for _, writer := range writers {
+					right = append(right, reason.record(writer))
 				}
 			}
 			return slices.Contains(right, got)
@@ -358,7 +338,7 @@ func (o *walkOracle) wrote(records []walkWriter, writer walkWriter, all bool) (w
 			wrong = append(wrong, fmt.Sprintf("the record says %+v, want one of %+v", got, right))
 			written = 0
 		}
-		o.owed = slices.Delete(slices.Clone(o.owed), written, written+1)
+		due = slices.Delete(due, written, written+1)
 	}
 	return wrong
 }

@@ -1040,7 +1040,7 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 	switch {
 	case detached:
 		outcome := m.consumerAnswer(sessionID, streamID, epoch, creating.start, gap, true, toldResume)
-		outcome.look = creating.look()
+		outcome.look = &consumerLook{by: lookRegistration, steps: creating.steps}
 		return outcome, nil
 	case creating.err != nil:
 		refusal := m.refused(sessionID, lostWaitEnded(ctx, creating.err))

@@ -133,7 +133,7 @@ func (m *sessionRelays) looksAsHolder() {
 func (r *landedCreateRig) relayFoundNone(t *testing.T) {
 	t.Helper()
 	r.deps.consumers.consumerCounts.foundNone(testwait.Context(t), landedCreateSession)
-	r.relays.looks.foundNone(landedCreateSession)
+	r.relays.looks.look(landedCreateSession, consumerLook{by: lookRestart, pauses: true})
 }
 
 func (r *landedCreateRig) restart(t *testing.T) landedRestart {

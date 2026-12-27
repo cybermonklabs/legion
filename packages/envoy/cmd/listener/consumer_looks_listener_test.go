@@ -392,7 +392,6 @@ func TestARestartLooksBeforeItLetsTheSessionsLockGo(t *testing.T) {
 	r.requireRestarts(t, "after the restart and the registration", map[string]float64{consumerRestartRedeliver: 1}, 1)
 }
 
-// lists is the binding's gain listing the session's consumer for the relay's first start.
 func (r *landedCreateRig) lists(listed *jetstream.ConsumerInfo) {
 	r.run.listed, r.run.listedAt, r.run.releaseCalls = listed, r.deps.consumers.mark(), r.relays.looks.holdCalls()
 }

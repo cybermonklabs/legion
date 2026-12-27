@@ -831,7 +831,7 @@ So each relay keeps a boundary H for each stream identity: the stream's last seq
 H is the reading of the relay's first start on that stream.
 Each later start of any of the relay's runs that recreated the consumer raises that stream's H to its own reading where that is higher, and a start that kept the consumer leaves H, also where something else than the relay's restart made that consumer: a message stored for a consumer that vanished, and never sent, is no hand-over.
 The recreating is the relay's own where one of its creates made the consumer.
-The listener keeps those creates for the relay until a look, or the relay's next start, finds a consumer (`relayMemory`), also where the session moves away and back meanwhile.
+The listener keeps those creates for the relay until a look, or the relay's next start, finds a consumer (`relayLooks`), also where the session moves away and back meanwhile.
 At its next start, each that made a consumer raises the H of the stream it named to the reading taken just before it was sent, and one whose consumer that start finds on another stream, or that named none, raises that stream's H to the start's own reading.
 Such a create is used once: a later consumer is not its work, though with fixed names it has the same name.
 The relay log records name each reading ("Relay log records", below): `relay_start`'s `last_seq`, and `consumer_recreated`'s `last_seq` and `boundary`.
@@ -842,7 +842,7 @@ Neither a boundary nor a prior-delivered position from another stream classifies
 A consumer is created by the stream's name, so a restart that creates one reads the stream's identity again after the create.
 Where that read fails, or finds another stream than the start names or none, the restart starts no pull and is retried (`bus.UnconfirmedCreateError`), as it is where a consumer it adopted could not be given its filter, so messages of a stream made again between the restart's plan and its create are not counted under the old stream's identity, where a done sequence would fold them and hold back their role receipts.
 The read is a check and no binding: it says nothing of a stream made again after it was answered.
-The consumer exists whether or not the restart can use it, so a create that gives the relay no start still counts its restart, invalidates the registration and checks the filter against the stored row, and the relay's next start takes its boundary and its gap from that create (`relayMemory`).
+The consumer exists whether or not the restart can use it, so a create that gives the relay no start still counts its restart, invalidates the registration and checks the filter against the stored row, and the relay's next start takes its boundary and its gap from that create (`relayLooks`).
 That check writes nothing where the row has not changed since the restart read it, so a filter an adopted consumer was not given is written by the next start that keeps it, before its pull.
 A start that keeps that consumer has the replaced one's creation and sends, which judge the relay's move; a start on the stream the create named has its last sequence for the boundary, its `PriorDelivered` and its gap.
 A start's gap stays with the relay until a published frame of that stream carries it (`relayRecord.gapStream`), since the server moves a consumer created below the stream's first message up to it, and a later start of that consumer finds no gap.
@@ -1107,10 +1107,11 @@ The listener that relays a session counts one each time it finds that the sessio
 A consumer is known by its creation time.
 A listener relays a session while it holds its machine's binding and the session's entry names its machine, whether or not a relay of the session runs.
 
-It looks at these points, each time at a read made under the session's lock that the look still holds, so the looks come in the order of their reads:
+It looks at these points, each time at a read made under the session's lock that the look still holds, so the looks come in the order of their reads.
+The one read made without that lock is the list of the binding's gain, and a start takes the consumer from it only while no call of this listener on that consumer ended since the list began.
 
 - each start of its relay, at the consumer that the start read and at the one it ends on;
-  the first start after the binding's gain takes the consumer from the gain's list, and reads it again where a call of this listener on it ended since that list began (`consumerLooks.hasCalled`);
+  the first start after the binding's gain takes the consumer from the gain's list, or reads it again (`consumerLooks.hasCalled`);
 
 - a start of its relay that finds no consumer;
 
@@ -1124,32 +1125,38 @@ Each call answers what it read and did, in order (`bus.SessionConsumerStep`), an
 A registration that fails, or that does not write the session's entry, and a pass of a relay that was told to end are no looks: they leave only what they did, and that they found none.
 A create is one object that holds the consumer's name, the stream's last sequence read before it and how it ended (`bus.SentCreate`), and whoever sends it records that end there.
 So a create that ends after its registration was answered is no look either, and the repair that follows it reads the consumer.
+A create that was refused, or that was certainly never sent, made nothing.
+The listener keeps each create that was answered, and the last four that got no answer (`openCreatesKept`), until a look finds a consumer: a relay that never gets an answer sends one more at each retry.
 With fixed names every consumer of a session has one name, so the listener takes a consumer that it finds after a create with no answer for that create's, also where another process made it.
 It does the same where the server answered the create with that consumer: the server answers two creates of the same settings alike and names no maker.
 
 A replacement that a pass of the relay began explains one consumer (`begunReplacement`).
-It begins once its reservation is written with fresh names, and once its delete may have reached the server with fixed names.
+It begins once its reservation is written with fresh names, and once its delete may have reached the server with fixed names: a delete that was certainly never sent began nothing.
 It ends at the first consumer that its create is answered with or that a look finds, the old one included, and where a call finds no consumer while no replacement is open.
+A consumer that an answered create made keeps the replacement that the create was sent for, also where the relay has begun another since.
 Open is the operation in the session's record with fresh names, and the kept start of a restart with fixed names, so a replacement that was given up, as at the consumer limit, does not hide a loss.
 The first consumer it finds counts nothing, unless its relay had looked before and found none, and a consumer found again after the relay found none is the same one and counts nothing.
 
 It forgets what it last found:
 
 - when the session's record names another listener, or its registration replaced a record that did, or none;
+  a change that it hears of only after a later look is passed over by its revision, and where the session bucket was made again, whose revisions start anew, a late change makes it forget;
 
 - when it binds again, unless the bind finds no other holder (branch `same`);
 
 - when the session's record ends, except for its own delete of the consumer and the repair after that delete, and at the latest at the consumer sweep's first instant two intervals after that end (`consumerLooks.prune`), which comes also where this listener makes no delete.
 
-The relay that runs writes the `consumer_recreated` records that a session is owed, at its next start or its end, and where none runs, whatever makes the listener forget the session writes them ("Relay log records", below).
+Each relay keeps its own creates, whose boundary and gap its next start takes, and the `consumer_recreated` records that it owes (`relayLooks`).
+It writes those records at its next start or its end, also where the session's next relay has begun by then, so a record has the boundary of the relay that owed it.
+A count made while no relay runs is owed by the next relay that begins, and where none does, whatever makes the listener forget the session writes its record, the listener's stop included ("Relay log records", below).
 
 The `reason` is one of these:
 
-- `redeliver`: a restart of this listener's relay began to replace a consumer with messages awaiting an acknowledgement, as a paused relay's rewind out of its probe does, whoever then made the new one.
+- `redeliver`: a restart of this listener's relay began to replace a consumer with messages awaiting an acknowledgement, as a paused relay's rewind out of its probe does, and anything but this listener's repair then made the new one.
   It is the routine work of every session that stalls, so no alert reads it.
 
 - `lost`: the relay, or a registration or a repair of this listener, had found no consumer while no replacement was open.
-  With fresh names, the listener reads the session's record again before it says so (`consumernames.Names.Ensure`), since an ordinary replacement by another process between its two reads looks the same.
+  With fresh names, the listener reads the session's record again before it says so (`gone`, in `consumernames/names.go`), since a replacement by another process between its two reads looks the same.
   A loss whose consumer another process makes again between those two reads counts `other`: the record then names the new consumer, and does not tell why.
 
 - `repair`: this listener's repair made the consumer.

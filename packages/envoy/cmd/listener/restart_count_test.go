@@ -246,7 +246,6 @@ func (r *restartRig) vanishes(t *testing.T) {
 	}
 }
 
-// registrationFails is a registration that the server answers and that gives the session nothing.
 func (r *restartRig) registrationFails(t *testing.T) {
 	t.Helper()
 	consumers := r.deps.consumers.consumers
@@ -266,13 +265,11 @@ func (r *restartRig) findsNone(t *testing.T) {
 	}
 }
 
-// takesOver is this listener taking the session from another: it knows nothing of the session, and
-// its relay has not started.
 func (r *restartRig) takesOver() {
 	r.relays.runExited(r.run, relayCancelNotOurs)
 	r.relays.looks.forget(landedCreateSession)
 	r.relays.looks.mu.Lock()
-	delete(r.relays.looks.memories, landedCreateSession)
+	delete(r.relays.looks.ran, landedCreateSession)
 	r.relays.looks.mu.Unlock()
 	r.run = &relayRun{id: r.run.id, sessionID: landedCreateSession, done: make(chan struct{}), resume: make(chan uint64, 1), gain: &bindEvidence{}}
 	r.relays.relayFor(landedCreateSession, nil, r.run, relayStartRegistration)
@@ -286,6 +283,26 @@ func (r *restartRig) nextRun(t *testing.T, sameRelay bool) *relayRun {
 		t.Fatalf("the plant did not take: the next run joined the relay: %t, want %t", joined, sameRelay)
 	}
 	return next
+}
+
+func requestUnsent(t *testing.T, url string) error {
+	t.Helper()
+	proxy := testnats.StartProxy(t, url)
+	consumers, err := bus.ConnectSessionConsumers([]string{proxy.URL()}, 0, nil, bus.WithReplicas(1), bus.WithConsumerNames(consumernames.ModeFixed))
+	if err != nil {
+		t.Fatalf("connect through the proxy: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	proxy.Cut()
+	unsent := testwait.Until(t, "a request that was not sent", func() (error, bool) {
+		_, err := consumers.Info(bus.WithLockHeld(testwait.Context(t)), landedCreateSession)
+		return err, bus.RequestUnsent(err)
+	})
+	proxy.Restore()
+	if !bus.Reconnected(testwait.Context(t), unsent) {
+		t.Fatalf("the plant did not take: the client did not connect again after %v", unsent)
+	}
+	return unsent
 }
 
 func (r *restartRig) losesNextAnswer(t *testing.T, start uint64, before func()) {
@@ -450,6 +467,31 @@ func restartRows() []restartRow {
 			if second := r.restart(t); second.pull != nil {
 				t.Fatalf("the plant did not take: the restart whose create was refused = %+v", second)
 			}
+		}},
+		{name: "the relay's restart cannot send its delete, and the consumer goes before the next pass", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			r.holdsMessage(t)
+			unsent := requestUnsent(t, r.url)
+			r.deps.consumers.consumers.SetDeleteSendFault(func(string) error { return unsent })
+			if first := r.restart(t); first.pull != nil {
+				t.Fatalf("the plant did not take: the restart whose delete was not sent = %+v", first)
+			}
+			r.deps.consumers.consumers.SetDeleteSendFault(nil)
+			r.vanishes(t)
+			r.starts(t)
+		}},
+		{name: "the relay's restart cannot send its create, and another process makes the consumer", only: consumernames.ModeFixed, want: []countedRestart{{reason: redeliver}}, play: func(t *testing.T, r *restartRig) {
+			r.holdsMessage(t)
+			before, unsent := r.info(t), requestUnsent(t, r.url)
+			r.deps.consumers.consumers.SetCreateFault(func(string) error { return unsent })
+			if first := r.restart(t); first.pull != nil {
+				t.Fatalf("the plant did not take: the restart whose create was not sent = %+v", first)
+			}
+			r.deps.consumers.consumers.SetCreateFault(nil)
+			storeAs(t, r.relayRig, landedCreateSession, "between-")
+			if start, err := r.otherProcess(t, r.mode).Ensure(testwait.Context(t), landedCreateSession, before.Config.FilterSubjects, before.AckFloor.Stream+1); err != nil || !start.Created {
+				t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
+			}
+			r.starts(t)
 		}},
 		{name: "the relay's first look finds its own create after another process read that consumer", only: consumernames.ModeFresh, play: func(t *testing.T, r *restartRig) {
 			before := r.stopsElsewhere(t, false)
@@ -833,5 +875,63 @@ func TestTheRestartCountsWrongCasesAreTheDocsList(t *testing.T) {
 		if !slices.Contains(played, window) {
 			t.Errorf("the docs list of %s names the wrong case %s, which no row plays", architectureDoc, window)
 		}
+	}
+}
+
+func TestARelaysOwnBoundaryIsInItsRecordsWhereTheNextRelayBeginsFirst(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		for _, returned := range []bool{true, false} {
+			t.Run(fmt.Sprintf("names %s, the old run returned first: %t", mode, returned), func(t *testing.T) {
+				t.Parallel()
+				r := newRestartRig(t, mode)
+				r.holdsMessage(t)
+				consumers := r.deps.consumers.consumers
+				consumers.SetCreateFault(func(string) error { consumers.SetCreateFault(nil); return errCreateRefused })
+				if first := r.restart(t); first.pull != nil {
+					t.Fatalf("the plant did not take: the restart whose create was refused = %+v", first)
+				}
+				r.registers(t)
+				old, want := r.run, []countedRestart{{reason: consumerRestartRedeliver, from: byRegistration}}
+				if held := r.recreatedRecords()[r.wrote:]; len(held) != 0 {
+					t.Fatalf("the plant did not take: the relay log holds %v before the relay's end", held)
+				}
+				old.endedFor.Store(uint32(relayCancelBindingLost))
+				var next *relayRun
+				if !returned {
+					next = r.nextRun(t, false)
+				}
+				r.relays.runExited(old, relayCancelBindingLost)
+				r.requireCounted(t, "at the old relay's end", want, r.readings(want))
+				if returned {
+					next = r.nextRun(t, false)
+				}
+				storeAs(t, r.relayRig, landedCreateSession, "later-")
+				r.run = next
+				r.starts(t)
+				r.run = old
+				r.requireCounted(t, "after the next relay's start", want, r.readings(want))
+			})
+		}
+	}
+}
+
+func TestTheListenersStopWritesTheRecordOfACountThatNoRelayOwes(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		t.Run(fmt.Sprintf("names %s", mode), func(t *testing.T) {
+			t.Parallel()
+			r := newRestartRig(t, mode)
+			r.relays.runExited(r.run, relayCancelBindingLost)
+			r.replacedElsewhere(t)
+			r.registers(t)
+			want := []countedRestart{{reason: metrics.Other, from: byRegistration}}
+			if wrote := r.recreatedRecords()[r.wrote:]; len(wrote) != 0 {
+				t.Fatalf("the plant did not take: the relay log holds %v before the listener's stop", wrote)
+			}
+			r.relays.stop(testwait.Context(t))
+			r.read[byRegistration] = r.read[beforeRow]
+			r.requireCounted(t, "after the listener's stop", want, r.readings(want))
+		})
 	}
 }

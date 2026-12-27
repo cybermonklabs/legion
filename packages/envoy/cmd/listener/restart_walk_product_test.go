@@ -18,21 +18,19 @@ const (
 	walkSessionID = "ses_walk"
 	walkMachine   = "walk-machine"
 	walkStream    = "walk-stream"
+	walkStill     = "ses_still"
 )
 
-// walkProduct is this listener's own code behind the walk: its relays, their record and its looks,
-// with each answer of the bus handed to them as the listener's calls hand it.
 type walkProduct struct {
 	world    *walkWorld
 	relays   *sessionRelays
 	delivery *sessionDelivery
-	run      *relayRun
 	now      time.Time
 	causes   []string
 	records  []walkWriter
-	slow     *consumerCreate
 	sent     map[*walkCreate]*bus.SentCreate
 	release  func()
+	still    *relayLooks
 }
 
 func newWalkProduct(w *walkWorld) *walkProduct {
@@ -42,8 +40,11 @@ func newWalkProduct(w *walkWorld) *walkProduct {
 	looks := &p.relays.looks
 	looks.keepEnded = time.Minute
 	looks.relayed = func(entry session.SessionEntry) bool { return entry.MachineID == walkMachine }
-	looks.relays = func(string) (bool, relayCancelReason, uint64) {
+	looks.recorded = func(sessionID string) bool { return sessionID == walkStill || w.entry != walkEnded }
+	looks.relays = func(sessionID string) (bool, relayCancelReason, uint64) {
 		switch {
+		case sessionID == walkStill:
+			return true, relayCancelUnknown, 1
 		case !w.bound:
 			return false, relayCancelBindingLost, 0
 		case w.entry == walkEnded:
@@ -56,10 +57,20 @@ func newWalkProduct(w *walkWorld) *walkProduct {
 	looks.restarted = func(cause string) { p.causes = append(p.causes, cause) }
 	looks.write = p.relays.log.consumersRecreated
 	p.delivery.looks = looks
+	p.still = looks.relayBegins(walkStill, walkStill)
+	looks.look(walkStill, consumerLook{by: lookRepair, start: bus.SessionConsumerStart{Name: walkStill, CreatedAt: time.Unix(1, 0)}})
 	return p
 }
 
-// Write takes the relay log's lines and keeps its consumer_recreated records.
+func (p *walkProduct) disturbs() []string {
+	looks := &p.relays.looks
+	seen := looks.seen[walkStill]
+	if seen == nil || !seen.created.Equal(time.Unix(1, 0)) || len(p.still.owed) > 0 || looks.running[walkStill] != p.still || looks.hasCalled(walkStill) {
+		return []string{"another session's looks changed"}
+	}
+	return nil
+}
+
 func (p *walkProduct) Write(line []byte) (int, error) {
 	if !bytes.Contains(line, []byte(relayEventConsumerRecreated)) {
 		return len(line), nil
@@ -88,10 +99,9 @@ func (p *walkProduct) ticks() {
 }
 
 func (p *walkProduct) plan(create *walkCreate) bus.SessionConsumerStart {
-	return bus.SessionConsumerStart{Created: true, Name: create.name, StreamID: walkStream, LastSeq: create.reading, Gap: create.by == walkRelay}
+	return bus.SessionConsumerStart{Created: true, Name: create.name, StreamID: walkStream, LastSeq: create.reading, Gap: create.gap}
 }
 
-// steps is what the bus answers a call that ended now. The end of each create goes to the create.
 func (p *walkProduct) steps(a walkAnswer) (steps []bus.SessionConsumerStep) {
 	for _, step := range a.steps {
 		switch step.kind {
@@ -119,7 +129,6 @@ func (p *walkProduct) steps(a walkAnswer) (steps []bus.SessionConsumerStep) {
 	return steps
 }
 
-// start is the start that the call returns, or the one that its UnconfirmedCreateError holds.
 func (p *walkProduct) start(a walkAnswer) (start bus.SessionConsumerStart) {
 	switch {
 	case a.ends == nil:
@@ -135,38 +144,36 @@ func (p *walkProduct) start(a walkAnswer) (start bus.SessionConsumerStart) {
 	return start
 }
 
-// lists is the binding's gain listing the consumers, and dropsList is the run letting its own go.
 func (p *walkProduct) lists() { p.release = p.relays.looks.holdCalls() }
 
 func (p *walkProduct) dropsList() { p.release() }
 
-// listIsTrue is what sessionRelays.restart asks before it starts on the list.
 func (p *walkProduct) listIsTrue() bool { return !p.relays.looks.hasCalled(walkSessionID) }
 
-func (p *walkProduct) runs(id string) {
-	next := &relayRun{id: id, sessionID: walkSessionID}
-	p.relays.relayFor(walkSessionID, p.run, next, relayStartRegistration)
-	p.run = next
+func (p *walkProduct) runs(previous *relayRun, id string) *relayRun {
+	next := &relayRun{id: id, sessionID: walkSessionID, cancel: func(error) {}}
+	p.relays.relayFor(walkSessionID, previous, next, relayStartRegistration)
+	return next
 }
 
-func (p *walkProduct) relayID() string { return p.run.relay.id }
-
-func (p *walkProduct) exits(cause relayCancelReason) {
-	p.relays.runExited(p.run, cause)
-	p.run = nil
+func (p *walkProduct) stops(run *relayRun, cause relayCancelReason) {
+	if ended := run.stop(context.Background(), cause); ended != relayCancelNewEpoch {
+		p.relays.endRelayOf(run, ended)
+	}
 }
 
-// looks is what sessionRelays.restart does with an answer while it holds the session's lock.
-func (p *walkProduct) looks(pass *walkPassing) {
+func (p *walkProduct) exits(run *relayRun, cause relayCancelReason) { p.relays.runExited(run, cause) }
+
+func (p *walkProduct) looks(run *walkRun) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	if pass.told {
-		cancel(relayCancelNotOurs)
+	if run.stopped != relayCancelUnknown {
+		cancel(run.stopped)
 	}
-	start := p.start(pass.a)
-	start.Steps = pass.steps
+	start := p.start(run.passing.a)
+	start.Steps = run.passing.steps
 	var err error
-	switch a := pass.a; {
+	switch a := run.passing.a; {
 	case a.given:
 	case a.notFound:
 		err = bus.ErrSessionConsumerNotFound
@@ -175,13 +182,12 @@ func (p *walkProduct) looks(pass *walkPassing) {
 	default:
 		err = errors.New("the call failed")
 	}
-	p.relays.looked(ctx, pass.run, start, err)
+	p.relays.looked(ctx, run.run, start, err)
 }
 
-// starts is what it does once it let the lock go.
-func (p *walkProduct) starts(pass *walkPassing) (boundary uint64, gap bool) {
-	started := p.relays.relayStarted(pass.run, p.start(pass.a))
-	return pass.run.relay.positions[walkStream].boundary, started.Gap
+func (p *walkProduct) starts(run *walkRun) (boundary uint64, gap bool) {
+	started := p.relays.relayStarted(run.run, p.start(run.passing.a))
+	return run.run.relay.positions[walkStream].boundary, started.Gap
 }
 
 func (p *walkProduct) replaced(entry walkEntry) *session.SessionEntry {
@@ -199,8 +205,6 @@ func (p *walkProduct) hears(change walkChange) {
 	p.relays.looks.changed(heard, func() time.Time { return p.now })
 }
 
-// registers is what registerPass does with the outcome of consumerFor: the look once the entry is
-// written, and otherwise what the call began.
 func (p *walkProduct) registers(a walkAnswer, before walkEntry, written bool) {
 	look := &consumerLook{by: lookRegistration, steps: p.steps(a)}
 	if a.given {
@@ -213,14 +217,10 @@ func (p *walkProduct) registers(a walkAnswer, before walkEntry, written bool) {
 	p.relays.looks.registered(walkSessionID, p.replaced(before), look)
 }
 
-// registersSlowly is a registration that answers before its create ends.
-func (p *walkProduct) registersSlowly(a walkAnswer, create *walkCreate, before walkEntry) {
-	steps := p.steps(a)
-	p.slow = &consumerCreate{start: p.plan(create), steps: steps}
-	p.relays.looks.registered(walkSessionID, p.replaced(before), p.slow.look())
+func (p *walkProduct) joins(before walkEntry) {
+	p.relays.looks.registered(walkSessionID, p.replaced(before), nil)
 }
 
-// slowEnds is what runCreate records of the create, before it takes the create out of flight.
 func (p *walkProduct) slowEnds(a walkAnswer) {
 	p.steps(a)
 	p.relays.looks.calls(walkSessionID)
@@ -234,18 +234,26 @@ func (p *walkProduct) deletes(a walkAnswer) {
 	p.relays.looks.look(walkSessionID, consumerLook{by: lookDelete, steps: p.steps(a)})
 }
 
-// frames is a frame that tells the session the gap its relay holds.
-func (p *walkProduct) frames() { p.run.relay.gapStream = "" }
+func (p *walkProduct) frames(run *relayRun) { run.relay.gapStream = "" }
 
-func (p *walkProduct) forgets()    { p.relays.looks.forget(walkSessionID) }
-func (p *walkProduct) forgetsAll() { p.relays.looks.forgetAll() }
+func (p *walkProduct) forgets() { p.relays.looks.forget(walkSessionID) }
+
+func (p *walkProduct) forgetsAll() {
+	still := p.relays.looks.seen[walkStill]
+	p.relays.looks.forgetAll()
+	if p.relays.looks.seen[walkStill] != nil {
+		panic("the listener did not forget every session")
+	}
+	p.relays.looks.seen[walkStill] = still
+}
 
 func (p *walkProduct) prunes() {
 	p.now = p.now.Add(time.Hour)
 	p.relays.looks.prune(p.now)
 }
 
-func (p *walkProduct) remembers() (consumer, run bool) {
-	_, ran := p.relays.looks.memories[walkSessionID]
-	return p.relays.looks.remembers(walkSessionID), ran
+func (p *walkProduct) remembers() (consumer, runs, ran bool) {
+	looks := &p.relays.looks
+	_, ran = looks.ran[walkSessionID]
+	return looks.remembers(walkSessionID), looks.running[walkSessionID] != nil, ran
 }

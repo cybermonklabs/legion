@@ -9,7 +9,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// settleWait is the candidate that a call found absent, and when it did so first.
 type settleWait struct {
 	candidate string
 	since     time.Time

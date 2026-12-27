@@ -88,9 +88,9 @@ go_test_part(
     name = "consumernames_found_none_walk_test",
     size = "small",
     timeout = "short",
+    of = "consumernames_test",
     args = ["-test.run=" + anchored(_FOUND_NONE_WALK)],
     deadline = 60,
-    of = "consumernames_test",
     race = "off",
     tags = ["cpu:4"],
 )

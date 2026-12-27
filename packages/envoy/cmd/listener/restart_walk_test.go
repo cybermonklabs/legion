@@ -3,61 +3,64 @@ package main
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const (
 	walkTick    = 10
-	walkChoices = 4
+	walkChoices = 3
 
-	walkOpenCreates = 2
-	walkOwed        = 2
-	walkUnheard     = 2
+	walkAlikeChoices = 2
+	walkAlikeOrders  = 5000
+	walkAlikeEvery   = 4
 )
 
-// walk is one state: the world, what is right by the words, and the listener's own code beside them.
+var walkFloors = map[walkMode]int{walkFixed: 100_000, walkFresh: 180_000}
+
 type walk struct {
 	*walkWorld
 	o        *walkOracle
 	p        *walkProduct
 	tick     uint64
 	count    int
-	run      *walkPass
-	passing  *walkPassing
+	runs     []*walkRun
+	live     *walkRun
 	listed   *walkConsumer
 	listedAt uint64
-	slow     *walkSlowCreate
+	slow     *walkCreate
+	landing  bool
+	loses    bool
+	gains    bool
 }
 
-// walkPassing is a pass between its call and its start. It holds the session's lock until its look.
+type walkRun struct {
+	pass    *walkPass
+	run     *relayRun
+	relay   *walkRelayState
+	passing *walkPassing
+	before  *walkRun
+	stopped relayCancelReason
+}
+
 type walkPassing struct {
-	pass   *walkPass
-	run    *relayRun
 	a      walkAnswer
 	steps  []bus.SessionConsumerStep
 	at     uint64
-	told   bool
 	looked bool
 }
 
-type walkSlowCreate struct {
-	create *walkCreate
-	ended  bool
-	a      walkAnswer
-}
-
-// newWalk is a relay that has started on its session's consumer.
 func newWalk(mode walkMode) *walk {
 	w := &walk{walkWorld: newWalkWorld(mode), o: &walkOracle{mode: mode}, tick: walkTick}
 	w.p = newWalkProduct(w.walkWorld)
-	w.takesSession()
+	w.starts(nil)
 	for _, do := range []func(*walk) []string{
 		func(w *walk) []string {
-			return w.calls(func() walkAnswer { return w.restarts(w.run, false, false, deleteLands, "") })
+			return w.calls(func() walkAnswer { return w.restarts(w.live.pass, false, false, deleteLands, "") })
 		},
-		(*walk).passLooks,
-		(*walk).passStarts,
+		func(w *walk) []string { return w.passLooks(w.live) },
+		func(w *walk) []string { return w.passStarts(w.live) },
 	} {
 		if wrong := w.plays(walkEvent{do: do}); len(wrong) > 0 {
 			panic(fmt.Sprint("the walk's first pass went wrong: ", wrong))
@@ -66,80 +69,108 @@ func newWalk(mode walkMode) *walk {
 	return w
 }
 
-// takesSession is a new run of the relay loop for the session: of a new relay where none is live.
-func (w *walk) takesSession() {
+func (w *walk) starts(previous *walkRun) {
 	w.count++
 	id := fmt.Sprintf("run-%d", w.count)
-	fresh := w.run == nil
-	w.p.runs(id)
-	w.run = &walkPass{relay: w.p.relayID(), run: id}
-	if fresh {
-		w.o.begins(w.run.relay)
+	run := &walkRun{before: previous}
+	if previous == nil {
+		run.run = w.p.runs(nil, id)
+		run.relay = w.o.begins(run.run.relay.id)
+	} else {
+		run.run = w.p.runs(previous.run, id)
+		run.relay = previous.relay
 	}
-}
-
-func (w *walk) relayEnds(cause relayCancelReason) []string {
-	w.p.exits(cause)
-	w.run = nil
+	run.pass = &walkPass{relay: run.relay.id, run: id}
 	w.dropsList()
-	return w.forgets(w.o.relayEnds())
+	w.live, w.runs = run, append(slices.Clone(w.runs), run)
 }
 
-// forgets compares the records that the listener writes as it forgets the session. A live relay
-// writes those of its own looks as it ends.
-func (w *walk) forgets(writer walkWriter) []string {
-	_, records := w.p.drain()
-	return w.o.wrote(records, writer, w.o.relay == nil)
+func (w *walk) stops(cause relayCancelReason) {
+	run := w.live
+	run.stopped, w.live = cause, nil
+	w.p.stops(run.run, cause)
+	w.dropsList()
 }
 
-// judges compares what one event counted and wrote. A nil writer is an event that writes nothing.
-func (w *walk) judges(right [][]walkReason, writer *walkWriter) (wrong []string) {
+func (w *walk) takesOver() []string {
+	previous := w.live
+	w.stops(relayCancelNewEpoch)
+	w.starts(previous)
+	return w.replacedExit()
+}
+
+func (w *walk) replacedExit() (wrong []string) {
+	for i := 0; i < len(w.runs); i++ {
+		if run := w.runs[i]; run.stopped == relayCancelNewEpoch && run.passing == nil && run.before == nil {
+			wrong = append(wrong, w.exits(run)...)
+			i = -1
+		}
+	}
+	return wrong
+}
+
+func (w *walk) exits(run *walkRun) []string {
+	w.p.exits(run.run, run.stopped)
+	w.runs = slices.DeleteFunc(slices.Clone(w.runs), func(r *walkRun) bool { return r == run })
+	for _, next := range w.runs {
+		if next.before == run {
+			next.before = nil
+		}
+	}
+	if run.stopped == relayCancelNewEpoch {
+		return w.judges(nil)
+	}
+	writers := w.o.writers(run.relay)
+	w.o.relayEnds(run.relay)
+	return w.writes(run.relay, writers)
+}
+
+func (w *walk) judges(right [][]walkReason) []string {
 	causes, records := w.p.drain()
-	wrong = w.o.counted(right, causes)
-	if writer == nil {
-		return append(wrong, w.o.wrote(records, walkWriter{}, false)...)
+	wrong := w.o.counted(right, causes)
+	if len(records) > 0 {
+		wrong = append(wrong, fmt.Sprintf("wrote %+v at no start, no end and no forgetting", records))
 	}
-	return append(wrong, w.o.wrote(records, *writer, true)...)
+	return wrong
 }
 
-// changes writes the session's entry and, where the listener hears it, tells the product.
-func (w *walk) changes(entry walkEntry, heard bool) []string {
-	change := w.writeEntry(entry)
-	if !heard {
-		w.unheard = append(w.unheard, change)
-		return nil
+func (w *walk) writes(relay *walkRelayState, writers []walkWriter) []string {
+	causes, records := w.p.drain()
+	return append(w.o.counted(nil, causes), w.o.wrote(records, relay, writers)...)
+}
+
+func (w *walk) forgets(product func()) []string {
+	writers := w.o.writers(nil)
+	w.o.forget()
+	product()
+	return w.writes(nil, writers)
+}
+
+func (w *walk) changes(entry walkEntry) walkChange {
+	if entry == walkEnded {
+		w.o.recordEnds()
 	}
-	return w.hears(change)
+	return w.writeEntry(entry)
 }
 
 func (w *walk) hears(change walkChange) []string {
-	w.p.hears(change)
+	product := func() { w.p.hears(change) }
 	switch {
-	case change.entry == walkHere, w.relays() && change.revision < w.o.recordAt:
-		return nil
+	case change.entry == walkHere, w.relays() && change.at < w.o.seenAt && change.bucket == w.o.seenIn && change.revision > 0:
+		product()
+		return w.judges(nil)
 	case change.entry == walkEnded && w.bound:
-		if w.o.last == nil && !w.o.none {
-			w.o.outlives(w.o.writer())
-			w.o.gone = true
-			return nil
-		}
 		w.o.ended = true
-		return nil
-	case change.entry == walkEnded:
-		w.o.ended = true
+		product()
+		return w.judges(nil)
 	}
-	writer := w.o.writer()
-	w.o.forget()
-	return w.forgets(writer)
+	return w.forgets(product)
 }
 
-// looks takes an answer into the oracle at the moment at: what the call learned, and, where it is a
-// look, each consumer that it read and the one that it ends on. A call on a session that this
-// listener does not relay is no look.
-func (w *walk) looks(a walkAnswer, at uint64, look bool) (right [][]walkReason) {
+func (w *walk) looks(a walkAnswer, at uint64, look bool, relay *walkRelayState) (right [][]walkReason) {
 	look = look && w.relays()
 	finds := func(c *walkConsumer) {
-		if reasons := w.o.finds(c, at); reasons != nil {
+		if reasons := w.o.finds(c, at, relay); reasons != nil {
 			right = append(right, reasons)
 		}
 	}
@@ -148,12 +179,12 @@ func (w *walk) looks(a walkAnswer, at uint64, look bool) (right [][]walkReason) 
 	}
 	look = look && at >= w.o.lookedAt
 	if look {
-		w.o.looked, w.o.gone, w.o.lookedAt = true, false, at
+		w.o.looked, w.o.lookedAt = true, at
 	}
 	for _, step := range a.steps {
 		switch {
 		case step.kind != walkFound:
-			w.o.learns(step, at)
+			w.o.learns(step, at, relay)
 		case look:
 			finds(step.consumer)
 		}
@@ -167,17 +198,15 @@ func (w *walk) looks(a walkAnswer, at uint64, look bool) (right [][]walkReason) 
 	if a.notFound {
 		w.o.relayFoundNone(at)
 	}
-	w.o.recordAt = w.revision
+	w.o.seenAt, w.o.seenIn = w.tick, w.bucket
 	return right
 }
-
-// A pass is three events, since the session and its consumer can change between them.
 
 func (w *walk) calls(call func() walkAnswer) []string {
 	w.dropsList()
 	a := call()
-	w.passing = &walkPassing{pass: w.run, run: w.p.run, a: a, steps: w.p.steps(a), at: w.tick}
-	return nil
+	w.live.passing = &walkPassing{a: a, steps: w.p.steps(a), at: w.tick}
+	return w.judges(nil)
 }
 
 func (w *walk) dropsList() {
@@ -185,127 +214,124 @@ func (w *walk) dropsList() {
 	w.p.dropsList()
 }
 
-// startsFirst is a run's first start after the binding's gain listed the consumers. Where the list
-// is no longer true, it is a pass that reads the consumer again.
 func (w *walk) startsFirst() []string {
-	if w.p.listIsTrue() {
-		return w.callsList()
-	}
-	w.dropsList()
-	if w.open != nil || w.current == nil && w.pending {
-		return nil
-	}
-	return w.calls(func() walkAnswer { return w.restarts(w.run, false, false, deleteLands, "") })
-}
-
-func (w *walk) callsList() []string {
 	listed, at := w.listed, w.listedAt
-	a, kept := w.keepsListed(listed)
+	trusted := w.p.listIsTrue()
 	w.dropsList()
-	if !kept {
-		return nil
+	if trusted {
+		if a, kept := w.keepsListed(listed); kept {
+			w.live.passing = &walkPassing{a: a, at: at}
+			return w.judges(nil)
+		}
 	}
-	w.passing = &walkPassing{pass: w.run, run: w.p.run, a: a, at: at}
-	return nil
+	if w.slow != nil || w.open != nil || w.current == nil && w.pending {
+		return w.judges(nil)
+	}
+	return w.calls(func() walkAnswer { return w.restarts(w.live.pass, false, false, deleteLands, "") })
 }
 
-func (w *walk) passLooks() []string {
-	pass := w.passing
+func (w *walk) passLooks(run *walkRun) []string {
+	pass := run.passing
 	pass.looked = true
-	right := w.looks(pass.a, pass.at, !pass.told)
-	w.p.looks(pass)
-	wrong := w.judges(right, nil)
-	if !pass.a.given || pass.told {
-		wrong = append(wrong, w.passEnds()...)
+	right := w.looks(pass.a, pass.at, run.stopped == relayCancelUnknown || run.stopped == relayCancelNewEpoch, run.relay)
+	w.p.looks(run)
+	wrong := w.judges(right)
+	if !pass.a.given {
+		wrong = append(wrong, w.passEnds(run)...)
 	}
 	return wrong
 }
 
-func (w *walk) passStarts() []string {
-	pass := w.passing
-	boundary, gap := w.p.starts(pass)
-	wrong := w.o.starts(pass.a, *pass.pass, boundary, gap)
-	writer := w.o.writer()
-	wrong = append(wrong, w.judges(nil, &writer)...)
-	return append(wrong, w.passEnds()...)
+func (w *walk) passStarts(run *walkRun) []string {
+	boundary, gap := w.p.starts(run)
+	wrong := w.o.starts(run.relay, run.passing.a, *run.pass, boundary, gap)
+	wrong = append(wrong, w.writes(run.relay, w.o.writers(run.relay))...)
+	return append(wrong, w.passEnds(run)...)
 }
 
-// passEnds ends the relay where the relay was told, during the pass, that the session is not its own.
-func (w *walk) passEnds() []string {
-	told := w.passing.told
-	w.passing = nil
-	if !told {
-		return nil
-	}
-	return w.relayEnds(w.lost())
+func (w *walk) passEnds(run *walkRun) []string {
+	run.passing = nil
+	return w.replacedExit()
 }
 
 func (w *walk) lost() relayCancelReason {
-	switch {
-	case !w.bound:
-		return relayCancelBindingLost
-	case w.entry == walkEnded:
+	if w.entry == walkEnded {
 		return relayCancelSessionGone
 	}
 	return relayCancelNotOurs
 }
 
-// loopReads is the relay loop reading the session: it ends a relay whose session is not its own,
-// at once or once the pass in hand returns, and starts one where the session has none.
 func (w *walk) loopReads() []string {
-	switch {
-	case w.run == nil:
-		w.takesSession()
-		return nil
-	case w.passing != nil:
-		w.passing.told = true
-		return nil
+	if w.live == nil {
+		w.starts(nil)
+	} else {
+		w.stops(w.lost())
 	}
-	return w.relayEnds(w.lost())
+	return w.judges(nil)
+}
+
+func (w *walk) loopHears(lists bool) []string {
+	if w.loses && w.live != nil {
+		w.stops(relayCancelBindingLost)
+	}
+	w.loses, w.gains = false, false
+	if !w.relays() {
+		return w.judges(nil)
+	}
+	w.starts(nil)
+	if lists {
+		w.listed, w.listedAt = w.current, w.tick
+		w.p.lists()
+	}
+	return w.judges(nil)
 }
 
 func (w *walk) registers(fails bool, end walkEnd, written bool) []string {
 	before := w.entry
 	a := w.ensures(walkRegistration, fails, end)
 	if !a.given || !written {
-		w.looks(a, w.tick, false)
+		w.looks(a, w.tick, false, nil)
 		w.p.registers(a, before, false)
-		return w.judges(nil, nil)
+		return w.judges(nil)
 	}
 	return w.isWritten(a, before, func() { w.p.registers(a, before, true) })
 }
 
-// isWritten is the write of the session's entry and the look that follows it. A registration whose
-// write replaced another listener's record, or none, makes the listener forget first.
 func (w *walk) isWritten(a walkAnswer, before walkEntry, product func()) []string {
-	w.writeEntry(walkHere)
+	w.changes(walkHere)
 	if before == walkHere {
-		right := w.looks(a, w.tick, true)
+		right := w.looks(a, w.tick, true, nil)
 		product()
-		return w.judges(right, nil)
+		return w.judges(right)
 	}
-	owed, writer := w.o.owed, w.o.writer()
-	w.o.owed = nil
+	writers := w.o.writers(nil)
 	w.o.forget()
-	right := w.looks(a, w.tick, true)
+	right := w.looks(a, w.tick, true, nil)
 	product()
 	causes, records := w.p.drain()
-	wrong := w.o.counted(right, causes)
-	w.o.owed = owed
-	return append(wrong, w.o.wrote(records, writer, w.o.relay == nil)...)
+	return append(w.o.counted(right, causes), w.o.wrote(records, nil, writers)...)
 }
 
 func (w *walk) registersSlowly() []string {
 	before := w.entry
 	a := walkAnswer{reading: w.seq}
 	a.none(w.pending)
-	create := w.send(&a, walkCall{by: walkRegistration})
-	w.slow = &walkSlowCreate{create: create}
-	return w.isWritten(a, before, func() { w.p.registersSlowly(a, create, before) })
+	w.slow = w.send(&a, walkCall{by: walkRegistration})
+	return w.isWritten(a, before, func() { w.p.registers(a, before, true) })
+}
+
+func (w *walk) joins() []string {
+	before := w.entry
+	w.changes(walkHere)
+	if before == walkHere {
+		w.p.joins(before)
+		return w.judges(nil)
+	}
+	return w.forgets(func() { w.p.joins(before) })
 }
 
 func (w *walk) slowEnds(end walkEnd) []string {
-	create := w.slow.create
+	create := w.slow
 	a := walkAnswer{reading: create.reading}
 	lands := func() *walkConsumer {
 		c := w.consumer(create.name, create)
@@ -339,104 +365,67 @@ func (w *walk) slowEnds(end walkEnd) []string {
 	case endLanded:
 		lands()
 	case endAbsent:
-		w.adrift = create
+		w.adrift = append(slices.Clone(w.adrift), create)
 	case endRefused:
 		a.refused(create)
 	case endRaced:
 		a.refused(create)
 		a.ends, a.given = other(), true
 	}
-	w.slow.ended, w.slow.a = true, a
+	w.slow, w.landing = nil, w.landing || a.given
+	w.looks(a, w.tick, false, nil)
 	w.p.slowEnds(a)
-	return nil
-}
-
-// lands is the landing of a slow create. It is no look: the listener learned how the create ended,
-// and the repair that follows it reads the consumer.
-func (w *walk) lands(end walkEnd) []string {
-	a := w.slow.a
-	w.slow = nil
-	w.looks(a, w.tick, false)
-	if !a.given || w.entry != walkHere {
-		return w.judges(nil, nil)
-	}
-	return w.repairs(false, end)
+	return w.judges(nil)
 }
 
 func (w *walk) repairs(fails bool, end walkEnd) []string {
+	w.landing = false
 	a := w.ensures(walkRepair, fails, end)
-	right := w.looks(a, w.tick, true)
+	right := w.looks(a, w.tick, true, nil)
 	w.p.repairs(a, lookRepair)
-	return w.judges(right, nil)
+	return w.judges(right)
 }
 
-// deleteLooks is this listener's delete, a look only where it looked at the session before: a
-// listener also deletes the consumers of other listeners' sessions, and the record that named the
-// session's machine is gone.
-func (w *walk) deleteLooks(lands bool) []string {
-	a := w.deletes(lands)
+func (w *walk) deleteLooks(lands bool, end walkEnd) []string {
+	a := w.deletes(lands, end)
 	var right [][]walkReason
 	if (w.o.ended || w.bound) && w.o.looked {
 		for _, step := range a.steps {
 			if step.kind != walkFound {
-				w.o.learns(step, w.tick)
-			} else if reasons := w.o.finds(step.consumer, w.tick); reasons != nil {
+				w.o.learns(step, w.tick, nil)
+			} else if reasons := w.o.finds(step.consumer, w.tick, nil); reasons != nil {
 				right = append(right, reasons)
 			}
 		}
 	}
 	w.p.deletes(a)
-	return w.judges(right, nil)
+	return w.judges(right)
 }
 
-// deletesAfterEnd is this listener's delete once the session's record ended. The repair that
-// follows it finds no record, so the listener forgets.
-func (w *walk) deletesAfterEnd(lands bool) []string {
-	wrong := w.deleteLooks(lands)
-	if !lands {
-		return wrong
+func (w *walk) deletesAfterEnd() []string {
+	return append(w.deleteLooks(true, ""), w.forgets(w.p.forgets)...)
+}
+
+func (w *walk) deletesAndRepairs(fails bool, end walkEnd) []string {
+	wrong := w.deleteLooks(true, "")
+	w.unheard = append(slices.Clone(w.unheard), w.changes(walkHere))
+	if end != endUnread && w.relays() {
+		w.o.ended = false
 	}
-	writer := w.o.writer()
-	w.o.ended = true
-	w.o.forget()
-	w.p.forgets()
-	return append(wrong, w.forgets(writer)...)
-}
-
-// deletesAndRepairs is that delete where another process brings the session back before the repair,
-// and the repair makes the consumer.
-func (w *walk) deletesAndRepairs(end walkEnd) []string {
-	wrong := w.deleteLooks(true)
-	wrong = append(wrong, w.changes(walkHere, true)...)
-	w.o.ended = !w.relays() && w.o.ended
-	a := w.ensures(walkRepair, false, end)
-	right := w.looks(a, w.tick, true)
+	a := w.ensures(walkRepair, fails, end)
+	right := w.looks(a, w.tick, true, nil)
 	w.p.repairs(a, lookRepairAfterDelete)
-	return append(wrong, w.judges(right, nil)...)
+	return append(wrong, w.judges(right)...)
 }
 
 func (w *walk) prunes() []string {
-	writer := w.o.writer()
-	w.o.ended = true
-	w.o.forget()
+	if w.o.ended {
+		return w.forgets(w.p.prunes)
+	}
 	w.p.prunes()
-	return w.forgets(writer)
+	return w.judges(nil)
 }
 
-func (w *walk) gains(lists bool) {
-	w.bound = true
-	if !w.relays() {
-		return
-	}
-	w.takesSession()
-	if lists {
-		w.listed, w.listedAt = w.current, w.tick
-		w.p.lists()
-	}
-}
-
-// walkEvent is one thing that can happen. A choice is a call, a fault, a move or an act of another
-// process. Any other event only follows from one that came before, such as a pass's look.
 type walkEvent struct {
 	name   string
 	choice bool
@@ -449,10 +438,13 @@ func (w *walk) plays(event walkEvent) []string {
 	w.p.ticks()
 	wrong := event.do(w)
 	w.o.settles()
-	return wrong
+	return append(wrong, w.p.disturbs()...)
 }
 
-// events lists what can happen next, by the world alone.
+func (w *walk) locked() bool {
+	return slices.ContainsFunc(w.runs, func(run *walkRun) bool { return run.passing != nil && !run.passing.looked })
+}
+
 func (w *walk) events() (events []walkEvent) {
 	add := func(name string, do func(*walk) []string) {
 		events = append(events, walkEvent{name: name, choice: true, do: do})
@@ -460,73 +452,103 @@ func (w *walk) events() (events []walkEvent) {
 	follows := func(name string, do func(*walk) []string) {
 		events = append(events, walkEvent{name: name, do: do})
 	}
-	locked := w.passing != nil && !w.passing.looked
-	flight := w.slow != nil && !w.slow.ended
 	creates := w.open != nil && w.open.landed == nil || w.open == nil && w.current == nil
-
-	if w.passing != nil {
-		if locked {
-			follows("the pass looks", (*walk).passLooks)
-		} else {
-			follows("the pass starts the relay", (*walk).passStarts)
-			add("the pass cannot settle the filter, and starts nothing", (*walk).passEnds)
-		}
+	w.runEvents(add, follows, creates)
+	if !w.locked() {
+		w.lockedEvents(add, follows, creates)
 	}
-	if w.run != nil && w.relays() && !flight && w.passing == nil {
-		w.passEvents(add, creates)
-		if w.listed != nil {
-			follows("the relay starts first after the gain", (*walk).startsFirst)
-		}
-	}
-	if w.run != nil && w.relays() && (w.passing == nil || w.passing.run == w.p.run) {
-		add("a new run takes the relay over", func(w *walk) []string { w.takesSession(); return nil })
-	}
-	if !locked && !flight {
-		w.registrationEvents(add, creates)
-		if w.relays() {
-			w.repairEvents(add, creates)
-		}
-		if w.entry == walkEnded {
-			follows("the delete lands", func(w *walk) []string { return w.deletesAfterEnd(true) })
-			add("the delete fails", func(w *walk) []string { return w.deletesAfterEnd(false) })
-			if w.o.ended {
-				add("the timed drop comes", (*walk).prunes)
-			}
-			for _, end := range w.ends(walkRepair) {
-				add("the delete lands, another process brings the session back, and the repair's create is "+string(end), func(w *walk) []string { return w.deletesAndRepairs(end) })
-			}
-		}
-	}
-	if flight {
+	if w.slow != nil {
 		for _, end := range w.ends(walkRegistration) {
-			if w.current == nil || !slices.Contains([]walkEnd{endAnswered, endReadBack, endLanded, endAbsent}, end) {
+			if w.current == nil || !slices.Contains([]walkEnd{endAnswered, endReadBack, endLanded}, end) {
 				add("the slow create ends: "+string(end), func(w *walk) []string { return w.slowEnds(end) })
 			}
 		}
 	}
-	if w.slow != nil && w.slow.ended && !locked {
-		if !creates || !w.slow.a.given || w.entry != walkHere {
-			follows("the slow create lands", func(w *walk) []string { return w.lands("") })
-		} else {
-			for _, end := range w.ends(walkRepair) {
-				follows("the slow create lands, and the repair's create is "+string(end), func(w *walk) []string { return w.lands(end) })
-			}
-		}
-	}
-	if w.o.relay != nil && w.o.relay.untold && w.passing == nil {
-		follows("a frame tells the gap", func(w *walk) []string { w.o.relay.untold = false; w.p.frames(); return nil })
-	}
+	add("the timed drop comes", (*walk).prunes)
 	w.otherProcess(add)
 	w.surroundings(add, follows)
 	return events
 }
 
+func (w *walk) runEvents(add, follows func(string, func(*walk) []string), creates bool) {
+	stopped := 0
+	for i, run := range w.runs {
+		name := "the pass"
+		if run != w.live {
+			name = "the stopped run's pass"
+			if stopped++; stopped > 1 {
+				name = fmt.Sprintf("the pass of stopped run %d", stopped)
+			}
+		}
+		switch {
+		case run.passing != nil && !run.passing.looked:
+			follows(name+" looks", func(w *walk) []string { return w.passLooks(w.runs[i]) })
+		case run.passing != nil:
+			follows(name+" starts the relay", func(w *walk) []string { return w.passStarts(w.runs[i]) })
+			unsettled := add
+			if run.stopped != relayCancelUnknown {
+				unsettled = follows
+			}
+			unsettled(name+" cannot settle the filter, and starts nothing", func(w *walk) []string { return append(w.passEnds(w.runs[i]), w.judges(nil)...) })
+		case run.stopped != relayCancelUnknown && run.before == nil:
+			follows(strings.TrimSuffix(strings.Replace(name, "pass of ", "", 1), "'s pass")+" ends", func(w *walk) []string { return w.exits(w.runs[i]) })
+		}
+	}
+	if w.live == nil {
+		return
+	}
+	if w.live.passing == nil && w.live.before == nil && w.entry == walkHere && !w.locked() {
+		if w.slow == nil {
+			w.passEvents(add, creates)
+		}
+		if w.listed != nil {
+			follows("the relay starts first after the gain", (*walk).startsFirst)
+		}
+	}
+	if w.live.passing == nil && w.live.before == nil && w.live.relay.untold {
+		follows("a frame tells the gap", func(w *walk) []string { w.live.relay.untold = false; w.p.frames(w.live.run); return nil })
+	}
+	if w.relays() {
+		add("a new run takes the relay over", (*walk).takesOver)
+	}
+}
+
+func (w *walk) lockedEvents(add, follows func(string, func(*walk) []string), creates bool) {
+	if w.slow == nil {
+		w.registrationEvents(add, creates)
+		if w.entry == walkHere {
+			w.repairEvents(add, creates, "a repair")
+		}
+		if w.landing && w.entry == walkHere {
+			w.repairEvents(follows, creates, "the slow create lands: its repair")
+		}
+	} else {
+		add("a registration joins the create in flight", (*walk).joins)
+	}
+	if w.landing && w.entry != walkHere {
+		follows("the slow create lands, and the session has no record here", func(w *walk) []string { w.landing = false; return nil })
+	}
+	if w.entry != walkEnded {
+		return
+	}
+	follows("the delete lands", (*walk).deletesAfterEnd)
+	add("the delete fails", func(w *walk) []string { return w.deleteLooks(false, "") })
+	add("the delete cannot read the consumer", func(w *walk) []string { return w.deleteLooks(false, endUnread) })
+	repair := "the delete lands, another process brings the session back, and the repair"
+	add(repair+" fails before its create", func(w *walk) []string { return w.deletesAndRepairs(true, "") })
+	add(repair+" cannot read the consumer", func(w *walk) []string { return w.deletesAndRepairs(false, endUnread) })
+	for _, end := range w.ends(walkRepair) {
+		add(repair+"'s create is "+string(end), func(w *walk) []string { return w.deletesAndRepairs(false, end) })
+	}
+}
+
 func (w *walk) passEvents(add func(string, func(*walk) []string), creates bool) {
 	calls := func(name string, replaces, awaiting bool, deletes walkDelete, end walkEnd) {
 		add("a pass "+name, func(w *walk) []string {
-			return w.calls(func() walkAnswer { return w.restarts(w.run, replaces, awaiting, deletes, end) })
+			return w.calls(func() walkAnswer { return w.restarts(w.live.pass, replaces, awaiting, deletes, end) })
 		})
 	}
+	calls("cannot read the consumer", false, false, deleteLands, endUnread)
 	switch {
 	case w.open != nil && w.open.landed != nil:
 		calls("takes the consumer of the open operation", false, true, deleteLands, "")
@@ -559,6 +581,7 @@ func (w *walk) registrationEvents(add func(string, func(*walk) []string), create
 			add("a registration "+name+", and its entry is not written", func(w *walk) []string { return w.registers(false, end, false) })
 		}
 	}
+	registers("cannot read the consumer", true, endUnread)
 	if !creates {
 		registers("finds the consumer", false, "")
 		registers("finds the consumer, and fails", true, "")
@@ -568,20 +591,21 @@ func (w *walk) registrationEvents(add func(string, func(*walk) []string), create
 	for _, end := range w.ends(walkRegistration) {
 		registers("creates, and that is "+string(end), false, end)
 	}
-	if w.mode == walkFixed && w.slow == nil {
+	if w.mode == walkFixed {
 		add("a registration answers before its create ends", (*walk).registersSlowly)
 	}
 }
 
-func (w *walk) repairEvents(add func(string, func(*walk) []string), creates bool) {
+func (w *walk) repairEvents(add func(string, func(*walk) []string), creates bool, repair string) {
+	add(repair+" cannot read the consumer", func(w *walk) []string { return w.repairs(true, endUnread) })
 	if !creates {
-		add("a repair finds the consumer", func(w *walk) []string { return w.repairs(false, "") })
-		add("a repair finds the consumer, and fails", func(w *walk) []string { return w.repairs(true, "") })
+		add(repair+" finds the consumer", func(w *walk) []string { return w.repairs(false, "") })
+		add(repair+" finds the consumer, and fails", func(w *walk) []string { return w.repairs(true, "") })
 		return
 	}
-	add("a repair fails before its create", func(w *walk) []string { return w.repairs(true, "") })
+	add(repair+" fails before its create", func(w *walk) []string { return w.repairs(true, "") })
 	for _, end := range w.ends(walkRepair) {
-		add("a repair creates, and that is "+string(end), func(w *walk) []string { return w.repairs(false, end) })
+		add(repair+" creates, and that is "+string(end), func(w *walk) []string { return w.repairs(false, end) })
 	}
 }
 
@@ -611,19 +635,30 @@ func (w *walk) otherProcess(add func(string, func(*walk) []string)) {
 			w.open = &walkOperation{creates: w.current == nil, landed: w.consumer(w.name(), nil)}
 		})
 	}
+	if w.gaps {
+		quiet("the stream holds all that the session has not had", func(w *walk) { w.gaps = false })
+	} else {
+		quiet("the stream removes what the session has not had", func(w *walk) { w.gaps = true })
+	}
 	if w.current != nil {
 		quiet("the consumer vanishes", func(w *walk) { w.current, w.undead = nil, nil })
 	}
-	if w.adrift != nil && (w.mode == walkFixed && w.current == nil || w.open != nil && w.open.landed == nil && w.open.sent == w.adrift) {
-		quiet("the unanswered create lands late", func(w *walk) {
-			create := w.adrift
-			c := w.consumer(create.name, create)
-			if w.mode == walkFixed {
-				w.publish(c)
-				return
+	for i, create := range w.adrift {
+		if w.mode == walkFixed && w.current == nil || w.open != nil && w.open.landed == nil && w.open.sent == create {
+			name := "the unanswered create lands late"
+			if i > 0 {
+				name = fmt.Sprintf("unanswered create %d lands late", i+1)
 			}
-			w.open.landed, w.adrift = c, nil
-		})
+			quiet(name, func(w *walk) {
+				create := w.adrift[i]
+				c := w.consumer(create.name, create)
+				if w.mode == walkFixed {
+					w.publish(c)
+					return
+				}
+				w.open.landed, w.adrift = c, nil
+			})
+		}
 	}
 	if w.undead != nil && w.undead == w.current {
 		quiet("the unanswered delete lands late", func(w *walk) { w.current, w.undead = nil, nil })
@@ -631,118 +666,119 @@ func (w *walk) otherProcess(add func(string, func(*walk) []string)) {
 }
 
 func (w *walk) surroundings(add, follows func(string, func(*walk) []string)) {
-	moves := func(name string, entry walkEntry) {
-		if w.entry == entry {
-			return
-		}
-		if len(w.unheard) < walkUnheard {
-			add(name, func(w *walk) []string { return w.changes(entry, false) })
+	for _, move := range []struct {
+		name  string
+		entry walkEntry
+	}{
+		{"the session moves away", walkElsewhere},
+		{"the session ends", walkEnded},
+		{"another process of the machine brings the session back", walkHere},
+	} {
+		if w.entry != move.entry {
+			add(move.name, func(w *walk) []string {
+				w.unheard = append(slices.Clone(w.unheard), w.changes(move.entry))
+				return nil
+			})
 		}
 	}
-	moves("the session moves away", walkElsewhere)
-	moves("the session ends", walkEnded)
-	moves("another process of the machine brings the session back", walkHere)
-	if len(w.unheard) > 0 {
-		follows("the listener hears of the oldest change", func(w *walk) []string {
-			change := w.unheard[0]
-			w.unheard = slices.Clone(w.unheard[1:])
-			return w.hears(change)
-		})
+	for i := range w.unheard {
+		name := "the listener hears of the oldest change"
+		if i > 0 {
+			name = fmt.Sprintf("the listener hears of change %d first", i+1)
+		}
+		follows(name, func(w *walk) []string { return w.hearsOf(i) })
 	}
 	if w.entry == walkHere {
 		add("the session bucket is made again without the session", func(w *walk) []string {
-			w.writeEntry(walkEnded)
-			return w.hears(walkChange{entry: walkEnded})
-		})
-	}
-	switch {
-	case w.bound:
-		add("the binding is lost", func(w *walk) []string {
-			w.bound = false
-			switch {
-			case w.passing != nil:
-				w.passing.told = true
-			case w.run != nil:
-				return w.relayEnds(relayCancelBindingLost)
-			}
+			w.changes(walkEnded)
+			w.bucket, w.revision = w.bucket+1, 0
+			w.unheard = append(slices.Clone(w.unheard), walkChange{entry: walkEnded, bucket: w.bucket, at: w.tick})
 			return nil
 		})
-	case w.passing == nil:
-		for _, lists := range []bool{false, true} {
-			name := ""
-			if lists {
-				name = ", and the consumers are listed"
-			}
-			if lists && (w.current == nil || w.entry != walkHere) {
-				continue
-			}
-			follows("the binding returns after another holder"+name, func(w *walk) []string {
-				writer := w.o.writer()
-				w.o.forget()
-				w.p.forgetsAll()
-				wrong := w.forgets(writer)
-				w.gains(lists)
-				return wrong
-			})
-			follows("the binding returns with no other holder"+name, func(w *walk) []string { w.gains(lists); return nil })
-		}
 	}
-	if w.bound && (w.run != nil) != w.relays() && (w.passing == nil || !w.passing.told) {
+	if w.bound {
+		add("the binding is lost", func(w *walk) []string { w.bound, w.loses = false, true; return nil })
+	} else {
+		follows("the binding returns after another holder", func(w *walk) []string {
+			w.bound, w.gains = true, true
+			return w.forgets(w.p.forgetsAll)
+		})
+		follows("the binding returns with no other holder", func(w *walk) []string { w.bound, w.gains = true, true; return nil })
+	}
+	switch {
+	case w.loses || w.gains:
+		follows("the relay loop hears of the binding", func(w *walk) []string { return w.loopHears(false) })
+		if w.relays() && w.current != nil {
+			follows("the relay loop hears of the binding, and lists the consumers", func(w *walk) []string { return w.loopHears(true) })
+		}
+	case w.bound && (w.live != nil) != w.relays():
 		follows("the relay loop reads the session", (*walk).loopReads)
 	}
 }
 
-// within says that the state is inside the caps of the search.
-func (w *walk) within() bool {
-	open := 0
-	for _, sent := range w.o.sent {
-		if !sent.create.known {
-			open++
-		}
-	}
-	return open <= walkOpenCreates && len(w.o.owed) <= walkOwed && (w.o.relay == nil || len(w.o.relay.open) <= walkOpenCreates)
+func (w *walk) hearsOf(i int) []string {
+	change := w.unheard[i]
+	w.unheard = slices.Delete(slices.Clone(w.unheard), i, i+1)
+	return w.hears(change)
 }
 
-// closings end an order in each way that makes the listener forget the session.
 var closings = []struct {
 	name string
 	end  walkEntry
 	then func(*walk) []string
 }{
 	{name: "then the session moves away for good", end: walkElsewhere},
-	{name: "then the session ends for good, and this listener deletes its consumer", end: walkEnded, then: func(w *walk) []string { return w.deletesAfterEnd(true) }},
+	{name: "then the session ends for good, and this listener deletes its consumer", end: walkEnded, then: (*walk).deletesAfterEnd},
 	{name: "then the session ends for good, and the timed drop comes", end: walkEnded, then: (*walk).prunes},
+	{name: "then the listener stops", end: walkHere, then: func(w *walk) []string {
+		if w.live != nil {
+			w.stops(relayCancelListenerStopping)
+		}
+		var wrong []string
+		for len(w.runs) > 0 {
+			wrong = append(wrong, w.exits(w.runs[0])...)
+		}
+		return append(wrong, w.forgets(w.p.forgetsAll)...)
+	}},
 }
 
 func (w *walk) closes(end walkEntry, then func(*walk) []string) (wrong []string) {
 	play := func(do func(*walk) []string) { wrong = append(wrong, w.plays(walkEvent{do: do})...) }
-	if w.passing != nil && !w.passing.looked {
-		play((*walk).passLooks)
-	}
-	if w.passing != nil {
-		play((*walk).passEnds)
-	}
-	if w.slow != nil && !w.slow.ended {
-		play(func(w *walk) []string { return w.slowEnds(endRefused) })
+	for _, looked := range []bool{false, true} {
+		for i := 0; i < len(w.runs); i++ {
+			if run := w.runs[i]; run.passing != nil && run.passing.looked == looked {
+				if looked {
+					play(func(w *walk) []string { return w.passEnds(run) })
+				} else {
+					play(func(w *walk) []string { return w.passLooks(run) })
+				}
+				i = -1
+			}
+		}
 	}
 	if w.slow != nil {
-		play(func(w *walk) []string { return w.lands("") })
+		play(func(w *walk) []string { return w.slowEnds(endRefused) })
 	}
 	for len(w.unheard) > 0 {
-		play(func(w *walk) []string {
-			change := w.unheard[0]
-			w.unheard = slices.Clone(w.unheard[1:])
-			return w.hears(change)
-		})
+		play(func(w *walk) []string { return w.hearsOf(0) })
 	}
 	if !w.bound {
-		play(func(w *walk) []string { w.gains(false); return nil })
+		w.bound, w.gains = true, true
+	}
+	if w.loses || w.gains {
+		play(func(w *walk) []string { return w.loopHears(false) })
 	}
 	if w.entry != end {
-		play(func(w *walk) []string { return w.changes(end, true) })
+		play(func(w *walk) []string { return w.hears(w.changes(end)) })
 	}
-	if w.run != nil {
+	if (w.live != nil) != w.relays() {
 		play((*walk).loopReads)
+	}
+	for i := 0; i < len(w.runs); i++ {
+		if run := w.runs[i]; run.stopped != relayCancelUnknown && run.before == nil {
+			play(func(w *walk) []string { return w.exits(run) })
+			i = -1
+		}
 	}
 	if then != nil {
 		play(then)
@@ -750,8 +786,8 @@ func (w *walk) closes(end walkEntry, then func(*walk) []string) (wrong []string)
 	if len(w.o.owed) > 0 {
 		wrong = append(wrong, fmt.Sprintf("%d counts have no record once the listener forgot the session", len(w.o.owed)))
 	}
-	if consumer, ran := w.p.remembers(); consumer || ran && end == walkEnded {
-		wrong = append(wrong, fmt.Sprintf("the listener still holds the session's consumer (%t) or its last run (%t)", consumer, ran))
+	if consumer, runs, ran := w.p.remembers(); consumer || runs || ran && end == walkEnded {
+		wrong = append(wrong, fmt.Sprintf("the listener still holds the session's consumer (%t), its relay (%t) or its last run (%t)", consumer, runs, ran))
 	}
 	return wrong
 }

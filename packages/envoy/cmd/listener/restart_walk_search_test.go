@@ -17,15 +17,12 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 type walkStateKey [16]byte
 
-// walkShape writes a state as bytes that are the same for two states from which the same orders
-// follow with the same answers. It names a pointer, an id and a creation time by its first use. The
-// listener only compares sequences, marks and revisions, each with its own kind. So a sequence is
-// its rank, and a mark or a revision is its place among those that a later event can still bring:
-// the mark of a read that is under way, or the revision of a change that is not heard yet.
 type walkShape struct {
 	text      []byte
 	sequences []uint64
@@ -61,7 +58,7 @@ func (s *walkShape) number(field string, number uint64) {
 	switch field {
 	case "at", "lookedAt", "noneAt", "listedAt":
 		s.place(number, s.marks)
-	case "revision", "recordAt":
+	case "revision":
 		s.place(number, s.revisions)
 	default:
 		if number == 0 {
@@ -74,9 +71,9 @@ func (s *walkShape) number(field string, number uint64) {
 }
 
 var (
-	walkTime  = reflect.TypeFor[time.Time]()
-	walkRun   = reflect.TypeFor[*relayRun]()
-	walkMutex = reflect.TypeFor[sync.Mutex]()
+	walkTime    = reflect.TypeFor[time.Time]()
+	walkRunType = reflect.TypeFor[*relayRun]()
+	walkMutex   = reflect.TypeFor[sync.Mutex]()
 )
 
 func (s *walkShape) add(field string, v reflect.Value) {
@@ -86,7 +83,7 @@ func (s *walkShape) add(field string, v reflect.Value) {
 			s.text = append(s.text, '-')
 			return
 		}
-		if v.Type() == walkRun {
+		if v.Type() == walkRunType {
 			s.name(v.Elem().FieldByName("id").String())
 			return
 		}
@@ -153,48 +150,63 @@ func (s *walkShape) add(field string, v reflect.Value) {
 	}
 }
 
-// walkState is what a state is made of.
+type walkUnheard struct {
+	entry       walkEntry
+	ended       bool
+	old, before bool
+}
+
 type walkState struct {
-	run      *walkPass
+	runs     []*walkRun
+	records  []*relayRecord
+	live     *walkRun
 	current  *walkConsumer
 	recorded string
 	open     *walkOperation
 	pending  bool
-	adrift   *walkCreate
+	gaps     bool
+	adrift   []*walkCreate
 	undead   *walkConsumer
 	entry    walkEntry
-	unheard  []walkChange
+	unheard  []walkUnheard
 	bound    bool
+	loses    bool
+	gains    bool
 	revision uint64
 	listed   *walkConsumer
 	listedAt uint64
-	slow     *walkSlowCreate
-	passing  *walkPassing
+	slow     *walkCreate
+	slowSent *bus.SentCreate
+	landing  bool
 	oracle   walkOracle
 	seen     *consumerSeen
-	memory   *relayMemory
+	running  *relayLooks
+	ran      relayRan
 	called   bool
-	record   *relayRecord
-	creating *consumerCreate
 }
 
 func (w *walk) state() (state walkState, marks, revisions []uint64) {
 	looks := &w.p.relays.looks
-	state = walkState{run: w.run, current: w.current, recorded: w.recorded, open: w.open, pending: w.pending, adrift: w.adrift, undead: w.undead,
-		entry: w.entry, unheard: w.unheard, bound: w.bound, revision: w.revision, listed: w.listed, listedAt: w.listedAt, slow: w.slow,
-		passing: w.passing, oracle: *w.o, seen: looks.seen[walkSessionID], memory: looks.memories[walkSessionID], called: w.listed != nil && !w.p.listIsTrue(), creating: w.p.slow}
-	if w.p.run != nil {
-		state.record = w.p.run.relay
+	state = walkState{runs: w.runs, live: w.live, current: w.current, recorded: w.recorded, open: w.open, pending: w.pending, gaps: w.gaps, adrift: w.adrift, undead: w.undead,
+		entry: w.entry, bound: w.bound, loses: w.loses, gains: w.gains, revision: w.revision, listed: w.listed, listedAt: w.listedAt, slow: w.slow, slowSent: w.p.sent[w.slow],
+		landing: w.landing, oracle: *w.o, seen: looks.seen[walkSessionID], running: looks.running[walkSessionID], ran: looks.ran[walkSessionID], called: w.listed != nil && !w.p.listIsTrue()}
+	for _, run := range w.runs {
+		state.records = append(state.records, run.run.relay)
+		if run.passing != nil && !run.passing.looked {
+			marks = append(marks, run.passing.at)
+		}
 	}
 	if w.listed != nil {
 		marks = append(marks, w.listedAt)
 	}
-	if w.passing != nil && !w.passing.looked {
-		marks = append(marks, w.passing.at)
-	}
+	revisions = append(revisions, w.revision)
 	for _, change := range w.unheard {
-		revisions = append(revisions, change.revision)
+		if change.revision > 0 {
+			revisions = append(revisions, change.revision)
+		}
+		state.unheard = append(state.unheard, walkUnheard{entry: change.entry, ended: change.revision == 0, old: change.bucket != w.bucket, before: change.at < w.o.seenAt && change.bucket == w.o.seenIn})
 	}
+	state.oracle.seenAt, state.oracle.seenIn = 0, 0
 	return state, marks, revisions
 }
 
@@ -214,7 +226,6 @@ func (w *walk) key() (key walkStateKey) {
 	return key
 }
 
-// walkOrder is an order of events, which leads to one state.
 type walkOrder struct {
 	before *walkOrder
 	event  walkEvent
@@ -247,22 +258,22 @@ type walkFault struct {
 	seen  int
 }
 
-// walkSearch is the set of states that the orders of one naming mode reach.
 type walkSearch struct {
 	mode walkMode
 
 	mu      sync.Mutex
-	states  map[walkStateKey]struct{}
+	states  map[walkStateKey]*walkOrder
+	again   []walkMeeting
 	played  int
-	capped  int
 	longest int
 	faults  map[string]*walkFault
 	traces  map[string]struct{}
 }
 
+type walkMeeting struct{ first, order *walkOrder }
+
 var walkNumbers = regexp.MustCompile(`[0-9]+|relay:\S+`)
 
-// fails keeps the shortest order of each kind of fault.
 func (s *walkSearch) fails(order *walkOrder, last string, wrong []string) {
 	names := make([]string, 0, order.length+1)
 	for _, event := range order.events() {
@@ -282,21 +293,19 @@ func (s *walkSearch) fails(order *walkOrder, last string, wrong []string) {
 	}
 }
 
-func (s *walkSearch) isNew(key walkStateKey) bool {
+func (s *walkSearch) isNew(key walkStateKey, order *walkOrder) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, seen := s.states[key]; seen {
+	if first := s.states[key]; first != nil {
+		s.again = append(s.again, walkMeeting{first: first, order: order})
 		return false
 	}
-	s.states[key] = struct{}{}
+	s.states[key] = order
 	return true
 }
 
-// goesOn plays each event of one kind, a choice or not, that can follow an order, and returns the
-// orders that reach a new state. An order that went wrong ends there. Each new state is also ended
-// in each way that makes the listener forget the session.
 func (s *walkSearch) goesOn(order *walkOrder, choices bool) (next []*walkOrder) {
-	played, capped, traces := 0, 0, map[string]struct{}{}
+	played, traces := 0, map[string]struct{}{}
 	for _, event := range replayWalk(s.mode, order).events() {
 		if event.choice != choices {
 			continue
@@ -308,14 +317,10 @@ func (s *walkSearch) goesOn(order *walkOrder, choices bool) (next []*walkOrder) 
 			s.fails(order, event.name, wrong)
 			continue
 		}
-		if !w.within() {
-			capped++
-			continue
-		}
-		if !s.isNew(w.key()) {
-			continue
-		}
 		longer := order.then(event)
+		if !s.isNew(w.key(), longer) {
+			continue
+		}
 		next = append(next, longer)
 		for i, closing := range closings {
 			if i > 0 {
@@ -329,30 +334,31 @@ func (s *walkSearch) goesOn(order *walkOrder, choices bool) (next []*walkOrder) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	maps.Copy(s.traces, traces)
-	s.played, s.capped, s.longest = s.played+played, s.capped+capped, max(s.longest, order.length)
+	s.played, s.longest = s.played+played, max(s.longest, order.length)
 	return next
 }
 
-// all goes on from every order, on every processor.
-func (s *walkSearch) all(orders []*walkOrder, choices bool) []*walkOrder {
-	next := make([][]*walkOrder, len(orders))
+func (s *walkSearch) each(count int, do func(i int)) {
 	var at atomic.Int64
 	var workers sync.WaitGroup
 	for range runtime.GOMAXPROCS(0) {
 		workers.Go(func() {
-			for i := at.Add(1) - 1; i < int64(len(orders)); i = at.Add(1) - 1 {
-				next[i] = s.goesOn(orders[i], choices)
+			for i := int(at.Add(1)) - 1; i < count; i = int(at.Add(1)) - 1 {
+				do(i)
 			}
 		})
 	}
 	workers.Wait()
+}
+
+func (s *walkSearch) all(orders []*walkOrder, choices bool) []*walkOrder {
+	next := make([][]*walkOrder, len(orders))
+	s.each(len(orders), func(i int) { next[i] = s.goesOn(orders[i], choices) })
 	return slices.Concat(next...)
 }
 
-// searchWalk plays every order that holds at most this many choices. It takes the states with fewer
-// choices first, so it goes on from each state once, with as many choices left as any order leaves.
 func searchWalk(mode walkMode, choices int) *walkSearch {
-	s := &walkSearch{mode: mode, states: map[walkStateKey]struct{}{newWalk(mode).key(): {}}, faults: map[string]*walkFault{}, traces: map[string]struct{}{}}
+	s := &walkSearch{mode: mode, states: map[walkStateKey]*walkOrder{newWalk(mode).key(): {}}, faults: map[string]*walkFault{}, traces: map[string]struct{}{}}
 	for level, spent := []*walkOrder{{}}, 0; ; spent++ {
 		for next := level; len(next) > 0; level = append(level, next...) {
 			next = s.all(next, false)
@@ -364,13 +370,58 @@ func searchWalk(mode walkMode, choices int) *walkSearch {
 	}
 }
 
+func (s *walkSearch) goesOnFrom(order *walkOrder) (ways []string) {
+	for _, event := range replayWalk(s.mode, order).events() {
+		w := replayWalk(s.mode, order)
+		wrong := w.plays(event)
+		ways = append(ways, fmt.Sprintf("%s: %x %v", event.name, w.key(), wrong))
+	}
+	return ways
+}
+
+func (o *walkOrder) names() string {
+	var names []string
+	for _, event := range o.events() {
+		names = append(names, event.name)
+	}
+	return strings.Join(names, "; ")
+}
+
+func walksAlike(t *testing.T, mode walkMode) {
+	s := searchWalk(mode, walkAlikeChoices)
+	t.Logf("%d states, met again by %d orders", len(s.states), len(s.again))
+	if len(s.again) < walkAlikeOrders {
+		t.Fatalf("%d orders met a state again, want at least %d", len(s.again), walkAlikeOrders)
+	}
+	s.each(len(s.again)/walkAlikeEvery, func(i int) {
+		first, order := s.again[i*walkAlikeEvery].first, s.again[i*walkAlikeEvery].order
+		if want, got := s.goesOnFrom(first), s.goesOnFrom(order); !slices.Equal(want, got) {
+			at := 0
+			for at < min(len(want), len(got))-1 && want[at] == got[at] {
+				at++
+			}
+			t.Errorf("one state goes on in two ways:\n\t%s\n\t%s\n\t%s\n\t%s", first.names(), order.names(), want[at], got[at])
+		}
+	})
+}
+
+func TestTheWalksStatesWithFixedNamesGoOnAlike(t *testing.T) { walksAlike(t, walkFixed) }
+
+func TestTheWalksStatesWithFreshNamesGoOnAlike(t *testing.T) { walksAlike(t, walkFresh) }
+
 func walkRestarts(t *testing.T, mode walkMode) {
 	choices := walkChoices
 	if text := os.Getenv("WALK_DEPTH"); text != "" {
-		choices, _ = strconv.Atoi(text)
+		var err error
+		if choices, err = strconv.Atoi(text); err != nil {
+			t.Fatalf("WALK_DEPTH: %v", err)
+		}
 	}
 	s := searchWalk(mode, choices)
-	t.Logf("%d states, %d events played, %d orders past the caps, at most %d choices and %d events in an order", len(s.states), s.played, s.capped, choices, s.longest)
+	if floor := walkFloors[mode]; choices >= walkChoices && len(s.states) < floor {
+		t.Errorf("the walk reached %d states, want at least %d", len(s.states), floor)
+	}
+	t.Logf("%d states, %d events played, at most %d choices and %d events in an order", len(s.states), s.played, choices, s.longest)
 	for _, class := range slices.SortedFunc(maps.Keys(s.faults), func(a, b string) int {
 		return cmp.Or(cmp.Compare(len(s.faults[a].order), len(s.faults[b].order)), cmp.Compare(a, b))
 	}) {

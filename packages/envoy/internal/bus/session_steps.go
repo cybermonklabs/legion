@@ -54,8 +54,8 @@ func (c *SentCreate) Sends() {
 	c.unanswered++
 }
 
-// Answers records the answer to the create sent last: the consumer, or a refusal. Any other error is
-// no answer.
+// Answers records how the create sent last ended: with the consumer, with a refusal, or before it
+// was sent. Any other error is no answer.
 func (c *SentCreate) Answers(info *jetstream.ConsumerInfo, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -64,7 +64,7 @@ func (c *SentCreate) Answers(info *jetstream.ConsumerInfo, err error) {
 	case err == nil:
 		c.unanswered--
 		c.made = info.Created
-	case errors.As(err, &refused) && !errors.Is(err, ErrConsumerWriteUnconfirmed):
+	case RequestUnsent(err), errors.Is(err, ErrConsumerNotGranted), errors.As(err, &refused) && !errors.Is(err, ErrConsumerWriteUnconfirmed):
 		c.unanswered--
 	}
 }

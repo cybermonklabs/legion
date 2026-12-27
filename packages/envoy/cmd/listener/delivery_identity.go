@@ -30,6 +30,7 @@ type relayRecord struct {
 	id            string
 	sessionID     string
 	owner         *relayRun
+	looks         *relayLooks
 	ending, ended bool
 	endCause      relayCancelReason
 	cause         relayStartCause
@@ -189,7 +190,7 @@ func (m *sessionRelays) relayFor(sessionID string, previous, run *relayRun, caus
 			m.records = map[*relayRecord]struct{}{}
 		}
 		m.records[record] = struct{}{}
-		m.looks.relayBegins(sessionID, record.id)
+		record.looks = m.looks.relayBegins(sessionID, record.id)
 	}
 	joined := record.owner != nil && record.started
 	record.owner, run.relay = run, record
@@ -211,7 +212,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 	if !seen {
 		position.boundary = start.LastSeq
 	}
-	made, recreations := m.looks.relayStarts(record.sessionID, record.id, start)
+	made, recreations := m.looks.relayStarts(record.looks, start)
 	for _, create := range made {
 		kept := create.CreatedAt.Equal(start.CreatedAt)
 		if kept {
@@ -232,11 +233,13 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 	ran := relayRan{relayID: record.id, runID: run.id, lastSeq: start.LastSeq, boundary: position.boundary}
 	for i, recreation := range recreations {
 		if recreation.created.Equal(start.CreatedAt) && recreation.streamID != start.StreamID {
-			recreation.streamID, recreation.lastSeq = start.StreamID, start.LastSeq
+			recreations[i].streamID, recreations[i].lastSeq = start.StreamID, start.LastSeq
 		}
-		recreations[i] = record.onItsStream(recreation.by(ran))
 	}
-	m.looks.relayRan(record.sessionID, ran)
+	for i, recreation := range ran.writes(recreations) {
+		recreations[i] = record.onItsStream(recreation)
+	}
+	m.looks.relayRan(record.sessionID, record.looks, ran)
 	if first {
 		record.started = true
 		record.move = judgeMove(m.moves.take(record.sessionID, m.bindEpoch()), record.gain, start)
@@ -749,7 +752,7 @@ func (r *relayRun) releaseEndedLocked() {
 
 func (m *sessionRelays) finish(record *relayRecord, cause relayCancelReason) {
 	started, runID := record.started, record.owner.id
-	recreations := m.looks.relayEnds(record.sessionID, record.id)
+	recreations := m.looks.relayEnds(record.sessionID, record.looks)
 	for i, recreation := range recreations {
 		recreations[i] = record.onItsStream(recreation)
 	}

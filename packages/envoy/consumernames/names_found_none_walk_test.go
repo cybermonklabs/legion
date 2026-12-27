@@ -2,8 +2,11 @@ package consumernames
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/fnv"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -12,28 +15,21 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// This walk plays every short order of one call of the names and one other process. Before each
-// request of the call, the other process can act once, and each request can fail, or be made and
-// lose its answer. The call must say that it found none exactly where a read of its own was made
-// while the session had no consumer and no open replacement. The walk knows that from the store and
-// the server, and does not ask the names.
-//
-// Both are right where the call cannot know. It reads that a consumer is gone, and then that the
-// record names another: the record looks the same where another process replaced the old one, and
-// where it made one after the old was gone. Or the record then holds another process's create: there
-// was none before that create, and it can have landed by the time of the first read.
-
-const foundNoneChanges = 2
+const (
+	foundNoneLogical = "ses-1"
+	foundNoneFixed   = "session"
+	foundNoneChanges = 2
+	foundNoneWorlds  = 35_000
+)
 
 var (
 	errWalkFault   = errors.New("the request failed")
 	errWalkStopped = errors.New("the other process stopped")
 )
 
-// walkChoices picks one way through every choice of a run, and then the next way.
 type walkChoices struct {
-	taken, of []int
-	at        int
+	taken, of        []int
+	at, made, replay int
 }
 
 func (c *walkChoices) choose(of int) int {
@@ -41,11 +37,15 @@ func (c *walkChoices) choose(of int) int {
 		c.taken, c.of = append(c.taken, 0), append(c.of, of)
 	}
 	c.at++
-	return c.taken[c.at-1]
+	taken := c.taken[c.at-1]
+	if taken > 0 {
+		c.made++
+	}
+	return taken
 }
 
 func (c *walkChoices) next(changes int) bool {
-	c.at = 0
+	c.at, c.made = 0, 0
 	for i := len(c.taken) - 1; i >= 0; i-- {
 		c.taken[i]++
 		c.taken, c.of = c.taken[:i+1], c.of[:i+1]
@@ -56,6 +56,7 @@ func (c *walkChoices) next(changes int) bool {
 			}
 		}
 		if c.taken[i] < c.of[i] && made <= changes {
+			c.replay = len(c.taken)
 			return true
 		}
 		c.taken, c.of = c.taken[:i], c.of[:i]
@@ -63,20 +64,88 @@ func (c *walkChoices) next(changes int) bool {
 	return false
 }
 
-type foundNoneWalk struct {
-	*harness
-	t         *testing.T
-	choices   *walkChoices
-	now       time.Time
-	order     []string
-	said      bool
-	knows     []string
-	missed    string
-	truly     bool
-	must, may bool
+type foundNoneSearch struct {
+	worlds  map[uint64]struct{}
+	none    map[uint64]bool
+	never   map[uint64]bool
+	said    map[uint64][]string
+	silent  map[uint64][]string
+	runs    int
+	changes int
 }
 
-const walkLogical = "ses-1"
+type foundNoneWalk struct {
+	*harness
+	t       *testing.T
+	s       *foundNoneSearch
+	choices *walkChoices
+	now     time.Time
+	order   []string
+	seen    uint64
+	ids     map[string]int
+	writes  map[uint64]int
+	said    bool
+	merged  bool
+	deleted bool
+	truly   bool
+	surely  bool
+}
+
+func hashed(before uint64, text []byte) uint64 {
+	sum := fnv.New64a()
+	_ = binary.Write(sum, binary.BigEndian, before)
+	_, _ = sum.Write(text)
+	return sum.Sum64()
+}
+
+func nameIn(ids map[string]int, name string) int {
+	if name == "" || name == foundNoneFixed {
+		return -len(name)
+	}
+	id, known := ids[name]
+	if !known {
+		id = len(ids) + 1
+		ids[name] = id
+	}
+	return id
+}
+
+func recordText(ids map[string]int, record Record) []byte {
+	text := fmt.Appendf(nil, "%d %d", nameIn(ids, record.Current), record.Start)
+	if op := record.Op; op != nil {
+		text = fmt.Appendf(text, " %s %s %d %d %t %t %s", op.Kind, op.Owner, nameIn(ids, op.Old), nameIn(ids, op.Candidate), op.StartPending, op.FloorRecorded, op.Native)
+	}
+	if record.LastFloor != nil {
+		text = fmt.Appendf(text, " floor %d %d", nameIn(ids, record.LastFloor.Name), record.LastFloor.Floor)
+	}
+	for _, name := range record.Retired {
+		text = fmt.Appendf(text, " retired %d", nameIn(ids, name))
+	}
+	for _, abandoned := range record.Abandoned {
+		text = fmt.Appendf(text, " abandoned %d", nameIn(ids, abandoned.Name))
+	}
+	return text
+}
+
+func (w *foundNoneWalk) world() uint64 {
+	ids := maps.Clone(w.ids)
+	stored := w.store.records[foundNoneLogical]
+	write, known := w.writes[stored.revision]
+	text := fmt.Appendf(recordText(ids, stored.record), " at %d %t, %d changes, %t %t %t %t", write, known, w.choices.made, w.said, w.deleted, w.truly, w.surely)
+	if op := stored.record.Op; op != nil {
+		text = fmt.Appendf(text, " %s ago", min(w.now.Sub(op.ReservedAt), testSettleAge))
+	}
+	unnamed := 0
+	held := make([]bool, len(ids)+1)
+	for name := range w.server.consumers {
+		if id, named := ids[name]; named {
+			held[id] = true
+		} else {
+			unnamed++
+		}
+	}
+	return hashed(w.seen, fmt.Appendf(text, " held %v %t, %d", held, w.server.holds(foundNoneFixed), unnamed))
+}
 
 func (w *foundNoneWalk) config(owner string, store Store, server Server) Config {
 	cfg := w.names(owner).cfg
@@ -86,130 +155,192 @@ func (w *foundNoneWalk) config(owner string, store Store, server Server) Config 
 	return cfg
 }
 
-// none says that the session has no consumer and that no replacement is open.
 func (w *foundNoneWalk) none() bool {
-	record := w.store.records[walkLogical].record
+	record := w.store.records[foundNoneLogical].record
 	if record.Current != "" && w.server.holds(record.Current) {
 		return false
 	}
-	op := record.Op
-	return op == nil || op.Kind != OpReplace && !(op.Kind == OpCreate && w.server.holds(op.Candidate))
+	switch op := record.Op; {
+	case op == nil:
+		return true
+	case op.Kind == OpReplace:
+		return op.Candidate == record.Current
+	case op.Kind == OpCreate:
+		return !w.server.holds(op.Candidate)
+	}
+	return true
 }
 
-// other is the other process: a Names of its own that stops at the request it is told to.
 type other struct {
 	*foundNoneWalk
-	stopsAt string
-	stopped bool
+	stopsAfter, changes int
 }
 
-func (o *other) request(name string) error {
-	o.stopped = o.stopped || name == o.stopsAt
-	if o.stopped {
+func (o *other) stopped() bool { return o.stopsAfter > 0 && o.changes >= o.stopsAfter }
+
+func (o *other) changed(err error) error {
+	if o.changes++; o.stopped() {
 		return errWalkStopped
 	}
-	return nil
+	return err
 }
 
 func (o *other) State(ctx context.Context) (StoreState, error) { return o.store.State(ctx) }
 
 func (o *other) Read(ctx context.Context, logical string) (Record, uint64, error) {
 	o.now = o.now.Add(time.Second)
-	if err := o.request("read"); err != nil {
-		return Record{}, 0, err
+	if o.stopped() {
+		return Record{}, 0, errWalkStopped
 	}
 	return o.store.Read(ctx, logical)
 }
 
 func (o *other) Write(ctx context.Context, logical string, record Record, revision uint64) (uint64, error) {
-	if err := o.request("write"); err != nil {
-		return 0, err
+	if o.stopped() {
+		return 0, errWalkStopped
 	}
-	return o.store.Write(ctx, logical, record, revision)
+	written, err := o.store.Write(ctx, logical, record, revision)
+	return written, o.changed(err)
 }
 
 func (o *other) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	if err := o.request("info"); err != nil {
-		return nil, err
+	if o.stopped() {
+		return nil, errWalkStopped
 	}
 	return o.server.Info(ctx, name)
 }
 
 func (o *other) Delete(ctx context.Context, name string) (bool, error) {
-	if err := o.request("delete"); err != nil {
-		return false, err
+	if o.stopped() {
+		return false, errWalkStopped
 	}
-	return o.server.Delete(ctx, name)
+	held, err := o.server.Delete(ctx, name)
+	return held, o.changed(err)
 }
 
 func (o *other) create(ctx context.Context, name string, start Start) (*jetstream.ConsumerInfo, error) {
-	if err := o.request("create"); err != nil {
-		return nil, err
+	if o.stopped() {
+		return nil, errWalkStopped
 	}
-	info, err := o.server.create(walkLogical)(ctx, name, start)
-	if stops := o.request("created"); stops != nil {
-		return nil, stops
-	}
-	return info, err
-}
-
-func (w *foundNoneWalk) other(stopsAt string, act func(n *Names, create CreateFunc) error) func() {
-	return func() {
-		o := &other{foundNoneWalk: w, stopsAt: stopsAt}
-		if err := act(New(w.config("p2", o, o)), o.create); err != nil && !o.stopped && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrConsumerLimit) {
-			w.t.Fatalf("after %v the other process answered %v", w.order, err)
-		}
-	}
+	info, err := o.server.create(foundNoneLogical)(ctx, name, start)
+	return info, o.changed(err)
 }
 
 type otherAct struct {
 	name string
-	do   func()
+	do   func(*foundNoneWalk) (happens bool)
 }
 
-func (w *foundNoneWalk) acts() []otherAct {
-	ctx := context.Background()
-	ensures := func(n *Names, create CreateFunc) error {
-		_, _, err := n.Ensure(ctx, walkLogical, CreateRequest{Create: create, First: first(7)})
+func otherCalls(name string, changes int, call func(ctx context.Context, n *Names, create CreateFunc) error) (acts []otherAct) {
+	for stopsAfter := range changes + 1 {
+		act := otherAct{name: "the other process " + name}
+		if stopsAfter > 0 {
+			act.name += fmt.Sprintf(", and stops after change %d", stopsAfter)
+		}
+		act.do = func(w *foundNoneWalk) bool {
+			o := &other{foundNoneWalk: w, stopsAfter: stopsAfter}
+			now := w.now
+			err := call(context.Background(), New(w.config("p2", o, o)), o.create)
+			w.now = now
+			if err != nil && !o.stopped() && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrConsumerLimit) && !errors.Is(err, ErrNoSafeStart) {
+				w.t.Fatalf("after %v the other process %s answered %v", w.order, act.name, err)
+			}
+			return stopsAfter == 0 || o.stopped()
+		}
+		acts = append(acts, act)
+	}
+	return acts
+}
+
+func otherEnsures(ctx context.Context, n *Names, create CreateFunc) error {
+	_, _, err := n.Ensure(ctx, foundNoneLogical, CreateRequest{Create: create, First: first(7)})
+	return err
+}
+
+func otherReplaces(ctx context.Context, n *Names, create CreateFunc) error {
+	sel, err := n.SelectExisting(ctx, foundNoneLogical, create)
+	if err != nil || sel.Missing || sel.Record.Current == "" || sel.Created {
 		return err
 	}
-	replaces := func(n *Names, create CreateFunc) error {
-		sel, err := n.SelectExisting(ctx, walkLogical, create)
-		if err != nil || sel.Missing || sel.Record.Current == "" || sel.Created {
+	_, err = n.Replace(ctx, sel, 9, create)
+	return err
+}
+
+func otherDeletes(ctx context.Context, n *Names, _ CreateFunc) error {
+	_, err := n.Delete(ctx, foundNoneLogical, nil)
+	return err
+}
+
+func inTurn(first, then func(context.Context, *Names, CreateFunc) error) func(context.Context, *Names, CreateFunc) error {
+	return func(ctx context.Context, n *Names, create CreateFunc) error {
+		if err := first(ctx, n, create); err != nil {
 			return err
 		}
-		_, err = n.Replace(ctx, sel, 9, create)
-		return err
-	}
-	return []otherAct{
-		{"nothing", func() {}},
-		{"the consumer vanishes", func() { delete(w.server.consumers, w.store.records[walkLogical].record.Current) }},
-		{"the other process ensures", w.other("", ensures)},
-		{"the other process ensures, and stops before its create", w.other("create", ensures)},
-		{"the other process ensures, and stops once its create landed", w.other("created", ensures)},
-		{"the other process replaces", w.other("", replaces)},
-		{"the other process replaces, and stops before its create", w.other("create", replaces)},
-		{"the other process replaces, and stops once its create landed", w.other("created", replaces)},
-		{"the other process replaces, and stops before its delete", w.other("delete", replaces)},
-		{"the other process gives an open operation up", w.other("", func(n *Names, _ CreateFunc) error {
-			_, err := n.Resolve(ctx, walkLogical)
-			return err
-		})},
-		{"the other process deletes", w.other("", func(n *Names, _ CreateFunc) error { _, err := n.Delete(ctx, walkLogical, nil); return err })},
-		{"the other process begins a delete and stops", w.other("delete", func(n *Names, _ CreateFunc) error { _, err := n.Delete(ctx, walkLogical, nil); return err })},
+		return then(ctx, n, create)
 	}
 }
 
-// caller is the call under test.
+var otherActs = slices.Concat(
+	[]otherAct{
+		{"nothing", func(*foundNoneWalk) bool { return true }},
+		{"the consumer vanishes", func(w *foundNoneWalk) bool {
+			current := w.store.records[foundNoneLogical].record.Current
+			held := w.server.holds(current)
+			delete(w.server.consumers, current)
+			return held
+		}},
+	},
+	otherCalls("ensures", 5, otherEnsures),
+	otherCalls("replaces", 5, otherReplaces),
+	otherCalls("deletes", 3, otherDeletes),
+	otherCalls("ensures, and then replaces", 0, inTurn(otherEnsures, otherReplaces)),
+	otherCalls("deletes, and then ensures", 0, inTurn(otherDeletes, otherEnsures)),
+	otherCalls("gives an open operation up", 0, func(ctx context.Context, n *Names, _ CreateFunc) error {
+		_, err := n.Resolve(ctx, foundNoneLogical)
+		return err
+	}),
+)
+
+func (w *foundNoneWalk) acts(name string) {
+	if name == fixedReplaced {
+		if _, err := w.server.create(foundNoneLogical)(context.Background(), foundNoneFixed, Start{Seq: 7}); err != nil {
+			w.t.Fatal(err)
+		}
+		w.store.put(foundNoneLogical, Record{Key: foundNoneLogical, Start: 7, Op: &Op{Kind: OpReplace, Owner: "converter", Old: foundNoneFixed, Candidate: FreshName(foundNoneFixed), ReservedAt: w.now}})
+	} else {
+		at := slices.IndexFunc(otherActs, func(act otherAct) bool { return act.name == name })
+		if at < 0 || !otherActs[at].do(w) {
+			w.t.Fatalf("after %v this cannot happen: %s", w.order, name)
+		}
+	}
+	w.order = append(w.order, name)
+}
+
 type caller struct{ *foundNoneWalk }
 
-// request lets the other process act, and then says how the request ends: it is made and answered,
-// it is not made, or it is made and its answer is lost.
 func (c caller) request(name string, writes bool) (made, answered bool) {
-	acts := c.acts()
-	if act := acts[c.choices.choose(len(acts))]; act.name != acts[0].name {
+	if c.merged {
+		return false, false
+	}
+	for {
+		act := otherActs[c.choices.choose(len(otherActs))]
+		if act.name == "nothing" {
+			break
+		}
 		c.order = append(c.order, act.name)
-		act.do()
+		if !act.do(c.foundNoneWalk) {
+			c.merged = true
+			return false, false
+		}
+	}
+	c.reads()
+	if c.choices.at > c.choices.replay {
+		world := c.world()
+		if _, known := c.s.worlds[world]; known {
+			c.merged = true
+			return false, false
+		}
+		c.s.worlds[world] = struct{}{}
 	}
 	ends := []string{"", "fails", "loses its answer"}
 	if !writes {
@@ -217,20 +348,48 @@ func (c caller) request(name string, writes bool) (made, answered bool) {
 	}
 	end := ends[c.choices.choose(len(ends))]
 	c.order = append(c.order, strings.TrimSpace("the call's "+name+" "+end))
+	if end != "" {
+		c.observes([]byte(name + " failed"))
+	}
 	return end != "fails", end == ""
 }
 
-// learns keeps the names whose absence tells the call that the session has no consumer. While a
-// replacement is open, none does.
-func (c caller) learns(record Record) {
-	c.knows = []string{record.Current}
-	switch op := record.Op; {
-	case op == nil:
-	case op.Kind == OpReplace:
-		c.knows = nil
-	case op.Kind == OpCreate:
-		c.knows = append(c.knows, op.Candidate)
+func (w *foundNoneWalk) write(revision uint64) int {
+	if _, known := w.writes[revision]; !known {
+		w.writes[revision] = len(w.writes)
 	}
+	return w.writes[revision]
+}
+
+func (w *foundNoneWalk) reads() {
+	none := w.none()
+	w.truly = w.truly || none
+	w.surely = w.surely || none && !w.deleted
+}
+
+func (w *foundNoneWalk) observes(text []byte) {
+	if w.seen = hashed(w.seen, text); w.truly {
+		w.s.none[w.seen] = true
+	}
+}
+
+func (w *foundNoneWalk) says() {
+	if w.merged {
+		return
+	}
+	w.said = true
+	if _, known := w.s.said[w.seen]; !known {
+		w.s.said[w.seen] = slices.Clone(w.order)
+	}
+}
+
+func kindOf(err error) string {
+	for _, kind := range []error{ErrNoRecord, ErrRecordDeleted, ErrConflict, ErrNotFound, ErrConsumerLimit} {
+		if errors.Is(err, kind) {
+			return kind.Error()
+		}
+	}
+	return fmt.Sprint(err)
 }
 
 func (c caller) State(ctx context.Context) (StoreState, error) { return c.store.State(ctx) }
@@ -241,16 +400,7 @@ func (c caller) Read(ctx context.Context, logical string) (Record, uint64, error
 		return Record{}, 0, errWalkFault
 	}
 	record, revision, err := c.store.Read(ctx, logical)
-	if err == nil || errors.Is(err, ErrNoRecord) {
-		if c.missed != "" {
-			creates := record.Op != nil && record.Op.Kind == OpCreate
-			shows := creates || record.Current == "" || record.Current == c.missed
-			c.must, c.may = c.must || c.truly && shows, c.may || c.truly || creates
-			c.missed = ""
-		}
-		c.must = c.must || record.Current == "" && record.Op == nil
-		c.learns(record)
-	}
+	c.observes(fmt.Appendf(recordText(c.ids, record), " at %d: %s", c.write(revision), kindOf(err)))
 	return record, revision, err
 }
 
@@ -260,14 +410,11 @@ func (c caller) Write(ctx context.Context, logical string, record Record, revisi
 		return 0, errWalkFault
 	}
 	written, err := c.store.Write(ctx, logical, record, revision)
+	c.truly = c.truly || c.none()
 	if !answered {
 		return 0, errWalkFault
 	}
-	if err == nil {
-		c.must = c.must || c.missed != "" && c.truly
-		c.missed = ""
-		c.learns(record)
-	}
+	c.observes(fmt.Appendf(recordText(c.ids, record), " written at %d: %s", c.write(written), kindOf(err)))
 	return written, err
 }
 
@@ -276,11 +423,7 @@ func (c caller) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo,
 		return nil, errWalkFault
 	}
 	info, err := c.server.Info(ctx, name)
-	if errors.Is(err, ErrNotFound) {
-		if slices.Contains(c.knows, name) {
-			c.missed, c.truly = name, c.none()
-		}
-	}
+	c.observes(fmt.Appendf(nil, "consumer %d: %s", nameIn(c.ids, name), kindOf(err)))
 	return info, err
 }
 
@@ -290,10 +433,12 @@ func (c caller) Delete(ctx context.Context, name string) (bool, error) {
 		return false, errWalkFault
 	}
 	deleted, err := c.server.Delete(ctx, name)
-	c.may = c.may || c.none()
+	c.deleted = true
+	c.reads()
 	if !answered {
 		return false, errWalkFault
 	}
+	c.observes(fmt.Appendf(nil, "deleted %d: %t %s", nameIn(c.ids, name), deleted, kindOf(err)))
 	return deleted, err
 }
 
@@ -302,10 +447,11 @@ func (c caller) create(ctx context.Context, name string, start Start) (*jetstrea
 	if !made {
 		return nil, errWalkFault
 	}
-	info, err := c.server.create(walkLogical)(ctx, name, start)
+	info, err := c.server.create(foundNoneLogical)(ctx, name, start)
 	if !answered {
 		return nil, errWalkFault
 	}
+	c.observes(fmt.Appendf(nil, "created %d: %s", nameIn(c.ids, name), kindOf(err)))
 	return info, err
 }
 
@@ -316,66 +462,126 @@ func (c caller) first(context.Context) (Start, error) {
 	return Start{Seq: 7}, nil
 }
 
-// plays runs the call once, on one way through the choices.
-func (w *foundNoneWalk) plays(restarts bool) {
-	ctx := context.Background()
-	c := caller{w}
-	cfg := w.config("p1", c, c)
-	cfg.FoundNone = func(context.Context) { w.said = true }
-	n := New(cfg)
-	if !restarts {
-		_, _, _ = n.Ensure(ctx, walkLogical, CreateRequest{Create: c.create, First: c.first, Lower: 5})
-		return
+type foundNoneCall func(ctx context.Context, n *Names, c caller) (judged bool)
+
+var foundNoneCalls = map[string]foundNoneCall{
+	"ensures": func(ctx context.Context, n *Names, c caller) bool {
+		_, _, _ = n.Ensure(ctx, foundNoneLogical, CreateRequest{Create: c.create, First: c.first, Lower: 5})
+		return true
+	},
+	"restarts": func(ctx context.Context, n *Names, c caller) bool {
+		for range 3 {
+			sel, err := n.SelectExisting(ctx, foundNoneLogical, c.create)
+			switch {
+			case err != nil || sel.Created:
+				return true
+			case sel.Missing || sel.Record.Current == "":
+				c.says()
+				return true
+			}
+			if _, err = n.Replace(ctx, sel, 9, c.create); !errors.Is(err, ErrConflict) {
+				return true
+			}
+		}
+		return true
+	},
+	"selects": func(ctx context.Context, n *Names, c caller) bool {
+		if sel, err := n.Select(ctx, foundNoneLogical, nil); err == nil && sel.Record.Current == "" {
+			c.says()
+		}
+		return true
+	},
+	"deletes": func(ctx context.Context, n *Names, c caller) bool {
+		if deleted, err := n.Delete(ctx, foundNoneLogical, nil); err == nil && !deleted.Deleted {
+			c.says()
+		}
+		return false
+	},
+}
+
+const (
+	ensures       = "the other process ensures"
+	replaces      = "the other process replaces"
+	deletes       = "the other process deletes"
+	givesUp       = "the other process gives an open operation up"
+	fixedReplaced = "the cutover begins to replace the fixed name"
+	vanishes      = "the consumer vanishes"
+	after1        = ", and stops after change 1"
+	after2        = ", and stops after change 2"
+	after3        = ", and stops after change 3"
+)
+
+var foundNoneSetups = [][]string{
+	{},
+	{ensures}, {ensures + after1}, {ensures + after2},
+	{ensures, vanishes}, {ensures, vanishes, ensures + after1}, {ensures, vanishes, ensures + after2},
+	{ensures, replaces}, {ensures, replaces + after1}, {ensures, replaces + after2}, {ensures, replaces + after3},
+	{ensures, replaces + after1, vanishes}, {ensures, replaces + after1, givesUp}, {ensures, replaces + after1, givesUp, vanishes},
+	{ensures, deletes}, {ensures, deletes + after1}, {ensures, deletes + after2}, {ensures, deletes + after1, vanishes},
+	{fixedReplaced}, {fixedReplaced, ensures + after1}, {fixedReplaced, ensures + after2}, {fixedReplaced, ensures + after3}, {fixedReplaced, ensures + after3, vanishes}, {fixedReplaced, ensures}, {fixedReplaced, ensures, vanishes},
+}
+
+func (s *foundNoneSearch) plays(t *testing.T, call foundNoneCall, capacity int) {
+	for _, setup := range foundNoneSetups {
+		choices := &walkChoices{}
+		for more := true; more; more = choices.next(s.changes) {
+			s.runs++
+			w := &foundNoneWalk{harness: newHarness(), t: t, s: s, choices: choices, now: time.Unix(1000, 0), ids: map[string]int{}, writes: map[uint64]int{}}
+			for _, act := range setup {
+				w.acts(act)
+			}
+			w.now = w.now.Add(time.Hour)
+			w.server.capacity = capacity
+			w.order = append(w.order, "the call begins")
+			c := caller{w}
+			cfg := w.config("p1", c, c)
+			cfg.FoundNone = func(context.Context) { w.says() }
+			judged := call(context.Background(), New(cfg), c)
+			if w.merged {
+				continue
+			}
+			s.never[w.seen] = s.never[w.seen] || !w.surely
+			if _, known := s.silent[w.seen]; !known && judged && !w.said && choices.made < s.changes {
+				s.silent[w.seen] = w.order
+			}
+		}
 	}
-	sel, err := n.SelectExisting(ctx, walkLogical, c.create)
-	switch {
-	case err != nil || sel.Created:
-	case sel.Missing || sel.Record.Current == "":
-		w.said = true
-	default:
-		_, _ = n.Replace(ctx, sel, 9, c.create)
+}
+
+func (s *foundNoneSearch) faults() map[string][][]string {
+	const wrongly, silently = "the call said that it found none, and there was none in no order that looks the same to it", "the call never said that it found none, and there was none in every order that looks the same to it"
+	faults := map[string][][]string{}
+	for seen, order := range s.said {
+		if !s.none[seen] {
+			faults[wrongly] = append(faults[wrongly], order)
+		}
 	}
+	for seen, order := range s.silent {
+		if !s.never[seen] {
+			faults[silently] = append(faults[silently], order)
+		}
+	}
+	return faults
 }
 
 func TestTheNamesSayTheyFoundNoneInEveryShortOrder(t *testing.T) {
 	t.Parallel()
-	setups := [][]int{{}, {2}, {2, 1}, {2, 3}, {2, 6}, {2, 7}, {2, 8}, {2, 10}, {2, 11}, {3}, {4}, {2, 1, 3}, {2, 1, 4}, {2, 6, 1}, {2, 6, 9, 1}, {2, 11, 1}}
-	for _, restarts := range []bool{false, true} {
+	for name, call := range foundNoneCalls {
 		for _, capacity := range []int{0, 1} {
-			t.Run(fmt.Sprintf("restart %t, consumer limit %d", restarts, capacity), func(t *testing.T) {
+			t.Run(fmt.Sprintf("the call %s, consumer limit %d", name, capacity), func(t *testing.T) {
 				t.Parallel()
-				runs := 0
-				faults := map[string]int{}
-				for _, setup := range setups {
-					choices := &walkChoices{}
-					for {
-						runs++
-						w := &foundNoneWalk{harness: newHarness(), t: t, choices: choices, now: time.Unix(1000, 0)}
-						for _, act := range setup {
-							w.order = append(w.order, w.acts()[act].name)
-							w.acts()[act].do()
-						}
-						w.server.capacity = capacity
-						w.order = append(w.order, "the call begins")
-						w.plays(restarts)
-						wrong := ""
-						switch {
-						case w.must && !w.said:
-							wrong = "the call read that there was none and never said so"
-						case w.said && !w.must && !w.may:
-							wrong = "the call said that it found none, and no read of its own was made while there was none"
-						}
-						if wrong != "" {
-							if faults[wrong]++; faults[wrong] <= 3 {
-								t.Errorf("%s:\n\t%s", wrong, strings.Join(w.order, "\n\t"))
-							}
-						}
-						if !choices.next(foundNoneChanges) {
-							break
-						}
+				s := &foundNoneSearch{worlds: map[uint64]struct{}{}, none: map[uint64]bool{}, never: map[uint64]bool{}, said: map[uint64][]string{}, silent: map[uint64][]string{}, changes: foundNoneChanges}
+				s.plays(t, call, capacity)
+				t.Logf("%d orders over %d worlds, of which the call tells %d apart", s.runs, len(s.worlds), len(s.never))
+				if len(s.worlds) < foundNoneWorlds {
+					t.Errorf("the walk reached %d worlds, want at least %d", len(s.worlds), foundNoneWorlds)
+				}
+				for wrong, orders := range s.faults() {
+					slices.SortFunc(orders, func(a, b []string) int { return len(a) - len(b) })
+					for _, order := range orders[:min(3, len(orders))] {
+						t.Errorf("%d times: %s:\n\t%s", len(orders), wrong, strings.Join(order, "\n\t"))
 					}
 				}
-				t.Logf("%d orders, %v", runs, faults)
 			})
 		}
 	}

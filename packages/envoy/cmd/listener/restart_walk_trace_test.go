@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// lookTrace says what one call read and did, and what it ended on, in the words that the walk and
-// the rows on a real server share.
 func lookTrace(look consumerLook) string {
 	var steps []string
 	var found, made time.Time
@@ -54,7 +52,6 @@ var walkTraces = map[consumernames.Mode]func() map[string]struct{}{
 	consumernames.ModeFresh: sync.OnceValue(func() map[string]struct{} { return tracesOf(walkFresh) }),
 }
 
-// tracesOf is every call of the orders of two choices and of the named orders.
 func tracesOf(mode walkMode) map[string]struct{} {
 	traces := searchWalk(mode, 2).traces
 	for _, row := range walkRows {
@@ -67,8 +64,6 @@ func tracesOf(mode walkMode) map[string]struct{} {
 	return traces
 }
 
-// playsWhatTheWalkPlays fails a row on a real server whose calls read or do what the walk never
-// plays: the walk would then judge a listener that no server makes.
 func (r *landedCreateRig) playsWhatTheWalkPlays(t *testing.T, mode consumernames.Mode) {
 	var mu sync.Mutex
 	seen := map[string]struct{}{}
@@ -82,6 +77,9 @@ func (r *landedCreateRig) playsWhatTheWalkPlays(t *testing.T, mode consumernames
 	t.Cleanup(func() {
 		mu.Lock()
 		defer mu.Unlock()
+		if len(seen) == 0 {
+			t.Error("the row made no call that reaches the restart count, so it shows nothing of the walk")
+		}
 		for trace := range seen {
 			if _, plays := walkTraces[mode]()[trace]; !plays {
 				t.Errorf("with %s names the walk never plays this call: %s", mode, trace)

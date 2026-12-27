@@ -2175,23 +2175,21 @@ func newFloorRig(created time.Time) *floorRig {
 	relays.looks.relays = func(string) (bool, relayCancelReason, uint64) { return true, relayCancelUnknown, 0 }
 	relays.looks.restarted = func(string) {}
 	rig := &floorRig{relays: relays, met: met, run: run}
-	relays.looks.look(run.sessionID, consumerLook{by: lookRestart, relayID: run.relay.id, start: bus.SessionConsumerStart{CreatedAt: created}})
+	relays.looks.look(run.sessionID, consumerLook{by: lookRestart, relay: run.relay.looks, start: bus.SessionConsumerStart{CreatedAt: created}})
 	rig.start(created)
 	return rig
 }
 
-// makes is the relay's start on a consumer that its own create was answered with.
 func makes(m *sessionRelays, run *relayRun, start bus.SessionConsumerStart) bus.SessionConsumerStart {
 	createsOwn(m, run, start)
 	return m.relayStarted(run, start)
 }
 
-// createsOwn is a create of the relay's own that was answered with the consumer of start.
 func createsOwn(m *sessionRelays, run *relayRun, start bus.SessionConsumerStart) {
 	create := &bus.SentCreate{Plan: start}
 	create.Sends()
 	create.Answers(&jetstream.ConsumerInfo{Created: start.CreatedAt}, nil)
-	m.looks.look(run.sessionID, consumerLook{by: lookRestart, relayID: run.relay.id, runID: run.id, start: start,
+	m.looks.look(run.sessionID, consumerLook{by: lookRestart, relay: run.relay.looks, runID: run.id, start: start,
 		steps: []bus.SessionConsumerStep{{Kind: bus.ConsumerCreateSent, Create: create}}})
 }
 

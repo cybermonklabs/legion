@@ -329,18 +329,15 @@ func (n *Names) safeStart(ctx context.Context, sel Selection) (uint64, error) {
 	return 0, fmt.Errorf("selection of %s names a missing consumer and no safe start is known: %w", sel.Logical, ErrNoSafeStart)
 }
 
-// gone takes the server's answer that it does not hold name, the current of sel's record or the
-// candidate of its open create. The logical name then has no consumer, unless another call replaced
-// that one between the two reads. So gone reads the record again, and answers ErrConflict where it
-// changed. A record that now names another current does not tell whether that one replaced the old, or
-// was made after the old was gone, and gone then does not report that it found none.
 func (n *Names) gone(ctx context.Context, sel Selection, name string) error {
 	now, err := n.read(ctx, sel.Logical)
 	if err != nil {
 		return err
 	}
-	op := now.Record.Op
-	if now.Record.Current == "" || now.Record.Current == name || op != nil && op.Kind == OpCreate {
+	current, op := now.Record.Current, now.Record.Op
+	replaces := op != nil && op.Kind == OpReplace && op.Candidate != current
+	_, abandoned := now.Record.abandonedUntil(name)
+	if !replaces && (current == "" || current == name || op != nil && op.Kind == OpCreate) || abandoned {
 		n.foundNone(ctx)
 	}
 	if now.Revision != sel.Revision {
