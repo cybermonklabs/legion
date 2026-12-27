@@ -993,7 +993,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	if call.comment != nil {
-		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, key, call.comment.author, commentBody)
+		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, issueOwner(key), call.comment.author, commentBody)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
