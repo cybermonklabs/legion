@@ -1,0 +1,6 @@
+# The rows whose targets need a container runtime: program, variant, target.
+./packages/envoy	tags:intake_image	//packages/envoy:intake_receiver_image_amd64
+./packages/envoy/infra/aws	tags:natslive	//packages/envoy/infra/aws:aws_natslive_test
+./packages/envoy/infra/host	tags:pulumilive	//packages/envoy/infra/host:host_pulumilive_test
+./packages/envoy/internal/dockercanary	plain	//packages/envoy/internal/dockercanary:dockercanary_test
+./packages/envoy/internal/smoke	tags:smoke	//packages/envoy/internal/smoke:smoke_test

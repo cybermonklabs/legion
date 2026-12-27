@@ -34,6 +34,10 @@ tool does not write.
 | `literals_selftest.sh` | its controls: the worlds in which it must fail |
 | `gotestref.sh` | inside a Job: `go test -v` at each commit for the two programs no target runs |
 | `gotestcollect.py` | those events, out of that Job's log and into the workdir |
+| `docker.tsv` | the five rows whose targets need a container runtime, and those targets |
+| `dockerref.sh`, `dockerref.py` | start the reference of those rows on a hosted runner, and read it |
+| `dockerref_selftest.sh`, `dockerref_run.tar.gz` | the reader's controls, on one stored run |
+| `dockerrows.sh` | what the judge says of those five rows alone |
 | `controls.sh` | the five negative controls the check names |
 | `compare.py` | the judge: `compare.py <workdir> <commits> <programs> [window.tsv]` |
 | `compare_selftest.sh` | breaks the judge on purpose and watches each fault fire |
@@ -126,12 +130,18 @@ $H/launch.sh collect "$RUN" 12 "$W"
 
 # 4. The executed reference: each commit's own test targets, run at that commit, in chunks of at
 #    most 400 labels (three Jobs at f2129c8d5a47, one after the other).
-$H/launch.sh reference "$H/labels" "$W" $(grep -v '^#' $H/commits.txt)
+$H/launch.sh reference "$RUN" "$H/labels" "$W" $(grep -v '^#' $H/commits.txt)
 
 # 5. The two programs no test target runs, from `go test -v` at each commit, in one Job.
 $H/launch.sh gotest "$RUN" "$W" $(grep -v '^#' $H/commits.txt)
 
-# 6. The verdict.
+# 6. The five rows that need a container runtime: one run of test-target.yaml a commit, each with
+#    the five labels of docker.tsv. At most three commits a call. Read each run when it has completed.
+$H/dockerref.sh <commit> [<commit> [<commit>]]             # prints: <commit> <run id>
+SF_INVENTORY=<checkout> $H/dockerref.py "$W" <commit> <run id>
+$H/dockerrows.sh "$W"
+
+# 7. The verdict.
 python3 $H/compare.py "$W" $H/commits.txt $H/programs.tsv $H/window.tsv
 ```
 
@@ -220,6 +230,14 @@ module of its own outside `go.work`. `gotestref.sh` runs `go test -v` for them i
 each commit, building the patched `tailscaled` that `servetest` needs first, as the front-door
 image build does. It counts as a reference only where every test ended in a pass or a failure: a
 skip leaves that name without evidence, and the program is reported incomplete and named.
+
+Five programs start containers, and a build Job's pod has no container runtime: there each target
+dies with "Neither docker, podman nor nerdctl could be found." before any test. `test-target.yaml`
+runs named targets at one commit on a hosted runner with an isolated Docker and
+`--nocache_test_results`, and uploads the event file and each report, so `dockerref.sh` starts it with
+the five labels of `docker.tsv`. `dockerref.py` gives that evidence to the same `observe` and
+`refmap.py`. The runner is x64, so `//packages/envoy:intake_receiver_image_arm64` is named as not run
+here as well.
 
 ## What makes each verdict
 
