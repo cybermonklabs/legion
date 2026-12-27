@@ -356,6 +356,7 @@ test("a message to an agent no store knows any more is queued for it, and its ca
       if (
         match === undefined ||
         match.message.deliveries === undefined ||
+        match.message.deliveries === null ||
         match.message.deliveries.length === 0 ||
         match.message.deliveries.some((delivery) => delivery.state === "pending")
       ) {
