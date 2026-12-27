@@ -344,6 +344,26 @@ func TestRelationUsesRetainColumnsAndCTEScope(t *testing.T) {
 	}
 }
 
+func TestRelationUsesOfStatementsThatNameNoTable(t *testing.T) {
+	for _, sql := range []string{
+		"create extension if not exists pg_textsearch with schema public", "alter extension vector update to '0.8.7'",
+		"create database entries template projects", "alter database entries set jit to off", "alter database entries refresh collation version", "drop database if exists entries",
+		"create role entries login password 'projects'", "alter role entries nologin", "alter role entries set statement_timeout to 0", "grant entries to projects", "drop role entries",
+		"create tablespace entries location '/tmp/projects'", "alter tablespace entries set (seq_page_cost = 1)", "drop tablespace entries",
+		"checkpoint", "load 'entries'", "set constraints all deferred", "deallocate entries", "fetch 10 from entries", "close entries",
+	} {
+		t.Run(sql, func(t *testing.T) {
+			parsed, err := pgquery.Parse(sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if uses, err := RelationUses(parsed.ProtoReflect()); err != nil || len(uses) != 0 {
+				t.Fatalf("relation dependencies = %+v, %v; want none", uses, err)
+			}
+		})
+	}
+}
+
 func TestRelationUsesKeepIndependentAlternativesAndStatements(t *testing.T) {
 	for _, row := range []struct {
 		sql  string
@@ -410,6 +430,13 @@ func TestRelationUsesRefuseUnresolvedExecution(t *testing.T) {
 		"select nextval($1)",
 		"select p.id from projects p for update of p; call refresh_projects()",
 		"refresh materialized view entries",
+		"alter extension vector add table entries",
+		"comment on table entries is 'the entries'",
+		"grant select (id) on entries to reader",
+		"alter table entries rename column label to title",
+		"reindex index entries_label",
+		"alter sequence entries_id_seq owned by entries.id",
+		"create schema archive create table entries (label text)",
 	} {
 		t.Run(sql, func(t *testing.T) {
 			parsed, err := pgquery.Parse(sql)

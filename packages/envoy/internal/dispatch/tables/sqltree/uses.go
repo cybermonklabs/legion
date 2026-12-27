@@ -440,6 +440,10 @@ func (uses relationUses) statement(tree protoreflect.Message, outer *queryScope,
 		*pg.ReturnStmt, *pg.AlterSystemStmt, *pg.VariableSetStmt, *pg.VariableShowStmt, *pg.NotifyStmt,
 		*pg.ListenStmt, *pg.UnlistenStmt, *pg.TransactionStmt, *pg.DiscardStmt,
 		*pg.ExplainStmt, *pg.PrepareStmt, *pg.DeclareCursorStmt:
+	case *pg.CreateExtensionStmt, *pg.AlterExtensionStmt, *pg.CreatedbStmt, *pg.AlterDatabaseStmt, *pg.AlterDatabaseSetStmt,
+		*pg.AlterDatabaseRefreshCollStmt, *pg.DropdbStmt, *pg.CreateRoleStmt, *pg.AlterRoleStmt, *pg.AlterRoleSetStmt,
+		*pg.GrantRoleStmt, *pg.DropRoleStmt, *pg.CreateTableSpaceStmt, *pg.AlterTableSpaceOptionsStmt, *pg.DropTableSpaceStmt,
+		*pg.CheckPointStmt, *pg.LoadStmt, *pg.ConstraintsSetStmt, *pg.DeallocateStmt, *pg.FetchStmt, *pg.ClosePortalStmt:
 	default:
 		return nil, fmt.Errorf("SQL statement %s has unresolved relation dependencies", tree.Descriptor().Name())
 	}
