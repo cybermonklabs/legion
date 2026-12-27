@@ -94,10 +94,12 @@ type rcWorld struct {
 	ids     map[string]string
 	ledger  map[string]rolelease.RoleSendAnswer
 	steps   []rolelease.RecoveryStep
+	reads   []rolelease.SequenceRead
 	atReady []rolelease.MailboxCopy
 	onReady func() error
 	crash   func(step rolelease.RecoveryStep) bool
 	stop    func(step rolelease.OwedStep) bool
+	told    func(n *rolelease.SentNotice)
 }
 
 func newRCWorld(impl rcImpl, lease rolelease.Lease) (*rcWorld, error) {
@@ -228,6 +230,7 @@ func (w *rcWorld) recover(ctx context.Context, lossy bool) error {
 	if w.basis, err = w.rc.capture(read.Body.Generation, info, lossy, time.Now()); err != nil {
 		return err
 	}
+	w.reads = nil
 	synctest.Sleep(time.Minute)
 	steps := realMove.with(func(s *moveSteps) {
 		s.copy = func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
@@ -335,7 +338,7 @@ func (w *rcWorld) input(ctx context.Context) (rolelease.RecoveryInput, error) {
 	keys, err := w.leases.List(ctx)
 	return rolelease.RecoveryInput{
 		Basis: w.basis, Role: recRole, Lease: w.read(), Keys: keys, Copies: w.roleCopies(),
-		DeadLetters: append(w.deadLetters(ctx, recProject), w.deadLetters(ctx, s2Bravo)...), Notices: w.sentNotices(),
+		DeadLetters: append(w.deadLetters(ctx, recProject), w.deadLetters(ctx, s2Bravo)...), Notices: w.sentNotices(), Sequences: w.reads,
 	}, err
 }
 
@@ -343,10 +346,25 @@ func (w *rcWorld) sentNotices() []rolelease.SentNotice {
 	var sent []rolelease.SentNotice
 	for _, c := range w.notes.Stored() {
 		if reason := s2Header(c, s2ReasonHeader); reason != "" {
-			sent = append(sent, rolelease.SentNotice{MailboxCopy: c, Reason: rolelease.NoticeReason(reason)})
+			var original *rolelease.StreamPosition
+			if stated := s2Header(c, s2OriginalHeader); stated != "" {
+				original = &rolelease.StreamPosition{}
+				if _, err := fmt.Sscanf(stated, "%s %d", &original.StreamID, &original.Sequence); err != nil {
+					panic(err)
+				}
+			}
+			notice := rolelease.SentNotice{MailboxCopy: c, Reason: rolelease.NoticeReason(reason), Original: original}
+			if w.told != nil {
+				w.told(&notice)
+			}
+			sent = append(sent, notice)
 		}
 	}
 	return sent
+}
+
+func (w *rcWorld) readSequence(seq uint64) rolelease.SequenceRead {
+	return rolelease.SequenceRead{StreamID: w.basis.StreamID, Sequence: seq, Empty: !slices.ContainsFunc(w.mailbox.Stored(), func(c rolelease.MailboxCopy) bool { return c.Sequence == seq })}
 }
 
 func (w *rcWorld) drive(ctx context.Context, decide func(rolelease.RecoveryInput) (rolelease.RecoveryStep, error), last rolelease.RecoveryAction) error {
@@ -367,6 +385,8 @@ func (w *rcWorld) drive(ctx context.Context, decide func(rolelease.RecoveryInput
 		switch {
 		case step.Action == last:
 			return nil
+		case step.Action == rolelease.RecoverSequence:
+			w.reads = append(w.reads, w.readSequence(step.Sequence))
 		case step.Write != nil:
 			if err := w.apply(ctx, step.Write); err != nil && !errors.Is(err, rolelease.ErrConditionFailed) {
 				return err
@@ -3763,5 +3783,5 @@ func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 		{"take-only-the-recovery-generations-records", "dropped-loss-marker", onlyRecoveryGeneration},
 		{"take-only-the-recovery-generations-records", "move-before-the-loss-notice", onlyRecoveryGeneration},
 	}
-	recRunRows(t, real, rows, append(faults, rcOwedFaults()...))
+	recRunRows(t, real, append(rows, rcExactRows()...), slices.Concat(faults, rcOwedFaults(), rcExactFaults()))
 }
