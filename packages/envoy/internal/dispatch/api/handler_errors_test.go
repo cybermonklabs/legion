@@ -107,7 +107,7 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 		handler.ServeHTTP(response, aliceSearch(ctx, "/api/v1/search", "q=wibbleflorp"))
 	}()
 	testwait.Until(t, "the search's meaning statement to wait on embeddings", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%meaning_vector_graphs%")
+		waiting, err := storetest.CountLockWaits(context.Background(), database, "%embeddings%")
 		if err != nil {
 			t.Fatal(err)
 		}

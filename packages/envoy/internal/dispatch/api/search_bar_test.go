@@ -543,17 +543,16 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
 	messagePage := searchResponse(t, handler, "q=wibbleflorp")
-	if hit := searchResultOf(messagePage, "message", deletedMessage); hit != nil {
-		t.Fatalf("the meaning search answers the deleted message %s (%#v), whose copy left meaning_vectors with its delete", deletedMessage, hit)
-	}
 	for _, want := range []struct {
 		kind, id string
 		page     displaymodel.SearchResponse
 		at       *time.Time
+		cleared  bool
 	}{
-		{"comment", deletedComment, commentPage, comment.DeletedAt},
-		{"comment", keptComment, commentPage, nil},
-		{"message", keptMessage, messagePage, nil},
+		{"comment", deletedComment, commentPage, comment.DeletedAt, false},
+		{"comment", keptComment, commentPage, nil, false},
+		{"message", deletedMessage, messagePage, message.DeletedAt, true},
+		{"message", keptMessage, messagePage, nil, true},
 	} {
 		hit := searchHit(t, want.page, want.kind, want.id)
 		if want.at == nil {
@@ -561,6 +560,9 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 				t.Fatalf("the %s %s, which stands, carries the delete mark %v by %#v", want.kind, want.id, hit.DeletedAt, hit.DeletedBy)
 			}
 			continue
+		}
+		if want.cleared && hit.Snippet != "" {
+			t.Fatalf("the deleted %s %s's snippet = %q, want the empty one its cleared body gives", want.kind, want.id, hit.Snippet)
 		}
 		if hit.DeletedAt == nil || !hit.DeletedAt.Equal(*want.at) {
 			t.Fatalf("the deleted %s %s's deleted_at = %v, want the delete's time %v", want.kind, want.id, hit.DeletedAt, *want.at)
