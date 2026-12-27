@@ -237,10 +237,12 @@ create index claims_project on claims (project);
 create table phases (issue text not null references issues (key), role text not null check (role in ('planner', 'tester')), claim text not null,
   primary key (issue, role));
 create table pull_requests (issue text primary key references issues (key), number integer not null check (number > 0), failing jsonb);
+create table ranks (project text primary key, body text not null);
 create table stats (id bigint primary key, n integer not null);
 create table bars (id integer primary key check (id = any (array[1, 2])), p text not null check (p = md5(id::text)));`
 	admin := shapeTestAdmin(t)
 	ctx := context.Background()
+	var logged strings.Builder
 	seed := func(accepted []string, relations ...neighbourRelation) (neighbourSeedDatabase, error) {
 		t.Helper()
 		name := neighbourTestNames(t)("legion")
@@ -250,7 +252,7 @@ create table bars (id integer primary key check (id = any (array[1, 2])), p text
 		record, err := seedNeighbours(ctx, neighbourSeedOptions{dsn: admin, profile: profile, batchRows: 2000,
 			schema: neighbourSchemaFile{Databases: map[string]string{name: "keys"}, AcceptedShort: accepted,
 				Sets: []neighbourSchemaSet{{Name: "keys", Migrations: []neighbourMigration{{Version: 1, Name: "0001_init", SQL: tables}}}}},
-			guard: func(context.Context, *pgx.Conn) error { return nil }, logger: log.New(io.Discard, "", 0)})
+			guard: func(context.Context, *pgx.Conn) error { return nil }, logger: log.New(&logged, "", 0)})
 		if err != nil {
 			return neighbourSeedDatabase{}, err
 		}
@@ -260,7 +262,7 @@ create table bars (id integer primary key check (id = any (array[1, 2])), p text
 		return neighbourRelation{Name: name, Kind: "table", Bytes: bytes, Rows: rows}
 	}
 	db, err := seed(nil, table("issues", 256<<10, 300), table("claims", 8<<20, 500), table("phases", 2<<20, 590), table("pull_requests", 3<<20, 250),
-		table("stats", 1<<20, 0), neighbourRelation{Name: "claims_pkey", Kind: "index", Bytes: 40 << 10})
+		table("stats", 1<<20, 0), table("ranks", 1<<20, 1), neighbourRelation{Name: "claims_pkey", Kind: "index", Bytes: 40 << 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +275,7 @@ create table bars (id integer primary key check (id = any (array[1, 2])), p text
 		t.Fatal(err)
 	}
 	defer conn.Close(ctx)
-	for name, rows := range map[string]int64{"issues": 300, "claims": 500, "phases": 590, "pull_requests": 250} {
+	for name, rows := range map[string]int64{"issues": 300, "claims": 500, "phases": 590, "pull_requests": 250, "ranks": 1} {
 		r := seededTable(t, db, name)
 		var held, bytes int64
 		if err := conn.QueryRow(ctx, "select (select count(*) from "+name+"), pg_table_size($1::regclass)", name).Scan(&held, &bytes); err != nil {
@@ -282,6 +284,9 @@ create table bars (id integer primary key check (id = any (array[1, 2])), p text
 		if held > rows || held < rows*95/100 || r.Rows != held || r.Short || r.Unfilled != "" || bytes < *r.TargetBytes || bytes > *r.TargetBytes*5/4 {
 			t.Errorf("%s holds %d rows in %d bytes, recorded as %+v; want production's %d rows, none more and at most 5%% fewer, in its %d bytes", name, held, bytes, r, rows, *r.TargetBytes)
 		}
+	}
+	if steps := strings.Count(logged.String(), `"ranks"`); steps == 0 || steps > 4*neighbourSpreads {
+		t.Errorf("the one row of ranks and its dead space took %d steps, want at most %d", steps, 4*neighbourSpreads)
 	}
 	var last, pages int64
 	if err := conn.QueryRow(ctx, `select max((ctid::text::point)[0])::bigint, pg_relation_size('claims') / 8192 from claims where ((ctid::text::point)[0]) < (select pg_relation_size('claims') / 8192 / 2)`).

@@ -892,7 +892,7 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 		}
 	}
 	if t.rewritten && keyed == 0 {
-		dead := int64(neighbourDeadRowsFrom)
+		dead, deadRow := int64(neighbourDeadRowsFrom), perRow
 		share := max(1, (rows-t.rows+neighbourSpreads-1)/neighbourSpreads)
 		for part := int64(1); part <= neighbourSpreads && !full(); part++ {
 			if t.rows < rows {
@@ -902,17 +902,19 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 			}
 			until := t.target - spare*(neighbourSpreads-part)/neighbourSpreads - (rows-t.rows)*perRow
 			for have < until && !full() {
+				before, sent := have, int64(1)
 				if err := step(func() error {
-					_, candidates, err := insert((until-have)/perRow+1, dead)
+					_, candidates, err := insert((until-have)/deadRow+1, dead)
 					if err != nil || t.unfilled != "" {
 						return err
 					}
-					dead += candidates
+					dead, sent = dead+candidates, max(1, candidates)
 					_, err = f.conn.Exec(ctx, "rollback to savepoint fill")
 					return err
 				}); err != nil {
 					return err
 				}
+				deadRow = max(1, deadRow/2, min(deadRow*2, (have-before)/sent))
 			}
 		}
 	}
