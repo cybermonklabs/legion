@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/drift.go b/packages/daemon/internal/runtime/sandbox/drift.go
+index 2e56269f..e2803695 100644
+--- a/packages/daemon/internal/runtime/sandbox/drift.go
++++ b/packages/daemon/internal/runtime/sandbox/drift.go
+@@ -420,7 +420,7 @@ func (r *Runtime) actState(ctx context.Context, name string, act runtime.Recorde
+ }
+ 
+ func podTaken(s *sandbox, pod *corev1.Pod, uid string) bool {
+-	return s == nil || s.mode() == modeSuspended || !ownedBy(pod, s.UID) || string(pod.UID) != uid
++	return s == nil || s.mode() == modeSuspended || !ownedBy(pod, s.UID)
+ }
+ 
+ func (r *Runtime) apiPod(ctx context.Context, name string) (*corev1.Pod, error) {

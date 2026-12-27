@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/daemon/daemon_api.go b/packages/daemon/internal/daemon/daemon_api.go
+index 74ee1196..a29e9c37 100644
+--- a/packages/daemon/internal/daemon/daemon_api.go
++++ b/packages/daemon/internal/daemon/daemon_api.go
+@@ -113,6 +113,11 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
+ 		} else if _, err := releaser.continueRelease(ctx, releaseAtBoot); err != nil {
+ 			listener.Close()
+ 			return err
++		} else if _, err := releaser.continueRelease(ctx, releaseAtBoot); err != nil {
++			listener.Close()
++			return err
++		} else {
++			s.log.Info("control release-resumed-twice continued the active release a second time", "release", releaseAtBoot.ID)
+ 		}
+ 	}
+ 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{

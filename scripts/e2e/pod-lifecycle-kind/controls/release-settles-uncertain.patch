@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/daemon/projectrelease_pod.go b/packages/daemon/internal/daemon/projectrelease_pod.go
+index db7dfd42..600bcbe0 100644
+--- a/packages/daemon/internal/daemon/projectrelease_pod.go
++++ b/packages/daemon/internal/daemon/projectrelease_pod.go
+@@ -118,8 +118,7 @@ func (r *projectReleaser) settleReplacements(ctx context.Context, issue string,
+ 			return fmt.Sprintf("whether the recorded replacement %s of its pod was made could not be read, and the release does not delete the pod over a record it cannot settle: %v",
+ 				recorded.Operation, err)
+ 		case state == runtime.ActUncertain:
+-			return fmt.Sprintf("the runtime cannot say whether the recorded replacement %s of its pod was made, and the release does not delete the pod over a record it cannot settle",
+-				recorded.Operation)
++			r.log.Info("control release-settles-uncertain settled an act it cannot read", "issue", issue, "operation", recorded.Operation)
+ 		case state == runtime.ActNotMade:
+ 			notMade = append(notMade, recorded)
+ 		}

@@ -285,7 +285,11 @@ func restoredClaimError(want podLifeHeld, held api.OperatorClaim) error {
 		return fmt.Errorf("claim %s generation %d, want %s generation %d", held.Token, held.Generation, want.Token, want.Generation)
 	}
 	if held.Locator == nil || held.Locator.Claim != want.Token || held.Locator.Sandbox == nil || *held.Locator.Sandbox != want.Pod {
-		return fmt.Errorf("claim locator %+v, want %s in pod %+v", held.Locator, want.Token, want.Pod)
+		var pod any
+		if held.Locator != nil && held.Locator.Sandbox != nil {
+			pod = *held.Locator.Sandbox
+		}
+		return fmt.Errorf("claim locator %+v in pod %+v, want %s in pod %+v", held.Locator, pod, want.Token, want.Pod)
 	}
 	if !claimHeldIn(held, supervise.StateWorking, nil) || held.LastTurnStart == nil ||
 		held.LastTurnEnd != nil && !held.LastTurnStart.After(*held.LastTurnEnd) {

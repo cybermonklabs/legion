@@ -1,0 +1,94 @@
+diff --git a/packages/daemon/internal/daemon/e2e_control_helper_read.go b/packages/daemon/internal/daemon/e2e_control_helper_read.go
+new file mode 100644
+index 00000000..0a75685c
+--- /dev/null
++++ b/packages/daemon/internal/daemon/e2e_control_helper_read.go
+@@ -0,0 +1,27 @@
++package daemon
++
++import (
++	"context"
++	"fmt"
++	"log/slog"
++	"time"
++)
++
++type controlLauncherReader interface {
++	ControlReadThroughLauncher(ctx context.Context, issue, podUID string) error
++}
++
++func controlHelperRead(ctx context.Context, rt any, log *slog.Logger, name, issue, podUID string) {
++	reader, ok := rt.(controlLauncherReader)
++	if !ok {
++		log.Error("control "+name+" could not read the workspace: its runtime sends no launcher frame", "runtime", fmt.Sprintf("%T", rt))
++		return
++	}
++	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
++	defer cancel()
++	if err := reader.ControlReadThroughLauncher(ctx, issue, podUID); err != nil {
++		log.Error("control "+name+" could not read the workspace", "issue", issue, "pod", podUID, "error", err)
++		return
++	}
++	log.Info("control "+name+" read the workspace", "issue", issue, "pod", podUID)
++}
+diff --git a/packages/daemon/internal/daemon/projectrelease.go b/packages/daemon/internal/daemon/projectrelease.go
+index f8cd2677..c09db466 100644
+--- a/packages/daemon/internal/daemon/projectrelease.go
++++ b/packages/daemon/internal/daemon/projectrelease.go
+@@ -236,6 +236,18 @@ func (r *projectReleaser) continueRelease(ctx context.Context, release store.Pro
+ 		return api.ProjectReleaseResponse{}, err
+ 	}
+ 	r.run = &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, result: view.Result, heldRefused: newRefusals()}
++	go func() {
++		sandboxes, err := r.pods.ProjectSandboxes(r.ctx)
++		if err != nil {
++			r.log.Error("control recovery-helper-read could not list the project's Sandboxes", "error", err)
++			return
++		}
++		for _, held := range sandboxes {
++			if held.Issue != "" && held.PodUID != "" {
++				controlHelperRead(r.ctx, r.pods, r.log, "recovery-helper-read", held.Issue, held.PodUID)
++			}
++		}
++	}()
+ 	go r.release(r.run)
+ 	return view, nil
+ }
+diff --git a/packages/daemon/internal/runtime/sandbox/e2e_control_helper_read.go b/packages/daemon/internal/runtime/sandbox/e2e_control_helper_read.go
+new file mode 100644
+index 00000000..90d998ca
+--- /dev/null
++++ b/packages/daemon/internal/runtime/sandbox/e2e_control_helper_read.go
+@@ -0,0 +1,32 @@
++package sandbox
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++
++	"github.com/sjawhar/legion/daemon/internal/claim"
++	"github.com/sjawhar/legion/daemon/internal/shimwire"
++)
++
++func (r *Runtime) ControlReadThroughLauncher(ctx context.Context, issue, podUID string) error {
++	token, err := claim.NewToken(r.project, issue, claim.RoleImplementer)
++	if err != nil {
++		return fmt.Errorf("name the launcher of %s: %w", issue, err)
++	}
++	session, err := r.launchers.await(ctx, token, podUID)
++	if err != nil {
++		return fmt.Errorf("launcher %s of pod %s did not connect: %w", token, podUID, err)
++	}
++	body, err := json.Marshal(map[string]any{"type": "workspace-work", "issue": issue, "timeoutMs": 5000, "id": "helper-read-control"})
++	if err != nil {
++		return err
++	}
++	session.mu.Lock()
++	defer session.mu.Unlock()
++	if session.closed || session.write == nil {
++		return errors.New("launcher connection closed")
++	}
++	return r.launchers.writeFrame(ctx, session, shimwire.Raw{Type: "workspace-work", JSON: body})
++}

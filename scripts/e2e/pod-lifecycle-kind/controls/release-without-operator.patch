@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/api/server.go b/packages/daemon/internal/api/server.go
+index b8ec9c03..8f1b3509 100644
+--- a/packages/daemon/internal/api/server.go
++++ b/packages/daemon/internal/api/server.go
+@@ -428,7 +428,7 @@ func (s *server) routes() []route {
+ 		{"POST /legion/v1/operator/intake/discard", s.operator(s.operatorIntakeDiscard)},
+ 		{"POST /legion/v1/operator/project/pause", s.operator(s.operatorProjectPause)},
+ 		{"POST /legion/v1/operator/project/resume", s.operator(s.operatorProjectResume)},
+-		{"POST " + ProjectReleaseRoute, s.operator(s.startProjectRelease)},
++		{"POST " + ProjectReleaseRoute, s.startProjectRelease},
+ 		{"GET " + ProjectReleaseRoute, s.operator(s.readProjectRelease)},
+ 		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},
+ 		{"POST /legion/v1/operator/project/p0-bound/clear", s.operator(s.operatorProjectP0BoundClear)},

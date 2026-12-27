@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/daemon/projectrelease_pod.go b/packages/daemon/internal/daemon/projectrelease_pod.go
+index db7dfd42..13ad699b 100644
+--- a/packages/daemon/internal/daemon/projectrelease_pod.go
++++ b/packages/daemon/internal/daemon/projectrelease_pod.go
+@@ -51,7 +51,8 @@ func (r *projectReleaser) awaitQuiet(ctx context.Context, run *releaseRun, pod *
+ 	defer reread.Stop()
+ 	for {
+ 		claims := r.issueViews(pod.sandbox.Issue)
+-		if !inTurn(claims) && !r.background(ctx, claims).holds() && !inTurn(r.issueViews(pod.sandbox.Issue)) {
++		if !inTurn(claims) && !inTurn(r.issueViews(pod.sandbox.Issue)) {
++			r.log.Info("control release-ignores-background-writer found the pod quiet without reading its background work", "issue", pod.sandbox.Issue)
+ 			return
+ 		}
+ 		select {

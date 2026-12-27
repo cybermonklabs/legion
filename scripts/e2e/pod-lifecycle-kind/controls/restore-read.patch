@@ -1,0 +1,64 @@
+diff --git a/packages/daemon/internal/daemon/e2e_control_pod_read.go b/packages/daemon/internal/daemon/e2e_control_pod_read.go
+new file mode 100644
+index 00000000..a7617aa1
+--- /dev/null
++++ b/packages/daemon/internal/daemon/e2e_control_pod_read.go
+@@ -0,0 +1,44 @@
++package daemon
++
++import (
++	"context"
++	"fmt"
++	"log/slog"
++	"os"
++	"os/exec"
++	"strings"
++	"time"
++)
++
++func controlPodRead(ctx context.Context, log *slog.Logger, name, issue string) {
++	read, err := controlReadPod(ctx, issue)
++	if err != nil {
++		log.Error("control "+name+" could not read the workspace", "issue", issue, "error", err)
++		return
++	}
++	log.Info("control "+name+" read the workspace", "issue", issue, "read", read)
++}
++
++func controlReadPod(ctx context.Context, issue string) (string, error) {
++	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
++	defer cancel()
++	config := os.Getenv("LEGION_E2E_UPGRADE_KUBE_AUDIT")
++	if config == "" {
++		return "", fmt.Errorf("the daemon's audited Kubernetes client has no kubeconfig")
++	}
++	base := []string{"--kubeconfig", config, "-n", "legion"}
++	found, err := exec.CommandContext(ctx, "kubectl", append(base, "get", "pods", "-l", "legion.dev/issue="+issue,
++		"--field-selector=status.phase=Running", "-o", "jsonpath={.items[*].metadata.name}")...).Output()
++	if err != nil {
++		return "", fmt.Errorf("find the running pod of %s: %w", issue, err)
++	}
++	pods := strings.Fields(string(found))
++	if len(pods) == 0 {
++		return "", fmt.Errorf("%s has no running pod", issue)
++	}
++	changed, err := exec.CommandContext(ctx, "kubectl", append(base, "exec", pods[0], "--", "jj", "--ignore-working-copy", "diff", "--name-only")...).Output()
++	if err != nil {
++		return "", fmt.Errorf("read the workspace of pod %s: %w", pods[0], err)
++	}
++	return pods[0] + ": " + strings.TrimSpace(string(changed)), nil
++}
+diff --git a/packages/daemon/internal/daemon/supervisor.go b/packages/daemon/internal/daemon/supervisor.go
+index 8cf78376..2922f94f 100644
+--- a/packages/daemon/internal/daemon/supervisor.go
++++ b/packages/daemon/internal/daemon/supervisor.go
+@@ -355,6 +355,9 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
+ 		s.mu.Lock()
+ 		s.add(c.Token, m)
+ 		s.mu.Unlock()
++		if c.Role == claim.RoleImplementer && c.Locator != nil && c.Locator.Sandbox != nil {
++			controlPodRead(ctx, s.log, "restore-read", c.Issue)
++		}
+ 	}
+ 	return unfinished, nil
+ }

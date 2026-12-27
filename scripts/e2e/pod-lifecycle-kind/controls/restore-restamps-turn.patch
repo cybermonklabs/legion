@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/daemon/supervisor.go b/packages/daemon/internal/daemon/supervisor.go
+index 8cf78376..b3686f8a 100644
+--- a/packages/daemon/internal/daemon/supervisor.go
++++ b/packages/daemon/internal/daemon/supervisor.go
+@@ -348,6 +348,10 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
+ 		if unfinishedLaunch {
+ 			unfinished = append(unfinished, c.Token)
+ 		}
++		if start, open := c.OpenTurn(); open && c.State == supervise.StateWorking && c.Role == claim.RoleImplementer {
++			c.LastTurnStart = start.Add(time.Millisecond)
++			s.log.Info("control restore-restamps-turn restamped the restored turn", "claim", c.Token, "stored", start, "restored", c.LastTurnStart)
++		}
+ 		m, err := supervise.NewMachine(s.ctx, s.deps, c)
+ 		if err != nil {
+ 			return nil, err

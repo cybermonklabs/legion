@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/daemon/daemon_api.go b/packages/daemon/internal/daemon/daemon_api.go
+index 74ee1196..f3fcdcc4 100644
+--- a/packages/daemon/internal/daemon/daemon_api.go
++++ b/packages/daemon/internal/daemon/daemon_api.go
+@@ -110,9 +110,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
+ 		if releaser.pods == nil || releaser.noWorkflow {
+ 			s.log.Warn("project release stays active until a daemon with its pod runtime and workflow can continue it",
+ 				"release", releaseAtBoot.ID)
+-		} else if _, err := releaser.continueRelease(ctx, releaseAtBoot); err != nil {
+-			listener.Close()
+-			return err
++		} else {
++			s.log.Info("control release-not-resumed left the active release unresumed", "release", releaseAtBoot.ID)
+ 		}
+ 	}
+ 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{

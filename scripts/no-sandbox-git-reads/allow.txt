@@ -225,3 +225,10 @@ packages/pi-legion/scripts/skill-scenarios/owner-cases-run.ts	Bun.spawnSync(["gi
 scripts/e2e/automatic-upgrade-kind/controls/replacement-helper-read-logs-only.patch	workspace-work	negative control runs a checkout read through the old launcher
 scripts/e2e/automatic-upgrade-kind/controls/replacement-helper-read-logs-only.patch	workspace-work-result	negative control observes the old launcher's checkout-read reply
 scripts/e2e/automatic-upgrade-kind.sh	workspace-work	expects the launcher-read control to fail at the stream observer
+scripts/e2e/docs/round-read-full-checkout-kind.md	workspace-read	says the daemon waits on no workspace-read budget
+scripts/e2e/pod-lifecycle-kind/controls/close-helper-read.patch	workspace-work	negative control sends a checkout read to the launcher
+scripts/e2e/pod-lifecycle-kind/controls/dry-run-helper-read.patch	workspace-work	negative control sends a checkout read to the launcher
+scripts/e2e/pod-lifecycle-kind/controls/recovery-helper-read.patch	workspace-work	negative control sends a checkout read to the launcher
+scripts/e2e/pod-lifecycle-kind/controls/release-helper-read.patch	workspace-work	negative control sends a checkout read to the launcher
+scripts/e2e/pod-lifecycle-kind/controls/restore-helper-read.patch	workspace-work	negative control sends a checkout read to the launcher
+scripts/e2e/pod-lifecycle-kind.sh	workspace-work	expects the launcher-read controls to fail at the stream observer

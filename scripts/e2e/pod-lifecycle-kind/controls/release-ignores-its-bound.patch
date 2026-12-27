@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/projectrelease_pod.go b/packages/daemon/internal/daemon/projectrelease_pod.go
+index db7dfd42..90f67d72 100644
+--- a/packages/daemon/internal/daemon/projectrelease_pod.go
++++ b/packages/daemon/internal/daemon/projectrelease_pod.go
+@@ -57,8 +57,6 @@ func (r *projectReleaser) awaitQuiet(ctx context.Context, run *releaseRun, pod *
+ 		select {
+ 		case <-ctx.Done():
+ 			return
+-		case <-bound.C():
+-			return
+ 		case <-reread.C:
+ 		}
+ 	}

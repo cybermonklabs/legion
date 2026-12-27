@@ -1,0 +1,32 @@
+diff --git a/packages/daemon/internal/daemon/projectrelease_pod.go b/packages/daemon/internal/daemon/projectrelease_pod.go
+index db7dfd42..f5f384a2 100644
+--- a/packages/daemon/internal/daemon/projectrelease_pod.go
++++ b/packages/daemon/internal/daemon/projectrelease_pod.go
+@@ -2,7 +2,6 @@ package daemon
+ 
+ import (
+ 	"context"
+-	"errors"
+ 	"fmt"
+ 	"slices"
+ 	"strings"
+@@ -74,16 +73,9 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
+ 		r.leave(ctx, run, pod, "its claims were "+r.stopWaitRanOut()+": "+pendingWords(pending))
+ 		return
+ 	}
+-	authorized, unsettled := false, ""
+-	err := r.pods.SuspendIssueSandbox(ctx, pod.sandbox.Name, pod.sandbox.Issue, pod.sandbox.Tree, func(context.Context) (bool, error) {
+-		authorized = ctx.Err() == nil && !r.mark.finished()
+-		return authorized, nil
+-	}, func(ctx context.Context, read runtime.ActRead) error {
+-		if unsettled = r.settleReplacements(ctx, pod.sandbox.Issue, read); unsettled != "" {
+-			return errors.New(unsettled)
+-		}
+-		return nil
+-	})
++	authorized, unsettled := true, ""
++	var err error
++	r.log.Info("control release-skips-delete recorded the pod deleted without deleting it", "sandbox", pod.sandbox.Name)
+ 	switch {
+ 	case unsettled != "":
+ 		r.leave(ctx, run, pod, unsettled)

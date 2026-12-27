@@ -1,0 +1,62 @@
+diff --git a/packages/daemon/internal/daemon/e2e_control_pod_read.go b/packages/daemon/internal/daemon/e2e_control_pod_read.go
+new file mode 100644
+index 00000000..a7617aa1
+--- /dev/null
++++ b/packages/daemon/internal/daemon/e2e_control_pod_read.go
+@@ -0,0 +1,44 @@
++package daemon
++
++import (
++	"context"
++	"fmt"
++	"log/slog"
++	"os"
++	"os/exec"
++	"strings"
++	"time"
++)
++
++func controlPodRead(ctx context.Context, log *slog.Logger, name, issue string) {
++	read, err := controlReadPod(ctx, issue)
++	if err != nil {
++		log.Error("control "+name+" could not read the workspace", "issue", issue, "error", err)
++		return
++	}
++	log.Info("control "+name+" read the workspace", "issue", issue, "read", read)
++}
++
++func controlReadPod(ctx context.Context, issue string) (string, error) {
++	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
++	defer cancel()
++	config := os.Getenv("LEGION_E2E_UPGRADE_KUBE_AUDIT")
++	if config == "" {
++		return "", fmt.Errorf("the daemon's audited Kubernetes client has no kubeconfig")
++	}
++	base := []string{"--kubeconfig", config, "-n", "legion"}
++	found, err := exec.CommandContext(ctx, "kubectl", append(base, "get", "pods", "-l", "legion.dev/issue="+issue,
++		"--field-selector=status.phase=Running", "-o", "jsonpath={.items[*].metadata.name}")...).Output()
++	if err != nil {
++		return "", fmt.Errorf("find the running pod of %s: %w", issue, err)
++	}
++	pods := strings.Fields(string(found))
++	if len(pods) == 0 {
++		return "", fmt.Errorf("%s has no running pod", issue)
++	}
++	changed, err := exec.CommandContext(ctx, "kubectl", append(base, "exec", pods[0], "--", "jj", "--ignore-working-copy", "diff", "--name-only")...).Output()
++	if err != nil {
++		return "", fmt.Errorf("read the workspace of pod %s: %w", pods[0], err)
++	}
++	return pods[0] + ": " + strings.TrimSpace(string(changed)), nil
++}
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index e2460b94..e4e4f0ed 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3556,6 +3556,7 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
+ 	if !ok {
+ 		return nil
+ 	}
++	controlPodRead(ctx, r.log, "close-read", row.Issue)
+ 	closing := store.IssueClose{Issue: row.Issue, Tree: value.Tree, IssueGeneration: value.Generation,
+ 		TreeGeneration: value.TreeGeneration, Row: row.ID}
+ 	ended := true

@@ -1,0 +1,82 @@
+# pod-lifecycle-kind.sh
+
+This proof boots the Legion daemon and real workers on a private Kubernetes in Docker (kind) cluster with Agent Sandbox and gVisor.
+It removes and keeps issue pods only through the daemon's own routes: a restart, a child's close in Dispatch, and `legion project release`.
+No update round, pod update request or worker's update answer takes part.
+
+The daemon reaches Kubernetes as its own ServiceAccount, `legion:legion-daemon`, through the driver's proxy.
+The API server audits every request of that account, each pod `exec`, `attach`, `portforward` and `log` request, and each write to a pod, a volume claim or a Sandbox.
+Each step fails when the audit shows an `exec`, `attach` or `portforward` request of the daemon's account, or when the daemon writes a `workspace-work` or `read-unpushed` frame on the worker stream.
+Each step also needs at least one audited request of the daemon's account, so an audit that records nothing fails instead of passing.
+The audit counts the daemon's `pods/log` requests per step without failing on them: they read what a container wrote to its standard streams, not its workspace.
+The fixture's own `kubectl exec` uses the cluster's admin account.
+
+## Arms
+
+- `lifecycle` holds the implementer's first turn open across a daemon restart and checks that the restored claim has the stored token, generation, pod and turn start.
+  The restart is configured with a second image, and the healthy pod keeps its identity for three grace periods.
+  It then closes a dirty child in Dispatch: the child's pod identity disappears from Kubernetes, its roles end, and its volume claim, which the pod owns, goes with it.
+  A release without the operator token, and one with another token, are refused and change nothing.
+  The dry run keeps the pod, the role processes and the claim and stores nothing.
+  The release then waits while a turn runs, and stops the role and deletes the pod only after its bound.
+
+- `background` holds the release on a background writer past its bound.
+  While it waits, the driver records one act on the current pod and one on a pod identity the Sandbox does not run.
+  The release forgets only the first record, as an act that took nothing, and keeps the other.
+
+- `writer-ends` stops the writer inside a longer bound; the release then deletes the pod before the bound.
+
+- `recovery` stops the daemon while a release waits on a running turn.
+  With no new release command, the next boot continues the release, which deletes the pod after the turn ends and finishes once.
+
+- `unknown-outcome` holds the pod deleting with a finalizer while an act on its Sandbox's volume stands.
+  The release cannot tell whether that act was made, and leaves the pod and its Sandbox.
+
+## Run the proof
+
+Use an x86-64 Linux runner with Docker, Go, Git, Bun, OpenSSL, `jq`, `kubectl`, `curl`, `zstd`, GNU tar with `--zstd`, `awk`, `sha256sum` and `sha512sum`.
+The driver starts private PostgreSQL and NATS services, a model stand-in, a repository server and a [test secrets broker](./lib/kind-broker.md#libkind-brokersh).
+It requires no production credentials.
+The worker images are made as [`automatic-upgrade-kind.sh`](./automatic-upgrade-kind.md) makes them, and `LEGION_E2E_IMAGE` overrides the pinned worker digest.
+The script gives the cluster an audit policy and log through [`kind_sandbox_create`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `AUDIT` argument.
+
+```sh
+bash scripts/e2e/pod-lifecycle-kind.sh
+bash scripts/e2e/pod-lifecycle-kind.sh --arms
+bash scripts/e2e/pod-lifecycle-kind.sh --arm recovery
+bash scripts/e2e/pod-lifecycle-kind.sh --controls
+bash scripts/e2e/pod-lifecycle-kind.sh --control release-stale-uid --control close-read
+```
+
+With no arguments, the script runs every arm and then every control.
+Each run builds the driver and the release command from the recorded commit, extracted afresh, and a control applies its one production patch to that copy.
+A control runs its arm only up to the step it must fail, and skips earlier steps it does not need.
+It passes only when the driver fails with the expected `FAIL` line and, where the patch logs one, the patched code's marker is in a boot's daemon log.
+A direct read control runs `kubectl exec` through the daemon's own audited client; a helper read control writes a `workspace-work` frame to the role's launcher.
+
+| Control | Defect the driver rejects |
+| :--- | :--- |
+| `restore-restamps-turn` | The restart restores the open turn with a start one millisecond later. |
+| `restore-read`, `restore-helper-read` | The restart reads the workspace of each restored implementer's pod. |
+| `treat-nonbreaking-drift-as-due` | Ordinary image drift replaces the quiet pod (`automatic-upgrade-kind`'s patch). |
+| `close-guard` | The child's close waits for a confirmation (`automatic-upgrade-kind`'s patch). |
+| `close-read`, `close-helper-read` | The child's close reads the child's workspace. |
+| `release-without-operator` | The release route accepts a caller without the operator token. |
+| `dry-run-stops` | The dry run stops a live role (`automatic-upgrade-kind`'s patch). |
+| `dry-run-read`, `dry-run-helper-read` | The dry run reads each pod's workspace. |
+| `release-read` | The release reads the pod's checkout before it waits (`automatic-upgrade-kind`'s patch). |
+| `release-helper-read` | The release reads the pod's workspace through the launcher before it waits. |
+| `release-ignores-active-turn` | The release does not wait for a running turn. |
+| `release-ignores-its-bound` | The release waits past its bound. |
+| `release-skips-delete` | The release records the pod deleted without deleting it. |
+| `release-ignores-background-writer` | The release does not wait for reported background work. |
+| `release-stale-uid` | The release's settle reads an act on another pod identity as one that took nothing. |
+| `release-not-resumed` | The boot does not continue an active release. |
+| `release-resumed-twice` | The boot continues an active release twice. |
+| `recovery-read`, `recovery-helper-read` | The boot's continuation reads each pod's workspace. |
+| `release-settles-uncertain` | The release deletes the pod over an act whose outcome the runtime cannot tell. |
+
+Run it on a Linux host with a privileged Docker daemon, as the [on-demand proof guide](running-proofs.md#proof-scripts) says.
+
+`POD_LIFECYCLE_KIND_EVIDENCE_DIR` sets where the script keeps each run's transcript, daemon logs, release answers, `report.json` and `pod-lifecycle.json`, which holds each step's audit counts and the acts the audit recorded, and the API server's whole audit log, `audit.log.zst`.
+The script uses a private cluster and removes it, and both images it made, after the run.
