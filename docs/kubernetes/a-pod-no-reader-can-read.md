@@ -5,14 +5,16 @@ A role's shim built before that read sends the `workspace-work` frame on to Oh M
 The daemon knows by the type of that frame, and never by its words, that the shim cannot read the workspace (`Conn.WorkspaceWork`, `internal/stream/conn.go`).
 It sends that connection no second `workspace-work` frame, at a later act or an hour later.
 A new connection of the role, after a relaunch, is asked once.
-A refusal inside a `workspace-work-result` frame comes from a shim that knows the read, and it is a read that failed, whatever its words.
+A refusal inside a `workspace-work-result` frame comes from a shim that knows the read, and it is a read that failed, whatever its words, but for two refusals of a reader made before contract entry `20261224203006` (`sha256-review-heads`).
+Such a reader refuses a 64-digit merged head in the request: the daemon asks it once more without the 64-digit heads.
+It also refuses a 64-digit side head of the workspace: the daemon asks the pod's launcher for the read of every head.
 After a shim's refusal in a `response` frame, the daemon reads through the pod's launcher, where its hello says `readsWorkspace`, sent the same merged heads as the shim (`WorkspaceWork`, `internal/runtime/sandbox/sandbox.go`).
 All roles of a pod run one image, so one shim's refusal speaks for every shim of the pod, and the daemon asks the shim of no other role.
 A read through the reviewer, whose shim reads only its own clone, goes to that launcher, or else to the shim of another role whose process runs in the pod.
 A clean read through that reader lets the act go on, and a read that finds work keeps the pod, as a read through the role's own shim does.
 A pod has no reader where each of its connected, ready launchers says nothing of reading a workspace (`runtime.ErrNoWorkspaceReader`), and either a shim of it refused in a `response` frame or no shim was asked, since no role process runs in the pod or the read went through the reviewer and no other role's process runs in it.
 The error records whether a role's shim refused the read (`runtime.NoWorkspaceReaderError`), so the hold and the notices say what the evidence shows.
-Every other failure is a read that failed: a read that runs out of time, a refusal inside `workspace-work-result`, a launcher that refuses, and a pod with no connected, ready launcher, of which the daemon cannot tell yet whether it has a reader.
+Every other failure is a read that failed: a read that runs out of time, any other refusal inside `workspace-work-result`, a launcher that refuses, and a pod with no connected, ready launcher, of which the daemon cannot tell yet whether it has a reader.
 An older shim's clean answer that does not affirm it counted side heads is also a partial read, not a no-reader decline.
 The daemon asks that pod's launcher for the all-head read.
 If the launcher cannot make it, the read is an ordinary failed read, not a `workspace_no_reader` decline.
