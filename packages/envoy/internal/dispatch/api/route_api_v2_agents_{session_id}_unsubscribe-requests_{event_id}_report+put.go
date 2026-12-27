@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/agents/{session_id}/unsubscribe-requests/{event_id}/report", Auth: authBearer, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/agents/{session_id}/unsubscribe-requests/{event_id}/report", Caller: callerRule{Kind: callerNamedSession}, Versions: onlyV2,
 		Sight: sightOwn,
 		Description: "The session's own program reports that it carried out one unsubscribe request, so the request is " +
 			"open no longer: event_id is the one GET /api/v2/agents/{session_id}/unsubscribe-requests answers. Appends " +

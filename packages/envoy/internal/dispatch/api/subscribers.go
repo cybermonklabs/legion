@@ -103,9 +103,8 @@ func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) requireSeenIssue(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return "", false
 	}
 	project, ok := s.subscriberIssueProject(w, r, key)
@@ -113,6 +112,21 @@ func (s *server) requireSeenIssue(w http.ResponseWriter, r *http.Request, key st
 		return "", false
 	}
 	return project, s.requireSeenProject(w, r, caller, project, errorf(apicode.IssueNotFound, "no issue %s", key))
+}
+
+type seenIssueKey struct{}
+
+type seenIssueRow struct{ key, project string }
+
+var errNoSeenIssue = errors.New("api: an issue's subscriber removal reached its handler with no issue its caller rule held the caller to")
+
+func (s *server) seenIssueProject(w http.ResponseWriter, r *http.Request, key string) (project string, ok bool) {
+	seen, carried := r.Context().Value(seenIssueKey{}).(seenIssueRow)
+	if !carried || seen.key != key {
+		s.writeHandlerError(w, r, errNoSeenIssue)
+		return "", false
+	}
+	return seen.project, true
 }
 
 func (s *server) subscriberIssueProject(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
@@ -124,10 +138,11 @@ func (s *server) subscriberIssueProject(w http.ResponseWriter, r *http.Request, 
 	return project, true
 }
 
+type seenDocumentKey struct{}
+
 func (s *server) pathDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
-	if _, _, err := s.optionalActor(r); err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return model.Artifact{}, false
+	if artifact, carried := r.Context().Value(seenDocumentKey{}).(model.Artifact); carried && artifact.ID == r.PathValue("id") {
+		return artifact, true
 	}
 	artifact, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
@@ -257,16 +272,14 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 }
 
 func (s *server) removesAsPerson(w http.ResponseWriter, r *http.Request) (person, ok bool) {
-	caller, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return false, false
 	}
 	return human || caller.Credential.Holds(model.ScopePerson), true
 }
 
 func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request) {
-	r = s.withResolvedCaller(r)
 	key := r.PathValue("key")
 	person, ok := s.removesAsPerson(w, r)
 	if !ok {
@@ -274,7 +287,7 @@ func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request)
 	}
 	var project string
 	if !person {
-		project, ok = s.requireSeenIssue(w, r, key)
+		project, ok = s.seenIssueProject(w, r, key)
 		if !ok {
 			return
 		}
@@ -293,7 +306,6 @@ func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Request) {
-	r = s.withResolvedCaller(r)
 	artifact, ok := s.pathDocument(w, r)
 	if !ok {
 		return
@@ -310,48 +322,38 @@ var unsubscribeUnprovenRefusal = apicode.Refusal{
 }
 
 func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, bool) {
-	caller, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, false
 	}
 	if human {
 		return s.actingPerson(w, r)
 	}
-	sessionID := r.PathValue("session_id")
-	proven := credentialProvesSession(caller)
 	asTheSession, sessionErr := bearerSessionActor(r, caller, named)
 	switch {
-	case proven && sessionErr == nil && asTheSession.ID == sessionID:
+	case credentialProvesSession(caller) && sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
-		acting, ok := s.actingPerson(w, r)
+		acting, ok := actingPersonOf(w, r, caller)
 		if !ok {
 			return model.Actor{}, false
 		}
 		return actSessionFromBody(w, r, acting, named)
-	case !proven:
-		why := "This credential proves no session"
-		if sessionErr == nil {
-			why = fmt.Sprintf("Session %s is only named by this credential and not proven by it", asTheSession.ID)
-		}
-		refuseMissingScope(w, r, model.ScopePerson, why+", so this removal is refused. "+
-			"End the subscription in the agent's own program, or ask a person to unsubscribe the agent on the page.")
-		return model.Actor{}, false
-	case sessionErr != nil:
-		s.writeHandlerError(w, r, sessionErr)
-		return model.Actor{}, false
 	default:
-		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
-			"a session may remove only its own subscription; removing session %s's needs the %s scope",
-			sessionID, model.ScopePerson))
+		s.writeHandlerError(w, r, errRemoverNotAdmitted)
 		return model.Actor{}, false
 	}
 }
 
+var errRemoverNotAdmitted = errors.New("api: a subscriber removal reached its handler with neither a person nor a credential that proves the path's session, which its caller rule refuses")
+
 func (s *server) subscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+	_, human, ok := s.admittedCaller(w, r)
+	if !ok {
+		return model.Actor{}, false
+	}
 	var input actorInput
-	if _, human, err := s.optionalActor(r); err == nil && !human && !s.decodeOptionalJSON(w, r, &input) {
+	if !human && !s.decodeOptionalJSON(w, r, &input) {
 		return model.Actor{}, false
 	}
 	return s.subscriptionRemover(w, r, input.Actor)

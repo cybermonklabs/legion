@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/artifacts/{id}/subscribers/{session_id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodDelete, Pattern: "/artifacts/{id}/subscribers/{session_id}", Caller: callerRule{Kind: callerSubscriptionRemover}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Ask a session's own program to end the session's subscription to a project document. A person asks it " +
 			"for any session, at a browser or with a credential that holds the person scope; a session asks it for itself " +

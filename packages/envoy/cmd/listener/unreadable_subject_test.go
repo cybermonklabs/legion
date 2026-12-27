@@ -270,7 +270,7 @@ func TestTheKeptRoleSweepDoesNotSkipCopiesWhoseEndItCannotRead(t *testing.T) {
 	if _, err := keepRoleMessage(harness.config, later, listenerTestEnvelope(contracts.RoleTopicPrefix+later, "unread-sweep-later."+id.New()), bus.Keep{For: 90 * time.Minute}); err != nil {
 		t.Fatalf("keep a copy on role %s's keep-time lane: %v", later, err)
 	}
-	reads.Fail(bustest.LastRead, bus.KeptRoleSubject(">"), -1)
+	reads.Fail(bustest.LastRead, bus.KeptTopicPrefix+">", -1)
 	sweep := newKeptRoleSweep()
 	sweepAgain(t, harness.config, sweep)
 	if sweep.from > first.sequence {

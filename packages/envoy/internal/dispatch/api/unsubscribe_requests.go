@@ -135,33 +135,14 @@ func (s *server) withUnsubscribeRequests(
 }
 
 func (s *server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, bool) {
-	caller, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, false
-	}
-	refuse := func() (model.Actor, bool) {
-		writeError(w, r, apicode.SessionScope, "only the session itself reads its unsubscribe requests and reports them")
-		return model.Actor{}, false
-	}
-	if human {
-		return refuse()
-	}
-	addressed, err := requestSessionID(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Actor{}, false
-	}
-	if credentialProvesSession(caller) && caller.ID != addressed {
-		return refuse()
 	}
 	session, err := bearerSessionActor(r, caller, named)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
-	}
-	if session.ID != addressed {
-		return refuse()
 	}
 	return session, true
 }
