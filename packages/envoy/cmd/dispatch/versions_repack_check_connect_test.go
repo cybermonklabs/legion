@@ -106,11 +106,11 @@ func TestConnectSourceWaitsForAFreeConnectionOfItsLogin(t *testing.T) {
 func repackReaderURL(t *testing.T, source *store.Store, settings map[string]string) *url.URL {
 	t.Helper()
 	ctx := context.Background()
-	suffix := make([]byte, 6)
+	suffix := make([]byte, 6+24)
 	if _, err := rand.Read(suffix); err != nil {
 		t.Fatal(err)
 	}
-	role, password := "repack_reader_"+hex.EncodeToString(suffix), hex.EncodeToString(suffix)+"Pw"
+	role, password := "repack_reader_"+hex.EncodeToString(suffix[:6]), hex.EncodeToString(suffix[6:])
 	if _, err := source.Pool.Exec(ctx, "create role "+role+" login password '"+password+"' connection limit 2"); err != nil {
 		t.Fatalf("create role %s: the database refused it (%v); this test needs a role that may create roles (CREATEROLE) or a superuser", role, err)
 	}

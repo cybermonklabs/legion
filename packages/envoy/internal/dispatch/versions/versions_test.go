@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -19,9 +20,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 var (
@@ -547,8 +550,8 @@ func TestTheZeroFormRefusesEveryOperation(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	db := storetest.Open(t)
 	sum := sha256.Sum256([]byte("hello\n"))
@@ -624,14 +627,39 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 		if written, err := store.FillTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is("XX001", "22021") {
 			t.Fatalf("strict fill wrote %d versions and returned %v, want no writes and a reconstruction error", written, err)
 		}
-		if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); written != 5 || err != nil {
-			t.Fatalf("tolerant fill wrote %d versions and returned %v, want five readable versions", written, err)
+		const marker = "stored-enum-value-must-not-be-logged"
+		newer := seedDocument(t, db, "COR", "COR-1", 1, "newer-plan")
+		declared := pmdoc.SchemaVersion() + 1
+		insertWholeVersion(t, db, newer, 1, ":::callout{#private kind=\""+marker+"\"}\nBody.\n:::\n", declared)
+		insertWholeVersion(t, db, newer, 2, task, 1)
+		stored, err := versions.Text(ctx, db.Pool, newer, 1)
+		if err != nil || stored.SchemaVersion != declared {
+			t.Fatalf("read declared-newer version: %+v, %v", stored, err)
+		}
+		if err := stored.Admit(); !errors.Is(err, pmdoc.ErrSchema) || !errors.Is(err, pmdoc.ErrUnknownElement) || !strings.Contains(err.Error(), marker) {
+			t.Fatalf("admit declared-newer version: %v, want a schema and unknown-element refusal naming the stored enum value", err)
+		}
+		var logs logtest.Buffer
+		logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
+		if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); written != 6 || err != nil {
+			t.Fatalf("tolerant fill wrote %d versions and returned %v, want six readable versions", written, err)
+		}
+		logged := logs.String()
+		if strings.Contains(logged, marker) {
+			t.Errorf("task run fill logged a stored enum value: %s", logged)
+		}
+		refusal, found := logtest.LineWhere(logtest.JSONLines(t, logged), func(line map[string]any) bool {
+			return line["artifact"] == newer && line["version"] == float64(1)
+		})
+		if !found || refusal["level"] != "ERROR" || refusal["error"] != pmdoc.ErrUnknownElement.Error() {
+			t.Errorf("declared-newer version log = %v, found %t, want an error log with only the unknown-element refusal class", refusal, found)
 		}
 		for _, document := range []struct {
 			id, want string
 		}{
 			{earlier, `[{"review": 1}, null, {"review": 3}, null, {"review": 5}]`},
 			{later, `[{"review": 1}, {"review": 1}]`},
+			{newer, `[null, {"review": 2}]`},
 		} {
 			var got string
 			if err := db.Pool.QueryRow(ctx, `

@@ -264,7 +264,6 @@ type servedDocument struct {
 	file            bool
 	numbers         []int
 	textNumbers     []int
-	taskIdentities  bool
 }
 
 func readServedDocument(t *testing.T, p *dispatchProcess, artifactID, twin, twinRoute string) *servedDocument {
@@ -337,10 +336,6 @@ func (d *servedDocument) reads() []versionRead {
 		}
 		add(subject, "GET /api/v2/artifacts/{id}/versions/{number}", "/api/v2/artifacts/"+d.id+"/versions/"+n, false)
 		add(subject, "GET /api/v2/artifacts/{id}/versions/{number}", "/api/v2/artifacts/"+d.id+"/versions/"+n+"?include=blocks", false)
-		if d.taskIdentities && slices.Contains(d.textNumbers, number) {
-			add(subject, "GET /api/v1/artifacts/{id}/versions/{number}", byID+"/versions/"+n+"?blocks=true&task-identities=true", false)
-			add(subject, "GET /api/v2/artifacts/{id}/versions/{number}", "/api/v2/artifacts/"+d.id+"/versions/"+n+"?include=blocks&task-identities=true", false)
-		}
 	}
 	return reads
 }
@@ -507,7 +502,6 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 	w.notes = readServedDocument(t, p, notesID, issueTwin, issueTwinRoute)
 	w.brief = readServedDocument(t, p, briefID, agentArtifacts, "/api/v1/agents/{session_id}/artifacts")
 	w.plan = readServedDocument(t, p, planID, issueTwin, issueTwinRoute)
-	w.plan.taskIdentities = true
 	if !slices.Equal(w.plan.numbers, []int{1, 2, 3, 4, 5}) || !slices.Equal(w.plan.textNumbers, []int{2, 3, 4, 5}) {
 		t.Fatalf("the plan holds versions %v and Markdown versions %v, want a file at 1 and Markdown at 2 to 5", w.plan.numbers, w.plan.textNumbers)
 	}
@@ -538,6 +532,14 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 	}
 	for _, document := range w.documents {
 		present = append(present, document.reads()...)
+		if document == w.plan {
+			for _, number := range w.plan.textNumbers {
+				n := strconv.Itoa(number)
+				subject := w.plan.name + " version " + n
+				add(subject, "GET /api/v1/artifacts/{id}/versions/{number}", "/api/v1/artifacts/"+w.plan.id+"/versions/"+n+"?blocks=true&task-identities=true", false)
+				add(subject, "GET /api/v2/artifacts/{id}/versions/{number}", "/api/v2/artifacts/"+w.plan.id+"/versions/"+n+"?include=blocks&task-identities=true", false)
+			}
+		}
 	}
 	issue, project := "/api/v1/issues/"+w.issue, "/api/v1/projects/"+w.project
 	add("the issue's documents", "GET /api/v1/issues/{key}/artifacts", issue+"/artifacts", false)
@@ -632,15 +634,14 @@ func (w *previousWorld) readThroughPlanIndexGap(t *testing.T, database *store.St
 	t.Helper()
 	requireGap := func(read versionRead) {
 		t.Helper()
-		var indexed, markers int
+		var markers int
 		if err := database.Pool.QueryRow(context.Background(), `
-			select count(*), count(*) filter (where version = 3)
-			from document_indexed_versions where artifact_id = $1::uuid and version between 1 and 5
-		`, w.plan.id).Scan(&indexed, &markers); err != nil {
+			select count(*) from document_indexed_versions where artifact_id = $1::uuid and version = 3
+		`, w.plan.id).Scan(&markers); err != nil {
 			t.Fatalf("%s: read the plan's incomplete block index: %v", read, err)
 		}
-		if markers != 0 || indexed >= 5 {
-			t.Fatalf("%s: the plan's block index holds %d versions through 5 and %d version 3 markers, want version 3 missing", read, indexed, markers)
+		if markers != 0 {
+			t.Fatalf("%s: the plan's block index holds %d version 3 markers, want version 3 missing", read, markers)
 		}
 	}
 	read := readThrough(t, process)
@@ -653,6 +654,26 @@ func (w *previousWorld) readThroughPlanIndexGap(t *testing.T, database *store.St
 		requireGap(request)
 		return answer
 	}
+}
+
+func planTaskIdentities(answer versionAnswer) (map[string]string, error) {
+	var listed struct {
+		Blocks *[]model.ArtifactBlock `json:"blocks"`
+	}
+	if err := json.Unmarshal(answer.body, &listed); err != nil || answer.status != http.StatusOK || listed.Blocks == nil {
+		return nil, fmt.Errorf("answered %d %s, want plan task blocks: %v", answer.status, abbreviatedBody(answer.body), err)
+	}
+	identities := make(map[string]string, len(*listed.Blocks))
+	for _, block := range *listed.Blocks {
+		if block.Type != "plan_task" {
+			return nil, fmt.Errorf("lists block %s of type %q, want plan_task", block.ID, block.Type)
+		}
+		if _, held := identities[block.ID]; held {
+			return nil, fmt.Errorf("lists plan task %s more than once", block.ID)
+		}
+		identities[block.ID] = block.BlockID
+	}
+	return identities, nil
 }
 
 func (w *previousWorld) requirePlanTaskIdentities(t *testing.T, label string, reading versionManifest) {
@@ -706,22 +727,13 @@ func (w *previousWorld) requirePlanTaskIdentities(t *testing.T, label string, re
 					}
 					continue
 				}
-				var listed struct {
-					Blocks *[]model.ArtifactBlock `json:"blocks"`
-				}
-				if err := json.Unmarshal(answer.body, &listed); err != nil || answer.status != http.StatusOK || listed.Blocks == nil {
-					t.Errorf("%s: GET %s answered %d %s, want plan task blocks: %v", label, read.target, answer.status, abbreviatedBody(answer.body), err)
+				got, err := planTaskIdentities(answer)
+				if err != nil {
+					t.Errorf("%s: GET %s %v", label, read.target, err)
 					continue
 				}
-				got := make(map[string]string, len(*listed.Blocks))
-				for _, block := range *listed.Blocks {
-					if block.Type != "plan_task" {
-						t.Errorf("%s: GET %s lists block %s of type %q, want plan_task", label, read.target, block.ID, block.Type)
-					}
-					got[block.ID] = block.BlockID
-				}
-				if len(*listed.Blocks) != len(want) || !maps.Equal(got, want) {
-					t.Errorf("%s: GET %s lists %d blocks with identities %v, want %v", label, read.target, len(*listed.Blocks), got, want)
+				if !maps.Equal(got, want) {
+					t.Errorf("%s: GET %s lists task identities %v, want %v", label, read.target, got, want)
 				}
 			}
 		}
@@ -747,6 +759,14 @@ func (w *previousWorld) requirePlanPredecessorDeltas(t *testing.T, database *sto
 		}
 	}
 	t.Log("the selected plan version 5 is whole; its predecessors 4, 3 and 2 store deltas on 5, 4 and 3")
+}
+
+func (w *previousWorld) storedPlanTaskRuns(t *testing.T, database *store.Store) string {
+	t.Helper()
+	return migrateRead[string](t, database, `
+		select jsonb_object_agg(v.number, f.task_run_starts)::text
+		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1::uuid`, w.plan.id)
 }
 
 func recordManifest(t *testing.T, reads []versionRead, read func(versionRead) versionAnswer) versionManifest {
@@ -1602,9 +1622,23 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools,
 	dumped := recordManifest(t, reads, world.readThroughPlanIndexGap(t, builds.database, builds.current()))
 	world.requirePlanTaskIdentities(t, "the current build before the dump", dumped)
 	releasePlanIndex()
+	planTaskRuns := world.storedPlanTaskRuns(t, builds.database)
+	const wantPlanTaskRuns = `{"1": null, "2": {"steady": 2, "returning": 2}, "3": {"steady": 2}, "4": {"steady": 2, "returning": 4}, "5": {"steady": 2, "returning": 4}}`
+	if planTaskRuns != wantPlanTaskRuns {
+		t.Fatalf("the plan's stored task run maps before the dump are %s, want %s", planTaskRuns, wantPlanTaskRuns)
+	}
 	began := time.Now()
-	restored, process := startOnARestore(t, builds, tools)
+	restored := restoreReadBack(t, builds, tools)
+	restoredTaskRuns := world.storedPlanTaskRuns(t, restored)
+	_, nats := multiprocessNATS(t)
+	options := builds.options(versionPassOff())
+	options.NATSURL = nats
+	process := builds.executable.start(t, databaseURLOf(t, restored), options)
+	waitTwoBuildHealthy(t, process)
 	t.Run("restore", func(t *testing.T) {
+		if restoredTaskRuns != planTaskRuns {
+			t.Errorf("the plan's stored task run maps immediately after restore, before boot, are %s, want the maps stored before the dump: %s", restoredTaskRuns, planTaskRuns)
+		}
 		awaitNothingOwed(t, restored)
 		awaitKeywordFillPast(t, restored, world.cut, store.TextVersionsRules)
 		world.requirePlanPredecessorDeltas(t, restored)
@@ -1660,6 +1694,9 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools,
 		if _, err := restored.Pool.Exec(context.Background(), `truncate artifact_version_forms`); err != nil {
 			t.Fatalf("empty the restored database's version forms: %v", err)
 		}
+		if got := world.storedPlanTaskRuns(t, restored); got == planTaskRuns {
+			t.Errorf("the plan's stored task run maps after emptying its version forms still equal %s, so the stored-map comparison would pass a restore that loses them", got)
+		}
 		reading := readEvery(deltaReads, readThrough(t, process))
 		for _, read := range deltaReads {
 			if line, _ := dumped.difference(read, reading, oneBuild); line != "" {
@@ -1684,17 +1721,10 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools,
 			} else {
 				t.Errorf("%s, %s: the restored database without its version forms' rows answers the whole plan version 5's task identities as before the dump, so the restore's comparison would pass a restore that loses its predecessor deltas' forms", read.subject, read)
 			}
-			answer := identities.answers[read.key()]
-			var listed struct {
-				Blocks *[]model.ArtifactBlock `json:"blocks"`
-			}
-			if err := json.Unmarshal(answer.body, &listed); err != nil || answer.status != http.StatusOK || listed.Blocks == nil {
-				t.Errorf("%s, %s: the restored database without its version forms' rows answers %d %s, want the whole plan version 5's blocks: %v", read.subject, read, answer.status, abbreviatedBody(answer.body), err)
+			got, err := planTaskIdentities(identities.answers[read.key()])
+			if err != nil {
+				t.Errorf("%s, %s: the restored database without its version forms' rows %v", read.subject, read, err)
 				continue
-			}
-			got := make(map[string]string, len(*listed.Blocks))
-			for _, block := range *listed.Blocks {
-				got[block.ID] = block.BlockID
 			}
 			refKey := world.issue + "/plan-md"
 			want := map[string]string{"steady": refKey + "#steady@2", "returning": refKey + "#returning@4"}
@@ -1730,7 +1760,7 @@ func deltasOf(t *testing.T, builds *twoBuilds, documents []*servedDocument) []re
 	return deltas
 }
 
-func startOnARestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools) (*store.Store, *dispatchProcess) {
+func restoreReadBack(t *testing.T, builds *twoBuilds, tools storetest.DumpTools) *store.Store {
 	t.Helper()
 	restoredURL := storetest.Restore(t, tools, storetest.Dump(t, tools, builds.database, "read-back"))
 	restored, err := store.Open(context.Background(), restoredURL)
@@ -1738,12 +1768,7 @@ func startOnARestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools)
 		t.Fatalf("open the restored database: %v", err)
 	}
 	t.Cleanup(restored.Pool.Close)
-	_, nats := multiprocessNATS(t)
-	options := builds.options(versionPassOff())
-	options.NATSURL = nats
-	process := builds.executable.start(t, databaseURLOf(t, restored), options)
-	waitTwoBuildHealthy(t, process)
-	return restored, process
+	return restored
 }
 
 func deltaWithOneByteChanged(t *testing.T, delta []byte) []byte {

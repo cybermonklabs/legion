@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -31,7 +32,7 @@ func FillReadableTaskRunStarts(ctx context.Context, pool *Pool) (int64, error) {
 	var lastDeferred string
 	return fillTaskRunStarts(ctx, pool, func(version versions.TaskRunStartsCursor, err error) {
 		if version.ArtifactID != lastDeferred {
-			slog.Error("dispatch: defer task run starts for an unreadable version", "artifact", version.ArtifactID, "version", version.Number, "error", err)
+			slog.Error("dispatch: defer task run starts for an unreadable version", "artifact", version.ArtifactID, "version", version.Number, "error", pmdoc.RefusalClass(err))
 			lastDeferred = version.ArtifactID
 		}
 	})

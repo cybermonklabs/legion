@@ -160,7 +160,11 @@ type repackSource struct {
 }
 
 const repackStoredBytes = `coalesce(pg_catalog.octet_length(v.markdown)::bigint, 0) + coalesce(pg_catalog.octet_length(v.content)::bigint, 0)
-	+ coalesce(pg_catalog.pg_column_size(v.search)::bigint, 0) + coalesce(pg_catalog.pg_column_size(f.delta)::bigint, 0)`
+	+ coalesce(pg_catalog.pg_column_size(v.search)::bigint, 0) + coalesce(pg_catalog.pg_column_size(f.delta)::bigint, 0)
+	+ coalesce(pg_catalog.pg_column_size(v.authors)::bigint, 0) + coalesce(pg_catalog.octet_length(v.summary)::bigint, 0)
+	+ coalesce(pg_catalog.octet_length(v.mime)::bigint, 0) + coalesce(pg_catalog.octet_length(v.sha256)::bigint, 0)
+	+ coalesce(pg_catalog.octet_length(v.doc_update_row)::bigint, 0) + coalesce(pg_catalog.octet_length(v.document_token)::bigint, 0)
+	+ coalesce(pg_catalog.octet_length(f.text_sha256)::bigint, 0)`
 
 func sourceRows[T any](ctx context.Context, source *repackSource, scan pgx.RowToFunc[T], sql string, args ...any) ([]T, error) {
 	began := time.Now()

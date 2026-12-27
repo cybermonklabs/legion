@@ -106,7 +106,8 @@ func (*beforeSourceRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuer
 // scratch session connects while the role in the scratch database sets statement_timeout,
 // lock_timeout and idle_in_transaction_session_timeout, so it starts at each of them, and
 // RepackCheck leaves each at none. RepackCheck rewrites none of artifacts, artifact_versions and
-// artifact_version_forms before the pass, and rewrites each after it.
+// artifact_version_forms before the pass, and rewrites each after it. A version row counts toward
+// its batch with every variable-size column it holds, and one larger than BatchBytes is read alone.
 func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -178,6 +179,55 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		return checkTraced(t, source, options, nil, pass)
 	}
 	options := versions.RepackCheckOptions{Documents: 10, MinVersions: 36, MaxTextBytes: 1 << 30, BatchBytes: 8 << 10, StopAfterCalls: 2}
+	copyWindows := func(t *testing.T, source *store.Store, batchBytes int64, facts map[string]map[int]versionFacts) map[string][][2]int {
+		t.Helper()
+		bounded := options
+		bounded.MinVersions, bounded.BatchBytes = 0, batchBytes
+		for _, numbers := range facts {
+			bounded.MinVersions += len(numbers)
+		}
+		windows := map[string][][2]int{}
+		tracer := &beforeSourceRead{marker: "t.number between", observe: func(data pgx.TraceQueryStartData) {
+			if len(data.Args) != 3 {
+				t.Fatalf("source copy batch arguments = %v, want a document and two version bounds", data.Args)
+			}
+			document, documentOK := data.Args[0].(string)
+			start, startOK := data.Args[1].(int)
+			last, lastOK := data.Args[2].(int)
+			if !documentOK || !startOK || !lastOK {
+				t.Fatalf("source copy batch arguments = %v, want a document's id and two integer version numbers", data.Args)
+			}
+			windows[document] = append(windows[document], [2]int{start, last})
+		}}
+		read := false
+		report, err := checkTraced(t, source, bounded, tracer, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
+			requireCopied := func() {
+				for document, before := range facts {
+					requireFacts(t, scratch.Pool, document, before)
+					for number := range before {
+						if got, want := storedAuthors(t, scratch, document, number), storedAuthors(t, source, document, number); got != want {
+							t.Errorf("version %d of document %s has the authors %s in the copy, want the source's %s", number, document, got, want)
+						}
+					}
+				}
+			}
+			return func(ctx context.Context) (versions.PassReport, error) {
+				read = true
+				requireCopied()
+				result, err := versions.Pass(ctx, scratch.Pool, noGate, versions.DefaultPassLimits, logger)
+				requireCopied()
+				return result, err
+			}
+		})
+		if err != nil {
+			t.Fatalf("RepackCheck: %v", err)
+		}
+		if !read || report.Documents != len(facts) || report.Versions != bounded.MinVersions || len(report.Differing) != 0 {
+			t.Errorf("copy read %t, documents %d, versions %d, differing %v; want all %d versions of %d documents copied and preserved",
+				read, report.Documents, report.Versions, report.Differing, bounded.MinVersions, len(facts))
+		}
+		return windows
+	}
 
 	t.Run("versions.Pass changes every old-form row and keeps every version", func(t *testing.T) {
 		t.Parallel()
@@ -240,31 +290,76 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		}
 	})
 
-	t.Run("task run starts count toward each source copy batch", func(t *testing.T) {
+	t.Run("every variable-size column counts toward each source copy batch", func(t *testing.T) {
 		t.Parallel()
 		mapped := storetest.Open(t)
 		document := seedDocument(t, mapped, "MAP", "MAP-1", 1, "mapped")
-		for number := 1; number <= 3; number++ {
-			insertWholeVersion(t, mapped, document, number, "", 1)
-		}
+		texts := []string{fileVersion, "The older text.\n", "The newest text.\n"}
+		writeVersions(t, mapped, document, texts)
+		convertToDelta(t, mapped, document, 2, texts[2], texts[1])
 		recordTaskRuns(t, mapped, document)
+		if _, err := mapped.Pool.Exec(ctx, `
+			update artifact_versions
+			   set summary = 'Version ' || number, doc_update_row = '7410', document_token = 'token ' || number,
+			       authors = jsonb_build_array(jsonb_build_object('kind', 'user', 'id', 'author ' || number))
+			 where artifact_id = $1::uuid`, document); err != nil {
+			t.Fatalf("write the summary, authors and render stamp of each version: %v", err)
+		}
+
+		const versionRows = `
+			  from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+			 where v.artifact_id = $1::uuid`
+		type variableColumn struct{ name, bytes string }
+		rows, err := mapped.Pool.Query(ctx, `
+			select format('%s.%I', t.alias, a.attname),
+			       format('coalesce(%s(%s.%I)::bigint, 0)',
+			              case when format_type(a.atttypid, null) in ('text', 'bytea') then 'octet_length' else 'pg_column_size' end,
+			              t.alias, a.attname)
+			  from (values ('artifact_versions', 'v'), ('artifact_version_forms', 'f')) as t(name, alias)
+			  join pg_attribute a on a.attrelid = t.name::regclass
+			 where a.attnum > 0 and not a.attisdropped and a.attlen = -1`)
+		if err != nil {
+			t.Fatalf("read the variable-size columns of the source's version tables: %v", err)
+		}
+		columns, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (variableColumn, error) {
+			var column variableColumn
+			err := row.Scan(&column.name, &column.bytes)
+			return column, err
+		})
+		if err != nil {
+			t.Fatalf("read the variable-size columns of the source's version tables: %v", err)
+		}
+		sizes := make([]string, len(columns))
+		for i, column := range columns {
+			var holding int
+			if err := mapped.Pool.QueryRow(ctx, `select count(`+column.name+`)`+versionRows, document).Scan(&holding); err != nil {
+				t.Fatalf("count the source versions that hold %s: %v", column.name, err)
+			}
+			if holding == 0 {
+				t.Fatalf("no source version holds %s, so no batch below shows whether the copy counts it", column.name)
+			}
+			sizes[i] = column.bytes
+		}
+		stored := strings.Join(sizes, " + ")
+		if _, err := mapped.Pool.Exec(ctx, `
+			with sized as (select v.id, `+stored+` as bytes`+versionRows+`)
+			update artifact_versions v
+			   set summary = v.summary || repeat('s', ((select max(bytes) from sized) - sized.bytes)::integer)
+			  from sized where sized.id = v.id`, document); err != nil {
+			t.Fatalf("pad the summaries until each version row stores the same bytes: %v", err)
+		}
+		var rowBytes, largestRow int64
+		if err := mapped.Pool.QueryRow(ctx, `select min(`+stored+`), max(`+stored+`)`+versionRows, document).Scan(&rowBytes, &largestRow); err != nil {
+			t.Fatalf("measure the stored bytes of each version row: %v", err)
+		}
+		if rowBytes != largestRow {
+			t.Fatalf("stored row bytes range from %d to %d, want equal row sizes", rowBytes, largestRow)
+		}
 		facts := readFacts(t, mapped.Pool, document)
-		for number := 1; number <= 3; number++ {
+		for number := 2; number <= 3; number++ {
 			if got, want := deref(facts[number].taskRunStarts), fmt.Sprintf(`{"review": 1, "verify": %d}`, number); got != want {
 				t.Fatalf("source version %d task run starts = %s, want %s", number, got, want)
 			}
-		}
-		var rowBytes, largestRow, withoutMaps int64
-		if err := mapped.Pool.QueryRow(ctx, `
-			select min(pg_column_size(f.task_run_starts)::bigint + coalesce(pg_column_size(v.search)::bigint, 0)),
-			       max(pg_column_size(f.task_run_starts)::bigint + coalesce(pg_column_size(v.search)::bigint, 0)),
-			       sum(coalesce(pg_column_size(v.search)::bigint, 0))
-			  from artifact_versions v join artifact_version_forms f on f.version_id = v.id
-			 where v.artifact_id = $1::uuid`, document).Scan(&rowBytes, &largestRow, &withoutMaps); err != nil {
-			t.Fatalf("measure stored bytes of the empty versions and their task maps: %v", err)
-		}
-		if rowBytes != largestRow || rowBytes <= 1 || withoutMaps >= rowBytes-1 {
-			t.Fatalf("stored row bytes range from %d to %d, with %d bytes across all rows without maps; want equal row sizes above the unmapped total", rowBytes, largestRow, withoutMaps)
 		}
 		for _, batch := range []struct {
 			name  string
@@ -273,41 +368,13 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		}{
 			{"one row fits exactly", rowBytes, [][2]int{{1, 1}, {2, 2}, {3, 3}}},
 			{"one oversized row still copies", rowBytes - 1, [][2]int{{1, 1}, {2, 2}, {3, 3}}},
+			{"two rows are one byte too large", 2*rowBytes - 1, [][2]int{{1, 1}, {2, 2}, {3, 3}}},
 			{"two rows fit exactly", 2 * rowBytes, [][2]int{{1, 2}, {3, 3}}},
 		} {
 			t.Run(batch.name, func(t *testing.T) {
-				bounded := options
-				bounded.MinVersions, bounded.BatchBytes = 3, batch.bytes
-				var windows [][2]int
-				tracer := &beforeSourceRead{marker: "t.number between", observe: func(data pgx.TraceQueryStartData) {
-					if len(data.Args) != 3 || data.Args[0] != document {
-						t.Fatalf("source copy batch arguments = %v, want the mapped document and two version bounds", data.Args)
-					}
-					start, startOK := data.Args[1].(int)
-					last, lastOK := data.Args[2].(int)
-					if !startOK || !lastOK {
-						t.Fatalf("source copy batch bounds = %v, want integer version numbers", data.Args[1:])
-					}
-					windows = append(windows, [2]int{start, last})
-				}}
-				read := false
-				report, err := checkTraced(t, mapped, bounded, tracer, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
-					return func(ctx context.Context) (versions.PassReport, error) {
-						read = true
-						requireFacts(t, scratch.Pool, document, facts)
-						result, err := versions.Pass(ctx, scratch.Pool, noGate, versions.DefaultPassLimits, logger)
-						requireFacts(t, scratch.Pool, document, facts)
-						return result, err
-					}
-				})
-				if err != nil {
-					t.Fatalf("RepackCheck: %v", err)
-				}
+				windows := copyWindows(t, mapped, batch.bytes, map[string]map[int]versionFacts{document: facts})[document]
 				if fmt.Sprint(windows) != fmt.Sprint(batch.want) {
-					t.Errorf("source copy windows with BatchBytes %d = %v, want %v including stored task map bytes", batch.bytes, windows, batch.want)
-				}
-				if !read || report.Documents != 1 || report.Versions != 3 || len(report.Differing) != 0 {
-					t.Errorf("copy read %t, documents %d, versions %d, differing %v; want all three mapped versions copied and preserved", read, report.Documents, report.Versions, report.Differing)
+					t.Errorf("source copy windows with BatchBytes %d = %v, want %v for rows of %d stored bytes each", batch.bytes, windows, batch.want, rowBytes)
 				}
 			})
 		}
@@ -320,23 +387,39 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 				fact.taskRunStarts = nil
 				legacyFacts[number] = fact
 			}
-			bounded := options
-			bounded.MinVersions, bounded.BatchBytes = 3, rowBytes
-			read := false
-			report, err := check(t, mapped, bounded, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
-				return func(ctx context.Context) (versions.PassReport, error) {
-					read = true
-					requireFacts(t, scratch.Pool, document, legacyFacts)
-					return versions.Pass(ctx, scratch.Pool, noGate, versions.DefaultPassLimits, logger)
+			copyWindows(t, mapped, rowBytes, map[string]map[int]versionFacts{document: legacyFacts})
+		})
+	})
+
+	t.Run("large metadata splits a document into several source copy batches", func(t *testing.T) {
+		t.Parallel()
+		large := storetest.Open(t)
+		documents := map[string]string{}
+		facts := map[string]map[int]versionFacts{}
+		for column, value := range map[string]string{
+			"summary": `number || long.digits`,
+			"authors": `jsonb_build_array(jsonb_build_object('kind', 'user', 'id', number || long.digits))`,
+		} {
+			document := seedDocument(t, large, "LARGE", "LARGE-1", 1, column)
+			for number := 1; number <= 3; number++ {
+				insertWholeVersion(t, large, document, number, "", 1)
+			}
+			if _, err := large.Pool.Exec(ctx, `
+				update artifact_versions set `+column+` = `+value+`
+				  from (select string_agg(md5(n::text), '') as digits from generate_series(1, 100) n) long
+				 where artifact_id = $1::uuid`, document); err != nil {
+				t.Fatalf("write a large %s on each version: %v", column, err)
+			}
+			documents[column], facts[document] = document, readFacts(t, large.Pool, document)
+		}
+		windows := copyWindows(t, large, 4<<10, facts)
+		for column, document := range documents {
+			t.Run(column, func(t *testing.T) {
+				if want := [][2]int{{1, 1}, {2, 2}, {3, 3}}; fmt.Sprint(windows[document]) != fmt.Sprint(want) {
+					t.Errorf("source copy windows of three versions with a large %s = %v, want %v", column, windows[document], want)
 				}
 			})
-			if err != nil {
-				t.Fatalf("RepackCheck of a source without task run starts: %v", err)
-			}
-			if !read || report.Versions != 3 || len(report.Differing) != 0 {
-				t.Errorf("legacy copy read %t, versions %d, differing %v; want three preserved versions", read, report.Versions, report.Differing)
-			}
-		})
+		}
 	})
 
 	t.Run("a document whose own text passes MaxTextBytes is left out and the next one copied", func(t *testing.T) {

@@ -2146,7 +2146,7 @@ lets a later reader check a fact.
 `//packages/envoy/scripts:build_dispatch_build_test` declares its `tar` tool and runs the archive checks under CI's restricted tool path.
 
 `build-dispatch-archive.sh` holds the shared archive extraction, install, compilation, output-layout and receipt operations.
-`build-dispatch-build.sh` sources it and supplies either a validated Git commit or a source archive.
+`build-dispatch-build.sh` sources it and supplies the archive of a validated Git commit.
 The shared output check reuses a complete build before reading an input archive or creating the isolated Git repository.
 Git ref resolution, ancestry and floor checks, and isolated archiving belong only to `build-dispatch-build.sh`.
 
@@ -2178,26 +2178,25 @@ The install runs no lifecycle hook; the later commands generate and build their 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous" [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> [--web-only] --out <dir> [--receipt <file>]
-packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh (--commit <sha|tag> | --previous-release) --resolve
 ```
 
-The archive core also runs directly with the archive form of these arguments:
+`build-dispatch-archive.sh` also runs directly, to build from a source archive:
 
 ```bash
 packages/envoy/scripts/build-dispatch-archive.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
 ```
 
 It requires a full 40-hex commit supplied by the caller and performs no Git resolution or history checks.
-The public entry keeps its Git prerequisite unless both `--archive` and `--node-modules` are supplied.
-The direct core needs `tar`, `bun` and `sha256sum`, plus `go` for a full build, and never invokes Git.
+It needs `tar`, `bun` and `sha256sum`, plus `go` for a full build, and never invokes Git.
+`build-dispatch-build.sh` always needs `git`, and the core's commands too unless `--resolve` is given.
 
 `--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of the merge base
 of `HEAD` and `origin/main`. `DISPATCH_RELEASE_BASE`, when set, names another commit or ref in place
 of `origin/main`; `dispatch-build-prepare.sh` sets it to CI's pinned change base or to its own
 private main ref. `--commit HEAD` builds the current branch the same way.
-Without `--repo` or `--archive`, the script refuses a commit that is not an ancestor of `HEAD`.
+Without `--repo`, the script refuses a commit that is not an ancestor of `HEAD`.
 A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
 can run as the earlier side: that release carries migration 0117, from which two builds share one
 database, and migration 20261111210103, after which every project it creates must name a default
@@ -2217,18 +2216,20 @@ Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 checkout, and makes neither check that reads this checkout's history (an ancestor of `HEAD`, the
 floor release), for a caller that pins the commit and fetches it alone into a scratch repository
 first (`packages/dispatch/scripts/build-legacy-web-dist.sh`). A full build from `--repo` would skip the floor-release
-check, so the script refuses it as a usage error. `--archive <tar>` reads the commit's tree from
+check, so the script refuses it as a usage error. `--repo` or `--web-only` with `--resolve` is a usage error.
+
+`build-dispatch-archive.sh --archive <tar>` reads the commit's tree from
 that tar (`git archive`'s output) instead of a repository, for a build with no git at all:
-`--commit` then gives the sha `COMMIT` records, and the history checks are skipped as with `--repo`.
+`--commit` then gives the sha `COMMIT` records, and no history check runs.
 The [Dispatch release repository](../../../bazel/dispatch_release_sources.bzl) makes the tar
 and checks the pin before installing dependencies: the pin must be a commit of main, and `FLOOR_COMMIT` of
 `dispatch-build-pins.txt`, the commit of `legion-envoy-v30.11.0`, must be its ancestor or the pin
-itself. `--node-modules <tar>`
+itself. Its `--node-modules <tar>`
 extracts that tar of the commit's install, every `node_modules` directory at its path from the root,
 into the archive in place of `bun install`, so the build reads no package registry
-(`node_modules.tar` from the same repository). `go build` takes `GOTOOLCHAIN` from the caller,
-`auto` where it sets none. `--repo`, `--archive`, `--node-modules` or `--web-only` with `--resolve` is
-a usage error.
+(`node_modules.tar` from the same repository).
+
+In both scripts, `go build` takes `GOTOOLCHAIN` from the caller, `auto` where it sets none.
 
 The script's last lines on standard error, its receipt, say that `<dir>` holds the build.
 The first says that the script built the commit into `<dir>`, or that `<dir>` already held that build.

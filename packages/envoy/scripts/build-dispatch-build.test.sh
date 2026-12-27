@@ -78,7 +78,8 @@ build() {
   mkdir -p "$work/capture-$case"
   echo "the build's archive holds each file as the commit stores it ($what)"
   out=$(env -i PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work" CAPTURE="$work/capture-$case" "$@" \
-    "$script_dir/build-dispatch-build.sh" --commit "$sha" --repo "$checkout" --web-only --out "$work/build-$case" 2>&1) || status=$?
+    "$script_dir/build-dispatch-build.sh" --commit "$sha" --repo "$checkout" --web-only --out "$work/build-$case" \
+    --receipt "$work/receipt-$case" 2>&1) || status=$?
   check "it builds" "$(is "$status" 0)"
   check "a.go is as committed, with no filter of the checkout or attribute of the caller's template" \
     "$(is "$(od -An -c "$work/capture-$case/a.go")" "$(printf 'const A = 1\n' | od -An -c)")"
@@ -87,6 +88,9 @@ build() {
   check "l.txt, which the partial clone lacked, is fetched and as committed, with no attribute or autocrlf of the caller" \
     "$(is "$(od -An -c "$work/capture-$case/l.txt")" "$(printf 'fetched on demand\n' | od -An -c)")"
   check "the build names its commit" "$(contains "$out" "built $sha ($sha) in ")"
+  check "its receipt lists the web parts" \
+    "$(is "$(cat "$work/receipt-$case")" "$(printf 'build-dispatch-build: built %s (%s) in %s\n' "$sha" "$sha" "$work/build-$case"
+      cd "$work/build-$case" && sha256sum web/index.html web/assets/entry.js)")"
 }
 
 build own "the caller's HOME"
@@ -120,6 +124,22 @@ tar -cf "$work/source.tar" -C "$archive_src" .
 mkdir -p "$work/install/node_modules"
 printf 'frozen\n' >"$work/install/node_modules/frozen"
 tar -cf "$work/install.tar" -C "$work/install" node_modules
+
+refuse() {
+  local option=$1 value=$2 status=0
+  shift 2
+  mkdir -p "$work/capture-refused$option"
+  env -i PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work" CAPTURE="$work/capture-refused$option" \
+    "$script_dir/build-dispatch-build.sh" --commit "$sha" --web-only "$option" "$value" \
+    --out "$work/refused$option" "$@" >/dev/null 2>&1 || status=$?
+  check "$option is a usage error" "$(is "$status" 2)"
+  check "$option creates no output" "$([[ ! -e "$work/refused$option" ]] && echo true || echo false)"
+}
+
+echo "the Git entry refuses the archive core's options"
+refuse --archive "$work/source.tar"
+refuse --node-modules "$work/install.tar" --repo "$checkout"
+
 cat >"$work/bin/go" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >"$CAPTURE/go.log"
@@ -140,43 +160,40 @@ exit 1
 STUB
 chmod +x "$work/bin/go" "$work/bin/git"
 
-echo "the direct core and public archive entry build the same full layout and receipt"
-for builder in build-dispatch-archive.sh build-dispatch-build.sh; do
-  case_dir=$work/$builder
-  mkdir -p "$case_dir/capture"
-  status=0
-  out=$(env -i PATH="$work/bin:$PATH" CAPTURE="$case_dir/capture" TAR_OPTIONS=--exclude=a.go \
-    "$script_dir/$builder" --commit "$sha" --archive "$work/source.tar" --node-modules "$work/install.tar" \
-    --out "$case_dir/build" --receipt "$case_dir/receipt" 2>&1) || status=$?
-  check "$builder builds without Git" "$(is "$status" 0)"
-  check "$builder records the exact commit" "$(is "$(cat "$case_dir/build/COMMIT")" "$sha")"
-  check "$builder keeps the committed source under hostile TAR_OPTIONS" \
-    "$(is "$(cat "$case_dir/capture/a.go")" 'const A = 1')"
-  check "$builder extracts the frozen install" "$(is "$(cat "$case_dir/capture/frozen")" frozen)"
-  check "$builder skips the registry install" "$(is "$(contains "$(cat "$case_dir/capture/bun.log")" 'install')" false)"
-  check "$builder stamps the web build" "$(is "$(cat "$case_dir/capture/web-stamp")" "$sha")"
-  check "$builder stamps the server" \
-    "$(contains "$(cat "$case_dir/capture/go.log")" "build -tags testhooks -ldflags -X main.buildCommit=$sha -o ")"
-  check "$builder copies the server, command and server test data" \
-    "$([[ -x "$case_dir/build/envoy-dispatch" && -f "$case_dir/build/dispatch.js" &&
-      -f "$case_dir/build/pmdoc/testdata/corpus/document" && -f "$case_dir/build/pmdoc/schema/blocks.json" &&
-      -f "$case_dir/build/text/testdata/reference" && ! -e "$case_dir/build/src" ]] && echo true || echo false)"
-  {
-    printf 'build-dispatch-build: built %s (%s) in %s\n' "$sha" "$sha" "$case_dir/build"
-    (cd "$case_dir/build" && sha256sum envoy-dispatch dispatch.js web/index.html web/assets/entry.js)
-  } >"$case_dir/expected-receipt"
-  check "$builder preserves receipt status, digest order and newlines" \
-    "$(cmp -s "$case_dir/receipt" "$case_dir/expected-receipt" && echo true || echo false)"
-  check "$builder prints the receipt" "$(contains "$out" "built $sha ($sha) in $case_dir/build")"
-  for name in entry.js lazy.js empty.js .hidden.js; do
-    check "$builder snapshots $name byte for byte" \
-      "$(cmp -s "$case_dir/build/web/assets/$name" "$case_dir/receipt.scripts/$name" && echo true || echo false)"
-  done
-  check "$builder excludes nested files and non-JavaScript assets" \
-    "$([[ ! -e "$case_dir/receipt.scripts/nested" && ! -e "$case_dir/receipt.scripts/entry.js.map" ]] && echo true || echo false)"
+echo "the core builds the full layout and receipt"
+case_dir=$work/archive-core
+mkdir -p "$case_dir/capture"
+status=0
+out=$(env -i PATH="$work/bin:$PATH" CAPTURE="$case_dir/capture" TAR_OPTIONS=--exclude=a.go \
+  "$script_dir/build-dispatch-archive.sh" --commit "$sha" --archive "$work/source.tar" --node-modules "$work/install.tar" \
+  --out "$case_dir/build" --receipt "$case_dir/receipt" 2>&1) || status=$?
+check "the core builds without Git" "$(is "$status" 0)"
+check "the core records the exact commit" "$(is "$(cat "$case_dir/build/COMMIT")" "$sha")"
+check "the core keeps the committed source under hostile TAR_OPTIONS" \
+  "$(is "$(cat "$case_dir/capture/a.go")" 'const A = 1')"
+check "the core extracts the frozen install" "$(is "$(cat "$case_dir/capture/frozen")" frozen)"
+check "the core skips the registry install" "$(is "$(contains "$(cat "$case_dir/capture/bun.log")" 'install')" false)"
+check "the core stamps the web build" "$(is "$(cat "$case_dir/capture/web-stamp")" "$sha")"
+check "the core stamps the server" \
+  "$(contains "$(cat "$case_dir/capture/go.log")" "build -tags testhooks -ldflags -X main.buildCommit=$sha -o ")"
+check "the core copies the server, command and server test data" \
+  "$([[ -x "$case_dir/build/envoy-dispatch" && -f "$case_dir/build/dispatch.js" &&
+    -f "$case_dir/build/pmdoc/testdata/corpus/document" && -f "$case_dir/build/pmdoc/schema/blocks.json" &&
+    -f "$case_dir/build/text/testdata/reference" && ! -e "$case_dir/build/src" ]] && echo true || echo false)"
+{
+  printf 'build-dispatch-build: built %s (%s) in %s\n' "$sha" "$sha" "$case_dir/build"
+  (cd "$case_dir/build" && sha256sum envoy-dispatch dispatch.js web/index.html web/assets/entry.js)
+} >"$case_dir/expected-receipt"
+check "the core preserves receipt status, digest order and newlines" \
+  "$(cmp -s "$case_dir/receipt" "$case_dir/expected-receipt" && echo true || echo false)"
+check "the core prints the receipt" "$(contains "$out" "built $sha ($sha) in $case_dir/build")"
+for name in entry.js lazy.js empty.js .hidden.js; do
+  check "the core snapshots $name byte for byte" \
+    "$(cmp -s "$case_dir/build/web/assets/$name" "$case_dir/receipt.scripts/$name" && echo true || echo false)"
 done
+check "the core excludes nested files and non-JavaScript assets" \
+  "$([[ ! -e "$case_dir/receipt.scripts/nested" && ! -e "$case_dir/receipt.scripts/entry.js.map" ]] && echo true || echo false)"
 
-case_dir=$work/build-dispatch-archive.sh
 echo "the core reuses complete output before reading missing archives or running a build tool"
 rm -- "$case_dir/capture/bun.log" "$case_dir/capture/go.log"
 status=0
