@@ -215,3 +215,34 @@ func TestEveryTargetOnlyTableFillsItsTargetsAndTakesNoPolicy(t *testing.T) {
 		t.Errorf("without the stamp of pull_request_reviews, %v stay unfilled, want it alone", left)
 	}
 }
+
+func TestTreeCheckMembersOfAnyShapeKeepTheirPullRequests(t *testing.T) {
+	database := openMigratedTestStore(t, 20261225204641)
+	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('SHAPEP', 'Shape', 'shape');
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('SHAPEP-1', 'SHAPEP', 1, 'Shape', '{"kind":"user","id":"shape"}', 'U');
+		insert into pull_request_heads (repo, number, head_sha, head_ref, state, issue_key, attribution_source)
+		values ('acme/widgets', 8, 'member', 'work', 'open', 'SHAPEP-1', 'branch')`)
+	for index, check := range []struct {
+		members string
+		want    []string
+	}{
+		{`[{"number": 8}]`, []string{"SHAPEP"}},
+		{`[{"number": "8"}, {"number": "none"}, {"number": 8.5}]`, []string{"SHAPEP"}},
+		{`[{"number": 99999999999999999999}, 8, "8", null, [8]]`, []string{}},
+		{`{"number": 8}`, []string{}},
+		{`"8"`, []string{}},
+		{`null`, []string{}},
+	} {
+		id := fmt.Sprintf("96000000-0000-4000-8000-%012d", index+1)
+		changeRow(t, database, `insert into merge_bot_tree_checks (repo, id, kind, head_sha, head_ref, base_sha, members, state)
+			values ('acme/widgets', $1::text::uuid, 'merge_group', $1::text, 'refs/heads/queue', 'base', $2::jsonb, 'binding')`, id, check.members)
+		var held []string
+		if err := database.Pool.QueryRow(t.Context(), `select target_project_keys from merge_bot_tree_checks where id = $1::uuid`, id).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if held == nil || !slices.Equal(held, check.want) {
+			t.Errorf("members %s targets %#v, want %v", check.members, held, check.want)
+		}
+	}
+}

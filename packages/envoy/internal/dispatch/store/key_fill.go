@@ -76,17 +76,19 @@ func rowSecurityKeyFills() []keyFill {
 
 const (
 	keyFillBlocks             = int64(64)
+	keyFillRows               = int64(64)
 	keyFillPause              = time.Second
 	keyFillProgressEvery      = time.Minute
 	keyFillSettings           = `set local lock_timeout = '500ms'; set local statement_timeout = '5s'; set local plan_cache_mode = force_custom_plan`
 	keyFillTransactionSetting = `select set_config('transaction_timeout',
 		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 500))::bigint)::text, true)`
+	keyFillRoomToGrow = `select clock_timestamp() - transaction_timestamp() < current_setting('transaction_timeout')::interval / 2`
 )
 
-// FillKeys gives the rows that were stored before their table had its key columns what they belong
-// to. It fills one table after another, in committed batches of a few blocks, and records in key_fills
-// how far each table has got, so a later call goes on from there. A table is done after a walk over
-// all its blocks finds no row left to fill, and it then has its done_at.
+// FillKeys gives the rows stored before their table had key columns what they belong to.
+// It commits batches of blocks, or parts of a block that does not fit, and records each batch's
+// counts and completed blocks in key_fills. A later call repeats any partly filled block.
+// A table is done after a walk over all its blocks finds no row left to fill.
 func (s *Store) FillKeys(ctx context.Context, log *slog.Logger) error {
 	return s.fillKeys(ctx, log, RowSecurityClasses, rowSecurityKeyFills())
 }
@@ -135,35 +137,37 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	if _, err := s.Pool.Exec(ctx, `insert into key_fills (table_name) values ($1) on conflict (table_name) do nothing`, progress); err != nil {
 		return progressRowGone(ErrKeyFillsGone, err)
 	}
-	var filled int64
 	said := s.clk().Now()
-	var prepare func(context.Context, pgx.Tx, int64) (int64, error)
+	var peek func(context.Context, pgx.Tx) (blockPlace, error)
+	var prepare func(context.Context, pgx.Tx, string, string) error
 	if fill.firstUses != "" {
-		prepare = func(ctx context.Context, tx pgx.Tx, size int64) (int64, error) {
-			var next int64
-			if err := tx.QueryRow(ctx, `select next_block from key_fills where table_name = $1`, progress).Scan(&next); err != nil {
-				return 0, progressRowGone(ErrKeyFillsGone, err)
-			}
+		peek = func(ctx context.Context, tx pgx.Tx) (place blockPlace, err error) {
+			err = tx.QueryRow(ctx, `select next_block, stale, done_at is not null, filled from key_fills where table_name = $1`, progress).
+				Scan(&place.next, &place.stale, &place.done, &place.filled)
+			return place, progressRowGone(ErrKeyFillsGone, err)
+		}
+		prepare = func(ctx context.Context, tx pgx.Tx, first, past string) error {
 			var sessions []string
-			if err := tx.QueryRow(ctx, fill.firstUses, fmt.Sprintf("(%d,0)", next), fmt.Sprintf("(%d,0)", next+size)).Scan(&sessions); err != nil {
-				return 0, err
+			if err := tx.QueryRow(ctx, fill.firstUses, first, past).Scan(&sessions); err != nil {
+				return err
 			}
 			held, err := tryLockFirstUses(ctx, tx, sessions)
 			if err != nil {
-				return 0, err
+				return err
 			}
 			if !held {
-				return 0, errKeyFillFirstUseHeld
+				return errKeyFillFirstUseHeld
 			}
-			return next, nil
+			return nil
 		}
 	}
 	return s.walkBlocks(ctx, blockWalk{
 		over:    fill.over,
+		peek:    peek,
 		prepare: prepare,
 		load: func(ctx context.Context, tx pgx.Tx) (place blockPlace, err error) {
 			err = tx.QueryRow(ctx, `select next_block, stale, done_at is not null, filled from key_fills where table_name = $1 for update`, progress).
-				Scan(&place.next, &place.stale, &place.done, &filled)
+				Scan(&place.next, &place.stale, &place.done, &place.filled)
 			return place, progressRowGone(ErrKeyFillsGone, err)
 		},
 		run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
@@ -172,18 +176,17 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			} else {
 				err = tx.QueryRow(ctx, fill.statement, first, past).Scan(&stale)
 			}
-			filled += stale
 			return stale, err
 		},
 		save: func(ctx context.Context, tx pgx.Tx, reached blockPlace) error {
 			if _, err := tx.Exec(ctx, `
 				update key_fills set next_block = $2, stale = $3, filled = $4, done_at = case when $5 then now() end where table_name = $1`,
-				progress, reached.next, reached.stale, filled, reached.done); err != nil {
+				progress, reached.next, reached.stale, reached.filled, reached.done); err != nil {
 				return err
 			}
 			if now := s.clk().Now(); reached.done || now.Sub(said) >= keyFillProgressEvery {
 				said = now
-				log.Info("dispatch: key fill", "table", fill.table, "rows", filled, "block", reached.next, "done", reached.done)
+				log.Info("dispatch: key fill", "table", fill.table, "rows", reached.filled, "block", reached.next, "done", reached.done)
 			}
 			return nil
 		},
@@ -191,14 +194,79 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 }
 
 type blockPlace struct {
-	next  int64
-	stale int64
-	done  bool
+	next, stale, filled int64
+	done                bool
+}
+
+type blockStep struct {
+	blocks, rows int64
+	place        blockPlace
+	row          int64
+}
+
+type blockSpan struct {
+	first, past string
+	next, row   int64
+}
+
+func (step *blockStep) span(ctx context.Context, tx pgx.Tx, over string, place blockPlace) (blockSpan, error) {
+	span := blockSpan{
+		first: fmt.Sprintf("(%d,0)", place.next),
+		past:  fmt.Sprintf("(%d,0)", place.next+step.blocks),
+		next:  place.next + step.blocks,
+	}
+	if step.rows == 0 {
+		return span, nil
+	}
+	row := int64(1)
+	if step.place == place {
+		row = max(step.row, 1)
+	}
+	span.first = fmt.Sprintf("(%d,%d)", place.next, row)
+	span.past = fmt.Sprintf("(%d,0)", place.next+1)
+	span.next = place.next + 1
+	past := fmt.Sprintf("(%d,%d)", place.next, row+step.rows)
+	var more bool
+	if err := tx.QueryRow(ctx, `select exists (select from `+pgx.Identifier{"public", over}.Sanitize()+` where ctid >= $1::tid and ctid < $2::tid)`,
+		past, span.past).Scan(&more); err != nil {
+		return blockSpan{}, err
+	}
+	if more {
+		span.past, span.next, span.row = past, place.next, row+step.rows
+	}
+	return span, nil
+}
+
+func (step *blockStep) shrink() bool {
+	switch {
+	case step.blocks > 1:
+		step.blocks /= 2
+	case step.rows == 0:
+		step.rows = keyFillRows
+	case step.rows > 1:
+		step.rows /= 2
+	default:
+		return false
+	}
+	return true
+}
+
+func (step *blockStep) full() bool { return step.rows == 0 && step.blocks == keyFillBlocks }
+
+func (step *blockStep) grow() {
+	if step.rows != 0 {
+		if step.rows *= 2; step.rows > keyFillRows {
+			step.rows = 0
+		}
+		return
+	}
+	step.blocks = min(step.blocks*2, keyFillBlocks)
 }
 
 type blockWalk struct {
 	over      string
-	prepare   func(context.Context, pgx.Tx, int64) (int64, error)
+	peek      func(context.Context, pgx.Tx) (blockPlace, error)
+	prepare   func(ctx context.Context, tx pgx.Tx, first, past string) error
 	load      func(context.Context, pgx.Tx) (blockPlace, error)
 	run       func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error)
 	save      func(context.Context, pgx.Tx, blockPlace) error
@@ -206,9 +274,9 @@ type blockWalk struct {
 }
 
 func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
-	size := keyFillBlocks
+	step := blockStep{blocks: keyFillBlocks}
 	for {
-		done, err := s.walkBatch(ctx, walk, size)
+		done, err := s.walkBatch(ctx, walk, &step)
 		switch {
 		case err == nil && done:
 			return nil
@@ -220,13 +288,12 @@ func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 				return err
 			}
 		case ReadSQLState(err).Is(pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, "25P04"):
-			if size == 1 {
+			if !step.shrink() {
 				if ReadSQLState(err).Is("25P04") {
-					return fmt.Errorf("one block of %s could not finish within half the server's deadlock_timeout: %w", walk.over, err)
+					return fmt.Errorf("one row of %s could not finish within half the server's deadlock_timeout: %w", walk.over, err)
 				}
 				return err
 			}
-			size = max(size/2, 1)
 			if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
 				return err
 			}
@@ -236,7 +303,7 @@ func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 	}
 }
 
-func (s *Store) walkBatch(ctx context.Context, walk blockWalk, size int64) (bool, error) {
+func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) (bool, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
@@ -252,10 +319,18 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, size int64) (bool
 	if _, err := tx.Exec(ctx, keyFillTransactionSetting); err != nil {
 		return false, err
 	}
-	var preparedNext int64
+	var prepared blockPlace
+	var span blockSpan
 	if walk.prepare != nil {
-		preparedNext, err = walk.prepare(ctx, tx, size)
+		prepared, err = walk.peek(ctx, tx)
+		if err != nil || prepared.done {
+			return prepared.done, err
+		}
+		span, err = step.span(ctx, tx, walk.over, prepared)
 		if err != nil {
+			return false, err
+		}
+		if err := walk.prepare(ctx, tx, span.first, span.past); err != nil {
 			return false, err
 		}
 	}
@@ -263,7 +338,7 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, size int64) (bool
 	if err != nil || place.done {
 		return place.done, err
 	}
-	if walk.prepare != nil && place.next != preparedNext {
+	if walk.prepare != nil && place != prepared {
 		return false, errKeyFillFirstUseHeld
 	}
 	var blocks int64
@@ -273,24 +348,41 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, size int64) (bool
 		from pg_class c where c.oid = ('public.' || $1)::regclass`, walk.over).Scan(&blocks, &leaf); err != nil {
 		return false, err
 	}
-	past := place.next + size
-	var stale int64
-	if blocks > 0 || !leaf {
-		if stale, err = walk.run(ctx, tx, fmt.Sprintf("(%d,0)", place.next), fmt.Sprintf("(%d,0)", past)); err != nil {
+	if walk.prepare == nil {
+		span, err = step.span(ctx, tx, walk.over, place)
+		if err != nil {
 			return false, err
 		}
 	}
-	place.next, place.stale = past, place.stale+stale
-	if past >= blocks {
-		place = blockPlace{done: place.stale == 0}
+	if blocks > 0 || !leaf {
+		stale, err := walk.run(ctx, tx, span.first, span.past)
+		if err != nil {
+			return false, err
+		}
+		place.stale += stale
+		place.filled += stale
+	}
+	place.next = span.next
+	if span.row == 0 && place.next >= blocks {
+		place = blockPlace{filled: place.filled, done: place.stale == 0}
 	}
 	if walk.save != nil {
 		if err := walk.save(ctx, tx, place); err != nil {
 			return false, err
 		}
 	}
+	var quick bool
+	if span.row == 0 && !step.full() {
+		if err := tx.QueryRow(ctx, keyFillRoomToGrow).Scan(&quick); err != nil {
+			return false, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
+	}
+	step.place, step.row = place, span.row
+	if quick {
+		step.grow()
 	}
 	if walk.committed != nil {
 		walk.committed(place)

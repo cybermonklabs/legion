@@ -82,7 +82,7 @@ func TestAKeyFillBoundsTheWholeBatchAndRetriesFromItsCommittedPlace(t *testing.T
 	}
 }
 
-func TestAKeyFillReportsOneBlockThatCannotFit(t *testing.T) {
+func TestAKeyFillReportsOneRowThatCannotFit(t *testing.T) {
 	database := openTestStore(t)
 	deadlock := keyFillDeadlockTimeout(t, database)
 	ctx := testwait.Context(t)
@@ -100,11 +100,11 @@ func TestAKeyFillReportsOneBlockThatCannotFit(t *testing.T) {
 			return 0, err
 		},
 	})
-	if err == nil || !strings.Contains(err.Error(), "one block") || !strings.Contains(err.Error(), "unfit_block") || !strings.Contains(err.Error(), "deadlock_timeout") {
-		t.Fatalf("unfit single-block batch returned %v, want a plain report naming its table and bound", err)
+	if err == nil || !ReadSQLState(err).Is("25P04") || !strings.Contains(err.Error(), "one row") || !strings.Contains(err.Error(), "unfit_block") || !strings.Contains(err.Error(), "deadlock_timeout") {
+		t.Fatalf("unfit single-row batch returned %v, want a plain report naming its table and bound", err)
 	}
-	if attempts != 7 {
-		t.Fatalf("unfit fill tried %d batches, want 64,32,16,8,4,2,1 once each", attempts)
+	if attempts != 14 {
+		t.Fatalf("unfit fill tried %d batches, want 64,32,16,8,4,2,1 blocks, then as many rows, once each", attempts)
 	}
 }
 

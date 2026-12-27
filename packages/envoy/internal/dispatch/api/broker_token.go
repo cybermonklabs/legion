@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// limited-token gate inside it (refuseLimitedToken), which verifies no broker-issued token
 func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, presented := ciphertoken.Presented(r); !presented {

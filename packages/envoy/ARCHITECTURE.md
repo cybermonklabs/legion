@@ -63,6 +63,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
   The fill of stored rows' keys (`store.FillKeys`) and the copy of a moved key to the rows below it (`store.CopyKeys`) are made from that list, so a table states where its project comes from once.
+  Key fills split a crowded heap block into smaller row spans under the transaction's bound; a process restart repeats the unfinished block.
   A migration that makes a relation adds its entry, and `TestEveryTableIsClassedForRowSecurity` fails on a relation of the migrated catalog that has none.
   Retained comment marks and queued search vectors keep captured source protection after deletion; document revisions require recorded removal before they can become deployment-owned.
   A retained search row without captured provenance keeps its earlier stored protection on an update, stays incomplete and cannot use null keys to admit a request reader.
@@ -84,6 +85,8 @@ The three share one module, which pins their dependency versions, and one image;
   Changes to the recorded person or held-project facts announce `events.SessionAccessChannel` in that transaction.
   Stream readers must see every recorded held project, and a limited reader must also be the session's sole recorded person.
   Registration reports neither fence direct-NATS producers nor reconstruct unreported uses.
+  A session's recorded person becomes a stored reader only after a history-completeness boundary covers that session and no earlier use is known.
+  Before transcript visibility switches to `agent_sessions`, migrations copy the earlier recorded project restrictions into its cumulative targets and mark older sessions.
 
 - Every request's SQL runs through the request pool as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside a transaction that sets the caller's viewer (`internal/dispatch/store/viewer.go`), and the server's own background work, migrations and viewer resolution run through `Deps.System` as the tables' owner.
   A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` that its route declares (`OwnerRules`), and any undeclared rule is refused at run time.

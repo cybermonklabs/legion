@@ -195,7 +195,7 @@ func measureKeyFillBlock(t *testing.T, database *Store, fill keyFill) time.Durat
 			return err
 		},
 		committed: func(blockPlace) { elapsed = time.Since(began) },
-	}, 1)
+	}, &blockStep{blocks: 1})
 	if err != nil {
 		t.Fatalf("one realistic block of %s does not fit: elapsed=%s bound=%s: %v", fill.table, time.Since(began), bound, err)
 	}

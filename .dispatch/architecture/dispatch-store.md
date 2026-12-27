@@ -10,3 +10,5 @@ Backfills and key propagation use that same list; a relation without an entry fa
 Backfill progress commits with each batch, while the server holds the fill's process-wide lease.
 Copied-protection repair follows the same advisory-owner-before-item order as serving writers.
 Bounded fills capture stable item identifiers before waiting and recheck provenance under the acquired owners; a changed owner aborts the batch for the existing caller to retry.
+Session-reader parties require a recorded history-completeness boundary and no earlier use; session-use metadata alone proves neither.
+Transcript migrations preserve the earlier project restrictions before switching readers to the session row.

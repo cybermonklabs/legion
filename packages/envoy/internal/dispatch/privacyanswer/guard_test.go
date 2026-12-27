@@ -122,6 +122,24 @@ func TestTwoRestrictionsEachPublishAndWaitAcrossDispatchProcesses(t *testing.T) 
 	require.NoError(t, second.Commit(t.Context()))
 }
 
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
+func TestThePrivacyAnswerLockWaitsPastTheRolesDefault(t *testing.T) {
+	r := newGuardRig(t)
+	r.fake.MoveAtEachArm(t)
+	storetest.RequireLockWaitsPastTheRolesDefault(t, r.db, []storetest.LockWait{{
+		Name: "a restriction behind a holder that stores open (Guard.Restrict)",
+		Hold: func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(`+lockKey+`)`); err != nil {
+				return err
+			}
+			_, err := r.kv.Put(bus.PrivacyAnswerKey, []byte(bus.PrivacyAnswerOpen))
+			return err
+		},
+		Wait: r.guard.Restrict,
+	}})
+	answerOf(t, r.client, bus.PrivacyAnswerRestricted)
+}
+
 func TestOpenCheckRereadsDatabaseAfterHubRevisionOnSameConnection(t *testing.T) {
 	r := newGuardRig(t)
 	_, err := r.kv.Put(bus.PrivacyAnswerKey, []byte(bus.PrivacyAnswerRestricted))

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -267,8 +266,14 @@ func TestAnUnrecordedSessionUseIsRefusedUnlessTheDeploymentIsKnownPublic(t *test
 				values ('issue', $1, 'user', 'alice', 'related', 1, 'session', $2)`, source, session)
 			return err
 		}, 2, ""},
-		{"a tie", func(ctx context.Context, tx pgx.Tx, _ string) error {
-			return accessrule.RecordReachedProjects(ctx, tx, []string{"OTHER"}, []string{"alice"})
+		{"a tie", func(ctx context.Context, tx pgx.Tx, session string) error {
+			if _, err := store.RecordSessionUse(ctx, rig.database.Pool, store.SessionUse{
+				Session: session, Person: "alice", Project: brokerTestProject, Projects: []string{brokerTestProject}, Broker: true,
+			}); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `lock table session_owners in share mode`)
+			return err
 		}, 1, "alice"},
 	} {
 		t.Run(wait.name+" cannot outlive the transaction bound", func(t *testing.T) {

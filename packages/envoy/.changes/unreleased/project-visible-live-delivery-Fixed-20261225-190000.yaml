@@ -16,6 +16,10 @@ body: |-
   pre-frame ordering or complete session-use history.
   First-use session records and owner ties use bounded lock waits; public requests retry an
   unsettled tie later, and every session-use transaction has a server-enforced time limit.
+  Transcript migrations preserve recorded project restrictions, and older or incompletely recorded
+  sessions cannot turn one recorded person's use into sole-reader access.
+  Key fills divide crowded heap blocks into bounded row spans and resume unfinished blocks after
+  interruption without skipping unfilled rows.
   Unread role-recipient authorization now keeps the item under a distinct reason and logs its cause.
   Listeners read a durable privacy answer without requiring a running Dispatch for public delivery.
   Every listener mode gets its leader-read grant before rollout; only Dispatch can write the answer.

@@ -1,7 +1,6 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-10021
-//envoyboundary:allow handle bus.Client.ConnectedConn dispatch://INFRA-10021
-
 // Package privacyanswer orders restrictive database writes with the hub's stored privacy answer.
+//
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-10021
 package privacyanswer
 
 import (
