@@ -139,6 +139,7 @@ func printAxioms(ctx context.Context, project string, modules, names []string) p
 		}
 	}
 	var src strings.Builder
+	src.WriteString("prelude\n")
 	for _, module := range modules {
 		fmt.Fprintf(&src, "import %s\n", module)
 	}
