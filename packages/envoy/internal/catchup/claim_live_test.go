@@ -86,7 +86,8 @@ func claimMailboxRecord(r *rig, subject string) uint64 {
 	return ack.Sequence
 }
 
-// claimDelete deletes the message at seq of stream, as a sweep or an operator's delete does.
+// claimDelete deletes the message at seq of stream, as a sweep or an operator's delete does, and
+// returns once no member holds it (membersAlike).
 func claimDelete(r *rig, stream string, seq uint64) {
 	r.t.Helper()
 	handle, err := r.js.Stream(testnats.Context(r.t), stream)
@@ -96,6 +97,7 @@ func claimDelete(r *rig, stream string, seq uint64) {
 	if err := handle.DeleteMsg(testnats.Context(r.t), seq); err != nil {
 		r.t.Fatalf("delete the message %d of %s: %v", seq, stream, err)
 	}
+	r.membersAlike(stream)
 }
 
 // claimSeam answers a replica's reads of the claim's subject it is armed with: each stream message

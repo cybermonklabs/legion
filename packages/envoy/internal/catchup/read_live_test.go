@@ -2133,13 +2133,7 @@ func TestAnExpiredStartAndAReplacedStreamAnswerGaps(t *testing.T) {
 	for i := range 4 {
 		stored = append(stored, rc.r.writer.Notification(alphaTopic, fmt.Appendf(nil, `{"n":%d}`, i)))
 	}
-	stream, err := rc.r.js.Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSequence(stored[2])); err != nil {
-		t.Fatalf("remove the messages of %s before %d: %v", bus.Stream, stored[2], err)
-	}
+	rc.r.purge(bus.Stream, jetstream.WithPurgeSequence(stored[2]))
 	kept := stored[2:]
 	c := rc.reader(catchuptest.CopyProject)
 	type want struct {
@@ -2503,7 +2497,7 @@ func TestAStoredReadHoldsItsContextUntilItsAnswerIsDecided(t *testing.T) {
 	stored := rc.r.writer.Notification(alphaTopic, []byte(`{"stored":1}`))
 	testwait.Receive(t, "the first read's page to wait for its send", page)
 	if inFlight() {
-		t.Error("the context is still in flight while the first read's page waits for its send")
+		t.Fatal("the context is still in flight while the first read's page waits for its send")
 	}
 	second := c.storedReadLater(waiting(readAfter(alphaTopic, rc.identity, stored, 10), native.StoredReadMaxWaitMs))
 	testwait.Receive(t, "the second read to be admitted", admitted)

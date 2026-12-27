@@ -361,13 +361,7 @@ func classifyReadsEachRow(t *testing.T, part, parts int) {
 			if row.row == 8 && got.Pair != (native.ContextRetirementPair{Seq: seq, Stream: r.writer.RegistrationStream()}) {
 				t.Fatalf("registered class pair = %+v, want the witness %d", got.Pair, seq)
 			}
-			after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-			for n := before + 1; n <= after; n++ {
-				msg, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), catchuptest.ContextRecordsStream, n)
-				if err != nil || msg.Subject != native.ContextSyncKeySubject {
-					t.Fatalf("classification wrote something other than landing sync: %+v, %v", msg, err)
-				}
-			}
+			onlyLandingSyncs(t, r, "the classification", before)
 		})
 	}
 }

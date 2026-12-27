@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -205,13 +204,7 @@ func TestAReaderWhoseNewestItemAnswersNoMessageIsUnavailable(t *testing.T) {
 					t.Errorf("the read whose newest item answered no message sent %d frames after %d missing reads; want none after at least one", len(frames), misses.Load())
 				}
 				v.r.idle(v.n)
-				stream, err := v.r.js.Stream(testnats.Context(t), native.MailboxStream)
-				if err != nil {
-					t.Fatalf("read %s: %v", native.MailboxStream, err)
-				}
-				if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject(native.SessionMailboxPrefix+">")); err != nil {
-					t.Fatalf("purge session mailboxes in %s: %v", native.MailboxStream, err)
-				}
+				v.r.purge(native.MailboxStream, jetstream.WithPurgeSubject(native.SessionMailboxPrefix+">"))
 				q = request()
 				v.c.send(q)
 				answer, end = v.c.answerOf(q.RequestID)
@@ -320,13 +313,7 @@ func TestAReaderRequiresAnAnchoredCompleteIndexAfterItsTailDisappears(t *testing
 			}}})
 			v.r.writer.RoleCopy(catchuptest.CopyProject, "reviewer", 0)
 			tail := v.own()
-			stream, err := v.r.js.Stream(testnats.Context(t), native.MailboxStream)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject(native.SessionMailboxPrefix+">")); err != nil {
-				t.Fatal(err)
-			}
+			v.r.purge(native.MailboxStream, jetstream.WithPurgeSubject(native.SessionMailboxPrefix+">"))
 			request := func() listenerwire.CatchupCatchupRequest {
 				id := newRequestID()
 				if mergedRead {
@@ -360,7 +347,7 @@ func TestAReaderRequiresAnAnchoredCompleteIndexAfterItsTailDisappears(t *testing
 
 // A read whose newest item leaves ENVOY_MAILBOXES before the reader's consumer delivers it sends the
 // items before it and ends at its bound. The read's first pull waits until no member holds the item
-// (gone), since the consumer reads the store of the member it is placed on. A consumer that still
+// (claimDelete), since the consumer reads the store of the member it is placed on. A consumer that still
 // counts the item leaves the pull open until nats.go ends it after a second, which the bound outlasts.
 func TestAReaderWhoseNewestItemExpiresBeforeDeliveryAnswersBoundEnded(t *testing.T) {
 	r := newRig(t, rigConfig{})
@@ -369,10 +356,6 @@ func TestAReaderWhoseNewestItemExpiresBeforeDeliveryAnswersBoundEnded(t *testing
 	copy := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	newest := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	tail := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: "ses_tail_witness", ContextID: newContext()})
-	stream, err := r.js.Stream(testnats.Context(t), native.MailboxStream)
-	if err != nil {
-		t.Fatal(err)
-	}
 	reading, removed := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(removed) })
 	defer release()
@@ -389,10 +372,7 @@ func TestAReaderWhoseNewestItemExpiresBeforeDeliveryAnswersBoundEnded(t *testing
 	id := newRequestID()
 	c.send(own(id, 0))
 	testwait.Receive(t, "the reader's first pull", reading)
-	if err := stream.DeleteMsg(testnats.Context(t), newest); err != nil {
-		t.Fatal(err)
-	}
-	r.gone(newest)
+	claimDelete(r, native.MailboxStream, newest)
 	release()
 	answer, end := c.answerOf(id)
 	result := resultOf(t, "the read whose completion witness disappeared", id, answer)
@@ -432,13 +412,7 @@ func TestAStoredReadsSinceWhoseReadAnswersNoMessageIsUnavailable(t *testing.T) {
 			t.Errorf("the retry read %+v; want both retained items %d and %d without a gap", page, first, last)
 		}
 	}
-	stream, err := rc.r.js.Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSequence(last)); err != nil {
-		t.Fatal(err)
-	}
+	rc.r.purge(bus.Stream, jetstream.WithPurgeSequence(last))
 	landSync(t, rc.r)
 	var misses atomic.Uint64
 	restore := catchup.AnswerStoreReadsForTest(rc.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {

@@ -51,8 +51,12 @@ func pauseHeadSource(t *testing.T, r *rig, epoch uint64) {
 	awaitHeadSourcePaused(t, r, epoch, true)
 }
 
+// resumeHeadSource resumes the source once every member holds the bucket's stream as its leader does:
+// the consumer reads the store of the member that leads it, which would deliver a head that a later
+// write has replaced for as long as that member has not applied the write.
 func resumeHeadSource(t *testing.T, r *rig, epoch uint64) {
 	t.Helper()
+	r.membersAlike(catchuptest.ContextRecordsStream)
 	resumed, err := r.js.ResumeConsumer(testnats.Context(t), catchuptest.ContextRecordsStream, catchuptest.HeadSourceConsumer(epoch))
 	if err != nil || resumed.Paused {
 		t.Fatalf("resume head source %d: %+v, %v", epoch, resumed, err)

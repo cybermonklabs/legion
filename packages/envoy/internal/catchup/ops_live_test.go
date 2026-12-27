@@ -391,10 +391,6 @@ func TestAFailedOldestOwedReadLeavesTheAgeItHad(t *testing.T) {
 	open := blockUnreadable(t, v.a, native.MailboxStream, first, false, passedEvery)
 	before := mailboxMisses(t, v.a.service)
 	v.c.tail()
-	testwait.Until(t, "the failed observation to end", func() (int64, bool) {
-		n, _ := catchup.OwedObservationsRunning(v.a.service)
-		return n, n == 0
-	})
 	requireMisses(t, "the failed oldest-owed read", v.a.service, before, linkMisses{persisting: 1})
 	if got := owedAge(t, v.a.service); got != want {
 		t.Errorf("after a read that failed the oldest-owed age is %d s, want the %d s it had: a failed read records no age", got, want)

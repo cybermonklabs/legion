@@ -40,11 +40,7 @@ func newAgeOutRun(t *testing.T, config rigConfig) *ageOutRun {
 	run := &ageOutRun{witnessRun: &witnessRun{wc: wc}, logs: &logLines{}}
 	before := r.writer.PassCopy(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPublic, 10)}})
 	wc.k = wc.copyNaming(before, 20)
-	replica := wc.passes.config("a", run.logs)
-	replica.step = &witnessStartStep{}
-	parked := parkFollower(t, &replica.hooks)
-	wc.a = r.launch("a", 0, replica)
-	parked()
+	wc.a = launchStoring(t, r, "a", wc.passes.config("a", run.logs))
 	pinned, err := catchup.PinnedForTest(wc.a.service)
 	if err != nil {
 		t.Fatal(err)

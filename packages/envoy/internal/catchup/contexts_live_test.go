@@ -416,7 +416,8 @@ func (c *contextClient) retired() uint64 {
 }
 
 // tailCheck sends the context's tail check and returns its answer. The answer's decoder refuses a
-// result that names no registration, so a registered answer without one fails the test.
+// result that names no registration, so a registered answer without one fails the test. It returns
+// once the check's oldest-owed observation has ended (replicaSet.awaitOwed).
 func (c *contextClient) tailCheck() listenerwire.CatchupTailAnswer {
 	c.t.Helper()
 	return c.tailCheckLogged(nil)
@@ -432,6 +433,7 @@ func (c *contextClient) tailCheckLogged(logs *logLines) listenerwire.CatchupTail
 	if answer.RequestID != requestID {
 		c.t.Fatalf("the tail check %s was answered for request %s", requestID, answer.RequestID)
 	}
+	c.r.replicas.awaitOwed(c.t)
 	return answer
 }
 

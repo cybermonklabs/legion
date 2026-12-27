@@ -116,10 +116,6 @@ func TestAnUnreadableBlockOfAMailboxIsCountedByTheOldestOwedAge(t *testing.T) {
 		t.Helper()
 		before, failed := mailboxMisses(t, v.a.service), lines.count(owedReadFailed)
 		v.c.tail()
-		testwait.Until(t, "the tail check's oldest-owed observation to end", func() (int64, bool) {
-			n, _ := catchup.OwedObservationsRunning(v.a.service)
-			return n, n == 0
-		})
 		requireMisses(t, what, v.a.service, before, linkMisses{persisting: 1})
 		if n := lines.count(owedReadFailed) - failed; n != 1 {
 			t.Errorf("%s logged %q %d times, want once", what, owedReadFailed, n)

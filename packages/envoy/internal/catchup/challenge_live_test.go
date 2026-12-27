@@ -37,13 +37,13 @@ func headState(t *testing.T, r *rig, c *contextClient) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// onlyLandingSyncs fails t unless every message the bucket's stream stored after before is a sync
-// record, the one write a challenge or a refused change makes. A sync a later sync replaced leaves
-// no message at its sequence.
-func onlyLandingSyncs(t *testing.T, r *rig, what string, before uint64, allowed ...string) {
+// bucketWrites is what the bucket's stream still holds of the writes it stored after before, in
+// order. The bucket keeps the last write of each key, so one that a later write of its key replaced
+// is not among them.
+func bucketWrites(t *testing.T, r *rig, before uint64) []bus.SubjectMessage {
 	t.Helper()
-	after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-	for n := before + 1; n <= after; n++ {
+	var writes []bus.SubjectMessage
+	for n, last := before+1, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; n <= last; n++ {
 		msg, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), catchuptest.ContextRecordsStream, n)
 		if errors.Is(err, bus.ErrNoMessage) {
 			continue
@@ -51,8 +51,18 @@ func onlyLandingSyncs(t *testing.T, r *rig, what string, before uint64, allowed 
 		if err != nil {
 			t.Fatalf("read the bucket's message %d: %v", n, err)
 		}
+		writes = append(writes, msg)
+	}
+	return writes
+}
+
+// onlyLandingSyncs fails t unless every message the bucket's stream stored after before is a sync
+// record, the one write a challenge or a refused change makes.
+func onlyLandingSyncs(t *testing.T, r *rig, what string, before uint64, allowed ...string) {
+	t.Helper()
+	for _, msg := range bucketWrites(t, r, before) {
 		if msg.Subject != native.ContextSyncKeySubject && !slices.Contains(allowed, msg.Subject) {
-			t.Errorf("%s wrote %s at %d, want nothing but the landing wait's sync", what, msg.Subject, n)
+			t.Errorf("%s wrote %s at %d, want nothing but the landing wait's sync", what, msg.Subject, msg.Sequence)
 		}
 	}
 }

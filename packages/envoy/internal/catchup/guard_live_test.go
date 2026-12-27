@@ -690,13 +690,7 @@ func createOn(r *rig, stream, subject string, value []byte) (uint64, error) {
 // purgeSubject removes every message of subject from stream.
 func purgeSubject(t *testing.T, r *rig, stream, subject string) {
 	t.Helper()
-	s, err := r.js.Stream(testnats.Context(t), stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Purge(testnats.Context(t), jetstream.WithPurgeSubject(subject)); err != nil {
-		t.Fatalf("purge %s: %v", subject, err)
-	}
+	r.on(t).purge(stream, jetstream.WithPurgeSubject(subject))
 }
 
 // unreadableSeries is the value of envoy_unreadable_subject_total{stream=stream,writer="catchup"}
@@ -1068,10 +1062,7 @@ func TestAWitnessOfAReplicaThatAppliedACopyStopsBeforeTheGuard(t *testing.T) {
 			}
 			applied := r.writer.PassCopy(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPrivate, 20)}})
 			seam := &guardSeam{}
-			hooks := catchup.Hooks{GuardWriting: seam.guardWriting, GuardReads: seam.api}
-			parked := parkFollower(t, &hooks)
-			a := r.launch("witness", 0, replicaConfig{hooks: hooks, step: &witnessStartStep{}})
-			parked()
+			a := launchStoring(t, r, "witness", replicaConfig{hooks: catchup.Hooks{GuardWriting: seam.guardWriting, GuardReads: seam.api}})
 			pinned, err := catchup.PinnedForTest(a.service)
 			if err != nil {
 				t.Fatal(err)

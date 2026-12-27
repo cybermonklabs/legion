@@ -385,16 +385,29 @@ func (s *witnessStartStep) StepOn(context.Context) (bool, string) {
 	return s.on.Load(), "waiting to run the witness protocol directly"
 }
 
+// launchStoring launches a replica that waits at its start for Dispatch's removal step, with its
+// follower of the copies parked (parkFollower), and returns once the replica may store. Start returns
+// before the replica has read the confirmation record, and it refuses every store until it has.
+func launchStoring(t *testing.T, r *rig, name string, config replicaConfig) *replica {
+	t.Helper()
+	config.step = &witnessStartStep{}
+	parked := parkFollower(t, &config.hooks)
+	a := r.launch(name, 0, config)
+	parked()
+	testwait.Until(t, "the replica to be allowed to store", func() (bool, bool) {
+		may := catchup.MayStoreForTest(testnats.Context(t), a.service)
+		return may, may
+	})
+	return a
+}
+
 func newWitnessRun(t *testing.T) *witnessRun {
 	t.Helper()
 	r := newRig(t, rigConfig{})
 	r.writer.PassCopy(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPublic, 10)}})
 	wc := &walkCase{t: t, r: r, identity: r.writer.ControlIdentity()}
 	wc.k = r.writer.PassCopy(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPrivate, 20)}})
-	hooks := catchup.Hooks{}
-	parked := parkFollower(t, &hooks)
-	wc.a = r.launch("race-witness", 0, replicaConfig{hooks: hooks, step: &witnessStartStep{}})
-	parked()
+	wc.a = launchStoring(t, r, "race-witness", replicaConfig{})
 	run := &witnessRun{wc: wc}
 	pinned, err := catchup.PinnedForTest(run.wc.a.service)
 	if err != nil {

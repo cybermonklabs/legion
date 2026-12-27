@@ -104,8 +104,8 @@ func (lr *linkRig) roleChain(role string, count int) []uint64 {
 	return copies
 }
 
-// remove deletes the record at seq of ENVOY_MAILBOXES at the stream's leader, as its expiry or the
-// role service's sweep removes it.
+// remove deletes the record at seq of ENVOY_MAILBOXES on every member (claimDelete), as its expiry
+// or the role service's sweep removes it.
 func (lr *linkRig) remove(seqs ...uint64) {
 	lr.t.Helper()
 	for _, seq := range seqs {
@@ -460,10 +460,6 @@ func TestAMailboxReadThatPassesOverACopyReadsAgain(t *testing.T) {
 			failed := lines.count(owedReadFailed)
 			lc.c.tail()
 			if both {
-				testwait.Until(t, "the tail check's oldest-owed observation to end", func() (int64, bool) {
-					n, _ := catchup.OwedObservationsRunning(lr.a.service)
-					return n, n == 0
-				})
 				if n := lines.count(owedReadFailed) - failed; n != 1 {
 					t.Errorf("the oldest-owed read that passed over %d twice logged %q %d times, want once: its read answers unavailable", first, owedReadFailed, n)
 				}
@@ -1180,13 +1176,7 @@ func TestADaemonReadAfterARestoreChecksItsFirstRecordsPredecessor(t *testing.T) 
 		t.Run(c.name, func(t *testing.T) {
 			lr := base.on(t)
 			copies := lr.roleChain(c.role, 3)
-			stream, err := lr.r.js.Stream(testnats.Context(t), native.MailboxStream)
-			if err != nil {
-				t.Fatalf("open %s: %v", native.MailboxStream, err)
-			}
-			if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSequence(copies[1])); err != nil {
-				t.Fatalf("purge %s below %d: %v", native.MailboxStream, copies[1], err)
-			}
+			lr.r.purge(native.MailboxStream, jetstream.WithPurgeSequence(copies[1]))
 			earlier := lr.r.writer.MailboxIdentity()
 			lr.r.writer.SetMailboxIdentity(id.New())
 			c.answer(roleMailbox(t, c.role), copies[0])

@@ -690,6 +690,28 @@ func (c *Cluster) MessageExpired(ctx context.Context, js jetstream.JetStream, ac
 	} else if !errors.Is(err, jetstream.ErrMsgNotFound) {
 		return fmt.Errorf("read sequence %d of %s at its leader: %w", seq, stream, err)
 	}
+	return c.storesAlike(account, stream, seq)
+}
+
+// AwaitMembersAlike waits until every running member that hosts stream of account holds, by its own
+// store (Jsz), as many messages as the others from the same first sequence to the same last one, at
+// or above the last the stream's leader held as the wait read it on js. A test waits for it after a
+// delete, a purge or a write that replaced its key's last value, before a consumer may read the
+// stream: a consumer reads the store of the member that leads it, and a member applies what the
+// leader has acknowledged at its own moment. The members apply one log in one order, so one that has
+// not yet applied a removal holds more messages, or ends at a lower sequence, than the leader.
+func (c *Cluster) AwaitMembersAlike(t testing.TB, js jetstream.JetStream, account, stream string) {
+	t.Helper()
+	untilErr(t, boundOf(t), fmt.Sprintf("every running member to hold stream %s as its leader does", stream), func() (error, bool) {
+		handle, err := js.Stream(Context(t), stream)
+		if err == nil {
+			err = c.storesAlike(account, stream, handle.CachedInfo().State.LastSeq)
+		}
+		return err, err == nil
+	})
+}
+
+func (c *Cluster) storesAlike(account, stream string, seq uint64) error {
 	var stores []memberStore
 	for i, server := range c.Servers {
 		srv := server.natsServer()

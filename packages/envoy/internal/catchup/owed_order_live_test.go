@@ -36,13 +36,20 @@ func TestALaterOwedObservationCannotBeErasedByAnEarlierOne(t *testing.T) {
 		}
 		return msg, err
 	})
-	v.c.tail()
+	tail := func(what string) {
+		t.Helper()
+		_, replies := askTail(t, v.c)
+		if reply := testwait.Receive(t, what, replies); reply.err != nil {
+			t.Fatalf("%s: %v", what, reply.err)
+		}
+	}
+	tail("the earlier tail check's answer")
 	testwait.Receive(t, "the earlier observation's copy read", held)
 	v.r.writer.Position(rigSession, v.n, native.NativePosition{
 		MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: v.r.writer.RegistrationStream(), ReadSeq: copy,
 	})
 	clock.set(at.Add(time.Second))
-	v.c.tail()
+	tail("the later tail check's answer")
 	testwait.Until(t, "the later observation to finish before the earlier one", func() (int64, bool) {
 		n, _ := catchup.OwedObservationsRunning(v.a.service)
 		return n, n == 1

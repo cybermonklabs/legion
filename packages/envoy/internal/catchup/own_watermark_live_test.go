@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -30,13 +29,7 @@ func TestARegistrationKeepsItsOwnWatermarkAfterItsEarlierRecordsExpire(t *testin
 				r.writer.Position(c.sid, c.ctx, old)
 			}
 			unread := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: c.sid, ContextID: c.ctx})
-			mailboxes, err := r.js.Stream(testnats.Context(t), native.MailboxStream)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := mailboxes.Purge(testnats.Context(t), jetstream.WithPurgeSequence(unread+1)); err != nil {
-				t.Fatal(err)
-			}
+			r.purge(native.MailboxStream, jetstream.WithPurgeSequence(unread+1))
 			clock.advance(73 * time.Hour)
 			request := c.registerRequest(betaTopic)
 			if schedule != "lost_answer" && schedule != "lost_answer_no_position" {

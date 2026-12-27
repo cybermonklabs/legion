@@ -186,7 +186,9 @@ func TestATailCheckReturnsTheRegistrationSetOnlyWhenRequested(t *testing.T) {
 
 func requestTail(t *testing.T, c *contextClient, request listenerwire.CatchupTailRequest) listenerwire.CatchupTailAnswer {
 	t.Helper()
-	return requestAsyncAnswer[listenerwire.CatchupTailAnswer](t, c, listenerwire.CatchupVerbTail, encode(t, request))
+	answer := requestAsyncAnswer[listenerwire.CatchupTailAnswer](t, c, listenerwire.CatchupVerbTail, encode(t, request))
+	c.r.replicas.awaitOwed(t)
+	return answer
 }
 
 func requestAsyncAnswer[A listenerwire.CatchupWireType](t *testing.T, c *contextClient, verb listenerwire.CatchupVerb, body []byte) A {

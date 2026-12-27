@@ -85,6 +85,46 @@ type replicaSet struct {
 	all []*replica
 }
 
+// awaitOwed waits until each oldest-owed observation that a tail check of the replicas started has
+// ended (catchup.OwedObservationsRunning). A tail check is answered before its observation reads
+// the context's position and mailboxes, so a test that writes one of them, answers their reads or
+// counts read misses after the check would otherwise meet those reads.
+func (s *replicaSet) awaitOwed(t *testing.T) {
+	t.Helper()
+	s.mu.Lock()
+	replicas := slices.Clone(s.all)
+	s.mu.Unlock()
+	testwait.Until(t, "the tail checks' oldest-owed observations to end", func() (int64, bool) {
+		var running int64
+		for _, p := range replicas {
+			n, _ := catchup.OwedObservationsRunning(p.service)
+			running += n
+		}
+		return running, running == 0
+	})
+}
+
+// membersAlike waits until every member of r's cluster holds stream as its leader does
+// (testnats.Cluster.AwaitMembersAlike), so no consumer delivers a message that has left it.
+func (r *rig) membersAlike(stream string) {
+	r.t.Helper()
+	r.cluster.AwaitMembersAlike(r.t, r.js, testnats.CatchupStoreAccount, stream)
+}
+
+// purge purges stream as opt selects, and returns once no member holds a message that left
+// (membersAlike).
+func (r *rig) purge(stream string, opt jetstream.StreamPurgeOpt) {
+	r.t.Helper()
+	handle, err := r.js.Stream(testnats.Context(r.t), stream)
+	if err != nil {
+		r.t.Fatalf("read %s: %v", stream, err)
+	}
+	if err := handle.Purge(testnats.Context(r.t), opt); err != nil {
+		r.t.Fatalf("purge %s: %v", stream, err)
+	}
+	r.membersAlike(stream)
+}
+
 // rigConfig is what a rig holds beyond its defaults.
 type rigConfig struct {
 	// responseThreshold is the session export's response threshold, responseThreshold when zero.
@@ -667,6 +707,8 @@ type client struct {
 	lose func(delivery) bool
 	// js reads the catch-up queue, in the store account (awaitDequeued).
 	js jetstream.JetStream
+	// replicas are the rig's, whose observations a tail check leaves running (awaitOwed).
+	replicas *replicaSet
 }
 
 // delivery is one message a client received: a frame on its live subject, or an answer on the
@@ -702,7 +744,7 @@ func (r *rig) clientOf(member int, sid, ctx string) *client {
 	if err != nil {
 		r.t.Fatalf("the reply prefix: %v", err)
 	}
-	c := &client{t: r.t, conn: conn, sid: sid, ctx: ctx, live: live, catchups: prefix + ".catchup", log: &recorder[delivery]{}, js: r.js}
+	c := &client{t: r.t, conn: conn, sid: sid, ctx: ctx, live: live, catchups: prefix + ".catchup", log: &recorder[delivery]{}, js: r.js, replicas: r.replicas}
 	deliveries := make(chan *natsgo.Msg, 8192)
 	for _, subject := range []string{live, c.catchups + ".>"} {
 		if _, err := conn.ChanSubscribe(subject, deliveries); err != nil {
@@ -829,7 +871,8 @@ func (c *client) framesOf(requestID string, end int) []delivery {
 
 // tail asks the client's context's tail check. A tail check whose read is inconsistent, or whose
 // value has not landed within landing_wait, answers unavailable with a retry interval, which a
-// loaded test machine reaches; a library asks again, and so does tail, at most tailRetries times.
+// loaded test machine reaches; a library asks again, and so does tail, at most tailRetries times. It
+// returns once the check's oldest-owed observation has ended (awaitOwed); askTail does not wait for it.
 func (c *client) tail() listenerwire.CatchupTailResult {
 	c.t.Helper()
 	subject, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbTail), c.sid, c.ctx)
@@ -856,6 +899,7 @@ func (c *client) tail() listenerwire.CatchupTailResult {
 		if answer.RequestID != requestID || answer.Result == nil {
 			c.t.Fatalf("the tail check answered %s for request %s, want its result", msg.Data, requestID)
 		}
+		c.replicas.awaitOwed(c.t)
 		return *answer.Result
 	}
 }

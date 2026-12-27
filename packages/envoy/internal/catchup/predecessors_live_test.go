@@ -111,6 +111,7 @@ func (c *client) tailProgress(report native.ProgressReport) listenerwire.Catchup
 	if answer.RequestID != request.RequestID {
 		c.t.Fatalf("tail answered %s for another request", msg.Data)
 	}
+	c.replicas.awaitOwed(c.t)
 	return answer
 }
 

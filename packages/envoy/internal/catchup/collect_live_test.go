@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -2259,7 +2260,7 @@ func TestCollectionHeadDeleteWhoseAcknowledgementIsLostIsReadBack(t *testing.T) 
 // is lost, is resolved by reading the keys back: the next attempt reads the head and both keys
 // again, finds them stored, and stores nothing more. Beside the batch, the request writes only its
 // context's byte budget: the charge before the batch and the refund of the store whose answer was
-// lost.
+// lost, which replaces the charge.
 func TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
@@ -2270,8 +2271,7 @@ func TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	charged := before.LastSequence + 1
-	stored := charged + 2
+	stored := before.LastSequence + 3
 	ack := a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, stored)
 	defer ack.Release()
 	const topic = "notifications.test.collect.lost.acknowledgement"
@@ -2302,25 +2302,26 @@ func TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 		t.Fatal("the part request did not resolve its unacknowledged store")
 	}
 	follower, _ := indexKeysOf(t, c, topic, false)
-	if text, f := collectionPresent(t, r, collectionTopic(t, c.ctx, topic)), collectionPresent(t, r, follower); text.Sequence != stored-1 || f.Sequence != stored {
+	text, f := collectionPresent(t, r, collectionTopic(t, c.ctx, topic)), collectionPresent(t, r, follower)
+	if text.Sequence != stored-1 || f.Sequence != stored {
 		t.Fatalf("the text is at %d and its follower index key at %d, want the unacknowledged batch at %d and %d", text.Sequence, f.Sequence, stored-1, stored)
 	}
-	after, err := client.StreamStatus(testnats.Context(t), catchuptest.ContextRecordsStream, "")
-	if err != nil {
-		t.Fatal(err)
-	}
 	budget := "$KV." + native.ContextRecordsBucket + "." + budgetKey(t, c)
-	for seq := charged; seq <= after.LastSequence; seq++ {
-		if seq == stored-1 || seq == stored {
-			continue
-		}
-		msg, err := client.MessageAt(testnats.Context(t), catchuptest.ContextRecordsStream, seq)
+	refund := stored + 1
+	testwait.Until(t, "the refund of the store whose acknowledgement was lost", func() (uint64, bool) {
+		msg, err := client.LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, budget)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if msg.Subject != budget {
-			t.Fatalf("the part request stored %s at %d beside its unacknowledged batch at %d and %d, want only its byte budget's charge and refund", msg.Subject, seq, stored-1, stored)
-		}
+		return msg.Sequence, msg.Sequence >= refund
+	})
+	want := map[uint64]string{stored - 1: text.Subject, stored: f.Subject, refund: budget}
+	writes := map[uint64]string{}
+	for _, msg := range bucketWrites(t, r, before.LastSequence) {
+		writes[msg.Sequence] = msg.Subject
+	}
+	if !maps.Equal(writes, want) {
+		t.Fatalf("after %d the bucket holds the part request's writes %v, want its unacknowledged batch and the refund that replaced its charge %v", before.LastSequence, writes, want)
 	}
 }
 
