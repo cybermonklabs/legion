@@ -101,6 +101,7 @@ ln -s "$bin/boundary" "$repo/scripts/e2e/daemon-go-job.sh"
 
 number=0
 mode=pass
+docker_host=''
 run() {
   number=$((number + 1))
   case_dir=$work/case-$number
