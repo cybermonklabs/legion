@@ -39,7 +39,7 @@ func (w *recordWatch) run(ctx context.Context) {
 	failing := ""
 	for {
 		changed := w.nats.ConnectionChanged()
-		err := w.watch(ctx, changed)
+		err := w.watch(ctx)
 		if ctx.Err() != nil {
 			return
 		}
@@ -65,7 +65,7 @@ func (w *recordWatch) run(ctx context.Context) {
 	}
 }
 
-func (w *recordWatch) watch(ctx context.Context, _ <-chan struct{}) error {
+func (w *recordWatch) watch(ctx context.Context) error {
 	var maxAge time.Duration
 	return w.nats.WatchCIRecords(ctx, func(age time.Duration) error {
 		maxAge = age

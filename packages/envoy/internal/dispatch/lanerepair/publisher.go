@@ -30,10 +30,12 @@ type Hub interface {
 
 // Publisher reads named GitHub objects and stores their answers on the CI lane through Bus.
 type Publisher struct {
-	GitHub    *githubapp.Client
-	Bus       Hub
-	Readers   map[string]Reader
-	Now       func() time.Time
+	GitHub  *githubapp.Client
+	Bus     Hub
+	Readers map[string]Reader
+	Now     func() time.Time
+	// RawStream selects the read boundary, not the transport for published answers.
+	// Receipt recovery defaults to the dedicated copy stream.
 	RawStream string
 }
 

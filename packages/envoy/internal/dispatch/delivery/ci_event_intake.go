@@ -289,6 +289,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		}
 	}
 	if err := c.nats.CreateCIDurable(ctx, want); err != nil {
+		// Another creator can win even though we own this process's hold.
 		if !errors.Is(err, envoybus.ErrDurableExists) {
 			return err
 		}
