@@ -1,5 +1,0 @@
-kind: Fixed
-body: The API test skip checker recognizes the corpus-only buffer-read measurement when ordinary CI supplies no corpus. The two-build comparison still requires a restored or seeded corpus, and unexpected skips and failed measurements still fail.
-time: 2026-12-26T13:13:00Z
-custom:
-  Issue: INFRA-7287

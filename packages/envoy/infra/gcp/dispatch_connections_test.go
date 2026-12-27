@@ -96,7 +96,7 @@ func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
 				EnvoyImage:         "example.invalid/envoy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 				CloudSqlProxyImage: "example.invalid/cloud-sql-proxy@sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
 				NatsInCluster:      new(true),
-				NatsUrl:            pulumi.String("nats://envoy-hub.envoy.svc.cluster.local:4222"),
+				NatsUrl:            pulumi.String("nats://example-hub.envoy.svc.cluster.local:4222"),
 				NatsSeedSecret:     pulumi.String("projects/example-project/secrets/example-nats-seed"),
 				AllowedNamespaces:  []string{"envoy"},
 				MigrateStep:        row.step,
