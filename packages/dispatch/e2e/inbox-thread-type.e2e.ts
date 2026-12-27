@@ -147,8 +147,7 @@ async function expectEachType(
   }
 }
 
-// SLOW(>=2s): it seeds six threads and polls until each is unread, then makes seven page loads and
-// opens the Type filter nine times.
+// SLOW(>=2s): six threads seeded and polled until unread, seven page loads, nine Type filter opens.
 test("the Type filter groups comment, message and agent rows as Threads without merging ask types", async ({
   browser,
 }) => {

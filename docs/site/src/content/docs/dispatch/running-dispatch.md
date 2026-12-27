@@ -506,10 +506,10 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass document-search-fill`, `pass session-titles-fill`, `pass issue-last-event-fill` and
-  `pass version-counts-fill` (these two while this build's receipt is missing),
-  `pass issue-sessions-fill` (while its progress row remains or its table is missing, with or
-  without a dashboard build), `pass parent-status-repair` (with a project in
+  `pass document-search-fill`, `pass session-titles-fill`, `pass issue-last-event-fill`,
+  `pass version-counts-fill` and `pass task-run-starts-fill` (these three while this build's
+  receipt is missing), `pass issue-sessions-fill` (while its progress row remains or its table is
+  missing, with or without a dashboard build), `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
 - `assets` when this version's dashboard build or its asset links are not stored.
@@ -1387,8 +1387,9 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `document_search` fill, the `session_titles` fill, the
-   `issue_last_event` fill, the `artifact_version_counts` fill, the `issue_sessions` fill, the
-   parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
+   `issue_last_event` fill, the `artifact_version_counts` fill, the task run starts fill, the
+   `issue_sessions` fill, the parent status repair (with a project in
+   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
    outside the anchor artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise

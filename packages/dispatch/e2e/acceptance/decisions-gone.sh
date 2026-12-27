@@ -50,7 +50,7 @@ sweep_grep() {
   [[ "$code" -le 1 ]] || fail sweep "git grep $pattern" "exited $code: $(<"$work/grep")"
 }
 
-readonly literal='decisions\.md|decisions-md|ArtifactRoleDecisions|GatedStepDecisions|DesignStepDecisions|DecisionStep'
+readonly literal='decisions\.md|decisions-md|ArtifactRoleDecisions|GatedStepDecisions|DesignStepDecisions|DecisionStep|HoldDecisionsStep|[Dd]ecisionsStepInterval|HOLD_DECISIONS_STEP|decisionsReleasePass|PassDecisionsPhase1|decisions-phase-1|decisions_step_owed'
 readonly catalog_migration=packages/envoy/internal/dispatch/store/migrations/20261117093337_decisions_documents.up.sql
 readonly baseline_migration=packages/envoy/internal/dispatch/store/migrations/20261222175100_baseline.up.sql
 readonly baseline_decisions_predicate="and (a.role = 'decisions' or (a.role is null and a.slug = 'decisions-md'))"
@@ -195,6 +195,18 @@ baseline_planted_line="$(wc -l <"$work/planted/$baseline_migration")"
 readonly go_step_path=packages/envoy/internal/dispatch/docs/decision_step.go
 mkdir -p "$work/planted/$(dirname -- "$go_step_path")"
 printf 'package docs\n\ntype DecisionStep struct{}\n' >"$work/planted/$go_step_path"
+readonly go_settings_path=packages/envoy/cmd/dispatch/planted_step_settings.go
+readonly -a go_settings=(
+  'var HoldDecisionsStep = false'
+  'var decisionsStepInterval = 0'
+  'const decisionsPhase = "decisions-phase-1"'
+  'const owedMember = "decisions_step_owed"'
+)
+mkdir -p "$work/planted/$(dirname -- "$go_settings_path")"
+{
+  printf 'package main\n\n'
+  printf '%s\n' "${go_settings[@]}"
+} >"$work/planted/$go_settings_path"
 git -C "$work/planted" init -q ||
   fail literal "make the planted instance's scratch repository" "git init failed in $work/planted"
 sweep_root="$work/planted"
@@ -204,12 +216,14 @@ planted_found=0
 slug_found=0
 baseline_planted_found=0
 go_step_found=0
+declare -A go_settings_found=()
 for hit in "${hits[@]}"; do
   printf 'planted hit %s\n' "$hit"
   [[ "$hit" != "$planted_path:$planted_line: "* ]] || planted_found=1
   [[ "$hit" != "$slug_path:$slug_line: "* ]] || slug_found=1
   [[ "$hit" != "$baseline_migration:$baseline_planted_line: "* ]] || baseline_planted_found=1
   [[ "$hit" != "$go_step_path:3: "* ]] || go_step_found=1
+  [[ "$hit" != "$go_settings_path:"* ]] || go_settings_found["$(cut -d: -f2 <<<"$hit")"]=1
 done
 [[ "$planted_found" == 1 ]] ||
   fail literal "the sweep reports the planted line $planted_path:$planted_line as a hit" \
@@ -226,6 +240,12 @@ pass literal "the sweep reports a copy of the catalog predicate outside its func
 [[ "$go_step_found" == 1 ]] ||
   fail literal "the sweep reports the restored Go step" "it admitted $go_step_path:3"
 pass literal "the sweep reports the restored Go step"
+for index in "${!go_settings[@]}"; do
+  [[ -n "${go_settings_found[$((index + 3))]:-}" ]] ||
+    fail literal "the sweep reports a setting of the removed step" \
+      "it admitted $go_settings_path:$((index + 3)): ${go_settings[$index]}"
+done
+pass literal "the sweep reports each of the ${#go_settings[@]} planted settings of the removed step"
 
 literal_sweep
 for path in "${!kept_paths[@]}"; do
@@ -242,12 +262,28 @@ done
 pass literal "the sweep found $literal_seen lines in the checkout outside $research_dir, ${#kept_paths[@]} kept paths and $admitted admitted lines among them, and left out ${#research_hits[@]} research records, each printed above as research"
 [[ "${#hits[@]}" -eq 0 ]] ||
   fail literal "no production file spells the decisions document or step" "${#hits[@]} lines still do, each printed above as hit"
-pass literal "no production file spells decisions.md, decisions-md, ArtifactRoleDecisions, GatedStepDecisions, DesignStepDecisions or DecisionStep"
+pass literal "no production file spells decisions.md, decisions-md, ArtifactRoleDecisions, GatedStepDecisions, DesignStepDecisions, DecisionStep or a setting of the removed step"
 
 enclosing_declaration() {
   sed -n "1,${2}p" "$sweep_root/$1" |
     sed -nE 's/^(export )?(declare )?(const|let|type|interface|function|enum) ([A-Za-z_$][A-Za-z0-9_$]*).*/\4/p' |
     tail -n 1
+}
+
+# open_declaration PATH NUMBER: the name of the declaration whose statement is still open at line
+# NUMBER of PATH: the last one that starts above it, when no line from its start to the line above
+# NUMBER ends a statement with a semicolon; empty when that statement has ended.
+open_declaration() {
+  sed -n "1,$(($2 - 1))p" "$sweep_root/$1" | awk '
+    /^(export )?(declare )?(const|let|type|interface|function|enum) [A-Za-z_$][A-Za-z0-9_$]*/ {
+      rest = $0
+      sub(/^(export )?(declare )?(const|let|type|interface|function|enum) /, "", rest)
+      match(rest, /^[A-Za-z_$][A-Za-z0-9_$]*/)
+      name = substr(rest, 1, RLENGTH)
+      open = 1
+    }
+    /;[[:space:]]*$/ { open = 0 }
+    END { if (open) print name }'
 }
 
 query_key_line() {
@@ -477,7 +513,7 @@ step_admission() {
     packages/contracts/src/legion-roles.ts)
       [[ "$text" != *"GATED_STEPS ="* ]] || printf 'GATED_STEPS, kept for one release (contract-read-side)' ;;
     packages/contracts/src/dispatch-api-documents.ts)
-      [[ "$(enclosing_declaration "$path" "$number")" != DocumentRoleSchema ]] ||
+      [[ "$(open_declaration "$path" "$number")" != DocumentRoleSchema ]] ||
         ! word_only_in "$text" "[${dq}verification${dq}, ${dq}plan${dq}, ${quoted_word}]" ||
         printf 'DocumentRoleSchema, kept for one release (contract-read-side)' ;;
     packages/contracts/src/dispatch-api.generated.ts)
@@ -536,6 +572,16 @@ plant_step() {
   printf '%s\n' "$2" >>"$planted"
   planted_step_lines+=("$path:$(wc -l <"$planted")")
 }
+# A bare statement put straight after DocumentRoleSchema's statement ends is no part of it, so the
+# sweep reports it, though the schema's own line is the same text.
+readonly schema_file=packages/contracts/src/dispatch-api-documents.ts
+schema_end="$(sed -n '/^export const DocumentRoleSchema = /,/;[[:space:]]*$/=' "$root/$schema_file" | tail -n 1)"
+[[ "$schema_end" =~ ^[1-9][0-9]*$ ]] ||
+  fail step "find where DocumentRoleSchema's statement ends in $schema_file" "sed found '$schema_end'"
+mkdir -p "$(dirname -- "$work/planted-step/$schema_file")"
+sed "${schema_end}a\\
+  ([${dq}verification${dq}, ${dq}plan${dq}, $planted_word]);" "$root/$schema_file" >"$work/planted-step/$schema_file"
+planted_step_lines+=("$schema_file:$((schema_end + 1))")
 for planted_step_path in "${planted_step_paths[@]}"; do
   [[ -f "$root/$planted_step_path" ]] ||
     fail step "read $planted_step_path to plant the step in" "the checkout holds no such file"
@@ -558,6 +604,11 @@ readonly -a admitted_texts=(
   "source: $planted_word,"
   "export const HISTORICAL_TREE_VIEWS = [${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, $planted_word] as const;"
   "await gotoIssue(page, presetPath(issue.key, $planted_word));"
+  "await openPreset(page, issue.key, $planted_word);"
+  "? ([$planted_word, issueKey] as const)"
+  ": ([$planted_word, issueKey, view] as const),"
+  "expect(client.getQueryState([$planted_word, ${dq}CORE-1${dq}])?.fetchStatus).toBe(${dq}paused${dq});"
+  "{ field: ${dq}designGate${dq}, step: $planted_word, old: ${dq}closed${dq}, new: ${dq}open${dq} },"
 )
 for admitted_text in "${admitted_texts[@]}"; do
   plant_step packages/dispatch/web/src/__tests__/planted-admitted-texts.test.ts "  $admitted_text"
