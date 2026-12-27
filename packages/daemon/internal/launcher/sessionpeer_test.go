@@ -769,7 +769,7 @@ func writeFIFO(path, line string) error {
 type peerGeneration struct {
 	t *testing.T
 	*writerRig
-	exe        string
+	exe, temp  string
 	generation uint64
 }
 
@@ -790,8 +790,9 @@ func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGenerat
 			t.Fatal(err)
 		}
 	}
-	useRoleLayout(t, home, homeMounts, fixed)
-	g := &peerGeneration{t: t, writerRig: newWriterRig(t, writerDatabase, &sessionDialer{addr: echoUpstream(t)}), exe: exe, generation: 1}
+	temp := filepath.Join(scratch, "role-tmp")
+	useRoleLayout(t, home, homeMounts, fixed, temp)
+	g := &peerGeneration{t: t, writerRig: newWriterRig(t, writerDatabase, &sessionDialer{addr: echoUpstream(t)}), exe: exe, temp: temp, generation: 1}
 	g.m.cfg.MicroVM = microVM
 	t.Cleanup(g.m.stopActive)
 	plan, err := json.Marshal(peerPlan{
@@ -812,7 +813,7 @@ func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGenerat
 }
 
 func (g *peerGeneration) roleTmp(name string) string {
-	return filepath.Join(g.rolesDir, RoleHomesDir, "tester", "tmp", name)
+	return filepath.Join(g.temp, "tester", "tmp", name)
 }
 
 func (g *peerGeneration) said(name string) string {
