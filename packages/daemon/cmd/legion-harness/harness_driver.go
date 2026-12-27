@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"os/user"
@@ -20,7 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 
@@ -173,8 +170,14 @@ func definitionsIn(dir string) func(string) ([]byte, string, error) {
 		if !agentName.MatchString(name) {
 			return nil, "", fmt.Errorf("%q names no agent definition file", name)
 		}
-		path := filepath.Join(dir, name+".md")
-		body, err := os.ReadFile(path)
+		file := name + ".md"
+		path := filepath.Join(dir, file)
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return nil, path, err
+		}
+		defer root.Close()
+		body, err := root.ReadFile(file)
 		return body, path, err
 	}
 }
@@ -221,6 +224,7 @@ type executorFlags struct {
 	workdir   string
 	toolUser  string
 	toolwrap  string
+	toolreap  string
 }
 
 func (f *executorFlags) register(cmd *cobra.Command) {
@@ -232,22 +236,26 @@ func (f *executorFlags) register(cmd *cobra.Command) {
 		cmd.Flags().StringVar(&f.workdir, "workdir", "", "the directory used to derive the local executor ID; the current directory when empty")
 	}
 	cmd.Flags().StringVar(&f.toolwrap, "toolwrap", "", "the legion-toolwrap binary each tool runs under; the one beside this executable when empty")
+	cmd.Flags().StringVar(&f.toolreap, "toolreap", "", "the legion-toolreap binary that forks each session's tools and outlives this process; the one beside this executable when empty")
 	cmd.Flags().StringVar(&f.toolUser, "tool-user", "", "the non-root Unix user that tools and stdio MCP servers run as, which must not be able to read this process's credential files (the DSN file, the gateway's token files, the model key files); empty runs them as this process's user")
 }
 
-func (f executorFlags) open(log *sessionlog.PG, id string, identity *toolwrap.Identity, logger *slog.Logger, activity func(int)) (*executor.Executor, error) {
+// config is the executor's setting from these flags. The executor itself reads what only it may
+// know, its record directory's identity, its host and its evidence, when it is prepared.
+func (f executorFlags) config(log *sessionlog.PG, id, token, cgroupRoot string, identity *toolwrap.Identity, logger *slog.Logger, activity func(int)) (executor.Config, error) {
 	registry, err := tools.NewRegistry()
 	if err != nil {
-		return nil, err
+		return executor.Config{}, err
 	}
-	return executor.New(executor.Config{
-		ID: id, Dir: f.recordDir, OutputDir: f.outputDir, Toolwrap: f.toolwrap,
+	return executor.Config{
+		ID: id, Token: token, CgroupRoot: cgroupRoot,
+		Dir: f.recordDir, OutputDir: f.outputDir, Toolwrap: f.toolwrap, Reaper: f.toolreap,
 		User:                 identity,
 		EnableToolNamespaces: true,
 		Resolve:              registry.Resolver(), Log: log, Start: procgroup.NoReaper,
 		Logf:     func(format string, args ...any) { logger.Warn(fmt.Sprintf(format, args...)) },
 		Activity: activity,
-	})
+	}, nil
 }
 
 var lookupHarnessToolUser = user.Lookup
@@ -420,7 +428,11 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 	df.registerConfig(cmd, &hf)
 	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
-		if err := runHarness(ctx, hf, df, ef, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
+		run := func() error { return runHarness(ctx, hf, df, ef, cmd.InOrStdin(), stdout, logger) }
+		if relaysToHost(hf.stdio, hf.dsnFile, hf.configPath) {
+			run = func() error { return runRelay(ctx, hostSocket, cmd.InOrStdin(), stdout) }
+		}
+		if err := run(); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "legion-harness run: %v\n", err)
 			return 1
 		}
@@ -437,6 +449,17 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	endpoint, err := hf.check()
 	if err != nil {
 		return err
+	}
+	var host hostGateway
+	var pods *podEvidence
+	if endpoint.socket != "" {
+		if host, err = loadHostGateway(ctx); err != nil {
+			return err
+		}
+		if pods, err = loadPodEvidence(ctx, hf.podNamespace); err != nil {
+			return err
+		}
+		defer pods.Close()
 	}
 	stopTracing, err := startTracing(ctx, "run")
 	if err != nil {
@@ -473,18 +496,29 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	ef.directories(cache, id)
 	activity, stopRelease := releaseIdleHeap(ctx, logger)
 	defer stopRelease()
-	ex, err := ef.open(log, hf.executorID, identity, logger, activity)
+	cgroupRoot := ""
+	var helper, reaper string
+	if endpoint.socket != "" {
+		if helper, reaper, err = hostExecutorBinaries(ef.toolwrap, ef.toolreap); err != nil {
+			return err
+		}
+		cgroupRoot = host.cgroupRoot
+	}
+	token := rand.Text()
+	execCfg, err := ef.config(log, hf.executorID, token, cgroupRoot, identity, logger, activity)
+	if err != nil {
+		return err
+	}
+	if endpoint.socket != "" {
+		execCfg.Toolwrap, execCfg.Reaper = helper, reaper
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	ex, registration, err := startExecutor(ctx, log, execCfg, "127.0.0.1:0", "", logger)
 	if err != nil {
 		return err
 	}
 	defer ex.Close()
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	token := rand.Text()
-	registration, err := serveExecutor(ctx, log, ex, hf.executorID, "127.0.0.1:0", token, "", logger)
-	if err != nil {
-		return err
-	}
 	defer registration.stop()
 	go func() {
 		select {
@@ -503,16 +537,30 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	}
 	cfg.Activity = activity
 	cfg.MemoryBeside = driver.TogetherMemory
-	g, err := gateway.New(ctx, log, gateway.Options{
+	opts := gateway.Options{
 		Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
 		Agents: cfg.Agents, Deployment: cfg.Deployment, Rules: cfg.Rules, SkillDirs: cfg.SkillDirs,
-	})
+		Retirements: log,
+	}
+	if endpoint.socket != "" {
+		opts.RequireToolUser, opts.ToolUsers, opts.PeerUsers, opts.PeerCgroupRoot = true, host.toolUsers, host.peers, host.cgroupRoot
+		opts.PeerSessions = ex
+		opts.Pods = pods.pods()
+	}
+	g, err := gateway.New(ctx, log, opts)
 	if err != nil {
 		return err
 	}
 	d, err := driver.New(cfg, driver.WithLiveSink(g))
 	if err != nil {
 		return err
+	}
+	if pods != nil {
+		go func() {
+			if err := pods.watch(ctx); err != nil && ctx.Err() == nil {
+				logger.Error("legion-harness: the pod watch stopped; a later stop may need a reboot to settle", "error", err)
+			}
+		}()
 	}
 	err = runBeside(ctx, d.Run, func(ctx context.Context) error {
 		return serveGateway(ctx, g, endpoint, stdin, stdout, logger)
@@ -682,15 +730,15 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 	}
 	activity, stopRelease := releaseIdleHeap(ctx, logger)
 	defer stopRelease()
-	ex, err := ef.open(log, id, identity, logger, activity)
+	cfg, err := ef.config(log, id, token, "", identity, logger, activity)
+	if err != nil {
+		return err
+	}
+	ex, registration, err := startExecutor(ctx, log, cfg, addr, url, logger)
 	if err != nil {
 		return err
 	}
 	defer ex.Close()
-	registration, err := serveExecutor(ctx, log, ex, id, addr, token, url, logger)
-	if err != nil {
-		return err
-	}
 	defer registration.stop()
 	select {
 	case <-ctx.Done():
@@ -699,119 +747,6 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 		return lostExecutor(ef.recordDir, ex.Err())
 	case err := <-registration.failed:
 		return err
-	}
-}
-
-type executorRegistration struct {
-	url    string
-	failed <-chan error
-	stop   func()
-}
-
-func serveExecutor(ctx context.Context, log *sessionlog.PG, ex *executor.Executor, id, addr, token, url string, logger *slog.Logger) (executorRegistration, error) {
-	handler, err := executor.Handler(ex, token)
-	if err != nil {
-		return executorRegistration{}, err
-	}
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return executorRegistration{}, err
-	}
-	if url == "" {
-		url = "http://" + ln.Addr().String()
-	}
-	incarnation, err := log.RegisterExecutor(ctx, sessionlog.Executor{ID: id, URL: url, Token: token})
-	if err != nil {
-		_ = ln.Close()
-		return executorRegistration{}, err
-	}
-	ex.BindRegistration(incarnation)
-	logger.Info("legion-harness executor: serving", "id", id, "url", url, "incarnation", incarnation)
-	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
-	failed := make(chan error, 2)
-	go func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			failed <- fmt.Errorf("serve executor %s: %w", id, err)
-		}
-	}()
-	lifetime, finish := context.WithCancel(ctx)
-	renewed := make(chan struct{})
-	go func() {
-		defer close(renewed)
-		const interval = sessionlog.ExecutorLease / 6
-		tick := time.NewTicker(interval)
-		defer tick.Stop()
-		last := time.Now()
-		for {
-			select {
-			case <-lifetime.Done():
-				return
-			case <-tick.C:
-				start := time.Now()
-				attempt, cancel := context.WithTimeout(lifetime, interval)
-				err := log.RenewExecutor(attempt, id, incarnation)
-				cancel()
-				if err == nil {
-					last = start
-				} else if errors.Is(err, sessionlog.ErrNoExecutor) || time.Since(last) >= sessionlog.ExecutorLease-interval {
-					failed <- fmt.Errorf("executor %s lost its registration: %w", id, err)
-					return
-				} else if lifetime.Err() == nil {
-					logger.Warn("executor registration renewal failed; retrying", "id", id, "error", err)
-				}
-			}
-		}
-	}()
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		client := executor.NewClient("http://"+ln.Addr().String(), token, nil)
-		tick := time.NewTicker(sessionlog.ExecutorLease / 6)
-		defer tick.Stop()
-		for lifetime.Err() == nil {
-			stopExecutorCalls(lifetime, log, client, id, incarnation, logger)
-			select {
-			case <-lifetime.Done():
-				return
-			case <-tick.C:
-			}
-		}
-	}()
-	return executorRegistration{url: url, failed: failed, stop: func() {
-		finish()
-		<-renewed
-		<-stopped
-		bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(bound); err != nil {
-			_ = srv.Close()
-		}
-	}}, nil
-}
-
-func stopExecutorCalls(ctx context.Context, log *sessionlog.PG, client executor.Commander, id string, incarnation uuid.UUID, logger *slog.Logger) {
-	lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
-	stops, err := log.ExecutorStops(lookup, id, incarnation)
-	cancel()
-	if err != nil {
-		if ctx.Err() == nil {
-			logger.Warn("executor could not read its owed stops", "id", id, "error", err)
-		}
-		return
-	}
-	for _, stop := range stops {
-		if ctx.Err() != nil {
-			return
-		}
-		attempt, cancel := context.WithTimeout(ctx, driver.DefaultExecutorCallTimeout)
-		err := client.Kill(attempt, executor.Kill{Session: stop.Session, Call: stop.Call, Epoch: stop.Epoch})
-		if err == nil {
-			err = log.FinishExecutorStop(attempt, id, incarnation, stop)
-		}
-		cancel()
-		if err != nil && ctx.Err() == nil {
-			logger.Warn("executor still owes a tool stop", "id", id, "session", stop.Session, "call", stop.Call, "error", err)
-		}
 	}
 }
 

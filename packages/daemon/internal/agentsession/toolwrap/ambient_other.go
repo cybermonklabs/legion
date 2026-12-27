@@ -4,7 +4,6 @@ package toolwrap
 
 import (
 	"errors"
-	"os"
 	"os/exec"
 	"time"
 )
@@ -14,8 +13,6 @@ func startDroppingAmbient(cmd *exec.Cmd) error {
 }
 
 func waitToolLeader(_ int) error { return errors.ErrUnsupported }
-
-func enterToolDirectory(dir string) error { return os.Chdir(dir) }
 
 func startInToolDirectory(_ string, _ func(string) (*exec.Cmd, error)) (*exec.Cmd, bool, error) {
 	return nil, false, nil

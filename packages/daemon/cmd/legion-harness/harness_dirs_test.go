@@ -232,7 +232,12 @@ func TestHarnessExecutorRegistration(t *testing.T) {
 			return renewed.After(expiry)
 		})
 
-		replacement, err := r.log.RegisterExecutor(ctx, sessionlog.Executor{ID: id, URL: "http://127.0.0.1:1", Token: clientToken})
+		// Another executor process takes the same id: the running one must see its registration
+		// gone and exit.
+		replacement, err := r.log.RegisterExecutor(ctx, sessionlog.Registration{
+			Executor: sessionlog.Executor{ID: id, URL: "http://127.0.0.1:1", Token: clientToken, Incarnation: uuid.New()},
+			HostRef:  "host:test:replacement", Evidence: "fence_only", RecordDirID: uuid.New(),
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -250,6 +255,63 @@ func TestHarnessExecutorRegistration(t *testing.T) {
 		}
 		if current, _ := lease(t, id); current != replacement {
 			t.Fatalf("replacement incarnation = %v, want %v", current, replacement)
+		}
+	})
+	// The executor registers only what it read itself: the record directory's own id, this
+	// machine and boot, and the evidence it can produce. A restart on the same record directory
+	// is a new incarnation of the same directory.
+	t.Run("registers-what-it-read", func(t *testing.T) {
+		const id = "registers-what-it-read"
+		records := t.TempDir()
+		facts := func(t *testing.T) (uuid.UUID, string, string, []string, uuid.UUID) {
+			t.Helper()
+			inc, _ := lease(t, id)
+			var hostRef, evidence string
+			var reasons []string
+			var recordDir uuid.UUID
+			if err := db.QueryRow(ctx, `select host_ref, evidence, evidence_reasons, record_dir_id
+				from executor_incarnations where incarnation = $1`, inc).Scan(&hostRef, &evidence, &reasons, &recordDir); err != nil {
+				t.Fatalf("read incarnation %s: %v", inc, err)
+			}
+			return inc, hostRef, evidence, reasons, recordDir
+		}
+		machine, err := os.ReadFile("/etc/machine-id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantHost := "host:" + strings.TrimSpace(string(machine)) + ":" + strings.TrimSpace(string(boot))
+		p := r.start(t, "", "executor", "--executor-listen", "--executor-id", id, "--executor-token-file", r.tokenFile, "--record-dir", records)
+		first, hostRef, evidence, reasons, recordDir := facts(t)
+		written, err := os.ReadFile(filepath.Join(records, "id"))
+		if err != nil {
+			t.Fatalf("the executor wrote no record directory id: %v", err)
+		}
+		if recordDir == uuid.Nil || recordDir.String() != strings.TrimSpace(string(written)) {
+			t.Fatalf("registered record_dir_id %s; the directory's id file says %q", recordDir, written)
+		}
+		if hostRef != wantHost {
+			t.Fatalf("registered host_ref %q; want %q", hostRef, wantHost)
+		}
+		// A standalone executor has no delegated cgroup, so it can give no evidence of its own
+		// processes' end: it registers fence_only, and says why (plan D10, D25).
+		if evidence != "fence_only" || len(reasons) == 0 {
+			t.Fatalf("registered evidence %q with reasons %q; want fence_only with a reason", evidence, reasons)
+		}
+		_ = p.cmd.Process.Signal(syscall.SIGTERM)
+		<-p.done
+		r.start(t, "", "executor", "--executor-listen", "--executor-id", id, "--executor-token-file", r.tokenFile, "--record-dir", records)
+		testwait.WithinPolling(t, 7*time.Second, testwait.Poll, "the restarted executor to register", func() bool {
+			inc, _ := lease(t, id)
+			return inc != first
+		})
+		second, hostAgain, _, _, recordAgain := facts(t)
+		if second == first || recordAgain != recordDir || hostAgain != hostRef {
+			t.Fatalf("after a restart: incarnation %s (was %s), record dir %s (was %s), host %q (was %q)",
+				second, first, recordAgain, recordDir, hostAgain, hostRef)
 		}
 	})
 	t.Run("graceful-restart", func(t *testing.T) {
@@ -301,6 +363,11 @@ func TestHarnessExecutorRegistration(t *testing.T) {
 		}
 		_, expiry := lease(t, id)
 		restarted := start(t, work, id)
+		t.Cleanup(func() {
+			if t.Failed() {
+				t.Logf("first executor:\n%s\nrestarted executor:\n%s", p.stderr(), restarted.stderr())
+			}
+		})
 		current, err := r.log.ResolveExecutor(ctx, id)
 		if err != nil || current.Incarnation == old.Incarnation {
 			t.Fatalf("registration after restart: incarnation %v, error %v; want a new incarnation", current.Incarnation, err)
@@ -354,9 +421,9 @@ func harnessDirsExpectedID(work string) string {
 }
 
 type harnessDirsRig struct {
-	cache, dsnFile, tokenFile, toolwrap string
-	log                                 *sessionlog.PG
-	runFlags                            []string
+	cache, dsnFile, tokenFile, toolwrap, toolreap string
+	log                                           *sessionlog.PG
+	runFlags                                      []string
 }
 
 func newHarnessDirsRig(t *testing.T) *harnessDirsRig {
@@ -371,15 +438,8 @@ func newHarnessDirsRig(t *testing.T) *harnessDirsRig {
 	if _, err := log.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	toolwrap := os.Getenv("LEGION_TEST_TOOLWRAP")
-	if toolwrap == "" {
-		toolwrap = filepath.Join(t.TempDir(), "legion-toolwrap")
-		if out, err := exec.CommandContext(ctx, "go", "build", "-o", toolwrap, "../legion-toolwrap").CombinedOutput(); err != nil {
-			t.Fatalf("build legion-toolwrap: %v\n%s", err, out)
-		}
-	} else if !filepath.IsAbs(toolwrap) {
-		toolwrap = filepath.Join(os.Getenv("TEST_SRCDIR"), toolwrap)
-	}
+	toolwrap := testHelperBinary(t, "LEGION_TEST_TOOLWRAP", "legion-toolwrap")
+	toolreap := testHelperBinary(t, "LEGION_TEST_TOOLREAP", "legion-toolreap")
 	tokenFile := writeFile(t, "dirs-token", clientToken+"\n")
 	models := writeFile(t, "models.yaml", fmt.Sprintf(`providers:
   mock:
@@ -392,9 +452,25 @@ roles:
   default: [mock/mock-model]
 `, tokenFile))
 	return &harnessDirsRig{
-		cache: t.TempDir(), dsnFile: writeFile(t, "dirs-dsn", dsn+"\n"), tokenFile: tokenFile, toolwrap: toolwrap, log: log,
+		cache: t.TempDir(), dsnFile: writeFile(t, "dirs-dsn", dsn+"\n"), tokenFile: tokenFile, toolwrap: toolwrap, toolreap: toolreap, log: log,
 		runFlags: []string{"--agents-dir", t.TempDir(), "--models-file", models, "--agent", "test", "--caller", "person:test@example.com=" + tokenFile},
 	}
+}
+
+// testHelperBinary is a binary this package's tests hand the harness: Bazel's, when env names it,
+// else one built from the package beside this one.
+func testHelperBinary(t *testing.T, env, name string) string {
+	t.Helper()
+	path := os.Getenv(env)
+	if path == "" {
+		path = filepath.Join(t.TempDir(), name)
+		if out, err := exec.CommandContext(testwait.Context(t), "go", "build", "-o", path, "../"+name).CombinedOutput(); err != nil {
+			t.Fatalf("build %s: %v\n%s", name, err, out)
+		}
+	} else if !filepath.IsAbs(path) {
+		path = filepath.Join(os.Getenv("TEST_SRCDIR"), path)
+	}
+	return path
 }
 
 type harnessDirsProcess struct {
@@ -442,7 +518,7 @@ func (r *harnessDirsRig) start(t *testing.T, work, command, listener string, ext
 		t.Fatal(err)
 	}
 	defer file.Close()
-	args := []string{command, listener, addr, "--postgres-dsn-file", r.dsnFile, "--toolwrap", r.toolwrap}
+	args := []string{command, listener, addr, "--postgres-dsn-file", r.dsnFile, "--toolwrap", r.toolwrap, "--toolreap", r.toolreap}
 	cmd := exec.Command(harnessExecutable(t), append(args, extra...)...)
 	cmd.Dir = work
 	cmd.Env = append(os.Environ(), testMainEnv+"=1", "XDG_CACHE_HOME="+r.cache)

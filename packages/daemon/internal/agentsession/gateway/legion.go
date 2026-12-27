@@ -49,8 +49,6 @@ func turnEndedNote(sid uuid.UUID, seq int64, end event.TurnEnded) legionacp.Turn
 	}
 }
 
-// HandleExtensionMethod answers the Legion methods and the steering convention, for any session,
-// whether or not this connection loaded it.
 func (c *conn) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (_ any, err error) {
 	defer c.asRefusal(&err)
 	var envelope struct {
@@ -98,18 +96,39 @@ func (c *conn) HandleExtensionMethod(ctx context.Context, method string, params 
 			return nil, err
 		}
 		return c.steer(ctx, actor, p)
-	case legionacp.MethodClose:
-		var p legionacp.CloseParams
+	case legionacp.MethodStop:
+		var p legionacp.StopParams
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
 		}
-		return c.closeSession(ctx, actor, p)
+		defer c.stopSettled(p.SessionID, arrivalOf(p.Meta))
+		return c.stop(ctx, actor, p)
 	case legionacp.MethodWorkspace:
 		var p legionacp.WorkspaceParams
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
 		}
 		return c.setWorkspace(ctx, actor, p)
+	case legionacp.MethodVerifyPodDeleted:
+		var p legionacp.VerifyPodDeletedParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return c.verifyPodDeleted(ctx, actor, p)
+	case legionacp.MethodRetireDirectory:
+		var p legionacp.RetireDirectoryParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return c.retireDirectory(ctx, actor, p)
+	case legionacp.MethodFinishRetire:
+		var p legionacp.FinishRetireParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return c.finishRetire(ctx, actor, p)
+	case legionacp.MethodRetirements:
+		return c.retirements(ctx, actor)
 	}
 	return nil, methodNotFound(method)
 }
@@ -130,6 +149,11 @@ func (c *conn) submit(ctx context.Context, actor event.Actor, p legionacp.Submit
 	if err != nil {
 		return legionacp.SubmitResult{}, err
 	}
+	mark, err := c.receipt(arrivalOf(p.Meta))
+	if err != nil {
+		return legionacp.SubmitResult{}, logError(sid, err)
+	}
+	in.ReceivedAfter = &mark
 	c.own(in.DeliveryID)
 	var reason string
 	opts.ObservedQuarantine = &reason
@@ -140,19 +164,18 @@ func (c *conn) submit(ctx context.Context, actor event.Actor, p legionacp.Submit
 	if reason != "" {
 		return legionacp.SubmitResult{Seq: seq, Dup: dup, QuarantineReason: reason}, nil
 	}
+	head, err := c.g.log.Head(ctx, sid)
+	if err != nil {
+		return legionacp.SubmitResult{}, logError(sid, err)
+	}
+	if len(head.StopPending) != 0 || len(head.HeldBy) != 0 {
+		return legionacp.SubmitResult{Seq: seq, Dup: dup}, nil
+	}
 	turn, err := c.turnAt(ctx, sid, seq)
 	if err != nil {
 		return legionacp.SubmitResult{}, err
 	}
 	return legionacp.SubmitResult{Seq: seq, Dup: dup, JoinedTurn: turn}, nil
-}
-
-func (c *conn) closeSession(ctx context.Context, actor event.Actor, p legionacp.CloseParams) (legionacp.Committed, error) {
-	sid, err := sessionID(acp.SessionId(p.SessionID))
-	if err != nil {
-		return legionacp.Committed{}, err
-	}
-	return c.appendCommitted(ctx, sid, actor, event.KindCloseRequested, event.CloseRequested{DeliveryID: p.DeliveryID, Reason: p.Reason})
 }
 
 func (c *conn) setWorkspace(ctx context.Context, actor event.Actor, p legionacp.WorkspaceParams) (legionacp.Committed, error) {
@@ -189,7 +212,7 @@ func (c *conn) steer(ctx context.Context, actor event.Actor, p legionacp.Steerin
 		return legionacp.SteeringResult{}, err
 	}
 	wake := true
-	res, err := c.submit(ctx, actor, legionacp.SubmitParams{SessionID: p.SessionID, Prompt: p.Prompt, DeliveryID: meta.deliveryID, Wake: &wake, Source: meta.source}, opts)
+	res, err := c.submit(ctx, actor, legionacp.SubmitParams{SessionID: p.SessionID, Prompt: p.Prompt, DeliveryID: meta.deliveryID, Wake: &wake, Source: meta.source, Meta: p.Meta}, opts)
 	switch {
 	case errors.Is(err, sessionlog.ErrIdle):
 		return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonNoRunningTurn}, nil
@@ -209,52 +232,6 @@ func (c *conn) turnAt(ctx context.Context, sid uuid.UUID, seq int64) (int, error
 		return 0, logError(sid, err)
 	}
 	return turn, nil
-}
-
-func (c *conn) state(ctx context.Context, actor event.Actor, p legionacp.SessionParams) (legionacp.StateResult, error) {
-	sid, err := sessionID(acp.SessionId(p.SessionID))
-	if err != nil {
-		return legionacp.StateResult{}, err
-	}
-	if err := c.g.log.Permit(ctx, sid, actor, access.Read); err != nil {
-		return legionacp.StateResult{}, logError(sid, err)
-	}
-	h, err := c.g.log.Head(ctx, sid)
-	if err != nil && h.QuarantineReason == "" {
-		return legionacp.StateResult{}, logError(sid, err)
-	}
-	r := legionacp.StateResult{
-		SessionID:        sid.String(),
-		Owner:            h.Owner.String(),
-		State:            string(h.State),
-		Agent:            h.Spec.Agent,
-		AgentDigest:      h.Spec.AgentDigest,
-		Key:              h.Spec.Key,
-		Root:             h.Spec.Root.String(),
-		Depth:            h.Spec.Depth,
-		HeadSeq:          h.HeadSeq,
-		CheckpointSeq:    h.CheckpointSeq,
-		OpenTurn:         h.OpenTurn,
-		PendingInputs:    h.PendingInputs,
-		OpenCalls:        h.OpenCalls,
-		LeaseOwner:       h.LeaseOwner,
-		LeaseEpoch:       h.Epoch,
-		CreatedAt:        h.CreatedAt,
-		QuarantineReason: h.QuarantineReason,
-	}
-	if h.DefinitionOrigin != "" {
-		r.AgentDefinition = &legionacp.DefinitionSource{Origin: h.DefinitionOrigin, Digest: h.DefinitionDigest}
-	}
-	if h.Spec.Parent != nil {
-		r.Parent = h.Spec.Parent.String()
-	}
-	if !h.ExpiresAt.IsZero() {
-		r.LeaseExpires = &h.ExpiresAt
-	}
-	if w := h.Spec.Workspace; w != nil {
-		r.Workspace = &legionacp.WorkspaceRef{ExecutorID: w.ExecutorID, Dir: w.Dir}
-	}
-	return r, nil
 }
 
 func (c *conn) compact(ctx context.Context, actor event.Actor, p legionacp.CompactParams) (legionacp.Committed, error) {

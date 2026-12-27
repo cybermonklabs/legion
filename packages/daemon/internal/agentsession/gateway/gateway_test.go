@@ -407,61 +407,84 @@ func TestSubmitAnswersWithTheCommittedSeq(t *testing.T) {
 	}
 }
 
-// A prompt waiting when its session ends answers session_ended, naming the session's state, and an
-// ended session takes no further prompt or submit.
-func TestAnEndedSessionTakesNoInput(t *testing.T) {
+func TestSettledPromptAnswersCancelled(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	c := r.dialStdio()
 	c.initialize()
 	sid := c.newSession()
 
-	p := c.prompt(sid, "last words", "d-1")
-	r.waitInput(sid, "d-1")
-	r.write(sid, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
-	ended := func(what string, err error) {
-		t.Helper()
-		if _, data := errorData(t, err); data.Code != legionacp.ErrSessionEnded || data.State != "ended" || data.SessionID != sid.String() {
-			t.Fatalf("%s answered %v; want %s naming the session and the state ended", what, err, legionacp.ErrSessionEnded)
-		}
+	p := c.prompt(sid, "kept text", "input-1")
+	input := r.waitInput(sid, "input-1")
+	r.waitForPromptWaiters(sid, input, 1)
+	raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodStop, legionacp.StopParams{SessionID: sid.String(), DeliveryID: "stop-1"})
+	if err != nil {
+		t.Fatal(err)
 	}
+	var stop legionacp.StopResult
+	if err := json.Unmarshal(raw, &stop); err != nil {
+		t.Fatal(err)
+	}
+	r.write(sid, mustEvent(t, event.KindStopComplete, event.AuthorDriver, event.StopComplete{RequestSeq: stop.Seq, DeliveryID: "stop-1", SettledInputSeqs: []int64{input}}))
 	select {
 	case <-p.done:
 	case <-time.After(10 * time.Second):
-		t.Fatal("the prompt waiting on an ended session got no answer")
+		t.Fatal("the prompt of a settled input got no answer")
 	}
-	ended("the prompt waiting when the session ended", p.err)
-	bounded, cancel := context.WithTimeout(c.ctx, 10*time.Second)
-	defer cancel()
-	_, err := c.conn.Prompt(bounded, acp.PromptRequest{SessionId: acp.SessionId(sid.String()), Prompt: []acp.ContentBlock{acp.TextBlock("too late")}})
-	ended("a prompt on the ended session", err)
-	_, err = c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{SessionID: sid.String(), DeliveryID: "s-1", Prompt: []acp.ContentBlock{acp.TextBlock("too late")}})
-	ended("a submit on the ended session", err)
-	if n := r.inputs(sid, "s-1"); n != 0 {
-		t.Fatalf("the ended session's log took %d inputs of the refused submit", n)
+	if p.err != nil || p.resp.StopReason != acp.StopReasonCancelled {
+		t.Fatalf("settled prompt = %+v, %v; want cancelled", p.resp, p.err)
+	}
+	var note legionacp.StopComplete
+	if err := p.resp.Meta.Get(legionacp.KeyStopped, &note); err != nil || note.RequestSeq != stop.Seq {
+		t.Fatalf("stopped metadata = %+v, %v; want request %d", note, err, stop.Seq)
 	}
 }
 
-// A prompt whose session ends between the moment the gateway takes it and the moment its input
-// would commit answers session_ended, not waiting for a turn that never comes.
-func TestAPromptRacingTheSessionsEndAnswersSessionEnded(t *testing.T) {
+func TestPromptSentBeforeStopAnswersCancelled(t *testing.T) {
 	t.Parallel()
+	arrived, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	r := newRigWith(t, Options{Agent: "default", Version: "test", StdioActor: event.Person(testOwner)}, sessionlog.Config{}, func(r *rig, log Log) Log {
-		return hookedLog{Log: log, before: func(sid uuid.UUID) {
-			once.Do(func() {
-				r.write(sid, mustEvent(r.t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
-			})
+		return hookedLog{Log: log, before: func(uuid.UUID) {
+			once.Do(func() { close(arrived); <-release })
 		}}
 	})
 	c := r.dialStdio()
 	c.initialize()
 	sid := c.newSession()
-	bounded, cancel := context.WithTimeout(c.ctx, 10*time.Second)
-	defer cancel()
-	_, err := c.conn.Prompt(bounded, acp.PromptRequest{SessionId: acp.SessionId(sid.String()), Prompt: []acp.ContentBlock{acp.TextBlock("racing the end")}})
-	if _, data := errorData(t, err); data.Code != legionacp.ErrSessionEnded {
-		t.Fatalf("the prompt racing the session's end answered %v; want %s", err, legionacp.ErrSessionEnded)
+	other := r.dialStdio()
+	other.initialize()
+	p := c.prompt(sid, "kept during stop", "input-1")
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("prompt did not reach the append hook")
+	}
+	raw, err := other.conn.CallExtension(other.ctx, legionacp.MethodStop, legionacp.StopParams{SessionID: sid.String(), DeliveryID: "stop-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stop legionacp.StopResult
+	if err := json.Unmarshal(raw, &stop); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	select {
+	case <-p.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a prompt received before the stop got no answer")
+	}
+	if p.err != nil || p.resp.StopReason != acp.StopReasonCancelled {
+		t.Fatalf("prompt = %+v, %v; want cancelled", p.resp, p.err)
+	}
+	var note legionacp.StopComplete
+	if err := p.resp.Meta.Get(legionacp.KeyStopped, &note); err != nil || note.RequestSeq != stop.Seq {
+		t.Fatalf("stopped metadata = %+v, %v; want request %d", note, err, stop.Seq)
+	}
+	input := r.waitEvent(sid, event.KindInput, nil)
+	body, err := event.Decode[event.Input](input.Body)
+	if err != nil || body.Wake || body.SettledBy != stop.Seq {
+		t.Fatalf("late input = %+v, %v; want quiet and settled by %d", body, err, stop.Seq)
 	}
 }
 
@@ -725,8 +748,9 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := head.Head.Spec.Workspace
-	incarnation, err := r.log.RegisterExecutor(r.ctx, sessionlog.Executor{
-		ID: ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "test",
+	incarnation, err := r.log.RegisterExecutor(r.ctx, sessionlog.Registration{
+		Executor: sessionlog.Executor{ID: ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "test", Incarnation: uuid.New()},
+		HostRef:  "host:test:boot", Evidence: "reaper", RecordDirID: uuid.New(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -742,7 +766,7 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 	r.reply(sid, 1, 1, "Let me look.")
 	r.write(sid, mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "call-1", Name: "bash", Args: json.RawMessage(`{"command":"ls"}`), Placement: event.PlacementExecutor}))
 	r.write(sid, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
-		CallID: "call-1", ExecutorID: ws.ExecutorID, WorkspaceDir: ws.Dir, ExecutorIncarnation: incarnation.String(), PID: 7, PGID: 7,
+		CallID: "call-1", ExecutorID: ws.ExecutorID, WorkspaceDir: ws.Dir, ExecutorIncarnation: incarnation.String(), PID: 7, PGID: 7, Generation: 1, CgroupID: 1,
 	}))
 	r.write(sid, mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "call-1", Status: event.StatusOK, Result: event.TextResult("a.txt\n", false)}))
 	r.endTurn(sid, 1, event.CodeDone, seq)
@@ -1011,9 +1035,35 @@ func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.waitEvent(sid, event.KindCancelRequested, nil)
-	closed := call(legionacp.MethodClose, legionacp.CloseParams{SessionID: sid.String(), Reason: "claim retired"})
-	if _, err := c.conn.CloseSession(c.ctx, acp.CloseSessionRequest{SessionId: acp.SessionId(sid.String())}); err != nil {
+	r.write(sid, mustEvent(t, event.KindCompactionFailed, event.AuthorDriver, event.CompactionFailed{RequestSeq: compact.Seq, Reason: event.ReasonNothingToCompact}))
+	stopped := call(legionacp.MethodStop, legionacp.StopParams{SessionID: sid.String(), Reason: "claim retired"})
+	closeDone := make(chan error, 1)
+	go func() {
+		_, err := c.conn.CloseSession(c.ctx, acp.CloseSessionRequest{SessionId: acp.SessionId(sid.String())})
+		closeDone <- err
+	}()
+	closeEvent := r.waitEvent(sid, event.KindStopRequested, func(ev event.Event) bool {
+		request, err := event.Decode[event.StopRequested](ev.Body)
+		return err == nil && request.Reason == acp.AgentMethodSessionClose
+	})
+	closeBody, err := event.Decode[event.StopRequested](closeEvent.Body)
+	if err != nil {
 		t.Fatal(err)
+	}
+	firstEvent := r.waitEvent(sid, event.KindStopRequested, func(ev event.Event) bool { return ev.Seq == stopped.Seq })
+	firstBody, err := event.Decode[event.StopRequested](firstEvent.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.write(sid, mustEvent(t, event.KindStopComplete, event.AuthorDriver, event.StopComplete{RequestSeq: firstEvent.Seq, DeliveryID: firstBody.DeliveryID}))
+	r.write(sid, mustEvent(t, event.KindStopComplete, event.AuthorDriver, event.StopComplete{RequestSeq: closeEvent.Seq, DeliveryID: closeBody.DeliveryID}))
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("session/close did not answer after stop completion")
 	}
 
 	evs, err := r.log.Range(r.ctx, sid, 1, 100)
@@ -1030,14 +1080,14 @@ func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
 	if req, err := event.Decode[event.CompactRequested](byKind[event.KindCompactRequested][0].Body); err != nil || req.Method != event.MethodSoft || !strings.HasPrefix(req.DeliveryID, "acp:") || byKind[event.KindCompactRequested][0].Seq != compact.Seq {
 		t.Fatalf("the compaction request reads %+v (%v); want soft, with an assigned delivery id, at seq %d", req, err, compact.Seq)
 	}
-	closes := byKind[event.KindCloseRequested]
-	if len(closes) != 2 || closes[0].Seq != closed.Seq {
-		t.Fatalf("the log holds close requests %+v; want the Legion close at seq %d and session/close", closes, closed.Seq)
+	stops := byKind[event.KindStopRequested]
+	if len(stops) != 2 || stops[0].Seq != stopped.Seq {
+		t.Fatalf("the log holds stop requests %+v; want the Legion stop at seq %d and session/close", stops, stopped.Seq)
 	}
-	first, _ := event.Decode[event.CloseRequested](closes[0].Body)
-	second, _ := event.Decode[event.CloseRequested](closes[1].Body)
+	first, _ := event.Decode[event.StopRequested](stops[0].Body)
+	second, _ := event.Decode[event.StopRequested](stops[1].Body)
 	if first.Reason != "claim retired" || second.Reason != acp.AgentMethodSessionClose || !strings.HasPrefix(first.DeliveryID, "acp:") || !strings.HasPrefix(second.DeliveryID, "acp:") {
-		t.Fatalf("the close requests read %+v and %+v; want their reasons and assigned delivery ids", first, second)
+		t.Fatalf("the stop requests read %+v and %+v; want their reasons and assigned delivery ids", first, second)
 	}
 }
 
@@ -1091,7 +1141,7 @@ func TestFirstLivePieceDoesNotWaitForBatch(t *testing.T) {
 		c := &conn{ctx: ctx, ready: make(chan struct{})}
 		c.side = acp.NewAgentSideConnection(c, agent, agent)
 		close(c.ready)
-		s := &stream{c: c, sid: uuid.New(), lived: make(chan struct{}, 1), streamed: map[step]bool{}}
+		s := &stream{c: c, sid: uuid.New(), lived: make(chan struct{}, 1), halt: make(chan struct{}), stopped: make(chan struct{}), streamed: map[step]bool{}}
 		go s.pump()
 		before := time.Now()
 		s.offerLive(live{turn: 1, step: 1, text: "first π"})

@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "toolusers",
+    srcs = ["toolusers.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/toolusers",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/agentsession/hosttrust",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "toolusers_test",
+    srcs = ["toolusers_test.go"],
+    embed = [":toolusers"],
+)

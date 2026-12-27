@@ -67,7 +67,7 @@ func RunHeld(args []string, file func(name, receipt string, reply int64, state, 
 			return 125, true
 		}
 		stateFD := os.NewFile(5, "session-file-state")
-		state, err := os.OpenRoot("/proc/self/fd/5")
+		state, err := os.OpenRoot(fdPath(5))
 		_ = stateFD.Close()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "toolwrap: open session file state: %v\n", err)
@@ -75,7 +75,7 @@ func RunHeld(args []string, file func(name, receipt string, reply int64, state, 
 		}
 		defer state.Close()
 		stageFD := os.NewFile(6, "executor-file-stages")
-		stages, err := os.OpenRoot("/proc/self/fd/6")
+		stages, err := os.OpenRoot(fdPath(6))
 		_ = stageFD.Close()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "toolwrap: open executor staging state: %v\n", err)

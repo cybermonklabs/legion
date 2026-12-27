@@ -29,6 +29,7 @@ func registerHarnessCommand(newCommand func(stdout, stderr io.Writer) *cobra.Com
 
 func init() {
 	registerHarnessCommand(newHarnessGatewayCommand)
+	registerHarnessCommand(newHarnessSetupHostCommand)
 }
 
 func newHarnessRoot(stdout, stderr io.Writer) *cobra.Command {
@@ -49,36 +50,44 @@ func newHarnessRoot(stdout, stderr io.Writer) *cobra.Command {
 }
 
 type harnessFlags struct {
-	dsnFile     string
-	stdio       bool
-	stdioActor  string
-	listen      string
-	callerFlags []string
-	callers     []harnessCaller
-	operators   []string
-	agent       string
-	executorID  string
+	dsnFile      string
+	stdio        bool
+	stdioActor   string
+	listen       string
+	callerFlags  []string
+	callers      []harnessCaller
+	operators    []string
+	agent        string
+	executorID   string
+	configPath   string
+	podNamespace string
 }
 
 func (f *harnessFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.dsnFile, "postgres-dsn-file", "", "the file holding the DSN of the harness's own Postgres database (never the agent-session database), reached directly, not through a transaction pooler, since the harness LISTENs")
 	cmd.Flags().BoolVar(&f.stdio, "stdio", false, "serve one ACP connection on stdin and stdout until stdin closes; needs --stdio-actor")
 	cmd.Flags().StringVar(&f.stdioActor, "stdio-actor", "", "the person or service using --stdio (person:<lowercase-email> or service:<name>)")
-	cmd.Flags().StringVar(&f.listen, "listen", "", "serve ACP connections on this loopback address (127.0.0.1:<port> or [::1]:<port>); needs --caller")
+	cmd.Flags().StringVar(&f.listen, "listen", "", "serve ACP connections on this loopback address (127.0.0.1:<port> or [::1]:<port>), which needs --caller; or, as the host's service, on unix:"+hostSocket+", which names each connection by its peer")
 	cmd.Flags().StringArrayVar(&f.callerFlags, "caller", nil, "ACTOR=FILE for a person or service using --listen; repeat for each caller, with a distinct token in each file")
 	cmd.Flags().StringArrayVar(&f.operators, "operator", nil, "a lowercase email address allowed to act on any session; repeat for each operator")
 	cmd.Flags().StringVar(&f.agent, "agent", "", "the agent definition of a session whose session/new names none")
 	cmd.Flags().StringVar(&f.executorID, "executor-id", "", "the executor whose directory a session/new's cwd is, when it names no workspace")
+	// Only run serves the host socket, the one place pod evidence is read.
+	if cmd.Name() == "run" {
+		cmd.Flags().StringVar(&f.podNamespace, "pod-namespace", "", "the Kubernetes namespace whose pod deletions this service records, when it holds cluster credentials and a fencer login")
+	}
 }
 
 type gatewayEndpoint struct {
 	address    string
+	socket     string
 	stdioActor event.Actor
 	callers    []access.Caller
 }
 
 func (f harnessFlags) check() (gatewayEndpoint, error) {
 	hasCallers := len(f.callerFlags) != 0 || len(f.callers) != 0
+	socket, local, err := hostSocketListen(f.listen, f.configPath, hasCallers)
 	switch {
 	case f.dsnFile == "":
 		return gatewayEndpoint{}, errors.New("--postgres-dsn-file names no file")
@@ -88,7 +97,9 @@ func (f harnessFlags) check() (gatewayEndpoint, error) {
 		return gatewayEndpoint{}, errors.New("--caller is for --listen, not --stdio")
 	case f.stdio && f.stdioActor == "":
 		return gatewayEndpoint{}, errors.New("name the actor at this terminal with harness.stdio_actor or --stdio-actor")
-	case !f.stdio && !hasCallers:
+	case err != nil:
+		return gatewayEndpoint{}, err
+	case !f.stdio && !local && !hasCallers:
 		return gatewayEndpoint{}, errors.New("--listen needs --caller: a client authenticates with its own token")
 	}
 	for _, email := range f.operators {
@@ -99,6 +110,9 @@ func (f harnessFlags) check() (gatewayEndpoint, error) {
 	if f.stdio {
 		actor, err := parseHarnessActor("--stdio-actor", f.stdioActor)
 		return gatewayEndpoint{stdioActor: actor}, err
+	}
+	if local {
+		return gatewayEndpoint{socket: socket}, nil
 	}
 	addr, err := loopbackAddr(f.listen)
 	if err != nil {
@@ -127,11 +141,11 @@ func (f harnessFlags) readCallers() ([]access.Caller, error) {
 	callers := make([]access.Caller, n)
 	seen := make(map[string]event.Actor, n)
 	for i := range callers {
-		var actorText, path string
+		var actorText, path, toolUser string
 		if len(f.callerFlags) != 0 {
 			actorText, path, _ = strings.Cut(f.callerFlags[i], "=")
 		} else {
-			actorText, path = f.callers[i].Actor, f.callers[i].TokenFile
+			actorText, path, toolUser = f.callers[i].Actor, f.callers[i].TokenFile, f.callers[i].ToolUser
 		}
 		if actorText == "" || path == "" {
 			return nil, errors.New("--caller needs ACTOR=FILE")
@@ -152,7 +166,7 @@ func (f harnessFlags) readCallers() ([]access.Caller, error) {
 			return nil, fmt.Errorf("--caller %q and %q have the same token", other, actor)
 		}
 		seen[string(token)] = actor
-		callers[i] = access.Caller{Actor: actor, Token: token}
+		callers[i] = access.Caller{Actor: actor, Token: token, ToolUser: toolUser}
 	}
 	return callers, nil
 }
@@ -245,9 +259,12 @@ func dialHarnessLog(ctx context.Context, flags harnessFlags, cfg sessionlog.Conf
 
 func serveGateway(ctx context.Context, g *gateway.Gateway, endpoint gatewayEndpoint, stdin io.Reader, stdout io.Writer, logger *slog.Logger) error {
 	var err error
-	if endpoint.address == "" {
+	switch {
+	case endpoint.socket != "":
+		err = listenHostSocket(ctx, g, endpoint.socket)
+	case endpoint.address == "":
 		err = g.ServeStdio(ctx, stdin, stdout)
-	} else {
+	default:
 		err = listenGateway(ctx, g, endpoint, logger)
 	}
 	if errors.Is(err, context.Canceled) {

@@ -24,15 +24,18 @@ const faultChildEnv = "LEGION_FILETOOL_FAULT_CHILD"
 type syscallFault struct {
 	call   uintptr
 	action uint32
-	byPath bool
+	dirFD  int
 }
 
 var (
-	noRenameat2    = syscallFault{call: unix.SYS_RENAMEAT2, action: unix.SECCOMP_RET_ERRNO | uint32(unix.ENOSYS)}
-	noLink         = syscallFault{call: unix.SYS_LINKAT, action: unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)}
-	dieAtUnlink    = syscallFault{call: unix.SYS_UNLINKAT, action: unix.SECCOMP_RET_TRAP}
-	failPathUnlink = syscallFault{call: unix.SYS_UNLINKAT, action: unix.SECCOMP_RET_ERRNO | uint32(unix.EIO), byPath: true}
+	noRenameat2 = syscallFault{call: unix.SYS_RENAMEAT2, action: unix.SECCOMP_RET_ERRNO | uint32(unix.ENOSYS), dirFD: -1}
+	noLink      = syscallFault{call: unix.SYS_LINKAT, action: unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM), dirFD: -1}
+	dieAtUnlink = syscallFault{call: unix.SYS_UNLINKAT, action: unix.SECCOMP_RET_TRAP, dirFD: -1}
 )
+
+func failUnlinkIn(t target) syscallFault {
+	return syscallFault{call: unix.SYS_UNLINKAT, action: unix.SECCOMP_RET_ERRNO | uint32(unix.EIO), dirFD: t.dir.fd()}
+}
 
 const faultChildDeadline = 10 * time.Second
 
@@ -48,10 +51,10 @@ func TestNewFileCreationCall(t *testing.T) {
 	temp, taken, fresh := filepath.Join(dir, ".legion-file-probe"), filepath.Join(dir, "taken"), filepath.Join(dir, "fresh")
 	writeTestFile(t, temp, "new\n")
 	writeTestFile(t, taken, "old\n")
-	if _, err := createNew(temp, int(d.Fd()), "taken"); !errors.Is(err, unix.EEXIST) {
+	if _, err := createNew(int(d.Fd()), filepath.Base(temp), "taken"); !errors.Is(err, unix.EEXIST) {
 		t.Fatalf("creating over an existing name: %v, want EEXIST", err)
 	}
-	linked, err := createNew(temp, int(d.Fd()), "fresh")
+	linked, err := createNew(int(d.Fd()), filepath.Base(temp), "fresh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +99,7 @@ func TestCreateWithoutRenameat2UsesLink(t *testing.T) {
 		requireSyscallFault(t, base, unix.ENOSYS, func(old, new string) error {
 			return unix.Renameat2(unix.AT_FDCWD, old, unix.AT_FDCWD, new, unix.RENAME_NOREPLACE)
 		})
-		if linked, err := createNew(temp, int(d.Fd()), "taken"); linked || !errors.Is(err, unix.EEXIST) {
+		if linked, err := createNew(int(d.Fd()), filepath.Base(temp), "taken"); linked || !errors.Is(err, unix.EEXIST) {
 			t.Fatalf("creating over an existing name with link: linked=%v %v, want EEXIST", linked, err)
 		}
 		if err := os.Remove(temp); err != nil {
@@ -186,7 +189,7 @@ func TestUnlinkFailureAfterLinkKeepsTheSpareTracked(t *testing.T) {
 		}
 		defer unlock()
 		rev := faultRevisions(t, base, "child", 2)
-		injectFaults(t, noRenameat2, failPathUnlink)
+		injectFaults(t, noRenameat2, failUnlinkIn(targets[fresh]))
 		if err := rev.publishChanges([]fileChange{{target: targets[fresh], text: "fresh\n"}}); err != nil {
 			t.Fatalf("publication with a failing unlink: %v", err)
 		}
@@ -318,16 +321,15 @@ func injectFaults(t *testing.T, faults ...syscallFault) {
 		{Code: ret, K: unix.SECCOMP_RET_ALLOW},
 		{Code: load, K: 0},
 	}
-	cwd := int32(unix.AT_FDCWD)
 	for _, f := range faults {
-		if !f.byPath {
+		if f.dirFD < 0 {
 			prog = append(prog, unix.SockFilter{Code: equal, Jf: 1, K: uint32(f.call)}, unix.SockFilter{Code: ret, K: f.action})
 			continue
 		}
 		prog = append(prog,
 			unix.SockFilter{Code: equal, Jf: 4, K: uint32(f.call)},
 			unix.SockFilter{Code: load, K: 16},
-			unix.SockFilter{Code: equal, Jf: 1, K: uint32(cwd)},
+			unix.SockFilter{Code: equal, Jf: 1, K: uint32(f.dirFD)},
 			unix.SockFilter{Code: ret, K: f.action},
 			unix.SockFilter{Code: load, K: 0},
 		)
