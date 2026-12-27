@@ -467,7 +467,8 @@ const limitChangedPod = "00000009-7a92-4c1f-8d35-2f6b9c0ad417"
 func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 	t.Helper()
 	posted := limitIssue(1, changed)
-	posted.roles = []claim.Role{claim.RoleArchitect, claim.RoleImplementer}
+	posted.roles = []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester}
+	posted.failed = []claim.Role{claim.RoleArchitect}
 	posted.unregistered = []claim.Role{claim.RoleImplementer}
 	rig := newFleetRig(t, posted, limitIssue(2, second))
 	for _, key := range []string{changed, second} {
@@ -475,9 +476,9 @@ func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 	}
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
 
-	architect := rig.token(changed, claim.RoleArchitect)
-	died := *rig.claimOf(changed, claim.RoleArchitect).Locator
-	rig.rt.ScriptResume(fake.SpawnResult{Err: &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 1 << 24, Frame: 1 << 24}})
+	tester := rig.token(changed, claim.RoleTester)
+	died := *rig.claimOf(changed, claim.RoleTester).Locator
+	rig.rt.ScriptResume(fake.SpawnResult{Err: &runtime.PromptTooLarge{Role: claim.RoleTester, Bytes: 1 << 24, Frame: 1 << 24}})
 	entered, release := make(chan struct{}), make(chan struct{})
 	releaseMachine := sync.OnceFunc(func() { close(release) })
 	rig.rt.HoldResume(func() {
@@ -488,7 +489,7 @@ func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 	defer releaseMachine()
 	relaunch := pg.Worker(rig.ctx, pg.ClassSupervise)
 	go func() {
-		m, _ := rig.sup.Machine(architect)
+		m, _ := rig.sup.Machine(tester)
 		_ = m.Handle(relaunch, supervise.RuntimeObservation{
 			Observation: runtime.Observation{Locator: died, Kind: runtime.Gone, Detail: "the process ended"},
 		})
@@ -496,7 +497,7 @@ func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 	select {
 	case <-entered:
 	case <-time.After(10 * time.Second):
-		t.Fatal("the architect's machine never reached the Resume this test holds it in")
+		t.Fatal("the tester's machine never reached the Resume this test holds it in")
 	}
 
 	rig.tick()
@@ -507,8 +508,8 @@ func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 	})
 
 	releaseMachine()
-	testwait.Eventually(t, "the architect of "+changed+" to fail with the round's post unrecorded", func() bool {
-		c := rig.claimOf(changed, claim.RoleArchitect)
+	testwait.Eventually(t, "the tester of "+changed+" to fail with the round's post unrecorded", func() bool {
+		c := rig.claimOf(changed, claim.RoleTester)
 		return c.State == supervise.StateFailed && c.UpdateRound == ""
 	})
 
@@ -543,8 +544,8 @@ func TestPodUpdateMaxOpenRoundsFreesTheSlotOfAnOpeningWhosePodChangedToAnUndrift
 		InRound: []string{second},
 	})
 	rig.awaitRounds("the slot of the opening whose pod changed came back", second)
-	if got := rig.claimOf(changed, claim.RoleArchitect).UpdateRound; got != "" {
-		t.Errorf("the failed architect of %s records round %q, want none: no machine of a failed claim takes the round's post", changed, got)
+	if got := rig.claimOf(changed, claim.RoleTester).UpdateRound; got != "" {
+		t.Errorf("the failed tester of %s records round %q, want none: no machine of a failed claim takes the round's post", changed, got)
 	}
 }
 

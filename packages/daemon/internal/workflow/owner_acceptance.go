@@ -226,6 +226,11 @@ func childRestartReason(issue record.Issue, restart ownerRestart) string {
 		"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park %[1]s", issue.Key, start)
 }
 
+func childRetryReason(issue record.Issue) string {
+	return fmt.Sprintf("%[1]s's own architect keeps failing, and the daemon starts it again with increasing delay; its notices come to you until it runs again. "+
+		"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park %[1]s", issue.Key)
+}
+
 func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 	start := "so the daemon starts it again now"
 	switch restart {

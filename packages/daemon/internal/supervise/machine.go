@@ -122,6 +122,7 @@ type Claim struct {
 	LastDeathAt                  time.Time
 	LastStartFailure             string
 	LastStartFailureAt           time.Time
+	Failures                     []RoleFailure `json:"-"`
 	LastReady                    time.Time
 	BootTokenHash                []byte
 	CapabilityHash               []byte
@@ -392,6 +393,8 @@ type Deps struct {
 	PodStarts               *PodStarts
 	PhaseRole               func(ctx context.Context, issue string) (claim.Role, error)
 	WaitsOnChildren         func(ctx context.Context, c Claim) (bool, error)
+	ExitAwaits              func(ctx context.Context, c Claim) (bool, error)
+	ArchitectRetrying       func(c Claim, cause FailureCause, detail string)
 	Secrets                 Enroller
 	Registrar               Registrar
 	Registered              func(ctx context.Context, c Claim)
@@ -567,6 +570,7 @@ type Machine struct {
 	ranTask               string
 	completedTask         string
 	workAdvance           WorkAdvance
+	failures              []RoleFailure
 	restoredDoubt         restoredDoubt
 	carryPending          bool
 	turnOutcomeFailed     bool
@@ -720,7 +724,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.restoreIssued(m.claim.Pending)
 	m.shimCopy = restoredShimCopy(c)
 	m.completedTask = ""
-	m.workAdvance = WorkAdvance{}
+	m.workAdvance, m.failures = WorkAdvance{}, nil
 	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
 	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
@@ -2028,12 +2032,14 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		}
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 		var trouble *runtime.CredentialWaits
-		if errors.As(err, &trouble) {
+		waits := errors.As(err, &trouble)
+		refused := errors.As(err, new(*runtime.CredentialRefused))
+		if (waits || refused) && m.credentialHolds() {
+			if refused {
+				m.failedStart()
+				m.recordStartFailure(starting, err)
+			}
 			return m.credentialRetry(ctx, starting, l, err, trouble)
-		}
-		if errors.As(err, new(*runtime.CredentialRefused)) {
-			m.recordStartFailure(starting, err)
-			return m.credentialRetry(ctx, starting, l, err, nil)
 		}
 		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
 			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the previous tree's Sandbox", err,
@@ -2061,10 +2067,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return m.startWaitsForPodRound(starting, err, l.charged, l.exempt, l.waiting)
 		}
 		var tooLarge *runtime.PromptTooLarge
-		if errors.As(err, &tooLarge) {
+		if errors.As(err, &tooLarge) && m.exhausts() {
+			m.failedStart()
 			return m.promptRefused(ctx, starting, err)
 		}
 		if !errors.Is(err, wait.ErrWaiting) {
+			m.failedStart()
 			m.recordStartFailure(starting, err)
 		}
 		err = errors.Join(err, m.stopPrevious(starting))
@@ -2310,12 +2318,19 @@ const credentialHeldLine = "supervise: GitHub refused this launch's GitHub token
 
 const credentialWaitLine = "supervise: this launch's GitHub token could not be minted yet; trying it again after retryAfter, charging nothing"
 
-func (m *Machine) credentialRetry(ctx, starting context.Context, l launchTry, answer error, trouble *runtime.CredentialWaits) error {
-	stopped := m.stopPrevious(starting)
+func (m *Machine) credentialHolds() bool {
 	if m.credentialSince.IsZero() {
 		m.credentialSince = m.deps.Clock.Now()
 	}
+	return m.exhausts() || !m.credentialWaitEnds()
+}
+
+func (m *Machine) credentialRetry(ctx, starting context.Context, l launchTry, answer error, trouble *runtime.CredentialWaits) error {
+	stopped := m.stopPrevious(starting)
 	if m.credentialWaitEnds() {
+		if trouble != nil {
+			m.failedStart()
+		}
 		return m.credentialWaitFails(ctx, answer, stopped)
 	}
 	delay := credentialHoldRetry
@@ -2343,6 +2358,11 @@ func (m *Machine) credentialWaitEnds() bool {
 func (m *Machine) credentialWaitFails(ctx context.Context, answer, stopped error) error {
 	return m.failLaunch(ctx, errors.Join(answer, stopped),
 		fmt.Sprintf("the launch's GitHub token was not minted within %s of its first hold or wait: %v", credentialWaitBound, answer))
+}
+
+func (m *Machine) failedStart() {
+	m.recordFailure(RoleFailedToStart, m.claim.LastStartFailure, m.claim.LastStartFailureAt)
+	m.claim.EndedWork = m.claim.EndedWork.afterFailedStart(m.claim.LastStartFailure, m.claim.LastStartFailureAt, m.claim.Generation)
 }
 
 func (m *Machine) recordStartFailure(ctx context.Context, err error) {
@@ -2743,6 +2763,7 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	m.log.Warn("supervise: process died", "incarnation", m.claim.Locator.Incarnation, "observed", string(observation.Kind),
 		"detail", observation.Detail, "podEnd", observation.PodEnd, "chargedBefore", m.claim.DeathCharged)
 	m.claim.LastDeathCause, m.claim.LastDeathAt = deathCause(observation), m.deps.Clock.Now()
+	m.recordFailure(RoleDied, m.claim.LastDeathCause, m.claim.LastDeathAt)
 	m.claim.PodEnd = storetext.FarSideText(observation.PodEnd)
 	ended := endDied(observation)
 	m.recordGoneEnd(ctx, ended, observation.Cause.Kind, false, false, true)
@@ -3415,6 +3436,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	m.publishAnswered(err)
 	if err == nil {
 		m.confirmWork(c.WorkAdvance)
+		m.confirmFailures(c.Failures)
 		m.rowState = c.State
 		m.settleOwedWrite(ctx, "PutClaim")
 	}
@@ -3479,6 +3501,7 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 		return err
 	}
 	m.confirmWork(c.WorkAdvance)
+	m.confirmFailures(c.Failures)
 	m.rowState = c.State
 	return nil
 }
@@ -3626,6 +3649,7 @@ func (m *Machine) stored() Claim {
 	m.claim.AnsweredModel = m.endedAnswer()
 	c := StoredClaim(m.claim)
 	c.WorkAdvance = m.workAdvance
+	c.Failures = slices.Clone(m.failures)
 	if m.deps.WakePace.Pacer != nil {
 		c.WakePlace = m.keptPlace.Save()
 	}

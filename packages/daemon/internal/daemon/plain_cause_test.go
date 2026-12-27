@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,8 +22,6 @@ import (
 type toldNotice struct {
 	outbox, kind string
 	failure      *record.NoticeFailure
-	reason       string
-	inReason     bool
 }
 
 func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) {
@@ -33,18 +30,19 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 	const death = "the pod's roles container, which runs every role of this issue, was killed because it used more than its 19 GiB " +
 		"memory limit. The runtime's detail: gone: " + detail
 	for _, tc := range []struct {
-		name            string
-		role            claim.Role
-		relaunchRefused bool
-		want            []toldNotice
+		name     string
+		role     claim.Role
+		conflict bool
+		cause    supervise.FailureCause
+		want     []toldNotice
 	}{
-		{name: "a phase worker, whose failure holds nothing", role: claim.RolePlanner, want: []toldNotice{
+		{name: "a phase worker, whose failure holds nothing", role: claim.RolePlanner, cause: supervise.CauseDied, want: []toldNotice{
 			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
 		}},
-		{name: "the tree's own architect", role: claim.RoleArchitect, relaunchRefused: true, want: []toldNotice{
-			{outbox: string(record.OutboxKindNotice), kind: "worker-died", inReason: true},
-			{outbox: string(record.OutboxKindControllerNotice), kind: "worker-died"},
-		}},
+		{name: "the tree's own architect, which its deaths do not fail and a session conflict does", role: claim.RoleArchitect, conflict: true,
+			cause: supervise.CauseLaunchRefused, want: []toldNotice{
+				{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -53,7 +51,7 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 				Tree: "LEGION-208", Title: "Workflow", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}
 			putOutboxIssue(t, pool, records, issue)
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger(), limits: sup.deps.Limits}).claimDurableState)
 			token, err := claim.NewToken("legion", issue.Key, tc.role)
@@ -80,23 +78,21 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 						t.Fatalf("death %d: bring the %s into a turn: handle %T: %v", death, tc.role, ev, err)
 					}
 				}
-				refusing := tc.relaunchRefused && death == sup.deps.Limits.LaunchFailures
-				if refusing {
-					rt.ScriptResume(fake.SpawnResult{Err: &runtime.PromptTooLarge{Role: tc.role, Bytes: 1 << 24, Frame: 1 << 24}})
-				}
 				err := machine.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
 					Locator: *machine.Claim().Locator, Kind: runtime.Gone, At: time.Now(), Detail: detail, OutOfMemory: true,
 					Cause: runtime.DeathCause{Kind: runtime.DeathMemoryLimit, Limit: 19 << 30},
 				}})
-				if refusing && err == nil {
-					t.Fatalf("death %d of the %s, whose relaunch the runtime refused, answered nil, want the refusal", death, tc.role)
-				}
-				if !refusing && err != nil {
+				if err != nil {
 					t.Fatalf("death %d of the %s: %v", death, tc.role, err)
 				}
 			}
-			if failed := machine.Claim(); failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseDied {
-				t.Fatalf("after its deaths ran out the %s is %s with cause %q, want failed for its deaths", tc.role, failed.State, failed.FailureCause)
+			if tc.conflict {
+				if err := machine.Handle(ctx, supervise.SessionConflict{Claim: token, Reason: "session name not its own: session ses-taken"}); err != nil {
+					t.Fatalf("fail the %s over a session name not its own: %v", tc.role, err)
+				}
+			}
+			if failed := machine.Claim(); failed.State != supervise.StateFailed || failed.FailureCause != tc.cause {
+				t.Fatalf("the %s is %s with cause %q, want failed with cause %q", tc.role, failed.State, failed.FailureCause, tc.cause)
 			}
 
 			var told []toldNotice
@@ -105,19 +101,12 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 				return len(told) >= len(tc.want)
 			})
 			if len(told) != len(tc.want) {
-				t.Fatalf("the failure wrote %+v, want the notices %+v", told, tc.want)
+				t.Fatalf("the failure wrote %+v, want the notices %+v: R62, root failures stay on the issue for its recovered architect, with no controller copy", told, tc.want)
 			}
 			for i, want := range tc.want {
 				got := told[i]
 				if got.outbox != want.outbox || got.kind != want.kind {
 					t.Errorf("notice %d is a %s %s, want a %s %s", i, got.outbox, got.kind, want.outbox, want.kind)
-					continue
-				}
-				if want.inReason {
-					if got.failure != nil || !strings.Contains(got.reason, death) {
-						t.Errorf("the %s %s carries the failure %+v and the reason %q, want no failure record and %q in the reason",
-							got.outbox, got.kind, got.failure, got.reason, death)
-					}
 					continue
 				}
 				if got.failure == nil || got.failure.Death != death {
@@ -156,7 +145,7 @@ func plainCauseNotices(t *testing.T, pool *store.Pool) []toldNotice {
 			t.Fatalf("notice row %d decodes as %T", row.ID, payload)
 		}
 		if notice.Kind == "held" || notice.Kind == "worker-died" {
-			told = append(told, toldNotice{outbox: string(row.Kind), kind: string(notice.Kind), failure: notice.Failure, reason: notice.Reason})
+			told = append(told, toldNotice{outbox: string(row.Kind), kind: string(notice.Kind), failure: notice.Failure})
 		}
 	}
 	if err := rows.Err(); err != nil {

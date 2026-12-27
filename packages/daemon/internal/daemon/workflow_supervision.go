@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const readyReleaseTimeout = 30 * time.Second
@@ -212,6 +214,46 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 			w.log.Warn("queue the provider-errors notice of a run of provider errors", "claim", c.Token, "error", err)
 		}
 	}()
+}
+
+func (w *workflowRuntime) architectRetrying(c supervise.Claim, cause supervise.FailureCause, detail string) {
+	fact := intake.ClaimFailedOf(c, w.limits)
+	fact.Cause, fact.Reason, fact.Retrying = cause, detail, true
+	w.applySessionFact(c, fmt.Sprintf("supervise:%s:%d:retrying", c.Token, c.Generation), fact,
+		"apply the repeated failure of an architect the daemon starts again", true)
+}
+
+func (w *workflowRuntime) exitAwaits(ctx context.Context, c supervise.Claim) (bool, error) {
+	awaits := true
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil || issue.AwaitingPerson() || issue.WaitsOnChildren() {
+			return err
+		}
+		runs, err := w.records.Runs(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool {
+			return !workflow.WorksItsRolesStep(c, *issue, step, runs)
+		}) {
+			return nil
+		}
+		for _, run := range runs {
+			if run.Wait == nil || run.Wait.EndedAt != nil {
+				continue
+			}
+			ended, err := record.WaitEndCause(ctx, w.records, tx, *issue, run)
+			if err != nil || ended == "" {
+				return err
+			}
+		}
+		awaits = false
+		return nil
+	}); err != nil {
+		return false, fmt.Errorf("read %s for a request, ask or wait its architect's exit leaves open: %w", c.Issue, err)
+	}
+	return awaits, nil
 }
 
 func (s *supervision) promptAnswersReached(ctx context.Context, c supervise.Claim, reason string) (bool, error) {

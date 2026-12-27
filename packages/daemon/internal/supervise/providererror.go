@@ -95,7 +95,9 @@ func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTur
 	if class.fails == "" {
 		return class.cause, false, nil
 	}
-	return class.cause, true, m.fail(ctx, class.fails, "a provider error that cannot clear ended "+t.turn+": "+class.cause)
+	why := "a provider error that cannot clear ended " + t.turn + ": " + class.cause
+	m.recordFailure(RoleProviderFailed, why, m.deps.Clock.Now())
+	return class.cause, true, m.fail(ctx, class.fails, why)
 }
 
 func (m *Machine) providerErrorRunOver(line string, attrs ...any) bool {

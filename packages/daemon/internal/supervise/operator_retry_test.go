@@ -55,7 +55,7 @@ func TestTheOperatorsRetryStartsTheSessionTheClaimRecords(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarnessOf(t, rootClaim())
 			h.reach(StateReady)
-			failByARefusedPrompt(h)
+			failBySessionConflict(h)
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
 			h.must(RequestAskedRetry{Claim: h.token, FreshSession: tc.fresh, By: AskedByOperator})
 

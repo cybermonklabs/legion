@@ -341,10 +341,14 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		if !strings.Contains(died[0].Reason, "ask whether to park "+root.Key) || strings.Contains(died[0].Reason, "backlog") {
 			t.Fatalf("failure %d told %q, want the ask whether to park %s, and no backlog order", n, died[0].Reason, root.Key)
 		}
+		if f := died[0].Failure; f == nil || f.Cause != string(supervise.CauseDied) || f.Detail != "the launch failed" {
+			t.Fatalf("failure %d told the worker-died notice with failure %+v, want the failure's cause and detail on the issue's own notice", n, f)
+		}
 		var controller int
 		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
-			and payload->>'kind' = 'worker-died'`, root.Key).Scan(&controller); err != nil || controller != 1 {
-			t.Fatalf("failure %d told the controller %d worker-died notices (%v), want one", n, controller, err)
+			and payload->>'kind' = 'worker-died'`, root.Key).Scan(&controller); err != nil || controller != 0 {
+			t.Fatalf("failure %d told the controller %d worker-died notices (%v), want none: R62, root failures stay on the issue "+
+				"for its recovered architect (v-engine-exhausted-outage: without notice)", n, controller, err)
 		}
 		execSQL(t, pool, `delete from outbox where issue = $1 and kind in ('supervise', 'notice', 'controller_notice')`, root.Key)
 	}

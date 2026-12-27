@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -119,6 +120,8 @@ func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
 	}
 	m.claim.Budgets.LaunchFailures++
 	m.recordLaunchFailure()
+	cause := cmp.Or(m.claim.PendingCause, failureCause(o))
+	m.tellRepeatedFailure(m.claim.Budgets.LaunchFailures, m.deps.Limits.LaunchFailures, cause, "launch failures")
 	return m.launchBudgetSpent()
 }
 
@@ -359,6 +362,22 @@ func (m *Machine) exhausts() bool {
 	return m.claim.Role != claim.RoleArchitect
 }
 
+type repeatedFailure struct {
+	claim  Claim
+	cause  FailureCause
+	detail string
+}
+
+func (m *Machine) tellRepeatedFailure(count, limit int, cause FailureCause, ran string) {
+	if m.exhausts() || limit <= 0 || count != limit {
+		return
+	}
+	detail := fmt.Sprintf("%s reached %d, the limit a worker fails at; the daemon starts it again with increasing delay", ran, limit)
+	m.log.Warn("supervise: an architect reached the limit a worker fails at; it is started again, and its issue's parent is told once",
+		"budget", ran, "limit", limit, "cause", string(cause))
+	m.awaitRecord(afterRecord{retrying: &repeatedFailure{claim: m.current(), cause: cause, detail: detail}})
+}
+
 func (m *Machine) relaunchSpends(o runtime.Outcome) bool {
 	if !Charges(o) {
 		return false
@@ -385,6 +404,7 @@ func (m *Machine) chargeDeath(o runtime.Outcome) bool {
 	m.closeEndedTurn()
 	m.log.Warn("supervise: the agent died with work outstanding", "outcome", string(o), "deaths", m.claim.Budgets.Deaths,
 		"limit", m.deps.Limits.LaunchFailures, "pending", pendingID(m.claim.Pending), "turnOpen", open)
+	m.tellRepeatedFailure(m.claim.Budgets.Deaths, m.deps.Limits.LaunchFailures, failureCause(o), "deaths with work outstanding")
 	return m.exhausts() && m.claim.Budgets.Deaths >= m.deps.Limits.LaunchFailures
 }
 
@@ -418,6 +438,8 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 		}
 	}
 	m.claim.Budgets.PromptRetires = retires
+	m.recordFailure(RoleRetired, endRetired, m.deps.Clock.Now())
+	m.tellRepeatedFailure(retires, m.deps.Limits.PromptRetires, CausePromptRetiresExhausted, "prompt retirements")
 	m.log.Warn("supervise: retired after prompt failures", "outcome", string(o), "promptFailures", failures,
 		"relaunchCycle", retires, "limit", m.deps.Limits.PromptRetires)
 	if last {

@@ -412,6 +412,7 @@ var rebuildFields = map[string]string{
 	"ranTask":               built,
 	"completedTask":         built + ": a rebuild has no proven result of an outstanding prompt",
 	"workAdvance":           built + ": reread reapplies any later invalidation after rebuilding",
+	"failures":              built + ": a refused write's failures belong to the decision the rebuild keeps none of, and the end that recorded them is observed again",
 	"restoredDoubt":         built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
 	"carryPending":          built,
 	"askFirst":              built,

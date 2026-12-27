@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -364,7 +365,6 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 			name: "the tree's architect while its root stands at admitted", key: root, at: phase.Admitted,
 			want: []record.OutboxPayload{
 				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted},
-				record.ControllerNotice(record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted}),
 			},
 		},
 		{
@@ -416,7 +416,50 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 				t.Fatalf("after the architect's failure %s is in %s held from %v, want %s and no hold", tc.key, gotPhase, heldFrom, tc.at)
 			}
 			if got := noticeRows(t, pool); !sameNotices(got, tc.want) {
-				t.Fatalf("notice rows = %+v, want %+v: no held notice is written for an architect", got, tc.want)
+				t.Fatalf("notice rows = %+v, want %+v: no held notice is written for an architect, and a root's failure has no controller copy "+
+					"(R62: root failures stay on the issue for its recovered architect)", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAnArchitectThatKeepsFailingIsReportedToItsParentOnlyAndIsNotStartedAgain(t *testing.T) {
+	t.Parallel()
+	const root, child = "LEGION-208", "LEGION-209"
+	limits := supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}
+	failure := &record.NoticeFailure{Cause: string(supervise.CauseLaunchRefused), Detail: "launch failures reached 3, the limit a worker fails at",
+		LaunchFailures: record.FailureBudget{Count: 3, Limit: 3}, Deaths: record.FailureBudget{Limit: 3},
+		PromptFailures: record.FailureBudget{Limit: 3}, PromptRetires: record.FailureBudget{Limit: 2}, StartFailure: "the pod was never scheduled"}
+	for _, tc := range []struct {
+		name string
+		key  string
+		want []record.OutboxPayload
+	}{
+		{name: "a child's architect", key: child, want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleArchitect,
+			Phase: phase.Implementing, Failure: failure, Reason: childRetryReason(record.Issue{Key: child})}}},
+		{name: "the root's architect, whose failure stays on its issue", key: root},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+				Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+			parent := root
+			seedAt(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+				Parent: &parent, Project: "LEGION", Title: "child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Implementing)
+
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "architect-retrying", intake.ClaimFailed{Issue: tc.key,
+				Role: claim.RoleArchitect, Cause: supervise.CauseLaunchRefused, Reason: failure.Detail, StartFailure: failure.StartFailure,
+				Budgets: supervise.Budgets{LaunchFailures: 3}, Limits: limits, Retrying: true},
+				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				t.Fatalf("ApplyFact the architect's repeated failure: %v", err)
+			}
+
+			if got := noticeRows(t, pool); !sameNotices(got, tc.want) {
+				t.Fatalf("notice rows = %+v, want %+v: R62, repeated child architect failure goes only to its current parent, "+
+					"and root failures stay on the issue", got, tc.want)
+			}
+			if starts := roleStartsOf(t, pool, tc.key, claim.RoleArchitect); len(starts) != 0 {
+				t.Fatalf("the repeated failure queued the architect starts %+v, want none: the daemon is starting it again already (R49)", starts)
 			}
 		})
 	}

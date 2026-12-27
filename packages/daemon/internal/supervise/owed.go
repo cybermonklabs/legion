@@ -120,6 +120,7 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 	switch {
 	case err == nil:
 		m.confirmWork(c.WorkAdvance)
+		m.confirmFailures(c.Failures)
 		if c.CompletionWrite.Revision != 0 {
 			m.claim.CompletedPhase = c.CompletionWrite
 		}
