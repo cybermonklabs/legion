@@ -885,7 +885,7 @@ Before a release serves, Dispatch [repairs existing trees](../../../../docs/site
 List a project only after it requires proven sessions and each Legion daemon that writes to it can read the rule's refusals and accepts an architect's `todo` for an unstarted child.
 Use a Dispatch image that reads the setting.
 During an update that adds a project, a pod of the earlier list can close a newly listed issue over an open one until it stops; the next pod's start repairs it, and with `migrateStep` the next migrate Job or the next start of a pod that runs `worker`.
-With `roles` and `migrateStep`, the `api` pods roll after the `worker` pods, so a tree that an old `api` pod breaks after the new `worker` pods repaired waits for that next Job or start.
+With `roles` and `migrateStep`, where the entry that runs `api` does not run `worker` too, its pods roll after the `worker` pods, so a tree that an old `api` pod breaks after the new `worker` pods repaired waits for that next Job or start.
 Pulumi preview rejects a malformed project key, including an entry with surrounding whitespace or a comma.
 Dispatch checks at startup, and the migrate Job before its passes, that each listed project exists.
 An empty list renders no variable, and changing the list replaces the app's pods.
