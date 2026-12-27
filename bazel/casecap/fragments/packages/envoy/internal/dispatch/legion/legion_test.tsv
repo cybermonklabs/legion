@@ -125,7 +125,6 @@
 ["TestPhaseWorkKeysIgnoresTheLegionDaemonsOwnEvents"]	3600
 ["TestPruneReadsDropsTheReadsPastTheirRetention"]	3600
 ["TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToStart"]	3600
-["TestRefusedForGoodKeepsClasses22And23"]	3600
 ["TestReportedNamesAnIssuesTreeWhateverOrderItsRowsComeBackIn"]	3600
 ["TestRoleSessionWorksIsTheTitleHalfOfPhaseWork"]	3600
 ["TestSameLineComparesTheFieldsTheLineReads"]	3600

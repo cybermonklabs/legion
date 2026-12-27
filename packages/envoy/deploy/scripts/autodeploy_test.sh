@@ -263,6 +263,9 @@ case "$*" in
     printf '{"ok":true,"db":true,"nats":%s}' "$nats"
     ;;
   *"/auth/start"*)
+    if [[ "${AUTODEPLOY_TEST_START_UNANSWERED:-}" == 1 ]]; then
+      exit 7
+    fi
     if [[ -n "${AUTODEPLOY_TEST_REDIRECT:-}" ]]; then
       printf 'https://github.com/login/oauth/authorize?redirect_uri=%s' \
         "$(python3 -c 'import sys, urllib.parse as u; print(u.quote(sys.argv[1], safe=""))' "$AUTODEPLOY_TEST_REDIRECT")"
@@ -626,6 +629,20 @@ if [[ "$output" == *"Nothing changed."* ]]; then
   fail "deployer printed what jj's fetch wrote on a fetch that succeeded"
 fi
 printf 'PASS: %s\n' 'a deploy that fails its origin check stops the candidate, confirms the stop, reads the schema, backs up once and rolls back, with no password in any output or argument and nothing of a fetch that succeeded'
+
+fresh_env
+if output=$(AUTODEPLOY_TEST_START_UNANSWERED=1 deploy_once); then
+  fail 'deployer did not fail when nothing answered its origin check'
+fi
+no_secret 'the rollback after an unanswered origin check'
+if [[ "$output" != *"OAuth redirect_uri is ''"*"rolling back to old-image"* ]]; then
+  fail 'deployer did not report the unanswered origin check and its rollback'
+fi
+if [[ $(<"$log") != *" pull "*$'\n'*" up "*$'\n'*" stop dispatch"$'\n'*" ps "*$'\n'*" up "* ]] || [[ $(wc -l <"$log") -ne 5 ]] ||
+  [[ $(<"$compose/.env") != *"ENVOY_IMAGE_TAG=old-image"* ]]; then
+  fail 'deployer did not stop the new image, confirm the stop, and roll back after an unanswered origin check'
+fi
+printf 'PASS: %s\n' 'an image that passes the health check and then refuses the connection of the origin check is stopped and rolled back'
 
 fresh_env
 if output=$(AUTODEPLOY_TEST_CANDIDATE_NATS=false deploy_once); then

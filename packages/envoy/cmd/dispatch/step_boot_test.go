@@ -560,7 +560,9 @@ func TestAStepOffServerFillsPastUnreadableTaskVersions(t *testing.T) {
 	const taskless = "00000000-0000-0000-0000-000000000003"
 	const malformed = ":::unknown\nHistorical content.\n:::\n"
 	const example = "```markdown\n:::plan_task{#example steps=\"tester\"}\nAn example.\n:::\n```\n"
-	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 3`, doc, malformed)
+	const quoted = "PRIVATE-LINE-CANARY"
+	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 3`, doc,
+		"<div\tclass=\"note\">"+quoted+"</div>\n\n"+malformed)
 	migrateSQL(t, db, `
 		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
 		values ($1, 'REL-1', 'REL', 'taskless', 'Taskless', 'doc', false, '{"kind":"session","id":"old"}')`, taskless)
@@ -595,6 +597,9 @@ func TestAStepOffServerFillsPastUnreadableTaskVersions(t *testing.T) {
 	}
 	var reported []string
 	for _, line := range strings.Split(p.Output.String(), "\n") {
+		if strings.Contains(line, quoted) {
+			t.Errorf("a log line quotes the unreadable version: %s", line)
+		}
 		if strings.Contains(line, "ERROR") && strings.Contains(line, doc) {
 			reported = append(reported, line)
 		}

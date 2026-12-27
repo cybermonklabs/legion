@@ -493,7 +493,7 @@ deploy() {
     roll_back_or_stop "$sha" "$previous" "$baseline" "$dispatchPort"
     return 1
   fi
-  redirect=$(oauth_redirect_uri "$origin" "$dispatchPort")
+  redirect=$(oauth_redirect_uri "$origin" "$dispatchPort") || redirect=""
   expected="$origin/auth/callback"
   if [[ "$redirect" != "$expected" ]]; then
     log "deployed $sha but the OAuth redirect_uri is '$redirect', expected '$expected' - login would break"
