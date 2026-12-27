@@ -335,7 +335,7 @@ func lifeActivationAndControl(lifeImpl) error {
 	if err != nil {
 		return err
 	}
-	drained, err := rolelease.DecideDrain(s3Gen, recRole, recActivation, head.Revision, rolelease.DrainAnswer{Replies: 1, Listing: listing}, w.ended)
+	drained, err := rolelease.DecideDrain(s3Gen, recRole, recActivation, head.Revision, ctlAnswer(listing), w.ended)
 	if err != nil {
 		return err
 	}
