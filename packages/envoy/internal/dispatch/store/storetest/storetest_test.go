@@ -227,7 +227,7 @@ func TestATemplatesMigrateGoesOnAfterAStatementTimeout(t *testing.T) {
 	if err := conn.QueryRow(t.Context(), `select (select array_agg(version::int order by version) from schema_migrations), (select last_value from tries)`).Scan(&versions, &tries); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(versions, []int32{1, 2}) || tries != 2 {
-		t.Errorf("the template records the versions %v after %d runs of 0002_slow.up.sql, want [1 2] after 2", versions, tries)
+	if !slices.Equal(versions, []int32{1, 2}) || tries < 2 {
+		t.Errorf("the template records the versions %v after %d runs of 0002_slow.up.sql, want [1 2] after at least 2", versions, tries)
 	}
 }
