@@ -25,10 +25,6 @@ import (
 
 type recordFrame = audit.Frame
 
-// siteRecord is one line of a start's record file from the storeaudit build (internal/siterecord):
-// a candidate, with its stream request's callee, store and callers outward from the callee's own
-// frame, the socket it was written on and its evidence so far; a later evidence line of the candidate
-// with the same ID; or its terminal line, confirmed or dropped.
 type siteRecord struct {
 	ID           uint64               `json:"id"`
 	Event        string               `json:"event"`
@@ -46,17 +42,13 @@ type siteRecord struct {
 	Evidence     *siterecord.Evidence `json:"evidence"`
 }
 
-// legacyNilPanic is the event of a start that the recorder ended, since it cannot tell a legacy nil
-// panic from no panic.
 const legacyNilPanic = "legacy_nil_panic"
 
-// readRecords is each line of path; a start that sent no stream request leaves no file.
 func readRecords(t testing.TB, path string) []siteRecord {
 	t.Helper()
 	return parseRecords(t, path, recordFile(t, path))
 }
 
-// recordFile is the record file at path, nil where there is none.
 func recordFile(t testing.TB, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -69,7 +61,6 @@ func recordFile(t testing.TB, path string) []byte {
 	return data
 }
 
-// parseRecords is each line of data, lines of the record file at path.
 func parseRecords(t testing.TB, path string, data []byte) []siteRecord {
 	t.Helper()
 	var records []siteRecord
@@ -83,13 +74,10 @@ func parseRecords(t testing.TB, path string, data []byte) []siteRecord {
 	return records
 }
 
-// terminal is whether event, a record's, ends its candidate.
 func terminal(event string) bool {
 	return event == "confirmed" || event == "dropped"
 }
 
-// openCandidates is each candidate of the record file at path that no terminal line ends yet, in
-// order. A last line the recorder is still writing is left for the next read.
 func openCandidates(t testing.TB, path string) []siteRecord {
 	t.Helper()
 	data := recordFile(t, path)
@@ -113,7 +101,6 @@ func openCandidates(t testing.TB, path string) []siteRecord {
 	return still
 }
 
-// describeCandidates names each candidate by its store, subject and connection, for a failure.
 func describeCandidates(candidates []siteRecord) string {
 	var named []string
 	for _, r := range candidates {
@@ -122,12 +109,6 @@ func describeCandidates(candidates []siteRecord) string {
 	return strings.Join(named, "; ")
 }
 
-// resolveRecords is each candidate that a confirmed line ends, with its last evidence, and a problem
-// for each line out of order, of no known event or in conflict with an earlier one: a request counts
-// once, and only once the recorder saw it reach the server, since a request that a caller gave up
-// before it was written reached no server. A reply can confirm a request before the evidence line of
-// its publication, so every line is read first. A start that ended on a legacy nil panic has no
-// record that counts.
 func resolveRecords(events []siteRecord) ([]siteRecord, []string) {
 	type state struct {
 		record                       siteRecord
@@ -174,6 +155,7 @@ func resolveRecords(events []siteRecord) ([]siteRecord, []string) {
 			}
 			s.terminal = true
 			s.record.Event = event.Event
+			s.record.LocalAddr, s.record.RemoteAddr = event.LocalAddr, event.RemoteAddr
 		default:
 			problems = append(problems, fmt.Sprintf("unknown recorder event %q for candidate id %d", event.Event, event.ID))
 			s.invalid = true
@@ -189,9 +171,6 @@ func resolveRecords(events []siteRecord) ([]siteRecord, []string) {
 	return confirmed, problems
 }
 
-// streamObservation is one client PUB or HPUB of a $JS.API.STREAM. subject in a member's protocol
-// trace: the member, the client's endpoint and connection id, source, the member and byte offset
-// of the line, which no other observation has, and at, when the member traced it.
 type streamObservation struct {
 	member, client, subject, source string
 	cid                             uint64
@@ -202,8 +181,6 @@ type requestSource struct {
 	member, client, subject string
 }
 
-// numericEndpoint is address in one form of its IP and its port, and the port, so that the
-// endpoint a server traces for a client and the one the client's socket gives compare equal.
 func numericEndpoint(address string) (string, string, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
@@ -219,12 +196,6 @@ func numericEndpoint(address string) (string, string, error) {
 	return net.JoinHostPort(ip.Unmap().String(), port), port, nil
 }
 
-// unrecorded is each store request the servers showed that no confirmed record answers for. A
-// record answers for one request of its own subject, from its socket's local endpoint to the member
-// its remote endpoint names, so a request from a path no hook recorded finds no record left for its
-// connection and subject, even beside a listed site that asks the same. Each such request's line
-// names the candidates of its subject and connection in files, each start's record file
-// (candidatesFor).
 func unrecorded(sent []streamObservation, records []siteRecord, files [][]siteRecord, members map[string]string) []string {
 	var missing []string
 	credits := map[requestSource]int{}
@@ -260,13 +231,15 @@ func unrecorded(sent []streamObservation, records []siteRecord, files [][]siteRe
 		}
 		credits[source]--
 	}
+	for source, count := range credits {
+		for range count {
+			missing = append(missing, fmt.Sprintf("confirmed request %s from %s client %s has no distinct server observation", source.subject, source.member, source.client))
+		}
+	}
 	slices.Sort(missing)
 	return missing
 }
 
-// candidatesFor names each candidate of subject on the connection whose local endpoint is client in
-// files, each start's record file, with when it opened, whether it waited at the recorder's gate and
-// its terminal line, or "none" where there is none.
 func candidatesFor(files [][]siteRecord, client, subject string) string {
 	var named []string
 	for i, lines := range files {
@@ -292,8 +265,6 @@ func candidatesFor(files [][]siteRecord, client, subject string) string {
 	return strings.Join(named, "; ")
 }
 
-// recordsOn is each distinct call path of records on store, one a line, for a failure that names a
-// site no record reached.
 func recordsOn(records []siteRecord, store string) string {
 	var paths []string
 	for _, r := range records {
@@ -304,7 +275,6 @@ func recordsOn(records []siteRecord, store string) string {
 	return strings.Join(paths, "\n")
 }
 
-// callPath is r's call on its store, then its frames' functions outward.
 func (r siteRecord) callPath() string {
 	path := []string{r.Package + "." + r.Type + "." + r.Method + r.Subject + " on " + r.Store}
 	for _, frame := range r.Frames {
@@ -315,11 +285,8 @@ func (r siteRecord) callPath() string {
 
 const modulePath = "github.com/sjawhar/envoy"
 
-// attributors holds each root's verified attribution: a check of one hashes both of its binaries.
 var attributors sync.Map
 
-// attributor is the attribution of command's program, held to the inputs and prebuilt binaries that
-// the Bazel target declares: an index or a map given in any other way is of no known build.
 func attributor(t testing.TB, command string) (*audit.Attributor, error) {
 	t.Helper()
 	runfiles := os.Getenv("TEST_SRCDIR")
@@ -378,10 +345,6 @@ func attributor(t testing.TB, command string) (*audit.Attributor, error) {
 	return load.(func() (*audit.Attributor, error))()
 }
 
-// attribute is the listed sites that the requests of a run reached, and a description of each request
-// that no listed site sent. files is each start's record file: a recorder's ids count within its own
-// process alone. The run already reports what resolveRecords refuses, and a run of which any start
-// ended on a legacy nil panic reached no site.
 func attribute(t testing.TB, _ storesites.List, p storesites.Process, files [][]siteRecord) (map[storesites.SiteKey]bool, []string) {
 	t.Helper()
 	reached := map[storesites.SiteKey]bool{}

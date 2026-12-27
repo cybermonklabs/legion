@@ -15,13 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// reconnect drives the reconnect event: it drops each connection of l's process, as a broken link
-// drops it (cluster.kick), and fails unless it dropped at least one and each comes back within
-// kickSettle, as a line of the process's output that names it shows for each. In the storeaudit
-// pass the kick waits behind the recorder's gate until every candidate has ended (gatedKick), so
-// that it cuts off no store request. The watches the process makes again on the new connections
-// fall in the start's window, which follows its events and the gate. It answers what it did, for the
-// report, and the gate's interval.
 func (c *cluster) reconnect(t testing.TB, acc *runAccount, r run, l *launch, s *started, recordPath string) (string, []audit.RecorderGate, error) {
 	t.Helper()
 	var kicked, missing []string
@@ -53,17 +46,8 @@ func (c *cluster) reconnect(t testing.TB, acc *runAccount, r run, l *launch, s *
 	return fmt.Sprintf("%s; each reconnected within %s", steps, kickSettle), gates, nil
 }
 
-// kickSettle bounds a storeaudit run's wait, before its kick, for every candidate of the process to
-// end, and then, in either pass, for its connections to come back: a candidate ends within the
-// recorder's fence timeout, and a connection comes back within a second or two.
 const kickSettle = 30 * time.Second
 
-// gatedKick runs kick once every candidate the record file at path holds has its terminal line, so
-// the kick cuts off no store request: it makes the gate file the recorder holds each new request at
-// (siterecord's gated), takes the recorder's lock exclusively, so that each request that found no
-// gate has its candidate line, waits up to bound for the open candidates to end, kicks, and removes
-// the gate. At the bound it removes the gate without kicking and answers the candidates still open.
-// It answers too when the gate closed, when the last open candidate had ended and when it opened.
 func gatedKick(t testing.TB, path string, bound time.Duration, kick func()) (held audit.RecorderGate, open []siteRecord) {
 	t.Helper()
 	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
@@ -99,8 +83,6 @@ func gatedKick(t testing.TB, path string, bound time.Duration, kick func()) (hel
 	return held, nil
 }
 
-// awaitReconnects waits up to bound for s's output after its first seen bytes to log a reconnect of
-// each connection a kick dropped, kicked by name, and answers the names it logged none of.
 func awaitReconnects(s *started, seen int, kicked []string, bound time.Duration) []string {
 	var missing []string
 	testwait.Holds(bound, 100*time.Millisecond, func() bool {

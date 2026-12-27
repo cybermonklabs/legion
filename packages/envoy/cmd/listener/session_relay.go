@@ -2299,9 +2299,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		}
 		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
 		if err != nil {
-			delay := m.copyNakDelayFor(msg.Delivered)
-			nakErr := msg.NakWithDelay(delay)
-			if m.namesUnresolvedCopy(run, msg.Delivered, delay, err, nakErr) {
+			named, nakErr := m.giveBackUnresolvedCopy(run, msg, err)
+			if named {
 				m.logger.Warn("listener could not resolve a CI copy reference; the consumer will retry it",
 					slog.String("session_id", sessionID), slog.String("subject", msg.Subject),
 					slog.Uint64("stream_seq", msg.StreamSeq), slog.Any("error", errors.Join(err, nakErr)))
@@ -2708,17 +2707,18 @@ func (r *relayRun) namesUnresolvedCopy(delivered uint64, giveBackFailed bool) bo
 	return first || delivered <= 1 || giveBackFailed
 }
 
-func (m *sessionRelays) namesUnresolvedCopy(run *relayRun, delivered uint64, next time.Duration, err, nakErr error) bool {
-	repeat := false
+func (m *sessionRelays) giveBackUnresolvedCopy(run *relayRun, msg bus.SessionMessage, err error) (named bool, nakErr error) {
+	delay, repeat := m.copyNakDelayFor(msg.Delivered), false
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		m.missingCopiesMu.Lock()
-		// The sessions share the line and another's next try can come before this one's. Looking
-		// further ahead than half the period would write a line for each session where the tries
-		// are as far apart as the lines, as under a period cap.
-		repeat = m.missingCopies.Due(m.clk().Now(), min(next, m.missingCopies.Every/2))
+		if delay < m.nakDelayFor(msg.Delivered) {
+			delay = min(delay, m.missingCopies.Every/2)
+		}
+		repeat = m.missingCopies.Due(m.clk().Now(), delay)
 		m.missingCopiesMu.Unlock()
 	}
-	return run.namesUnresolvedCopy(delivered, nakErr != nil) || repeat
+	nakErr = msg.NakWithDelay(delay)
+	return run.namesUnresolvedCopy(msg.Delivered, nakErr != nil) || repeat, nakErr
 }
 
 func (m *sessionRelays) onReply(msg *nats.Msg) {

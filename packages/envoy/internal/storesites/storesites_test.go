@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// Each rule below is a function over the register that returns its findings, one line each. Each
-// test runs its rule over the register as it is, which gives none, and over a copy broken in the
-// way the test names, which gives exactly the finding of that break.
-
 func load(t *testing.T) storesites.List {
 	t.Helper()
 	list, err := storesites.Load()
@@ -30,7 +26,6 @@ func load(t *testing.T) storesites.List {
 	return list
 }
 
-// copyOf is a deep copy of list, through its canonical form.
 func copyOf(t *testing.T, list storesites.List) storesites.List {
 	t.Helper()
 	data, err := list.Canonical()
@@ -51,7 +46,6 @@ func expect(t *testing.T, what string, got []string, want ...string) {
 	}
 }
 
-// process is the list's process named name, added with settings where the list lacks it.
 func process(list *storesites.List, name string, settings storesites.Settings) *storesites.Process {
 	for index := range list.Processes {
 		if list.Processes[index].Name == name {
@@ -62,7 +56,6 @@ func process(list *storesites.List, name string, settings storesites.Settings) *
 	return &list.Processes[len(list.Processes)-1]
 }
 
-// store is the list's needed store named name, added with maker where the list lacks it.
 func store(list *storesites.List, name string, maker storesites.Maker) *storesites.Store {
 	for index := range list.Stores {
 		if list.Stores[index].Name == name {
@@ -73,14 +66,12 @@ func store(list *storesites.List, name string, maker storesites.Maker) *storesit
 	return &list.Stores[len(list.Stores)-1]
 }
 
-// plant adds a site of a package no list names, so a break never meets an entry of the list.
 func plant(list *storesites.List, store string, verbs []storesites.Verb, reached ...storesites.Reach) storesites.SiteKey {
 	key := storesites.SiteKey{Package: "github.com/sjawhar/envoy/internal/planted", Function: "plant", Call: "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo", Store: store, Ordinal: len(list.Sites)}
 	list.Sites = append(list.Sites, storesites.Site{SiteKey: key, Verbs: verbs, Reached: reached})
 	return key
 }
 
-// production is the production settings of the list's process named name, nil where it has none.
 func production(list storesites.List, name string) (storesites.Settings, bool) {
 	for _, p := range list.Processes {
 		if p.Name == name {
@@ -192,9 +183,6 @@ func makerFindings(list storesites.List) []string {
 	return findings
 }
 
-// sessionListenerMaker is the finding of a session-listener maker that names no listed site of the
-// store whose verbs hold CREATE and that the session listener reaches under its production
-// settings.
 func sessionListenerMaker(list storesites.List, sites map[storesites.SiteKey]storesites.Site, store storesites.Store) []string {
 	if store.Maker.Site == nil {
 		return []string{fmt.Sprintf("%s: its maker is the session listener's start, and it names no site", store.Name)}
@@ -212,9 +200,6 @@ func sessionListenerMaker(list storesites.List, sites map[storesites.SiteKey]sto
 	return []string{fmt.Sprintf("%s: its maker is the session listener's start, and the session listener does not reach its site under its production settings", store.Name)}
 }
 
-// operatorStepMaker is the finding of an operator-step maker whose settings a process's production
-// settings satisfy, or whose store a process needs under its production settings: production would
-// then need a store that only an operator makes.
 func operatorStepMaker(list storesites.List, store storesites.Store) []string {
 	var findings []string
 	if len(store.Maker.Settings) == 0 {
@@ -269,12 +254,6 @@ func TestEachNeededStoreHasOneMakerThatTheReleaseHolds(t *testing.T) {
 		"KV_envoy_session_consumers: its maker is an operator step, and webhook-listener needs it under its production settings")
 }
 
-// siteStoreFindings names each site the register lists on a store the code declares nowhere: not a
-// store of the register, whose makers tie each to the code (makerFindings), not a row of
-// topology.Declared() and not a copied bucket (bus.CopiedBuckets). A site of no store sends a
-// request that names none. The code rule matches every entry of a call whose store folds to no
-// constant to that call, whatever the entry's store, so an entry left behind by a deleted store is
-// stale to this check alone.
 func siteStoreFindings(list storesites.List) []string {
 	declared := map[string]bool{"": true}
 	for _, store := range list.Stores {
@@ -318,12 +297,8 @@ func TestEachSiteNamesADeclaredStore(t *testing.T) {
 	}
 }
 
-// tablePasses are the functions of internal/topology that send a request on each row of the topology
-// table they are given.
 var tablePasses = []string{"Check", "applyStore"}
 
-// rowSiteFindings names each row of topology.Declared() that the register leaves out of a call of
-// tablePasses. Such a call's store folds to no constant, so the code rule cannot name the row.
 func rowSiteFindings(list storesites.List) []string {
 	stores := map[storesites.SiteKey]map[string]bool{}
 	for _, site := range list.Sites {
@@ -373,11 +348,6 @@ func TestTheTablePassesAreListedOnEachRow(t *testing.T) {
 	expect(t, "a register with no site of the Apply", rowSiteFindings(renamed), "the register lists no site of internal/topology's applyStore")
 }
 
-// missingWords is the message of store missing that its maker's kind gives, before the server's
-// answer, for a process with ENVOY_STREAMS_OPERATOR_MADE=1 that does not make the store with the
-// variable unset: ErrBucketMissing's for a copied bucket, which envoy-infra buckets create makes,
-// and for a store of a row or of the session listener's start the variable's refusal and that
-// maker's repair.
 func missingWords(store string, maker storesites.Maker) (string, bool) {
 	switch maker.Kind {
 	case storesites.MakerBucketsCreate:
@@ -390,8 +360,6 @@ func missingWords(store string, maker storesites.Maker) (string, bool) {
 	return "", false
 }
 
-// checkRepairs holds text, the message of a store missing, for each store of list whose maker is
-// no operator step, to the words its maker's kind gives (missingWords).
 func checkRepairs(list storesites.List, text func(stream string) string) []string {
 	var findings []string
 	for _, store := range list.Stores {
@@ -410,8 +378,6 @@ func checkRepairs(list storesites.List, text func(stream string) string) []strin
 	return findings
 }
 
-// busText is the message internal/bus gives a missing store, with the variable set, to a process
-// that does not make it with the variable unset, before the server's answer.
 func busText(stream string) string {
 	return bus.MissingStore(stream, true, false, nil).Error()
 }
@@ -460,8 +426,6 @@ func readFindings(list storesites.List) []string {
 	return findings
 }
 
-// opened is whether a reach of use open or probe of read's process opens store under settings
-// that read's settings satisfy.
 func opened(list storesites.List, store string, read storesites.Reach) bool {
 	for _, site := range list.Sites {
 		if site.Store != store {
@@ -490,8 +454,6 @@ func TestEachReadIsOnAStoreTheSameProcessOpens(t *testing.T) {
 		key.String()+" reads KV_envoy_unopened for webhook-listener under {}, and no listed open or probe of webhook-listener opens it under those settings")
 }
 
-// switched is whether each process of the list may run with ENVOY_STREAMS_OPERATOR_MADE: each
-// process that is no maker alone.
 func switched(list storesites.List) map[string]bool {
 	may := map[string]bool{}
 	for _, p := range list.Processes {
@@ -642,7 +604,6 @@ func TestASiteReachedAtStartOpensOnlyAStoreOfTheReleasesStartSet(t *testing.T) {
 		key.String()+" opens KV_envoy_later at start for webhook-listener under {}, and R's start set for that run lacks it: open it after readiness")
 }
 
-// natsGoRequire is go.mod's require line of nats.go.
 var natsGoRequire = regexp.MustCompile(`(?m)^\s*(?:require\s+)?github\.com/nats-io/nats\.go\s+(\S+)`)
 
 func versionFindings(goMod []byte) []string {
@@ -660,8 +621,6 @@ func versionFindings(goMod []byte) []string {
 // here until the table is read again at it.
 func TestTheMethodTableNamesTheModulesNATSGoVersion(t *testing.T) {
 	t.Parallel()
-	// The module's go.mod: //packages/envoy:go.mod in the test's runfiles under Bazel, which lays
-	// it out at the same path from the package's directory as the source tree does.
 	goMod, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
 	if err != nil {
 		t.Fatalf("read the module's go.mod: %v", err)
@@ -734,7 +693,6 @@ func TestEachSiteNamesAKnownProcessEventAndSetting(t *testing.T) {
 	expect(t, "a serving process with no readiness probe", namingFindings(unprobed), "dispatch-listener serves at /v1/sessions and names no readiness probe")
 }
 
-// parsable is an entry of the register whose reach is replaced in each case below.
 const parsable = `{
   "processes": [],
   "sites": [
@@ -780,8 +738,6 @@ func TestParseRefusesAnEntryWhoseFieldsDoNotFit(t *testing.T) {
 	}
 }
 
-// releaseSHA256 is the SHA-256 of release-r.json as R shipped it: the start set of every later
-// release is read from that copy, so a change to it would move the bar each release is held to.
 const releaseSHA256 = "bd27869be6c5f78b0f3272adfc8a52daacdfb2147dc6b1c9cc0b6c02025c70fa"
 
 // release-r.json keeps the bytes R shipped: a later change edits sites.json alone.

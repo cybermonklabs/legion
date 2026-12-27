@@ -18,8 +18,6 @@ const (
 	reasonLiteral   = "the original literal body stays the called function"
 )
 
-// relay says whether a wrapper of fn must relay a panic to it. Only the exact original body proves
-// that fn cannot call recover itself, so an interface method always gets one.
 func (c *census) relay(fn *types.Func) (bool, string, error) {
 	fn = fn.Origin()
 	if abstract(fn) {
@@ -64,8 +62,6 @@ func recovers(body *ast.BlockStmt, predeclared func(*ast.Ident) bool) bool {
 	return found
 }
 
-// body reads the pinned original source of a dependency's function, whose body the typecheck left
-// out.
 func (p *program) body(fn *types.Func) (*ast.BlockStmt, error) {
 	at := p.position(fn.Pos())
 	if at.Filename == "" {

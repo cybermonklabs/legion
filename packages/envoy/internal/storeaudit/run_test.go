@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The hubs a run's account holds, as the run inventory (audit.Runs) names them.
 const (
 	firstHub   = audit.FirstHub
 	emptyHub   = audit.EmptyHub
@@ -39,70 +38,32 @@ const (
 	controlHub = audit.ControlHub
 )
 
-// run is one run: a process of the register under settings, on a hub of its own account, in one
-// build, started, served, driven and restarted once.
 type run struct {
-	// selected is the run of the inventory (audit.Runs) this run is, by which the comparison of the
-	// two builds finds its record; a maker's run of a hub's fill is none.
-	selected audit.RunSelection
-	process  storesites.Process
-	settings storesites.Settings
-	hub      string
-	build    build
-	// serving is how long a start waits for the serving point before it goes on without it: a
-	// process that waits for a store it needs serves no point.
-	serving time.Duration
-	// grant names the grant the run's calloutd answers with, for the report: "" is the release's.
-	grant string
-	// grants is the directory the run's calloutd reads its grants from (calloutd -service-grants),
-	// "" for the release's grant of each service.
-	grants string
-	// during, where set, is called once for each start, after its events and its window, while the
-	// process still runs.
-	during func(t testing.TB, start int, s *started)
-	// sample, where set, is called every sampleEvery through each start's window, while the process
-	// runs.
-	sample func(t testing.TB)
-	// withoutAdded leaves the register's added settings out of the launch, but for those a run
-	// without them keeps (audit.KeptSetting).
+	selected     audit.RunSelection
+	process      storesites.Process
+	settings     storesites.Settings
+	hub          string
+	build        build
+	serving      time.Duration
+	grant        string
+	grants       string
+	during       func(t testing.TB, start int, s *started)
+	sample       func(t testing.TB)
 	withoutAdded bool
-	// unread reads no readiness probe after the serving point and lets a start serve none: a run on
-	// a hub that lacks a store the process needs at its start judges neither. Each start of any
-	// other run must serve (judgeRun), and so must each of an unread run that mustServe marks,
-	// whose process serves without the store.
-	unread    bool
-	mustServe bool
-	// repeats runs each start that serves on until two log periods (logPeriod) after its serving
-	// point and until it has named the missing store twice from there (names), and at most until two
-	// log periods and passMargin after the later of its serving point and its first naming line.
-	repeats bool
-	// floor, where set, is how long the run's starts last at least together, each from its serving
-	// point, or from its start where it serves none, to its end: the last start runs on until they
-	// have.
-	floor time.Duration
-	// until, where set, ends each start's window, and in a run that is unread and that mustServe
-	// does not mark its wait for the serving point, once it answers true of the process's output; the start then runs on for
-	// untilHold and ends.
-	until     func(out string) bool
-	untilHold time.Duration
-	// missing are the stores the process needs and the hub lacks, each with its maker's message:
-	// the report counts the lines that name each while a start serves (startReport.MissingNamed).
-	missing map[string]missingMessage
-	// lacks is the one store a missing-alone run's hub lacks, names says a line of output names it
-	// with its maker's message, and retryEvents are the events that retry its open.
-	lacks       string
-	names       func(line string) bool
-	retryEvents []string
-	// drives, where set, names the events of the register the run drives (drive): each other is left
-	// undriven. Unset, it drives each one.
-	drives func(event string) bool
-	// notes are the run's lines of how it departs from a run's usual shape, such as a hold after the
-	// line that names a store, for the report.
-	notes []string
+	unread       bool
+	mustServe    bool
+	repeats      bool
+	floor        time.Duration
+	until        func(out string) bool
+	untilHold    time.Duration
+	missing      map[string]missingMessage
+	lacks        string
+	names        func(line string) bool
+	retryEvents  []string
+	drives       func(event string) bool
+	notes        []string
 }
 
-// selectedRun is the run of the inventory (audit.Runs) of that scenario, process, variant and grant,
-// in build b. Its grant is the caller's to give it (withGrant).
 func selectedRun(t testing.TB, list storesites.List, scenario, process, variant, grant string, b build) run {
 	t.Helper()
 	selected, err := audit.SelectRun(list, scenario, process, variant, grant)
@@ -112,20 +73,10 @@ func selectedRun(t testing.TB, list storesites.List, scenario, process, variant,
 	return run{selected: selected, process: processNamed(t, list, process), settings: selected.Settings, hub: selected.Hub, build: b, serving: 90 * time.Second}
 }
 
-// productionRun is p's run under its production settings, with the switch on or unset.
 func productionRun(p storesites.Process, hub string, b build, switched bool) run {
 	return run{process: p, settings: audit.ProductionSettings(p, switched), hub: hub, build: b, serving: 90 * time.Second}
 }
 
-// window is how long a start runs after its serving point and its events, or after the start where
-// it has none; the ci-state-recreated event runs beside it (recreateCIState), and the start runs on
-// until that ends. Under the rig's timing setting each periodic loop runs at least every periodCap,
-// so where a loop of the register (storesites.ByLoop) reaches the process's sites under the run, a
-// window of periodCap holds a pass of each, and passMargin gives the last pass time to answer. So
-// each loop that can change the readiness probe's answer, the keeper and the bucket monitor among
-// them, passes inside the window; and the rig reads the probe every 100 ms through the whole window
-// and fails the run on any one failed read, so the window waits out no failure threshold of
-// production's probe.
 func (r run) window(list storesites.List) time.Duration {
 	if len(registeredTasks(list, r.process.Name, r.settings)) == 0 {
 		return passMargin
@@ -133,10 +84,6 @@ func (r run) window(list storesites.List) time.Duration {
 	return periodCap + passMargin
 }
 
-// planned is how long start i of a run runs on from its barrier (audit.ObservationPlan): window,
-// and, for the last start, what the run's floor leaves after a window of each start before it. It
-// reads no time the run measured, so the two builds of a run, which drive their events at different
-// speeds, observe each start for as long.
 func (r run) planned(list storesites.List, i int) time.Duration {
 	window := r.window(list)
 	if i < audit.RunStarts-1 {
@@ -145,15 +92,10 @@ func (r run) planned(list storesites.List, i int) time.Duration {
 	return max(window, r.floor-time.Duration(i)*window)
 }
 
-// logPeriod is the longest time between two lines that name a store the process waits for: a minute
-// in production, and periodCap under the rig's timing setting, which no wait's own period passes.
 const logPeriod = min(time.Minute, periodCap)
 
-// passMargin is how long a periodic pass that began before a window's end has to answer.
 const passMargin = 3 * time.Second
 
-// result is what a run showed: its report, whose fields its report line and its record hold, and
-// what the rig's judgments read beside it.
 type result struct {
 	audit.Report
 	reached       map[storesites.SiteKey]bool
@@ -163,26 +105,16 @@ type result struct {
 	readsJudged   bool
 	tasks         map[string]string
 	floor, lasted time.Duration
-	// sent is each $JS.API.STREAM. request the members' client-ingress trace shows from a connection
-	// of the run's account other than the rig's: every request of the run's process, each once,
-	// refused ones too, since a server traces a publish before it checks the grant.
-	sent []streamObservation
-	// records are the storeaudit pass's confirmed records, nil in the untagged pass, and
-	// recordFiles each start's record file, line by line.
-	records     []siteRecord
-	recordFiles [][]siteRecord
-	outbox      []watchedEvent
-	// waitedEach are each start's lines that name a store, and remade the stores the first start's
-	// events deleted and made again.
-	waitedEach [][]string
-	remade     []string
+	sent          []streamObservation
+	records       []siteRecord
+	recordFiles   [][]siteRecord
+	outbox        []watchedEvent
+	waitedEach    [][]string
+	remade        []string
 }
 
-// startReport is one start of a run's process.
 type startReport = audit.StartReport
 
-// countNaming keeps in s a store of r.missing that no line of output names from served on, with 0
-// lines: a wait that is silent while its store is missing.
 func countNaming(s *startReport, r run, output string, served time.Time) error {
 	if r.lacks != "" {
 		s.NamedServing = new(0)
@@ -208,7 +140,6 @@ func countNaming(s *startReport, r run, output string, served time.Time) error {
 	return nil
 }
 
-// storeVerb is one store request: its store ("" for the names and the list) and its verb.
 type storeVerb struct {
 	store string
 	verb  storesites.Verb
@@ -220,15 +151,12 @@ func (s storeVerb) operation() audit.StoreOperation {
 	return audit.StoreOperation{Store: s.store, Verb: s.verb}
 }
 
-// The three sources of a write.
 const (
 	sourceAuditEvents = "audit events"
 	sourceSubscriber  = "request subscriber"
 	sourceViolations  = "permissions violations"
 )
 
-// execute runs r on acc, whose stores the caller has made, logs its report line and keeps its record
-// (keepRecord).
 func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r run, fill []string) *result {
 	t.Helper()
 	grant := r.grant
@@ -248,7 +176,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		if _, err := attributor(t, r.process.Command[0]); err != nil {
 			t.Fatalf("storeaudit semantic index prerequisite: %v", err)
 		}
-		res.RecorderLimit = "A cancellation or close between RequestSent and nats.go's pre-publish check can leave one unsent candidate covering one request of the same run and subject. Three kinds of request that a server saw are dropped, so their run fails: one published after its call's start plus its wait, whose reply comes too late or never; one that opens while a close waits for the PONG of its last fence; and one still unanswered when a start fails at its first read of ENVOY_NOTIFICATIONS, whose connection closes with no fence. Write judgments use the untagged server evidence."
+		res.RecorderLimit = "Three kinds of request that a server saw are dropped, so their run fails: one published after its call's start plus its wait, whose reply comes too late or never; one that opens while a close waits for the PONG of its last fence; and one still unanswered when a start fails at its first read of ENVOY_NOTIFICATIONS, whose connection closes with no fence. Write judgments use the untagged server evidence."
 	}
 	defer func() {
 		res.Took = time.Since(ran).Round(time.Second).String()
@@ -329,18 +257,21 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			report.ReadinessRead = true
 		}
 		var drove driven
+		var completed time.Time
 		if i == 0 && !served.IsZero() {
 			drove = c.drive(t, list, acc, r, l, s, retries, recordPath)
+			completed = drove.complete(t)
+			if !completed.IsZero() {
+				report.EventsCompleted = completed.UTC().Format(time.RFC3339Nano)
+			}
 			res.Events, res.remade, res.Sessions, report.Gates = drove.events, drove.remade, drove.sessions, drove.gates
 		}
-		// A start that served no point within r.serving has run since it began: it runs on to one
-		// window from its start, and no further.
 		observed, reached := audit.Observation{Barrier: audit.BarrierStart, Plan: audit.ObservationPlan{Window: r.planned(list, i), Retries: retries != nil}}, s.began
 		if !served.IsZero() {
 			observed.Barrier, reached = audit.BarrierServing, time.Now()
 		}
-		if len(drove.events) > 0 || drove.recreating != nil {
-			observed.Barrier = audit.BarrierEvents
+		if !completed.IsZero() {
+			observed.Barrier, reached = audit.BarrierEvents, completed
 		}
 		if r.repeats {
 			observed.Plan.Serving = 2 * logPeriod
@@ -451,12 +382,8 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		if !namedAt.IsZero() {
 			report.NamingHold = time.Since(namedAt).Round(time.Millisecond).String()
 		}
-		// A process that names the store and ends at once can end between two checks of until.
 		if until != nil && (!namedAt.IsZero() || until()) {
 			observed.Barrier, observed.Plan.Window, reached = audit.BarrierNamed, r.untilHold, cmp.Or(namedAt, time.Now())
-		}
-		if drove.recreating != nil {
-			res.Events = append(res.Events, "ci-state-recreated: "+drove.recreating.join(t))
 		}
 		if r.during != nil {
 			r.during(t, i, s)
@@ -532,7 +459,9 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 	}
 	if r.build == storeaudit {
 		res.Unrecorded = append(res.Unrecorded, unrecorded(res.sent, res.records, res.recordFiles, c.memberPorts(t))...)
-		res.reached, res.Unlisted = attribute(t, list, r.process, res.recordFiles)
+		if len(res.Unrecorded) == 0 && len(res.ObservationProblems) == 0 {
+			res.reached, res.Unlisted = attribute(t, list, r.process, res.recordFiles)
+		}
 		for key := range res.reached {
 			res.Sites = append(res.Sites, key.String())
 		}
@@ -547,10 +476,6 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 	return res
 }
 
-// taskLines are, for a periodic task whose store another task or an event opens too, the line that
-// its own pass alone writes. The CI reconcile pass writes its line after its open of the bucket, and
-// the closing quote tells it from the line of a pass that bound none. The pass's row in Dispatch's
-// ci_reconcile_passes comes before that open, so a row shows none.
 var taskLines = map[string]string{
 	"ci-reconcile":    `msg="ci reconcile pass"`,
 	"ci-verify":       ciVerifyWatcher + " cache warm-up",
@@ -576,9 +501,6 @@ func registeredTasks(list storesites.List, p string, run storesites.Settings) []
 	return slices.Sorted(maps.Keys(tasks))
 }
 
-// shownTasks is what an untagged run showed of each of registeredTasks, "" where nothing it showed
-// is the task's alone: the task's own line in output (taskLines), or one of requested on a store
-// that no other reach of p opens or probes, since a call on a store already open follows its open.
 func shownTasks(list storesites.List, p string, run storesites.Settings, requested map[storeVerb]bool, output string) map[string]string {
 	openers := map[string]map[string]bool{}
 	for _, site := range list.Sites {
@@ -619,8 +541,6 @@ func describeTasks(tasks map[string]string) []string {
 	return out
 }
 
-// reachedTasks is what a storeaudit run showed of each of registeredTasks. A task with a line of its
-// own (taskLines) is shown by that line alone, since another task can reach its site too.
 func reachedTasks(list storesites.List, p string, run storesites.Settings, reached map[storesites.SiteKey]bool, output string) map[string]string {
 	tasks := map[string]string{}
 	for _, task := range registeredTasks(list, p, run) {
@@ -639,12 +559,6 @@ func reachedTasks(list storesites.List, p string, run storesites.Settings, reach
 	return tasks
 }
 
-// readAccount reads each connection of every account opened since the run's calloutd started, open
-// or closed, and keeps each one of the run's process or of the run's account: a connection of the
-// process in another account, or one in the account that is neither the process's nor of the
-// target's own user, the account's admin, fails the run, and so does a start of the process
-// (startedAt, by when each began) that opened no connection (unconnectedStarts): a start that exits
-// by itself connects before it finds a store missing.
 func (c *cluster) readAccount(t testing.TB, res *result, acc *runAccount, id identity, since time.Time, startedAt []time.Time) {
 	t.Helper()
 	var processStarts []time.Time
@@ -680,15 +594,6 @@ func unconnectedStarts(opened, began []time.Time) []string {
 	return problems
 }
 
-// readWrites reads the run's three write sources: its account's audit events and stream requests,
-// as the admin's subscriptions took them, and the members' permissions violation lines of its
-// account since marks. Each records the store requests it shows and each write, and names a
-// $JS.API.STREAM. subject it cannot read. Each leaves out the target's own requests: an audit event
-// or a violation line by the admin's user, and a request whose reply has targetInbox. It leaves out
-// an audit event the server stamped before l began, which answered a maker of the run's fill: a
-// server sends its audit events through a queue that a loaded host can hold for seconds. None
-// credits a record: the client-ingress trace (streamIngress) gives the requests the records answer
-// for.
 func (c *cluster) readWrites(t testing.TB, res *result, l *listening, marks []int, acc *runAccount) {
 	t.Helper()
 	for _, msg := range l.events.all() {
@@ -759,7 +664,6 @@ func (res *result) observeRequest(request storeVerb, source, evidence string) {
 	res.Writes[source] = append(res.Writes[source], evidence)
 }
 
-// streamRequest is the store request of a $JS.API.STREAM. subject.
 func streamRequest(subject string) (storeVerb, bool) {
 	rest, ok := strings.CutPrefix(subject, "$JS.API.STREAM.")
 	if !ok {
@@ -777,7 +681,6 @@ func streamRequest(subject string) (storeVerb, bool) {
 	return request, true
 }
 
-// storeNames are the names a process's output can give the register's stores (namesOf).
 func storeNames(list storesites.List) []string {
 	var names []string
 	for _, s := range list.Stores {
@@ -786,7 +689,6 @@ func storeNames(list storesites.List) []string {
 	return names
 }
 
-// namingLines are the lines of out that name one of the stores.
 func namingLines(out string, stores []string) []string {
 	var lines []string
 	for line := range strings.Lines(out) {
@@ -800,20 +702,24 @@ func namingLines(out string, stores []string) []string {
 	return lines
 }
 
-// driven is what drive did in a run's first start: the events it drove, each with its driver's steps,
-// never one whose driver failed (droveEvent); each store an event deleted and made again, which the
-// process may then name as missing in that start; each session an event registered with the process;
-// the intervals the recorder held the process's requests for an event; and the ci-state-recreated
-// event, which runs on beside the start's window (recreateCIState).
 type driven struct {
 	events, remade, sessions []string
 	gates                    []audit.RecorderGate
 	recreating               *recreation
 }
 
-// drive drives each event of the register that r's process's sites name and r drives, once its
-// first start serves, the ci-state-recreated event after the others: a failure names an event the rig
-// has no driver for.
+func (d *driven) complete(t testing.TB) time.Time {
+	t.Helper()
+	if d.recreating != nil {
+		d.events = append(d.events, "ci-state-recreated: "+d.recreating.join(t))
+		d.recreating = nil
+	}
+	if len(d.events) == 0 {
+		return time.Time{}
+	}
+	return time.Now()
+}
+
 func (c *cluster) drive(t testing.TB, list storesites.List, acc *runAccount, r run, l *launch, s *started, retries retryWatch, recordPath string) driven {
 	t.Helper()
 	var drove driven
@@ -857,8 +763,6 @@ func (c *cluster) drive(t testing.TB, list storesites.List, acc *runAccount, r r
 	return drove
 }
 
-// droveEvent is driven with event and its driver's steps, or, where the driver failed, driven alone:
-// the run then fails, since a run held to one that drove the event would else pass for it.
 func droveEvent(t testing.TB, r run, account string, driven []string, event, steps string, err error) []string {
 	t.Helper()
 	if err != nil {
@@ -868,19 +772,8 @@ func droveEvent(t testing.TB, r run, account string, driven []string, event, ste
 	return append(driven, event+": "+steps)
 }
 
-// ciFollower is the session the ci-copy-reference event registers with the listener.
 const ciFollower = "storeaudit-ci-follower"
 
-// ciCopyReference registers, through l's API with the rig's bearer, a session that follows a CI
-// subject, waits for a durable consumer of the notification stream to follow that subject, and
-// then publishes as acc's admin one copy reference on it, which l's relay for the session resolves
-// by reading the copy from ENVOY_CI_COPIES (cmd/listener's resolveCICopy). The reference names a
-// copy no hub of the rig holds: a hub with the stream answers that it lacks the message, and the
-// relay withholds the frame; a hub without it answers that the stream is missing, and the consumer
-// redelivers the reference, so each later read of the stream is a redelivery of this one reference.
-// Either way the relay logs a line with the reference's subject. A reference published before the
-// consumer follows its subject reaches no relay, so it publishes none until then. It answers each
-// step, for the report, and whether the listener took the session's registration.
 func (c *cluster) ciCopyReference(t testing.TB, acc *runAccount, l *launch, s *started) (steps string, registered bool, err error) {
 	t.Helper()
 	const session, owner, repo = ciFollower, "storeaudit", "audit"
@@ -947,12 +840,8 @@ func (c *cluster) ciCopyReference(t testing.TB, acc *runAccount, l *launch, s *s
 	return strings.Join(append(out, "resolved: "+resolved), ", "), true, nil
 }
 
-// eventSettle bounds the rig's wait for what an event's driver waits on: a session's consumer, the
-// relay's line, the outbox's first attempt. Each comes within seconds.
 const eventSettle = 30 * time.Second
 
-// followed is whether the durable consumer of the notification stream of session (consumerSession),
-// as conn, an admin's connection, lists it, follows subject.
 func followed(t testing.TB, conn *nats.Conn, session, subject string) bool {
 	t.Helper()
 	infos, _ := listAll[nats.ConsumerInfo](t, conn, "$JS.API.CONSUMER.LIST."+bus.Stream, 10*time.Second)
@@ -963,10 +852,6 @@ func followed(t testing.TB, conn *nats.Conn, session, subject string) bool {
 	})
 }
 
-// consumerSession is the session whose consumer of the notification stream the durable name, with
-// its consumer's metadata, is, or "" where it is no session's: under fixed names the session's
-// name is its consumer's (bus.SessionConsumerName), which carries no metadata of it; under fresh
-// names its consumer carries consumernames.SessionIDMetadataKey.
 func consumerSession(name string, metadata map[string]string) string {
 	if session := metadata[consumernames.SessionIDMetadataKey]; session != "" {
 		return session
@@ -978,14 +863,8 @@ func consumerSession(name string, metadata map[string]string) string {
 	return session
 }
 
-// auditRole is the role the driven comment mentions.
 const auditRole = "reviewer"
 
-// claimRole puts, as acc's admin, a claim of auditRole held by a session no listener serves, so
-// the outbox's routing of the mention reads the role's claim and then its holder's session record
-// (roles.Buckets.Holder). It publishes to the bucket's subject, which sends no JetStream API
-// request the run's sources would count. A hub that holds no role bucket, as Dispatch's control hub,
-// takes no claim, and the outbox still routes the mention there.
 func (c *cluster) claimRole(t testing.TB, acc *runAccount) (string, error) {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
@@ -1007,11 +886,6 @@ func (c *cluster) claimRole(t testing.TB, acc *runAccount) (string, error) {
 	return fmt.Sprintf("claimed %s: %s", auditRole, msg.Data), nil
 }
 
-// roleRoutedComment posts, through Dispatch's API as a person, an issue's comment that mentions a
-// role, which Dispatch's outbox routes by the role's claim (outbox.resolveRole): its first read of
-// the role and session buckets. Where retries watch the outbox's retries, they track the comment's
-// event; else it waits for the outbox's first attempt of that event in database (outboxAttempted),
-// in which it routes the mention.
 func roleRoutedComment(t testing.TB, s *started, database string, retries retryWatch) (string, error) {
 	t.Helper()
 	key, out, err := newIssue(t, s, "AUDIT", `"title":"Role mention","spec":"A role is mentioned."`)
@@ -1031,8 +905,6 @@ func roleRoutedComment(t testing.TB, s *started, database string, retries retryW
 	return strings.Join(append(out, attempted), ", "), err
 }
 
-// outboxAttempted waits up to eventSettle for Dispatch's outbox, on database, to publish the comment
-// event of issue or count a failed attempt of it, and answers which, for the report.
 func outboxAttempted(t testing.TB, database, issue string) (string, error) {
 	t.Helper()
 	conn, err := pgx.Connect(testwait.Context(t), database)
@@ -1060,17 +932,11 @@ func outboxAttempted(t testing.TB, database, issue string) (string, error) {
 	return fmt.Sprintf("the outbox's attempts of the comment event: %d", attempts), nil
 }
 
-// The repository and pull request of the head the CI verification read asks about, of which the CI
-// record bucket holds no record.
 const (
 	ciReadOwner = "storeaudit"
 	ciReadRepo  = "ci-verification"
 )
 
-// ciVerificationRead reads, through Dispatch's API as a person, the CI verification stamp of a head
-// of the repository of an issue it creates. The read's reader of the CI record bucket opens it
-// (cistore.OpenReader, through cmd/dispatch's ciRecordStamps), finds no record of the head and
-// answers 404.
 func ciVerificationRead(t testing.TB, s *started) (string, error) {
 	t.Helper()
 	key, out, err := newIssue(t, s, "CIREAD", `"title":"CI verification","spec":"A head is read.","repo":"`+ciReadOwner+"/"+ciReadRepo+`"`)
@@ -1086,28 +952,14 @@ func ciVerificationRead(t testing.TB, s *started) (string, error) {
 	return strings.Join(out, ", "), nil
 }
 
-// ciVerifyWatcher is the name of Dispatch's watch of the CI verify requests (cistore.VerifyWatch),
-// which each read of it logs as "<name> cache warm-up" and its own end as "<name> watcher stopped".
 const ciVerifyWatcher = "ci verify requests"
 
-// recreation is the ci-state-recreated event (recreateCIState) running beside its start's window:
-// done closes once it has ended, with its steps for the report, the log of its buckets create and
-// its error.
 type recreation struct {
 	done        chan struct{}
 	steps, made string
 	err         error
 }
 
-// recreateCIState starts, on a goroutine of its own, the deletion as acc's admin of the CI record
-// bucket under Dispatch's watch of the verify requests, once the first verify pass has made and
-// read that watch, and then its making again with its maker, `envoy-infra buckets create`, at the
-// copies it had. nats.go cannot make the watch's ordered consumer again on a missing stream, so the
-// watcher ends, which nats.go finds only at its next check of the consumer's heartbeats, up to 10 s
-// on; only then is the bucket made, since a consumer made again on a new stream would follow it and
-// the watcher would not end. The next verify pass's listing makes the watcher again on the new
-// bucket (cistore.VerifyWatch.repair, kvwatch.Watcher.Rewatch), whose read logs another warm-up.
-// The start's window runs beside it, and the start joins it before it ends (recreation.join).
 func (c *cluster) recreateCIState(t testing.TB, acc *runAccount, s *started) *recreation {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
@@ -1121,8 +973,6 @@ func (c *cluster) recreateCIState(t testing.TB, acc *runAccount, s *started) *re
 	return rec
 }
 
-// join waits for r to end, fails t on its error, and answers each of its steps, with its time since
-// the delete, for the report.
 func (r *recreation) join(t testing.TB) string {
 	t.Helper()
 	testwait.Receive(t, "the recreation of the CI record bucket", r.done)
@@ -1135,8 +985,6 @@ func (r *recreation) join(t testing.TB) string {
 	return r.steps
 }
 
-// recreate is recreateCIState's work, over conn, acc's admin's, and create, acc's bucketsCommand:
-// it answers its steps so far, the log of its buckets create and its error.
 func recreate(conn *nats.Conn, create bucketsCommand, s *started) (string, string, error) {
 	stream := "KV_" + bus.CIStateBucket
 	warmUp, stopped := ciVerifyWatcher+" cache warm-up", ciVerifyWatcher+" watcher stopped"
@@ -1178,8 +1026,6 @@ func recreate(conn *nats.Conn, create bucketsCommand, s *started) (string, strin
 	return done(), log, nil
 }
 
-// awaitCount waits up to eventSettle until s's output holds text n times, and answers an error where
-// s exits first or the bound passes first.
 func awaitCount(s *started, text string, n int) error {
 	var count int
 	testwait.Holds(eventSettle, 100*time.Millisecond, func() bool {
@@ -1195,11 +1041,8 @@ func awaitCount(s *started, text string, n int) error {
 	return fmt.Errorf("%d lines of %q within %s, before %d", count, text, eventSettle, n)
 }
 
-// dispatchPerson is the identity header with which the rig calls Dispatch's API as a person.
 var dispatchPerson = map[string]string{"X-Dispatch-User": "storeaudit"}
 
-// call sends one JSON request to s's API with header, and answers its status and body, or 0 and the
-// error where no answer came.
 func (s *started) call(t testing.TB, method, path, body string, header map[string]string) (int, string) {
 	t.Helper()
 	request, err := http.NewRequest(method, "http://127.0.0.1:"+strconv.Itoa(s.port)+path, bytes.NewBufferString(body))
@@ -1220,9 +1063,6 @@ func (s *started) call(t testing.TB, method, path, body string, header map[strin
 	return response.StatusCode, answer.String()
 }
 
-// newIssue creates, through Dispatch's API as a person, the project whose key is project and in it
-// an issue of fields, the members of the issue's create beside its project. It answers the issue's
-// key and each call's status, for the report.
 func newIssue(t testing.TB, s *started, project, fields string) (string, []string, error) {
 	t.Helper()
 	status, _ := s.call(t, http.MethodPost, "/api/v1/projects", `{"key":"`+project+`","name":"Store audit `+project+`"}`, dispatchPerson)
@@ -1238,15 +1078,12 @@ func newIssue(t testing.TB, s *started, project, fields string) (string, []strin
 	return issue.Key, out, nil
 }
 
-// githubStandIn is a stand-in for GitHub's API that Dispatch's App calls: the webhook delivery
-// list its redelivery sweep reads, checked against the App's key; any other call is answered 404.
 func githubStandIn(t testing.TB) string {
 	t.Helper()
 	key, _ := githubtest.Key(t)
 	return githubtest.NewWebhook(t, &key.PublicKey, appClientID, nil).URL()
 }
 
-// lastLines is the last n lines of out.
 func lastLines(out string, n int) string {
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	if len(lines) > n {

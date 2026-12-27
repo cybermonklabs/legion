@@ -4,8 +4,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "indexgen",
     srcs = [
+        "archives.go",
         "generate.go",
         "main.go",
+        "native.go",
         "produce.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/storeaudit/indexgen",
@@ -31,6 +33,7 @@ go_test(
         "produce_test.go",
     ],
     embed = [":indexgen"],
+    tools = ["go"],
     deps = [
         "//packages/envoy/internal/lint/storesites",
         "//packages/envoy/internal/storeaudit",

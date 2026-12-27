@@ -118,7 +118,6 @@ func Start(t testing.TB, config Config) *Hub {
 	if err := config.Keys.WriteSeeds(h.Keys); err != nil {
 		t.Fatal(err)
 	}
-	// Registered before the processes start: cmdtest's cleanups stop them before these final logs.
 	t.Cleanup(func() {
 		if h.callout != nil {
 			t.Logf("calloutd whole output:\n%s", h.callout.Output.String())
@@ -424,7 +423,6 @@ func (h *Hub) RoutedIn(i int, account string) (map[string]bool, error) {
 	return subjects, err
 }
 
-// admin connects to server as the admin static user.
 func (h *Hub) admin(t testing.TB, server string) *nats.Conn {
 	t.Helper()
 	conn, err := testnats.ConnectSeed(t, server, h.adminSeed, nats.Name(t.Name()+"/hub admin"))
@@ -435,15 +433,6 @@ func (h *Hub) admin(t testing.TB, server string) *nats.Conn {
 	return conn
 }
 
-// awaitCluster, once the members elected a meta leader (elected), primes the per-member JetStream
-// reply wildcards and waits for those wildcards to reach every route, and then waits until the
-// leader places a three-copy stream while every route stays as it was. The leader places copies
-// only on members whose JetStream configuration and statistics it holds, which reach it in each
-// member's STATSZ and which /jsz does not show. A member also forgets both when it registers the
-// first route of a peer's pool (internal/topology's IsMomentary), as each reconnect after a
-// duplicate route does in a cluster's first seconds; until the peer's next STATSZ a create of a
-// declared store fails "no suitable peers for placement, peer offline" (internal/testnats's
-// statisticsHeld, required by Cluster.AwaitReady).
 func (h *Hub) awaitCluster(t testing.TB) {
 	t.Helper()
 	for i, server := range h.URLs {
@@ -557,8 +546,6 @@ func within(t testing.TB, d time.Duration) testing.TB {
 	return bounded{TB: t, end: end}
 }
 
-// settledRoutes reads every member's route connections from its /routez and answers them as
-// testnats.SettledRoutes does, members named n1, n2 and n3 in the hub's order.
 func (h *Hub) settledRoutes() (string, error) {
 	members := make([]string, len(h.Monitors))
 	conns := map[string][]testnats.RouteConn{}

@@ -6,8 +6,10 @@ import (
 	"slices"
 	"testing"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	register "github.com/sjawhar/envoy/internal/storesites"
 )
 
@@ -422,5 +424,319 @@ func TestHelperSuggestionKeepsAllNativeVerbs(t *testing.T) {
 	helper := helperOfEntries("example.Open", entries)
 	if helper == nil || helper.Param != 0 || helper.Names != register.FormBucket || !slices.Equal(helper.Verbs, []register.Verb{register.VerbDelete, register.VerbInfo}) {
 		t.Fatalf("suggested helper = %+v, want both native operations on its bucket parameter", helper)
+	}
+}
+
+func TestMethodExpressionsKeepOriginalSites(t *testing.T) {
+	const (
+		root    = "github.com/sjawhar/envoy/cmd/directsyntax"
+		library = "github.com/sjawhar/envoy/internal/directsyntax"
+	)
+	directory := t.TempDir()
+	files := map[string]string{
+		root + "/main.go": "package main\nimport _ \"" + library + "\"\nfunc main() {}\n",
+		library + "/calls.go": `package directsyntax
+import (
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+)
+type Reader struct{}
+func (Reader) Read(js nats.JetStreamManager, name string) { js.StreamInfo(name) }
+func (*Reader) Pointer(js nats.JetStreamManager, cfg *nats.StreamConfig) { js.AddStream(cfg) }
+type Paths struct{}
+func (Paths) Subject(parts ...string) string {
+subject := "$JS.API"
+for _, part := range parts { subject += "." + part }
+return subject
+}
+type Registered interface { Open(string) }
+func Direct(js nats.JetStreamManager) {
+nats.JetStreamManager.StreamInfo(js, "UNLISTED")
+(nats.JetStreamManager.StreamInfo)(js, "UNLISTED")
+nats.JetStreamManager.AddStream(js, &nats.StreamConfig{Name: "CONFIG"})
+}
+func Modern(js jetstream.KeyValueManager) {
+jetstream.KeyValueManager.KeyValue(js, nil, "modern")
+}
+func Named(js nats.KeyValueManager, streams nats.JetStreamManager) {
+kv, _ := nats.KeyValueManager.KeyValue(js, "named")
+nats.KeyValue.Status(kv)
+streams.StreamInfo("KV_" + nats.KeyValue.Bucket(kv))
+}
+func Helpers(js nats.JetStreamManager) {
+Reader.Read(Reader{}, js, "METHOD")
+(*Reader).Pointer(&Reader{}, js, &nats.StreamConfig{Name: "POINTER"})
+}
+func Listed(opener Registered) { Registered.Open(opener, "listed") }
+func Subject(conn *nats.Conn) {
+conn.Publish(Paths.Subject(Paths{}, "STREAM", "INFO", "SPREAD"), nil)
+}
+func Relation(js nats.JetStreamManager, name string) {
+nats.JetStreamManager.StreamInfo(js, name)
+}
+func Related(js nats.JetStreamManager) { Relation(js, "RELATED") }
+func Handle(kv nats.KeyValue) { nats.KeyValue.Status(kv) }
+func Handled(js nats.KeyValueManager) {
+kv, _ := js.KeyValue("handled")
+Handle(kv)
+}
+func Objects(js nats.ObjectStoreManager) {
+object, _ := nats.ObjectStoreManager.ObjectStore(js, "objects")
+nats.ObjectStore.GetBytes(object, "key")
+}
+func split() (Paths, string) { return Paths{}, "SPLIT" }
+func Split(js nats.JetStreamManager) { js.StreamInfo(Paths.Subject(split())) }
+`,
+		natsGo + "/nats.go": `package nats
+type StreamConfig struct { Name string }
+type JetStreamManager interface { StreamInfo(string); AddStream(*StreamConfig) }
+type KeyValueManager interface { KeyValue(string) (KeyValue, error) }
+type KeyValue interface { Status(); Bucket() string }
+type ObjectStoreManager interface { ObjectStore(string) (ObjectStore, error) }
+type ObjectStore interface { GetBytes(string) ([]byte, error) }
+type Conn struct{}
+func (*Conn) Publish(string, []byte) error { return nil }
+`,
+		jetStream + "/jetstream.go": `package jetstream
+type KeyValueManager interface { KeyValue(any, string) }
+`,
+	}
+	for path, code := range files {
+		path = filepath.Join(directory, "src", filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(code), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []struct {
+		site register.Site
+		line int
+	}{
+		{site(library, "Direct", streamInfo, "UNLISTED", 0, register.VerbInfo), 17},
+		{site(library, "Direct", streamInfo, "UNLISTED", 1, register.VerbInfo), 18},
+		{site(library, "Direct", "("+natsGo+".JetStreamManager).AddStream", "CONFIG", 0, register.VerbCreate), 19},
+		{site(library, "Modern", "("+jetStream+".KeyValueManager).KeyValue", "KV_modern", 0, register.VerbInfo), 22},
+		{site(library, "Named", "("+natsGo+".KeyValueManager).KeyValue", "KV_named", 0, register.VerbInfo), 25},
+		{site(library, "Named", status, "KV_named", 0, register.VerbInfo), 26},
+		{site(library, "Named", streamInfo, "KV_named", 0, register.VerbInfo), 27},
+		{site(library, "Helpers", "("+library+".Reader).Read", "METHOD", 0, register.VerbInfo), 30},
+		{site(library, "Helpers", "(*"+library+".Reader).Pointer", "POINTER", 0, register.VerbCreate), 31},
+		{site(library, "Listed", "("+library+".Registered).Open", "KV_listed", 0, register.VerbInfo), 33},
+		{site(library, "Subject", "(*"+natsGo+".Conn).Publish", "SPREAD", 0, register.VerbInfo), 35},
+		{site(library, "Related", library+".Relation", "RELATED", 0, register.VerbInfo), 40},
+		{site(library, "Handled", "("+natsGo+".KeyValueManager).KeyValue", "KV_handled", 0, register.VerbInfo), 43},
+		{site(library, "Handled", library+".Handle", "KV_handled", 0, register.VerbInfo), 44},
+		{site(library, "Objects", "("+natsGo+".ObjectStoreManager).ObjectStore", "OBJ_objects", 0, register.VerbInfo), 47},
+		{site(library, "Objects", "("+natsGo+".ObjectStore).GetBytes", "OBJ_objects", 0, register.VerbMsgGet), 48},
+		{site(library, "Objects", "("+natsGo+".ObjectStore).GetBytes", "OBJ_target", 0, register.VerbInfo, register.VerbMsgGet), 48},
+		{site(library, "Split", streamInfo, "SPLIT", 0, register.VerbInfo), 51},
+	}
+	list := register.List{Helpers: []register.Helper{{
+		Call: "(" + library + ".Registered).Open", Param: 0, Names: register.FormBucket, Verbs: []register.Verb{register.VerbInfo},
+	}}}
+	for _, row := range want {
+		list.Sites = append(list.Sites, row.site)
+	}
+	for _, selected := range []bool{false, true} {
+		name := "ordinary"
+		if selected {
+			name = "selected-original"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Run("unlisted", func(t *testing.T) {
+				unlisted := without(list, func(site register.Site) bool { return site.Function == "Direct" && site.Store == "UNLISTED" })
+				every := func(*analysis.Pass, analysis.Diagnostic, bool) bool { return true }
+				got := linttest.Reported(t, directory, newAnalyzerForSources(unlisted, []string{root}, selected), every, root)
+				linttest.Expect(t, got,
+					`cmd/directsyntax: internal/directsyntax/calls.go:17: storesites: `+library+` Direct calls `+streamInfo+` on UNLISTED [INFO], which internal/storesites/sites.json does not list: add {"package":"`+library+`","function":"Direct","call":"`+streamInfo+`","store":"UNLISTED","ordinal":0,`,
+					`cmd/directsyntax: internal/directsyntax/calls.go:18: storesites: `+library+` Direct calls `+streamInfo+` on UNLISTED [INFO], which internal/storesites/sites.json does not list: add {"package":"`+library+`","function":"Direct","call":"`+streamInfo+`","store":"UNLISTED","ordinal":1,`)
+			})
+			t.Run("listed", func(t *testing.T) {
+				results := analysistest.Run(t, directory, indexAnalyzer(list, []string{root}, selected), root)
+				if len(results) != 1 || results[0].Result == nil {
+					t.Fatalf("method-expression index = %v", results)
+				}
+				index := results[0].Result.(*register.Index)
+				if len(index.Sites) != len(want) {
+					t.Fatalf("method-expression sites = %+v, want %d", index.Sites, len(want))
+				}
+				for _, row := range want {
+					at := slices.IndexFunc(index.Sites, func(site register.IndexedSite) bool {
+						return slices.Equal(site.Keys, []register.SiteKey{row.site.SiteKey})
+					})
+					if at < 0 {
+						t.Errorf("method expression lost original key %s", row.site.SiteKey)
+						continue
+					}
+					indexed := index.Sites[at]
+					if indexed.Origin.Path != "internal/directsyntax/calls.go" || indexed.Origin.Line != row.line || indexed.Origin.Column < 1 ||
+						!slices.Equal(indexed.Verbs, row.site.Verbs) {
+						t.Errorf("method-expression descriptor = %+v, want %s at line %d", indexed, row.site.SiteKey, row.line)
+					}
+					if indexed.Function == "Direct" && indexed.Call == streamInfo {
+						column := 33
+						if row.site.Ordinal == 1 {
+							column = 35
+						}
+						if indexed.Origin.Column != column {
+							t.Errorf("method-expression origin = %+v, want column %d", indexed.Origin, column)
+						}
+					}
+				}
+				for _, entry := range index.Entries {
+					if entry.Source.Function == "Direct" {
+						t.Errorf("constant method-expression stores became helper relations: %+v", entry)
+					}
+				}
+				for _, relation := range []struct {
+					function, path string
+					parameter      int
+				}{{"Relation", "", 1}, {"Handle", "handle", 0}} {
+					at := slices.IndexFunc(index.Entries, func(entry register.HelperEntry) bool {
+						return entry.Source.Package == library && entry.Source.Function == relation.function
+					})
+					if at < 0 {
+						t.Errorf("method-expression helper relation %s is missing", relation.function)
+						continue
+					}
+					entry := index.Entries[at]
+					if len(entry.Template) == 0 {
+						t.Errorf("method-expression helper relation has no template: %+v", entry)
+						continue
+					}
+					part := entry.Template[len(entry.Template)-1]
+					if part.Kind != register.TemplateParameter || part.Parameter != relation.parameter || part.Path != relation.path ||
+						entry.NativeAPI != natsGo || len(entry.Origins) != 1 {
+						t.Errorf("method-expression helper relation = %+v", entry)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestExplicitGenericCallsKeepOnlyRealValueOrigins(t *testing.T) {
+	const (
+		root    = "github.com/sjawhar/envoy/cmd/genericsyntax"
+		library = "github.com/sjawhar/envoy/internal/genericsyntax"
+	)
+	directory := t.TempDir()
+	files := map[string]string{
+		root + "/main.go": `package main
+import (
+	"github.com/nats-io/nats.go"
+	helper "github.com/sjawhar/envoy/internal/genericsyntax"
+)
+func local[N ~string](js nats.JetStreamManager, name N) { js.StreamInfo(string(name)) }
+func locals[T any, N ~string](js nats.JetStreamManager, name N) { local(js, name) }
+func single(js nats.JetStreamManager) { helper.Lookup[string](js, "S") }
+func multiple(js nats.JetStreamManager) { helper.LookupAs[any, string](js, "M") }
+func localCalls(js nats.JetStreamManager) {
+local[string](js, "L")
+locals[any, string](js, "LS")
+}
+func methods(js nats.JetStreamManager) {
+var reader helper.Reader
+reader.Lookup[string](js, "V")
+helper.Reader.Lookup[string](reader, js, "E")
+reader.LookupAs[any, string](js, "VS")
+(helper.Reader.LookupAs[any, string])(reader, js, "ES")
+}
+func values(js nats.JetStreamManager) {
+helper.Lookup[string](js, "DIRECT")
+first := helper.Lookup[string]
+first(js, "VALUE")
+second := helper.LookupAs[any, string]
+second(js, "VALUE2")
+var reader helper.Reader
+method := reader.Lookup[string]
+method(js, "METHOD")
+expression := helper.Reader.Lookup[string]
+expression(reader, js, "EXPRESSION")
+}
+func main() {}
+`,
+		library + "/calls.go": `package genericsyntax
+import "github.com/nats-io/nats.go"
+func Lookup[N ~string](js nats.JetStreamManager, name N) { js.StreamInfo(string(name)) }
+func LookupAs[T any, N ~string](js nats.JetStreamManager, name N) { js.StreamInfo(string(name)) }
+type Reader struct{}
+func (Reader) Lookup[N ~string](js nats.JetStreamManager, name N) { js.StreamInfo(string(name)) }
+func (Reader) LookupAs[T any, N ~string](js nats.JetStreamManager, name N) { js.StreamInfo(string(name)) }
+`,
+		natsGo + "/nats.go": "package nats\ntype JetStreamManager interface { StreamInfo(string) }\n",
+	}
+	for path, code := range files {
+		path = filepath.Join(directory, "src", filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(code), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []struct {
+		site         register.Site
+		line, column int
+	}{
+		{site(root, "single", library+".Lookup", "S", 0, register.VerbInfo), 8, 0},
+		{site(root, "multiple", library+".LookupAs", "M", 0, register.VerbInfo), 9, 0},
+		{site(root, "localCalls", root+".local", "L", 0, register.VerbInfo), 11, 0},
+		{site(root, "localCalls", root+".locals", "LS", 0, register.VerbInfo), 12, 0},
+		{site(root, "methods", "("+library+".Reader).Lookup", "V", 0, register.VerbInfo), 16, 0},
+		{site(root, "methods", "("+library+".Reader).Lookup", "E", 0, register.VerbInfo), 17, 0},
+		{site(root, "methods", "("+library+".Reader).LookupAs", "VS", 0, register.VerbInfo), 18, 0},
+		{site(root, "methods", "("+library+".Reader).LookupAs", "ES", 0, register.VerbInfo), 19, 0},
+		{site(root, "values", library+".Lookup", "DIRECT", 0, register.VerbInfo), 22, 22},
+		{site(root, "values", library+".Lookup", "VALUE", 0, register.VerbInfo), 23, 17},
+		{site(root, "values", library+".LookupAs", "VALUE2", 0, register.VerbInfo), 25, 18},
+		{site(root, "values", "("+library+".Reader).Lookup", "METHOD", 0, register.VerbInfo), 28, 18},
+		{site(root, "values", "("+library+".Reader).Lookup", "EXPRESSION", 1, register.VerbInfo), 30, 29},
+	}
+	var list register.List
+	for _, row := range want {
+		list.Sites = append(list.Sites, row.site)
+	}
+	for _, selected := range []bool{false, true} {
+		name := "ordinary"
+		if selected {
+			name = "selected-original"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Run("unlisted", func(t *testing.T) {
+				unlisted := without(list, func(site register.Site) bool { return site.Function == "single" })
+				every := func(*analysis.Pass, analysis.Diagnostic, bool) bool { return true }
+				got := linttest.Reported(t, directory, newAnalyzerForSources(unlisted, []string{root}, selected), every, root)
+				linttest.Expect(t, got,
+					`cmd/genericsyntax: cmd/genericsyntax/main.go:8: storesites: `+root+` single calls `+library+`.Lookup on S [INFO], which internal/storesites/sites.json does not list`)
+			})
+			t.Run("listed", func(t *testing.T) {
+				results := analysistest.Run(t, directory, indexAnalyzer(list, []string{root}, selected), root)
+				if len(results) != 1 || results[0].Result == nil {
+					t.Fatalf("explicit generic index = %v", results)
+				}
+				index := results[0].Result.(*register.Index)
+				if len(index.Sites) != len(want) {
+					t.Fatalf("direct generic calls created phantom value origins: %+v, want %d sites", index.Sites, len(want))
+				}
+				for _, row := range want {
+					at := slices.IndexFunc(index.Sites, func(site register.IndexedSite) bool {
+						return slices.Equal(site.Keys, []register.SiteKey{row.site.SiteKey})
+					})
+					if at < 0 {
+						t.Errorf("explicit generic syntax lost original key %s", row.site.SiteKey)
+						continue
+					}
+					indexed := index.Sites[at]
+					if indexed.Origin.Path != "cmd/genericsyntax/main.go" || indexed.Origin.Line != row.line || indexed.Origin.Column < 1 ||
+						(row.column != 0 && indexed.Origin.Column != row.column) || !slices.Equal(indexed.Verbs, row.site.Verbs) ||
+						indexed.NativeAPI != natsGo || !slices.Equal(indexed.NativeCalls, []string{streamInfo}) {
+						t.Errorf("explicit generic descriptor = %+v, want %s at %d:%d", indexed, row.site.SiteKey, row.line, row.column)
+					}
+				}
+			})
+		})
 	}
 }

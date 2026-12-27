@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// createsStore is whether a site the register lists, reached by p under run, can create store.
 func createsStore(list storesites.List, p string, run storesites.Settings, store string) bool {
 	for _, site := range list.Sites {
 		if site.Store != store || !slices.Contains(site.Verbs, storesites.VerbCreate) {
@@ -41,10 +40,6 @@ func createsStore(list storesites.List, p string, run storesites.Settings, store
 	return false
 }
 
-// makeStores makes each of stores on acc by its register maker, with the switch unset: a copied
-// bucket by `envoy-infra buckets create`, which makes each of bus.CopiedBuckets, a bucket no process
-// needs and the register lists no maker of among them; a row by the table's Apply; a store of the
-// session listener's by that listener's start. It answers what each maker did, for the report.
 func (c *cluster) makeStores(t testing.TB, list storesites.List, acc *runAccount, stores []string, replicas int) []string {
 	t.Helper()
 	var buckets, rows, sessionListener []string
@@ -92,15 +87,11 @@ func (c *cluster) makeStores(t testing.TB, list storesites.List, acc *runAccount
 	return did
 }
 
-// bucketsCommand is `envoy-infra buckets create` on a run account as its admin, its replies under
-// targetInbox, the operator's maker of a copied bucket, with an environment holding no
-// ENVOY_STREAMS_OPERATOR_MADE. Made on the test's goroutine, it runs on any (run).
 type bucketsCommand struct {
 	ctx                     context.Context
 	binary, url, seed, home string
 }
 
-// bucketsCreateCommand is the bucketsCommand of acc.
 func (c *cluster) bucketsCreateCommand(t testing.TB, acc *runAccount) bucketsCommand {
 	t.Helper()
 	seed := filepath.Join(t.TempDir(), "admin.seed")
@@ -110,8 +101,6 @@ func (c *cluster) bucketsCreateCommand(t testing.TB, acc *runAccount) bucketsCom
 	return bucketsCommand{ctx: testwait.Context(t), binary: envoyInfra(t), url: c.URLs[0], seed: seed, home: t.TempDir()}
 }
 
-// run makes buckets at replicas, and answers what it did, for the report, its command line and
-// output, for the log, and its error.
 func (b bucketsCommand) run(buckets []string, replicas int) (did, log string, err error) {
 	args := []string{"buckets", "create", "--nats", b.url, "--inbox-prefix", targetInbox, "--replicas", strconv.Itoa(replicas)}
 	for _, bucket := range buckets {
@@ -123,15 +112,11 @@ func (b bucketsCommand) run(buckets []string, replicas int) (did, log string, er
 	return fmt.Sprintf("envoy-infra buckets create %v at %d copies", buckets, replicas), fmt.Sprintf("$ envoy-infra %s\n%s", strings.Join(args, " "), out), err
 }
 
-// bucketsCreate runs acc's bucketsCommand of buckets at replicas and answers what it did.
 func (c *cluster) bucketsCreate(t testing.TB, acc *runAccount, buckets []string, replicas int) string {
 	t.Helper()
 	return c.bucketsCreateBeside(t, acc, buckets, replicas, func() {})
 }
 
-// bucketsCreateBeside runs acc's bucketsCommand of buckets at replicas on a goroutine of its own
-// while beside runs on the test's, which makes other stores, and answers what the command did once
-// both have ended.
 func (c *cluster) bucketsCreateBeside(t testing.TB, acc *runAccount, buckets []string, replicas int, beside func()) string {
 	t.Helper()
 	command := c.bucketsCreateCommand(t, acc)
@@ -151,8 +136,6 @@ func (c *cluster) bucketsCreateBeside(t testing.TB, acc *runAccount, buckets []s
 	return did
 }
 
-// copiedBuckets are the register's buckets whose maker is `envoy-infra buckets create`, by their
-// own names.
 func copiedBuckets(list storesites.List) []string {
 	var buckets []string
 	for _, s := range list.Stores {
@@ -163,16 +146,8 @@ func copiedBuckets(list storesites.List) []string {
 	return buckets
 }
 
-// applyWidth is how many rows the rig's Apply makes at once. A hub that makes all of them at once,
-// beside the other runs of a loaded Job, leaves a create unanswered past bus.RequestTimeout.
 const applyWidth = 4
 
-// apply runs the table's Apply of the rows named (all of topology.Declared() where none is named)
-// on acc as its admin, applyWidth rows at a time: Apply reads and makes each row's stream and its
-// consumers alone, so its changes are those of the rows' Applies in the table's order. A row whose
-// request went unanswered, which may have been applied, or that the hub answered as momentarily
-// unavailable (reconcile.IsMomentary), is read and applied again after namesPoll: neither is a
-// refusal, and the first hub judges the configurations Apply leaves (fillFirst), not its changes.
 func (c *cluster) apply(t testing.TB, acc *runAccount, named []string) ([]reconcile.Change, error) {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
@@ -205,14 +180,7 @@ func (c *cluster) apply(t testing.TB, acc *runAccount, named []string) ([]reconc
 	return slices.Concat(changes...), errors.Join(errs...)
 }
 
-// runMakers starts each of runs, makers with the switch unset, on acc under a calloutd of their
-// own in that account, and stops them all at once, and their calloutd, once they have made what
-// they were run for: where serve, once each reaches its serving point (a maker on a hub that lacks
-// the buckets it copies makes its own stores and then waits for those, never serving), and with
 // wants, once the account holds each store wants names, which a maker may make only after it
-// serves. The run's own calloutd then starts with none of their connections in its read. It answers
-// each maker's command, arguments and settings, what each did, and each line of its output that
-// names a store (the session listener's own line among them).
 func (c *cluster) runMakers(t testing.TB, list storesites.List, acc *runAccount, runs []run, wants []string, serve bool) []string {
 	t.Helper()
 	tokens := filepath.Join(t.TempDir(), "tokens")
@@ -248,8 +216,6 @@ func (c *cluster) runMakers(t testing.TB, list storesites.List, acc *runAccount,
 	var starts []*started
 	for i, l := range launches {
 		starts = append(starts, l.start(t, l.name+" maker on "+acc.name))
-		// Dispatch's start refuses a hub without ENVOY_NOTIFICATIONS, which the session listener's
-		// start makes before its /v1 routes serve, so the makers after it start once it serves.
 		if l.process.Name == storesites.SessionListener && i < len(launches)-1 {
 			if _, ok := l.servingPoint(t, starts[i], 3*time.Minute, nil); !ok {
 				t.Fatalf("the maker %s reached no serving point on %s:\n%s", l.name, acc.name, starts[i].Output.String())
@@ -290,8 +256,6 @@ func (c *cluster) runMakers(t testing.TB, list storesites.List, acc *runAccount,
 	return did
 }
 
-// fillControl fills acc as p's control hub: each store p needs under run at which the register
-// names no create site of p, made by its maker.
 func (c *cluster) fillControl(t testing.TB, list storesites.List, acc *runAccount, p string, run storesites.Settings) []string {
 	t.Helper()
 	var stores []string
@@ -303,9 +267,6 @@ func (c *cluster) fillControl(t testing.TB, list storesites.List, acc *runAccoun
 	return c.makeStores(t, list, acc, stores, replicasOf(run))
 }
 
-// fillApplied fills acc as the applied hub: `envoy-infra buckets create` beside the table's Apply,
-// which make different stores, then the session listener, each run as the register gives it with
-// the switch unset.
 func (c *cluster) fillApplied(t testing.TB, list storesites.List, acc *runAccount) []string {
 	t.Helper()
 	var changes []reconcile.Change
@@ -320,8 +281,6 @@ func (c *cluster) fillApplied(t testing.TB, list storesites.List, acc *runAccoun
 	return append(did, c.runMakers(t, list, acc, []run{productionRun(p, "", untagged, false)}, nil, true)...)
 }
 
-// firstHubSettings are the settings of the first hub's makers: production's, with the switch
-// unset, at one copy.
 func firstHubSettings(p storesites.Process) storesites.Settings {
 	settings := maps.Clone(p.Settings)
 	settings[audit.OperatorMade] = ""
@@ -349,8 +308,6 @@ func ownedStores(list storesites.List, makers []run) []string {
 	return slices.Sorted(maps.Keys(owned))
 }
 
-// unmadeStores are the stores of owned that before lacks. The Apply makes such a store itself, so a
-// row that differs from the owning code's settings would show in no comparison.
 func unmadeStores(owned []string, before map[string]json.RawMessage) []string {
 	return slices.DeleteFunc(slices.Clone(owned), func(store string) bool {
 		_, has := before[store]
@@ -358,21 +315,6 @@ func unmadeStores(owned []string, before map[string]json.RawMessage) []string {
 	})
 }
 
-// fillFirst fills acc as the first hub: every copied bucket (bus.CopiedBuckets) by its maker, as
-// production's hub held each, a bucket no process needs but one probes among them, then each store
-// the owning code makes, by the session listener and each switched process under its production
-// settings with the switch unset at one copy, which run until each serves and the hub holds each
-// store the register lists a create of theirs of (ownedStores), then the table's Apply, which must
-// refuse nothing and change no bucket the owning code made but its replica count: each such bucket's
-// configuration once its makers have ended, which have then raised each setting they own and given
-// the merge-state bucket its age, against its configuration after the Apply. The hub must then hold
-// every store a switched process needs under its production settings, and each store a switched
-// process probes under those settings held or not as production's hub held it (productionStores).
-// Then, as the account's admin, one setting of each store an owning process would write back with
-// the switch off: fewer than 3 copies on each store a row's Apply raised, an age of one hour on the
-// merge-state bucket, and another age on the sessions bucket. It answers what each maker, the Apply
-// and the admin did, a refusal of the Apply and each change of a store the owning code made among
-// them, and each probed store's state.
 func (c *cluster) fillFirst(t testing.TB, list storesites.List, acc *runAccount) []string {
 	t.Helper()
 	did := []string{c.bucketsCreate(t, acc, bus.CopiedBuckets(), 1)}
@@ -446,9 +388,6 @@ func (c *cluster) fillFirst(t testing.TB, list storesites.List, acc *runAccount)
 	return did
 }
 
-// configChanges are the keys of a stream's configuration, as the server answers it, that differ
-// from before to after, each as "<key> <before> -> <after>", sorted. The server's own metadata (its
-// "_nats." keys), which it writes again at each update, is no key of either.
 func configChanges(t testing.TB, before, after json.RawMessage) []string {
 	t.Helper()
 	fields := func(raw json.RawMessage) map[string]any {
@@ -476,9 +415,6 @@ func configChanges(t testing.TB, before, after json.RawMessage) []string {
 	return changes
 }
 
-// productionStores are the streams production's hub holds once the topology Job applied the
-// table: those it held on 2026-12-21, and KV_envoy_private_projects, a row the table added after
-// that. The first hub keeps each probed store in that state.
 var productionStores = []string{
 	"ENVOY_NOTIFICATIONS", "ENVOY_CI_EVENTS", "ENVOY_CI_REVISIONS", "ENVOY_MEASURE",
 	"KV_envoy_ci_state", "KV_envoy_dpop_proofs", "KV_envoy_interests", "KV_envoy_known_sessions",
@@ -486,8 +422,6 @@ var productionStores = []string{
 	"KV_envoy_webhook_redelivery", "KV_legion_agents", "KV_legion_tasks",
 }
 
-// probedStores are the stores a switched process probes under its production settings with the
-// switch on, sorted.
 func probedStores(t testing.TB, list storesites.List) []string {
 	t.Helper()
 	probed := map[string]bool{}
@@ -499,7 +433,6 @@ func probedStores(t testing.TB, list storesites.List) []string {
 	return slices.Sorted(maps.Keys(probed))
 }
 
-// probedBy are the stores p probes under run, sorted.
 func probedBy(list storesites.List, p string, run storesites.Settings) []string {
 	probed := map[string]bool{}
 	for _, site := range list.Sites {
@@ -510,7 +443,6 @@ func probedBy(list storesites.List, p string, run storesites.Settings) []string 
 	return slices.Sorted(maps.Keys(probed))
 }
 
-// replicasOf is the copies a run's settings ask for: ENVOY_NATS_REPLICAS, else one.
 func replicasOf(run storesites.Settings) int {
 	if n, err := strconv.Atoi(run["ENVOY_NATS_REPLICAS"]); err == nil && n > 0 {
 		return n

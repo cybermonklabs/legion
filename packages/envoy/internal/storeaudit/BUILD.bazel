@@ -2,7 +2,7 @@ load("//bazel/go:defs.bzl", "all_files", "anchored", "go_library", "go_test", "g
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
 load(":fixtures.bzl", "fixture_label", "fixture_root")  # keep
 load(":generated.bzl", "build_manifest", "fixture_catalog")  # keep
-load(":index.bzl", "generated_sources")  # keep
+load(":index.bzl", "generated_sources", "native_sources")  # keep
 load(":targets.bzl", "TESTS")  # keep
 
 all_files()
@@ -14,6 +14,7 @@ go_library(
         "compare.go",
         "evidence.go",
         "manifest.go",
+        "manifest_native.go",
         "report.go",
         "selection.go",
     ],
@@ -54,6 +55,17 @@ go_source_tree(
         "//packages/envoy/internal/storeaudit/instrument:all_files",
         "//packages/envoy/internal/storesites:all_files",
     ],
+)
+
+# keep
+native_sources(
+    name = "native_observation",
+    sources = ":store_site_index_sources",
+    tools = [
+        "//packages/envoy/internal/storeaudit/indexgen:all_files",
+        "//packages/envoy/internal/storeaudit/instrument:all_files",
+    ],
+    visibility = ["//packages/envoy:__subpackages__"],
 )
 
 # keep
@@ -326,9 +338,6 @@ fixture_catalog(
     visibility = ["//packages/envoy/internal/lint/storesites:__pkg__"],
 )
 
-# The binaries the audit runs in place of the builds cmdtest would make with the host go: the two
-# programs as the image builds them, which it judges, and their storeaudit builds, which record
-# each request's site; nats-server, calloutd and envoy-infra.
 _BINARIES = [
     {
         "binaries": [{
@@ -385,11 +394,6 @@ _BINARIES = [
     },
 ]
 
-# Each test of the binary is a test target of its own (targets.bzl, which
-# TestEachRunHasATopLevelTestOfItsOwn holds to the register and the binary): storeaudit_test runs
-# the first, and storeaudit_test_shard_<n> the nth, each through -test.run on the one inner. A target
-# whose test makes runs starts its clusters (shard_test.go), and one whose runs or hub's fill start
-# Dispatch's program a Postgres server.
 go_test(
     name = "storeaudit_test",
     size = "small",
@@ -438,7 +442,6 @@ go_test(
         "ENVOY_TEST_BINARIES": json.encode(_BINARIES),
     },  # keep
     shared_inner = True,  # keep
-    # The test starts Linux processes of nats-server on loopback, so Bazel skips it on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
         ":storeaudit",
@@ -464,22 +467,12 @@ go_test(
     ],
 )
 
-# The memory a target reserves by how many clusters its test's runs take: the clusters, the processes
-# of the runs and the Postgres server that some of them start. Two is a pair of runs that one test
-# makes at once to compare them (addedSettingsHideNoStore). A target also reserves two CPUs a cluster,
-# for the cluster's three servers and its run's processes: with Bazel's one a test, the memory lets
-# three targets start at once on the ci job's four CPUs, and a slow machine's take most of their minute.
 # keep
 _MEMORY = {
     1: 2500,
     2: 3300,
 }
 
-# The ci job runs the targets targets.bzl marks, the hub-free tests and each switched process's
-# untagged first-hub run, empty-hub run and run on the hub that lacks one store (perMergeLacks in
-# audit_test.go); the build service runs the rest. Those audit runs of the ci job's take no cached
-# result: a pull request's ci writes the shared remote cache, and its run must show that they ran and
-# fit its step.
 # keep
 [
     go_test_part(

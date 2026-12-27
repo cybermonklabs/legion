@@ -17,33 +17,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// retryWindow is how long after its naming attempt, attempt number initial, the driven event's
-// next two retries are due at the latest: the outbox's delays after that attempt and after the next
-// (retry.Delay, at most periodCap under the rig's timing setting), and retryMargin for its
-// publisher's pass. A restart inherits the event's attempts, so a later start waits out the delays
-// of later attempts.
 func retryWindow(initial int) time.Duration {
 	return min(retry.Delay(initial), periodCap) + min(retry.Delay(initial+1), periodCap) + retryMargin
 }
 
-// retryMargin is how late after it is due the rig still waits for a retry: periodCap, the longest
-// a periodic pass of the process is apart under the rig's timing setting, should the retry wait for
-// one, and passMargin for its answer.
 const retryMargin = periodCap + passMargin
 
-// eventAttempt is one persisted attempt of the driven event: its number (attempt_count) and when
-// it was written.
 type eventAttempt struct {
 	number int
 	at     time.Time
 }
 
-// countRetries sets p from the driven event's attempts and the times of the lines that name the
-// missing store. The naming attempt (Initial) is the first attempt at or after the first naming line,
-// and each later attempt with a naming line of its own, after the attempt before it and no later than
-// it, retried the store (Failures). An attempt's persisted failure is not read: Dispatch persists the
-// delivery's last error, such as the relay's, while its read of the store names it in a line of its
-// own.
 func countRetries(p *audit.RetryProgress, attempts []eventAttempt, named []time.Time) {
 	p.Initial, p.Failures, p.Ordinals = 0, 0, nil
 	if len(named) == 0 {
@@ -64,9 +48,6 @@ func countRetries(p *audit.RetryProgress, attempts []eventAttempt, named []time.
 	}
 }
 
-// retryObserver records each persisted attempt of the driven event in the run's database, so a
-// hold after the naming line counts the event's retries that name store again, each in a line of
-// output that names store with names, the store's own missing message (namesMissing).
 type retryObserver struct {
 	conn      *pgx.Conn
 	store     string
@@ -121,10 +102,6 @@ func (o *retryObserver) track(t testing.TB, issue string) {
 	}
 }
 
-// holdUntil is, before the naming line, when the outbox's next attempt of the driven event is due,
-// on the database's clock, and retryMargin: a restart names the store only at that attempt, which
-// the first start's attempts may have put past the window. After it, it is when the next two retries
-// after the naming attempt are due at the latest (retryWindow), which a restart inherits.
 func (o *retryObserver) holdUntil(t testing.TB, proof []audit.RetryProgress, namedAt time.Time) (time.Time, bool) {
 	t.Helper()
 	if !namedAt.IsZero() {
@@ -156,7 +133,6 @@ func (o *retryObserver) baseline(t testing.TB, output string) []audit.RetryProgr
 	return o.read(t, []audit.RetryProgress{proof}, output)
 }
 
-// read counts the retries of the driven event in this start, whose output is output.
 func (o *retryObserver) read(t testing.TB, proof []audit.RetryProgress, output string) []audit.RetryProgress {
 	t.Helper()
 	if len(proof) != 1 || o.eventID == 0 {
@@ -194,10 +170,6 @@ func (o *retryObserver) read(t testing.TB, proof []audit.RetryProgress, output s
 	return proof
 }
 
-// retryKind is how an event the rig drives opens its store again after a try that found it missing,
-// and so what a run that lacks the store holds for after its naming line: the outbox's attempts,
-// which Dispatch's database records (retryObserver), the relay's redeliveries of a copy reference
-// it could not resolve, each a MSG.GET of the store the hub sees (redeliveryObserver), or none.
 type retryKind int
 
 const (
@@ -214,9 +186,6 @@ var eventRetries = map[string]retryKind{
 	"reconnect":            noRetry,
 }
 
-// repeatedEventsReaching are the events that reach process's open of store under settings and that
-// it retries (eventRetries), sorted: the retries a run that lacks store waits for. It fails t on an
-// event the rig knows no retry behavior of.
 func repeatedEventsReaching(t testing.TB, list storesites.List, process string, settings storesites.Settings, store string) []string {
 	t.Helper()
 	var repeated []string
@@ -249,23 +218,14 @@ func retryDescription(event string) string {
 	return fmt.Sprintf("event:%s: two persisted retries of the same event after naming, each after a line of its own that names the missing store", event)
 }
 
-// retryWatch is what a run that lacks its store reads, after the naming line, of the retries of the
-// event that opens the store again: retryObserver for the outbox's, redeliveryObserver for the
-// relay's.
 type retryWatch interface {
 	beginStart(t testing.TB)
 	baseline(t testing.TB, output string) []audit.RetryProgress
 	read(t testing.TB, proof []audit.RetryProgress, output string) []audit.RetryProgress
-	// holdUntil is how long the start must run for the retries the run waits for: before the naming
-	// line (namedAt zero), for the retry that names the store; after it, for the next two retries
-	// after the naming attempt of proof. It answers false where it knows of none.
 	holdUntil(t testing.TB, proof []audit.RetryProgress, namedAt time.Time) (time.Time, bool)
 	close()
 }
 
-// watchRetries is the watch of the retries of r's retryEvents, by the one kind they retry in
-// (eventRetries), on acc's members' traces since marks or on database, Dispatch's: nil where r
-// names none.
 func (c *cluster) watchRetries(t testing.TB, acc *runAccount, marks []int, r run, database string) retryWatch {
 	t.Helper()
 	if len(r.retryEvents) == 0 {
@@ -287,17 +247,8 @@ func (c *cluster) watchRetries(t testing.TB, acc *runAccount, marks []int, r run
 	return nil
 }
 
-// relayRedeliveryMax is the longest delay before the relay's next redelivery of a reference it could
-// not resolve: cmd/listener's relayNakDelayMax, 30 s, at most periodCap under the rig's timing
-// setting.
 const relayRedeliveryMax = min(30*time.Second, periodCap)
 
-// redeliveryObserver reads each MSG.GET of store that the run's process sent, at the time its member
-// traced it (streamIngress), so a hold after the naming line counts the relay's redeliveries of a
-// copy reference it could not resolve, each of which reads store again. A member traces a request
-// before it answers it, and the relay names the store only once the answer comes, so the GET whose
-// failure a naming line names was traced before that line; the time a subscriber of the subject
-// took it could come after.
 type redeliveryObserver struct {
 	store     string
 	names     func(line string) bool
@@ -316,9 +267,6 @@ func (o *redeliveryObserver) close() {}
 
 func (o *redeliveryObserver) beginStart(testing.TB) { o.startedAt = time.Now() }
 
-// holdUntil is, after the naming line, when the relay's next two redeliveries are due at the
-// latest. Before it, it knows no time: the session's consumer, which the rig does not read, holds
-// when the reference comes again.
 func (o *redeliveryObserver) holdUntil(_ testing.TB, proof []audit.RetryProgress, namedAt time.Time) (time.Time, bool) {
 	if namedAt.IsZero() || len(proof) != 1 || proof[0].Initial == 0 {
 		return time.Time{}, false
@@ -358,15 +306,11 @@ func (o *redeliveryObserver) read(t testing.TB, proof []audit.RetryProgress, out
 	return proof
 }
 
-// relayNamingLine is a line of the relay's JSON output that names the missing store: its time and
-// the stream sequence of the reference it could not resolve.
 type relayNamingLine struct {
 	at  time.Time
 	seq int64
 }
 
-// relayNamingLines is each line of output that names a store with names, in order, as the listener
-// writes it through slog's JSON handler; a naming line in another form fails to parse.
 func relayNamingLines(output string, names func(line string) bool) ([]relayNamingLine, error) {
 	var lines []relayNamingLine
 	for line := range strings.Lines(output) {
@@ -385,12 +329,6 @@ func relayNamingLines(output string, names func(line string) bool) ([]relayNamin
 	return lines, nil
 }
 
-// countRedeliveries sets p from the MSG.GETs of the store the members traced in this start, in the
-// order of their trace times, and the relay's naming lines. The naming attempt (Initial) is the last
-// GET at or before the first naming line, whose failure that line names, and the reference's stream
-// sequence identifies it (StreamSeq); each later GET is a redelivery of that reference, the run's
-// one (ciCopyReference), that read the store again (Failures). A start whose GETs come with no
-// naming line names nothing and counts none.
 func countRedeliveries(p *audit.RetryProgress, gets []time.Time, named []relayNamingLine) {
 	p.StreamSeq, p.Initial, p.Failures, p.Ordinals = 0, 0, 0, nil
 	p.Final = len(gets)
@@ -409,7 +347,6 @@ func countRedeliveries(p *audit.RetryProgress, gets []time.Time, named []relayNa
 	}
 }
 
-// namingMoment is the time of the first line of output that names store with names.
 func namingMoment(output, store string, names func(line string) bool) (time.Time, error) {
 	named, err := namingMoments(output, names)
 	if err != nil {
@@ -421,14 +358,11 @@ func namingMoment(output, store string, names func(line string) bool) (time.Time
 	return named[0], nil
 }
 
-// namedSince is when each line of output that names a store with names was written, from at on.
 func namedSince(output string, names func(line string) bool, at time.Time) ([]time.Time, error) {
 	named, err := namingMoments(output, names)
 	return slices.DeleteFunc(named, func(moment time.Time) bool { return moment.Before(at) }), err
 }
 
-// lineTime is when a process wrote line: Dispatch through slog's text handler, the listeners through
-// its JSON handler.
 func lineTime(line string) (time.Time, error) {
 	var entry struct {
 		Time time.Time `json:"time"`
@@ -440,8 +374,6 @@ func lineTime(line string) (time.Time, error) {
 	return time.Parse(time.RFC3339Nano, timestamp)
 }
 
-// namingMoments is the time of each line of output that names a store with names, in order; a naming
-// line with no time a process writes (lineTime) fails to parse.
 func namingMoments(output string, names func(line string) bool) ([]time.Time, error) {
 	var named []time.Time
 	for line := range strings.Lines(output) {

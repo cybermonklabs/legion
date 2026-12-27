@@ -19,3 +19,12 @@ func NewOuter(conn *nats.Conn) Outer {
 	outer.Held.connection = conn
 	return outer
 }
+
+type accepted struct{ *connection }
+
+// Factory accepts an inferred concrete publisher whose name is private.
+type Factory struct{}
+
+func (Factory) Accept(accepted) {}
+
+func MakeAccepted(conn *nats.Conn) accepted { return accepted{conn} }

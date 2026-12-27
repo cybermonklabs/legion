@@ -86,13 +86,10 @@ import (
 const (
 	listenerRoot = report.ModulePath + "/cmd/listener"
 	dispatchRoot = report.ModulePath + "/cmd/dispatch"
-	// recorder is the site recorder's package, which the rule skips.
-	recorder = report.ModulePath + "/internal/siterecord"
-	// sitesFile names the register in each message.
-	sitesFile = "internal/storesites/sites.json"
+	recorder     = report.ModulePath + "/internal/siterecord"
+	sitesFile    = "internal/storesites/sites.json"
 )
 
-// roots are the binaries whose closures the register describes.
 var roots = []string{listenerRoot, dispatchRoot}
 
 // Analyzer is the rule over the register, internal/storesites/sites.json, and the two binaries.
@@ -114,7 +111,6 @@ func registered() *analysis.Analyzer {
 	return analyzer
 }
 
-// newAnalyzer is the rule over list, judged in the passes of roots.
 func newAnalyzer(list register.List, roots []string) *analysis.Analyzer {
 	return newAnalyzerForSources(list, roots, false)
 }
@@ -140,9 +136,6 @@ func newAnalyzerForSources(list register.List, roots []string, selectedOriginals
 	}
 }
 
-// census is the package fact of each package of the module that is no main package: what it and
-// each package its non-test files reach hold, one Package each, sorted by path. It is also the
-// result of a pass, with the pass's own package in it.
 type census struct {
 	Packages []Package
 }
@@ -217,16 +210,12 @@ func summarise(pass *analysis.Pass, list register.List, selectedOriginals bool) 
 	for _, path := range slices.Sorted(maps.Keys(closure)) {
 		result.Packages = append(result.Packages, closure[path])
 	}
-	// No package imports a main package, a test's generated one among them, so its census serves
-	// no pass and it exports none.
 	if pass.Pkg.Name() != "main" {
 		pass.ExportPackageFact(result)
 	}
 	return result
 }
 
-// carried is what the facts of the packages files import carry, by path: only an import a judged
-// file names counts, so a package only a test imports is outside the closure.
 func carried(pass *analysis.Pass, files []*ast.File) map[string]Package {
 	named := map[string]bool{}
 	for _, file := range files {
@@ -251,8 +240,6 @@ func carried(pass *analysis.Pass, files []*ast.File) map[string]Package {
 	return closure
 }
 
-// sites is each site of files, keyed as the register keys it, and each call whose verb the rule
-// cannot classify.
 func (f *finder) sites(files []*ast.File) ([]Site, []Unclassified) {
 	var all []found
 	for _, fn := range f.functions() {
@@ -303,8 +290,6 @@ func (f *finder) functions() []*types.Func {
 	return slices.SortedFunc(maps.Keys(f.decls), func(a, b *types.Func) int { return cmp.Compare(a.Pos(), b.Pos()) })
 }
 
-// exportFacts exports the fact of each exported function whose result the rule folds or that is
-// a helper.
 func (f *finder) exportFacts() {
 	for _, fn := range f.functions() {
 		if !fn.Exported() {
@@ -410,9 +395,6 @@ func (f *finder) declaredIn(files []*ast.File, pos token.Pos) bool {
 	return slices.ContainsFunc(files, func(file *ast.File) bool { return file.FileStart <= pos && pos <= file.FileEnd })
 }
 
-// implementedByHelper is the first type of candidates that implements iface, other than named,
-// whose method method is a method of register.Methods or a helper, by the full name of that
-// method, with the register's helper entry that would name method where the rule can write it.
 func (f *finder) implementedByHelper(named types.Type, iface *types.Interface, method *types.Func, candidates []types.Type) (string, *register.Helper, bool) {
 	for _, candidate := range candidates {
 		if types.Identical(candidate, named) {
@@ -450,7 +432,6 @@ func (f *finder) helperThrough(method *types.Func, implementationType types.Type
 	return "", nil, false
 }
 
-// namedTypes is each named type of pkg's scope and of the scopes of the packages it imports.
 func namedTypes(pkg *types.Package) []types.Type {
 	var out []types.Type
 	for _, p := range append([]*types.Package{pkg}, pkg.Imports()...) {
@@ -474,8 +455,6 @@ func helperOfMethod(call string, m register.Method) *register.Helper {
 	return &register.Helper{Call: call, Param: m.Arg, Names: m.Form, Verbs: m.Verbs}
 }
 
-// helperOfEntries is the register's helper entry that names call, whose implementation's requests
-// are entries, where one store entry is a parameter as a name or a configuration's field.
 func helperOfEntries(call string, entries []Entry) *register.Helper {
 	for _, entry := range entries {
 		if entry.Subject {
@@ -517,7 +496,6 @@ func helperOfEntries(call string, entries []Entry) *register.Helper {
 	return nil
 }
 
-// judge holds the closure of a root's pass to list.
 func judge(pass *analysis.Pass, list register.List, closure *census) {
 	listed := map[string][]register.Site{}
 	for _, site := range list.Sites {
@@ -589,8 +567,6 @@ func judge(pass *analysis.Pass, list register.List, closure *census) {
 	}
 }
 
-// storeHelper is whether entries hold a request whose store a parameter names: a helper whose
-// calls through an interface or a value pass a name the rule cannot read as a subject.
 func storeHelper(entries []Entry) bool {
 	return slices.ContainsFunc(entries, func(entry Entry) bool { return !entry.Subject })
 }
@@ -617,7 +593,6 @@ func verbList(verbs []register.Verb) string {
 	return "[" + strings.Join(words, " ") + "]"
 }
 
-// entryOf is the register's entry of site, on store, with no reach yet.
 func entryOf(pkg string, site Site, store string) string {
 	return compact(register.Site{
 		SiteKey: register.SiteKey{Package: pkg, Function: site.Function, Call: site.Call, Store: store, Ordinal: site.Ordinal},
@@ -636,9 +611,6 @@ func compact(value any) string {
 	return strings.TrimSpace(out.String())
 }
 
-// reportSite reports at site: at its own position where the site is in a file of the pass's
-// package, which analysistest matches to the file's // want rows, at the site's file and line
-// through report.At elsewhere, and at the package clause where neither can place it.
 func reportSite(pass *analysis.Pass, site report.Site, format string, args ...any) {
 	for _, file := range pass.Files {
 		own, ok := report.SiteOf(pass, file.Package)

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/lint/storesites/testdata/storeauditfixture/generichelper"
 	"github.com/sjawhar/envoy/internal/lint/storesites/testdata/storeauditfixture/promoted"
+	"github.com/sjawhar/envoy/internal/lint/storesites/testdata/storeauditfixture/shadowed"
 	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
@@ -156,4 +157,41 @@ func dispatchedHolder(ctx context.Context, conn *nats.Conn) []string {
 	request.Published()
 	request.Returned(err)
 	return []string{text(err)}
+}
+
+func launchedGenericMethod(conn *nats.Conn) ([]string, error) {
+	answered := make(chan string)
+	js, err := bus.RecordedJetStream(conn, nats.MaxWait(5*time.Second), nats.ClientTrace{
+		ResponseReceived: func(subject string, _ []byte, _ nats.Header) { answered <- subject },
+	})
+	if err != nil {
+		return nil, err
+	}
+	target := generichelper.Shelf{}
+	go target.Lookup(js, "S")
+	return []string{<-answered}, nil
+}
+
+func reflectedMethodParameter(ctx context.Context, conn *nats.Conn) []string {
+	factory := promoted.Factory{}
+	target := promoted.MakeAccepted(conn)
+	factory.Accept(target)
+	var dispatched publisher = target
+	message := &nats.Msg{Subject: "$JS.API.STREAM.INFO.S"}
+	request := siterecord.Raw(ctx, conn, message.Subject)
+	err := dispatched.PublishMsg(message)
+	request.Published()
+	request.Returned(err)
+	return []string{text(err)}
+}
+
+func shadowedRecover(js nats.JetStreamContext) (effects []string) {
+	defer func() {
+		if value := recover(); value != nil {
+			effects = append(effects, fmt.Sprint(value))
+		}
+		effects = append(effects, fmt.Sprint(shadowed.RecoverCalls()))
+	}()
+	shadowed.Deferred(js, func() { panic("sentinel") })
+	return effects
 }

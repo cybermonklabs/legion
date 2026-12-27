@@ -78,7 +78,8 @@ func productionAttributionRequiresBazelPrerequisites(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := &audit.BuildManifest{Version: audit.BuildManifestVersion, Prelink: generated.Prelink, Inputs: inputs,
-		Roots: []audit.BuildRoot{{Root: target, MapSHA256: mapHash, OriginalSHA256: binaryHash, TaggedSHA256: binaryHash}}}
+		Roots: []audit.BuildRoot{{Root: target, MapSHA256: mapHash, OriginalSHA256: binaryHash, TaggedSHA256: binaryHash,
+			OriginalArchives: storedArchives(inputs, untagged), TaggedArchives: storedArchives(inputs, storeaudit)}}}
 	manifestFile := filepath.Join(directory, "manifest.json")
 	if err := audit.WriteBuildManifest(manifestFile, manifest); err != nil {
 		t.Fatal(err)

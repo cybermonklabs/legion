@@ -61,8 +61,6 @@ func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, operato
 			for _, difference := range differences {
 				logger.Warn("github ci lane: "+difference.String()+"; the listener uses it as the hub holds it", stream)
 			}
-			// CreateOnly reports the refusal as a create it sent and the hub failed (an
-			// UnansweredCreate of "make stream ..."), though the requester refused it unsent.
 			var notMade *bus.StoreNotMadeError
 			if errors.As(err, &notMade) {
 				return notMade
@@ -88,14 +86,6 @@ const (
 	streamInfoPrefix   = "$JS.API.STREAM.INFO."
 )
 
-// operatorMadeStreams is the requester of a start that makes no stream
-// (bus.StreamsOperatorMadeEnvVar): it sends every request but a stream create, which it refuses
-// before sending it with the stream's *bus.StoreNotMadeError (bus.MissingStore), a store this start
-// makes with the variable unset. Its consumer creates still go out.
-//
-// readAnswers holds, by stream, the hub's last error answer to a read of the stream: CreateOnly
-// sends a stream's create only right after a read whose answer found the stream missing, so the
-// refusal carries that answer.
 type operatorMadeStreams struct {
 	reconcile.Requester
 	readAnswers map[string]error

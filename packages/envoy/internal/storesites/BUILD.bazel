@@ -25,7 +25,6 @@ go_test(
         "semantic_test.go",
         "storesites_test.go",
     ],
-    # TestTheMethodTableNamesTheModulesNATSGoVersion reads nats.go's version from ../../go.mod.
     data = ["//packages/envoy:go.mod"],  # keep
     embed = [":storesites"],
     deps = [

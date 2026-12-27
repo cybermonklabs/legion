@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//packages/envoy/internal/storeaudit:native.bzl", "observed_test")  # keep
 
 # gazelle:build_tags odatrace
 # gazelle:build_tags storeaudit
@@ -416,14 +417,12 @@ go_test(
     ],
 )
 
-# The tests of bus_test's //go:build storeaudit file, in its build with that tag, where the site
-# recorder's hooks are live.
 # keep
-go_tagged_test(
+observed_test(
     name = "bus_storeaudit_test",
     of = "bus_test",
     deadline = 60,
-    tag = "storeaudit",
+    tagged = True,
 )
 
 # keep

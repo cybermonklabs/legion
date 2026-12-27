@@ -140,6 +140,19 @@ func recursive(js nats.JetStreamContext) []string {
 	}
 	return []string{text(visit(3))}
 }
+func recursiveDeferred(js nats.JetStreamContext) (effects []string) {
+	var visit func(int)
+	visit = func(depth int) {
+		if depth > 0 {
+			visit(depth - 1)
+			return
+		}
+		defer js.StreamInfo("S")
+		effects = append(effects, "registered")
+	}
+	visit(129)
+	return effects
+}
 func makeReturned(callback definedLookup) func() error {
 	type local int
 	count := local(0)
@@ -334,6 +347,50 @@ func Run(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, kv bus.
 		return dispatchedBoxed(ctx, conn), nil
 	case "dispatched-zero":
 		return dispatchedZero(), nil
+	case "recover-in-publication-operand":
+		return publicationRecovery(recoverInPublicationOperand), nil
+	case "recover-before-publication":
+		return publicationRecovery(recoverBeforePublication), nil
+	case "recover-beside-literal":
+		return publicationRecovery(recoverBesideLiteral), nil
+	case "recover-in-publication-receiver":
+		return publicationRecovery(recoverInPublicationReceiver), nil
+	case "recover-in-publication-message":
+		return publicationRecovery(recoverInPublicationMessage), nil
+	case "deferred-nil-publisher":
+		return deferredNilPublisher(), nil
+	case "deferred-publisher":
+		return deferredPublisher(ctx, conn, false), nil
+	case "deferred-saved-publisher":
+		return deferredPublisher(ctx, conn, true), nil
+	case "recovering-deferred-publisher":
+		return recoveringDeferredPublisher(false), nil
+	case "recovering-saved-publisher":
+		return recoveringDeferredPublisher(true), nil
+	case "launched-generic-method":
+		return launchedGenericMethod(conn)
+	case "reserved-name":
+		return reservedName(js), nil
+	case "created-name":
+		return createdName(js), nil
+	case "generic-explicit":
+		return genericExplicit(js), nil
+	case "method-expressions":
+		return methodExpressions(js), nil
+	case "evidence-launch-siblings":
+		return EvidenceLaunchSiblings(conn)
+	case "evidence-interface-requests":
+		return EvidenceInterfaceRequests(ctx, conn), nil
+	case "evidence-ambiguous-raw":
+		return EvidenceAmbiguousRaw(ctx, conn), nil
+	case "shadowed-recover":
+		return shadowedRecover(js), nil
+	case "reflected-method-parameter":
+		return reflectedMethodParameter(ctx, conn), nil
+	case "generic-recovery":
+		return genericRecovery(js), nil
+	case "recursive-deferred":
+		return recursiveDeferred(js), nil
 	default:
 		return nil, fmt.Errorf("unknown language case %q", name)
 	}

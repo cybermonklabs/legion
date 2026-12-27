@@ -74,8 +74,6 @@ func sameSegment(a, b siterecord.FrameSegment) bool {
 	return a.Kind == b.Kind && a.Complete == b.Complete && slices.Equal(a.Frames, b.Frames)
 }
 
-// startRecords are the records that the requests of one process start name. A start numbers all of
-// its records from one counter, so an identity that two requests name is one record.
 type startRecords struct {
 	applications map[uint64]siterecord.Application
 	segments     map[uint64]siterecord.FrameSegment
@@ -100,16 +98,13 @@ func agree[T any](held map[uint64]T, named []T, id func(T) uint64, equal func(T,
 	return true
 }
 
-// ancestry is the validated evidence of one candidate, by the recorder's identities.
 type ancestry struct {
 	*siterecord.Evidence
 	applications map[uint64]*siterecord.Application
 	segments     map[uint64]*siterecord.FrameSegment
-	// joins is each application's join to the stack it was created on.
-	joins map[uint64]*siterecord.AncestryJoin
-	// detached is each stack's join to the call that nats.go sends its requests for from a goroutine
-	// of its own.
-	detached map[uint64]*siterecord.AncestryJoin
+	joins        map[uint64]*siterecord.AncestryJoin
+	detached     map[uint64]*siterecord.AncestryJoin
+	adopted      map[uint64]*siterecord.AncestryJoin
 }
 
 func (a *Attributor) ancestryOf(evidence *siterecord.Evidence) (*ancestry, error) {
@@ -128,6 +123,7 @@ func (a *Attributor) ancestryOf(evidence *siterecord.Evidence) (*ancestry, error
 		segments:     make(map[uint64]*siterecord.FrameSegment, len(evidence.Segments)),
 		joins:        make(map[uint64]*siterecord.AncestryJoin, len(evidence.Joins)),
 		detached:     map[uint64]*siterecord.AncestryJoin{},
+		adopted:      map[uint64]*siterecord.AncestryJoin{},
 	}
 	for i := range evidence.Segments {
 		segment := &evidence.Segments[i]
@@ -164,7 +160,6 @@ func (a *Attributor) ancestryOf(evidence *siterecord.Evidence) (*ancestry, error
 		out.applications[application.ID] = application
 	}
 	for _, application := range out.applications {
-		// A parent is recorded before its child, so an order that holds also rules out a cycle.
 		if application.Parent != 0 && (out.applications[application.Parent] == nil || application.Parent >= application.ID) {
 			return nil, fmt.Errorf("application %d has absent or later parent %d", application.ID, application.Parent)
 		}
@@ -192,6 +187,10 @@ func (a *Attributor) ancestryOf(evidence *siterecord.Evidence) (*ancestry, error
 			}
 			out.detached[join.From] = join
 		case adoptJoin:
+			if out.adopted[join.From] != nil {
+				return nil, fmt.Errorf("adopt join %d conflicts with another", join.ID)
+			}
+			out.adopted[join.From] = join
 		default:
 			return nil, fmt.Errorf("ancestry join %d is of unknown kind %q", join.ID, join.Kind)
 		}
@@ -202,9 +201,20 @@ func (a *Attributor) ancestryOf(evidence *siterecord.Evidence) (*ancestry, error
 	return out, nil
 }
 
-// publication is the native publication that sent a Raw observation's subject. An observation alone
-// proves no send, so a missing, refused or differing publication is refused and none is searched for
-// further out.
+func (n *ancestry) inherited(segment uint64, child, record *siterecord.Application) bool {
+	if child != nil {
+		segment = child.Segment
+	}
+	if adopted := n.adopted[segment]; adopted != nil && adopted.Ancestor != 0 {
+		return adopted.Ancestor == record.ID
+	}
+	if child == nil {
+		return false
+	}
+	created := n.joins[child.ID]
+	return created != nil && created.Ancestor == record.ID
+}
+
 func (n *ancestry) publication(subject string) (*siterecord.Publication, error) {
 	published := n.Publication
 	switch {

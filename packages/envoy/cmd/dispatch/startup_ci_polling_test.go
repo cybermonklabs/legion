@@ -139,8 +139,6 @@ func TestACapLeavesTheCIReconcilePassItsProductionBound(t *testing.T) {
 	}
 }
 
-// ciReconcileReads traces a store's queries for the longest time that a CI reconcile pass's own had
-// left until their deadline as they began.
 type ciReconcileReads struct {
 	mu   sync.Mutex
 	left time.Duration

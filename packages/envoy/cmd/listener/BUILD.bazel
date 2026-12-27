@@ -188,8 +188,6 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The listener the store audit judges (//packages/envoy/internal/storeaudit): built as the image
-# builds it, with no tag and pure Go, since the image builds with CGO_ENABLED=0.
 # keep
 go_binary(
     name = "listener_audited",

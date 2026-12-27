@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/storesites"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -90,6 +91,22 @@ func ProcessOf(list storesites.List, name string) (storesites.Process, error) {
 		return storesites.Process{}, fmt.Errorf("the register lists no process %s", name)
 	}
 	return list.Processes[i], nil
+}
+
+// OwnHubFloor is the combined serving and planned observation duration required by the registered
+// readiness probe for an own-hub run. Other run selections have no probe floor.
+func OwnHubFloor(p storesites.Process, run RunSelection) (time.Duration, error) {
+	if run.Scenario != ScenarioOwn {
+		return 0, nil
+	}
+	if p.Readiness == nil {
+		return 0, fmt.Errorf("the register gives %s no readiness probe", p.Name)
+	}
+	period, err := time.ParseDuration(p.Readiness.Period)
+	if err != nil {
+		return 0, fmt.Errorf("the register's readiness period of %s, %q: %w", p.Name, p.Readiness.Period, err)
+	}
+	return period * time.Duration(p.Readiness.FailureThreshold), nil
 }
 
 // ProductionSettings are p's production settings, with the switch on or unset.
@@ -284,7 +301,6 @@ func EventsReaching(list storesites.List, process string, run storesites.Setting
 	return events
 }
 
-// drivenEvents are the events the rig drives in run once its first start serves, sorted.
 func drivenEvents(list storesites.List, run RunSelection) []string {
 	reaching := map[string]bool{}
 	if run.Scenario == ScenarioMissing {
@@ -325,10 +341,6 @@ func KeptSetting(key string) bool {
 	return connectionSetting(key) || TimingSetting(key)
 }
 
-// connectionSetting is a setting of the rig's connection: the servers, the token, the ports and
-// sockets, the database, the stand-in GitHub, the rig's sign-in to Dispatch's API and the
-// listeners', in place of production's, and the storeaudit build's record file, which the untagged
-// build has none of.
 func connectionSetting(key string) bool {
 	switch key {
 	case "NATS_URLS", "NATS_SERVICE_TOKEN_FILE", "PORT", "ENVOY_LISTEN_FD", "ENVOY_API_TOKEN", "ENVOY_STOREAUDIT_SITES",
@@ -446,7 +458,6 @@ func ReducedGrant(list storesites.List, release storesites.Release, p storesites
 			return ok
 		})
 		if len(*side.subjects) == 0 && len(all) > 0 {
-			// An empty allow list allows every subject (natsgrant.Permissions).
 			return natsgrant.Permissions{}, nil, fmt.Errorf("%s's grant less the absent stores allows no %s subject", p.Identity, side.direction)
 		}
 	}

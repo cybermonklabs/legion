@@ -12,25 +12,16 @@ import (
 	register "github.com/sjawhar/envoy/internal/storesites"
 )
 
-// kind is what a part of a folded string is.
 type kind uint8
 
 const (
-	// literal is text the code writes.
 	literal kind = iota
-	// param is a parameter of the function the string is built in, by its index and a path into
-	// it: "" the parameter itself, "Name" or "Bucket" a configuration's field, "Subject" a
-	// nats.Msg's, "handle" a handle's own bucket or stream.
 	param
-	// spread is a variadic parameter's arguments, each joined as Each says.
 	spread
-	// element is one argument of the variadic parameter a spread joins, inside its Each.
 	element
-	// unknown is a value the rule does not follow.
 	unknown
 )
 
-// part is one piece of a folded string. Its fields are exported for the facts that carry it.
 type part struct {
 	Kind  kind
 	Text  string
@@ -39,7 +30,6 @@ type part struct {
 	Each  []part
 }
 
-// template is a string the rule folded, one of the values an expression can hold.
 type template []part
 
 func exportTemplate(t template) []register.TemplatePart {
@@ -64,15 +54,12 @@ func exportTemplate(t template) []register.TemplatePart {
 	return out
 }
 
-// maxAlternatives bounds the values the rule keeps for one expression; past it the value is
-// unknown.
 const maxAlternatives = 32
 
 var unknownValue = []template{{{Kind: unknown}}}
 
 func lit(text string) []template { return []template{{{Kind: literal, Text: text}}} }
 
-// leading is the text of t's leading literal parts, and the parts after them.
 func (t template) leading() (string, template) {
 	var text strings.Builder
 	for index, p := range t {
@@ -84,14 +71,11 @@ func (t template) leading() (string, template) {
 	return text.String(), nil
 }
 
-// constant is t's text where it holds only literal parts.
 func (t template) constant() (string, bool) {
 	text, rest := t.leading()
 	return text, len(rest) == 0
 }
 
-// unknowable is whether t holds a part the rule does not follow, an element outside its spread
-// among them.
 func (t template) unknowable() bool {
 	for _, p := range t {
 		if p.Kind == unknown || p.Kind == element {
@@ -104,7 +88,6 @@ func (t template) unknowable() bool {
 	return false
 }
 
-// concat is a followed by b, adjacent literals merged.
 func concat(a, b template) template {
 	out := append(template(nil), a...)
 	for _, p := range b {
@@ -117,7 +100,6 @@ func concat(a, b template) template {
 	return out
 }
 
-// cross is each value of a followed by each of b.
 func cross(a, b []template) []template {
 	if len(a)*len(b) > maxAlternatives {
 		return unknownValue
@@ -144,21 +126,14 @@ func union(alternatives ...[]template) []template {
 
 func prefixed(text string, values []template) []template { return cross(lit(text), values) }
 
-// write is one value a local variable takes.
 type write struct {
-	// value is the expression it takes, or the call whose result index it takes (index >= 0).
-	value ast.Expr
-	index int
-	// add is whether the variable takes itself and value (+=); field names the field of value
-	// written (v.Field = value).
-	add   bool
-	field string
-	// ranged is the expression ranged over where the variable is a range's value.
+	value  ast.Expr
+	index  int
+	add    bool
+	field  string
 	ranged ast.Expr
 }
 
-// scope folds the expressions of one declared function (or one package-level declaration), whose
-// parameters a folded value can name.
 type scope struct {
 	f        *finder
 	body     ast.Node
@@ -187,7 +162,6 @@ func (s *scope) variable(id *ast.Ident) *types.Var {
 	return v
 }
 
-// collect indexes each value a local variable of the scope takes.
 func (s *scope) collect() {
 	if s.writes != nil {
 		return
@@ -247,7 +221,6 @@ func (s *scope) collect() {
 	})
 }
 
-// fold is each string value e can hold.
 func (s *scope) fold(e ast.Expr) []template {
 	e = ast.Unparen(e)
 	if tv, ok := s.info().Types[e]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
@@ -309,8 +282,6 @@ func (s *scope) foldVariable(id *ast.Ident) []template {
 	return values
 }
 
-// element is the value of a range over ranged: an element of the variadic parameter it names, or
-// unknown.
 func (s *scope) element(ranged ast.Expr) []template {
 	if id, ok := ast.Unparen(ranged).(*ast.Ident); ok {
 		if v := s.variable(id); v != nil {
@@ -322,8 +293,6 @@ func (s *scope) element(ranged ast.Expr) []template {
 	return unknownValue
 }
 
-// added is what a += of value adds: inside a range over a variadic parameter, its value for each
-// element (a spread); anything else is unknown.
 func (s *scope) added(value ast.Expr) []template {
 	var out []template
 	for _, t := range s.fold(value) {
@@ -353,11 +322,10 @@ func (s *scope) foldCall(call *ast.CallExpr) []template {
 		return unknownValue
 	}
 	fn = fn.Origin()
-	if fn.Name() == "Bucket" && len(call.Args) == 0 {
-		if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
-			if prefix, ok := handleType(s.info().TypeOf(selector.X)); ok && prefix == "KV_" {
-				return s.handleName(selector.X)
-			}
+	if fn.Name() == "Bucket" {
+		receiver, args := s.operands(call)
+		if prefix, ok := handleType(s.info().TypeOf(receiver)); ok && prefix == "KV_" && len(args) == 0 {
+			return s.handleName(receiver)
 		}
 	}
 	if fn.Pkg() != nil && fn.Pkg().Path() == "fmt" && fn.Name() == "Sprintf" {
@@ -373,7 +341,6 @@ func (s *scope) foldCall(call *ast.CallExpr) []template {
 	return unknownValue
 }
 
-// sprintf folds a fmt.Sprintf whose format is a constant with no verb but %s and %v.
 func (s *scope) sprintf(call *ast.CallExpr) []template {
 	if len(call.Args) == 0 || call.Ellipsis.IsValid() {
 		return unknownValue
@@ -401,12 +368,8 @@ func (s *scope) sprintf(call *ast.CallExpr) []template {
 	}
 }
 
-// maxPath bounds the fields the rule follows into a value.
 const maxPath = 4
 
-// foldPath is each string value the field path of e can hold: e's own value where path is empty,
-// and else its field path[0]'s path[1:], such as a configuration's Name or a nats.Msg's Subject,
-// read where the value is built in the function, or where a function of the package returns it.
 func (s *scope) foldPath(e ast.Expr, path []string) []template {
 	if len(path) == 0 {
 		return s.fold(e)
@@ -415,7 +378,6 @@ func (s *scope) foldPath(e ast.Expr, path []string) []template {
 		return unknownValue
 	}
 	e = ast.Unparen(e)
-	// A nil configuration or message is a path that sends nothing: it holds no value.
 	if tv, ok := s.info().Types[e]; ok && tv.IsNil() {
 		return nil
 	}
@@ -479,9 +441,6 @@ func (s *scope) foldPath(e ast.Expr, path []string) []template {
 	return unknownValue
 }
 
-// callResult is each string value the field path of result index of call can hold: a function of
-// the package's own, read from its returns, and for a string result, a function whose fact says
-// what it returns.
 func (s *scope) callResult(e ast.Expr, index int, path []string) []template {
 	call, ok := ast.Unparen(e).(*ast.CallExpr)
 	if !ok {
@@ -506,7 +465,6 @@ func (s *scope) callResult(e ast.Expr, index int, path []string) []template {
 	return out
 }
 
-// handleName is each name of the bucket, or the stream, whose handle e can be.
 func (s *scope) handleName(e ast.Expr) []template {
 	e = ast.Unparen(e)
 	switch x := e.(type) {
@@ -550,9 +508,6 @@ func (s *scope) handleName(e ast.Expr) []template {
 	return unknownValue
 }
 
-// handleOf is each name of the bucket or stream whose handle call answers: the store a method of
-// the table that opens a handle names, or, for another call that answers a handle, the handles
-// its function literals return (a bounded open, say).
 func (s *scope) handleOf(call *ast.CallExpr) []template {
 	if fn, ok := typeutil.Callee(s.info(), call).(*types.Func); ok {
 		if method, ok := s.f.methods[fn.Origin().FullName()]; ok {
@@ -586,19 +541,33 @@ func (s *scope) handleOf(call *ast.CallExpr) []template {
 	return out
 }
 
-// named is each name of the store the argument arg of call names in form: the name itself, or a
-// configuration's Name or Bucket.
+func (s *scope) operands(call *ast.CallExpr) (receiver ast.Expr, args []ast.Expr) {
+	selector, ok := calledExpr(call).(*ast.SelectorExpr)
+	if !ok {
+		return nil, call.Args
+	}
+	selection, ok := s.info().Selections[selector]
+	if !ok {
+		return nil, call.Args
+	}
+	if selection.Kind() == types.MethodExpr {
+		return call.Args[0], call.Args[1:]
+	}
+	return selector.X, call.Args
+}
+
 func (s *scope) named(form register.Form, arg int, call *ast.CallExpr) []template {
-	if arg < 0 || arg >= len(call.Args) {
+	_, args := s.operands(call)
+	if arg < 0 || arg >= len(args) {
 		return unknownValue
 	}
 	switch form {
 	case register.FormStream, register.FormBucket, register.FormObject:
-		return s.fold(call.Args[arg])
+		return s.fold(args[arg])
 	case register.FormStreamConfig:
-		return orUnknown(s.foldPath(call.Args[arg], []string{"Name"}))
+		return orUnknown(s.foldPath(args[arg], []string{"Name"}))
 	case register.FormBucketConfig, register.FormObjectConfig:
-		return orUnknown(s.foldPath(call.Args[arg], []string{"Bucket"}))
+		return orUnknown(s.foldPath(args[arg], []string{"Bucket"}))
 	}
 	return unknownValue
 }
@@ -610,11 +579,8 @@ func (s *scope) stores(form register.Form, arg int, call *ast.CallExpr) []templa
 	case register.FormObject, register.FormObjectConfig:
 		return prefixed("OBJ_", s.named(form, arg, call))
 	case register.FormHandle, register.FormObjectGet:
-		selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-		if !ok {
-			return unknownValue
-		}
-		return s.handleStores(selector.X)
+		receiver, _ := s.operands(call)
+		return s.handleStores(receiver)
 	case register.FormNone, register.FormSubscribe:
 		return lit("")
 	}
@@ -629,7 +595,6 @@ func (s *scope) handleStores(receiver ast.Expr) []template {
 	return names
 }
 
-// instantiate is each value t, a template over the parameters of fn, takes at call.
 func (s *scope) instantiate(t template, call *ast.CallExpr, fn *types.Func) []template {
 	signature := fn.Signature()
 	out := lit("")
@@ -648,12 +613,12 @@ func (s *scope) instantiate(t template, call *ast.CallExpr, fn *types.Func) []te
 	return out
 }
 
-// argument is each value of the parameter index of signature, at path, that call passes.
 func (s *scope) argument(call *ast.CallExpr, signature *types.Signature, index int, path string) []template {
-	if index >= len(call.Args) || (signature.Variadic() && index >= signature.Params().Len()-1) {
+	_, args := s.operands(call)
+	if index >= len(args) || (signature.Variadic() && index >= signature.Params().Len()-1) {
 		return unknownValue
 	}
-	arg := call.Args[index]
+	arg := args[index]
 	switch path {
 	case "":
 		return orUnknown(s.fold(arg))
@@ -664,7 +629,6 @@ func (s *scope) argument(call *ast.CallExpr, signature *types.Signature, index i
 	}
 }
 
-// orUnknown is values, or unknown where a value built with no such field leaves none.
 func orUnknown(values []template) []template {
 	if len(values) == 0 {
 		return unknownValue
@@ -672,14 +636,15 @@ func orUnknown(values []template) []template {
 	return values
 }
 
-// spread is each value a spread of call's variadic arguments takes.
 func (s *scope) spread(call *ast.CallExpr, signature *types.Signature, p part) []template {
-	if call.Ellipsis.IsValid() || !signature.Variadic() || p.Param != signature.Params().Len()-1 {
+	receiver, args := s.operands(call)
+	_, receiverInTuple := s.info().TypeOf(receiver).(*types.Tuple)
+	if receiverInTuple || call.Ellipsis.IsValid() || !signature.Variadic() || p.Param != signature.Params().Len()-1 {
 		return unknownValue
 	}
 	out := lit("")
-	for index := p.Param; index < len(call.Args); index++ {
-		elements := s.fold(call.Args[index])
+	for index := p.Param; index < len(args); index++ {
+		elements := s.fold(args[index])
 		each := lit("")
 		for _, q := range p.Each {
 			if q.Kind == element {

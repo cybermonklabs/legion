@@ -23,10 +23,14 @@ const drainCutSubject = "$JS.API.STREAM.INFO.DRAIN_CUT"
 
 func sendUnansweredRequest(t *testing.T, conn *nats.Conn) {
 	t.Helper()
+	defer siterecord.Enter("drain-cut-request")()
 	sent := siterecord.Raw(testwait.Context(t), conn, drainCutSubject)
-	if err := conn.PublishRequest(drainCutSubject, conn.NewInbox(), nil); err != nil {
-		t.Fatalf("publish the request: %v", err)
-	}
+	func() {
+		defer siterecord.NativePublication(conn, drainCutSubject, "PublishRequest")()
+		if err := conn.PublishRequest(drainCutSubject, conn.NewInbox(), nil); err != nil {
+			t.Fatalf("publish the request: %v", err)
+		}
+	}()
 	sent.Published()
 }
 
@@ -49,7 +53,7 @@ func requestEnd(t *testing.T, sites string) string {
 			}
 			if event.Subject == drainCutSubject {
 				id = event.ID
-			} else if id != 0 && event.ID == id {
+			} else if id != 0 && event.ID == id && event.Event != "evidence" {
 				return event.Event, true
 			}
 		}

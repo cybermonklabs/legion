@@ -17,7 +17,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// Dispatch's settings table rejects undeclared settings, so each event reads the file variable.
 const sitesVariable = "ENVOY_STOREAUDIT_SITES"
 
 type record struct {
@@ -37,16 +36,12 @@ type record struct {
 	Gated      bool      `json:"gated,omitempty"`
 }
 
-// frame is one caller: its function's full name, its file as the build names it and the line of
-// the call. The frames a goroutine adopted (Adopt) follow its own, with the runtime's goroutine
-// entry between them left out.
 type frame struct {
 	Function string `json:"function"`
 	File     string `json:"file"`
 	Line     int    `json:"line"`
 }
 
-// callee is the interface of nats.go that declares a wrapped method.
 type callee struct{ pkg, declaring string }
 
 var (
@@ -86,8 +81,6 @@ func framesOf(pcs []uintptr) []frame {
 
 var writes sync.Mutex
 
-// write appends r to path as one line. A failed write is reported on standard error and changes
-// no request: the audit then finds the request without a confirmed record and names its store.
 func write(path string, r record) {
 	line, err := json.Marshal(r)
 	if err == nil {
@@ -106,7 +99,6 @@ func write(path string, r record) {
 	}
 }
 
-// goroutine is this goroutine's id, which the first line of its stack names: "goroutine 7 [".
 func goroutine() uint64 {
 	var buf [64]byte
 	n := runtime.Stack(buf[:], false)
@@ -115,8 +107,6 @@ func goroutine() uint64 {
 	return parsed
 }
 
-// legacyCall is the context and the wait a legacy call's own opts give it, which nats.go turns into
-// the call's deadline (getJSContextOpts).
 func legacyCall(opts []nats.JSOpt) (ctx context.Context, wait time.Duration) {
 	for _, opt := range opts {
 		switch given := opt.(type) {
@@ -129,8 +119,6 @@ func legacyCall(opts []nats.JSOpt) (ctx context.Context, wait time.Duration) {
 	return ctx, wait
 }
 
-// handleWait is the wait a legacy handle made with opts gives each call that brings neither a
-// context nor a wait of its own: its MaxWait, else nats.go's default (js.go, defaultRequestWait).
 func handleWait(opts []nats.JSOpt) time.Duration {
 	wait := 5 * time.Second
 	for _, opt := range opts {

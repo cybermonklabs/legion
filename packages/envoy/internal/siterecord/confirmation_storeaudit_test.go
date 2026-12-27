@@ -21,12 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// socketDialer keeps the newest socket it dialed, as internal/bus's severable dialer does, and can
-// hold what each of its sockets reads (pauseReads) until resumeReads.
 type socketDialer struct {
 	mu     sync.Mutex
 	newest net.Conn
 	paused chan struct{}
+}
+
+func (*socketDialer) ObservePublications() func(*nats.Conn, string) *atomic.Pointer[net.Conn] {
+	return ObservePublications()
 }
 
 func (d *socketDialer) Dial(network, address string) (net.Conn, error) {
@@ -69,8 +71,6 @@ func (d *socketDialer) resumeReads() {
 	d.paused = nil
 }
 
-// pausableConn hands nats.go what it read only once its dialer holds no pause, so a read already
-// waiting when the pause begins holds its bytes too.
 type pausableConn struct {
 	net.Conn
 	dialer *socketDialer
@@ -114,8 +114,6 @@ func recorderLines(t *testing.T, path string) []record {
 	return records
 }
 
-// resolved is each candidate of path with its one terminal event, "" while it has none. A second
-// candidate or terminal line of one id fails t.
 func resolved(t *testing.T, path string) ([]record, map[uint64]string) {
 	t.Helper()
 	var candidates []record
@@ -133,7 +131,18 @@ func resolved(t *testing.T, path string) ([]record, map[uint64]string) {
 			if !seen[r.ID] || ends[r.ID] != "" {
 				t.Fatalf("terminal %s of candidate %d without one open candidate", r.Event, r.ID)
 			}
+			if r.Event == "confirmed" {
+				for i := range candidates {
+					if candidates[i].ID == r.ID {
+						candidates[i].LocalAddr, candidates[i].RemoteAddr = r.LocalAddr, r.RemoteAddr
+					}
+				}
+			}
 			ends[r.ID] = r.Event
+		case "evidence":
+			if !seen[r.ID] {
+				t.Fatalf("evidence of candidate %d before it opened", r.ID)
+			}
 		default:
 			t.Fatalf("unknown event %q", r.Event)
 		}
@@ -153,7 +162,6 @@ func confirmedLines(t *testing.T, path string) []record {
 	return confirmed
 }
 
-// awaitEnded waits until each candidate of path has its terminal event.
 func awaitEnded(t *testing.T, path string) ([]record, map[uint64]string) {
 	t.Helper()
 	testwait.Until(t, "each candidate to be confirmed or dropped", func() (struct{}, bool) {
@@ -172,7 +180,6 @@ func framesHold(r record, function string) bool {
 	return false
 }
 
-// tracedConnection is a connection whose source the recorder reads from its dialer.
 func tracedConnection(t *testing.T, uri string, options ...nats.Option) (*nats.Conn, *socketDialer) {
 	t.Helper()
 	dialer := &socketDialer{}
@@ -263,10 +270,7 @@ func TestACallersClientTraceRunsBesideTheRecorders(t *testing.T) {
 	}
 }
 
-// TestARefusalConfirmsTheParkedRequestBeforeItReturns: a refusal's fence confirms the refused
-// request still parked in its wait, from the goroutine dump; once confirmed, it is no later fence's
-// candidate, and its return adds no terminal line. It fails where the parked check does not match
-// the dump this build prints.
+// TestARefusalConfirmsTheParkedRequestBeforeItReturns confirms the request before its reply wait ends.
 func TestARefusalConfirmsTheParkedRequestBeforeItReturns(t *testing.T) {
 	path := recorderFile(t)
 	uri := startRefusing(t)
@@ -295,7 +299,7 @@ func TestARefusalConfirmsTheParkedRequestBeforeItReturns(t *testing.T) {
 	default:
 	}
 	c := connectionFor(conn)
-	if batch := eligibleCandidates(c, c.source().Socket, newestOpen(c), parkedRequests(allStacks())); len(batch) != 0 {
+	if batch := eligibleCandidates(c, c.source().Socket); len(batch) != 0 {
 		t.Fatalf("after its confirmation a later refusal's fence would take %d candidates, want none", len(batch))
 	}
 	cancel()
@@ -306,9 +310,7 @@ func TestARefusalConfirmsTheParkedRequestBeforeItReturns(t *testing.T) {
 	}
 }
 
-// TestAKickedLegacyBucketReadKeepsItsConfirmedSite: a legacy bucket's Get builds its own context
-// and has no wrapper, so only the refusal's fence, from the dump, can confirm its refused
-// STREAM.MSG.GET. A kick that then ends its wait keeps that confirmation and the read's frames.
+// TestAKickedLegacyBucketReadKeepsItsConfirmedSite retains the refused native-created-context read.
 func TestAKickedLegacyBucketReadKeepsItsConfirmedSite(t *testing.T) {
 	path := recorderFile(t)
 	uri := startRefusing(t)
@@ -433,6 +435,75 @@ func TestARequestThatFailsBeforeItsPublishIsNeverConfirmed(t *testing.T) {
 	}
 }
 
+func TestAnObserverCanceledRequestCannotBorrowASameSubjectSend(t *testing.T) {
+	path := recorderFile(t)
+	_, uri := testnats.Start(t)
+	conn, _ := tracedConnection(t, uri)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	first := true
+	js := tracedContext(t, conn, nats.ClientTrace{RequestSent: func(string, []byte) {
+		if first {
+			first = false
+			cancel()
+		}
+	}})
+	if _, err := js.StreamInfo("same", nats.Context(ctx)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("observer-canceled request returned %v, want canceled", err)
+	}
+	if _, err := js.StreamInfo("same", nats.Context(testwait.Context(t))); !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Fatalf("genuine request returned %v, want not found", err)
+	}
+	candidates, ends := awaitEnded(t, path)
+	if len(candidates) != 2 || candidates[0].Subject != "$JS.API.STREAM.INFO.same" || candidates[1].Subject != candidates[0].Subject ||
+		candidates[0].LocalAddr != candidates[1].LocalAddr || ends[candidates[0].ID] != "dropped" || ends[candidates[1].ID] != "confirmed" {
+		t.Fatalf("candidates %+v ended %v, want the observer-canceled request dropped and only the same-subject send confirmed", candidates, ends)
+	}
+}
+
+type afterSendContext struct {
+	context.Context
+	err error
+}
+
+func (ctx afterSendContext) Err() error {
+	if ctx.Context.Err() != nil {
+		return ctx.err
+	}
+	return nil
+}
+
+func TestCancellationAfterASendKeepsItsOwnFence(t *testing.T) {
+	for _, returnedError := range []error{context.Canceled, nats.ErrInvalidContext} {
+		t.Run(returnedError.Error(), func(t *testing.T) {
+			path := recorderFile(t)
+			uri := startRefusing(t)
+			refused := make(chan struct{}, 1)
+			conn, _ := tracedConnection(t, uri, asUser(uri, "reader"), nats.ErrorHandler(func(_ *nats.Conn, sub *nats.Subscription, err error) {
+				if sub == nil && errors.Is(err, nats.ErrPermissionViolation) {
+					refused <- struct{}{}
+				}
+			}))
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			returned := make(chan error, 1)
+			go func() {
+				_, err := tracedContext(t, conn).StreamNameBySubject("sent", nats.Context(afterSendContext{Context: ctx, err: returnedError}))
+				returned <- err
+			}()
+			testwait.Receive(t, "the sent request's server refusal", refused)
+			cancel()
+			if err := testwait.Receive(t, "the canceled sent request", returned); !errors.Is(err, returnedError) {
+				t.Fatalf("sent request returned %v, want %v", err, returnedError)
+			}
+			candidates, ends := awaitEnded(t, path)
+			if len(candidates) != 1 || candidates[0].Subject != "$JS.API.STREAM.NAMES" || ends[candidates[0].ID] != "confirmed" {
+				t.Fatalf("candidates %+v ended %v, want the actual send confirmed by its own fence", candidates, ends)
+			}
+		})
+	}
+}
+
 // TestTwoConnectionsKeepTheirOwnRecords: two connections of one process refused the same subject
 // keep a candidate each, confirmed once by its own fence, under its own socket.
 func TestTwoConnectionsKeepTheirOwnRecords(t *testing.T) {
@@ -464,7 +535,7 @@ func TestAnUnsentCallTakesNoRefusal(t *testing.T) {
 	state := &connection{transport: Transport{Snapshot: func() Source { return source }, Timeout: time.Second}}
 	r := openRequest(state, nil, "$JS.API.STREAM.NAMES", 0)
 	Request{r}.Returned(nats.ErrMaxPayload)
-	if batch := eligibleCandidates(state, source.Socket, map[uint64]uint64{r.goroutine: r.id}, map[uint64]bool{r.goroutine: true}); len(batch) != 0 {
+	if batch := eligibleCandidates(state, source.Socket); len(batch) != 0 {
 		t.Fatalf("a refusal's fence took %d candidates of a call proved unsent", len(batch))
 	}
 	if _, ends := resolved(t, path); ends[r.id] != "dropped" {
@@ -496,67 +567,69 @@ func TestARequestSentLaterThanItsCallBeganKeepsItsCandidate(t *testing.T) {
 	}
 }
 
-// TestParkedRequestsRequireTheSelectAfterThePublish: only a goroutine parked in the select of
-// requestWithContext, under RequestWithContext from a traced or hooked caller, is in the write
-// buffer; a goroutine waiting for the connection lock before its publish, and one under any other
-// caller, are not.
-func TestParkedRequestsRequireTheSelectAfterThePublish(t *testing.T) {
-	lib := natsSource()
-	request := lib.legacy + ".(*Conn).requestWithContext(0x1, {0x2, 0x3})\n\t" + lib.legacyDir + "/context.go:67 +0x123\n"
-	public := lib.legacy + ".(*Conn).RequestWithContext(...)\n\t" + lib.legacyDir + "/context.go:37\n"
-	traced := lib.legacy + ".(*js).apiRequestWithContext(0x4, {0x5, 0x6})\n\t" + lib.legacyDir + "/js.go:3749 +0x77\n"
-	for _, row := range []struct {
-		name, stack string
-		want        bool
-	}{
-		{"parked after its publish", "goroutine 42 [select]:\n" + request + public + traced, true},
-		{"parked for minutes", "goroutine 42 [select, 3 minutes]:\n" + request + public + traced, true},
-		{"waiting for the connection lock", "goroutine 42 [sync.Mutex.Lock]:\nsync.runtime_SemacquireMutex(0x1)\n\t/go/src/runtime/sema.go:95 +0x25\n" + request + public + traced, false},
-		{"another line of requestWithContext", "goroutine 42 [select]:\n" + strings.Replace(request, "context.go:67", "context.go:60", 1) + public + traced, false},
-		{"RequestMsgWithContext", "goroutine 42 [select]:\n" + request + strings.Replace(public, "RequestWithContext", "RequestMsgWithContext", 1) + traced, false},
-		{"an untraced caller", "goroutine 42 [select]:\n" + request + public + "example.com/unhooked.call(0x1)\n\t/src/unhooked.go:12 +0x9\n", false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			if got := parkedRequests([]byte(row.stack))[42]; got != row.want {
-				t.Fatalf("parked = %t, want %t", got, row.want)
-			}
-		})
+func TestOnlyTheCandidatesNativeReceiptMakesItFenceEligible(t *testing.T) {
+	path := recorderFile(t)
+	left, right := net.Pipe()
+	defer left.Close()
+	defer right.Close()
+	state := &connection{transport: Transport{Snapshot: func() Source { return Source{Socket: left} }}}
+	first := openRequest(state, nil, "$JS.API.STREAM.INFO.same", 0)
+	second := openRequest(state, nil, "$JS.API.STREAM.INFO.same", 0)
+	defer Request{first}.Dropped()
+	defer Request{second}.Dropped()
+	markReturned(first)
+	var socket net.Conn = left
+	second.receipt.Store(&socket)
+	batch := eligibleCandidates(state, left)
+	if len(batch) != 1 || batch[0] != second {
+		t.Fatalf("the receipt selected %v, want only the second candidate", batch)
+	}
+	if _, ends := resolved(t, path); ends[first.id] != "dropped" {
+		t.Fatalf("the empty-receipt candidate ended %q, want dropped", ends[first.id])
 	}
 }
 
-// TestAFenceConfirmsOnlyOnTheCandidatesSocket: a fence confirms a returned candidate only when
-// its PONG came and the newest socket, read after it, is still the candidate's and saw no failed
-// write. A call still running has nothing for a fence to confirm, and a fence still running has
-// confirmed nothing.
+// TestAFenceConfirmsOnlyOnTheCandidatesSocket: a fence confirms a candidate only when its PONG came,
+// the newest socket read after it is the receipt's and saw no failed write, and the receipt's socket
+// has both endpoints. An empty receipt gives a fence nothing.
 func TestAFenceConfirmsOnlyOnTheCandidatesSocket(t *testing.T) {
 	for _, row := range []struct {
 		name     string
-		change   func(*Source)
+		change   func(newest, receipt *Source)
 		flushErr error
 		want     string
 	}{
-		{"the same socket", func(*Source) {}, nil, "confirmed"},
-		{"a PONG on a newer socket", func(s *Source) { s.Socket = new(int) }, nil, "dropped"},
-		{"a write that failed with no bytes", func(s *Source) { s.WriteFailed = true }, nil, "dropped"},
-		{"a flush the kick ended", func(*Source) {}, nats.ErrConnectionClosed, "dropped"},
+		{"the same socket", func(_, _ *Source) {}, nil, "confirmed"},
+		{"a PONG on a newer socket", func(newest, _ *Source) { newest.Socket = new(int) }, nil, "dropped"},
+		{"a write that failed with no bytes", func(newest, _ *Source) { newest.WriteFailed = true }, nil, "dropped"},
+		{"a flush the kick ended", func(_, _ *Source) {}, nats.ErrConnectionClosed, "dropped"},
+		{"a receipt socket with no local endpoint", func(_, receipt *Source) { receipt.LocalAddr = "" }, nil, "dropped"},
+		{"a receipt socket with no remote endpoint", func(_, receipt *Source) { receipt.RemoteAddr = "" }, nil, "dropped"},
+		{"a receipt socket the dialer does not know", func(_, receipt *Source) { receipt.Socket = nil }, nil, "dropped"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			path := recorderFile(t)
-			source := Source{Socket: new(int), LocalAddr: "127.0.0.1:50000", RemoteAddr: "127.0.0.1:4222"}
-			state := &connection{transport: Transport{Snapshot: func() Source { return source }, Timeout: time.Second}}
+			left, right := net.Pipe()
+			defer left.Close()
+			defer right.Close()
+			source := Source{Socket: left, LocalAddr: "127.0.0.1:50000", RemoteAddr: "127.0.0.1:4222"}
+			dialed := source
+			state := &connection{transport: Transport{Snapshot: func() Source { return source }, Timeout: time.Second,
+				Resolve: func(net.Conn) Source { return dialed }}}
 			r := openRequest(state, nil, "$JS.API.STREAM.INFO.S", 0)
-			if batch := eligibleCandidates(state, source.Socket, nil, nil); len(batch) != 0 {
+			if batch := eligibleCandidates(state, source.Socket); len(batch) != 0 {
 				t.Fatalf("a call still running gave a fence %d candidates", len(batch))
 			}
-			markReturned(r, nil)
-			batch := eligibleCandidates(state, source.Socket, nil, nil)
+			var socket net.Conn = left
+			r.receipt.Store(&socket)
+			batch := eligibleCandidates(state, source.Socket)
 			if len(batch) != 1 {
-				t.Fatalf("a returned call gave a fence %d candidates, want 1", len(batch))
+				t.Fatalf("a queued call still running gave a fence %d candidates, want 1", len(batch))
 			}
 			if _, ends := resolved(t, path); ends[r.id] != "" {
 				t.Fatalf("a fence still running ended the candidate %q", ends[r.id])
 			}
-			row.change(&source)
+			row.change(&source, &dialed)
 			finishFence(state, batch, row.flushErr)
 			if _, ends := resolved(t, path); ends[r.id] != row.want {
 				t.Fatalf("the fence ended the candidate %q, want %q", ends[r.id], row.want)
@@ -587,10 +660,14 @@ func TestAnAnsweredRequestStaysOpenWhileItsConnectionDrains(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer Enter("answered-drain")()
 	answered := Raw(testwait.Context(t), conn, "$JS.API.STREAM.INFO.S")
-	if err := conn.PublishRequest("$JS.API.STREAM.INFO.S", inbox, nil); err != nil {
-		t.Fatal(err)
-	}
+	func() {
+		defer NativePublication(conn, "$JS.API.STREAM.INFO.S", "PublishRequest")()
+		if err := conn.PublishRequest("$JS.API.STREAM.INFO.S", inbox, nil); err != nil {
+			t.Fatal(err)
+		}
+	}()
 	testwait.Receive(t, "the request's answer", answers)
 	if err := sub.Unsubscribe(); err != nil {
 		t.Fatal(err)
@@ -616,13 +693,7 @@ func TestAnAnsweredRequestStaysOpenWhileItsConnectionDrains(t *testing.T) {
 	}
 }
 
-// TestAClosingFenceConfirmsTheRequestTheCloseCutsOff: the server refuses a traced STREAM.NAMES and
-// answers nothing, so the call waits parked after its publish when the connection closes, as a
-// process's own wait does when it stops or exits. Closing fences it on its socket before the
-// close, so the close that ends the wait leaves it confirmed. A request opened but not sent when
-// Closing runs has nothing that proves it sent: the fence leaves it open, and the close drops it.
-// It fails where only a reply or a later fence confirms a request, where Closing takes a request it
-// cannot prove sent, and where the close leaves a request open.
+// TestAClosingFenceConfirmsTheRequestTheCloseCutsOff confirms the queued request and drops the unsent one.
 func TestAClosingFenceConfirmsTheRequestTheCloseCutsOff(t *testing.T) {
 	path := recorderFile(t)
 	uri := startRefusing(t)
@@ -633,9 +704,9 @@ func TestAClosingFenceConfirmsTheRequestTheCloseCutsOff(t *testing.T) {
 		_, err := js.StreamNameBySubject("refused", nats.Context(testwait.Context(t)))
 		returned <- err
 	}()
-	testwait.Until(t, "the refused request to park after its publish", func() (int, bool) {
-		parked := len(parkedRequests(allStacks()))
-		return parked, parked == 1
+	testwait.Until(t, "the refused request to queue its publication", func() (int, bool) {
+		count := len(eligibleCandidates(connectionFor(conn), connectionFor(conn).source().Socket))
+		return count, count == 1
 	})
 	unsent := Raw(testwait.Context(t), conn, "$JS.API.STREAM.INFO.S")
 	Closing(conn)
@@ -650,133 +721,92 @@ func TestAClosingFenceConfirmsTheRequestTheCloseCutsOff(t *testing.T) {
 	}
 }
 
-// TestAClosingFenceWaitsForACallWhoseContextEndedBeforeTheClose: a stop cancels a call's context
-// after its request is on the wire and closes the connection before the call has returned, so the
-// call is neither parked in nats.go's wait nor returned when Closing runs. Closing waits for it to
-// return and then confirms it by its PONG, before the close. It fails where Closing fences at once,
-// so the close drops a request the server received.
-func TestAClosingFenceWaitsForACallWhoseContextEndedBeforeTheClose(t *testing.T) {
+func TestAClosingFenceConfirmsAQueuedCallWhoseContextEndedBeforeReturn(t *testing.T) {
 	path := recorderFile(t)
 	_, uri := testnats.Start(t)
 	conn, _ := tracedConnection(t, uri)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	defer Enter("closing-queued")()
 	cut := Raw(ctx, conn, "$JS.API.STREAM.INFO.S")
-	if err := conn.PublishRequest("$JS.API.STREAM.INFO.S", conn.NewRespInbox(), nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	cancel()
-	closed := make(chan struct{})
-	go func() {
-		Closing(conn)
-		conn.Close()
-		close(closed)
+	func() {
+		defer NativePublication(conn, "$JS.API.STREAM.INFO.S", "PublishRequest")()
+		if err := conn.PublishRequest("$JS.API.STREAM.INFO.S", conn.NewRespInbox(), nil); err != nil {
+			t.Fatal(err)
+		}
 	}()
-	testwait.Until(t, "Closing to wait for the call that has not returned", func() (bool, bool) {
-		waiting := strings.Contains(string(allStacks()), "siterecord.Closing(")
-		return waiting, waiting
-	})
+	cancel()
+	Closing(conn)
+	conn.Close()
 	cut.Returned(ctx.Err())
-	testwait.Receive(t, "the close", closed)
 	candidates, ends := awaitEnded(t, path)
 	if len(candidates) != 1 || ends[candidates[0].ID] != "confirmed" {
-		t.Fatalf("candidates %+v ending %v, want the cut-off STREAM.INFO confirmed", candidates, ends)
+		t.Fatalf("candidates %+v ending %v, want the queued STREAM.INFO confirmed before return", candidates, ends)
 	}
 }
 
-// TestAClosingFenceWaitsForACallCanceledWhileItLooks: a stop can cancel a call after Closing has
-// looked for calls whose context ended and before it reads the goroutines, as the bus's Close
-// cancels its periodic reads from a goroutine of its own (Client.untilStopped). The call has then
-// left nats.go's wait without having returned, so the goroutines show it neither parked nor
-// returned. Closing waits for it to return and confirms it by its PONG, before the close. It fails
-// where Closing reads the goroutines once, so the close drops a request the server received.
-func TestAClosingFenceWaitsForACallCanceledWhileItLooks(t *testing.T) {
+func TestAClosingFenceWaitsOnlyForOtherGoroutinesEmptyReceipts(t *testing.T) {
 	path := recorderFile(t)
 	_, uri := testnats.Start(t)
-	dialer := &socketDialer{}
-	conn, err := nats.Connect(uri, nats.SetCustomDialer(dialer), nats.ReconnectBufSize(-1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(conn.Close)
-	var armed atomic.Bool
-	looking, look := make(chan struct{}), make(chan struct{})
-	registerConnection(conn, Transport{Timeout: 5 * time.Second, Snapshot: func() Source {
-		if armed.CompareAndSwap(true, false) {
-			close(looking)
-			<-look
-		}
-		return dialer.source()
-	}})
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	cut := Raw(ctx, conn, "$JS.API.STREAM.INFO.S")
-	if err := conn.PublishRequest("$JS.API.STREAM.INFO.S", conn.NewRespInbox(), nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	armed.Store(true)
-	closed := make(chan struct{})
+	conn, _ := tracedConnection(t, uri)
+	state := connectionFor(conn)
+	state.transport.Timeout = 30 * time.Millisecond
+	opened, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() {
-		Closing(conn)
-		conn.Close()
-		close(closed)
+		defer close(returned)
+		defer Enter("closing-empty-other")()
+		raw := Raw(testwait.Context(t), conn, "$JS.API.STREAM.INFO.other")
+		close(opened)
+		<-release
+		raw.Dropped()
 	}()
-	testwait.Receive(t, "Closing to read the connection's socket once it has looked for ended calls", looking)
-	cancel()
-	close(look)
-	waiting := testwait.Until(t, "Closing to wait for the canceled call, or to return", func() (bool, bool) {
-		select {
-		case <-closed:
-			return false, true
-		default:
-		}
-		waiting := strings.Contains(string(allStacks()), "siterecord.awaitEndedCalls(")
-		return waiting, waiting
-	})
-	if !waiting {
-		t.Fatal("Closing returned before the canceled call returned, so the close dropped a request the server received")
+	testwait.Receive(t, "the other goroutine's empty-receipt candidate", opened)
+	began := time.Now()
+	Closing(conn)
+	if time.Since(began) < state.transport.Timeout {
+		t.Fatal("Closing did not wait for the other goroutine's empty receipt")
 	}
-	cut.Returned(ctx.Err())
-	testwait.Receive(t, "the close", closed)
-	candidates, ends := awaitEnded(t, path)
-	if len(candidates) != 1 || ends[candidates[0].ID] != "confirmed" {
-		t.Fatalf("candidates %+v ending %v, want the canceled STREAM.INFO confirmed", candidates, ends)
+	if _, ends := resolved(t, path); len(ends) != 0 {
+		t.Fatalf("an empty receipt received confirmation: %v", ends)
+	}
+	close(release)
+	testwait.Receive(t, "the other candidate to end", returned)
+	defer Enter("closing-empty-self")()
+	self := Raw(testwait.Context(t), conn, "$JS.API.STREAM.INFO.self")
+	defer self.Dropped()
+	state.transport.Timeout = 5 * time.Second
+	began = time.Now()
+	Closing(conn)
+	if time.Since(began) >= time.Second {
+		t.Fatal("Closing waited for its own goroutine's empty receipt")
 	}
 }
 
-func watchedConnection(t *testing.T, uri string, looked func()) *nats.Conn {
-	t.Helper()
-	dialer := &socketDialer{}
-	conn, err := nats.Connect(uri, nats.SetCustomDialer(dialer), nats.ReconnectBufSize(-1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(conn.Close)
-	registerConnection(conn, Transport{Timeout: 5 * time.Second, Snapshot: func() Source {
-		looked()
-		return dialer.source()
-	}})
-	return conn
-}
-
-// TestAClosingFenceWaitsForACallItsReplyHasJustWoken: a call whose reply has come has left nats.go's
-// wait, and has yet to take its answer, when the connection closes; its context still runs. Closing
-// waits for the call to take the answer, which confirms it. It fails where Closing waits only for a
-// call whose context ended, so the close drops a request the server answered.
-func TestAClosingFenceWaitsForACallItsReplyHasJustWoken(t *testing.T) {
+// TestAClosingFenceWaitsForARequestNotYetQueued: a request opened on another goroutine has yet to
+// reach nats.go when Closing looks. Closing waits until its receipt is set and then confirms it, before
+// the close. It fails where Closing fences at once, so the close drops a request the server received.
+func TestAClosingFenceWaitsForARequestNotYetQueued(t *testing.T) {
 	path := recorderFile(t)
-	_, uri := testnats.Start(t)
+	uri := startRefusing(t)
+	conn, _ := tracedConnection(t, uri, asUser(uri, "reader"), nats.ErrorHandler(quiet))
+	state := connectionFor(conn)
+	snapshot := state.transport.Snapshot
 	var looks atomic.Int64
-	conn := watchedConnection(t, uri, func() { looks.Add(1) })
-	const subject = "$JS.API.STREAM.INFO.S"
-	woken := Raw(testwait.Context(t), conn, subject)
-	if _, err := conn.RequestWithContext(testwait.Context(t), subject, nil); err != nil {
-		t.Fatal(err)
+	state.transport.Snapshot = func() Source {
+		looks.Add(1)
+		return snapshot()
 	}
+	opened, send := make(chan struct{}), make(chan struct{})
+	js := tracedContext(t, conn, nats.ClientTrace{RequestSent: func(string, []byte) {
+		close(opened)
+		<-send
+	}})
+	returned := make(chan error, 1)
+	go func() {
+		_, err := js.StreamNameBySubject("refused", nats.Context(testwait.Context(t)))
+		returned <- err
+	}()
+	testwait.Receive(t, "the request to open", opened)
 	before := looks.Load()
 	closed := make(chan struct{})
 	go func() {
@@ -784,7 +814,7 @@ func TestAClosingFenceWaitsForACallItsReplyHasJustWoken(t *testing.T) {
 		conn.Close()
 		close(closed)
 	}()
-	waited := testwait.Until(t, "Closing to look at the connection again, or to return", func() (bool, bool) {
+	waited := testwait.Until(t, "Closing to look again, or to return", func() (bool, bool) {
 		select {
 		case <-closed:
 			return false, true
@@ -793,41 +823,59 @@ func TestAClosingFenceWaitsForACallItsReplyHasJustWoken(t *testing.T) {
 			return again, again
 		}
 	})
+	close(send)
 	if !waited {
-		t.Fatal("Closing returned before the answered call took its reply, so the close dropped a request the server answered")
+		t.Fatal("Closing returned while another goroutine's request had an empty receipt")
 	}
-	woken.Answered()
 	testwait.Receive(t, "the close", closed)
+	if err := testwait.Receive(t, "the cut-off request to return", returned); !errors.Is(err, nats.ErrConnectionClosed) {
+		t.Fatalf("the cut-off request returned %v, want the closed connection's error", err)
+	}
 	candidates, ends := awaitEnded(t, path)
 	if len(candidates) != 1 || ends[candidates[0].ID] != "confirmed" {
-		t.Fatalf("candidates %+v ending %v, want the answered STREAM.INFO confirmed", candidates, ends)
+		t.Fatalf("candidates %+v ending %v, want the late STREAM.NAMES confirmed", candidates, ends)
 	}
 }
 
-// TestAClosingFenceTakesARequestOpenedWhileItLooks: a request opens, is sent and parks in nats.go's
-// wait after Closing has read the open requests and before it reads the goroutines. Closing looks
-// again and confirms it by its PONG, before the close. It fails where Closing takes only the requests
-// its first read found, so the close drops a request the server received.
+func TestAClosingFenceConfirmsAReplyWokenCallBeforeAnswered(t *testing.T) {
+	path := recorderFile(t)
+	_, uri := testnats.Start(t)
+	conn, _ := tracedConnection(t, uri)
+	const subject = "$JS.API.STREAM.INFO.S"
+	defer Enter("closing-reply")()
+	woken := Raw(testwait.Context(t), conn, subject)
+	nativeTestRequest(t, testwait.Context(t), conn, subject)
+	Closing(conn)
+	conn.Close()
+	woken.Answered()
+	woken.Returned(nil)
+	candidates, ends := awaitEnded(t, path)
+	if len(candidates) != 1 || ends[candidates[0].ID] != "confirmed" {
+		t.Fatalf("candidates %+v ending %v, want the reply-woken STREAM.INFO confirmed", candidates, ends)
+	}
+}
+
 func TestAClosingFenceTakesARequestOpenedWhileItLooks(t *testing.T) {
 	path := recorderFile(t)
 	uri := startRefusing(t)
 	conn, _ := tracedConnection(t, uri, asUser(uri, "reader"), nats.ErrorHandler(quiet))
 	js := tracedContext(t, conn)
 	returned := make(chan error, 1)
-	opened := false
-	connectionFor(conn).stacks = func() []byte {
-		if !opened {
-			opened = true
+	state := connectionFor(conn)
+	snapshot := state.transport.Snapshot
+	var opened atomic.Bool
+	state.transport.Snapshot = func() Source {
+		if opened.CompareAndSwap(false, true) {
 			go func() {
 				_, err := js.StreamNameBySubject("refused", nats.Context(testwait.Context(t)))
 				returned <- err
 			}()
-			testwait.Until(t, "the refused request to park after its publish", func() (int, bool) {
-				parked := len(parkedRequests(allStacks()))
-				return parked, parked == 1
+			testwait.Until(t, "the new request to queue its native publication", func() (int, bool) {
+				count := len(eligibleCandidates(state, snapshot().Socket))
+				return count, count == 1
 			})
 		}
-		return allStacks()
+		return snapshot()
 	}
 	Closing(conn)
 	conn.Close()
@@ -836,7 +884,7 @@ func TestAClosingFenceTakesARequestOpenedWhileItLooks(t *testing.T) {
 	}
 	candidates, ends := awaitEnded(t, path)
 	if len(candidates) != 1 || ends[candidates[0].ID] != "confirmed" {
-		t.Fatalf("candidates %+v ending %v, want the STREAM.NAMES sent while Closing looked confirmed", candidates, ends)
+		t.Fatalf("candidates %+v ending %v, want the STREAM.NAMES queued while Closing looked confirmed", candidates, ends)
 	}
 }
 
@@ -898,48 +946,293 @@ func TestARequestOnAConnectionClosedBeforeTheRecorderFollowsItIsDropped(t *testi
 	}
 }
 
-// TestAParkedGoroutineConfirmsOnlyTheRequestItWasParkedOn: a fence that reads the goroutines parked
-// in nats.go's wait takes, of each, only the request it was parked on when the fence read them. Not
-// one its goroutine opened after that read, which nothing has shown sent though the parked state the
-// fence read stays true of the goroutine; nor one its goroutine left for another request, on another
-// connection or for a subject that is no stream request. It fails where the fence takes each
-// goroutine's newest request after it read the goroutines, or the newest of the fenced connection.
-func TestAParkedGoroutineConfirmsOnlyTheRequestItWasParkedOn(t *testing.T) {
-	fresh := func(t *testing.T) (*connection, any) {
-		recorderFile(t)
-		source := Source{Socket: new(int), LocalAddr: "127.0.0.1:50000", RemoteAddr: "127.0.0.1:4222"}
-		return &connection{transport: Transport{Snapshot: func() Source { return source }, Timeout: time.Second}}, source.Socket
+// TestAnActivationIsSelectedOnceAndNeverOutward: a native entry takes the innermost activation, once
+// and only for its own connection and subject. It fails where a refused, consumed or dropped inner
+// activation lets the call reach the outer candidate, whose request is equal.
+func TestAnActivationIsSelectedOnceAndNeverOutward(t *testing.T) {
+	recorderFile(t)
+	const subject = "$JS.API.STREAM.INFO.same"
+	conn := &nats.Conn{}
+	state := &connection{conn: conn}
+	arm := func(ctx context.Context) (*candidate, func(error)) {
+		s, end := legacyStreams.start(ctx, 0)
+		r := openRequest(state, s, subject, 0)
+		armPublication(&r.activation, r)
+		return r, end
 	}
-	t.Run("a request opened after the goroutines were read", func(t *testing.T) {
-		state, socket := fresh(t)
-		first := openRequest(state, nil, "$JS.API.STREAM.INFO.A", 0)
-		newest := newestOpen(state)
-		parked := map[uint64]bool{first.goroutine: true}
-		Request{first}.Answered()
-		openRequest(state, nil, "$JS.API.STREAM.INFO.B", 0)
-		if batch := eligibleCandidates(state, socket, newest, parked); len(batch) != 0 {
-			t.Fatalf("the fence took %+v, want none", batch[0])
-		}
-	})
-	for _, next := range []struct {
-		name string
-		open func()
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	outer, endOuter := arm(context.Background())
+	for _, row := range []struct {
+		name    string
+		ctx     context.Context
+		conn    *nats.Conn
+		subject string
+		want    bool
 	}{
-		{"a request on another connection", func() {
-			other := Source{Socket: new(int), LocalAddr: "127.0.0.1:50001", RemoteAddr: "127.0.0.1:4222"}
-			openRequest(&connection{transport: Transport{Snapshot: func() Source { return other }}}, nil, "$JS.API.STREAM.INFO.B", 0)
+		{"its own request", context.Background(), conn, subject, true},
+		{"another connection", context.Background(), &nats.Conn{}, subject, false},
+		{"another subject", context.Background(), conn, "$JS.API.STREAM.INFO.other", false},
+		{"a candidate already dropped", ended, conn, subject, false},
+	} {
+		inner, endInner := arm(row.ctx)
+		if got := observePublication(row.conn, row.subject); (got != nil) != row.want || got != nil && got != &inner.receipt {
+			t.Fatalf("%s: selected %p, want its own receipt %p: %t", row.name, got, &inner.receipt, row.want)
+		}
+		if again := observePublication(conn, subject); again != nil {
+			t.Fatalf("%s: a second native entry selected %p, want none", row.name, again)
+		}
+		endInner(nil)
+	}
+	if got := observePublication(conn, subject); got != &outer.receipt {
+		t.Fatalf("the outer request selected %p after its inner requests ended, want %p", got, &outer.receipt)
+	}
+	endOuter(nil)
+	if got := observePublication(conn, subject); got != nil {
+		t.Fatalf("a native entry after every request ended selected %p, want none", got)
+	}
+	state.refusing.Store(true)
+	dropped := openRequest(state, nil, subject, 0)
+	armPublication(&dropped.activation, dropped)
+	if got := observePublication(conn, subject); got != nil {
+		t.Fatalf("a request dropped as it opened selected %p, want none", got)
+	}
+	requests.Lock()
+	left := requests.activations[goroutine()]
+	requests.Unlock()
+	if left != nil {
+		t.Fatal("a dropped request outside any scope left its activation armed")
+	}
+}
+
+// TestAnUnusedActivationEndsWithItsNativeApplication: a traced call or a publication adapter that ends
+// without a native entry leaves nothing for the next, unhooked call of its goroutine to take.
+func TestAnUnusedActivationEndsWithItsNativeApplication(t *testing.T) {
+	const subject = "$JS.API.STREAM.INFO.unused"
+	_, uri := testnats.Start(t)
+	for _, row := range []struct {
+		name  string
+		apply func(ctx context.Context, conn *nats.Conn)
+	}{
+		{"a traced call", func(ctx context.Context, conn *nats.Conn) {
+			_, end := legacyStreams.begin(ctx)
+			LegacyTrace(conn, nil)[0].(nats.ClientTrace).RequestSent(subject, nil)
+			end(nil)
 		}},
-		{"a request that is no stream request", func() {
-			openRequest(&connection{}, nil, "$JS.API.CONSUMER.INFO.S.d", 0)
+		{"an adapter", func(ctx context.Context, conn *nats.Conn) {
+			raw := Raw(ctx, conn, subject)
+			NativePublication(conn, subject, "RequestWithContext")()
+			raw.Returned(nil)
+		}},
+		{"an adapter whose call panics", func(ctx context.Context, conn *nats.Conn) {
+			raw := Raw(ctx, conn, subject)
+			func() {
+				defer func() { _ = recover() }()
+				defer NativePublication(conn, subject, "RequestWithContext")()
+				panic("before the native entry")
+			}()
+			raw.Returned(nil)
 		}},
 	} {
-		t.Run(next.name, func(t *testing.T) {
-			state, socket := fresh(t)
-			first := openRequest(state, nil, "$JS.API.STREAM.INFO.A", 0)
-			next.open()
-			if batch := eligibleCandidates(state, socket, newestOpen(state), map[uint64]bool{first.goroutine: true}); len(batch) != 0 {
-				t.Fatalf("the fence took %+v, want none", batch[0])
+		t.Run(row.name, func(t *testing.T) {
+			path := recorderFile(t)
+			conn, _ := tracedConnection(t, uri)
+			defer Enter("unused-activation")()
+			ctx := testwait.Context(t)
+			row.apply(ctx, conn)
+			if got := observePublication(conn, subject); got != nil {
+				t.Fatalf("an ended application left %p armed", got)
+			}
+			if _, err := conn.RequestWithContext(ctx, subject, nil); err != nil {
+				t.Fatal(err)
+			}
+			candidates, ends := awaitEnded(t, path)
+			if len(candidates) != 1 || ends[candidates[0].ID] != "dropped" {
+				t.Fatalf("candidates %+v ended %v, want the unsent one dropped", candidates, ends)
 			}
 		})
+	}
+}
+
+// TestANativeContextsRequestCannotTakeTheOuterReceipt: the context of a native call sends an equal,
+// unhooked request before the call queues its own. The outer candidate's receipt stays empty until its
+// own publication, so it is dropped where that context then ends and confirmed where it does not.
+func TestANativeContextsRequestCannotTakeTheOuterReceipt(t *testing.T) {
+	const subject = "$JS.API.STREAM.INFO.same"
+	_, uri := testnats.Start(t)
+	for _, row := range []struct {
+		name             string
+		traced, canceled bool
+		wantErr          error
+		want             string
+	}{
+		{"raw", false, false, nil, "confirmed"},
+		{"raw canceled", false, true, context.Canceled, "dropped"},
+		{"traced", true, false, nats.ErrStreamNotFound, "confirmed"},
+		{"traced canceled", true, true, context.Canceled, "dropped"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			path := recorderFile(t)
+			conn, dialer := tracedConnection(t, uri)
+			base, cancelBase := context.WithTimeout(testwait.Context(t), time.Minute)
+			defer cancelBase()
+			outer, cancel := context.WithCancel(base)
+			defer cancel()
+			ctx := &reentrantRecorderContext{Context: outer, method: "Err"}
+			nested := false
+			call := func() {
+				nested = true
+				if _, err := conn.RequestWithContext(base, subject, nil); err != nil {
+					t.Errorf("the nested request returned %v", err)
+				}
+				if batch := eligibleCandidates(connectionFor(conn), dialer.source().Socket); len(batch) != 0 {
+					t.Errorf("the nested request set the receipt of %d candidates, want none", len(batch))
+				}
+				if row.canceled {
+					cancel()
+				}
+			}
+			var err error
+			if row.traced {
+				js := tracedContext(t, conn, nats.ClientTrace{RequestSent: func(string, []byte) { ctx.call = call }})
+				_, err = js.StreamInfo("same", nats.Context(ctx))
+			} else {
+				defer Enter("native-context")()
+				raw := Raw(base, conn, subject)
+				ctx.call = call
+				func() {
+					defer NativePublication(conn, subject, "RequestWithContext")()
+					_, err = conn.RequestWithContext(ctx, subject, nil)
+				}()
+				raw.Returned(err)
+			}
+			if !nested || !errors.Is(err, row.wantErr) {
+				t.Fatalf("the outer request returned %v with its context asked %t, want %v", err, nested, row.wantErr)
+			}
+			candidates, ends := awaitEnded(t, path)
+			if len(candidates) != 1 || ends[candidates[0].ID] != row.want {
+				t.Fatalf("candidates %+v ended %v, want the outer one %s", candidates, ends, row.want)
+			}
+		})
+	}
+}
+
+func reconnected(t *testing.T, conn *nats.Conn, dialer *socketDialer) Source {
+	t.Helper()
+	kicked := dialer.source()
+	dialer.kick()
+	return testwait.Until(t, "the connection to come back on a new socket", func() (Source, bool) {
+		newest := dialer.source()
+		return newest, conn.IsConnected() && newest.Socket != kicked.Socket
+	})
+}
+
+// TestARequestIsConfirmedOnTheSocketThatQueuedIt: a request opens on one socket, and its connection
+// comes back on another before nats.go queues it. Its reply, or the fence of its unanswered call,
+// confirms it with the second socket's endpoints. It fails where the opening socket decides either.
+func TestARequestIsConfirmedOnTheSocketThatQueuedIt(t *testing.T) {
+	for _, row := range []struct {
+		user string
+		want error
+	}{
+		{"admin", nats.ErrNoMatchingStream},
+		{"reader", context.Canceled},
+	} {
+		t.Run(row.user, func(t *testing.T) {
+			path := recorderFile(t)
+			uri := startRefusing(t)
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			conn, dialer := tracedConnection(t, uri, asUser(uri, row.user), nats.ReconnectWait(10*time.Millisecond),
+				nats.ErrorHandler(func(_ *nats.Conn, sub *nats.Subscription, err error) {
+					if sub == nil && errors.Is(err, nats.ErrPermissionViolation) {
+						cancel()
+					}
+				}))
+			opened := dialer.source()
+			var queued Source
+			js := tracedContext(t, conn, nats.ClientTrace{RequestSent: func(string, []byte) { queued = reconnected(t, conn, dialer) }})
+			if _, err := js.StreamNameBySubject("moved", nats.Context(ctx)); !errors.Is(err, row.want) {
+				t.Fatalf("the request returned %v, want %v", err, row.want)
+			}
+			awaitEnded(t, path)
+			lines := recorderLines(t, path)
+			if len(lines) != 2 || lines[0].LocalAddr != opened.LocalAddr || lines[1].Event != "confirmed" ||
+				lines[1].LocalAddr != queued.LocalAddr || lines[1].RemoteAddr != queued.RemoteAddr || queued.LocalAddr == opened.LocalAddr {
+				t.Fatalf("recorded %+v, want the request opened on %s and confirmed on %s", lines, opened.LocalAddr, queued.LocalAddr)
+			}
+		})
+	}
+}
+
+// TestAReplacementSocketsFenceConfirmsNoEarlierReceipt: a request queued on a socket that a reconnect
+// replaced has nothing in common with the new socket's round trip, which succeeds.
+func TestAReplacementSocketsFenceConfirmsNoEarlierReceipt(t *testing.T) {
+	path := recorderFile(t)
+	_, uri := testnats.Start(t)
+	conn, dialer := tracedConnection(t, uri, nats.ReconnectWait(10*time.Millisecond))
+	const subject = "$JS.API.STREAM.INFO.S"
+	defer Enter("replaced-socket")()
+	raw := Raw(testwait.Context(t), conn, subject)
+	func() {
+		defer NativePublication(conn, subject, "PublishRequest")()
+		if err := conn.PublishRequest(subject, conn.NewInbox(), nil); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	replaced := dialer.source()
+	newest := reconnected(t, conn, dialer)
+	if receipt := raw.candidate.receipt.Load(); receipt == nil || *receipt != replaced.Socket {
+		t.Fatalf("the receipt is %v, want the replaced socket", receipt)
+	}
+	if batch := eligibleCandidates(connectionFor(conn), newest.Socket); len(batch) != 0 {
+		t.Fatalf("the new socket's fence took %d candidates, want none", len(batch))
+	}
+	if err := conn.FlushTimeout(5 * time.Second); err != nil {
+		t.Fatalf("the new socket's round trip failed: %v", err)
+	}
+	raw.Returned(context.Canceled)
+	candidates, ends := awaitEnded(t, path)
+	if len(candidates) != 1 || ends[candidates[0].ID] != "dropped" {
+		t.Fatalf("candidates %+v ended %v, want the replaced socket's request dropped", candidates, ends)
+	}
+}
+
+type hooklessDialer struct{ dialer *socketDialer }
+
+func (d hooklessDialer) Dial(network, address string) (net.Conn, error) {
+	return d.dialer.Dial(network, address)
+}
+
+// TestADialerWithoutTheHookConfirmsNoAnsweredRequest: a connection whose dialer lacks
+// ObservePublications has no receipts, so its answered requests are dropped. It fails where a reply
+// alone confirms one.
+func TestADialerWithoutTheHookConfirmsNoAnsweredRequest(t *testing.T) {
+	path := recorderFile(t)
+	_, uri := testnats.Start(t)
+	dialer := &socketDialer{}
+	conn, err := nats.Connect(uri, nats.SetCustomDialer(hooklessDialer{dialer}), nats.ReconnectBufSize(-1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	registerConnection(conn, Transport{Snapshot: dialer.source, Timeout: 5 * time.Second})
+	ctx := testwait.Context(t)
+	if _, err := tracedContext(t, conn).StreamInfo("S", nats.Context(ctx)); !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Fatalf("the traced request returned %v, want not found", err)
+	}
+	defer Enter("hookless")()
+	raw := Raw(ctx, conn, "$JS.API.STREAM.INFO.S")
+	nativeTestRequest(t, ctx, conn, "$JS.API.STREAM.INFO.S")
+	raw.Answered()
+	raw.Returned(nil)
+	proofs, ends := latestEvidence(t, path)
+	if len(proofs) != 2 || len(ends) != 2 {
+		t.Fatalf("recorded %d requests with ends %v, want two dropped", len(proofs), ends)
+	}
+	for id, end := range ends {
+		if end != "dropped" {
+			t.Errorf("request %d ended %q without a receipt, want dropped", id, end)
+		}
 	}
 }

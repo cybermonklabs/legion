@@ -18,14 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// shardClusters are the clusters runShard started for the process's runs, none where it started
-// none: the first holds an account for each run, and each later one for each run of a test that
-// runs that many at once (topLevel.clusters).
 var shardClusters []*cluster
 
 var binaryBegan = time.Now()
 
-// clusterOfShard is the first of shardClusters, on which t's run takes an account of its own.
 func clusterOfShard(t testing.TB) *cluster {
 	t.Helper()
 	return clusterOfShardAt(t, 0)
@@ -39,12 +35,6 @@ func clusterOfShardAt(t testing.TB, i int) *cluster {
 	return shardClusters[i]
 }
 
-// runShard starts the process's clusters before run, the process's tests, and stops them after
-// them, so no test case waits for a cluster's start or its first meta leader. Runs on one cluster
-// never overlap, since calloutd's queue group lets one run's calloutd place another run's process,
-// so the pair with and without the added settings, whose two runs go at once, takes a cluster for
-// each (topLevel.clusters). harness is the Main the tests also need (storetest.Run): the clusters
-// start beside its own setup, Dispatch's database template among it.
 func runShard(harness func(run func() int) int, run func() int) int {
 	if !flag.Parsed() {
 		flag.Parse()
@@ -125,21 +115,10 @@ func runShard(harness func(run func() int) int, run func() int) int {
 	return code
 }
 
-// databaseLeftOut spares a process whose tests start no program of Dispatch's (topLevel.dispatch)
-// storetest's template, which takes seconds on a Postgres server; such a test's target starts none.
 var databaseLeftOut bool
 
-// alarmSpare is how long before the test binary's alarm each wait of a run gives up (late), and the
-// cluster's monitor reads with them (mainTB.Deadline), in place of testwait's margin, a quarter of
-// the binary's timeout, 13 s of a target's 60 s: a run's windows end that close to the alarm, and
-// its stop, drain, reads and judgments come after them. Once one gives up, what is left is its
-// failure's log, so the test still ends before the alarm, which would end it with a stack dump in
-// place of the wait it names.
 const alarmSpare = 5 * time.Second
 
-// late is a test whose waits give up alarmSpare before the test binary's alarm, rather than
-// testwait's margin before it. Each scenario's helper takes its test as one once, and a subtest's
-// run takes its subtest as one, so no wait gives up later than that.
 type late struct{ testing.TB }
 
 // Deadline is the test's deadline less alarmSpare, plus testwait's margin, which a wait under l
@@ -156,7 +135,6 @@ func (l late) Deadline() (time.Time, bool) {
 	return end.Add(testwait.Margin() - alarmSpare), true
 }
 
-// countFlag is -test.count: how many times go test runs each test.
 func countFlag() (int, error) {
 	getter, ok := flag.Lookup("test.count").Value.(flag.Getter)
 	if !ok {
@@ -169,9 +147,6 @@ func countFlag() (int, error) {
 	return max(int(count), 1), nil
 }
 
-// selection is whether -test.run and -test.skip leave the top-level test name to run, as go test
-// matches it: by the part of each pattern before its first slash outside brackets and parentheses. A
-// pattern that does not compile selects every test, and go test reports it.
 func selection() func(name string) bool {
 	every := func(string) bool { return true }
 	run := regexp.MustCompile("")
@@ -193,8 +168,6 @@ func selection() func(name string) bool {
 	return func(name string) bool { return run.MatchString(name) && (skip == nil || !skip.MatchString(name)) }
 }
 
-// topLevelPart is pattern up to its first slash outside brackets and parentheses, the part go test
-// matches a top-level test's name against.
 func topLevelPart(pattern string) string {
 	depth := 0
 	for i := 0; i < len(pattern); i++ {
@@ -214,13 +187,6 @@ func topLevelPart(pattern string) string {
 	return pattern
 }
 
-// mainTB stands in for a test while TestMain starts the process's cluster (runShard) and stops it
-// after the tests: the hub's helpers take a test, and none runs then. Its cleanups run once the
-// tests have ended (finish), a Fatal ends the goroutine that called it (do), its failure fails the
-// process, and its log reaches stderr at the end, where it failed: a test that fails logs the
-// members' output of its own run (cluster.account), and the members' whole output, which the hub
-// logs as it stops, would print each run's again. The testing.TB it embeds is nil, there only to
-// make mainTB one: mainTB has each method of the interface itself.
 type mainTB struct {
 	testing.TB
 	ctx      context.Context
@@ -236,8 +202,6 @@ func newMainTB() *mainTB {
 	return &mainTB{ctx: ctx, cancel: cancel}
 }
 
-// do runs f on a goroutine of its own, which a Fatal of m ends, and returns once f has returned or
-// ended.
 func (m *mainTB) do(f func()) {
 	done := make(chan struct{})
 	go func() {
@@ -247,8 +211,6 @@ func (m *mainTB) do(f func()) {
 	<-done
 }
 
-// finish ends m's context and runs its cleanups, the last registered first, each through do, then
-// writes the log m held where it failed.
 func (m *mainTB) finish() {
 	m.cancel()
 	for {
@@ -396,7 +358,6 @@ func (m *mainTB) Deadline() (time.Time, bool) {
 
 func (m *mainTB) Output() io.Writer { return mainOutput{m} }
 
-// mainOutput is m's log as an io.Writer.
 type mainOutput struct{ m *mainTB }
 
 func (o mainOutput) Write(p []byte) (int, error) {

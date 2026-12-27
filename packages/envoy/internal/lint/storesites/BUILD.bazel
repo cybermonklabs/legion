@@ -62,8 +62,6 @@ go_analysis_test(
     ],
 )
 
-# The storeaudit tests run executables that Bazel built from generated sources, and hold them to the
-# sources they were generated from.
 # keep
 go_tagged_test(
     name = "storesites_storeaudit_test",

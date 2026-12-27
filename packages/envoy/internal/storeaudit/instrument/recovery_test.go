@@ -80,7 +80,6 @@ func TestRelayIgnoresAPackagesOwnRecover(t *testing.T) {
 	}
 }
 
-// dependencyCensus typechecks source as the loader does a dependency: declarations alone.
 func dependencyCensus(t *testing.T, source string) (*census, *types.Package) {
 	t.Helper()
 	name := filepath.Join(t.TempDir(), "dependency.go")

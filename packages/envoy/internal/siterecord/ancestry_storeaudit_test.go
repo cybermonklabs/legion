@@ -12,7 +12,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -23,18 +25,18 @@ import (
 func bindRecorderTest(t *testing.T) {
 	t.Helper()
 	sourceMaps.Lock()
-	binding, invalid, registered := sourceMaps.binding, sourceMaps.invalid, sourceMaps.callers
-	sourceMaps.binding, sourceMaps.invalid, sourceMaps.callers = Binding{}, false, map[RequestCaller]bool{}
+	binding, invalid := sourceMaps.binding, sourceMaps.invalid
+	sourceMaps.binding, sourceMaps.invalid = Binding{}, false
 	sourceMaps.Unlock()
 	root, prelink := Root, Prelink
 	Root, Prelink = "recorder-fixture", "recorder-prelink"
 	t.Cleanup(func() {
 		Root, Prelink = root, prelink
 		sourceMaps.Lock()
-		sourceMaps.binding, sourceMaps.invalid, sourceMaps.callers = binding, invalid, registered
+		sourceMaps.binding, sourceMaps.invalid = binding, invalid
 		sourceMaps.Unlock()
 	})
-	if !RegisterSourceMap(Binding{}, nil) {
+	if !RegisterSourceMap(Binding{}) {
 		t.Fatal("the linked fixture identity was refused")
 	}
 }
@@ -100,8 +102,12 @@ func TestNestedRawAttemptsOwnTheirActualPublications(t *testing.T) {
 			outer.Answered()
 			outer.Returned(nil)
 			proofs, ends := latestEvidence(t, path)
-			if len(proofs) != 2 || ends[inner.candidate.id] != "confirmed" || ends[outer.candidate.id] != "confirmed" {
-				t.Fatalf("independent confirmations: proofs %v, ends %v", proofs, ends)
+			wantInner := "confirmed"
+			if row.withhold || row.inner != row.actual {
+				wantInner = "dropped"
+			}
+			if len(proofs) != 2 || ends[inner.candidate.id] != wantInner || ends[outer.candidate.id] != "confirmed" {
+				t.Fatalf("independent confirmations: proofs %v, ends %v, want inner %s and outer confirmed", proofs, ends, wantInner)
 			}
 			out, in := proofs[outer.candidate.id], proofs[inner.candidate.id]
 			if out == nil || out.Publication == nil || !out.Publication.Matched || out.Publication.Attempt != out.Attempt {
@@ -121,7 +127,7 @@ func TestNestedRawAttemptsOwnTheirActualPublications(t *testing.T) {
 	}
 }
 
-func TestRawSameActivationIsAmbiguousWithoutChangingConfirmation(t *testing.T) {
+func TestRawSameActivationIsAmbiguousAndReceivesNoConfirmation(t *testing.T) {
 	bindRecorderTest(t)
 	_, uri := testnats.Start(t)
 	conn, _ := tracedConnection(t, uri)
@@ -139,8 +145,8 @@ func TestRawSameActivationIsAmbiguousWithoutChangingConfirmation(t *testing.T) {
 	proofs, ends := latestEvidence(t, path)
 	for _, request := range []Request{first, second} {
 		proof := proofs[request.candidate.id]
-		if ends[request.candidate.id] != "confirmed" || proof == nil || proof.Publication == nil || proof.Publication.Matched || proof.Publication.Refusal != "ambiguous_raw_activation" {
-			t.Fatalf("ambiguity must refuse semantic proof, not confirmation: %+v, %v", proof, ends)
+		if ends[request.candidate.id] != "dropped" || proof == nil || proof.Publication == nil || proof.Publication.Matched || proof.Publication.Refusal != "ambiguous_raw_activation" {
+			t.Fatalf("ambiguity must refuse publication and confirmation: %+v, %v", proof, ends)
 		}
 	}
 }
@@ -162,13 +168,16 @@ func TestRawPublicationIsSingleUseAndConnectionBound(t *testing.T) {
 	nativeTestRequest(t, ctx, conn, "$JS.API.STREAM.INFO.same")
 	second.Answered()
 	second.Returned(nil)
-	proofs, _ := latestEvidence(t, path)
+	proofs, ends := latestEvidence(t, path)
 	a, b := proofs[first.candidate.id], proofs[second.candidate.id]
 	if a == nil || a.Publication == nil || a.Publication.Matched || a.Publication.Refusal != "connection_mismatch" {
 		t.Fatalf("a later matching call repaired a consumed mismatch: %+v", a)
 	}
 	if b == nil || b.Publication == nil || !b.Publication.Matched || a.Attempt == b.Attempt || a.Publication.ID == b.Publication.ID {
 		t.Fatalf("retry did not get fresh proof: first %+v, second %+v", a, b)
+	}
+	if ends[first.candidate.id] != "dropped" || ends[second.candidate.id] != "confirmed" || first.candidate.receipt.Load() != nil {
+		t.Fatalf("a consumed mismatch borrowed retry confirmation: %v", ends)
 	}
 }
 
@@ -197,8 +206,8 @@ func TestEvidenceCanFollowPhysicalConfirmation(t *testing.T) {
 	nativeTestRequest(t, ctx, conn, "$JS.API.STREAM.INFO.later")
 	late.Returned(nil)
 	lines = recorderLines(t, path)
-	if len(lines) != 6 || lines[3].Event != "candidate" || lines[4].Event != "confirmed" || lines[5].Event != "evidence" || lines[5].ID != late.candidate.id || !lines[5].Evidence.Publication.Matched {
-		t.Fatalf("evidence following confirmation was lost: %+v", lines)
+	if len(lines) != 6 || lines[3].Event != "candidate" || lines[4].Event != "dropped" || lines[5].Event != "evidence" || lines[5].ID != late.candidate.id || !lines[5].Evidence.Publication.Matched {
+		t.Fatalf("an early Answered must drop without suppressing later independent publication evidence: %+v", lines)
 	}
 }
 
@@ -289,29 +298,16 @@ func TestApplicationAncestryRestoresAcrossAdoptionPanicAndGoexit(t *testing.T) {
 	}
 }
 
-func TestGeneratedRawWaitCallerUsesBoundPosition(t *testing.T) {
+func TestSourceMapBindingRejectsAConflictingRoot(t *testing.T) {
 	bindRecorderTest(t)
-	if !RegisterSourceMap(Binding{}, []RequestCaller{{File: "generated/raw-call.go", Line: 29, Method: "RequestWithContext"}}) {
-		t.Fatal("register caller")
+	if _, valid := currentBinding(); !valid {
+		t.Fatal("the matching source binding was refused")
 	}
-	lib := natsSource()
-	wait := "goroutine 42 [select]:\n" + lib.legacy + ".(*Conn).requestWithContext(0x1)\n\t" + lib.legacyDir + "/context.go:67\n" + lib.legacy + ".(*Conn).RequestWithContext(...)\n\t" + lib.legacyDir + "/context.go:37\n"
-	caller := "github.com/sjawhar/envoy/internal/bus.ServedStreamConfig.func987(0x1)\n\tgenerated/raw-call.go:29 +0x1\n"
-	if !parkedRequests([]byte(wait + caller))[42] {
-		t.Fatal("a generated literal number erased native wait proof")
-	}
-	if parkedRequests([]byte(wait + strings.Replace(caller, ":29", ":28", 1)))[42] {
-		t.Fatal("an unregistered call position supplied wait proof")
-	}
-	blocked := strings.Replace(wait, "[select]", "[sync.Mutex.Lock]", 1)
-	if parkedRequests([]byte(blocked + caller))[42] {
-		t.Fatal("a pre-publication lock supplied wait proof")
-	}
-	if RegisterSourceMap(Binding{Root: "another-root", Prelink: "recorder-prelink"}, nil) {
+	if RegisterSourceMap(Binding{Root: "another-root", Prelink: "recorder-prelink"}) {
 		t.Fatal("cross-root registration was accepted")
 	}
-	if parkedRequests([]byte(wait + caller))[42] {
-		t.Fatal("conflicting binding retained generated wait proof")
+	if _, valid := currentBinding(); valid {
+		t.Fatal("conflicting binding retained generated evidence")
 	}
 }
 
@@ -482,5 +478,253 @@ func TestAdoptionKeepsItsNativeBoundaryAfterParentReturn(t *testing.T) {
 		if proof.PreviousNative != boundary || ends[id] != "confirmed" || proof.Publication == nil || !proof.Publication.Matched {
 			t.Fatalf("inherited boundary disappeared after an earlier child request: %+v, %v", proof, ends)
 		}
+	}
+}
+
+type reentrantRecorderContext struct {
+	context.Context
+	method string
+	call   func()
+}
+
+func (ctx *reentrantRecorderContext) reenter(method string) {
+	if ctx.method == method && ctx.call != nil {
+		call := ctx.call
+		ctx.call = nil
+		call()
+	}
+}
+
+func (ctx *reentrantRecorderContext) Err() error {
+	ctx.reenter("Err")
+	return ctx.Context.Err()
+}
+
+func (ctx *reentrantRecorderContext) Deadline() (time.Time, bool) {
+	ctx.reenter("Deadline")
+	return ctx.Context.Deadline()
+}
+
+type reentrantRecorderIsError struct{ call func() }
+
+func (*reentrantRecorderIsError) Error() string { return "reentrant Is" }
+
+func (err *reentrantRecorderIsError) Is(target error) bool {
+	if err.call != nil {
+		call := err.call
+		err.call = nil
+		call()
+	}
+	return target == context.Canceled
+}
+
+type reentrantRecorderUnwrapError struct{ call func() }
+
+func (*reentrantRecorderUnwrapError) Error() string { return "reentrant Unwrap" }
+
+func (err *reentrantRecorderUnwrapError) Unwrap() error {
+	if err.call != nil {
+		call := err.call
+		err.call = nil
+		call()
+	}
+	return context.Canceled
+}
+
+func TestRecorderApplicationMethodsMayReenter(t *testing.T) {
+	const variable = "SITERECORD_REENTRY_CHILD"
+	if mode := os.Getenv(variable); mode != "" {
+		_, uri := testnats.Start(t)
+		conn, _ := tracedConnection(t, uri)
+		js := tracedContext(t, conn)
+		path := recorderFile(t)
+		base := testwait.Context(t)
+		called := false
+		nested := func() {
+			called = true
+			if _, err := js.StreamInfo("inner", nats.Context(base)); !errors.Is(err, nats.ErrStreamNotFound) {
+				t.Fatalf("nested request returned %v, want not found", err)
+			}
+		}
+		subject := "$JS.API.STREAM.INFO.outer"
+		switch mode {
+		case "open-Err", "open-Deadline", "gate-Err", "gate-Deadline":
+			callback := nested
+			var released chan struct{}
+			if strings.HasPrefix(mode, "gate-") {
+				if err := os.WriteFile(path+".gate", nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				released = make(chan struct{})
+				go func() {
+					defer close(released)
+					awaitHeld(t, path, 0)
+					if err := os.Remove(path + ".gate"); err != nil {
+						t.Error(err)
+					}
+				}()
+				callback = func() {
+					lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer lock.Close()
+					if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+						t.Fatalf("application context method ran under the gate's shared lock: %v", err)
+					}
+					if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+						t.Fatal(err)
+					}
+					nested()
+				}
+			}
+			_, method, _ := strings.Cut(mode, "-")
+			ctx := &reentrantRecorderContext{Context: base, method: method, call: callback}
+			defer Enter("reentrant-raw")()
+			raw := Raw(ctx, conn, subject)
+			if released != nil {
+				testwait.Receive(t, "the held gate to release", released)
+			}
+			nativeTestRequest(t, base, conn, subject)
+			raw.Answered()
+			raw.Returned(nil)
+		case "inspect-Err", "inspect-Deadline":
+			ctx := &reentrantRecorderContext{Context: base, method: strings.TrimPrefix(mode, "inspect-")}
+			raw := Raw(ctx, conn, subject)
+			ctx.call = nested
+			Closing(conn)
+			if called {
+				t.Fatal("Closing evaluated an application context method")
+			}
+			raw.Dropped()
+			nested()
+			if unsettled(connectionFor(conn)) {
+				t.Fatal("the dropped candidate remained pending")
+			}
+		case "return-Is", "return-Unwrap":
+			defer Enter("reentrant-return")()
+			raw := Raw(base, conn, subject)
+			nativeTestRequest(t, base, conn, subject)
+			call := nested
+			if mode == "return-Is" {
+				raw.Returned(&reentrantRecorderIsError{call: call})
+			} else {
+				raw.Returned(&reentrantRecorderUnwrapError{call: call})
+			}
+			if called {
+				t.Fatal("the recorder evaluated an application error method")
+			}
+			nested()
+		default:
+			t.Fatalf("unknown child mode %q", mode)
+		}
+		if !called {
+			t.Fatal("the application method was not evaluated")
+		}
+		candidates, ends := awaitEnded(t, path)
+		if len(candidates) != 2 || len(ends) != 2 {
+			t.Fatalf("candidates %+v ended %v, want two terminal requests", candidates, ends)
+		}
+		for _, candidate := range candidates {
+			want := "confirmed"
+			if candidate.Subject == subject && strings.HasPrefix(mode, "inspect-") {
+				want = "dropped"
+			}
+			if ends[candidate.ID] != want {
+				t.Errorf("%s ended %q, want %s", candidate.Subject, ends[candidate.ID], want)
+			}
+		}
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"open-Err", "open-Deadline", "gate-Err", "gate-Deadline", "inspect-Err", "inspect-Deadline", "return-Is", "return-Unwrap"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, exe, "-test.run=^TestRecorderApplicationMethodsMayReenter$")
+			cmd.Env = append(os.Environ(), variable+"="+mode)
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("application callback did not finish its nested request: %v\n%s", err, output)
+			}
+		})
+	}
+}
+
+func captureRecorderRecursion(depth int, deferred func(Token)) Token {
+	defer Enter("recursive-entry")()
+	if depth > 0 {
+		return captureRecorderRecursion(depth-1, deferred)
+	}
+	token := Capture()
+	if deferred != nil {
+		defer deferred(token)
+	}
+	return token
+}
+
+func TestFiniteRecursiveDeferredAncestryRemainsComplete(t *testing.T) {
+	for _, mode := range []string{"active recursion", "returned recursion", "adopted recursion"} {
+		t.Run(mode, func(t *testing.T) {
+			bindRecorderTest(t)
+			_, uri := testnats.Start(t)
+			conn, _ := tracedConnection(t, uri)
+			path := recorderFile(t)
+			ctx := testwait.Context(t)
+			invoke := func(token Token) {
+				if mode == "adopted recursion" {
+					defer token.Adopt()()
+					defer Enter("deferred-entry")()
+				} else {
+					defer Invoke("deferred-origin", token)()
+				}
+				raw := Raw(ctx, conn, "$JS.API.STREAM.INFO.deep")
+				nativeTestRequest(t, ctx, conn, "$JS.API.STREAM.INFO.deep")
+				raw.Answered()
+				raw.Returned(nil)
+			}
+			if mode == "active recursion" {
+				captureRecorderRecursion(160, invoke)
+			} else {
+				invoke(captureRecorderRecursion(160, nil))
+			}
+			wantJoins := 1
+			if mode == "adopted recursion" {
+				wantJoins = 3
+			}
+			proofs, ends := latestEvidence(t, path)
+			if len(proofs) != 1 {
+				t.Fatalf("proofs %d, want one", len(proofs))
+			}
+			for id, proof := range proofs {
+				if ends[id] != "confirmed" || proof == nil || !proof.Valid || proof.Publication == nil || !proof.Publication.Matched {
+					t.Fatalf("finite ancestry lost request proof: %+v, %v", proof, ends)
+				}
+				recursive, origins := 0, 0
+				for _, application := range proof.Applications {
+					if application.Entry == "recursive-entry" {
+						recursive++
+					}
+					if application.Origin == "deferred-origin" || application.Entry == "deferred-entry" {
+						origins++
+					}
+				}
+				if recursive != 161 || origins != 1 || len(proof.Joins) != wantJoins {
+					t.Fatalf("ancestry has %d recursive entries, %d invocations and %d joins, want 161, 1 and %d", recursive, origins, len(proof.Joins), wantJoins)
+				}
+				for _, segment := range proof.Segments {
+					if !segment.Complete || len(segment.Frames) == 0 {
+						t.Fatalf("finite capture became incomplete: %+v", segment)
+					}
+					for index, frame := range segment.Frames {
+						if frame.Index != index {
+							t.Fatalf("finite capture lost ordered frames: %+v", segment)
+						}
+					}
+				}
+			}
+		})
 	}
 }

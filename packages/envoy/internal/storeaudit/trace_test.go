@@ -9,11 +9,6 @@ import (
 	"time"
 )
 
-// parseIngress reads one line of a member's protocol trace at offset in its output: a client's PUB
-// or HPUB of a $JS.API.STREAM. subject, with the time the member traced it, which nats-server's log
-// writes in its local time to the microsecond. A line of a route, gateway or leaf link, or of a
-// client the server runs itself, is no client's. A client's line it cannot read is an error, so
-// that no request drops out of the audit unread.
 func parseIngress(member string, offset int, line string) (streamObservation, bool, error) {
 	var observation streamObservation
 	prefix, operation, incoming := strings.Cut(line, " - <<- [")
@@ -93,7 +88,6 @@ func parseIngress(member string, offset int, line string) (streamObservation, bo
 
 const traceTime = "2006/01/02 15:04:05.000000"
 
-// memberPorts names each member by its client port, the remote port of a recorded socket.
 func (c *cluster) memberPorts(t testing.TB) map[string]string {
 	t.Helper()
 	members := map[string]string{}
@@ -107,10 +101,6 @@ func (c *cluster) memberPorts(t testing.TB) map[string]string {
 	return members
 }
 
-// streamIngress is each $JS.API.STREAM. request the members traced from a client of the run's
-// process since marks, each tied by its member and connection id to its account in /connz, and a
-// problem for each line it cannot read or tie: the rig's own connections (rigConnection) are left
-// out by who they are, never by what they ask.
 func (c *cluster) streamIngress(t testing.TB, marks []int, acc *runAccount) ([]streamObservation, []string) {
 	t.Helper()
 	type connectionKey struct {
@@ -155,8 +145,6 @@ func (c *cluster) streamIngress(t testing.TB, marks []int, acc *runAccount) ([]s
 	return observations, problems
 }
 
-// rigConnection says conn is not the run's process's: another account's, or its account's public
-// user's or admin's.
 func rigConnection(conn connection, acc *runAccount) bool {
 	return conn.Account != acc.name || conn.User == acc.public || conn.Name == adminName(acc)
 }

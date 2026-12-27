@@ -33,9 +33,6 @@ const (
 	opened     = "(github.com/sjawhar/envoy/cmd/listener.opener).Open"
 )
 
-// listed is the register of the rules tree whole: each site a root's closure holds, the
-// watcher's once for the one bucket it reads, and the helper the listener's opener interface
-// hides.
 func listed() register.List {
 	return register.List{
 		Sites: []register.Site{
@@ -55,7 +52,6 @@ func without(list register.List, drop func(register.Site) bool) register.List {
 	return list
 }
 
-// diagnostics is each diagnostic of the rule over list in the rules tree, which holds no // want row.
 func diagnostics(t *testing.T, list register.List) []string {
 	t.Helper()
 	every := func(*analysis.Pass, analysis.Diagnostic, bool) bool { return true }
@@ -167,7 +163,6 @@ func TestTheRecorderPackageIsSkipped(t *testing.T) {
 // A run built with a tag judges the files a build with no tag selects alone: the site of a file
 // only the tag compiles is no site.
 func TestAFileOnlyATaggedBuildSelectsIsNotJudged(t *testing.T) {
-	// Not parallel: it sets GOFLAGS, which the package loader passes to go list (t.Setenv).
 	t.Setenv("GOFLAGS", strings.TrimSpace(os.Getenv("GOFLAGS")+" -tags=storeaudit"))
 	linttest.Expect(t, diagnostics(t, listed()))
 }

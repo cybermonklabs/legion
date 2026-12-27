@@ -53,8 +53,6 @@ func (api JetStreamAPI) subject(kind, stream string) string {
 	return prefix + "." + kind + "." + stream
 }
 
-// requestConn is the connection a raw hook records Requests on: a requester of this package,
-// such as APIRequester, records its own request, so it gets none here.
 func requestConn(requests any) *nats.Conn {
 	conn, _ := requests.(*nats.Conn)
 	return conn

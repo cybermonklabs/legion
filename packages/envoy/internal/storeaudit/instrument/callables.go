@@ -17,14 +17,13 @@ const (
 	packageLevel = "package-level"
 )
 
-// callable is one original function body: a declaration, a literal, the body of a loop over an
-// iterator function, or a package's initializers.
 type callable struct {
 	pkg       *sourcePackage
 	file      *sourceFile
 	source    register.Source
 	signature *types.Signature
 	fn        *types.Func
+	decl      *ast.FuncDecl
 	literal   *ast.FuncLit
 	body      *ast.BlockStmt
 	outer     *callable
@@ -42,7 +41,6 @@ type callable struct {
 	line    int
 }
 
-// owner is the callable whose activation runs c's statements: a loop body belongs to its function.
 func (c *callable) owner() *callable {
 	for c.body == nil && c.outer != nil {
 		c = c.outer
@@ -91,8 +89,13 @@ type publication struct {
 	dispatched bool
 }
 
-// publications are the methods of *nats.Conn that publish, with the parameter that holds the
-// subject or the message that names it.
+func (p *publication) operand() int {
+	if p.expression {
+		return p.subject + 1
+	}
+	return p.subject
+}
+
 var publications = map[string]publication{
 	"Publish":               {method: "Publish", subject: 0},
 	"PublishRequest":        {method: "PublishRequest", subject: 0},
@@ -141,7 +144,6 @@ func newCensus(config Config, p *program) *census {
 
 func (c *census) recorder() string { return c.config.ModulePath + "/internal/siterecord" }
 
-// origin is the module-relative original position, which the register's index records too.
 func (c *census) origin(pos token.Pos) register.Origin {
 	at := c.program.position(pos)
 	path, err := c.program.modulePath(at.Filename)
@@ -174,7 +176,7 @@ func (c *census) read(pkg *sourcePackage) error {
 				if !ok || decl.Body == nil {
 					continue
 				}
-				own := &callable{pkg: pkg, file: file, source: c.definition(fn), signature: fn.Signature(), fn: fn, body: decl.Body}
+				own := &callable{pkg: pkg, file: file, source: c.definition(fn), signature: fn.Signature(), fn: fn, decl: decl, body: decl.Body}
 				c.byFunc[fn] = own
 				c.callables = append(c.callables, own)
 				if err := c.walk(own, decl.Body); err != nil {
@@ -198,8 +200,6 @@ func (c *census) read(pkg *sourcePackage) error {
 	return nil
 }
 
-// walk reads the applications and callable values that in's own statements hold, and starts a
-// callable of its own at each literal and at each loop over an iterator function.
 func (c *census) walk(in *callable, root ast.Node) error {
 	info := in.pkg.info
 	var failure error
@@ -313,8 +313,6 @@ func (c *census) walk(in *callable, root ast.Node) error {
 	return failure
 }
 
-// calledName is the identifier that names the callee of a call, through parentheses and explicit
-// type arguments: that identifier is no callable value.
 func calledName(fun ast.Expr) *ast.Ident {
 	switch fun := ast.Unparen(fun).(type) {
 	case *ast.Ident:
@@ -329,8 +327,6 @@ func calledName(fun ast.Expr) *ast.Ident {
 	return nil
 }
 
-// adopted is the variable whose recorder token call adopts, for the goroutines that the module
-// already hands their callers to.
 func (c *census) adopted(info *types.Info, call *ast.CallExpr) types.Object {
 	selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
 	if !ok || !c.recorderCall(info, call, "Adopt") {
@@ -402,8 +398,6 @@ func (c *census) value(in *callable, name *ast.Ident, selector *ast.SelectorExpr
 	return held
 }
 
-// publication is the publishing method that expr names on a *nats.Conn, or on an interface that a
-// *nats.Conn can hold. A method of the same name on another concrete type publishes nothing itself.
 func (c *census) publication(info *types.Info, expr ast.Expr, fn *types.Func) *publication {
 	known, ok := publications[fn.Name()]
 	if !ok || fn.Signature().Recv() == nil {
@@ -442,7 +436,6 @@ func abstract(fn *types.Func) bool {
 	return ok
 }
 
-// coreSignature is the function type a call through t applies, for a type parameter too.
 func coreSignature(t types.Type) *types.Signature {
 	if t == nil {
 		return nil
@@ -479,8 +472,6 @@ func unnamed(signature *types.Signature) *types.Signature {
 	return types.NewSignatureType(nil, nil, nil, strip(signature.Params()), strip(signature.Results()), signature.Variadic())
 }
 
-// signatureText is the underlying function type with full package paths, or nothing where a type
-// parameter leaves it without one spelling.
 func signatureText(signature *types.Signature) string {
 	if signature == nil || parameterized(signature) {
 		return ""

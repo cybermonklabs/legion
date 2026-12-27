@@ -87,13 +87,23 @@ Run the Go commands from `packages/envoy`:
 
 ```bash
 go build ./cmd/dispatch ./cmd/listener
-go test -timeout 20m ./...
 go test -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
 go run ./cmd/dispatch-modules lint
 bash scripts/code-rules-vet.sh
 ```
+
+Run the module's tests through Bazel from the repository root.
+The store-audit tests require its declared original/generated binaries, manifests and source maps; a module-wide `go test ./...` does not supply those runfiles.
+The tagged recorder and bus tests also require Bazel: their dependency closures select the declared NATS observation archive, while untagged tests keep original NATS.
+
+```bash
+bazel test --config=ci //packages/envoy/internal/storeaudit:storeaudit_test
+bazel test --config=ci //packages/envoy/internal/lint/storesites:storesites_storeaudit_test
+```
+
+The audit's process runs also have public named parts and shards in `internal/storeaudit/BUILD.bazel`; run each required label, including the manual tagged runs.
 
 Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
 `go run ./cmd/dispatch-modules lint` checks the separate module-order rules.

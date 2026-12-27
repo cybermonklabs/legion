@@ -1367,8 +1367,6 @@ func (e *StoreNotMadeError) Unwrap() []error {
 	return withAnswer([]error{ErrStreamNotMade}, e.answer)
 }
 
-// missingStoreError is an error of MissingStore that is no *StoreNotMadeError: its message, which
-// reads as each error of reads.
 type missingStoreError struct {
 	text  string
 	reads []error
@@ -1392,13 +1390,6 @@ func withAnswer(errs []error, answer error) []error {
 	return append(errs, answer)
 }
 
-// readOperatorMadeStream is ensureStreamWithConfig for a client with StreamsOperatorMadeEnvVar
-// set: it reads the stream, sent again while the server leaves the read unanswered (readAgain),
-// and returns the subjects it carries. A stream it finds missing ends it with js's answer, which
-// names the stream's maker, since the client's ensure reads through its own refusal reads
-// (ensureStreamReported, refusalReads). It writes nothing: no create, no reconcile, no role-lane
-// migration. A start (atStart) that finds the stream with no leader, as a raise its maker just made
-// leaves it, waits for one, as ensureStreamWithConfig does, since a write sent now draws no answer.
 func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, at streamEnsure) ([]string, error) {
 	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
 	defer cancel()

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -355,9 +356,6 @@ func TestAPageHeldAtTheGatePastItsListingsDeadlineConfirmsNothing(t *testing.T) 
 	}
 }
 
-// awaitHeld waits for a request to wait at the closed gate of the record file at path, and fails t
-// where path then holds other than opened lines: a goroutine that sleeps in gated has found the
-// gate standing, where one that only made the gate's lock file may not have looked yet.
 func awaitHeld(t *testing.T, path string, opened int) {
 	t.Helper()
 	testwait.Until(t, "a request to wait at the closed gate", func() (struct{}, bool) {
@@ -371,5 +369,16 @@ func awaitHeld(t *testing.T, path string, opened int) {
 	})
 	if lines := recorderLines(t, path); len(lines) != opened {
 		t.Fatalf("the record held %v while the gate stood, want %d lines", lines, opened)
+	}
+}
+
+func allStacks() []byte {
+	data := make([]byte, 64<<10)
+	for {
+		n := runtime.Stack(data, true)
+		if n < len(data) {
+			return data[:n]
+		}
+		data = make([]byte, len(data)*2)
 	}
 }

@@ -21,11 +21,9 @@ import (
 )
 
 const (
-	natsGo    = "github.com/nats-io/nats.go"
-	jetStream = "github.com/nats-io/nats.go/jetstream"
-	// streamAPI is the prefix of every subject a site sends.
-	streamAPI = "$JS.API.STREAM."
-	// packageLevel is the function a site outside any function names.
+	natsGo       = "github.com/nats-io/nats.go"
+	jetStream    = "github.com/nats-io/nats.go/jetstream"
+	streamAPI    = "$JS.API.STREAM."
 	packageLevel = "package-level"
 )
 
@@ -69,9 +67,7 @@ type found struct {
 	origin       token.Pos
 }
 
-// summary is what one function of the pass's package holds.
 type summary struct {
-	// state is 0 before the function is read, 1 while it is, and 2 after.
 	state     uint8
 	returns   []template
 	entries   []Entry
@@ -79,7 +75,6 @@ type summary struct {
 	relations []entryRelation
 }
 
-// finder reads the sites and the helpers of one package's judged files.
 type finder struct {
 	pass      *analysis.Pass
 	methods   map[string]register.Method
@@ -89,14 +84,12 @@ type finder struct {
 	results   map[resultKey]*resultValues
 }
 
-// resultKey names a field path of one result of a function of the package.
 type resultKey struct {
 	fn    *types.Func
 	index int
 	path  string
 }
 
-// resultValues is what resultOf answers for a resultKey, done once its read ends.
 type resultValues struct {
 	done   bool
 	values []template
@@ -122,7 +115,6 @@ func newFinder(pass *analysis.Pass, list register.List, files []*ast.File) *find
 	return f
 }
 
-// returnsOf is each value fn's string result takes, over its parameters, where the rule folds it.
 func (f *finder) returnsOf(fn *types.Func) ([]template, bool) {
 	if _, ok := f.decls[fn]; ok {
 		returns := f.summarize(fn).returns
@@ -135,9 +127,6 @@ func (f *finder) returnsOf(fn *types.Func) ([]template, bool) {
 	return nil, false
 }
 
-// resultOf is each value the field path of result index of fn, a function of the package, takes
-// over its parameters, read from its returns. A result a cycle of calls reaches again while it is
-// read is unknown.
 func (f *finder) resultOf(fn *types.Func, index int, path []string) ([]template, bool) {
 	decl, ok := f.decls[fn]
 	if !ok {
@@ -171,7 +160,6 @@ func (f *finder) resultOf(fn *types.Func, index int, path []string) ([]template,
 	return known.values, len(known.values) > 0
 }
 
-// entriesOf is each request of the helper fn whose store or subject a parameter gives.
 func (f *finder) entriesOf(fn *types.Func) []Entry {
 	if _, ok := f.decls[fn]; ok {
 		return f.summarize(fn).entries
@@ -183,8 +171,6 @@ func (f *finder) entriesOf(fn *types.Func) []Entry {
 	return nil
 }
 
-// summarize reads fn's declaration: its sites, its requests a parameter names, and its result. A
-// function a cycle of calls reaches again while it is read answers what it held so far.
 func (f *finder) summarize(fn *types.Func) *summary {
 	sum := f.summaries[fn]
 	if sum == nil {
@@ -222,7 +208,6 @@ func (f *finder) summarize(fn *types.Func) *summary {
 	return sum
 }
 
-// request is one request a call can send: its subject, or its store and what it sends.
 type request struct {
 	subject     bool
 	t           template
@@ -237,10 +222,6 @@ type entryRelation struct {
 	pos token.Pos
 }
 
-// read is each site in body, the declaration of function, and each request among them whose
-// store or subject a parameter gives. A site is a call, or a method of register.Methods or a
-// helper that body takes as a value: the call through the value sends the request, and the value
-// is where it is named, its store a handle's own or folding to no constant.
 func (s *scope) read(body ast.Node, function string) ([]found, []entryRelation) {
 	var sites []found
 	var relations []entryRelation
@@ -248,15 +229,11 @@ func (s *scope) read(body ast.Node, function string) ([]found, []entryRelation) 
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
-			switch fun := ast.Unparen(n.Fun).(type) {
+			switch fun := calledExpr(n).(type) {
 			case *ast.Ident:
 				called[fun] = true
 			case *ast.SelectorExpr:
 				called[fun.Sel] = true
-			case *ast.IndexExpr:
-				if id, ok := fun.X.(*ast.Ident); ok {
-					called[id] = true
-				}
 			}
 		case *ast.SelectorExpr:
 			selectors[n.Sel] = n
@@ -289,6 +266,17 @@ func (s *scope) read(body ast.Node, function string) ([]found, []entryRelation) 
 	})
 	slices.SortStableFunc(sites, func(a, b found) int { return cmp.Or(cmp.Compare(a.pos, b.pos), cmp.Compare(a.store, b.store)) })
 	return sites, relations
+}
+
+func calledExpr(call *ast.CallExpr) ast.Expr {
+	fun := ast.Unparen(call.Fun)
+	switch instance := fun.(type) {
+	case *ast.IndexExpr:
+		fun = instance.X
+	case *ast.IndexListExpr:
+		fun = instance.X
+	}
+	return ast.Unparen(fun)
 }
 
 func (s *scope) found(function, callee string, pos token.Pos, requests []request, entries *[]Entry) []found {
@@ -343,10 +331,6 @@ func (s *scope) found(function, callee string, pos token.Pos, requests []request
 	return sites
 }
 
-// valueRequests is the full name of the function id names as a value, and the requests a call
-// through the value can send, where it is a method of register.Methods or a helper whose store a
-// parameter names: on the receiver's store for a handle's method, on no store for one that names
-// none, and else on a store that folds to no constant. selector is the selector id ends, if any.
 func (s *scope) valueRequests(id *ast.Ident, selector *ast.SelectorExpr) (string, []request) {
 	fn, ok := s.info().Uses[id].(*types.Func)
 	if !ok {
@@ -375,8 +359,6 @@ func (s *scope) valueRequests(id *ast.Ident, selector *ast.SelectorExpr) (string
 	return callee, requests
 }
 
-// classified is a store a request names, and the verb it sends where its subject named it; or, with
-// unclassified set, the subject of a stream-API request whose verb the rule cannot read.
 type classified struct {
 	name         string
 	folded       bool
@@ -391,9 +373,6 @@ func (r request) verbsOf(store classified) []register.Verb {
 	return r.verbs
 }
 
-// classify is each store req names that folds to a constant or to no constant; a store or a
-// subject a parameter gives is an entry instead, and a stream-API subject whose verb neither folds
-// to one the register knows nor comes from a parameter is unclassified.
 func (s *scope) classify(req request, entries *[]Entry) []classified {
 	if !req.subject {
 		return storeOf(req.t, req.verbs, "", req.role, req.nativeAPI, req.nativeCalls, entries)
@@ -427,15 +406,12 @@ func storeOf(t template, verbs []register.Verb, verb register.Verb, role registe
 	return nil
 }
 
-// verbsLongestFirst is register.Verbs, longest first, the order parseSubject tries them in.
 var verbsLongestFirst = func() []register.Verb {
 	verbs := slices.Clone(register.Verbs)
 	slices.SortFunc(verbs, func(a, b register.Verb) int { return cmp.Compare(len(b), len(a)) })
 	return verbs
 }()
 
-// parseSubject splits what follows $JS.API.STREAM. in a subject, after and the parts after it,
-// into its verb and its store. ok is false where the verb is not all text.
 func parseSubject(after string, rest template) (register.Verb, template, bool) {
 	for _, verb := range verbsLongestFirst {
 		name := string(verb)
@@ -451,10 +427,6 @@ func parseSubject(after string, rest template) (register.Verb, template, bool) {
 	return "", nil, false
 }
 
-// requests is the full name of call's callee and each request the call can send: a method of
-// register.Methods on the store its arguments or its receiver name, a helper's request on the
-// store or the subject its arguments give, or, for any other callee but the standard library's
-// and the recorder's, each argument that is a string or a nats.Msg, as its subject.
 func (s *scope) requests(call *ast.CallExpr) (string, []request) {
 	info := s.info()
 	if tv, ok := info.Types[call.Fun]; ok && tv.IsType() {
@@ -544,8 +516,6 @@ func (s *scope) storeRequests(stores []template, verbs []register.Verb) []reques
 	return out
 }
 
-// bound is whether a subscribe call is passed nats.Bind or nats.BindStream, so it looks no stream
-// up. Options passed as a slice are not read, so such a call looks its stream up.
 func bound(info *types.Info, call *ast.CallExpr) bool {
 	for _, arg := range call.Args {
 		inner, ok := ast.Unparen(arg).(*ast.CallExpr)
@@ -559,7 +529,6 @@ func bound(info *types.Info, call *ast.CallExpr) bool {
 	return false
 }
 
-// standard is whether path is a package of the standard library, which sends no request.
 func standard(path string) bool {
 	first, _, _ := strings.Cut(path, "/")
 	return !strings.Contains(first, ".")
@@ -616,7 +585,6 @@ func dedupeEntries(relations []entryRelation) []Entry {
 	return out
 }
 
-// templateKey writes t as text, its parameters by their index and path.
 func templateKey(t template) string {
 	var b strings.Builder
 	for _, p := range t {
@@ -636,7 +604,6 @@ func templateKey(t template) string {
 	return b.String()
 }
 
-// functionName is the name a site gives its declared function: Name, Type.Name or (*Type).Name.
 func functionName(decl *ast.FuncDecl) string {
 	if decl.Recv == nil || len(decl.Recv.List) == 0 {
 		return decl.Name.Name
@@ -748,8 +715,6 @@ func unseen(pass *analysis.Pass, selectedOriginals bool) []string {
 	return slices.Compact(names)
 }
 
-// builtWithNoTag is whether a build with no build tag, for the GOOS and GOARCH of the run, selects
-// the file named name.
 func builtWithNoTag(pass *analysis.Pass, name string) (bool, error) {
 	context := build.Default
 	context.BuildTags = nil

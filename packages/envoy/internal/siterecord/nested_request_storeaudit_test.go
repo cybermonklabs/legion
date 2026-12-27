@@ -118,3 +118,52 @@ func TestARequestSentObserverKeepsItsNestedCaller(t *testing.T) {
 		}
 	}
 }
+
+func TestACompletedNestedObserverRestoresThePendingOuterRequest(t *testing.T) {
+	path := recorderFile(t)
+	_, uri := testnats.StartConfig(t, `authorization { users: [
+		{ user: "reader", password: "reader", permissions: { publish: { allow: ">", deny: "$JS.API.STREAM.INFO.outer" }, subscribe: ">" } }
+	] }`, []string{"-js"}, false)
+	refused := make(chan struct{}, 1)
+	conn, _ := tracedConnection(t, uri, asUser(uri, "reader"), nats.ErrorHandler(func(_ *nats.Conn, sub *nats.Subscription, err error) {
+		if sub == nil && errors.Is(err, nats.ErrPermissionViolation) {
+			refused <- struct{}{}
+		}
+	}))
+	ctx := testwait.Context(t)
+	nested := make(chan error, 1)
+	var js nats.JetStreamContext
+	js = tracedContext(t, conn, nats.ClientTrace{RequestSent: func(subject string, _ []byte) {
+		if subject == "$JS.API.STREAM.INFO.outer" {
+			_, err := js.StreamInfo("inner", nats.Context(ctx))
+			nested <- err
+		}
+	}})
+	returned := make(chan error, 1)
+	go func() {
+		_, err := js.StreamInfo("outer", nats.Context(ctx))
+		returned <- err
+	}()
+	if err := testwait.Receive(t, "the completed nested request", nested); !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Fatalf("nested request returned %v, want not found", err)
+	}
+	testwait.Receive(t, "the outer publication's refusal", refused)
+	testwait.Until(t, "the outer request to queue its own native publication", func() (int, bool) {
+		count := len(eligibleCandidates(connectionFor(conn), connectionFor(conn).source().Socket))
+		return count, count == 1
+	})
+	Closing(conn)
+	conn.Close()
+	if err := testwait.Receive(t, "the outer request to return", returned); !errors.Is(err, nats.ErrConnectionClosed) {
+		t.Fatalf("outer request returned %v, want connection closed", err)
+	}
+	candidates, ends := awaitEnded(t, path)
+	if len(candidates) != 2 || len(ends) != 2 {
+		t.Fatalf("candidates %+v ended %v, want two confirmed requests", candidates, ends)
+	}
+	for _, candidate := range candidates {
+		if ends[candidate.ID] != "confirmed" {
+			t.Errorf("%s ended %q after its nested request completed, want confirmed", candidate.Subject, ends[candidate.ID])
+		}
+	}
+}

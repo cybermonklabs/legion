@@ -15,15 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// eachNeededStoreMissingAloneIsNamed runs, in build b, the process's run of store missing alone,
-// one of audit.MissingAloneStores (missingAloneRun): a run on an account of its own that holds the stores
-// the process needs but that one, and each store it probes without needing as production's hub holds
-// it (fillNeeded), started and restarted. The process with the variable writes no store, and each
-// start writes a line that names the store with the message of its maker's repair (unnamedStarts)
-// and, where it does not end by itself, runs on for holdAfterNaming once that line is there
-// (shortHolds). In the storeaudit pass the process reaches a site of the store. In the untagged pass
-// it requests the store and, where the run repeats, names it at least twice from its serving point
-// (repeatProblems).
 func eachNeededStoreMissingAloneIsNamed(t testing.TB, name, store string, b build) {
 	t = late{t}
 	list := register(t)
@@ -55,13 +46,6 @@ func eachNeededStoreMissingAloneIsNamed(t testing.TB, name, store string, b buil
 	}
 }
 
-// missingAloneRun is p's run in build b on the hub that lacks store alone. It drives only the events
-// that reach the store where no open of it comes at the start, under the release's grant alone. It
-// reads the readiness probe only where the store opens after readiness alone: then the hub holds
-// every store the process needs at its start. Where one opens at the start, a start may stop if it
-// needs the store to serve (startNeeds) or the store is a copied bucket. Each start that may not stop
-// must serve, and each that serves without a store that is no copied bucket runs on for two log
-// periods from there, in either build so that the two are observed alike.
 func missingAloneRun(t testing.TB, list storesites.List, p storesites.Process, store string, b build) run {
 	t.Helper()
 	r := selectedRun(t, list, audit.ScenarioMissing, p.Name, store, grantRelease, b)
@@ -98,8 +82,6 @@ func missingAloneRun(t testing.TB, list storesites.List, p storesites.Process, s
 	return r
 }
 
-// shortHolds are the starts that ran until the rig stopped them, less than hold after the line that
-// named the missing store: a create on a later try of the open would not show there.
 func shortHolds(starts []startReport, hold time.Duration) []string {
 	var problems []string
 	for i, start := range starts {
@@ -110,13 +92,8 @@ func shortHolds(starts []startReport, hold time.Duration) []string {
 	return problems
 }
 
-// startNeeds are the stores, copied buckets aside, without which a start serves no point: it waits
-// for the store or ends. It serves without each other store its missing-alone runs lack.
 var startNeeds = []string{"ENVOY_NOTIFICATIONS", "ENVOY_CI_EVENTS", "KV_envoy_dpop_proofs"}
 
-// repeatProblems are the starts that served without store and ran on for less than two log periods
-// from there, or named it fewer than twice there: a wait that names its store once is silent while
-// the store stays missing.
 func repeatProblems(starts []startReport, store string) []string {
 	var problems []string
 	for i, start := range starts {
@@ -133,38 +110,19 @@ func repeatProblems(starts []startReport, store string) []string {
 	return problems
 }
 
-// startRetry is how often a listener's start that waits for a store it lacks tries it again
-// (cmd/listener's bucketWaitInterval). A start of Dispatch that lacks a store it opens ends
-// instead, and tries it no more.
 const startRetry = 2 * time.Second
 
-// loopRetry is how often each periodic task that opens a store opens it again, under the rig's
-// settings and its timing setting, after a try that found it missing.
 var loopRetry = map[string]time.Duration{
-	// Each waits 1 s after its first failed try and twice as long after each next one, so its first
-	// two retries come 1 s and 2 s apart (cmd/listener's mergeStateReadiness, Dispatch's recordWatch).
-	"merge-state-open": 2 * time.Second,
-	"intake-takeover":  2 * time.Second,
-	// internal/dispatch/delivery's durableBindInterval, between the CI lanes' bind tries.
-	"ci-intake-bind": 2 * time.Second,
-	// mergestate.PassInterval, cireconcile.VerifyInterval and privateprojects.Interval, each 5 s.
+	"merge-state-open":        2 * time.Second,
+	"intake-takeover":         2 * time.Second,
+	"ci-intake-bind":          2 * time.Second,
 	"merge-state-reader":      min(5*time.Second, periodCap),
 	"ci-verify":               min(5*time.Second, periodCap),
 	"private-projects-writer": min(5*time.Second, periodCap),
-	// cireconcile.Interval.
-	"ci-reconcile": min(5*time.Minute, periodCap),
-	// The rig's DISPATCH_TEST_REDELIVERY_INTERVAL.
-	"redelivery-sweep": min(10*time.Second, periodCap),
+	"ci-reconcile":            min(5*time.Minute, periodCap),
+	"redelivery-sweep":        min(10*time.Second, periodCap),
 }
 
-// holdAfterNaming is how long a start of p under run on a hub that lacks store runs on after it names
-// the store: two retry intervals of the store, the longest period after which an open of it that p
-// reaches comes again, so that a create on a later try shows; and the line that says why. An open
-// that an event reaches comes again only where p retries the event (eventRetries), on a backoff
-// rather than on a period, so the run holds until two retries of that event read the store: the
-// outbox's persisted attempts (retryObserver) or the relay's redeliveries (redeliveryObserver). An
-// event that p does not retry comes no more once the run drives it, and nor does the open of a start
-// that ends.
 func holdAfterNaming(t testing.TB, list storesites.List, p storesites.Process, run storesites.Settings, store string) (time.Duration, string) {
 	t.Helper()
 	var interval time.Duration
@@ -211,8 +169,6 @@ func holdAfterNaming(t testing.TB, list storesites.List, p storesites.Process, r
 	return 2 * interval, "two retry intervals of its opens (" + strings.Join(by, ", ") + ")"
 }
 
-// openedAtStart is whether p opens or probes store at its start under run, at a site the register
-// marks reached at start.
 func openedAtStart(list storesites.List, p string, run storesites.Settings, store string) bool {
 	for _, site := range list.Sites {
 		if site.Store != store {
@@ -227,10 +183,6 @@ func openedAtStart(list storesites.List, p string, run storesites.Settings, stor
 	return false
 }
 
-// waitFloor is how long a run of p under run on a hub that holds held lasts at least, its starts
-// together from their serving points, and the report's note of it: two retry intervals
-// (holdAfterNaming) of each store p needs under run that the hub lacks, which p waits for, so a
-// create on a later try shows; none where the hub lacks no store p tries again.
 func waitFloor(t testing.TB, list storesites.List, p storesites.Process, run storesites.Settings, held []string) (time.Duration, []string) {
 	t.Helper()
 	var floor time.Duration
@@ -250,14 +202,6 @@ func waitFloor(t testing.TB, list storesites.List, p storesites.Process, run sto
 	return floor, []string{fmt.Sprintf("its starts last %s together from their serving points: two retry intervals of each store it waits for (%s)", floor, strings.Join(waits, "; "))}
 }
 
-// fillNeeded fills acc as the hub of p's run of missing alone, at three copies with the switch
-// unset: each store p needs under run, and each store p probes under run, without needing it, that
-// production's hub holds (productionStores), each made by its maker; then the admin deletes
-// missing. A maker's start can wait for another store before it makes its own, as the session
-// listener's waits for the copied buckets, so missing goes only once each maker has made its
-// stores. Each store p probes without needing it is then held as production's hub holds it:
-// fillNeeded fails t on one held otherwise. It answers what each maker and the admin did, and each
-// such store's state.
 func (c *cluster) fillNeeded(t testing.TB, list storesites.List, acc *runAccount, p string, run storesites.Settings, missing string) []string {
 	t.Helper()
 	needed := audit.NeededStores(list, p, run)
@@ -285,8 +229,6 @@ func (c *cluster) fillNeeded(t testing.TB, list storesites.List, acc *runAccount
 	return did
 }
 
-// removeStore deletes store from acc as its admin and waits until the account's stream names no
-// longer hold it, and answers the line of what it did, for the run's fill.
 func (c *cluster) removeStore(t testing.TB, acc *runAccount, store string) string {
 	t.Helper()
 	conn := c.admin(t, acc, 0)

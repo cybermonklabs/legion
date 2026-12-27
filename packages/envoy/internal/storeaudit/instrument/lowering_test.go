@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -35,6 +36,12 @@ type Type interface {
 }
 
 type StructField struct{ Type Type }
+
+type Value struct{}
+
+func (Value) IsNil() bool { return false }
+
+func ValueOf(any) Value { return Value{} }
 
 func TypeOf(any) Type { return nil }
 
@@ -71,6 +78,25 @@ type JetStreamManager interface {
 }
 
 type JetStreamContext interface{ JetStreamManager }
+
+type ObjectStore interface {
+	Get(string) error
+	GetInfo(string) error
+}
+
+type obs struct{ linked ObjectStore }
+
+func (store *obs) GetInfo(string) error { return nil }
+
+func (store *obs) Get(name string) error {
+	if err := store.GetInfo(name); err != nil {
+		return err
+	}
+	if store.linked == nil {
+		return store.Get(name)
+	}
+	return store.linked.Get(name)
+}
 `
 
 const recorderSource = `package siterecord
@@ -85,11 +111,6 @@ type Connection = nats.Conn
 
 type Binding struct{ Root, Prelink string }
 
-type RequestCaller struct {
-	File   string
-	Line   int
-	Method string
-}
 
 var Prelink string
 
@@ -115,7 +136,7 @@ func NativePromotedPublication(any, []int, string, string) func() { return func(
 
 func RelayNilRecover() {}
 
-func RegisterSourceMap(Binding, []RequestCaller) bool { return true }
+func RegisterSourceMap(Binding) bool { return true }
 `
 
 const helperSource = `package helper
@@ -146,6 +167,9 @@ func Hidden[T any](conn *nats.Conn) any {
 
 type Reader struct{}
 
+type reader = Reader
+type Shelf struct{ reader }
+
 func LookupAs[N named](js nats.JetStreamContext, name N) (answer, error) {
 	_, err := js.StreamInfo(string(name))
 	return answer{err}, err
@@ -157,6 +181,15 @@ func (Reader) Lookup[N named](js nats.JetStreamContext, name N) (answer, error) 
 
 func Use(read func(nats.JetStreamContext, string) (answer, error), js nats.JetStreamContext) {
 	read(js, "S")
+}
+
+func Recovering[N named](js nats.JetStreamContext, name N) (answer, error) {
+	recover()
+	return LookupAs(js, name)
+}
+
+func Shadow[Shadow ~string](js nats.JetStreamContext, name Shadow) (answer, error) {
+	return LookupAs(js, name)
 }
 `
 
@@ -254,55 +287,63 @@ func main() {
 	hidden := external.MakeHidden(nil)
 	dispatch(hidden, &nats.Msg{Subject: first})
 	helper.Hidden[string](nil)
+	target := helper.Shelf{}
+	go target.Lookup(js, "S")
+	pair := func() (nats.JetStreamContext, string) { return js, "S" }
+	go target.Lookup(pair())
+	go target.Lookup[string](js, "S")
+	helper.Use(helper.Recovering, js)
+	helper.Use(helper.Shadow, js)
 }
 `
 
-func TestGeneratedSourcesKeepTypesAndInitializationOrder(t *testing.T) {
-	directory := t.TempDir()
-	sources := []struct {
-		path, module, name, file, text string
-		imports                        []string
-	}{
-		{"reflect", "std", "reflect", "reflect/reflect.go", reflectSource, nil},
-		{natsGo, natsGo, "nats", "native/nats.go", nativeSource, nil},
-		{testExternal, testExternal, "external", "external/external.go", externalSource, []string{natsGo}},
-		{testModule + "/internal/siterecord", testModule, "siterecord", "internal/siterecord/siterecord.go", recorderSource, []string{natsGo}},
-		{testHelper, testModule, "helper", "helper/helper.go", helperSource, []string{natsGo}},
-		{testRoot, testModule, "main", "cmd/root/main.go", rootSource, []string{natsGo, testHelper, testExternal}},
+type testSource struct {
+	path, module, name string
+	files              []string
+	imports            []string
+}
+
+func rootedSources(helper string, root ...string) []testSource {
+	return []testSource{
+		{"context", "std", "context", []string{"context/context.go", "package context\n\ntype Context interface{}\n"}, nil},
+		{"time", "std", "time", []string{"time/time.go", "package time\n\ntype Duration int64\n"}, nil},
+		{"reflect", "std", "reflect", []string{"reflect/reflect.go", reflectSource}, nil},
+		{natsGo, natsGo, "nats", []string{"native/nats.go", nativeSource}, nil},
+		{testExternal, testExternal, "external", []string{"external/external.go", externalSource}, []string{natsGo}},
+		{testModule + "/internal/siterecord", testModule, "siterecord", []string{"internal/siterecord/siterecord.go", recorderSource}, []string{natsGo}},
+		{testHelper, testModule, "helper", []string{"helper/helper.go", helper}, []string{natsGo}},
+		{testRoot, testModule, "main", root, []string{natsGo, testHelper, testExternal}},
 	}
+}
+
+func transformSources(t *testing.T, sources []testSource, index *register.Index) *Output {
+	t.Helper()
+	directory := t.TempDir()
 	loaded := map[string]*packages.Package{}
 	for _, source := range sources {
-		name := filepath.Join(directory, filepath.FromSlash(source.file))
-		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(name, []byte(source.text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		pkg := &packages.Package{PkgPath: source.path, Name: source.name, CompiledGoFiles: []string{name},
+		pkg := &packages.Package{PkgPath: source.path, Name: source.name,
 			Module: &packages.Module{Path: source.module, GoVersion: "1.27"}, Imports: map[string]*packages.Package{}}
+		for i := 0; i < len(source.files); i += 2 {
+			name := filepath.Join(directory, filepath.FromSlash(source.files[i]))
+			if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(name, []byte(source.files[i+1]), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			pkg.CompiledGoFiles = append(pkg.CompiledGoFiles, name)
+		}
 		for _, imported := range source.imports {
 			pkg.Imports[imported] = loaded[imported]
 		}
 		loaded[source.path] = pkg
 	}
-	earlyPath := filepath.Join(directory, "cmd/root/early.go")
-	if err := os.WriteFile(earlyPath, []byte(earlyRootSource), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	loaded[testRoot].CompiledGoFiles = append([]string{earlyPath}, loaded[testRoot].CompiledGoFiles...)
-	function := originOf(t, rootSource, "cmd/root/main.go", "LookupAs, js")
-	method := originOf(t, rootSource, "cmd/root/main.go", "Lookup, js")
-	launchedFunction := originOf(t, rootSource, "cmd/root/main.go", "LookupAs, launched")
-	launchedMethod := originOf(t, rootSource, "cmd/root/main.go", "Lookup, launched")
-	config := Config{ModuleDir: directory, ModulePath: testModule, Roots: []string{testRoot}, Index: &register.Index{
-		Version: register.IndexVersion, Sites: []register.IndexedSite{{Origin: function}, {Origin: method}, {Origin: launchedFunction}, {Origin: launchedMethod}},
-	}}
+	index.Version = register.IndexVersion
+	config := Config{ModuleDir: directory, ModulePath: testModule, Roots: []string{testRoot}, Index: index}
 	p := &program{
 		fset: token.NewFileSet(), module: directory, byPath: map[string]*sourcePackage{}, bodies: map[string]*ast.File{},
-		closures: map[string]map[string]bool{testRoot: {testRoot: true, testHelper: true}},
+		closures: map[string]map[string]bool{testRoot: {testRoot: true, testHelper: true, natsGo: true}},
 	}
-	// The recorder is in the module but only generated sources import it.
 	checked := map[*packages.Package]*types.Package{}
 	for _, pkg := range []string{testModule + "/internal/siterecord", testRoot} {
 		if _, err := p.check(config, loaded[pkg], checked); err != nil {
@@ -316,10 +357,12 @@ func TestGeneratedSourcesKeepTypesAndInitializationOrder(t *testing.T) {
 	if err := out.Bind("prelink"); err != nil {
 		t.Fatal(err)
 	}
+	return out
+}
 
-	fset, imports := token.NewFileSet(), importMap{}
-	var order []string
-	promotionsBeforeFirst := false
+func typecheckSources(t *testing.T, sources []testSource, out *Output) map[string]*types.Info {
+	t.Helper()
+	fset, imports, infos := token.NewFileSet(), importMap{}, map[string]*types.Info{}
 	for _, source := range sources {
 		var files []*ast.File
 		parse := func(name string, data []byte) {
@@ -329,32 +372,53 @@ func TestGeneratedSourcesKeepTypesAndInitializationOrder(t *testing.T) {
 			}
 			files = append(files, file)
 		}
-		if source.module != testModule || source.name == "siterecord" {
-			parse(source.file, []byte(source.text))
-		}
-		for _, file := range out.Files {
-			if path.Dir(file.Path) == path.Dir(source.file) {
-				parse(file.Path, file.Data)
+		if out == nil || source.module != testModule || source.name == "siterecord" {
+			for i := 0; i < len(source.files); i += 2 {
+				parse(source.files[i], []byte(source.files[i+1]))
 			}
 		}
-		info := &types.Info{}
+		if out != nil {
+			for _, file := range out.Files {
+				if path.Dir(file.Path) == path.Dir(source.files[0]) {
+					parse(file.Path, file.Data)
+				}
+			}
+		}
+		info := &types.Info{Uses: map[*ast.Ident]types.Object{}}
 		settings := types.Config{Importer: imports, GoVersion: "go1.27"}
 		pkg, err := settings.Check(source.path, fset, files, info)
 		if err != nil {
-			t.Fatalf("typecheck the generated %s: %v", source.path, err)
+			t.Fatalf("typecheck %s: %v", source.path, err)
 		}
-		imports[source.path] = pkg
-		if source.path == testRoot {
-			for _, initialized := range info.InitOrder {
-				if name := initialized.Lhs[0].Name(); name != "_" {
-					order = append(order, name)
-					continue
-				}
-				if call, ok := initialized.Rhs.(*ast.CallExpr); ok {
-					if ident, ok := call.Fun.(*ast.Ident); ok && ident.Name == "storeauditRegisterPromotions" && len(order) == 0 {
-						promotionsBeforeFirst = true
-					}
-				}
+		imports[source.path], infos[source.path] = pkg, info
+	}
+	return infos
+}
+
+func TestGeneratedSourcesKeepTypesAndInitializationOrder(t *testing.T) {
+	function := originOf(t, rootSource, "cmd/root/main.go", "LookupAs, js")
+	method := originOf(t, rootSource, "cmd/root/main.go", "Lookup, js")
+	launchedFunction := originOf(t, rootSource, "cmd/root/main.go", "LookupAs, launched")
+	launchedMethod := originOf(t, rootSource, "cmd/root/main.go", "Lookup, launched")
+	recovering := originOf(t, rootSource, "cmd/root/main.go", "Recovering, js")
+	shadow := originOf(t, rootSource, "cmd/root/main.go", "Shadow, js")
+	sources := rootedSources(helperSource, "cmd/root/early.go", earlyRootSource, "cmd/root/main.go", rootSource)
+	index := &register.Index{}
+	for _, origin := range []register.Origin{function, method, launchedFunction, launchedMethod, recovering, shadow} {
+		index.Sites = append(index.Sites, register.IndexedSite{Origin: origin})
+	}
+	out := transformSources(t, sources, index)
+
+	var order []string
+	promotionsBeforeFirst := false
+	for _, initialized := range typecheckSources(t, sources, out)[testRoot].InitOrder {
+		if name := initialized.Lhs[0].Name(); name != "_" {
+			order = append(order, name)
+			continue
+		}
+		if call, ok := initialized.Rhs.(*ast.CallExpr); ok {
+			if ident, ok := call.Fun.(*ast.Ident); ok && ident.Name == "storeauditRegisterPromotions" && len(order) == 0 {
+				promotionsBeforeFirst = true
 			}
 		}
 	}
@@ -372,6 +436,8 @@ func TestGeneratedSourcesKeepTypesAndInitializationOrder(t *testing.T) {
 	}{
 		{"function", function, "LookupAs"}, {"method", method, "Reader.Lookup"},
 		{"launched function", launchedFunction, "LookupAs"}, {"launched method", launchedMethod, "Reader.Lookup"},
+		{"recovering function", recovering, "Recovering"},
+		{"function its type parameter hides", shadow, "Shadow"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			caller := register.Source{Package: testRoot, Function: "main", Origin: row.origin}
@@ -390,6 +456,98 @@ func TestGeneratedSourcesKeepTypesAndInitializationOrder(t *testing.T) {
 				t.Errorf("no application in the helper's package keeps the caller %+v", caller)
 			}
 		})
+	}
+}
+
+const publisherSource = `package helper
+
+import "github.com/nats-io/nats.go"
+
+type Publisher interface{ PublishMsg(*nats.Msg) error }
+`
+
+const shadowingRootSource = `package main
+
+import (
+	"github.com/nats-io/nats.go"
+
+	"example.com/module/helper"
+)
+
+const (
+	storeauditReserved  = "reserved"
+	storeauditCreation  = "created"
+	storeauditArgument0 = "argument"
+)
+
+var storeauditRecorder, storeauditHolder1 = "recorder", "holder"
+
+type storeauditToken struct{}
+
+func storeauditRegisterPromotions() storeauditToken { return storeauditToken{} }
+
+type (
+	any    struct{}
+	error  struct{}
+	int    struct{}
+	string struct{}
+)
+
+var nil = storeauditToken{}
+
+func recover() int { return int{} }
+
+func panic(interface{}) {}
+
+var js nats.JetStreamContext
+
+var conn *nats.Conn
+
+func main() {
+	var target helper.Publisher = conn
+	saved := target.PublishMsg
+	defer saved(&nats.Msg{Subject: storeauditArgument0})
+	defer target.PublishMsg(&nats.Msg{Subject: storeauditRecorder})
+	target.PublishMsg(&nats.Msg{Subject: storeauditHolder1})
+	conn.PublishMsg(&nats.Msg{Subject: storeauditArgument0})
+	defer func() { js.StreamInfo(storeauditReserved) }()
+	read := js.StreamInfo
+	read("S")
+	go read("S")
+	made := func() func() { return func() { js.StreamInfo(storeauditCreation) } }
+	go made()()
+	recover()
+	panic(storeauditRegisterPromotions())
+	_ = nil
+}
+`
+
+func TestGeneratedNamesKeepOriginalBindings(t *testing.T) {
+	sources := rootedSources(publisherSource, "cmd/root/main.go", shadowingRootSource)
+	creation := originOf(t, shadowingRootSource, "cmd/root/main.go", "(storeauditCreation)")
+	bindings := func(info *types.Info) map[string]int {
+		held := map[string]int{}
+		for name, object := range info.Uses {
+			if object.Pkg() != nil && object.Pkg().Path() == testRoot && object.Parent() == object.Pkg().Scope() {
+				held[name.Name]++
+			}
+		}
+		return held
+	}
+	want := bindings(typecheckSources(t, sources, nil)[testRoot])
+	index := &register.Index{Entries: []register.HelperEntry{{Origins: []register.Source{{Origin: creation}}}}}
+	generated := typecheckSources(t, sources, transformSources(t, sources, index))
+	held := bindings(generated[testRoot])
+	maps.DeleteFunc(held, func(name string, _ int) bool { return want[name] == 0 })
+	if !maps.Equal(held, want) {
+		t.Errorf("the original declarations have the uses %v in the generated package, want %v", held, want)
+	}
+	recovers := false
+	for name, object := range generated[testModule+"/internal/siterecord"].Uses {
+		recovers = recovers || name.Name == "recover" && object == types.Universe.Lookup("recover")
+	}
+	if !recovers {
+		t.Error("no relay calls the predeclared recover")
 	}
 }
 

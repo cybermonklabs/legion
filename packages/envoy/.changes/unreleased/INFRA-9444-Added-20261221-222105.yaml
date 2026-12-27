@@ -26,7 +26,8 @@ body: |-
   unexported consumer interfaces, a listed interface passed on as another interface, instantiated
   generic implementations and values bound through a type constraint.
   The store audit matches each observed request to one server-confirmed record on its source
-  connection, rejects serving processes that exit early, and observes retried missing-store opens.
+  connection, rejects surplus confirmations and physically inconsistent attribution, rejects
+  serving processes that exit early, and observes retried missing-store opens.
   Its derived source index uses the analyzer's typed call allocation and register matching.
   A declared tagged-source transform delegates callable transport and control flow to Go, preserving
   saved copies, captured receivers, returned and deferred callables, generic calls and child ancestry.
@@ -36,17 +37,30 @@ body: |-
   bound to the innermost live attempt without borrowing a sibling or outer attempt.
   Repeated object reads retain independent receiver and linked-target keys through helpers,
   including same-bucket links, their observed verbs and native operations.
+  Pinned native call-site edges reject an incomplete recursive object path instead of changing
+  its receiver/link role. A launch's captured origin and adoption must identify the same expression.
   Requests sent by a caller's trace observer retain their nested ancestry but prove only their own
   native invocation, not the outer request.
-  One cached Bazel action generates tagged sources and maps from declared original sources with the
-  selected SDK and offline module proxy; rules_go compiles those generated sources.
+  Completed nested trace calls restore their enclosing pending request without borrowing inner
+  receipts. Application context methods run outside recorder and gate locks; return errors do not
+  decide enqueue identity or invoke application error methods.
+  Finite recursive creation and adoption ancestry remains complete beyond 128 activations.
+  Declared Bazel actions generate tagged module sources and one observation variant of the pinned
+  NATS root package with the selected SDK and offline module proxy. Each candidate receives a native
+  enqueue receipt on its own dialed socket. Replies and socket fences require that receipt, so a
+  canceled unsent request cannot borrow another same-subject send, while cancellation after a send
+  retains its confirmation. The tagged recorder and bus tests select the same observed native
+  dependency throughout their closures. External importers keep original sources. Untagged binaries,
+  tests and images keep original dependencies.
   A final manifest binds original source inventories, dependency/workspace selection, SDK, generator,
-  link options, maps and both finished binaries; only tagged builds embed its pre-link input identity.
+  native and module maps, final archive selections, link options and both finished binaries.
+  Only tagged builds embed its pre-link input identity.
   Missing, stale, cross-root or mismatched artifacts fail without a direct-Go or static fallback.
   Recovery relays preserve non-nil panics; after a legacy nil panic occurs, a relay that recovers nil
   records `legacy_nil_panic` and exits nonzero, invalidating that run rather than inventing evidence.
   Stored reports and justified skips retain their manifest, root, pre-link and binary identities.
-  A process-free comparator checks complete paired runs, observation windows and operation sets.
+  A process-free comparator checks complete paired runs, post-event observation windows, the
+  registered readiness floor and operation sets.
 time: 2026-12-21T22:21:05Z
 custom:
     Issue: INFRA-9444

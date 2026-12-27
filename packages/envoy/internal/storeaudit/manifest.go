@@ -71,6 +71,7 @@ type BuildInputs struct {
 	Inventory        []BuildInput     `json:"inventory"`
 	Dependencies     []BuildInput     `json:"dependencies"`
 	Workspace        []BuildInput     `json:"workspace"`
+	Native           []BuildInput     `json:"native"`
 	Tools            []BuildInput     `json:"tools"`
 	SDK              BuildSDK         `json:"sdk"`
 	IndexSHA256      string           `json:"index_sha256"`
@@ -87,12 +88,14 @@ type RelayDecision struct {
 
 // BuildRoot is one root's finished artifacts.
 type BuildRoot struct {
-	Root           string          `json:"root"`
-	MapSHA256      string          `json:"map_sha256"`
-	OriginalSHA256 string          `json:"original_sha256"`
-	TaggedSHA256   string          `json:"tagged_sha256"`
-	Origins        []RelayDecision `json:"origins"`
-	HasRelay       bool            `json:"has_relay"`
+	Root             string          `json:"root"`
+	MapSHA256        string          `json:"map_sha256"`
+	OriginalSHA256   string          `json:"original_sha256"`
+	TaggedSHA256     string          `json:"tagged_sha256"`
+	Origins          []RelayDecision `json:"origins"`
+	OriginalArchives []BuildArchive  `json:"original_archives"`
+	TaggedArchives   []BuildArchive  `json:"tagged_archives"`
+	HasRelay         bool            `json:"has_relay"`
 }
 
 // BuildManifest binds the inputs of the audited builds to their finished binaries. It is written
@@ -182,6 +185,7 @@ func PrelinkIdentity(inputs BuildInputs) (string, error) {
 		{"source", inputs.Sources},
 		{"inventory", inputs.Inventory},
 		{"dependency", inputs.Dependencies},
+		{"native observation", inputs.Native},
 		{"workspace", inputs.Workspace},
 		{"tool", inputs.Tools},
 		{"SDK", inputs.SDK.Files},
@@ -246,6 +250,12 @@ func (m *BuildManifest) Validate() error {
 		if !validSHA256(root.MapSHA256) || !validSHA256(root.OriginalSHA256) || !validSHA256(root.TaggedSHA256) {
 			return fmt.Errorf("the build manifest's root %s lacks the digest of a finished artifact", root.Root)
 		}
+		if err := checkNativeArchives(m.Inputs, Untagged, root.OriginalArchives); err != nil {
+			return fmt.Errorf("the build manifest's root %s: %w", root.Root, err)
+		}
+		if err := checkNativeArchives(m.Inputs, Tagged, root.TaggedArchives); err != nil {
+			return fmt.Errorf("the build manifest's root %s: %w", root.Root, err)
+		}
 		relay, previous := false, ""
 		for _, origin := range root.Origins {
 			if origin.Origin <= previous || origin.Reason == "" {
@@ -273,7 +283,6 @@ func (m *BuildManifest) Digest() (string, error) {
 	return sha256Bytes(data), nil
 }
 
-// decodeJSON decodes the one JSON value of data and refuses a field that destination does not have.
 func decodeJSON(data []byte, destination any) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -286,7 +295,6 @@ func decodeJSON(data []byte, destination any) error {
 	return nil
 }
 
-// writeJSONExclusive writes value as JSON to path, and refuses a path that exists.
 func writeJSONExclusive(path string, value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
@@ -337,8 +345,6 @@ func (m *BuildManifest) Root(root string) (BuildRoot, error) {
 	return BuildRoot{}, fmt.Errorf("the build manifest has no root %q", root)
 }
 
-// holds refuses an identity that is not of this manifest, whose digest is digest, or whose binary is
-// not the one the manifest records for the identity's root and build.
 func (m *BuildManifest) holds(identity BuildIdentity, build Build, digest string) error {
 	if identity.ManifestSHA256 != digest {
 		return fmt.Errorf("the manifest is %q, want %s", identity.ManifestSHA256, digest)
@@ -390,8 +396,6 @@ func (m *BuildManifest) Identity(root string, build Build, binaryPath string) (B
 	return identity, nil
 }
 
-// verifyMap refuses a generated map that is not the one this manifest's builds of its root were made
-// with. The caller has validated the manifest.
 func (m *BuildManifest) verifyMap(generated storesites.GeneratedMap) error {
 	binding, err := m.Root(generated.Root)
 	if err != nil {

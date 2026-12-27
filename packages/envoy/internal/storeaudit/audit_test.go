@@ -47,7 +47,6 @@ func servingExits(starts []startReport) []string {
 	return problems
 }
 
-// register is the register the audit holds the processes to.
 func register(t testing.TB) storesites.List {
 	t.Helper()
 	list, err := storesites.Load()
@@ -57,8 +56,6 @@ func register(t testing.TB) storesites.List {
 	return list
 }
 
-// builds are the two passes of each run: the untagged build the audit judges, then the storeaudit
-// build, which records each request's site.
 var builds = []build{untagged, storeaudit}
 
 func soleRun(t testing.TB, name string) (storesites.List, storesites.Process, *cluster) {
@@ -67,8 +64,6 @@ func soleRun(t testing.TB, name string) (storesites.List, storesites.Process, *c
 	return list, processNamed(t, list, name), clusterOfShard(t)
 }
 
-// skipRun keeps the record of why r needs no process, reason, with the binary it would have executed
-// and held, the stores its hub held, and skips t.
 func skipRun(t testing.TB, r run, reason string, held []string) {
 	t.Helper()
 	identity := builtAs(t, r.process, r.build, program(t, r.process.Command[0], r.build))
@@ -76,12 +71,6 @@ func skipRun(t testing.TB, r run, reason string, held []string) {
 	t.Skipf("%s on the %s hub needs no process: %s", r.process.Name, r.hub, reason)
 }
 
-// withGrant gives r, a run on acc, its inventory's grant, and answers it with fill and the line of
-// what the grant takes out: the release's grant, or under grantLessAbsent the release's less every
-// subject on a store acc lacks now, but the stores p needs under r's settings (lessAbsentGrants).
-// Where that takes out no subject, as on a hub that lacks only stores p needs, the run under the
-// release's grant is the reduced-grant run too: its grant says so, and the run under grantLessAbsent
-// skips t (skipRun).
 func (c *cluster) withGrant(t testing.TB, list storesites.List, acc *runAccount, r run, fill []string) (run, []string) {
 	t.Helper()
 	release, err := storesites.R()
@@ -102,19 +91,6 @@ func (c *cluster) withGrant(t testing.TB, list storesites.List, acc *runAccount,
 	return r, fill
 }
 
-// judgeRun fails t on what fails every run. On both passes it fails a start whose readiness the run
-// read and that exited before the target stopped it; each request a server observation shows that
-// the rig cannot classify or tie to a connection; a connection the account read refuses, and a start
-// it holds no connection of; a start whose output lacks its process's warning that the rig's timing
-// setting caps its periods; on a hub that holds every store the process needs at its start, a start
-// that reached no serving point; and starts that lasted less than the run's floor together
-// (floorProblem). The storeaudit pass records sites, so beside those it judges only them: a store
-// request a server showed that no confirmed record of the same connection answers for, and a record
-// from a path the register lists no site of (judgeNoWrites judges the pass's writes). On the
-// untagged pass it judges the rest: a start that served and whose readiness the run read not once
-// though it reads it; a readiness read after a serving point that did not pass as production's probe
-// passes it; and a store requested that the register names for no site the process reaches under
-// the run's settings.
 func judgeRun(t testing.TB, res *result) {
 	t.Helper()
 	list := register(t)
@@ -167,9 +143,6 @@ func judgeRun(t testing.TB, res *result) {
 	}
 }
 
-// floorProblem is how res's starts fell short of the run's floor together, "" where they did not or
-// where the floor does not hold them (floorExcuse). The last start runs on until the floor is met,
-// so a process that lives through it always meets it.
 func floorProblem(res *result) string {
 	if res.lasted >= res.floor || floorExcuse(res) != "" {
 		return ""
@@ -177,10 +150,6 @@ func floorProblem(res *result) string {
 	return fmt.Sprintf("its %d starts lasted %s together, less than the run's floor of %s", len(res.Starts), res.lasted, res.floor)
 }
 
-// floorExcuse is the report's note that the run's floor does not hold res's starts, though they fell
-// short of it, "" where it holds them: on a hub that lacks a store the process needs at its start, a
-// process that ended its last start by itself before it served stopped, as it may, and waited for no
-// store.
 func floorExcuse(res *result) string {
 	if res.lasted >= res.floor || res.startsServe || !res.Starts[len(res.Starts)-1].EndedItsStart() {
 		return ""
@@ -188,7 +157,6 @@ func floorExcuse(res *result) string {
 	return fmt.Sprintf("its floor of %s is not judged: the process ended its last start by itself before it served, so it waited for no store", res.floor)
 }
 
-// judgeNoWrites fails t on each write from each of the three sources.
 func judgeNoWrites(t testing.TB, res *result) {
 	t.Helper()
 	for _, source := range slices.Sorted(maps.Keys(res.Writes)) {
@@ -198,8 +166,6 @@ func judgeNoWrites(t testing.TB, res *result) {
 	}
 }
 
-// opensOf are p's sites of use open of a store it needs under run that can send a read: a site
-// whose every verb writes is reached only by a write, which a run with the variable must not send.
 func opensOf(list storesites.List, p string, run storesites.Settings) []storesites.SiteKey {
 	needed := audit.NeededStores(list, p, run)
 	var keys []storesites.SiteKey
@@ -216,33 +182,22 @@ func opensOf(list storesites.List, p string, run storesites.Settings) []storesit
 	return keys
 }
 
-// topLevelFile is the file of the audit's top-level tests, which TestEachRunHasATopLevelTestOfItsOwn
-// holds to the register and writes under -update.
 const topLevelFile = "toplevel_test.go"
 
 var update = flag.Bool("update", false, "write "+topLevelFile+", the audit's top-level tests, from the register")
 
-// topLevel is one top-level test of the audit, by its name after Test and its body, the call of its
-// scenario's helper: one run of one scenario in one build, and clusters, how many of the process's
-// clusters its runs take a run account of, one each, as it makes that many runs at once; ci is
-// whether the ci job runs its target (targetsFile), and dispatch whether a process of its runs or of
-// its hub's fill is Dispatch's program, which takes a database of storetest's template
-// (dispatchDatabase).
 type topLevel struct {
 	name, call   string
 	clusters     int
 	ci, dispatch bool
 }
 
-// processWords are how a top-level test's name and its call name each switched process.
 var processWords = map[string]struct{ name, ident string }{
 	storesites.WebhookListener:  {"TheWebhookListener", "storesites.WebhookListener"},
 	storesites.DispatchListener: {"TheListenerBesideDispatch", "storesites.DispatchListener"},
 	storesites.Dispatch:         {"Dispatch", "storesites.Dispatch"},
 }
 
-// scenarioWords are how a top-level test's name claims each scenario of the inventory, and the helper
-// its call makes it with.
 var scenarioWords = map[string]struct{ claim, helper string }{
 	audit.ScenarioFirst:              {"NoSwitchedProcessWritesOnTheFirstHub", "noSwitchedProcessWritesOnTheFirstHub"},
 	audit.ScenarioEmpty:              {"EachSwitchedProcessNamesAStoreOnTheEmptyHub", "eachSwitchedProcessNamesAStoreOnTheEmptyHub"},
@@ -254,17 +209,13 @@ var scenarioWords = map[string]struct{ claim, helper string }{
 	audit.ScenarioBesideWithoutAdded: {"AddedSettingsHideNoStore", "addedSettingsHideNoStore"},
 }
 
-// grantWords are how a top-level test's name and its call name each grant.
 var grantWords = map[string]struct{ name, ident string }{
 	grantRelease:    {"UnderTheReleasesGrant", "grantRelease"},
 	grantLessAbsent: {"UnderTheReducedGrant", "grantLessAbsent"},
 }
 
-// buildWords are how a top-level test's name names each build; its call names it by its constant.
 var buildWords = map[build]string{untagged: "Untagged", storeaudit: "Storeaudit"}
 
-// perMergeLacks is, for each switched process, the store without which the ci job runs it on each
-// merge. It names the store, since a store the register adds moves the numbers of the tests' names.
 var perMergeLacks = map[string]string{
 	storesites.WebhookListener:  "KV_envoy_merge_state",
 	storesites.DispatchListener: "KV_legion_agents",
@@ -282,14 +233,6 @@ func unmarkedPerMerge(tests []topLevel) []string {
 	return unmarked
 }
 
-// topLevels are the audit's top-level tests, one for each run of the inventory (audit.Runs) in each
-// build, in its order, but the run without the added settings: its storeaudit pass is a test of its
-// own, and its untagged pass goes beside the first-hub run that the test holds it to
-// (addedSettingsHideNoStore). A case cap holds each top-level test to 60 s, so none makes two runs
-// but that pair, which runs its two at once, each on a cluster of its own. Two clusters' start leaves
-// a slow machine too little of that minute for the ci job, which runs the process's first-hub run
-// alone. They are in the order toplevel_test.go holds them, which deals them over the targets, one a
-// target (BUILD.bazel).
 func topLevels(t testing.TB, list storesites.List) []topLevel {
 	t.Helper()
 	runs, err := audit.Runs(list)
@@ -297,7 +240,6 @@ func topLevels(t testing.TB, list storesites.List) []topLevel {
 		t.Fatal(err)
 	}
 	variants := map[[2]string][]string{}
-	// number is run's place among its process's variants of its scenario, from 1.
 	number := func(run audit.RunSelection) int {
 		of := [2]string{run.Scenario, run.Process}
 		if !slices.Contains(variants[of], run.Variant) {
@@ -310,7 +252,6 @@ func topLevels(t testing.TB, list storesites.List) []topLevel {
 		words, process, grant := scenarioWords[run.Scenario], processWords[run.Process], grantWords[run.Grant]
 		name, args := words.claim+"In"+process.name, []string{"t", process.ident}
 		passes, clusters := builds, 1
-		// A first hub's fill runs each switched process (fillFirst), Dispatch's program among them.
 		dispatch := processNamed(t, list, run.Process).Command[0] == "envoy-dispatch"
 		switch run.Scenario {
 		case audit.ScenarioFirst:
@@ -345,7 +286,6 @@ func topLevels(t testing.TB, list storesites.List) []topLevel {
 	return tests
 }
 
-// renderTopLevels is toplevel_test.go holding tests.
 func renderTopLevels(t testing.TB, tests []topLevel) []byte {
 	t.Helper()
 	var src bytes.Buffer
@@ -361,8 +301,6 @@ func renderTopLevels(t testing.TB, tests []topLevel) []byte {
 	return formatted
 }
 
-// fileTests are the top-level tests of src, a test file, each name after Test with each statement
-// of its body.
 func fileTests(t testing.TB, src []byte) map[string][]string {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -389,14 +327,8 @@ func fileTests(t testing.TB, src []byte) map[string][]string {
 	return tests
 }
 
-// targetsFile is each test of the binary with whether the ci job runs its target, which BUILD.bazel
-// makes one a test; TestEachRunHasATopLevelTestOfItsOwn writes it under -update and holds it to the
-// binary's tests.
 const targetsFile = "targets.bzl"
 
-// runlessTests are the package's tests that make no run, those of each test file the build takes
-// but topLevelFile, in file name order and each file in source order: each function named Test, or
-// Test then no lower-case letter, but TestMain, as go test finds a test.
 func runlessTests(t testing.TB) []string {
 	t.Helper()
 	entries, err := os.ReadDir(".")
@@ -433,11 +365,6 @@ func runlessTests(t testing.TB) []string {
 	return tests
 }
 
-// renderTargets is targetsFile holding runless, the tests that make no run, then tests, each as its
-// name, whether the ci job runs its target, how many clusters its runs take and whether it takes a
-// Postgres server (topLevel.dispatch): the ci job runs each test that makes no run, which starts
-// neither, and each top-level test topLevels marks ci; the build service runs the rest, which
-// BUILD.bazel tags manual.
 func renderTargets(runless []string, tests []topLevel) []byte {
 	var src bytes.Buffer
 	src.WriteString("\"\"\"Generated by TestEachRunHasATopLevelTestOfItsOwn with -update. DO NOT EDIT.\"\"\"\n\nTESTS = [\n")
@@ -584,20 +511,12 @@ func TestNoProcessMaySubscribeOnTheTargetsInboxes(t *testing.T) {
 	}
 }
 
-// noSwitchedProcessWritesOnTheFirstHub: on a hub whose stores the owning code made with the
-// variable unset, with the settings an owning process writes back changed by the hub's admin, the
-// process with the variable writes no store, from any of the three sources, and opens each store
-// it needs under production's settings, under grant, in build b: in the untagged pass each start
-// serves and the run requests each such store, and in the storeaudit pass it reaches each open site
-// of each.
 func noSwitchedProcessWritesOnTheFirstHub(t testing.TB, name, grant string, b build) {
 	t = late{t}
 	list, _, c := soleRun(t, name)
 	c.firstHubRun(t, list, selectedRun(t, list, audit.ScenarioFirst, name, "", grant, b))
 }
 
-// firstHubRun makes r on a first hub of its own, judges it as noSwitchedProcessWritesOnTheFirstHub
-// says (judgeFirstHub), and answers its result.
 func (c *cluster) firstHubRun(t testing.TB, list storesites.List, r run) *result {
 	t.Helper()
 	acc := c.account(t)
@@ -634,11 +553,6 @@ func judgeRequestsEachNeeded(t testing.TB, list storesites.List, res *result) {
 	}
 }
 
-// eachSwitchedProcessNamesAStoreOnTheEmptyHub: on a hub that holds no store, the process with the
-// variable writes no store, and each start of it stops or waits and names a store it needs with the
-// message of that store's maker's repair (missingMessages), under grant, in build b: a start that
-// ends with no such line crashed rather than stopped. The run lasts two retry intervals of each store it waits for (waitFloor). It
-// reads no readiness probe: a process may stop on a hub that lacks a store it needs at its start.
 func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t testing.TB, name, grant string, b build) {
 	t = late{t}
 	list, p, c := soleRun(t, name)
@@ -661,8 +575,6 @@ func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t testing.TB, name, grant strin
 	}
 }
 
-// unnamedStarts are the starts of res none of whose lines names a store of messages with that
-// store's message.
 func unnamedStarts(res *result, messages map[string]missingMessage) []string {
 	var problems []string
 	for i, lines := range res.waitedEach {
@@ -674,11 +586,6 @@ func unnamedStarts(res *result, messages map[string]missingMessage) []string {
 	return problems
 }
 
-// theMakersMakeEveryNeededStore: on an account `envoy-infra buckets create`, the table's Apply and
-// the session listener filled with the variable unset, the process with the variable writes no
-// store, and in the untagged pass it opens each store it needs and waits for none, under grant, in
-// build b: no line of its output names a store it needs as missing or waited for, but, in the first
-// start, a store one of its events deleted and made again (the ci-state-recreated event's).
 func theMakersMakeEveryNeededStore(t testing.TB, name, grant string, b build) {
 	t = late{t}
 	list, _, c := soleRun(t, name)
@@ -703,13 +610,6 @@ func theMakersMakeEveryNeededStore(t testing.TB, name, grant string, b build) {
 	}
 }
 
-// missingMessages are the messages p with the variable gives each store it needs under run that is
-// missing, by store, in the words of the spec's Design, "The messages", chosen by the store's maker
-// in the register: for a copied bucket, the command that makes it, which main's messages name; for
-// a store of a row or of the session listener's start, the message that names that maker's repair,
-// and the variable's removal too where p makes the store with the variable unset, followed by the
-// server's answer. A store an operator step makes keeps the message of its own code, which names no
-// repair, so it has none.
 func missingMessages(t testing.TB, list storesites.List, p string, run storesites.Settings) map[string]missingMessage {
 	t.Helper()
 	unset := run.With(storesites.Settings{audit.OperatorMade: ""})
@@ -732,8 +632,6 @@ func missingMessages(t testing.TB, list storesites.List, p string, run storesite
 	return messages
 }
 
-// The words of the spec's Design, "The messages": a missing store's message is its name, then
-// notMadeByTheVariable, then its maker's repair, a copied bucket's naming bucketsCreate.
 const (
 	notMadeByTheVariable  = " is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: "
 	topologyJobRepair     = "the topology Job makes it from its table, and a change to the Job's pod template runs the Job again"
@@ -742,8 +640,6 @@ const (
 	bucketsCreate         = "envoy-infra buckets create"
 )
 
-// missingMessage is the message a process gives a missing store, and whether the server's answer
-// follows it as " (<answer>)".
 type missingMessage struct {
 	text     string
 	answered bool
@@ -756,8 +652,6 @@ func (m missingMessage) String() string {
 	return m.text
 }
 
-// waitedFor is whether out holds a line that names store as missing or waited for: with its
-// maker's message where messages holds one (namesMissing), and otherwise with a word of waitWords.
 func waitedFor(out, store string, messages map[string]missingMessage) bool {
 	lines := namingLines(out, namesOf(store))
 	if message, ok := messages[store]; ok {
@@ -766,9 +660,6 @@ func waitedFor(out, store string, messages map[string]missingMessage) bool {
 	return len(waitedLines(lines, []string{store}, nil)) > 0
 }
 
-// namesMissing is whether line names one of the stores of messages and holds that store's message
-// whole, not as the head of the longer message that names the variable's removal too, and, where
-// the message has one, the server's answer after it.
 func namesMissing(line string, messages map[string]missingMessage) bool {
 	for store, message := range messages {
 		if len(namingLines(line, namesOf(store))) == 0 {
@@ -789,19 +680,10 @@ func namesMissing(line string, messages map[string]missingMessage) bool {
 	return false
 }
 
-// waitWords are the words with which a process's output names a store as missing or waited for.
 var waitWords = regexp.MustCompile(`(?i)\b(missing|waits?|waiting|waited|does not exist)\b`)
 
-// leaderWait is the message with which internal/bus's awaitStreamLeader names a stream that the hub
-// holds and that has no leader yet, as one just made or raised has none for a moment.
 const leaderWait = "envoy nats stream has no leader yet, waiting"
 
-// waitedLines are the lines of named, lines that name a store, that name one of stores as missing or
-// waited for. A store with a message in messages is named so by the head of that message, whatever
-// repair follows it: a process whose table lacks the store's row names another repair than the
-// register's maker, and a line about another failure of an open can hold a word of waitWords. Any
-// other store is named so by such a word, but in a wait for the leader of a stream the hub holds
-// (leaderWait).
 func waitedLines(named, stores []string, messages map[string]missingMessage) []string {
 	names := func(line, store string) bool {
 		if len(namingLines(line, namesOf(store))) == 0 {
@@ -826,8 +708,6 @@ func waitedLines(named, stores []string, messages map[string]missingMessage) []s
 	return lines
 }
 
-// gatedWrites are the creates and updates that the listed sites of p under run send
-// (audit.GatedWrites).
 func gatedWrites(list storesites.List, p string, run storesites.Settings) map[storeVerb]bool {
 	writes := map[storeVerb]bool{}
 	for _, write := range audit.GatedWrites(list, p, run) {
@@ -836,12 +716,6 @@ func gatedWrites(list storesites.List, p string, run storesites.Settings) map[st
 	return writes
 }
 
-// theControlsSeeEachGatedWrite: the process alone with the variable unset, on an account holding
-// each store it needs at which the register names no create site of it, sends at least one create
-// or update that a site the register lists for it under the run's settings sends, which each source
-// that its grant can show one in sees (judgeControlWrites), under grant, in build b; a process whose
-// register names no create or update site is skipped by name. It reads no readiness probe: the hub
-// lacks the stores the process makes at its start.
 func theControlsSeeEachGatedWrite(t testing.TB, name, grant string, b build) {
 	t = late{t}
 	list := register(t)
@@ -881,12 +755,6 @@ func (s storeVerb) allowed(grant natsgrant.Permissions) bool {
 	return (len(grant.Publish) == 0 || slices.ContainsFunc(grant.Publish, matches)) && !slices.ContainsFunc(grant.PublishDeny, matches)
 }
 
-// controlSources are the sources that must each show one of gated, the creates and updates the
-// listed sites of a control's process send, under grant. A write the grant permits reaches
-// JetStream, so an audit event and the request subscriber show it, and no violations line does; a
-// write it refuses shows in a violations line alone. A grant that permits any of gated is held to
-// the first two alone, whatever else it refuses: the register says that a site can send a write,
-// not that a control's run comes to it.
 func controlSources(gated map[storeVerb]bool, grant natsgrant.Permissions) []string {
 	for write := range gated {
 		if write.allowed(grant) {
@@ -896,9 +764,6 @@ func controlSources(gated map[storeVerb]bool, grant natsgrant.Permissions) []str
 	return []string{sourceViolations}
 }
 
-// judgeControlWrites fails t on each source that grant, the grant of res's run, a control's, can
-// show a write in (controlSources) and that saw no create or update a listed site of its process
-// sends: a source that sees none there would see none in a run with the variable either.
 func judgeControlWrites(t testing.TB, list storesites.List, res *result, grant natsgrant.Permissions) {
 	t.Helper()
 	gated := gatedWrites(list, res.Process, storesites.Settings(res.Settings))

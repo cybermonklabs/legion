@@ -71,12 +71,6 @@ func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.Strea
 	return info, r.missing(stream, err)
 }
 
-// missing is err, r's answer to a read of stream (KV_<bucket> for a bucket), as MissingStore names
-// it where the answer is that the stream is not there and r's connection is of a client with
-// StreamsOperatorMadeEnvVar set; an answer a refusalReads under r named already is left as it is.
-// The client makes the store with the variable unset where it owns the notification stream
-// (ConnectOwningStream) or keeps the bucket (WithKeptBuckets), or where the open r serves creates it
-// (createsMissing).
 func (r refusalReads) missing(stream string, err error) error {
 	own, operatorMade := operatorMadeOn(r.conn)
 	if !operatorMade || !BucketMissing(err) || errors.Is(err, ErrStreamNotMade) || errors.Is(err, ErrBucketMissing) {

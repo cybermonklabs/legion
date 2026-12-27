@@ -12,11 +12,8 @@ import (
 	"strings"
 )
 
-// maxLine is the last line that the compiler's position table can hold.
 const maxLine = 1<<20 - 3
 
-// edit replaces the original bytes from at to end. Where edits share an offset, those that close a
-// node come before those that open one, and from and to, the node's extent, nest them.
 type edit struct {
 	at, end  int
 	text     string
@@ -32,8 +29,6 @@ func (f *sourceFile) text(from, to token.Pos) string {
 	return string(f.data[f.offset(from):f.offset(to)])
 }
 
-// anchor takes a line past the original ones and returns the directive that gives it to the next
-// token. A call's frame carries the position of its opening parenthesis.
 func (f *sourceFile) anchor() (int, string) {
 	line := f.next
 	f.next++
@@ -64,14 +59,11 @@ func (f *sourceFile) replace(from, to token.Pos, text string) {
 	f.edits = append(f.edits, edit{at: at, end: end, text: text, from: at, to: end, opening: true})
 }
 
-// open replaces the start of node up to a position, before every edit inside node.
 func (f *sourceFile) open(node ast.Node, to token.Pos, text string) {
 	at := f.offset(node.Pos())
 	f.edits = append(f.edits, edit{at: at, end: f.offset(to), text: text, from: at, to: f.offset(node.End()), opening: true})
 }
 
-// imported keeps recorder calls direct, without a package variable changing product initialization
-// dependencies or a forwarding function adding a frame.
 func (f *sourceFile) imported(recorder string) {
 	var out strings.Builder
 	for _, change := range f.edits {
@@ -95,14 +87,12 @@ func (f *sourceFile) qualify(pkg *types.Package) string {
 	if alias := f.imports[pkg.Path()]; alias != "" {
 		return alias
 	}
-	alias := fmt.Sprintf("storeauditImport%d", len(f.imports))
+	alias := fmt.Sprintf("%sImport%d", fresh, len(f.imports))
 	f.imports[pkg.Path()] = alias
 	return alias
 }
 
-// render applies the edits and gives each original byte after one its original line and column
-// again. An unedited file keeps its original bytes.
-func (f *sourceFile) render() ([]byte, error) {
+func (f *sourceFile) render(names *strings.Replacer) ([]byte, error) {
 	if len(f.edits) == 0 {
 		return f.data, nil
 	}
@@ -143,7 +133,7 @@ func (f *sourceFile) render() ([]byte, error) {
 			return nil, fmt.Errorf("instrument: overlapping edits of %s at %s", f.path, f.token.PositionFor(f.token.Pos(change.at), false))
 		}
 		original(change.at)
-		out.WriteString(change.text)
+		out.WriteString(names.Replace(change.text))
 		at, moved = change.end, true
 	}
 	original(len(f.data))

@@ -141,8 +141,12 @@ func TestPromotedNativePublicationKeepsInnermostRawOwnership(t *testing.T) {
 			outer.Returned(nil)
 			proofs, ends := latestEvidence(t, path)
 			in, out := proofs[inner.candidate.id], proofs[outer.candidate.id]
-			if in == nil || in.Publication == nil || in.Publication.Refusal != row.wantRefusal || in.Publication.Matched != (row.wantRefusal == "") || ends[inner.candidate.id] != "confirmed" {
-				t.Fatalf("hidden native receiver ownership: %+v, ends %v", in, ends)
+			wantInner := "confirmed"
+			if row.wantRefusal != "" {
+				wantInner = "dropped"
+			}
+			if in == nil || in.Publication == nil || in.Publication.Refusal != row.wantRefusal || in.Publication.Matched != (row.wantRefusal == "") || ends[inner.candidate.id] != wantInner {
+				t.Fatalf("hidden native receiver ownership: %+v, ends %v, want inner %s", in, ends, wantInner)
 			}
 			if out == nil || out.Publication == nil || !out.Publication.Matched || ends[outer.candidate.id] != "confirmed" || out.Publication.ID == in.Publication.ID {
 				t.Fatalf("inner publication consumed outer attempt: outer %+v, inner %+v, ends %v", out, in, ends)
@@ -232,7 +236,7 @@ func TestPromotedNativePublicationRefusesAmbiguousActivation(t *testing.T) {
 	proofs, ends := latestEvidence(t, path)
 	for _, request := range []Request{first, second} {
 		proof := proofs[request.candidate.id]
-		if proof == nil || proof.Publication == nil || proof.Publication.Matched || proof.Publication.Refusal != "ambiguous_raw_activation" || ends[request.candidate.id] != "confirmed" {
+		if proof == nil || proof.Publication == nil || proof.Publication.Matched || proof.Publication.Refusal != "ambiguous_raw_activation" || ends[request.candidate.id] != "dropped" {
 			t.Fatalf("promoted publication bypassed activation ambiguity: %+v, ends %v", proof, ends)
 		}
 	}

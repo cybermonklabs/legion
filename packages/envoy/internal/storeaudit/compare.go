@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/storesites"
 )
 
-// recordKey names the one record a run leaves in a build.
 type recordKey struct {
 	run   string
 	build Build
@@ -90,10 +89,6 @@ func CompareReports(manifest *BuildManifest, list storesites.List, release store
 	return errors.Join(problems...)
 }
 
-// checkRecord refuses a record that is no evidence of run: one of another selection, or of a binary
-// that is not manifest's for its build and root; an incomplete report, one of another run than run,
-// one whose observations the rig could not classify, or one that lasted less than its plan; and a
-// skip that run does not justify.
 func checkRecord(manifest *BuildManifest, digest string, list storesites.List, release storesites.Release, run RunSelection, record ReportRecord) error {
 	if (record.Report == nil) == (record.Skip == nil) {
 		return errors.New("the record holds not exactly one of a report and a skip")
@@ -185,7 +180,22 @@ func checkReport(list storesites.List, p storesites.Process, run RunSelection, r
 	if drove := slices.Sorted(slices.Values(report.EventNames())); !slices.Equal(drove, events) {
 		return fmt.Errorf("the run drove the events %q, want %q", drove, events)
 	}
-	// On each other hub a start may lack a store it waits for or ends without.
+	if len(events) > 0 {
+		start := report.Starts[0]
+		completed, err := time.Parse(time.RFC3339Nano, start.EventsCompleted)
+		if err != nil {
+			return fmt.Errorf("the start gives no completion time of its events: %w", err)
+		}
+		if start.Observation.Barrier == BarrierEvents {
+			reached, err := time.Parse(time.RFC3339Nano, start.Observation.Reached)
+			if err != nil {
+				return fmt.Errorf("the start gives no time of its barrier: %w", err)
+			}
+			if completed.After(reached) {
+				return errors.New("events completed after the start's observation barrier")
+			}
+		}
+	}
 	serves := !slices.Contains([]string{ScenarioEmpty, ScenarioControl, ScenarioMissing}, run.Scenario)
 	for i, start := range report.Starts {
 		if serves && start.ServedAfter == "" {
@@ -195,12 +205,24 @@ func checkReport(list storesites.List, p storesites.Process, run RunSelection, r
 			return fmt.Errorf("start %d: %w", i+1, err)
 		}
 	}
+	floor, err := OwnHubFloor(p, run)
+	if err != nil {
+		return err
+	}
+	var planned, served time.Duration
+	for _, start := range report.Starts {
+		planned += start.Observation.Plan.Window
+		served += start.Observation.Served
+	}
+	if planned < floor {
+		return fmt.Errorf("own-hub observation plans total %s, less than the register's readiness floor of %s", planned, floor)
+	}
+	if served < floor {
+		return fmt.Errorf("own-hub starts served for %s together, less than the register's readiness floor of %s", served, floor)
+	}
 	return nil
 }
 
-// checkStart refuses a start that the rig observed for less than its plan, but one that the process
-// ended by itself before it served, and a recorder's gate that is not over before the start's window
-// begins.
 func checkStart(start StartReport, build Build) error {
 	observed := start.Observation
 	if !slices.Contains([]string{BarrierStart, BarrierServing, BarrierEvents, BarrierNamed}, observed.Barrier) {
@@ -243,8 +265,6 @@ func checkStart(start StartReport, build Build) error {
 	return nil
 }
 
-// comparePair holds tagged, a valid record of the storeaudit build, to untagged, the untagged
-// build's of the same run.
 func comparePair(untagged, tagged ReportRecord) error {
 	switch {
 	case untagged.Skip != nil && tagged.Skip != nil:

@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//packages/envoy/internal/storeaudit:native.bzl", "observed_test")  # keep
 
 # gazelle:build_tags storeaudit
 
@@ -45,11 +46,9 @@ go_test(
     ],
 )
 
-# The tests of siterecord_test's //go:build storeaudit files, in its build with that tag, which
-# compiles the recorder's wrappers in place of the default hooks.
 # keep
-go_tagged_test(
+observed_test(
     name = "siterecord_storeaudit_test",
     of = "siterecord_test",
-    tag = "storeaudit",
+    args = [],
 )

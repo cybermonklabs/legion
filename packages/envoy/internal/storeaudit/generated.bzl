@@ -2,7 +2,8 @@
 
 load("@rules_go//go:def.bzl", "GoArchive", "GoInfo", "go_context", "go_rule")
 load("@rules_go//go/private/rules:transition.bzl", "non_go_transition")
-load(":index.bzl", "BuildOptionsInfo", "GeneratedSourcesInfo", "MODULE", "RECORDER", "build_options", "module_archives", "run_indexgen")
+load(":index.bzl", "BuildOptionsInfo", "GeneratedSourcesInfo", "MODULE", "NATIVE", "RECORDER", "archive_closure", "build_options", "run_indexgen")
+load(":native.bzl", "observed_archives", "replace_source")
 
 _PACKAGES = "packages/envoy/"
 
@@ -61,6 +62,9 @@ def _package_files(ctx, info, generated):
     )
     return srcs, embedsrcs
 
+def _module_source(info):
+    return info.importpath.startswith(MODULE)
+
 def _generated_library_impl(ctx):
     library = ctx.attr.library[GoArchive]
     recorder = ctx.attr.recorder[GoArchive]
@@ -72,51 +76,14 @@ def _generated_library_impl(ctx):
     go = go_context(ctx, importpath = library.source.importpath, importmap = library.source.importmap, embed = [])
     if not go.mode.pure or go.mode.race or list(go.mode.tags) != ["storeaudit"]:
         fail("%s: generated_library requires the final binary's pure storeaudit configuration" % ctx.label)
-    rebuilt = {}
-    importmaps = {}
-    validations = []
-    packages = [recorder] + [archive for archive in module_archives(library) if archive.source.importpath != RECORDER]
-    result = None
-    for archive in packages:
-        info = archive.source
-        if info.mode != go.mode:
-            fail("%s: source mode of %s differs from the final binary configuration" % (ctx.label, info.importpath))
-        previous = importmaps.get(info.importpath)
-        if previous != None and previous != info.importmap:
-            fail("%s: package %s has competing import maps" % (ctx.label, info.importpath))
-        importmaps[info.importpath] = info.importmap
-        srcs, embedsrcs = _package_files(ctx, info, generation.tree)
-        deps = {}
-        for dep in info.deps:
-            if dep.source.importpath.startswith(MODULE):
-                if dep.source.importmap not in rebuilt:
-                    fail("%s: %s precedes its module dependency %s" % (ctx.label, info.importpath, dep.source.importpath))
-                dep = rebuilt[dep.source.importmap]
-            previous = deps.get(dep.source.importpath)
-            if previous != None and previous.data.file != dep.data.file:
-                fail("%s: duplicate archives for dependency %s" % (ctx.label, dep.source.importpath))
-            deps[dep.source.importpath] = dep
-        if info.importpath != RECORDER:
-            deps[RECORDER] = rebuilt[recorder.source.importmap]
-        fields = {name: getattr(info, name) for name in dir(info) if name not in ("to_json", "to_proto")}
-        fields.update(
-            name = "%s.packages/%s" % (ctx.label.name, info.importpath.removeprefix(MODULE)),
-            label = ctx.label,
-            srcs = srcs,
-            embedsrcs = embedsrcs,
-            deps = deps.values(),
-            cover = depset(),
-        )
-        source = GoInfo(**fields)
-        if info.importmap == library.source.importmap:
-            result = source
-        else:
-            built = go.archive(go, source)
-            rebuilt[info.importmap] = built
-            if built.data._validation_output:
-                validations.append(built.data._validation_output)
-    if result == None:
-        fail("%s: generated root source is absent" % ctx.label)
+    rebuilt, validations = observed_archives(
+        ctx,
+        go,
+        [library, recorder],
+        generation.native,
+        rewrite = struct(select = _module_source, files = _package_files, generation = generation.tree, recorder = recorder.source.importmap),
+    )
+    result = replace_source(rebuilt[library.source.importmap].source, label = ctx.label)
     return [
         result,
         DefaultInfo(files = depset(result.srcs + result.embedsrcs), runfiles = result.runfiles),
@@ -137,6 +104,36 @@ generated_library = go_rule(
     doc = "Generated main-package sources and rebuilt module dependencies for a standard tagged go_binary to embed.",
 )
 
+def _native_receipts(target):
+    selected = {}
+    receipts = []
+    files = []
+    for archive in archive_closure([target[BuildOptionsInfo].archive]):
+        info = archive.source
+        if info.importpath != NATIVE and not any([selected.get(dep.source.importmap, False) for dep in info.deps]):
+            continue
+        selected[info.importmap] = True
+        if info.importpath.startswith(MODULE):
+            continue
+        sources = info.srcs + info.embedsrcs
+        receipts.append({
+            "importpath": info.importpath,
+            "importmap": info.importmap,
+            "file": archive.data.file.path,
+            "compile": json.encode({
+                "srcs": [file.short_path for file in info.srcs],
+                "embedsrcs": [file.short_path for file in info.embedsrcs],
+                "deps": [{"importpath": dep.source.importpath, "archive": dep.data.file.short_path} for dep in info.deps],
+                "mode": {"pure": info.mode.pure, "race": info.mode.race, "tags": list(info.mode.tags), "goos": info.mode.goos, "goarch": info.mode.goarch},
+                "gc_goopts": list(info.gc_goopts),
+            }),
+            "sources": [{"path": file.short_path, "file": file.path} for file in sources],
+        })
+        files += sources + [archive.data.file]
+    if not selected:
+        fail("%s: final archive closure has no NATS root" % target.label)
+    return receipts, files
+
 def _build_manifest_impl(ctx):
     generation = ctx.attr.generation[GeneratedSourcesInfo]
     if sorted(ctx.attr.roots) != generation.roots or len(ctx.attr.original) != len(ctx.attr.roots) or len(ctx.attr.tagged) != len(ctx.attr.roots):
@@ -155,12 +152,17 @@ def _build_manifest_impl(ctx):
         if original_binary == None or tagged_binary == None:
             fail("%s: root %s has no finished executable" % (ctx.label, root))
         inputs += [original_binary, tagged_binary]
+        original_archives, original_files = _native_receipts(original)
+        tagged_archives, tagged_files = _native_receipts(tagged)
+        inputs += original_files + tagged_files
         roots.append({
             "root": root,
             "original": original_binary.path,
             "tagged": tagged_binary.path,
             "original_options": original[BuildOptionsInfo].options,
             "tagged_options": tagged[BuildOptionsInfo].options,
+            "original_archives": original_archives,
+            "tagged_archives": tagged_archives,
         })
     ctx.actions.write(config, json.encode({"generation": generation.tree.path, "roots": roots}))
     run_indexgen(

@@ -17,7 +17,6 @@ fixture_program(
     library = ":panicrelay_lib",
 )
 
-# The same program linked with the legacy nil-panic default, which no setting of its environment gives.
 fixture_program(
     name = "panicrelay_legacy",
     gc_linkopts = ["-X=runtime.godebugDefault=panicnil=1"],

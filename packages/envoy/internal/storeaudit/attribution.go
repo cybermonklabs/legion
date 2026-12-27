@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -52,7 +53,6 @@ type nativeOperation struct {
 	method storesites.Method
 }
 
-// expression is an original call or callable value, by its position.
 type expression struct {
 	pkg    string
 	origin storesites.Origin
@@ -60,6 +60,18 @@ type expression struct {
 
 func expressionOf(source storesites.Source) expression {
 	return expression{source.Package, source.Origin}
+}
+
+type nativeSite struct {
+	caller callable
+	file   string
+	line   int
+}
+
+var objectReads = map[callable]bool{
+	{legacyAPI, "(*obs).Get"}: true,
+	{modernAPI, "(*obs).Get"}: true,
+	{modernAPI, "(*obs).get"}: true,
 }
 
 type indexedSite struct {
@@ -80,15 +92,14 @@ type Attributor struct {
 	entries       map[string]*storesites.GeneratedEntry
 	calls         map[storesites.GeneratedPosition]*storesites.GeneratedApplication
 	origins       map[string]*storesites.GeneratedOrigin
-	// adapters are the positions that generated code runs at in an original callable's place, each with
-	// the original expression it stands at.
-	adapters map[storesites.GeneratedPosition]expression
-	// recorded are the entries whose body records each of its own executions.
-	recorded   map[string]bool
-	native     map[callable]string
-	wrappers   map[callable]string
-	targets    map[callable]string
-	operations map[string]nativeOperation
+	adapters      map[storesites.GeneratedPosition]expression
+	recorded      map[string]bool
+	launches      map[expression]bool
+	nativeCalls   map[nativeSite][]callable
+	native        map[callable]string
+	wrappers      map[callable]string
+	targets       map[callable]string
+	operations    map[string]nativeOperation
 }
 
 const (
@@ -96,8 +107,6 @@ const (
 	modernAPI   = "github.com/nats-io/nats.go/jetstream"
 	recorderAPI = "github.com/sjawhar/envoy/internal/siterecord"
 
-	// The instrumenter names each generated position's original file under generatedRoot, and each
-	// entry of its own wrappers, launchers and publication literals by adapterEntry.
 	generatedRoot = "/storeaudit.generated/"
 	adapterEntry  = "adapter-entry:"
 	packageLevel  = "package-level"
@@ -154,6 +163,7 @@ func NewAttributor(index *storesites.Index, generated *storesites.GeneratedMap, 
 		sites: map[expression][]*indexedSite{}, helpers: map[expression][]*storesites.HelperEntry{}, bindings: map[storesites.Source][]storesites.Source{},
 		entries: map[string]*storesites.GeneratedEntry{}, calls: map[storesites.GeneratedPosition]*storesites.GeneratedApplication{},
 		origins: map[string]*storesites.GeneratedOrigin{}, recorded: map[string]bool{}, adapters: map[storesites.GeneratedPosition]expression{},
+		launches: map[expression]bool{}, nativeCalls: map[nativeSite][]callable{},
 		native: map[callable]string{}, wrappers: map[callable]string{}, targets: map[callable]string{}, operations: map[string]nativeOperation{},
 	}
 	for _, method := range storesites.Methods {
@@ -238,7 +248,6 @@ func (a *Attributor) addSites(index *storesites.Index) error {
 func (a *Attributor) addMap(generated *storesites.GeneratedMap) error {
 	for i := range generated.Entries {
 		entry := &generated.Entries[i]
-		// An adapter stands for the callable it applies, which for a nats.go method has no original place.
 		adapter := strings.HasPrefix(entry.ID, adapterEntry)
 		if entry.ID == "" || a.entries[entry.ID] != nil || entry.Source.Package == "" || entry.Source.Function == "" || !adapter && !validOrigin(entry.Source.Origin) {
 			return fmt.Errorf("generated source map has an incomplete or repeated entry %q", entry.ID)
@@ -269,7 +278,6 @@ func (a *Attributor) addMap(generated *storesites.GeneratedMap) error {
 	for i := range generated.Applications {
 		call := &generated.Applications[i]
 		target := callable{call.Target.Package, canonicalFunction(call.Target.Function)}
-		// An interface can hold a connection, and only a call that can publish through one has an adapter.
 		publishes := stood[expressionOf(call.Source)] && (call.Kind == storesites.ApplicationInterface || call.Kind == storesites.ApplicationDefer)
 		if publishes || a.targets[target] != "" || rawTransport(target) || target == (callable{recorderAPI, "Raw"}) {
 			sends[call.Entry] = true
@@ -282,15 +290,33 @@ func (a *Attributor) addMap(generated *storesites.GeneratedMap) error {
 			return fmt.Errorf("generated source map has an incomplete or repeated origin %q", origin.ID)
 		}
 		a.origins[origin.ID] = origin
-		if origin.Kind == storesites.ApplicationCallback {
+		switch origin.Kind {
+		case storesites.ApplicationCallback:
 			created[normal(origin.Target)] = true
+		case storesites.ApplicationGo:
+			a.launches[expressionOf(origin.Source)] = true
 		}
 	}
-	// The instrumenter places a body that records its executions, and a literal that records its
-	// creation, which records its executions too only where it sends a request itself.
 	for id, entry := range a.entries {
 		if !strings.HasPrefix(id, adapterEntry) && entry.Position != (storesites.GeneratedPosition{}) {
 			a.recorded[id] = sends[id] || !created[normal(entry.Source)]
+		}
+	}
+	return a.addNativeCalls(generated.NativeCalls)
+}
+
+func (a *Attributor) addNativeCalls(calls []storesites.NativeCall) error {
+	for _, call := range calls {
+		site := nativeSite{callable{call.Package, canonicalFunction(call.Function)}, call.File, call.Line}
+		if call.Package == "" || call.Function == "" || call.File == "" || path.Base(call.File) != call.File || call.Line < 1 ||
+			len(call.Targets) == 0 || a.nativeCalls[site] != nil {
+			return fmt.Errorf("generated source map has an incomplete or repeated native call %s %s at %s:%d", call.Package, call.Function, call.File, call.Line)
+		}
+		for _, target := range call.Targets {
+			if target.Package == "" || target.Function == "" || target.Origin != (storesites.Origin{}) {
+				return fmt.Errorf("generated source map has an invalid target of the native call %s %s at %s:%d", call.Package, call.Function, call.File, call.Line)
+			}
+			a.nativeCalls[site] = append(a.nativeCalls[site], callable{target.Package, canonicalFunction(target.Function)})
 		}
 	}
 	return nil
@@ -358,9 +384,7 @@ var (
 	literalSuffix   = regexp.MustCompile(`\.func([0-9]+)\b`)
 	literalFrame    = regexp.MustCompile(`\.[0-9]+$`)
 	compilerWrapper = regexp.MustCompile(`\.(gowrap|deferwrap)[0-9]+$`)
-	// rangeBody is how the compiler names the closure it makes of a range-over-func loop's body,
-	// which source declares in the function that holds the loop.
-	rangeBody = regexp.MustCompile(`-range[0-9]+`)
+	rangeBody       = regexp.MustCompile(`-range[0-9]+`)
 )
 
 func canonicalFunction(function string) string {
@@ -417,33 +441,34 @@ func compilerFrame(function string) bool {
 	return strings.HasSuffix(function, "-fm") || compilerWrapper.MatchString(function)
 }
 
-func requestFrame(frame callable) bool {
-	return frame.pkg == legacyAPI || frame.pkg == modernAPI || frame.pkg == recorderAPI
+func (a *Attributor) requestFrame(frame Frame) bool {
+	if _, adapter := a.adapters[storesites.GeneratedPosition{File: frame.File, Line: frame.Line}]; adapter {
+		return false
+	}
+	switch a.frameCallable(frame.Function).pkg {
+	case legacyAPI, modernAPI, recorderAPI:
+		return true
+	}
+	return false
 }
 
-// pastRequest is the index of the first frame outside the nats.go and recorder frames that a request
-// was sent through.
 func (a *Attributor) pastRequest(frames []Frame) int {
 	for i, frame := range frames {
-		if !compilerFrame(frame.Function) && !requestFrame(a.frameCallable(frame.Function)) {
+		if !compilerFrame(frame.Function) && !a.requestFrame(frame) {
 			return i
 		}
 	}
 	return len(frames)
 }
 
-// nativeRequest reads the frames a request was sent through: their callables, the register's method
-// that its caller applied and whether it is a raw observation. They are evidence apart from the
-// generated map: a mapped expression proves no operation, API or role.
-func (a *Attributor) nativeRequest(frames []Frame) (through []callable, native string, raw bool) {
+func (a *Attributor) nativeRequest(frames []Frame) (through []Frame, native string, raw bool) {
 	for _, frame := range frames {
-		current := a.frameCallable(frame.Function)
-		if !requestFrame(current) {
+		if !a.requestFrame(frame) {
 			continue
 		}
-		// Scope capture can repeat recorder wrappers without adding a native invocation.
+		current := a.frameCallable(frame.Function)
 		if current.pkg != recorderAPI {
-			through = append(through, current)
+			through = append(through, frame)
 			if call := a.native[callable{current.pkg, nativeEntry(current.function)}]; call != "" {
 				native = call
 			}
@@ -457,27 +482,36 @@ func (a *Attributor) nativeRequest(frames []Frame) (through []callable, native s
 	return through, native, raw
 }
 
-func objectRole(nativeAPI string, verb storesites.Verb, frames []callable) (storesites.Role, bool) {
+func (a *Attributor) objectRole(nativeAPI string, verb storesites.Verb, frames []Frame) (storesites.Role, bool, error) {
 	if verb != storesites.VerbInfo && verb != storesites.VerbMsgGet {
-		return "", false
+		return "", false, nil
 	}
-	recursive := "(*obs).Get"
+	recursive := callable{nativeAPI, "(*obs).Get"}
 	if nativeAPI == modernAPI {
-		recursive = "(*obs).get"
+		recursive.function = "(*obs).get"
 	}
 	depth := 0
+	var inner callable
 	for _, frame := range frames {
-		if frame.pkg == nativeAPI && frame.function == recursive {
+		if compilerFrame(frame.Function) {
+			continue
+		}
+		current := a.frameCallable(frame.Function)
+		if objectReads[current] && !slices.Contains(a.nativeCalls[nativeSite{current, path.Base(frame.File), frame.Line}], inner) {
+			return "", false, fmt.Errorf("%s %s at %s:%d is at no known call of %q", current.pkg, current.function, frame.File, frame.Line, inner.function)
+		}
+		if current == recursive {
 			depth++
 		}
+		inner = current
 	}
-	if depth == 0 {
-		return "", false
+	switch {
+	case depth == 0:
+		return "", false, nil
+	case verb == storesites.VerbInfo || depth > 1:
+		return storesites.RoleObjectLink, true, nil
 	}
-	if verb == storesites.VerbInfo || depth > 1 {
-		return storesites.RoleObjectLink, true
-	}
-	return storesites.RoleObjectReceiver, true
+	return storesites.RoleObjectReceiver, true, nil
 }
 
 // Attribute resolves the confirmed requests of one process start to the obligations that each one's
@@ -527,7 +561,6 @@ func (a *Attributor) Attribute(mainPackage string, records []Record) (map[stores
 	return reached, unlisted, nil
 }
 
-// request is the proof of one confirmed request.
 type request struct {
 	a           *Attributor
 	n           *ancestry
@@ -537,9 +570,8 @@ type request struct {
 	role        storesites.Role
 	roleKnown   bool
 	keys        map[storesites.SiteKey]bool
-	// foreign is whether the request ran a listed site that sends another native operation.
-	foreign bool
-	visited map[helperRun]bool
+	foreign     bool
+	visited     map[helperRun]bool
 }
 
 type helperRun struct {
@@ -548,21 +580,16 @@ type helperRun struct {
 	helper  expression
 }
 
-// activation is one execution of a mapped callable, or, with no entry, of the native request.
 type activation struct {
 	entry   *storesites.GeneratedEntry
 	segment *siterecord.FrameSegment
 	frame   int
-	// call is the expression the frame was running, nil where a callable was only created there.
-	call *storesites.GeneratedApplication
-	// record is the innermost application open at the frame.
-	record *siterecord.Application
-	// natives are the native requests an application of the same request can have started in. Another
-	// one belongs to a request that this one was sent from inside of.
+	call    *storesites.GeneratedApplication
+	record  *siterecord.Application
+	child   *siterecord.Application
 	natives [2]uint64
 }
 
-// invoked is a callable value's origin with the application that ran it.
 type invoked struct {
 	origin *storesites.GeneratedOrigin
 	record *siterecord.Application
@@ -584,14 +611,11 @@ func (a *Attributor) prove(record *Record) (*request, error) {
 	for i, frame := range stack.Frames {
 		live[i] = Frame{Function: frame.Function, File: frame.File, Line: frame.Line}
 	}
-	// The stacks its goroutine adopted follow the live one in the candidate's frames, and a wrapper's
-	// own frame can repeat before it, so the two compare from the first frame that applied the request.
 	first, sent := a.pastRequest(live), a.pastRequest(record.Frames)
 	if applied := record.Frames[sent:]; len(applied) < len(live)-first || !slices.Equal(applied[:len(live)-first], live[first:]) {
 		return nil, fmt.Errorf("its frames are not those of its evidence")
 	}
 	nativeFrames := live[:first]
-	// A detached listing needs both its sending goroutine and the API call that captured it.
 	if physical := n.segments[n.Segment]; physical != stack {
 		nativeFrames = make([]Frame, len(physical.Frames), len(physical.Frames)+first)
 		for i, frame := range physical.Frames {
@@ -623,11 +647,12 @@ func (a *Attributor) prove(record *Record) (*request, error) {
 	case !slices.Contains(a.operations[native].method.Verbs, record.Verb):
 		return nil, fmt.Errorf("%s sends no %s", native, record.Verb)
 	}
-	r.role, r.roleKnown = objectRole(a.operations[native].method.Package, record.Verb, through)
+	if r.role, r.roleKnown, err = a.objectRole(a.operations[native].method.Package, record.Verb, through); err != nil {
+		return nil, err
+	}
 	return r, r.ascend(start)
 }
 
-// ascend follows the expressions that applied callee.
 func (r *request) ascend(callee activation) error {
 	origins, caller, err := r.invocation(callee)
 	if err != nil {
@@ -653,9 +678,6 @@ func (r *request) ascend(callee activation) error {
 	return nil
 }
 
-// follow credits the site at source, an expression that ran this request, and goes on to the calls of
-// each helper whose own store or subject source passed on. owner is the activation that evaluated
-// source.
 func (r *request) follow(source storesites.Source, owner func() (activation, error)) error {
 	if err := r.credit(source); err != nil {
 		return err
@@ -713,8 +735,6 @@ func (r *request) credit(source storesites.Source) error {
 	return nil
 }
 
-// passes is whether this request is one that helper sends for its caller. A helper that takes its
-// whole subject names no verb of its own.
 func (r *request) passes(helper *storesites.HelperEntry) (bool, error) {
 	if helper.Subject {
 		return true, nil
@@ -739,9 +759,6 @@ func (r *request) sentThrough(calls []string) bool {
 	return len(calls) == 0 || slices.Contains(calls, r.native)
 }
 
-// definition is the activation of helper that at runs in: at itself, or, for a literal, the
-// activation that created it, since a literal can run after its creator returned and beside another
-// activation of the same function.
 func (r *request) definition(at activation, helper storesites.Source) (activation, error) {
 	for normal(at.entry.Source) != normal(helper) {
 		if !sameCallable(at.entry.Source, helper) {
@@ -772,7 +789,6 @@ func (r *request) definition(at activation, helper storesites.Source) (activatio
 	return at, nil
 }
 
-// outside is the innermost application open where at was applied.
 func (r *request) outside(at activation) (*siterecord.Application, error) {
 	if at.entry == nil {
 		return at.record, nil
@@ -782,7 +798,6 @@ func (r *request) outside(at activation) (*siterecord.Application, error) {
 		if err != nil {
 			return nil, err
 		}
-		// The callers of one execution stay what they were when it recorded itself.
 		entered := r.n.segments[at.record.Segment]
 		if !slices.EqualFunc(entered.Frames[1:], at.segment.Frames[own+1:], sameCaller) {
 			return nil, fmt.Errorf("application %d is of another execution of %s", at.record.ID, at.entry.Source.Function)
@@ -795,13 +810,14 @@ func (r *request) outside(at activation) (*siterecord.Application, error) {
 	return at.record, nil
 }
 
-// invocation is how at was applied: the origin of each callable value that led to it, inner to outer,
-// and the activation whose expression applied it. There is no caller where code outside the module
-// applied it, or a caller that belongs to another native request.
 func (r *request) invocation(at activation) ([]invoked, *activation, error) {
 	record, err := r.outside(at)
 	if err != nil {
 		return nil, nil, err
+	}
+	child := at.child
+	if record != at.record {
+		child = at.record
 	}
 	frame, adapters, err := r.outward(at)
 	if err != nil {
@@ -826,26 +842,49 @@ func (r *request) invocation(at activation) ([]invoked, *activation, error) {
 		if r.leads(applied.origin.Target, r.a.bindings[normal(applied.origin.Target)], applied.origin.Signature, at, origins) != nil {
 			break
 		}
-		if applied.origin.Kind == storesites.ApplicationValue && !slices.Contains(adapters, expressionOf(applied.origin.Source)) {
-			return nil, nil, fmt.Errorf("origin %s ran with no frame of its own", applied.origin.ID)
+		kind, source := applied.origin.Kind, expressionOf(applied.origin.Source)
+		stood := slices.Contains(adapters, source)
+		if kind == storesites.ApplicationGo && (!stood || frame < len(frames)) {
+			break
 		}
 		origins = append(origins, applied)
-		if applied.origin.Kind == storesites.ApplicationDefer || applied.origin.Kind == storesites.ApplicationGo && r.n.joins[record.ID] != nil {
+		if kind == storesites.ApplicationDefer || kind == storesites.ApplicationGo {
 			caller, err := r.captured(applied, at.natives)
 			if err != nil {
 				return nil, nil, err
 			}
-			if caller.call == nil || caller.call.Kind != applied.origin.Kind || expressionOf(caller.call.Source) != expressionOf(applied.origin.Source) {
-				return nil, nil, fmt.Errorf("origin %s was not captured at its own %s statement", applied.origin.ID, applied.origin.Kind)
+			if caller.call == nil || caller.call.Kind != kind || expressionOf(caller.call.Source) != source {
+				return nil, nil, fmt.Errorf("origin %s was not captured at its own %s statement", applied.origin.ID, kind)
+			}
+			if kind == storesites.ApplicationGo && !r.adoptedCreation(record) {
+				return nil, nil, fmt.Errorf("origin %s ran on a goroutine that adopted another stack than it was made on", applied.origin.ID)
+			}
+			if kind == storesites.ApplicationDefer {
+				if adapters, err = r.deferredAdapters(at, record); err != nil {
+					return nil, nil, err
+				}
+			}
+			if err := accounted(adapters, origins, nil); err != nil {
+				return nil, nil, err
 			}
 			return origins, r.unlessCrossed(caller), nil
 		}
+		child = record
 		record = r.n.applications[record.Parent]
 	}
 	if frame == len(frames) {
-		caller, err := r.launch(at, origins)
-		if err != nil || caller == nil {
-			return origins, nil, err
+		if err := accounted(adapters, origins, nil); err != nil {
+			return nil, nil, err
+		}
+		if record != nil && !r.n.inherited(at.segment.ID, child, record) {
+			return nil, nil, fmt.Errorf("application %d ran with no frame of its own", record.ID)
+		}
+		caller := r.launch(at, origins)
+		if caller == nil {
+			return origins, nil, nil
+		}
+		if r.a.launches[expressionOf(caller.call.Source)] {
+			return nil, nil, fmt.Errorf("the goroutine launched at %s:%d ran with no origin", caller.call.Source.Origin.Path, caller.call.Source.Origin.Line)
 		}
 		return origins, r.unlessCrossed(*caller), nil
 	}
@@ -854,17 +893,20 @@ func (r *request) invocation(at activation) ([]invoked, *activation, error) {
 		case panicFrame, "runtime.deferreturn", "runtime.Goexit":
 			return nil, nil, fmt.Errorf("a deferred call ran with no evidence of its statement")
 		}
-		return origins, nil, nil
+		return origins, nil, accounted(adapters, origins, nil)
 	}
 	if call == nil {
 		return nil, nil, fmt.Errorf("frame %s at %s:%d is not in the source map", frames[frame].Function, frames[frame].File, frames[frame].Line)
 	}
-	caller := activation{entry: r.a.entries[call.Entry], segment: at.segment, frame: frame, call: call, record: record, natives: at.natives}
+	caller := activation{entry: r.a.entries[call.Entry], segment: at.segment, frame: frame, call: call, record: record, child: child, natives: at.natives}
 	if !r.a.runs(frames[frame], caller.entry) {
 		return nil, nil, fmt.Errorf("frame %s is at a call of %s", frames[frame].Function, caller.entry.Source.Function)
 	}
 	if len(adapters) > 0 && len(origins) == 0 && call.Target == (storesites.Source{}) {
 		return nil, nil, fmt.Errorf("the value called at %s:%d ran with no origin", call.Source.Origin.Path, call.Source.Origin.Line)
+	}
+	if err := accounted(adapters, origins, call); err != nil {
+		return nil, nil, err
 	}
 	if err := r.leads(call.Target, call.Implementations, call.Signature, at, origins); err != nil {
 		return nil, nil, fmt.Errorf("the call at %s:%d: %w", call.Source.Origin.Path, call.Source.Origin.Line, err)
@@ -872,8 +914,38 @@ func (r *request) invocation(at activation) ([]invoked, *activation, error) {
 	return origins, r.unlessCrossed(caller), nil
 }
 
-// own is the index of the frame of at's own function. The compiler runs the body of a range-over-func
-// loop in a closure, further in than the function that holds the loop.
+func accounted(adapters []expression, origins []invoked, call *storesites.GeneratedApplication) error {
+	for _, adapter := range adapters {
+		if call != nil && expressionOf(call.Source) == adapter ||
+			slices.ContainsFunc(origins, func(applied invoked) bool { return expressionOf(applied.origin.Source) == adapter }) {
+			continue
+		}
+		return fmt.Errorf("the adapter of %s:%d:%d ran for another expression", adapter.origin.Path, adapter.origin.Line, adapter.origin.Column)
+	}
+	for _, applied := range origins {
+		if applied.origin.Kind == storesites.ApplicationValue && !slices.Contains(adapters, expressionOf(applied.origin.Source)) {
+			return fmt.Errorf("origin %s ran with no frame of its own", applied.origin.ID)
+		}
+	}
+	return nil
+}
+
+func (r *request) deferredAdapters(at activation, record *siterecord.Application) ([]expression, error) {
+	frames, callers := at.segment.Frames, r.n.segments[record.Segment].Frames[1:]
+	if first := len(frames) - len(callers); first > at.frame && slices.EqualFunc(frames[first:], callers, sameCaller) {
+		within := *at.segment
+		within.Frames = frames[:first]
+		at.segment = &within
+	}
+	_, adapters, err := r.outward(at)
+	return adapters, err
+}
+
+func (r *request) adoptedCreation(launched *siterecord.Application) bool {
+	created, adopted := r.n.joins[launched.ID], r.n.adopted[launched.Segment]
+	return created != nil && adopted != nil && created.From == adopted.From && created.To == adopted.To && created.Ancestor == adopted.Ancestor
+}
+
 func (at activation) own() (int, error) {
 	frames, frame := at.segment.Frames, at.frame
 	for loop := frames[frame].Function; compilerRange(loop); {
@@ -887,8 +959,6 @@ func (at activation) own() (int, error) {
 	return frame, nil
 }
 
-// outward is the index of the next original frame outside at, and the expression that each adapter
-// between them, code that the instrumenter generated, stands at.
 func (r *request) outward(at activation) (frame int, adapters []expression, err error) {
 	frames := at.segment.Frames
 	frame = at.frame
@@ -904,7 +974,6 @@ func (r *request) outward(at activation) (frame int, adapters []expression, err 
 		if compilerFrame(frames[frame].Function) {
 			continue
 		}
-		// An adapter deferred into a panic recovers it, and raises it again around the callable it applies.
 		if frames[frame].Function == panicFrame && frame+1 < len(frames) && r.a.adapterFrame(frames[frame+1]) {
 			continue
 		}
@@ -919,8 +988,6 @@ func (r *request) outward(at activation) (frame int, adapters []expression, err 
 	return frame, adapters, nil
 }
 
-// unlessCrossed is nil for a caller that was already running when another native request, one this
-// request was sent from inside of, began.
 func (r *request) unlessCrossed(caller activation) *activation {
 	if record := caller.record; record != nil && record.Entry == caller.entry.ID && !slices.Contains(caller.natives[:], record.Native) {
 		return nil
@@ -928,9 +995,6 @@ func (r *request) unlessCrossed(caller activation) *activation {
 	return &caller
 }
 
-// leads refuses a target that is not what at runs. A target the source does not name, a call of a
-// function value, runs what the value's origin names; where no origin was recorded it is held to the
-// value's type. An empty signature is one that mentions a type parameter.
 func (r *request) leads(target storesites.Source, implementations []storesites.Source, signature string, at activation, inner []invoked) error {
 	if target == (storesites.Source{}) {
 		var ran string
@@ -960,9 +1024,6 @@ func (r *request) leads(target storesites.Source, implementations []storesites.S
 	return nil
 }
 
-// sends is whether target, which the module applied, is the native operation of this request. A
-// module interface over the connection has no native implementation in the index, so its method is
-// held to the publication's.
 func (r *request) sends(target storesites.Source, implementations []storesites.Source) bool {
 	applied := callable{target.Package, canonicalFunction(target.Function)}
 	if r.publication != nil {
@@ -976,8 +1037,6 @@ func (r *request) sends(target storesites.Source, implementations []storesites.S
 	})
 }
 
-// captured is the activation that evaluated applied's callable, or that launched or deferred it, on
-// the stack the recorder saved there.
 func (r *request) captured(applied invoked, natives [2]uint64) (activation, error) {
 	join := r.n.joins[applied.record.ID]
 	if join == nil {
@@ -990,30 +1049,19 @@ func (r *request) captured(applied invoked, natives [2]uint64) (activation, erro
 	return at, nil
 }
 
-// launch is the go statement that started at's goroutine, of the callers that goroutine adopted. The
-// bus hands its own goroutines their callers, so an adopted stack can also be of another launch.
-func (r *request) launch(at activation, origins []invoked) (*activation, error) {
-	var launched *activation
-	for i := range r.n.Joins {
-		join := &r.n.Joins[i]
-		if join.Kind != adoptJoin || join.From != at.segment.ID {
-			continue
-		}
-		caller, err := r.standing(join, nil, at.natives)
-		if err != nil || caller.call == nil || caller.call.Kind != storesites.ApplicationGo ||
-			r.leads(caller.call.Target, caller.call.Implementations, caller.call.Signature, at, origins) != nil {
-			continue
-		}
-		if launched != nil && (launched.segment != caller.segment || launched.record != caller.record) {
-			return nil, fmt.Errorf("goroutine stack %d adopted two launches of what it ran", at.segment.ID)
-		}
-		launched = &caller
+func (r *request) launch(at activation, origins []invoked) *activation {
+	join := r.n.adopted[at.segment.ID]
+	if join == nil {
+		return nil
 	}
-	return launched, nil
+	caller, err := r.standing(join, nil, at.natives)
+	if err != nil || caller.call == nil || caller.call.Kind != storesites.ApplicationGo ||
+		r.leads(caller.call.Target, caller.call.Implementations, caller.call.Signature, at, origins) != nil {
+		return nil
+	}
+	return &caller
 }
 
-// standing is the activation at the inner end of the stack join captured: entry's, or, with none
-// given, that of the call the frame was running.
 func (r *request) standing(join *siterecord.AncestryJoin, entry *storesites.GeneratedEntry, natives [2]uint64) (activation, error) {
 	segment := r.n.segments[join.To]
 	for frame, current := range segment.Frames {
@@ -1045,7 +1093,6 @@ func (a *Attributor) adapterFrame(frame siterecord.LogicalFrame) bool {
 	return adapter
 }
 
-// sameCaller is whether two frames, each at its own depth of a stack, are at one call.
 func sameCaller(a, b siterecord.LogicalFrame) bool {
 	a.Index = b.Index
 	return a == b
@@ -1056,8 +1103,6 @@ func compilerRange(function string) bool {
 	return at >= 0 && rangeBody.FindString(function[at:]) == function[at:]
 }
 
-// moduleFrame is whether frame runs the module's code. The build compiles all of it from generated
-// sources, so module code at any other position is a frame the source map cannot explain.
 func (a *Attributor) moduleFrame(frame siterecord.LogicalFrame) (bool, error) {
 	if strings.HasPrefix(frame.File, generatedRoot) {
 		return true, nil
@@ -1069,8 +1114,6 @@ func (a *Attributor) moduleFrame(frame siterecord.LogicalFrame) (bool, error) {
 	return false, nil
 }
 
-// runs is whether frame can be an execution of entry. The compiler names a literal for the function
-// it was inlined into, so only its position tells which literal it is.
 func (a *Attributor) runs(frame siterecord.LogicalFrame, entry *storesites.GeneratedEntry) bool {
 	ran := a.frameCallable(frame.Function)
 	name := rangeBody.ReplaceAllString(ran.function, "")

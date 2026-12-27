@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// operatorMade is a program's environment beside the auth service: ENVOY_STREAMS_OPERATOR_MADE=1,
-// and nothing else set.
 func operatorMade(name string) (string, bool) {
 	if name == bus.StreamsOperatorMadeEnvVar {
 		return "1", true
@@ -24,17 +22,12 @@ func operatorMade(name string) (string, bool) {
 	return "", false
 }
 
-// makeNotificationStream makes ENVOY_NOTIFICATIONS on js as the operator would: the stream's own
-// subjects, on file, at one copy.
 func makeNotificationStream(t *testing.T, js natsgo.JetStreamContext) {
 	t.Helper()
 	_, err := js.AddStream(&natsgo.StreamConfig{Name: bus.Stream, Subjects: bus.StreamSubjects(), Storage: natsgo.FileStorage, MaxAge: time.Hour})
 	require.NoError(t, err)
 }
 
-// The words of a missing store's message, by its maker: <stream>, notMadeWords, the maker's
-// repair, variableRemoval where the process makes the store with the variable unset, then
-// " (<answer>)"; a copied bucket's is ErrBucketMissing's text, bucketMissingWords, after its name.
 const (
 	notMadeWords          = " is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: "
 	topologyJobRepair     = "the topology Job makes it from its table, and a change to the Job's pod template runs the Job again"
@@ -45,8 +38,6 @@ const (
 	bucketNotFound        = " (nats: bucket not found)"
 )
 
-// requireMissing fails t unless err ends with want, the message of a missing store, and reads as
-// answer, the server's.
 func requireMissing(t *testing.T, err error, want string, answer error) {
 	t.Helper()
 	require.Error(t, err)

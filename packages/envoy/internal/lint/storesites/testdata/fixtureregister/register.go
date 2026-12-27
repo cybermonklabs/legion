@@ -185,7 +185,10 @@ func languageRows(list *register.List) {
 		{"defined", 1}, {"variadic", 1}, {"generic", 1}, {"recursive", 1}, {"returned", 1}, {"deferredSaved", 2},
 		{"recoverDirect", 1}, {"goexit", 2}, {"launchChild", 1}, {"goOperands", 1}, {"resultTarget.record", 1}, {"variadicStore", 1}, {"panickingSaved", 1},
 		{"storeReadingInitializer", 1},
+		{"EvidenceLaunchSiblings", 2},
+		{"reservedName", 1}, {"methodExpressions", 1},
 		{"shelf", 1}, {"wanted", 1},
+		{"recursiveDeferred", 1},
 	} {
 		for ordinal := range row.count {
 			add(list, root, row.function, streamInfo, "S", ordinal, register.VerbInfo)
@@ -219,7 +222,22 @@ func languageRows(list *register.List) {
 		{"dispatchedGenericHolder", "(" + root + ".publisher).PublishMsg", "S", 1},
 		{"dispatchedSaved", "saved", "S", 0},
 		{"dispatchedBoxed", "(" + root + ".publisher).PublishMsg", "S", 0},
+		{"EvidenceInterfaceRequests", "(" + root + ".evidenceRequester).RequestWithContext", "S", 0},
+		{"EvidenceAmbiguousRaw", "(*github.com/nats-io/nats.go.Conn).RequestWithContext", "S", 0},
+		{"EvidenceAmbiguousRaw", "(*github.com/nats-io/nats.go.Conn).RequestWithContext", "S", 1},
+		{"deferredPublisher", "publish", "S", 0},
+		{"deferredPublisher", "(" + root + ".publisher).PublishMsg", "S", 0},
+		{"launchedGenericMethod", "(" + Libraries + "generichelper.Reader).Lookup", "S", 0},
+		{"createdName", root + ".createdNameTarget", "S", 0},
+		{"genericExplicit", Libraries + "generichelper.LookupHidden", "S", 0},
+		{"genericExplicit", Libraries + "generichelper.LookupAs", "S", 0},
+		{"methodExpressions", "(" + Libraries + "generichelper.Reader).Lookup", "S", 0},
+		{"methodExpressions", "(github.com/nats-io/nats.go.KeyValueManager).KeyValue", "KV_missing", 0},
+		{"reflectedMethodParameter", "(" + root + ".publisher).PublishMsg", "S", 0},
+		{"genericRecovery", root + ".recoverGeneric", "S", 0},
 	} {
 		add(list, root, row.function, row.call, row.store, row.ordinal, register.VerbInfo)
 	}
+	add(list, root, "EvidenceInterfaceRequests", "("+root+".evidenceRequester).RequestWithContext", "S", 1, register.VerbMsgGet)
+	add(list, Libraries+"shadowed", "Deferred", streamInfo, "S", 0, register.VerbInfo)
 }

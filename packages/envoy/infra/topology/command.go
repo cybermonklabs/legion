@@ -213,10 +213,6 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	return 0
 }
 
-// attempt is one admitted connection of the command and the context of the requests sent on it. A
-// request or a subscription the grant refuses draws no JetStream answer, only the permissions
-// violation the server sends the connection, so that violation ends the attempt's context, with
-// itself as the cause, and the request ends with its refusal rather than waiting for an answer.
 type attempt struct {
 	conn          *nats.Conn
 	owner         *acquisitionState
@@ -300,8 +296,6 @@ func (a *attempt) close() {
 	disposeConnection(a.conn)
 }
 
-// violationSubject reads the subject nats-server's permissions violation quotes: Permissions
-// Violation for Publish to "<subject>", or for Subscription to "<subject>".
 var violationSubject = regexp.MustCompile(`Permissions Violation for [^"]*"([^"]+)"`)
 
 func (a *attempt) refused() (string, bool) {
@@ -315,15 +309,6 @@ func (a *attempt) refused() (string, bool) {
 	return cause.Error(), true
 }
 
-// grantWait runs reconcile.Apply on the topology identity's connection for applyWhileMomentary,
-// and waits for a grant that connection lacks. The auth service answers a connection with the
-// identity's grant at that moment, and the connection keeps it, so a request or a subscription the
-// grant refuses, as it refuses a new row's calls until the broker grants them, ends the attempt and
-// not the command: the run logs the refused subject with the time, closes the connection, waits
-// admissionInterval on clock, connects again and applies again from the first row, until
-// end, the one bound --admit-wait sets from the command's start for the admission waits too.
-// Applying again is safe for the reasons applyWhileMomentary gives. A run that ends otherwise keeps
-// its connection, so the run after a momentary answer applies on it.
 type grantWait struct {
 	admit       func(context.Context, bool) (*attempt, error)
 	clock       waitClock

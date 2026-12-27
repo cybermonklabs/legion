@@ -2,23 +2,19 @@ package instrument
 
 import (
 	"fmt"
+	"go/ast"
+	"go/types"
+	"slices"
 	"strings"
 
 	register "github.com/sjawhar/envoy/internal/storesites"
 )
 
-// launch evaluates a go statement's operands in the parent, as the language does, and hands the
-// parent's callers to the goroutine. Each operand keeps its place in the source, so the calls in it
-// stay in own's frame.
 func (g *generator) launch(own *callable, app *application) {
-	file, held, call, info := own.file, g.adapters[own.pkg], app.call, own.pkg.info
-	if infers(info, call.Fun) && several(info, call) == nil {
-		for _, argument := range call.Args {
-			if contextual(info, argument) {
-				g.launchBeside(own, app)
-				return
-			}
-		}
+	file, held := own.file, g.adapters[own.pkg]
+	if g.inferredTogether(own, app.call) {
+		g.launchBeside(own, app)
+		return
 	}
 	operands := g.bind(own, app)
 	parent, spawned := file.anchor()
@@ -29,26 +25,29 @@ func (g *generator) launch(own *callable, app *application) {
 	g.apply(own.pkg, g.inward(app, launcher, at(file, made)), app.target)
 
 	var started strings.Builder
-	started.WriteString(operands.late)
 	switch {
-	case operands.receiver == "storeauditReceiver" && abstract(app.target):
-		fmt.Fprintf(&started, "%s(storeauditReceiver); ", held.helper("Check"))
+	case operands.receiver == fresh+"Receiver" && abstract(app.target):
+		fmt.Fprintf(&started, "%s(%sReceiver); ", held.support("Check"), fresh)
 	case app.target == nil && app.literal == nil:
-		fmt.Fprintf(&started, "if storeauditFunction == nil { %s() }; ", held.helper("LaunchNil"))
+		fmt.Fprintf(&started, "%s(%sFunction); ", held.support("Launchable"), fresh)
 	}
-	fmt.Fprintf(&started, "storeauditLaunched := %s%s(); go func() { defer storeauditLaunched.Adopt()(); defer %s%s(%q, %s{})(); ",
-		hook("Spawn"), spawned, hook("Invoke"), invoked, originID(app.source), held.token())
+	fmt.Fprintf(&started, "%[1]sLaunched := %[2]s%[3]s(); go func() { defer %[1]sLaunched.Adopt()(); defer %[4]s%[5]s(%[6]q, %[1]sLaunched)(); ",
+		fresh, held.hook("Spawn"), spawned, held.hook("Invoke"), invoked, originID(app.source))
 	if app.publication != nil {
-		started.WriteString(held.publication(app.publication, operands.receiver, operands.path, operands.subject, file.directive(entered, 1)) + " ")
-		g.park(own, app, at(file, made))
+		started.WriteString("defer " + held.publication(app.publication, operands.receiver, operands.path, operands.subject, file.directive(entered, 1)) + "(); ")
 	}
-	started.WriteString(operands.call(inner) + " }() }")
+	started.WriteString(operands.call(inner) + " }()")
+	g.spill(own, app, operands, started.String())
+}
 
+func (g *generator) spill(own *callable, app *application, operands *bound, rest string) {
+	file, held, call, info := own.file, g.adapters[own.pkg], app.call, own.pkg.info
+	rest = operands.late + rest + " }"
 	names, leading := operands.names, len(operands.names)-len(call.Args)
-	if operands.results != "" {
+	if operands.results {
 		names, leading = operands.arguments, 0
 	}
-	assignment := assign(names)
+	assignment := strings.Join(names, ", ") + " := "
 	for _, value := range operands.values[:leading] {
 		assignment += value + ", "
 	}
@@ -60,13 +59,13 @@ func (g *generator) launch(own *callable, app *application) {
 			moved = moved || name != "_"
 		}
 		if !moved {
-			file.open(app.statement, app.statement.End(), "{ "+started.String())
+			file.open(app.statement, app.statement.End(), "{ "+rest)
 			return
 		}
 		file.open(app.statement, start, "{ "+assignment)
 	case len(call.Args) == 0:
 		file.open(app.statement, operand.Pos(), "{ "+operands.name+" := "+operands.prefix)
-		file.replace(operand.End(), call.Rparen+1, operands.suffix+"; "+started.String())
+		file.replace(operand.End(), call.Rparen+1, operands.suffix+"; "+rest)
 		return
 	case operands.first:
 		file.open(app.statement, operand.Pos(), "{ "+operands.name+" := "+operands.prefix)
@@ -75,22 +74,20 @@ func (g *generator) launch(own *callable, app *application) {
 		file.open(app.statement, operand.Pos(), "{ "+operands.name+", "+assignment+operands.prefix)
 		file.replace(operand.End(), start, operands.suffix+", ")
 	}
-	if operands.results == "" {
-		for i, argument := range call.Args {
+	if !operands.results {
+		for i, passed := range call.Args {
 			switch text := operands.values[leading+i]; {
-			case text != file.text(argument.Pos(), argument.End()):
-				file.replace(argument.Pos(), argument.End(), text)
-			case contextual(info, argument):
-				file.before(argument, held.parameter(app.signature, i)+"("+operands.typed+", ")
-				file.after(argument, ")")
+			case text != file.text(passed.Pos(), passed.End()):
+				file.replace(passed.Pos(), passed.End(), text)
+			case contextual(info, passed):
+				file.before(passed, held.parameter(app.signature, i)+"("+operands.typed+", ")
+				file.after(passed, ")")
 			}
 		}
 	}
-	file.replace(call.Args[len(call.Args)-1].End(), call.Rparen+1, "; "+started.String())
+	file.replace(call.Args[len(call.Args)-1].End(), call.Rparen+1, "; "+rest)
 }
 
-// launched records the go statement as the application at line, and as the origin of the call that
-// its goroutine makes.
 func (g *generator) launched(own *callable, app *application, line int) register.GeneratedApplication {
 	row := g.site(own, app, line)
 	g.apply(own.pkg, row, app.target)
@@ -99,14 +96,24 @@ func (g *generator) launched(own *callable, app *application, line int) register
 	return row
 }
 
-// launchBeside launches a generic function through a launcher that its own package declares with
-// its type parameters. The callee and its arguments infer their types from each other there, so no
-// variable can hold one of them first.
+func (g *generator) inferredTogether(own *callable, call *ast.CallExpr) bool {
+	info := own.pkg.info
+	if !infers(info, call.Fun) {
+		return false
+	}
+	if selector, _ := callee(call.Fun).(*ast.SelectorExpr); info.Selections[selector] != nil && info.Selections[selector].Kind() == types.MethodVal {
+		if _, _, named := receiver(own.pkg.types, info.Selections[selector]); !named {
+			return true
+		}
+	}
+	return several(info, call) == nil && slices.ContainsFunc(call.Args, func(passed ast.Expr) bool { return contextual(info, passed) })
+}
+
 func (g *generator) launchBeside(own *callable, app *application) {
 	file, name := own.file, calledName(app.call.Fun)
 	declaring := g.adapters[g.census.program.byPath[app.target.Pkg().Path()]]
 	line, anchor := file.anchor()
 	row := g.launched(own, app, line)
 	file.replace(name.Pos(), name.End(), declaring.launcher(g, own, app, row))
-	file.replace(app.call.Lparen, app.call.Lparen+1, "("+hook("Spawn")+anchor+"(), ")
+	file.after(app.call, "("+g.adapters[own.pkg].hook("Spawn")+anchor+"())")
 }

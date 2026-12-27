@@ -37,6 +37,7 @@ type generationConfig struct {
 	SDK          []declaredFile         `json:"sdk"`
 	Tools        []declaredFile         `json:"tools"`
 	Dependencies []declaredFile         `json:"dependencies"`
+	Native       []declaredFile         `json:"native"`
 	Options      []string               `json:"options"`
 }
 
@@ -319,6 +320,10 @@ func generate(output, configPath, execroot string) error {
 	if err != nil {
 		return err
 	}
+	inputs.Native, err = declaredInputs(execroot, config.Native)
+	if err != nil {
+		return err
+	}
 	if len(prepared.Maps) != len(inputs.Roots) {
 		return fmt.Errorf("transform map population differs from declared roots")
 	}
@@ -376,11 +381,13 @@ type manifestConfig struct {
 }
 
 type manifestRoot struct {
-	Root            string            `json:"root"`
-	Original        string            `json:"original"`
-	Tagged          string            `json:"tagged"`
-	OriginalOptions audit.LinkOptions `json:"original_options"`
-	TaggedOptions   audit.LinkOptions `json:"tagged_options"`
+	Root             string            `json:"root"`
+	Original         string            `json:"original"`
+	Tagged           string            `json:"tagged"`
+	OriginalOptions  audit.LinkOptions `json:"original_options"`
+	TaggedOptions    audit.LinkOptions `json:"tagged_options"`
+	OriginalArchives []manifestArchive `json:"original_archives"`
+	TaggedArchives   []manifestArchive `json:"tagged_archives"`
 }
 
 func verifyBinary(path, root, sdk string, options audit.LinkOptions) error {
@@ -469,6 +476,14 @@ func finishManifest(output, configPath, execroot string) error {
 			return err
 		}
 		bound := audit.BuildRoot{Root: root.Root}
+		bound.OriginalArchives, err = finishArchives(execroot, root.OriginalArchives)
+		if err != nil {
+			return err
+		}
+		bound.TaggedArchives, err = finishArchives(execroot, root.TaggedArchives)
+		if err != nil {
+			return err
+		}
 		bound.MapSHA256, err = audit.SHA256File(path)
 		if err != nil {
 			return err

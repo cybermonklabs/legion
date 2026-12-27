@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// presenceKey is a key of the presence bucket's form, <sid>.<instance>.
 const presenceKey = "s1.i1"
 
 // The presence row is a stream that a client opens as a bucket. Applied alone on an empty

@@ -47,8 +47,6 @@ func run(args []string, out, problems io.Writer) int {
 	return 0
 }
 
-// compare compares the records under paths, and answers how many pairs of runs and records it held
-// to one another.
 func compare(manifestPath string, paths []string) (int, int, error) {
 	manifest, err := storeaudit.ReadBuildManifest(manifestPath)
 	if err != nil {

@@ -4,8 +4,6 @@ package siterecord
 
 import (
 	"os"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -18,16 +16,15 @@ var Prelink string
 
 var nextEvidence atomic.Uint64
 
-var sourceMaps = struct {
+var sourceMaps struct {
 	sync.Mutex
 	binding Binding
 	invalid bool
-	callers map[RequestCaller]bool
-}{callers: map[RequestCaller]bool{}}
+}
 
-// RegisterSourceMap binds generated request positions to this linked binary.
+// RegisterSourceMap binds generated evidence to this linked binary.
 // Empty fields use the identities supplied before dependent-package initialization.
-func RegisterSourceMap(binding Binding, callers []RequestCaller) bool {
+func RegisterSourceMap(binding Binding) bool {
 	if binding.Root == "" {
 		binding.Root = Root
 	}
@@ -42,13 +39,6 @@ func RegisterSourceMap(binding Binding, callers []RequestCaller) bool {
 	}
 	if sourceMaps.binding == (Binding{}) {
 		sourceMaps.binding = binding
-	}
-	for _, caller := range callers {
-		if caller.File == "" || caller.Line <= 0 || caller.Method != "RequestWithContext" {
-			sourceMaps.invalid = true
-		} else {
-			sourceMaps.callers[caller] = true
-		}
 	}
 	return !sourceMaps.invalid
 }
@@ -68,32 +58,12 @@ func currentBinding() (Binding, bool) {
 	return binding, valid
 }
 
-func mappedRequestCaller(location string) bool {
-	fields := strings.Fields(location)
-	if len(fields) == 0 {
-		return false
-	}
-	file, number, ok := strings.Cut(fields[0], ":")
-	if !ok {
-		return false
-	}
-	line, err := strconv.Atoi(number)
-	if err != nil {
-		return false
-	}
-	sourceMaps.Lock()
-	defer sourceMaps.Unlock()
-	return !sourceMaps.invalid && sourceMaps.binding.Root != "" && sourceMaps.binding.Prelink != "" &&
-		sourceMaps.callers[RequestCaller{File: file, Line: line, Method: "RequestWithContext"}]
-}
-
 type applicationNode struct {
 	wire     Application
 	segment  FrameSegment
 	parent   *applicationNode
 	creation *ancestry
 	adoption *adoption
-	depth    int
 }
 
 type ancestry struct {
@@ -102,7 +72,6 @@ type ancestry struct {
 	application *applicationNode
 	adoption    *adoption
 	native      *nativeScope
-	depth       int
 }
 
 type adoption struct {
@@ -182,22 +151,8 @@ func segmentOf(frames []frame, kind string) FrameSegment {
 	return segment
 }
 
-const maxAncestryDepth = 128
-
 func captured(state execution, pcs []uintptr, kind string) *ancestry {
-	ancestor := &ancestry{segment: logicalSegment(pcs, kind), pcs: pcs, application: executionApplication(state), adoption: state.adoption, native: state.native, depth: 1}
-	if ancestor.application != nil {
-		ancestor.depth += ancestor.application.depth
-	}
-	if state.adoption != nil && state.adoption.captured != nil {
-		ancestor.depth = max(ancestor.depth, state.adoption.captured.depth+1)
-	}
-	if ancestor.depth > maxAncestryDepth {
-		ancestor.segment.Complete = false
-		ancestor.application, ancestor.adoption, ancestor.native = nil, nil, nil
-		ancestor.depth = 1
-	}
-	return ancestor
+	return &ancestry{segment: logicalSegment(pcs, kind), pcs: pcs, application: executionApplication(state), adoption: state.adoption, native: state.native}
 }
 
 // Token carries immutable caller and application ancestry, never a physical candidate.
@@ -290,16 +245,7 @@ func beginApplication(entry, origin string, creation Token, pcs []uintptr) func(
 	}
 	app := &applicationNode{wire: Application{ID: nextEvidence.Add(1), Parent: applicationID(parent), Entry: entry, Origin: origin,
 		Segment: segment.ID, Native: nativeID(before.native), Root: binding.Root, Prelink: binding.Prelink},
-		segment: segment, parent: parent, creation: creation.ancestry, adoption: before.adoption, depth: 1}
-	if parent != nil {
-		app.depth += parent.depth
-	}
-	if creation.ancestry != nil {
-		app.depth = max(app.depth, creation.ancestry.depth+1)
-	}
-	if before.adoption != nil && before.adoption.captured != nil {
-		app.depth = max(app.depth, before.adoption.captured.depth+1)
-	}
+		segment: segment, parent: parent, creation: creation.ancestry, adoption: before.adoption}
 	after := before
 	after.application = app
 	setExecution(id, after)

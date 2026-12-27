@@ -10,10 +10,6 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// operatorMadeConns holds, by weak key, each connection of a client with StreamsOperatorMadeEnvVar
-// set, and what that client makes with the variable unset. A connection keeps its entry as long as
-// it lives: a client that drains or closes leaves liveClients first and its connection still
-// carries requests, so clientOwning cannot tell it from a client with the variable unset.
 var operatorMadeConns sync.Map
 
 type ownStores struct {

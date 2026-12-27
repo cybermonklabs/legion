@@ -83,7 +83,7 @@ func (p *promotionIndex) add(t types.Type) *promotionNode {
 	}
 	switch under := t.Underlying().(type) {
 	case *types.Struct:
-		edge(types.NewPointer(t), "storeauditPointerTo(%s)")
+		edge(types.NewPointer(t), imported.support("PointerTo")+"(%s)")
 		for i, field := range slices.Collect(under.Fields()) {
 			edge(field.Type(), fmt.Sprintf("%%s.Field(%d).Type", i))
 		}
@@ -181,7 +181,7 @@ func (p *promotionIndex) emit(t types.Type, expression string, emitted *typeutil
 			for _, field := range method.path {
 				path = append(path, fmt.Sprint(field))
 			}
-			fmt.Fprintf(&out, "%s(%s, %q, []int{%s}); ", hook("RegisterNativePromotion"), expression, method.name, strings.Join(path, ", "))
+			fmt.Fprintf(&out, "%s(%s, %q, %s); ", imported.hook("RegisterNativePromotion"), expression, method.name, imported.fields(strings.Join(path, ", ")))
 		}
 		for _, edge := range node.edges {
 			if edge.target.relevant {
@@ -204,6 +204,23 @@ type localRoot struct {
 	body   *ast.BlockStmt
 	after  ast.Node
 	name   string
+}
+
+const (
+	registerPromotions = fresh + "RegisterPromotions"
+	witness            = fresh + "Type"
+)
+
+func (a *adapters) witness(spelled string) string {
+	return fmt.Sprintf("%s := %s([1]*(%s){}[0]); ", witness, a.support("TypeOf"), spelled)
+}
+
+func methodExpression(signature *types.Signature) *types.Signature {
+	parameters := []*types.Var{types.NewParam(token.NoPos, nil, "", signature.Recv().Type())}
+	for parameter := range signature.Params().Variables() {
+		parameters = append(parameters, parameter)
+	}
+	return types.NewSignatureType(nil, nil, nil, types.NewTuple(parameters...), signature.Results(), signature.Variadic())
 }
 
 func (g *generator) promotions() {
@@ -310,7 +327,7 @@ func (g *generator) promotionPackage(pkg *sourcePackage, index *promotionIndex) 
 										for i, arg := range args {
 											spelled[i] = a.spell(arg)
 										}
-										return fmt.Sprintf("storeauditTypes.TypeOf(%s.%s[%s])", a.qualify(fnPkg), fnName, strings.Join(spelled, ", "))
+										return fmt.Sprintf("%s(%s.%s[%s])", a.support("FunctionType"), a.qualify(fnPkg), fnName, strings.Join(spelled, ", "))
 									},
 								})
 							}
@@ -318,13 +335,13 @@ func (g *generator) promotionPackage(pkg *sourcePackage, index *promotionIndex) 
 					}
 					if body != nil {
 						if !pkgNameable(pkg.types, direct, inst.Type) {
-							if after, ok := localSpellable(pkg.types, direct, decls, declBlock, stack, inst.Type); ok {
+							if after, ok := localSpellable(pkg.types, direct, decls, declBlock, stack, body, inst.Type); ok {
 								localRoots = append(localRoots, localRoot{file: file, typeOf: inst.Type, body: body, after: after})
 							}
 						}
 						for arg := range inst.TypeArgs.Types() {
 							if !pkgNameable(pkg.types, direct, arg) {
-								if after, ok := localSpellable(pkg.types, direct, decls, declBlock, stack, arg); ok {
+								if after, ok := localSpellable(pkg.types, direct, decls, declBlock, stack, body, arg); ok {
 									localRoots = append(localRoots, localRoot{file: file, typeOf: arg, body: body, after: after})
 								}
 							}
@@ -342,7 +359,7 @@ func (g *generator) promotionPackage(pkg *sourcePackage, index *promotionIndex) 
 								externalRoots = append(externalRoots, externalRoot{
 									typeOf: obj.Type(),
 									build: func(a *adapters) string {
-										return fmt.Sprintf("storeauditTypes.TypeOf(%s.%s)", a.qualify(fnPkg), fnName)
+										return fmt.Sprintf("%s(%s.%s)", a.support("FunctionType"), a.qualify(fnPkg), fnName)
 									},
 								})
 							}
@@ -352,7 +369,7 @@ func (g *generator) promotionPackage(pkg *sourcePackage, index *promotionIndex) 
 								externalRoots = append(externalRoots, externalRoot{
 									typeOf: obj.Type(),
 									build: func(a *adapters) string {
-										return fmt.Sprintf("storeauditTypeOf(&%s.%s)", a.qualify(varPkg), varName)
+										return fmt.Sprintf("%s(&%s.%s)", a.support("TypeOf"), a.qualify(varPkg), varName)
 									},
 								})
 							}
@@ -364,12 +381,13 @@ func (g *generator) promotionPackage(pkg *sourcePackage, index *promotionIndex) 
 					if fn, ok := sel.Obj().(*types.Func); ok && fn.Exported() && fn.Pkg() != nil && fn.Pkg() != pkg.types {
 						sig := fn.Signature()
 						if sig.Recv() != nil && sig.TypeParams().Len() == 0 && pkgNameable(pkg.types, direct, sig.Recv().Type()) {
-							index.add(fn.Type())
+							expressed := methodExpression(sig)
+							index.add(expressed)
 							recv, fnName := sig.Recv().Type(), fn.Name()
 							externalRoots = append(externalRoots, externalRoot{
-								typeOf: fn.Type(),
+								typeOf: expressed,
 								build: func(a *adapters) string {
-									return fmt.Sprintf("storeauditTypes.TypeOf((%s).%s)", a.spell(recv), fnName)
+									return fmt.Sprintf("%s((%s).%s)", a.support("FunctionType"), a.spell(recv), fnName)
 								},
 							})
 						}
@@ -395,7 +413,7 @@ func (g *generator) promotionPackage(pkg *sourcePackage, index *promotionIndex) 
 							if named, ok := types.Unalias(item).(*types.Named); ok && decls[named.Obj()] != nil {
 								continue
 							}
-							if after, ok := localSpellable(pkg.types, direct, decls, declBlock, stack, item); ok {
+							if after, ok := localSpellable(pkg.types, direct, decls, declBlock, stack, body, item); ok {
 								localRoots = append(localRoots, localRoot{file: file, typeOf: item, body: body, after: after})
 							}
 						}
@@ -413,23 +431,21 @@ func (g *generator) promotionPackage(pkg *sourcePackage, index *promotionIndex) 
 		if !pkgNameable(pkg.types, direct, root) || !index.hasUnemitted(root, &emitted) {
 			continue
 		}
-		statements := index.emit(root, "storeauditType", &emitted)
+		statements := index.emit(root, witness, &emitted)
 		if statements == "" {
 			continue
 		}
-		held.helper("TypeOf")
-		held.promotions = append(held.promotions, fmt.Sprintf("{ storeauditType := storeauditTypeOf((*(%s))(nil)); %s }", held.spell(root), statements))
+		held.promotions = append(held.promotions, "{ "+held.witness(held.spell(root))+statements+" }")
 	}
 	for _, root := range externalRoots {
 		if !index.hasUnemitted(root.typeOf, &emitted) {
 			continue
 		}
-		statements := index.emit(root.typeOf, "storeauditType", &emitted)
+		statements := index.emit(root.typeOf, witness, &emitted)
 		if statements == "" {
 			continue
 		}
-		held.helper("TypeOf")
-		held.promotions = append(held.promotions, fmt.Sprintf("{ storeauditType := %s; %s }", root.build(held), statements))
+		held.promotions = append(held.promotions, fmt.Sprintf("{ %s := %s; %s }", witness, root.build(held), statements))
 	}
 	if len(held.promotions) > 0 {
 		for _, file := range pkg.files {
@@ -443,9 +459,9 @@ func (g *generator) promotionPackage(pkg *sourcePackage, index *promotionIndex) 
 				}
 			}
 			if lastImport != nil {
-				file.after(lastImport, "; var _ = storeauditRegisterPromotions()")
+				file.after(lastImport, "; var _ = "+registerPromotions+"()")
 			} else {
-				file.replace(file.syntax.Name.End(), file.syntax.Name.End(), "; var _ = storeauditRegisterPromotions()")
+				file.replace(file.syntax.Name.End(), file.syntax.Name.End(), "; var _ = "+registerPromotions+"()")
 			}
 		}
 	}
@@ -468,12 +484,11 @@ func (g *generator) promotionPackage(pkg *sourcePackage, index *promotionIndex) 
 			continue
 		}
 		seenLocal[key] = true
-		statements := index.emit(root.typeOf, "storeauditType", nil)
+		statements := index.emit(root.typeOf, witness, nil)
 		if statements == "" {
 			continue
 		}
-		held.helper("TypeOf")
-		text := "{ storeauditType := storeauditTypeOf((*(" + spelled + "))(nil)); " + statements + " }; "
+		text := "{ " + held.witness(spelled) + statements + " }; "
 		if root.after != nil {
 			root.file.after(root.after, "; "+text)
 		} else if root.body != nil {
@@ -518,7 +533,7 @@ func pkgNameable(pkg *types.Package, direct map[*types.Package]bool, t types.Typ
 		seen[t] = true
 		switch t := t.(type) {
 		case *types.Basic:
-			return t.Info()&types.IsUntyped == 0
+			return t.Info()&types.IsUntyped == 0 && pkg.Scope().Lookup(t.Name()) == nil
 		case *types.TypeParam:
 			return false
 		case *types.Alias:
@@ -530,6 +545,8 @@ func pkgNameable(pkg *types.Package, direct map[*types.Package]bool, t types.Typ
 				if obj.Pkg() != pkg && (!obj.Exported() || !direct[obj.Pkg()]) {
 					return false
 				}
+			} else if pkg.Scope().Lookup(obj.Name()) != nil {
+				return false
 			}
 			for arg := range t.TypeArgs().Types() {
 				if !visit(arg) {
@@ -552,6 +569,8 @@ func pkgNameable(pkg *types.Package, direct map[*types.Package]bool, t types.Typ
 				if obj.Pkg() != pkg && (!obj.Exported() || !direct[obj.Pkg()]) {
 					return false
 				}
+			} else if pkg.Scope().Lookup(obj.Name()) != nil {
+				return false
 			}
 			for arg := range t.TypeArgs().Types() {
 				if !visit(arg) {
@@ -611,12 +630,13 @@ func pkgNameable(pkg *types.Package, direct map[*types.Package]bool, t types.Typ
 	return visit(t)
 }
 
-func localSpellable(pkg *types.Package, direct map[*types.Package]bool, decls map[*types.TypeName]*ast.DeclStmt, declBlock map[*ast.DeclStmt]ast.Node, stack []ast.Node, t types.Type) (ast.Node, bool) {
+func localSpellable(pkg *types.Package, direct map[*types.Package]bool, decls map[*types.TypeName]*ast.DeclStmt, declBlock map[*ast.DeclStmt]ast.Node, stack []ast.Node, body *ast.BlockStmt, t types.Type) (ast.Node, bool) {
 	onStack := map[ast.Node]bool{}
 	for _, node := range stack {
 		onStack[node] = true
 	}
 	var after ast.Node
+	var spelled []types.Object
 	seen := map[types.Type]bool{}
 	var visit func(types.Type) bool
 	visit = func(t types.Type) bool {
@@ -629,11 +649,18 @@ func localSpellable(pkg *types.Package, direct map[*types.Package]bool, decls ma
 		seen[t] = true
 		switch t := t.(type) {
 		case *types.Basic:
+			if object := types.Universe.Lookup(t.Name()); object != nil {
+				spelled = append(spelled, object)
+			}
 			return t.Info()&types.IsUntyped == 0
 		case *types.TypeParam:
+			spelled = append(spelled, t.Obj())
 			return true
 		case *types.Alias:
 			obj := t.Obj()
+			if obj.Pkg() == nil || obj.Pkg() == pkg {
+				spelled = append(spelled, obj)
+			}
 			if obj.Pkg() != nil {
 				if obj.Parent() != obj.Pkg().Scope() {
 					stmt := decls[obj]
@@ -661,6 +688,9 @@ func localSpellable(pkg *types.Package, direct map[*types.Package]bool, decls ma
 				return false
 			}
 			obj := t.Obj()
+			if obj.Pkg() == nil || obj.Pkg() == pkg {
+				spelled = append(spelled, obj)
+			}
 			if obj.Pkg() != nil {
 				if obj.Parent() != obj.Pkg().Scope() {
 					stmt := decls[obj]
@@ -730,6 +760,17 @@ func localSpellable(pkg *types.Package, direct map[*types.Package]bool, decls ma
 		}
 	}
 	if !visit(t) {
+		return nil, false
+	}
+	at := body.Lbrace + 1
+	if after != nil {
+		at = after.End()
+	}
+	scope := pkg.Scope().Innermost(at)
+	if slices.ContainsFunc(spelled, func(object types.Object) bool {
+		_, held := scope.LookupParent(object.Name(), at)
+		return held != object
+	}) {
 		return nil, false
 	}
 	return after, true

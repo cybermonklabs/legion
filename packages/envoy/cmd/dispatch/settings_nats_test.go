@@ -154,7 +154,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			Bucket: bus.WebhookRedeliveryBucket, TTL: 72 * time.Hour,
 			Storage: natsgo.FileStorage, Replicas: 1,
 		})
-		writes.Take(t) // The fixture, not Dispatch, provisioned these streams.
+		writes.Take(t)
 		if _, err := redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 3); err != nil {
 			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: opening the existing one-copy bucket at replica setting 3: %v", err)
 		}

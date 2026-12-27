@@ -141,8 +141,11 @@ The three share one module, which pins their dependency versions, and one image;
   Each binary root retains its own typed interface wiring.
   The declared build judges both original source selections with that discovery before transforming the tagged selection; the ordinary code rule continues to judge no-tag sources.
   A declared build action uses the selected stock Go SDK and offline module proxy to generate tagged module sources, a root-specific map and a canonical pre-link input identity.
-  rules_go compiles the generated package sources; untagged binaries compile the original sources.
-  A final manifest binds source inventories and bytes, workspace and dependency selection, SDK, generator, link options, maps and both finished binaries.
+  The tagged build also generates one observation variant of the pinned NATS root package under its original import path.
+  External packages keep their original sources and compile against that observed archive.
+  Untagged binaries, tests and image builds use original module and dependency sources.
+  The tagged recorder and bus tests use the observed archive throughout their embedded libraries, direct dependencies and helpers, in each test's compiler mode.
+  A final manifest binds source inventories and bytes, workspace and dependency selection, SDK, generator, link options, both source maps, final archive selections and both finished binaries.
   Only tagged binaries embed the pre-link identity; the manifest is written after linking to avoid a hash cycle.
   Missing, stale, cross-root or mismatched artifacts fail attribution without a direct-Go or static-execution fallback.
 
@@ -150,16 +153,25 @@ The three share one module, which pins their dependency versions, and one image;
   Connected applications and complete ordered logical stack segments prove each confirmed request's own executed path.
   A generated position distinguishes same-line sibling expressions but is not a public key; missing or conflicting application evidence gives no affected credit.
   Native API, operation, verb and independent object receiver/link evidence remain required, including links back into the receiver's bucket.
+  Bound call edges from the selected native dependency sources distinguish metadata reads from recursive object-link calls; a missing intermediate frame cannot change a request's role.
   A Raw observation is not publication proof: a generated adapter snapshots the actual native connection and subject, and binds one publication to the innermost connected attempt without an outward fallback.
   A publication promoted through hidden fields uses its typed field path and exact native endpoint; interface dispatch uses exact runtime type registrations, never a printed type name.
   Recovery-capable or unknown callable values use a relay that preserves non-nil panic recovery.
   After a legacy nil panic has occurred, a relay whose recover returns nil writes `legacy_nil_panic` and exits nonzero; the audit rejects that run.
   Untagged binaries and tagged binaries without a relay have no such boundary.
 
-- The audit judges writes from untagged processes independently of its tagged recorder, which confirms requests by their replies or a write-error-free round trip on the same physical connection and matches each server observation once.
+- The tagged recorder binds each candidate to an opaque native receipt only after its own publication enters the native buffer on one dialed socket.
+  A receipt alone proves no delivery, generated origin or Raw subject.
+  A reply or fence can confirm only a candidate with a receipt, using that receipt's socket endpoints.
+  A successful fence also requires the same current socket and no write failure.
+  The audit judges writes from untagged processes independently and matches each server observation once.
+  Every confirmed record also needs a distinct server observation.
+  Inconsistent physical accounting invalidates the run's attribution.
   Bus hooks retain transport, request and socket-fence evidence; generated tagged module code adds origin, application and actual-publication evidence.
   Nested observer requests and adopted children retain causal ancestry, never another request's physical identity or native proof.
+  A launched callable uses the same captured token for adoption and invocation, and attribution requires their joins to identify the same original launch.
   Stored reports and justified skips bind to the manifest and their own finished binary, and a process-free comparator checks complete paired inventories, settings, grants, observation windows and run-wide operation sets.
+  Event-relative windows begin after driven work completes, and the rig and comparator derive the own-hub probe floor from the same registered readiness settings.
   The `ci` job runs the code rule, generated fixture proofs, the audit's tests that run no process and nine untagged per-merge process runs.
   Other process runs carry `manual`, so those fast runs alone are not the whole audit.
   A store that a later release adds to such a process is opened after the process is ready, so a release whose row the topology Job has not applied yet still serves and waits for that store.

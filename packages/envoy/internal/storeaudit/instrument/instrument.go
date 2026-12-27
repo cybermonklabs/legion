@@ -1,4 +1,4 @@
-// Package instrument generates the store audit's tagged build from the module's original sources.
+// Package instrument generates the store audit's tagged module sources and pinned NATS observation.
 //
 // The generated sources record which original expression made each store request. Go still
 // evaluates every value and every branch: the package adds positions, adapters and activations
@@ -8,6 +8,8 @@
 // Each original call that can lead to a request gets a compiler line directive with a line of its
 // own past the end of its file, so a runtime frame names one original call even where the
 // original line holds several. The map of each root relates those lines to the original sources.
+// The observed NATS root keeps native request behavior and original positions while recording
+// candidate-specific enqueue receipts. Untagged builds use original module and dependency sources.
 package instrument
 
 import (
@@ -117,7 +119,6 @@ func generate(config Config, p *program) (*Output, error) {
 	return g.output()
 }
 
-// verify refuses an index of other sources: each of its expressions must be one the sources hold.
 func (c *census) verify() error {
 	selected := map[string]bool{}
 	for _, pkg := range c.program.packages {

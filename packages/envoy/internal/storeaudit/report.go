@@ -99,8 +99,7 @@ type Report struct {
 	Took string `json:"took"`
 	// ObservationProblems are the observations the rig could not classify or tie to a connection.
 	ObservationProblems []string `json:"observation_problems,omitempty"`
-	// RecorderLimit names the case in which the recorder may confirm a request no server saw, and
-	// those in which it drops one a server saw.
+	// RecorderLimit names cases in which the recorder drops a request a server saw.
 	RecorderLimit string `json:"recorder_accepted_limit,omitempty"`
 	// Identity is the build of the binary file the run executed.
 	Identity BuildIdentity `json:"build_identity"`
@@ -144,14 +143,15 @@ type StartReport struct {
 	ReadinessRead bool   `json:"readiness_read"`
 	// ReadinessReads is how many readiness reads the start made, and FirstRead and LastRead when
 	// the first and the last began, so a reader sees the span the reads cover.
-	ReadinessReads int             `json:"readiness_reads"`
-	FirstRead      string          `json:"first_readiness_read,omitempty"`
-	LastRead       string          `json:"last_readiness_read,omitempty"`
-	NamingHold     string          `json:"naming_hold,omitempty"`
-	Retries        []RetryProgress `json:"retries_after_naming,omitempty"`
-	Exited         bool            `json:"exited_before_stop"`
-	ExitCode       int             `json:"exit_code"`
-	Observation    Observation     `json:"observation"`
+	ReadinessReads  int             `json:"readiness_reads"`
+	FirstRead       string          `json:"first_readiness_read,omitempty"`
+	LastRead        string          `json:"last_readiness_read,omitempty"`
+	NamingHold      string          `json:"naming_hold,omitempty"`
+	Retries         []RetryProgress `json:"retries_after_naming,omitempty"`
+	Exited          bool            `json:"exited_before_stop"`
+	ExitCode        int             `json:"exit_code"`
+	Observation     Observation     `json:"observation"`
+	EventsCompleted string          `json:"events_completed,omitempty"`
 	// Gates are the intervals the recorder held the start's requests, which no observation window
 	// holds: only the storeaudit build has any.
 	Gates []RecorderGate `json:"recorder_gates,omitempty"`
@@ -259,7 +259,6 @@ type ReportRecord struct {
 	Skip    *Skip        `json:"skip,omitempty"`
 }
 
-// side is the build of the record's run and the identity of its binary.
 func (r ReportRecord) side() (Build, BuildIdentity) {
 	switch {
 	case r.Report != nil:
@@ -270,11 +269,8 @@ func (r ReportRecord) side() (Build, BuildIdentity) {
 	return "", BuildIdentity{}
 }
 
-// recordSuffix ends the name of each record file, by which ReadRecords tells it from the other files
-// of a target's test outputs.
 const recordSuffix = ".storeaudit.json"
 
-// bazelOutputs is the archive in which Bazel can leave a target's test outputs.
 const bazelOutputs = "outputs.zip"
 
 // WriteRecord writes record in dir, a target's test outputs, under a name of its run and build.
@@ -293,7 +289,6 @@ func WriteRecord(dir string, record ReportRecord) error {
 // ReadRecords reads the record file at path, or each record file under it where it is a directory,
 // those in Bazel's archives of test outputs among them.
 func ReadRecords(path string) ([]ReportRecord, error) {
-	// bazel-testlogs is a link, which WalkDir does not follow.
 	root, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return nil, err
@@ -345,7 +340,6 @@ func readArchive(archive *zip.Reader) ([]ReportRecord, error) {
 	return records, nil
 }
 
-// readRecord reads one record from file, the answer of an open with its error, and closes it.
 func readRecord(file io.ReadCloser, err error) (ReportRecord, error) {
 	if err != nil {
 		return ReportRecord{}, err

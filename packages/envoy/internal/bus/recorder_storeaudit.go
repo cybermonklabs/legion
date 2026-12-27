@@ -3,7 +3,8 @@
 package bus
 
 import (
-	"errors"
+	"net"
+	"sync/atomic"
 	"weak"
 
 	"github.com/nats-io/nats.go"
@@ -14,14 +15,28 @@ import (
 
 func init() { siterecord.UseTransports(recorderTransport) }
 
-// recorderTransport reads conn's newest socket from the bus's dialer under the dialer's own lock.
-// A connection the bus did not dial has no source, so none of its requests is confirmed.
+// ObservePublications supplies the recorder's native enqueue observation hook.
+func (*severableDialer) ObservePublications() func(*nats.Conn, string) *atomic.Pointer[net.Conn] {
+	return siterecord.ObservePublications()
+}
+
 func recorderTransport(conn *nats.Conn) siterecord.Transport {
 	dialer, _ := conn.Opts.CustomDialer.(*severableDialer)
 	if dialer == nil {
 		return siterecord.Transport{}
 	}
-	return siterecord.Transport{Timeout: connectTimeout, Snapshot: func() siterecord.Source {
+	resolve := func(socket net.Conn) siterecord.Source {
+		dialed, ok := socket.(*severableConn)
+		if !ok || dialed == nil {
+			return siterecord.Source{}
+		}
+		dialed.mu.Lock()
+		failed, closed := dialed.writeFailed, dialed.closed
+		dialed.mu.Unlock()
+		return siterecord.Source{Socket: dialed, LocalAddr: dialed.socket.LocalAddr().String(), RemoteAddr: dialed.socket.RemoteAddr().String(),
+			WriteFailed: failed, Closed: closed}
+	}
+	return siterecord.Transport{Timeout: connectTimeout, Resolve: resolve, Snapshot: func() siterecord.Source {
 		dialer.mu.Lock()
 		dialed, severed := dialer.newest, dialer.severed
 		dialer.mu.Unlock()
@@ -29,11 +44,9 @@ func recorderTransport(conn *nats.Conn) siterecord.Transport {
 		if newest == nil {
 			return siterecord.Source{Closed: severed || dialed != weak.Pointer[severableConn]{}}
 		}
-		newest.mu.Lock()
-		failed, closed := newest.writeFailed, newest.closed
-		newest.mu.Unlock()
-		return siterecord.Source{Socket: newest, LocalAddr: newest.socket.LocalAddr().String(), RemoteAddr: newest.socket.RemoteAddr().String(),
-			WriteFailed: failed, Closed: closed || severed}
+		source := resolve(newest)
+		source.Closed = source.Closed || severed
+		return source
 	}}
 }
 
@@ -43,14 +56,6 @@ func recorderTypedOptions(conn *nats.Conn, opts []jetstream.JetStreamOpt) []jets
 
 func recorderClosing(c *Client) { siterecord.Closing(c.Connection()) }
 
-// recorderReturned drops a raw request that the bus refused before its publish, and otherwise
-// leaves it to the fence.
 func recorderReturned(recorded siterecord.Request, err error) {
-	var tooLarge *MessageTooLargeError
-	var lost *connectionLost
-	if errors.Is(err, ErrWindowEndedBeforePublish) || errors.As(err, &tooLarge) || errors.As(err, &lost) && lost.unsent {
-		recorded.Dropped()
-		return
-	}
 	recorded.Returned(err)
 }

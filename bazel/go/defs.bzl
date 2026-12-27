@@ -608,9 +608,9 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         deadline = None
     common = dict(
         srcs = build["srcs"],
-        embed = build.get("embed", []),
-        embedsrcs = build.get("embedsrcs", []),
-        deps = build.get("deps", []),
+        embed = kwargs.pop("embed", build.get("embed", [])),
+        embedsrcs = kwargs.pop("embedsrcs", build.get("embedsrcs", [])),
+        deps = kwargs.pop("deps", build.get("deps", [])),
         args = _PANIC_ON_EXIT0 + args,
         **kwargs
     )

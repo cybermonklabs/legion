@@ -9,13 +9,6 @@ type Binding struct {
 	Prelink string `json:"prelink"`
 }
 
-// RequestCaller is a mapped native request application in generated source.
-type RequestCaller struct {
-	File   string `json:"file"`
-	Line   int    `json:"line"`
-	Method string `json:"method"`
-}
-
 // LogicalFrame retains one ordered runtime frame, including inlined calls.
 type LogicalFrame struct {
 	Index    int    `json:"index"`

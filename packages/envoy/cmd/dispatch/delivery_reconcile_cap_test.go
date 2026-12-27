@@ -25,8 +25,6 @@ func (d ciRepairDeadline) Run(_ context.Context, deadline time.Time) {
 	}
 }
 
-// ciResultsListing is one listing of a workflow's runs the CI-results repair asked GitHub for: the
-// window it asked and how long the request had left until its deadline.
 type ciResultsListing struct {
 	created string
 	left    time.Duration

@@ -297,7 +297,14 @@ func nativePublication(conn *nats.Conn, endpoint promotedReceiver, subject, meth
 		attempt.decided = true
 	}
 	executions.Unlock()
+	var activation publicationActivation
+	armPublication(&activation, nil)
 	native, restore := beginNative("publication")
+	end := restore
+	restore = func() {
+		disarmPublication(&activation)
+		end()
+	}
 	if endpoint.held.IsValid() {
 		end := restore
 		restore = func() {
@@ -339,6 +346,9 @@ func nativePublication(conn *nats.Conn, endpoint promotedReceiver, subject, meth
 				actual.Connection = attempt.candidate.evidence.Connection
 			}
 			actual.Matched = true
+			requests.Lock()
+			activation.candidate = attempt.candidate
+			requests.Unlock()
 		}
 		proof := appendEvidence(attempt.candidate.evidence, path)
 		proof.Publication = &actual

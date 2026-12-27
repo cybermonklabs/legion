@@ -22,20 +22,12 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// ownHub is the hub of a process's own runs, and grantRelease and grantLessAbsent the two grants of a
-// run, as the run inventory (audit.Runs) names them.
 const (
 	ownHub          = audit.OwnHub
 	grantRelease    = audit.GrantRelease
 	grantLessAbsent = audit.GrantLessAbsent
 )
 
-// servesOnItsOwnHub runs, in build b under grant, the process's own-hub run named runName
-// (audit.OwnHubRun) on a fresh account filled as its own hub, and judges each condition of an own-hub
-// run. The run lasts two retry intervals of each store the hub lacks that the process needs
-// (waitFloor) and the readiness probe's period times its failure threshold (probeFloor), its start
-// and restart together. Only the untagged pass is judged on the probe: the storeaudit pass lasts as
-// long so that the two are observed alike.
 func servesOnItsOwnHub(t testing.TB, name, runName, grant string, b build) {
 	t = late{t}
 	list, p, c := soleRun(t, name)
@@ -48,7 +40,7 @@ func servesOnItsOwnHub(t testing.TB, name, runName, grant string, b build) {
 	held, fill := c.fillOwnHub(t, list, release, acc, p, r.settings)
 	r.grant = grant
 	r.floor, r.notes = waitFloor(t, list, p, r.settings, held)
-	floor, why := probeFloor(t, p)
+	floor, why := probeFloor(t, p, r.selected)
 	r.floor = max(r.floor, floor)
 	r.notes = append(r.notes, why)
 	if grant == grantLessAbsent {
@@ -67,26 +59,16 @@ func servesOnItsOwnHub(t testing.TB, name, runName, grant string, b build) {
 	judgeOwnHub(t, list, release, p, r.settings, held, res, w)
 }
 
-// probeFloor is how long a run of p on its own hub lasts at least, its start and restart
-// together from their serving points, and the report's note of it: its readiness probe's period
-// times its failure threshold, the span of reads production's probe fails a pod over.
-func probeFloor(t testing.TB, p storesites.Process) (time.Duration, string) {
+func probeFloor(t testing.TB, p storesites.Process, run audit.RunSelection) (time.Duration, string) {
 	t.Helper()
-	probe := p.Readiness
-	period, err := time.ParseDuration(probe.Period)
+	floor, err := audit.OwnHubFloor(p, run)
 	if err != nil {
-		t.Fatalf("the register's readiness period of %s, %q: %v", p.Name, probe.Period, err)
+		t.Fatal(err)
 	}
-	floor := period * time.Duration(probe.FailureThreshold)
+	probe := p.Readiness
 	return floor, fmt.Sprintf("its start and restart last %s together from their serving points: its readiness probe's period, %s, times its failure threshold, %d", floor, probe.Period, probe.FailureThreshold)
 }
 
-// fillOwnHub fills acc as p's own hub under run: R's start set for the run, each store made by its
-// maker with the switch unset, and each store an operator step makes under a value of run
-// production does not set, in the state that value needs. The admin then deletes each store a maker
-// made beyond those, before it subscribes, and waits for each store's copies to settle, so the
-// process meets no store without a leader. It answers the stores held and what each maker and the
-// admin did.
 func (c *cluster) fillOwnHub(t testing.TB, list storesites.List, release storesites.Release, acc *runAccount, p storesites.Process, run storesites.Settings) ([]string, []string) {
 	t.Helper()
 	production := p.Settings
@@ -140,9 +122,6 @@ func (c *cluster) fillOwnHub(t testing.TB, list storesites.List, release storesi
 	return held, did
 }
 
-// operatorStep makes store as its operator-step maker does, over conn, the account's admin. The
-// session consumers' selection bucket is made with its sentinel at the cutover's end, the state
-// the fresh names need to start.
 func operatorStep(t testing.TB, conn *nats.Conn, store string, maker storesites.Maker) string {
 	t.Helper()
 	switch maker.Command {
@@ -157,7 +136,6 @@ func operatorStep(t testing.TB, conn *nats.Conn, store string, maker storesites.
 	return ""
 }
 
-// releaseGrant is the grant the release's auth callout answers p's identity with under run.
 func releaseGrant(t testing.TB, p storesites.Process, run storesites.Settings) natsgrant.Permissions {
 	t.Helper()
 	grant, err := audit.ReleaseGrant(p, run)
@@ -167,9 +145,6 @@ func releaseGrant(t testing.TB, p storesites.Process, run storesites.Settings) n
 	return grant
 }
 
-// lessAbsentGrants writes, in a calloutd -service-grants directory it answers, p's release grant
-// less every subject on a store the hub lacks (audit.ReducedGrant), held being the stores it holds.
-// It answers the directory, a line of what it took out, and whether it took out any subject.
 func lessAbsentGrants(t testing.TB, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string) (string, string, bool) {
 	t.Helper()
 	grant, removed, err := audit.ReducedGrant(list, release, p, run, held)
@@ -187,45 +162,28 @@ func lessAbsentGrants(t testing.TB, list storesites.List, release storesites.Rel
 	return dir, fmt.Sprintf("grant %s less %v", p.Identity, removed), len(removed) > 0
 }
 
-// ownHubWatch is what an own-hub run reads while it runs: when each start began, its output and the
-// durables bound in it. conn is the account admin's, whose consumer lists read the durables.
 type ownHubWatch struct {
-	acc  *runAccount
-	held []string
-	conn *nats.Conn
-	// pulled are the durables a pull subscriber's request waited on at a sample of the current
-	// start's window.
-	pulled map[string]bool
-	// sessionOf is the session of each durable read that is a session's consumer of the
-	// notification stream (consumerSession).
+	acc       *runAccount
+	held      []string
+	conn      *nats.Conn
+	pulled    map[string]bool
 	sessionOf map[string]string
 	starts    []watchedStart
 }
 
-// watchedStart is one start as the watch saw it, at the end of its window.
 type watchedStart struct {
 	began  time.Time
 	bound  []string
 	output string
 }
 
-// watch answers the watch of acc, whose stores held are, whose sample and during the run calls.
 func (c *cluster) watch(t testing.TB, acc *runAccount, held []string) *ownHubWatch {
 	t.Helper()
 	return &ownHubWatch{acc: acc, held: held, conn: c.admin(t, acc, 0), pulled: map[string]bool{}, sessionOf: map[string]string{}}
 }
 
-// sampleEvery is how often a watch reads, through a start's window, the durables a pull
-// subscriber's request waits on. A pull subscriber holds its durable only while a request of it
-// waits there, and nats.go's legacy Fetch asks the server to end that wait a tenth of the fetch
-// early, up to 5 s, and returns, so that the subscriber can fetch again, only at the fetch's end
-// (js.go, Fetch): one read can fall between two fetches. Reads 2 s apart see each request that
-// waits 2 s or more, as a legacy fetch's does at its default wait of 5 s; the jetstream package's
-// Fetch and Consume ask again as the server ends a request, so theirs wait all but a round trip.
 const sampleEvery = 2 * time.Second
 
-// sample reads, at one time of a start's window, each durable a pull subscriber's request waits on
-// (num_waiting), which during counts as bound in the start.
 func (w *ownHubWatch) sample(t testing.TB) {
 	t.Helper()
 	for name, info := range w.durables(t) {
@@ -235,9 +193,6 @@ func (w *ownHubWatch) sample(t testing.TB) {
 	}
 }
 
-// during reads, at the end of a start's window while the process runs, each durable consumer of a
-// store the hub holds that a subscriber holds: one a push subscriber is bound to (push_bound), or
-// one a pull subscriber's request waits on (num_waiting) at this read or at a sample of the window.
 func (w *ownHubWatch) during(t testing.TB, _ int, s *started) {
 	t.Helper()
 	bound := w.pulled
@@ -250,10 +205,6 @@ func (w *ownHubWatch) during(t testing.TB, _ int, s *started) {
 	w.starts = append(w.starts, watchedStart{began: s.began, bound: slices.Sorted(maps.Keys(bound)), output: s.Output.String()})
 }
 
-// durables lists each durable consumer of each store the hub holds, by "<stream>/<name>", and keeps
-// the session of each that is a session's (sessionOf). A cluster's consumer list names as missing
-// each consumer whose leader did not answer the server in time, such as one being made or deleted,
-// so a store's list is made again until it names none.
 func (w *ownHubWatch) durables(t testing.TB) map[string]nats.ConsumerInfo {
 	t.Helper()
 	durables := map[string]nats.ConsumerInfo{}
@@ -277,9 +228,6 @@ func (w *ownHubWatch) durables(t testing.TB) map[string]nats.ConsumerInfo {
 	return durables
 }
 
-// sessionsBound splits bound, durables a start bound by "<stream>/<name>", into the consumers of the
-// sessions driven, which the run's events registered, by sessionOf, and the rest: a driven session's
-// consumer is the session's, and the register's binds are the process's own.
 func sessionsBound(bound []string, sessionOf map[string]string, driven []string) (rest, sessions []string) {
 	for _, name := range bound {
 		if session := sessionOf[name]; session != "" && slices.Contains(driven, session) {
@@ -291,7 +239,6 @@ func sessionsBound(bound []string, sessionOf map[string]string, driven []string)
 	return rest, sessions
 }
 
-// servedAt is when start i of res served its point, or false where it served none.
 func (w *ownHubWatch) servedAt(res *result, i int) (time.Time, bool) {
 	if i >= len(res.Starts) || i >= len(w.starts) || res.Starts[i].ServedAfter == "" {
 		return time.Time{}, false
@@ -303,8 +250,6 @@ func (w *ownHubWatch) servedAt(res *result, i int) (time.Time, bool) {
 	return w.starts[i].began.Add(after), true
 }
 
-// report is the watch's line beside the run's report line: the durables bound in each start, and
-// those of them that judgeOwnHub leaves out as the consumers of the sessions the run drove.
 func (w *ownHubWatch) report(res *result) string {
 	line := struct {
 		Process  string     `json:"process"`
@@ -326,7 +271,6 @@ func (w *ownHubWatch) report(res *result) string {
 	return string(raw)
 }
 
-// reachesOf are p's reaches of site under run.
 func reachesOf(site storesites.Site, p string, run storesites.Settings) []storesites.Reach {
 	var reaches []storesites.Reach
 	for _, r := range site.Reached {
@@ -337,7 +281,6 @@ func reachesOf(site storesites.Site, p string, run storesites.Settings) []stores
 	return reaches
 }
 
-// namesOf are the names a process's output can give store: the stream's, and a bucket's own.
 func namesOf(store string) []string {
 	if bucket, ok := strings.CutPrefix(store, "KV_"); ok {
 		return []string{store, bucket}
@@ -345,13 +288,8 @@ func namesOf(store string) []string {
 	return []string{store}
 }
 
-// freshSuffix is how the register writes the suffix a fresh-mode durable takes at its making
-// (consumernames.FreshName): after the name's prefix and "~", and unknown until then.
 const freshSuffix = "~<fresh>"
 
-// bindName is a bind's durable in a run of the identity id, as "<stream>/<name>": the register
-// writes the machine's id as <ENVOY_MACHINE_ID>, and a fresh-mode durable's suffix as freshSuffix,
-// which the name keeps for bindMatches.
 func bindName(t testing.TB, bind storesites.Bind, id identity) string {
 	t.Helper()
 	name := strings.ReplaceAll(bind.Name, "<ENVOY_MACHINE_ID>", id.machineID)
@@ -361,8 +299,6 @@ func bindName(t testing.TB, bind storesites.Bind, id identity) string {
 	return bind.Stream + "/" + name
 }
 
-// bindMatches is whether the durable bound, as "<stream>/<name>", is the bind bindName gave: the
-// same name, or for a fresh-mode bind its prefix, "~" and one suffix.
 func bindMatches(bind, bound string) bool {
 	prefix, fresh := strings.CutSuffix(bind, freshSuffix)
 	if !fresh {
@@ -378,18 +314,6 @@ func refusalNames(out, store string) bool {
 	})
 }
 
-// judgeOwnHub fails t on each condition of an own-hub run that res and w do not show. In the
-// storeaudit pass, which records sites: each open site of a held store reached, and each site's
-// mark of start or after-readiness what the run shows. In the untagged pass: each store the process
-// opens after readiness and the hub lacks is waited for and named in each start's output, with its
-// maker's message where it has one (missingMessages), else as missing or waited for (waitWords). The
-// reduced grant holds no call on a store that a release after R added to those the process needs
-// (lessAbsentGrants keeps R's), so the hub refuses the process its read there and never tells it
-// that the store is missing: a line that names the store with the refusal names it then. Besides,
-// each bind under run is bound in each start, and Dispatch's outbox publishes an issue event after
-// its serving point; no durable or publisher the register does not record, but the consumers of the
-// sessions the run's events registered (sessionsBound), which the watch's report line names.
-// judgeRun judges that each start serves, the readiness reads and the stores requested.
 func judgeOwnHub(t testing.TB, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string, res *result, w *ownHubWatch) {
 	t.Helper()
 	at := fmt.Sprintf("%s %s %s on %s", p.Name, res.Build, res.Grant, res.Account)
@@ -461,12 +385,6 @@ func judgeOwnHub(t testing.TB, list storesites.List, release storesites.Release,
 	}
 }
 
-// judgeMarks fails t where a site's mark differs from what the run shows. Marks are judged only on
-// stores outside R's start set, which the own hub lacks: a site is reached after readiness when
-// its process reaches its serving point on a hub that lacks the site's store. So a reached open
-// site of such a store marked start fails, and one marked after-readiness fails where a start
-// served no point. The order of a request and the serving point's first answer is no part of the
-// judgement.
 func judgeMarks(t testing.TB, at string, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string, res *result) {
 	t.Helper()
 	startSet := release.StartSet(p.Name, run)

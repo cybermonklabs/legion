@@ -4,6 +4,7 @@ load("@rules_go//go:def.bzl", "GoArchive")
 
 MODULE = "github.com/sjawhar/envoy/"
 RECORDER = MODULE + "internal/siterecord"
+NATIVE = "github.com/nats-io/nats.go"
 _PACKAGES = "packages/envoy/"
 
 GeneratedSourcesInfo = provider(fields = {
@@ -13,8 +14,61 @@ GeneratedSourcesInfo = provider(fields = {
     "maps": "Root import path to its bound generated map file.",
     "prelink": "The common pre-link identity file.",
     "sources": "The declared original workspace source tree.",
+    "native": "The bound native observation's declared sources.",
     "roots": "The sorted root import paths.",
 })
+
+NativeSourcesInfo = provider(fields = {
+    "tree": "The generated pinned NATS root sources and their native-map.json.",
+    "original": "The original NATS root package's declared source files.",
+})
+
+def archive_closure(roots):
+    """Returns each archive once in dependency order, refusing competing import maps or archives."""
+    population = {}
+    pending = list(roots)
+    limit = len(roots) + 1
+    for root in roots:
+        limit += len(root.transitive.to_list())
+    for _ in range(limit):
+        following = []
+        for archive in pending:
+            key = archive.data.file.path
+            if key in population:
+                continue
+            population[key] = archive
+            following.extend(archive.direct)
+        pending = following
+        if not pending:
+            break
+    if pending:
+        fail("the Go archive closure did not terminate")
+    stack = [(root, False) for root in roots]
+    seen = {}
+    imports = {}
+    order = []
+    edges = 0
+    for archive in population.values():
+        edges += len(archive.direct)
+    for _ in range(2 * len(population) + edges + len(roots) + 1):
+        if not stack:
+            return order
+        archive, expanded = stack.pop()
+        info = archive.source
+        if expanded:
+            order.append(archive)
+            continue
+        previous = imports.get(info.importpath)
+        identity = (info.importmap, archive.data.file.path)
+        if previous != None and previous != identity:
+            fail("%s has competing archives %s and %s" % (info.importpath, previous, identity))
+        imports[info.importpath] = identity
+        if info.importmap in seen:
+            continue
+        seen[info.importmap] = True
+        stack.append((archive, True))
+        stack.extend([(dep, False) for dep in archive.direct])
+    fail("the Go archive closure is inconsistent")
 
 _RUN = """set -eu
 execroot=$PWD
@@ -71,48 +125,7 @@ def run_indexgen(ctx, sources, arguments, inputs, outputs, mnemonic, progress_me
 
 def module_archives(root):
     """Returns module archives in dependency order, rejecting competing package instances."""
-    population = {}
-    pending = [root]
-    for _ in range(len(root.transitive.to_list()) + 1):
-        following = []
-        for archive in pending:
-            key = archive.data.file.path
-            if key in population:
-                continue
-            population[key] = archive
-            following.extend(archive.direct)
-        pending = following
-        if not pending:
-            break
-    if pending:
-        fail("the archive closure of %s is inconsistent" % root.source.importpath)
-    edges = 0
-    for archive in population.values():
-        edges += len(archive.direct)
-    stack = [(root, False)]
-    seen = {}
-    imports = {}
-    order = []
-    for _ in range(2 * len(population) + edges + 1):
-        if not stack:
-            return order
-        archive, expanded = stack.pop()
-        info = archive.source
-        if not info.importpath.startswith(MODULE):
-            continue
-        if expanded:
-            order.append(archive)
-            continue
-        previous = imports.get(info.importpath)
-        if previous != None and previous != archive.data.file.path:
-            fail("%s has competing archives %s and %s" % (info.importpath, previous, archive.data.file.path))
-        imports[info.importpath] = archive.data.file.path
-        if info.importmap in seen:
-            continue
-        seen[info.importmap] = True
-        stack.append((archive, True))
-        stack.extend([(dep, False) for dep in archive.direct])
-    fail("the archive graph of %s is inconsistent" % root.source.importpath)
+    return [archive for archive in archive_closure([root]) if archive.source.importpath.startswith(MODULE)]
 
 BuildOptionsInfo = provider(fields = {
     "options": "The actual declared binary link options.",
@@ -193,6 +206,42 @@ def _declared(files, prefix = ""):
         found[path] = file.path
     return [{"path": path, "file": found[path]} for path in sorted(found.keys())]
 
+def _native_sources_impl(ctx):
+    archive = ctx.attr.library[GoArchive]
+    if archive.source.importpath != NATIVE:
+        fail("%s: native observation requires %s" % (ctx.label, NATIVE))
+    original = archive.source.srcs
+    if not original or any([not file.is_source or file.extension != "go" for file in original]):
+        fail("%s: native observation requires original Go sources" % ctx.label)
+    config = ctx.actions.declare_file(ctx.label.name + ".config.json")
+    tree = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.write(config, json.encode({"sources": [{"path": file.basename, "file": file.path} for file in original]}))
+    run_indexgen(
+        ctx,
+        sources = ctx.file.sources,
+        arguments = ["native", tree.path, config.path],
+        inputs = original + ctx.files.tools + [config],
+        outputs = [tree],
+        mnemonic = "StoreAuditNative",
+        progress_message = "Generating the pinned native observation for %{label}",
+    )
+    return [
+        NativeSourcesInfo(tree = tree, original = original),
+        DefaultInfo(files = depset([tree])),
+    ]
+
+native_sources = rule(
+    implementation = _native_sources_impl,
+    attrs = {
+        "library": attr.label(default = Label("@com_github_nats_io_nats_go//:nats_go"), providers = [GoArchive]),
+        "sources": attr.label(mandatory = True, allow_single_file = True),
+        "tools": attr.label_list(allow_files = True),
+        "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
+    },
+    toolchains = ["@rules_go//go:toolchain"],
+    doc = "Declared observation sources of the pinned NATS root package, under its original import path.",
+)
+
 def _generated_sources_impl(ctx):
     if not ctx.attr.roots or len(ctx.attr.original) != len(ctx.attr.roots) or len(ctx.attr.tagged_sources) != len(ctx.attr.roots):
         fail("%s: give one original and original-source tagged binary for each root" % ctx.label)
@@ -220,7 +269,10 @@ def _generated_sources_impl(ctx):
         if tagged.options["x_defs"].get(RECORDER + ".Root") != root:
             fail("%s: tagged source binary must link %s.Root to %s" % (ctx.label, RECORDER, root))
         roots[root] = {"root": root, "map_input_sha256": "", "original": original.options, "tagged": tagged.options}
-        archives += module_archives(original.archive) + module_archives(tagged.archive)
+        closure = archive_closure([original.archive]) + archive_closure([tagged.archive])
+        archives += [archive for archive in closure if archive.source.importpath.startswith(MODULE)]
+        compilations.append(depset([json.encode(_compilation(archive.source)) for archive in closure]))
+        compile_files.append(depset([file for archive in closure for file in archive.source.srcs + archive.source.embedsrcs]))
         compilations += [original.compilations, tagged.compilations]
         compile_files += [original.compile_files, tagged.compile_files]
         validations += [data._validation_output for data in original.archive.transitive.to_list() + tagged.archive.transitive.to_list() if data._validation_output]
@@ -248,6 +300,7 @@ def _generated_sources_impl(ctx):
         if not file.short_path.startswith(sdk_root):
             fail("%s: SDK input %s lies outside %s" % (ctx.label, file.short_path, sdk_root))
         sdk_declarations.append({"path": file.short_path.removeprefix(sdk_root), "file": file.path})
+    native = ctx.attr.native[NativeSourcesInfo]
     ctx.actions.write(config, json.encode({
         "roots": [roots[root] for root in sorted(roots.keys())],
         "fixture": ctx.attr.fixture,
@@ -256,13 +309,14 @@ def _generated_sources_impl(ctx):
         "sdk": sdk_declarations,
         "tools": _declared(tool_files) + [{"path": "declared-workspace", "file": ctx.file.sources.path}, {"path": "rules-go-compile-inputs.json", "file": compile_receipt.path}],
         "dependencies": [{"path": "module-proxy", "file": ctx.file._proxy.path}],
+        "native": [{"path": "observed", "file": native.tree.path}] + [{"path": "original/" + file.basename, "file": file.path} for file in native.original],
         "options": ["storeaudit", "CGO_ENABLED=0", "GOTOOLCHAIN=local", "GOPROXY=declared-offline", "fixture=" + str(ctx.attr.fixture)],
     }))
     run_indexgen(
         ctx,
         sources = ctx.file.sources,
         arguments = ["generate", tree.path, config.path],
-        inputs = tool_files + depset(validations).to_list() + [config, compile_receipt],
+        inputs = tool_files + depset(validations).to_list() + [config, compile_receipt, native.tree] + native.original,
         outputs = [tree],
         mnemonic = "StoreAuditGenerate",
         progress_message = "Generating bound store-audit sources for %{label}",
@@ -284,7 +338,7 @@ def _generated_sources_impl(ctx):
     )
     artifacts = [index, inputs, prelink] + maps.values()
     return [
-        GeneratedSourcesInfo(tree = tree, index = index, inputs = inputs, maps = maps, prelink = prelink, sources = ctx.file.sources, roots = sorted(roots.keys())),
+        GeneratedSourcesInfo(tree = tree, index = index, inputs = inputs, maps = maps, prelink = prelink, sources = ctx.file.sources, roots = sorted(roots.keys()), native = native),
         DefaultInfo(files = depset(artifacts), runfiles = ctx.runfiles(files = artifacts)),
         OutputGroupInfo(index = depset([index]), inputs = depset([inputs]), maps = depset(maps.values()), prelink = depset([prelink]), generated = depset([tree])),
     ]
@@ -297,11 +351,12 @@ generated_sources = rule(
         "original": attr.label_list(mandatory = True, aspects = [build_options], providers = [GoArchive]),
         "tagged_sources": attr.label_list(mandatory = True, aspects = [build_options], providers = [GoArchive]),
         "recorder": attr.label(default = Label("//packages/envoy/internal/siterecord"), providers = [GoArchive]),
+        "native": attr.label(default = Label("//packages/envoy/internal/storeaudit:native_observation"), providers = [NativeSourcesInfo]),
         "fixture": attr.bool(default = False),
         "tools": attr.label_list(allow_files = True),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
         "_rules": attr.label_list(default = [Label("@rules_go//go:all_rules"), Label("@rules_go//go/tools/builders:builder_srcs")]),
-        "_producer": attr.label_list(default = [Label("//packages/envoy/internal/storeaudit:index.bzl"), Label("//packages/envoy/internal/storeaudit:generated.bzl")], allow_files = True),
+        "_producer": attr.label_list(default = [Label("//packages/envoy/internal/storeaudit:index.bzl"), Label("//packages/envoy/internal/storeaudit:generated.bzl"), Label("//packages/envoy/internal/storeaudit:native.bzl")], allow_files = True),
     },
     toolchains = ["@rules_go//go:toolchain"],
     doc = "One original typed index, generated tagged source tree and common pre-link identity for a register population.",

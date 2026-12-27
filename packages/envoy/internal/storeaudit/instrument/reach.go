@@ -8,9 +8,6 @@ import (
 	register "github.com/sjawhar/envoy/internal/storesites"
 )
 
-// reachable holds the callables that a function value or an interface can lead a call to, once
-// they can lead to a request. It over-approximates: an application mapped for no reason costs a
-// map row, and one left out costs a refused request.
 type reachable struct {
 	types   map[string]bool
 	shapes  map[string]bool
@@ -46,9 +43,6 @@ func (r *reachable) called(signature *types.Signature) bool {
 
 func methodKey(fn *types.Func) string { return fn.Name() + "/" + shape(fn.Signature()) }
 
-// reach marks each callable whose execution can lead through module code to a store request, a raw
-// observation or a native publication, or that creates a callable value that can. A call of
-// another library ends the walk: a callback that the library runs has its creation instead.
 func (c *census) reach() {
 	taken := map[*types.Func][]*types.Signature{}
 	for _, own := range c.callables {
@@ -103,7 +97,6 @@ func (c *census) leadsOn(own *callable) bool {
 	return false
 }
 
-// boundary says app itself is a store request, a raw observation or a native publication.
 func (c *census) boundary(app *application) bool {
 	return app.native || app.publication != nil || app.call != nil && c.recorderCall(app.in.pkg.info, app.call, "Raw")
 }
@@ -129,8 +122,6 @@ func (c *census) leads(app *application) bool {
 	return target != nil && target.reaches
 }
 
-// mark settles which applications the map holds and which callables need an activation or their
-// creation recorded.
 func (c *census) mark() {
 	adopting := map[types.Object]*callable{}
 	for _, own := range c.callables {
@@ -162,8 +153,6 @@ func (c *census) mark() {
 	}
 }
 
-// holdsEntry says a helper's request expression is inside literal, nested literals included: the
-// helper relation then outlives the helper's activation, and only the creation still names it.
 func (c *census) holdsEntry(literal *ast.FuncLit) bool {
 	start, end := c.origin(literal.Pos()), c.origin(literal.End())
 	for origin := range c.entries {

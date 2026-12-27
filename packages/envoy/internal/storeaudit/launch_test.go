@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// build is a build of the two programs: the untagged one the audit judges, or the storeaudit one,
-// whose hooks record the site of each stream request (internal/siterecord).
 type build = audit.Build
 
 const (
@@ -35,7 +33,6 @@ const (
 	storeaudit = audit.Tagged
 )
 
-// buildFlags are the flags by which ENVOY_TEST_BINARIES names the binary of a build.
 func buildFlags(b build) []string {
 	if b == storeaudit {
 		return []string{"-tags", "storeaudit"}
@@ -43,8 +40,6 @@ func buildFlags(b build) []string {
 	return []string{}
 }
 
-// program is the binary of the program a register command names, in build b: the build Bazel
-// declares (ENVOY_TEST_BINARIES), else a host go build of the module's own command.
 func program(t testing.TB, name string, b build) string {
 	t.Helper()
 	targets := map[string]string{"envoy-listener": "./cmd/listener", "envoy-dispatch": "./cmd/dispatch"}
@@ -55,8 +50,6 @@ func program(t testing.TB, name string, b build) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: name, Dir: moduleRoot, Target: target, Flags: buildFlags(b)})
 }
 
-// buildManifest is the manifest of the build that made the target's binaries, a declared input of the
-// Bazel target as they are.
 var buildManifest = sync.OnceValues(func() (*audit.BuildManifest, error) {
 	root, path := os.Getenv("TEST_SRCDIR"), filepath.FromSlash(os.Getenv("ENVOY_STOREAUDIT_MANIFEST"))
 	if root == "" || os.Getenv("ENVOY_TEST_BINARIES") == "" || !filepath.IsLocal(path) {
@@ -65,8 +58,6 @@ var buildManifest = sync.OnceValues(func() (*audit.BuildManifest, error) {
 	return audit.ReadBuildManifest(filepath.Join(root, path))
 })
 
-// builtAs is the identity of binary, the file that a run of p in build b executes, or would have
-// executed: it fails t where the build manifest records other bytes for that build of p's program.
 func builtAs(t testing.TB, p storesites.Process, b build, binary string) audit.BuildIdentity {
 	t.Helper()
 	manifest, err := buildManifest()
@@ -84,8 +75,6 @@ func builtAs(t testing.TB, p storesites.Process, b build, binary string) audit.B
 	return identity
 }
 
-// keepRecord writes record in the target's test outputs, where the comparison of the two builds
-// (cmd/compare) reads it. It fails t, and does not end it, so a report's defer can call it.
 func keepRecord(t testing.TB, record audit.ReportRecord) {
 	t.Helper()
 	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
@@ -98,14 +87,11 @@ func keepRecord(t testing.TB, record audit.ReportRecord) {
 	}
 }
 
-// envoyInfra is the envoy-infra binary: Bazel's, else a host go build of the infra module's own.
 func envoyInfra(t testing.TB) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-infra", Dir: filepath.Join(moduleRoot, "infra"), Target: "./cmd/envoy-infra"})
 }
 
-// identity is how the auth callout admits a process: its kind, machine id and service account,
-// from the register's identity and machine (namespace/name) and the process's ENVOY_MACHINE_ID.
 type identity struct {
 	kind, machineID, serviceAccount string
 }
@@ -115,13 +101,10 @@ func identityOf(p storesites.Process, run storesites.Settings) identity {
 	return identity{kind: p.Identity, machineID: audit.MachineID(p, run), serviceAccount: "system:serviceaccount:" + namespace + ":" + name}
 }
 
-// entry is calloutd's -services entry of the identity.
 func (id identity) entry() string { return id.kind + "/" + id.machineID + "/*=" + id.serviceAccount }
 
-// user is the user the auth callout answers the identity's connections with, which /connz names.
 func (id identity) user() string { return id.kind + "/" + id.machineID }
 
-// processNamed is the register's process of that name.
 func processNamed(t testing.TB, list storesites.List, name string) storesites.Process {
 	t.Helper()
 	for _, p := range list.Processes {
@@ -133,15 +116,12 @@ func processNamed(t testing.TB, list storesites.List, name string) storesites.Pr
 	return storesites.Process{}
 }
 
-// appPEM is the GitHub App key Dispatch's runs present, which the stand-in for GitHub checks.
 func appPEM(t testing.TB) string {
 	t.Helper()
 	_, pem := githubtest.Key(t)
 	return pem
 }
 
-// setValue is the value the rig gives a setting production sets to a value this repository does
-// not hold (storesites.Set).
 func setValue(t testing.TB, key string, id identity) string {
 	t.Helper()
 	switch key {
@@ -166,11 +146,8 @@ func setValue(t testing.TB, key string, id identity) string {
 	return ""
 }
 
-// appClientID is the client id of the App Dispatch's runs present.
 const appClientID = "Iv1.storeaudit"
 
-// launch is one process of a run as the register gives it: its program and arguments, and its
-// environment, built from the register alone (environment).
 type launch struct {
 	name     string
 	process  storesites.Process
@@ -180,13 +157,9 @@ type launch struct {
 	env      map[string]string
 	fd       string
 	apiToken string
-	// timing is the rig's timing setting in env (audit.TimingSettings), as the register adds it; nil for
-	// a process the register adds none for.
-	timing map[string]string
+	timing   map[string]string
 }
 
-// connectionSettings is what the rig gives a launch: the run's servers and token file, and
-// Dispatch's database and stand-in GitHub.
 type connectionSettings struct {
 	natsURLs   string
 	tokenFile  string
@@ -198,7 +171,6 @@ type connectionSettings struct {
 	redelivery string
 }
 
-// newLaunch builds p's launch under run, the run's settings, in build b.
 func newLaunch(t testing.TB, p storesites.Process, run storesites.Settings, b build, conn connectionSettings) *launch {
 	t.Helper()
 	l := &launch{name: p.Name, process: p, id: identityOf(p, run), apiToken: rand.Text()}
@@ -232,8 +204,6 @@ func newLaunch(t testing.TB, p storesites.Process, run storesites.Settings, b bu
 		l.fd = "DISPATCH_LISTEN_FD"
 	}
 	set := func(key string) string {
-		// Production's HOME is the image user's home directory, which the container runtime sets;
-		// the rig's is a directory of the test's.
 		if key == "HOME" {
 			return conn.home
 		}
@@ -252,9 +222,6 @@ func newLaunch(t testing.TB, p storesites.Process, run storesites.Settings, b bu
 	return l
 }
 
-// periodCap is the value of the rig's timing setting (audit.TimingSettings) in every launch: under it
-// each periodic loop of the process whose period is longer runs at periodCap, and the relay's
-// redelivery delay and the outbox's retry delay are at most periodCap.
 const periodCap = 3 * time.Second
 
 func periodCapLine(output string, timing map[string]string) string {
@@ -280,13 +247,6 @@ func warnsOfCap(line, setting, value string) bool {
 	return slices.Contains(fields, "level=WARN") && slices.Contains(fields, "cap="+value)
 }
 
-// environment is p's environment under run, from the register alone: each setting of run, a
-// value of storesites.Set made by set; each setting a requirement of a value of run needs; and
-// each added setting, its value the register's or the rig's (rig), left out where the rig has none
-// for this launch: without added, only those a run without the added settings keeps
-// (audit.KeptSetting). fd, the setting the rig's held socket is passed in, is set as the socket is
-// passed. It refuses a setting none of the three names, an added setting that is a setting of p,
-// and a timing setting the register gives a value, which the rig sets.
 func environment(p storesites.Process, run storesites.Settings, set func(string) string, rig map[string]string, added bool, fd string) (map[string]string, error) {
 	env := map[string]string{}
 	allowed := map[string]bool{}
@@ -349,9 +309,6 @@ func environment(p storesites.Process, run storesites.Settings, set func(string)
 	return env, nil
 }
 
-// soonerSetting is an added setting that only brings periodic work sooner: Dispatch's test hooks,
-// which a run without the added settings leaves out. The rig's timing setting (audit.TimingSettings)
-// also brings periodic work sooner, and every run keeps it (audit.KeptSetting).
 func soonerSetting(key string) bool {
 	switch key {
 	case "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_REDELIVERY_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_AT_START":
@@ -360,16 +317,11 @@ func soonerSetting(key string) bool {
 	return false
 }
 
-// started is one start of a launch.
 type started struct {
 	*cmdtest.Process
-	port  int
-	began time.Time
-	// ended is when the rig ended the start: when it sent the stop signal, or found the process
-	// exited by itself.
-	ended time.Time
-	// signalled is whether the rig sent the process its stop signal, and atSignal the length of its
-	// output then.
+	port      int
+	began     time.Time
+	ended     time.Time
 	signalled bool
 	atSignal  int
 }
@@ -396,7 +348,6 @@ func (l *launch) start(t testing.TB, name string) *started {
 	return s
 }
 
-// exited is whether the process has exited.
 func (s *started) exited() bool {
 	select {
 	case <-s.Exited:
@@ -406,8 +357,6 @@ func (s *started) exited() bool {
 	}
 }
 
-// stop sends the process SIGTERM, as a deploy stops it, unless it has exited, waits for it to exit,
-// and says whether it had exited before the stop.
 func (s *started) stop(t testing.TB) bool {
 	t.Helper()
 	s.ended = time.Now()
@@ -420,9 +369,6 @@ func (s *started) stop(t testing.TB) bool {
 	return exited
 }
 
-// beforeStop is the output the process wrote before the rig's stop signal, or the whole of it where
-// the process exited by itself: what it writes as it stops, such as a read the signal cut off,
-// says nothing of how it ran.
 func (s *started) beforeStop() string {
 	out := s.Output.String()
 	if s.signalled {
@@ -431,8 +377,6 @@ func (s *started) beforeStop() string {
 	return out
 }
 
-// probe is one HTTP read of a started process's own port, its body to the end within timeout, as
-// production's probe reads it.
 func (s *started) probe(path, bearer string, timeout time.Duration) (int, error) {
 	client := &http.Client{Timeout: timeout, Transport: &http.Transport{}}
 	defer client.CloseIdleConnections()
@@ -454,10 +398,6 @@ func (s *started) probe(path, bearer string, timeout time.Duration) (int, error)
 	return response.StatusCode, nil
 }
 
-// servingPoint waits for l's serving point to answer 200 (the listeners' /v1/sessions with the
-// bearer, Dispatch's /healthz), up to bound and no later than t's waits give up, so a process that
-// never serves is named before the test binary's alarm. It answers how long after the start it did,
-// or false where it did not, the process exited first, or stop, where set, answered true first.
 func (l *launch) servingPoint(t testing.TB, s *started, bound time.Duration, stop func() bool) (time.Duration, bool) {
 	t.Helper()
 	end := time.Now().Add(bound)
@@ -478,7 +418,6 @@ func (l *launch) servingPoint(t testing.TB, s *started, bound time.Duration, sto
 	return after, served
 }
 
-// serves is whether l's serving point answers 200 now.
 func (l *launch) serves(s *started) bool {
 	bearer := ""
 	if l.process.ServingPoint == "/v1/sessions" {
@@ -488,19 +427,12 @@ func (l *launch) serves(s *started) bool {
 	return err == nil && status == http.StatusOK
 }
 
-// readinessReads is what a start's readiness reads showed: each read that failed, and how many
-// reads there were and when the first and the last began, so the report shows the span they cover.
 type readinessReads struct {
 	failed      []string
 	count       int
 	first, last time.Time
 }
 
-// readiness reads l's production readiness probe, as the register records it, every 100 ms until
-// stop is closed, each read on a goroutine of its own, so a read that waits for its answer delays
-// none after it, as production's prober keeps its period; once the reads in flight have ended, it
-// sends what they showed, each read that does not pass as production's probe passes it within the
-// probe's timeout, any answer or a 2xx answer, as failed.
 func (l *launch) readiness(t testing.TB, s *started, stop <-chan struct{}) <-chan readinessReads {
 	t.Helper()
 	reads := make(chan readinessReads, 1)
@@ -549,9 +481,6 @@ func (l *launch) readiness(t testing.TB, s *started, stop <-chan struct{}) <-cha
 	return reads
 }
 
-// dispatchDatabase is a new database for one Dispatch process: a clone of the server's template of
-// this tree's migrations (storetest.Open), so the process starts with nothing left to migrate. It
-// fails t where runShard left the database out (databaseLeftOut), where storetest would skip t.
 func dispatchDatabase(t testing.TB) string {
 	t.Helper()
 	if databaseLeftOut {
@@ -560,7 +489,6 @@ func dispatchDatabase(t testing.TB) string {
 	return storetest.Open(t).Pool.Config().ConnString()
 }
 
-// homeDir is a directory of the run's own, for a process that keeps files under HOME.
 func homeDir(t testing.TB) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "home")

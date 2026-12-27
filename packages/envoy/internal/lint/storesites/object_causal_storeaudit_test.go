@@ -101,6 +101,59 @@ func objectCopy(t *testing.T, record storeaudit.Record) storeaudit.Record {
 	return copied
 }
 
+func objectWithoutNativeEvidence(t *testing.T, record storeaudit.Record, omit func(storeaudit.Frame) bool) storeaudit.Record {
+	t.Helper()
+	changed := objectCopy(t, record)
+	changed.Frames = objectWithoutFrames(t, changed, omit).Frames
+	segment := evidenceSegment(t, changed.Evidence, changed.Evidence.Segment)
+	segment.Frames = slices.DeleteFunc(segment.Frames, func(frame siterecord.LogicalFrame) bool {
+		return omit(storeaudit.Frame{Function: frame.Function, File: frame.File, Line: frame.Line})
+	})
+	for i := range segment.Frames {
+		segment.Frames[i].Index = i
+	}
+	return changed
+}
+
+func objectSubstituteNativeEvidence(t *testing.T, record, donor storeaudit.Record) storeaudit.Record {
+	t.Helper()
+	changed := objectCopy(t, record)
+	changed.Frames = objectSubstituteNativeFrames(t, changed, donor).Frames
+	segment := evidenceSegment(t, changed.Evidence, changed.Evidence.Segment)
+	var replacement []siterecord.LogicalFrame
+	for _, frame := range donor.Frames {
+		if strings.HasPrefix(frame.Function, "github.com/nats-io/nats") {
+			replacement = append(replacement, siterecord.LogicalFrame{Function: frame.Function, File: frame.File, Line: frame.Line})
+		}
+	}
+	var frames []siterecord.LogicalFrame
+	inserted := false
+	for _, frame := range segment.Frames {
+		if !strings.HasPrefix(frame.Function, "github.com/nats-io/nats") {
+			frames = append(frames, frame)
+		} else if !inserted {
+			frames = append(frames, replacement...)
+			inserted = true
+		}
+	}
+	if !inserted {
+		t.Fatal("the request evidence has no native frames to substitute")
+	}
+	for i := range frames {
+		frames[i].Index = i
+	}
+	segment.Frames = frames
+	return changed
+}
+
+func objectRefusesDamage(t *testing.T, fixture *generatedFixture, changed, valid storeaudit.Record) {
+	t.Helper()
+	t.Logf("damaged candidate %d: %v", changed.ID, objectRefused(t, fixture, changed))
+	t.Run("beside an independently valid request", func(t *testing.T) {
+		t.Logf("damaged candidate %d beside valid candidate %d: %v", changed.ID, valid.ID, objectRefused(t, fixture, valid, changed))
+	})
+}
+
 func TestRecordedObjectLinksKeepIndependentObligations(t *testing.T) {
 	const root = "github.com/sjawhar/envoy/internal/lint/storesites/testdata/objectcausal"
 	const legacy = "(github.com/nats-io/nats.go.ObjectStore).GetBytes"
@@ -236,6 +289,16 @@ func TestRecordedObjectLinksKeepIndependentObligations(t *testing.T) {
 						objectRefused(t, fixture, records[1-i], changed))
 				})
 			})
+			t.Run(api+" native evidence coherently omitted", func(t *testing.T) {
+				changed := objectWithoutNativeEvidence(t, records[i], func(frame storeaudit.Frame) bool {
+					return strings.HasPrefix(frame.Function, "github.com/nats-io/nats")
+				})
+				objectRefusesDamage(t, fixture, changed, records[1-i])
+			})
+			t.Run(api+" native evidence coherently substituted", func(t *testing.T) {
+				changed := objectSubstituteNativeEvidence(t, records[i], records[1-i])
+				objectRefusesDamage(t, fixture, changed, records[1-i])
+			})
 		}
 	})
 	for _, api := range []string{"legacy", "modern"} {
@@ -257,12 +320,25 @@ func TestRecordedObjectLinksKeepIndependentObligations(t *testing.T) {
 				})
 				objectRefused(t, fixture, incomplete)
 			})
+			t.Run("metadata operation evidence coherently omitted", func(t *testing.T) {
+				changed := objectWithoutNativeEvidence(t, records[0], func(frame storeaudit.Frame) bool {
+					return strings.HasPrefix(frame.Function, "github.com/nats-io/nats") && strings.HasSuffix(frame.Function, ".(*obs).GetInfo")
+				})
+				objectRefusesDamage(t, fixture, changed, records[1])
+			})
 			t.Run("receiver role evidence omitted", func(t *testing.T) {
 				incomplete := objectWithoutFrames(t, records[1], func(frame storeaudit.Frame) bool {
 					return strings.HasPrefix(frame.Function, "github.com/nats-io/nats") &&
 						(strings.HasSuffix(frame.Function, ".(*obs).Get") || strings.HasSuffix(frame.Function, ".(*obs).get"))
 				})
 				objectRefused(t, fixture, incomplete)
+			})
+			t.Run("receiver role evidence coherently omitted", func(t *testing.T) {
+				changed := objectWithoutNativeEvidence(t, records[1], func(frame storeaudit.Frame) bool {
+					return strings.HasPrefix(frame.Function, "github.com/nats-io/nats") &&
+						(strings.HasSuffix(frame.Function, ".(*obs).Get") || strings.HasSuffix(frame.Function, ".(*obs).get"))
+				})
+				objectRefusesDamage(t, fixture, changed, records[0])
 			})
 			for i, operation := range []string{"metadata", "receiver"} {
 				t.Run(operation+" native operation substituted", func(t *testing.T) {
@@ -272,6 +348,10 @@ func TestRecordedObjectLinksKeepIndependentObligations(t *testing.T) {
 						t.Logf("damaged candidate %d beside valid candidate %d: %v", changed.ID, records[1-i].ID,
 							objectRefused(t, fixture, records[1-i], changed))
 					})
+				})
+				t.Run(operation+" native operation coherently substituted", func(t *testing.T) {
+					changed := objectSubstituteNativeEvidence(t, records[i], records[1-i])
+					objectRefusesDamage(t, fixture, changed, records[1-i])
 				})
 			}
 		})
@@ -320,6 +400,17 @@ func TestRecordedObjectLinksKeepIndependentObligations(t *testing.T) {
 							objectRefused(t, fixture, valid, incomplete))
 					})
 				})
+				t.Run(api+" "+name+" role evidence coherently omitted", func(t *testing.T) {
+					changed := objectWithoutNativeEvidence(t, records[2*i+role], func(frame storeaudit.Frame) bool {
+						return strings.HasPrefix(frame.Function, "github.com/nats-io/nats") &&
+							(strings.HasSuffix(frame.Function, ".(*obs).Get") || strings.HasSuffix(frame.Function, ".(*obs).get"))
+					})
+					objectRefusesDamage(t, fixture, changed, records[2*(1-i)+role])
+				})
+				t.Run(api+" "+name+" API evidence coherently substituted", func(t *testing.T) {
+					changed := objectSubstituteNativeEvidence(t, records[2*i+role], records[2*(1-i)+role])
+					objectRefusesDamage(t, fixture, changed, records[2*(1-i)+role])
+				})
 				t.Run(api+" "+name+" role evidence substituted", func(t *testing.T) {
 					changed := objectSubstituteNativeFrames(t, records[2*i+role], records[2*i+1-role])
 					t.Logf("damaged candidate %d: %v", changed.ID, objectRefused(t, fixture, changed))
@@ -331,11 +422,26 @@ func TestRecordedObjectLinksKeepIndependentObligations(t *testing.T) {
 				})
 			}
 		}
+		for i, api := range []string{"legacy", "modern"} {
+			t.Run(api+" partial recursive native omission", func(t *testing.T) {
+				record := records[2*i+1]
+				var recursive []storeaudit.Frame
+				for _, frame := range record.Frames {
+					if strings.HasPrefix(frame.Function, "github.com/nats-io/nats") &&
+						(strings.HasSuffix(frame.Function, ".(*obs).Get") && api == "legacy" || strings.HasSuffix(frame.Function, ".(*obs).get") && api == "modern") {
+						recursive = append(recursive, frame)
+					}
+				}
+				if len(recursive) != 2 || recursive[0] == recursive[1] {
+					t.Fatalf("the link request has recursive native frames %+v, want metadata and recursive calls", recursive)
+				}
+				changed := objectWithoutNativeEvidence(t, record, func(frame storeaudit.Frame) bool { return frame == recursive[0] })
+				objectRefusesDamage(t, fixture, changed, records[2*(1-i)+1])
+			})
+		}
 	})
 }
 
-// objectWithout is record as a recorder that missed application id would leave it: what ran inside
-// that application belongs to the one around it.
 func objectWithout(record storeaudit.Record, id uint64) storeaudit.Record {
 	evidence := record.Evidence
 	at := slices.IndexFunc(evidence.Applications, func(a siterecord.Application) bool { return a.ID == id })

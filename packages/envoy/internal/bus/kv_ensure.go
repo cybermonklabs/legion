@@ -59,17 +59,12 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	}
 	kv, err := lookUpBucket()
 	created, createdElsewhere := false, false
-	// A start with StreamsOperatorMadeEnvVar set makes and raises no bucket: its maker made it, at
-	// the deployment's copies. A missing copied bucket is ErrBucketMissing there as everywhere, read
-	// first: `envoy-infra buckets create` makes it, and a listener's start waits for it again on that
-	// error alone (cmd/listener's openExisting), holding at its gates.
 	_, operatorMade := operatorMadeOn(conn)
 	var outcome streamCreateOutcome
 	switch {
 	case errors.Is(err, nats.ErrBucketNotFound) && mode == openOnly:
 		err = namedRequest(lookup, ErrBucketMissing)
 	case errors.Is(err, nats.ErrBucketNotFound) && operatorMade:
-		// The lookup's answer names the missing bucket's maker already (refusalReads).
 	case errors.Is(err, nats.ErrBucketNotFound):
 		var unread atomic.Bool
 		note := func(sent bool, err error) {
@@ -241,8 +236,6 @@ func ClearKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStream
 	return err
 }
 
-// setKeyValueMaxAge is SetKeyValueMaxAge for any maxAge, 0 being no age: the read, the gate of
-// StreamsOperatorMadeEnvVar and the update that SetKeyValueMaxAge and ClearKeyValueMaxAge share.
 func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, maxAge time.Duration) (time.Duration, error) {
 	owner := clientOwning(conn)
 	_, operatorMade := operatorMadeOn(conn)
@@ -258,7 +251,6 @@ func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 		return 0, fmt.Errorf("set %s max age: %w", stream, namedRequest(read, err))
 	}
 	if info.Config.MaxAge == maxAge || operatorMade {
-		// With StreamsOperatorMadeEnvVar set the bucket's age is its maker's.
 		return info.Config.MaxAge, nil
 	}
 	age := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {

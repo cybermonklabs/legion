@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -3326,9 +3327,17 @@ func TestEachRelayRunNamesItsFirstUnresolvedCICopyReference(t *testing.T) {
 
 func TestTheRelaysNameTheMissingCICopiesOnceAMinuteForEverySession(t *testing.T) {
 	t.Parallel()
-	const capped = 3 * time.Second
+	const capped, delivered = 3 * time.Second, 10
 	missing := func(operatorMade bool) error {
 		return bus.MissingStore(cievidence.CopiesStream, operatorMade, false, natsgo.ErrStreamNotFound)
+	}
+	try := func(relays *sessionRelays, run *relayRun, cause error) (named bool, comesBack time.Duration) {
+		acker := &nakLadderAcker{}
+		named, nakErr := relays.giveBackUnresolvedCopy(run, bus.SessionMessage{SessionAcker: acker, Delivered: delivered}, cause)
+		if nakErr != nil {
+			t.Errorf("give the reference back: %v", nakErr)
+		}
+		return named, acker.last()
 	}
 	for _, row := range []struct {
 		name    string
@@ -3348,13 +3357,18 @@ func TestTheRelaysNameTheMissingCICopiesOnceAMinuteForEverySession(t *testing.T)
 			fake := clocktest.New(start)
 			relays := &sessionRelays{nakDelay: relayNakDelay, copyNakDelayMax: row.tries, clock: fake, missingCopies: clock.Repeat{Every: row.every}}
 			waiting := []*relayRun{{sessionID: "ses_waits_first"}, {sessionID: "ses_waits_second"}}
-			const delivered, apart, rounds = 10, 100 * time.Millisecond, 7
+			const apart, rounds = 100 * time.Millisecond, 7
 			delay := relays.copyNakDelayFor(delivered)
 			var last time.Duration
 			for round := range rounds {
 				lines := 0
 				for _, run := range waiting {
-					if at := fake.Now().Sub(start); relays.namesUnresolvedCopy(run, delivered, delay, row.cause, nil) {
+					at := fake.Now().Sub(start)
+					named, comesBack := try(relays, run, row.cause)
+					if !row.repeats && comesBack != delay {
+						t.Errorf("a reference whose read timed out at %s comes back after %s, want %s", at, comesBack, delay)
+					}
+					if named {
 						if round > 0 && at-last > row.every {
 							t.Errorf("the lines at %s and %s are further apart than %s", last, at, row.every)
 						}
@@ -3375,6 +3389,89 @@ func TestTheRelaysNameTheMissingCICopiesOnceAMinuteForEverySession(t *testing.T)
 			}
 			if left := fake.Now().Sub(start) - last; row.repeats && left > row.every {
 				t.Errorf("no line came in the last %s, longer than %s", left, row.every)
+			}
+		})
+	}
+	for _, row := range []struct {
+		name         string
+		every, tries time.Duration
+		joins        time.Duration
+		leaves       bool
+		keepsTries   bool
+	}{
+		{name: "a session names the missing stream and leaves", every: missingStoreLogEvery, tries: relayNakDelayMax, joins: 31 * time.Second, leaves: true, keepsTries: true},
+		{name: "a session names the missing stream and leaves under a period cap", every: capped, tries: capped, joins: 1600 * time.Millisecond, leaves: true},
+		{name: "two sessions come back when the relay asks under a period cap", every: capped, tries: capped, joins: 100 * time.Millisecond},
+		{name: "a session names the missing stream and leaves under a cap longer than the retry", every: 45 * time.Second, tries: relayNakDelayMax, joins: 20 * time.Second, leaves: true, keepsTries: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			start := time.Now()
+			fake := clocktest.New(start)
+			relays := &sessionRelays{nakDelay: relayNakDelay, copyNakDelayMax: row.tries, clock: fake, missingCopies: clock.Repeat{Every: row.every}}
+			type waiter struct {
+				run   *relayRun
+				next  time.Duration
+				tried bool
+			}
+			stays := &waiter{run: &relayRun{sessionID: "ses_stays"}}
+			joins := &waiter{run: &relayRun{sessionID: "ses_joins"}, next: row.joins}
+			waiting := []*waiter{stays, joins}
+			const periods = 7
+			end := periods * row.every
+			var last time.Duration
+			for {
+				w := slices.MinFunc(waiting, func(a, b *waiter) int { return cmp.Compare(a.next, b.next) })
+				at := w.next
+				if at > end {
+					break
+				}
+				fake.Set(start.Add(at))
+				named, comesBack := try(relays, w.run, missing(true))
+				if named {
+					if w.tried && at-last <= 100*time.Millisecond {
+						t.Errorf("two sessions' nearby tries at %s and %s named the reference, want one line for the process", last, at)
+					}
+					if at-last > row.every {
+						t.Errorf("the lines at %s and %s are further apart than %s", last, at, row.every)
+					}
+					last = at
+				}
+				if comesBack <= 0 || comesBack > row.tries || row.keepsTries && comesBack != row.tries {
+					t.Fatalf("the reference tried at %s comes back after %s, want %s, or no longer than it where the cap shortens it", at, comesBack, row.tries)
+				}
+				w.tried = true
+				w.next = at + comesBack
+				if row.leaves && w == joins {
+					waiting = []*waiter{stays}
+				}
+			}
+			if end-last > row.every {
+				t.Errorf("no line came in the last %s, longer than %s", end-last, row.every)
+			}
+		})
+	}
+	for _, after := range []time.Duration{time.Second, 1200 * time.Millisecond} {
+		t.Run(fmt.Sprintf("a 2s step tried %s after the line keeps its delay under a period cap", after), func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			relays := &sessionRelays{nakDelay: relayNakDelay, copyNakDelayMax: capped, clock: fake, missingCopies: clock.Repeat{Every: capped}}
+			if named, _ := try(relays, &relayRun{sessionID: "ses_names"}, missing(true)); !named {
+				t.Fatal("the first unresolved reference went unnamed")
+			}
+			fake.Advance(after)
+			const step = 2 * time.Second
+			acker := &nakLadderAcker{}
+			run := &relayRun{sessionID: "ses_climbs", unresolvedNamed: true}
+			named, err := relays.giveBackUnresolvedCopy(run, bus.SessionMessage{SessionAcker: acker, Delivered: 2}, missing(true))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := acker.last(); got != step {
+				t.Errorf("the reference comes back after %s, want its own %s", got, step)
+			}
+			if late := after+step > capped; named != late {
+				t.Errorf("named = %t, want %t: the next try comes %s after the last line, against a period of %s", named, late, after+step, capped)
 			}
 		})
 	}

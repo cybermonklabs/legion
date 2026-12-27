@@ -139,7 +139,6 @@ func TestTheCILaneStartReadsAgainWhenTheReadAfterACreateStillFindsNothing(t *tes
 	}
 }
 
-// creates counts the stream creates that reach the hub through it.
 type creates struct {
 	reconcile.Requester
 	sent atomic.Int32

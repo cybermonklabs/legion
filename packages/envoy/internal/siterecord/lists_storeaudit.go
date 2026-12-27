@@ -8,8 +8,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// The channel forwardList returns closes only once input has: a caller reads the listing's error once
-// its channel closes, and nats.go sets that error before it closes its own.
 func forwardList[T any](ctx context.Context, input <-chan T, listed func() error, s *scope) (<-chan T, func() error) {
 	var stopped error
 	ended := func() error {
@@ -19,7 +17,7 @@ func forwardList[T any](ctx context.Context, input <-chan T, listed func() error
 		return listed()
 	}
 	if input == nil {
-		endScope(s, errUnshown)
+		endScope(s)
 		return nil, ended
 	}
 	output := make(chan T)
@@ -39,17 +37,11 @@ func forwardList[T any](ctx context.Context, input <-chan T, listed func() error
 				stopped = ctx.Err()
 			}
 		}
-		err := errUnshown
-		if listed != nil {
-			err = listed()
-		}
-		endScope(s, err)
+		endScope(s)
 	}()
 	return output, ended
 }
 
-// listHandle is a handle of j's connection and options whose trace carries s: a typed listing
-// sends from a goroutine of nats.go that only its handle's trace reaches.
 func (j recordedJetStream) listHandle(s *scope) (jetstream.JetStream, error) {
 	conn := j.Conn()
 	options := j.Options()
@@ -110,7 +102,7 @@ func failed(err error) func() error { return func() error { return err } }
 func (j recordedJetStream) listStreams(ctx context.Context, s *scope, opts ...jetstream.StreamListOpt) jetstream.StreamInfoLister {
 	handle, err := j.listHandle(s)
 	if err != nil {
-		endScope(s, err)
+		endScope(s)
 		return streamInfoList{info: closedList[*jetstream.StreamInfo](), ended: failed(err)}
 	}
 	input := handle.ListStreams(ctx, opts...)
@@ -121,7 +113,7 @@ func (j recordedJetStream) listStreams(ctx context.Context, s *scope, opts ...je
 func (j recordedJetStream) streamNames(ctx context.Context, s *scope, opts ...jetstream.StreamListOpt) jetstream.StreamNameLister {
 	handle, err := j.listHandle(s)
 	if err != nil {
-		endScope(s, err)
+		endScope(s)
 		return streamNameList{names: closedList[string](), ended: failed(err)}
 	}
 	input := handle.StreamNames(ctx, opts...)
@@ -132,7 +124,7 @@ func (j recordedJetStream) streamNames(ctx context.Context, s *scope, opts ...je
 func (j recordedJetStream) bucketNames(ctx context.Context, s *scope) jetstream.KeyValueNamesLister {
 	handle, err := j.listHandle(s)
 	if err != nil {
-		endScope(s, err)
+		endScope(s)
 		return bucketNameList{names: closedList[string](), ended: failed(err)}
 	}
 	input := handle.KeyValueStoreNames(ctx)
@@ -143,7 +135,7 @@ func (j recordedJetStream) bucketNames(ctx context.Context, s *scope) jetstream.
 func (j recordedJetStream) bucketStatuses(ctx context.Context, s *scope) jetstream.KeyValueLister {
 	handle, err := j.listHandle(s)
 	if err != nil {
-		endScope(s, err)
+		endScope(s)
 		return bucketStatusList{statuses: closedList[jetstream.KeyValueStatus](), ended: failed(err)}
 	}
 	input := handle.KeyValueStores(ctx)

@@ -22,12 +22,8 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// grantFile is the topology kind's file in calloutd's -service-grants directory. calloutd reads it
-// at each decision, so each connection the command makes takes the grant the file holds then.
 type grantFile string
 
-// startGrantHub starts an empty hub whose calloutd answers the topology service with grant until
-// the test writes another.
 func startGrantHub(t *testing.T, binary string, grant natsgrant.Permissions) (*commandHub, grantFile) {
 	t.Helper()
 	dir := t.TempDir()
@@ -36,8 +32,6 @@ func startGrantHub(t *testing.T, binary string, grant natsgrant.Permissions) (*c
 	return startHub(t, binary, false, dir), file
 }
 
-// write replaces the file with grant through a file of its own renamed over it, so no decision
-// reads a file half written.
 func (f grantFile) write(grant natsgrant.Permissions) error {
 	raw, err := json.Marshal(grant)
 	if err != nil {
@@ -50,7 +44,6 @@ func (f grantFile) write(grant natsgrant.Permissions) error {
 	return os.Rename(written, string(f))
 }
 
-// lacking is grant less every subject that names stream as one of its tokens.
 func lacking(grant natsgrant.Permissions, stream string) natsgrant.Permissions {
 	names := func(subject string) bool { return slices.Contains(strings.Split(subject, "."), stream) }
 	grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), names)
@@ -58,8 +51,6 @@ func lacking(grant natsgrant.Permissions, stream string) natsgrant.Permissions {
 	return grant
 }
 
-// grantLog is the command's stderr. It hands what each refused line names, as the command writes
-// the line, to on.
 type grantLog struct {
 	buffer bytes.Buffer
 	on     func(refused string)
@@ -72,15 +63,11 @@ func (l *grantLog) Write(p []byte) (int, error) {
 	return l.buffer.Write(p)
 }
 
-// refusedLine is one refused line of the command's stderr: when it came, on the command's clock
-// from its start, and the subject the grant refused, empty for the server's authorization refusal
-// at connect.
 type refusedLine struct {
 	after   time.Duration
 	subject string
 }
 
-// grantRun is what one apply wrote, each wait it took and how long it took, on its clock.
 type grantRun struct {
 	stdout, stderr string
 	refused        []refusedLine
@@ -88,9 +75,6 @@ type grantRun struct {
 	elapsed        time.Duration
 }
 
-// applyWithin runs apply with args and --admit-wait admitWait on a fake clock that each wait
-// advances, handing each refused line to on and the number of each wait to onWait as it starts,
-// and requires its exit code to be want.
 func applyWithin(t *testing.T, args []string, admitWait time.Duration, want int, on func(refused string), onWait func(int)) grantRun {
 	t.Helper()
 	start := time.Unix(0, 0).UTC()
@@ -122,15 +106,11 @@ func applyWithin(t *testing.T, args []string, admitWait time.Duration, want int,
 	return r
 }
 
-// grantCase is what a grant-wait test runs against: the table's last row, the topology identity's
-// full grant, and that grant less the last row's calls, as the auth service answers the identity
-// before broker/'s apply gives it a new row.
 type grantCase struct {
 	last        string
 	full, short natsgrant.Permissions
 }
 
-// grantRetry is the wait apply takes after each refusal, at connect or of a grant.
 const grantRetry = 10 * time.Second
 
 func newGrantCase(t *testing.T) grantCase {
@@ -146,7 +126,6 @@ func (c grantCase) namesRow(subject string) bool {
 	return slices.Contains(strings.Split(subject, "."), c.last)
 }
 
-// widen writes the full grant into file at the first refused subject of the row.
 func (c grantCase) widen(t *testing.T, file grantFile) (func(string), *bool) {
 	widened := false
 	return func(refused string) {
@@ -160,7 +139,6 @@ func (c grantCase) widen(t *testing.T, file grantFile) (func(string), *bool) {
 	}, &widened
 }
 
-// subjectOf is the subject of the run's refused line i, which must name the row.
 func (c grantCase) subjectOf(t *testing.T, r grantRun, i int) string {
 	t.Helper()
 	require.Greater(t, len(r.refused), i, "refused lines: %+v", r.refused)
@@ -168,8 +146,6 @@ func (c grantCase) subjectOf(t *testing.T, r grantRun, i int) string {
 	return r.refused[i].subject
 }
 
-// admittedAtThirdTry makes args name a token file the auth service refuses until the command's
-// second wait between refusals, so the command is admitted at its third connect, at 20 s.
 func admittedAtThirdTry(t *testing.T, h *commandHub) ([]string, func(int)) {
 	dir := t.TempDir()
 	path := writeFile(t, dir, "token", unlistedToken)
@@ -223,8 +199,6 @@ func TestTopologyApplyEndsItsGrantWaitAtTheBound(t *testing.T) {
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyWaitsForAGrantOfItsReplySubscription(t *testing.T) {
 	c := newGrantCase(t)
-	// calloutd's guard refuses an empty Subscribe at connect (natsgrant.OpenDirection), so the grant
-	// names another reply root: the connect is admitted and the reply subscription refused.
 	elsewhere := c.full
 	elsewhere.Subscribe = []string{natsgrant.ReplyRoot + "._other.>"}
 	h, file := startGrantHub(t, calloutBinary(t), elsewhere)

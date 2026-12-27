@@ -1,4 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//packages/envoy/internal/storeaudit:native.bzl", "observed_test")  # keep
+
+# gazelle:build_tags storeaudit
 
 go_library(
     name = "instrument",
@@ -9,6 +13,7 @@ go_library(
         "instrument.go",
         "launch.go",
         "load.go",
+        "native.go",
         "operands.go",
         "output.go",
         "promotions.go",
@@ -32,11 +37,34 @@ go_test(
     size = "small",
     srcs = [
         "lowering_test.go",
+        "native_storeaudit_test.go",
+        "native_test.go",
         "recovery_test.go",
     ],
+    data = [":native_test_sources"],  # keep
     embed = [":instrument"],
+    env = {"ENVOY_STOREAUDIT_NATIVE_SOURCES": "$(rlocationpaths :native_test_sources)"},  # keep
     deps = [
         "//packages/envoy/internal/storesites",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
         "@org_golang_x_tools//go/packages",
     ],
+)
+
+# keep
+go_srcs(
+    name = "native_test_sources",
+    external_importpaths = ["github.com/nats-io/nats.go"],
+    deps = ["@com_github_nats_io_nats_go//:nats_go"],
+)
+
+# keep
+observed_test(
+    name = "instrument_storeaudit_test",
+    of = "instrument_test",
+    deadline = 60,
+    tagged = True,
 )

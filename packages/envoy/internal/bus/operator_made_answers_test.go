@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// operatorMadeEnvironment is a program's environment with StreamsOperatorMadeEnvVar set to 1 and
-// nothing else.
 func operatorMadeEnvironment(name string) (string, bool) {
 	if name == StreamsOperatorMadeEnvVar {
 		return "1", true
@@ -23,10 +21,6 @@ func operatorMadeEnvironment(name string) (string, bool) {
 	return "", false
 }
 
-// lookupAnswers is a JetStream context that answers each read of a stream and each lookup of a
-// bucket with answer, as the server or the connection's grant would, and sends every other request
-// to the server. A stream not found is a bucket not found to the lookup, as nats.go's KeyValue
-// answers it.
 type lookupAnswers struct {
 	nats.JetStreamContext
 	answer error
@@ -65,7 +59,6 @@ func TestAnOperatorMadeOpenTakesOnlyNotFoundAsMissing(t *testing.T) {
 	if _, err := adminJS.AddStream(&made); err != nil {
 		t.Fatalf("make the notification stream: %v", err)
 	}
-	// The guard bounds the rows whose read is never answered, which are sent again until it ends.
 	client, err := ConnectOwningStream([]string{uri}, WithEnvironment(operatorMadeEnvironment), WithStartHangGuard(2*time.Second))
 	if err != nil {
 		t.Fatalf("connect: %v", err)

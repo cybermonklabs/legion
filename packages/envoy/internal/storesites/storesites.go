@@ -374,7 +374,6 @@ func Parse(data []byte) (List, error) {
 	return list, nil
 }
 
-// check joins an error for each entry whose fields do not fit.
 func (l List) check() error {
 	var errs []error
 	for _, p := range l.Processes {
@@ -430,8 +429,6 @@ func (l List) check() error {
 	return errors.Join(errs...)
 }
 
-// check is whether a reach's fields fit its use: When and By on an open or a probe alone, and on
-// each of them; Probe on a probe alone, and on each probe.
 func (r Reach) check() error {
 	switch r.Use {
 	case UseOpen, UseProbe:
@@ -645,8 +642,6 @@ func (r Release) needs(process string, store releaseStore, settings Settings) bo
 	})
 }
 
-// opensAtStart is whether a reach of use open of process reaches a site of store at start under
-// settings.
 func (r Release) opensAtStart(process, store string, settings Settings) bool {
 	for _, site := range r.sites {
 		if site.Store != store {
@@ -726,15 +721,12 @@ var Methods = []Method{
 	{natsGo, "JetStreamManager", "StreamsInfo", []Verb{VerbList}, -1, FormNone},
 	{natsGo, "JetStreamManager", "Streams", []Verb{VerbList}, -1, FormNone},
 	{natsGo, "JetStreamManager", "StreamNames", []Verb{VerbNames}, -1, FormNone},
-	// GetMsg and GetLastMsg send $JS.API.DIRECT.GET under nats.DirectGet, and STREAM.MSG.GET
-	// without it.
 	{natsGo, "JetStreamManager", "GetMsg", []Verb{VerbMsgGet}, 0, FormStream},
 	{natsGo, "JetStreamManager", "GetLastMsg", []Verb{VerbMsgGet}, 0, FormStream},
 	{natsGo, "JetStreamManager", "DeleteMsg", []Verb{VerbMsgDelete}, 0, FormStream},
 	{natsGo, "JetStreamManager", "SecureDeleteMsg", []Verb{VerbMsgDelete}, 0, FormStream},
 	{natsGo, "JetStreamManager", "StreamNameBySubject", []Verb{VerbNames}, -1, FormNone},
 	{natsGo, "KeyValueManager", "KeyValue", []Verb{VerbInfo}, 0, FormBucket},
-	// CreateKeyValue reads the stream and updates it where its create finds the name in use.
 	{natsGo, "KeyValueManager", "CreateKeyValue", []Verb{VerbCreate, VerbInfo, VerbUpdate}, 0, FormBucketConfig},
 	{natsGo, "KeyValueManager", "DeleteKeyValue", []Verb{VerbDelete}, 0, FormBucket},
 	{natsGo, "KeyValueManager", "KeyValueStoreNames", []Verb{VerbNames}, -1, FormNone},

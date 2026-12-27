@@ -52,7 +52,7 @@ type RootDescriptor struct {
 }
 
 // GeneratedMapVersion identifies the generated original-source map format.
-const GeneratedMapVersion = "storesites-generated-v1"
+const GeneratedMapVersion = "storesites-generated-v2"
 
 // GeneratedPosition is a compiler line-directive position, not a public site key.
 type GeneratedPosition struct {
@@ -110,6 +110,15 @@ type GeneratedOrigin struct {
 	Reason    string          `json:"reason"`
 }
 
+// NativeCall binds a pinned dependency call position to its possible concrete callees.
+type NativeCall struct {
+	Package  string   `json:"package"`
+	Function string   `json:"function"`
+	File     string   `json:"file"`
+	Line     int      `json:"line"`
+	Targets  []Source `json:"targets"`
+}
+
 // GeneratedMap binds generated positions and callable origins to one root and pre-link build.
 type GeneratedMap struct {
 	Version      string                 `json:"version"`
@@ -118,4 +127,5 @@ type GeneratedMap struct {
 	Entries      []GeneratedEntry       `json:"entries"`
 	Applications []GeneratedApplication `json:"applications"`
 	Origins      []GeneratedOrigin      `json:"origins"`
+	NativeCalls  []NativeCall           `json:"native_calls"`
 }

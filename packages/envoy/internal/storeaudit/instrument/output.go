@@ -12,14 +12,14 @@ import (
 )
 
 func (g *generator) output() (*Output, error) {
-	c, out := g.census, &Output{}
+	c, out, names := g.census, &Output{}, g.census.program.names()
 	for _, pkg := range c.program.packages {
 		if pkg.path == c.recorder() {
 			continue
 		}
 		for _, file := range pkg.files {
 			file.imported(c.recorder())
-			data, err := file.render()
+			data, err := file.render(names)
 			if err != nil {
 				return nil, err
 			}
@@ -34,15 +34,18 @@ func (g *generator) output() (*Output, error) {
 			out.Inputs = append(out.Inputs, register.Input{Path: file.Path, SHA256: digest(file.Data)})
 		}
 		held := g.adapters[pkg]
-		if err := parses(held.path, held.render(c.recorder(), "")); err != nil {
+		if err := parses(held.path, held.render(names, c.recorder(), "")); err != nil {
 			return nil, err
 		}
 		out.bindings = append(out.bindings, binding{path: held.path, render: func(prelink string) []byte {
-			return held.render(c.recorder(), prelink)
+			return held.render(names, c.recorder(), prelink)
 		}})
 	}
+	if err := parses(BindingFile, g.relays.renderBinding(names, "")); err != nil {
+		return nil, err
+	}
 	out.bindings = append(out.bindings, binding{path: BindingFile, render: func(prelink string) []byte {
-		return fmt.Appendf(nil, "//go:build %s\n\npackage siterecord\n\nfunc init() { Prelink = %q }\n", buildTag, prelink)
+		return g.relays.renderBinding(names, prelink)
 	}})
 	slices.SortFunc(out.Inputs, func(a, b register.Input) int { return strings.Compare(a.Path, b.Path) })
 	for own := range g.entered {
@@ -67,8 +70,6 @@ func parses(path string, data []byte) error {
 	return nil
 }
 
-// root is the map of one binary: the rows of the packages it links, with the interface wiring
-// that the original descriptors give that root alone.
 func (g *generator) root(root string) register.GeneratedMap {
 	out := register.GeneratedMap{Version: register.GeneratedMapVersion, Root: root}
 	closure := g.census.program.closures[root]
@@ -86,6 +87,11 @@ func (g *generator) root(root string) register.GeneratedMap {
 	for i := range out.Applications {
 		if g.dispatched[out.Applications[i].ID] {
 			out.Applications[i].Implementations = wiring[out.Applications[i].Target]
+		}
+	}
+	for _, call := range g.census.program.objectCalls {
+		if closure[call.Package] {
+			out.NativeCalls = append(out.NativeCalls, call)
 		}
 	}
 	slices.SortFunc(out.Entries, func(a, b register.GeneratedEntry) int { return strings.Compare(a.ID, b.ID) })

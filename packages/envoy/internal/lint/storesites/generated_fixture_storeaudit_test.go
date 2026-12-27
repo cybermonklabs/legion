@@ -511,6 +511,9 @@ func readGeneratedEvidence(path string) ([]generatedFixtureCandidate, []audit.Re
 			}
 			ends[event.ID] = event.Event
 			candidates[at].Terminal = event.Event
+			if event.Event == "confirmed" {
+				candidates[at].LocalAddr, candidates[at].RemoteAddr = event.LocalAddr, event.RemoteAddr
+			}
 		default:
 			return nil, nil, fmt.Errorf("unexpected recorder event %q", event.Event)
 		}

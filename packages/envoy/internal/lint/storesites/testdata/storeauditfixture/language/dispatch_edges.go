@@ -123,3 +123,63 @@ func dispatchedZero() (effects []string) {
 	effects = append(effects, "publisher")
 	return append(effects, text(target.PublishMsg(&nats.Msg{Subject: "fixture.nil"})))
 }
+
+func deferredNilPublisher() (effects []string) {
+	defer func() {
+		if recover() != nil {
+			effects = append(effects, "panic")
+		}
+	}()
+	var target publisher
+	argument := func() *nats.Msg { effects = append(effects, "argument"); return &nats.Msg{Subject: "fixture.nil"} }
+	defer target.PublishMsg(argument())
+	effects = append(effects, "registered")
+	return effects
+}
+
+func deferredPublisher(ctx context.Context, conn *nats.Conn, saved bool) (effects []string) {
+	var target publisher = conn
+	message := &nats.Msg{Subject: "$JS.API.STREAM.INFO.S"}
+	request := siterecord.Raw(ctx, conn, message.Subject)
+	defer func() {
+		if value := recover(); value != nil {
+			effects = append(effects, value.(string))
+		}
+		request.Published()
+		request.Returned(nil)
+	}()
+	if saved {
+		publish := target.PublishMsg
+		defer publish(message)
+	} else {
+		defer target.PublishMsg(message)
+	}
+	effects = append(effects, "registered")
+	panic("sentinel")
+}
+
+type recoveringPublisher struct{ effects *[]string }
+
+func (target recoveringPublisher) PublishMsg(*nats.Msg) error {
+	*target.effects = append(*target.effects, recover().(string))
+	return nil
+}
+
+func recoveringDeferredPublisher(saved bool) (effects []string) {
+	defer func() {
+		if value := recover(); value != nil {
+			effects = append(effects, "escaped:"+value.(string))
+		}
+	}()
+	func() {
+		var target publisher = recoveringPublisher{&effects}
+		if saved {
+			publish := target.PublishMsg
+			defer publish(&nats.Msg{Subject: "fixture.recovery"})
+		} else {
+			defer target.PublishMsg(&nats.Msg{Subject: "fixture.recovery"})
+		}
+		panic("sentinel")
+	}()
+	return effects
+}

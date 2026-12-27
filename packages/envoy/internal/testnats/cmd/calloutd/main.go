@@ -126,12 +126,6 @@ func clickHouseDecision(path string) (natscallout.DecideFunc, error) {
 	}, nil
 }
 
-// serviceGrantsDecision is decide, or, when dir names a directory, decide with the grant that dir's
-// file <kind>.json holds (a natsgrant.Permissions in JSON) in place of the one decide answers a user
-// named <kind>/… with. It reads the file at each decision, so a test changes a kind's grant while
-// calloutd runs, and each connection takes the grant the file holds when it connects; a kind with no
-// file keeps its own grant. A file it cannot read or decode fails the decision, which the service
-// refuses.
 func serviceGrantsDecision(dir string, decide natscallout.DecideFunc) (natscallout.DecideFunc, error) {
 	if dir == "" {
 		return decide, nil

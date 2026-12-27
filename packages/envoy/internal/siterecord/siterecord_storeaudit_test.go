@@ -10,8 +10,6 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// recordFromAGoroutine sends Raw from a goroutine it starts, as internal/bus's startBounded sends a
-// bounded call, with its own callers adopted there.
 func recordFromAGoroutine(conn *nats.Conn) {
 	caller := Spawn()
 	done := make(chan struct{})
