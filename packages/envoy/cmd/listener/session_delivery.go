@@ -1584,6 +1584,9 @@ func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut
 			expanded = append(expanded, topic)
 			continue
 		}
+		if strings.HasSuffix(topic, "."+contracts.GithubBodyKind) {
+			continue
+		}
 		expanded = append(expanded, contracts.GithubSessionTopics(topic)...)
 	}
 	return expanded, leftOut
