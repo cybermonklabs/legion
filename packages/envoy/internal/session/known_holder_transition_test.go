@@ -150,3 +150,47 @@ func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing
 		}
 	}
 }
+
+func TestAPrincipalClearKeepsTheKeyHolderAnEarlierBuildLeftUnnamed(t *testing.T) {
+	t.Parallel()
+	const id, ada, eve, key = "ses_holder_unnamed", "person:ada@example.com", "person:eve@example.com", "eve-key-thumbprint"
+	ctx := testwait.Context(t)
+	known := openKnown(t, stillNow())
+	inline, err := json.Marshal(KnownSession{SessionID: id, Principal: eve, PrincipalRecorded: true, KeyThumbprint: key, LastSeen: time.Now().UnixMilli()})
+	if err != nil || bytes.Contains(inline, []byte(`"key_principal`)) {
+		t.Fatalf("fixture: want an inline record with no holder fields, got %s (%v)", inline, err)
+	}
+	if _, err := known.watch().KV().Put(id, inline); err != nil {
+		t.Fatalf("fixture: write the earlier build's record: %v", err)
+	}
+	var holder string
+	readHolder := func(a Admission) error {
+		holder = a.KeyPrincipal()
+		return nil
+	}
+	cleared, err := known.AdmitRegistration(ctx, id, ada, nil, readHolder)
+	if err != nil || !cleared.ClearTried() || holder != eve {
+		t.Fatalf("control: ada's admission answered %v (clear tried %t) after reading holder %q; the test needs %q read as the holder and the principal cleared", err, cleared.ClearTried(), holder, eve)
+	}
+	stored := storedRecord(t, known, id)
+	if stored.Principal != "" || stored.PrincipalRecorded {
+		t.Fatalf("control: the record after the clear names principal %q (recorded %t); want none", stored.Principal, stored.PrincipalRecorded)
+	}
+	if got := stored.keyHolder(); got != eve {
+		t.Errorf("the record the clear wrote names holder %q (key_principal %q, key_principal_thumbprint %q); want %q, the holder read before the clear", got, stored.KeyPrincipal, stored.KeyPrincipalThumbprint, eve)
+	}
+	if got := cleared.KeyPrincipal(); got != eve {
+		t.Errorf("the admission that cleared the principal names holder %q; want %q", got, eve)
+	}
+	holder = ""
+	var rekey string
+	if _, err := known.AdmitRegistration(ctx, id, eve, nil, func(a Admission) error {
+		_, _, _, rekey = a.RegistrationKey("eve-new-key", "", a.KeyPrincipal() == eve)
+		return readHolder(a)
+	}); err != nil {
+		t.Fatalf("admit eve's registration after the clear: %v", err)
+	}
+	if holder != eve || rekey != RekeyBySamePerson {
+		t.Errorf("after the clear eve's admission names holder %q and re-keys her new key by %q; want %q and %q", holder, rekey, eve, RekeyBySamePerson)
+	}
+}
