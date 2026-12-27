@@ -88,7 +88,7 @@ func TestARoundAnEarlierReleaseLeftOpenRunsToItsEndWhileNoRoleWaits(t *testing.T
 	}
 }
 
-func TestAStoppedRoleIsNoWaitForThePod(t *testing.T) {
+func TestARoleWithNoProcessAndNoWaitForThePodOpensNoRound(t *testing.T) {
 	t.Parallel()
 	failed := queuedRole(claim.RolePlanner)
 	failed.state = supervise.StateFailed

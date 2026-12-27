@@ -1904,7 +1904,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   `legion config reference --json` prints every key of the block with its default and what it
   does.
   `docs/kubernetes/operator-configuration.md` ("Operator configuration") has what the block does under `runtime:
-  kubernetes`, where an arm's newly declared overlay file reaches each issue at its next pod.
+  kubernetes`, where an arm's newly declared overlay file reaches a role at its next launch if its pod's mounts hold the file, and else at the issue's next pod.
 - **An arm's `plan`** says how the issues drawn into it are done, `owner` or `default`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
   An issue of `default` normally runs the project's `default_steps`.

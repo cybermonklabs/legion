@@ -134,7 +134,7 @@ func (m *upgradeModel) roleOf(system string) string {
 	switch ownTopic(system, func(token string) bool { return strings.HasPrefix(token, m.implementer) || token == m.controller }) {
 	case m.implementer:
 		return "implementer"
-	case m.controller:
+	case m.controller, "":
 		return "controller"
 	}
 	return ""

@@ -779,7 +779,7 @@ If the volume fills, a new key write can fail for any slot without deleting the 
   An older worker image is refused at the image probe: the block's pod variables are daemon API contract 8.
   A pod's agent-secrets volumes are fixed when it is created, so turning the block on, or changing its `audience` or `token_expiry_seconds`, reaches an issue at its next pod.
   No update round opens for the change alone: a running issue pod keeps the token it was made with, and a role started in a pod made before the block was on runs without `agent-secrets` (`enrollsIn`).
-  A role whose launch needs an exchange identity that its pod lacks is the exception: that launch waits, and its wait opens the pod's update round ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
+  A role whose launch needs an exchange identity that its pod lacks is the exception: that launch waits, and its wait opens the pod's update round unless the lack only drains, as it does with both `dispatch_token_transition_file` and `envoy_token_file` set ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
   To give an issue the new setting, have its roles push their work, move the issue to `backlog`, and move it to `todo` once its old pod is gone ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
   Under `controller: daemon` the controller's next launch replaces the controller's pod (`movedInPod`).
   Turning the block off revokes no enrollment.
