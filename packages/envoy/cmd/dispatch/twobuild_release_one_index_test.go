@@ -47,10 +47,9 @@ func (r *releaseOneIndexRoll) startIndexedHead(t *testing.T) *dispatchProcess {
 	return r.startHead(t, releaseOneEmbedderEnv(r.fake, releaseOneHeadSender))
 }
 
-// holdIndex holds the block-index lease, release 1's moved-posts lease (its texts arm and window
-// copy) and each name of the forms drain's lease from the test, so no build indexes, windows,
-// copies windows, embeds through the tick's arms or drains a forms queue until the returned
-// release.
+// holdIndex holds the block-index lease, release 1's moved-posts lease and each name of the forms
+// drain's lease from the test, so no build indexes or windows a post, records a carried text or
+// drains a forms queue until the returned release.
 func (r *releaseOneIndexRoll) holdIndex(t *testing.T, label string, processes ...*dispatchProcess) func() {
 	t.Helper()
 	return holdWorkerLeases(t, label, r.database, append([]string{docs.BlockIndexLease, docs.MovedPostsLease}, formsLeases...), processes...)
@@ -113,21 +112,13 @@ func releaseOneIndexWrites(t *testing.T, database *store.Store, post string) int
 type releaseOneWindow struct {
 	ID, Text string
 	Vector   bool
-	Moved    bool
 }
 
 // releaseOneWindows is every window row of post on side ("comment" or "message"), in id order.
-// Only a comment_block row carries the moved mark, a column release 1's migrations add
-// (20261227170017_embeddings_moved), so a message-side read, which rows run on the base's schema
-// too, reads none.
 func releaseOneWindows(t *testing.T, database *store.Store, side, post string) []releaseOneWindow {
 	t.Helper()
-	moved := "false"
-	if side == "comment" {
-		moved = "moved"
-	}
 	rows, err := database.Pool.Query(context.Background(), `
-		select id, text_snapshot, embedding is not null, `+moved+`
+		select id, text_snapshot, embedding is not null
 		from embeddings where kind = $1 and id like $2 order by id`, side+"_block", side+"/"+post+"#%")
 	if err != nil {
 		t.Fatalf("read the windows of %s: %v", post, err)
@@ -136,7 +127,7 @@ func releaseOneWindows(t *testing.T, database *store.Store, side, post string) [
 	var windows []releaseOneWindow
 	for rows.Next() {
 		var window releaseOneWindow
-		if err := rows.Scan(&window.ID, &window.Text, &window.Vector, &window.Moved); err != nil {
+		if err := rows.Scan(&window.ID, &window.Text, &window.Vector); err != nil {
 			t.Fatalf("read a window of %s: %v", post, err)
 		}
 		windows = append(windows, window)
@@ -157,37 +148,50 @@ func releaseOneWindowTexts(windows []releaseOneWindow) []string {
 	return texts
 }
 
-// releaseOneDrained reports whether each of posts owes no block index, no window and no embed on
-// the comment side: its block state owes nothing, and each of its windows holds a vector.
-func releaseOneDrained(t *testing.T, database *store.Store, posts ...string) bool {
+// releaseOneOwes is how many of posts, on side ("comment" or "message"), owe a block index or
+// windows, or hold no block state there.
+func releaseOneOwes(t *testing.T, database *store.Store, side string, posts ...string) int {
 	t.Helper()
-	owed := releaseOneCount(t, database, "count what the posts owe", `
-		select (select count(*) from comment_block_state where comment_id = any($1::uuid[]) and (owed_at is not null or windows_owed_at is not null))
-		     + (select count(*) from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = any(array(select 'comment/' || p from unnest($1::text[]) p))
-		          and embedding is null and next_attempt_at < '9999-12-31 00:00:00+00')`, posts)
-	windows := releaseOneCount(t, database, "count the posts' windows", `
-		select count(*) from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = any(array(select 'comment/' || p from unnest($1::text[]) p))`, posts)
-	return owed == 0 && windows > 0
+	return releaseOneCount(t, database, "count the posts that owe an index or windows on the "+side+" side", `
+		select count(*) from unnest($1::uuid[]) p
+		where not exists (select from `+side+`_block_state s where s.`+side+`_id = p and s.body_sha256 is not null and s.owed_at is null and s.windows_owed_at is null)`, posts)
 }
 
-// awaitReleaseOneDrained waits until each of posts is drained (releaseOneDrained).
-func awaitReleaseOneDrained(t *testing.T, database *store.Store, what string, posts ...string) {
+// awaitReleaseOneIndexed waits until each of posts owes no block index and no windows on side.
+func awaitReleaseOneIndexed(t *testing.T, database *store.Store, what, side string, posts ...string) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
-		drained := releaseOneDrained(t, database, posts...)
-		return fmt.Sprintf("drained=%v", drained), drained
+		owes := releaseOneOwes(t, database, side, posts...)
+		return fmt.Sprintf("%d owe", owes), owes == 0
 	})
 }
 
+// awaitReleaseOneDrained waits until each of posts owes no block index and no windows on side and
+// each of its windows there, of which it has one or more, holds a vector.
+func awaitReleaseOneDrained(t *testing.T, database *store.Store, what, side string, posts ...string) {
+	t.Helper()
+	awaitReleaseOneIndexed(t, database, what, side, posts...)
+	for _, post := range posts {
+		releaseOneEmbeddedBefore(t, database, side, post)
+	}
+}
+
 // requireReleaseOneEmbeddedOnce fails the test naming each window text of posts the fixture
-// embedded other than once, across both builds' keys.
+// embedded, across both builds' keys, other than once for each window that holds it: each side of a
+// moved post has windows of its own.
 func requireReleaseOneEmbeddedOnce(t *testing.T, roll *releaseOneIndexRoll, what string, posts ...string) {
 	t.Helper()
 	calls := roll.fake.textCalls("")
 	for _, post := range posts {
-		for _, text := range releaseOneWindowTexts(releaseOneWindows(t, roll.database, "comment", post)) {
-			if calls[text] != 1 {
-				t.Errorf("%s: a window text of %s was embedded %d times, want once: %q", what, post, calls[text], text)
+		windows := map[string]int{}
+		for _, side := range []string{"comment", "message"} {
+			for _, window := range releaseOneWindows(t, roll.database, side, post) {
+				windows[window.Text]++
+			}
+		}
+		for text, held := range windows {
+			if calls[text] != held {
+				t.Errorf("%s: a text of %d windows of %s was embedded %d times, want once for each: %q", what, held, post, calls[text], text)
 			}
 		}
 	}

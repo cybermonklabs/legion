@@ -237,18 +237,6 @@ func releaseOneEmbedderEnv(fake *azureEmbeddingsFake, sender string) map[string]
 	return fake.settingsKeyed("release-one-embed", "release-one-"+sender)
 }
 
-// releaseOnePendingWindow writes, by SQL as the base's window arm leaves one, a pending
-// message_block window of post holding text, which no scan has claimed: the migration parks it and
-// gives it an eligible comment_block twin.
-func releaseOnePendingWindow(t *testing.T, database *store.Store, post, text string) string {
-	t.Helper()
-	id := "message/" + post + "#pending"
-	releaseOneExec(t, database, "write the pending window of "+post, `
-		insert into embeddings (kind, id, text_snapshot, content_hash, covers, next_attempt_at)
-		values ('message_block', $1, $2, encode(sha256(convert_to($2, 'UTF8')), 'hex'), array[$1], now())`, id, text)
-	return id
-}
-
 // ───── the start of row (1) ─────────────────────────────────────────────────
 
 // releaseOneBaseHolds is the start of row (1)'s two parts: a base process holding the publisher,

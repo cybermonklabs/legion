@@ -458,8 +458,7 @@ func TestAKilledHeadsSendsAreFinishedOnceAfterARollback(t *testing.T) {
 // through the mirror's arm (f-migrations (M6)), the base writes, edits, deletes and settles moved
 // posts through its API, with a base comment-route reply to a carried post written there, whose
 // attempts, mentions and refs the copy's delete leaves; then release 1's migrations and its copy of
-// the moved posts run, and release 1's CopyMovedEmbeddings reaches done, and each moved post's and
-// attempt's two sides are equal.
+// the moved posts run, and each moved post's and attempt's two sides are equal.
 func TestBaseWritesBetweenTheTriggersAndTheCopyAreEqualAfterIt(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, false)
@@ -489,37 +488,10 @@ func TestBaseWritesBetweenTheTriggersAndTheCopyAreEqualAfterIt(t *testing.T) {
 		t.Fatalf("run release 1's migrations: %v", err)
 	}
 	storetest.CopyMovedPosts(t, roll.database)
-	awaitReleaseOneCopyDone(t, roll.database)
 	for _, diff := range releaseOneMovedDiffs(t, roll.database) {
 		t.Error(diff)
 	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
-}
-
-// releaseOneMeaningPick waits until p's search for q at at (the present where at is "") answers a
-// meaning hit of post that names a block, and answers that block: the covered block the search
-// picked from the hit's window.
-func releaseOneMeaningPick(t *testing.T, p *dispatchProcess, post, q, at string) string {
-	t.Helper()
-	path := "/api/v1/search?" + url.Values{"q": {q}, "limit": {"50"}}.Encode()
-	if at != "" {
-		path += "&as_of=" + url.QueryEscape(at)
-	}
-	hit := testwait.Until(t, "the meaning hit of "+post+" for "+q+" at "+cmpOr(at, "the present"), func() (releaseOneSearchHit, bool) {
-		answer := releaseOneCall(t, p, http.MethodGet, path, nil, asReleaseOnePerson())
-		if answer.status != http.StatusOK {
-			return releaseOneSearchHit{}, false
-		}
-		var page struct {
-			Results []releaseOneSearchHit `json:"results"`
-		}
-		if err := json.Unmarshal(answer.body, &page); err != nil {
-			t.Fatalf("decode the search for %s: %v: %s", q, err, answer)
-		}
-		hit, found := releaseOneFound(page.Results, post)
-		return hit, found && hit.BlockID != nil
-	})
-	return *hit.BlockID
 }
 
 // releaseOneBlockIDs is the block id of each block the comment id holds now, in position order.
@@ -546,8 +518,8 @@ type releaseOneRecordedMessage struct {
 // census tick while it has no owner gives its node the author and role:R; after release 1's relay
 // names session S, S reads it by id and by reference, and after one census tick the node's parties
 // are the author and session:S. Each reference resolves now and at a cut before the migrations, a
-// moved issue post is found and its meaning hit carries a block_id once embeddings_copy.done is
-// set, no reader's search finds the moved direct message by words or by meaning, at the present
+// moved issue post is found by its words,
+// no reader's search finds the moved direct message by words or by meaning, at the present
 // or at a cut, the keyed write repeated answers its first post, the carried records read through
 // their readers, and of the shapes' attempts only the pending ones are published, each once under
 // its message's send key.
@@ -633,12 +605,6 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 	runReleaseOneCensusTick(t, roll.database)
 	requireReleaseOneParties(t, roll.database, rolePost, []string{alice, "session:" + sessions[0]}, "after release 1's relay named S and a census tick")
 	releaseCensus()
-	// Release 1 copies the moved posts' windows in its block index's pass, which its process skipped
-	// at its start while the test held the census lease: a new process makes it at its start, once
-	// the first has ended and the period served so far is forgotten, which no step of this row needs.
-	stop(t, head)
-	forgetReleaseOnePasses(t, roll.database)
-	head = roll.startHead(t, releaseOneEmbedderEnv(fake, releaseOneHeadSender), releaseOneBrokerEnv(t, broker))
 
 	cited := shapes[storetest.ShapeCitesMessage][1]
 	citing := shapes[storetest.ShapeCitesMessage][0]
@@ -660,24 +626,8 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 	if _, found := releaseOneFound(releaseOneSearch(t, head, "An issue message", releaseOnePersonReader()), shapes[storetest.ShapeIssueMessage][0]); !found {
 		t.Errorf("the person scope's search does not find the moved issue message")
 	}
-	testwait.Until(t, "the vector copy to record done", func() (bool, bool) {
-		var done bool
-		releaseOneScan(t, roll.database, "read embeddings_copy", `select coalesce(bool_and(done), false) from embeddings_copy`, nil, &done)
-		return done, done
-	})
-	// The seed wrote the moved issue message's window with no vector, so release 1's scan embeds its
-	// twin on its own clock; the meaning hit reads that vector.
-	releaseOneEmbeddedBefore(t, roll.database, "comment", shapes[storetest.ShapeIssueMessage][0])
-	if hit, found := releaseOneFound(releaseOneSearch(t, head, "An issue message", releaseOnePersonReader()), shapes[storetest.ShapeIssueMessage][0]); !found || hit.BlockID == nil {
-		t.Errorf("the moved issue message's hit after the vector copy is %+v (found %v), want a meaning hit carrying a block_id", hit, found)
-		t.Logf("release 1's whole answer: %s", releaseOneCall(t, head, http.MethodGet,
-			"/api/v1/search?"+url.Values{"q": {"An issue message"}, "limit": {"50"}}.Encode(), nil, asReleaseOnePerson()))
-		t.Logf("the moved issue message's windows: %v", releaseOneStrings(t, roll.database, "read the moved issue message's windows", `
-			select kind || ' ' || id || ' ' || coalesce(covers::text, '') || ' vector=' || (embedding is not null)::text || ' model=' || coalesce(model, '')
-			from embeddings where id like 'message/' || $1 || '#%' or id like 'comment/' || $1 || '#%' order by kind, id`, shapes[storetest.ShapeIssueMessage][0]))
-	}
 	// Search finds no direct post, as it finds no direct message at the base: under no reader, by
-	// its words or, once the vector copy is done, by meaning, at the present or at a cut.
+	// its words or by meaning, at the present or at a cut.
 	direct := shapes[storetest.ShapePendingDirect][0]
 	for _, reader := range []releaseOneReader{releaseOnePersonReader(), releaseOneOpenViewer(), releaseOneSessionReader(sessions[0]), releaseOneSessionReader(sessions[2])} {
 		for _, at := range []string{"", cut} {
@@ -718,193 +668,17 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 	}
 }
 
-// ───── (28) the vector pass holds each owner key until it commits ───────────
-
-// TestTheVectorPassHoldsEachOwnerKeyUntilItCommits: the test holds the block-index and forms leases
-// and runs docs.CopyMovedEmbeddingsBatch, built at the head, from the test binary in a transaction
-// it keeps open after the batch's write. First, while another transaction holds a park twin's row
-// as an embed commit does, a batch ends with no deadlock and writes nothing. Then, while the copying
-// batch stays open, the base's embed scan claims the eligible comment_block twin of a pending window
-// of batch owner A, whose embed waits on the owner's message-side key; the base deletes batch post
-// B through its API, which waits on the issue's owner lock the batch holds; and release 1's comment
-// route deletes batch post C, held at the same owner lock. After the commit the comment side holds
-// A's vector as the base wrote it and nothing of B, neither side holds a window of C, and the next
-// run of the copy reaches done.
-func TestTheVectorPassHoldsEachOwnerKeyUntilItCommits(t *testing.T) {
-	t.Parallel()
-	roll := newReleaseOneIndexRoll(t, false)
-	defer roll.logActions(t)
-	dispatchSlots.reserve(t, 2)
-	var a, b, c string
-	base, indexer := roll.writeThenStartIndexedBase(t, func(base *dispatchProcess) {
-		issue := roll.makeIssue(t, base, "RVK")
-		a = releaseOneIssueMessage(t, base, issue, "Batch owner A holds alpharelease words.", "", nil)
-		b = releaseOneIssueMessage(t, base, issue, "Batch post B holds bravorelease words.", "", nil)
-		c = releaseOneIssueMessage(t, base, issue, "Batch post C holds charlierelease words.", "", nil)
-	})
-	for _, post := range []string{a, b, c} {
-		releaseOneEmbeddedBefore(t, roll.database, "message", post)
-	}
-	stop(t, base, indexer)
-	pending := releaseOnePendingWindow(t, roll.database, a, "A pending window of A holding deltarelease words.")
-	releaseIndex := roll.holdIndex(t, "the vector pass's row")
-	// Release 1's migrate step runs before any release-1 process, so before its vector pass: the
-	// step's drain of the copied posts' texts takes the owner locks the batch below holds.
-	roll.migrateLane(t, roll.executable)
-	roll.migrated = true
-	twin := "comment/" + strings.TrimPrefix(pending, "message/")
-	ctx := testwait.Context(t)
-
-	holder, err := roll.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := holder.Exec(ctx, `select 1 from embeddings where kind = 'comment_block' and id = $1 for update`, twin); err != nil {
-		t.Fatalf("hold A's park twin as an embed commit does: %v", err)
-	}
-	held, err := roll.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if done, err := docs.CopyMovedEmbeddingsBatch(ctx, held); err != nil || done {
-		t.Errorf("a batch beside a held park twin answered done=%v err=%v, want neither done nor an error, and no deadlock", done, err)
-	}
-	_ = held.Rollback(ctx)
-	_ = holder.Rollback(ctx)
-
-	const copiedWindows = `select count(*) from embeddings where kind = 'comment_block' and embedding is not null and split_part(id, '#', 1) = any($1::text[])`
-	owners := []string{"comment/" + a, "comment/" + b, "comment/" + c}
-	if copied := releaseOneCount(t, roll.database, "count the posts' copied windows", copiedWindows, owners); copied != 0 {
-		t.Fatalf("%d windows of the batch's posts hold a vector on the comment side before the vector pass's batch, want none", copied)
-	}
-	// The copy lists windows in id order, a few to a batch, and the seed's moved posts have windows
-	// of their own, so the row commits each batch that copies only those, as the pass's run would,
-	// and keeps open the batch that copies A's window: it holds A's keys and the issue's owner lock,
-	// which B's and C's deletes take. A batch that meets a post another transaction holds writes
-	// nothing and keeps no lock it took, so it is tried again. Its statements run under no deadline
-	// of their own, so a wait that gives up shows its last read.
-	var batch pgx.Tx
-	background := context.Background()
-	cursorOf := func(tx pgx.Tx) string {
-		var cursor string
-		if err := tx.QueryRow(background, `select coalesce(cursor, '') from embeddings_copy where singleton`).Scan(&cursor); err != nil {
-			_ = tx.Rollback(background)
-			t.Fatalf("read the copy's cursor: %v", err)
-		}
-		return cursor
-	}
-	testwait.Until(t, "a batch of the vector pass to copy A's window (the last batch's answer)", func() (string, bool) {
-		tx, err := roll.database.Pool.Begin(background)
-		if err != nil {
-			t.Fatal(err)
-		}
-		before := cursorOf(tx)
-		done, err := docs.CopyMovedEmbeddingsBatch(background, tx)
-		if err != nil {
-			_ = tx.Rollback(background)
-			t.Fatalf("the vector pass's batch: %v", err)
-		}
-		var copied int
-		if err := tx.QueryRow(background, copiedWindows, []string{"comment/" + a}).Scan(&copied); err != nil {
-			_ = tx.Rollback(background)
-			t.Fatalf("count the windows of A the batch copied: %v", err)
-		}
-		if copied > 0 {
-			batch = tx
-			return fmt.Sprintf("done=%v, %d windows of A copied", done, copied), true
-		}
-		if after := cursorOf(tx); after != before {
-			if err := tx.Commit(background); err != nil {
-				t.Fatalf("commit a batch of other windows: %v", err)
-			}
-			return "a batch copied the windows up to " + after + ", none of A's", false
-		}
-		if done {
-			_ = tx.Rollback(background)
-			t.Fatalf("the copy reached its end at %s with no window of A copied", before)
-		}
-		var holders string
-		_ = tx.QueryRow(background, `
-			select coalesce(string_agg(distinct a.application_name || ' ' || coalesce(a.state, '') || ' ' || l.locktype, '; '), '')
-			from pg_locks l join pg_stat_activity a on a.pid = l.pid
-			where l.granted and l.pid <> pg_backend_pid() and a.datname = current_database() and l.locktype in ('advisory', 'tuple')`).Scan(&holders)
-		_ = tx.Rollback(background)
-		return fmt.Sprintf("a batch held at %s wrote nothing; other sessions' advisory and row locks: %s", before, holders), false
-	})
-	defer func() { _ = batch.Rollback(context.Background()) }()
-	base = roll.startIndexedBase(t)
-	// The base's embed scan runs at its start, then on its timer or a notice: the notice has it claim
-	// A's twin now, behind the batch's key.
-	releaseOneExec(t, roll.database, "wake the base's embed scan", `select pg_notify('dispatch_embeddings', '')`)
-	head := roll.startHead(t)
-	deleted := make(chan httpAnswer, 2)
-	go func() {
-		answer, _ := base.trySend(http.MethodDelete, "/api/v1/messages/"+b, "", asReleaseOnePerson())
-		deleted <- answer
-	}()
-	go func() {
-		answer, _ := head.trySend(http.MethodDelete, "/api/v1/comments/"+c, "", asReleaseOnePerson())
-		deleted <- answer
-	}()
-	testwait.Until(t, "3 backends to queue behind the vector pass's batch (the count last read)", func() (string, bool) {
-		select {
-		case answer := <-deleted:
-			t.Fatalf("a delete answered %s while the vector pass's batch held its post's owner lock, want it held until the commit", answer)
-		default:
-		}
-		waiting, err := storetest.LockWaiters(ctx, batch)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return fmt.Sprintf("%d waiting", waiting), waiting >= 3
-	})
-	if err := batch.Commit(ctx); err != nil {
-		t.Fatalf("commit the vector pass's batch: %v", err)
-	}
-	for range 2 {
-		if answer := testwait.Receive(t, "a delete held behind the batch", deleted); answer.status != http.StatusOK && answer.status != http.StatusNoContent {
-			t.Errorf("a delete held behind the batch answered %s", answer)
-		}
-	}
-	testwait.Until(t, "the base to embed A's twin once the batch committed", func() ([]releaseOneWindow, bool) {
-		windows := releaseOneWindows(t, roll.database, "comment", a)
-		return windows, slices.ContainsFunc(windows, func(w releaseOneWindow) bool { return w.ID == twin && w.Vector })
-	})
-	if calls := roll.fake.textCalls("release-one-" + releaseOneBaseSender)["A pending window of A holding deltarelease words."]; calls != 1 {
-		t.Errorf("the base embedded A's pending window %d times, want once", calls)
-	}
-	if windows := releaseOneWindows(t, roll.database, "comment", b); len(windows) > 0 {
-		t.Errorf("the comment side holds windows of the deleted post B: %+v", windows)
-	}
-	for _, side := range []string{"comment", "message"} {
-		if windows := releaseOneWindows(t, roll.database, side, c); len(windows) > 0 {
-			t.Errorf("the %s side holds windows of C, deleted through release 1's comment route: %+v", side, windows)
-		}
-	}
-	releaseIndex()
-	awaitReleaseOneCopyDone(t, roll.database)
-	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
-}
-
 // ───── (30) the migration carries the index debt of each moved post ─────────
 
 // TestTheMigrationCarriesTheIndexDebtOfEachMovedPost: seeded through the base before release 1's
-// migrations with moved posts X, which owes blocks, windows, a grammar pass and a forms pass, Y,
-// which owes windows alone, Q, which holds a committed row in every paired table, Z, whose message
-// window is pending at the migration, and Z2, whose pending window a base scan claims before the
-// migration, its call held by the fixture. While the base's claim on Z2's twin is current, release
-// 1's scan, which takes Z's twin, leaves Z2's; once the claim is moved past by SQL, as it would
-// lapse, release 1's scan takes it. Right after the migrations both sides hold the same owed
-// records of X, Y and Q and no owed record of any other moved post; after a drain settles Q's
-// records on one side, both sides are equal again; Z's twin is claimable, Z is embedded once and
-// its vector carries back to its parked row; Z2 is embedded once; and with the base stopped, two
-// release-1 ticks index and embed X and Y alone. The migrate step records the block texts of
-// revision 1 of a moved post P that the base embedded, and a search for the second of P's three
-// paragraphs names that block on P's meaning hit, at the present and at a cut. A base edit of P
-// after that drain, revision 2, changes P's second block in place and adds a fourth; while the
-// index lease is held, each of the five readers (CurrentItemBlockText, ItemBlockAt, the target
-// texts, and the covered-block pick at the present and at a cut) gives revision 2's exact text of
-// each from the body, and once the lease is free
+// migrations with moved posts X, which owes blocks, a grammar pass and a forms pass, and Q, which
+// holds a committed row in every paired table. Right after the migrations both sides hold the same
+// owed records of X and Q and no owed record of any other moved post; after a drain settles them on
+// one side, both sides are equal again, and with the base stopped release 1's tick indexes X once.
+// The migrate step records the block texts of revision 1 of a moved post P that the base indexed. A
+// base edit of P after that drain, revision 2, changes P's second block in place and adds a fourth;
+// while the index lease is held, each of the three readers (CurrentItemBlockText, ItemBlockAt and
+// the target texts) gives revision 2's exact text of each from the body, and once the lease is free
 // the arm records revision 2. A base edit R1 then a comment-route edit R2 in one tick read R2's
 // text; a base edit that removes a block gives no text for it; and a base delete leaves no queue
 // row of the deleted post and no revision's text.
@@ -913,138 +687,39 @@ func TestTheMigrationCarriesTheIndexDebtOfEachMovedPost(t *testing.T) {
 	roll := newReleaseOneIndexRoll(t, false)
 	defer roll.logActions(t)
 	dispatchSlots.reserve(t, 3)
-	z2Text := "Z2's pending window holds echorelease words."
-	z2Held, releaseZ2 := roll.fake.hold(func(text string) bool { return strings.Contains(text, "echorelease") })
-	defer releaseZ2()
-	var issue, z2 string
+	var issue, p, q string
 	base, indexer := roll.writeThenStartIndexedBase(t, func(base *dispatchProcess) {
 		issue = roll.makeIssue(t, base, "RDB")
-		z2 = releaseOneIssueMessage(t, base, issue, z2Text, "", nil)
+		q = releaseOneIssueMessage(t, base, issue, "Q cites "+issue+" and holds foxrelease words.", "", nil)
+		p = releaseOneIssueMessage(t, base, issue, releaseOneParagraphs("papa", 3), "", nil)
 	})
-	testwait.Receive(t, "the base's scan to claim Z2's window and call the embedder", z2Held)
-	q := releaseOneIssueMessage(t, base, issue, "Q cites "+issue+" and holds foxrelease words.", "", nil)
-	p := releaseOneIssueMessage(t, base, issue, releaseOneParagraphs("papa", 3), "", nil)
-	// Q and P are windowed at the first pass of a third base process, started once the two before
-	// it, which made theirs, have ended and their served period is forgotten: no step of this row
-	// needs a served period to hold a pass back. Z2's held call ends with its process, before the
-	// migrations, as it would at the base's stop.
-	stop(t, base, indexer)
-	forgetReleaseOnePasses(t, roll.database)
-	base = roll.startIndexedBase(t)
 	releaseOneEmbeddedBefore(t, roll.database, "message", q)
 	releaseOneEmbeddedBefore(t, roll.database, "message", p)
-	var cut string
-	releaseOneScan(t, roll.database, "read the cut after P's windows were embedded", `select to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`, nil, &cut)
-	releaseIndex := roll.holdIndex(t, "the index debt", base)
+	stop(t, base, indexer)
+	forgetReleaseOnePasses(t, roll.database)
+	releaseIndex := roll.holdIndex(t, "the index debt")
+	base = roll.startIndexedBase(t)
 	x := releaseOneIssueMessage(t, base, issue, "X cites "+issue+" and owes golfrelease blocks.", "", nil)
-	y := releaseOneIssueMessage(t, base, issue, "Y owes windows of hotelrelease alone.", "", nil)
-	releaseOneExec(t, roll.database, "leave Y owing windows alone", `
-		insert into message_block_state (message_id, body_sha256, owed_at, windows_owed_at)
-		values ($1::uuid, 'y', null, now())
-		on conflict (message_id) do update set owed_at = null, windows_owed_at = now()`, y)
-	z := releaseOneIssueMessage(t, base, issue, "Z holds indiarelease words.", "", nil)
-	// Z's window of its one block, pending at the migrations: the base wrote Z's blocks, and its
-	// windows wait behind the index lease the test holds. A window id that names no block of Z would
-	// be retired by release 1's window arm, as a window that stands for no block is.
-	pendingZ := "message/" + z + "#b1"
-	releaseOneExec(t, roll.database, "write Z's pending window", `
-		insert into embeddings (kind, id, text_snapshot, content_hash, covers, next_attempt_at)
-		values ('message_block', $1, $2, encode(sha256(convert_to($2, 'UTF8')), 'hex'), array['b1'], now())`,
-		pendingZ, "Z holds indiarelease words.")
 	stop(t, base)
-	beforeTheCopy := releaseOneEmbeddedWindows(t, roll.database)
 	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
 		t.Fatalf("run release 1's migrations: %v", err)
 	}
 	copyReleaseOneMovedPosts(t, roll.database)
-	// A window the base embedded before the migrations has no twin until the vector copy reaches
-	// its post (releaseOneUncopiedWindow); the full pairing is read once the copy is done.
-	for _, diff := range releaseOneMovedDiffsAllowing(t, roll.database, releaseOneUncopiedWindow(t, roll.database, beforeTheCopy)) {
+	for _, diff := range releaseOneMovedDiffs(t, roll.database) {
 		t.Errorf("right after the migrations: %s", diff)
 	}
-	if owed := releaseOneMovedOwedNotOf(t, roll.database, x, y, q, z, z2); owed != 0 {
+	if owed := releaseOneMovedOwedNotOf(t, roll.database, x, q); owed != 0 {
 		t.Errorf("right after the migrations %d owed records name other moved posts, want none", owed)
 	}
-	twinZ := "comment/" + strings.TrimPrefix(pendingZ, "message/")
-	if claimable := releaseOneCount(t, roll.database, "read Z's twin", `
-		select count(*) from embeddings where kind = 'comment_block' and id = $1 and embedding is null and next_attempt_at <= now()`, twinZ); claimable != 1 {
-		t.Errorf("Z's comment_block twin is not claimable right after the migrations")
-	}
-	// The base's claim on Z2's window, carried to its twin.
-	var z2ClaimedUntil time.Time
-	releaseOneScan(t, roll.database, "read the base's claim on Z2's twin", `
-		select coalesce(max(next_attempt_at), now()) from embeddings
-		where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1 and embedding is null`, []any{z2}, &z2ClaimedUntil)
-	// No process runs until release 1's starts, so a call of Z2's text that reaches the fixture from
-	// here on is release 1's: a base call that came again before the migrations is let go.
-	select {
-	case <-z2Held:
-	default:
-	}
-
 	head := roll.startIndexedHead(t)
-	// Release 1's scan has run once it has taken Z's twin, claimable since the migrations. Z2's twin
-	// must then still hold the base's claim and no vector, and release 1 must have called the fixture
-	// with none of Z2's text: a scan that took it while the base's claim stood would embed it twice.
-	testwait.Until(t, "release 1's scan to take Z's twin", func() (bool, bool) {
-		var taken bool
-		releaseOneScan(t, roll.database, "read Z's twin", `
-			select coalesce(bool_or(embedding is not null or next_attempt_at > now()), false) from embeddings
-			where kind = 'comment_block' and id = $1`, []any{twinZ}, &taken)
-		return taken, taken
-	})
-	var current, kept bool
-	releaseOneScan(t, roll.database, "read Z2's twin against the base's claim", `
-		select now() < $2::timestamptz, coalesce(bool_and(next_attempt_at = $2::timestamptz and embedding is null), false)
-		from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`,
-		[]any{z2, z2ClaimedUntil}, &current, &kept)
-	if !current {
-		t.Fatalf("the base's claim on Z2's twin lapsed at %s before release 1's scan was read, so the row cannot tell that scan leaves a claimed twin", z2ClaimedUntil)
-	}
-	select {
-	case <-z2Held:
-		kept = false
-	default:
-	}
-	if !kept {
-		t.Fatalf("release 1's scan took Z2's twin while the base's claim on it stood, until %s: %v", z2ClaimedUntil, releaseOneStrings(t, roll.database, "read Z2's twin", `
-			select id || ' next=' || next_attempt_at::text || ' vector=' || (embedding is not null)::text
-			from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1 order by id`, z2))
-	}
-	// An update notifies nothing, so the notice a write sends on the embedding queue's channel
-	// (embedqueue.WakeChannel) wakes release 1's scan, which otherwise waits for the claim's old end.
-	if moved := releaseOneExec(t, roll.database, "move the base's claim on Z2's twin past", `
-		update embeddings set next_attempt_at = now() - interval '1 second'
-		where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1 and embedding is null`, z2); moved == 0 {
-		t.Fatalf("Z2 has no twin waiting for a vector to move the base's claim of")
-	}
-	releaseOneExec(t, roll.database, "wake release 1's scan", `select pg_notify('dispatch_embeddings', '')`)
-	testwait.Receive(t, "release 1's scan to take Z2's twin once the base's claim on it is past", z2Held)
-	releaseZ2()
-	awaitReleaseOneCopyDone(t, roll.database)
-	covers := releaseOneStrings(t, roll.database, "read the blocks P's window covers", `
-		select block from embeddings e cross join unnest(e.covers) with ordinality as covered(block, place)
-		where e.kind = 'comment_block' and e.id like 'comment/' || $1 || '#%' order by e.id, covered.place`, p)
-	if len(covers) != 3 {
-		t.Fatalf("P's one window covers %v, want its three paragraphs", covers)
-	}
 	// Revision 1's block texts are the migrate step's, which drains the queue the copy filled before
 	// release 1 serves.
 	if recorded := releaseOneCount(t, roll.database, "count P's revision-1 block texts",
-		`select count(*) from comment_block_texts where comment_id = $1::uuid and revision = 1 and text is not null`, p); recorded != len(covers) {
-		t.Errorf("the migrate step recorded %d of P's revision-1 block texts, want its %d blocks'", recorded, len(covers))
-	}
-	// The fixture embeds hashed words, so a query reaches search's meaning floor (0.25) only sharing
-	// enough words with P's window; P's second block alone holds every word of this one.
-	for _, at := range []string{"", cut} {
-		if block := releaseOneMeaningPick(t, head, p, "papa1 papa1x papa paragraph 1 holds words", at); block != covers[1] {
-			t.Errorf("the meaning hit of P at %s names block %s, want %s, the covered block its words are in and not the window's first", cmpOr(at, "the present"), block, covers[1])
-		}
+		`select count(*) from comment_block_texts where comment_id = $1::uuid and revision = 1 and text is not null`, p); recorded != 3 {
+		t.Errorf("the migrate step recorded %d of P's revision-1 block texts, want its three blocks'", recorded)
 	}
 	// Revision 2 changes P's second block in place and adds a fourth. The arm records its texts only
-	// once the index lease is free, so until then each reader gives them from the body. Only
-	// revision 2's text of the second block holds every word of the pick's query below, so a pick
-	// that read revision 1's text of it would name another block.
+	// once the index lease is free, so until then each reader gives them from the body.
 	before := releaseOneBlockIDs(t, roll.database, p)
 	editor := roll.startIndexedBase(t)
 	paragraphs := strings.Split(releaseOneParagraphs("papa", 3), "\n\n")
@@ -1083,19 +758,15 @@ func TestTheMigrationCarriesTheIndexDebtOfEachMovedPost(t *testing.T) {
 			t.Errorf("the target text of P's block %s is %q (%v), want revision %d's %q", block, texts[target], err, revision, want)
 		}
 	}
-	var revisedCut string
-	releaseOneScan(t, roll.database, "read the cut after the base's edit of P", `select to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`, nil, &revisedCut)
-	for _, at := range []string{"", revisedCut} {
-		if block := releaseOneMeaningPick(t, head, p, "papa2 papa2x quebecrevised revised paragraph holds words", at); block != changed {
-			t.Errorf("the meaning hit of P for revision %d's words at %s names block %s, want %s, the block revision %d gives them", revision, cmpOr(at, "the present"), block, changed, revision)
-		}
-	}
 	stop(t, editor)
 	releaseIndex()
 	// Release 1's first process skipped its first pass while the test held the leases; a second
 	// one makes it at its start.
 	roll.startIndexedHead(t)
-	awaitReleaseOneDrained(t, roll.database, "release 1 to index and embed X, Y, Z and Z2", x, y, z, z2)
+	testwait.Until(t, "release 1 to index X", func() (int, bool) {
+		owed := releaseOneCount(t, roll.database, "read X's owed index", `select count(*) from comment_block_state where comment_id = $1::uuid and owed_at is not null`, x)
+		return owed, owed == 0
+	})
 	testwait.Until(t, fmt.Sprintf("the texts arm to record revision %d of P's changed and added blocks", revision), func() (map[string]string, bool) {
 		recorded := map[string]string{}
 		for _, row := range releaseOneStrings(t, roll.database, "read P's recorded texts", `
@@ -1105,20 +776,10 @@ func TestTheMigrationCarriesTheIndexDebtOfEachMovedPost(t *testing.T) {
 		}
 		return recorded, recorded[changed] == revisedTexts[changed] && recorded[added] == revisedTexts[added]
 	})
-	requireReleaseOneEmbeddedOnce(t, roll, "release 1's ticks", x, y, z, z2)
 	requireReleaseOneIndexedOnce(t, roll.database, "release 1's ticks", x)
 	for _, diff := range releaseOneMovedDiffs(t, roll.database) {
 		t.Errorf("after the drain: %s", diff)
 	}
-	if equal := releaseOneCount(t, roll.database, "compare Z's parked row with its twin", `
-		select count(*) from embeddings m join embeddings c on c.kind = 'comment_block' and c.id = 'comment/' || substr(m.id, 9)
-		where m.kind = 'message_block' and m.id = $1 and m.embedding is not null and m.embedding = c.embedding`, pendingZ); equal != 1 {
-		t.Errorf("Z's vector did not carry back to its parked row: %v", releaseOneStrings(t, roll.database, "read Z's window rows", `
-			select kind || ' ' || id || ' moved=' || moved::text || ' vector=' || (embedding is not null)::text || ' embedded_hash_is_content='
-			       || (embedded_hash is not distinct from content_hash)::text || ' next=' || next_attempt_at::text
-			from embeddings where id in ($1, 'comment/' || substr($1, 9)) order by kind`, pendingZ))
-	}
-
 	blocks := requireReleaseOneStatus(t, "X's blocks on release 1", releaseOneCall(t, head, http.MethodGet, "/api/v1/comments/"+x+"/blocks", nil, asReleaseOnePerson()), http.StatusOK)
 	if !strings.Contains(string(blocks.body), "golfrelease") {
 		t.Errorf("X's blocks on release 1 give no text from its body: %s", blocks)
@@ -1151,66 +812,20 @@ func TestTheMigrationCarriesTheIndexDebtOfEachMovedPost(t *testing.T) {
 
 // ───── (31) each window of a moved post is embedded once ────────────────────
 
-// releaseOneParkedWholeText writes, by SQL as the base's queue leaves one, a pending whole-text
-// message row of post, whose windows hold no vector, so retireWholeText keeps it.
-func releaseOneParkedWholeText(t *testing.T, database *store.Store, post string) {
-	t.Helper()
-	releaseOneExec(t, database, "write the pending whole-text row of "+post, `
-		insert into embeddings (kind, id, text_snapshot, content_hash, covers, next_attempt_at)
-		values ('message', 'message/' || $1, 'The whole text of the post.', encode(sha256(convert_to('The whole text of the post.', 'UTF8')), 'hex'),
-		        array['message/' || $1], now())`, post)
-}
-
-// TestEachWindowOfAMovedPostIsEmbeddedOnce: seeded before the migration with a pending whole-text
-// message row of a moved post whose windows have no vector; both builds write and edit moved posts
-// while the test holds both leases, A's edit rewriting an embedded window at the same position,
-// release 1 editing post D, embedded before the migration, before the vector pass reaches it, and
-// release 1 editing moved post C, whose carried pending rows stay parked. Phase one frees the leases
-// with only the base running, so the base drains; phase two repeats the writes and frees them with
-// only release 1 running. In each phase each post is indexed once and each window text embedded
-// once, every paired table holds the same records on both sides after each write step, no scan of
-// either build claims or writes a row of kind message_block or message, and while only parked rows
-// are pending neither build's scan logs an error.
+// TestEachWindowOfAMovedPostIsEmbeddedOnce: both builds write and edit posts while the test holds
+// both leases. Phase one frees the leases with only the base running, so the base drains, both sides
+// of a moved post among them; phase two repeats the writes and frees them with only release 1
+// running, which windows the comment side and leaves the message's windows owed for the base. In
+// each phase each post is indexed once, each window of either side is embedded once, every paired
+// table holds the same records on both sides after each write step, and no build logs an error.
 func TestEachWindowOfAMovedPostIsEmbeddedOnce(t *testing.T) {
 	t.Parallel()
-	roll := newReleaseOneIndexRoll(t, false)
+	roll := newReleaseOneIndexRoll(t, true)
 	defer roll.logActions(t)
 	dispatchSlots.reserve(t, 2)
-	var issue, d, c string
-	var spread []string
-	base, indexer := roll.writeThenStartIndexedBase(t, func(base *dispatchProcess) {
-		issue = roll.makeIssue(t, base, "RWO")
-		d = releaseOneIssueMessage(t, base, issue, releaseOneParagraphs("delta", 3), "", nil)
-		c = releaseOneIssueMessage(t, base, issue, releaseOneParagraphs("carriedc", 2), "", nil)
-		for _, stem := range []string{"echospread", "foxtrotspread", "golfspread", "indiaspread", "julietspread", "kilospread"} {
-			spread = append(spread, releaseOneIssueMessage(t, base, issue, releaseOneParagraphs(stem, 2), "", nil))
-		}
-	})
-	for _, post := range append([]string{d, c}, spread...) {
-		releaseOneEmbeddedBefore(t, roll.database, "message", post)
-	}
-	// The vector copy's batch is 3 windows (docs/moved_embeddings_copy.go), so one batch between the
-	// phases stops short of the last window only past that many.
-	if windows := len(releaseOneEmbeddedWindows(t, roll.database)); windows <= 3 {
-		t.Fatalf("the base embedded %d windows before the migrations, want more than one batch of the vector copy (3)", windows)
-	}
-	stop(t, base, indexer)
-	releaseOneParkedWholeText(t, roll.database, c)
-	releaseOnePendingWindow(t, roll.database, c, "A carried pending window of C holding limarelease words.")
-	beforeTheCopy := releaseOneEmbeddedWindows(t, roll.database)
-	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
-		t.Fatalf("run release 1's migrations: %v", err)
-	}
-	copyReleaseOneMovedPosts(t, roll.database)
-	// A window the base embedded before the migrations has no twin until the vector copy reaches
-	// it (releaseOneUncopiedWindow): the copy first runs here in one batch before phase two's
-	// writes, which leaves its cursor among the embedded posts (the spread posts carry them past
-	// one batch), and then in phase two's drain; the full pairing is read once the copy is done.
-	uncopied := releaseOneUncopiedWindow(t, roll.database, beforeTheCopy)
-	parkedCalls := func() int { return roll.fake.textCalls("")["A carried pending window of C holding limarelease words."] }
-	// The posts' windows the base embedded before the migrations are no scan's write after them.
-	var migrated time.Time
-	releaseOneScan(t, roll.database, "read the clock after the migrations", `select clock_timestamp()`, nil, &migrated)
+	base := roll.startIndexedBase(t)
+	issue := roll.makeIssue(t, base, "RWO")
+	stop(t, base)
 
 	for phase, drainer := range []string{releaseOneBaseSender, releaseOneHeadSender} {
 		// Each phase's processes start while the test holds the leases, so neither makes its first
@@ -1219,26 +834,17 @@ func TestEachWindowOfAMovedPostIsEmbeddedOnce(t *testing.T) {
 		// runs when the served periods are forgotten, and no step of the row needs one.
 		forgetReleaseOnePasses(t, roll.database)
 		releaseIndex := roll.holdIndex(t, fmt.Sprintf("phase %d", phase+1))
-		if phase == 1 {
-			releaseOneCopyOneBatch(t, roll.database)
-		}
 		base = roll.startIndexedBase(t)
 		head := roll.startIndexedHead(t)
 		a := releaseOneIssueMessage(t, base, issue, releaseOneParagraphs(fmt.Sprintf("phase%dalpha", phase), 2), "", nil)
-		for _, diff := range releaseOneMovedDiffsAllowing(t, roll.database, uncopied) {
+		for _, diff := range releaseOneMovedDiffs(t, roll.database) {
 			t.Errorf("phase %d, after the base's write: %s", phase+1, diff)
 		}
 		requireReleaseOneStatus(t, "the base's edit of A", releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+a,
 			map[string]any{"body": releaseOneParagraphs(fmt.Sprintf("phase%drewritten", phase), 2)}, asReleaseOnePerson()), http.StatusOK)
 		h := releaseOneID(t, "release 1's write", releaseOneCall(t, head, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			map[string]any{"body": releaseOneParagraphs(fmt.Sprintf("phase%dhotel", phase), 2)}, asReleaseOnePerson()), http.StatusCreated)
-		if phase == 0 {
-			requireReleaseOneStatus(t, "release 1's edit of D", releaseOneCall(t, head, http.MethodPatch, "/api/v1/comments/"+d,
-				map[string]any{"body": releaseOneParagraphs("delta", 3) + "\n\nOne more paragraph of D."}, asReleaseOnePerson()), http.StatusOK)
-			requireReleaseOneStatus(t, "release 1's edit of C", releaseOneCall(t, head, http.MethodPatch, "/api/v1/comments/"+c,
-				map[string]any{"body": releaseOneParagraphs("carriedc", 2) + "\n\nAn edit of C."}, asReleaseOnePerson()), http.StatusOK)
-		}
-		for _, diff := range releaseOneMovedDiffsAllowing(t, roll.database, uncopied) {
+		for _, diff := range releaseOneMovedDiffs(t, roll.database) {
 			t.Errorf("phase %d, after the writes: %s", phase+1, diff)
 		}
 		var drainers []*dispatchProcess
@@ -1251,35 +857,21 @@ func TestEachWindowOfAMovedPostIsEmbeddedOnce(t *testing.T) {
 			releaseIndex()
 			drainers = []*dispatchProcess{head, roll.startIndexedHead(t)}
 		}
-		awaitReleaseOneDrained(t, roll.database, fmt.Sprintf("the %s build to drain phase %d", drainer, phase+1), a, h)
+		what := fmt.Sprintf("the %s build to drain phase %d", drainer, phase+1)
+		awaitReleaseOneDrained(t, roll.database, what, "comment", a, h)
+		if drainer == releaseOneBaseSender {
+			awaitReleaseOneDrained(t, roll.database, what, "message", a)
+		} else if owes := releaseOneOwes(t, roll.database, "message", a); owes != 1 {
+			t.Errorf("phase %d: release 1 settled the windows of A's message, which the base alone writes", phase+1)
+		}
 		requireReleaseOneIndexedOnce(t, roll.database, fmt.Sprintf("phase %d", phase+1), h)
 		requireReleaseOneEmbeddedOnce(t, roll, fmt.Sprintf("phase %d", phase+1), a, h)
-		// A parked row holding its comment twin's vector got it from the mirror, which carries a
-		// twin's vector back to its parked row (row 30's Z); no scan claimed it.
-		const scanWritten = `from embeddings m where m.kind in ('message_block', 'message') and m.embedding is not null and m.embedded_at > $2
-			  and m.id not like 'message/' || $1 || '#%'
-			  and not (m.next_attempt_at >= timestamptz '9999-01-01' and exists (
-			        select 1 from embeddings c where c.kind = case m.kind when 'message_block' then 'comment_block' else 'comment' end
-			           and c.id = mirror_window_twin(m.id, 'comment') and c.embedding = m.embedding))`
-		if claimed := releaseOneCount(t, roll.database, "count message-kind rows a scan wrote", `select count(*) `+scanWritten, d, migrated); claimed != 0 {
-			t.Errorf("phase %d: a scan embedded %d message-kind rows, want none: %v", phase+1, claimed, releaseOneStrings(t, roll.database, "read the message-kind rows a scan wrote", `
-				select m.id || ' next=' || m.next_attempt_at::text || ' model=' || coalesce(m.model, '') `+scanWritten+` order by m.id`, d, migrated))
-		}
 		for _, p := range []*dispatchProcess{base, head, drainers[1]} {
 			if lines := releaseOneErrorLines(p); len(lines) > 0 {
-				t.Errorf("phase %d: a scan logged errors while only parked rows were pending:\n%s", phase+1, strings.Join(lines, "\n"))
+				t.Errorf("phase %d: a process logged errors:\n%s", phase+1, strings.Join(lines, "\n"))
 			}
 		}
 		stop(t, drainers...)
-	}
-	awaitReleaseOneCopyDone(t, roll.database)
-	for _, diff := range releaseOneMovedDiffs(t, roll.database) {
-		t.Errorf("once the vector copy is done: %s", diff)
-	}
-	// C's pending window is parked on the message side; only its comment twin, claimable from the
-	// migration until release 1's edit of C replaces it, may be embedded, once.
-	if calls := parkedCalls(); calls > 1 {
-		t.Errorf("C's carried pending window was embedded %d times; its parked message row is claimed by no scan, so at most its comment twin is, once", calls)
 	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
@@ -1307,8 +899,8 @@ func releaseOneQueueRows(t *testing.T, database *store.Store, kind, id string) m
 // block index and reference queue rows on the comment side, and right after the queue write, before
 // any drain, the message side holds no queue row of either; the test frees the leases with only the
 // base running, so the base drains, then repeats with a new post and frees them with only release 1
-// running. In each phase each post's blocks and references are written once in effect, each window
-// text is embedded once, no (message, X) queue row exists, and the base has deleted none of their
+// running. In each phase each post's blocks and references are written once in effect, neither has
+// a comment_block window, no (message, X) queue row exists, and the base has deleted none of their
 // references.
 func TestADirectPostDrainedByBothBuildsKeepsItsReferences(t *testing.T) {
 	t.Parallel()
@@ -1320,7 +912,7 @@ func TestADirectPostDrainedByBothBuildsKeepsItsReferences(t *testing.T) {
 		issue = roll.makeIssue(t, base, "RDR")
 		cited = releaseOneIssueMessage(t, base, issue, "A post whose block the direct posts cite: papa.", "", nil)
 	})
-	awaitReleaseOneDrained(t, roll.database, "the base to index the cited post", cited)
+	awaitReleaseOneDrained(t, roll.database, "the base to index the cited post", "comment", cited)
 	var block string
 	releaseOneScan(t, roll.database, "read a block of the cited post", `select block_id from comment_blocks where comment_id = $1::uuid order by block_id limit 1`, []any{cited}, &block)
 	stop(t, base, indexer)
@@ -1359,10 +951,12 @@ func TestADirectPostDrainedByBothBuildsKeepsItsReferences(t *testing.T) {
 			releaseIndex()
 			drainers = []*dispatchProcess{head, roll.startIndexedHead(t)}
 		}
-		awaitReleaseOneDrained(t, roll.database, fmt.Sprintf("the %s build to drain phase %d", drainer, phase+1), moved, reply)
+		awaitReleaseOneIndexed(t, roll.database, fmt.Sprintf("the %s build to drain phase %d", drainer, phase+1), "comment", moved, reply)
 		requireReleaseOneIndexedOnce(t, roll.database, fmt.Sprintf("phase %d", phase+1), moved, reply)
-		requireReleaseOneEmbeddedOnce(t, roll, fmt.Sprintf("phase %d", phase+1), moved, reply)
 		for _, post := range []string{moved, reply} {
+			if windows := releaseOneWindows(t, roll.database, "comment", post); len(windows) != 0 {
+				t.Errorf("phase %d: the direct post %s holds the windows %+v, want none", phase+1, post, windows)
+			}
 			for table, rows := range releaseOneQueueRows(t, roll.database, "message", post) {
 				if rows != 0 {
 					t.Errorf("phase %d: %s holds %d (message, %s) rows after the drain, want none", phase+1, table, rows, post)

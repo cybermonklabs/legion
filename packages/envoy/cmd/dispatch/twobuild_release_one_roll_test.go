@@ -566,15 +566,6 @@ func copyReleaseOneMovedPosts(t *testing.T, database *store.Store) {
 	}
 }
 
-// awaitReleaseOneCopyDone runs the head's vector copy from the test binary until it records done.
-func awaitReleaseOneCopyDone(t *testing.T, database *store.Store) {
-	t.Helper()
-	testwait.Until(t, "the head's vector copy to record done", func() (string, bool) {
-		done, err := docs.CopyMovedEmbeddings(testwait.Context(t), database.Pool)
-		return fmt.Sprintf("done=%v err=%v", done, err), err == nil && done
-	})
-}
-
 // forgetReleaseOnePasses deletes every period a leased loop recorded as served (duty_passes): a
 // process of either build started next makes each loop's first pass at its start, where a period a
 // pass already served would have it skip that pass and wait a full interval (30 s for the block
@@ -679,88 +670,6 @@ func releaseOneShapes(t *testing.T, database *store.Store, issue string, session
 // line for each difference, naming the pair, the key and the column.
 func releaseOneMovedDiffs(t *testing.T, database *store.Store) []string {
 	t.Helper()
-	return releaseOneMovedDiffsAllowing(t, database, nil)
-}
-
-// releaseOneWindowMarkSQL is what a write of a window row changes: its text's hash, its embedded
-// hash and when it was embedded.
-const releaseOneWindowMarkSQL = `content_hash || ' ' || coalesce(embedded_hash, '') || ' ' || coalesce(embedded_at::text, '')`
-
-// releaseOneEmbeddedWindows is each message_block window holding a vector on database, by id, with
-// its releaseOneWindowMarkSQL, as a row reads them right before release 1's migrations.
-func releaseOneEmbeddedWindows(t *testing.T, database *store.Store) map[string]string {
-	t.Helper()
-	windows := map[string]string{}
-	for _, row := range releaseOneStrings(t, database, "read the embedded message_block windows", `
-		select id || ' ' || `+releaseOneWindowMarkSQL+` from embeddings where kind = 'message_block' and embedding is not null`) {
-		id, mark, _ := strings.Cut(row, " ")
-		windows[id] = mark
-	}
-	return windows
-}
-
-// releaseOneUncopiedWindow reports whether a message_block window with no comment twin is one spec
-// v37's "A moved post's index" leaves so until the vector copy reaches it: it existed and held a
-// vector right before release 1's migrations (before, from releaseOneEmbeddedWindows), no build has
-// written it since, and the copy, not ended, has not reached it. The copy lists windows by id and
-// its cursor is the last window it copied (embeddings_copy.cursor), which can stand inside a post,
-// so the window's own id is compared with the cursor. Every other window with no twin is a
-// difference.
-func releaseOneUncopiedWindow(t *testing.T, database *store.Store, before map[string]string) func(storetest.MovedPair, []string) bool {
-	return func(pair storetest.MovedPair, key []string) bool {
-		if pair.MessageTable != "embeddings" || len(key) != 1 {
-			return false
-		}
-		id := "message/" + key[0]
-		mark, held := before[id]
-		if !held {
-			return false
-		}
-		var now string
-		var unreached bool
-		releaseOneScan(t, database, "read the window "+id+" and the vector copy's progress", `
-			select coalesce((select `+releaseOneWindowMarkSQL+` from embeddings where kind = 'message_block' and id = $1), ''),
-			       not c.ended and (c.cursor is null or $1::text > c.cursor)
-			from embeddings_copy c where c.singleton`, []any{id}, &now, &unreached)
-		return now == mark && unreached
-	}
-}
-
-// releaseOneCopyOneBatch runs one batch of the vector copy (docs.CopyMovedEmbeddingsBatch) from the
-// test and commits it, requiring that the batch copied rows (its cursor moved: a batch another
-// writer held leaves it where it was) and that the copy has not ended, with an embedded
-// message_block window still past the cursor.
-func releaseOneCopyOneBatch(t *testing.T, database *store.Store) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	var before string
-	releaseOneScan(t, database, "read the vector copy's cursor", `select coalesce(cursor, '') from embeddings_copy where singleton`, nil, &before)
-	batch, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin a batch of the vector copy: %v", err)
-	}
-	defer func() { _ = batch.Rollback(context.Background()) }()
-	if done, err := docs.CopyMovedEmbeddingsBatch(ctx, batch); err != nil || done {
-		t.Fatalf("a batch of the vector copy answered done=%v err=%v, want rows copied and the copy not done", done, err)
-	}
-	if err := batch.Commit(ctx); err != nil {
-		t.Fatalf("commit a batch of the vector copy: %v", err)
-	}
-	var after string
-	var ended, left bool
-	releaseOneScan(t, database, "read the vector copy's progress after the batch", `
-		select coalesce(c.cursor, ''), c.ended,
-		       exists (select 1 from embeddings e where e.kind = 'message_block' and e.embedding is not null and e.id > c.cursor)
-		from embeddings_copy c where c.singleton`, nil, &after, &ended, &left)
-	if after == before || ended || !left {
-		t.Fatalf("the vector copy's batch left its cursor at %q (it was %q), ended=%v, a window past it=%v; want the cursor moved past at least one window and short of the last", after, before, ended, left)
-	}
-}
-
-// releaseOneMovedDiffsAllowing is releaseOneMovedDiffs, leaving out each message-side row with no
-// comment-side twin that allow takes.
-func releaseOneMovedDiffsAllowing(t *testing.T, database *store.Store, allow func(storetest.MovedPair, []string) bool) []string {
-	t.Helper()
 	var diffs []string
 	for _, pair := range storetest.MovedPairs {
 		type check struct {
@@ -830,9 +739,7 @@ func releaseOneMovedDiffsAllowing(t *testing.T, database *store.Store, allow fun
 			}
 			switch {
 			case !comment:
-				if allow == nil || !allow(pair, key) {
-					diffs = append(diffs, fmt.Sprintf("%s: %s has no twin of the row keyed %v", pair.Name(), pair.CommentTable, key))
-				}
+				diffs = append(diffs, fmt.Sprintf("%s: %s has no twin of the row keyed %v", pair.Name(), pair.CommentTable, key))
 				continue
 			case !message:
 				diffs = append(diffs, fmt.Sprintf("%s: %s holds a row keyed %v that no %s row is the twin of", pair.Name(), pair.CommentTable, key, pair.MessageTable))

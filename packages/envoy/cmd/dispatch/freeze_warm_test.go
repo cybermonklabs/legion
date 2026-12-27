@@ -281,15 +281,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			clear: `update comment_block_state set windows_owed_at = null where comment_id = $1::uuid`,
 		},
 		{
-			// A message is a moved post: the mirror carries its owed windows to its comment, whose
-			// window probe reads them.
-			name:  "message_windows",
-			id:    items[refs.ItemMessage],
-			probe: "comment_windows_empty",
-			owe:   `update message_block_state set windows_owed_at = now() where message_id = $1::uuid`,
-			clear: `update message_block_state set windows_owed_at = null where message_id = $1::uuid`,
-		},
-		{
 			name:  "ask_windows",
 			id:    items[refs.ItemAsk],
 			probe: "ask_windows_empty",

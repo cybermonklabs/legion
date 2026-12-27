@@ -184,10 +184,6 @@ func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string,
 	if releaseOneCountDropped(t, side.database, `select count(*) from moved_posts_copy where done`) != 1 {
 		t.Fatalf("%s: the copy's release pass ended and the copy is not done", side.name)
 	}
-	testwait.Until(t, side.name+": the vector copy to record done", func() (string, bool) {
-		done, err := docs.CopyMovedEmbeddings(testwait.Context(t), side.database.Pool)
-		return fmt.Sprintf("done=%v err=%v", done, err), err == nil && done
-	})
 	stop(t, side.process)
 }
 

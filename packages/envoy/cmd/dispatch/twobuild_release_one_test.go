@@ -1660,70 +1660,6 @@ func TestTheKeywordFillPausesAtADirectPostOnTheBase(t *testing.T) {
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// ───── (29) the vector pass keeps the windows release 1 wrote ───────────────
-
-// TestTheVectorPassKeepsTheWindowsTheHeadWrote: the base writes post X before release 1's
-// migrations, and its windows W1 are embedded; after the migrations release 1 edits X to text with
-// fewer windows than W1, and, the test holding the leases until release 1's tick, its tick windows
-// X (W2) before the vector pass reaches X; the pass then runs to done; both sides hold W2 alone,
-// and each build's meaning search finds X by W2's text and not by W1's.
-func TestTheVectorPassKeepsTheWindowsTheHeadWrote(t *testing.T) {
-	t.Parallel()
-	roll := newReleaseOneIndexRoll(t, false)
-	defer roll.logActions(t)
-	dispatchSlots.reserve(t, 3)
-	var x string
-	base, windower := roll.writeThenStartIndexedBase(t, func(base *dispatchProcess) {
-		x = releaseOneIssueMessage(t, base, roll.makeIssue(t, base, "RVW"), releaseOneParagraphs("oldwindow", 6), "", nil)
-	})
-	releaseOneEmbeddedBefore(t, roll.database, "message", x)
-	w1 := releaseOneWindowTexts(releaseOneWindows(t, roll.database, "message", x))
-	stop(t, base, windower)
-	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
-		t.Fatalf("run release 1's migrations: %v", err)
-	}
-	// Release 1 windows X at its block index's first pass after its edit: its first process skips
-	// that pass while the test holds the leases, and a second makes it at its start, once the
-	// period the base's pass served is forgotten, which no step of this row needs.
-	forgetReleaseOnePasses(t, roll.database)
-	releaseIndex := roll.holdIndex(t, "the head's tick")
-	head := roll.startIndexedHead(t)
-	requireReleaseOneStatus(t, "release 1's edit of X", releaseOneCall(t, head, http.MethodPatch, "/api/v1/comments/"+x,
-		map[string]any{"body": releaseOneParagraphs("newwindow", 2)}, asReleaseOnePerson()), http.StatusOK)
-	releaseIndex()
-	roll.startIndexedHead(t)
-	awaitReleaseOneCopyDone(t, roll.database)
-	awaitReleaseOneDrained(t, roll.database, "release 1 to window and embed X", x)
-	commentTexts := releaseOneWindowTexts(releaseOneWindows(t, roll.database, "comment", x))
-	messageTexts := releaseOneWindowTexts(releaseOneWindows(t, roll.database, "message", x))
-	if !slices.Equal(commentTexts, messageTexts) {
-		t.Errorf("the two sides of X hold different windows: comment %q, message %q", commentTexts, messageTexts)
-	}
-	for _, text := range w1 {
-		if slices.Contains(commentTexts, text) {
-			t.Errorf("X keeps a window of its old text W1 after release 1's edit: %q", text)
-		}
-	}
-	base = roll.startIndexedBase(t)
-	// The fixture embeds hashed words, so a query reaches search's meaning floor (0.25) only sharing
-	// enough words with the window; W2's second block alone holds every word of this one.
-	w2Query := "newwindow1 newwindow1x newwindow paragraph 1 holds words"
-	for name, p := range map[string]*dispatchProcess{"the base": base, "release 1": head} {
-		if hit, found := releaseOneFound(releaseOneSearch(t, p, w2Query, releaseOnePersonReader()), x); !found || hit.BlockID == nil {
-			t.Errorf("%s's search finds X by W2's text as %+v (found %v), want a meaning hit carrying a block_id", name, hit, found)
-			t.Logf("%s's whole answer: %s", name, releaseOneCall(t, p, http.MethodGet,
-				"/api/v1/search?"+url.Values{"q": {w2Query}, "limit": {"50"}}.Encode(), nil, asReleaseOnePerson()))
-			t.Logf("X's windows: %v", releaseOneStrings(t, roll.database, "read X's windows", `
-				select kind || ' ' || id || ' ' || coalesce(covers::text, '') || ' vector=' || (embedding is not null)::text || ' model=' || coalesce(model, '')
-				from embeddings where id like 'message/' || $1 || '#%' or id like 'comment/' || $1 || '#%' order by kind, id`, x))
-		}
-		if _, found := releaseOneFound(releaseOneSearch(t, p, "oldwindow4 oldwindow4x", releaseOnePersonReader()), x); found {
-			t.Errorf("%s's search finds X by W1's text", name)
-		}
-	}
-	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
-}
-
 // ───── (32) a base settle settles the comment ───────────────────────────────
 
 // TestABaseSettleSettlesTheComment: with release 1's migrations applied and no release-1 process
@@ -1746,7 +1682,7 @@ func TestABaseSettleSettlesTheComment(t *testing.T) {
 		requireReleaseOneStatus(t, "the base's edit of A", releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+a,
 			map[string]any{"body": "Post A cites " + issue + " alone now."}, asReleaseOnePerson()), http.StatusOK)
 	})
-	awaitReleaseOneDrained(t, roll.database, "the base to index B", b)
+	awaitReleaseOneDrained(t, roll.database, "the base to index B", "comment", b)
 	var block string
 	releaseOneScan(t, roll.database, "read a block of B", `select block_id from comment_blocks where comment_id = $1::uuid order by block_id limit 1`, []any{b}, &block)
 	reply := releaseOneIssueMessage(t, base, issue, "A reply naming dispatch://"+issue+"/message/"+b+"#b-"+block+".", "", &b)
@@ -1756,8 +1692,10 @@ func TestABaseSettleSettlesTheComment(t *testing.T) {
 	forgetReleaseOnePasses(t, roll.database)
 	base = roll.startIndexedBase(t)
 	// The drain writes the reply's windows and the base's embed scan embeds them after it, so the base
-	// ends only once each of the three posts owes nothing on the comment side (releaseOneDrained).
-	awaitReleaseOneDrained(t, roll.database, "the base to drain and embed A, B and the reply whole", a, b, reply)
+	// ends only once each of the three posts owes nothing on either side.
+	for _, side := range []string{"comment", "message"} {
+		awaitReleaseOneDrained(t, roll.database, "the base to drain and embed A, B and the reply whole", side, a, b, reply)
+	}
 	writes := map[string]int{a: releaseOneIndexWrites(t, roll.database, a), b: releaseOneIndexWrites(t, roll.database, b)}
 	headCalls := len(roll.fake.callsOf("release-one-" + releaseOneHeadSender))
 	stop(t, base)
@@ -1793,16 +1731,14 @@ func TestABaseSettleSettlesTheComment(t *testing.T) {
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// ───── (33) the base alone embeds a parked window through its twin ──────────
+// ───── (33) the base alone windows both sides after a rollback ──────────────
 
-// TestTheBaseAloneEmbedsAParkedWindowThroughItsTwin: a moved post embedded before the migration
-// that the vector pass has not reached; after release 1's migrations and with every release-1
-// process stopped, a rollback, the base serves alone; it edits that post and another moved post
-// and windows them, the first's rewritten windows getting their twins from the mirror's update and
-// every comment_block row the base's writes give marked embeddings.moved, so its message-side
-// window rows wait parked; its embed scan claims and embeds each eligible comment_block twin, and
-// each message row's vector and embedded hash then equal its twin's.
-func TestTheBaseAloneEmbedsAParkedWindowThroughItsTwin(t *testing.T) {
+// TestTheBaseAloneWindowsBothSidesAfterARollback: with release 1's migrations applied and every
+// release-1 process stopped, a rollback, the base serves alone; it edits two moved posts, both
+// embedded before the migrations, and its window arm and embed scan give each side of each
+// post windows of the new text with vectors, so its own search keeps working and a later release 1
+// finds the comments windowed.
+func TestTheBaseAloneWindowsBothSidesAfterARollback(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneIndexRoll(t, false)
 	defer roll.logActions(t)
@@ -1829,18 +1765,14 @@ func TestTheBaseAloneEmbedsAParkedWindowThroughItsTwin(t *testing.T) {
 				map[string]any{"body": releaseOneParagraphs(stem, 2)}, asReleaseOnePerson()), http.StatusOK)
 		}
 	})
-	for _, post := range []string{first, second} {
-		awaitReleaseOneDrained(t, roll.database, "the base to embed "+post+"'s twins", post)
-		for _, window := range releaseOneWindows(t, roll.database, "comment", post) {
-			if !window.Moved {
-				t.Errorf("the base's comment_block row %s is not marked moved", window.ID)
+	for post, stem := range map[string]string{first: "novemberafter", second: "oscarafter"} {
+		for _, side := range []string{"comment", "message"} {
+			awaitReleaseOneDrained(t, roll.database, "the base to window and embed "+post, side, post)
+			for _, text := range releaseOneWindowTexts(releaseOneWindows(t, roll.database, side, post)) {
+				if !strings.Contains(text, stem) {
+					t.Errorf("a %s window of %s does not hold its text after the base's edit: %q", side, post, text)
+				}
 			}
-		}
-		if differ := releaseOneCount(t, roll.database, "compare "+post+"'s parked rows with their twins", `
-			select count(*) from embeddings m left join embeddings c on c.kind = 'comment_block' and c.id = 'comment/' || substr(m.id, 9)
-			where m.kind = 'message_block' and m.id like 'message/' || $1 || '#%'
-			  and (c.id is null or m.embedding is distinct from c.embedding or m.embedded_hash is distinct from c.embedded_hash)`, post); differ != 0 {
-			t.Errorf("%d message-side windows of %s differ from their twins in vector or embedded hash", differ, post)
 		}
 	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
