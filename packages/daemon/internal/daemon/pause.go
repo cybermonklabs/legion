@@ -100,6 +100,7 @@ func (p *projectPause) Resumed(ctx context.Context, ended store.Pause) {
 		token := m.Published().Token
 		p.supervisor.post(token, supervise.ResumePause{Claim: token, Pause: ended.ID})
 	}
+	p.launchOwedWithNoStartRow(ctx, ended)
 	p.applyResumePass(ctx, ended, fmt.Sprintf("project-resumed:%s:%d", p.project, ended.ID))
 	if r := p.workflow.outboxWake.Load(); r != nil {
 		r.wakeUnfinished(ctx)
@@ -107,6 +108,36 @@ func (p *projectPause) Resumed(ctx context.Context, ended store.Pause) {
 	if p.workflow.taskIssues != nil {
 		p.workflow.taskIssues.requestRoster()
 	}
+}
+
+func (p *projectPause) launchOwedWithNoStartRow(ctx context.Context, ended store.Pause) {
+	owed, err := p.store.PauseLaunches(ctx, ended.ID)
+	if err != nil {
+		p.log.Error("pause: the resume could not read the launches its pause owes workers whose issue has no record; each stays queued until it is started",
+			"pause", ended.ID, "error", err)
+		return
+	}
+	for _, launch := range owed {
+		if launch.Recorded {
+			continue
+		}
+		p.supervisor.post(launch.Claim, supervise.RequestSpawn{Claim: launch.Claim})
+		p.log.Info("pause: the resume asks the launch its pause owes a worker whose issue has no record a start row could carry",
+			"pause", ended.ID, "claim", string(launch.Claim), "issue", launch.Issue)
+	}
+}
+
+func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseID int64) error {
+	return store.Transact(ctx, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		held, err := store.LockPauseTx(ctx, tx, pauseID)
+		if err != nil {
+			return err
+		}
+		if held.Ended() {
+			return fmt.Errorf("pause %d of %s: %w", pauseID, c.Token, supervise.ErrPauseEnded)
+		}
+		return store.OwePauseLaunchTx(ctx, tx, held, pauseStopClaimOf(c), p.now().UTC())
+	})
 }
 
 func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause, eventID string) {
