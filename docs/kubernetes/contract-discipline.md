@@ -120,6 +120,17 @@ A role reporting which plugin build it runs reports what that call answers, neve
 An unfiltered `legion claims list` shows live claims and the over claims of open or lingering trees: a claim is over once it is queued and its issue has left the workflow for good (`done`, `triage` or `icebox`).
 The token- and issue-keyed operator reads also answer over claims whose trees have ended.
 
+The state word of an operator claim answer, and whether it holds `inTurn`, follow the request's `Legion-Plugin-Contract` header alone, never a pod's recorded contract.
+This applies to the claim lists and to the single claim that a spawn, deliver, stop, retry or close answers.
+Whether a retry's answer names the wait of a start (`phaseNotRestarted`) follows the stated contract too, and the contracts of the caller's pod only for a request that states none.
+A request with no header, with one that is not a positive number, or with a contract below `claim-words` (entry `20261225163408`) is answered each claim's stored state and no `inTurn`.
+A request that states a contract at or above that entry is answered the claim word and `inTurn`, which is always present, `false` included.
+Entry `20261226074928` defines this default, because a `legion` from before the claim words states no contract on these requests and refuses an answer that holds a key it does not know.
+The current `legion` states its own contract on every request to an operator route.
+A `legion` that knows the claim words but states no contract must be upgraded before the daemon: its `legion claims retry --failed` looks for `failed to start`, is served the stored `failed`, and retries nothing.
+Until it is upgraded, name each claim with `legion claims retry --claim <token>`.
+The default covers no other answer.
+
 `legion claims list` also prints one line of its own under the claims, what the daemon's last pod-update sweep decided about the project's two limits on opening rounds ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), `podUpdateRoundsLine` in `packages/daemon/cmd/legion/claims.go`):
 `pod update rounds: max open 2, 1 a minute; in a round: 2 — INFRA-10, INFRA-1000; waiting on the open-round limit: 25 — <keys>; waiting on the limit a minute: none`, with `no limit` in place of a limit the file does not set, at most 20 keys of a list and then `and <n> more`, and `pod update rounds: the daemon has not swept yet` before the first sweep.
 It is that sweep's own word, written whole when the sweep decided it, and it is printed whenever the command prints at all, over no claims as over many:
@@ -248,4 +259,5 @@ The release whose listener names a Legion daemon outbox message by its key and a
 - **The daemon before the listener costs nothing.**
   The new daemon sends an outbox row's same bytes at every attempt (`outbox.first_publish`), and the listener of the release before names them by the key, as it named the earlier daemon's retries.
 
-Before a listener pin moves to that listener, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> <commit>` with the commit that carries that daemon, and move the pin only when it prints `GATE OPEN`: it reads each project's pinned daemon image in the deployment's stack and opens only when every one holds that commit.
+Before a listener pin moves to that listener, generate the project manifest described in the [daemon release gate instructions](../../packages/envoy/scripts/README.md#daemon-release-gatesh) from the selected deployment.
+Run the daemon release gate with the commit that carries the new daemon, and move the pin only when it prints `GATE OPEN`.

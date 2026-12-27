@@ -1627,7 +1627,7 @@ Each gap or unproven span qualifies only the numbers that read its source: those
 ### The tools that check the lines
 
 `internal/linequery` runs a query file as the measurement does: it writes a test's kept lines as Cloud Logging entries in the form of an entry read from the store (`internal/linequery/testdata/copied-entry.json`, every value a placeholder), writes the reads in `schemas.md`'s schema, and runs the file with DuckDB.
-The tests pin the DuckDB command-line release, 2.0.1, by version and sha256 for each CI platform in `.github/ci-tools.yaml`, as a declared Bazel input (`//bazel/tools:duckdb`, which `DUCKDB` names), since Bazel's sandbox denies the network; a test without it fails and never skips, and the measurement fetches the same version with the same checksum.
+The tests pin the DuckDB command-line release, 2.0.1, by version and sha256 for each CI platform in `bazel/tools/pins.yaml`, as a declared Bazel input (`//bazel/tools:duckdb`, which `DUCKDB` names), since Bazel's sandbox denies the network; a test without it fails and never skips, and the measurement fetches the same version with the same checksum.
 The `TestTheQueryFiles` tests (`internal/linequery`) hold each file's counting and window rules over hand-made entries and reads, and each program's live test runs the files that read its lines over the lines it kept.
 
 `census -jsapi` (`internal/measurebounds/census`) checks that each site that handles a JetStream API answer writes its line.
@@ -2481,7 +2481,7 @@ removal), so a record nothing
 moves costs four writes an hour however many listeners sweep it, and never ages out while a pass
 needs it. A role message is one whose topic is the role's, or whose `role` field names it. A pass,
 the relay, the kept lane's walk and an edge listener's frame rule tell it by one read
-(`readRoleFrame`): past a leading UTF-8 byte order mark, the message's top-level fields are split
+(`roleframe.Read`): past a leading UTF-8 byte order mark, the message's top-level fields are split
 by their brackets and strings, at any depth,
 as the plugins' `JSON.parse` splits them, and only its `topic` and `role` fields are read, each by
 its exact key, the last of a repeated key winning. The plugins read `topic` the same way; they
@@ -2697,9 +2697,11 @@ stream keeps one copy for its duplicate window (`handoverPendingNotice`), saying
 pending, that the messages wait until both records name one principal, and when the handover
 record ends as that pass reads it, and naming no count, sender,
 topic or summary of them. Each pending pass that finds a message a pass would copy on the
-replaced session's subject, or whose check for one runs out of its time, logs `listener held a
-handover: the replaced session has no known-session record` at ERROR and counts
-`envoy_listener_handovers_pending_total` (`handoverPending`); the pass that ends the record tells
+replaced session's subject, or whose check times out or returns `bus.ErrUnreadableSubject`
+while the parent context remains active, logs `listener held a handover: the replaced session
+has no known-session record` at ERROR and counts
+`envoy_listener_handovers_pending_total` (`handoverPending`); other immediate read errors return
+without that alert. The pass that ends the record tells
 and pages nobody. Only a registration creates a known-session record, so a record lost before the
 claim stays absent until the replaced session registers again, and no pending handover copies a
 message or names a successor without a record that shows both sessions register as one principal.

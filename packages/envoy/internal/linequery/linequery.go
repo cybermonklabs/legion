@@ -3,7 +3,7 @@
 // Logging entry in the form of testdata/copied-entry.json, an entry read from the store, and the
 // stream read and the consumer-list reads are written in docs/queries/schemas.md's schema.
 //
-// DUCKDB names the DuckDB command-line program of .github/ci-tools.yaml's duckdb row: an absolute
+// DUCKDB names the DuckDB command-line program of bazel/tools/pins.yaml's duckdb row: an absolute
 // path, or a path in the test's runfiles as Bazel's $(rlocationpath //bazel/tools:duckdb) gives
 // it. A test without it fails; it never skips.
 package linequery
@@ -144,7 +144,7 @@ func duckdb(t testing.TB) string {
 	t.Helper()
 	path := os.Getenv("DUCKDB")
 	if path == "" {
-		t.Fatal("DUCKDB names no DuckDB: set it to the duckdb of .github/ci-tools.yaml's duckdb row; " +
+		t.Fatal("DUCKDB names no DuckDB: set it to the duckdb of bazel/tools/pins.yaml's duckdb row; " +
 			"under Bazel the test's env gives $(rlocationpath //bazel/tools:duckdb), with that label in its data")
 	}
 	if !filepath.IsAbs(path) {
