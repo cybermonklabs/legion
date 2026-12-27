@@ -676,6 +676,11 @@ func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, 
 		t.Fatalf("begin the bm25 read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	how, err := database.SearchRead(ctx, tx)
+	if err != nil {
+		t.Fatalf("read how the database ranks: %v", err)
+	}
+	parameters.builtin = how.Builtin
 	read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
@@ -926,8 +931,10 @@ func explainBM25ReadOnCurrentItems(t testing.TB, ctx context.Context, database *
 }
 
 func readBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
-	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
-		return searchBM25Read{}, err
+	for _, setting := range parameters.readScan(nil) {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			return searchBM25Read{}, err
+		}
 	}
 	return readBM25(ctx, tx, parameters, bound)
 }

@@ -211,7 +211,68 @@ tool_harness_test(
     ],
     data = [
         ".github/scripts/test-target.py",
+        ".github/scripts/test_target_fixture.py",
         ".github/scripts/test_target_test.py",
+        "//bazel/go:test2json",
+    ],
+    env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "test_target_bep_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "test_target_bep_test",
+    ],
+    data = [
+        ".github/scripts/test-target.py",
+        ".github/scripts/test_target_bep_test.py",
+        ".github/scripts/test_target_fixture.py",
+        "//bazel/go:test2json",
+    ],
+    env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "test_target_stream_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "test_target_stream_test",
+    ],
+    data = [
+        ".github/scripts/test-target.py",
+        ".github/scripts/test_target_fixture.py",
+        ".github/scripts/test_target_stream_test.py",
+        "//bazel/go:test2json",
+    ],
+    env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "test_target_reports_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "test_target_reports_test",
+    ],
+    data = [
+        ".github/scripts/test-target.py",
+        ".github/scripts/test_target_fixture.py",
+        ".github/scripts/test_target_reports_test.py",
         "//bazel/go:test2json",
     ],
     env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
@@ -473,8 +534,13 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/release-publish.test.sh",
     data = [
+        ".github/actions/setup-bazel/action.yml",
+        ".github/actions/setup-bazel/downloader.cfg",
+        ".github/actions/setup-bazel/home-rc.sh",
+        ".github/actions/worker-notice-sources/action.yml",
         ".github/private-names.toml",
         ".github/scripts/check-private-names.sh",
+        ".github/scripts/ci-tools.sh",
         ".github/scripts/release-create.sh",
         ".github/scripts/release-publish-npm.sh",
         ".github/scripts/release-push.sh",

@@ -98,7 +98,7 @@ cleanup() {
   stop_tree "$watcher_pid"
   stop_pid "$dispatch_pid"
   for database in ${databases[@]+"${databases[@]}"}; do
-    psql "$pg_dsn" -X -q -v ON_ERROR_STOP=1 \
+    psql_env pg_dsn -X -q -v ON_ERROR_STOP=1 \
       -c "drop database if exists \"$database\" with (force)" >/dev/null 2>&1
   done
   [ -z "$work" ] || rm -rf "${work:?}/base"
@@ -231,7 +231,7 @@ run_attempt() {
   mkdir -p "$run_dir/logs" "$run_dir/cwd" "$run_dir/tmp" "$run_dir/gh"
 
   begin "$run database"
-  psql "$pg_dsn" -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" \
+  psql_env pg_dsn -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" \
     >>"$run_dir/logs/postgres.log" 2>&1 ||
     fail "could not create the database $database on LEGION_TEST_PG_DSN; see $run_dir/logs/postgres.log"
   databases+=("$database")
@@ -324,7 +324,7 @@ run_attempt() {
   begin "$run teardown"
   stop_pid "$dispatch_pid"
   dispatch_pid=''
-  psql "$pg_dsn" -X -q -v ON_ERROR_STOP=1 \
+  psql_env pg_dsn -X -q -v ON_ERROR_STOP=1 \
     -c "drop database if exists \"$database\" with (force)" >>"$run_dir/logs/postgres.log" 2>&1 ||
     fail "could not drop the database $database; see $run_dir/logs/postgres.log"
   pass
