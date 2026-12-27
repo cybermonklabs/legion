@@ -7,24 +7,9 @@ import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { buildAskOracle } from "./ask-oracle";
 import { envoyImportPrefix, templateEnvoyImportPrefix } from "./dispatch-blocks-environment";
+import { GO_MOD, plantedEnvoyModule } from "./dispatch-blocks-fixture";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks-layouts");
-const GO_MOD = ["module github.com/sjawhar/envoy", "", "go 1.27.3"];
-
-function plantedOracleModule(
-  files: Readonly<Record<string, readonly string[]>>,
-  module: string
-): string {
-  const planted = {
-    "go.mod": GO_MOD,
-    ...files,
-  };
-  for (const [file, lines] of Object.entries(planted)) {
-    mkdirSync(path.dirname(path.join(module, file)), { recursive: true });
-    writeFileSync(path.join(module, file), `${lines.join("\n")}\n`);
-  }
-  return module;
-}
 
 for (const layout of ["nested", "root"] as const) {
   test(`Go import prefixes decode the selected ${layout} module path and refuse control bytes`, () => {
@@ -79,7 +64,7 @@ for (const layout of ORACLE_LAYOUTS) {
       const envoy = path.join(root, "packages/envoy");
       const module = path.join(root, layout.moduleDirectory);
       const dispatch = `${layout.packagePrefix}/internal/dispatch`;
-      plantedOracleModule(
+      plantedEnvoyModule(
         {
           "internal/dispatch/pmdoc/oracle.go": [
             "package pmdoc",

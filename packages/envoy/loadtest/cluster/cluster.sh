@@ -1825,7 +1825,7 @@ stored_order_register() {
 }
 
 stored_order_overlay() {
-  local dir=$1 commit=$2 source=$3 entry envoy_prefix file
+  local dir=$1 commit=$2 source=$3 entry envoy_prefix
   local target_go_dir=${1%/*}/.target-go
   if ! entry=$(stored_order_entry "$source"); then
     printf "the overlay: source commit %s's %s holds no single stored-order entry to register\n" "$source" "$STORED_ORDER_REGISTRY" >&2
@@ -1835,12 +1835,6 @@ stored_order_overlay() {
     printf 'the overlay: git archive of %s from source commit %s failed\n' "${STORED_ORDER_FILES[*]}" "$source" >&2
     return 1
   fi
-  for file in "${STORED_ORDER_FILES[@]}"; do
-    if [[ ! -f $dir/$file || -L $dir/$file ]]; then
-      printf "the overlay: source commit %s's %s is not a regular file\n" "$source" "$file" >&2
-      return 1
-    fi
-  done
   # shellcheck source=scripts/e2e/lib/target-go.sh
   declare -F target_go_prefix >/dev/null || . "$ENVOY_DIR/../../scripts/e2e/lib/target-go.sh"
   envoy_prefix=$(target_go_prefix "$dir" packages/envoy) || return 1

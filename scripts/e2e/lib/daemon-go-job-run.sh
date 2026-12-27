@@ -3,21 +3,17 @@ set -euo pipefail
 
 
 daemon_go_results() {
-  local log=$1 names=$2 module=$3 package=${4:-} count_skips=${5:-true}
-  local ci_only=${6:-'{}'} paths=${7:-'{}'}
+  local log=$1 names=$2 package=${3:-} count_skips=${4:-true}
+  local ci_only=${5:-'{}'} paths=${6:-'{}'}
   jq -nr -L "$(dirname "${BASH_SOURCE[0]}")" \
-    --slurpfile names <(printf '%s' "$names") --arg module "$module" --arg package "$package" \
+    --slurpfile names <(printf '%s' "$names") --arg package "$package" \
     --slurpfile ci_only <(printf '%s' "$ci_only") --slurpfile paths <(printf '%s' "$paths") \
     --argjson count_skips "$count_skips" '
     include "daemon-go-events";
     $names[0] as $names |
     $paths[0] as $paths |
     INDEX($names[]; .) as $wanted |
-    def package_name:
-      if $paths[.] != null then $paths[.]
-      elif . == $module then "."
-      elif startswith($module + "/") then "./" + .[(($module | length) + 1):]
-      else . end;
+    def package_name: $paths[.] // .;
     (reduce classify_go_events(inputs) as $record ({results:{}, skipped:{}};
       $record.event as $event |
       if ($event | type) != "object" or ($event.Test | type) != "string" or
@@ -492,6 +488,15 @@ daemon_go_main() {
   source "$(dirname "${BASH_SOURCE[0]}")/report-port.sh"
   # shellcheck disable=SC1091
   source "$(dirname "${BASH_SOURCE[0]}")/pinned-toolchain.sh"
+  local unrecorded
+  unrecorded=$(jq -r '[.steps | to_entries[] | select(.value.script == null) | .key as $index | .value |
+    select(((.product | IN("envoy", "daemon", "ordinary")) and
+      all(.packages[] as $package | .package_metadata[$package]; (.dir | type) == "string" and (.import_path | type) == "string")) | not) |
+    $index + 1] | join(", ")' "$config") || return 3
+  if [ -n "$unrecorded" ]; then
+    echo "Go steps that lack a product or a package's package_metadata: $unrecorded" >&2
+    return 3
+  fi
   if ! mkdir -p "$out/artifacts" "$scratch/bin" "$scratch/nats" "$fixtures_dir"; then
     daemon_go_setup_error "$fixtures_dir" "The Job could not create its setup directories."
     return 3
@@ -616,7 +621,7 @@ daemon_go_main() {
       step_status=$status
     else
       dir=$(jq -r '.dir' <<<"$step")
-      product=$(jq -r '.product // "ordinary"' <<<"$step")
+      product=$(jq -r '.product' <<<"$step")
       runfiles=()
       if [ "$product" = daemon ] && [ -n "$daemon_helper" ]; then
         runfiles=("RUNFILES_DIR=${daemon_helper%/*}" "LEGION_TEST_NATS_IMAGE_HELPER=${daemon_helper##*/}")
@@ -626,7 +631,7 @@ daemon_go_main() {
         runfiles=("LEGION_TEST_NATS_IMAGE_HELPER=$go_helper")
       fi
       mapfile -t packages < <(jq -r '.packages[]' <<<"$step")
-      local package_prefix package_paths envoy_packages module_metadata module_dir owner_dir step_dir tree_root names pattern pg_names pg_pattern listing inventory import_path='' count_skips=true check_mode=named
+      local package_paths envoy_packages names pattern pg_names pg_pattern listing inventory import_path='' recorded count_skips=true check_mode=named
       local setup_error=$scratch/step-setup.stderr
       local selection runnable_names skip_pattern
       local -a group_packages=()
@@ -641,33 +646,10 @@ daemon_go_main() {
         daemon_go_record_setup_error "the Job could not supply the required fixtures." "$setup_error" || return 3
         continue
       fi
-      owner_dir=$dir
-      while [ ! -f "$owner_dir/go.mod" ]; do
-        case $owner_dir in
-          .) echo "step $n: no owning go.mod for $dir in the tested tree" >&2; return 3 ;;
-          */*) owner_dir=${owner_dir%/*} ;;
-          *) owner_dir=. ;;
-        esac
-      done
-      module_metadata=$(GOWORK=off go -C "$owner_dir" list -m -json) || return 3
-      package_prefix=$(jq -er '.Path' <<<"$module_metadata") || return 3
-      module_dir=$(jq -er '.Dir' <<<"$module_metadata") || return 3
-      module_dir=$(cd "$module_dir" && pwd -P) || return 3
-      step_dir=$(cd "$dir" && pwd -P) || return 3
-      tree_root=$(pwd -P)
-      case $module_dir in
-        "$tree_root"|"$tree_root"/*) ;;
-        *) echo "step $n: owning module of $dir is outside the tested tree" >&2; return 3 ;;
-      esac
-      case $step_dir in
-        "$module_dir") ;;
-        "$module_dir"/*) package_prefix=$package_prefix/${step_dir#"$module_dir"/} ;;
-        *) echo "step $n: $dir is outside its owning module" >&2; return 3 ;;
-      esac
       go_test=(go -C "$dir" test)
       : >"$logged"
       names=$(jq -c '.tests' <<<"$step")
-      package_paths=$(jq -c '[(.package_metadata // {}) | to_entries[] | {key: .value.import_path, value: .key}] | from_entries' <<<"$step") ||
+      package_paths=$(jq -c '[.package_metadata | to_entries[] | {key: .value.import_path, value: .key}] | from_entries' <<<"$step") ||
         return 3
       database_kind=$(jq -r '.database // "postgres"' <<<"$step")
       database_from=$(daemon_go_database_from "$database_kind") || return 3
@@ -695,7 +677,11 @@ daemon_go_main() {
           return 3
         fi
         import_path=$(jq -r '.package' <<<"$inventory")
-        import_path=$(jq -r --arg listed "$import_path" '.package_metadata[.packages[0]].import_path // $listed' <<<"$step")
+        recorded=$(jq -r '.package_metadata[.packages[0]].import_path' <<<"$step")
+        if [ "$import_path" != "$recorded" ]; then
+          echo "step $n: Go lists ${packages[0]} as $import_path, but the client recorded $recorded" >&2
+          return 3
+        fi
         names=$(jq -c '.names' <<<"$inventory")
       fi
       local route=$fixtures_dir/$n.routes
@@ -739,7 +725,7 @@ daemon_go_main() {
       if [ "$product" = envoy ] && [[ -e packages/envoy/scripts/database-skips.sh || -L packages/envoy/scripts/database-skips.sh ]]; then
         count_skips=false
         if [ "$whole" = true ]; then check_mode=whole; fi
-        envoy_packages=$(jq -c '[(.package_metadata // {})[] | {key: .import_path, value: .dir}] | from_entries' <<<"$step") ||
+        envoy_packages=$(jq -c '[.package_metadata[] | {key: .import_path, value: .dir}] | from_entries' <<<"$step") ||
           return 3
         check=$(env "${comparison_env[@]}" python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$envoy_packages" "$check_mode" \
           <<<"$runnable_names" 2>>"$errors") || { cat "$errors" >&2; return 3; }
@@ -747,7 +733,7 @@ daemon_go_main() {
     fi
     daemon_go_publish_logs || return 3
     if [ -z "$step_script" ]; then
-      daemon_go_results "$logged" "$names" "$package_prefix" "$import_path" "$count_skips" "$ci_only" "$package_paths" > "$out/step-$n.verdict" || return 3
+      daemon_go_results "$logged" "$names" "$import_path" "$count_skips" "$ci_only" "$package_paths" > "$out/step-$n.verdict" || return 3
       ran=$(jq -c --slurpfile names <(printf '%s' "$names") '.tests = $names[0]' <<<"$step")
     fi
     daemon_go_step_record "$n" "$step_status" "$check" "$ran" "$ci_only" "$out" "$scratch" || return 3

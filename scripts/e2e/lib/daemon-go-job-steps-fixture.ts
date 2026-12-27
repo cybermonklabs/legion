@@ -85,7 +85,6 @@ async function runJobSteps(
   mkdirSync(lib, { recursive: true });
   mkdirSync(join(root, "packages/envoy/scripts"), { recursive: true });
   writeFileSync(join(root, "packages/envoy/scripts/database-skips.sh"), "");
-  writeFileSync(join(root, "packages/envoy/go.mod"), "module example.test/job\n");
   const legionOverride =
     fixtureFault === "missing-override"
       ? join(root, "missing-legion")
@@ -330,10 +329,6 @@ print(json.dumps({'observed': Path(sys.argv[1]).name, 'tests': []}))
     `#!${bash}
 set -euo pipefail
 case "\${3-}" in
-  list)
-    [[ $# == 5 && $2 == packages/envoy && $4 == -m && $5 == -json && \${GOWORK-} == off ]]
-    jq -cn --arg dir "$(cd "$2" && pwd -P)" '{Path: "example.test/job", Dir: $dir}'
-    ;;
   test)
     package=\${!#}
     n=\${package#./step}

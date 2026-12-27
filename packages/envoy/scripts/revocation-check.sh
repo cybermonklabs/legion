@@ -109,12 +109,13 @@ if [ "$MODE" = tokens ] || [ "$CONTROL" = baseline ]; then
   NEEDS_BASELINE=true
 fi
 
-tools=(go git jq psql curl)
+tools=(go git jq psql curl python3)
 [ "$MODE" != tokens ] || tools+=(tar)
 case "$CONTROL" in receipt-validity | shared-bucket | undercounted-peak | short-steady | watch-16s | json-jws | edge-gate-verify | edge-trust-hint | bucket-moves-back) tools+=(patch) ;; esac
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || refuse "$tool is required on PATH"
 done
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || refuse "python3 3.9 or later is required on PATH"
 if [ -z "${TMPDIR:-}" ] || [ ! -d "$TMPDIR" ]; then
   refuse "set TMPDIR to a directory for the work directory"
 fi
@@ -135,12 +136,6 @@ summary_dir="$(dirname -- "$SUMMARY")"
 [ -d "$summary_dir" ] && [ -w "$summary_dir" ] || refuse "REVOCATION_CHECK_SUMMARY's directory $summary_dir is not a writable directory"
 SUMMARY="$(cd -- "$summary_dir" && pwd)/$(basename -- "$SUMMARY")"
 
-envoy_import_prefix() {
-  local envoy_dir root_dir
-  envoy_dir="$(cd -- "$1" && pwd -P)" || return 1
-  root_dir="$(cd -- "$envoy_dir/../.." && pwd -P)" || return 1
-  target_go_prefix "$root_dir" packages/envoy
-}
 commit_cipherd_path() {
   local commit="$1" tmp mod_rel mod_path
   if git -C "$REPO_ROOT" cat-file -e "$commit:packages/envoy/go.mod" 2>/dev/null; then
@@ -164,7 +159,7 @@ commit_cipherd_path() {
     printf '%s/packages/envoy/cmd/cipherd\n' "$mod_path"
   fi
 }
-CANDIDATE_IMPORT_PREFIX="$(envoy_import_prefix "$ENVOY_DIR")" ||
+CANDIDATE_IMPORT_PREFIX="$(target_go_prefix "$REPO_ROOT" packages/envoy)" ||
   refuse "Go could not determine this checkout's packages/envoy module path"
 CANDIDATE_CMD_PATH="$CANDIDATE_IMPORT_PREFIX/cmd/cipherd"
 identity_of() {
@@ -392,7 +387,7 @@ if [ "$MODE" = tokens ]; then
     stack_failed "the baseline already has cmd/released-scalar-client-probe, where its holder is built"
   mkdir "$baseline_module/cmd/released-scalar-client-probe"
   source_import="$CANDIDATE_IMPORT_PREFIX"
-  target_import="$(GOTOOLCHAIN=auto envoy_import_prefix "$SRC/baseline/packages/envoy")" ||
+  target_import="$(GOTOOLCHAIN=auto target_go_prefix "$SRC/baseline" packages/envoy)" ||
     stack_failed "Go could not read the holder's baseline module identity"
   if [ "$source_import" = "$target_import" ]; then
     cp "$HOLDER_SOURCE" "$baseline_module/cmd/released-scalar-client-probe/main.go"

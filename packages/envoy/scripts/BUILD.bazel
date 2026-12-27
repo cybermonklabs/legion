@@ -907,6 +907,8 @@ tool_harness_test(
     size = "small",
     src = "revocation-check.test.sh",
     data = [
+        "lib/go-overlay.sh",
+        "lib/pg-url.sh",
         "revocation-check.sh",
         "//bazel/sh:test-lib.sh",
         "//scripts/e2e/lib:target_go",

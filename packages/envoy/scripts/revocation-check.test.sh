@@ -23,20 +23,9 @@ export GOWORK=off GOENV=off GOFLAGS='' GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off
 
 nonzero() { [ "$1" -ne 0 ] && echo true || echo false; }
 
-load_function() {
-  local body
-  body=$(sed -n "/^$1() {\$/,/^}\$/p" "$here/revocation-check.sh")
-  if [ -z "$body" ]; then
-    echo "FAIL: could not extract $1 from $here/revocation-check.sh" >&2
-    exit 1
-  fi
-  eval "$body"
-}
-
-load_function envoy_import_prefix
-load_function commit_cipherd_path
-load_function identity_of
-load_function candidate_sources_clean
+load_function "$here/revocation-check.sh" commit_cipherd_path
+load_function "$here/revocation-check.sh" identity_of
+load_function "$here/revocation-check.sh" candidate_sources_clean
 
 git_commit_all() {
   local root=$1 message=$2
@@ -74,9 +63,9 @@ for layout in old root; do
   git_init_commit "$root" >/dev/null
 
   status=0
-  prefix=$(envoy_import_prefix "$root/packages/envoy") || status=$?
-  check "$layout layout: envoy_import_prefix exits 0" "$(is "$status" 0)"
-  check "$layout layout: envoy_import_prefix prints $expected_prefix" "$(is "$prefix" "$expected_prefix")"
+  prefix=$(target_go_prefix "$root" packages/envoy) || status=$?
+  check "$layout layout: target_go_prefix exits 0" "$(is "$status" 0)"
+  check "$layout layout: target_go_prefix prints $expected_prefix" "$(is "$prefix" "$expected_prefix")"
 
   export REPO_ROOT="$root" ENVOY_DIR="$root/packages/envoy"
   status=0
@@ -116,14 +105,14 @@ check "valid root go.mod: commit_cipherd_path exits 0" "$(is "$status" 0)"
 check "valid root go.mod: commit_cipherd_path prints expected path" "$(is "$out" "example.test/root/packages/envoy/cmd/cipherd")"
 
 status=0
-out=$(envoy_import_prefix "$tree/packages/envoy") || status=$?
-check "valid root go.mod: envoy_import_prefix exits 0" "$(is "$status" 0)"
-check "valid root go.mod: envoy_import_prefix prints expected prefix" "$(is "$out" "example.test/root/packages/envoy")"
+out=$(target_go_prefix "$tree" packages/envoy) || status=$?
+check "valid root go.mod: target_go_prefix exits 0" "$(is "$status" 0)"
+check "valid root go.mod: target_go_prefix prints expected prefix" "$(is "$out" "example.test/root/packages/envoy")"
 
 status=0
-out=$(GOTOOLCHAIN=auto envoy_import_prefix "$tree/packages/envoy") || status=$?
-check "valid root go.mod: GOTOOLCHAIN=auto envoy_import_prefix exits 0" "$(is "$status" 0)"
-check "valid root go.mod: GOTOOLCHAIN=auto envoy_import_prefix prints expected prefix" "$(is "$out" "example.test/root/packages/envoy")"
+out=$(GOTOOLCHAIN=auto target_go_prefix "$tree" packages/envoy) || status=$?
+check "valid root go.mod: GOTOOLCHAIN=auto target_go_prefix exits 0" "$(is "$status" 0)"
+check "valid root go.mod: GOTOOLCHAIN=auto target_go_prefix prints expected prefix" "$(is "$out" "example.test/root/packages/envoy")"
 
 for control in '\n' '\u0085'; do
   printf 'module "example.test/unsafe%spath"\n\ngo 1.24.0\n' "$control" >"$tree/go.mod"
@@ -135,16 +124,16 @@ for control in '\n' '\u0085'; do
   check "control $control: commit_cipherd_path prints empty stdout" "$(is "$out" "")"
 
   status=0
-  out=$(envoy_import_prefix "$tree/packages/envoy" 2>"$work/stderr") || status=$?
-  check "control $control: envoy_import_prefix exits nonzero" "$(nonzero "$status")"
-  check "control $control: envoy_import_prefix prints empty stdout" "$(is "$out" "")"
-  check "control $control: envoy_import_prefix explains control bytes on stderr" "$(contains "$(cat "$work/stderr")" "control bytes")"
+  out=$(target_go_prefix "$tree" packages/envoy 2>"$work/stderr") || status=$?
+  check "control $control: target_go_prefix exits nonzero" "$(nonzero "$status")"
+  check "control $control: target_go_prefix prints empty stdout" "$(is "$out" "")"
+  check "control $control: target_go_prefix explains control bytes on stderr" "$(contains "$(cat "$work/stderr")" "control bytes")"
 
   status=0
-  out=$(GOTOOLCHAIN=auto envoy_import_prefix "$tree/packages/envoy" 2>"$work/stderr") || status=$?
-  check "control $control: GOTOOLCHAIN=auto envoy_import_prefix exits nonzero" "$(nonzero "$status")"
-  check "control $control: GOTOOLCHAIN=auto envoy_import_prefix prints empty stdout" "$(is "$out" "")"
-  check "control $control: GOTOOLCHAIN=auto envoy_import_prefix explains control bytes on stderr" "$(contains "$(cat "$work/stderr")" "control bytes")"
+  out=$(GOTOOLCHAIN=auto target_go_prefix "$tree" packages/envoy 2>"$work/stderr") || status=$?
+  check "control $control: GOTOOLCHAIN=auto target_go_prefix exits nonzero" "$(nonzero "$status")"
+  check "control $control: GOTOOLCHAIN=auto target_go_prefix prints empty stdout" "$(is "$out" "")"
+  check "control $control: GOTOOLCHAIN=auto target_go_prefix explains control bytes on stderr" "$(contains "$(cat "$work/stderr")" "control bytes")"
 done
 
 echo "case: unsupported binary module paths are shell-quoted in diagnostics"
@@ -175,5 +164,45 @@ check "identity_of exits nonzero for patched unsupported binary" "$(nonzero "$st
 check "identity_of diagnostic names unsupported Go build metadata" "$(contains "$WHY" "has unsupported Go build metadata")"
 check "identity_of diagnostic quotes control bytes with ANSI-C syntax" "$(contains "$WHY" "\\\$'")"
 check "identity_of diagnostic emits no raw ESC byte" "$(is "$(contains "$WHY" $'\033')" false)"
+
+echo "case: the tool check of a non-production mode refuses a PATH without python3 3.9 or later"
+tool_bin="$work/tool-bin"
+mkdir -p "$tool_bin"
+for tool in go git jq psql curl; do
+  printf '#!/bin/sh\nexit 0\n' >"$tool_bin/$tool"
+  chmod +x "$tool_bin/$tool"
+done
+ln -s -- "$(command -v dirname)" "$tool_bin/dirname"
+real_python=$(command -v python3)
+
+run_tool_check() {
+  status=0
+  out=$(
+    unset CIPHER_BINARY REVOCATION_CHECK_CONTROL REVOCATION_CHECK_RUN_SECONDS
+    PATH="$tool_bin" "$BASH" "$here/revocation-check.sh" airlock 2>&1
+  ) || status=$?
+}
+
+python_reporting() {
+  cat >"$tool_bin/python3" <<EOF
+#!/bin/sh
+exec "$real_python" -c 'import sys; sys.version_info = ($1, 0, "final", 0); exec(sys.argv[1])' "\$2"
+EOF
+  chmod +x "$tool_bin/python3"
+}
+
+run_tool_check
+check "no python3: revocation-check.sh exits 2" "$(is "$status" 2)"
+check "no python3: the refusal names python3" "$(contains "$out" "refused: python3 is required on PATH")"
+
+python_reporting "3, 8"
+run_tool_check
+check "python3 3.8: revocation-check.sh exits 2" "$(is "$status" 2)"
+check "python3 3.8: the refusal asks for python3 3.9 or later" "$(contains "$out" "refused: python3 3.9 or later is required on PATH")"
+
+python_reporting "3, 9"
+run_tool_check
+check "python3 3.9: the tool check passes to the next input's refusal" "$(contains "$out" "refused: set CIPHER_BINARY")"
+check "python3 3.9: the refusal does not name python3" "$(is "$(contains "$out" python3)" false)"
 
 summary "revocation-check.sh selected module inputs and diagnostics"

@@ -18,6 +18,16 @@ is() { [ "$1" = "$2" ] && echo true || echo false; }
 
 contains() { grep -q -- "$2" <<<"$1" && echo true || echo false; }
 
+load_function() {
+  local file=$1 name=$2 body
+  body=$(sed -n "/^$name() {\$/,/^}\$/p" "$file")
+  if [ -z "$body" ]; then
+    echo "FAIL: could not extract $name from $file" >&2
+    exit 1
+  fi
+  eval "$body"
+}
+
 summary() {
   echo
   echo "---"

@@ -16,13 +16,10 @@ export type Layout = "old" | "root";
 export type Run = { code: number; stdout: string; stderr: string };
 
 export function functionDefinitions(path: string) {
-  const paths = [path];
-  const definition = scriptFunctions(...paths);
+  const definition = scriptFunctions(path);
   const names = new Set(
-    paths.flatMap((source) =>
-      [...readFileSync(source, "utf8").matchAll(/^([A-Za-z_][A-Za-z0-9_]*)\(\) \{/gm)].map(
-        (found) => found[1]
-      )
+    [...readFileSync(path, "utf8").matchAll(/^([A-Za-z_][A-Za-z0-9_]*)\(\) \{/gm)].map(
+      (found) => found[1]
     )
   );
   return `. ${shellQuote(join(import.meta.dir, "target-go.sh"))}\n${[...names].map(definition).join("\n")}`;

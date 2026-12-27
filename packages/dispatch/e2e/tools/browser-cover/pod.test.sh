@@ -12,17 +12,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/browser-cover-pod-test.XXXXXX")
 work=$(cd -- "$work" && pwd -P)
 trap 'rm -rf -- "$work"' EXIT
 
-load_function() {
-  local body
-  body=$(sed -n "/^$1() {\$/,/^}\$/p" "$here/pod.sh")
-  if [ -z "$body" ]; then
-    echo "FAIL: could not extract $1 from $here/pod.sh" >&2
-    exit 1
-  fi
-  eval "$body"
-}
-
-load_function select_go_version
+load_function "$here/pod.sh" select_go_version
 
 go() {
   printf 'unexpected Go execution\n' >&2
@@ -81,6 +71,17 @@ run_bootstrap "$selected"
 check "absent go-version.sh: select_go_version exits 0" "$(is "$status" 0)"
 check "absent go-version.sh: fallback awk sets gover=1.24.6" "$(is "$out" "1.24.6")"
 check "absent go-version.sh: prints no unexpected error" "$(is "$(contains "$err" "unexpected")" false)"
+
+echo "case: a version the awk fallback rejects is shell-quoted in the refusal"
+selected="$work/selected-absent-control"
+mkdir -p "$selected"
+printf 'go 1.24.6\033[2J\n' >"$selected/go.work"
+run_bootstrap "$selected"
+check "rejected fallback version: select_go_version exits 2" "$(is "$status" 2)"
+check "rejected fallback version: stderr contains BS-SETUP-FAILED" "$(contains "$err" "BS-SETUP-FAILED")"
+check "rejected fallback version: refusal quotes the version with ANSI-C syntax" "$(contains "$err" "\\\$'1\\.24\\.6")"
+check "rejected fallback version: refusal emits no raw ESC byte" "$(is "$(contains "$err" $'\033')" false)"
+check "rejected fallback version: stdout is empty" "$(is "$out" "")"
 
 echo "case: historical go-version.sh reading only GITHUB_WORKSPACE/go.work uses selected tree"
 selected="$work/selected-workspace-only"

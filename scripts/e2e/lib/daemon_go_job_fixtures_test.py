@@ -44,30 +44,18 @@ def wrapped_cli(env=CLI_ENV, data=CLI_DATA):
 
 
 class StepPackagesTest(unittest.TestCase):
-    def test_resolves_an_import_path_from_go_list(self):
+    def test_resolves_an_import_path_from_recorded_metadata(self):
         package = "example.org/project/database"
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp).resolve()
-            database = root / "database"
-            database.mkdir()
-            command = ["go", "-C", ".", "list", "-find", "-f", "{{.Dir}}", package]
-            result = subprocess.CompletedProcess(command, 0, stdout=f"{database}\n")
-            with chdir(root), mock.patch.object(subprocess, "run", return_value=result) as go:
-                groups = fixtures.step_packages([{"dir": ".", "packages": [package]}])
-            self.assertEqual([call.args[0] for call in go.call_args_list], [command])
+        step = {"dir": ".", "packages": [package], "product": "ordinary",
+                "package_metadata": {package: {"dir": "database", "import_path": package}}}
+        with mock.patch.object(subprocess, "run", side_effect=AssertionError("go list ran")):
+            groups = fixtures.step_packages([step])
         self.assertEqual(groups, [{package: "//database"}])
 
-    def test_reads_a_recorded_package_directory_without_go_list(self):
-        package = "example.org/project/database"
-        steps = [
-            {"dir": ".", "packages": [package],
-             "package_metadata": {package: {"dir": "database", "import_path": package}}},
-            {"dir": ".", "packages": ["."],
-             "package_metadata": {".": {"dir": "", "import_path": "example.org/project"}}},
-        ]
-        with mock.patch.object(subprocess, "run", side_effect=AssertionError("go list ran")):
-            groups = fixtures.step_packages(steps)
-        self.assertEqual(groups, [{package: "//database"}, {".": "//"}])
+    def test_gives_the_root_package_the_root_bazel_package(self):
+        step = {"dir": ".", "packages": ["."], "product": "ordinary",
+                "package_metadata": {".": {"dir": "", "import_path": "example.org/project"}}}
+        self.assertEqual(fixtures.step_packages([step]), [{".": "//"}])
 
 
 class FixtureLabelsTest(unittest.TestCase):
@@ -472,7 +460,7 @@ class PrepareTest(unittest.TestCase):
         (self.root / "go_only").mkdir()
         (self.root / "go_only" / "go_only.go").write_text("package go_only\n")
         with mock.patch.object(fixtures.RuleGraph, "load", return_value=fixtures.RuleGraph(())) as load:
-            self.prepare([{"dir": ".", "packages": ["./go_only"]}])
+            self.prepare([self.go_step(".", "./go_only", "go_only", "ordinary")])
         load.assert_not_called()
         self.assertEqual(json.loads((self.evidence / "1.routes").read_text()), {"./go_only": None})
 

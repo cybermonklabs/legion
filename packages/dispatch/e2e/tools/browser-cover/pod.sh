@@ -27,7 +27,7 @@ if ! git -C "$tree" cat-file -e "$BS_SHA:$suite_driver"; then
 fi
 
 select_go_version() {
-  local go_metadata go_reader
+  local go_metadata go_reader quoted
   go_metadata=$tree/go.work
   [ -e "$go_metadata" ] || go_metadata=$tree/go.mod
   [ -f "$go_metadata" ] || fail_setup "the selected tree has no Go workspace or root module metadata"
@@ -38,7 +38,10 @@ select_go_version() {
     gover=$(awk '$1 == "toolchain" && $2 != "default" {sub(/^go/, "", $2); print $2; exit}' "$go_metadata")
     [ -n "$gover" ] || gover=$(awk '$1 == "go" {print $2; exit}' "$go_metadata")
   fi
-  [[ $gover =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || fail_setup "$go_metadata names no Go version ('$gover')"
+  if ! [[ $gover =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+    printf -v quoted '%q' "$gover"
+    fail_setup "$go_metadata names no Go version ($quoted)"
+  fi
 }
 select_go_version
 digest=$(curl -fsSL --retry 5 'https://go.dev/dl/?mode=json&include=all' | jq -r --arg f "go$gover.linux-amd64.tar.gz" '.[].files[] | select(.filename == $f) | .sha256' | head -n 1)

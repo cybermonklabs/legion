@@ -2696,9 +2696,9 @@ Tokens mode derives the baseline command identity from the baseline commit's met
 Other modes accept a binary-only baseline without its commit in local history only when Go build information names either the old Envoy `cmd/cipherd` or the root module's `packages/envoy/cmd/cipherd`, together with the matching owning module.
 An unrelated command or unsupported build metadata is refused even when its commit stamp matches.
 
-It needs `go`, `git`, `jq`, `psql` and `curl` on `PATH`, `tar` in tokens mode, and `patch` for the
-`receipt-validity`, `json-jws`, `edge-gate-verify`, `edge-trust-hint`, `bucket-moves-back`,
-`shared-bucket`, `undercounted-peak`, `short-steady` and `watch-16s` controls.
+It needs `go`, `git`, `jq`, `psql`, `curl` and `python3` 3.9 or later on `PATH`, `tar` in tokens
+mode, and `patch` for the `receipt-validity`, `json-jws`, `edge-gate-verify`, `edge-trust-hint`,
+`bucket-moves-back`, `shared-bucket`, `undercounted-peak`, `short-steady` and `watch-16s` controls.
 
 ### Production check and isolated proof
 

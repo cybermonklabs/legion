@@ -48,10 +48,11 @@ When packages declare different database requirements, `config.json` keeps one s
 The Job combines these invocations under that step number.
 The client takes each package's product from the checkout directory that `go list` resolves it to, not from the step's working directory: a package in `packages/envoy` or beneath it is Envoy's, a package in `packages/daemon` or beneath it is the daemon's, and any other package is ordinary.
 The NATS image helpers and the Envoy database skip check below follow that product.
-A step whose packages belong to more than one product becomes one step per product, in the order in which its packages first name each product, and each of those steps keeps only the requested tests that its own packages hold.
-Within one product, packages with different database requirements still share one step with `runs`.
+The client splits a step by product first, in the order in which its packages first name each product, and each product's part keeps only the requested tests that its own packages hold.
+Within one product, the client then groups packages as above: packages that hold different requested tests still become separate steps, unless their database requirements differ, in which case they share one step with `runs`.
 So a step that mixes products changes the step numbers in `config.json`, `run.json` and `verdict.tsv`.
 `config.json` records the product of each Go step in `product`, and the checkout directory and import path of each of its packages in `package_metadata`.
+The Job stops before its first step, and the client exits 3, when a Go step lacks its `product` or the `package_metadata` of one of its packages.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
 The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `bazel/tools/prepush-strace/install.sh` makes, as CI does.
@@ -305,6 +306,7 @@ A reported test with that mark is `NOT_RUN` only if its parent test finished wit
 A failed test or subtest still makes the verdict fail.
 A mark does not count as a terminal event for an unfinished parent.
 A whole-package step requires one terminal result per inventoried test from Go's own package import path, except tests recorded as CI-only in `run.json`.
+When Go lists the package under an import path other than the one `package_metadata` records, the Job stops before it runs the package's tests, without a verdict.
 An empty whole-package inventory or an extra, duplicate, or wrong-package result stops the Job without a verdict.
 The client checks the returned step and inventory before writing `verdict.tsv` to the output directory.
 The package list names the packages that emitted a result, or the packages that did not run a CI-only test.

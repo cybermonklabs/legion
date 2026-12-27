@@ -16,6 +16,7 @@ import {
   openDispatchBlocks,
 } from "./dispatch-blocks";
 import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
+import { GO_MOD, plantedEnvoyModule } from "./dispatch-blocks-fixture";
 import {
   DOCUMENT_TEXT_GLUE,
   documentTextGlue,
@@ -38,7 +39,6 @@ import { PARSER_BUILD, rowWithLimit, VCS_COMMAND } from "./test-limit";
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
 
 const DISPATCH = "github.com/sjawhar/envoy/internal/dispatch";
-const GO_MOD = ["module github.com/sjawhar/envoy", "", "go 1.27.3"];
 
 const built = repositoryParser();
 
@@ -455,20 +455,8 @@ const ERROR_TEXT_HELPER = [
   "}",
 ];
 
-function plantedModule(
-  files: Readonly<Record<string, readonly string[]>>,
-  module = fresh()
-): string {
-  const planted = {
-    "go.mod": GO_MOD,
-    ...STUB_PACKAGES,
-    ...files,
-  };
-  for (const [file, lines] of Object.entries(planted)) {
-    mkdirSync(path.dirname(path.join(module, file)), { recursive: true });
-    writeFileSync(path.join(module, file), `${lines.join("\n")}\n`);
-  }
-  return module;
+function plantedModule(files: Readonly<Record<string, readonly string[]>>): string {
+  return plantedEnvoyModule({ ...STUB_PACKAGES, ...files }, fresh());
 }
 
 function probedModule(

@@ -160,6 +160,18 @@ func validationPaths(ctx context.Context, m object, root string) ([]ReadPath, er
 			program, _ := args[0].(string)
 			if pin, ok := generatorPinFor(root, program); ok {
 				paths = append(paths, ReadPath{pin.path, "generator tool pin"})
+				generate := make([]string, 0, len(args))
+				for _, arg := range args {
+					if text, ok := arg.(string); ok {
+						generate = append(generate, text)
+					}
+				}
+				shards, err := number(in, "shards").Int64()
+				if len(generate) == len(args) && err == nil && shards > 0 && pin.valid(root) {
+					goRunPackage(root, generate, int(shards), func(name string) {
+						paths = append(paths, ReadPath{name, "generator Go file"})
+					})
+				}
 			}
 			if relative(program) && !GeneratorIsTool(root, program) {
 				paths = append(paths, ReadPath{filepath.Clean(program), "generator program"})

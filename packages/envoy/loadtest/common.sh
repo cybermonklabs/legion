@@ -662,16 +662,23 @@ lock_root() {
 }
 
 in_tree_go_module() {
-  local root=$1 commit=$2 mod=$1/go.mod resolved_root resolved_mod
+  local root=$1 commit=$2 mod=$1/go.mod sum resolved_root resolved_mod resolved_sum
   if [ -e "$root/packages/envoy/go.mod" ] || [ -L "$root/packages/envoy/go.mod" ]; then
     mod=$root/packages/envoy/go.mod
   fi
-  if resolved_root=$(readlink -f -- "$root") && resolved_mod=$(readlink -f -- "$mod") &&
-    [ -f "$resolved_mod" ] && [[ $resolved_mod == "$resolved_root/"* ]]; then
-    return 0
+  if ! resolved_root=$(readlink -f -- "$root") || ! resolved_mod=$(readlink -f -- "$mod") ||
+    [ ! -f "$resolved_mod" ] || [[ $resolved_mod != "$resolved_root/"* ]]; then
+    printf 'selected commit %s has no in-tree Go module for packages/envoy\n' "$commit" >&2
+    return 1
   fi
-  printf 'selected commit %s has no in-tree Go module for packages/envoy\n' "$commit" >&2
-  return 1
+  sum=${mod%.mod}.sum
+  if [ -e "$sum" ] || [ -L "$sum" ]; then
+    if ! resolved_sum=$(readlink -f -- "$sum") || [ ! -f "$resolved_sum" ] || [[ $resolved_sum != "$resolved_root/"* ]]; then
+      printf 'selected commit %s has no in-tree Go module for packages/envoy: its %s is no regular file inside the export\n' \
+        "$commit" "${sum#"$root"/}" >&2
+      return 1
+    fi
+  fi
 }
 
 build_migration_versions() {

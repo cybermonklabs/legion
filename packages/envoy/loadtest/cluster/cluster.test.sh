@@ -24,7 +24,8 @@ fi
 
 part_module_archives() (
   local test_here repo root real_go layout reader commit expected_module expected_mod expected_sum
-  local nested_commit root_commit no_sum_commit missing_commit linked_commit status failed=0 archive_root module_file package_path
+  local nested_commit root_commit no_sum_commit missing_commit linked_commit linked_sum_commit refusal
+  local status failed=0 archive_root module_file package_path
   test_here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
   real_go=$(command -v go)
   root=$(mktemp -d "${TMPDIR:-/tmp}/cluster-module-archives.XXXXXX")
@@ -91,6 +92,13 @@ EOF
   git -C "$repo" commit -qm linked-metadata
   linked_commit=$(git -C "$repo" rev-parse HEAD)
   rm -- "$repo/go.mod"
+  printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n' >"$repo/go.mod"
+  printf '\n' >"$root/outside.sum"
+  ln -s -- "$root/outside.sum" "$repo/go.sum"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm linked-sum
+  linked_sum_commit=$(git -C "$repo" rev-parse HEAD)
+  rm -- "$repo/go.mod" "$repo/go.sum"
   printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n\n// checkout-only metadata\n' >"$repo/go.mod"
   printf 'package identity\n\nconst Revision = "checkout"\n' >"$repo/packages/envoy/internal/identity/identity.go"
 
@@ -168,10 +176,12 @@ EOF
   done
   unset -f go
   printf 'module example.invalid/enclosing\n\ngo 1.21\n' >"$root/go.mod"
-  for layout in missing linked; do
+  for layout in missing linked linked-sum; do
+    refusal='no in-tree Go module for packages/envoy'
     case $layout in
       missing) commit=$missing_commit ;;
       linked) commit=$linked_commit ;;
+      linked-sum) commit=$linked_sum_commit refusal="$refusal: its go.sum is no regular file inside the export" ;;
     esac
     for reader in cluster stack stack-cached; do
       if [[ $reader == stack-cached && ! -f $ROOT/dispatch-src/$commit/.complete ]]; then
@@ -190,7 +200,7 @@ EOF
       ) >"$root/refused.out" 2>"$root/refused.err"
       status=$?
       set -e
-      if ((status == 0)) || [[ -e $root/bin/$reader-$layout ]] || ! grep -qF 'no in-tree Go module' "$root/refused.err"; then
+      if ((status == 0)) || [[ -e $root/bin/$reader-$layout ]] || ! grep -qF "$refusal" "$root/refused.err"; then
         printf 'FAIL: %s built a selected commit with %s module metadata from outside its archive (exit %s)\n' "$reader" "$layout" "$status" >&2
         cat "$root/refused.out" "$root/refused.err" >&2
         failed=1
@@ -364,7 +374,7 @@ EOF
   status=$?
   set -e
   if ((status == 0)) || [[ -e $output ]] || ! cmp -s -- "$root/sentinel.want" "$sentinel" ||
-    ! grep -qF "packages/envoy/internal/dispatch/docs/storedorder.go is not a regular file" "$root/linked.log"; then
+    ! grep -qE '^target-go: overlay source "[^"]*/packages/envoy/internal/dispatch/docs/storedorder\.go" is not a regular file$' "$root/linked.log"; then
     printf 'FAIL: build_at_commit followed a linked overlay file out of the archive (exit %s)\n' "$status" >&2
     cat "$root/linked.log" >&2
     failed=1
