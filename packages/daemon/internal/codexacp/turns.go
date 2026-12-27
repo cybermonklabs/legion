@@ -118,18 +118,22 @@ func (t *Turns) prompt(ctx context.Context, s promptedSession, m acpbridge.Messa
 	t.mu.Lock()
 	turn.Text = t.text.String()
 	t.mu.Unlock()
-	if failed == nil {
-		return turn, nil
-	}
 	var refused *acp.RequestError
 	switch {
-	case AgentLost(failed), !errors.As(failed, &refused) && ctx.Err() == nil:
+	case failed == nil:
+		return turn, nil
+	case errors.Is(failed, acpclient.ErrNotSent):
+		return acpbridge.Turn{}, failed
+	case AgentLost(failed), errors.Is(failed, acpclient.ErrLost):
 		turn.Lost = true
-	case refused != nil:
+		return turn, nil
+	case errors.As(failed, &refused):
 		data, _ := json.Marshal(refused.Data)
 		turn.Failure = TurnError(refused.Code, refused.Message, data)
+	case ctx.Err() == nil:
+		turn.Failure = &acpbridge.TurnFailure{Message: failed.Error()}
 	}
-	if !turn.Lost && turn.Failure == nil && len(turn.Taken) == 0 {
+	if turn.Failure == nil && len(turn.Taken) == 0 {
 		return acpbridge.Turn{}, failed
 	}
 	return turn, nil
@@ -171,7 +175,7 @@ func (t *Turns) steer(ctx context.Context, s steerer, m acpbridge.Message) error
 	t.asking.Lock()
 	defer t.asking.Unlock()
 	err := s.Steer(ctx, m.Blocks, nil)
-	for _, refused := range []error{acpclient.ErrIdle, acpclient.ErrNoSteering, acpclient.ErrSteerRefused} {
+	for _, refused := range []error{acpclient.ErrIdle, acpclient.ErrNoSteering, acpclient.ErrSteerRefused, acpclient.ErrNotSent} {
 		if errors.Is(err, refused) {
 			return err
 		}

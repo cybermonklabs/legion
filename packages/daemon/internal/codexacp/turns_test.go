@@ -197,7 +197,9 @@ func TestASteerThatCodexRefusedIsTheCallersToSendAgain(t *testing.T) {
 		"the adapter refused": {acpclient.ErrSteerRefused, true, nil},
 		"no steering offered": {acpclient.ErrNoSteering, true, nil},
 		"nobody knows":        {acpclient.ErrSteerUnknown, false, []string{"steer"}},
-		"the connection died": {io.ErrUnexpectedEOF, false, []string{"steer"}},
+		"the connection died": {fmt.Errorf("steer: %w", acpclient.ErrLost), false, []string{"steer"}},
+		"nothing was sent":    {errors.Join(acpclient.ErrNotSent, context.Canceled), true, nil},
+		"it was under way":    {context.Canceled, false, []string{"steer"}},
 	} {
 		f := newTurns(t)
 		session := &scriptedSession{answer: well, steer: func(string) error { return tc.answer }}
@@ -245,7 +247,8 @@ func TestATurnTellsAModelsFailureFromADeadCodex(t *testing.T) {
 	}{
 		"a model's 529":     {refused, acpbridge.Turn{Taken: taken, Failure: &acpbridge.TurnFailure{Message: "Codex reported a provider error (HTTP 529)", HTTPStatus: 529}}},
 		"a dead Codex":      {died, acpbridge.Turn{Taken: taken, Lost: true}},
-		"a dead adapter":    {io.ErrUnexpectedEOF, acpbridge.Turn{Taken: taken, Lost: true}},
+		"a lost connection": {fmt.Errorf("prompt: %w", acpclient.ErrLost), acpbridge.Turn{Taken: taken, Lost: true}},
+		"an odd answer":     {errors.New("no JSON"), acpbridge.Turn{Taken: taken, Failure: &acpbridge.TurnFailure{Message: "no JSON"}}},
 		"a turn that ended": {nil, acpbridge.Turn{Taken: taken}},
 	} {
 		f := newTurns(t)
@@ -263,8 +266,21 @@ func TestAPromptThatNoTurnTookIsAnError(t *testing.T) {
 		t.Errorf("a prompt that the adapter refused is the turn %+v, %v", turn, err)
 	}
 	ctx, stop := context.WithCancel(t.Context())
-	if turn, err := f.prompt(ctx, &scriptedSession{err: context.Canceled, during: stop}, say("prompt", "work")); !errors.Is(err, context.Canceled) {
-		t.Errorf("a prompt that its caller gave up before it entered is the turn %+v, %v", turn, err)
+	stop()
+	unsent := errors.Join(acpclient.ErrNotSent, context.Canceled)
+	if turn, err := f.prompt(ctx, &scriptedSession{err: unsent}, say("prompt", "work")); !errors.Is(err, acpclient.ErrNotSent) {
+		t.Errorf("a prompt that was never sent is the turn %+v, %v", turn, err)
+	}
+}
+
+func TestAPromptThatWentOutBeforeTheConnectionEndedIsAccountedFor(t *testing.T) {
+	t.Parallel()
+	for name, entered := range map[string][]string{"it entered": {"work"}, "it did not": nil} {
+		f := newTurns(t)
+		turn := f.run(t, &scriptedSession{err: acpclient.ErrLost, during: func() { f.entered(t, entered...) }}, "work")
+		if !turn.Lost || turn.Failure != nil || (len(turn.Taken) == 1) != (len(entered) == 1) || (len(turn.Left) == 1) == (len(entered) == 1) {
+			t.Errorf("%s: the turn is %+v", name, turn)
+		}
 	}
 }
 
