@@ -802,7 +802,7 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 	})
 
 	tries := newHoldTries()
-	replacement := newIntake(tuningFor(t), intakeTestClient(t, bus.WithLogger(logger)), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	replacement := newIntake(tuningFor(t), intakeTestClient(t, bus.WithLogger(logger)), pool, dayLongHoldRows{deliveryTestLeases(t, pool)}, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	tries.on(replacement)
 	runIntake(t, replacement)
 	if !tries.first(t, "the replacement's first try") {
