@@ -22,7 +22,7 @@ Keep the issue-owner access check after `meaning_issue_nearest`: a vector's proj
 In a search of the present, the owner rule for projectless ask candidates stays outside the vector walk because its own reads can prevent use of `embeddings_cosine_ask_part`.
 An unreadable projectless ask can therefore use a candidate place there without being returned.
 The meaning ask arm of a search at a past time reads the present document, which names the same session, because no write moves a document between a project and a session.
-Project-scoped keyword scans rely on stored project labels, and nothing moves an item or its owner to another project: the `searchlabel` rule holds the `update` statements of the Go code to that, and nothing holds an upsert, a migration or a script to it.
+Project-scoped keyword scans rely on stored project labels, and nothing moves an item or its owner to another project: the `searchlabel` rule holds the `update` statements of the Go code to that, and no lint rule holds an upsert, a migration or a script to it; for an issue, a trigger refuses a project that does not match its key.
 Use a post's own write time for `updated_since`: its issue's `updated_at` advances on events elsewhere on the issue.
 The BM25 indexes share statistics across readable and unreadable projects, so filtering access does not isolate ranking from unreadable text.
 Each kind's own index scores on that kind's statistics alone, so scores that must compare across kinds come from the indexes over every kind once those are built.
@@ -245,4 +245,5 @@ The related-item and near-copy checks build the text whose terms they score with
 A term-statistics pass applies the queued changes where it can, because a count of every item again costs far more, so both must give the same counts.
 Count every queued change that a term-statistics pass's snapshot sees before the pass moves `refreshed_at`, because the related-item check takes each older item of its own issue or document as counted and subtracts it.
 The `missing` message remains beside `outcome` so older clients can still distinguish a check not made from a search that found nothing.
+The check waits for the cross-project search only within the meaning stage's deadline, so that the wait costs no caller who still waits the own-project meaning result.
 

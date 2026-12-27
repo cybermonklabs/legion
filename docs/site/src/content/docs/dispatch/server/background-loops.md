@@ -107,7 +107,7 @@ One project keeps at most `stateMaxWaiting` messages on its runner, so that one 
 A message past that limit can leave a read owed even while a read is in flight, because its events can be newer than the snapshot of that read.
 A message can hold a project's owed read, so that its redelivery makes the read: no recurring timer reads a daemon, and a project that goes quiet would otherwise stay stale.
 The durable sets no `MaxDeliver`, because the server could otherwise drop the message that holds a project's owed read, and the cursor would name a holder that never comes back.
-Keep `stateAckWait` above `ReadRetryAfter`, the longest hand-back delay, so that a hand-back that does not reach the server still brings the message back within one ack wait, and not sooner than the delay.
+Keep `stateAckWait` above `ReadRetryAfter`, the longest hand-back delay, so that a hand-back that does not reach the server still brings the message back within one ack wait.
 While that message holds the read, the durable's ack floor stays below it, and a take-over that creates the durable again replays every later message.
 `stateMaxHolds` limits how often one message can go back for one owed read, and so how much is replayed.
 The start of a whole read is stored before the daemon is called, so that a process that stops during the read does not let the next read start early.
@@ -144,7 +144,8 @@ An unsubscribe does not wait for a callback that is still running, so the intake
 
 The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads and records deliveries.
 The warning `dispatch delivery: a row names another repository that is no parent of it` needs no action when it has no `error`: another fork's pull request leaves such a row, and the reconcile leaves it where it is.
-With an `error`, the App could not read that repository or pull request, as after a transfer or once it is gone, and the reconcile does not read the row again.
+With an `error`, the App could not read the row's repository, the one it names or the pull request: check the App's access to both.
+The reconcile checks such a row again only after a write changes it.
 
 A live hold on the delivery durable does not prove that pushes arrive, because its holder can be cut off from NATS.
 So the architecture import still reads each enabled source again once `syncCover` has passed since its last successful sync.

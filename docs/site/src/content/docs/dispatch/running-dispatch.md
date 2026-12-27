@@ -637,8 +637,8 @@ A failed write of the record logs at ERROR and leaves the preceding attempt in `
 server log as well.
 
 The delivery intakes also read GitHub, for each webhook event, and have no entry of their own: look
-at `delivery_reconcile`, which checks the same App's access and replays the deliveries that they
-could not apply.
+at `delivery_reconcile`, which checks the same App's access and replays the merges, reopens and
+deploy runs that the intake saved for it. The server's log names the other deliveries that it gave up.
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub

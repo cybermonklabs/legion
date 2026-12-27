@@ -29,7 +29,7 @@ The digests in `testdata/older_migration_bodies.txt` are `migrationBodyChecksum`
 `envoy-dispatch` must refuse a subcommand that it does not know rather than serve: an image that predates the subcommand would otherwise boot, and with the migrate step off migrate, when a deployment asks it for that subcommand.
 
 Where a deployment runs the migrate step (`envoy-dispatch migrate` under `DISPATCH_MIGRATE_STEP=on`) as a Job before its rollout, the Job's `activeDeadlineSeconds` bounds the whole run, its retries included, and counts the pod's start too: the wait for a node, the image pull and the start of the cloud-sql-proxy sidecar.
-It ends the pod and not a statement that PostgreSQL already runs: a concurrent index build runs on and holds the migration lock, and the next Job waits for that lock.
+It ends the pod and not a statement that PostgreSQL already runs: a concurrent index build runs on and holds its lock (the migration lock or, for a deferred index, that of the deferred indexes), and the next Job waits for that lock.
 The run's own work has what is left of that deadline after its pod has started and after any earlier attempt in the same Job, so plan everything that one run does, every pending migration and release pass included, against the deadline less the slowest start of the migrate pod seen on earlier applies.
 A run that outlasts the deadline fails the Job, so the apply fails without rolling the app, and the earlier build serves on.
 Data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: as a background job of the server, as the boot repairs do (`bootRepairJobs` in `packages/envoy/cmd/dispatch/boot_repairs.go`, each attempt under its lease through `duty.Exclusive`), or, where the release must not serve before it is done, as a release pass (`releasePasses` in `packages/envoy/cmd/dispatch/release_passes.go`), which runs in the same `envoy-dispatch migrate` run and under the same deadline.
@@ -75,7 +75,7 @@ A concurrent index build must say `IF NOT EXISTS`, because its version is record
 For a rename, or an edit of a comment outside a `$$` body, keep existing replaces lines in order and append the previous file's identity, below every `-- pgmigrate:` line, because a database may have recorded or applied any of those texts.
 After a duplicate version, keep the version that merged first because a database may already record it; rename the other file under the set's naming rule.
 An editor swap file in `migrations` is embedded, since `all:` takes names that begin with a dot or an underscore, and stops the binary from booting: remove it and rebuild the binary.
-Keep symlinks out of `migrations`: `go build` embeds none, while a Bazel build, which makes the image, follows one and embeds its target's text.
+Keep symlinks out of `migrations`: `go build`, which makes the released image, embeds none, so that image never runs the migration, while a Bazel build follows one and embeds its target's text.
 In a checkout, `go test` also refuses a symlink; the Bazel test does not, because Bazel resolves it.
 
 The runner bounds each lock wait of a transactional migration (`pgmigrate.LockTimeout`, `pgmigrate.FirstLockTimeout` for its first lock, or the `lock_timeout` that the migration sets itself) because PostgreSQL queues the later reads and writes of transactions that hold no lock on the table behind a waiting ACCESS EXCLUSIVE request for their table.

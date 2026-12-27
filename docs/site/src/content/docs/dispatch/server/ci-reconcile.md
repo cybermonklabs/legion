@@ -80,7 +80,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   A head's own listings need no such request, because growth changes the page's `total_count` or its newest-first body.
   The read of a pull request that a verify stop rests on is never conditional (`githubapp.Unconditional`), so each is GitHub's whole answer of that moment.
 
-- The pass takes a listener for one that writes no webhook marks once the newest mark is an hour old (`cireconcile.MarkWindow`), and then reads the open heads in turn.
+- The pass takes a listener for one that writes no webhook marks once the newest mark is an hour old (`cireconcile.MarkWindow`) and, once the process has read the marks or has served for an hour, reads the open heads in turn, about 70 minutes for 2,700 heads at two requests a head.
   An hour in which no webhook wrote a mark looks the same, so a quiet hour also starts such a round.
   The pass's log line then reads `listener_marks=false`, which says nothing of the listener where the line also reads `marks_read=false`, and its `heads_waiting` also counts heads whose record carries the answer; no `ci reconcile reads a head again later` line names them.
   Such a listener asks for no read of a head that it holds, so only the pass's own read brings a result whose webhook was lost.

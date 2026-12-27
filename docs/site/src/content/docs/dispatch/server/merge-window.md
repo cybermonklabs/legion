@@ -36,8 +36,11 @@ A Dispatch build that ignores those invalidations can judge by a stale file list
 So before you return to one, switch the window off:
 
 1. Lift each rule that requires `merge-window` or `merge-bot`: with both off no new head gets either check, and a rule that still requires one blocks it.
+
 2. Take each merge bot from `land` to `drain`, and wait until nothing of it is in flight ([Merge bot](/legion/dispatch/merge-bot/#configuration)).
+
 3. Empty `DISPATCH_MERGE_WINDOW_CI_GATE` alone, and wait until the window has removed its `merge-window:held` label from the open pull requests: a closed one keeps it.
+
 4. Empty `DISPATCH_MERGE_WINDOW_REPOS` and unset the approval-check, queue-cap and merge-bot settings, which Dispatch refuses at startup while the window serves no repository.
 
 Set them again only with a build that heeds invalidations.

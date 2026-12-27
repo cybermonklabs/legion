@@ -122,6 +122,6 @@ a fact with no such time counts as before.
   `<v>` counts the heads covered.
 
 - `<h>` counts the open pull requests' current heads still held after the run, those the run did not list among them, such as a head whose pull request reached Dispatch after the run listed its heads.
-  Run the backfill again while `<h>` is not 0.
+  Run the backfill again while `<h>` is not 0, unless only heads with a cut status list (`<p>`) are left.
   Of each context the run publishes its newest status alone, the first status of it the list names, without the creator the list gives: the record keeps none.
   An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.
