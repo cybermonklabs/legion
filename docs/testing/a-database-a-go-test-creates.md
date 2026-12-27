@@ -12,7 +12,7 @@ Dispatch runs on Cloud SQL, which does not support PostgreSQL's LLVM JIT (https:
 Under it a statement whose estimate passes `jit_above_cost` compiles before it runs:
 in `internal/dispatch/refs` one oracle statement spent 445-475 ms of each 453-564 ms run compiling, 200 times a run.
 The setting is the database's, and a clone does not copy its template's, so each database takes it when it is made, a template included.
-`TestEveryDatabaseRunsWithoutJIT` (Dispatch's `storetest`, the daemon's `testpg`) reads `jit = off` from the source `database` on each kind of database those harnesses hand out.
+Dispatch's `storetest.TestEveryDatabaseRunsWithoutJIT` checks that JIT is off and that the database has its own `jit = off` setting.
 
 In Envoy, a test that already holds a server's URL makes its database with `internal/testpg/testdb`'s `DatabaseOn`, never `internal/testpg`'s:
 `testpg` links testcontainers, whose package init walks every process on the machine before any test runs, and on a box running some 26,000 processes that cost a test binary about 9.8 seconds of start (`GODEBUG=inittrace=1`).
@@ -47,7 +47,7 @@ The store's `migratedStore` takes a clone of that migrated schema.
 Its `emptyStore` makes an empty database and runs no migration, for the migration, upgrade and rollback tests.
 For a historical fixture, `migrateThrough` passes the whole migration prefix to the runner, so it reads recorded versions once and still runs each missing migration in its own transaction.
 `bazel test //packages/daemon/internal/store:all` runs all Store shards and their partition check; `:store_test` runs only the first shard.
-`testdb` imports no package of the module except `internal/testwait`.
+The daemon's `testdb` uses `internal/testwait` for deadlines and `internal/testport` for test proxy ports.
 A panic, timeout or kill can leave `legion_store_test_template_<hex>` and pending clones behind.
 After the test binary stops, remove each leftover with `drop database <name> with (force)`.
 Each of those tests runs beside the others on databases and pools of its own, four at a time unless the command line names a `-parallel` (`storeTestParallelism`).
@@ -60,7 +60,6 @@ So do `internal/workflow`'s, each driving its engine over a clone of its own (`m
 Each clone `testdb.Template` hands out also runs `testdb.GenericPlans(name)` (`alter database … set plan_cache_mode = force_generic_plan`), so each session on it plans a statement it prepares once, generically.
 PostgreSQL's default plans each of a session's first five runs of a prepared statement for its values; a daemon's pool keeps its connections for hours, but a test reaches each clone through new connections, and the record's read of an issue takes 2 to 6 ms to plan and under 2 ms to run.
 A test that reads the choice Postgres makes itself sets `plan_cache_mode = auto` in its own transaction (`internal/record`'s `TestTheListOfOneIssuesDueRowsReusesAGenericPlanThatReadsByItsIssue`), and `pgplan` sets the plan form it measures.
-`internal/testpg`'s `TestEveryCloneRunsGenericPlans` reads the setting from the source `database` on a clone.
 
 A clone copies the template's files between two checkpoints, which took about 80 ms of each of `internal/admit`'s 1,993 clones on a 4-CPU Postgres.
 So two spare makers (`testdb.Template`'s `makeSpares`) each make a clone of `Main`'s prefix ahead of the test that asks for one, on the admin connections no drop holds, and `Main` drops the spares they hold when the run ends; a clone of another prefix is made when it is asked for.
@@ -116,8 +115,9 @@ The last 12 hex digits come from the login.
 Only the owner of a database, or a superuser, can copy a database that is not marked as a template, so each login makes and copies its own.
 Every test process of that login on that server clones the same template.
 
-With a prepared Dispatch snapshot (`DISPATCH_TEST_BAZEL_TEMPLATE=1`), `storetest` requires the current template on the restored server before it runs any cases, even in a lazy suite.
+When a prepared Dispatch snapshot is configured (`DISPATCH_TEST_BAZEL_TEMPLATE=1`) and the server URL is set and parses, `storetest` requires the current template before running any cases, even in a lazy suite.
 It checks the name and full digest and refuses a missing, invalid, open or stale template instead of building a replacement.
+Listing tests with `go test -list` skips that lookup.
 On a server without a snapshot, `storetest.Main` and `storetest.Run` find or make Open's template in `TestMain` where `DISPATCH_TEST_DATABASE_URL` is set and the run is not `go test -list`.
 So the first test of a package that opens a database pays for one clone only.
 When each test binary made a template of its own, that first test paid 3.8 to 8.5 s for it in CI's envoy-go job.
