@@ -59,6 +59,9 @@ func (s *Store) FillSources(ctx context.Context, sources []displaymodel.SearchPr
 	if err != nil {
 		return nil, err
 	}
+	if err := s.placeSourceSessions(ctx, owed); err != nil {
+		return nil, err
+	}
 	for _, row := range owed {
 		if err := s.fillSource(ctx, row); err != nil {
 			return nil, fmt.Errorf("fill the keys of a row of %s: %w", row.table, err)
@@ -230,6 +233,76 @@ func (s *Store) recordFormerSessions(ctx context.Context, named []string) error 
 		}); err != nil {
 			return fmt.Errorf("record the session %s, which wrote before its row: %w", session, err)
 		}
+	}
+	if err := s.PlaceSessions(ctx, named, nil); err != nil {
+		return fmt.Errorf("place %d sessions: %w", len(named), err)
+	}
+	return nil
+}
+
+func (l RowSecurityList) sourceSessionsStatement(table string) string {
+	class := l[table]
+	column, kind := sourceID(table)
+	named := []string{"case when writer.actor ->> 'kind' = 'session' then writer.actor ->> 'id' else writer.actor -> 'act' ->> 'session' end"}
+	for _, address := range []string{class.Owner, class.Recipient} {
+		if address != "" {
+			named = append(named, "substring(("+address+")::text from '^session:(.*)$')")
+		}
+	}
+	statement := "select distinct named.session from public." + table + " t cross join lateral (select (" + class.writerActor() + ")::jsonb as actor) writer" +
+		" cross join lateral unnest(array[" + strings.Join(named, ", ") + "]) named (session)" +
+		" where t." + column + " = any($1::" + kind + "[]) and named.session <> ''" +
+		" and not exists (select from public.projects known where known.key = writer.actor ->> 'project')"
+	for _, parent := range class.Parents {
+		if above := l[parent.Table]; !parent.Copy && !parent.Second && above.installed() && !above.Unkeyed {
+			statement += " and not exists (select from public." + parent.Table + " p where (" + parent.On + ") and p." + above.KeyColumn() + " is not null)"
+		}
+	}
+	return statement
+}
+
+// A row for an address that no session has written from would say that Dispatch knows a session of that name.
+const storeSessionsOfEntries = `
+	insert into public.agent_sessions (id)
+	select named.session from unnest($1::text[]) named (session)
+	where octet_length(named.session) <= 1024
+		and not exists (select from public.agent_sessions held where held.id = named.session)
+		and exists (select from public.events e where e.actor ->> 'kind' = 'session' and e.actor ->> 'id' = named.session)
+	order by named.session
+	on conflict (id) do nothing`
+
+func (s *Store) placeSourceSessions(ctx context.Context, owed []sourceRow) error {
+	written := map[string][]string{}
+	for _, row := range owed {
+		if RowSecurityClasses[row.table].Writer {
+			written[row.table] = append(written[row.table], row.id)
+		}
+	}
+	var sessions []string
+	for _, table := range slices.Sorted(maps.Keys(written)) {
+		rows, err := s.Pool.Query(ctx, RowSecurityClasses.sourceSessionsStatement(table), written[table])
+		if err != nil {
+			return fmt.Errorf("read the sessions that the sources in %s name: %w", table, err)
+		}
+		named, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("read the sessions that the sources in %s name: %w", table, err)
+		}
+		sessions = append(sessions, named...)
+	}
+	if len(sessions) == 0 {
+		return nil
+	}
+	slices.Sort(sessions)
+	sessions = slices.Compact(sessions)
+	if err := s.fillBriefly(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, storeSessionsOfEntries, sessions)
+		return err
+	}); err != nil {
+		return fmt.Errorf("store the rows of %d sessions that the sources name: %w", len(sessions), err)
+	}
+	if err := s.PlaceSessions(ctx, sessions, nil); err != nil {
+		return fmt.Errorf("place %d sessions that the sources name: %w", len(sessions), err)
 	}
 	return nil
 }

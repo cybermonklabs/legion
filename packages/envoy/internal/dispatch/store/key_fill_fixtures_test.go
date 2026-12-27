@@ -96,6 +96,18 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.dearest = map[string]string{"actor": `jsonb_build_object('kind', 'session', 'id', 'fill-timing-' || n, 'act', jsonb_build_object('session', 'fill-timing-act-' || n))`}
 		fixture.sources = 2
 		fixture.repairs = 2
+	case "agent_sessions_projects":
+		const silent = 1000
+		placed := fmt.Sprintf(`'fill-placed-%d'`, place)
+		fixture.row = map[string]string{"id": `'fill-placed-' || n`, "project_key": `null`, "placed_by_broker": `null`, "person": `null`, "target_project_keys": `'{SEEDA}'::text[]`}
+		noted := maps.Clone(event)
+		noted["actor"] = `jsonb_build_object('kind', 'session', 'id', 'fill-placed-' || n, 'project', 'SEEDA')`
+		quiet := maps.Clone(event)
+		quiet["created_at"] = `'2019-01-01'::timestamptz + n * interval '1 second'`
+		quiet["actor"] = `jsonb_build_object('kind', 'session', 'id', ` + placed + `)`
+		fixture.beside = []keyFillClone{{relation: "events", row: noted}}
+		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: quiet}}
+		fixture.sources = silent + 1
 	case "agent_sessions_keys":
 		fixture.row = map[string]string{"project_key": `null`, "placed_by_broker": `null`, "person": `'carol'`}
 	case "session_titles_writer":
