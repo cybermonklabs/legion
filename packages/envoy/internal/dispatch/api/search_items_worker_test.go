@@ -284,16 +284,16 @@ func TestAnIdleWorkerSendsNoStatement(t *testing.T) {
 }
 
 // A queue of rows that one full batch cannot write inside the statement_timeout is empty after one
-// pass of the worker, which ends in a rest: it goes on with smaller batches at once and arms no
-// retry. A trigger that sleeps 60 ms for each row makes twelve items cost at least 720 ms, and the
-// worker's sessions have 500 ms.
+// pass of the worker, which ends in a rest. A trigger sleeps 150 ms for each row, and the worker's
+// sessions have 500 ms. So the pass writes one row and then two, the limit ends its batch of four,
+// and it goes on with fewer at once and arms no retry.
 //
 // Negative control: a worker that always takes a full batch has its first batch ended, keeps the
-// twelve rows queued and arms its retry.
+// seven rows queued and arms its retry.
 func TestAWorkerPassDrainsRowsOneFullBatchCannotWrite(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	const rows = 12
+	const rows = 7
 	seedSlowSearchItems(t, database, rows)
 	bounded := &store.Store{Pool: storetest.Traced(t, database.Pool, &storetest.StatementCounter{}, map[string]string{"statement_timeout": "500ms"})}
 	wake := make(chan struct{}, 1)
@@ -317,8 +317,8 @@ func seedSlowSearchItems(t *testing.T, database *store.Store, rows int) {
 	t.Helper()
 	seedSearchItemsParent(t, database)
 	drainSearchItems(t, testwait.Context(t), database)
-	searchItemsCommit(t, database, "seed comments whose rows of search_items each take 60 ms to write", []searchItemsStatement{
-		searchItemsSQL(`create function slow_search_item() returns trigger language plpgsql as 'begin perform pg_sleep(0.06); return new; end'`),
+	searchItemsCommit(t, database, "seed comments whose rows of search_items each take 150 ms to write", []searchItemsStatement{
+		searchItemsSQL(`create function slow_search_item() returns trigger language plpgsql as 'begin perform pg_sleep(0.15); return new; end'`),
 		searchItemsSQL(`create trigger slow_search_item before insert on search_items for each row execute function slow_search_item()`),
 		searchItemsSQL(`insert into comments (issue_key, author, body) select 'SRCH-1', $2, 'comment ' || n from generate_series(1, $1::int) as n`, rows, searchItemsAuthorJSON),
 	})

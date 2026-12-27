@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,8 +32,9 @@ func TestTheSearchItemsDrainSizesItsBatchesByTheirTime(t *testing.T) {
 		{"an empty batch keeps the size", 64, 0, 0, 64},
 		{"a short batch past the target shrinks from what it took", 500, 100, 2 * SearchItemsQueueBatchTarget, 50},
 		{"a single row past the target stays at one", 1, 1, 10 * SearchItemsQueueBatchTarget, 1},
+		{"a single row past the target shrinks the most", 500, 1, 10 * SearchItemsQueueBatchTarget, 1},
 	} {
-		if next := nextSearchItemsQueueBatch(row.asked, SearchItemsBatch{Taken: row.taken, Held: row.held}); next != row.want {
+		if next := nextSearchItemsQueueBatch(row.asked, row.taken, row.held); next != row.want {
 			t.Errorf("%s: after a batch that asked for %d rows, took %d and held the lock for %s the next asks for %d, want %d",
 				row.name, row.asked, row.taken, row.held, next, row.want)
 		}
@@ -97,26 +99,26 @@ func TestTheSearchItemsDrainGoesOnWithFewerRowsAfterTheLimitEndedABatch(t *testi
 }
 
 // A row that the limit ends even alone moves behind the others, so they are written, and the error
-// names its item. Once it can be written, the next drain writes it.
+// names its item. It leaves the size at one row, from the most too. Once it can be written, the next
+// drain writes it.
 func TestARowThatCannotBeWrittenAloneLetsTheRowsBehindItGo(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database, bounded := slowSearchItems(t, time.Minute, "slow", "first", "second")
-	var slow string
-	if err := database.Pool.QueryRow(ctx, `select id::text from comments where body = 'slow'`).Scan(&slow); err != nil {
-		t.Fatal(err)
-	}
+	slow := searchItemsComment(t, database, "slow")
 	for _, step := range []struct {
 		drained int
 		queue   []string
-	}{{0, []string{"first", "second", "slow"}}, {2, []string{"slow"}}} {
+	}{{0, []string{"first", "second", "slow"}}, {2, []string{"slow"}}, {0, []string{"slow"}}} {
 		drained, err := bounded.DrainSearchItemsQueue(ctx, versions.HeadForm)
-		if err == nil || !strings.Contains(err.Error(), "comment "+slow) || ReadCancellation(ctx, err) != TimedOut {
-			t.Fatalf("the drain answered %v, want the statement_timeout and the name of the comment %s", err, slow)
-		}
+		requireOnlySlowRowEnded(t, ctx, err, slow)
 		if queued := queuedSearchItems(t, database); drained != step.drained || fmt.Sprint(queued) != fmt.Sprint(step.queue) {
 			t.Fatalf("the drain took %d rows and left the queue %v, want %d and %v", drained, queued, step.drained, step.queue)
 		}
+		if size := bounded.searchItemsQueueRows.Load(); size != 1 {
+			t.Errorf("after the limit ended the row alone the next batch asks for %d rows, want 1", size)
+		}
+		bounded.searchItemsQueueRows.Store(SearchItemsQueueBatch)
 	}
 	seedSearchItemsExec(t, database, "the end of the slow write", `drop trigger slow_search_item on search_items`)
 	if drained, err := bounded.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || drained != 1 {
@@ -125,10 +127,76 @@ func TestARowThatCannotBeWrittenAloneLetsTheRowsBehindItGo(t *testing.T) {
 	requireSearchItems(t, storedSearchItems(t, database), expectedSearchItems(t, database))
 }
 
+// Two processes drain one queue, and the second waits for the search items lock while the limit ends
+// the first one's batch of the row that cannot be written. The first moves the row before it lets
+// the lock go, so the second takes the rows behind it.
+//
+// Negative control: a move after the batch's transaction finds the row taken by the second process's
+// batch, waits behind it and is ended by the limit itself.
+func TestTheMoveOfARowThatCannotBeWrittenIsNotLostToAnotherProcess(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, bounded := slowSearchItems(t, time.Minute, "slow", "first", "second")
+	slow := searchItemsComment(t, database, "slow")
+	type drain struct {
+		rows int
+		err  error
+	}
+	start := func() (uint32, <-chan drain) {
+		one, pid := singleConnection(t, bounded)
+		ended := make(chan drain, 1)
+		go func() {
+			rows, err := one.DrainSearchItemsQueue(ctx, versions.HeadForm)
+			ended <- drain{rows, err}
+		}()
+		return pid, ended
+	}
+	firstPID, first := start()
+	testwait.Until(t, "the first process's batch to hold the search items lock", func() (bool, bool) {
+		var held bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks where pid = $1 and locktype = 'advisory' and granted)`, int32(firstPID)).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		return held, held
+	})
+	secondPID, second := start()
+	if early, answered := awaitBlockedBy(t, database, firstPID, secondPID, second); answered {
+		t.Fatalf("the second process's drain answered %+v before it waited for the first one's batch", early)
+	}
+
+	moved := testwait.Receive(t, "the first process's drain", first)
+	requireOnlySlowRowEnded(t, ctx, moved.err, slow)
+	passed := testwait.Receive(t, "the second process's drain", second)
+	requireOnlySlowRowEnded(t, ctx, passed.err, slow)
+	if moved.rows != 0 || passed.rows != 2 {
+		t.Errorf("the two drains wrote %d and %d rows, want 0 and the 2 behind the one that cannot be written", moved.rows, passed.rows)
+	}
+	if queued := queuedSearchItems(t, database); fmt.Sprint(queued) != "[slow]" {
+		t.Errorf("the queue holds %v, want the row that cannot be written alone", queued)
+	}
+}
+
+func searchItemsComment(t *testing.T, store *Store, body string) (id string) {
+	t.Helper()
+	if err := store.Pool.QueryRow(testwait.Context(t), `select id::text from comments where body = $1`, body).Scan(&id); err != nil {
+		t.Fatalf("read the comment %q: %v", body, err)
+	}
+	return id
+}
+
+func requireOnlySlowRowEnded(t *testing.T, ctx context.Context, err error, comment string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "comment "+comment+" alone, which now waits at the queue's end") || ReadCancellation(ctx, err) != TimedOut {
+		t.Fatalf("the drain answered %v, want the statement_timeout, the name of the comment %s and its move", err, comment)
+	}
+}
+
+// The store's clock stands still, so each batch holds the lock for no time, however slow the machine.
 func TestTheSearchItemsDrainKeepsItsSizeForShortRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openTestStore(t)
+	database.locking.Clock = clocktest.New(time.Unix(0, 0).UTC())
 	seedSearchItemsProject(t, database)
 	seedSearchItemsIssue(t, database, 1, "The comments' issue")
 	comments := func(count int) {

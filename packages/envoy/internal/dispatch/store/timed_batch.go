@@ -8,7 +8,8 @@ import "time"
 // batch moved to a kind of row the pass has not read yet (newKind); size scaled down by target
 // over held, and never fewer than one, where held passed target; twice size, and never more than
 // most, where held was under half of target; and size again in between. A pass starts at one row
-// and keeps the size as its own: nothing stores it.
+// and keeps the size as its own: nothing stores it. The search items worker's drain is no pass and
+// keeps its size on the Store (DrainSearchItemsQueue).
 //
 // Why a pass starts at one row and a long batch is corrected at once. A batch's time is set by
 // the size of the rows it reads, which the pass does not know before it reads them, and whatever

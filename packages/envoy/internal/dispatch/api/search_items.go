@@ -37,9 +37,10 @@ const (
 // processes' workers and the fill write the table one batch at a time, and each batch reads the
 // live tables only once it holds the lock.
 //
-// A read or a batch that fails is logged and the queue rows stay, since they go only with a
+// A read or a drain that fails is logged and the queue rows stay, since they go only with a
 // batch's commit, and the worker tries again after searchItemsWorkerRetry; ctx ending is how the
-// loop stops and is no failure.
+// loop stops and is no failure. A batch of several rows that the statement_timeout ends fails no
+// drain, which goes on with fewer rows (store.DrainSearchItemsQueue).
 func RunSearchItemsWorker(ctx context.Context, database *store.Store, wake <-chan struct{}) {
 	duty.RunWoken(ctx, searchItemsWorker(database, wake, clock.Real()))
 }

@@ -44,9 +44,7 @@ const deleteSearchItemsQuery = `
 
 type searchItemKey struct{ kind, id string }
 
-const requeueSearchItemQuery = `
-	with moved as (delete from search_items_queue where kind = $1 and item_id = $2 returning kind, item_id)
-	insert into search_items_queue (kind, item_id) select distinct kind, item_id from moved`
+const moveSearchItemToQueueEndQuery = `update search_items_queue set id = default where kind = $1 and item_id = $2`
 
 const searchItemsBatchEndedLine = "dispatch: a search items worker batch ran into its time limit; the worker goes on with fewer rows"
 
@@ -56,71 +54,89 @@ const searchItemsBatchEndedLine = "dispatch: a search items worker batch ran int
 // Each batch asks for the size that the time of the last one leaves (NextTimedBatch,
 // SearchItemsQueueBatchTarget), from one row in a new Store and at most SearchItemsQueueBatch. The
 // Store keeps the size between calls, for every caller in the process. A batch that came back short
-// can only shrink it, since its time says nothing of a full one's.
+// inside the target leaves the size as it was, since its time says nothing of a full one's.
 //
 // A batch that the statement_timeout ended wrote nothing, and the same rows would end the same batch
-// again, so the drain goes on at once with at most half of them. Where one row alone is ended, the
-// drain moves that row to the queue's end, so the rows behind it go first at the next call, and
-// fails with an error that names its item. Any other failure ends the drain and leaves the queue
-// and the size as they were.
+// again, so the drain goes on at once with at most half of them. Where one row alone is ended, its
+// batch moves it to the queue's end before it lets the search items lock go, so no other process
+// takes it first and the rows behind it are next. The drain then fails with an error that names its
+// item. The move queues no row, so it wakes no worker. Any other failure ends the drain and leaves
+// the queue and the size as they were.
 func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (int, error) {
 	drained := 0
 	for {
 		asked := max(int(s.searchItemsQueueRows.Load()), 1)
-		batch, err := s.drainSearchItemsQueueBatch(ctx, form, asked)
+		taken, held, err := s.drainSearchItemsQueueBatch(ctx, form, asked)
+		if err != nil && (taken == 0 || ReadCancellation(ctx, err) != TimedOut) {
+			return drained, err
+		}
+		next := nextSearchItemsQueueBatch(asked, taken, held)
+		if err != nil {
+			next = max(min(next, taken/2), 1)
+		}
+		s.searchItemsQueueRows.Store(int64(next))
 		switch {
-		case err == nil:
-			drained += batch.Taken
-			s.searchItemsQueueRows.Store(int64(nextSearchItemsQueueBatch(asked, batch)))
-			if batch.Taken < asked {
+		case err != nil && taken == 1:
+			return drained, err
+		case err != nil:
+			slog.Warn(searchItemsBatchEndedLine, "rows", taken, "held", held, "next", next, "error", err)
+		default:
+			drained += taken
+			if taken < asked {
 				return drained, nil
 			}
-		case ReadCancellation(ctx, err) != TimedOut || batch.Taken == 0:
-			return drained, err
-		case batch.Taken == 1:
-			if _, moveErr := s.Pool.Exec(ctx, requeueSearchItemQuery, batch.first.kind, batch.first.id); moveErr != nil {
-				return drained, fmt.Errorf("move %s %s to the end of the search items queue: %w", batch.first.kind, batch.first.id, moveErr)
-			}
-			return drained, fmt.Errorf("write the search item of %s %s alone, which now waits at the queue's end: %w", batch.first.kind, batch.first.id, err)
-		default:
-			next := min(batch.Taken/2, nextSearchItemsQueueBatch(batch.Taken, batch))
-			slog.Warn(searchItemsBatchEndedLine, "rows", batch.Taken, "held", batch.Held, "next", next, "error", err)
-			s.searchItemsQueueRows.Store(int64(next))
 		}
 	}
 }
 
-func nextSearchItemsQueueBatch(asked int, batch SearchItemsBatch) int {
-	next := NextTimedBatch(batch.Taken, SearchItemsQueueBatch, batch.Held, SearchItemsQueueBatchTarget, false)
-	if batch.Taken < asked && next >= batch.Taken {
+func nextSearchItemsQueueBatch(asked, taken int, held time.Duration) int {
+	if taken < asked && held <= SearchItemsQueueBatchTarget {
 		return asked
 	}
-	return next
+	return NextTimedBatch(taken, SearchItemsQueueBatch, held, SearchItemsQueueBatchTarget, false)
 }
 
-func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Form, rows int) (SearchItemsBatch, error) {
+func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Form, rows int) (taken int, held time.Duration, err error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
-		return SearchItemsBatch{}, fmt.Errorf("begin a search items worker batch: %w", err)
+		return 0, 0, fmt.Errorf("begin a search items worker batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	batch, err := DrainSearchItemsQueueIn(ctx, tx, form, rows)
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return 0, 0, err
+	}
+	locked := s.clk().Now()
+	defer func() { held = s.clk().Now().Sub(locked) }()
+	savepoint, err := tx.Begin(ctx)
 	if err != nil {
-		return batch, err
+		return 0, 0, fmt.Errorf("set the savepoint of a search items worker batch: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return batch, fmt.Errorf("commit a search items worker batch: %w", err)
+	batch, failed := DrainSearchItemsQueueIn(ctx, savepoint, form, rows)
+	switch {
+	case failed == nil:
+		err = savepoint.Commit(ctx)
+	case batch.Taken == 1 && ReadCancellation(ctx, failed) == TimedOut:
+		failed = fmt.Errorf("write the search item of %s %s alone, which now waits at the queue's end: %w", batch.first.kind, batch.first.id, failed)
+		if err = savepoint.Rollback(ctx); err == nil {
+			_, err = tx.Exec(ctx, moveSearchItemToQueueEndQuery, batch.first.kind, batch.first.id)
+		}
+	default:
+		return batch.Taken, 0, failed
 	}
-	return batch, nil
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	if err != nil {
+		return 0, 0, fmt.Errorf("commit a search items worker batch: %w", err)
+	}
+	return batch.Taken, 0, failed
 }
 
-// SearchItemsBatch is what one batch of the search items worker did, a batch that failed included.
+// SearchItemsBatch is what one batch of the search items worker took, a batch that failed included.
 type SearchItemsBatch struct {
 	// Taken is how many queue rows the batch took.
 	Taken int
-	// Held is how long the batch had held the search items lock when it ended.
-	Held  time.Duration
 	first searchItemKey
 }
 
@@ -131,8 +147,6 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 	if err := lockSearchItems(ctx, tx); err != nil {
 		return batch, err
 	}
-	locked := time.Now()
-	defer func() { batch.Held = time.Since(locked) }()
 	queued, err := tx.Query(ctx, drainSearchItemsQueueQuery, rows)
 	if err != nil {
 		return batch, fmt.Errorf("take the search items queue: %w", err)
