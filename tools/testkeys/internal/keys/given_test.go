@@ -174,6 +174,9 @@ var takers = map[string]string{
 	"HeapInterface": `var h heap.Interface = third.Heap{}; h.Push(t)`,
 	"HeapPush":      `heap.Push(third.Heap{}, t)`,
 	"ContainsFunc":  `slices.ContainsFunc([]any{t}, third.IsAny)`,
+	"MethodByType":  `holder.suite(holder{t})`,
+	"KeptByType":    `var b box; (*box).keep(&b, t); b.give()`,
+	"TheirByType":   `third.Cfg.Check(third.Cfg{T: t})`,
 }
 
 // keepers are uses beside another module's code that give it no test: it can only call code of ours.
@@ -188,6 +191,7 @@ var keepers = map[string]string{
 	"ItsName":     `third.ByAny(t.Name())`,
 	"Quiet":       `quiet(t)`,
 	"QuietHeld":   `h := quietHolder{t}; h.quiet()`,
+	"QuietByType": `quietHolder.quiet(quietHolder{t: t})`,
 	"QuietShared": `h := holder{t: t}; third.Equal(h.t, 1, 1)`,
 	"Counted":     `third.ByAny(len([]*testing.T{t}))`,
 	"InnerOnly":   `t.Run("inner", func(t *testing.T) { third.Suite(t) })`,

@@ -410,7 +410,15 @@ func (g *gifts) taken(call *ast.CallExpr, at int) bool {
 		if g.a.outside(fn) {
 			return g.foreign(call, at)
 		}
-		param := fn.Origin().Signature().Params().At(min(at, fn.Signature().Params().Len()-1))
+		of := fn.Origin().Signature()
+		if info.TypeOf(call.Fun).Underlying().(*types.Signature).Params().Len() > of.Params().Len() {
+			// A method called by the name of its type gets its receiver as the first argument.
+			at--
+		}
+		param := of.Recv()
+		if at >= 0 {
+			param = of.Params().At(min(at, of.Params().Len()-1))
+		}
 		g.leaves(param.Type(), param, ofInterface(fn))
 		return g.a.shows(info.TypeOf(call)) || g.a.loose[fn.Origin()]
 	case *types.Var:
