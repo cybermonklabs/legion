@@ -522,15 +522,6 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 	return auth, nil
 }
 
-// refuseProtectedSubjects refuses the first keyed user of auth whose publish rules admit a subject
-// every static user of a hub must be refused (core.AdmittedRequiredDenySubjects): either stream
-// barrier, which only the held operator publishes, or either flow-control form of the context
-// records. A user that allows one passes only with an explicit deny of each it allows, in its own
-// rules or the hub's staticPublishDeny (core.WithPublishDeny), so a render a hub applies, and the
-// one a failed reload leaves it on, refuse them all. The refusal is a core.InputError naming the
-// user's input path, users[<i>], the listener's path or sessionUser, never its name, and each
-// subject its rules admit. auth's users are users' in order, then the seeded listener's and the
-// session user's, each of those two labelled.
 func refuseProtectedSubjects(auth core.Authorization, l *listenerUser) error {
 	for i, u := range auth.Users {
 		admitted := core.AdmittedRequiredDenySubjects(core.WithPublishDeny(u.Publish, auth.StaticPublishDeny))

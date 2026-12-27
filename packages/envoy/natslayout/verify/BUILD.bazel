@@ -27,6 +27,7 @@ go_test(
     name = "verify_test",
     size = "small",
     srcs = [
+        "native_buckets_test.go",
         "scan_test.go",
         "verify_test.go",
     ],

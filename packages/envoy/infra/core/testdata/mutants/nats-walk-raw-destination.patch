@@ -7,7 +7,7 @@
 # must fail: TestTheRenderRefusesWhatTheVerifierRefuses/map-wildcard-function
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go
-@@ -280,7 +280,7 @@
+@@ -334,7 +334,7 @@
  	if _, err := server.NewSubjectTransformStrict(i.Subject, numbered); err != nil {
  		return "", fmt.Errorf("the mapping of %s onto %s: %w", i.Subject, to, err)
  	}
@@ -15,4 +15,4 @@
 +	return to, nil
  }
  
- // transformTokenize numbers each * token of subject, $1 first, as the server's own does.
+ func transformTokenize(subject string) string {
