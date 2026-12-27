@@ -217,6 +217,14 @@ The three share one module, which pins their dependency versions, and one image;
   A shared read filter must not erase a role or session the caller already knows: the caller carries that identity to the single persistent-miss ERROR and count boundary.
   Identity belongs in the ERROR, never in metric labels; listener writer values remain bounded to `listener_session` and `listener_role`, and caller identity cannot change another service's configured writer.
 
+- For a moment after a durable's create is sent, and again as its leader is elected, no NATS server answers a request about that durable.
+  So a listener sends an unanswered read of the ClickHouse or retention durable again, within the limit of the step that asks.
+  It also sends an unanswered create of either durable again, because with `action=create` the server changes no durable that exists.
+  A send that drew no answer in time stays open, and the first answer of any send counts, so a hub that answers slowly serves a start no worse than one send that waits.
+  A server can answer that second create before the durable has a leader, so after the create of the retention durable the listener waits for the leader.
+  It asks about the retention durables at a start, after a reconnect and at each keeper pass, and about the ClickHouse durable at a start alone.
+  A keeper pass waits 10 s before it sends a durable's request again, because nothing waits for the pass and a slow hub needs no more requests.
+
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
   A child subject confers no subscription to siblings or to a parent that did not register it.
