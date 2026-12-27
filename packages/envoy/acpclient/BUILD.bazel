@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "acpclient",
+    srcs = [
+        "acpclient.go",
+        "errors.go",
+        "session.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/acpclient",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/legionacp",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+    ],
+)
+
+go_test(
+    name = "acpclient_test",
+    size = "small",
+    srcs = [
+        "acpclient_test.go",
+        "answer_test.go",
+        "kinds_test.go",
+        "live_test.go",
+        "order_test.go",
+        "outcomes_test.go",
+        "rig_test.go",
+        "settle_test.go",
+        "stalled_test.go",
+        "surface_test.go",
+    ],
+    embed = [":acpclient"],
+    race = "on",  # keep: four goroutines around one condition variable and one queue
+    deps = [
+        "//packages/envoy/legionacp",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+    ],
+)
