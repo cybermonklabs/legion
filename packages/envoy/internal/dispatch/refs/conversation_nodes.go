@@ -173,9 +173,64 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 	return nil
 }
 
+// A conversation source needs its address and removal mark, not the post body,
+// editor, document history or anchors. Read all such addresses at one cut.
+func conversationPostParents(ctx context.Context, q store.Queryer, who model.Actor, posts []graphstore.NodeKey) (map[graphstore.NodeKey]*model.NodeParent, error) {
+	if len(posts) == 0 {
+		return nil, nil
+	}
+	viewerSQL, argument, err := graphReadScope(who, "$4")
+	if err != nil {
+		return nil, err
+	}
+	kinds, ids := make([]string, len(posts)), make([]string, len(posts))
+	for i, post := range posts {
+		kinds[i], ids[i] = post.Kind, post.ID
+	}
+	rows, err := q.Query(ctx, `with viewer as materialized (select `+viewerSQL+` as arg),
+		posts as materialized (
+			select kind,id,case when pg_input_is_valid(id,'uuid') then id::uuid end as uuid
+			from unnest($1::text[], $2::text[]) p(kind,id)
+		)
+		select p.kind, p.id, owner.key, coalesce(record.removed,true)
+		from posts p
+		left join lateral (
+			select issue_key,deleted_at is not null as removed from comments where p.kind='comment' and id=p.uuid
+			union all
+			select issue_key,deleted_at is not null from messages where p.kind='message' and id=p.uuid
+			union all
+			select issue_key,state='retracted' from asks where p.kind='ask' and id=p.uuid
+		) record on true
+		left join issues owner on owner.key=record.issue_key
+		where (record.issue_key is null or `+access.ProjectClause("owner.project_key", "(select arg from viewer)")+`)
+		  and case p.kind
+			when 'comment' then `+VisibleKind("comment", "p.id", "$3")+`
+			when 'message' then `+VisibleKind("message", "p.id", "$3")+`
+			when 'ask' then `+VisibleKind("ask", "p.id", "$3")+`
+		  end`, kinds, ids, VisibilityArg(who), argument)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	found := make(map[graphstore.NodeKey]*model.NodeParent, len(posts))
+	for rows.Next() {
+		parent := &model.NodeParent{}
+		if err := rows.Scan(&parent.Kind, &parent.ID, &parent.IssueKey, &parent.Removed); err != nil {
+			return nil, err
+		}
+		if parent.Removed {
+			parent.Ref = StoreRef(parent.Kind, parent.ID)
+		} else {
+			parent.Ref = itemRef(parent.Kind, parent.IssueKey, "", "", parent.ID)
+		}
+		found[graphstore.NodeKey{Kind: parent.Kind, ID: parent.ID}] = parent
+	}
+	return found, rows.Err()
+}
+
 func resolveConversationParents[T any](ctx context.Context, q store.Queryer, who model.Actor, loaded []T, nodeOf func(*T) *model.GraphNode) error {
 	sources := make(map[graphstore.NodeKey]struct{}, len(loaded))
-	var sourceKeys []graphstore.NodeKey
+	var sourceKeys, posts []graphstore.NodeKey
 	for index := range loaded {
 		node := nodeOf(&loaded[index])
 		if node.Parent == nil {
@@ -184,8 +239,17 @@ func resolveConversationParents[T any](ctx context.Context, q store.Queryer, who
 		key := graphstore.NodeKey{Kind: node.Parent.Kind, ID: node.Parent.ID}
 		if _, found := sources[key]; !found {
 			sources[key] = struct{}{}
-			sourceKeys = append(sourceKeys, key)
+			switch key.Kind {
+			case graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage:
+				posts = append(posts, key)
+			default:
+				sourceKeys = append(sourceKeys, key)
+			}
 		}
+	}
+	postParents, err := conversationPostParents(ctx, q, who, posts)
+	if err != nil {
+		return err
 	}
 	present, err := graphstore.ConversationSourcesPresent(ctx, q, sourceKeys)
 	if err != nil {
@@ -205,7 +269,9 @@ func resolveConversationParents[T any](ctx context.Context, q store.Queryer, who
 		node := nodeOf(&loaded[index])
 		if node.Parent != nil {
 			key := graphstore.NodeKey{Kind: node.Parent.Kind, ID: node.Parent.ID}
-			if !present[key] {
+			if key.Kind == graphstore.KindAsk || key.Kind == graphstore.KindComment || key.Kind == graphstore.KindMessage {
+				node.Parent = postParents[key]
+			} else if !present[key] {
 				node.Parent.Removed = true
 			} else if parent, visible := parents[Target{Kind: key.Kind, ID: key.ID}]; visible {
 				node.Parent.Ref, node.Parent.NamedDocument = parent.Ref, parent.NamedDocument
@@ -256,9 +322,10 @@ func ConversationProjection(ctx context.Context, q store.Queryer, who model.Acto
 		`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
 		`t.to_kind='issue' and t.to_id=$1 and t.kind='of_issue' and t.from_kind in ('requirement','check') and t.from_kind=$2`)+`),
 		subjects as materialized (
-			select n.*
-			from owned join graph_nodes n on n.kind=owned.from_kind and n.id=owned.from_id
-			where owned.asserted and n.state<>'gone' and `+access.ProjectClause("n.project_key", "$4")+`
+			select n.kind,n.id,n.state,n.visibility,n.made_by
+			from graph_nodes n
+			where n.kind=$2 and n.id=any(array(select from_id from owned where asserted))
+			  and n.state<>'gone' and `+access.ProjectClause("n.project_key", "$4")+`
 		),
 		parents as (`+CurrentConversationParentsSQL("subjects")+`),
 		visible as materialized (
@@ -267,16 +334,17 @@ func ConversationProjection(ctx context.Context, q store.Queryer, who model.Acto
 			where `+VisibleConversationSourceRow(kind, "n", "parent", "$3")+`
 		),
 		subject_facts as materialized (
-			select distinct on (t.from_kind,t.from_id,t.kind,t.to_kind,
+			select distinct on (t.from_id,t.kind,t.to_kind,
 				case when t.to_kind='value' then '' else t.to_id end)
-				t.from_kind,t.from_id,t.kind,t.to_kind,t.to_id,t.asserted
-			from visible s join graph_tuples t on t.from_kind=s.kind and t.from_id=s.id
-			where (t.kind='text' and t.to_kind='value')
-			   or (s.kind='check' and (
-				(t.kind='serves' and t.to_kind='requirement')
-				or (t.to_kind='value' and t.kind not in ('project','state','visibility','parties','text'))
-			   ))
-			order by t.from_kind,t.from_id,t.kind,t.to_kind,
+				t.from_id,t.kind,t.to_kind,t.to_id,t.asserted
+			from graph_tuples t
+			where t.from_kind=$2 and t.from_id=any(array(select id from visible)) and (
+				(t.kind='text' and t.to_kind='value')
+				or ($2='check' and (
+					(t.kind='serves' and t.to_kind='requirement')
+					or (t.to_kind='value' and t.kind in ('when','negative_control','ci_check','ci_repo','surface','run','subject','program','branches'))
+				)))
+			order by t.from_id,t.kind,t.to_kind,
 				case when t.to_kind='value' then '' else t.to_id end, t.seq desc
 		),
 		serves as materialized (
@@ -284,10 +352,10 @@ func ConversationProjection(ctx context.Context, q store.Queryer, who model.Acto
 			where f.kind='serves' and f.to_kind='requirement' and f.asserted
 		),
 		targets as materialized (
-			select n.*
-			from (select distinct to_id from serves) ids
-			join graph_nodes n on n.kind='requirement' and n.id=ids.to_id
-			where `+access.ProjectClause("n.project_key", "$4")+`
+			select n.kind,n.id,n.state,n.visibility,n.made_by
+			from graph_nodes n
+			where n.kind='requirement' and n.id=any(array(select to_id from serves))
+			  and `+access.ProjectClause("n.project_key", "$4")+`
 		),
 		target_parents as (`+CurrentConversationParentsSQL("targets")+`),
 		visible_targets as materialized (

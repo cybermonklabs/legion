@@ -81,13 +81,13 @@ func appendConversationCoverage(ctx context.Context, q queryer, who model.Actor,
 func conversationServingCounts(ctx context.Context, q queryer, who model.Actor, targets, issues []string, issue string, hasPlan bool) (map[string]servingCounts, []string, error) {
 	rows, err := q.Query(ctx, `
 		with serving as materialized (`+graphstore.CurrentTupleRead(
-		`t.from_kind,t.from_id,t.to_kind,t.to_id`, `t.from_kind,t.from_id,t.to_id,t.asserted`,
+		`t.to_id,t.from_id`, `t.from_id,t.to_id,t.asserted`,
 		`t.kind='serves' and t.to_kind='requirement' and t.to_id = any($1) and t.from_kind='check'`)+`),
 		owned as (`+graphstore.CurrentTupleRead(
-		`t.from_kind,t.from_id,t.to_id`, `t.from_id,t.asserted`,
+		`t.to_id,t.from_id`, `t.from_id,t.asserted`,
 		`t.kind='of_issue' and t.to_kind='issue' and t.to_id = any($2) and t.from_kind='check'`)+`),
 		settled as materialized (
-			select n.*
+			select n.kind,n.id,n.visibility,n.made_by
 			from graph_nodes n
 			where n.kind='check' and n.state='settled'
 			  and n.id=any(array(select from_id from owned where asserted))
@@ -113,7 +113,7 @@ func conversationServingCounts(ctx context.Context, q queryer, who model.Actor, 
 			where r.kind='serves' and (p.own_plan or (r.to_kind='requirement' and r.to_id = any($1)))
 		),
 		linked_requirements as materialized (
-			select n.*
+			select n.kind,n.id,n.visibility,n.made_by
 			from (select distinct to_id from plan_links where own_plan and to_kind='requirement' and not (to_id=any($1))) ids
 			join graph_nodes n on n.kind='requirement' and n.id=ids.to_id and n.state<>'gone'
 		),
