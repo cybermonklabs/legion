@@ -626,6 +626,7 @@ func processesIn(t *testing.T, dir string) []int {
 	if err != nil {
 		t.Fatal(err)
 	}
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	var in []int
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
@@ -681,6 +682,7 @@ func (r *pgDiskRig) running(t *testing.T) map[int]string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	running := map[int]string{}
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
