@@ -23,6 +23,7 @@ import {
   msgHeaders,
   type NativeSessionUser,
   nativeCluster,
+  storeFanoutMarker,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { connectionGate } from "../../test/native/connection-gate";
@@ -35,6 +36,7 @@ import {
   called,
   type HostStandIn,
   hostStandIn,
+  sessionRecordKey,
   shown,
 } from "../../test/native/host-stand-in";
 import { takesServiceRows } from "../../test/native/row-kinds";
@@ -127,6 +129,7 @@ const THROWS = {
   "reportGap call": widened("throws-report"),
 } as const;
 const CRASH = widened("crash");
+const CRASH_MARKER = widened("crash-marker");
 const HELD = {
   "the view of the new context admits them": widened("held-admitted"),
   "the new access does not permit them": {
@@ -672,6 +675,47 @@ const STILL_THERE = widened("held-still-there");
       sessions.push(session);
       await until("the unread message", () => shown(host, sid).includes(unread.digest));
       expect(shown(host, sid)).toEqual([finished.digest, unread.digest]);
+    });
+
+    test("(6, marker) a crash after the new context registered, while the host has not saved the loss that a marker in the old context's mailbox names: the restarted session, in its new access, is told of that loss once more and saves it, and the unread message behind it comes", async () => {
+      const { o, n } = CRASH_MARKER;
+      const { sid } = o.user;
+      const directory = hostDirectory();
+      const on = await begin(o, { directory });
+      const mailbox = sessionMailboxSubject(sid, o.user.ctx);
+      on.host.answerReports(Array(8).fill("wait"));
+      const marker = await storeFanoutMarker(harness, {
+        kind: "retention",
+        mailboxSubject: mailbox,
+        gapStreamId: "0".repeat(32),
+        gapFirstSeq: 1n,
+      });
+      await until("the report", () => on.host.reports().length === 1);
+      const unread = await store(o, "unread", BRAVO);
+      await took(on, unread);
+      await settled("the change", move(on, n).change);
+      await until("the new context's report", () => on.host.reports().length > 1);
+      for (const each of sessions.splice(0)) await each.close();
+      const host = hostStandIn({ directory, now: () => on.clock.now(), follows: [FOLLOWED] });
+      const session = await startSession({
+        cluster,
+        user: n.user,
+        token: n.token,
+        clock: on.clock,
+        host,
+        minter: host,
+        periods,
+      });
+      sessions.push(session);
+      await until("the unread message", () => shown(host, sid).includes(unread.digest));
+      const recordKey = sessionRecordKey(
+        mailbox,
+        await cluster.mailboxStreamId(),
+        "retention",
+        marker
+      );
+      expect(answered(host, sid, recordKey).filter((each) => each !== "wait")).toEqual(["applied"]);
+      expect(shown(host, sid)).toEqual([unread.digest]);
     });
 
     for (const [what, { o, n }] of Object.entries(HELD)) {
