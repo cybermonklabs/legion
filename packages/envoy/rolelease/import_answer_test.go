@@ -14,7 +14,7 @@ func TestStagedImportIsInvisibleUntilMatchingPendingCommit(t *testing.T) {
 	recBubble(t, "lookup-before-and-after-commit", func(t *testing.T) {
 		b, mailbox, d, entry, _ := stageWorld(t)
 		send := rolelease.SendIdentity{Sender: rolelease.VerifiedSender{Caller: rolelease.VerifiedCaller{Kind: rolelease.CallerDispatch, Identity: "dispatch", Projects: []string{recProject}}}, PublicationID: importBase().PublicationID}
-		lookup, err := rolelease.LookUpSend(context.Background(), b, 3, send)
+		lookup, err := rolelease.LookUpSend(context.Background(), b, stageReadLease(t, b), send)
 		if err != nil || lookup.Step != rolelease.LookupNew {
 			t.Fatalf("uncommitted lookup: %+v, %v", lookup, err)
 		}
@@ -29,7 +29,7 @@ func TestStagedImportIsInvisibleUntilMatchingPendingCommit(t *testing.T) {
 			t.Fatalf("uncommitted keep-again join: %+v", got)
 		}
 		lease := stageCommit(t, b, mailbox)
-		lookup, err = rolelease.LookUpSend(context.Background(), b, 3, send)
+		lookup, err = rolelease.LookUpSend(context.Background(), b, lease, send)
 		if err != nil || lookup.Step != rolelease.LookupImported {
 			t.Fatalf("matching commit lookup before finalize: %+v, %v", lookup, err)
 		}
@@ -51,7 +51,8 @@ func TestNoProjectAnswerIsVisibleWithoutScopeButKeepsOwnership(t *testing.T) {
 		key := recKey(3, r)
 		b.Put(key, encodeSend(t, key, r))
 		send := rolelease.SendIdentity{Sender: rolelease.VerifiedSender{Caller: rolelease.VerifiedCaller{Kind: r.Caller.Kind, Identity: r.Caller.Identity, Session: r.Caller.Session}}, PublicationID: r.PublicationID, StatedSender: r.StatedSender}
-		found, err := rolelease.LookUpSend(context.Background(), b, 3, send)
+		unleased := rolelease.RoleRecord{Key: s3LeaseKey(3, recRole), State: rolelease.RecordAbsent}
+		found, err := rolelease.LookUpSend(context.Background(), b, unleased, send)
 		if err != nil || found.Step != rolelease.LookupOwn {
 			t.Fatalf("NoProject own lookup with no scope: %+v, %v", found, err)
 		}
@@ -60,7 +61,7 @@ func TestNoProjectAnswerIsVisibleWithoutScopeButKeepsOwnership(t *testing.T) {
 			t.Fatalf("NoProject retry with no scope: %+v, %v", retry, err)
 		}
 		send.Sender.Caller.Identity, send.Sender.Caller.Session = "other", "ses_03other"
-		found, err = rolelease.LookUpSend(context.Background(), b, 3, send)
+		found, err = rolelease.LookUpSend(context.Background(), b, unleased, send)
 		if err != nil || found.Step != rolelease.LookupNew {
 			t.Fatalf("NoProject granted caller ownership: %+v, %v", found, err)
 		}
@@ -96,7 +97,7 @@ func TestRetirementNeedsOwnMarkEvenWhenAlreadyRetired(t *testing.T) {
 		}
 		for _, fence := range []rolelease.FenceLog{{}, stageFence(recOtherMove)} {
 			r := w.request(t)
-			r.Fence = fence
+			r.Reads.Fence = fence
 			if batch, err := decide(w.b, r); err == nil || batch != nil {
 				return fmt.Errorf("retired original bypassed own mark: %+v, %v", batch, err)
 			}

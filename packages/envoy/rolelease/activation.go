@@ -140,17 +140,22 @@ func DecidePrepare(r PrepareRequest) (Prepared, error) {
 }
 
 // QuiesceRequest is a move's quiesce: the activation-aware read of its lease key, its activation
-// id, the time and the quiesced evidence that the move's driver certifies.
+// id, the time and the quiesced evidence that the move's driver certifies. Drain is the drain read
+// again after its last delete, and the listener drain's DrainAnswer is the revision of its head; the
+// listener-free arm has no drain.
 type QuiesceRequest struct {
 	Lease        RoleRecord
 	ActivationID string
 	At           time.Time
 	Evidence     Quiesced
+	Drain        DrainState
 }
 
 // DecideQuiesce decides the compare-and-set, at the revision read, that moves the move's prepared
-// Activating value to quiesced with complete evidence, before its deadline. The batch is nil for
-// a matching retry over the same quiesced evidence.
+// Activating value to quiesced with complete evidence, before its deadline. On a listener drain it
+// refuses a drain that left an operation, and writes the head that the drain read again at its
+// revision, so no other write of the head stands between the read and the quiesce. The batch is nil
+// for a matching retry over the same quiesced evidence.
 func DecideQuiesce(r QuiesceRequest) (*Batch, error) {
 	activating, err := thisMove(r.Lease, r.ActivationID)
 	if err != nil {
@@ -168,6 +173,13 @@ func DecideQuiesce(r QuiesceRequest) (*Batch, error) {
 		}
 		return nil, fmt.Errorf("%w: the move is quiesced on other evidence", ErrActivationMismatch)
 	}
+	if drain := r.Evidence.ListenerDrain; drain != nil && drain.DrainAnswer != r.Drain.Head.Revision {
+		return nil, fmt.Errorf("%w: the listener drain names the answer at %d, and the head read is at %d", ErrIncompleteEvidence, drain.DrainAnswer, r.Drain.Head.Revision)
+	}
+	drained, err := drainedHeadOps(r.Lease.Lease, r.ActivationID, &r.Evidence, r.Drain)
+	if err != nil {
+		return nil, err
+	}
 	evidence := r.Evidence
 	activating.Phase, activating.Quiesced = PhaseQuiesced, &evidence
 	lease := r.Lease.Lease
@@ -176,23 +188,44 @@ func DecideQuiesce(r QuiesceRequest) (*Batch, error) {
 	if err != nil {
 		return nil, err
 	}
-	batch := NewBatch(LeaseBucket, []WriteKind{WriteMoveQuiesce}, UpdateOp(r.Lease.Key, value, r.Lease.Revision))
+	batch := NewBatch(LeaseBucket, []WriteKind{WriteMoveQuiesce}, append(drained, UpdateOp(r.Lease.Key, value, r.Lease.Revision))...)
 	return &batch, nil
 }
 
+func drainedHeadOps(lease Lease, activationID string, evidence *Quiesced, drain DrainState) ([]KeyOp, error) {
+	if evidence.ListenerDrain == nil {
+		return nil, nil
+	}
+	if err := drain.empty(activationID); err != nil {
+		return nil, err
+	}
+	op, err := headOp(lease.Generation, lease.Role, drain.Head.Head, drain.Head)
+	if err != nil {
+		return nil, err
+	}
+	return []KeyOp{op}, nil
+}
+
+// ClaimSnapshot is the role's claim as the move froze it: the claim key's reference at that read, and
+// the holder that its value names there, nil for none and where the key is absent.
+type ClaimSnapshot struct {
+	Base   LegacyBase
+	Holder *Holder
+}
+
 // CommitRequest is a mover's commit: the activation-aware read of the lease key, the activation
-// id, the mover, the time, the id of the role's complete import scan, the frozen claim snapshot's
-// holder, nil when the snapshot holds none, and the leader read of the role's stages and mailbox,
-// made after the move's last import and disposal. A snapshot whose legacy-base reference is absent
-// holds none.
+// id, the mover, the time, the id of the role's complete import scan, the frozen claim snapshot, the
+// leader read of the role's stages and mailbox, made after the move's last import and disposal, and,
+// on a listener drain, the drain read again after the quiesce.
 type CommitRequest struct {
 	Lease        RoleRecord
 	ActivationID string
 	Mover        Mover
 	At           time.Time
 	ScanID       string
-	Holder       *Holder
+	Claim        ClaimSnapshot
 	Stages       ImportStageRead
+	Drain        DrainState
 }
 
 // Committed is a commit's decision: the first Active lease and its compare-and-set.
@@ -208,8 +241,11 @@ type Committed struct {
 // B, legacy-base reference and scan. It admits the operator's cut and the role service's
 // first-use move under the same conditions: the matching activation id, quiesced state with B, the
 // legacy-base reference, the fence's acknowledgement and one complete kind of quiesced evidence, the
-// complete scan, and a deadline that has not passed. It refuses every other mover, and a holder over
-// a claim snapshot whose legacy-base reference is absent. No open legacy action blocks it.
+// complete scan, and a deadline that has not passed. It refuses every other mover, a claim snapshot of
+// another reference than the one that the move quiesced on, and a holder over an absent one. No result of an open legacy action blocks
+// it, but each one that the read shows must have this move's staged decision (StageMoveDecision). On
+// a listener drain it refuses a drain that left an operation and conditions on the head as
+// DecideQuiesce does.
 //
 // The batch clears the debt of each stage whose past is unknown at the revision read, so the commit
 // and the loss decision of one stage have one winner (ImportCommitOps); more of them than one batch
@@ -235,8 +271,11 @@ func DecideCommit(r CommitRequest) (Committed, error) {
 	if err := checkQuiesced(q); err != nil {
 		return Committed{}, err
 	}
-	if r.Holder != nil && q.LegacyBase.Absent {
-		return Committed{}, fmt.Errorf("%w: the claim snapshot is absent at revision %d, and the commit names holder %s", ErrInvalidRequest, q.LegacyBase.Revision, r.Holder.Session)
+	if r.Claim.Base != q.LegacyBase {
+		return Committed{}, fmt.Errorf("%w: the claim snapshot is of %+v, and the move quiesced on %+v", ErrInvalidRequest, r.Claim.Base, q.LegacyBase)
+	}
+	if r.Claim.Holder != nil && q.LegacyBase.Absent {
+		return Committed{}, fmt.Errorf("%w: the claim snapshot is absent at revision %d, and the commit names holder %s", ErrInvalidRequest, q.LegacyBase.Revision, r.Claim.Holder.Session)
 	}
 	if !isNonce(r.ScanID) {
 		return Committed{}, fmt.Errorf("%w: no complete scan", ErrIncompleteEvidence)
@@ -248,16 +287,27 @@ func DecideCommit(r CommitRequest) (Committed, error) {
 		PendingImport:      &ImportDescriptor{ActivationID: activating.ActivationID, Boundary: q.Boundary, LegacyBase: q.LegacyBase, ScanID: r.ScanID},
 		Projects:           map[string]ProjectState{},
 	}}
-	if r.Holder != nil {
-		holder := *r.Holder
+	if r.Claim.Holder != nil {
+		holder := *r.Claim.Holder
 		holder.ClaimedAt, holder.HandBack = RecordTime(r.At), nil
 		lease.Active.Holder = &holder
 	}
-	stages, err := ImportCommitOps(r.Lease, r.ActivationID, r.Stages)
+	snapshot, err := readImportStages(r.Lease, r.Stages)
 	if err != nil {
 		return Committed{}, err
 	}
-	if len(stages) >= MaxBatchOps {
+	if err := snapshot.undecided(r.ActivationID); err != nil {
+		return Committed{}, err
+	}
+	stages, err := importCommitOps(r.Lease, r.ActivationID, r.Stages, snapshot)
+	if err != nil {
+		return Committed{}, err
+	}
+	ops, err := drainedHeadOps(r.Lease.Lease, r.ActivationID, q, r.Drain)
+	if err != nil {
+		return Committed{}, err
+	}
+	if len(ops)+len(stages) >= MaxBatchOps {
 		return Committed{}, fmt.Errorf("%w: %d stages owe a report", ErrBatchTooLarge, len(stages))
 	}
 	watermark, err := ImportSweepWatermark(r.Stages)
@@ -271,7 +321,8 @@ func DecideCommit(r CommitRequest) (Committed, error) {
 	if err != nil {
 		return Committed{}, err
 	}
-	return Committed{Lease: lease, Batch: NewBatch(LeaseBucket, []WriteKind{WriteMoveCommit}, append([]KeyOp{UpdateOp(r.Lease.Key, value, r.Lease.Revision)}, stages...)...)}, nil
+	ops = append(ops, UpdateOp(r.Lease.Key, value, r.Lease.Revision))
+	return Committed{Lease: lease, Batch: NewBatch(LeaseBucket, []WriteKind{WriteMoveCommit}, append(ops, stages...)...)}, nil
 }
 
 // AbortRequest is a move's abort: the activation-aware read of the lease key, the activation id,

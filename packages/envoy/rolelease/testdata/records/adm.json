@@ -190,56 +190,6 @@
       "name": "control-done-after-a-close",
       "key": "adm.3.ef36d74ae93ed0c02101840757a8d1257a5679c21671ed4253e0373334e4bbe0",
       "value": "{\"control\":{\"id\":\"ctl-done\",\"state\":\"done\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"owner\":{\"kind\":\"session\",\"identity\":\"agent-1\",\"session\":\"ses_02sender\"},\"scope\":[\"INFRA\",\"LEGION\"],\"role\":\"INFRA.reviewer\",\"attempt_id\":\"attempt-1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"started_by\":{\"kind\":\"listener\",\"identity\":\"listener-17\",\"process\":\"proc-17\"},\"started_at\":\"2026-12-24T17:33:03.762298000Z\",\"result\":\"{\\\"released\\\":true}\",\"closed_by\":\"aaaaaaaabbbbbbbbccccccccdddddddd\"}}"
-    },
-    {
-      "name": "move-canonical-connected-only",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"canonical\":\"connected_only\"}"
-    },
-    {
-      "name": "move-canonical-ordinary",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"canonical\":\"ordinary\"}"
-    },
-    {
-      "name": "move-effect-unknown",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"close\":\"effect_unknown\"}"
-    },
-    {
-      "name": "move-never-executed",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"close\":\"never_executed\"}"
-    },
-    {
-      "name": "move-old-record-end",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"lost\":true}"
-    },
-    {
-      "name": "move-refused",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"refused\":{\"outcome\":\"refused\",\"reason\":\"unclaimed\"}}"
-    },
-    {
-      "name": "move-refused-too-large",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"refused\":{\"outcome\":\"refused\",\"reason\":\"too_large\"}}"
-    },
-    {
-      "name": "move-stored-bound-copy",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"stored\":{\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":10,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\",\"keep_until\":\"2026-12-27T17:33:01.762298000Z\"}}"
-    },
-    {
-      "name": "move-stored-on-a-duplicate",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"duplicate_at\":\"2026-12-24T18:33:01.762298000Z\",\"stored\":{\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":11,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\"}}"
-    },
-    {
-      "name": "move-stored-own-copy",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"stored\":{\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":9,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\"}}"
     }
   ],
   "malformed": [
@@ -594,6 +544,11 @@
       "value": "{\"send\":{\"answer\":{\"outcome\":\"refused\",\"reason\":\"lost\"},\"caller\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"created_at\":\"2026-12-24T17:33:01.762298000Z\",\"decision\":{\"evidence\":{\"sequence\":95,\"stored_at\":\"2026-12-27T18:33:01.762298000Z\",\"stream_id\":\"fedcba9876543210fedcba9876543210\"},\"nonce\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"origin\":\"purge\",\"owed\":true,\"read_state\":\"unknown\",\"reason\":\"lost\"},\"notice_source\":{\"dedupe_key\":\"\",\"event_id\":\"e-1\",\"naming\":{\"form\":\"summary\",\"summary\":\"\"},\"source\":\"agent\",\"source_event_id\":\"\"},\"origin_subject\":\"envoy.roles.v1.send.listener.listener-1\",\"original\":{\"sequence\":88,\"stored_at\":\"2026-12-24T17:33:02.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\"},\"path\":\"canonical\",\"project\":\"INFRA\",\"publication_id\":\"pub-loss-owed-after-its-marker\",\"role\":\"INFRA.reviewer\",\"sender\":{\"kind\":\"session\",\"route\":\"listener\"},\"state\":\"ended\",\"stated_sender\":\"ses_02sender\"}}"
     },
     {
+      "name": "an-old-record-loss-with-an-original",
+      "key": "adm.3.8470bed46300144a7fdccd140b388258d1ae2f8c924934649d3eefc35e42a696",
+      "value": "{\"send\":{\"answer\":{\"outcome\":\"refused\",\"reason\":\"lost\"},\"caller\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"created_at\":\"2026-12-24T17:33:01.762298000Z\",\"decision\":{\"evidence\":{\"sequence\":95,\"stored_at\":\"2026-12-27T18:33:01.762298000Z\",\"stream_id\":\"fedcba9876543210fedcba9876543210\"},\"nonce\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"origin\":\"old_record\",\"owed\":true,\"read_state\":\"unknown\",\"reason\":\"lost\"},\"notice_source\":{\"dedupe_key\":\"\",\"event_id\":\"e-1\",\"naming\":{\"form\":\"summary\",\"summary\":\"\"},\"source\":\"agent\",\"source_event_id\":\"\"},\"origin_subject\":\"envoy.roles.v1.send.listener.listener-1\",\"original\":{\"sequence\":88,\"stored_at\":\"2026-12-24T17:33:02.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\"},\"path\":\"canonical\",\"project\":\"INFRA\",\"publication_id\":\"pub-loss-owed-after-its-marker\",\"role\":\"INFRA.reviewer\",\"sender\":{\"kind\":\"session\",\"route\":\"listener\"},\"state\":\"ended\",\"stated_sender\":\"ses_02sender\"}}"
+    },
+    {
       "name": "an-expiry-with-a-loss-origin",
       "key": "adm.3.433fabfd7a20a81f804650d6e6048fdb7fdc7bd802b0d818212175eaaeb91a80",
       "value": "{\"send\":{\"caller\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"copy\":{\"sequence\":95,\"stored_at\":\"2026-12-27T18:33:01.762298000Z\",\"stream_id\":\"fedcba9876543210fedcba9876543210\"},\"created_at\":\"2026-12-24T17:33:01.762298000Z\",\"decision\":{\"nonce\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"origin\":\"recovery\",\"owed\":true,\"read_state\":\"unread\",\"reason\":\"expired\"},\"notice_source\":{\"dedupe_key\":\"dk-1\",\"event_id\":\"e-1\",\"naming\":{\"artifact_slug\":\"design\",\"form\":\"dispatch_post\",\"post_id\":\"c-1\",\"post_kind\":\"comment\",\"project_key\":\"INFRA\"},\"source\":\"dispatch\",\"source_event_id\":\"se-1\",\"source_session\":\"ses_02sender\"},\"origin_subject\":\"envoy.roles.v1.send.listener.listener-1\",\"original\":{\"sequence\":88,\"stored_at\":\"2026-12-24T17:33:02.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\"},\"path\":\"canonical\",\"project\":\"INFRA\",\"publication_id\":\"pub-expiry-owed-on-its-marker\",\"read_state\":\"unknown\",\"role\":\"INFRA.reviewer\",\"sender\":{\"kind\":\"session\",\"route\":\"listener\"},\"state\":\"stored\",\"stated_sender\":\"ses_02sender\"}}"
@@ -692,61 +647,6 @@
       "name": "empty",
       "key": "adm.3.6370433315e3d887595f0515c0aec1c5729387912ef41337ea7dedaaa83a3f47",
       "value": ""
-    },
-    {
-      "name": "move-another-moves-activation",
-      "key": "",
-      "value": "{\"activation_id\":\"11111111222222223333333344444444\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"lost\":true}"
-    },
-    {
-      "name": "move-no-outcome",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\"}"
-    },
-    {
-      "name": "move-mixed-outcomes",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"canonical\":\"ordinary\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"stored\":{\"sequence\":9,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\"}}"
-    },
-    {
-      "name": "move-canonical-of-no-delivery-mode",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"canonical\":\"require_running\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\"}"
-    },
-    {
-      "name": "move-canonical-without-mode",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"canonical\":\"\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\"}"
-    },
-    {
-      "name": "move-convert-selects-at-decision",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"convert\":{\"holder\":{\"holder_state\":\"live\",\"process\":\"proc-1\",\"session\":\"ses_01holder\"},\"outcome\":\"delivered\"},\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\"}"
-    },
-    {
-      "name": "move-keep-deadline-in-seconds",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"stored\":{\"keep_until\":\"2026-12-27T17:33:01Z\",\"sequence\":9,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\"}}"
-    },
-    {
-      "name": "move-close-of-another-state",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"close\":\"done\"}"
-    },
-    {
-      "name": "move-with-no-action",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"stored\":{\"sequence\":9,\"stored_at\":\"2026-12-24T17:33:01.762298000Z\",\"stream_id\":\"0123456789abcdef0123456789abcdef\"}}"
-    },
-    {
-      "name": "move-close-of-an-action",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"close\":\"never_executed\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\"}"
-    },
-    {
-      "name": "move-duplicate-without-a-copy",
-      "key": "",
-      "value": "{\"activation_id\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"duplicate_at\":\"2026-12-24T17:33:01.762298000Z\",\"lost\":true}"
     }
   ],
   "largest_value": {

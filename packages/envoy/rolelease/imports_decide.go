@@ -121,9 +121,9 @@ func (d ImportDecision) Batch(in ImportBatchInput) (Batch, error) {
 }
 
 // RetirementRequest is the retirement of legacy SEND P, stored at Key and read at Revision, to the
-// durable canonical target that the import bound: the activation-aware read of the role's lease,
-// the committed import group that holds P's copy among its occurrences, and Target, the
-// durable-target evidence that the driver read.
+// canonical target that the import bound: the activation-aware read of the role's lease, the
+// committed import group that holds P's copy among its occurrences, Target, and Reads, the read of
+// the role's stages, mailbox and fence that shows the target kept.
 type RetirementRequest struct {
 	Key          string
 	Record       AdmissionRecord
@@ -132,7 +132,7 @@ type RetirementRequest struct {
 	Group        ImportGroup
 	Target       StoredCopy
 	ActivationID string
-	Fence        FenceLog
+	Reads        ImportStageRead
 }
 
 // DecideRetirement decides P's retirement after the move's commit: one settling compare-and-set of
@@ -143,13 +143,15 @@ type RetirementRequest struct {
 // retirement supplies no handled progress or settlement. A retirement to the same target is nil. A
 // CONTROL record and any record but a stored or settled legacy SEND action refuse, and so do a
 // target that the group does not bind or that P did not retire to, a copy of P that the group does
-// not hold, and a role whose lease is not Active with its pending import.
+// not hold, and a role whose lease is not Active with its pending import. It refuses with
+// ErrCopyUnverified a target that is neither stored nor ended by its own record: the original is then
+// the last copy of the message.
 func DecideRetirement(r RetirementRequest) (*Batch, error) {
 	send := r.Record.Send
 	if send == nil || send.Path != PathAction || (send.State != SendStored && send.State != SendSettled) || send.Copy == nil {
 		return nil, ErrNotRetirable
 	}
-	if !r.Lease.Commits(r.ActivationID) || !importMark(r.Lease, r.ActivationID, r.Fence) {
+	if !r.Lease.Commits(r.ActivationID) || !importMark(r.Lease, r.ActivationID, r.Reads.Fence) {
 		return nil, ErrNotCommitted
 	}
 	if r.Group.StagedBy != "" && r.Group.StagedBy != r.ActivationID {
@@ -165,6 +167,13 @@ func DecideRetirement(r RetirementRequest) (*Batch, error) {
 			return nil, ErrWrongTarget
 		}
 		return nil, nil
+	}
+	snapshot, err := readImportStages(r.Lease, r.Reads)
+	if err != nil {
+		return nil, err
+	}
+	if err := snapshot.keepsTarget(r.Lease, r.Reads, r.Target); err != nil {
+		return nil, err
 	}
 	retired := *send
 	target := r.Target

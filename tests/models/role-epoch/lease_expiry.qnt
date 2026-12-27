@@ -91,72 +91,90 @@ module lease_expiry {
     }
   }
 
+  // The mailbox holds the marker or the dead-letter record of the pending decision sl.
+  pure def markerFound(n: Now, sl: Slot): bool =
+    if (sl.kind == "refused") deadLettersOf(n.mailbox, sl.pub, originalOf(n.bucket, sl.pub)) != Set() else markedAs(n.mailbox, sl.pub, sl.kind)
+
   // The marker of p's pending decision: an expiry gap marker, a loss's current-history lost marker,
   // or a refusal's dead-letter record. One that is already stored, under its stable id or for the
   // same copy, is stored once. The store writes the mailbox and no lease key, so an expiry of the
   // other project that read the lease before it still commits.
-  action storeMarker(p: str): bool = {
-    val pr = lease.projects.get(p)
-    val sl = pr.slot
-    val s = mailbox.tail + 1
-    val kind = if (sl.kind == "lost") "loss" else "marker"
-    val original = originalOf(bucket, sl.pub)
-    val found = if (sl.kind == "refused") deadLettersOf(mailbox, sl.pub, original) != Set() else markedAs(mailbox, sl.pub, sl.kind)
+  pure def markerDue(n: Now, p: str): bool = {
+    val sl = n.lease.projects.get(p).slot
     all {
       sl.kind != "",
-      not(replicas.recovering),
+      not(n.replicas.recovering),
       not(sl.marker),
-      sl.kind == "refused" or found or s <= MAX_SEQ,
-      commit({
-        ...now,
-        mailbox: if (found) mailbox
-        else if (sl.kind == "refused") { ...mailbox, deadLetters: mailbox.deadLetters.union(Set({ pub: sl.pub, seq: original.seq, history: original.history, by: sl.by })) }
-        else { ...mailbox, tail: s, entries: mailbox.entries.put(s, markerEntry(p, sl.pub, kind, s, mailbox.history)) },
-        lease: slotSeen(lease, p, { ...sl, marker: true }),
-        outcome: { ...outcomeOf("storeMarker", sl.kind, lease), project: p, seq: sl.seq, pub: sl.pub },
-      }),
+      sl.kind == "refused" or markerFound(n, sl) or n.mailbox.tail + 1 <= MAX_SEQ,
     }
   }
+  pure def markerStored(n: Now, p: str): Now = {
+    val sl = n.lease.projects.get(p).slot
+    val s = n.mailbox.tail + 1
+    val kind = if (sl.kind == "lost") "loss" else "marker"
+    val original = originalOf(n.bucket, sl.pub)
+    {
+      ...n,
+      mailbox: if (markerFound(n, sl)) n.mailbox
+      else if (sl.kind == "refused") { ...n.mailbox, deadLetters: n.mailbox.deadLetters.union(Set({ pub: sl.pub, seq: original.seq, history: original.history, by: sl.by })) }
+      else { ...n.mailbox, tail: s, entries: n.mailbox.entries.put(s, markerEntry(p, sl.pub, kind, s, n.mailbox.history)) },
+      lease: slotSeen(n.lease, p, { ...sl, marker: true }),
+      outcome: { ...outcomeOf("storeMarker", sl.kind, n.lease), project: p, seq: sl.seq, pub: sl.pub },
+    }
+  }
+  action storeMarker(p: str): bool = all { markerDue(now, p), commit(markerStored(now, p)) }
 
   // The sender notice of p's pending decision, with the classification the decision froze. It is a
   // message too, and writes no lease key.
-  action storeNotice(p: str): bool = {
-    val pr = lease.projects.get(p)
+  pure def noticeDue(n: Now, p: str): bool = {
+    val pr = n.lease.projects.get(p)
     val sl = pr.slot
     all {
       sl.kind != "",
-      not(replicas.recovering),
+      not(n.replicas.recovering),
       sl.marker,
       not(sl.notice),
       sl.kind != "refused" or pr.handled >= sl.seq,
-      commit({
-        ...now,
-        mailbox: if (mailbox.notices.exists(n => n.pub == sl.pub and n.nonce == sl.nonce)) mailbox else { ...mailbox, notices: mailbox.notices.union(Set({ pub: sl.pub, nonce: sl.nonce, reason: sl.kind, readState: sl.readState, original: originalOf(bucket, sl.pub) })) },
-        lease: slotSeen(lease, p, { ...sl, notice: true }),
-        outcome: { ...outcomeOf("storeNotice", sl.kind, lease), project: p, seq: sl.seq, pub: sl.pub },
-      }),
     }
   }
+  pure def noticeStored(n: Now, p: str): Now = {
+    val sl = n.lease.projects.get(p).slot
+    {
+      ...n,
+      mailbox: if (n.mailbox.notices.exists(x => x.pub == sl.pub and x.nonce == sl.nonce)) n.mailbox else { ...n.mailbox, notices: n.mailbox.notices.union(Set({ pub: sl.pub, nonce: sl.nonce, reason: sl.kind, readState: sl.readState, original: originalOf(n.bucket, sl.pub) })) },
+      lease: slotSeen(n.lease, p, { ...sl, notice: true }),
+      outcome: { ...outcomeOf("storeNotice", sl.kind, n.lease), project: p, seq: sl.seq, pub: sl.pub },
+    }
+  }
+  action storeNotice(p: str): bool = all { noticeDue(now, p), commit(noticeStored(now, p)) }
 
   // The slot clears once its marker and notice are stored, and a refusal's once its position moved.
-  // The same write takes the decision off its record's debts.
-  action clearSlot(p: str): bool = {
-    val pr = lease.projects.get(p)
+  // The same write takes the decision off its record's debts, and a loss's record keeps the marker
+  // that told the recipient.
+  pure def clearDue(n: Now, p: str): bool = {
+    val pr = n.lease.projects.get(p)
     val sl = pr.slot
     all {
       sl.kind != "",
-      not(replicas.recovering),
+      not(n.replicas.recovering),
       sl.marker,
       sl.notice,
       sl.kind != "refused" or pr.handled >= sl.seq,
-      commit({
-        ...now,
-        lease: setProject(lease, p, { ...pr, slot: EMPTY_SLOT }),
-        bucket: recordSettled(bucket, sl.pub),
-        outcome: { ...outcomeOf("clearSlot", sl.kind, lease), project: p, seq: sl.seq, pub: sl.pub },
-      }),
     }
   }
+  pure def slotCleared(n: Now, p: str): Now = {
+    val pr = n.lease.projects.get(p)
+    val sl = pr.slot
+    val held = if (sl.kind == "lost") markersOf(n.mailbox, sl.pub, sl.kind, NOWHERE) else Set()
+    val told = { seq: maxOf(held), history: if (held == Set()) 0 else n.mailbox.entries.get(maxOf(held)).history }
+    {
+      ...n,
+      lease: setProject(n.lease, p, { ...pr, slot: EMPTY_SLOT }),
+      bucket: recordSettled(if (held == Set()) n.bucket else recordPlacedAt(n.bucket, sl.pub, told), sl.pub, sl.kind),
+      outcome: { ...outcomeOf("clearSlot", sl.kind, n.lease), project: p, seq: sl.seq, pub: sl.pub },
+    }
+  }
+  action clearSlot(p: str): bool = all { clearDue(now, p), commit(slotCleared(now, p)) }
 
   // A crash of the service loses its paused decisions and its continuations.
   action crash: bool = all {

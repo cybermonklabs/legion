@@ -592,11 +592,12 @@ func mkHolderlessForms(mkSend) error {
 			return read.Answer, err
 		},
 		"a move's decision": func(a rolelease.SelectedAnswer) (*rolelease.SelectedAnswer, error) {
-			value, err := rolelease.EncodeMoveDecision(rolelease.MoveDecision{ActivationID: recActivation, Digest: recDigest, Refused: &a})
+			key := s3StageKey(s3Key(1))
+			value, err := rolelease.EncodeMoveDecision(key, rolelease.MoveDecision{ActivationID: recActivation, Digest: recDigest, Refused: &a})
 			if err != nil {
 				return nil, err
 			}
-			read, err := rolelease.DecodeMoveDecision(recActivation, value)
+			read, err := rolelease.DecodeMoveDecision(key, value)
 			return read.Refused, err
 		},
 		"a send's answer": func(a rolelease.SelectedAnswer) (*rolelease.SelectedAnswer, error) {

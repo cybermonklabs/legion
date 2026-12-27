@@ -4,7 +4,7 @@
     {
       "id": "role-epoch",
       "kind": "quint",
-      "protocol": "This model covers the holder epoch of Envoy's role claims, how Envoy's routes, Dispatch and the daemon fence a former holder's effects with it, and the role lease that replaces the claims: activation, holder generations and their recovery, receipts, expiry, recipient refusal, retention, recovery of retained evidence and native input claims.",
+      "protocol": "This model covers the holder epoch of Envoy's role claims, how Envoy's routes, Dispatch and the daemon fence a former holder's effects with it, and the role lease that replaces the claims: activation, holder generations and their recovery, receipts, expiry, recipient refusal, retention, recovery of retained evidence, native input claims, and the forwards and CONTROL operations of a role with no lease.",
       "owner": "INFRA-7348",
       "dir": "tests/models/role-epoch",
       "code": [
@@ -20,12 +20,13 @@
         "packages/envoy/listenerwire/native",
         "packages/envoy/rolelease",
         "packages/envoy/modelreplay/roleepoch",
-        "scripts/e2e/envoy-role-proof.sh"
+        "scripts/e2e/envoy-role-proof.sh",
+        "scripts/e2e/lib/role-proof"
       ],
       "quint": {
         "main": "role_epoch_lease.qnt",
         "module": "role_epoch_lease",
-        "tests": ["role_epoch.qnt", "lease_schedules.qnt"]
+        "tests": ["role_epoch.qnt", "lease_schedules.qnt", "lease_control_schedules.qnt"]
       },
       "properties": [
         { "name": "noFormerHolderAfterTheNewHoldersFirstCommit", "kind": "hold" },
@@ -65,6 +66,17 @@
         { "name": "validClaimAuthorized", "kind": "hold" },
         { "name": "noticeKeepsFrozenReadState", "kind": "hold" },
         { "name": "activationGrantsNothingUntilCommit", "kind": "hold" },
+        { "name": "forwardRecordIsExact", "kind": "hold" },
+        { "name": "controlActsAtMostOnce", "kind": "hold" },
+        { "name": "controlClaimsHaveOneWinner", "kind": "hold" },
+        { "name": "controlKnownResultReplays", "kind": "hold" },
+        { "name": "controlUncertainNeverRunsAgain", "kind": "hold" },
+        { "name": "controlOnlyTheWinnerResolves", "kind": "hold" },
+        { "name": "controlReuseHasNoEffect", "kind": "hold" },
+        { "name": "controlNoStartUnderActivation", "kind": "hold" },
+        { "name": "controlHeadCountsOperations", "kind": "hold" },
+        { "name": "controlMoveDecidesEachOpenId", "kind": "hold" },
+        { "name": "controlClosesWhatItDecided", "kind": "hold" },
         { "name": "holderChanged", "kind": "witness" },
         { "name": "restoredAndRaised", "kind": "witness" },
         { "name": "refusedByTheEpochItRead", "kind": "witness" },
@@ -76,6 +88,7 @@
         { "name": "lossMarkerStored", "kind": "witness" },
         { "name": "knownDecisionKept", "kind": "witness" },
         { "name": "ownerReplaced", "kind": "witness" },
+        { "name": "prefixedForwardStored", "kind": "witness" },
         { "name": "epochCodeAgrees", "kind": "hold", "go_test": "replay" },
         { "name": "modelHoldsAndEachFaultBreaksIt", "kind": "hold", "go_test": "model" }
       ],
@@ -380,6 +393,81 @@
           "name": "refusal-earns-delivery-credit",
           "patch": "tests/models/role-epoch/faults/refusal-earns-delivery-credit.patch",
           "violates": "refusalEarnsNoCredit"
+        },
+        {
+          "name": "prefixed-forward-changes-record",
+          "patch": "tests/models/role-epoch/faults/prefixed-forward-changes-record.patch",
+          "violates": "forwardRecordIsExact"
+        },
+        {
+          "name": "moved-forward-keeps-barrier",
+          "patch": "tests/models/role-epoch/faults/moved-forward-keeps-barrier.patch",
+          "violates": "forwardRecordIsExact"
+        },
+        {
+          "name": "receipt-scan-stays-open",
+          "patch": "tests/models/role-epoch/faults/receipt-scan-stays-open.patch",
+          "violates": "continuationCompletesWithinItsPages"
+        },
+        {
+          "name": "control-repeat-act",
+          "patch": "tests/models/role-epoch/faults/control-repeat-act.patch",
+          "violates": "controlActsAtMostOnce"
+        },
+        {
+          "name": "control-repeat-dispatch",
+          "patch": "tests/models/role-epoch/faults/control-repeat-dispatch.patch",
+          "violates": "controlClaimsHaveOneWinner"
+        },
+        {
+          "name": "control-known-result-changes",
+          "patch": "tests/models/role-epoch/faults/control-known-result-changes.patch",
+          "violates": "controlKnownResultReplays"
+        },
+        {
+          "name": "control-uncertain-replays-inflight",
+          "patch": "tests/models/role-epoch/faults/control-uncertain-replays-inflight.patch",
+          "violates": "controlUncertainNeverRunsAgain"
+        },
+        {
+          "name": "control-wrong-executor-result",
+          "patch": "tests/models/role-epoch/faults/control-wrong-executor-result.patch",
+          "violates": "controlOnlyTheWinnerResolves"
+        },
+        {
+          "name": "control-owner-reuse",
+          "patch": "tests/models/role-epoch/faults/control-owner-reuse.patch",
+          "violates": "controlReuseHasNoEffect"
+        },
+        {
+          "name": "control-start-under-activation",
+          "patch": "tests/models/role-epoch/faults/control-start-under-activation.patch",
+          "violates": "controlNoStartUnderActivation"
+        },
+        {
+          "name": "control-head-forgets-open",
+          "patch": "tests/models/role-epoch/faults/control-head-forgets-open.patch",
+          "violates": "controlHeadCountsOperations"
+        },
+        {
+          "name": "control-commit-leaves-open-id",
+          "patch": "tests/models/role-epoch/faults/control-commit-leaves-open-id.patch",
+          "violates": "controlMoveDecidesEachOpenId"
+        },
+        {
+          "name": "control-decision-survives-its-close",
+          "patch": "tests/models/role-epoch/faults/control-decision-survives-its-close.patch",
+          "violates": "controlClosesWhatItDecided"
+        },
+        {
+          "name": "control-close-without-commit",
+          "patch": "tests/models/role-epoch/faults/control-close-without-commit.patch",
+          "violates": "controlClosesWhatItDecided"
+        },
+        {
+          "name": "control-quiesce-beside-a-key",
+          "patch": "tests/models/role-epoch/faults/control-quiesce-beside-a-key.patch",
+          "violates": "controlNoStartUnderActivation"
         }
       ],
       "depths": {
@@ -444,7 +532,40 @@
             {
               "name": "serving-and-receipts",
               "stages": ["simulate", "exhaustive"],
-              "properties": ["servesOnlyACompleteGeneration", "handledRisesOnlyByReceipt"]
+              "properties": [
+                "servesOnlyACompleteGeneration",
+                "handledRisesOnlyByReceipt",
+                "forwardRecordIsExact",
+                "prefixedForwardStored"
+              ]
+            },
+            {
+              "name": "control-claims",
+              "stages": ["simulate", "exhaustive"],
+              "properties": [
+                "controlActsAtMostOnce",
+                "controlClaimsHaveOneWinner",
+                "controlKnownResultReplays",
+                "controlUncertainNeverRunsAgain",
+                "controlOnlyTheWinnerResolves"
+              ]
+            },
+            {
+              "name": "control-operations",
+              "stages": ["simulate", "exhaustive"],
+              "properties": [
+                "controlReuseHasNoEffect",
+                "controlNoStartUnderActivation",
+                "controlHeadCountsOperations"
+              ]
+            },
+            {
+              "name": "control-moves",
+              "stages": ["simulate", "exhaustive"],
+              "properties": [
+                "controlMoveDecidesEachOpenId",
+                "controlClosesWhatItDecided"
+              ]
             },
             {
               "name": "gap-evidence",

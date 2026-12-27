@@ -1,0 +1,12 @@
+# control-repeat-dispatch: a second dispatch of an id wins its claim, which violates controlClaimsHaveOneWinner.
+--- a/tests/models/role-epoch/lease_control.qnt
++++ b/tests/models/role-epoch/lease_control.qnt
+@@ -159,7 +159,7 @@
+ 
+   action controlDispatch(id: int): bool = {
+     val r = controlRecord(id)
+-    val won = r.state == "admitted"
++    val won = Set("admitted", "dispatched").contains(r.state)
+     all {
+       r != NO_CONTROL,
+       lease.state != "active",

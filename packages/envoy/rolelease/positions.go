@@ -33,25 +33,6 @@ func copyUndecided(state ProjectState, seq uint64, record *SendRecord) bool {
 	return !CopyDecided(state, seq) && !record.owed(seq)
 }
 
-func (p *PendingSlot) needs(c MailboxCopy) bool {
-	digest := ""
-	switch {
-	case p == nil:
-		return false
-	case p.names(c.Sequence):
-		return true
-	case p.Notice != nil:
-		digest = p.Notice.Digest
-	default:
-		if p.Refusal.Sequence == c.Sequence && p.Refusal.StreamID == storedStreamID(c) {
-			return true
-		}
-		digest = p.Refusal.Digest
-	}
-	_, marks := gapOf(c, digest)
-	return marks
-}
-
 func (p *PendingSlot) names(seq uint64) bool {
 	switch {
 	case p == nil:

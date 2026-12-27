@@ -52,7 +52,7 @@ var storeProcesses = map[string]string{
 
 var replayedActions = []string{"grant", "renewal", "adoption", "hand-back mark", "release", "reap", "restore", "raise"}
 
-var leaseReplayFoci = []string{"migrate", "generation", "receipts", "expiry", "refusal", "retain", "recover", "inputs", "owner", "exposure", "scan"}
+var leaseReplayFoci = []string{"migrate", "generation", "receipts", "expiry", "refusal", "retain", "recover", "inputs", "owner", "exposure", "scan", "forward"}
 
 const leaseReplaySeed, leaseReplayTraces = "0x7348", 30
 
@@ -241,7 +241,7 @@ func (w *lrWorld) replayStep(o outcome) error {
 	if !ok {
 		return fmt.Errorf("no step replays %s", o.Name)
 	}
-	written := w.written()
+	written, lease := w.written(), w.leaseWrite()
 	answer, err := step(w, o)
 	switch {
 	case err != nil:
@@ -253,14 +253,17 @@ func (w *lrWorld) replayStep(o outcome) error {
 	case !o.Refused && answer != o.Result:
 		return fmt.Errorf("%s: the code answers %q, the model %q", o.Name, answer, o.Result)
 	}
-	return w.compare()
+	if err := w.compare(); err != nil {
+		return err
+	}
+	return w.compareLeaseWrite(lease)
 }
 
 func lrFloorFaultFails(t *testing.T, traces [][]decodedState) {
 	var faulted *lrWorld
 	impl := lrReal()
-	impl.expire = func(w *lrWorld, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
-		d, err := rolelease.DecideExpiry(read, c, record, now)
+	impl.expire = func(w *lrWorld, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
+		d, err := rolelease.DecideExpiry(read, c, record, scan, now)
 		if err != nil || d.Write == nil {
 			return d, err
 		}

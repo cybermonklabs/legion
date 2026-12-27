@@ -32,10 +32,10 @@ module lease_replica {
   pure val NO_SCAN: Scan = { project: "", target: 0, start: 0, position: 0, base: FRESH_PROJECT, history: 0, rev: 0 }
 
   // Every lease variable at once, which each lease action changes as one value.
-  type Now = { lease: Lease, bucket: Bucket, mailbox: Mailbox, world: World, ledger: Ledger, outcome: Outcome, replicas: Replicas }
+  type Now = { lease: Lease, bucket: Bucket, mailbox: Mailbox, world: World, ledger: Ledger, outcome: Outcome, replicas: Replicas, forward: Forward }
 
   def now: Now = {
-    lease: lease, bucket: bucket, mailbox: mailbox, world: world, ledger: ledger, outcome: outcome, replicas: replicas,
+    lease: lease, bucket: bucket, mailbox: mailbox, world: world, ledger: ledger, outcome: outcome, replicas: replicas, forward: forward,
   }
 
   action apply(n: Now): bool = all {
@@ -46,6 +46,7 @@ module lease_replica {
     ledger' = n.ledger,
     outcome' = n.outcome,
     replicas' = n.replicas,
+    forward' = n.forward,
   }
 
   action keepClaims: bool = all {
@@ -116,6 +117,7 @@ module lease_replica {
       ledger: { decisions: Set(), erased: Set(), pairs: [l.pair], answers: Map(), answered: Set(), pages: 0, span: 0 },
       outcome: NO_OUTCOME,
       replicas: IDLE,
+      forward: NO_FORWARD,
     }
   }
 }

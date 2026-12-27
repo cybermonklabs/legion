@@ -110,20 +110,24 @@ module lease_retention {
     }
   }
 
-  action purgeAdmission(pub: int): bool = {
-    val r = bucket.records.get(pub)
+  pure def purgeDue(n: Now, pub: int): bool = {
+    val r = n.bucket.records.get(pub)
     all {
       r.state != "open",
       r.answered,
       not(r.owed),
-      PROJECTS.forall(p => lease.projects.get(p).slot.pub != pub),
-      commit({
-        ...now,
-        bucket: { ...bucket, purged: bucket.purged.union(Set(pub)), records: bucket.records.keys().exclude(Set(pub)).mapBy(k => bucket.records.get(k)) },
-        outcome: { ...outcomeOf("purgeAdmission", "purged", lease), project: r.project, seq: r.seq, pub: pub },
-      }),
+      PROJECTS.forall(p => n.lease.projects.get(p).slot.pub != pub),
     }
   }
+  pure def admissionPurged(n: Now, pub: int): Now = {
+    val r = n.bucket.records.get(pub)
+    {
+      ...n,
+      bucket: { ...n.bucket, purged: n.bucket.purged.union(Set(pub)), records: n.bucket.records.keys().exclude(Set(pub)).mapBy(k => n.bucket.records.get(k)) },
+      outcome: { ...outcomeOf("purgeAdmission", "purged", n.lease), project: r.project, seq: r.seq, pub: pub },
+    }
+  }
+  action purgeAdmission(pub: int): bool = all { purgeDue(now, pub), commit(admissionPurged(now, pub)) }
 
   // The host reports p's retention gap by its range identity, and suppresses an identity it saw.
   action deliverRange(p: str): bool = {

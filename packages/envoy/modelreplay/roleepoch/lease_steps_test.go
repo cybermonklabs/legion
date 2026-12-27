@@ -1,9 +1,11 @@
 package roleepoch_test
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -14,7 +16,10 @@ type lrStep func(w *lrWorld, o outcome) (string, error)
 
 var lrSteps = map[string]lrStep{
 	"publish":          (*lrWorld).publishStep,
+	"publishUnseen":    (*lrWorld).publishUnseenStep,
+	"publishDuplicate": (*lrWorld).publishDuplicateStep,
 	"storeCopy":        (*lrWorld).publishStep,
+	"endSend":          (*lrWorld).endSendStep,
 	"writeIndex":       (*lrWorld).writeIndexStep,
 	"receipt":          (*lrWorld).receiptStep,
 	"staleReceipt":     (*lrWorld).receiptStep,
@@ -26,7 +31,7 @@ var lrSteps = map[string]lrStep{
 	"reap":             (*lrWorld).reapStep,
 	"adapterCut":       (*lrWorld).adapterCutStep,
 	"ageCopy":          lrHappened,
-	"fileStoreRestart": lrHappened,
+	"fileStoreRestart": (*lrWorld).fileStoreRestartStep,
 	"legacyExpose":     (*lrWorld).legacyExposeStep,
 	"nativeAdmit":      lrHappened,
 	"nativeEnd":        lrHappened,
@@ -68,6 +73,26 @@ var lrSteps = map[string]lrStep{
 
 func lrHappened(_ *lrWorld, o outcome) (string, error) { return o.Result, nil }
 
+func (w *lrWorld) fileStoreRestartStep(outcome) (string, error) {
+	for _, c := range w.mailbox.Stored() {
+		kept := lrHeader(c, native.HeaderNatsTTL)
+		if kept == native.RoleCopyTTL {
+			continue
+		}
+		ttl, err := time.ParseDuration(kept)
+		if err != nil {
+			return "", fmt.Errorf("the time-to-live of the copy at %d: %w", c.Sequence, err)
+		}
+		if w.now().Before(c.StoredAt.Add(ttl)) {
+			continue
+		}
+		if err := w.mailbox.Delete(c.Sequence); err != nil {
+			return "", err
+		}
+	}
+	return "restarted", nil
+}
+
 func lrRequester(who string) string {
 	if who == "" {
 		return "ses_lease_nobody"
@@ -83,24 +108,70 @@ func lrIsMarker(c rolelease.MailboxCopy) bool {
 	return slices.ContainsFunc(c.Headers, func(h native.HeaderField) bool { return h.Name == native.HeaderMarker })
 }
 
+var lrAuthorities = map[rolelease.SendRoute]rolelease.RoleAuthority{
+	rolelease.RouteCanonical:   rolelease.AuthorityLease,
+	rolelease.RouteNoLease:     rolelease.AuthorityNoLease,
+	rolelease.RouteUnavailable: rolelease.AuthorityMoving,
+}
+
 func (w *lrWorld) publishStep(o outcome) (string, error) {
+	return w.publishAs(o, lrProject(o.Project))
+}
+
+func (w *lrWorld) publishUnseenStep(o outcome) (string, error) { return w.publishAs(o) }
+
+func (w *lrWorld) publishDuplicateStep(o outcome) (string, error) {
+	w.mailbox.DuplicateOnce(w.lastOn(w.mailbox, lrSubject(lrProject(o.Project))))
+	return w.publishStep(o)
+}
+
+func (w *lrWorld) admitSend(project string, seen []string) (rolelease.SendAdmission, error) {
 	route, err := rolelease.DecideSendRoute(w.read(), rolelease.NoLeaseCall{}, false)
 	if err != nil {
-		return "", err
+		return rolelease.SendAdmission{}, err
 	}
-	if route.Route != rolelease.RouteCanonical {
-		return string(route.Route), nil
+	in := rolelease.SendAdmissionInput{
+		Sender: lrVerified(seen), Project: project, SourceSession: lrSender, Mode: rolelease.ModeOrdinary, Authority: lrAuthorities[route.Route],
 	}
+	if held, _, err := w.current(); err != nil {
+		return rolelease.SendAdmission{}, err
+	} else if a := held.Active; a != nil && a.Holder != nil {
+		in.Holder = &rolelease.HolderSnapshot{Session: a.Holder.Session, Process: a.Holder.ClientInstanceID, State: rolelease.HolderLive, Pair: a.Pair}
+	}
+	return w.impl.admit(in)
+}
+
+func (w *lrWorld) publishAs(o outcome, seen ...string) (string, error) {
 	project := lrProject(o.Project)
-	if o.Result == "retry" {
-		w.mailbox.DuplicateOnce(w.lastOn(w.mailbox, lrSubject(project)))
+	lookup, err := w.lookUp(o.Pub, seen)
+	if err != nil || lookup.Step != rolelease.LookupNew {
+		return string(lookup.Step), err
 	}
-	key, copy, stored, err := w.storeCopy(o.Pub, project, w.now())
+	admission, err := w.admitSend(project, seen)
+	switch {
+	case err != nil:
+		return "", err
+	case admission.Choice == rolelease.ChooseRefusal:
+		head, err := w.headRead()
+		if err != nil {
+			return "", err
+		}
+		_, batch, err := rolelease.AdmitRefusal(lrSend(o.Pub, project, w.now()), lookup, &rolelease.LegacyRoute{Lease: w.read(), Head: head}, *admission.Answer)
+		if err != nil {
+			return "", fmt.Errorf("record the refusal %s: %w", admission.Answer.Reason, err)
+		}
+		return fmt.Sprintf("%s %s", admission.Answer.Outcome, admission.Answer.Reason), w.apply(&batch)
+	case admission.Choice != rolelease.ChooseCanonical:
+		return string(admission.Choice), nil
+	case *admission.Answer != (rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored}):
+		return fmt.Sprintf("%+v", *admission.Answer), nil
+	}
+	key, copy, stored, err := w.storeCopy(o.Pub, project, lookup, w.now())
 	switch {
 	case err != nil:
 		return "", err
 	case !stored:
-		return "retry", nil
+		return w.answerSend(key, project, w.now(), rolelease.ConditionPending)
 	case copy.Sequence != uint64(o.Seq):
 		return "", fmt.Errorf("the copy of %s is stored at %d, the model's at %d", lrPub(o.Pub), copy.Sequence, o.Seq)
 	case o.Name != "storeCopy":
@@ -114,7 +185,24 @@ func (w *lrWorld) completeSend(key string, copy rolelease.StoredCopy, project st
 	if err := w.complete(key, copy, w.now()); err != nil {
 		return "", err
 	}
-	return w.answerSend(key, project, w.now())
+	return w.answerSend(key, project, w.now(), "")
+}
+
+func (w *lrWorld) endSendStep(o outcome) (string, error) {
+	key := w.records[o.Pub]
+	record, read, err := w.admission(key)
+	if err != nil {
+		return "", err
+	}
+	d, err := rolelease.DecidePass(record, w.copyRead(record.Project), w.now())
+	if err != nil || d.Step != rolelease.PassEnd {
+		return string(d.Step), err
+	}
+	ended, batch, err := w.impl.end(w, key, read, w.now())
+	if err != nil {
+		return "", err
+	}
+	return string(ended.Answer.Reason), w.apply(batch)
 }
 
 func (w *lrWorld) writeIndexStep(o outcome) (string, error) {
@@ -123,7 +211,7 @@ func (w *lrWorld) writeIndexStep(o outcome) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	d, err := rolelease.DecidePass(record, w.subjectCopies(project), w.now())
+	d, err := rolelease.DecidePass(record, w.copyRead(project), w.now())
 	if err != nil || d.Step != rolelease.PassComplete {
 		return string(d.Step), err
 	}
@@ -172,7 +260,18 @@ func (w *lrWorld) endReceived(req rolelease.ReceiptRequest) error {
 	if err != nil {
 		return err
 	}
-	_, batch, err := rolelease.SettleSendRecord(decided.Key, decided.Read, held, decided.Stored)
+	record, err := rolelease.DecodeAdmissionRecord(decided.Key, decided.Read.Value)
+	if err != nil {
+		return err
+	}
+	if d := record.Send.Decision; d != nil && d.Owed {
+		return nil
+	}
+	stored, err := w.storedCopy(decided.Key)
+	if err != nil {
+		return err
+	}
+	_, batch, err := rolelease.SettleSendRecord(decided.Key, decided.Read, held, stored)
 	if err != nil {
 		return fmt.Errorf("end the record of publication %d: %w", pub, err)
 	}
@@ -233,8 +332,7 @@ func (w *lrWorld) cancelReceiptStep(o outcome) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("%q is no cancellation proof", o.Proof)
 	}
-	project, _ := w.copyFacts(o.Seq)
-	if !rolelease.CancellationPermitted(w.projectState(project), uint64(o.Seq), proof) {
+	if !rolelease.CancellationPermitted(proof) {
 		return "refused", nil
 	}
 	l := w.before().Lease
@@ -365,11 +463,19 @@ func (w *lrWorld) decideExpiry(o outcome) (rolelease.ExpiryDecision, string, err
 	if err != nil {
 		return rolelease.ExpiryDecision{}, "", err
 	}
-	d, err := w.impl.expire(w, w.read(), *c, record, w.now())
-	if err != nil || d.Outcome != rolelease.ExpiryDecided {
-		return d, string(d.Outcome), err
+	var scan rolelease.PrefixScan
+	for {
+		d, err := w.impl.expire(w, w.read(), *c, record, scan, w.now())
+		switch {
+		case err != nil || d.Outcome == rolelease.ExpiryDecided:
+			return d, "", err
+		case d.Outcome != rolelease.ExpiryScan:
+			return d, string(d.Outcome), nil
+		}
+		if scan, err = rolelease.ScanPrefix(w.ctx, w.mailbox, d.Scan, lrPage); err != nil {
+			return d, "", err
+		}
 	}
-	return d, "", nil
 }
 
 func (w *lrWorld) expireStep(o outcome) (string, error) {
@@ -416,7 +522,7 @@ func (w *lrWorld) refusalProgress(project string, slot rolelease.PendingSlot) (r
 	if err != nil {
 		return rolelease.RefusalProgress{}, err
 	}
-	return rolelease.RefusalProgress{DeadLetter: dl, Notice: w.findNotice(slot), Start: w.start(slot)}, nil
+	return rolelease.RefusalProgress{DeadLetter: dl, DeadLetterRead: true, Notice: w.findNotice(slot), Start: w.start(slot)}, nil
 }
 
 func (w *lrWorld) storeMarkerStep(o outcome) (string, error) {
@@ -544,7 +650,11 @@ func (w *lrWorld) refusalMoveStep(o outcome) (string, error) {
 	if step := rolelease.NextRefusalStep(state, progress); step != rolelease.RefusalMovePosition {
 		return string(step), nil
 	}
-	batch, err := rolelease.MoveRefusedPosition(w.read(), project, *slot.Refusal, progress)
+	decided, err := w.decided(slot.Refusal.PublicationID)
+	if err != nil {
+		return "", err
+	}
+	batch, err := rolelease.MoveRefusedPosition(w.read(), project, *slot.Refusal, progress, decided)
 	if err != nil {
 		return "", err
 	}
@@ -557,12 +667,20 @@ func (w *lrWorld) refuseStep(o outcome) (string, error) {
 	d, err := w.settleReceipt(req.Receipt, func(read rolelease.LeaseRead, r rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
 		return rolelease.DecideRefusal(read, rolelease.RefusalRequest{Receipt: r, Reason: req.Reason}, e, scan)
 	}, rolelease.PrefixScan{}, lrReceiptPages)
+	if errors.Is(err, rolelease.ErrInvalidRequest) {
+		return "malformed", nil
+	}
 	return lrReceiptAnswer(o, d, err)
 }
 
 func (w *lrWorld) compactStep(o outcome) (string, error) {
 	project := lrProject(o.Project)
-	d, err := rolelease.DecideRetention(w.read(), project, w.subjectCopies(project), w.now())
+	read := w.read()
+	records, err := w.admissions()
+	if err != nil {
+		return "", err
+	}
+	d, err := rolelease.DecideRetention(read, project, w.subjectCopies(project), records, w.now())
 	if err != nil {
 		return "", err
 	}
@@ -574,11 +692,12 @@ func (w *lrWorld) compactStep(o outcome) (string, error) {
 
 func (w *lrWorld) compactDeleteStep(o outcome) (string, error) {
 	project, _ := w.copyFacts(o.Seq)
-	l, _, err := w.current()
+	read := w.read()
+	records, err := w.admissions()
 	if err != nil {
 		return "", err
 	}
-	deletes, err := rolelease.RetentionDeletes(l, project, w.subjectCopies(project))
+	deletes, err := rolelease.RetentionDeletes(read, project, w.subjectCopies(project), records)
 	if err != nil {
 		return "", err
 	}
@@ -593,7 +712,11 @@ func (w *lrWorld) sweepStep(o outcome) (string, error) {
 }
 
 func (w *lrWorld) purgeAdmissionStep(o outcome) (string, error) {
-	key, read, found, err := rolelease.FindAdmission(w.ctx, w.leases, w.gen, lrIDHash(o.Pub))
+	held, err := w.record()
+	if err != nil {
+		return "", err
+	}
+	key, read, found, err := rolelease.FindAdmission(w.ctx, w.leases, held, lrIDHash(o.Pub))
 	if err != nil || !found {
 		return "missing", err
 	}
@@ -671,11 +794,10 @@ func (w *lrWorld) inputClaimStep(o outcome) (string, error) {
 }
 
 func (w *lrWorld) replayClaimStep(o outcome) (string, error) {
-	x, err := w.journaled(o.Attempt)
-	if err != nil {
+	if _, err := w.journaled(o.Attempt); err != nil {
 		return "", err
 	}
-	return w.claimInput(x.Session, x.Pair, o.Attempt, x.Seq)
+	return w.claimInput(o.Who, o.Pair, o.Attempt, o.Seq)
 }
 
 var lrAttemptEvidence = map[string]rolelease.AttemptEvidence{
@@ -710,17 +832,13 @@ func (w *lrWorld) boundary(req rolelease.BoundaryRequest) (rolelease.BoundaryOut
 	return d.Outcome, w.apply(d.Write)
 }
 
-func (w *lrWorld) gateAndDrain(drainOnly string) (rolelease.BoundaryOutcome, error) {
-	id := drainOnly
-	if id == "" {
-		w.boundaries++
-		id = fmt.Sprintf("%032x", 0xb000+w.boundaries)
-		if outcome, err := w.boundary(rolelease.BoundaryRequest{ID: id, Step: rolelease.BoundaryCloseGate}); err != nil || outcome != rolelease.BoundaryApplied {
-			return outcome, err
-		}
-		w.facts.boundary = id
+// boundaryID is the pending boundary's id, or a new one that the lease does not hold.
+func (w *lrWorld) boundaryID() string {
+	if w.facts.boundary != "" {
+		return w.facts.boundary
 	}
-	return w.boundary(rolelease.BoundaryRequest{ID: id, Step: rolelease.BoundaryDrain})
+	w.boundaries++
+	return fmt.Sprintf("%032x", 0xb000+w.boundaries)
 }
 
 func (w *lrWorld) legacyExposeStep(outcome) (string, error) {
@@ -737,33 +855,18 @@ func (w *lrWorld) legacyExposeStep(outcome) (string, error) {
 }
 
 func (w *lrWorld) closeGateStep(outcome) (string, error) {
-	outcome, err := w.gateAndDrain("")
-	if err != nil || outcome != rolelease.BoundaryApplied {
-		return string(outcome), err
+	id := w.boundaryID()
+	for _, step := range []rolelease.BoundaryStep{rolelease.BoundaryCloseGate, rolelease.BoundaryDrain} {
+		if outcome, err := w.boundary(rolelease.BoundaryRequest{ID: id, Step: step}); err != nil || outcome != rolelease.BoundaryApplied {
+			return string(outcome), err
+		}
 	}
+	w.facts.boundary = id
 	return "closed", nil
 }
 
 func (w *lrWorld) captureBoundaryStep(outcome) (string, error) {
-	a, err := w.active()
-	if err != nil {
-		return "", err
-	}
-	b := a.PendingBoundary
-	switch {
-	case b == nil:
-		if outcome, err := w.gateAndDrain(""); err != nil || outcome != rolelease.BoundaryApplied {
-			return string(outcome), err
-		}
-	case b.Phase == rolelease.BoundaryGateClosed:
-		if outcome, err := w.gateAndDrain(b.ID); err != nil || outcome != rolelease.BoundaryApplied {
-			return string(outcome), err
-		}
-	}
-	if a, err = w.active(); err != nil {
-		return "", err
-	}
-	outcome, err := w.boundary(rolelease.BoundaryRequest{ID: a.PendingBoundary.ID, Step: rolelease.BoundaryCapture, Captured: w.mailboxPosition()})
+	outcome, err := w.boundary(rolelease.BoundaryRequest{ID: w.boundaryID(), Step: rolelease.BoundaryCapture, Captured: w.mailboxPosition()})
 	if err != nil || outcome != rolelease.BoundaryApplied {
 		return string(outcome), err
 	}
@@ -771,14 +874,7 @@ func (w *lrWorld) captureBoundaryStep(outcome) (string, error) {
 }
 
 func (w *lrWorld) endConservatismStep(outcome) (string, error) {
-	a, err := w.active()
-	if err != nil {
-		return "", err
-	}
-	if a.PendingBoundary == nil {
-		return "no_boundary", nil
-	}
-	outcome, err := w.boundary(rolelease.BoundaryRequest{ID: a.PendingBoundary.ID, Step: rolelease.BoundaryEnd, Projects: []string{lrProject("a"), lrProject("b")}})
+	outcome, err := w.boundary(rolelease.BoundaryRequest{ID: w.boundaryID(), Step: rolelease.BoundaryEnd, Projects: []string{lrProject("a"), lrProject("b")}})
 	if err != nil || outcome != rolelease.BoundaryApplied {
 		return string(outcome), err
 	}
@@ -848,11 +944,38 @@ func (w *lrWorld) prepareStep(outcome) (string, error) {
 		return "", err
 	}
 	w.facts.deadline = w.now().Add(rolelease.ActivationWindow)
-	return "activating", w.apply(prepared.Batch)
+	if err := w.apply(prepared.Batch); err != nil {
+		return "", err
+	}
+	closed, err := w.headRead()
+	w.facts.prepareAck = closed.Revision
+	return "activating", err
+}
+
+// drain reads the role's CONTROL keys as the server's one answer.
+func (w *lrWorld) drain() (rolelease.DrainState, error) {
+	headKey, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindControlHead, Generation: w.gen, Role: lrRole})
+	if err != nil {
+		return rolelease.DrainState{}, err
+	}
+	listing, err := w.leases.List(w.ctx, headKey, headKey+".>")
+	if err != nil {
+		return rolelease.DrainState{}, err
+	}
+	answer := rolelease.DrainAnswer{End: &rolelease.DrainEnd{}}
+	for _, e := range slices.SortedFunc(slices.Values(listing.Entries), func(a, b rolelease.Entry) int { return cmp.Compare(a.Revision, b.Revision) }) {
+		answer.Messages = append(answer.Messages, rolelease.DrainMessage{Entry: e, Previous: answer.End.Last})
+		answer.End.Last = e.Revision
+	}
+	return rolelease.DecideDrain(w.gen, lrRole, lrActivationID(w.before().Lease.Activation.ID), w.facts.prepareAck, answer, w.ended)
 }
 
 func (w *lrWorld) quiesceStep(outcome) (string, error) {
 	record, err := w.record()
+	if err != nil {
+		return "", err
+	}
+	drain, err := w.drain()
 	if err != nil {
 		return "", err
 	}
@@ -861,9 +984,9 @@ func (w *lrWorld) quiesceStep(outcome) (string, error) {
 		Boundary:      w.mailboxPosition(),
 		LegacyBase:    rolelease.LegacyBase{Revision: w.legacyRev, Absent: w.before().Store[leaseRole].Kind != "claim"},
 		FenceAck:      rolelease.StreamPosition{StreamID: lrNotesStream, Sequence: 1},
-		ListenerDrain: &rolelease.ListenerDrain{DrainAnswer: 1},
+		ListenerDrain: &rolelease.ListenerDrain{DrainAnswer: drain.Head.Revision},
 	}
-	batch, err := rolelease.DecideQuiesce(rolelease.QuiesceRequest{Lease: record, ActivationID: w.activationID(), At: w.now(), Evidence: evidence})
+	batch, err := rolelease.DecideQuiesce(rolelease.QuiesceRequest{Lease: record, ActivationID: w.activationID(), At: w.now(), Evidence: evidence, Drain: drain})
 	if err != nil {
 		return "", err
 	}
@@ -887,11 +1010,17 @@ func (w *lrWorld) commitStep(outcome) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	committed, err := rolelease.DecideCommit(rolelease.CommitRequest{
-		Lease: record, ActivationID: activation, Mover: rolelease.MoverOperator, At: at, ScanID: scan, Holder: holder,
-		Stages: rolelease.ImportStageRead{Read: true, Listing: keys, Copies: w.mailbox.Stored()},
-	})
+	drain, err := w.drain()
 	if err != nil {
+		return "", err
+	}
+	committed, err := rolelease.DecideCommit(rolelease.CommitRequest{
+		Lease: record, ActivationID: activation, Mover: rolelease.MoverOperator, At: at, ScanID: scan, Claim: rolelease.ClaimSnapshot{Base: w.facts.quiesced.LegacyBase, Holder: holder},
+		Stages: rolelease.ImportStageRead{Read: true, Listing: keys, Copies: w.mailbox.Stored()}, Drain: drain,
+	})
+	if errors.Is(err, rolelease.ErrIncompleteEvidence) {
+		return "undecided", nil
+	} else if err != nil {
 		return "", err
 	}
 	w.facts.imported = &rolelease.ImportDescriptor{ActivationID: activation, Boundary: w.facts.quiesced.Boundary, LegacyBase: w.facts.quiesced.LegacyBase, ScanID: scan}

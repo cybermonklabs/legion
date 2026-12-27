@@ -2,6 +2,7 @@ package rolelease
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -23,22 +24,29 @@ type RetentionDecision struct {
 
 // DecideRetention decides one compaction step of project on a read of the role's lease, held or
 // vacant, at now, with copies, the leader-stored copies and markers of the project's role mailbox
-// subject, in sequence order. Above the descriptor's Through, or the handled position where the
+// subject, in sequence order, and records, one whole listing of the lease's generation's admission
+// keys, read after the lease. Above the descriptor's Through, or the handled position where the
 // project has none, it takes only the oldest contiguous eligible prefix, and stops at the first
 // ineligible record even where a later copy has an older stored time. A data copy is eligible
 // once its expiry is committed (at or below the floor) and its deadline, an imported copy's by its
 // anchor, is more than EvidenceWindow old; a marker once the copy it covers lies inside the
 // coverage; and a lost marker, which covers its own sequence, once its own stored time is as old as
-// a data copy's must be. None is eligible while the project's pending decision needs it: the copy
-// that the decision names, a refusal's original, and every marker of its publication, whatever the
-// reason that the sender is told. One descriptor covers
+// a data copy's must be. None is eligible while a decision of the project needs it, the pending one
+// or one that a record still owes behind it: the copy that the decision names, a refusal's original,
+// and the decision's own marker, by the rule of StoredAs. A descriptor over such a copy would tell a
+// later recovery that nothing is owed for it. One descriptor covers
 // (From, Through]: From is the handled position at the first install and stays when the
 // descriptor widens, Through the last eligible sequence, and the range identity is the shared
 // GapRangeDigest of the role mailbox subject, the stream identity, From and Through. Neither the
 // handled position nor the floor moves. A pending change or a receipt makes the revision stale,
-// and the caller decides again.
-func DecideRetention(read LeaseRead, project string, copies []MailboxCopy, now time.Time) (RetentionDecision, error) {
+// and the caller decides again. Records listed before the lease read can miss a debt, so they
+// refuse with ErrIncompleteEvidence.
+func DecideRetention(read LeaseRead, project string, copies []MailboxCopy, records Listing, now time.Time) (RetentionDecision, error) {
 	r, err := read.activeRecord()
+	if err != nil {
+		return RetentionDecision{}, err
+	}
+	debts, err := retentionDebts(read, r, project, records)
 	if err != nil {
 		return RetentionDecision{}, err
 	}
@@ -62,7 +70,7 @@ func DecideRetention(read LeaseRead, project string, copies []MailboxCopy, now t
 		if c.Subject != subject || c.Sequence <= covered {
 			continue
 		}
-		if c.StreamID != state.StreamID || !retentionEligible(state, c, covered, now) {
+		if c.StreamID != state.StreamID || !retentionEligible(state, debts, c, covered, now) {
 			break
 		}
 		covered = c.Sequence
@@ -86,8 +94,62 @@ func DecideRetention(read LeaseRead, project string, copies []MailboxCopy, now t
 	return RetentionDecision{Descriptor: &descriptor, Write: write, Lease: &lease}, nil
 }
 
-func retentionEligible(state ProjectState, c MailboxCopy, covered uint64, now time.Time) bool {
-	if state.Pending.needs(c) {
+type retentionDebt struct {
+	slot PendingSlot
+	send *SendRecord
+}
+
+func (d retentionDebt) needs(c MailboxCopy) bool {
+	switch n := d.slot.Notice; {
+	case d.slot.names(c.Sequence):
+		return true
+	case n != nil:
+		gap, ok := gapOf(c, n.Digest)
+		return ok && gap.marks(*n, d.send)
+	}
+	return d.slot.Refusal.Sequence == c.Sequence && d.slot.Refusal.StreamID == storedStreamID(c)
+}
+
+func retentionDebts(read LeaseRead, r RoleRecord, project string, records Listing) ([]retentionDebt, error) {
+	if records.LastSequence < read.reflects() {
+		return nil, fmt.Errorf("%w: the admission records were listed at %d, before the lease read at %d", ErrIncompleteEvidence, records.LastSequence, read.reflects())
+	}
+	state := r.Lease.Active.Projects[project]
+	var debts []retentionDebt
+	var pending *SendRecord
+	for _, entry := range records.Entries {
+		info, err := ParseKey(entry.Key)
+		if err != nil {
+			return nil, err
+		}
+		if entry.Deleted || info.Kind != KindAdmission || info.Generation != r.Lease.Generation {
+			continue
+		}
+		record, err := DecodeAdmissionRecord(entry.Key, entry.Value)
+		if err != nil {
+			return nil, err
+		}
+		s := record.Send
+		switch {
+		case s == nil || s.Role != r.Lease.Role || s.Project != project:
+		case slotNames(state.Pending, *s):
+			pending = s
+		case s.Decision != nil && s.Decision.Owed:
+			slot, err := owedSlot(*s, state.StreamID)
+			if err != nil {
+				return nil, err
+			}
+			debts = append(debts, retentionDebt{slot: slot, send: s})
+		}
+	}
+	if state.Pending != nil {
+		debts = append(debts, retentionDebt{slot: *state.Pending, send: pending})
+	}
+	return debts, nil
+}
+
+func retentionEligible(state ProjectState, debts []retentionDebt, c MailboxCopy, covered uint64, now time.Time) bool {
+	if slices.ContainsFunc(debts, func(d retentionDebt) bool { return d.needs(c) }) {
 		return false
 	}
 	old := now.Sub(copyDeadline(c)) > EvidenceWindow
@@ -96,7 +158,7 @@ func retentionEligible(state ProjectState, c MailboxCopy, covered uint64, now ti
 		return old
 	case isMarker(c):
 		seq, err := strconv.ParseUint(headerValue(c.Headers, native.HeaderGapSeq), 10, 64)
-		return err == nil && seq <= covered && !state.Pending.names(seq)
+		return err == nil && seq <= covered && !slices.ContainsFunc(debts, func(d retentionDebt) bool { return d.slot.names(seq) })
 	}
 	return c.Sequence <= state.Floor && old
 }
@@ -111,34 +173,42 @@ func copyDeadline(c MailboxCopy) time.Time {
 }
 
 // RetentionDeletes returns the sequences that the service may delete under project's committed
-// descriptor: every leader-stored copy and marker of copies, the project's role mailbox subject in
-// sequence order, inside (From, Through], apart from the predecessor anchor, the subject's last
-// stored record, while no later record of the subject exists, and apart from the copy, the original
-// and the marker that the project's pending decision still needs, whatever descriptor covers them.
-// A descriptor of another stream history than the project's covers nothing until it is rebased. The
-// deletes need no fresh mailbox write, so a partial run resumes from the descriptor alone.
-func RetentionDeletes(lease Lease, project string, copies []MailboxCopy) ([]uint64, error) {
-	if lease.Active == nil {
-		return nil, fmt.Errorf("%w: only an Active lease holds descriptors", ErrInvalidRequest)
-	}
-	subject, err := roleMailbox(lease.Role, project)
+// descriptor in read: every leader-stored copy and marker of copies, the project's role mailbox
+// subject in sequence order, inside (From, Through], apart from the predecessor anchor, the last
+// record of the subject that the current stream history stores, while no later one exists, and apart
+// from the copy, the original and the marker that a decision of the project still needs, the pending
+// one or one that records, listed whole after the lease as for DecideRetention, still owe, whatever
+// descriptor covers them. A descriptor of another stream history than the project's covers nothing
+// until it is rebased. The deletes need no fresh mailbox write, so a partial run resumes from the
+// descriptor and the debts alone.
+func RetentionDeletes(read LeaseRead, project string, copies []MailboxCopy, records Listing) ([]uint64, error) {
+	r, err := read.activeRecord()
 	if err != nil {
 		return nil, err
 	}
-	state := lease.Active.Projects[project]
+	debts, err := retentionDebts(read, r, project, records)
+	if err != nil {
+		return nil, err
+	}
+	subject, err := roleMailbox(r.Lease.Role, project)
+	if err != nil {
+		return nil, err
+	}
+	state := r.Lease.Active.Projects[project]
 	d := state.Retention
 	if d == nil || d.StreamID != state.StreamID {
 		return nil, nil
 	}
 	var last uint64
 	for _, c := range copies {
-		if c.Subject == subject {
+		if c.Subject == subject && c.StreamID == d.StreamID {
 			last = max(last, c.Sequence)
 		}
 	}
 	var deletes []uint64
 	for _, c := range copies {
-		if c.Subject == subject && c.StreamID == d.StreamID && d.Covers(c.Sequence) && c.Sequence != last && !state.Pending.needs(c) {
+		if c.Subject == subject && c.StreamID == d.StreamID && d.Covers(c.Sequence) && c.Sequence != last &&
+			!slices.ContainsFunc(debts, func(d retentionDebt) bool { return d.needs(c) }) {
 			deletes = append(deletes, c.Sequence)
 		}
 	}

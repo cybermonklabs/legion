@@ -732,8 +732,90 @@ func TestLivePredecessorDelaysSuccessorMail(t *testing.T) {
 			}
 			return succSameIDs("the mail once every predecessor is gone", got, succIDs2(ids["ses_a"], ids["ses_b"]))
 		}},
+		{"live-predecessor-on-another-path-waits", func(impl succImpl) error {
+			diamond := [][2]string{{"ses_x", "ses_b"}, {"ses_x", "ses_c"}, {"ses_b", "ses_a"}, {"ses_c", "ses_a"}}
+			for name, c := range map[string]struct {
+				links   [][2]string
+				ended   [2]string
+				live    string
+				waiting []string
+			}{
+				"a diamond, live on the first path":  {links: diamond, live: "ses_b", waiting: []string{"ses_a", "ses_b"}},
+				"a diamond, live on the second path": {links: diamond, live: "ses_c", waiting: []string{"ses_a", "ses_c"}},
+				"a direct link beside the live path": {links: [][2]string{{"ses_x", "ses_a"}, {"ses_x", "ses_c"}, {"ses_c", "ses_a"}}, live: "ses_c", waiting: []string{"ses_a", "ses_c"}},
+				"a live session two links up":        {links: [][2]string{{"ses_x", "ses_b"}, {"ses_x", "ses_c"}, {"ses_b", "ses_a"}, {"ses_a", "ses_z"}, {"ses_c", "ses_d"}, {"ses_d", "ses_a"}}, live: "ses_c", waiting: []string{"ses_a", "ses_c", "ses_d", "ses_z"}},
+				"a cycle back to the successor":      {links: [][2]string{{"ses_x", "ses_b"}, {"ses_x", "ses_c"}, {"ses_c", "ses_x"}}, live: "ses_c", waiting: []string{"ses_c"}},
+				"a live path that has ended":         {links: diamond, ended: [2]string{"ses_c", "ses_a"}, live: "ses_c", waiting: []string{"ses_c"}},
+			} {
+				w := newSuccWorld()
+				w.principal(succPrincipal, "ses_x", "ses_a", "ses_b", "ses_c", "ses_d", "ses_z")
+				reached := map[string]rolelease.MailboxCopy{}
+				for _, link := range c.links {
+					created := w.at(72)
+					if link == c.ended {
+						created = w.t0
+					}
+					if err := w.link(link[0], link[1], created); err != nil {
+						return err
+					}
+					if _, stored := reached[link[1]]; !stored && link[1] != "ses_x" {
+						copied, err := w.mail(link[1], "", w.at(73))
+						if err != nil {
+							return err
+						}
+						reached[link[1]] = copied
+					}
+				}
+				if err := w.covered(impl, w.at(73)); err != nil {
+					return err
+				}
+				chain, err := w.chain(impl, "ses_x", w.at(74))
+				if err != nil {
+					return err
+				}
+				for _, live := range []bool{true, false} {
+					states, want := map[string]rolelease.HolderState{}, []rolelease.MailboxCopy{}
+					if live {
+						states[c.live] = rolelease.HolderLive
+					}
+					for session, copied := range reached {
+						if !live || !slices.Contains(c.waiting, session) {
+							want = append(want, copied)
+						}
+					}
+					mail, err := w.delivered(impl, chain, succScope(), states)
+					if err != nil {
+						return err
+					}
+					if err := succSameIDs(fmt.Sprintf("%s: the mail of ses_x with %s live %t", name, c.live, live), succMailIDs(mail), succIDs(want...)); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}},
 	}
 	faults := []recFault[succImpl]{
+		{"follow-one-path-to-each-session", "live-predecessor-on-another-path-waits", succReal.with(func(i *succImpl) {
+			i.delivery = func(chain rolelease.SuccessionChain, state rolelease.PresenceStateOf) ([]rolelease.ChainDelivery, error) {
+				chain.Joins = nil
+				return rolelease.DecideSuccessionDelivery(chain, state)
+			}
+		})},
+		{"decide-the-waiting-in-one-pass", "live-predecessor-on-another-path-waits", succReal.with(func(i *succImpl) {
+			i.delivery = func(chain rolelease.SuccessionChain, state rolelease.PresenceStateOf) ([]rolelease.ChainDelivery, error) {
+				delivery, err := rolelease.DecideSuccessionDelivery(chain, state)
+				waits := map[string]bool{}
+				for n, d := range delivery {
+					session := d.Link.Predecessor
+					waits[session] = d.State == rolelease.HolderLive || waits[d.Link.Successor] || slices.ContainsFunc(chain.Joins, func(join rolelease.LinkEnd) bool {
+						return join.Link.Predecessor == session && waits[join.Link.Successor]
+					})
+					delivery[n].Waits = waits[session]
+				}
+				return delivery, err
+			}
+		})},
 		{"deliver-while-live", "live-predecessor-waits", succReal.with(func(i *succImpl) {
 			i.delivery = func(chain rolelease.SuccessionChain, state rolelease.PresenceStateOf) ([]rolelease.ChainDelivery, error) {
 				delivery, err := rolelease.DecideSuccessionDelivery(chain, state)

@@ -104,22 +104,22 @@ func (r *recovery) order() ([]func() (*RecoveryStep, error), error) {
 		if !r.in.Basis.Lossy && len(r.recoveredProjects()) == 0 {
 			return nil, nil
 		}
-		return []func() (*RecoveryStep, error){r.checkReads, r.guardRole}, nil
+		return []func() (*RecoveryStep, error){r.checkActivation, r.guardRole}, nil
 	case RecordGuarded:
 		return []func() (*RecoveryStep, error){
-			r.checkReads, r.fenceRole, r.readLanes, r.checkWrappers, r.keepNoLease, r.disposeStages, r.importOriginals,
+			r.checkActivation, r.fenceRole, r.readLanes, r.checkWrappers, r.keepNoLease, r.disposeStages, r.importOriginals,
 		}, nil
 	case RecordActive:
 		switch {
 		case r.pendingImport() != "" && (r.in.Basis.Lossy || r.ownImport()):
 			return []func() (*RecoveryStep, error){
-				r.checkReads, r.fenceRole, r.readLanes, r.restagePending, r.markCommit, r.decideActions, r.completeImport,
+				r.checkActivation, r.fenceRole, r.readLanes, r.restagePending, r.markCommit, r.decideActions, r.completeImport,
 			}, nil
 		case !r.in.Basis.Lossy || r.imported():
 			return ordinary, nil
 		}
 		return slices.Concat(
-			[]func() (*RecoveryStep, error){r.checkReads, r.fenceRole, r.readLanes, r.checkWrappers, r.disposeStages},
+			[]func() (*RecoveryStep, error){r.checkActivation, r.fenceRole, r.readLanes, r.checkWrappers, r.disposeStages},
 			ordinary,
 			[]func() (*RecoveryStep, error){r.importOriginals, r.decideActions},
 		), nil
@@ -127,12 +127,9 @@ func (r *recovery) order() ([]func() (*RecoveryStep, error), error) {
 	return nil, fmt.Errorf("%w: the role's lease in the recovery generation is %s", ErrRecordState, r.lease.State)
 }
 
-func (r *recovery) checkReads() (*RecoveryStep, error) {
+func (r *recovery) checkActivation() (*RecoveryStep, error) {
 	if !isNonce(r.in.Activation) || !RecordTime(r.in.Now).valid() {
 		return nil, fmt.Errorf("%w: the recovery has activation id %q and time %s", ErrInvalidRequest, r.in.Activation, r.in.Now)
-	}
-	if !r.in.Read {
-		return &RecoveryStep{Action: RecoverStages}, nil
 	}
 	return nil, nil
 }
@@ -517,7 +514,40 @@ func (r *recovery) markCommit() (*RecoveryStep, error) {
 	return &RecoveryStep{Action: RecoverMark, Publish: mark.Write}, nil
 }
 
+func (r *recovery) applyStaged(owed StagedDecision) (*RecoveryStep, error) {
+	key := owed.Action.Key
+	record, err := DecodeAdmissionRecord(key, owed.Action.Value)
+	if err != nil {
+		return nil, err
+	}
+	apply := MoveApply{Lease: r.lease, Stage: KeyRead{Entry: owed.Stage, Found: true}}
+	if record.Send == nil {
+		write, err := ApplyMoveControl(key, owed.Action, apply)
+		return &RecoveryStep{Action: RecoverAction, Key: key, Write: write}, err
+	}
+	read := r.actionRead(key)
+	if read == nil {
+		return &RecoveryStep{Action: RecoverActionRead, Project: record.Send.Project, Key: key}, nil
+	}
+	if step, err := r.createForward(); err != nil || step != nil {
+		return step, err
+	}
+	apply.Holder, apply.Forward = read.Holder, r.forward
+	write, err := ApplyMoveSend(key, owed.Action, apply)
+	return &RecoveryStep{Action: RecoverAction, Project: record.Send.Project, Key: key, Write: write}, err
+}
+
 func (r *recovery) decideActions() (*RecoveryStep, error) {
+	snapshot, err := readImportStages(r.lease, r.stageRead())
+	if err != nil {
+		return nil, err
+	}
+	if owed, err := snapshot.owed(r.activation); err != nil || owed != nil {
+		if err != nil {
+			return nil, err
+		}
+		return r.applyStaged(*owed)
+	}
 	for _, record := range r.latest() {
 		if !openAction(record.send) {
 			continue
@@ -534,8 +564,7 @@ func (r *recovery) decideActions() (*RecoveryStep, error) {
 		if err != nil {
 			return nil, err
 		}
-		entry := Entry{Key: record.key, Value: record.value, Revision: record.revision}
-		write, err := ApplyMoveSend(record.key, entry, MoveApply{Decision: decision, Holder: read.Holder, Forward: r.forward})
+		write, err := applyMoveSend(record.key, record.revision, record.send, decision, read.Holder, r.forward)
 		return &RecoveryStep{Action: RecoverAction, Project: record.send.Project, Key: record.key, Write: write}, err
 	}
 	return nil, nil
@@ -562,7 +591,7 @@ func (r *recovery) completeImport() (*RecoveryStep, error) {
 	original := completion.Retire
 	write, err := DecideRetirement(RetirementRequest{
 		Key: original.Entry.Key, Record: AdmissionRecord{Send: &original.Record}, Revision: original.Entry.Revision, Lease: r.lease,
-		Group: original.Group, Target: original.Group.Target, ActivationID: r.activation, Fence: r.in.Fence,
+		Group: original.Group, Target: original.Group.Target, ActivationID: r.activation, Reads: r.stageRead(),
 	})
 	return &RecoveryStep{Action: RecoverRetire, Project: original.Record.Project, Key: original.Entry.Key, Write: write}, err
 }

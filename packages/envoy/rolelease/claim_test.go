@@ -400,12 +400,12 @@ func roleCopy(r *claimRig, project string, seq uint64, storedAt time.Time) (role
 			return rolelease.MailboxCopy{}, err
 		}
 	}
-	subject, err := native.RoleMailboxSubject(project, "reviewer")
+	_, sent, err := roleMail(clRole, project, fmt.Sprintf("pub-%d", seq))
 	if err != nil {
 		return rolelease.MailboxCopy{}, err
 	}
 	r.mailbox.NextStoredAt(storedAt)
-	published, err := r.mailbox.Publish(ctx, rolelease.Publish{Subject: subject, MsgID: fmt.Sprintf("role-copy-%d", seq), PublicationID: fmt.Sprintf("pub-%d", seq), Body: []byte("role mail")})
+	published, err := r.mailbox.Publish(ctx, sent)
 	if err != nil {
 		return rolelease.MailboxCopy{}, err
 	}
@@ -421,9 +421,10 @@ func commitReceipt(r *claimRig, req clReceipt) error {
 		Session: req.session, ClientInstanceID: req.instance, Pair: req.pair, Scope: succScope(clProject, clOther),
 		Project: req.project, PublicationID: c.PublicationID, Sequence: req.sequence,
 	}
+	record := recordNaming(c, req.project)
 	var scan rolelease.PrefixScan
 	for range 20 {
-		d, err := rolelease.DecideReceipt(r.read(), request, rolelease.CopyEvidence{Stored: &c}, scan)
+		d, err := rolelease.DecideReceipt(r.read(), request, rolelease.CopyEvidence{Stored: &c, Record: &record}, scan)
 		if err != nil {
 			return err
 		}
@@ -449,7 +450,42 @@ func commitReceipt(r *claimRig, req clReceipt) error {
 }
 
 func recordNaming(c rolelease.MailboxCopy, project string) rolelease.SendRecord {
-	return rolelease.SendRecord{State: rolelease.SendStored, PublicationID: c.PublicationID, OriginSubject: s3Origin, Role: clRole, Project: project}
+	record, _, err := roleMail(clRole, project, c.PublicationID)
+	if err != nil {
+		panic(fmt.Sprintf("a fixture copy has no record: %v", err))
+	}
+	return record
+}
+
+func roleMail(role, project, publication string) (rolelease.SendRecord, rolelease.Publish, error) {
+	send := s3Send(publication)
+	record := rolelease.SendRecord{
+		State: rolelease.SendAccepting, PublicationID: publication, OriginSubject: send.OriginSubject, StatedSender: send.StatedSender, SenderKind: send.SenderKind,
+		Route: send.Route, Caller: send.Caller, Role: role, Project: project, Path: rolelease.PathCanonical, Message: s3Envelope, CreatedAt: send.CreatedAt,
+	}
+	publish, err := rolelease.SendCopy(record, leaseStream, 0)
+	publish.ExpectLastSubjectSequence = nil
+	record.State, record.Message = rolelease.SendStored, ""
+	return record, publish, err
+}
+
+func storedMail(role, project, publication string, seq uint64) (rolelease.MailboxCopy, rolelease.SendRecord, error) {
+	record, sent, err := roleMail(role, project, publication)
+	if err != nil {
+		return rolelease.MailboxCopy{}, record, err
+	}
+	digest, err := rolelease.RecordDigest(record)
+	return rolelease.MailboxCopy{
+		StreamID: leaseStream, Sequence: seq, Subject: sent.Subject, MsgID: sent.MsgID, PublicationID: publication, Digest: digest, Headers: sent.Headers, Body: sent.Body,
+	}, record, err
+}
+
+func (r *claimRig) decideExpiry(read rolelease.LeaseRead, c rolelease.MailboxCopy, project string, now time.Time) (rolelease.ExpiryDecision, error) {
+	return scannedExpiry(func(scan rolelease.PrefixScan) (rolelease.ExpiryDecision, error) {
+		return rolelease.DecideExpiry(read, c, recordNaming(c, project), scan, now)
+	}, func(scan rolelease.PrefixScan) (rolelease.PrefixScan, error) {
+		return rolelease.ScanPrefix(context.Background(), r.mailbox, scan, 8)
+	})
 }
 
 func expireDueCopy(r *claimRig, project string, seq uint64) error {
@@ -458,7 +494,7 @@ func expireDueCopy(r *claimRig, project string, seq uint64) error {
 		return err
 	}
 	_, err = attempt(r, func(read rolelease.LeaseRead) (struct{}, *rolelease.Batch, error) {
-		d, err := rolelease.DecideExpiry(read, c, recordNaming(c, project), time.Now())
+		d, err := r.decideExpiry(read, c, project, time.Now())
 		if err == nil && d.Outcome != rolelease.ExpiryDecided {
 			err = fmt.Errorf("the expiry of %d answers %q", seq, d.Outcome)
 		}
@@ -2601,13 +2637,11 @@ func vacatedLease(lease rolelease.Lease) rolelease.Lease {
 }
 
 func storeRetainedMail(r *claimRig, from, through uint64) error {
-	subject, err := native.RoleMailboxSubject(clProject, "reviewer")
-	if err != nil {
-		return err
-	}
 	for seq := from; seq <= through; seq++ {
-		sent := rolelease.NewSendCopy(subject, fmt.Sprintf("pub-%d", seq), nil, []byte("unread"), time.Now())
-		sent.PublicationID = fmt.Sprintf("pub-%d", seq)
+		_, sent, err := roleMail(clRole, clProject, fmt.Sprintf("pub-%d", seq))
+		if err != nil {
+			return err
+		}
 		if _, err := r.mailbox.Publish(context.Background(), sent); err != nil {
 			return err
 		}

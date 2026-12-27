@@ -1,0 +1,12 @@
+# control-decision-survives-its-close: a decision stays after its close, so its repeat closes the retry, which violates controlClosesWhatItDecided.
+--- a/tests/models/role-epoch/lease_control.qnt
++++ b/tests/models/role-epoch/lease_control.qnt
+@@ -409,7 +409,7 @@
+     val closed = if (controlOpen(r)) withRecord(k, id, { ...r, state: closeOf(r), closedBy: k.stages.get(id).activation }) else k
+     all {
+       k.stages.keys().contains(id) or controls.admissions.get(id) > 1,
+-      if (due) commitMoved(controls, { ...closed, stages: dropKey(k.stages, id) }, controlEvent("close", id, if (controlOpen(r)) closeOf(r) else "kept"))
++      if (due) commitMoved(controls, closed, controlEvent("close", id, if (controlOpen(r)) closeOf(r) else "kept"))
+       else commitControls(controls, k, controlEvent("close", id, "nothing")),
+     }
+   }

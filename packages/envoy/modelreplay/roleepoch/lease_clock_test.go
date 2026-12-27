@@ -2,6 +2,8 @@ package roleepoch_test
 
 import (
 	"errors"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -114,7 +116,17 @@ func lrTimes(states []decodedState) (lrSchedule, error) {
 	holderClaim := claimed
 	prepared := map[int64]int{}
 	answered := map[int64]int{}
+	created := map[int64]int{}
 	for k, s := range states {
+		if k > 0 && s.Outcome.Name == "endSend" {
+			c.atLeast(steps[k], created[s.Outcome.Pub], rolelease.OldRecordAge)
+		}
+		maps.DeleteFunc(created, func(pub int64, _ int) bool { _, held := s.Bucket.Records[pub]; return !held })
+		for pub, r := range s.Bucket.Records {
+			if _, known := created[pub]; r.State == "accepting" && !known {
+				created[pub] = steps[k]
+			}
+		}
 		if k > 0 && s.Outcome.Name == "purgeAdmission" {
 			first, ok := answered[s.Outcome.Pub]
 			if !ok {
@@ -167,6 +179,9 @@ func lrTimes(states []decodedState) (lrSchedule, error) {
 					break
 				}
 			}
+		case o.Name == "switchForward" && !o.Refused:
+			raised := slices.IndexFunc(states, func(s decodedState) bool { return s.Forward.Turn == before.Forward.Barrier })
+			c.atLeast(steps[k], steps[raised], rolelease.ForwardSwitchWait)
 		case o.Name == "commitActivation":
 			c.atMost(steps[k], prepared[before.Lease.Activation.ID], rolelease.ActivationWindow-time.Second)
 			holderClaim = steps[k]

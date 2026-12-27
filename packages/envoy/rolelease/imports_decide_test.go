@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
@@ -298,6 +299,7 @@ func newRetirementWorld(t *testing.T, activating bool) *retirementWorld {
 	lease := rolelease.Lease{Generation: 3, Role: recRole}
 	if activating {
 		lease.Activating = quiesced(recActivation, rolelease.MoverFirstUse, recAt(time.Minute), drainEvidence())
+		putClosedHead(w.b, 3, recRole, recActivation)
 	} else {
 		active := vacantActive(3)
 		active.PendingImport = &rolelease.ImportDescriptor{ActivationID: recActivation, Boundary: rolelease.StreamPosition{StreamID: recStream, Sequence: 120}, LegacyBase: rolelease.LegacyBase{Revision: 812}, ScanID: recWakeID}
@@ -324,7 +326,21 @@ func (w *retirementWorld) request(t testing.TB) rolelease.RetirementRequest {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return rolelease.RetirementRequest{Key: w.pKey, Record: record, Revision: entry.Revision, Lease: lease, Group: w.group, Target: w.group.Target, ActivationID: recActivation, Fence: stageFence(recActivation)}
+	return rolelease.RetirementRequest{Key: w.pKey, Record: record, Revision: entry.Revision, Lease: lease, Group: w.group, Target: w.group.Target, ActivationID: recActivation, Reads: w.reads(t)}
+}
+
+func keptCopy(target rolelease.StoredCopy) rolelease.MailboxCopy {
+	return rolelease.MailboxCopy{
+		StreamID: target.StreamID, Sequence: target.Sequence, StoredAt: target.StoredAt,
+		Headers: native.Headers{{Name: native.HeaderMailboxStreamID, Value: target.StreamID}},
+	}
+}
+
+func (w *retirementWorld) reads(t testing.TB) rolelease.ImportStageRead {
+	t.Helper()
+	read := stageReads(t, w.b, keptCopy(w.group.Target))
+	read.Fence = stageFence(recActivation)
+	return read
 }
 
 func (w *retirementWorld) retire(t testing.TB, decide retireDecide, r rolelease.RetirementRequest) error {
@@ -393,6 +409,32 @@ func TestLegacyRetirementPreservesTerminalAnswerAndUnreadTarget(t *testing.T) {
 			}
 			return w.targetUnchanged()
 		}},
+		{"a-gone-target-needs-its-own-end", func(decide retireDecide) error {
+			for name, c := range map[string]struct {
+				change func(x *rolelease.SendRecord)
+				want   error
+			}{
+				"undecided": {func(*rolelease.SendRecord) {}, rolelease.ErrCopyUnverified},
+				"handled":   {func(x *rolelease.SendRecord) { x.State = rolelease.SendSettled }, nil},
+				"expired": {func(x *rolelease.SendRecord) {
+					x.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeExpired, Nonce: leaseNonce, ReadState: rolelease.ReadUnknown, Owed: true}
+				}, nil},
+			} {
+				w := newRetirementWorld(t, false)
+				x, err := rolelease.DecodeAdmissionRecord(w.xKey, w.xValue)
+				if err != nil {
+					return err
+				}
+				c.change(x.Send)
+				w.b.Put(w.xKey, encodeSend(t, w.xKey, *x.Send))
+				request := w.request(t)
+				request.Reads.Copies = nil
+				if err := w.retire(t, decide, request); !errors.Is(err, c.want) {
+					return fmt.Errorf("%s: the retirement over a gone target answers %v, want %v", name, err, c.want)
+				}
+			}
+			return nil
+		}},
 		{"wrong-revision-or-target", func(decide retireDecide) error {
 			w := newRetirementWorld(t, false)
 			stale := w.request(t)
@@ -448,6 +490,10 @@ func TestLegacyRetirementPreservesTerminalAnswerAndUnreadTarget(t *testing.T) {
 	}
 	faults := []recFault[retireDecide]{
 		{"settle-x-from-retirement", "retires-only-the-transport", settlesTarget},
+		{"retire-the-last-copy", "a-gone-target-needs-its-own-end", func(_ *leasetest.Bucket, r rolelease.RetirementRequest) (*rolelease.Batch, error) {
+			r.Reads.Copies = append(r.Reads.Copies, keptCopy(r.Target))
+			return rolelease.DecideRetirement(r)
+		}},
 	}
 	recRunRows(t, real, rows, faults)
 }
@@ -456,13 +502,13 @@ type unreadDecisions struct {
 	decide importDecide
 	record func(d rolelease.ImportDecision, base rolelease.SendRecord) (rolelease.SendRecord, error)
 	retire retireDecide
-	expire func(read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error)
+	expire func(read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error)
 }
 
 func (u unreadDecisions) world() *s2World {
 	w := newS2World(s2Real().with(func(s *s2Impl) {
-		s.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
-			return u.expire(read, c, record, now)
+		s.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
+			return u.expire(read, c, record, scan, now)
 		}
 	}))
 	w.put(s2Lease(true))
@@ -569,8 +615,8 @@ func TestReadUnknownStartsUnreadAndPreservesIdentity(t *testing.T) {
 	settled := real
 	settled.retire = settlesTarget
 	dropped := real
-	dropped.expire = func(read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
-		d, err := rolelease.DecideExpiry(read, c, record, now)
+	dropped.expire = func(read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
+		d, err := rolelease.DecideExpiry(read, c, record, scan, now)
 		if err != nil || d.Notice == nil {
 			return d, err
 		}

@@ -1,0 +1,12 @@
+# control-quiesce-beside-a-key: a move quiesces beside an operation key whose executor still runs, which violates controlNoStartUnderActivation.
+--- a/tests/models/role-epoch/lease_control.qnt
++++ b/tests/models/role-epoch/lease_control.qnt
+@@ -343,7 +343,7 @@
+ 
+   // The move is quiesced once no operation key is left.
+   action controlQuiesce: bool = {
+-    val drained = controlKeys.operations == Map()
++    val drained = true
+     if (drained) all {
+       quiesce,
+       putControls({ ...controls, movers: controls.movers.union(Set(lease.activation.id)) }, controlKeys, controlEvent("quiesce", 0, "quiesced")),

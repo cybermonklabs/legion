@@ -112,17 +112,16 @@ func TestADrainOfEveryOperationStaysWithinTheBatchLimit(t *testing.T) {
 		b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
 		headKey := rolelease.ControlHeadKey(s3Gen, recRole)
 		clearing := s3Hex(rolelease.MaxControlOpen)
-		put := func(key string, value []byte, err error) uint64 {
+		put := func(key string, value []byte, err error) {
 			t.Helper()
 			if err != nil {
 				t.Fatal(err)
 			}
-			return b.Put(key, value)
+			b.Put(key, value)
 		}
-		head := rolelease.ControlHead{Closed: recActivation, Open: rolelease.MaxControlOpen, Clearing: clearing}
-		value, err := rolelease.EncodeControlHead(headKey, head)
-		revision := put(headKey, value, err)
-		var remaining []rolelease.LiveOperation
+		value, err := rolelease.EncodeControlHead(headKey, rolelease.ControlHead{Closed: recActivation, Open: rolelease.MaxControlOpen, Clearing: clearing})
+		put(headKey, value, err)
+		ended := map[string]bool{}
 		for n := range rolelease.MaxControlOpen + 1 {
 			operation := rolelease.ControlOperation{ID: s3Hex(n), Kind: rolelease.ControlOperationReap, Executor: "executor-1"}
 			if n == rolelease.MaxControlOpen {
@@ -130,34 +129,27 @@ func TestADrainOfEveryOperationStaysWithinTheBatchLimit(t *testing.T) {
 			}
 			key := ctlOpKey(operation.ID)
 			value, err := rolelease.EncodeControlOperation(key, operation)
-			remaining = append(remaining, rolelease.LiveOperation{Key: key, Revision: put(key, value, err), Operation: operation, Ended: true})
+			put(key, value, err)
+			ended[key] = true
 		}
-		for len(remaining) > 0 {
-			batch, err := rolelease.DrainDelete(s3Gen, recRole, head, revision, remaining)
+		drain := drainRead(b, s3Gen, recRole, recActivation, ended)
+		for len(drain.Remaining) > 0 {
+			batch, err := rolelease.DrainDelete(s3Gen, recRole, recActivation, drain, ctlClaimReset)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if _, err := b.Apply(t.Context(), batch); err != nil {
 				t.Fatal(err)
 			}
-			entry, _ := b.Peek(headKey)
-			if head, err = rolelease.DecodeControlHead(headKey, entry.Value); err != nil {
-				t.Fatal(err)
-			}
-			revision = entry.Revision
-			left := remaining[:0]
-			for _, op := range remaining {
-				if e, _ := b.Peek(op.Key); !e.Deleted {
-					left = append(left, op)
-				}
-			}
-			if len(left) == len(remaining) {
+			next := drainRead(b, s3Gen, recRole, recActivation, ended)
+			if len(next.Remaining) >= len(drain.Remaining) {
 				t.Fatal("the drain's batch deleted no key")
 			}
-			remaining = left
+			drain = next
 		}
-		if head.Open != 0 || head.Clearing != "" {
-			t.Fatalf("the drained head is %+v", head)
+		head := drain.Head.Head
+		if !drain.Complete || head.Closed != recActivation || head.Open != 0 || head.Clearing != "" {
+			t.Fatalf("the drained head is %+v", drain)
 		}
 	})
 }

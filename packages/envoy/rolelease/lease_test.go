@@ -583,10 +583,6 @@ func leaseEvidenceSizes(t testing.TB) []leaseSize {
 	read := func(lease rolelease.Lease) rolelease.LeaseRead {
 		return rolelease.LeaseRead{Key: key, Found: true, Entry: rolelease.Entry{Key: key, Value: encode(lease), Revision: 9}}
 	}
-	subject, err := native.RoleMailboxSubject(project, strings.TrimPrefix(claimable.Role, project+"."))
-	if err != nil {
-		t.Fatal(err)
-	}
 	h := claimable.Active.Holder
 	scope, err := rolelease.ReadCaller{Projects: []string{project}}.Scope()
 	if err != nil {
@@ -596,10 +592,13 @@ func leaseEvidenceSizes(t testing.TB) []leaseSize {
 		AttemptID: strings.Repeat(`\`, 1024), PublicationID: strings.Repeat(`"`, 1024), Role: claimable.Role,
 		Project: project, StreamID: leaseStream, Sequence: rolelease.MaxCounter,
 	}
-	stored := rolelease.MailboxCopy{StreamID: leaseStream, Sequence: rolelease.MaxCounter, Subject: subject, PublicationID: binding.PublicationID}
+	stored, record, err := storedMail(claimable.Role, project, binding.PublicationID, binding.Sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
 	claim, err := rolelease.DecideInputClaim(read(claimable), rolelease.InputClaimRequest{
 		Session: h.Session, ClientInstanceID: h.ClientInstanceID, Pair: claimable.Active.Pair, Scope: scope, Binding: binding,
-	}, &stored, nil)
+	}, &stored, &record)
 	if err != nil || claim.Write == nil {
 		t.Fatalf("the sizing input claim answers %q with no write: %v", claim.Outcome, err)
 	}
@@ -836,11 +835,10 @@ func sweepWatermarkFailures(t testing.TB, c sweepCodec) []string {
 		copied = &plan.Batches[0]
 	}
 	keeps("a generation copy keeps the watermark", copied, err)
-	subject, err := native.RoleMailboxSubject("PROJ", "reviewer")
+	stored, record, err := storedMail(base.Role, "PROJ", "pub-520", 520)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored := rolelease.MailboxCopy{StreamID: leaseStream, Sequence: 520, Subject: subject, PublicationID: "pub-520"}
 	scope, err := rolelease.ReadCaller{Projects: []string{"PROJ"}}.Scope()
 	if err != nil {
 		t.Fatal(err)
@@ -855,7 +853,7 @@ func sweepWatermarkFailures(t testing.TB, c sweepCodec) []string {
 	receipt, err := c.receipt(read, rolelease.ReceiptRequest{
 		Session: a.Holder.Session, ClientInstanceID: a.Holder.ClientInstanceID, Pair: a.Pair, Scope: scope,
 		Project: "PROJ", PublicationID: stored.PublicationID, Sequence: stored.Sequence,
-	}, rolelease.CopyEvidence{Stored: &stored}, scan)
+	}, rolelease.CopyEvidence{Stored: &stored, Record: &record}, scan)
 	keeps("a receipt keeps the watermark", receipt.Write, err)
 	return failed
 }
