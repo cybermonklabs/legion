@@ -44,11 +44,14 @@
 // stream or registration pair, and at a further marker of its own pair once it is activated: the
 // pair can have moved and come back since, and the copies that only the merged view holds stand
 // before the marker that fan-out then stores again.
-// Before activation, a marker or excluded copy with no host work advances read_seq but keeps
-// mailbox_seq. A genuinely host-handled own copy or frame gap, and an own copy with a durable
-// refusal, may advance mailbox_seq before activation; the activation marker itself moves both
-// cursors. A durable refusal keeps the source pair and does not activate the context. Sibling and
-// predecessor work never advances the context's own mailbox floor.
+// A stored gap marker passes only after the host records its report, with outcome gap and no source
+// movement: read_seq passes it in its reading view, and mailbox_seq passes an own-mailbox marker.
+// Earlier-view markers move no read_seq, and earlier-stream markers move nothing. Frame-carried
+// and answer-carried retention evidence moves no cursor by itself. A restarted view passes finished
+// own items at or below saved mailbox_seq in order, without another Handle or ReportGap, under the
+// same stream identity. Newly eligible sibling copies still reach the host.
+// Registration, rebuild_complete and term markers account for their place without handling mail;
+// activation still requires the matching registration marker above the saved floor and restore bound.
 // Gap.ReloadableIssueState names current Dispatch issue state from the context's applied follows.
 // It is a reload hint, not recovered mail; a role mailbox's gap has no such state.
 //
@@ -64,6 +67,15 @@
 // disconnect or session end; it needs no later request. A copy whose envelope's source
 // native.PublisherSourceAllowed refuses on its Envoy-Origin-Subject is refused permanently as
 // forged_source.
+// Before the first Handle of each context start, including role delivery, Host.SavedSourcePlace
+// receives the saved source position or nil and must return. The notification runs off the owner
+// loop, takes the session's cancellable context, has no answer or retry, and is not repeated on a
+// reconnect or view restart. Session copies, including predecessor copies, carry Copy.Source;
+// role copies carry nil. The host records each session copy's source even for already-applied mail.
+// After accepting a stored context_unknown marker naming the reading context itself, the machine
+// stops session and role delivery and checks the tail immediately. A registered answer resumes
+// without another registration or view restart; a challenge follows report-before-registration
+// recovery. Markers naming another context or an ended session impose no such barrier.
 //
 // A tail answer that offers predecessor mail starts an inherited read, before or after activation.
 // Its frames are accepted only as catch-up frames of that pending request, for the predecessors its

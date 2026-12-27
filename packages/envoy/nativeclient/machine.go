@@ -229,6 +229,8 @@ type contextState struct {
 	// refusals it met, so a tail answer to a request sent before a registration committed is told
 	// apart from one sent after it.
 	registrations uint64
+	view          uint64
+	markerCheck   bool
 	reg           *registration
 
 	subscribed bool
@@ -521,6 +523,7 @@ type item struct {
 	copy    *Copy
 	gap     *Gap
 	refusal *deadLetter
+	view    uint64
 }
 
 type write struct {
