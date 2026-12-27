@@ -19,6 +19,7 @@ go_test(
     srcs = [
         "firingat_test.go",
         "judgerule_test.go",
+        "receiptwaits_test.go",
     ],
     embed = [":markcheck"],
     deps = ["//packages/envoy/alertrules"],
