@@ -1156,27 +1156,47 @@ func TestRegisterPlanTakesADependentReviewerWithNoImplementer(t *testing.T) {
 	}
 }
 
-// A plan registered today, not one carried through an upgrade: its task b joins two inputs and
-// takes the issue's merge, and no step of it implements. Selection takes it, and the steps Legion
-// stores are the two the plan declares, so Legion adds no implementer of its own (INFRA-3570 R12,
-// R13).
-func TestRegisterPlanTakesANewPlanWhoseJoiningMergingTaskHasNoImplementer(t *testing.T) {
+// Plans registered today, not carried through an upgrade. Selection takes each, and the steps
+// Legion stores are the ones the plan declares, so Legion adds no implementer of its own
+// (INFRA-3570 R12, R13). The second case is the negative control of the first: its task reads one
+// input and merges nothing, so nothing of it is prepared, and a rule that gave preparation to
+// whichever agent launches first would make its reader prepare a pull request for unchanged work.
+// Which step prepares is read in record's TestPreparationGoesToTheAgentThatProducedOrJoinedTheWork,
+// and daemon's TestACustomCheckWithoutAnImplementerReadsTheInputWithoutCreatingItsBranch shows the
+// check-only consumer of one input creating neither branch nor pull request.
+func TestRegisterPlanTakesANewPlanWhoseTaskHasNoImplementer(t *testing.T) {
 	t.Parallel()
-	w := newPlanWorld(t, true)
-	w.givesWithSlug()
-	a, c := taskBlock("a", "implementer reviewer"), taskBlock("c", "implementer reviewer")
-	needs := childRef("a") + " " + childRef("c")
-	w.h.handoffs.givePlan(childDoc, 1, roleBlock("auditor", plan.TypeReview), a, c, needing(taskBlock("b", "tester auditor"), needs))
-	if got := w.registeredAdded(t, w.root, 1); !slices.Equal(got, []string{"a", "c", "b"}) {
-		t.Fatalf("the first version of a plan whose merging task joins two inputs with no implementer added %v, want a, c and b", got)
-	}
-	var steps string
-	if err := w.h.store.Pool().QueryRow(t.Context(), `select string_agg(position || ' ' || role, ', ' order by position)
-		from plan_steps where issue = 'LEGION-209' and generation = 1 and task = 'b'`).Scan(&steps); err != nil {
-		t.Fatalf("read the stored steps of b: %v", err)
-	}
-	if steps != "1 tester, 2 auditor" {
-		t.Fatalf("the stored steps of b are %q, want %q: the first step prepares the branch and Legion adds no implementer", steps, "1 tester, 2 auditor")
+	for _, tc := range []struct {
+		name, steps, needs string
+		added, stored      []string
+	}{
+		{name: "its merging task joins two inputs", steps: "tester auditor", needs: childRef("a") + " " + childRef("c"),
+			added: []string{"a", "c", "b"}, stored: []string{"1 tester", "2 auditor"}},
+		{name: "its task reads one input and merges nothing", steps: "auditor", needs: childRef("a"),
+			added: []string{"a", "c", "b"}, stored: []string{"1 auditor"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newPlanWorld(t, true)
+			w.givesWithSlug()
+			a := taskBlock("a", "implementer reviewer")
+			c := taskBlock("c", "implementer reviewer")
+			if tc.needs == childRef("a") {
+				c = needing(taskBlock("c", "implementer reviewer"), childRef("b"))
+			}
+			w.h.handoffs.givePlan(childDoc, 1, roleBlock("auditor", plan.TypeReview), a, c, needing(taskBlock("b", tc.steps), tc.needs))
+			if got := w.registeredAdded(t, w.root, 1); !slices.Equal(got, tc.added) {
+				t.Fatalf("the first version of a plan whose task b has no implementer added %v, want %v", got, tc.added)
+			}
+			var steps string
+			if err := w.h.store.Pool().QueryRow(t.Context(), `select string_agg(position || ' ' || role, ', ' order by position)
+				from plan_steps where issue = 'LEGION-209' and generation = 1 and task = 'b'`).Scan(&steps); err != nil {
+				t.Fatalf("read the stored steps of b: %v", err)
+			}
+			if want := strings.Join(tc.stored, ", "); steps != want {
+				t.Fatalf("the stored steps of b are %q, want %q: Legion adds no step of its own", steps, want)
+			}
+		})
 	}
 }
 
