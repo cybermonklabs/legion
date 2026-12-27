@@ -51,6 +51,25 @@ func requireFieldRefusal(t *testing.T, answer *httptest.ResponseRecorder, status
 	return refusal
 }
 
+func requireNamesKeptCopy(t *testing.T, what string, answer *httptest.ResponseRecorder, stored bus.StoredMessage) {
+	t.Helper()
+	var held contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &held); err != nil {
+		t.Fatalf("%s: decode the copy at %d on %s: %v", what, stored.Sequence, stored.Subject, err)
+	}
+	var named struct {
+		EventID      string  `json:"event_id"`
+		KeptSequence *uint64 `json:"kept_sequence"`
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), &named); err != nil {
+		t.Fatalf("%s: decode the answer %s: %v", what, answer.Body.String(), err)
+	}
+	if answer.Code != http.StatusAccepted || named.EventID != held.EventID || named.KeptSequence == nil || *named.KeptSequence != stored.Sequence {
+		t.Errorf("%s = %d %s, want 202 naming the stored copy: event_id %s with kept_sequence %d",
+			what, answer.Code, answer.Body.String(), held.EventID, stored.Sequence)
+	}
+}
+
 func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -59,6 +78,7 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 	issuer := newClusterIssuer(t)
 	mux := messageRoutesMux(t, listener.route, issuer, nil)
 	token := issuer.token(t, rigDispatchPrincipal)
+	keyTakenMux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { mux.ServeHTTP(w, readingKeyTaken(r)) })
 	const target = "ses_keep_for_old_holder"
 
 	for _, tc := range []struct {
@@ -110,6 +130,7 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 						return stored.Cursor
 					}
 					copy := copies[0]
+					requireNamesKeptCopy(t, "the first keep", answer, copy)
 					if want := copy.Time.Add(3 * time.Hour).UnixMilli(); kept.KeptUntil != want {
 						t.Fatalf("kept_until = %d, want %d (store time plus three hours)", kept.KeptUntil, want)
 					}
@@ -155,6 +176,10 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					if err := json.Unmarshal(repeated.Body.Bytes(), &repeat); err != nil || repeated.Code != http.StatusAccepted || !repeat.Kept || repeat.KeptUntil != kept.KeptUntil || len(rig.stored(subject)) != 1 || len(rig.stored("notifications.envoy.kept.for.30.role."+role)) != 0 {
 						t.Fatalf("repeat = %d %s (%v), want the first copy's keep ending at %d", repeated.Code, repeated.Body.String(), err, kept.KeptUntil)
 					}
+					if repeat.EventID == kept.EventID || strings.Contains(repeated.Body.String(), `"kept_sequence"`) {
+						t.Errorf("a repeat that does not read key-taken answers = %s, want its own unstored event_id and no kept_sequence", repeated.Body.String())
+					}
+					requireNamesKeptCopy(t, "a repeat that reads key-taken answers", postMessage(keyTakenMux, tc.path, token, mustJSON(t, fields)), copy)
 					rig.settle(role)
 					expiredAt := copy.Time.Add(3*time.Hour + time.Minute)
 					if tc.path == "send" {
@@ -180,6 +205,17 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					if n := notice.notice; n.KeepFor != "3h0m0s" || n.CopyKind() != wantKind || n.DedupeKey != copy.Keep.Key || n.Sequence != copy.Sequence || notice.stored.MsgID != bus.KeptExpiryMsgID(role, copy.Sequence) {
 						t.Fatalf("expiry notice = %s, id %q; want key %s from the header at %d, kind %v, kept for 3h0m0s", notice.stored.Data, notice.stored.MsgID, copy.Keep.Key, copy.Sequence, wantKind)
 					}
+					rig.moveClock(0)
+					renewed := postMessage(keyTakenMux, tc.path, token, mustJSON(t, fields))
+					renewals := rig.stored("notifications.envoy.kept.for.30.role." + role)
+					if len(renewals) != 1 || renewals[0].Sequence <= copy.Sequence {
+						t.Fatalf("a keep after the first copy ended = %d %s and left %d copies on the 30-minute lane, want one new copy past %d",
+							renewed.Code, renewed.Body.String(), len(renewals), copy.Sequence)
+					}
+					requireNamesKeptCopy(t, "a keep after the first copy ended", renewed, renewals[0])
+					rig.settle(role)
+					rig.holdClock(renewals[0].Time.Add(31 * time.Minute))
+					sweepAgain(t, listener.cfg, sweep)
 				})
 			}
 		})

@@ -105,6 +105,9 @@ func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
 				repeat := request(t, r, key, caller{session: alice}, "alice again", "")
 				if r.status == http.StatusOK {
 					repeat.requireHeld(t, "A's repeated "+r.name, kept, true)
+					if strings.Contains(repeat.raw, `"kept_sequence"`) {
+						t.Fatalf("A's repeated %s answered %s, want no kept_sequence: nothing was kept", r.name, repeat.raw)
+					}
 					return
 				}
 				repeat.requireStatus(t, "A's repeated "+r.name, r.status)

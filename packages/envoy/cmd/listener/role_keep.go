@@ -572,6 +572,13 @@ type keptRoleCopy struct {
 	repeat   bool
 }
 
+func (k keptRoleCopy) sequenceFor(answered contracts.Envelope) uint64 {
+	if answered.EventID == "" || answered.EventID != k.item.EventID {
+		return 0
+	}
+	return k.sequence
+}
+
 type keptRolePublish func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error)
 
 func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, keep bus.Keep) (keptRoleCopy, error) {

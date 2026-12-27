@@ -269,15 +269,17 @@ type SendInput struct {
 // SendStateStopped, or the listener's no_receiver for a running session that advertises no
 // delivery mode. A listener that predates the field answers none, which reads as a connected
 // target. A send for a role that the listener kept on the role's kept lane, because the role's
-// claim named another session than the target when the send arrived, answers no State, and
-// EnvelopeID names the copy the lane holds: the message reaches the session that holds the role,
+// claim named another session than the target when the send arrived, answers no State,
+// EnvelopeID names the copy the lane holds, and KeptSequence names that copy's stream sequence
+// (zero when an older listener omits it): the message reaches the session that holds the role,
 // live, through the lane's walk, and the delivery records it sent like any other.
 type SendResult struct {
-	EnvelopeID string
-	Recipient  string
-	Duplicate  bool
-	State      string
-	Kept       bool
+	EnvelopeID   string
+	Recipient    string
+	Duplicate    bool
+	State        string
+	Kept         bool
+	KeptSequence uint64
 }
 
 // Client reads live session metadata from the Envoy listener.
@@ -1111,16 +1113,18 @@ func (input RolePublishInput) described() string {
 // may, leaves Session empty. Kept true is its 202: no live session holds the role, and the
 // listener keeps the message on the role's kept lane for the next session that holds the role
 // live, until KeptUntil (milliseconds since the epoch, zero when the listener named no end);
-// EnvelopeID names the kept copy, which for a repeat of an idempotency key whose copy is still
-// kept is that earlier copy, and Session is empty, whatever holder the answer names: that holder
-// is not live, and the copy goes to whichever session holds the role live next. The result
-// carries no duplicate verdict: the route answers one for a repeat, and EnvelopeID names the copy
-// the listener holds either way, since this client reads the key-taken answer (post).
+// EnvelopeID names the kept copy, KeptSequence names that copy's stream sequence (zero when an
+// older listener omits it or when Kept is false), which for a repeat of an idempotency key whose
+// copy is still kept is that earlier copy, and Session is empty, whatever holder the answer names:
+// that holder is not live, and the copy goes to whichever session holds the role live next. The
+// result carries no duplicate verdict: the route answers one for a repeat, and EnvelopeID names
+// the copy the listener holds either way, since this client reads the key-taken answer (post).
 type RolePublishResult struct {
-	EnvelopeID string
-	Kept       bool
-	KeptUntil  int64
-	Session    string
+	EnvelopeID   string
+	Kept         bool
+	KeptUntil    int64
+	KeptSequence uint64
+	Session      string
 }
 
 // PublishToRole publishes a Dispatch frame on a role's topic (contracts.RoleTopicPrefix + role)
@@ -1189,6 +1193,7 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 	switch {
 	case response.StatusCode == http.StatusAccepted:
 		result.Kept = true
+		result.KeptSequence = answer.KeptSequence
 	default:
 		result.Session = cmp.Or(answer.Recipient, answer.Holder)
 	}
@@ -1231,7 +1236,7 @@ func keptSend(response *http.Response) (SendResult, error) {
 	if !answer.Kept {
 		return SendResult{}, fmt.Errorf("%w: POST /v1/messages/send answered 202 naming no kept copy", ErrUnavailable)
 	}
-	return SendResult{EnvelopeID: answer.EventID, Recipient: answer.Recipient, Kept: true}, nil
+	return SendResult{EnvelopeID: answer.EventID, Recipient: answer.Recipient, Kept: true, KeptSequence: answer.KeptSequence}, nil
 }
 
 func sendTransportError(route string, err error, requestWritten bool) error {

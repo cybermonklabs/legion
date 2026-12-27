@@ -200,17 +200,42 @@ func logLines(logs *logtest.Buffer, level, msg string, fields map[string]any) in
 }
 
 func TestASendTheListenerKeptForTheRoleNamesTheKeptCopy(t *testing.T) {
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write([]byte(`{"event_id":"kept-envelope","recipient":"s1","kept":true,"kept_until":1800000000000}`))
-	}))
-	defer listener.Close()
-	result, err := New(listener.URL, sendIdentity(t)).Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"})
-	if err != nil {
-		t.Fatalf("a kept send: %v", err)
-	}
-	if result.EnvelopeID != "kept-envelope" || result.Recipient != "s1" || result.State != "" {
-		t.Fatalf("a kept send = %+v, want the kept copy's envelope for s1 and no state", result)
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   SendResult
+	}{
+		{
+			name: "with kept_sequence", status: http.StatusAccepted,
+			body: `{"event_id":"kept-envelope","recipient":"s1","kept":true,"kept_until":1800000000000,"kept_sequence":4294967297}`,
+			want: SendResult{EnvelopeID: "kept-envelope", Recipient: "s1", Kept: true, KeptSequence: 4294967297},
+		},
+		{
+			name: "without kept_sequence", status: http.StatusAccepted,
+			body: `{"event_id":"kept-envelope","recipient":"s1","kept":true,"kept_until":1800000000000}`,
+			want: SendResult{EnvelopeID: "kept-envelope", Recipient: "s1", Kept: true},
+		},
+		{
+			name: "delivered 200", status: http.StatusOK,
+			body: `{"event_id":"sent-envelope","recipient":"s1","state":"connected"}`,
+			want: SendResult{EnvelopeID: "sent-envelope", Recipient: "s1", State: SendStateConnected},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer listener.Close()
+			result, err := New(listener.URL, sendIdentity(t)).Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"})
+			if err != nil {
+				t.Fatalf("send: %v", err)
+			}
+			if result != tc.want {
+				t.Fatalf("send = %+v, want %+v", result, tc.want)
+			}
+		})
 	}
 }
 

@@ -181,6 +181,7 @@ type KeptSendResponse struct {
 	Holder       string          `json:"holder,omitempty"`
 	Kept         bool            `json:"kept"`
 	KeptUntil    int64           `json:"kept_until"`
+	KeptSequence uint64          `json:"kept_sequence,omitempty"`
 	Duplicate    bool            `json:"duplicate,omitempty"`
 }
 
@@ -200,6 +201,7 @@ type PublishResponse struct {
 	KeptReason          RoleState       `json:"kept_reason,omitempty"`
 	Recipient           string          `json:"recipient,omitempty"`
 	KeptUntil           int64           `json:"kept_until,omitempty"`
+	KeptSequence        uint64          `json:"kept_sequence,omitempty"`
 	LastSeen            *int64          `json:"last_seen,omitempty"`
 	Recipients          *int            `json:"recipients,omitempty"`
 	RecipientsConnected *int            `json:"recipients_connected,omitempty"`

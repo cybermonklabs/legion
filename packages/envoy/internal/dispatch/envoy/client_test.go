@@ -1299,6 +1299,11 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 			want: RolePublishResult{EnvelopeID: "envelope-2", Kept: true, KeptUntil: 1793003600000},
 		},
 		{
+			name: "the listener kept it with its kept_sequence", status: http.StatusAccepted,
+			body: `{"event_id":"envelope-5","kept":true,"kept_reason":"unclaimed","kept_until":1793003600000,"kept_sequence":42}`,
+			want: RolePublishResult{EnvelopeID: "envelope-5", Kept: true, KeptUntil: 1793003600000, KeptSequence: 42},
+		},
+		{
 			name: "control: kept for a holder that lapsed, which it names", status: http.StatusAccepted,
 			body: `{"event_id":"envelope-4","holder":"s9","holder_state":"unresponsive","kept":true,"kept_reason":"holder_lapsed","kept_until":1793003600000}`,
 			want: RolePublishResult{EnvelopeID: "envelope-4", Kept: true, KeptUntil: 1793003600000},

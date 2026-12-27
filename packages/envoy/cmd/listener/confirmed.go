@@ -340,6 +340,7 @@ func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {
 		Kept:         true,
 		KeptReason:   s.shown.State,
 		KeptUntil:    kept.until,
+		KeptSequence: kept.sequenceFor(s.item),
 		Duplicate:    duplicate,
 		Warnings:     s.warnings,
 	}

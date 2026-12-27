@@ -191,6 +191,7 @@ func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord,
 		Holder:       holder,
 		Kept:         true,
 		KeptUntil:    kept.until,
+		KeptSequence: kept.sequenceFor(*item),
 		Duplicate:    duplicate,
 	})
 }

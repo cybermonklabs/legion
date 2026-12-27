@@ -517,10 +517,11 @@ names the new form; nothing is refused for it yet.
 A publish to a role through the API resolves the role's holder, waits for the stream to store the
 forward to it, and answers `200` naming the holder and its `holder_state`. If no live session
 holds the role and no daemon takes a handoff, the listener can keep an eligible message for one
-hour. It answers `202` with `kept: true`, `kept_reason` and `kept_until`, the end of that hour in
-Unix milliseconds. The reason is `unclaimed` when nothing claims the role. If the claim's holder
-is not `live`, the reason is `holder_lapsed`, and the answer also names the holder, its
-`holder_state` ([The session list](#the-session-list)) and its `last_seen`. That claim stands: nothing is
+hour. It answers `202` with `kept: true`, `kept_reason`, `kept_until` (the end of that hour in
+Unix milliseconds) and `kept_sequence` (the stored kept copy's stream sequence, omitted where a
+repeat without `Envoy-Reads: key-taken` answers with the request's own unstored `event_id`). The
+reason is `unclaimed` when nothing claims the role. If the claim's holder is not `live`, the
+reason is `holder_lapsed`, and the answer also names the holder, its
 forwarded to the holder and nothing releases the claim, so a holder that is `unresponsive` keeps
 its role. The next session to hold the role live before `kept_until` is handed each kept message
 once, in the order the messages were kept, and that can be the same holder when it answers
@@ -631,8 +632,9 @@ refused `400` naming `keep_for`, and so is a value that does not parse, is not a
 minutes, or is below 1 minute or above the caller's bound, whose refusal names both bounds. When no
 live session holds the role and no Legion daemon takes the message, the listener keeps a message
 under source `dispatch` for that time though it names no `source_session`, and answers `202` with
-`kept_until` at the end of that time; a marked send whose role's claim names the target while the
-target is not live is kept the same way. A daemon names its own session as the sender of the
+`kept_until` at the end of that time and `kept_sequence` as the stored copy's stream sequence; a
+marked send whose role's claim names the target while the target is not live is kept the same way.
+A daemon names its own session as the sender of the
 message it asks a keep time for, and a daemon's message that names none is refused `404`, as any
 such publish to a role nobody holds is, unless `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`.
 Each keep time has a kept lane of its own, `notifications.envoy.kept.for.<minutes>.role.<role>`,
@@ -642,8 +644,9 @@ it read the message is handed it in turn, with the same keep time. When the time
 session taking it, the listener stores an expiry notice for Dispatch with the send's own dedupe
 key and the keep time (below), and sends no dead letter. A daemon's message is the daemon's own:
 when its time ends untaken, the listener sends the daemon's session a dead letter, and Dispatch
-hears nothing. A repeat of the send's key while its
-message is kept stores nothing new and names the first `kept_until`. A request with no `keep_for`
+hears nothing. A repeat of the send's key while its message is kept stores nothing new and names
+the first `kept_until`, and the first copy's `kept_sequence` where the answer names that copy's
+`event_id`. A request with no `keep_for`
 keeps the message for one hour on the role's default lane.
 A role publish can also set `connected_only: true`, as a send can: when no live session takes the
 publish, it is refused `409`, with nothing handed off and nothing kept.
