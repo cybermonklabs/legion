@@ -21,10 +21,12 @@ type wakeHolds struct {
 	mu       sync.Mutex
 	passes   map[uint64]int
 	running  sync.WaitGroup
+	// beatEvery is the progress interval, a third of the consumer's acknowledgement wait outside tests.
+	beatEvery time.Duration
 }
 
 func newWakeHolds(lifetime context.Context) *wakeHolds {
-	return &wakeHolds{lifetime: lifetime, passes: make(map[uint64]int)}
+	return &wakeHolds{lifetime: lifetime, passes: make(map[uint64]int), beatEvery: listenerConsumerAckWait() / 3}
 }
 
 func retryUnstoredWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, delay time.Duration) {
@@ -70,7 +72,7 @@ func (w *wakeHolds) hold(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	go func() {
 		defer w.running.Done()
 		defer w.forget(seq, pass)
-		stopBeat := w.beat(message)
+		stopBeat := w.beat(func() error { return message.msg.InProgress() })
 		defer stopBeat()
 		stopping := w.await(clk, wait)
 		if stopping && message.metadata.NumDelivered < consumerMaxDeliver {
@@ -83,18 +85,18 @@ func (w *wakeHolds) hold(cfg listenerDeliveryHandlerConfig, message deliveryMess
 
 // beat keeps the held delivery in progress through the wait and the attempt that follows it, so the
 // broker spends no delivery while this listener is still reading followed sessions or retrying.
-func (w *wakeHolds) beat(message deliveryMessage) (stop func()) {
+func (w *wakeHolds) beat(progress func() error) (stop func()) {
 	done, finished := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(finished)
-		beat := time.NewTicker(listenerConsumerAckWait() / 3)
+		beat := time.NewTicker(w.beatEvery)
 		defer beat.Stop()
 		for {
 			select {
 			case <-done:
 				return
 			case <-beat.C:
-				_ = message.msg.InProgress()
+				_ = progress()
 			}
 		}
 	}()

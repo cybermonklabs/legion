@@ -1059,6 +1059,7 @@ go_test(
         "wake_copies_test.go",
         "wake_dual_publication_test.go",
         "wake_envelopes_fixture_test.go",
+        "wake_hold_test.go",
         "wake_key_test.go",
         "wake_owed_forged_test.go",
         "wake_owed_hooks_test.go",
