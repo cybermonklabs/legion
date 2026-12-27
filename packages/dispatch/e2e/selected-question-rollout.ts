@@ -6,7 +6,14 @@ import { fileURLToPath } from "node:url";
 import { baseUrl, createIssue, createProject, editComment, patchIssue } from "./api";
 import { setHidden } from "./doc-links-page";
 import type { DispatchProcess } from "./harness-processes";
-import { apiPinCookie, binaryB, entryChunkOf, pagePinCookie, webDistOf } from "./harness-processes";
+import {
+  apiPinCookie,
+  binaryB,
+  dispatchProcesses,
+  entryChunkOf,
+  pagePinCookie,
+  webDistOf,
+} from "./harness-processes";
 import type { ReferenceWorld } from "./reference-surfaces";
 import { questionBlock, seedReferenceWorld } from "./reference-surfaces";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
@@ -80,6 +87,20 @@ export interface SelectedQuestionPopulation {
   readonly evidence: readonly string[];
   readonly builds: readonly string[];
   readonly required: readonly RequiredSelectedQuestionRun[];
+}
+
+export interface SelectedQuestionRunPart {
+  readonly part: number;
+  readonly parts: number;
+}
+
+function selectedQuestionPartIdentityProblems(selection: SelectedQuestionRunPart): string[] {
+  return Number.isSafeInteger(selection.part) &&
+    Number.isSafeInteger(selection.parts) &&
+    selection.part >= 1 &&
+    selection.parts >= selection.part
+    ? []
+    : ["the required run part must be one-based safe integers with part <= parts"];
 }
 
 export interface SelectedQuestionRunOutcome {
@@ -216,10 +237,7 @@ function readPopulation(path: string): SelectedQuestionPopulation {
   return population;
 }
 
-export function selectedQuestionCoverageProblems(
-  population: SelectedQuestionPopulation,
-  outcomes: readonly SelectedQuestionRunOutcome[]
-): string[] {
+function selectedQuestionPopulationProblems(population: SelectedQuestionPopulation): string[] {
   const problems: string[] = [];
   if (
     population.complete !== true ||
@@ -238,11 +256,11 @@ export function selectedQuestionCoverageProblems(
     problems.push("the supported browser identities are not exact and unique");
   if (!population.required.some((run) => run.form === "omitted-comment-map"))
     problems.push("the independent population names no authentic omitted-source warmed-map run");
-  const required = new Map<string, RequiredSelectedQuestionRun>();
+  const required = new Set<string>();
   for (const run of population.required) {
     const key = runKey(run);
     if (required.has(key)) problems.push(`duplicate required run ${key}`);
-    required.set(key, run);
+    required.add(key);
     if (
       !population.builds.includes(run.browserBuild) ||
       !/^sha256:[0-9a-f]{64}$/u.test(run.startingServerDigest) ||
@@ -297,17 +315,30 @@ export function selectedQuestionCoverageProblems(
   for (const build of population.builds) {
     if (!population.required.some((run) => run.browserBuild === build))
       problems.push(`supported build ${build} has no independently required run`);
+  }
+  return problems;
+}
+
+function selectedQuestionOutcomeProblems(
+  required: readonly RequiredSelectedQuestionRun[],
+  outcomes: readonly SelectedQuestionRunOutcome[]
+): string[] {
+  const problems: string[] = [];
+  const requiredKeys = new Set(required.map(runKey));
+  for (const build of new Set(required.map((run) => run.browserBuild))) {
     if (!outcomes.some((outcome) => outcome.run.browserBuild === build))
       problems.push(`missing supported build ${build}`);
   }
   const observed = new Map<string, SelectedQuestionRunOutcome[]>();
   for (const outcome of outcomes) {
     const key = runKey(outcome.run);
+    if (!requiredKeys.has(key))
+      problems.push(`unexpected outcome outside the required part ${key}`);
     const rows = observed.get(key) ?? [];
     rows.push(outcome);
     observed.set(key, rows);
   }
-  for (const [key] of required) {
+  for (const key of requiredKeys) {
     const matches = observed.get(key) ?? [];
     if (matches.length === 0) {
       problems.push(`missing required run ${key}`);
@@ -373,6 +404,104 @@ export function selectedQuestionCoverageProblems(
   return problems;
 }
 
+export function selectedQuestionCoverageProblems(
+  population: SelectedQuestionPopulation,
+  outcomes: readonly SelectedQuestionRunOutcome[]
+): string[] {
+  return [
+    ...selectedQuestionPopulationProblems(population),
+    ...selectedQuestionOutcomeProblems(population.required, outcomes),
+  ];
+}
+
+export function selectedQuestionPartitionProblems(
+  required: readonly RequiredSelectedQuestionRun[],
+  parts: readonly (readonly RequiredSelectedQuestionRun[])[]
+): string[] {
+  const problems: string[] = [];
+  const requiredKeys = new Set(required.map(runKey));
+  const counts = new Map<string, number>();
+  for (const [index, part] of parts.entries()) {
+    if (part.length > 1)
+      problems.push(
+        `required part ${index + 1} of ${parts.length} holds ${part.length} keys; cap is 1`
+      );
+    for (const run of part) {
+      const key = runKey(run);
+      if (!requiredKeys.has(key)) problems.push(`unexpected partition run ${key}`);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  for (const key of requiredKeys) {
+    const count = counts.get(key) ?? 0;
+    if (count === 0) problems.push(`uncovered required run ${key}`);
+    if (count > 1) problems.push(`doubled required run ${key}: assigned ${count} times`);
+  }
+  return problems;
+}
+
+export function selectedQuestionRunPart(): SelectedQuestionRunPart {
+  const part = process.env.DISPATCH_E2E_SELECTED_QUESTION_PART;
+  const parts = process.env.DISPATCH_E2E_SELECTED_QUESTION_PARTS;
+  if (
+    part === undefined ||
+    parts === undefined ||
+    !/^[1-9]\d*$/u.test(part) ||
+    !/^[1-9]\d*$/u.test(parts) ||
+    !Number.isSafeInteger(Number(part)) ||
+    !Number.isSafeInteger(Number(parts)) ||
+    Number(part) > Number(parts)
+  )
+    throw new Error(
+      "DISPATCH_E2E_SELECTED_QUESTION_PART and DISPATCH_E2E_SELECTED_QUESTION_PARTS must be one-based integer strings with PART <= PARTS"
+    );
+  const selection = { part: Number(part), parts: Number(parts) };
+  const input = process.env.DISPATCH_E2E_SELECTED_QUESTION_RUNS;
+  if (input === undefined || input === "")
+    throw new Error(
+      "DISPATCH_E2E_SELECTED_QUESTION_RUNS must name the parent's independent supported runs"
+    );
+  partitionSelectedQuestionRuns(readPopulation(input), selection);
+  return selection;
+}
+
+function partitionSelectedQuestionRuns(
+  population: SelectedQuestionPopulation,
+  selection: SelectedQuestionRunPart
+): readonly RequiredSelectedQuestionRun[] {
+  const invalid = selectedQuestionPartIdentityProblems(selection);
+  if (invalid.length > 0) throw new Error(invalid.join("\n"));
+  const ordered = population.required.map((run) => ({ key: runKey(run), run }));
+  ordered.sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
+  const parts: RequiredSelectedQuestionRun[][] = Array.from({ length: selection.parts }, () => []);
+  for (const [index, { run }] of ordered.entries()) {
+    const part = parts[index % selection.parts];
+    if (part === undefined) throw new Error(`uncovered required run ${runKey(run)}`);
+    part.push(run);
+  }
+  const problems = [
+    ...selectedQuestionPopulationProblems(population),
+    ...selectedQuestionPartitionProblems(population.required, parts),
+  ];
+  if (problems.length > 0) throw new Error(problems.join("\n"));
+  const required = parts[selection.part - 1];
+  if (required === undefined || required.length === 0)
+    throw new Error(`required part ${selection.part} of ${selection.parts} holds no run`);
+  return required;
+}
+
+function assertSelectedQuestionPartCoverage(
+  population: SelectedQuestionPopulation,
+  required: readonly RequiredSelectedQuestionRun[],
+  outcomes: readonly SelectedQuestionRunOutcome[]
+): void {
+  const problems = [
+    ...selectedQuestionPopulationProblems(population),
+    ...selectedQuestionOutcomeProblems(required, outcomes),
+  ];
+  if (problems.length > 0) throw new Error(problems.join("\n"));
+}
+
 export function assertSelectedQuestionCoverage(
   population: SelectedQuestionPopulation,
   outcomes: readonly SelectedQuestionRunOutcome[]
@@ -385,16 +514,7 @@ export function selectedQuestionCoverageControls(
   population: SelectedQuestionPopulation,
   outcomes: readonly SelectedQuestionRunOutcome[]
 ): void {
-  assertSelectedQuestionCoverage(population, outcomes);
-  const build = population.builds[0];
-  if (build === undefined) throw new Error("the missing-build control has no supported build");
-  expect(
-    selectedQuestionCoverageProblems(
-      population,
-      outcomes.filter((outcome) => outcome.run.browserBuild !== build)
-    ).some((problem) => problem.includes(`missing supported build ${build}`)),
-    "dropping one required build fails the independent comparison"
-  ).toBe(true);
+  selectedQuestionPartCoverageControls(population, population.required, outcomes);
   const removed = population.required.find(
     (run) =>
       run.direction === "rollback" &&
@@ -415,12 +535,66 @@ export function selectedQuestionCoverageControls(
   expect(selectedQuestionCoverageProblems(population, fewer)).toContain(
     `missing required run ${runKey(removed)}`
   );
+}
+
+function selectedQuestionPartCoverageControls(
+  population: SelectedQuestionPopulation,
+  required: readonly RequiredSelectedQuestionRun[],
+  outcomes: readonly SelectedQuestionRunOutcome[]
+): void {
+  assertSelectedQuestionPartCoverage(population, required, outcomes);
+  for (const build of new Set(required.map((run) => run.browserBuild))) {
+    expect(
+      selectedQuestionOutcomeProblems(
+        required,
+        outcomes.filter((outcome) => outcome.run.browserBuild !== build)
+      )
+    ).toContain(`missing supported build ${build}`);
+  }
   for (const outcome of outcomes) {
+    expect(
+      selectedQuestionOutcomeProblems(
+        required,
+        outcomes.filter((entry) => entry !== outcome)
+      )
+    ).toContain(`missing required run ${runKey(outcome.run)}`);
+    const withoutCounts = outcomes.map((entry) =>
+      entry === outcome ? { ...entry, requestCounts: undefined } : entry
+    );
+    expect(selectedQuestionOutcomeProblems(required, withoutCounts)).toContain(
+      `missing or incomplete actual request counts for ${runKey(outcome.run)}`
+    );
+    const fault = ["malformed", "transport", "silent-decode"].includes(outcome.run.case);
+    const companions =
+      outcome.run.case === "missing" || outcome.run.case === "denied"
+        ? (["malformed", "transport", "silent-decode"] as const).map((kind) => ({
+            ...outcome.run,
+            case: kind,
+            exception: outcome.run.case as SelectedQuestionException,
+          }))
+        : fault
+          ? [
+              {
+                ...outcome.run,
+                case: outcome.run.exception as SelectedQuestionException,
+                exception: undefined,
+              },
+            ]
+          : [];
+    for (const companion of companions) {
+      const missing = runKey(companion);
+      expect(
+        selectedQuestionPopulationProblems({
+          ...population,
+          required: population.required.filter((run) => runKey(run) !== missing),
+        })
+      ).toContain(`missing required ${fault ? "exception" : "fault/control"} companion ${missing}`);
+    }
     if (outcome.run.case === "restored" || outcome.run.form === "omitted-comment-map") {
       const without = outcomes.map((entry) =>
         entry === outcome ? { ...entry, restoration: undefined } : entry
       );
-      expect(selectedQuestionCoverageProblems(population, without)).toContain(
+      expect(selectedQuestionOutcomeProblems(required, without)).toContain(
         `missing observed same-source restoration for ${runKey(outcome.run)}`
       );
     }
@@ -437,7 +611,7 @@ export function selectedQuestionCoverageControls(
         entry === outcome ? { ...entry, controls: undefined } : entry
       );
       expect(
-        selectedQuestionCoverageProblems(population, without).some((problem) =>
+        selectedQuestionOutcomeProblems(required, without).some((problem) =>
           problem.includes(runKey(outcome.run))
         ),
         "an executed row without its applicable control result cannot fill its required key"
@@ -449,37 +623,45 @@ export function selectedQuestionCoverageControls(
           ? { ...entry, controls: { ...entry.controls, staleMapCleared: undefined } }
           : entry
       ) as SelectedQuestionRunOutcome[];
-      expect(selectedQuestionCoverageProblems(population, without)).toContain(
+      expect(selectedQuestionOutcomeProblems(required, without)).toContain(
         `missing warmed stale-map clearing outcome for ${runKey(outcome.run)}`
       );
     }
   }
-  assertSelectedQuestionCoverage(population, outcomes);
+  assertSelectedQuestionPartCoverage(population, required, outcomes);
 }
 
 function sha256File(path: string): string {
   return `sha256:${createHash("sha256").update(readFileSync(path)).digest("hex")}`;
 }
 
-function identityOf(
-  pageProcess: DispatchProcess,
-  start: DispatchProcess,
-  destination: DispatchProcess,
-  direction: "forward" | "rollback"
-) {
+function rolloutIdentities(candidate: DispatchProcess) {
   const envoy = fileURLToPath(new URL("../../envoy/", import.meta.url));
   const serverA = resolve(envoy, process.env.DISPATCH_E2E_SERVER_BIN || "dispatch-e2e");
   const serverB = binaryB ?? serverA;
-  const dist = readDist(webDistOf(pageProcess));
-  const entryDigest = dist.files.get(dist.entry);
-  if (entryDigest === undefined)
-    throw new Error("the required browser entry has no immutable digest");
-  return {
-    browserBuild: `index-sha256:${dist.indexSha256};entry-sha256:${entryDigest}`,
-    destinationServerDigest: sha256File(destination === "a" ? serverA : serverB),
-    direction,
-    startingServerDigest: sha256File(start === "a" ? serverA : serverB),
-  };
+  const serverDigests = new Map<string, string>();
+  for (const path of new Set([serverA, serverB])) serverDigests.set(path, sha256File(path));
+  const browserBuilds = new Map<string, string>();
+  for (const path of new Set(dispatchProcesses.map(webDistOf))) {
+    const dist = readDist(path);
+    const entryDigest = dist.files.get(dist.entry);
+    if (entryDigest === undefined)
+      throw new Error("the required browser entry has no immutable digest");
+    browserBuilds.set(path, `index-sha256:${dist.indexSha256};entry-sha256:${entryDigest}`);
+  }
+  return dispatchProcesses.flatMap((page) =>
+    dispatchProcesses.map((starting) => {
+      const destination: DispatchProcess = starting === "a" ? "b" : "a";
+      return {
+        page,
+        starting,
+        browserBuild: browserBuilds.get(webDistOf(page)),
+        startingServerDigest: serverDigests.get(starting === "a" ? serverA : serverB),
+        destinationServerDigest: serverDigests.get(destination === "a" ? serverA : serverB),
+        direction: destination === candidate ? "forward" : "rollback",
+      };
+    })
+  );
 }
 
 function requestCounts(responses: SelectedQuestionResponses, traffic: ApiRequests) {
@@ -558,6 +740,7 @@ export async function proveSelectedQuestionRollout(
   info: TestInfo,
   pageProcess: DispatchProcess,
   startingServer: DispatchProcess,
+  selection: SelectedQuestionRunPart,
   seam: SelectedQuestionRolloutSeam
 ): Promise<void> {
   const input = process.env.DISPATCH_E2E_SELECTED_QUESTION_RUNS;
@@ -566,36 +749,52 @@ export async function proveSelectedQuestionRollout(
       "DISPATCH_E2E_SELECTED_QUESTION_RUNS must name the parent's independent supported runs"
     );
   const population = readPopulation(input);
+  const part = partitionSelectedQuestionRuns(population, selection);
   const candidate = process.env.DISPATCH_E2E_SELECTED_QUESTION_CANDIDATE_PROCESS;
   if (candidate !== "a" && candidate !== "b")
     throw new Error(
       "DISPATCH_E2E_SELECTED_QUESTION_CANDIDATE_PROCESS must identify the candidate server from external evidence"
     );
-  if (
-    population.complete !== true ||
-    population.builds.length === 0 ||
-    population.required.length === 0 ||
-    population.evidence.length === 0
-  )
-    throw new Error("the independent supported population is empty or uncertain");
   const destination: DispatchProcess = startingServer === "a" ? "b" : "a";
-  const identity = identityOf(
-    pageProcess,
-    startingServer,
-    destination,
-    destination === candidate ? "forward" : "rollback"
+  const available = rolloutIdentities(candidate);
+  const identity = available.find(
+    (pair) => pair.page === pageProcess && pair.starting === startingServer
   );
-  const required = population.required.filter(
-    (run) =>
-      run.browserBuild === identity.browserBuild &&
-      run.startingServerDigest === identity.startingServerDigest &&
-      run.destinationServerDigest === identity.destinationServerDigest &&
-      run.direction === identity.direction
-  );
-  expect(
-    required.length,
-    "this exact browser/server pair belongs to the independently required runs"
-  ).toBeGreaterThan(0);
+  if (identity === undefined) throw new Error("the current browser/server pair has no identity");
+  const matchesIdentity = (run: RequiredSelectedQuestionRun, pair: (typeof available)[number]) =>
+    run.browserBuild === pair.browserBuild &&
+    run.startingServerDigest === pair.startingServerDigest &&
+    run.destinationServerDigest === pair.destinationServerDigest &&
+    run.direction === pair.direction;
+  const unavailable = part.filter((run) => !available.some((pair) => matchesIdentity(run, pair)));
+  if (unavailable.length > 0)
+    throw new Error(
+      unavailable
+        .map((run) => `required run has no available browser/server pair ${runKey(run)}`)
+        .join("\n")
+    );
+  const required = part.filter((run) => matchesIdentity(run, identity));
+  if (required.length === 0) {
+    await info.attach(`selected-question-not-applicable-${pageProcess}-${startingServer}`, {
+      body: JSON.stringify(
+        {
+          selection,
+          identity,
+          required: part,
+          status: "not-applicable",
+          outcomes: [],
+        },
+        null,
+        2
+      ),
+      contentType: "application/json",
+    });
+    info.skip(
+      true,
+      `part ${selection.part} of ${selection.parts} belongs to another browser/server pair`
+    );
+    return;
+  }
   const outcomes: SelectedQuestionRunOutcome[] = [];
   const failures: string[] = [];
   await releaseAfter(
@@ -1399,17 +1598,29 @@ export async function proveSelectedQuestionRollout(
           }
         }
       }
+      if (failures.length === 0)
+        selectedQuestionPartCoverageControls(population, required, outcomes);
       if (failures.length > 0) throw new Error(failures.join("\n"));
     },
     () =>
-      info.attach(`selected-question-outcomes-${pageProcess}`, {
-        body: JSON.stringify(
-          { independentPopulation: input, populationSha256: sha256File(input), identity, outcomes },
-          null,
-          2
-        ),
-        contentType: "application/json",
-      })
+      info.attach(
+        `selected-question-outcomes-${pageProcess}-part-${selection.part}-of-${selection.parts}`,
+        {
+          body: JSON.stringify(
+            {
+              independentPopulation: input,
+              populationSha256: sha256File(input),
+              identity,
+              selection,
+              required,
+              outcomes,
+            },
+            null,
+            2
+          ),
+          contentType: "application/json",
+        }
+      )
   );
 }
 
