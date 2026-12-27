@@ -2,7 +2,6 @@ package cistore
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -80,6 +79,16 @@ func (r *ClientReader) Head(ctx context.Context, owner, repo, number, sha string
 	return reader.Head(ctx, owner, repo, number, sha)
 }
 
+// HeadRecords reads the head's stored bytes without decoding them. A settler read includes every
+// matching repository spelling; an ordinary read includes the exact spelling alone.
+func (r *ClientReader) HeadRecords(ctx context.Context, owner, repo, number, sha string) ([]cievidence.StoredRecord, time.Duration, error) {
+	reader, err := r.bind()
+	if err != nil {
+		return nil, 0, err
+	}
+	return reader.HeadRecords(ctx, owner, repo, number, sha)
+}
+
 func (r *ClientReader) BoundedHeadReads() boundedHeadRead {
 	return r.Head
 }
@@ -122,76 +131,54 @@ func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (Sta
 	if r.settler {
 		return r.settlerHead(ctx, owner, repo, number, sha)
 	}
-	entry, err := r.bucket.GetFromLeader(ctx, Key(owner, repo, number, sha))
-	if errors.Is(err, nats.ErrKeyNotFound) {
-		return State{}, false, nil
-	}
+	records, _, err := r.HeadRecords(ctx, owner, repo, number, sha)
 	if err != nil {
 		return State{}, false, err
 	}
-	var state State
-	if err := json.Unmarshal(entry.Value(), &state); err != nil {
-		return State{}, false, fmt.Errorf("decode the CI record of %s/%s#%s at %s: %w", owner, repo, number, sha, err)
-	}
-	if state.Owner != owner || state.Repo != repo || state.Number != number || state.SHA != sha || state.Overflowed {
-		return State{}, false, fmt.Errorf("the CI record of %s/%s#%s at %s names another head or overflowed", owner, repo, number, sha)
-	}
-	return state, true, nil
+	return DecodeHeadRecord(owner, repo, number, sha, records)
 }
 
 func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
-	scanned, err := headKeys(ctx, r.clock, r.bucket, number, sha, Key(owner, repo, number, sha))
-	if err != nil || len(scanned) == 0 {
-		return State{}, false, err
-	}
-	maxAge, err := r.bucketMaxAge()
+	records, maxAge, err := r.HeadRecords(ctx, owner, repo, number, sha)
 	if err != nil {
 		return State{}, false, err
 	}
-	var states []State
-	var earliest, latest time.Time
-	overflowed := false
+	return FoldHeadRecords(owner, repo, number, sha, maxAge, records)
+}
+
+// HeadRecords reads a head's leader records and the age limit applied to them, without decoding.
+func (r *Reader) HeadRecords(ctx context.Context, owner, repo, number, sha string) ([]cievidence.StoredRecord, time.Duration, error) {
+	key := Key(owner, repo, number, sha)
+	if !r.settler {
+		entry, err := r.bucket.GetFromLeader(ctx, key)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			return nil, 0, nil
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		return []cievidence.StoredRecord{{Key: entry.Key(), Value: entry.Value(), Created: entry.Created()}}, 0, nil
+	}
+	scanned, err := headKeys(ctx, r.clock, r.bucket, number, sha, key)
+	if err != nil || len(scanned) == 0 {
+		return nil, 0, err
+	}
+	maxAge, err := r.bucketMaxAge()
+	if err != nil {
+		return nil, 0, err
+	}
+	records := make([]cievidence.StoredRecord, 0, len(scanned))
 	for _, found := range scanned {
 		entry, err := r.bucket.GetFromLeader(ctx, found.Key())
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
 		if err != nil {
-			return State{}, false, err
+			return nil, 0, err
 		}
-		var state State
-		if err := json.Unmarshal(entry.Value(), &state); err != nil {
-			return State{}, false, fmt.Errorf("decode the CI record of %s/%s#%s at %s under %s: %w", owner, repo, number, sha, entry.Key(), err)
-		}
-		named := strings.EqualFold(state.Owner, owner) && strings.EqualFold(state.Repo, repo)
-		if !named || state.Number != number || state.SHA != sha || entry.Key() != Key(state.Owner, state.Repo, state.Number, state.SHA) {
-			return State{}, false, fmt.Errorf("the CI record of %s/%s#%s at %s under %s names another head (%s/%s#%s at %s)",
-				owner, repo, number, sha, entry.Key(), state.Owner, state.Repo, state.Number, state.SHA)
-		}
-		overflowed = overflowed || state.Overflowed
-		if created := entry.Created(); earliest.IsZero() || created.Before(earliest) {
-			earliest = created
-		}
-		if created := entry.Created(); created.After(latest) {
-			latest = created
-		}
-		states = append(states, state)
+		records = append(records, cievidence.StoredRecord{Key: entry.Key(), Value: entry.Value(), Created: entry.Created()})
 	}
-	if len(states) == 0 {
-		return State{}, false, nil
-	}
-	var expiresAt, lastExpiresAt time.Time
-	if maxAge > 0 {
-		expiresAt, lastExpiresAt = earliest.Add(maxAge), latest.Add(maxAge)
-	}
-	if overflowed {
-		return State{}, false, &OverflowError{Owner: owner, Repo: repo, Number: number, SHA: sha,
-			ExpiresAt: expiresAt, LastExpiresAt: lastExpiresAt, MultiKey: len(states) > 1}
-	}
-	merged := MergeStates(states...)
-	merged.ExpiresAt, merged.LastExpiresAt, merged.MultiKey = expiresAt, lastExpiresAt, len(states) > 1
-	merged.HeadRecords = states
-	return merged, true, nil
+	return records, maxAge, nil
 }
 
 func (r *Reader) bucketMaxAge() (time.Duration, error) {

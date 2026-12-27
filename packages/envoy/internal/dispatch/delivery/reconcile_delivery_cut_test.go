@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -352,9 +353,14 @@ func TestAMissedDeliveryIsStoredByTheRedeliverySweep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	redeliveryPub, err := envoybus.ConnectCommand(t.Name(), []string{natsClient.Connection().ConnectedUrl()}, func(string) (string, bool) { return "", false }, "")
+	if err != nil {
+		t.Fatalf("connect redelivery publisher: %v", err)
+	}
+	t.Cleanup(redeliveryPub.Close)
 	sweep := redeliver.Sweeper{GitHub: hookClient, Clock: c, Logger: slog.Default(),
-		Open: func(ctx context.Context) (bus.KeyValue, error) {
-			return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), 1)
+		Open: func(ctx context.Context) (redeliver.State, error) {
+			return redeliveryPub.OpenRedeliveryState(ctx, 1, redeliver.Retention)
 		},
 	}
 	if _, err := sweep.Sweep(ctx, redeliver.Options{}); err != nil {

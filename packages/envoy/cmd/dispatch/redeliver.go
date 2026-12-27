@@ -1,11 +1,7 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7179
-//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7179
-//envoyboundary:allow handle bus.Client.Conn dispatch://INFRA-7179
 package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,8 +10,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -27,7 +23,7 @@ import (
 
 const redeliveryPace = time.Second
 
-func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, hook string, appID int64, counted *githubrate.Counter) (*redeliver.Sweeper, error) {
+func webhookSweeper(natsClient *envoybus.Publisher, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, hook string, appID int64, counted *githubrate.Counter) (*redeliver.Sweeper, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -41,11 +37,8 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 	if err != nil || github == nil {
 		return nil, err
 	}
-	open := func(ctx context.Context) (bus.KeyValue, error) {
-		if !natsClient.Connected() {
-			return bus.KeyValue{}, errors.New("NATS is not connected, so the sweep's state cannot be opened yet")
-		}
-		return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), replicas)
+	open := func(ctx context.Context) (redeliver.State, error) {
+		return natsClient.OpenRedeliveryState(ctx, replicas, redeliver.Retention)
 	}
 	return &redeliver.Sweeper{GitHub: github, Hook: hook, Open: open, Limits: limits,
 		ReportHold: github.ReportCallerHold(string(githubreads.WebhookRedelivery)), AppScope: scope, Logger: slog.Default(), Pace: redeliveryPace}, nil
@@ -118,12 +111,12 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: load envoy config: %v\n", err)
 		return 1
 	}
-	replicas, err := bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
+	replicas, err := envoybus.ParseNATSReplicas(env.get(envoybus.ReplicasEnvVar))
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithInboxPrefix(inboxPrefix))
+	natsClient, err := envoybus.ConnectCommand("dispatch-redeliver", envoyConfig.Envoy.NatsURLs, env.lookup, inboxPrefix)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
 		return 1

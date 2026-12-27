@@ -57,7 +57,7 @@ func (r cachedRecord) Hash() string {
 }
 
 func decodeRecord(entry kvwatch.Entry, verdictApp string) (cachedRecord, bool, error) {
-	st, keep, err := DecodeState(entry)
+	st, keep, err := DecodeState(entry.Key, entry.Value)
 	if err != nil || !keep {
 		return cachedRecord{}, keep, err
 	}

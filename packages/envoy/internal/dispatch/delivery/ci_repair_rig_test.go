@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -116,12 +116,12 @@ func newRepairRigWithOptions(t *testing.T, options ciRigOptions) *repairRig {
 	if err != nil {
 		t.Fatalf("new GitHub client: %v", err)
 	}
-	busClient, err := bus.Connect([]string{rig.url})
+	pub, err := envoybus.ConnectCommand(t.Name(), []string{rig.url}, func(string) (string, bool) { return "", false }, "")
 	if err != nil {
-		t.Fatalf("connect the repair's bus client: %v", err)
+		t.Fatalf("connect the repair's publisher: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, busClient) })
-	rig.publisher = &lanerepair.Publisher{GitHub: client, Bus: busClient, Readers: cievents.Readers(), Now: rig.clock.Now, RawStream: bus.Stream}
+	t.Cleanup(pub.Close)
+	rig.publisher = &lanerepair.Publisher{GitHub: client, Bus: pub, Readers: cievents.Readers(), Now: rig.clock.Now, RawStream: bus.Stream}
 	rig.step = rig.newStep()
 	return rig
 }

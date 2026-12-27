@@ -66,7 +66,7 @@ func TestAContinuousSweepWaitsForItsFilteredScanStopBeforeItReturns(t *testing.T
 		state := bus.NewKeyValue(noSweepCursor{bucket: bucket}, watch, streams)
 		sweeper := &redeliver.Sweeper{
 			GitHub: noSweepDeliveries{}, Logger: slog.Default(),
-			Open: func(context.Context) (bus.KeyValue, error) { return state, nil },
+			Open: func(context.Context) (redeliver.State, error) { return wrapKV(state), nil },
 		}
 		done := make(chan error, 1)
 		go func() {

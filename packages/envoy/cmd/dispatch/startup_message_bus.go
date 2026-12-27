@@ -29,17 +29,13 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	}()
 
 	boot, env, envoyConfig := state.boot, state.env, state.envoyConfig
-	var natsClient *bus.Client
+	var natsClient *envoybus.Publisher
 	var presence *streamPresence
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
 		var err error
-		options := boot.serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
-		if boot.StreamKeepPeriod > 0 {
-			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
-		}
-		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, options...)
+		natsClient, err = envoybus.ConnectPublisher("dispatch", envoyConfig.Envoy.NatsURLs, env.lookup, boot.NATSInboxPrefix, envoybus.PublisherClocks{})
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			state.exitBoot()
@@ -128,13 +124,13 @@ func (state *startupState) connectPrivateProjects() (*envoybus.PrivateProjects, 
 	return envoybus.ConnectPrivateProjects("dispatch-private-projects", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSInboxPrefix)
 }
 
-func busGitHubRate(client *bus.Client) githubRateStore {
+func busGitHubRate(client *envoybus.Publisher) githubRateStore {
 	return func(ctx context.Context, envelope listenerwire.Envelope) (bool, error) {
 		ack, err := client.PublishGithubRate(ctx, envelope)
 		return ack.Duplicate, err
 	}
 }
 
-func busGitHubRateReady(client *bus.Client) githubrateevents.Ready {
+func busGitHubRateReady(client *envoybus.Publisher) githubrateevents.Ready {
 	return client.ClickHouseDurableReads
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -34,8 +35,12 @@ func TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow(t *testing
 	_, natsURL := testnats.Start(t)
 	listener := makeCIStateBucket(t, natsURL)
 	t.Cleanup(listener.StopWatch)
-	client := connectDispatchPublisher(t, natsURL, natsURL)
-	window, settler := ciRecordReaders(client, cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	client, err := envoybus.ConnectCommand(t.Name(), []string{natsURL}, bootEnvironment(nil).lookup, "")
+	if err != nil {
+		t.Fatalf("connect Dispatch's publisher: %v", err)
+	}
+	t.Cleanup(client.Close)
+	window, settler := ciRecordReaders(client, clocktest.TimeoutsAtGiveUp(t, clock.Real()))
 	for _, row := range []struct {
 		name                    string
 		storedOwner, storedRepo string
@@ -76,7 +81,11 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 	listener := makeCIStateBucket(t, natsURL)
 	t.Cleanup(listener.StopWatch)
 	proxy := testnats.StartProxy(t, natsURL)
-	client := connectDispatchPublisher(t, natsURL, proxy.URL())
+	client, err := envoybus.ConnectCommand(t.Name(), []string{proxy.URL()}, bootEnvironment(nil).lookup, "")
+	if err != nil {
+		t.Fatalf("connect Dispatch's publisher: %v", err)
+	}
+	t.Cleanup(client.Close)
 	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	boot := bootConfig{IdentityHeader: "X-Test-Identity"}
 	identity := requestIdentityFor(boot, testSigningKey, people, nil, nil, nil)

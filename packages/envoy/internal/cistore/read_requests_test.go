@@ -11,7 +11,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -397,7 +396,7 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	if !held || entry.Revision() != reads[0].Revision {
 		t.Fatalf("the listing names revision %d, the bucket holds %v", reads[0].Revision, entry)
 	}
-	if _, keep, err := DecodeState(kvwatch.Entry{Key: entry.Key(), Value: entry.Value(), Revision: entry.Revision()}); keep || err != nil {
+	if _, keep, err := DecodeState(entry.Key(), entry.Value()); keep || err != nil {
 		t.Fatalf("an earlier listener's decode keeps the read request (%t, %v), want nothing kept", keep, err)
 	}
 	marker := head{"example-org", "example-repo", "55", "5e1d000000000000000000000000000000000055"}

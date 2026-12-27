@@ -30,11 +30,15 @@ func (startup *startupState) buildAppContext() bool {
 		ciReconcileInterval = boot.CIReconcileInterval
 	}
 	ciPollingAvailable := natsClient != nil && appCfg != nil && appCfg.PEM != ""
-	windowRecords, settlerRecords := ciRecordReaders(natsClient)
+	var windowRecords delivery.CIRecords
+	var windowReconcileRecords delivery.CIRecords
 	if natsClient != nil {
-		built.CIRecords = settlerRecords
-		built.CIStamps = ciRecordStamps{records: windowRecords}
+		window, settler := ciRecordReaders(natsClient, nil)
+		built.CIRecords = settler
+		built.CIStamps = ciRecordStamps{records: window}
 		built.CheckStatesCurrentHeadExpiry = !ciPollingAvailable
+		windowRecords = window
+		windowReconcileRecords = window.BoundedHeadReads()
 	}
 	built.ParentStatusRule = parentStatusRule
 	built.StagedCI = true
@@ -79,6 +83,6 @@ func (startup *startupState) buildAppContext() bool {
 	startup.ciInstance = &registeredInstance{}
 	startup.ciPollingAvailable = ciPollingAvailable
 	startup.windowRecords = windowRecords
-	startup.windowReconcileRecords = windowRecords.BoundedHeadReads()
+	startup.windowReconcileRecords = windowReconcileRecords
 	return true
 }

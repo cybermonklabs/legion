@@ -56,9 +56,16 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 			}
 		case stop == nil:
 			watch := newCIVerifyWatch()
-			r, err := ciReconciler(s.natsClient, s.database, s.appCfg, s.boot.GitHubAPIBase, s.boot.VerdictAppID,
+			client, err := s.connectLegacyCI()
+			if err != nil {
+				retry = true
+				slog.Error("dispatch: connect legacy CI polling", "error", err)
+				break
+			}
+			r, err := ciReconciler(client, s.database, s.appCfg, s.boot.GitHubAPIBase, s.boot.VerdictAppID,
 				s.ciReconcileInterval, s.ciInstance, s.gitHubCalls, watch, s.ciRecordClock)
 			if err != nil {
+				client.Close()
 				retry = true
 				slog.Error("dispatch: open legacy CI polling", "error", err)
 			} else if r != nil {
@@ -77,8 +84,11 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 				}
 				endWatch = func(exitDeadline time.Time) {
 					endCIVerifyWatch(clock.Real(), watch.End, exitDeadline)
+					closeNATSOnExit(clock.Real(), "legacy-ci", client.Close)
 					s.ciPollingActive.Store(false)
 				}
+			} else {
+				client.Close()
 			}
 		}
 		var retryAt <-chan time.Time

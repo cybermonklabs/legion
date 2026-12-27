@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package lanerepair
 
 import (
@@ -12,23 +11,29 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
-// Publisher reads named objects from GitHub with the App client GitHub, each kind by its reader in
-// Readers, and publishes the answers on the CI lane through Bus. It is the one Dispatch file that
-// reaches the hub for a repair, under its file-local bus allowance.
+// Hub is the stream reads and the stored publication a repair needs.
+type Hub interface {
+	CIStreamInfo(ctx context.Context, stream string) (envoybus.NotificationStreamState, error)
+	NotificationStreamInfo(ctx context.Context) (envoybus.NotificationStreamState, error)
+	NotificationSequenceMissing(ctx context.Context, seq uint64) (bool, error)
+	CIConsumerInfo(ctx context.Context, durable string) (envoybus.CIConsumerState, error)
+	CIConsumerInfoOn(ctx context.Context, stream, durable string) (envoybus.CIConsumerState, error)
+	PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, publicationID string) (envoybus.StoredAck, error)
+}
+
+// Publisher reads named GitHub objects and stores their answers on the CI lane through Bus.
 type Publisher struct {
-	GitHub  *githubapp.Client
-	Bus     *bus.Client
-	Readers map[string]Reader
-	Now     func() time.Time
-	// RawStream selects the read boundary, not the transport for published answers.
-	// Receipt recovery defaults to the dedicated copy stream.
+	GitHub    *githubapp.Client
+	Bus       Hub
+	Readers   map[string]Reader
+	Now       func() time.Time
 	RawStream string
 }
 
@@ -51,9 +56,9 @@ func (p *Publisher) CopyStream() string {
 // delivered yet, its num_pending, and whether the hub holds the durable: what the repair's cutoff
 // reads before a pass (plan D7).
 func (p *Publisher) Pending(ctx context.Context) (pending uint64, exists bool, err error) {
-	state, err := p.Bus.CIConsumerInfoOn(ctx, p.CopyStream(), bus.DispatchCIDurable)
+	state, err := p.Bus.CIConsumerInfoOn(ctx, p.CopyStream(), envoybus.DispatchCIDurable)
 	if err != nil {
-		return 0, false, fmt.Errorf("lanerepair: read %s: %w", bus.DispatchCIDurable, err)
+		return 0, false, fmt.Errorf("lanerepair: read %s: %w", envoybus.DispatchCIDurable, err)
 	}
 	return state.NumPending, state.Exists, nil
 }
@@ -71,7 +76,7 @@ var publishWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second
 func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read, error) {
 	stream := p.RawStream
 	if stream == "" {
-		stream = bus.Stream
+		stream = envoybus.Stream
 	}
 	r, _, err := p.readInStream(ctx, o, callerKind, stream, 0, nil)
 	return r, err
@@ -170,14 +175,14 @@ func mintStatus(err error) (int, bool) {
 // stream's duplicate window keeps to one copy each, up to three more times, 1, 2 and 4 s apart
 // (publishWaits); the error after the last is returned with the acknowledgements of the answers
 // that were stored.
-func (p *Publisher) PublishRead(ctx context.Context, r Read, f Fields) ([]bus.StoredAck, error) {
+func (p *Publisher) PublishRead(ctx context.Context, r Read, f Fields) ([]envoybus.StoredAck, error) {
 	owner, repo, _ := strings.Cut(r.Object.Repo, "/")
 	return p.Publish(ctx, contracts.GithubCIRepairSubject(owner, repo), r, f)
 }
 
 // Repair reads o (Read) and publishes its answers (PublishRead), for a caller that needs nothing
 // between the two.
-func (p *Publisher) Repair(ctx context.Context, o Object, f Fields, callerKind string) ([]bus.StoredAck, error) {
+func (p *Publisher) Repair(ctx context.Context, o Object, f Fields, callerKind string) ([]envoybus.StoredAck, error) {
 	r, err := p.Read(ctx, o, callerKind)
 	if err != nil {
 		return nil, err
@@ -189,7 +194,7 @@ func (p *Publisher) Repair(ctx context.Context, o Object, f Fields, callerKind s
 // with the boundary and epoch it read when it started a head, its read time and its answers, so its
 // contracts.RepairColdStart answers carry an ordinary read's members. Every check run it publishes
 // is without output.text (withoutCheckRunText), whoever read it; r itself is left as it was.
-func (p *Publisher) Publish(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, error) {
+func (p *Publisher) Publish(ctx context.Context, subject string, r Read, f Fields) ([]envoybus.StoredAck, error) {
 	acks, _, err := p.PublishIDs(ctx, subject, r, f)
 	return acks, err
 }
@@ -197,13 +202,13 @@ func (p *Publisher) Publish(ctx context.Context, subject string, r Read, f Field
 // PublishIDs is Publish that also answers the message id (contracts.RepairMessageID) of each answer
 // it stored, in r's order, as it was published: a too-large answer's id is that of the answer with
 // no body. The backfill names them in a head's lane_start_cover answer.
-func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, []string, error) {
+func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fields) ([]envoybus.StoredAck, []string, error) {
 	r.Answers = slices.Clone(r.Answers)
 	if err := withoutCheckRunText(r.Answers, r.Object.Repo); err != nil {
 		return nil, nil, err
 	}
 	inputs := r.inputs(f, newID())
-	acks := make([]bus.StoredAck, len(inputs))
+	acks := make([]envoybus.StoredAck, len(inputs))
 	ids := make([]string, len(inputs))
 	next := 0
 	for again := 0; ; again++ {
@@ -231,11 +236,11 @@ func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fi
 	}
 }
 
-func (p *Publisher) publishOne(ctx context.Context, subject string, in *contracts.RepairInput) (bus.StoredAck, error) {
+func (p *Publisher) publishOne(ctx context.Context, subject string, in *contracts.RepairInput) (envoybus.StoredAck, error) {
 	item := contracts.GithubCIRepairEnvelope(*in)
 	item.Topic = subject
 	ack, err := p.Bus.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID)
-	if !errors.Is(err, bus.ErrTooLarge) {
+	if !errors.Is(err, envoybus.ErrTooLarge) {
 		return ack, err
 	}
 	slog.Error("dispatch ci repair: an answer past the hub's payload is published with no body",

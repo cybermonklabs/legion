@@ -35,7 +35,7 @@ func TestRedeliveryStateOpensWithThreeReplicas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := redeliver.OpenState(t.Context(), conn, js, copies); err != nil {
+	if _, err := openLegacyState(t.Context(), conn, js, copies); err != nil {
 		t.Fatal(err)
 	}
 	testnats.AwaitStreamCopies(t, js, "KV_"+bus.WebhookRedeliveryBucket, copies)

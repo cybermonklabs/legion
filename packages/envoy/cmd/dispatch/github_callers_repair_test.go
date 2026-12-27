@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -28,14 +29,14 @@ func (c *ciRepairCensus) record(r *http.Request) {
 	}
 }
 
-func (c *ciRepairCensus) drive(t *testing.T, natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
+func (c *ciRepairCensus) drive(t *testing.T, natsClient *bus.Client, publicClient *envoybus.Publisher, database *store.Store, app *auth.AppConfig, apiBase string,
 	counted *githubrate.Counter) {
 	sha := strings.Repeat("e", 40)
 	if err := natsClient.CreateCIDurable(t.Context(), bus.DispatchCIDurableConfig()); err != nil {
 		t.Fatalf("create %s: %v", bus.DispatchCIDurable, err)
 	}
 	seedCIRepairReceipts(t, natsClient, database.Pool, sha)
-	step, err := ciRepairStep(natsClient, database, app, apiBase, counted, bus.Stream)
+	step, err := ciRepairStep(publicClient, database, app, apiBase, counted, envoybus.Stream)
 	if err != nil || step == nil {
 		t.Fatalf("build the CI repair step: %v, %v", step, err)
 	}

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +20,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -46,7 +47,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -76,6 +76,11 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	_, natsURL := testnats.Start(t)
 	makeCIStateBucket(t, natsURL)
 	natsClient := connectDispatchPublisher(t, natsURL, natsURL)
+	publicClient, err := envoybus.ConnectCommand(t.Name(), []string{natsURL}, bootEnvironment(nil).lookup, "")
+	if err != nil {
+		t.Fatalf("connect Dispatch's public publisher: %v", err)
+	}
+	t.Cleanup(publicClient.Close)
 	eventPublisher := connectEventPublisher(t, natsURL)
 
 	fake := &serverRateGitHub{
@@ -386,19 +391,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			readPasses(t, appCtx.GitHub(), &logtest.Buffer{}, &steppedClock{at: time.Now(), passes: 1})
 		}},
 		{"merge_state", "the merge-state reader's pass over a record that owes a read (mergeStateLoop)", "merge_state", func(t *testing.T) {
-			if err := mergestate.Open(t.Context(), natsClient, 1); err != nil {
-				t.Fatalf("open the merge-state bucket: %v", err)
-			}
-			owed := mergestate.Record{PullRequest: mergestate.PullRequest{Owner: "acme", Repo: "merge-state", Number: "7"}, Owed: true, OwedSeq: 1}
-			value, err := json.Marshal(owed)
-			if err != nil {
-				t.Fatal(err)
-			}
-			bucket := &mergestate.Bound{Client: natsClient, Log: slog.New(slog.DiscardHandler)}
-			if _, err := bucket.Create(mergestate.Key(owed.PullRequest), value); err != nil {
-				t.Fatalf("store the record that owes a read: %v", err)
-			}
-			loop, err := mergeStateLoop(natsClient, database, app, server.URL, counter)
+			envoybustest.SeedOwedMergeState(t, []string{natsURL}, "acme", "merge-state", "7")
+			loop, err := mergeStateLoop(publicClient, database, app, server.URL, counter)
 			if err != nil || loop == nil {
 				t.Fatalf("build the merge-state loop: %v, %v", loop, err)
 			}
@@ -538,10 +532,10 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			}
 		}},
 		{"ci_repair", "the CI repair step's pass (cievents.RepairStep.Run), built as startup_delivery.go builds it (ciRepairStep)", cievents.RepairCaller, func(t *testing.T) {
-			repair.drive(t, natsClient, database, app, server.URL, counter)
+			repair.drive(t, natsClient, publicClient, database, app, server.URL, counter)
 		}},
 		{"webhook_redelivery", "the webhook redelivery sweep", "webhook_redelivery", func(t *testing.T) {
-			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter)
+			sweeper, err := webhookSweeper(publicClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter)
 			if err != nil || sweeper == nil {
 				t.Fatalf("build the webhook redelivery sweep: %v, %v", sweeper, err)
 			}

@@ -15,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -63,7 +64,7 @@ func newStepFRig(t *testing.T, anchorTTL string, retainedPush ...bool) *stepFRig
 	return r
 }
 
-func (r *stepFRig) stream() bus.NotificationStreamState {
+func (r *stepFRig) stream() envoybus.NotificationStreamState {
 	r.t.Helper()
 	state, err := r.publisher.Bus.NotificationStreamInfo(r.t.Context())
 	if err != nil || state.Now.IsZero() || state.Epoch == 0 {
@@ -98,7 +99,7 @@ func (r *stepFRig) receipt(msg contracts.Envelope) uint64 {
 	return publishTTLItem(r.t, r.repairRig, msg, msg.DedupeKey, contracts.GitHubCIReceiptTTL.String())
 }
 
-func (r *stepFRig) expire(prefix bool) bus.NotificationStreamState {
+func (r *stepFRig) expire(prefix bool) envoybus.NotificationStreamState {
 	r.t.Helper()
 	r.waitExpired()
 	state := r.stream()

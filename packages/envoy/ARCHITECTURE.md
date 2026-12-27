@@ -49,6 +49,12 @@ The three share one module, which pins their dependency versions, and one image;
   `DISPATCH_INBOX_PREFIX` applies to every app-credential NATS connection and connection-allocated delivery inbox; held push durables change their delivery subject without resetting their position or releasing their hold.
   Session relays retain their legacy session reply family, and a separate operator credential retains its own reply root.
 
+- `envoybus.Publisher` owns a hub connection behind named publication and read capabilities.
+  CI reads return undecoded leader records and their expiry facts; Dispatch decodes and folds them through the CI record owner's pure functions.
+  The public role reader resolves a claim and its holder without exposing either bucket.
+  Redelivery reads and scans use the publisher's existing connection and retain the bucket's create-or-raise-replicas operation.
+  Merge-state passes run through `envoybus.MergeStateReader` on the server's publisher connection without exposing the bucket or `internal/mergestate` to Dispatch.
+
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
 
@@ -57,7 +63,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
 
-- The listener and Dispatch share `internal/mergestate`, the merge-state reads owed to pull requests with a subscribed session, kept in the `envoy_merge_state` bucket, which has no expiry.
+- The listener owns `internal/mergestate` and Dispatch reaches it through `envoybus.MergeStateReader`, keeping the merge-state reads owed to pull requests with a subscribed session in the `envoy_merge_state` bucket, which has no expiry.
   A push to such a pull request's head or base, a new subscription and the listener's store becoming ready owe a read; Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own consumer.
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.

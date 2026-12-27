@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -62,7 +63,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		_, url := testnats.Start(t)
 		three := map[string]string{"ENVOY_NATS_REPLICAS": "3"}
-		client := connectSettingsBus(t, url)
+		client := connectSettingsPublisher(t, url)
 		key, pemText := githubtest.Key(t)
 		app := &auth.AppConfig{ClientID: replicasTestClientID, PEM: pemText}
 		database := storetest.Open(t)
@@ -161,6 +162,19 @@ func connectSettingsBus(t *testing.T, url string) *bus.Client {
 	env := bootEnvironment(nil)
 	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: env.lookup})
 	client, err := bus.Connect(urls, bus.WithEnvironment(env.lookup))
+	if err != nil {
+		t.Fatalf("connect to the provisioned test bus: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return client
+}
+
+func connectSettingsPublisher(t *testing.T, url string) *envoybus.Publisher {
+	t.Helper()
+	urls := []string{url}
+	env := bootEnvironment(nil)
+	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: env.lookup})
+	client, err := envoybus.ConnectCommand(t.Name(), urls, env.lookup, "")
 	if err != nil {
 		t.Fatalf("connect to the provisioned test bus: %v", err)
 	}

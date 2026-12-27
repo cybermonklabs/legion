@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7179
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/kvwatch dispatch://INFRA-7179
 package redeliver
 
 import (
@@ -7,15 +5,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 )
+
+// State is the webhook redelivery sweep's named key-value store.
+type State interface {
+	Get(key string) (envoybus.RedeliveryEntry, error)
+	Create(key string, value []byte) (uint64, error)
+	Update(key string, value []byte, revision uint64) (uint64, error)
+	Put(key string, value []byte) (uint64, error)
+	Delete(key string) error
+	RefusesWrite(key string) error
+	ScanRecords(keys string, log *slog.Logger, visit func(envoybus.RedeliveryEntry) error) error
+	ScanPending(filters []string, log *slog.Logger, visit func(envoybus.RedeliveryEntry) error) (int, error)
+}
 
 type record struct {
 	Attempts         int                `json:"attempts"`
@@ -76,9 +86,8 @@ type openRecord struct {
 
 func (s *Sweeper) scanOpenRecords() ([]openRecord, error) {
 	var open []openRecord
-	var stops kvwatch.ScanStops
 	prefix := s.key(recordPrefix)
-	_, err := kvwatch.ScanExistingKeys(stops.Context(context.Background()), s.state, prefix+"*", "webhook redelivery records", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
+	err := s.state.ScanRecords(prefix+"*", s.Logger, func(entry envoybus.RedeliveryEntry) error {
 		guid := strings.TrimPrefix(entry.Key, prefix)
 		var current record
 		if err := json.Unmarshal(entry.Value, &current); err != nil {
@@ -93,14 +102,13 @@ func (s *Sweeper) scanOpenRecords() ([]openRecord, error) {
 		open = append(open, openRecord{guid: guid, record: current, revision: entry.Revision})
 		return nil
 	})
-	stops.Wait()
 	if err != nil {
 		return nil, fmt.Errorf("list the redelivery records: %w", err)
 	}
 	return open, nil
 }
 
-func readState[T any](kv bus.KeyValue, key, what string) (T, uint64, error) {
+func readState[T any](kv State, key, what string) (T, uint64, error) {
 	var value T
 	entry, err := kv.Get(key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
@@ -109,13 +117,13 @@ func readState[T any](kv bus.KeyValue, key, what string) (T, uint64, error) {
 	if err != nil {
 		return value, 0, fmt.Errorf("read the redelivery %s: %w", what, bucketErr(err))
 	}
-	if err := json.Unmarshal(entry.Value(), &value); err != nil {
+	if err := json.Unmarshal(entry.Value, &value); err != nil {
 		return value, 0, fmt.Errorf("decode the redelivery %s: %w", what, err)
 	}
-	return value, entry.Revision(), nil
+	return value, entry.Revision, nil
 }
 
-func writeState(kv bus.KeyValue, key string, value any, revision uint64) (uint64, error) {
+func writeState(kv State, key string, value any, revision uint64) (uint64, error) {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return 0, err
@@ -127,7 +135,7 @@ func writeState(kv bus.KeyValue, key string, value any, revision uint64) (uint64
 }
 
 func (s *Sweeper) openState(ctx context.Context) error {
-	if s.state.Opened() {
+	if s.state != nil {
 		return nil
 	}
 	state, err := s.Open(ctx)
@@ -143,7 +151,7 @@ func (s *Sweeper) readCursor() (cursorRecord, uint64, error) {
 }
 
 func (s *Sweeper) writeCursor(at time.Time, revision uint64) {
-	if _, err := writeState(s.state, s.key(cursorKey), cursorRecord{At: at, Indexed: true}, revision); err != nil && !bus.IsCASConflict(err) {
+	if _, err := writeState(s.state, s.key(cursorKey), cursorRecord{At: at, Indexed: true}, revision); err != nil && !envoybus.IsCASConflict(err) {
 		s.Logger.Warn("webhook redelivery cursor not written", "error", bucketErr(err))
 	}
 }
@@ -159,7 +167,7 @@ func (s *Sweeper) putRecord(guid string, next record, revision uint64) (uint64, 
 	switch {
 	case err == nil:
 		return written, true, nil
-	case bus.IsCASConflict(err):
+	case envoybus.IsCASConflict(err):
 		return 0, false, nil
 	default:
 		return 0, false, bucketErr(err)
