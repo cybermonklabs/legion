@@ -1,0 +1,18 @@
+name = "incremental"
+defaultTargets = ["Incremental", "IncrementalCheck"]
+
+[leanOptions]
+autoImplicit = false
+warningAsError = true
+
+[[lean_lib]]
+name = "Incremental"
+
+[[input_file]]
+name = "cases"
+path = "cases.json"
+text = true
+
+[[lean_lib]]
+name = "IncrementalCheck"
+needs = ["cases"]

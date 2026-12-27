@@ -1,0 +1,166 @@
+//! `incremental`: runs a piece of work again only when something it used changed.
+
+use incremental::drive::{End, drive};
+use incremental::engine::Engine;
+use incremental::message::{Answer, Why};
+use incremental::plugin::{Plugin, Program};
+use incremental::store::{Maker, Store, Withdrawal};
+use incremental::world::World;
+use incremental::{Error, Result, host};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+usage: incremental run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [<unit>...] -- <plug-in>...
+       incremental host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [-- <plug-in>...]
+       incremental withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
+
+run       settles the units, or all where none is given, and what they need
+host      answers the lines of a host that holds the order itself
+withdraw  forbids one record, or switches all reuse off or on
+
+Exit status 0: every unit has a result. 1: a unit has none. 2: the engine could not do its work.";
+
+#[derive(Default)]
+struct Options {
+    store: Option<PathBuf>,
+    root: PathBuf,
+    jobs: usize,
+    maker: Maker,
+    withdrawal: Option<Withdrawal>,
+    why: String,
+    units: Vec<String>,
+    plugin: Vec<OsString>,
+}
+
+fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
+    let jobs = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut options = Options { root: PathBuf::from("."), jobs, ..Options::default() };
+    let text = |value: OsString| value.into_string().map_err(|_| Error::new("an option is not UTF-8"));
+    while let Some(option) = given.next() {
+        let mut value = || given.next().ok_or_else(|| Error::new(format!("{} needs a value", option.display())));
+        let pair = |value: String| match value.split_once('=') {
+            Some((name, text)) => Ok((name.to_owned(), text.to_owned())),
+            None => Err(Error::new(format!("{value} is not <name>=<text>"))),
+        };
+        match option.to_str() {
+            Some("--store") => options.store = Some(value()?.into()),
+            Some("--root") => options.root = value()?.into(),
+            Some("--jobs") => {
+                options.jobs = text(value()?)?.parse().map_err(|_| Error::new("--jobs needs a number"))?;
+            }
+            Some("--by") => {
+                let (name, text) = pair(text(value()?)?)?;
+                options.maker.by.insert(name, text);
+            }
+            Some("--maker") => (options.maker.plugin, options.maker.version) = pair(text(value()?)?)?,
+            Some("--record") => {
+                options.withdrawal = Some(Withdrawal::Record { id: text(value()?)?, why: String::new() })
+            }
+            Some("--off") => options.withdrawal = Some(Withdrawal::Off { why: String::new() }),
+            Some("--on") => options.withdrawal = Some(Withdrawal::On),
+            Some("--why") => options.why = text(value()?)?,
+            Some("--") => {
+                options.plugin = given.collect();
+                break;
+            }
+            Some(unit) if !unit.starts_with('-') => options.units.push(unit.to_owned()),
+            _ => return Err(Error::new(format!("{} is no option\n{USAGE}", option.display()))),
+        }
+    }
+    Ok(options)
+}
+
+fn open(options: &Options) -> Result<(World, Store)> {
+    let dir = options.store.as_ref().ok_or_else(|| Error::new("--store is missing"))?;
+    let store = Store::open(dir)?;
+    for refused in &store.refused {
+        eprintln!("not used: {refused}");
+    }
+    let root =
+        options.root.canonicalize().map_err(|error| Error::new(format!("{}: {error}", options.root.display())))?;
+    Ok((World::new(root), store))
+}
+
+fn run(options: &Options) -> Result<bool> {
+    let (world, store) = open(options)?;
+    let mut plugin = Program::start(&options.plugin, &world.place(""))?;
+    let ends =
+        drive(&mut Engine::new(world, store, Some(&mut plugin), options.maker.clone()), &options.units, options.jobs)?;
+    plugin.end()?;
+    report(&ends);
+    Ok(ends.values().all(End::is_good))
+}
+
+fn report(ends: &BTreeMap<String, End>) {
+    for (unit, end) in ends {
+        match end {
+            End::Kept => println!("kept      {unit}"),
+            End::Restored => println!("restored  {unit}"),
+            End::Ran(why) => println!("ran       {unit}: {}", because(why)),
+            End::Failed(why, word) => println!("failed    {unit}: {word}; it ran, because {}", because(why)),
+            End::CannotRun(why) => println!("no run    {unit}: {why}"),
+        }
+    }
+}
+
+fn because(why: &Why) -> String {
+    let short = |answer: &Answer| match answer {
+        Answer::Found(text) if text.chars().count() > 20 => text.chars().take(12).chain("…".chars()).collect(),
+        Answer::Found(text) => text.clone(),
+        Answer::Absent => "nothing".to_owned(),
+        Answer::Unknown => "not known".to_owned(),
+    };
+    match why {
+        Why::NoRecord => "it has no record".to_owned(),
+        Why::Excluded(why) => format!("its record is not used: {why}"),
+        Why::Changed { question, then, now } => {
+            let question = serde_json::to_string(question).unwrap_or_default();
+            format!("{question} was {}, and is {}", short(then), short(now))
+        }
+        Why::OutputLost(name) => format!("its output {name} is gone, and the store does not have it"),
+    }
+}
+
+fn serve(options: &Options) -> Result<()> {
+    let (world, store) = open(options)?;
+    let (from, to) = (std::io::stdin().lock(), std::io::stdout().lock());
+    if options.plugin.is_empty() {
+        return host::serve(&mut Engine::new(world, store, None, options.maker.clone()), from, to);
+    }
+    let mut plugin = Program::start(&options.plugin, &world.place(""))?;
+    let plugged: &mut dyn Plugin = &mut plugin;
+    host::serve(&mut Engine::new(world, store, Some(plugged), options.maker.clone()), from, to)?;
+    plugin.end()
+}
+
+fn withdraw(options: &Options) -> Result<()> {
+    let withdrawal = match options.withdrawal.clone().ok_or_else(|| Error::new("give --record, --off or --on"))? {
+        Withdrawal::Record { id, .. } => Withdrawal::Record { id, why: options.why.clone() },
+        Withdrawal::Off { .. } => Withdrawal::Off { why: options.why.clone() },
+        Withdrawal::On => Withdrawal::On,
+    };
+    println!("{}", open(options)?.1.withdraw(&withdrawal)?);
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let mut given = std::env::args_os().skip(1);
+    let command = given.next();
+    let done = options(given).and_then(|options| match command.as_deref().and_then(|command| command.to_str()) {
+        Some("run") => run(&options),
+        Some("host") => serve(&options).map(|()| true),
+        Some("withdraw") => withdraw(&options).map(|()| true),
+        _ => Err(Error::new(USAGE)),
+    });
+    match done {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("incremental: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
