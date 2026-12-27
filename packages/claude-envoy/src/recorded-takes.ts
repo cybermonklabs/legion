@@ -13,7 +13,6 @@ async function recordsInitialized(file: string): Promise<boolean> {
   }
 }
 
-/** A command shows no row and an earlier release's take names none, so the outcome itself decides. */
 function reachedAgent(outcome: ProjectedCompletion["outcome"]): boolean {
   if (outcome.kind === "legacy-unknown") return outcome.evidence.kind !== "command"
   if (outcome.kind !== "answered-command") return false
@@ -43,7 +42,6 @@ export async function readRecordedTakesFile(
     if (hasErrnoCode(error, "ENOENT")) return ""
     throw error
   })
-  // The pod keeper writes bare newline padding when acquiring a session so stored lengths strictly grow.
   const lines = (text.slice(0, text.lastIndexOf("\n") + 1).match(/[^\n]*\n/g) ?? []).filter(
     (line) => line !== "\n",
   )

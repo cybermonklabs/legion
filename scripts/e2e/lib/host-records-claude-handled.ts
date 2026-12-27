@@ -26,7 +26,6 @@ async function rows(host: Host, words: string): Promise<number> {
   return matching(await host.stored("transcript"), host.id, words).length;
 }
 
-/** Waits for the record and the answer, and requires the record to be durable before the answer. */
 async function settled(scenarios: Scenarios, host: Host, delivery: Json): Promise<Json> {
   const completion = await scenarios.committed(host, delivery);
   const answer = await scenarios.relay.done(delivery);
@@ -43,7 +42,6 @@ export async function handled(scenarios: Scenarios, host: Host, name: string): P
   return { words, delivery, completion: await settled(scenarios, host, delivery) };
 }
 
-/** Brings a message again at a new sequence of the stream. */
 async function repeated(scenarios: Scenarios, host: Host, { words, delivery }: Pick<Handled, "words" | "delivery">, expected = 1): Promise<void> {
   const floor = scenarios.relay.deliveries.length;
   await scenarios.relay.replay(delivery, host.id);
@@ -51,7 +49,6 @@ async function repeated(scenarios: Scenarios, host: Host, { words, delivery }: P
   assert.equal(await rows(host, words), expected, "A repeat at a new sequence changed the conversation");
 }
 
-/** Hands a frame to the host itself, where the stream or the listener could drop it as a repeat. */
 async function handed(scenarios: Scenarios, host: Host, data: string, words: string, expected: number): Promise<void> {
   await scenarios.relay.done(await scenarios.relay.deliverDirectly(host.id, data));
   assert.equal(await rows(host, words), expected, "The host's own decision on a frame changed the conversation");
@@ -85,13 +82,11 @@ export async function messageKinds(scenarios: Scenarios, host: Host): Promise<vo
  */
 export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<void> {
   const { model, relay } = scenarios;
-  // A start adds the last messages of 72 hours to its own prompt, so only the prompt's own words, its last part, count.
   const asked = (words: string): number => model.requests.filter(({ input }) => {
     const content = (input.messages as Json[]).findLast((message) => message.role === "user")?.content;
     return text(Array.isArray(content) ? content.slice(-1) : content).includes(words);
   }).length;
   const answers = async (id: string): Promise<number> => ((await relay.messageThread(id)).replies ?? []).filter((reply: Json) => reply.in_reply_to === id).length;
-  // A new process offers side questions only once its mod is connected.
   const offered = async (): Promise<true> => until<true>("the session to offer side questions", async () => {
     const entry = await relay.get(scenarios.rig.listener, `/v1/registry/${host.id}`);
     return entry.capabilities?.includes("btw") ? true : undefined;
@@ -102,7 +97,6 @@ export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<vo
     { name: "answered-unrecorded", hold: "append", asked: 1, answers: 1, recorded: 0, end: "passed-over" },
     { name: "recorded-unsettled", hold: "after-append", asked: 1, answers: 1, recorded: 1, end: "answered-side-question" },
   ]) {
-    // The registry can still hold the offer of the process before, and only a connected mod shows this card.
     await handled(scenarios, host, `${cut.name}-link`);
     await offered();
     const words = tag(`side-${cut.name}`);
@@ -186,7 +180,6 @@ export async function twoRoutes(scenarios: Scenarios, host: Host): Promise<void>
   control(host, "two-events-with-the-same-words", { rows: 2 });
 }
 
-/** Takes a card's id and mark out of its rows, so that only the records can tell that it showed. */
 async function hideCard(host: Host, words: string, eventId: string): Promise<void> {
   let hidden = 0;
   const lines = (await host.stored("transcript")).split("\n").map((line) => {
@@ -218,7 +211,6 @@ export async function manyRecords(scenarios: Scenarios, host: Host): Promise<voi
   assert(kept > 20_000, `The session kept ${kept} completions`);
   await host.capture("many-records");
 
-  // A store that keeps only its newest records has lost this one.
   await restart(host, async () => {
     const newer = (await host.stored("records")).split("\n").filter((line) => !line.includes(completion.id));
     await host.replaceStored("records", newer.join("\n"));

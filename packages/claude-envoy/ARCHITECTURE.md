@@ -27,32 +27,56 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A Claude conversation receipt identifies a complete eligible transcript row, not a queued input or a mod response.
   Local confirmation syncs that row; a pod asks its launcher to save it and reads the exact bytes back from the session database.
   The completion record is confirmed separately before the relay receives `done`.
+  No step waits between the last check for a Stop and the launch of a command, so no Stop falls between them.
+  One record holds the relay's position and every follow time, so a crash cannot save one without the other.
+  An abort during the start closes the session's records at once; after the start only `shutdown` closes them, once it has given the last saves their time.
 
 - Claude's host-record file and transcript retain their original session binding across a restart.
   A keeper receipt also names the launch generation and opening, so a replaced process cannot confirm a new process's writes.
+  A pod's keeper pads the host-record file with bare newlines (`packages/daemon/ARCHITECTURE.md`), so each reader of that file skips an empty line.
   A missing initialized file is unavailable until an explicit whole-history recovery succeeds; a failed read is never evidence of absence.
   A fork is a session of its own, and Claude Code writes what it inherits only with its first prompt, after the start read the history.
   So a card row that is older than the session's first record counts by the identity it prints, and a later one only by this session's mark.
 
+- What an earlier release saved names less than today's records do.
+  An attribution without words matches by its UUID alone, and an attempt without an event by its message.
+  Handled words that have only an ID are imported both as a message and as a comment.
+  A Codex run is imported even where no row shows it, since Codex can still write that row, and a run that is no longer in the old bounded list of attempts counts as the first attempt.
+
 - A person's message enters a running turn of a terminal session as a note that the mod appends, and Claude Code runs none of the mod's own hooks for such a row.
   So the host saves the attempt before the write, and the row's UUID after it, before the message counts as handed over.
   An idle prompt and a composer prompt do pass the mod's `session.append` hook, so their UUID is saved before the row.
+  Another hook can refuse such a prompt or change its words, and then its row does not carry the person's message.
   Where a crash or a failed append leaves a note without its saved UUID, the host looks for its row before it hands the message over again.
   The row must be the plugin's own note with the saved digest of the words and no card mark, no older than its own save and no newer than the save of the next note, and no other message may hold it.
+  The host saves the UUID of the row that it finds, so no other message with the same words takes that row.
   The mod saves, writes and saves again for one note before it starts the next, so of equal words the first open row belongs to the first open attempt.
+  After a failed append or an unanswered request the row can still come, since Claude Code stores a row a moment after it makes it and the mod can still hold the request, so the host waits for the row first.
   A Stop takes back a note that is not written yet, and the mod then never writes it.
+  A Stop waits for none of these saves, so the mod counts a written note as unread before the host has saved its UUID.
+  Where a withdrawal is saved too late for the Stop's answer, the records keep what the person was told: that the outcome is not known.
   A message that comes again is judged by its row first, and only one without a row by what Dispatch shows of a Stop.
 
 - A Codex conversation receipt identifies a complete row of one of the thread's rollouts.
   The return of `codex queue` means only that Codex stored the input, and the hook's output only that the hook wrote it.
   Going back starts another rollout under the same thread ID, and a fork's rollout names its source in `history_base`.
+  The thread's records belong to one journal over all of its rollouts, so going back does not change it, while each row names the rollout that holds it.
   The reader takes each rollout of the thread whole, and each rollout of another thread only up to the point that names it, so a message that the source got after the fork still reaches the fork.
   A missing or unreadable rollout behind the thread makes its records unavailable, never empty, and so does the loss of a row that the records name.
+  Codex names a new session's rollout before the file exists, so a missing file at that path alone does not make the records unavailable.
+  Codex writes on in a rollout that is archived or deleted while its session runs, so the transcript follower leaves its file only for a newer one.
   The reader keeps each rollout open and knows it by its inode, so it still reads one that is archived or deleted while the session runs.
+  Opening a session's records again uses the store of the first opening, since only that store still holds a rollout that was deleted meanwhile.
+  A rollout that holds a broken row, or whose last read failed, is read again from its first byte, since its end does not show whether an earlier row was put right.
   Only a file that is still at a path can confirm a row.
 
 - A person's words carry no mark in a Codex rollout, so the server records each `codex queue` run of them before the run starts.
+  A run without Codex's own answer that it stored nothing counts as one that Codex can hold.
   The completion itself names the run that its row used, so a crash cannot save one without the other.
+  Codex writes an input's client ID in a row of its own, after the input, and gives words typed at its terminal an ID that is no UUIDv7.
+  It takes its queue in order, so an input without a client ID belongs to the oldest open run of its words.
+  A person can paste or quote a card, so words typed at the terminal are no card, and after a person's words in a hook context only a card's own mark counts.
+  A Codex delivery holds its place from the call that hands it over, so the next message does not wait for its row, and the cards of one turn share a hook.
 
 - File-backed records use an OS advisory lock on a stable sidecar inode.
   The lock protects short read, repair, append and sync operations, and ends with its process.
@@ -83,6 +107,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Nobody was shown it, and more tries would end in a notice with its summary.
   A kept handoff serves only the event that it was made for.
   So a Retry of a taken message, which Dispatch refuses, comes as a card of its own.
+  A message that comes back as a card finds its kept handoff only by the take that comes with the card.
   A restarted server submits a kept handoff only once its host records are open, because the run that they record is what later says whose words the conversation shows.
   Before inbox staging, Envoy transfers the accepted body and its wait target to one native client ID, which a server take keeps across fallback and restart.
   Receipt setup finishes before the queue attempt becomes durable.
@@ -100,11 +125,15 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch refuses a message nothing can show rather than report it delivered.
 
 - Every message into a terminal session goes through the mod's `session.message`.
+  A resumed session gets its mail before its mod connects, so a delivery waits for the mod rather than failing, since a third failure gives the message up.
 
 - Every registry write goes through the session's one `serialized` chain: the listener merges topics and never removes one, so a write out of order restores what was removed.
   Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.
   A registration reaches the chain only through the session's `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`), which joins the registrations asked for while one waits into one and sends it inside the chain, so no step inside the chain asks the lane for a registration: it would wait for itself.
   Ending a visit at its DELETE invalidates its registration even before the shared identity changes, and a retry waiting in the chain must still be owed when it sends.
+  A follow is saved before its registration as well as after it, since a session that changes during the registration skips the later save.
+  The session takes over the topics of its registry row before it opens the relay, since its consumer can deliver at once and a post on a topic that the session does not know is answered `done` and never shown.
+  The listener registers a controller's notice topic only for the holder of its role, so a session without the role keeps that topic in its consumer's filter, or the notices that it is owed are lost.
 
 - The Codex server and its standby have one stop, `beginStop` (`src/codex/codex-process-reads.ts`): stdin's end, each signal, a throw and each way out begin it, and it kills each `ps` they started in the background before the rest of their teardown runs.
   From then on `psLater` starts no `ps`, and its answer, `the process is stopping`, is no process gone.

@@ -24,7 +24,6 @@ async function registration(listener: string, session: string): Promise<Registra
 /** The plugin process that the listener lists for a session. It goes on listing one that was killed, as if it still ran. */
 export async function registeredProcess(listener: string, session: string): Promise<string | undefined> {
   let last: Registration | undefined;
-  // A listener that has just started is healthy before it serves the registry, and answers 503 until then.
   const { instance } = await until(`the listener's answer for the registration of ${session}`, async () => {
     last = await registration(listener, session);
     return last.status === 200 || last.status === 404 ? last : undefined;
@@ -284,7 +283,6 @@ export class Host {
     return fetch(`${this.url}${path}`, { method: body === undefined ? "GET" : "POST", headers: { "x-host-records-run": this.run, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(90_000) });
   }
   async state(): Promise<Json> { const response = await this.request("/state"); assert(response.ok); return response.json(); }
-  /** Fails with the host's exit code and its last words. In a pod each read costs a `kubectl exec`, so only a local host is asked. */
   private async assertHostRuns(): Promise<void> {
     if (this.placement === "pod") return;
     const { exited } = await this.state();
@@ -351,7 +349,6 @@ export class Host {
   async sqlFile(file: string, sql: string): Promise<Json[]> {
     const dsn = readFileSync(file, "utf8").trim();
     const url = new URL(dsn);
-    // One argument of a command holds at most 128 KiB, and a statement can carry a whole transcript.
     return jsonl(await this.execute("psql", ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-f", "-"], cleanEnvironment({ PGHOST: url.hostname, PGPORT: url.port || "5432", PGUSER: decodeURIComponent(url.username), PGPASSWORD: decodeURIComponent(url.password), PGDATABASE: url.pathname.slice(1), PGCONNECT_TIMEOUT: "10", PGOPTIONS: "-c statement_timeout=50s" }), 60_000, sql));
   }
   sql(sql: string): Promise<Json[]> { return this.sqlFile(this.rig.databaseFile, sql); }
@@ -422,7 +419,6 @@ export class Host {
       const run = this.run;
       const pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name)).flatMap((name) => {
         try { return readFileSync(`/proc/${name}/environ`, "utf8").split("\0").includes(`HOST_RECORDS_RUN=${run}`) ? [Number(name)] : []; }
-        // Another user's process is unreadable on a shared machine, and it is never one of this run's.
         catch (error) { if (["ENOENT", "ESRCH", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return []; throw error; }
       });
       record(join(this.dir, "killed-executables.jsonl"), { at: Date.now(), pids });

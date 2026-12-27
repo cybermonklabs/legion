@@ -20,7 +20,6 @@ import {
   threadRollouts,
 } from "./codex-rollouts"
 
-/** One input that a rollout shows the model: a message, or the context a hook added. */
 interface ShownInput {
   readonly kind: "user" | "hook"
   readonly text: string
@@ -42,19 +41,16 @@ interface ReadRollout {
   readonly complete: number
   readonly anchor: Buffer
   readonly head: CodexRolloutHead | undefined
-  /** Where each line ends, and the ordinal it carries. */
   readonly ends: number[]
   readonly ordinals: (number | undefined)[]
   readonly firstUnread: number | undefined
   readonly inputs: ShownInput[]
 }
 
-/** A rollout read here. It stays open, because Codex writes on in it after it leaves its path. */
 interface HeldRollout {
   readonly file: FileHandle
   readonly incarnation: string
   path: string
-  /** Whether the latest look found the file at `path`. */
   placed: boolean
   own: boolean
   ancestor: HeldRollout | undefined
@@ -128,7 +124,6 @@ export function createCodexRecordRows(options: {
     const stamp = await file.stat()
     const known = rollout.content
     if (known?.stamp.size === stamp.size && known.stamp.mtimeMs === stamp.mtimeMs) return known
-    // The end of a file cannot tell whether a broken row before it was put right.
     const grown =
       known !== undefined &&
       known.firstUnread === undefined &&
@@ -140,7 +135,6 @@ export function createCodexRecordRows(options: {
         : undefined
     const from = grown?.complete ?? 0
     const bytes = await readExactly(file, from, stamp.size - from)
-    // The lists below grow in place, so a read that fails must not leave them behind as whole.
     rollout.content = undefined
     const ends = grown?.ends ?? []
     const ordinals = grown?.ordinals ?? []
@@ -159,7 +153,6 @@ export function createCodexRecordRows(options: {
         if (from + start === 0) head = rolloutHead(row)
         const at = Date.parse(String(row["timestamp"]))
         for (const shown of shownInputs(row)) {
-          // Codex writes an input's client id in a second row, right after the input itself.
           const mate =
             shown.clientId === undefined
               ? undefined
@@ -194,7 +187,6 @@ export function createCodexRecordRows(options: {
     return content
   }
 
-  /** The rollout at the path. The file itself says whether it is one that was read before. */
   async function place(path: string): Promise<HeldRollout> {
     const { file, stamp } = await openRollout(path)
     const incarnation = `${stamp.dev}:${stamp.ino}`
@@ -246,12 +238,10 @@ export function createCodexRecordRows(options: {
       const rollout = await place(await realpath(named))
       rollout.own = true
     } catch (error) {
-      // Codex names a new session's rollout before it writes the first row.
       if (!hasErrnoCode(error, "ENOENT")) throw error
     }
   }
 
-  /** What the rollout goes on from. Once read, that stays the same file, whatever takes its name. */
   async function ancestorOf(rollout: HeldRollout, base: CodexHistoryBase): Promise<HeldRollout> {
     try {
       const path = await realpath(await ancestorRollout(options.codexHome, base.rolloutId))
@@ -303,9 +293,7 @@ export function createCodexRecordRows(options: {
         const key = rolloutRowKey(reference)
         const row = { ...input, key, reference }
         const other = shown.get(key)
-        // One line can hold the contexts of several hooks.
         if (other?.from === rollout) other.line.push(row)
-        // A copy holds the same line, and only a file that is at its path can confirm it.
         else if (other === undefined || (rollout.placed && !other.from.placed)) {
           shown.set(key, { from: rollout, line: [row] })
         }
@@ -353,14 +341,11 @@ export function createCodexRecordRows(options: {
 
   return {
     rows: () => inTurn(rows),
-    /** Makes the exact row durable, or answers why it cannot. */
     sync: (row: RowReference) => inTurn(() => sync(row)),
-    /** The thread's own history is one journal, over every rollout that going back starts. */
     journal: async (): Promise<HostRead<JournalIdentity>> => ({
       kind: "found",
       value: { journalId: binding.journalId, incarnation: `codex-thread:${binding.sessionId}` },
     }),
-    /** Closes the files kept open. Every later look is unavailable. */
     close: async (): Promise<void> => {
       await inTurn(async () => {
         closed = true

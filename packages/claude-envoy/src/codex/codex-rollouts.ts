@@ -50,7 +50,6 @@ export async function readExactly(file: FileHandle, at: number, length: number):
   return bytes
 }
 
-/** Rollout files whose names match, none of them a link out of the Codex home. */
 async function rolloutsNamed(
   home: string,
   pattern: string,

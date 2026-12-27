@@ -47,10 +47,8 @@ const PEOPLE = { sessionId: SESSION, journalId: SESSION }
 export type Host = "the bridge of a pod" | "a terminal"
 export const HOSTS: Host[] = ["the bridge of a pod", "a terminal"]
 
-/** What Claude Code does with a person's message that reaches it. */
 type Harness = "writes its row" | "has not written it" | "took it and lost its row"
 
-// Bun runs its hooks in this order, and a session writes into its directory until it has ended.
 const running = new Set<{ readonly kill: () => Promise<void> }>()
 afterEach(async () => {
   await Promise.all(Array.from(running, (process) => process.kill()))
@@ -152,7 +150,6 @@ export class Machine {
   }
 }
 
-/** One opening of a conversation's records, and what its store refuses. */
 interface Opening {
   refuses: "nothing" | "saves" | "everything"
 }
@@ -184,10 +181,8 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
   }
 }
 
-/** Claude Code itself: it takes messages, runs a turn and ends it at a Stop. */
 interface Claude {
   readonly options: Pick<ChannelSessionOptions, "claudeStop" | "notifier" | "router">
-  /** Whether a person's message reached it and waits there. */
   readonly holds: () => boolean
   readonly startTurn: () => string
   readonly writeLostRow: () => Promise<void>

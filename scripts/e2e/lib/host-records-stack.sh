@@ -190,7 +190,6 @@ if [ "$advertise" != 127.0.0.1 ]; then
 fi
 dispatch_origin="http://$advertise:$port_dispatch"
 start_dispatch "$work/bin/envoy-dispatch"
-# run_database_url_env answers in libpq's keyword form. Everything that reads these files parses a URL.
 write_database_url() {
   DSN=$2 python3 -B - "$root/scripts/e2e/lib/loopback-dsn.py" >"$1" <<'PY' || fail "write ${1##*/}"
 import importlib.util

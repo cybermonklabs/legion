@@ -63,13 +63,11 @@ export interface ClaudeHostRecords extends HostFileRecords {
   keeperCapability(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
 }
 
-/** Every route submits the person's words alone; a stored row also prints a line for each picture. */
 function personContentDigest(words: string): string {
-  const lines = comparableLines(words).filter((line) => line !== PICTURE_PLACEHOLDER)
-  return createHash("sha256").update(lines.join("\n")).digest("hex")
+  const wordLines = comparableLines(words).filter((line) => line !== PICTURE_PLACEHOLDER)
+  return createHash("sha256").update(wordLines.join("\n")).digest("hex")
 }
 
-/** An attribution from an earlier build names no words, so its UUID alone decides. */
 function holdsWords(row: ClaudeRecordRow, { contentDigest }: PersonRowAttribution): boolean {
   return contentDigest === undefined || contentDigest === personContentDigest(row.text)
 }
@@ -79,11 +77,6 @@ export function awaitsRow({ uuid, runId, queueOutcome }: PersonRowAttribution): 
   return uuid === runId && queueOutcome !== "refused"
 }
 
-/**
- * The row of a saved note whose UUID no record holds, because the process ended or the append failed in between.
- * Only this plugin's own notes count, so words typed by hand never do. The mod writes one note after another, so a
- * note's row is no newer than the save of the next note, and a row that another message holds is out.
- */
 function unnamedNoteRow(
   view: RecordView,
   rows: readonly ClaudeRecordRow[],
@@ -104,7 +97,6 @@ function unnamedNoteRow(
   const saved = [...notes]
   for (const [index, [attempt, { person, at }]] of saved.entries()) {
     const ended = view.handledByIdentity.get(attempt)?.outcome.kind
-    // A Stop whose outcome is not known leaves open whether the note was written.
     if (!awaitsRow(person) || (ended !== undefined && ended !== "stop-not-known")) continue
     const nextAt = saved[index + 1]?.[1].at ?? Number.POSITIVE_INFINITY
     const row = rows.find(
@@ -236,7 +228,6 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     }
   }
 
-  /** The row that carries a person's message: the one that holds its words, or one that was changed. */
   function attributedRow(
     view: RecordView,
     rows: readonly ClaudeRecordRow[],
@@ -287,7 +278,6 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
         if (person !== undefined && exact !== undefined) {
           const named = { ...person, uuid: exact.inputUuid }
           if (awaitsRow(person)) {
-            // Without this save, the row could still go to another message with the same words.
             const saved = await savePerson(identity, { ...named, queueOutcome: "queued" })
             if (saved.kind !== "committed") return saved
           }
@@ -305,8 +295,6 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
       if (secret === undefined) return { kind: "absent" }
       const expected = mark(identity, secret)
       const { rows } = snapshot.value
-      // Claude Code writes what a fork inherits only with the fork's first prompt, after the takeover read the history,
-      // and those cards carry the marks of their source.
       const found =
         rows.find((row) => row.mark === expected) ??
         rows.find(

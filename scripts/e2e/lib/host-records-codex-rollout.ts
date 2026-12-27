@@ -57,7 +57,6 @@ export function readRollouts(codexHome: string, thread?: string): Rollout[] {
   return found.sort((left, right) => left.order < right.order ? -1 : left.order > right.order ? 1 : 0);
 }
 
-/** The list at a session's start names what people wrote before, also what the session took. It brings no message. */
 const REFERENCE_LIST = "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]";
 
 function shown(rollout: Rollout, each: RolloutRow): ShownRow | undefined {

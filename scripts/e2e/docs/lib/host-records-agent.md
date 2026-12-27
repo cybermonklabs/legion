@@ -7,6 +7,7 @@ The launch describes the session, run token, private root, packed plugin, execut
 The wrapper requires Claude Code 2.1.311 and writes its configuration below the private root.
 Stream-mode sessions run through the production `legion claude-bridge`; terminal schedules run the real Claude composer in a private tmux server.
 The scripted model is the only model endpoint.
+The wrapper opens the logs of its child for append, because Bun writes a `Bun.file` target without truncating it, and a restart would overwrite the start of the earlier process's log.
 
 Every control request must carry the launch token in `x-host-records-run`.
 `/state` locates the real transcript, inbox and keeper; `/prompt` submits through the bridge or terminal.

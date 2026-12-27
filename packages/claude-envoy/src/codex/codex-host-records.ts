@@ -91,7 +91,6 @@ const unavailable = (error: unknown) => ({
   reason: messageFor(error),
 })
 
-/** The records that hold a run; later ones with the same run id replace its outcome. */
 function runRecords(binding: Binding, run: CodexQueueRun, now: number): readonly HostRecord[] {
   const { runId, at, digest, clientId, outcome } = run
   return run.identities.flatMap((identity): HostRecord[] =>
@@ -154,7 +153,6 @@ function conversationRow(outcome: CompletionPayload["outcome"]): RowReference | 
     : undefined
 }
 
-/** Every conversation row that the records name. */
 function recordedRows(view: RecordView): readonly RowReference[] {
   return view.records.flatMap(({ record }): RowReference[] => {
     if (record === undefined) return []
@@ -174,7 +172,6 @@ function recordedRows(view: RecordView): readonly RowReference[] {
   })
 }
 
-/** The rows that the records already give to a person's message. */
 function recordedPersonRows(view: RecordView): readonly CodexLegacyRow[] {
   const rows: CodexLegacyRow[] = []
   for (const { record } of view.records) {
@@ -207,7 +204,6 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
   const contexts = new Map<string, readonly CodexInboxItem[]>()
   const spills = resolve(options.stateDirectory, "codex-long-messages")
 
-  /** The messages of a hook context, which the hook notes once and before it prints them. */
   function hookItems(text: string): readonly CodexInboxItem[] | undefined {
     const items = contexts.get(text) ?? readContext(text)
     if (items !== undefined) contexts.set(text, items)
@@ -220,10 +216,8 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     return readSpilledText(ending, text.slice(0, ending.start)) ?? text
   }
 
-  /** The cards that a row shows. Where the hook's own record is lost, its text shows where each starts. */
   function cardsIn(row: CodexRecordRow): readonly string[] {
     if (row.kind === "user") {
-      // Codex gives words typed at its terminal another kind of id, also where they paste a card.
       const typed = row.clientId !== undefined && uuidV7Time(row.clientId) === undefined
       return typed || !row.text.startsWith("envoy:\n") ? [] : [wholeInput(row.text)]
     }
@@ -235,14 +229,12 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       /\n\n(?=envoy:\n|A person wrote to you from Dispatch)/,
     )
     if (header !== INBOX_CONTEXT_HEADER) return []
-    // A person can quote a card, so after a person's words only a card's own mark tells it apart.
     const person = blocks.findIndex((block) => block.startsWith(DISPATCH_ITEM_PREFIX))
     return blocks.filter(
       (block, index) => person === -1 || index < person || readCardMark(block) !== undefined,
     )
   }
 
-  /** What the rollouts show, unless they have lost a row that the records name. */
   async function shownRows(
     view: RecordView | undefined,
   ): Promise<HostRead<readonly CodexRecordRow[]>> {
@@ -319,7 +311,6 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
           ),
       )
     }
-    // Codex takes its queue in order, so a row whose client id was never written shows the oldest run.
     for (const row of open) {
       if (row.clientId === undefined) claim(row, (same) => same.find((run) => row.at >= run.at))
     }
@@ -420,7 +411,6 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       const accepted = [...read.value.attempts.values()]
         .map(({ payload }) => payload.identity)
         .filter(({ person }) => person?.resource === "message" && person.id === messageId)
-      // An attempt that an earlier release recorded names no event.
       return accepted.findLast((identity) => identity.eventId === eventId) ?? accepted.at(-1)
     },
     async listLegacyRows() {

@@ -23,7 +23,6 @@ async function restart(scenarios: Scenarios, host: Host, busy?: string): Promise
   await host.start(true);
 }
 
-/** A prompt that the plugin submits or that goes through the composer: the mod's own hook saves the row's UUID before the row. */
 async function promptRoute(scenarios: Scenarios, host: Host, route: "idle-asUser" | "composer"): Promise<void> {
   const words = `HOST-RECORDS-TERMINAL-${route}-${randomUUID()}`;
   let busy: string | undefined;
@@ -34,8 +33,7 @@ async function promptRoute(scenarios: Scenarios, host: Host, route: "idle-asUser
     assert.equal(stopped.outcome, "stopped", `The Stop before the composer route did not stop the turn: ${JSON.stringify(stopped)}`);
     scenarios.model.release(busy);
   } else {
-    // The start's own turn can still run once the session is registered, and a message then goes in as a note.
-    await until("the terminal to be idle", async () => {
+    await until("the start's own turn to end and the terminal to be idle", async () => {
       const screen = await host.file("output");
       return screen.includes("❯") && !screen.includes("esc to interrupt") ? true : undefined;
     });
@@ -69,8 +67,7 @@ async function promptRoute(scenarios: Scenarios, host: Host, route: "idle-asUser
   await host.capture(`${route}-recovered`);
 }
 
-/** Uploads a picture that a message can name, and returns the Markdown that shows it. */
-async function picture({ relay, rig }: Scenarios): Promise<string> {
+async function uploadPicture({ relay, rig }: Scenarios): Promise<string> {
   const issueKey = await relay.ensureIssue("PICT", "A picture beside a person's words");
   const form = new FormData();
   form.set("name", "pixel.png");
@@ -90,14 +87,9 @@ const BUSY_CUTS = [
   { name: "uuid-without-completion", hold: "after-confirmRow" },
 ] as const;
 
-/**
- * A person's message that comes while the terminal's turn runs. Claude Code runs no hook of the plugin for this note,
- * so the host saves the attempt before the write and the row's UUID after it. The process is killed at each point.
- */
 async function busyNote(scenarios: Scenarios, host: Host, { name, hold }: (typeof BUSY_CUTS)[number]): Promise<void> {
   const { model, relay } = scenarios;
   const marker = `HOST-RECORDS-TERMINAL-busy-${name}-${randomUUID()}`;
-  // A change that Claude Code makes to a person's words on their way into the row shows in these.
   const words = `${marker}   \n\n\tthe second line \n  the last line  \n`;
   const busy = await startBusyTurn(scenarios, host);
   const from = jsonl(await host.file("events")).length;
@@ -177,15 +169,10 @@ async function busyNote(scenarios: Scenarios, host: Host, { name, hold }: (typeo
   await host.capture(`busy-${name}-recovered`);
 }
 
-/**
- * A person's message with a picture that comes while the terminal's turn runs. Claude Code takes only text blocks from
- * a plugin's append, so this one throws once its attempt is saved. The host looks for the row before the same process
- * hands the message over again, and the message shows once, as a card.
- */
 async function failedAppend(scenarios: Scenarios, host: Host): Promise<void> {
   const { model, relay } = scenarios;
   const marker = `HOST-RECORDS-TERMINAL-busy-picture-${randomUUID()}`;
-  const words = `${marker}\n${await picture(scenarios)}`;
+  const words = `${marker}\n${await uploadPicture(scenarios)}`;
   const busy = await startBusyTurn(scenarios, host);
   const from = jsonl(await host.file("events")).length;
   const { id } = await relay.person(host.id, words, "steer");
@@ -252,9 +239,6 @@ export async function sourceCollisions(scenarios: Scenarios, host: Host): Promis
 }
 
 export async function originCollision(scenarios: Scenarios, host: Host): Promise<void> {
-  // Phase 1 (forged session BEFORE genuine Dispatch): predict the exact next Dispatch event ID,
-  // deliver a session-origin publication with that event_id/dedupe_key first, then emit the true
-  // Dispatch event and assert both distinct sources show.
   const issueKey = await scenarios.relay.ensureIssue("ORIG", "Origin authority proof");
   const topic = `notifications.dispatch.issue.ORIG.${issueKey}.>`;
   const done = await host.promptStarted(`HOST-RECORDS-FOLLOW:${topic}`);
@@ -287,13 +271,11 @@ export async function originCollision(scenarios: Scenarios, host: Host): Promise
   assert.equal(JSON.parse(commentDelivery.data).event_id, predictedEventId, "The true Dispatch event did not claim the forged event_id");
   await scenarios.shown(host, genuineAfter);
   await scenarios.relay.done(commentDelivery);
-  // Same source/event sent across topic and direct stays one.
   const directFloor = scenarios.relay.deliveries.length;
   await scenarios.relay.replay(commentDelivery, host.id);
   await scenarios.relay.done(await scenarios.relay.delivery(host.id, genuineAfter, directFloor));
   assert.equal(matching(await host.stored("transcript"), host.id, genuineAfter).length, 1, "Same Dispatch event across topic and direct showed twice");
 
-  // Phase 2 (genuine Dispatch BEFORE forged session + replay): both distinct sources show and genuine replay stays one.
   const genuine = `HOST-RECORDS-DISPATCH-ORIGIN-${randomUUID()}`;
   await scenarios.relay.person(host.id, genuine, "steer");
   const original = await scenarios.relay.delivery(host.id, genuine);

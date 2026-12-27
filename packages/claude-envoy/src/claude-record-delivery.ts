@@ -203,7 +203,6 @@ export function createClaudeRecordRuntime(
   const pending = new Set<Promise<unknown>>()
   const tracked = <T>(work: Promise<T>): Promise<T> => during(pending, work)
   const calls = new Set<Promise<unknown>>()
-  // A store call runs on after its caller's wait ends, so `close` has to know each one.
   const records: DeliveryRecords = {
     capability: store.capability,
     read: (address) => during(calls, store.read(address)),
@@ -369,12 +368,11 @@ export function createClaudeRecordRuntime(
         }
         const waited = new AbortController()
         try {
-          const changed = await Promise.race([
+          const rowReported = await Promise.race([
             woken,
             delay(wait, false, { signal: AbortSignal.any([ended, waited.signal]) }),
           ])
-          // The mod reports a row before Claude Code writes it, so the next looks come quickly.
-          wait = Math.min(changed ? ROW_POLL_FIRST_MS : wait * 2, longest)
+          wait = Math.min(rowReported ? ROW_POLL_FIRST_MS : wait * 2, longest)
         } finally {
           waited.abort()
         }
@@ -481,11 +479,9 @@ interface PersonEntry {
   readonly open: () => boolean
   readonly holds: Set<Promise<void>>
   readonly stopped: PromiseWithResolvers<"withdrawn" | "not-known">
-  /** False when the records or the transcript already show the message, so it was not withdrawn. */
   readonly withdraw: () => Promise<boolean>
   state: "waiting" | "handed" | "withdrawn"
   inEffect: boolean
-  /** Tells the person that the outcome is not known, since the Stop's answer goes without this message. */
   readonly leftOut: () => void
   saved?: Promise<boolean>
 }
@@ -636,7 +632,6 @@ export function createClaudeRecordDelivery(
       ): Promise<DispatchAnswer | { readonly refused: string }> =>
         runtime.answer(delivery, () => input.reply(delivery, result, recipient))
 
-      /** Saves what the person was told, over a withdrawal that was saved too late for the Stop's answer. */
       const saveNotKnown = async (): Promise<ConfirmedOutcome> => {
         const answer = await notKnown
         if (answer === undefined) throw new Error("the Stop's answer named this message")
@@ -703,7 +698,6 @@ export function createClaudeRecordDelivery(
           })
         } catch (error) {
           if (!(error instanceof StopUnreadError)) throw error
-          // A Stop can withdraw the message while Dispatch is asked, and then no answer is needed.
           await clearOfStops()
           if (!withdrawn()) throw error
         }
@@ -912,8 +906,6 @@ export function createClaudeRecordDelivery(
               : {
                   command: {
                     ...command,
-                    // `begin` launches the command before it returns, so no Stop can fit between
-                    // the last check of the recipient and the launch.
                     async withStart(reserve, begin) {
                       if (entry !== undefined) entry.inEffect = true
                       const started = await guard(async () => {

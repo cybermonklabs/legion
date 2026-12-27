@@ -52,7 +52,6 @@ interface StoredRow {
 interface Conversation {
   readonly configDir: string
   readonly transcriptPath: string
-  /** Every row that shows `words`, as a person's own row or as a card. */
   showing(words: string): Promise<readonly StoredRow[]>
 }
 
@@ -85,7 +84,6 @@ interface ProcessOptions {
 
 const never = (): Promise<never> => new Promise(() => undefined)
 
-/** One Claude Code process with the plugin's mod and its server, in a turn that is still running. */
 function busyProcess(at: Conversation, options: ProcessOptions = {}) {
   const records = createClaudeHostRecords({
     binding,
@@ -223,7 +221,6 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     delivery,
     writer,
     runtime,
-    /** Brings a person's message from the relay, and says whether it was answered `done`. */
     send(messageId: string, words = WORDS) {
       bodies.set(messageId, words)
       const raw = personSendFrame({
@@ -259,13 +256,11 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
       )
     },
     outcomes: async () => (await runtime.read()).completions.map(({ outcome }) => outcome.kind),
-    /** The person's rows that the records name, by the message. */
     async named(messageId: string): Promise<string | undefined> {
       return [...(await runtime.read()).personAttributions.values()].find(
         ({ id }) => id === messageId,
       )?.uuid
     },
-    /** Dispatch's Stop of the running turn, through the server's own tmux path. */
     async stop() {
       session.observe({
         kind: "hello",
@@ -309,7 +304,6 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
   }
 }
 
-/** Stops the process at one point of the note's write: nothing after that point happens. */
 function endsAt(
   point: "before the write" | "before its UUID is saved" | "after its UUID is saved",
 ): ProcessOptions & { readonly reached: Promise<void> } {
@@ -554,8 +548,7 @@ test.each(["before-write", "after-write"] as const)(
 test("an append that fails after Claude Code stored its row is not written again in the same process", async () => {
   const at = await conversation()
   let storeLate: (() => Promise<string>) | undefined
-  // A message that comes again is looked for twice on its way, so the row comes only after more looks than that.
-  let missed = 0
+  let looksWithoutRow = 0
   const running = busyProcess(at, {
     async append(store) {
       storeLate = store
@@ -564,7 +557,7 @@ test("an append that fails after Claude Code stored its row is not written again
     records: (records) => ({
       async findRow(address, identity) {
         const found = await records.findRow(address, identity)
-        if (storeLate !== undefined && ++missed === 4) {
+        if (storeLate !== undefined && ++looksWithoutRow === 4) {
           await storeLate()
           storeLate = undefined
         }

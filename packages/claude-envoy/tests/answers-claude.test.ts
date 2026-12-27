@@ -719,7 +719,6 @@ describe("over NATS", () => {
     )
   }
 
-  /** The row that the host records name for a person's message before Claude Code writes it. */
   async function attributedRow(setup: ClaudeSetup, messageId: string): Promise<string> {
     const file = claudeHostRecordsFile(setup.env["CLAUDE_CONFIG_DIR"] as string, setup.session)
     return until(`the row that the host records name for ${messageId}`, async () => {
@@ -746,7 +745,6 @@ describe("over NATS", () => {
     })
   }
 
-  /** Ending the session closes its records, so a case waits for its takes before that. */
   async function takesRecorded(
     setup: ClaudeSetup,
     ...messages: readonly { readonly id: string }[]

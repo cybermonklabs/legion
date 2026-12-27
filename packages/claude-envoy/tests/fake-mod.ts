@@ -58,7 +58,6 @@ export async function startFakeMod(
     readonly exited?: Promise<unknown>
     readonly wrote?: () => string
     readonly signal?: AbortSignal
-    /** The conversation file that Claude Code writes each message into. */
     readonly transcript?: string
   },
 ): Promise<FakeMod> {

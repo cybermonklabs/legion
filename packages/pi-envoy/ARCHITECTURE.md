@@ -23,15 +23,38 @@ claude-envoy is the same design for Claude Code.
   A subscribe tool owns its visit's topics and registration answer; only state-only callers can move to another visit.
   A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
   The session file's record of followed topics leaves out a tagged topic until its tag ends, so returning to a session cannot restore one.
+  A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only after its durable effect and append-only host record (`envoy-host-record`) are committed in the original journal.
   The parent session receives a card only through its own relay; a task subagent receives only the topics it follows through that relay.
   If the relay closes while a parent card is prepared, the frame goes back and a later relay of that session shows it.
   Once a confirming host has taken the card, the frame is not answered before the card's receipt settles, for at most 30 seconds after the close: a message that went back earlier could show again while its first card is still on its way into the transcript.
+  A card that a confirming host took is never handed to it a second time, since that host passes it on to the agent by itself.
+  A card is registered as waiting for its write before Oh My Pi gets it, since the host can report it written before the call returns.
+  The plugin takes the next frame as soon as it has handed this one to the records, which keep the frames in order: a frame that waits for the records would otherwise hold the later ones back, where no Stop reaches them.
+  A command can end while the session stops, after its relay closed and before its journal does, so its frame then saves the outcome by itself; the frame of a card that the host took does not, since its delivery outlasts the relay and saves its own.
+  Oh My Pi waits for the plugin's event handlers, so a handler waits for a written message to settle only on a host that confirms nothing, which lists the message at once, and never on a confirming host, whose store can be out.
   On a host that exposes `sendMessageConfirmed` and `appendEntryConfirmed`, every card and host record waits for confirmed storage before answering `done`, and storage outages keep frames pending with `progress` rather than failing or giving up while the host holds acting model requests and tells the person which store does not answer.
   The records' first entry of a journal is saved before its first card, since the first confirmation of a journal can wait for other sessions' writes, and a card holds the model's requests while it waits.
   Older hosts without those calls use the same projection and repeat matcher in unconfirmed mode and do not advertise durable gap confirmation.
   Startup imports completed legacy entries, follows, command receipts and Stop withdrawals on upgrade and after rollbacks, and keeps all handled identities for the conversation's lifetime without count eviction.
+  The plugin marks its own command receipts with `host_records`, since takeover would otherwise take them for an older plugin's.
+  Takeover confirms only the newest row it imports, since an entry's confirmation covers each entry before it.
+  An imported row keeps the time it was written, since a Retry counts its 72 hours from when the message was shown.
+  An older entry names a person's words by id alone, so takeover imports the id as a message and as a comment, which never share one.
+  Each imported record gets a new id, since a later takeover can compute the same content again and the records refuse a used id on another record.
+  The follow times are saved with a relay position only when they changed, so a position without them leaves the times saved before it as they are.
+
+- A Stop also reaches a person's message that waits for the session's records or for a read of Dispatch, so each step after such a wait checks again that no Stop ended the message.
+  It names a message as withdrawn only once the records hold the withdrawal, since the message could otherwise come back and show (`README.md`, "Stop a turn from Dispatch").
+  Only the row of a turn that Oh My Pi was given and no longer queues can show what became of it at a Stop, so the person is told that its outcome is not known only where the journal holds no such row.
+  It names at most `AGENT_STREAM_LIMITS.withdrawnMessages` messages, since Dispatch refuses the whole answer where the list is longer.
+
+- A person's command is saved as started before it runs, since a session whose relay closes before that save, and its records with it, answers that the command did not run.
+  A command whose result cannot be known is saved as that before its person is told, so a frame that comes again is told the same and starts nothing.
+  A command that was sent before an upgraded session began its records never runs, since it may have run already, and its person is told that its result is not known.
+
+- An answer that Dispatch did not take and did not refuse for good stays owed: a Stop's notice is sent again at a later heartbeat, and the frame of a refusal or of a side question goes back to the stream and comes again.
 
 - Where Oh My Pi writes a resume record at each compaction, it copies into the record every entry before the cut of a `custom` or `custom_message` type no carry rule names.
   The plugin registers no session reducer, so Oh My Pi reads the whole session before the plugin's hooks run, and the plugin's readers never take the record's copies.

@@ -16,10 +16,6 @@ export type CodexInstall = { binary: string; version: string; sha256: string; he
 export type QueueExit = { code: number | null; signal: string | null; stdout: string; stderr: string };
 
 const INSTALLER = join(import.meta.dir, "host-records-codex-install.sh");
-/**
- * Runs Codex as the terminal's foreground job, in a process group of its own. tmux continues a pane's own process as
- * soon as it is stopped, and gVisor hangs up a stopped group that has no parent outside it in the session.
- */
 const PANE = `
 import os, signal, sys
 child = os.fork()
@@ -114,7 +110,6 @@ export class CodexHost {
     for (const directory of [this.codexHome, join(this.codexHome, "app-server-daemon"), this.home, join(this.home, ".config", "legion"), this.cwd, this.tmp, this.proofDir]) {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
     }
-    // Without autoUpdateEnabled=false Codex's managed daemon replaces itself with the latest release after five minutes.
     writeFileSync(join(this.codexHome, "app-server-daemon", "settings.json"), JSON.stringify({ updater: { autoUpdateEnabled: false } }), { mode: 0o600 });
     writeFileSync(join(this.codexHome, "config.toml"), [
       'model = "standin-model"',
@@ -141,7 +136,6 @@ export class CodexHost {
       envoy: { enabled: true, url: this.rig.listener, natsUrls: [this.natsUrl] },
       dispatch: { enabled: true, serverUrl: this.rig.dispatch },
     }), { mode: 0o600 });
-    // The fixture broker trades the session's name and key alone, so this machine token is no credential.
     writeFileSync(this.machineTokenFile, "host-records-proof-placeholder", { mode: 0o600 });
   }
   private get machineTokenFile(): string { return join(this.home, "machine-token"); }
@@ -157,7 +151,6 @@ export class CodexHost {
       XDG_STATE_HOME: join(this.home, ".local", "state"),
       TMPDIR: this.tmp,
       ENVOY_HEARTBEAT_MS: "5000",
-      // A thread outside a Legion pane takes an open connection unless its environment names the broker.
       AGENT_SECRETS_URL: this.rig.accessBroker,
       AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
       AGENT_SECRETS_MACHINE_TOKEN_FILE: this.machineTokenFile,
@@ -263,7 +256,6 @@ export class CodexHost {
   /** Types a line at the real terminal composer and submits it. */
   async type(words: string): Promise<void> {
     await this.sendKeys("-l", "--", words);
-    // Codex takes an Enter that follows text at once as part of a paste.
     await Bun.sleep(700);
     await this.sendKeys("Enter");
   }
@@ -284,7 +276,6 @@ export class CodexHost {
     const ended = waitForRegistration ? await registeredProcess(this.rig.listener, this.id) : undefined;
     await this.launchTerminal(["resume", this.id]);
     if (between !== undefined) {
-      // Codex shows its prompt before it has read the conversation, and ends if a file of that is gone.
       await until("the resumed conversation on the terminal", async () => (await this.screen()).includes("HOST-RECORDS-MODEL-ACK") ? true : undefined);
       between();
     }
@@ -308,14 +299,12 @@ export class CodexHost {
     const engine = inspect(plugin.parent);
     assert(engine, `The Codex process ${plugin.parent} of the plugin ended`);
     const served: CodexMode = !engine.argv.includes("app-server") ? "no-daemon" : engine.argv.includes(`unix://${this.remoteSocket}`) ? "custom" : "shared";
-    // Codex may run its shared server from a copy, so the bytes name the build and the path does not.
     const sha256 = new Bun.CryptoHasher("sha256").update(readFileSync(`/proc/${engine.pid}/exe`)).digest("hex");
     record(join(this.dir, "served-by.jsonl"), { at: Date.now(), generation: this.generation, thread: this.id, mode: served, engine: { pid: engine.pid, exe: engine.exe, sha256, argv: engine.argv } });
     assert.equal(served, this.mode, `Codex served the thread in another mode: ${engine.argv.join(" ")}`);
     assert.equal(sha256, this.install.sha256, "The Codex process is not the pinned binary");
     await this.requireBrokerAuth();
   }
-  /** The hub and the listener also serve clients that present nothing, so each must name this thread's own token. */
   private async requireBrokerAuth(): Promise<void> {
     assert(this.rig.natsMonitor, "The stack started no NATS auth service for Codex");
     const user = `session/${this.id}`;
@@ -372,10 +361,9 @@ export class CodexHost {
       if (offered) break;
       assert(tries < 4, `Codex did not offer its earlier messages:\n${screen}`);
     }
-    // The second Escape selects the newest message, and each Left the one before it.
     await this.sendKeys("Escape");
     await Bun.sleep(1_500);
-    for (let step = history.length - 1 - at; step > 0; step--) { await this.sendKeys("Left"); await Bun.sleep(400); }
+    for (let newer = history.length - 1 - at; newer > 0; newer--) { await this.sendKeys("Left"); await Bun.sleep(400); }
     await this.sendKeys("Enter");
     await until("the composer to hold the chosen message", async () => {
       screen = await this.screen();
@@ -424,7 +412,6 @@ export class CodexHost {
         if (!line.includes(eventId)) return line;
         hidden += 1;
         const plain = line.replaceAll(eventId, randomUUID()).replaceAll(/mark: [0-9a-f]{64}/g, `mark: ${"0".repeat(64)}`);
-        // Codex never rewrites a row, so the plugin takes no mail while a row that a record names is gone.
         records = records.replaceAll(digest(line), digest(plain));
         return plain;
       }).join("\n");
@@ -460,7 +447,6 @@ export class CodexHost {
   }
   private matches(environment: readonly string[]): boolean {
     if (environment.includes(`HOST_RECORDS_CODEX_RUN=${this.run}`)) return true;
-    // A standby leaves its Codex process, so only the home names its owner.
     return [...this.group].every((host) => host === this) && environment.includes(`CODEX_HOME=${this.codexHome}`);
   }
   pluginProcesses(): ProcessInfo[] {

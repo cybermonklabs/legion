@@ -380,7 +380,6 @@ export function modSession(options: ModSessionOptions): ModSession {
       if (row === undefined) return undefined
       if (arrived.phase === "before-write") {
         if (row.attempt === undefined) return undefined
-        // The mod asks again where an answer got lost, and one note is one attempt.
         row.attempting ??= row.attempt()
         try {
           await row.attempting

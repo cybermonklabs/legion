@@ -654,7 +654,6 @@ export async function exerciseRealTakeRetention(options: {
   const recorded = async (): Promise<boolean> =>
     (await readRecordedTakesFile(records, session)).has(takenId)
   expect(await recorded(), "the actual host recorded the take").toBe(true)
-  // The takeover imports a marker only with its attempt, so this take never reaches the records.
   const markedOnly = personMessage("LEGACY-MARKER-TAKE")
   await recordTakenMessage(pluginData, { sessionId: session, messageId: markedOnly.id })
   const markers = takenMessagesDirectory(pluginData, session)
@@ -704,7 +703,6 @@ export async function exerciseRealTakeRetention(options: {
   expect(Date.now() - statSync(marker).mtimeMs).toBeGreaterThan(30 * 24 * HOUR)
   await sweep("real cleanup after 32 untouched days", markers)
   expect(await pathPresent(markers), "production cleanup removes the take directory").toBe(false)
-  // The next start can rebuild a lost record file from the transcript, so this looks before it.
   expect(await recorded(), "production cleanup keeps the recorded take").toBe(true)
   const after = await read("Fresh old-cut list after untouched-session cleanup.")
   expectReference(after, routes.items, new Set([markedOnly.id]), `${host} old cut after cleanup`, {

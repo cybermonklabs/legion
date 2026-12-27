@@ -60,7 +60,6 @@ export class CodexQueueRefusedError extends Error {
   override readonly name = "CodexQueueRefusedError"
 }
 
-/** What `codex queue` prints, with exit code 1 and nothing on stdout, for a queue that is full. */
 const QUEUE_FULL_STDERR =
   "Error: failed to queue session message: thread/queue/add failed: queue cannot contain more than 100 submissions (code -32600)\n"
 
@@ -107,7 +106,6 @@ export function queueMessage(
       clearTimeout(timer)
       if (code === 0) resolve()
       else {
-        // After any other failure Codex may hold the input all the same.
         const refused =
           code === 1 && signal === null && stdout === "" && stderr === QUEUE_FULL_STDERR
         const Failure = refused ? CodexQueueRefusedError : Error

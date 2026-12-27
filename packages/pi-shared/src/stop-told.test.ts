@@ -55,7 +55,6 @@ const thread = (delivery: ShownDelivery, body = "Ship it?") => ({
   replies: null,
 });
 
-/** A Dispatch whose reads answer `read`, and the reads and accepts it was asked for. */
 function service(read: () => unknown, accept: () => unknown = () => undefined) {
   const asked: string[] = [];
   const client = {

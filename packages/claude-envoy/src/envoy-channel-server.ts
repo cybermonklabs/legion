@@ -1236,7 +1236,6 @@ async function proofHoldsRow(
     control = JSON.parse(await readFile(join(directory, "control.json"), "utf8"))
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) return false
-    // The driver is part way through writing the file, so it is read again.
     if (error instanceof SyntaxError) return true
     throw error
   }
@@ -1383,7 +1382,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   const sessionStderr = gatedStderr(() => shuttingDown)
   const terminalMod =
     options.claudeStop?.inboxSocket === undefined ? options.claudeStop?.tmux?.mod : undefined
-  // A resumed session gets its mail before its mod connects, and three failed deliveries give a message up.
   const unreadPersonMessages =
     terminalMod === undefined
       ? undefined
@@ -1668,8 +1666,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     if (options.hostRecords !== undefined) {
       const active = recorded
       if (active === undefined) return
-      // A router is idle once two calls give it the same promise, so each call returns this one.
-      const nothingQueued = Promise.resolve()
+      const sameIdlePromise = Promise.resolve()
       const state: UserTurnState = {
         handled: () => false,
         handle: async () => {
@@ -1689,7 +1686,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         delivered: async () => {
           throw new Error("Claude row attribution must use HostRecords")
         },
-        idle: () => nothingQueued,
+        idle: () => sameIdlePromise,
       }
       const router = build(state, reply, taken, active)
       routers.add(router)
@@ -2092,8 +2089,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     relay.delivery.endFollowsAt(topicsOfRole(role), Date.now())
   }
 
-  // The listener registers a controller's notice topic only for the holder of its role, so while
-  // the role is not held here only this filter keeps the notices that the session is owed.
   const setRelayFollowed = (delivery: ConsumerDelivery, topics: Iterable<string>): void => {
     const withheld = followedTopics.topics().filter((topic) => {
       const role = controllerNoticeRole(topic)
@@ -2568,8 +2563,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   const openDelivery = async (): Promise<void> => {
     const delivery = await restoreDelivery()
     if (delivery === undefined) return
-    // A restarted session's consumer can deliver as soon as the relay opens, and a post on a topic
-    // not known here by then is answered as done and never shown.
     await adoptRegisteredInterests()
     if (shuttingDown) return
     openRelay(
@@ -2793,7 +2786,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
   watchConnection(connection)
 
-  // From here `shutdown` ends these waits, after it has given the last saves their time.
   options.startSignal?.removeEventListener("abort", closeRecords)
 
   return {
@@ -2814,7 +2806,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       else if (unopened?.sessionID === sessionID) {
         for (const topic of fresh) unopened.snapshot.follows[topic] ??= Date.now()
       }
-      // Saved before the registration, so a session that changes meanwhile keeps its own follow.
       if (fresh.length > 0) await ledger.followedChanged()
       const sameSession = (): void => {
         if (identity.id !== sessionID) {

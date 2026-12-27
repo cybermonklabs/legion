@@ -36,7 +36,6 @@ export function text(value: unknown): string {
   if (typeof value === "string") return value;
   return Array.isArray(value) ? value.map((part) => part?.type === "text" ? part.text : "").join("\n") : "";
 }
-/** In a terminal the plugin quotes a note that the agent has not read, in a prompt that shows no message of its own. */
 const QUOTED_NOTE = /while your last request was already running, so you have not read (?:it|them) yet\./;
 export function eligible(row: Json, session: string): boolean {
   if (row.sessionId !== session || row.isSidechain === true || row.agentId !== undefined || row.isCompactSummary === true) return false;
@@ -140,7 +139,6 @@ async function settleChild<T>(child: ChildProcess, ended: Promise<T>, observe: (
 /** Runs a command to its end, with `input` as its standard input. At the deadline it kills the command's whole process tree. */
 export async function command(argv: string[], cwd?: string, env: NodeJS.ProcessEnv = process.env, ms = COMMAND_MS, input = ""): Promise<string> {
   const child = spawn(argv[0]!, argv.slice(1), { cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
-  // A command that ends before it read its input is judged by its exit status.
   child.stdin.on("error", () => {});
   child.stdin.end(input);
   const out: Buffer[] = [], err: Buffer[] = [];

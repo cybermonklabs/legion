@@ -12,8 +12,12 @@ Neither is operator replay.
 
 `run(schedule, dir)` dispatches every selected Codex row, including capture and transition helpers, and captures active hosts in `finally`.
 Generic schedules cover crash boundaries, unavailable stores, queue and hook routes, long messages, server modes, bursts, collisions, side questions and stream restore.
+`crash` holds the row before it holds the completion, because a person's queue run is appended first.
+An outage lasts 65 seconds, longer than the relay client takes to fail a delivery three times.
 The long message has several paragraphs, because Dispatch takes at most 32,000 characters in one.
 The record-count load and 71/73-hour cases explicitly mutate isolated saved records; the messages under test remain real.
+The record-count load also takes the card's marks out of its row, so that only the oldest record can suppress the repeat.
+The stream backup is taken while a message is unanswered, so that its restore owes that message again.
 Unknown runners are refused.
 
 `close()` disposes tracked hosts in reverse order so a shared home's parent is last.

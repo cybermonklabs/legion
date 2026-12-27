@@ -12,7 +12,6 @@ const address = z.object({
   session_id: z.string().min(1),
   message_id: z.string().min(1),
   attempt: z.number().int().positive(),
-  /** Set by a build that also keeps host records, so that its receipts are not taken over. */
   host_records: z.literal(true).optional(),
 });
 const markedReceipt = address.extend({

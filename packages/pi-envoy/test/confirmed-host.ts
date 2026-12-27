@@ -640,7 +640,6 @@ export async function bootRecordedHost(
       await settle();
       return () => stopAnswers(inbox).flatMap((answer) => answer.withdrawn ?? []);
     },
-    /** What the newest Stop was answered, which stays empty until its turn has ended. */
     stopAnswers: () => (stopInbox === undefined ? [] : stopAnswers(stopInbox)),
     follow: async (topic: string): Promise<void> => {
       const tool = fixture.tools.find(({ name }) => name === "envoy_subscribe");
@@ -658,7 +657,6 @@ export async function bootRecordedHost(
       for (const interval of intervals) interval();
       await settle();
     },
-    /** From here on each card's receipt stays open until the test settles it. */
     holdReceipts: (): readonly HeldReceipt[] => {
       receipts ??= [];
       return receipts;
@@ -666,7 +664,6 @@ export async function bootRecordedHost(
     takeReceipts: (): void => {
       receipts = undefined;
     },
-    /** Ends the session while its journal can still be written, as a stop that nobody killed does. */
     shutDown: stop,
     kill: async (): Promise<void> => {
       journal.leave();

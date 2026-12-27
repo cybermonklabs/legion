@@ -85,11 +85,9 @@ export class QueueWatch {
       for (const child of (read(() => readFileSync(`/proc/${plugin}/task/${task}/children`, "utf8")) ?? "").split(" ").filter(Boolean)) {
         const found = inspect(Number(child));
         if (!found || this.seen.has(`${child}:${found.started}`)) continue;
-        // Before its exec a child still has the plugin's own arguments, and during it none.
         if (found.argv.length === 0 || found.argv[1]?.endsWith("envoy-channel.js")) continue;
         this.seen.add(`${child}:${found.started}`);
         if (found.argv[1] !== "queue") continue;
-        // gVisor lists each thread of a child as one more child.
         const group = /^Tgid:\s*(\d+)$/m.exec(read(() => readFileSync(`/proc/${child}/status`, "utf8")) ?? "")?.[1];
         if (group !== undefined && group !== child) continue;
         const frozen = this.freezeNext > 0;

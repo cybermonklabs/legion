@@ -27,7 +27,6 @@ async function earlierRuns(
       const attempts = handled.flatMap((key) =>
         key.startsWith(prefix) ? [Number(key.slice(prefix.length))] : [],
       )
-      // The old list of attempts is bounded, so a run can outlive its own entry there.
       const known = attempts.length === 0 ? [1] : attempts
       return {
         ...run,
@@ -59,7 +58,6 @@ export async function takeOverCodexRecords(
       recordsFile: codexHostRecordsFile(stateDirectory, binding.sessionId),
     })
     if (opened.kind !== "found" || runs.length === 0) return opened
-    // A row of these runs may still be unwritten, so the runs stay for a later look to match.
     const saved = await records.importRuns(runs)
     return saved.kind === "committed" ? await records.read(binding) : saved
   } catch (error) {

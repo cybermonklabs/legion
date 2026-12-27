@@ -178,7 +178,6 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
               await retained.handoff(acceptedDelivery, item)
               checked()
             }
-            // The delivery keeps its place from this call on, so the next message need not wait.
             const handed = options.deliver(item)
             admit()
             await handed

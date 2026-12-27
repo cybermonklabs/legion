@@ -29,6 +29,7 @@ The host therefore tells its agent, correctly, that the stream was recreated, an
 It keeps the stream's retention just above the age of the next message that the listener's expiry walk has not read, until the walk's saved place has passed the given sequence.
 Then it sets the retention to the age of that message, so that it dies and younger mail stays, and the original settings come back in `finally`.
 A shorter life at the end would also take younger mail unread, such as the wake report that the listener stores ten seconds after a send that nobody answered.
+The walk reads a message at two thirds of its life, so the retention during the walk must stay below one and a half times the age of the next message.
 Mail that expires unread is told to every session placed before it, so a shorter way would warn the quiet control too.
 `expireUnread` takes that shorter way, for the schedule that stops the listener first.
 Shortening retention affects the isolated stream, not only the message whose sequence the caller supplies.

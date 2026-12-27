@@ -18,6 +18,7 @@ Resume obtains saved transcript or journal state from SQL rather than retaining 
 
 A start waits until the listener lists another plugin process for the session than before it (`registeredProcess`, `newRegistration`), by the registration's `client_instance_id`.
 The listener goes on listing a killed process, so its answer alone does not say that the new one runs.
+A listener that has just started answers 503 for the registry at first, so `registeredProcess` waits for a 200 or a 404.
 Each plugin subscribes to the session's relay subject before it registers, so a frame sent after this wait reaches the new process.
 Control readiness, registration, startup-row and endpoint waits use 120-second limits.
 `prompt` fails at once when the local host has ended, with its exit code and the last lines of `host-stderr.log`.
@@ -27,6 +28,7 @@ The launcher server gets ten seconds to listen and 180 seconds for a launcher co
 Pod HTTP GET reads allow 30 seconds and POST operations 90 seconds, with 15 seconds of additional subprocess allowance.
 Local HTTP requests allow 90 seconds.
 SQL commands allow 60 seconds, with a ten-second connection limit and 50-second statement timeout.
+`sqlFile` gives `psql` its statement on stdin, because one argument of a command holds at most 128 KiB and a statement can carry a whole transcript.
 The enclosing `until` also bounds a read that never returns.
 
 Command timeouts record output diagnostics and session, generation and pod context in `host-failures.jsonl`.

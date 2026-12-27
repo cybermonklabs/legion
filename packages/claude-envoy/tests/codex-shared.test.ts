@@ -32,7 +32,6 @@ const heldDeadlines = JSON.stringify(
   Bun.resolveSync("@legion/test-fixtures/held-deadlines", import.meta.dir),
 )
 
-/** Writes what Codex writes once the model has an input; only that row proves the delivery. */
 function codexWrites(transcript: string, ...rows: readonly RolloutRow[]): void {
   const timestamp = new Date().toISOString()
   for (const { type, payload } of rows) {

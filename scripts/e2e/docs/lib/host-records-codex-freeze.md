@@ -12,6 +12,7 @@ The helper reports `ready`, reads newly appended bytes synchronously, and sends 
 It then reports `stopped`, the time and the observed offset.
 An incomplete last line cannot trigger the signal.
 
-The tight read loop targets the interval between a user row and its companion row; it has no independent deadline.
+The tight read loop targets the interval between a user row and its companion row, about 2 ms, which is too short for a timer or a file watch.
+It has no independent deadline.
 The caller owns its process, timeout and cleanup, and must inspect the rollout afterwards to prove that the companion row is absent.
 The helper's stopped report alone is not evidence of that absence.

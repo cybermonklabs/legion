@@ -70,7 +70,6 @@ export class CodexModel {
     if (side) return say(`HOST-RECORDS-SIDE-ANSWER-${side[1]}-run-${number}`);
     const step = plan(latest);
     const called = `call_${step?.key}`, searched = `search_${step?.key}`;
-    // A fork brings its source's calls along, so only a call since the newest user message answers that message.
     const since = input.slice(input.findLastIndex((item) => item.role === "user") + 1);
     if (step === undefined || since.some((item) => item.call_id === called)) return say("HOST-RECORDS-MODEL-ACK");
     const tool = [...listed(body.tools), ...input.flatMap((item) => item.type === "tool_search_output" ? listed(item.tools) : [])]

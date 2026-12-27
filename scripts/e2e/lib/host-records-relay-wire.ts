@@ -28,8 +28,6 @@ export class Relay {
       if (message.reply) relay.replySubjects.add(message.reply);
       record(evidence, { kind: "delivery", ...row });
     } });
-    // NATS gives the next message to an ended pull's request for as long as anyone listens on that pull's inbox,
-    // `_INBOX.<id>`. These subjects reach every reply, `_INBOX.<id>.<session>.<token>`, and no such inbox.
     for (const subject of ["notifications.envoy.relayreply.>", "_INBOX.*.*.>"]) relay.connection.subscribe(subject, { callback(error, message) {
       if (error) { relay.failure = error; return; }
       if (!relay.receiptObserver && !relay.replySubjects.has(message.subject)) return;
@@ -132,7 +130,6 @@ export class Relay {
     return { envelope, ack };
   }
   async deliverDirectly(session: string, rawEnvelope: string, options: { subject?: string; streamId?: string; streamSeq?: number; storedAt?: string } = {}): Promise<Json> {
-    // A session's NATS grant lets it answer only on a reply subject of its own.
     const reply = `_INBOX.hostrecords.${session}.${randomUUID()}`;
     this.replySubjects.add(reply);
     const hdr = natsHeaders();
@@ -190,7 +187,6 @@ export class Relay {
         if (place >= throughSeq) return true;
         const { state } = await streams.info(streamName);
         const next = await streams.getMessage(streamName, { seq: Math.max(place + 1, state.first_seq) });
-        // The walk reads a message at two thirds of its life.
         await live(Math.max(WALKED_LIFE_MS, (Date.now() - next.time.getTime()) * 1.3));
         await Bun.sleep(1_000);
         return undefined;

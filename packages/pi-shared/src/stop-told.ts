@@ -109,8 +109,6 @@ function stopOutcome(
     };
   }
   if (delivery.state !== "failed") return undefined;
-  // Dispatch itself fails only an attempt that no session accepted, and of such a one the text tells
-  // who failed it.
   return delivery.accepted_at != null || STOP_NOTICES.includes(delivery.error ?? "")
     ? notKnown(sessionId, attempt)
     : undefined;
@@ -130,10 +128,6 @@ export async function readStopOutcome(
   return shown === undefined ? undefined : stopOutcome(shown, sessionId, attempt);
 }
 
-/**
- * The refusals behind which a Stop's notice can stand. Dispatch looks for a later attempt before it
- * looks at the state of this one, so a Retry that the notice asked for hides `ACCEPT_FAILED`.
- */
 const MAY_HIDE_A_STOP: Readonly<Record<string, true>> = {
   ACCEPT_ALREADY_ACCEPTED: true,
   ACCEPT_FAILED: true,

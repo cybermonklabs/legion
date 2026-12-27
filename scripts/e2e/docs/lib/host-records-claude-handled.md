@@ -9,7 +9,9 @@ It checks the relay subject for topic posts, the person UUID saved for steer and
 
 `sideQuestion` uses a terminal session with a connected mod.
 It cuts a question before its model request, while the model answers, after Dispatch has the answer but before the record, and after the record but before relay settlement.
+Each of these questions waits until a card has shown, because only a connected mod shows one, and the registry can still hold the offer of the process before.
 The model request count, scratch Dispatch reply count and host completion show whether a repeat ran, answered or recorded the question again.
+The model request count reads only the last part of a prompt, because a start puts the messages of the last 72 hours before it.
 A question cut before its record is passed over on restart and creates no conversation card.
 A second question with the same words is a positive control for both counts.
 

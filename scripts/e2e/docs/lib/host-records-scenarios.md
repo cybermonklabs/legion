@@ -6,6 +6,7 @@ The constructor takes the isolated rig, scripted model, observed relay, selectio
 
 `host` tracks each real host for cleanup.
 `shown` requires the exact count of eligible durable rows; `committed` requires a single production completion record.
+A record belongs to a delivery only when their sources agree, because another source can carry a person's message id in a copy of its keys.
 `boundary` matches production seam events, while `crash` checks the row and record state before killing and resuming the host.
 `crash` takes a session message, a person's steer or aside, or a post on a followed topic.
 For a person's message, it holds the row before it holds the completion, because the accepted attempt is appended first, and it compares the saved input UUID with the row.
@@ -23,6 +24,8 @@ It also requires the real keeper to refuse a capability request for another sess
 `startup-proof.json` retains both boundaries, the row, completion, capability and ordered relay answer.
 
 The remaining schedules cover burst ordering, bridge echoes, follows, record loss, keeper fencing and save behaviour.
+`marked-card-fork` forks at a terminal, because the bridge of a Legion pane takes no second session id.
+`bridge-repeat-echo` sends its first message until Claude Code takes it, because Claude Code can end its step before it takes the line.
 The [Claude handled helper](host-records-claude-handled.md), and the transition and terminal helpers, hold the longer schedules.
 `receipt` gives the started host to the shared [receipt replay](host-records-receipt-workload.md) and requires a storage-to-receipt p99 of at most 2,000 ms.
 `run` reads the replay's `HOST_RECORDS_WORKLOAD_FILE` first, so an unusable file is refused before a host starts.

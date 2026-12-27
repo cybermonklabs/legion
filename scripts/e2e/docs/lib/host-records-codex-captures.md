@@ -8,6 +8,8 @@ Codex has no [pod proof](../host-records-pod-kind.md) placement.
 It requires the queue and take timestamps to differ by more than that window; its control substitutes the take time and requires a duplicate.
 `firstRowOnly` stops Codex after a complete user row but before its companion row, then compares attribution for equal runs, refused runs, killed runs and typed text.
 It fails if the companion row was already written, rather than claiming that the narrow state was captured.
+Equal typed words count as the message of a killed run, because nobody can tell whether Codex took it, but not as the message of a refused run, nor where the companion row names a client id of their own.
+The newer of two equal messages can show again, because Codex keeps it in its own queue over the kill.
 
 `queueRefused` fills the stopped engine's 100-message queue, records the real CLI refusal and checks durable refusal attribution without a done answer.
 After draining the queue, both person mail and a card must show once.

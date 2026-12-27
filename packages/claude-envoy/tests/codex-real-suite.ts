@@ -584,7 +584,6 @@ function codexTests(group: "exec" | "terminal"): void {
       })
     }
 
-    /** Codex's exit closes the records, so a case waits for its takes while a reply is held. */
     async function takesRecorded(
       session: string,
       ...messages: readonly { readonly id: string }[]

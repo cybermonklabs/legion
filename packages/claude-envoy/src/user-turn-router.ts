@@ -72,7 +72,6 @@ const AWAITED_ROWS_MAX = 16
 
 const ANSWERED_DELIVERIES_MAX = 64
 
-/** How long a failed append's row can still come, since Claude Code stores its rows a moment after it makes them. */
 const LATE_ROW_MS = 2_000
 
 export function commandStillRunning(command: string): string {
@@ -920,7 +919,6 @@ export function createModUserTurnRouter<Effort>(
                   admit()
                   return { outcome: "withdrawn", reason: error.message }
                 }
-                // The mod has the request and can still write the row, so the row decides.
                 if (error instanceof ModRequestUnansweredError) {
                   admit()
                   return "taken"
@@ -963,7 +961,6 @@ export function createModUserTurnRouter<Effort>(
             if (stop === undefined) {
               const polling = new AbortController()
               const row = runtime.row(identity, checked, polling.signal)
-              // The bridge answers a Stop for each input, so a taken input is not in doubt.
               const inDoubt = options.inbox === undefined || typeof sent === "object"
               try {
                 const result = await (inDoubt ? Promise.race([row, stopped]) : row)

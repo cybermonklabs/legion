@@ -209,7 +209,6 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       const completeBytes = suffix.lastIndexOf(10) + 1
       const complete = start + completeBytes
       const bytes = suffix.subarray(0, completeBytes)
-      // The keeper reserves bare newline lines when acquiring a session so stored lengths strictly grow.
       const pending = (bytes.toString("utf8").match(/[^\n]*\n/g) ?? []).filter(
         (raw) => raw !== "\n",
       )

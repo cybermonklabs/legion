@@ -6,7 +6,6 @@ import type { HeldReplayNotice } from "./missed-messages";
 
 export type CardDelivery = "card" | "aside" | "inert";
 
-/** How long a Stop waits for the save of a withdrawal, without which it names no message. */
 const STOP_SAVE_WAIT_MS = 1_500;
 
 /** A frame's one end: what became of its message, or its return to the stream. */
@@ -37,7 +36,6 @@ interface UnwrittenCard extends Unwritten {
   readonly deliverAs: CardDelivery;
   readonly dispatchMessageId: string | undefined;
   readonly handedAt: number | undefined;
-  /** The host took the card into its journal, so it hands the card over itself. */
   readonly taken: boolean;
 }
 
@@ -49,7 +47,6 @@ export interface HandedTurn extends Unwritten {
 
 interface UnwrittenTurn extends HandedTurn {
   handedAt: number | undefined;
-  /** A Stop found the turn neither queued nor written, or could not save its withdrawal in time. */
   stopped: "unplaced" | "withdrawn" | undefined;
 }
 
@@ -285,7 +282,6 @@ export class UnwrittenFrames {
     for (const pending of [this.#cards, this.#turns]) {
       for (const [key, frame] of pending) {
         if (frame.sessionID === sessionID) continue;
-        // Oh My Pi can still write a card that it took, so only its receipt ends that frame.
         if ("taken" in frame && frame.taken) continue;
         pending.delete(key);
         frame.claim.release();
@@ -321,7 +317,6 @@ export class UnwrittenFrames {
 
   #hand(card: UnwrittenCard): void {
     const handed: UnwrittenCard = { ...card, handedAt: this.#moments };
-    // The host can report the card as written before `handCard` returns.
     this.#awaitWrite(handed);
     let saved: Promise<HandledOutcome> | undefined;
     try {
@@ -351,7 +346,6 @@ export class UnwrittenFrames {
     );
   }
 
-  /** Keeps the turn until Dispatch has the answer, so that a later pass asks again. */
   #tellStopped(messageID: string, turn: UnwrittenTurn): void {
     this.#turns.delete(messageID);
     void this.#host.tellStopped(turn, turn.stopped === "withdrawn").then(

@@ -22,7 +22,6 @@ delete env.HOST_RECORDS_LAUNCH_JSON;
 delete env.ENVOY_SESSION_ID;
 delete env.CLAUDE_CODE_SESSION_ID;
 const raw = `${root}/host-output.log`;
-// Bun opens a `Bun.file` target without truncating it, so a restart would overwrite the start of the earlier process's log.
 const stderr = openSync(`${root}/host-stderr.log`, "a", 0o600);
 let output = "";
 const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
@@ -38,7 +37,6 @@ function inboxes(): string[] {
   const base = `${root}/tmp`;
   return readdirSync(base).filter((name) => name.startsWith("legion-claude-")).map((name) => join(base, name, "inbox.sock")).filter(existsSync);
 }
-/** Connects to the socket, or to the running bridge's inbox: a killed bridge leaves its own socket behind, which refuses. */
 async function connected(path?: string): Promise<Socket | undefined> {
   for (const end = Date.now() + 30_000; Date.now() < end; await Bun.sleep(50)) {
     for (const candidate of path === undefined ? inboxes() : [path]) {
@@ -57,7 +55,6 @@ function transcript(): string | undefined {
   if (!existsSync(projects)) return undefined;
   return readdirSync(projects).map((name) => `${projects}/${name}/${session}.jsonl`).find(existsSync);
 }
-/** What the terminal shows now. The output file keeps the last screen that tmux gave. */
 function screen(): string {
   const shown = Bun.spawnSync(["tmux", "-u", "-S", tmux, "capture-pane", "-p", "-S", "-", "-t", "claude"], { env });
   if (shown.exitCode === 0) writeFileSync(raw, output = new TextDecoder().decode(shown.stdout));

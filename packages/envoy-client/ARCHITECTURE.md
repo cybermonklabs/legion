@@ -34,6 +34,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - Handled identities stay for the conversation's lifetime without count eviction.
   Event ids and eligible dedupe keys are source-bound; session mail also binds the sender and exact words.
   An exact person attempt includes its target, mode and text version, while a different attempt uses the existing 72-hour shown-effect window.
+  A Stop's not-known outcome replaces a withdrawal saved for the same attempt, since a withdrawal that the Stop could not save in time can still reach the records first.
   A started or answered command never launches again.
 
 - Record projection validates an append batch before exposing any of it.

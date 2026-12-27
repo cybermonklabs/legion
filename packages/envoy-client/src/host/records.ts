@@ -688,7 +688,6 @@ export function receiptCoversRow(receipt: DurableReceipt, row: RowReference): bo
 interface DecodedRecord {
   readonly preserved: PreservedRecord;
   readonly head: Binding & { readonly id: string };
-  /** The same text for the same content, however its line was spaced. */
   readonly canonical: string;
 }
 
@@ -725,7 +724,6 @@ export function decodeHostRecord(input: string | unknown): HostRead<PreservedRec
   return decoded.kind === "found" ? { kind: "found", value: decoded.value.preserved } : decoded;
 }
 
-/** The conversation row that a completion names, where it names one. */
 function completionRow(outcome: CompletionPayload["outcome"]): RowReference | undefined {
   if (outcome.kind === "conversation") {
     return "effect" in outcome ? outcome.effect.row : outcome.row;
@@ -784,7 +782,6 @@ export function createRecordProjection(binding: Binding): RecordProjection {
     const keys = exact === undefined ? identityKeys(completion.identity) : [exact];
     for (const key of keys) {
       const previous = handledByIdentity.get(key);
-      // A Stop that could not save a withdrawal in time says "not known", and a late save of the withdrawal can stand first.
       const corrects =
         previous?.outcome.kind === "withdrawn" && completion.outcome.kind === "stop-not-known";
       if (
@@ -817,7 +814,6 @@ export function createRecordProjection(binding: Binding): RecordProjection {
       });
     }
   };
-  /** Takes one record that `prepare` found valid. */
   const apply = (record: HostRecord): void => {
     switch (record.kind) {
       case "initialization":

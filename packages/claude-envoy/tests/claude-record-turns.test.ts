@@ -345,7 +345,6 @@ test("Stop during the command reservation save prevents launch and retains start
   expect(view.completions[0]?.outcome.kind).toBe("withdrawn")
 })
 
-/** Holds one person's plain message behind records that `gate` controls, and shows it as a card. */
 async function heldMessage(
   gate: (records: Awaited<ReturnType<typeof fixture>>["records"]) => {
     readonly read?: Awaited<ReturnType<typeof fixture>>["records"]["read"]
@@ -391,7 +390,6 @@ async function heldMessage(
   }
 }
 
-/** What the records say became of the held message's first attempt. */
 async function firstAttempt(f: Awaited<ReturnType<typeof fixture>>): Promise<string | undefined> {
   const key = attemptKey(f.identity)
   if (key === undefined) throw new Error("expected a person's attempt")

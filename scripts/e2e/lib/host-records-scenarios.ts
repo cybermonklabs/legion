@@ -12,13 +12,11 @@ import { eligible, jsonl, matching, record, rowText, until, type Json } from "./
 import { originCollision, sourceCollisions, terminalRetained } from "./host-records-terminal";
 import { databaseRestore, expiryLosses, legacyTakeover, lossesTold, quotedNative, reconnectLosses, requireKeyedGaps, rollback, stopRetry } from "./host-records-transitions";
 import { unreadLosses } from "./host-records-unread-losses";
-/** How a crash schedule's message comes: from a session, from a person, or by a topic that the session follows. */
 type CrashInput = "session" | "steer" | "aside" | { readonly topic: string };
 const marker = (name: string) => `HOST-RECORDS-${name}-${randomUUID()}`;
 const identityHas = (record: Json, delivery: Json) => {
   const envelope = JSON.parse(delivery.data);
   const identity = record.payload?.identity;
-  // Another source can carry a person's message id, for example in a copy of its keys.
   return identity?.source === envelope.source && (identity.eventId === envelope.event_id || identity.person?.id && delivery.data.includes(identity.person.id));
 };
 const completions = (raw: string, delivery: Json) => jsonl(raw).filter((row) => row.kind === "completion" && identityHas(row, delivery));
@@ -125,7 +123,6 @@ export class Scenarios {
     const person = input === "steer" || input === "aside";
     const topic = typeof input === "object" ? input.topic : undefined;
     const sentId = randomUUID();
-    // A person's accepted attempt is recorded before the row, so a hold at the first append would come too early.
     const first = person && operation === "after-append" ? "after-confirmRow" : operation;
     await host.control(first, "hold", person ? undefined : sentId);
     if (person) await this.relay.person(host.id, words, input); else await this.relay.publish(host.id, words, { event_id: sentId }, topic);
@@ -225,7 +222,6 @@ export class Scenarios {
     let target = host;
     if (name === "marked-card-fork") {
       assert.equal(host.placement, "local", "The marked-card fork needs an actual local Claude fork; pod disk replacement uses record-deleted");
-      // A person forks a session at a terminal. The bridge of a Legion pane takes no second session id.
       target = this.host(join(host.dir, "fork"), true, undefined, undefined, host.root);
       target.forkFrom = host.id;
       await target.start();
@@ -256,7 +252,6 @@ export class Scenarios {
   async echo(host: Host): Promise<void> {
     const inputUuid = randomUUID();
     const first = marker("repeat-origin");
-    // Claude Code can end its step before it takes the line, and a host then sends the message again.
     let answered: Json | undefined;
     await until("Claude Code to take the first message", async () => {
       answered = await host.socket("inbox", { id: randomUUID(), inputUuid, message: randomUUID(), content: first });
@@ -303,7 +298,6 @@ export class Scenarios {
   async receipt(host: Host, name: string, workload: ReceiptWorkload): Promise<void> {
     const control = name === "periodic-save-control";
     if (control) await host.periodicOnly();
-    // Periodic saves alone cannot keep up with the peak, so the control sends the lightest part, where only the save path can miss the limit.
     const p99 = await measureReceipts(this, host, workload, { quietOnly: control }, (topic) => follow(this, host, topic));
     assert(JSON.parse(readFileSync(join(host.dir, "receipt-summary.json"), "utf8")).repeatTimes, "The packed plugin logged no hand-over, so nothing says how long a crash can repeat a message");
     if (!control) { assert(p99 <= RECEIPT_LIMIT_MS, `Storage-to-durable-receipt p99 ${p99}ms is over ${RECEIPT_LIMIT_MS}ms`); return; }
@@ -322,7 +316,6 @@ export class Scenarios {
     const host = this.host(dir, terminal);
     host.localKeeper = host.placement === "local" && ["keeper-message", "database-save", "periodic-save-control"].includes(schedule.name);
     await host.start(false, schedule.name === "legacy-takeover" ? this.rig.basePlugin : this.rig.plugin);
-    // The other hosts that run these schedules have person schedules of their own.
     const inputs = schedule.case === "handled" && this.selection.host === "claude" ? ["session", "steer"] as const : ["session"] as const;
     const crashes = async (operation: string): Promise<void> => {
       for (const input of inputs) await this.crash(host, operation, input, false, input === "steer" ? "person-" : "");

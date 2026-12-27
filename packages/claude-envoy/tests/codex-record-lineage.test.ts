@@ -172,7 +172,6 @@ test("a fork takes mail once a broken row behind it is put right in the same fil
   const inherited = run.mail("evt-inherited", "shown to the source before the fork")
   const source = run.rollout({ thread: THREAD, made: 1 })
   source.append(...inputRows(run.card(inherited)))
-  // The broken row stands far before the end, where a look at the last bytes cannot tell the repair.
   source.append(...typedRows("Go on. ".repeat(1_000)))
   const fork = run.rollout({ made: 2, base: source.here(), forkedFrom: THREAD })
   const whole = readFileSync(source.path)
@@ -187,7 +186,6 @@ test("a fork takes mail once a broken row behind it is put right in the same fil
 
 type Conversation = ReturnType<typeof open>
 
-/** Hands a card to `codex queue`, and gives the rows Codex writes once it takes the card. */
 async function handed(
   run: Conversation,
   card: RelayedFrame,
@@ -238,7 +236,6 @@ test("a rollout archived while Codex writes to it still answers for its rows, al
   expect(await run.fates(cards)).toEqual({ before: "done", after: "done", unrecorded: "done" })
 })
 
-/** What takes the deleted rollout's place. A copy has its name and its rows so far, not the later ones. */
 const LEFT_BEHIND: Readonly<
   Record<string, (run: Conversation, journal: Rollout, whole: Buffer) => void>
 > = {

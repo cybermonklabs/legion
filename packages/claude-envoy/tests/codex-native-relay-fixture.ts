@@ -710,7 +710,6 @@ async function checkManagedLifecycle(
             }
             return Response.json(answer, { headers: { "Idempotency-Replayed": "?1" } })
           }
-          // Dispatch keeps a request's key for a time only, and then knows just that the message is taken.
           if (lostAccept && original !== undefined) return alreadyAccepted()
           accepted.push(body)
           if (acceptCrash || lostAccept) {
@@ -721,7 +720,6 @@ async function checkManagedLifecycle(
         }
         case retryRoute: {
           retryPosts.push(await request.json())
-          // Dispatch takes a message once in all, so it refuses each later attempt.
           return alreadyAccepted()
         }
         default:
@@ -1963,7 +1961,6 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
       )
       return path
     }
-    /** Holds the new server's records, without which it could not tell whose words Codex shows. */
     const recordsOpenLate = async () => {
       const events = join(proof, "events.jsonl")
       const seen = (await readFile(events, "utf8")).length
@@ -2078,7 +2075,6 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
       managedUserItems(native.frames).filter(({ item }) =>
         item.content.some(({ text }) => text !== queuedOrdinary && text.includes(queuedOrdinary)),
       )
-    /** Sends an attempt until it is answered done, as the listener does, and looks for its one card and record. */
     const handledAsCard = async (seq: number, attempt: number) => {
       let copies = 1
       const reply = () => `_INBOX.managed-${seq}-${copies}`
@@ -2556,7 +2552,6 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
       return
     }
     if (beforeAdd || lostReply || failedAdd || acceptCrash) {
-      // The stream brings back a frame that its server never answered.
       if (beforeAdd) sendOrdinary()
       await until("the replayed managed relay to settle after exact consumption", () =>
         answers("_INBOX.managed-ordinary").includes("done"),

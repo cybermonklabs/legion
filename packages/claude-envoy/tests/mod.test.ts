@@ -146,10 +146,8 @@ interface HeldSleep {
   readonly wake: () => void
 }
 
-/** The mod's wait between two of its requests. */
 const ASK_AGAIN_MS = 250
 
-/** Holds every sleep until a test steps the clock, but for the waits between requests, which pass by themselves. */
 function createHeldHostClock() {
   let now = 0
   let released = false
@@ -329,7 +327,6 @@ function engineOn(directory: string): EngineInterface {
       id: async () => SESSION_ID,
       version: async () => ({ version: MOD_MIN_CLAUDE_VERSION }),
       model: async () => MODEL_WITH_EFFORT,
-      // Claude Code runs none of a plugin's own hooks for a row that the plugin's own code appends.
       append: async (args) => {
         const heldAppend = holdNextAppend
         holdNextAppend = undefined

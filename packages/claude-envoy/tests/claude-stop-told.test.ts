@@ -21,7 +21,6 @@ import {
 
 isolatePaneEnvironment()
 
-/** The ways in which a session loses what its records' store never held. */
 type Return = "the process is killed" | "the session is left and opened again"
 const RETURNS: Return[] = ["the process is killed", "the session is left and opened again"]
 const EACH_RETURN = HOSTS.flatMap((host) => RETURNS.map((way) => [host, way] as const))
@@ -43,7 +42,6 @@ const notice = (error: string) => ({
   body: expect.objectContaining({ attempt: 1, error }),
 })
 
-/** Relays the first attempt again, which ends with `outcome` and reaches nobody. */
 async function staysAway(
   machine: Machine,
   process: ClaudeProcess,
@@ -67,7 +65,6 @@ async function told(process: ClaudeProcess, error: string): Promise<void> {
   expect(process.dispatch.replies).toEqual([notice(error)])
 }
 
-/** A process whose running turn a Stop ended while Claude Code had not written the person's message yet. */
 async function withdrawn(host: Host, raw: string, store: "up" | "down") {
   const machine = await new Machine().create()
   machine.dispatch.stores(raw)
@@ -235,7 +232,6 @@ describe("a message whose person was told of a Stop does not come back", () => {
       machine.dispatch.storesFailed(raw, STOP_NOT_SAVED)
       machine.dispatch.silent = true
       const process = await claudeProcess(host, machine)
-      // Three failures of one message show it as a card, and an outage of Dispatch is none.
       for (let time = 0; time < 4; time += 1) {
         expect(await process.settled(process.relay(raw))).toBe("nak")
       }

@@ -38,7 +38,6 @@ interface Registration {
   readonly topics: readonly string[]
 }
 
-/** A listener that keeps each session's row between registrations, as the real one does. */
 function listener(rows: Readonly<Record<string, readonly string[]>> = {}) {
   const held = new Map(Object.entries(rows).map(([id, topics]) => [id, new Set(topics)]))
   const row = (sessionID: string): Set<string> => {
@@ -72,7 +71,6 @@ function listener(rows: Readonly<Record<string, readonly string[]>> = {}) {
   }
 }
 
-/** Delivers a post stored at `at`, and gives its answer and how often the agent saw it. */
 async function delivered(
   nats: FakeNats,
   notifier: FakeNotifier,

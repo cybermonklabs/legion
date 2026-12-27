@@ -4,11 +4,14 @@ State-transition schedules called by `Scenarios` for the [relay proof](../host-r
 Inputs are the shared scenario context and a real started host; these functions do not select placement or own the service stack.
 
 `stopRetry` checks early withdrawal, a held message whose withdrawal cannot be saved, late side questions and Stops of a busy terminal against real records, rows and scratch Dispatch answers.
+It also stops the turn of a message that the bridge has just taken, and only records the outcome in `stop-bridge-natural.jsonl`, because nothing controls when that Stop comes.
 Its terminal half stops the turn at three points of a person's message: between the note's save and its write, between its row and the save of the row's UUID, and while the records cannot be saved.
 The first is withdrawn and never written, also once the held write is released; the second is handled by its one row; the third is `stop-not-known`.
 After a restart none of them changes the conversation again, and a Retry of the first and of the third runs once.
+The note that tells the agent of a withdrawal quotes the message, so it does not count as a row of that message.
 A terminal under gVisor refuses a Stop, so this half needs an ordinary Linux kernel.
 `legacyTakeover` starts from the packed base plugin's files, adds interrupted-state fixtures while the host is stopped, and checks that the candidate neither reruns commands nor keeps writing the old state files.
+Claude Code lists every command to the model with its description, so the probe command's marker stands only in its body.
 `quotedNative` deletes records and requires real marked cards, but not quoted card text or native-looking text, to suppress repeats.
 
 `rollback` requires pod placement and an immutable base image.
@@ -21,7 +24,8 @@ It runs candidate, base and candidate hosts against the isolated SQL session sto
 
 `newEventsAfterRestore` restores scratch Dispatch for any host that supplies its follow, row, settlement and SQL operations; `databaseRestore` adapts Claude and Oh My Pi, and the [Codex transitions](host-records-codex-transitions.md) adapt Codex.
 It stays inside the limits that the start repair states: at least three minutes between the last start before the backup and the start after the restore, more than one second after the latest start, and at most 500 drawn ids per second.
-It reads those times from the database's own clock, waits until they are inside the limits, and saves them in `event-id-restore.jsonl`.
+It holds the total of drawn ids to that limit, so that no single second can pass it.
+It reads those times from the database's own clock, by which a start raises the ids, waits until they are inside the limits, and saves them in `event-id-restore.jsonl`.
 The schedule therefore takes more than three minutes.
 The restored start itself must raise the sequence above every lost id, and each new comment must show in a host that still holds the lost events' records.
 Its negative control puts the sequence back to its position before the first lost comment, requires a new comment to draw that lost id, and requires that neither the stream nor the host shows it.

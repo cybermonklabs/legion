@@ -9222,7 +9222,6 @@ describe("envoy OMP extension", () => {
           topics: [`notifications.role.${claimed}`],
         });
       }
-      // A heartbeat reads the role's holder before it narrows the row.
       if (url.pathname === "/v1/roles/legion-reviewer") {
         return response({
           role: "legion-reviewer",
@@ -16509,7 +16508,6 @@ describe("envoy OMP extension", () => {
         expect(fixture.deliveries.map((delivery) => delivery.customType)).toEqual([
           "envoy-message",
         ]);
-        // One read asks whether a Stop's notice stands behind the refusal.
         expect(posts).toEqual([`GET /api/v1/messages/${DIRECT_MESSAGE_ID}`]);
         expect(recordedWhenDelivered).toEqual([1]);
       });
@@ -23179,7 +23177,6 @@ describe("envoy OMP extension", () => {
             topics: [`notifications.role.${body.role}`],
           });
         }
-        // A heartbeat reads the role's holder before it narrows the row.
         if (route === "/v1/roles/legion-reviewer") {
           return response({
             role: "legion-reviewer",

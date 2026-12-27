@@ -11,8 +11,6 @@ for (const [name, pair] of Object.entries(pairs)) writeFileSync(join(directory, 
 const service = pairs.service.getPublicKey();
 const local = nkeys.createUser().getPublicKey();
 
-// Clients of this proof that present nothing are the listed local user. A client that presents a
-// broker token is no listed user, so the callout service alone decides whether it may connect.
 writeFileSync(join(directory, "nats.conf"), `authorization {
   timeout: 2
   users = [

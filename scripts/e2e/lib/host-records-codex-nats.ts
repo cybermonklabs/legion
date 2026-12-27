@@ -27,7 +27,6 @@ export class NatsGate {
       const far = connect(Number(port), hostname);
       for (const socket of [near, far]) {
         gate.sockets.add(socket);
-        // A failed socket also closes, and that close ends both sides.
         socket.on("error", () => {});
         socket.on("close", () => { gate.sockets.delete(socket); near.destroy(); far.destroy(); });
       }
@@ -61,7 +60,6 @@ export async function backUpStream(connection: NatsConnection, stream: string): 
         return;
       }
       chunks.push(message.data.slice());
-      // The server stops sending until its earlier chunks are acknowledged.
       if (message.reply) connection.publish(message.reply, Empty);
     },
   });

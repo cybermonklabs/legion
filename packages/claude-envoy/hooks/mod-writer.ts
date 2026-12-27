@@ -27,7 +27,6 @@ const TURN_START_MS = 2_000
 
 const CARD_KEY_PREFIX = "message:"
 
-// The server's host records decide what is handled, so this only answers a recent repeat.
 const WRITTEN_MAX = 256
 
 export interface WriterHost {
@@ -60,7 +59,6 @@ interface AwaitedRow {
 
 type MessageResult = ModCallResults["session.message"]
 
-/** A person's message that Claude Code does not have yet, so a Stop can still take it back. */
 interface UnwrittenMessage {
   readonly messageId: string
   readonly withdrawn: PromiseWithResolvers<MessageResult>
@@ -133,8 +131,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   let pointing: Promise<void> | undefined
   const writing = new Map<string, Promise<ModCallResults["session.message"]>>()
   let written = new Map<string, ModCallResults["session.message"]>()
-  // A prompt's row can be refused before its submit answers, when nothing is remembered yet.
-  const refused = new Set<string>()
+  const refusedEarly = new Set<string>()
   let appending: Promise<void> = Promise.resolve()
   let attributing: Promise<void> = Promise.resolve()
   let personAppending: Promise<void> | undefined
@@ -250,7 +247,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     })
   }
 
-  /** `stillWanted` is asked in the moment of the append, since a Stop can come while an earlier one runs. */
   const appendNote = (
     engine: WriterHost,
     content: ModCallArguments["session.message"]["content"],
@@ -266,12 +262,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return run
   }
 
-  /**
-   * Claude Code runs none of a plugin's own hooks for a row that the plugin's own code appends outside a hook, so the
-   * `session.append` hook can never save which message such a row carries. The save is asked for on both sides of the
-   * write instead. One note is saved, written and saved again before the next one starts, because the host tells
-   * equal notes apart by that order.
-   */
   const writeAttributed = (
     token: string,
     person: UnwrittenMessage,
@@ -343,7 +333,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (answer.deny !== undefined) return { deny: answer.deny, as: "row" }
       const { uuid } = answer
       const at = Date.now()
-      // A Stop has to find the row here while its UUID is still being saved.
       watched.set(uuid, { message, at, ...(turn === undefined ? {} : { turnId: turn }) })
       if (turn === undefined && !prompting && !stoppedCard) pointAtUnread((each) => each === uuid)
       await named?.(uuid)
@@ -372,7 +361,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     }
     unwritten.add(person)
     try {
-      // A Stop answers for the message at once, also while the store keeps its save waiting.
       return await Promise.race([deliver(engine, args, person), person.withdrawn.promise])
     } finally {
       unwritten.delete(person)
@@ -391,9 +379,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       await behind?.catch(() => undefined)
       const earlier = written.get(key)
       if (earlier !== undefined) return earlier
-      refused.delete(key)
+      refusedEarly.delete(key)
       const result = await writeMessage(engine, args)
-      if (result.deny === undefined && !refused.delete(key) && written === ofConversation) {
+      if (result.deny === undefined && !refusedEarly.delete(key) && written === ofConversation) {
         rememberWritten(key, result)
       }
       return result
@@ -523,11 +511,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     rowRefused({ eventId }) {
       if (eventId === undefined) return
       const key = recordKey(eventId)
-      if (!written.delete(key)) refused.add(key)
+      if (!written.delete(key)) refusedEarly.add(key)
     },
     conversationEnded() {
       written = new Map()
-      refused.clear()
+      refusedEarly.clear()
     },
   }
 }

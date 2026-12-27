@@ -728,7 +728,6 @@ function createLink(): SessionLink {
     }
   }
 
-  /** Another hook can refuse or change the guarded prompt, and then its row is not the person's. */
   const keptClaim = (
     claim: AppendClaim | undefined,
     stored: SessionAppendResult,

@@ -45,7 +45,6 @@ import { MESSAGE_TAKEN_ENTRY } from "./untaken-messages";
 
 const OLDER_PLUGIN = "pi-transcript";
 
-/** The stream name of a position saved before the session learned its stream. */
 const UNBOUND_STREAM = "legacy-unbound";
 
 const MODES = ["aside", "steer"] as const;
@@ -70,7 +69,6 @@ function writtenAt({ entry }: StoredRow, otherwise: number): number {
   return Number.isNaN(at) ? otherwise : at;
 }
 
-/** The messages an older plugin recorded as taken by a run, or as withdrawn by a Stop. */
 function settledMessages(entries: readonly unknown[], sessionId: string): ReadonlySet<string> {
   const settled = new Set<string>();
   for (const taken of customEntries(entries, MESSAGE_TAKEN_ENTRY)) {
@@ -86,7 +84,6 @@ function settledMessages(entries: readonly unknown[], sessionId: string): Readon
   return settled;
 }
 
-/** One confirmation of the newest imported row, which covers each row before it. */
 async function coveringReceipt(
   { binding, store }: EntryRecords,
   rows: readonly StoredRow[]
@@ -208,7 +205,6 @@ async function takeoverBatch(
           kind: "conversation",
           row: stored.row,
           receipt: covering.value,
-          // A Retry counts its 72 hours from when the message was shown, and not from this start.
           confirmedAt: writtenAt(stored, now),
         }
       : undefined;
@@ -230,7 +226,6 @@ async function takeoverBatch(
         : row !== undefined || settled.has(id)
           ? taken
           : undefined;
-    // An older entry names a person's words by id alone, and a message and a comment never share one.
     for (const resource of ["message", "comment"] as const) {
       for (const mode of MODES) {
         people.push({
@@ -309,7 +304,6 @@ async function takeoverBatch(
     batch.push(hostRecord(binding, "relay-position", relayPosition(position), now));
   }
   for (const record of computed.value) {
-    // A later takeover can compute the same content again, which must not reuse this one's id.
     const id = crypto.randomUUID();
     batch.push(
       record.kind === "follow-change" && record.payload.operation === "replace"
@@ -368,7 +362,6 @@ export function savedFollows(view: RecordView): SavedFollows {
     const resume =
       consumer === UNBOUND_STREAM ? position?.resume : { stream_id: consumer, seq: sequence };
     position = ConsumerDeliverySnapshotSchema.parse({
-      // A position saved without its follows leaves the ones saved before it as they are.
       ...(times.follows === undefined ? position : times),
       resume,
     });

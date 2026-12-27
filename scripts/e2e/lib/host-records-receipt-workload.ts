@@ -10,7 +10,6 @@ import { eligible, jsonlFile, rowText, until, writeJsonlFile, type Json } from "
 
 export const RECEIPT_LIMIT_MS = 2_000;
 const COUNTED_MIN = 100;
-// One message over the limit is enough for the control, and with periodic saves most messages wait behind another one.
 const CONTROL_COUNTED_MIN = 10;
 const QUIET_REPEATS_MAX = 15;
 const MINUTE_MS = 60_000;
@@ -360,7 +359,6 @@ export async function measureReceipts(scenarios: { readonly model: Model; readon
   };
   try {
     if (!quietOnly) await play({ origin: "window", fromMs: 0, toMs: WINDOW_MS });
-    // An answer follows its receipt, so judging by answers never counts a message that the receipts would leave out.
     const judged = () => classifyReceipts(arrivals.inStreamOrder(), arrivals.turns, (row) => row.answerAt, quietOnly ? started : peakEnd);
     for (let seen = judged(); seen.counted.length < countedMin || seen.currentAt === undefined; seen = judged()) {
       if (quietRepeats === QUIET_REPEATS_MAX) throw new Error(`After ${quietRepeats} repeats of the quiet window, ${seen.counted.length} messages count (at least ${countedMin} must), and the host ${seen.currentAt === undefined ? "never became current again after the peak minute" : "is current"}`);
@@ -378,7 +376,6 @@ export async function measureReceipts(scenarios: { readonly model: Model; readon
   }
 
   const { completions, cards, receipts, ...repeat } = await readSaved(host, replay.events);
-  // The second copy of an event adds no record. Where the first copy's receipt came before it was stored, its own answer is its receipt.
   const receiptOf = (row: ReceiptRow): number | undefined => {
     const saved = receipts.get(row.eventId);
     return saved === undefined || saved >= row.storedAt ? saved : row.answerAt;

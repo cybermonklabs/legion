@@ -75,7 +75,6 @@ export function writeRollout(home: string, of: RolloutStart): Rollout {
   const time = `2026-12-27T05-${String(of.made).padStart(2, "0")}-00`
   const suffix = of.suffix === undefined ? "" : `_${of.suffix}`
   const path = join(day, `rollout-${time}-${of.thread}${suffix}.jsonl`)
-  // Codex keeps its rollout open, so what it appends follows the file and not the path.
   const file = openSync(path, "a")
   let ordinal = of.base?.end_ordinal_exclusive ?? 0
   const append = (...rows: readonly RolloutRow[]): void => {
@@ -422,7 +421,6 @@ exit "$(cat "$call/exit")"
     const subscribed = (): boolean => hub.openSubscribers(deliverSubject(thread)).length > 0
     const takesNoMail = (): boolean =>
       stderr?.text().includes("durable delivery is disconnected") === true
-    /** Whether a delivery has met records or rollouts that it cannot read or save. */
     const waitsForRecords = (): boolean =>
       stderr?.text().includes("durable delivery waits for this session's records") === true
 

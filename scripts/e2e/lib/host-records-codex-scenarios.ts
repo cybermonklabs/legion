@@ -24,11 +24,9 @@ const HOUR_MS = 60 * 60 * 1000;
 export function names(identity: Json | undefined, delivery: Json): boolean {
   if (identity === undefined) return false;
   const envelope = JSON.parse(delivery.data);
-  // Another source can carry a person's message id, for example in a copy of its keys.
   if (identity.source !== envelope.source) return false;
   if (identity.person) return delivery.data.includes(identity.person.id);
   if (identity.eventId !== envelope.event_id) return false;
-  // Session mail alone is told apart by its sender and its words.
   return identity.source !== "agent" ||
     (identity.sender === undefined || identity.sender === envelope.source_session) && (identity.words === undefined || identity.words === envelope.payload_summary);
 }
@@ -134,7 +132,6 @@ export class CodexScenarios {
     const sent = await this.send(host, words, sort, {}, text);
     await this.boundary(host, firstHold, from, sent.delivery);
     if (operation === "after-append") {
-      // A person's queue run is appended first, so the hold moves here only once the row is durable.
       host.control(operation);
       await until("the completion before its answer", () => this.completions(host, sent.delivery)[0]);
       await until("the host's after-append boundary", () => host.events().slice(from).findLast((event) => event.operation === operation && names(event.identity, sent.delivery)));
@@ -170,7 +167,6 @@ export class CodexScenarios {
     const first = await this.send(host, marker(`outage-${operation}`));
     await until(`the unavailable ${operation}`, () => host.events().slice(from).find((event) => event.operation === operation));
     const later = await this.send(host, marker("outage-later-mail"));
-    // The relay client fails a delivery three times in less than this.
     for (const end = Date.now() + 65_000; Date.now() < end; await Bun.sleep(250)) {
       this.relay.assertHeld(first.delivery);
       this.relay.assertHeld(later.delivery);
@@ -224,7 +220,6 @@ export class CodexScenarios {
     await this.shown(host, words);
     await host.capture("collisions");
   }
-  /** Ages the saved outcome of a message, which is the time that a later attempt is compared with. */
   private age(host: CodexHost, messageId: string, hours: number): void {
     let aged = 0;
     const rows = host.records().map((row) => {
@@ -257,13 +252,11 @@ export class CodexScenarios {
     const [template] = this.completions(host, first.delivery);
     assert(template);
     const { identity } = template.payload;
-    // These records only fill the file. The host that reads them back judges their format.
     const filler = Array.from({ length: 20_001 }, () => {
       const id = randomUUID();
       return `${JSON.stringify({ ...template, id: randomUUID(), recordedAt: Date.now(), payload: { ...template.payload, identity: { ...identity, eventId: id, ...(identity.sourceEventId ? { sourceEventId: id } : {}), ...(identity.dedupeKey ? { dedupeKey: `host-records-${id}` } : {}) } } })}\n`;
     });
     appendFileSync(host.recordsPath, filler.join(""));
-    // With the row's own marks gone, only the oldest record can still tell that the message showed.
     host.hideCard(first.id);
     await host.resume();
     assert(host.records().filter((row) => row.kind === "completion").length > 20_000);
@@ -280,7 +273,6 @@ export class CodexScenarios {
     const { ack, envelope } = await this.relay.publish(host.id, words);
     const delivery = await this.relay.delivery(host.id, words);
     await this.boundary(host, "after-confirmRow", from, delivery);
-    // The backup holds the message as not yet answered, so its restore owes the message again.
     const backup = await backUpStream(this.relay.connection, ack.stream);
     host.clearControl();
     await this.committed(host, delivery);
@@ -324,7 +316,6 @@ export class CodexScenarios {
     await until("the side question to reach the model", () => asked(cut) === 1 ? true : undefined);
     await host.kill();
     this.model.release(late);
-    // The relay itself brings the question again, so the host sees that it is late.
     const since = this.relay.deliveries.length;
     await host.resume();
     await this.settled(host, late, since);
@@ -365,7 +356,6 @@ export class CodexScenarios {
         case "handled/hook-context": { const host = await this.started(dir); await this.crash(host, "after-confirmRow", "card", "hook"); await this.crash(host, "after-confirmRow", "person", "hook"); break; }
         case "handled/spilled-message": {
           const host = await this.started(dir);
-          // Dispatch takes at most 32,000 characters in one paragraph.
           const long = Array.from({ length: 5 }, () => "long words ".repeat(2_200)).join("\n\n");
           for (const sort of ["card", "person"] as const) await this.crash(host, "after-confirmRow", sort, "queue", `\n\n${long}`);
           assert(readdirSync(join(host.stateDir, "codex-long-messages")).length > 0, "No message was long enough to be saved in a file");

@@ -484,7 +484,6 @@ export interface ModResultsBody {
   readonly results: readonly ModResult[]
 }
 
-/** A row that the mod's own `session.append` hook holds until its UUID is saved. */
 interface ModHookedRow {
   readonly token: string
   readonly uuid: string
@@ -494,7 +493,6 @@ interface ModHookedRow {
   readonly wrote?: "message" | "pointer"
 }
 
-/** A note of a person's words, which has no UUID before Claude Code has written it. */
 type ModNote = { readonly token: string; readonly door: "note" } & (
   | { readonly phase: "before-write" }
   | { readonly phase: "after-write"; readonly uuid: string }

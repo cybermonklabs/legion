@@ -8,7 +8,6 @@ const file = openSync(path, "r");
 let offset = Number(from);
 let pending = Buffer.alloc(0);
 console.log(JSON.stringify({ ready: true }));
-// Codex writes the companion row about 2 ms after the first one, so a timer or a file watch is too slow.
 for (;;) {
   const { size } = fstatSync(file);
   if (size === offset) continue;

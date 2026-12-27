@@ -477,7 +477,6 @@ func incompleteRange(path string, start, end int64) error {
 	return fmt.Errorf("the bytes of %s from %d to %d are not the complete ones the reference names", path, start, end)
 }
 
-// extendConfirmed returns the prefix that records names, and those of its bytes that no earlier save confirmed.
 func (f *keptFile) extendConfirmed(records *keeperPrefix) (confirmedPrefix, []byte, error) {
 	for _, from := range []confirmedPrefix{f.confirmed, {digest: digestOf(nil)}} {
 		if from.digest == nil || records.End <= 0 || from.end > records.End {

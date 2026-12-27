@@ -47,7 +47,6 @@ import {
 } from "./taken-messages"
 import { readUserTurnState, type UserTurnStateFile, userTurnStateFile } from "./user-turn-state"
 
-/** The stream name of a position saved before the session learned its stream. */
 const UNBOUND_STREAM = "legacy-unbound"
 
 async function source(path: string): Promise<LegacySourcePosition | undefined> {
@@ -239,7 +238,6 @@ export async function takeOverClaudeRecords(options: {
               : { ...evidence, state },
           )
         }
-        // An older list names a person's words by id alone, and a message and a comment never share one.
         for (const resource of ["message", "comment"] as const) {
           people.push({
             identity: personIdentity(binding, id, attempt, mode, resource),
@@ -392,7 +390,6 @@ export function claudeRecordReplay(view: RecordView): ReplayStateFile {
         topics = new Set(change.topics)
         unfollowed = new Set(change.unfollowed)
         unreleased = new Set(change.unreleasedShortKeys)
-        // Only an import names the times; a later change of the topics leaves the position's alone.
         if (change.since !== undefined) {
           consumer = ConsumerDeliverySnapshotSchema.parse({
             resume: consumer.resume,
@@ -436,7 +433,6 @@ export function claudeRecordReplay(view: RecordView): ReplayStateFile {
   }
 }
 
-/** One record holds the position with every follow time, so a crash cannot part them. */
 function relayPosition({
   resume,
   ...position

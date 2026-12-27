@@ -21,6 +21,7 @@ A timeout reports the PID, exit state and last 1,000 characters of each stream, 
 Captured process identities must end within 20 seconds.
 Child settlement waits five seconds, destroys held streams and unreferences the child if necessary, then waits another five seconds.
 Cleanup failures remain attached to the deadline diagnostic; a nonzero command exit throws with stderr.
+A command that ends before it has read its input is judged by its exit status alone.
 `commandToFile(argv, destination, env?, ms = 900000)` streams a command's stdout to a file under the same deadline and cleanup rules.
 
 `Process` logs argv and both streams in its evidence directory and exposes complete JSON stdout rows.

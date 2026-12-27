@@ -42,10 +42,6 @@ const MOD_REQUEST_TIMEOUT_MS = 30_000
 
 const MOD_PROBE_TIMEOUT_MS = 1_000
 
-/**
- * Headless Claude Code waits for the polls in flight before it takes the message behind a turn that ended. So the end
- * of a turn answers them, and for this long after it a poll is held only briefly.
- */
 const TURN_END_MS = 1_000
 const TURN_END_HOLD_MS = 50
 

@@ -12,7 +12,7 @@ A process that tmux started itself never gets there, because tmux continues it a
 
 `QueueWatch(root, evidence)` watches queue children of plugin processes belonging to `<root>/c`.
 It records each queue run once by PID and process start time, including its message and whether it was stopped before execution.
-A child with no arguments yet is looked at again, since a process shows none during its exec.
+A child that shows no arguments, or still the plugin's own, is looked at again, since it has not finished its exec.
 It leaves out the threads of a run, which gVisor lists as children too.
 `freezeNext` reserves how many subsequent runs to stop; `of`, `next` and `ended` expose marker-based runs and bounded waits.
 `ended` treats a reused PID with a different start time as the original run having ended.

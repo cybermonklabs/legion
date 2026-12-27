@@ -15,7 +15,6 @@ async function dispatchSql(scenarios: CodexScenarios, sql: string): Promise<Json
   return jsonl(await command(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", sql], undefined, dispatchDatabase(scenarios.rig)));
 }
 
-/** A session's message that carries the id and the key of the next event that Dispatch makes. */
 async function forgeNextEvent(scenarios: CodexScenarios): Promise<{ eventId: string; words: string; additions: Json }> {
   const [row] = await dispatchSql(scenarios, "select row_to_json(t) from (select last_value, is_called from public.events_id_seq) t");
   assert(row);
@@ -52,7 +51,6 @@ export async function legacyTakeover(scenarios: CodexScenarios, dir: string): Pr
   await host.capture("base-release");
   await host.kill();
 
-  // This comment is the first event since the forged message, so it takes the id that was forged.
   const genuine = marker("dispatch-after-forged");
   await relay.commentIssue(issue, genuine);
   const attempted = marker("attempt-only-person");
@@ -66,7 +64,6 @@ export async function legacyTakeover(scenarios: CodexScenarios, dir: string): Pr
   for (const path of [turnsPath, replayPath, taken]) assert(existsSync(path), `The base release wrote no ${path}`);
   const turns = JSON.parse(readFileSync(turnsPath, "utf8"));
   assert(turns.handled.includes(`${person.id}#1`), "The base release saved no attempt of the person's message");
-  // A crash of the base release leaves these states, in the base release's own files.
   for (const { id } of [attemptOnly, commands.queued!, commands.started!, commands.answered!]) turns.handled.push(`${id}#1`);
   for (const state of ["queued", "started", "answered"]) turns.commands.push([`${commands[state]!.id}#1`, state]);
   writeFileSync(turnsPath, `${JSON.stringify(turns)}\n`);
@@ -91,7 +88,6 @@ export async function legacyTakeover(scenarios: CodexScenarios, dir: string): Pr
     await until(`the settled ${state} command`, () => host.records().find((row) => row.kind === "completion" && row.payload.identity.person?.id === message.id), 120_000);
     assert.equal(host.shown(`/host-records-${state}-`).length, 0, `The old ${state} command reached the agent`);
     assert(!model.requests.some(({ whole }) => whole.includes(message.body)), `The old ${state} command reached the model`);
-    // No Codex release runs a person's command, so the result of one that has no record is known.
     const answer = state === "missing" ? `${message.body} was not run: a Codex session runs only the commands typed at its own terminal; nothing was sent` : `${message.body}: its result is not known.`;
     if (state !== "answered") assert(await told(scenarios, message.id, answer), `Dispatch was not told of the ${state} command: ${answer}`);
   }
@@ -100,7 +96,6 @@ export async function legacyTakeover(scenarios: CodexScenarios, dir: string): Pr
   await host.capture("upgraded");
 }
 
-/** Brings a message to a fork and waits for its answer. */
 async function broughtTo(scenarios: CodexScenarios, fork: CodexHost, sent: Pick<Sent, "words" | "delivery">, expected: number): Promise<void> {
   const since = scenarios.relay.deliveries.length;
   await scenarios.relay.replay(sent.delivery, fork.id);
@@ -109,7 +104,6 @@ async function broughtTo(scenarios: CodexScenarios, fork: CodexHost, sent: Pick<
   await fork.idle();
 }
 
-/** Holds new mail while an ancestor cannot be read, then shows it once the ancestor is back. */
 async function heldWithoutAncestor(scenarios: CodexScenarios, fork: CodexHost, name: string, damage: () => void, repair: () => void): Promise<void> {
   const { relay } = scenarios;
   const own = fork.rollouts().map(({ path }) => path);
@@ -117,7 +111,6 @@ async function heldWithoutAncestor(scenarios: CodexScenarios, fork: CodexHost, n
   const since = relay.deliveries.length;
   const copies = () => relay.deliveries.slice(since).filter((row) => row.session === fork.id && row.data.includes(words));
   try {
-    // A running plugin holds its ancestors open and knows their rows, so only a start can miss one.
     await fork.kill();
     const from = fork.events().length;
     await fork.resume(false, damage);
@@ -144,7 +137,6 @@ export async function forkedCards(scenarios: CodexScenarios, dir: string): Promi
   const inherited = await scenarios.handled(source, marker("card-in-the-suffixed-rollout"));
   const lastOrdinal = (rollout: Rollout): number => rollout.rows.at(-1)!.row.ordinal;
   const newest = (): Rollout => source.rollouts().at(-1)!;
-  // The cutoff control writes a later cutoff in place, so both cutoffs need as many digits.
   while (lastOrdinal(newest()) < 100) await source.prompt(marker("source-turn"));
 
   const fork = scenarios.host(join(dir, "fork"), "no-daemon", source);
@@ -196,7 +188,6 @@ export async function forkedCards(scenarios: CodexScenarios, dir: string): Promi
   broken[end - 1] = 0x78;
   await heldWithoutAncestor(scenarios, fork, "corrupt", () => writeFileSync(suffixed.path, broken), () => writeFileSync(suffixed.path, whole));
 
-  // A host that reads only the fork's own files never sees the inherited row.
   await fork.kill();
   deleteRecords(fork);
   source.hideCard(inherited.id, [suffixed]);
@@ -205,7 +196,6 @@ export async function forkedCards(scenarios: CodexScenarios, dir: string): Promi
   await broughtTo(scenarios, fork, older, 0);
   record(join(fork.dir, "negative-controls.jsonl"), { at: Date.now(), control: "own-rollouts-only", rows: 1 });
 
-  // A host that reads past the cutoff takes the source's later post for the fork's own.
   const [forked] = control.rollouts();
   const later = newest();
   const past = { ...forked!.base!, end_ordinal_exclusive: lastOrdinal(later) + 1, end_byte_offset: later.size };
@@ -338,7 +328,6 @@ export async function originCollision(scenarios: CodexScenarios, dir: string): P
   await host.capture("both-origins-shown");
 }
 
-/** Lets two messages expire while the host is away, one after the other, and counts what it tells the agent. */
 async function tellsEachLoss(scenarios: CodexScenarios, host: CodexHost, quiet: CodexHost, leave: () => Promise<void>, comeBack: () => Promise<void>): Promise<void> {
   const { relay } = scenarios;
   const gaps = (of: CodexHost) => of.records().filter((row) => row.kind === "gap");

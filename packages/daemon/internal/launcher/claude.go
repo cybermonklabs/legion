@@ -157,8 +157,6 @@ type keptFile struct {
 	confirmed confirmedPrefix
 }
 
-// confirmedPrefix is a file's prefix that the table was read back to hold. Only this keeper writes the file's row
-// while its fence stands, and it only adds to it, so a longer prefix needs only its new bytes read back.
 type confirmedPrefix struct {
 	end    int64
 	digest hash.Cloner

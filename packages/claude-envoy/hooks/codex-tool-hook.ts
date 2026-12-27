@@ -138,7 +138,6 @@ async function postToolUse(text: string): Promise<void> {
       }
     }
   }
-  // With host records, only the row that Codex writes proves the take, and the server records it.
   if (hasCodexHostRecords(pluginData, sessionId)) return
   await Promise.all(
     taken.map(async ({ item }) => {

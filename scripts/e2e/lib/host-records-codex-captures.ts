@@ -18,20 +18,18 @@ function runsOf(host: CodexHost, messageId: string): Json[] {
   return host.records().filter((row) => row.kind === "person-row" && row.payload.identity.person?.id === messageId && row.payload.attribution?.queueOutcome !== undefined).map((row) => row.payload.attribution);
 }
 
-/** Has a person's message wait in Codex's own queue behind a turn that lasts longer than a queue run may. */
 async function behindLongTurn(scenarios: CodexScenarios, host: CodexHost): Promise<{ words: string; delivery: Json; companionRow: NonNullable<ReturnType<typeof companion>>; row: ShownRow }> {
   const { relay, model } = scenarios;
   const words = marker("delayed-person");
   const turn = marker("long-turn");
   const from = host.events().length;
-  // The run stops before Codex stores the message, so the long turn is sure to start first.
   host.queues.freezeNext = 1;
   await relay.person(host.id, words);
   const delivery = await relay.delivery(host.id, words);
   const run = await host.queues.next(words);
   model.hold(turn);
   await host.type(turn);
-  await until("the long turn to reach the model", () => model.requests.some(({ latest }) => latest.includes(turn)) ? true : undefined);
+  await until("the long turn to reach the model ahead of the stopped queue run", () => model.requests.some(({ latest }) => latest.includes(turn)) ? true : undefined);
   host.control("after-confirmRow");
   signal(run.pid, "SIGCONT");
   await host.queues.ended(run, QUEUE_RUN_MS);
@@ -63,7 +61,6 @@ export async function delayedPerson(scenarios: CodexScenarios, dir: string): Pro
   await scenarios.repeated(host, sent);
   await host.capture("delayed-recovered");
 
-  // A host that read the take time would see this id, which no run made.
   const control = await scenarios.started(join(dir, "take-time-control"));
   const late = await behindLongTurn(scenarios, control);
   const { path } = late.companionRow.rollout;
@@ -77,7 +74,6 @@ export async function delayedPerson(scenarios: CodexScenarios, dir: string): Pro
   record(join(control.dir, "negative-controls.jsonl"), { at: Date.now(), control: "take-time-as-queue-time", rows: 2 });
 }
 
-/** Stops Codex between a user message's own row and the companion row that names its client id, then kills it. */
 async function killAtFirstRow(host: CodexHost, words: string, act: () => Promise<void> | void): Promise<ShownRow> {
   const newest = host.rollouts().at(-1)!;
   const codex = host.pluginProcesses()[0]?.parent;
@@ -99,7 +95,6 @@ async function killAtFirstRow(host: CodexHost, words: string, act: () => Promise
   return row;
 }
 
-/** The completed row that a message's record names. */
 async function recordedRow(scenarios: CodexScenarios, host: CodexHost, messageId: string): Promise<Json> {
   const completion = await until("the person's completion", () => {
     const found = host.records().filter((row) => row.kind === "completion" && row.payload.identity.person?.id === messageId);
@@ -112,7 +107,6 @@ async function recordedRow(scenarios: CodexScenarios, host: CodexHost, messageId
 export async function firstRowOnly(scenarios: CodexScenarios, dir: string): Promise<void> {
   const { relay } = scenarios;
 
-  // Two runs with equal words wait in Codex's queue. The one row can only be the older run's.
   const equal = await scenarios.started(join(dir, "oldest-of-equal"));
   const words = marker("equal-words");
   const codex = await equal.freezeEngine();
@@ -129,22 +123,19 @@ export async function firstRowOnly(scenarios: CodexScenarios, dir: string): Prom
   assert.notEqual(second.startByte, first.start, "One row was given to two runs");
   await equal.idle();
   record(join(equal.dir, "equal-runs.jsonl"), { at: Date.now(), older: { id: older.id, row: oldest }, newer: { id: newer.id, row: second }, queueRuns: equal.queues.of(words).length, rows: equal.shown(words).length });
-  // Codex keeps the newer message in its own queue over the kill, so a second run of it may show it twice.
   assert(equal.shown(words).length <= equal.queues.of(words).length, "A message showed without a queue run of its own");
   await equal.capture("oldest-of-equal");
 
-  // Codex refused the only run, so equal words that a person typed are not that message.
   const refused = await scenarios.started(join(dir, "refused-run"));
   const refusedWords = marker("refused-then-typed");
   const full = await fillQueue(refused);
   refused.queues.freezeNext = 1;
   const refusedMessage = await relay.person(refused.id, refusedWords);
   const refusedRun = await refused.queues.next(refusedWords);
-  // Every later copy waits here, so the refused run stays the only one.
   refused.control("findRow");
   signal(refusedRun.pid, "SIGCONT");
   await refused.queues.ended(refusedRun);
-  await until("the saved refusal", () => runsOf(refused, refusedMessage.id).find((run) => run.queueOutcome === "refused"));
+  await until("the saved refusal of the only queue run, with each later copy held at findRow", () => runsOf(refused, refusedMessage.id).find((run) => run.queueOutcome === "refused"));
   await drainQueue(refused, full);
   await killAtFirstRow(refused, refusedWords, () => refused.type(refusedWords));
   refused.clearControl();
@@ -152,7 +143,6 @@ export async function firstRowOnly(scenarios: CodexScenarios, dir: string): Prom
   await scenarios.shown(refused, refusedWords, 2);
   await refused.capture("refused-run");
 
-  // Nobody can tell whether Codex took a killed run, so equal typed words count as that message.
   const unknown = await scenarios.started(join(dir, "not-known-run"));
   const unknownWords = marker("not-known-then-typed");
   const unknownMessage = await notKnownRun(scenarios, unknown, unknownWords);
@@ -164,7 +154,6 @@ export async function firstRowOnly(scenarios: CodexScenarios, dir: string): Prom
   assert.equal(unknown.shown(unknownWords).length, 1, "The not-known run was shown beside the equal typed words");
   await unknown.capture("not-known-run");
 
-  // The companion row names a typed message's own id, which is no run's, so the message still shows.
   const typed = await scenarios.started(join(dir, "typed-with-companion"));
   const typedWords = marker("not-known-then-typed-whole");
   await notKnownRun(scenarios, typed, typedWords);
@@ -179,7 +168,6 @@ export async function firstRowOnly(scenarios: CodexScenarios, dir: string): Prom
   await typed.capture("typed-with-companion");
 }
 
-/** Kills a queue run at its start, and keeps each later run of the message from reaching Codex. */
 async function notKnownRun(scenarios: CodexScenarios, host: CodexHost, words: string): Promise<Json> {
   host.queues.freezeNext = Number.POSITIVE_INFINITY;
   const sent = await scenarios.relay.person(host.id, words);
@@ -191,7 +179,6 @@ async function notKnownRun(scenarios: CodexScenarios, host: CodexHost, words: st
   return sent;
 }
 
-/** Fills the queue of a stopped Codex to its limit, so that Codex itself refuses the next message. */
 async function fillQueue(host: CodexHost): Promise<{ codex: number; last: string }> {
   const codex = await host.freezeEngine();
   const words = Array.from({ length: QUEUE_LIMIT }, (_, index) => marker(`queue-filler-${index}`));
@@ -238,7 +225,6 @@ export async function goBack(scenarios: CodexScenarios, dir: string): Promise<vo
   await host.prompt(anchor);
   const left = await scenarios.handled(host, marker("card-that-the-step-leaves"));
 
-  // The row of this message is behind history_base when the kill comes, and no record names it.
   const words = marker("person-that-the-step-leaves");
   const from = host.events().length;
   host.control("after-confirmRow");
@@ -280,7 +266,6 @@ export async function goBack(scenarios: CodexScenarios, dir: string): Promise<vo
   for (const sent of cards) { await scenarios.repeated(host, sent); await scenarios.handed(host, sent.delivery.data, sent.words, 1); }
   await host.capture("every-rollout-read");
 
-  // A host that reads only the first file never sees these rows.
   await host.kill();
   deleteRecords(host);
   host.hideCard(newest.id, host.rollouts().filter(({ base }) => base !== undefined));

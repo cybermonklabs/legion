@@ -159,7 +159,6 @@ const CODEX_INSTRUCTIONS =
   "For Dispatch work, including asks, use the `dispatch` tool. Load the `using-dispatch` skill for the workflow."
 
 const RECORD_POLL_MS = 250
-/** How soon the live view and the turn's state move to the rollout that going back starts. */
 const ROLLOUT_SCAN_MS = 5_000
 
 const SHUTDOWN_STANDBY_START_MS = 5_000
@@ -1362,7 +1361,6 @@ function startCodexThreadRuntime(
   let stopWatchingRecord: () => void = () => undefined
   let follower: TranscriptFollower | undefined
   let delivery: ReturnType<typeof createCodexDelivery> | undefined
-  /** One store for each session served here. It keeps the session's rollouts open. */
   const recordStores = new Map<string, CodexHostRecords>()
   const stopping = new AbortController()
   const stopped = Promise.withResolvers<void>()
@@ -1480,7 +1478,6 @@ function startCodexThreadRuntime(
       if (target === undefined) {
         return { kind: "unavailable", reason: "Codex has not named this session's rollout yet" }
       }
-      // Only the first store can still read a rollout deleted since, so a later open uses it again.
       const store =
         recordStores.get(binding.sessionId) ??
         createCodexHostRecords({
@@ -1737,7 +1734,6 @@ function startCodexThreadRuntime(
         phaseRole === undefined
           ? undefined
           : async (directory) => {
-              // Without its records the queue could not say later whose words the conversation shows.
               if (recording && !stores.has(bound.session_id)) return []
               const recovered: { name: string; item: CodexInboxItem }[] = []
               for (const handoff of await readPreparedCodexHandoffs(await phaseRole(), directory)) {
@@ -1823,14 +1819,12 @@ function startCodexThreadRuntime(
       const held = await follower?.withFile(async () => true)
       const moved = target !== record || following !== target.session_id || stopping.signal.aborted
       if (moved || path === null || path === followedPath) return
-      // Codex writes on in the file that the follower holds, also once it is archived or deleted.
       const newer = followedPath === null || basename(path) > basename(followedPath)
       if (held === true && !newer) return
       codexDelivery.turnForgotten()
       follow(target.session_id, path)
     }
     const rolloutScan = setInterval(() => {
-      // Every delivery looks again and reports what it cannot read.
       void followNewest(record).catch(() => undefined)
     }, ROLLOUT_SCAN_MS)
     rolloutScan.unref?.()
@@ -1927,14 +1921,12 @@ function startCodexThreadRuntime(
         : marker === undefined
           ? {
               ...cards,
-              // Its place is taken once this is called, so the cards of one turn share a hook.
               card: async (notification) => {
                 await cards.notification(notification)
                 return undefined
               },
             }
           : {
-              // The take is what finds the retained handoff of a message that comes back as a card.
               notification: ({ dispatchMessageId, ...notification }, key) =>
                 cards.notification(
                   dispatchMessageId === undefined

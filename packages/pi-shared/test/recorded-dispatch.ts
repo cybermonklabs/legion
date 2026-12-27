@@ -1,4 +1,3 @@
-/** One attempt of a person's message, with the fields that Dispatch answers a read with. */
 interface StoredAttempt {
   readonly id: string;
   readonly attempt: number;
@@ -12,7 +11,6 @@ interface StoredAttempt {
   withdrawn: boolean;
 }
 
-/** What a session posts as its reply to one attempt. */
 interface Reply extends Record<string, unknown> {
   readonly attempt?: number;
   readonly error?: string;

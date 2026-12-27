@@ -17,7 +17,6 @@ function pathPresent(path: string, nonEmptyOnly = false): boolean {
     return nonEmptyOnly ? info.size > 0 : true
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) return false
-    // An unreadable path cannot be treated as absent.
     return true
   }
 }

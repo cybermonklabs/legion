@@ -46,8 +46,7 @@ export function codexTakes(
   recorded?: CodexTakeRecords,
 ): CodexTakes {
   let told: string | undefined
-  /** A store outage holds the message where it is, and neither fails it nor gives it up. */
-  const outage = async (reason: string): Promise<void> => {
+  const outageWait = async (reason: string): Promise<void> => {
     if (reason !== told) warn(`a Codex queue run waits for its record — ${reason}`)
     told = reason
     await delay(RECORD_RETRY_MS, undefined, { signal: recorded?.signal })
@@ -61,14 +60,14 @@ export function codexTakes(
     for (;;) {
       const saved = await records.recordRun(identity, input, clientId)
       if (saved.kind === "found") return saved.value
-      await outage(saved.kind === "unavailable" ? saved.reason : "it was not saved")
+      await outageWait(saved.kind === "unavailable" ? saved.reason : "it was not saved")
     }
   }
   const recordRefusal = async (records: CodexHostRecords, run: CodexQueueRun): Promise<void> => {
     for (;;) {
       const saved = await records.recordRunOutcome(run, "refused")
       if (saved.kind === "committed") return
-      await outage(saved.reason)
+      await outageWait(saved.reason)
     }
   }
 
@@ -118,7 +117,6 @@ export function codexTakes(
         await pastMillisecond(Date.now())
       }
       if (records === undefined || run === undefined) return
-      // The run already counts as one that Codex may hold, so this record can fail on its own.
       const outcome = await records.recordRunOutcome(run, "queued")
       if (outcome.kind === "unavailable") {
         warn(`could not record that Codex queued a message — ${outcome.reason}`)
