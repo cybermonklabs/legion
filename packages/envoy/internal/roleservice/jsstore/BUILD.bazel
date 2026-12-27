@@ -44,6 +44,7 @@ go_test(
         "mailbox_range_test.go",
         "marks_discovery_test.go",
         "marks_test.go",
+        "silence_test.go",
         "uncertain_test.go",
     ],
     embed = [":jsstore"],
