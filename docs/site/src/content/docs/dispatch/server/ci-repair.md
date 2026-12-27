@@ -27,6 +27,8 @@ A replaced consumer counts from its own start, so it proves nothing about a copy
 When the intake sees a new consumer, it records a `consumer_recreated` gap row and a loss range that the durable did not prove: from the sequence after the last copy it fetched to the stream's last sequence at that watch.
 The repair reads that range only once the stream's first sequence has passed its end, and then reads only the receipts whose copies were never applied.
 A copy the new consumer delivers and applies is not read, so the range can be wider than the copies truly lost without costing a read for each sequence in it.
+The intake also saves the replacement's start, the last fetched copy with consumer sequence 0 and the new consumer's incarnation, as the anchor its next delivery is judged against.
+The new consumer's first delivery has consumer sequence 1, so it proves every copy between the last fetched one and itself lost, including a copy published after that watch, and the anchor holds across a restart.
 
 The stream's first retained sequence proves nothing here: a replica reports its own retention, and a copy can leave the middle of the stream.
 Neither does elapsed time: a lane that was behind longer than the copies' age limit records no gap while its durable delivered every copy.

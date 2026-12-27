@@ -19,7 +19,9 @@ body: |-
   the copy durable is replaced, the lane also records a loss range it did not
   prove, from the sequence after the last fetched copy to the stream's last
   sequence; loss recovery reads it once it has left the stream, and only the
-  receipts whose copies were never applied.
+  receipts whose copies were never applied. It also judges the new consumer's
+  first delivery against the last fetched copy, so a copy lost before that
+  delivery is proved lost, across a restart too.
 time: 2026-12-25T19:53:43Z
 custom:
   Issue: INFRA-10005
