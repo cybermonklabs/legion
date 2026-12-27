@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -227,7 +226,6 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		}
 	}
 	if len(textRows) > 0 {
-		// kept for one release: stored-ask-state
 		texts, err := s.documentTexts(ctx, ids, include.blocks, !readsAsks(r))
 		if err != nil {
 			return nil, err
@@ -626,29 +624,9 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	ctx, tx, err := s.beginScopeCacheSnapshot(r.Context())
+	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	r = r.WithContext(ctx)
-	artifact, owner, err := s.documentOwnerFromRequest(ctx, tx, r, readsDeleted)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	viewer := *model.ServerViewer
-	if current, held := viewerFrom(ctx); held {
-		viewer = current
-	}
-	var admitted bool
-	if err := tx.QueryRow(ctx, sightArtifactStatement, artifact.ID, access.VisibilityArgument(viewer)).Scan(&admitted); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !admitted {
-		s.writeHandlerError(w, r, errorf(apicode.ArtifactNotFound, "no document %s", artifact.ID))
 		return
 	}
 	query := v2Query[artifactCommentsV2Query](r).pageQuery
@@ -662,6 +640,10 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if !basis.ownerHeld {
+		s.writeHandlerError(w, r, artifactNotFound())
+		return
+	}
 	trees := wantsDisplayTrees(r)
 	etag := s.artifactCommentsV2ETag(scopeCacheReader(validation, who), artifact.ID, basis, query, trees)
 	if answerNotModified(w, r, etag) {
@@ -671,7 +653,21 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
+	ctx, tx, current, err := s.beginCommentListSnapshot(r.Context(), owner)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	r = r.WithContext(ctx)
+	basis = current
+	if !basis.ownerHeld {
+		s.writeHandlerError(w, r, artifactNotFound())
+		return
+	}
+	etag = s.artifactCommentsV2ETag(scopeCacheReader(ctx, who), artifact.ID, basis, query, trees)
 	w.Header().Set("ETag", etag)
+	kept = listAnswerKeyFor(r, artifactCommentsV2Route, artifact.ID, etag)
 	listed, err := s.commentPageV2(r.Context(), everyReader, who, owner, "", query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -986,7 +982,6 @@ func (s *server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
 	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo)
 }
 
-// body was read (refuseUploadToAClosedIssue, the row's RefusesClosedOwner).
 func (s *server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	s.uploadArtifactV2(w, r, artifactTarget{IssueKey: &key})

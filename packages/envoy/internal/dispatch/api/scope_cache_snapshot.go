@@ -129,7 +129,7 @@ func cacheViewerContext(ctx context.Context, raw []byte) (context.Context, error
 	}
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried {
-		return ctx, nil
+		return withHeldViewer(ctx, viewer), nil
 	}
 	held := &lazyViewer{caller: lazy.caller, viewer: viewer, held: true}
 	if listed := lazy.listed.Load(); listed != nil {
