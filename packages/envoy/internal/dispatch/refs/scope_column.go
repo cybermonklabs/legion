@@ -175,8 +175,7 @@ func (scope loaderScopeAccess) commentWalk(start string, visible scopeVisibility
 			       ` + reply + ` as reply_to, ` + scope.document(`cs.id`) + ` as spec_doc,
 			       scope_direct.doc is null and k.id is not null
 			         and (not ` + askVisible + ` or not ` + askReadable + ` and not ` + askDocumentVisible + `)
-			         and not (k.block_artifact_id is null and not ` + askVisible + ` and ` + anchorReadable + `)
-			         and not (` + askOnlySpec + `) as blocked
+			         and not (k.block_artifact_id is null and not ` + askVisible + ` and ` + anchorReadable + `) as blocked
 			offset 0
 		) scope_step
 		left join artifacts own on own.id = scope_step.own_doc and ` + scope.readable("artifact", `own.id`)
