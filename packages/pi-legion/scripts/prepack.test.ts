@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
 
@@ -105,11 +106,15 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
     ).toEqual(["7"]);
   }, 120_000);
 
+  const cleanupWork = temporaryDirectory("pi-legion-pack-cleanup", {
+    root: bunModuleRoot({ outsideRepository: true }),
+  });
+
   test.each([
     ["read-only", 0o555],
     ["writable", 0o755],
   ] as const)("removes the pack stage with a %s installed directory", (kind, mode) => {
-    const root = path.join(work, kind);
+    const root = path.join(cleanupWork, kind);
     const checkout = path.join(root, "checkout");
     const plugin = path.join(checkout, "packages/pi-legion");
     const dependency = path.join(root, "dependency");
