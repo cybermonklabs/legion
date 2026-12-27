@@ -111,7 +111,7 @@ func (s *server) consumeClaimHold(w http.ResponseWriter, r *http.Request, m *sup
 	}
 	ctx, decided := s.decision(r, token)
 	defer decided()
-	if err := m.Handle(ctx, supervise.ConsumeHold{Claim: token}); err != nil {
+	if err := m.Handle(ctx, supervise.ConsumeHold{Claim: token, By: by}); err != nil {
 		s.operationFailure(w, r, by, "resume", token, err)
 		return 0, false
 	}
