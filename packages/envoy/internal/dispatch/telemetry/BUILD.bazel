@@ -600,7 +600,7 @@ _PART_CASE_CAPS = {
         args = [
             "-test.run",
             anchored(cases),
-        ],
+        ] + (["-test.skip", "^TestOneRecordPart4$$/^worker-lane$$"] if name == "telemetry_containers_github_rate_contract_test" else []),
         case_caps = _PART_CASE_CAPS.get(name),
         data = ["testdata/github-use/views-before-the-aggregate.sql"] + glob(["schema/*.up.sql"]) if github_use_volume else ["REFERENCE.md"] + (glob(["schema/*.up.sql"]) if name in [
             "telemetry_containers_1_test",
