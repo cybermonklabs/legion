@@ -11,7 +11,7 @@ out=$(realpath "$out") || exit $?
 : "${LEGION_TEST_DOCKER_HOST:?Start the repository test Docker}"
 : "${LEGION_TEST_NET_CGROUP:?Start the repository test Docker}"
 (cd "$packet" && sha256sum --check SHA256SUMS) || exit $?
-[[ $(git rev-parse HEAD) == "$(cat "$packet/head")" ]] || exit 65
+[[ $(git rev-parse HEAD) == "$(cat "$packet/head.${ARM:?planted or repaired}")" ]] || exit 65
 lscpu > "$out/lscpu.txt"
 grep -hE 'nats-io/nats-server|^replace .*nats' packages/envoy/go.mod packages/envoy/infra/go.mod packages/daemon/go.mod > "$out/server-pins.txt"
 package=//packages/envoy/internal/catchup

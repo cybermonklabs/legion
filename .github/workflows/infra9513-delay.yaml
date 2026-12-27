@@ -1,14 +1,14 @@
-name: catch-up race search
+name: catch-up planted delay
 
 on:
   push:
-    branches: ['scratch/INFRA-9513-search']
+    branches: ['scratch/INFRA-9513-delay']
 
 permissions:
   contents: read
 
 concurrency:
-  group: catchup-search-${{ github.sha }}
+  group: catchup-delay-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [suite]
-        copy: [1, 2, 3, 4, 5]
+        arm: [planted, repaired]
     steps:
       - name: Free runner build space
         run: |
@@ -31,18 +31,19 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
-          sparse-checkout: .github/infra9513-search
+          sparse-checkout: .github/infra9513-delay
           persist-credentials: false
       - name: Preserve exact measurement inputs
         run: |
           set -euo pipefail
-          cp -a .github/infra9513-search "$RUNNER_TEMP/infra9513-search"
-          input="$RUNNER_TEMP/infra9513-search"
+          cp -a .github/infra9513-delay "$RUNNER_TEMP/infra9513-delay"
+          input="$RUNNER_TEMP/infra9513-delay"
           (cd "$input" && sha256sum --check SHA256SUMS)
-          head=$(tr -d '[:space:]' < "$input/head")
+          head=$(tr -d '[:space:]' < "$input/head.${{ matrix.arm }}")
           [[ "$head" =~ ^[a-f0-9]{40}$ ]]
           printf 'TESTED_SHA=%s\n' "$head" >> "$GITHUB_ENV"
           printf 'DRIVER_SHA=%s\n' "$GITHUB_SHA" >> "$GITHUB_ENV"
+          printf 'ARM=%s\n' "${{ matrix.arm }}" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.TESTED_SHA }}
@@ -52,7 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$TESTED_SHA"
-          base=$(tr -d '[:space:]' < "$RUNNER_TEMP/infra9513-search/base")
+          base=$(tr -d '[:space:]' < "$RUNNER_TEMP/infra9513-delay/base")
           git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$TESTED_SHA" "$base"
           git merge-base --is-ancestor "$base" HEAD
       - uses: ./.github/actions/setup-bazel
@@ -80,11 +81,11 @@ jobs:
         timeout-minutes: 140
         run: |
           set -euo pipefail
-          input="$RUNNER_TEMP/infra9513-search"
+          input="$RUNNER_TEMP/infra9513-delay"
           bash "$input/run.sh" "${{ matrix.part }}" "$PWD" "$RUNNER_TEMP/infra9513-results"
       - name: Collect every available report
         if: always()
-        run: bash "$RUNNER_TEMP/infra9513-search/collect.sh" "${{ matrix.part }}" "$RUNNER_TEMP/infra9513-results"
+        run: bash "$RUNNER_TEMP/infra9513-delay/collect.sh" "${{ matrix.part }}" "$RUNNER_TEMP/infra9513-results"
       - name: Stop isolated test Docker
         if: always() && (steps.docker.outcome == 'success' || steps.docker.outcome == 'failure')
         run: bash bazel/tools/test-docker.sh stop
@@ -92,13 +93,13 @@ jobs:
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/infra9513-results"
-          cp -a "$RUNNER_TEMP/infra9513-search" "$RUNNER_TEMP/infra9513-results/inputs"
+          cp -a "$RUNNER_TEMP/infra9513-delay" "$RUNNER_TEMP/infra9513-results/inputs"
           printf '%s\n' "tested=$TESTED_SHA" "driver=$DRIVER_SHA" > "$RUNNER_TEMP/infra9513-results/identity.txt"
           df -h / > "$RUNNER_TEMP/infra9513-results/disk.txt"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
-          name: catchup-search-${{ matrix.copy }}
+          name: catchup-delay-${{ matrix.arm }}
           path: ${{ runner.temp }}/infra9513-results/
           retention-days: 14
           if-no-files-found: error
