@@ -16,7 +16,7 @@ import (
 // general consumer-filter computation gives (consumerFilterSubjects over the stream's subjects,
 // StreamSubjects and a session consumer's reduction of them), so neither a session's consumer nor
 // a migrated one takes it. Only the durable a project's daemon creates for itself, filtered to
-// KeptDaemonSubjectPrefix + <P> + ".>", takes these notices: its own project's daemon notices, and
+// KeptDaemonPrefix + <P> + ".>", takes these notices: its own project's daemon notices, and
 // no other project's, no session notice and no kept role copy.
 //
 // It fails if the kept lane of listenerOwnStreamLanes is narrowed below KeptTopicPrefix (to
@@ -58,16 +58,16 @@ func TestOnlyTheDaemonsDurableTakesTheKeptDaemonLane(t *testing.T) {
 			}
 		}
 	}
-	for _, wide := range []string{KeptDaemonSubjectPrefix + ">", KeptDaemonSubjectPrefix + project + ".>", KeptSessionSubjectPrefix + ">"} {
+	for _, wide := range []string{KeptDaemonPrefix + ">", KeptDaemonPrefix + project + ".>", KeptSessionPrefix + ">"} {
 		if !ReachesPrivateStreamSubject("ses_a", wide, nil) {
 			t.Errorf("session ses_a may register %q, which reaches the kept notices", wide)
 		}
 	}
 
-	durable := KeptDaemonSubjectPrefix + project + ".>"
+	durable := KeptDaemonPrefix + project + ".>"
 	taken := 0
 	for _, subject := range daemon {
-		own := strings.HasPrefix(subject, KeptDaemonSubjectPrefix+project+".")
+		own := strings.HasPrefix(subject, KeptDaemonPrefix+project+".")
 		if got := SubjectContains(durable, subject); got != own {
 			t.Errorf("the daemon durable of %s, %q, takes %q: %v; want %v", project, durable, subject, got, own)
 		}
@@ -78,7 +78,7 @@ func TestOnlyTheDaemonsDurableTakesTheKeptDaemonLane(t *testing.T) {
 	if taken < 2 {
 		t.Fatalf("the daemon durable of %s took %d of its own project's notices, want at least 2", project, taken)
 	}
-	for _, foreign := range []string{KeptDaemonSubjectPrefix + other + ".>", KeptSessionSubjectPrefix + ">", KeptRoleSubjectPrefix + ">", KeptExpiredSubjectPrefix + ">"} {
+	for _, foreign := range []string{KeptDaemonPrefix + other + ".>", KeptSessionPrefix + ">", KeptRoleSubjectPrefix + ">", KeptExpiredSubjectPrefix + ">"} {
 		if subjectsOverlap(durable, foreign) {
 			t.Errorf("the daemon durable of %s, %q, overlaps %q", project, durable, foreign)
 		}

@@ -16,7 +16,7 @@ const (
 // KeptSessionSubjectPrefix begins the stored notices to sessions,
 // notifications.envoy.kept.session.<project>.<session>. It is declared here, in a package that
 // links no NATS, so the dead-letter builder (internal/rolenotice) reads it without the bus, and
-// bus.KeptSessionSubjectPrefix is this one.
+// bus.KeptSessionPrefix is this one.
 const KeptSessionSubjectPrefix = keptPrefix + "session."
 
 var projectKey = regexp.MustCompile(ProjectKeyPattern)

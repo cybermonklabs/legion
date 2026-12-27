@@ -31,7 +31,7 @@ func TestTheKeptSessionSubjectRefusesAnIDNoSessionCanHold(t *testing.T) {
 			if err != nil {
 				return
 			}
-			if want := bus.KeptSessionSubjectPrefix + "INFRA." + row.sid; subject != want {
+			if want := bus.KeptSessionPrefix + "INFRA." + row.sid; subject != want {
 				t.Errorf("the subject is %q, want %q", subject, want)
 			}
 		})
