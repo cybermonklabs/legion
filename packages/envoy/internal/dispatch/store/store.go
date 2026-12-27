@@ -13,6 +13,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,6 +38,7 @@ type Store struct {
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
 	locking                        pgmigrate.Locking
+	ranking                        atomic.Pointer[SearchRanking]
 }
 
 func (s *Store) clk() clock.Clock {
@@ -267,13 +269,24 @@ func (s *Store) MigrateSetOn(ctx context.Context, set fs.FS, c clock.Clock, lock
 }
 
 func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Duration) *Store {
-	on := *s
+	on := &Store{
+		Pool:                           s.Pool,
+		TextVersionsReachMargin:        s.TextVersionsReachMargin,
+		IssueSessionsFillRows:          s.IssueSessionsFillRows,
+		CursorFillBatchSize:            s.CursorFillBatchSize,
+		afterNonTransactionalStatement: s.afterNonTransactionalStatement,
+		beforeBaseline:                 s.beforeBaseline,
+		inBaseline:                     s.inBaseline,
+		retirementHooks:                s.retirementHooks,
+		locking:                        s.locking,
+	}
+	on.ranking.Store(s.ranking.Load())
 	on.locking.Clock = c
 	on.locking.Timeout = lockTimeout
 	on.locking.IndexBuildTimeout = lockTimeout
 	on.locking.StatementTimeout = statementTimeout
 	on.locking.RetryBudget = lockTimeout
-	return &on
+	return on
 }
 
 func (s *Store) MigrateThrough(ctx context.Context, version int) error {
@@ -474,6 +487,13 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	if err != nil {
 		return nil, err
 	}
+	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return selected(m.Version) && createsTextsearch(m) }) {
+		if _, err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
+			return nil, err
+		}
+		migrations = withoutTextsearchCreation(migrations)
+	}
+	migrations = withVectorUpdateWhereAllowed(migrations)
 	var applied []int
 	plan := pgmigrate.PlanRun(migrations, recorded, selected)
 	for plan.Baseline != nil {

@@ -31,7 +31,7 @@ func TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheRead
 	conn := kvchunktest.SmallPayloadNATS(t)
 	open := func(whose string) *KnownSessions {
 		t.Helper()
-		known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1))
+		known, err := OpenKnownSessions(t.Context(), conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1))...)
 		if err != nil {
 			t.Fatalf("open %s known-session store: %v", whose, err)
 		}
@@ -58,7 +58,7 @@ func TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheRead
 
 	testwait.Receive(t, "the read's consumer to be made", window.Made())
 	topics := kvchunktest.Topics("window", 600)
-	if err := other.RecordWithin(t.Context(), KnownSession{SessionID: sessionID, Title: "recorded elsewhere", Topics: topics}, nil); err != nil {
+	if err := register(t, other, KnownSession{SessionID: sessionID, Title: "recorded elsewhere", Topics: topics}); err != nil {
 		t.Fatalf("record the session through the other listener's store: %v", err)
 	}
 	head, err := kv.WatchHandle().Get(testwait.Context(t), sessionID)

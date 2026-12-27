@@ -380,9 +380,7 @@ func (*indexBoundsReader) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQue
 func traceIndexBounds(t testing.TB, database *store.Store) (*store.Store, *indexBoundsReader) {
 	t.Helper()
 	reader := &indexBoundsReader{}
-	traced := *database
-	traced.Pool = Traced(t, database.Pool, reader, nil)
-	return &traced, reader
+	return TracedStore(t, database, reader), reader
 }
 
 // holdAsksForTemplateBuild answers a store on an empty database (Empty) migrated through version 1,
