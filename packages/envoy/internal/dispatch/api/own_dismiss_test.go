@@ -341,8 +341,8 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			reason: "a test writes the posts a release before this one stored as messages, to carry them; it is no person's write"})
 	}
 	for _, copied := range []struct{ name, site string }{
-		{"moved posts' copy of a thread's message", "store/moved_posts_copy.go#(package level) insert comments"},
-		{"moved posts' copy of a message no root reaches", "store/moved_posts_copy_rootless.go#(package level) insert comments"},
+		{"moved posts' copy of a thread's message", "store/moved_posts_copy.go#movedPostsCopySteps insert comments"},
+		{"moved posts' copy of a message no root reaches", "store/moved_posts_copy_rootless.go#movedRootlessComments insert comments"},
 	} {
 		rows = append(rows, ownDismissRow{name: copied.name, site: copied.site, route: "no HTTP route (the release pass moved-posts-copy)",
 			reason: "the copy carries each post a release before this one stored as a message to its comment; it is no person's write"})
