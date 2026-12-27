@@ -468,6 +468,68 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 	}
 }
 
+// The batch that reaches a role past model.MaxRoleSubjectBytes logs the subject, though it backs the
+// event off: the batch that publishes the event can skip the role, whose new holder has the comment
+// by its own mention. Each batch that reaches the role logs it, so one such batch gives one line.
+func TestTheBatchThatReachesARoleLogsTheSubjectItLeavesOut(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	const next, claimant = "session-next-holder", "session-claimant"
+	role := randRole(model.MaxRoleSubjectBytes - len(contracts.RoleTopicPrefix) + 1)
+	roleSubject, claimantSubject := contracts.RoleTopicPrefix+role, contracts.LegacyAgentSubject(claimant)
+	comment := uuid.NewString()
+	seedMentionDelivery(t, database, comment, next, "sent")
+	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.created",
+		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": comment, "mentions": mentionsOf(next)}})
+	storetest.MarkWithRows(t, database, event.ID, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{
+		{Kind: "role", Addressee: role, Reason: model.RecipientReasonRoute, Place: 1},
+		{Kind: "session", Addressee: claimant, Reason: model.RecipientReasonClaimant, Place: 2},
+	})
+	insertPendingMentionIntent(t, database, event, comment, next)
+	if _, err := database.Pool.Exec(ctx, `update delivery_intents set state = 'sent', settled_at = now() where event_id = $1`, event.ID); err != nil {
+		t.Fatalf("settle the mention of %s: %v", next, err)
+	}
+	logs := &logtest.Buffer{}
+	publisher := &countingPublisher{failTopics: map[string]error{claimantSubject: errors.New("the stream answered that its storage is full")}}
+	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), Logger: slog.New(slog.NewTextHandler(logs, nil))}
+	instance := holding(t, deps).instance
+	scanWithRoleHeldBy := func(holder string) {
+		t.Helper()
+		deps.RoleClaims, deps.Sessions = liveClaim(holder), liveClaim(holder)
+		if _, err := scanBatch(ctx, deps, unfenced{}, instance); err != nil {
+			t.Fatalf("scan the batch with the role held by %s: %v", holder, err)
+		}
+	}
+
+	scanWithRoleHeldBy("session-first-holder")
+	if row := readEventRow(t, database, event.ID); row.publishedAt != nil || row.attempts != 1 || !slices.Contains(publisher.attempted(), roleSubject) {
+		t.Fatalf("after the first batch the comment has published_at %v and %d attempts, want it backed off once, having reached the role",
+			row.publishedAt, row.attempts)
+	}
+	publisher.mu.Lock()
+	publisher.failTopics = nil
+	publisher.mu.Unlock()
+	dueNow(t, database, event.ID)
+	scanWithRoleHeldBy(next)
+
+	row := readEventRow(t, database, event.ID)
+	if row.publishedAt == nil || !slices.Contains(row.destinations, claimantSubject) {
+		t.Fatalf("after the second batch the comment has published_at %v, want it published, having reached %s", row.publishedAt, claimant)
+	}
+	if slices.Contains(row.destinations, roleSubject) {
+		t.Errorf("the comment records the role's subject of %d bytes among its destinations, want it left out", len(roleSubject))
+	}
+	if reached := len(slices.DeleteFunc(publisher.attempted(), func(topic string) bool { return topic != roleSubject })); reached != 1 {
+		t.Fatalf("the role was sent the comment %d times, want the first batch's copy alone", reached)
+	}
+	lines := slices.Collect(strings.Lines(logs.Lines(fmt.Sprintf("bytes=%d", len(roleSubject)))))
+	if len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf("event_id=%d ", event.ID)) {
+		t.Errorf("the log names the left-out subject in %.600q, want one line with the event and the subject's length", lines)
+	}
+}
+
 func rowsInBrief(t *testing.T, database *store.Store, event int64) []string {
 	t.Helper()
 	var rows []string
