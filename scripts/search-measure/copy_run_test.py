@@ -22,14 +22,13 @@ import copy_run_job as job
 import quality_set_test
 from dispatch_read import DispatchRefused
 from quality_dispatch import read_seeded_items
-from quality_judge import DEFAULT_KEY_ENV
 from quality_judge_test import PROMPT
 from quality_run import MODES, run_set, write_saved_run
 from quality_set import REFERENCE_SET_ISSUE
 from quality_score import ScoreRefused
 
 FIXTURES = Path(__file__).with_name("testdata")
-PROFILE = FIXTURES / "copy_run_profile.example.json"
+PROFILE = Path(__file__).with_name("copy_run_profile.example.json")
 MAIN, HEAD = "a" * 40, "b" * 40
 DEV = {"DISPATCH_DEV_EMBEDDER": "1", "DISPATCH_DEV_SIGNIN": "1"}
 QUOTA = "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE"
@@ -39,6 +38,10 @@ ENTRY = "test \"$1\" != \"\" && echo $$ $(date)"
 WORKER_KUBECTL = ["kubectl", "-n", "builds"]
 JOB_UID = "12345678-1234-1234-1234-123456789abc"
 WORKLOADS = "workloads.kueue.x-k8s.io"
+
+
+def example_profile():
+    return copy_run.load_profile(PROFILE)
 
 
 def build(name="local", commit="head", rows=DEV, **settings):
@@ -290,12 +293,14 @@ class CommandTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, {"TMPDIR": str(self.directory),
-                                                  "ANTHROPIC_BASE_URL": "https://example.invalid",
-                                                  DEFAULT_KEY_ENV: "stand-in-key"}))
+                                                  "ANTHROPIC_BASE_URL": "https://example.invalid"}))
+        self.gateway_token = self.directory / "gateway-token"
+        self.gateway_token.write_text("stand-in-token", encoding="utf-8")
+        self.enterContext(patch("quality_judge.DEFAULT_TOKEN_FILE", str(self.gateway_token)))
         self.kubeconfig = self.directory / "manager kubeconfig"
         self.kubeconfig.touch()
         self.runner = Runner(self.kubeconfig)
-        self.profile = copy_run.load_profile(PROFILE)
+        self.profile = example_profile()
         self.profile_path = self.directory / "profile.json"
         self.spec_path = self.directory / "spec.json"
         self.entry_path = self.directory / "entry.sh"
@@ -381,12 +386,96 @@ class ManifestTest(CommandTest):
                 self.profile["cluster"] = cluster
                 self.refused(spec(), "profile.cluster:")
 
-    def test_the_manifest_pins_the_pod_template_with_an_annotation_not_a_label(self):
-        self.profile["cluster"] = self.runner.placed_cluster = self.runner.local_cluster = "chosen-worker"
+    def test_a_profile_without_placement_annotation_key_is_refused_before_submission(self):
+        del self.profile["placement_annotation_key"]
+        client = Dispatch()
+        self.refused(spec(), "profile.placement_annotation_key: required", client=client)
+        self.assertFalse(self.runner.git)
+        self.assertFalse(client.calls)
+        self.assertFalse(self.uploads)
+
+    def test_a_blank_placement_annotation_key_is_refused_before_submission(self):
+        for key in ("", " \t"):
+            with self.subTest(key=key):
+                self.profile["placement_annotation_key"] = key
+                client = Dispatch()
+                self.refused(spec(), "profile.placement_annotation_key: expected a nonempty string", client=client)
+                self.assertFalse(self.runner.git)
+                self.assertFalse(client.calls)
+                self.assertFalse(self.uploads)
+
+    def test_malformed_placement_annotation_keys_are_refused_before_submission(self):
+        for key in (
+            "/placement",
+            "example.invalid/",
+            "example.invalid/placement/extra",
+            "example..invalid/placement",
+            "example-.invalid/placement",
+            "example_invalid/placement",
+            "example\n.invalid/placement",
+            "example.invalid/placement\n",
+            "example.invalid/_placement",
+            "example.invalid/placement.",
+            "example.invalid/mañana",
+            f"{'a' * 254}/placement",
+            f"example.invalid/{'n' * 64}",
+        ):
+            with self.subTest(key=key):
+                self.profile["placement_annotation_key"] = key
+                client = Dispatch()
+                self.refused(
+                    spec(), "profile.placement_annotation_key: expected a lowercase ASCII Kubernetes annotation key",
+                    client=client,
+                )
+                self.assertFalse(self.runner.git)
+                self.assertFalse(client.calls)
+                self.assertFalse(self.uploads)
+
+    def test_noncanonical_placement_annotation_keys_are_refused_before_submission(self):
+        for key in ("Example.invalid/placement", "example.invalid/Placement", "Placement", "\u0130.example/\u212a"):
+            with self.subTest(key=key):
+                self.profile["placement_annotation_key"] = key
+                client = Dispatch()
+                self.assertEqual(self.invoke(spec(), client=client), 1, self.runner.kube)
+                self.assertIn("profile.placement_annotation_key: expected a lowercase ASCII Kubernetes annotation key",
+                              self.error)
+                self.assertFalse(self.runner.kube)
+                self.assertFalse(self.runner.git)
+                self.assertFalse(client.calls)
+                self.assertFalse(self.uploads)
+
+    def test_placement_annotation_cannot_overwrite_the_session_title_before_submission(self):
+        self.profile["placement_annotation_key"] = self.profile["session_title_annotation"]
+        client = Dispatch()
+        self.refused(spec(), "profile.placement_annotation_key: must differ from profile.session_title_annotation",
+                     client=client)
+        self.assertFalse(self.runner.git)
+        self.assertFalse(client.calls)
+        self.assertFalse(self.uploads)
+
+    def test_lowercase_placement_keys_preserve_the_session_title_annotation(self):
+        title_key = "Example.invalid/Session-Title"
+        self.profile["session_title_annotation"] = title_key
+        for key in ("worker_pin-1.2", "example.invalid/session-title", f"{'a' * 253}/{'n' * 63}"):
+            with self.subTest(key=key):
+                self.profile["placement_annotation_key"] = key
+                manifest = self.manifest(spec(), "--title", "Example title")
+                annotations = manifest["spec"]["template"]["metadata"]["annotations"]
+                self.assertEqual(annotations[key], "example-worker")
+                self.assertEqual(annotations[title_key], "Example title")
+                self.assertEqual(manifest["metadata"]["annotations"][title_key], "Example title")
+
+    def test_the_pod_annotation_selects_the_worker_read_back_from_the_manager(self):
+        self.profile["placement_annotation_key"] = "example.invalid/placement"
+        self.profile["cluster"] = "chosen-worker"
+        self.runner.placed_cluster = self.runner.local_cluster = "chosen-worker"
         manifest = self.manifest(spec())
         metadata = manifest["spec"]["template"]["metadata"]
-        self.assertEqual(metadata["annotations"]["theorem.dev/cluster"], "chosen-worker")
-        self.assertNotIn("theorem.dev/cluster", metadata["labels"])
+        self.assertEqual(metadata["annotations"]["example.invalid/placement"], "chosen-worker")
+        self.assertNotIn("example.invalid/placement", metadata["labels"])
+        self.assertNotIn("example.invalid/placement", manifest["metadata"]["annotations"])
+        [record] = [json.loads(data) for _, name, data in self.uploads if name.startswith("copy-run-")]
+        self.assertEqual(record["placement"], {"workload": "example-workload", "cluster": "chosen-worker"})
 
     def test_the_four_run_kinds_use_the_least_privileged_account(self):
         gateway = {"DISPATCH_RERANK_CHAT_TOKEN_FILE": "{gateway_token_file}"}
@@ -1081,13 +1170,14 @@ class RefusalTest(CommandTest):
     def test_missing_gateway_settings_are_refused_before_kubernetes(self):
         query = quality_set_test.agent(context=quality_set_test.context())
         client = Dispatch(quality_set_test.data(query, meta=quality_set_test.header(2)))
-        for setting, reason in (
-            (DEFAULT_KEY_ENV, f"set the gateway key environment variable {DEFAULT_KEY_ENV}"),
-            ("ANTHROPIC_BASE_URL", "give an HTTP(S) gateway URL with --gateway-url or ANTHROPIC_BASE_URL"),
-        ):
-            with self.subTest(setting=setting), patch.dict(os.environ):
-                del os.environ[setting]
-                self.refused(spec(set={"issue": "ACME-2"}), reason, client=client)
+        with self.subTest(setting="ANTHROPIC_BASE_URL"), patch.dict(os.environ):
+            del os.environ["ANTHROPIC_BASE_URL"]
+            self.refused(spec(set={"issue": "ACME-2"}),
+                         "give an HTTP(S) gateway URL with --gateway-url or ANTHROPIC_BASE_URL", client=client)
+        self.gateway_token.unlink()
+        with self.subTest(setting="gateway token file"):
+            self.refused(spec(set={"issue": "ACME-2"}),
+                         f"--gateway-token-file: cannot read bearer file {self.gateway_token}", client=client)
 
     def test_a_missing_judge_prompt_is_refused_before_kubernetes(self):
         query = quality_set_test.agent(context=quality_set_test.context())

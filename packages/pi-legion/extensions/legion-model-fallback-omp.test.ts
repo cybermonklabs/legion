@@ -107,6 +107,7 @@ const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
+  useRowGuard(COLD_PANE_GUARD_MS);
   const failures: unknown[] = [];
   for (const step of cleanup.splice(0).reverse()) {
     try {

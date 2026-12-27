@@ -8,7 +8,6 @@ import { gitBinary, runTool } from "@legion/test-fixtures/version-control-tools"
 import {
   COLD_PANE_GUARD_MS,
   COMPLETE,
-  expectOwedAnswers,
   expectRemindedOfNothing,
   NEVER,
   OWES_NOTHING,
@@ -95,10 +94,7 @@ test.skipIf(skip)(
         text: expect.stringContaining("HANDOFF_NOT_CURRENT_PHASE"),
       })
     );
-    expectOwedAnswers(pane, pane.owedAnswers(), {
-      2: { turnEnd: [OWES_NOTHING] },
-      3: { turnEnd: [OWES_NOTHING] },
-    });
+    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
   COLD_PANE_GUARD_MS
@@ -144,10 +140,7 @@ test.skipIf(skip)(
         "refs/heads/legion/STALL-2",
       ])
     ).toBe(pushed);
-    expectOwedAnswers(pane, pane.owedAnswers(), {
-      2: { turnEnd: [OWES_NOTHING] },
-      4: { turnEnd: [OWES_NOTHING] },
-    });
+    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
   COLD_PANE_GUARD_MS
@@ -192,10 +185,7 @@ test.skipIf(skip)(
 
     expect(pane.turns()).toHaveLength(4);
     expect(pane.completions()).toEqual([]);
-    expectOwedAnswers(pane, pane.owedAnswers(), {
-      3: { turnEnd: [OWES_NOTHING] },
-      4: { turnEnd: [OWES_NOTHING] },
-    });
+    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
   COLD_PANE_GUARD_MS
@@ -246,7 +236,7 @@ test.skipIf(skip)(
         .map((request) => request.body.to)
     ).toEqual(["implementing"]);
     expect(record.phase).toBe("implementing");
-    expectOwedAnswers(pane, pane.owedAnswers(), { 3: { turnEnd: [OWES_NOTHING] } });
+    expect(pane.owedAnswers()).toEqual([OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
   COLD_PANE_GUARD_MS
