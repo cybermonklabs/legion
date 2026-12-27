@@ -254,6 +254,26 @@ describe("listProjectDocuments of a list that changes while it is read", () => {
     ]);
   });
 
+  test("reads again when a document leaves between the last two of four pages", async () => {
+    held = documents(650);
+    beforeList = (list) => {
+      if (list === 4) remove("id-1");
+    };
+    expect(idsOf(await client().listProjectDocuments("DSP"))).toEqual(
+      idsOf(documents(650).slice(1))
+    );
+    expect(lists).toEqual([
+      "issue=none&limit=200&offset=0",
+      "issue=none&limit=200&offset=199",
+      "issue=none&limit=200&offset=398",
+      "issue=none&limit=200&offset=597",
+      "issue=none&limit=200&offset=0",
+      "issue=none&limit=200&offset=199",
+      "issue=none&limit=200&offset=398",
+      "issue=none&limit=200&offset=597",
+    ]);
+  });
+
   test("reads again when one document leaves and another arrives, so the total stays", async () => {
     held = documents(201);
     beforeList = (list) => {
