@@ -18,6 +18,7 @@ export const STORED_SOURCE: unique symbol = Symbol("legion.storedSource");
 
 const IDENTITY_DETAILS = [
   "envoyCard",
+  "envoyIdentity",
   "event_id",
   "dedupe_key",
   "dispatchMessageId",

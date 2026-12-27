@@ -8,7 +8,9 @@ work=$(cd "$work" && pwd -P)
 fail() { printf 'host-records-stack: %s\n' "$*" >&2; exit 1; }
 note() { printf '%s\n' "$*" >&2; }
 timeout_hook=
+# shellcheck source-path=SCRIPTDIR source=rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
+# shellcheck source-path=SCRIPTDIR source=dispatch-identity.sh
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
 database=host_records_$$_${RANDOM}
 sessions=${database}_sessions
@@ -49,6 +51,10 @@ build envoy-listener packages/envoy ./cmd/listener
 build envoy-dispatch packages/envoy ./cmd/dispatch -tags testhooks
 build dev-oidc-issuer packages/envoy ./cmd/dev-oidc-issuer
 build legion packages/daemon ./cmd/legion
+selected_hosts=,${HOST_RECORDS_HOSTS:?expected the selected packed hosts},
+if [[ $selected_hosts == *,codex,* ]]; then
+  build calloutd packages/envoy ./internal/testnats/cmd/calloutd
+fi
 pack_claude() {
   local source=$1 dest=$2 path skill name
   mkdir -p "$dest/stage/packages" "$dest/packed" "$dest/plugin"
@@ -72,20 +78,22 @@ pack_claude() {
   tar xzf "${tarballs[0]}" -C "$dest/plugin" --strip-components=1
   sha256sum "${tarballs[0]}" >"$dest/plugin.sha256"
 }
-pack_claude "$root" "$work/head"
+if [[ $selected_hosts == *,claude,* ]]; then pack_claude "$root" "$work/head"; fi
 base_plugin=
 if [ -n "${HOST_RECORDS_BASE:-}" ]; then
   mkdir -p "$work/base-source"
   git -C "$root" archive "$HOST_RECORDS_BASE" | tar -x -C "$work/base-source"
   (cd "$work/base-source" && bun install --frozen-lockfile) >"$work/logs/install-base.log" 2>&1 || fail 'install the exact base tree dependencies'
-  pack_claude "$work/base-source" "$work/base"
+  if [[ $selected_hosts == *,claude,* ]]; then
+    pack_claude "$work/base-source" "$work/base"
+    base_plugin=$work/base/plugin
+  fi
   go -C "$work/base-source/packages/envoy" build -tags testhooks -o "$work/bin/dispatch-base" ./cmd/dispatch >"$work/logs/build-dispatch-base.log" 2>&1 || fail 'build the exact base Dispatch'
-  base_plugin=$work/base/plugin
 fi
 sha256sum "$work/bin/"* >"$work/binaries.sha256"
 cp "$root/packages/daemon/docker/claude-code/package"*.json "$work/"
 claude=
-if [ "${HOST_RECORDS_PLACEMENT:-local}" = local ]; then
+if [ "${HOST_RECORDS_PLACEMENT:-local}" = local ] && [[ $selected_hosts == *,claude,* ]]; then
   mkdir "$work/claude-install"
   cp "$root/packages/daemon/docker/claude-code/package"*.json "$work/claude-install/"
   (cd "$work/claude-install" && npm ci --ignore-scripts --no-audit --no-fund) >"$work/logs/install-claude.log" 2>&1 || fail 'install pinned Claude from the production lockfile'
@@ -95,12 +103,20 @@ if [ "${HOST_RECORDS_PLACEMENT:-local}" = local ]; then
 fi
 bind=${HOST_RECORDS_BIND_HOST:-127.0.0.1}
 advertise=${HOST_RECORDS_ADVERTISE_HOST:-127.0.0.1}
-start_process nats "$work/bin/natsd" -a 127.0.0.1 -p -1 -m -1 -js -store_dir "$work/nats-store"
+nats_config=()
+if [[ $selected_hosts == *,codex,* ]]; then
+  bun "$root/scripts/e2e/lib/host-records-codex-hub.ts" "$work/nats-callout"
+  nats_config=(-c "$work/nats-callout/nats.conf")
+fi
+start_process nats "$work/bin/natsd" -a 127.0.0.1 -p -1 -m -1 -js -store_dir "$work/nats-store" "${nats_config[@]}"
 reported_nats() { report_address "$work/logs/nats.log" 'Listening for client connections on '; }
 until_true 30 'NATS to report its bound socket' reported_nats
 nats_address=$(reported_nats)
 nats_port=${nats_address##*:}
 nats_url=nats://127.0.0.1:$nats_port
+reported_nats_monitor() { report_address "$work/logs/nats.log" 'Starting http monitor on '; }
+until_true 30 'NATS to report its monitor socket' reported_nats_monitor
+nats_monitor="http://$(reported_nats_monitor)"
 advertised_nats_port=$nats_port
 if [ "$advertise" != 127.0.0.1 ]; then
   start_held nats_forward advertised_nats_port PROXY_LISTEN_FD --host "$bind" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$nats_port"
@@ -109,15 +125,30 @@ provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fix
 dispatch_identity_issuer_bin=$work/bin/dev-oidc-issuer
 dispatch_identity_start
 keep_port listener_socket local_listener_port
-start_listener() {
-  start_kept listener listener_socket ENVOY_LISTEN_FD --env "PORT=$local_listener_port" -- env PATH="$PATH" HOME="$work/listener-home" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=host-records ENVOY_CONSUMER_NAMES=fixed "$work/bin/envoy-listener"
-  await_start listener "$listener_pid" 90 'listener health' curl -fsS "http://127.0.0.1:$local_listener_port/healthz"
-}
-start_listener
+access_broker=
+access_broker_pid=
+calloutd_pid=
+broker_listener_env=()
+if [[ $selected_hosts == *,pi,* || $selected_hosts == *,codex,* ]]; then
+  FAKE_BROKER_PORT='' start_process access_broker bun "$root/packages/dispatch/e2e/fake-broker.ts"
+  await_start access_broker "$access_broker_pid" 120 'the scoped broker fixture to report its port' report_port "$work/logs/access_broker.log" 'fake broker listener on 127\.0\.0\.1:'
+  access_broker="http://127.0.0.1:$(report_port "$work/logs/access_broker.log" 'fake broker listener on 127\.0\.0\.1:')"
+  broker_listener_env=(ENVOY_AGENT_SECRETS_URL="$access_broker" ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$work/dispatch-listener-token")
+fi
+if [[ $selected_hosts == *,codex,* ]]; then
+  start_process calloutd "$work/bin/calloutd" -keys "$work/nats-callout" -nats "$nats_url" -introspect "$access_broker/v1/oauth/introspect"
+  await_start calloutd "$calloutd_pid" 90 'calloutd to report ready' grep -q 'calloutd: ready' "$work/logs/calloutd.log"
+fi
 port_listener=$local_listener_port
 if [ "$advertise" != 127.0.0.1 ]; then
   start_held listener_forward port_listener PROXY_LISTEN_FD --host "$bind" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$local_listener_port"
 fi
+if [ -n "$access_broker" ]; then broker_listener_env+=(ENVOY_PUBLIC_URL="http://$advertise:$port_listener"); fi
+start_listener() {
+  start_kept listener listener_socket ENVOY_LISTEN_FD --env "PORT=$local_listener_port" -- env PATH="$PATH" HOME="$work/listener-home" NATS_URLS="$nats_url" ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_ALLOWED_HOSTS="$advertise" ENVOY_MACHINE_ID=host-records ENVOY_CONSUMER_NAMES=fixed "${broker_listener_env[@]}" "$work/bin/envoy-listener"
+  await_start listener "$listener_pid" 90 'listener health' curl -fsS "http://127.0.0.1:$local_listener_port/healthz"
+}
+start_listener
 start_held dispatch_listener port_dispatch_listener ENVOY_LISTEN_FD --env 'PORT={port}' -- env PATH="$PATH" HOME="$work/dispatch-listener-home" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch ENVOY_CONSUMER_NAMES=fixed ENVOY_API_TOKEN=host-records-isolated-listener "${dispatch_identity_listener_env[@]}" "$work/bin/envoy-listener"
 await_start dispatch_listener "$dispatch_listener_pid" 90 'Dispatch listener health' curl -fsS -H 'Authorization: Bearer host-records-isolated-listener' "http://127.0.0.1:$port_dispatch_listener/healthz"
 psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "create database \"$database\""
@@ -128,19 +159,45 @@ signing_key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 mkdir -p "$work/web"
 printf '<!doctype html><title>Host records proof</title>\n' >"$work/web/index.html"
 keep_port dispatch_socket local_dispatch_port
+broker_dispatch_env=()
+if [ -n "$access_broker" ]; then broker_dispatch_env=(DISPATCH_AGENT_SECRETS_URL="$access_broker" DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$work/dispatch-listener-token"); fi
 start_dispatch() {
   local binary=$1
-  start_kept dispatch dispatch_socket DISPATCH_LISTEN_FD --env "DISPATCH_PORT=$local_dispatch_port" -- env PATH="$PATH" HOME="$work/dispatch-home" DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$agent_token" DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_SERVER_URL="http://127.0.0.1:$local_dispatch_port" DISPATCH_WEB_DIST="$work/web" DISPATCH_SIGNING_KEY="$signing_key" NATS_URLS="$nats_url" ENVOY_URL="http://127.0.0.1:$port_dispatch_listener" "${dispatch_identity_dispatch_env[@]}" "$binary"
+  start_kept dispatch dispatch_socket DISPATCH_LISTEN_FD --env "DISPATCH_PORT=$local_dispatch_port" -- env PATH="$PATH" HOME="$work/dispatch-home" DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$agent_token" DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_SERVER_URL="http://127.0.0.1:$local_dispatch_port" DISPATCH_PROOF_ORIGINS="$dispatch_origin" DISPATCH_WEB_DIST="$work/web" DISPATCH_SIGNING_KEY="$signing_key" NATS_URLS="$nats_url" ENVOY_URL="http://127.0.0.1:$port_dispatch_listener" "${dispatch_identity_dispatch_env[@]}" "${broker_dispatch_env[@]}" "$binary"
   await_start dispatch "$dispatch_pid" 120 'scratch Dispatch health' curl -fsS "http://127.0.0.1:$local_dispatch_port/healthz"
 }
-start_dispatch "$work/bin/envoy-dispatch"
 port_dispatch=$local_dispatch_port
 if [ "$advertise" != 127.0.0.1 ]; then
   start_held dispatch_forward port_dispatch PROXY_LISTEN_FD --host "$bind" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$local_dispatch_port"
 fi
-printf '%s\n' "$sessions_url" >"$work/database-url"
-chmod 600 "$work/database-url"
-jq -n --arg root "$root" --arg work "$work" --arg listener "http://$advertise:$port_listener" --arg dispatch "http://$advertise:$port_dispatch" --arg nats "nats://$advertise:$advertised_nats_port" --arg localNats "$nats_url" --arg database "$sessions" --arg databaseFile "$work/database-url" --arg claude "$claude" --arg plugin "$work/head/plugin" --arg basePlugin "$base_plugin" --arg legion "$work/bin/legion" --arg token "$agent_token" '{root:$root,work:$work,listener:$listener,dispatch:$dispatch,nats:$nats,localNats:$localNats,database:$database,databaseFile:$databaseFile,claude:$claude,plugin:$plugin,basePlugin:$basePlugin,legion:$legion,agentToken:$token}' >"$work/rig.json.tmp"
+dispatch_origin="http://$advertise:$port_dispatch"
+start_dispatch "$work/bin/envoy-dispatch"
+# run_database_url_env answers in libpq's keyword form. Everything that reads these files parses a URL.
+write_database_url() {
+  DSN=$2 python3 -B - "$root/scripts/e2e/lib/loopback-dsn.py" >"$1" <<'PY' || fail "write ${1##*/}"
+import importlib.util
+import os
+import sys
+from urllib.parse import quote, urlencode
+
+spec = importlib.util.spec_from_file_location("loopback_dsn", sys.argv[1])
+loopback = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(loopback)
+host, read = loopback.host_and_keywords(os.environ["DSN"], "the proof creates and drops isolated databases")
+login = quote(read.get("user", ""), safe="")
+if "password" in read:
+    login += ":" + quote(read["password"], safe="")
+address = f"[{host}]" if ":" in host else host
+port = read.get("port") or "5432"
+placed = ("user", "password", "host", "port", "dbname")
+rest = urlencode({key: value for key, value in read.items() if key not in placed}, quote_via=quote)
+print(f"postgres://{login}@{address}:{port}/{quote(read['dbname'], safe='')}" + (f"?{rest}" if rest else ""))
+PY
+}
+write_database_url "$work/database-url" "$sessions_url"
+write_database_url "$work/dispatch-database-url" "$database_url"
+chmod 600 "$work/database-url" "$work/dispatch-database-url"
+jq -n --arg root "$root" --arg work "$work" --arg listener "http://$advertise:$port_listener" --arg dispatch "$dispatch_origin" --arg nats "nats://$advertise:$advertised_nats_port" --arg localNats "$nats_url" --arg natsMonitor "$nats_monitor" --arg database "$sessions" --arg databaseFile "$work/database-url" --arg dispatchDatabaseFile "$work/dispatch-database-url" --arg listenerBinary "$work/bin/envoy-listener" --arg accessBroker "$access_broker" --arg claude "$claude" --arg plugin "$work/head/plugin" --arg basePlugin "$base_plugin" --arg legion "$work/bin/legion" --arg token "$agent_token" '{root:$root,work:$work,listener:$listener,dispatch:$dispatch,nats:$nats,localNats:$localNats,natsMonitor:$natsMonitor,database:$database,databaseFile:$databaseFile,dispatchDatabaseFile:$dispatchDatabaseFile,listenerBinary:$listenerBinary,accessBroker:$accessBroker,claude:$claude,plugin:$plugin,basePlugin:$basePlugin,legion:$legion,agentToken:$token}' >"$work/rig.json.tmp"
 mv "$work/rig.json.tmp" "$work/rig.json"
 while IFS= read -r line; do
   [ "$line" != stop ] || break
@@ -149,6 +206,7 @@ while IFS= read -r line; do
   case "$operation" in
     snapshot)
       stop_pid "$dispatch_pid"
+      psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "drop database if exists \"$snapshot\" with (force)"
       psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "create database \"$snapshot\" template \"$database\""
       snapshot_created=1
       start_dispatch "$work/bin/envoy-dispatch"

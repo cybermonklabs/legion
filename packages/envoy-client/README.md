@@ -176,9 +176,15 @@ a subject no followed topic matches, and one stored before its topic was followe
 are answered `done` and never handed over. A frame delivered
 before, or stored before the current epoch began, is `late`, and a host runs no side turn for it.
 `beginEpoch` starts a new epoch for each new NATS connection. `resumePoint` is the stream id and
-the sequence below which the session holds nothing unwritten; `snapshot` and `restore` carry it
-and the follow times across a restart. The `persist` option receives changed snapshots and a
-notification after a durable gap confirmation becomes ready, even if that snapshot is unchanged.
+the sequence below which the session holds nothing unwritten; `snapshot` and `restore` carry it,
+the follow times, any ended role-topic times (`ended`) and their pending drain state (`drain`)
+across a restart. `adoptFollows` adds listener-only topics with follow time 0 while keeping known
+times; `endFollowsAt` stops later posts on a topic while keeping older owed frames alive until a
+frame stored past the end arrives and every owed frame settles (`endedFollowsDrained`);
+`resumeFollows` cancels an end for an actual follow while keeping the first follow time;
+`setFollowed` neither cancels an end nor drops an undrained topic. The `persist` option receives
+changed snapshots and a notification after a durable gap confirmation becomes ready, even if that
+snapshot is unchanged.
 A session with no resume point of its own has its first consumer created at the first message
 the stream holds on its own agent subject, and at the stream's end only when it holds none, so
 a message stored for it before it registered reaches it.

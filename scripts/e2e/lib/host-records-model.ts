@@ -3,7 +3,7 @@ import { record, text, type Json } from "./host-records-runtime";
 
 export class Model {
   readonly requests: Json[] = [];
-  readonly held = new Map<string, PromiseWithResolvers<void>>();
+  readonly held = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
   readonly server;
   readonly url: string;
   constructor(readonly evidence: string, hostname = "127.0.0.1", advertise = hostname) {

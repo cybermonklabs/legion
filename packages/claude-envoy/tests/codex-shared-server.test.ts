@@ -11,8 +11,9 @@ import { readSharedCodexState } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile } from "../src/codex/codex-standby"
 import { callSharedCodexTool } from "../src/codex/codex-tool-link"
 import { transcriptReader } from "../src/codex/codex-transcript"
+import { inputRows } from "./codex-record-fixture"
+import { recordedTakes } from "./codex-recorded-takes"
 import { A, B, sharedCodexFixture } from "./codex-shared-fixture"
-import { recordedTakes } from "./recorded-takes"
 
 const { makeDirectory, makePreloadDirectory, startSharedAppServer } = sharedCodexFixture()
 
@@ -215,6 +216,12 @@ describe("under Codex's shared app server", () => {
       transcript,
       '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1"}}\n',
     )
+    await run.until("the late transcript's delivery queued", () => run.queued().length > 0)
+    const input = (run.queued()[0]?.[3] ?? "").slice("--message=".length)
+    for (const { type, payload } of inputRows(input)) {
+      const timestamp = new Date().toISOString()
+      appendFileSync(transcript, `${JSON.stringify({ timestamp, type, payload })}\n`)
+    }
     await run.until("the late transcript's delivery completed", () =>
       run.hub.published.some(
         (frame) => frame.subject === "_INBOX.late" && frame.payload === "done",

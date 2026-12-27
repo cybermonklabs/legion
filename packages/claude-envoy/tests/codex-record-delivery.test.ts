@@ -1,0 +1,248 @@
+import { expect, test } from "bun:test"
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { processRunning } from "@legion/test-fixtures/process-end"
+import { span } from "@legion/test-fixtures/wait"
+import { inboxContext, QUEUE_RUN_MAX_MS } from "../src/codex/codex-inbox"
+import {
+  codexConversations,
+  completedRow,
+  hookContextRow,
+  inputRows,
+  NO_ANSWER,
+  REFUSED,
+  recordFaults,
+  toolResultRow,
+  turnStarted,
+  typedRows,
+  userRow,
+} from "./codex-record-fixture"
+
+const open = codexConversations()
+
+const THREAD = "01a2b5d3-56bd-7681-b489-339810d0ce49"
+const FIRST_SEND = "019c0000-0000-7000-8000-000000000001"
+const SECOND_SEND = "019c0000-0000-7000-8000-000000000002"
+const THIRD_SEND = "019c0000-0000-7000-8000-000000000003"
+
+const QUIET_MS = 1_000
+const NO_ANSWER_COMES = "an answer that must not come leaves no later fact to wait for"
+
+test("a card is answered once its row is in the rollout, not when codex queue returns", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  const sent = run.send(run.mail("evt-queued", "the build is green"))
+  const queued = await run.nextRun()
+  queued.end()
+  await span(QUIET_MS, NO_ANSWER_COMES)
+  expect(sent.answers()).not.toContain("done")
+
+  journal.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the shown card's answer", () => sent.answers().includes("done"))
+})
+
+test("a card is answered once Codex wrote it as hook context, not when the hook printed it", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  journal.append(turnStarted)
+  await run.start(journal)
+  const sent = run.send(run.mail("evt-hook", "the build is green"))
+  const context = await run.postToolUse()
+  await span(QUIET_MS, NO_ANSWER_COMES)
+  expect(sent.answers()).not.toContain("done")
+
+  journal.append(hookContextRow(context))
+  await run.until("the shown card's answer", () => sent.answers().includes("done"))
+})
+
+test("cards that arrive during one turn go into one hook context, and one row answers them all", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  journal.append(turnStarted)
+  await run.start(journal)
+  const sent = ["first", "second", "third"].map((words) => run.send(run.mail(`evt-${words}`, words)))
+  await run.until("every card waiting for the same hook", () => run.waiting() === sent.length)
+  journal.append(hookContextRow(await run.postToolUse()))
+  await run.until("the answer to each card", () =>
+    sent.every((each) => each.answers().includes("done")),
+  )
+  expect(run.queuedRuns()).toBe(0)
+})
+
+test("a person's words that the hook gave Codex are not shown again after a kill before their record", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  journal.append(turnStarted)
+  await run.start(journal)
+  const asked = run.person(FIRST_SEND, "Ship it.")
+  run.send(asked)
+  const context = await run.postToolUse()
+  await run.kill()
+  journal.append(hookContextRow(context))
+  await run.start(journal)
+  expect(await run.relay(asked)).toBe("done")
+})
+
+test("a card that a person pastes at the terminal does not answer the card itself", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  const card = run.mail("evt-pasted", "the build is green")
+  const queued = await run.handOver(card, NO_ANSWER)
+  await run.kill()
+  journal.append(...typedRows(queued.message))
+  await run.start(journal)
+  expect(await run.relay(card)).toBe("queued")
+})
+
+test("words typed at the terminal take no run with the same words", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  const sends = {
+    shown: run.person(FIRST_SEND, "Check the build."),
+    refused: run.person(SECOND_SEND, "Ship it."),
+    unknown: run.person(THIRD_SEND, "Ship it."),
+  }
+  const shown = await run.handOver(sends.shown, NO_ANSWER)
+  await run.handOver(sends.refused, REFUSED)
+  await run.handOver(sends.unknown, NO_ANSWER)
+  await run.kill()
+  journal.append(...typedRows("Ship it."), ...inputRows(shown.message, shown.clientId))
+  await run.start(journal)
+  expect(await run.fates(sends)).toEqual({ shown: "done", refused: "queued", unknown: "queued" })
+})
+
+test.each([
+  "the host restarts again",
+  "Codex writes the row with its client id later",
+] as const)(
+  "a row without its client id takes the oldest run with its words and no second one, also when %s",
+  async (then) => {
+    const run = open(THREAD)
+    const journal = run.rollout({ made: 1 })
+    journal.append(userRow("Ship it."))
+    await run.start(journal)
+    const older = run.person(FIRST_SEND, "Ship it.")
+    const newer = run.person(SECOND_SEND, "Ship it.")
+    const first = await run.handOver(older, NO_ANSWER)
+    await run.handOver(newer, NO_ANSWER)
+    await run.kill()
+    journal.append(userRow(first.message))
+    await run.start(journal)
+    expect(await run.relay(older)).toBe("done")
+
+    if (then === "the host restarts again") {
+      await run.kill()
+      await run.start(journal)
+    } else {
+      journal.append(completedRow(first.message, first.clientId))
+    }
+    expect(await run.relay(newer)).toBe("queued")
+  },
+)
+
+test("a row without its client id passes over an older run that Codex refused", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  const sends = {
+    refused: run.person(FIRST_SEND, "Ship it."),
+    taken: run.person(SECOND_SEND, "Ship it."),
+  }
+  await run.handOver(sends.refused, REFUSED)
+  const taken = await run.handOver(sends.taken, NO_ANSWER)
+  await run.kill()
+  journal.append(userRow(taken.message))
+  await run.start(journal)
+  expect(await run.fates(sends)).toEqual({ refused: "queued", taken: "done" })
+})
+
+test("a run killed at its time limit is not taken for a refusal, so a row with its words shows it", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  const preload = join(run.root, "short-queue-limit.ts")
+  writeFileSync(
+    preload,
+    `
+      const set = globalThis.setTimeout
+      const short = (run, ms, ...rest) => set(run, ms === ${QUEUE_RUN_MAX_MS} ? 1_000 : ms, ...rest)
+      globalThis.setTimeout = Object.assign(short, set)
+    `,
+  )
+  await run.start(journal, { preload })
+  const asked = run.person(FIRST_SEND, "Ship it.")
+  const sent = run.send(asked)
+  const queued = await run.nextRun()
+  await run.until(
+    "the run past its limit to be killed, and its message to go back",
+    () => !processRunning(queued.pid) && sent.answers().includes("nak"),
+  )
+  await run.kill()
+  journal.append(userRow(queued.message))
+  await run.start(journal)
+  expect(await run.relay(asked)).toBe("done")
+})
+
+test("a card counts in the hook's own context, and not where a person or a tool quotes one", async () => {
+  const run = open(THREAD)
+  const cards = {
+    fromHook: run.mail("evt-from-hook", "the build is green"),
+    quoted: run.mail("evt-quoted", "the deploy is done"),
+    printed: run.mail("evt-printed", "the review is ready"),
+  }
+  const context = (card: keyof typeof cards): string =>
+    inboxContext([{ content: run.card(cards[card]) }])
+  const journal = run.rollout({ made: 1 })
+  journal.append(
+    hookContextRow(context("fromHook")),
+    ...typedRows(context("quoted")),
+    toolResultRow(context("printed")),
+  )
+  await run.start(journal)
+  expect(await run.fates(cards)).toEqual({
+    fromHook: "done",
+    quoted: "queued",
+    printed: "queued",
+  })
+})
+
+test("a message too long for one argument is known by the input Codex got", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  const words = `${"word ".repeat(30_000)}end`
+  const asked = run.person(FIRST_SEND, words)
+  run.send(asked)
+  const queued = await run.nextRun()
+  expect(queued.message.length).toBeLessThan(words.length)
+  await run.kill()
+  journal.append(...inputRows(queued.message, queued.clientId))
+  await run.start(journal)
+  expect(await run.relay(asked)).toBe("done")
+})
+
+test("a shown card whose record cannot be written stays open, and is answered without a second showing", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  const faults = recordFaults(join(run.root, "faults"))
+  await run.start(journal, { env: faults.env })
+  const sent = run.send(run.mail("evt-outage", "the build is green"))
+  const queued = await run.nextRun()
+  faults.refuseAppends()
+  queued.end()
+  journal.append(...inputRows(queued.message, queued.clientId))
+  const before = faults.appendTries()
+  await run.until(
+    "an answer, or more tries than a failed delivery gets",
+    () => sent.answers().includes("done") || faults.appendTries() - before > 3,
+  )
+  expect(sent.answers()).toEqual(["received"])
+
+  faults.restore()
+  await run.until("the card's answer once its record is written", () =>
+    sent.answers().includes("done"),
+  )
+  expect(run.queuedRuns()).toBe(1)
+})

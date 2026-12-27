@@ -45,29 +45,34 @@ npx --package @sjawhar/codex-envoy dispatch login --device --person <address>
 
 The SessionStart answers hook leaves messages marked `targeted: true` out of its reference list
 until this session has taken them, including on resume before their frames arrive.
-During a turn, PostToolUse records a take only after its hook output has flushed to Codex.
-The inbox's `taken/` rename is only a reservation.
-Idle deliveries and the turn-end sweep use `codex queue`; its successful return means stored,
-not consumed.
-Before each run, the server keeps the fitted queue argument, with the message's take and its original recipient, in the thread's inbox under `codex-inbox/<encoded-thread>/sent/`.
-It records a take only when a transcript user row holds that argument and a version-7 client id that `codex queue` made during that run.
-A row of the same words typed at the terminal, or written before the run, takes nothing.
-Where two queued messages hold the same words, each row takes the message of the run that made its client id.
-A person's Send and a card are taken alike.
-Each later read of the transcript, after a server restart too, records the same takes, and a take keeps its original recipient across `/new`; reading the inbox at startup alone records no take.
-Cards carry a separate take id, not the id that describes a person's own user turn.
+The server records a take in the thread's own host-record file, `codex-host-records/<thread>.jsonl` under `PLUGIN_DATA`.
+It does so once the message's complete row is in one of the thread's rollouts and is synced to disk, and Envoy gets `done` only after that record is saved.
+The inbox's `taken/` rename is only a reservation. Neither the PostToolUse hook's output nor a successful return of `codex queue` is a take: that return means stored, not consumed.
+During a turn, the row is the hook context that Codex writes. The same text quoted by a person or printed by a tool takes nothing.
+A card has a mark of its own, and its row takes the card with that mark. A card pasted at the terminal takes nothing.
+A person's words have no mark, so before each `codex queue` run of them the server records the message with a digest of the exact input.
+A row takes the newest run of the same input whose 30-second limit covers the time in the row's version-7 client id.
+Words typed at the terminal have a version-4 client id and take nothing.
+Codex writes the client id in a second row. If it stops between the two, the first row takes the oldest run of the same input that Codex did not refuse.
+In that one case, the same words typed at the terminal also count as the message.
+Every rollout of the thread counts, with the rows that going back or `/compact` took out of the conversation. A fork also counts what its source showed up to the fork.
+While a rollout behind the thread is missing or unreadable, or the rollouts have lost a row that the records name, the session registers nothing and takes no messages.
+A rollout that is archived or deleted while the session runs is still read, because the server keeps its file open. An archived one still counts at its new place.
+A deleted one no longer proves a take: new messages still reach Codex, but one that it shows gets no `done`.
 Aside enters the conversation; BTW counts after its side answer posts, and a command refusal
 counts after its final reply posts.
 A `!` line is plain input, not a shell command.
-Takes are immutable files in `turns/<encoded-session>.taken/` under `PLUGIN_DATA`.
+An earlier release kept takes as empty files in `turns/<encoded-session>.taken/` and queue runs in the inbox's `sent/`; the hook still reads those marker files.
+The first start with host records imports the messages that the rollouts show, the old queue runs, and each marked take whose attempt the old `turns/<encoded-session>.json` names.
+A managed Legion worker still writes a marker beside the record. New `sent/` entries only let the live view name a queued input's message.
 Every reader and writer falls back to `CLAUDE_PLUGIN_DATA` when `PLUGIN_DATA` is unset or blank.
 The server also derives the installed plugin's data directory when both values are unset or blank.
 The hook reads no handled attempt or old inbox rename as proof.
 Unset or unreadable state excludes targeted items and logs why; lists from servers without the
 flag and unrelated items are unchanged.
-The shared stale-session sweep removes takes only after 30 days of total session-state inactivity, not by marker age; cached/cut records count as activity and are not removed.
-After that full cleanup, a fresh response at an old cut can exclude a previously taken targeted message whose take was removed, without changing unrelated items.
-A queued message's take is the exception: its record lives in the inbox's `sent/`, which the sweep keeps, so a resumed session's server records it again when it reads the transcript.
+The shared stale-session sweep removes marker files only after 30 days of total session-state inactivity, not by marker age; cached/cut records count as activity and are not removed.
+It never removes a host-record file, so a recorded take lasts as long as that file.
+After that cleanup, a fresh response at an old cut can exclude a message whose take was only a marker, without changing unrelated items.
 
 It is built from the same source as the Claude Code plugin, `@sjawhar/claude-envoy`, whose README
 describes both hosts: https://github.com/cybermonklabs/legion/tree/main/packages/claude-envoy

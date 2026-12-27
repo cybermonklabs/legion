@@ -1,20 +1,21 @@
 import { createHash, randomUUID } from "node:crypto"
 import { constants } from "node:fs"
 import { open, readdir, stat } from "node:fs/promises"
-import { join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { computeLegacyTakeover, needsLegacyTakeover } from "@legion/envoy-client/host/legacy-takeover"
 import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity"
-import { projectRecords, type Binding, type CommandPayload, type HostRead, type HostRecord, type LegacyEvidence, type LegacySourcePosition, type RecordView, type TakeoverCheckpoint } from "@legion/envoy-client/host/records"
-import type { LedgerSnapshot } from "@legion/envoy-client/delivery-ledger"
-import type { ConsumerDeliverySnapshot } from "@legion/envoy-client/consumer-delivery"
+import { projectRecords, type Binding, type CommandPayload, type HostRead, type HostRecord, type HostRecordPayloads, type LegacyEvidence, type LegacySourcePosition, type RecordView, type RowReference, type TakeoverCheckpoint } from "@legion/envoy-client/host/records"
+import { type ConsumerDeliverySnapshot, ConsumerDeliverySnapshotSchema } from "@legion/envoy-client/consumer-delivery"
 import { rememberedTopics } from "@legion/envoy-client/stream-topics"
-import type { ClaudeHostRecords } from "./claude-host-records"
-import type { ClaudeKeeper } from "./claude-keeper"
+import type { ClaudeKeeper, ClaudeKeeperCapability, ClaudeKeeperFailure } from "./claude-keeper"
 import type { ClaudeRecordRuntime } from "./claude-record-delivery"
+import type { HostFileRecords } from "./host-file-records"
 import { readReplayState, replayStateFile, type ReplayStateFile, type ReplayStateWriter } from "./replay-state"
 import { readTakenMessages, takenMessagesDirectory, TAKEN_SUFFIX } from "./taken-messages"
 import { readUserTurnState, userTurnStateFile, type UserTurnStateFile } from "./user-turn-state"
+
+/** The stream name of a position saved before the session learned its stream. */
+const UNBOUND_STREAM = "legacy-unbound"
 
 async function source(path: string): Promise<LegacySourcePosition | undefined> {
   let file
@@ -28,14 +29,21 @@ async function source(path: string): Promise<LegacySourcePosition | undefined> {
   } finally { await file.close() }
 }
 
-function personIdentity(binding: Binding, id: string, attempt: number, mode: "aside" | "steer"): HandledIdentity {
+export function personIdentity(binding: Binding, id: string, attempt: number, mode: "aside" | "steer"): HandledIdentity {
   return { sessionId: binding.sessionId, source: "dispatch", dedupeKey: `agent.${binding.sessionId}.${id}:${mode}`, person: { resource: "message", id, attempt, mode, target: `session:${binding.sessionId}` } }
+}
+
+/** The host's records, and the rows of its conversation that an earlier release wrote. */
+export type TakeoverRecords = Pick<HostFileRecords, "read" | "append" | "confirmRow" | "recoverLegacyRecords"> & {
+  listLegacyRows(): Promise<HostRead<readonly { readonly row: RowReference; readonly identity: HandledIdentity }[]>>
+  /** Only read where a keeper is given. */
+  keeperCapability?(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
 }
 
 export async function takeOverClaudeRecords(options: {
   readonly binding: Binding
-  readonly records: ClaudeHostRecords
-  readonly configDir: string
+  readonly records: TakeoverRecords
+  readonly recordsFile: string
   readonly stateDirectory: string
   readonly keeper?: ClaudeKeeper
   readonly listenerTopics?: () => Promise<readonly string[] | undefined>
@@ -47,7 +55,7 @@ export async function takeOverClaudeRecords(options: {
     const current = await records.read(binding)
     let missing = false
     if (current.kind === "unavailable") {
-      try { await stat(join(options.configDir, `envoy-host-records-${binding.sessionId}.jsonl`)) }
+      try { await stat(options.recordsFile) }
       catch (error) { if (!hasErrnoCode(error, "ENOENT")) return current; missing = true }
       if (!missing) return current
     }
@@ -71,8 +79,8 @@ export async function takeOverClaudeRecords(options: {
     if (names.length > 0) sources.push({ source: takesPath, incarnation: "taken-markers", fingerprint: createHash("sha256").update(JSON.stringify([...taken].sort())).digest("hex") })
     let unfencedWrite: string | undefined
     if (options.keeper !== undefined) {
-      const capability = await records.keeperCapability()
-      if (capability.kind !== "ready") return { kind: "unavailable", reason: capability.reason }
+      const capability = await records.keeperCapability?.()
+      if (capability?.kind !== "ready") return { kind: "unavailable", reason: capability?.reason ?? "these records name no keeper" }
       unfencedWrite = capability.unfencedWrite?.id
     }
     const checkpoint: TakeoverCheckpoint = { sources, ...(unfencedWrite === undefined ? {} : { unfencedWrite }) }
@@ -111,7 +119,7 @@ export async function takeOverClaudeRecords(options: {
         people.push({ identity, source: turnsPath, ...(taken.has(id) ? { evidence: { kind: "take", source: turnsPath, fingerprint: turnsSource?.fingerprint ?? "retained-take" } as const } : {}) })
       }
     }
-    if (missing) sources.push({ source: "claude-complete-transcript", incarnation: historical.kind === "found" ? historical.value[0]?.row.journal.incarnation ?? binding.journalId : binding.journalId, position: historical.kind === "found" ? historical.value.reduce((end, item) => Math.max(end, item.row.location.kind === "bytes" ? item.row.location.endByteExclusive : item.row.location.ordinal), 0) : 0 })
+    if (missing) sources.push({ source: "complete-transcript", incarnation: historical.kind === "found" ? historical.value[0]?.row.journal.incarnation ?? binding.journalId : binding.journalId, position: historical.kind === "found" ? historical.value.reduce((end, item) => Math.max(end, item.row.location.kind === "bytes" ? item.row.location.endByteExclusive : item.row.location.ordinal), 0) : 0 })
     const computed = computeLegacyTakeover({ binding, view, now, checkpoint, follows, people, commands, rows: [] })
     if (computed.kind !== "found") return computed
     const imports: HostRecord[] = []
@@ -123,13 +131,18 @@ export async function takeOverClaudeRecords(options: {
     }
     imports.push(...computed.value.map((record) => {
       if (record.kind === "follow-change" && record.payload.operation === "replace") {
-        return { ...record, id: randomUUID(), payload: { ...record.payload, since: replay.consumer?.follows ?? {}, unfollowed: replay.state?.unfollowed ?? [], unreleasedShortKeys: replay.state?.unreleasedShortKeys ?? [] } }
+        return { ...record, id: randomUUID(), payload: {
+          ...record.payload,
+          since: replay.consumer?.follows ?? {},
+          ended: replay.consumer?.ended,
+          unfollowed: replay.state?.unfollowed ?? [],
+          unreleasedShortKeys: replay.state?.unreleasedShortKeys ?? [],
+        } }
       }
       return { ...record, id: randomUUID() }
     }))
     if (replay.host_records !== true && replay.consumer !== undefined) {
-      const resume = replay.consumer.resume
-      imports.splice(Math.max(0, imports.length - 1), 0, { format: 1, required: true, ...binding, id: randomUUID(), recordedAt: now, kind: "relay-position", payload: { consumer: resume?.stream_id ?? "legacy-unbound", sequence: resume?.seq ?? 0, follows: replay.consumer.follows } } as HostRecord<"relay-position">)
+      imports.splice(Math.max(0, imports.length - 1), 0, { format: 1, required: true, ...binding, id: randomUUID(), recordedAt: now, kind: "relay-position", payload: relayPosition(replay.consumer) })
     }
     for (const row of turns.rows) {
       const key = turns.handled.find((key) => key.startsWith(`${row.message_id}#`))
@@ -147,46 +160,65 @@ export async function takeOverClaudeRecords(options: {
   } catch (error) { return { kind: "unavailable", reason: messageFor(error) } }
 }
 
-type StoredFollow = { readonly operation: "replace" | "follow" | "unfollow"; readonly topic?: string; readonly topics?: readonly string[]; readonly since?: number | Readonly<Record<string, number>>; readonly unfollowed?: readonly string[]; readonly unreleasedShortKeys?: readonly string[]; readonly released?: boolean }
-type StoredPosition = { readonly consumer: string; readonly sequence: number; readonly follows?: Readonly<Record<string, number>> }
-
+/** The follows, their times and the relay position that a conversation's records hold. */
 export function claudeRecordReplay(view: RecordView): ReplayStateFile {
   let topics = new Set<string>()
   let unfollowed = new Set<string>()
   let unreleased = new Set<string>()
-  let follows: Record<string, number> = {}
-  let resume: ConsumerDeliverySnapshot["resume"]
+  let consumer: ConsumerDeliverySnapshot = { follows: {} }
   for (const { record } of view.records) {
     if (record?.kind === "follow-change") {
-      const change = record.payload as StoredFollow
+      const change = record.payload
       if (change.operation === "replace") {
         topics = new Set(change.topics)
         unfollowed = new Set(change.unfollowed)
         unreleased = new Set(change.unreleasedShortKeys)
-        follows = typeof change.since === "object" ? { ...change.since } : Object.fromEntries([...topics].map((topic) => [topic, 0]))
-      } else if (change.topic !== undefined) {
-        if (change.operation === "follow") { topics.add(change.topic); unfollowed.delete(change.topic); follows[change.topic] = typeof change.since === "number" ? change.since : 0 }
-        else { topics.delete(change.topic); delete follows[change.topic]; if (change.released === true) unfollowed.delete(change.topic); else unfollowed.add(change.topic) }
+        // Only an import names the times; a later change of the topics leaves the position's alone.
+        if (change.since !== undefined) {
+          consumer = ConsumerDeliverySnapshotSchema.parse({
+            resume: consumer.resume, follows: change.since, ended: change.ended,
+          })
+        }
+      } else if (change.operation === "follow") {
+        topics.add(change.topic)
+        unfollowed.delete(change.topic)
+        consumer = { ...consumer, follows: { ...consumer.follows, [change.topic]: change.since ?? 0 } }
+      } else {
+        const { [change.topic]: _left, ...follows } = consumer.follows
+        topics.delete(change.topic)
+        consumer = { ...consumer, follows }
+        if (change.released === true) unfollowed.delete(change.topic)
+        else unfollowed.add(change.topic)
       }
     }
     if (record?.kind === "relay-position") {
-      const position = record.payload as StoredPosition
-      if (position.consumer !== "legacy-unbound") resume = { stream_id: position.consumer, seq: position.sequence }
-      if (position.follows !== undefined) follows = { ...position.follows }
+      const { consumer: streamID, sequence, ...position } = record.payload
+      const resume = streamID === UNBOUND_STREAM ? consumer.resume : { stream_id: streamID, seq: sequence }
+      consumer = position.follows === undefined
+        ? { ...consumer, ...(resume === undefined ? {} : { resume }) }
+        : ConsumerDeliverySnapshotSchema.parse({ ...position, resume })
     }
   }
-  return { ledger: [], state: { topics: [...topics], ...(unfollowed.size === 0 ? {} : { unfollowed: [...unfollowed] }), ...(unreleased.size === 0 ? {} : { unreleasedShortKeys: [...unreleased] }) }, consumer: { follows, ...(resume === undefined ? {} : { resume }) } }
+  return {
+    ledger: [],
+    state: {
+      topics: [...topics],
+      ...(unfollowed.size === 0 ? {} : { unfollowed: [...unfollowed] }),
+      ...(unreleased.size === 0 ? {} : { unreleasedShortKeys: [...unreleased] }),
+    },
+    consumer,
+  }
 }
 
-function claudeFollowRecord(binding: Binding, snapshot: LedgerSnapshot, consumer?: ConsumerDeliverySnapshot): HostRecord<"follow-change"> {
-  return { format: 1, required: true, ...binding, id: randomUUID(), recordedAt: Date.now(), kind: "follow-change", payload: { operation: "replace", topics: rememberedTopics(snapshot.state?.topics), since: consumer?.follows ?? {}, unfollowed: snapshot.state?.unfollowed ?? [], unreleasedShortKeys: snapshot.state?.unreleasedShortKeys ?? [] } } as HostRecord<"follow-change">
+/** One record holds the position with every follow time, so a crash cannot part them. */
+function relayPosition({ resume, ...position }: ConsumerDeliverySnapshot): HostRecordPayloads["relay-position"] {
+  return { ...position, consumer: resume?.stream_id ?? UNBOUND_STREAM, sequence: resume?.seq ?? 0 }
 }
 
 /** Saves one conversation's follows and relay position in order. Positions that wait share one save. */
 export function claudeRecordStateWriter(
-  runtime: Pick<ClaudeRecordRuntime, "binding" | "append" | "record">,
+  runtime: Pick<ClaudeRecordRuntime, "append" | "record">,
   restored: ReplayStateFile,
-  current: () => ConsumerDeliverySnapshot | undefined,
 ): ReplayStateWriter {
   let newest = restored.consumer
   let saved = JSON.stringify(newest)
@@ -200,10 +232,15 @@ export function claudeRecordStateWriter(
     return run
   }
   return {
-    ledger(snapshot) {
-      const consumer = current() ?? newest
-      return write(() => claudeFollowRecord(runtime.binding, snapshot, consumer))
-    },
+    ledger: ({ state }) =>
+      write(() =>
+        runtime.record("follow-change", {
+          operation: "replace",
+          topics: rememberedTopics(state?.topics),
+          unfollowed: state?.unfollowed ?? [],
+          unreleasedShortKeys: state?.unreleasedShortKeys ?? [],
+        }),
+      ),
     consumer(snapshot) {
       newest = snapshot
       return write(() => {
@@ -211,12 +248,7 @@ export function claudeRecordStateWriter(
         const text = JSON.stringify(position)
         if (position === undefined || text === saved) return undefined
         saved = text
-        const payload: StoredPosition = {
-          consumer: position.resume?.stream_id ?? "legacy-unbound",
-          sequence: position.resume?.seq ?? 0,
-          follows: position.follows,
-        }
-        return runtime.record("relay-position", payload)
+        return runtime.record("relay-position", relayPosition(position))
       })
     },
     idle: () => writing,

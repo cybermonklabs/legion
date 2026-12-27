@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { recordsConformance, requireRealRecordsConformance } from "./records-conformance";
-import { deterministicStore, BINDING } from "./records-test-fixtures";
+import { BINDING, deterministicStore } from "./records-test-fixtures";
 
 const coverage = recordsConformance({
   name: "deterministic entry test support",
@@ -11,14 +11,26 @@ const coverage = recordsConformance({
     return {
       binding: BINDING,
       open: store.open,
-      async show(identity, saved) { return { row: store.show(identity, saved).row }; },
-      async saveRows() { for (const row of store.rows) row.confirmed = true; },
-      async hideRows() { for (const row of store.rows) row.active = false; },
-      async loseRecords() { store.raw.length = 0; },
+      async show(identity, saved) {
+        return { row: store.show(identity, saved).row };
+      },
+      async saveRows() {
+        for (const row of store.rows) row.confirmed = true;
+      },
+      async hideRows() {
+        for (const row of store.rows) row.active = false;
+      },
+      async loseRecords() {
+        store.raw.length = 0;
+      },
       activeSlice: () => store.open(true),
       outage: store.setOutage,
-      async injectRaw(line) { store.raw.push(line); },
-      async rebind() { store.rebind({ ...BINDING, journalId: "another-incarnation" }); },
+      async injectRaw(line) {
+        store.raw.push(line);
+      },
+      async rebind() {
+        store.rebind({ ...BINDING, journalId: "another-incarnation" });
+      },
       async close() {},
     };
   },
@@ -26,6 +38,8 @@ const coverage = recordsConformance({
 
 describe("real adapter proof boundary", () => {
   test("does not count deterministic support as real adapter conformance", () => {
-    expect(() => requireRealRecordsConformance([coverage])).toThrow("No real adapter conformance case");
+    expect(() => requireRealRecordsConformance([coverage])).toThrow(
+      "No real adapter conformance case"
+    );
   });
 });

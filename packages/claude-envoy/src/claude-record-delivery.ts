@@ -35,17 +35,21 @@ import { createDeliveryCoordinator } from "@legion/envoy-client/host/record-deli
 import {
   type Binding,
   type CommandPayload,
+  type ConfirmedHostRecords,
   type ConfirmedOutcome,
   type DeliveryWork,
   type DispatchAnswer,
   type DurableEffect,
   type DurableReceipt,
+  type HostRead,
   type HostRecord,
   type HostRecordKind,
   type HostRecordPayloads,
+  type HostWrite,
   type ImportedOutcome,
   projectRecords,
   type RecordView,
+  type RowReference,
 } from "@legion/envoy-client/host/records"
 import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
@@ -57,7 +61,6 @@ import {
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import { type ModEvent, WITHDRAWABLE_MESSAGE_LIMIT } from "../hooks/mod-protocol"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
-import type { ClaudeHostRecords } from "./claude-host-records"
 import type {
   ChannelDeliveryPath,
   ChannelInboxEntry,
@@ -90,9 +93,23 @@ class UnpreparedDeliveryError extends Error {}
 
 export type RecordedOutcome = ConfirmedOutcome | ImportedOutcome
 
+/** What the delivery needs of a host's records. */
+export interface DeliveryRecords extends ConfirmedHostRecords {
+  /** The card with the mark that finds its row again. */
+  prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
+  /** Only a host that gives a person's row its UUID before the row exists has this. */
+  recordPersonAttribution?(
+    identity: HandledIdentity,
+    uuid: string,
+    words?: string,
+  ): Promise<HostWrite>
+  /** The row saved for a person's message, where another hook gave it other words. */
+  findChangedRow?(identity: HandledIdentity): Promise<HostRead<RowReference>>
+}
+
 export interface ClaudeRecordRuntimeOptions {
   readonly binding: Binding
-  readonly records: ClaudeHostRecords
+  readonly records: DeliveryRecords
   readonly now?: () => number
   readonly storeRetryMs?: number
   readonly rowPollMs?: number
@@ -112,7 +129,8 @@ export interface ClaudeRecordRuntime {
   ): HostRecord<Kind>
   complete(identity: HandledIdentity, outcome: ConfirmedOutcome): Promise<void>
   card(identity: HandledIdentity, content: string): Promise<string>
-  attribute(identity: HandledIdentity, uuid: string): Promise<void>
+  /** Saves which row carries the message, and the words that this row has to hold. */
+  attribute(identity: HandledIdentity, uuid: string, words?: string): Promise<void>
   find(identity: HandledIdentity): Promise<DurableEffect | undefined>
   row(identity: HandledIdentity, check: () => void, signal?: AbortSignal): Promise<DurableEffect>
   rowsChanged(): void
@@ -131,8 +149,8 @@ export interface ClaudeRecordRuntime {
   displaysConfirmed(): Promise<void>
   /** Resolves once no delivery or completion write of this conversation is unfinished. */
   idle(): Promise<void>
-  /** Ends every wait of this conversation, the store's included. */
-  close(): void
+  /** Ends every wait of this conversation at once, and resolves once no store call still runs. */
+  close(): Promise<void>
 }
 
 function refusedForGood(error: unknown): boolean {
@@ -143,6 +161,15 @@ function refusedForGood(error: unknown): boolean {
     error.status !== 401 &&
     !outage(error.status)
   )
+}
+
+/** Another hook gave the person's row other words, so the row is not the person's message. */
+export class ChangedWordsError extends Error {
+  constructor() {
+    super(
+      "Another Claude Code hook changed the words of this message, so the session did not get it as you wrote it. Send it again to try again.",
+    )
+  }
 }
 
 /** Ends the caller's wait at the abort, also where the store itself never answers. */
@@ -158,7 +185,7 @@ export function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<
 export function createClaudeRecordRuntime(
   options: ClaudeRecordRuntimeOptions,
 ): ClaudeRecordRuntime {
-  const { records } = options
+  const store = options.records
   const binding = { ...options.binding }
   const now = options.now ?? Date.now
   const lifetime = new AbortController()
@@ -168,14 +195,25 @@ export function createClaudeRecordRuntime(
   const empty = projected.value
 
   const tags = new Map<string, string>()
-  const pending = new Set<Promise<unknown>>()
-  const tracked = <T>(work: Promise<T>): Promise<T> => {
-    pending.add(work)
+  const during = <T>(works: Set<Promise<unknown>>, work: Promise<T>): Promise<T> => {
+    works.add(work)
     const settle = (): void => {
-      pending.delete(work)
+      works.delete(work)
     }
     work.then(settle, settle)
     return work
+  }
+  const pending = new Set<Promise<unknown>>()
+  const tracked = <T>(work: Promise<T>): Promise<T> => during(pending, work)
+  const calls = new Set<Promise<unknown>>()
+  // A store call runs on after its caller's wait ends, so `close` has to know each one.
+  const records: DeliveryRecords = {
+    capability: store.capability,
+    read: (address) => during(calls, store.read(address)),
+    append: (address, batch) => during(calls, store.append(address, batch)),
+    findRow: (address, identity) => during(calls, store.findRow(address, identity)),
+    confirmRow: (address, row) => during(calls, store.confirmRow(address, row)),
+    prepareCard: (identity, content) => during(calls, store.prepareCard(identity, content)),
   }
   const undisplayed = new Map<string, HandledIdentity>()
   let confirming: Promise<void> | undefined
@@ -281,7 +319,7 @@ export function createClaudeRecordRuntime(
         )
       }
     },
-    async attribute(identity, uuid) {
+    async attribute(identity, uuid, words) {
       const key = attemptKey(identity)
       const recorded = key === undefined ? undefined : (await read()).personAttributions.get(key)
       if (recorded !== undefined && recorded.uuid !== uuid) {
@@ -289,7 +327,11 @@ export function createClaudeRecordRuntime(
       }
       while (recorded === undefined) {
         signal.throwIfAborted()
-        const written = await untilAborted(records.recordPersonAttribution(identity, uuid), signal)
+        const saving = store.recordPersonAttribution?.(identity, uuid, words)
+        if (saving === undefined) {
+          throw new Error("this host does not name a person's row by its UUID")
+        }
+        const written = await untilAborted(during(calls, saving), signal)
         if (written.kind === "committed") break
         await outageWait(written.reason)
       }
@@ -308,6 +350,14 @@ export function createClaudeRecordRuntime(
         const woken = rowWake.promise.then(() => true)
         const effect = await find(identity)
         if (effect !== undefined) return effect
+        const changing =
+          identity.person === undefined ? undefined : store.findChangedRow?.(identity)
+        if (
+          changing !== undefined &&
+          (await untilAborted(during(calls, changing), signal)).kind === "found"
+        ) {
+          throw new ChangedWordsError()
+        }
         const waited = new AbortController()
         try {
           const changed = await Promise.race([
@@ -392,7 +442,10 @@ export function createClaudeRecordRuntime(
     async idle() {
       while (pending.size > 0) await Promise.allSettled(pending)
     },
-    close: () => lifetime.abort(),
+    async close() {
+      lifetime.abort()
+      while (calls.size > 0) await Promise.allSettled(calls)
+    },
   }
   return runtime
 }

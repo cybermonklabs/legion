@@ -1,15 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { decideDelivery, identitiesMatch, type HandledIdentity } from "./identity";
+import { decideDelivery, type HandledIdentity, identitiesMatch } from "./identity";
 import { projectRecords } from "./records";
-import {
-  BINDING,
-  EFFECT,
-  HOUR,
-  PERSON,
-  T0,
-  completion,
-  found,
-} from "./records-test-fixtures";
+import { BINDING, completion, EFFECT, found, HOUR, PERSON, T0 } from "./records-test-fixtures";
 
 describe("source-bound handled identities", () => {
   test("keeps source sender words and unrelated content-grouping events distinct", () => {
@@ -47,7 +39,13 @@ describe("source-bound handled identities", () => {
       [PERSON, { ...PERSON, publicationDigest: "supplied-publication-a" }, true],
       [
         { ...PERSON, eventId: undefined, dedupeKey: undefined, publicationDigest: "supplied-a" },
-        { ...PERSON, eventId: undefined, dedupeKey: undefined, publicationDigest: "supplied-b", person: undefined },
+        {
+          ...PERSON,
+          eventId: undefined,
+          dedupeKey: undefined,
+          publicationDigest: "supplied-b",
+          person: undefined,
+        },
         false,
       ],
     ];
@@ -58,26 +56,31 @@ describe("source-bound handled identities", () => {
   });
 
   test("uses the exact comment target mode attempt tuple and confirmed display time", () => {
-    const shown = found(projectRecords(BINDING, [completion(PERSON, {
-      kind: "conversation",
-      shown: true,
-      effect: EFFECT,
-    })]));
+    const shown = found(
+      projectRecords(BINDING, [
+        completion(PERSON, {
+          kind: "conversation",
+          shown: true,
+          effect: EFFECT,
+        }),
+      ])
+    );
+    const attemptTwo: HandledIdentity = {
+      ...PERSON,
+      eventId: "attempt-two-event",
+      person: { ...PERSON.person, attempt: 2 },
+    };
     const later: HandledIdentity[] = [
-      {
-        ...PERSON,
-        eventId: "attempt-two-event",
-        person: { ...PERSON.person!, attempt: 2 },
-      },
+      attemptTwo,
       {
         ...PERSON,
         eventId: "target-b-event",
-        person: { ...PERSON.person!, target: "role:reviewer" },
+        person: { ...PERSON.person, target: "role:reviewer" },
       },
       {
         ...PERSON,
         eventId: "mode-btw-event",
-        person: { ...PERSON.person!, mode: "btw" },
+        person: { ...PERSON.person, mode: "btw" },
       },
     ];
     for (const next of later) {
@@ -85,8 +88,14 @@ describe("source-bound handled identities", () => {
       expect(decideDelivery(shown, next, undefined, T0 + 71 * HOUR).kind).toBe("handled");
       expect(decideDelivery(shown, next, undefined, T0 + 73 * HOUR).kind).toBe("unseen");
     }
-    expect(decideDelivery(shown, { ...PERSON, eventId: "same-attempt-new-event" }, undefined,
-      T0 + 73 * HOUR).kind).toBe("handled");
+    expect(
+      decideDelivery(
+        shown,
+        { ...PERSON, eventId: "same-attempt-new-event" },
+        undefined,
+        T0 + 73 * HOUR
+      ).kind
+    ).toBe("handled");
 
     const noAttempt: HandledIdentity = {
       sessionId: "recipient-a",
@@ -94,28 +103,44 @@ describe("source-bound handled identities", () => {
       eventId: "event-no-attempt",
       dedupeKey: "dispatch:notice:no-attempt",
     };
-    const permanent = found(projectRecords(BINDING, [completion(noAttempt, {
-      kind: "conversation", shown: true, effect: EFFECT,
-    })]));
+    const permanent = found(
+      projectRecords(BINDING, [
+        completion(noAttempt, {
+          kind: "conversation",
+          shown: true,
+          effect: EFFECT,
+        }),
+      ])
+    );
     expect(decideDelivery(permanent, noAttempt, undefined, T0 + 73 * HOUR).kind).toBe("handled");
 
-    const passedOver = found(projectRecords(BINDING, [completion(PERSON, {
-      kind: "passed-over", shown: false, reason: "late side question",
-    })]));
+    const passedOver = found(
+      projectRecords(BINDING, [
+        completion(PERSON, {
+          kind: "passed-over",
+          shown: false,
+          reason: "late side question",
+        }),
+      ])
+    );
     expect(decideDelivery(passedOver, PERSON, undefined, T0 + 73 * HOUR).kind).toBe("handled");
-    expect(decideDelivery(passedOver, later[0]!, undefined, T0 + HOUR).kind).toBe("unseen");
+    expect(decideDelivery(passedOver, attemptTwo, undefined, T0 + HOUR).kind).toBe("unseen");
     expect(passedOver.completions[0]?.outcome.shown).toBe(false);
 
-    const started = found(projectRecords(BINDING, [{
-      format: 1,
-      required: true,
-      sessionId: "recipient-a",
-      journalId: "journal-a",
-      id: "command-started-a",
-      kind: "command-state",
-      recordedAt: T0,
-      payload: { identity: PERSON, state: "started", command: "!run-once" },
-    }]));
-    expect(decideDelivery(started, later[0]!, undefined, T0 + 73 * HOUR).kind).toBe("handled");
+    const started = found(
+      projectRecords(BINDING, [
+        {
+          format: 1,
+          required: true,
+          sessionId: "recipient-a",
+          journalId: "journal-a",
+          id: "command-started-a",
+          kind: "command-state",
+          recordedAt: T0,
+          payload: { identity: PERSON, state: "started", command: "!run-once" },
+        },
+      ])
+    );
+    expect(decideDelivery(started, attemptTwo, undefined, T0 + 73 * HOUR).kind).toBe("handled");
   });
 });

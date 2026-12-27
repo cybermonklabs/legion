@@ -15,7 +15,9 @@ import {
 } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { resolveModSocketPath } from "../hooks/mod-protocol"
+import { claudeHostRecordsFile } from "../src/claude-host-records"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
+import { readRecordedTakes } from "../src/taken-messages"
 import { COMMAND_WAITING_VARIABLE } from "../src/user-turn-router"
 import { printToExit } from "./claude-print"
 import { modSocketScratch } from "./mod-socket-scratch"
@@ -38,7 +40,6 @@ import {
   referenceNats,
   referenceRoutes,
 } from "./real-answers-harness"
-import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
 
 const claude = process.env["LEGION_TEST_CLAUDE"]
@@ -693,9 +694,10 @@ describe("over NATS", () => {
     )
   }
 
-  async function terminalRowTake(setup: ClaudeSetup, messageId: string) {
-    const file = join(setup.pluginData, "turns", `${setup.session}.json`)
-    return until(`the real terminal's rows[] entry for ${messageId}`, async () => {
+  /** The row that the host records name for a person's message before Claude Code writes it. */
+  async function attributedRow(setup: ClaudeSetup, messageId: string): Promise<string> {
+    const file = claudeHostRecordsFile(setup.env["CLAUDE_CONFIG_DIR"] as string, setup.session)
+    return until(`the row that the host records name for ${messageId}`, async () => {
       let raw: string
       try {
         raw = await readFile(file, "utf8")
@@ -703,10 +705,33 @@ describe("over NATS", () => {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
         throw error
       }
-      const state = JSON.parse(raw) as {
-        readonly rows?: readonly { readonly row: string; readonly message_id: string }[]
-      }
-      return state.rows?.find((row) => row.message_id === messageId)
+      const complete = raw.split("\n").slice(0, -1)
+      return complete
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              readonly kind: string
+              readonly payload: {
+                readonly attribution?: { readonly id: string; readonly uuid: string }
+              }
+            },
+        )
+        .find(
+          ({ kind, payload }) => kind === "person-row" && payload.attribution?.id === messageId,
+        )?.payload.attribution?.uuid
+    })
+  }
+
+  /** Ending the session closes its records, so a case waits for its takes before that. */
+  async function takesRecorded(
+    setup: ClaudeSetup,
+    ...messages: readonly { readonly id: string }[]
+  ): Promise<void> {
+    const ids = messages.map(({ id }) => id)
+    await until(`the host records to hold the takes of ${ids.join(", ")}`, async () => {
+      const config = setup.env["CLAUDE_CONFIG_DIR"] as string
+      const taken = await readRecordedTakes(config, setup.session)
+      return ids.every((id) => taken.has(id))
     })
   }
 
@@ -807,13 +832,14 @@ describe("over NATS", () => {
       await modConnected(setup, registered)
       await sendFrame.release()
       await cardFrame.release()
-      const written = await terminalRowTake(setup, send.id)
+      const written = await attributedRow(setup, send.id)
       held.resolve([{ type: "text", text: "The parent can read its rows." }])
       const transcript = await transcriptOf(setup)
       const sendRow = await claudeUserTake(transcript, send.body)
-      expect(sendRow["uuid"]).toBe(written.row)
+      expect(sendRow["uuid"]).toBe(written)
       await claudeUserTake(transcript, card.body)
       await turn
+      await takesRecorded(setup, send, card)
       setup.standin.respond = undefined
       const after = await startSubagent(setup, host, "AFTER-TERMINAL-ROWS")
       expect(providerTexts(after.body).join("\n")).toContain(card.body)
@@ -878,6 +904,7 @@ describe("over NATS", () => {
       )
       await host.completedAfter(resultsBeforeTake)
       await claudeUserTake(transcript, send.body)
+      await takesRecorded(setup, send)
       const after = await startSubagent(setup, host, "AFTER-PARENT-TAKE")
       expectReference(
         after.body,
@@ -940,13 +967,11 @@ describe("over NATS", () => {
         setup.standin.messages.find((request) => carries(request, "Role card barrier.")),
       )
       await roleFrame.release()
-      await until("the role card's take marker", async () =>
-        (await recordedTakes(setup.pluginData, setup.session)).has(role.id),
-      )
       held.resolve([{ type: "text", text: "Read the role's card." }])
       const transcript = await transcriptOf(setup)
       await claudeUserTake(transcript, role.body)
       await turn
+      await takesRecorded(setup, role)
       setup.standin.respond = undefined
       const after = await startSubagent(setup, host, "AFTER-ROLE-CARD")
       expect(providerTexts(after.body).join("\n")).toContain(role.body)
@@ -965,7 +990,7 @@ describe("over NATS", () => {
       ).toEqual([])
       await host.end()
       console.log(
-        `Claude role Send ${role.id} to role:${HELD_ROLE}: SubagentStart ${before.index} with its frame held; card take marker; later SubagentStart ${after.index}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
+        `Claude role Send ${role.id} to role:${HELD_ROLE}: SubagentStart ${before.index} with its frame held; card take recorded; later SubagentStart ${after.index}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
       )
       expectReference(
         before.body,
@@ -1030,6 +1055,7 @@ describe("over NATS", () => {
         ),
       )
       expect(await readFile(transcript, "utf8")).toBe(beforeBtw)
+      await takesRecorded(setup, ...pending)
       const after = await startSubagent(setup, host, "AFTER-BRIDGE-TAKES")
       expectReference(
         after.body,
@@ -1193,7 +1219,7 @@ describe("over NATS", () => {
   )
 
   test.skipIf(skipped)(
-    "real references: Claude real terminal take survives 74h in fresh and cached old-cut hook lists, then production cleanup after 32 untouched days removes only its reference",
+    "real references: Claude real terminal take survives 74h in fresh and cached old-cut hook lists, and its recorded take survives cleanup after 32 untouched days",
     async () => {
       const setup = await realSetUp()
       const keep = preservedItems(setup.session)
@@ -1220,12 +1246,13 @@ describe("over NATS", () => {
       setup.routes.register(send)
       const relay = await heldRelay(setup.session, cleanup, natsUrl())
       await relay.hold(send).release()
-      const written = await terminalRowTake(setup, send.id)
+      const written = await attributedRow(setup, send.id)
       held.resolve([{ type: "text", text: "The real take can be persisted." }])
       await turn
       const transcript = await transcriptOf(setup)
       const row = await claudeUserTake(transcript, send.body)
-      expect(row["uuid"]).toBe(written.row)
+      expect(row["uuid"]).toBe(written)
+      await takesRecorded(setup, send)
       await host.end()
       setup.standin.respond = undefined
       await exerciseRealTakeRetention({
@@ -1348,12 +1375,13 @@ describe("over NATS", () => {
         setup.standin.messages.find((request) => carries(request, "Deep configuration barrier.")),
       )
       await frame.release()
-      const written = await terminalRowTake(setup, send.id)
+      const written = await attributedRow(setup, send.id)
       held.resolve([{ type: "text", text: "Read the Send." }])
       const transcript = await transcriptOf(setup)
       const sendRow = await claudeUserTake(transcript, send.body)
-      expect(sendRow["uuid"]).toBe(written.row)
+      expect(sendRow["uuid"]).toBe(written)
       await turn
+      await takesRecorded(setup, send)
       await host.end()
     },
   )

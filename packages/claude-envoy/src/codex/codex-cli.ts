@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs"
 import { lstat, readdir, rename, rm, stat } from "node:fs/promises"
 import { createConnection, type Socket } from "node:net"
 import { dirname, isAbsolute, join } from "node:path"
@@ -47,6 +47,15 @@ function childEnv(command: CodexCommand): Record<string, string> {
   return env
 }
 
+/** Codex's own answer that it stored nothing, so the input can never show. */
+export class CodexQueueRefusedError extends Error {
+  override readonly name = "CodexQueueRefusedError"
+}
+
+/** What `codex queue` prints, with exit code 1 and nothing on stdout, for a queue that is full. */
+const QUEUE_FULL_STDERR =
+  "Error: failed to queue session message: thread/queue/add failed: queue cannot contain more than 100 submissions (code -32600)\n"
+
 export function isCodexQueueRemote(value: string | undefined): value is string {
   return (
     value?.startsWith(UNIX_REMOTE_PREFIX) === true &&
@@ -73,12 +82,13 @@ export function queueMessage(
         stdio: ["ignore", "pipe", "pipe"],
       },
     )
-    let output = ""
+    let stdout = ""
+    let stderr = ""
     child.stdout.on("data", (chunk: Buffer) => {
-      output += chunk.toString()
+      stdout += chunk.toString()
     })
     child.stderr.on("data", (chunk: Buffer) => {
-      output += chunk.toString()
+      stderr += chunk.toString()
     })
     const timer = setTimeout(() => child.kill("SIGKILL"), QUEUE_RUN_MAX_MS)
     child.on("error", (error) => {
@@ -89,11 +99,12 @@ export function queueMessage(
       clearTimeout(timer)
       if (code === 0) resolve()
       else {
-        reject(
-          new Error(
-            `${command.executable} queue exited ${signal ?? code}: ${output.trim().slice(-500)}`,
-          ),
-        )
+        // After any other failure Codex may hold the input all the same.
+        const refused =
+          code === 1 && signal === null && stdout === "" && stderr === QUEUE_FULL_STDERR
+        const Failure = refused ? CodexQueueRefusedError : Error
+        const said = `${stdout}${stderr}`.trim().slice(-500)
+        reject(new Failure(`${command.executable} queue exited ${signal ?? code}: ${said}`))
       }
     })
   })
@@ -396,7 +407,8 @@ export async function queueCodexRelayDelivery(
             // Codex validates input before insertion, and its capacity check inserts zero rows.
             refused = result === undefined && QueueAddRefusedBeforeAdmission.safeParse(error).success
             if (refused) await admission?.retry()
-            throw new Error("Codex refused the relay delivery")
+            const Refusal = refused ? CodexQueueRefusedError : Error
+            throw new Refusal("Codex refused the relay delivery")
           }
           const accepted = QueueAccepted.parse(result)
           if (accepted.queuedSubmission.clientUserMessageId !== clientId) {
@@ -474,7 +486,14 @@ export function fitArgument(text: string, spillDirectory: string | undefined): s
   }
   mkdirSync(spillDirectory, { mode: 0o700, recursive: true })
   const file = join(spillDirectory, `${Date.now()}-${randomBytes(4).toString("hex")}.txt`)
-  writeFileSync(file, text, { mode: 0o600 })
+  const fd = openSync(file, "wx", 0o600)
+  try {
+    const bytes = Buffer.from(text, "utf8")
+    for (let at = 0; at < bytes.length; ) at += writeSync(fd, bytes, at, bytes.length - at)
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
   return `${text.slice(0, QUEUE_HEAD_CHARS)}${spilledEnding(Buffer.byteLength(text), file)}`
 }
 

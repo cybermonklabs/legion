@@ -1,18 +1,19 @@
-import { randomUUID } from "node:crypto"
-import { join, resolve } from "node:path"
+import { createHash, randomUUID } from "node:crypto"
+import { resolve } from "node:path"
+import { comparableLines, PICTURE_PLACEHOLDER } from "@legion/contracts"
 import { addCardMark, mark } from "@legion/envoy-client/host/card-correlation"
 import { attemptKey, identitiesMatch, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import {
   DurableReceiptSchema, PersonRowAttributionSchema, receiptCoversRow, sameBinding, sameRow,
   type Binding, type DurableReceipt, type HostRead, type HostWrite, type JournalIdentity,
-  type RecordPrefixReference, type RowReference,
+  type PersonRowAttribution, type RecordPrefixReference, type RecordView, type RowReference,
 } from "@legion/envoy-client/host/records"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
   CLAUDE_SAVE_SOCKET, createClaudeKeeper, type ClaudeKeeper, type ClaudeKeeperCapability,
   type ClaudeKeeperFailure,
 } from "./claude-keeper"
-import { createClaudeRecordRows } from "./claude-record-rows"
+import { type ClaudeRecordRow, createClaudeRecordRows } from "./claude-record-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId } from "./claude-session"
 import { createHostFileRecords, type HostFileRecords } from "./host-file-records"
 
@@ -30,15 +31,32 @@ export interface ClaudeLegacyRow {
 }
 export interface ClaudeHostRecords extends HostFileRecords {
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
-  recordPersonAttribution(identity: HandledIdentity, uuid: string): Promise<HostWrite>
+  recordPersonAttribution(identity: HandledIdentity, uuid: string, words?: string): Promise<HostWrite>
+  /** The row saved for a person's message, where another hook gave it other words. */
+  findChangedRow(identity: HandledIdentity): Promise<HostRead<RowReference>>
   listLegacyRows(): Promise<HostRead<readonly ClaudeLegacyRow[]>>
   keeperCapability(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
+}
+
+/** Every route submits the person's words alone; a stored row also prints a line for each picture. */
+function personContentDigest(words: string): string {
+  const lines = comparableLines(words).filter((line) => line !== PICTURE_PLACEHOLDER)
+  return createHash("sha256").update(lines.join("\n")).digest("hex")
+}
+
+/** An attribution from an earlier build names no words, so its UUID alone decides. */
+function holdsWords(row: ClaudeRecordRow, { contentDigest }: PersonRowAttribution): boolean {
+  return contentDigest === undefined || contentDigest === personContentDigest(row.text)
+}
+
+export function claudeHostRecordsFile(configDir: string, sessionId: string): string {
+  return resolve(configDir, `envoy-host-records-${sessionId}.jsonl`)
 }
 
 export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): ClaudeHostRecords {
   const binding = { ...options.binding }
   if (!isNativeClaudeSessionId(binding.sessionId)) throw new Error("Claude host records require a native session id")
-  const file = resolve(join(options.configDir, `envoy-host-records-${binding.sessionId}.jsonl`))
+  const file = claudeHostRecordsFile(options.configDir, binding.sessionId)
   const now = options.now ?? Date.now
   const keeper = options.keeper ?? (process.env[CLAUDE_SAVE_SOCKET] ? createClaudeKeeper({ sessionId: binding.sessionId }) : undefined)
   let owner: ClaudeKeeperCapability | undefined
@@ -104,6 +122,16 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     } }
   }
 
+  /** The rows with the UUID saved for a person's message: the one that holds its words, or a changed one. */
+  function attributedRow(view: RecordView, rows: readonly ClaudeRecordRow[], identity: HandledIdentity) {
+    const key = attemptKey(identity)
+    const person = key === undefined ? undefined : view.personAttributions.get(key) ?? view.personRows.get(key)?.person
+    if (person === undefined) return {}
+    const carrying = rows.filter((row) => row.inputUuid === person.uuid)
+    const exact = carrying.find((row) => holdsWords(row, person))
+    return { person, exact, changed: exact === undefined ? carrying[0] : undefined }
+  }
+
   const records: HostFileRecords = createHostFileRecords({
     file, binding, journal,
     ...(keeper === undefined ? {} : { confirmRecords }),
@@ -114,14 +142,8 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
       if (snapshot.kind !== "found") return snapshot
       if (identity.person !== undefined) {
         if (view.kind !== "found") return { kind: "absent" }
-        const key = attemptKey(identity)
-        if (key !== undefined) {
-          const attributed = view.value.personAttributions.get(key) ?? view.value.personRows.get(key)?.person
-          if (attributed !== undefined) {
-            const found = snapshot.value.rows.find((row) => row.inputUuid === attributed.uuid)
-            if (found !== undefined) return { kind: "found", value: { ...found.reference, person: attributed } }
-          }
-        }
+        const { person, exact } = attributedRow(view.value, snapshot.value.rows, identity)
+        if (person !== undefined && exact !== undefined) return { kind: "found", value: { ...exact.reference, person } }
       }
       let secret: string | undefined
       const metadata = view.kind === "found" ? view.value.records[0] : undefined
@@ -131,14 +153,14 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
       }
       if (secret === undefined) return { kind: "absent" }
       const expected = mark(identity, secret)
-      const found = snapshot.value.rows.find((row) => row.card?.mark === expected)
+      const found = snapshot.value.rows.find((row) => row.mark === expected)
       return found === undefined ? { kind: "absent" } : { kind: "found", value: found.reference }
     },
     async confirmRow(address, row) {
       const snapshot = await scanner.confirm(row)
       if (snapshot.kind !== "found") return snapshot
       const present = snapshot.value.rows.find((candidate) => sameRow(candidate.reference, row))
-      if (present === undefined || (row.person !== undefined && present.inputUuid !== row.person.uuid)) {
+      if (present === undefined || (row.person !== undefined && (present.inputUuid !== row.person.uuid || !holdsWords(present, row.person)))) {
         return unavailable(new Error("Claude row is not a complete eligible conversation input"))
       }
       const location = row.location
@@ -194,9 +216,12 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
         return metadata.kind === "found" ? { kind: "found", value: addCardMark(content, mark(identity, metadata.value.secret)) } : metadata
       } catch (error) { return unavailable(error) }
     },
-    async recordPersonAttribution(identity, uuid) {
+    async recordPersonAttribution(identity, uuid, words) {
       if (identity.sessionId !== binding.sessionId || identity.person === undefined) return unavailable(new Error("Person attribution requires this recipient's Dispatch identity"))
-      const attribution = PersonRowAttributionSchema.safeParse({ ...identity.person, recipient: binding.sessionId, uuid })
+      const attribution = PersonRowAttributionSchema.safeParse({
+        ...identity.person, recipient: binding.sessionId, uuid,
+        ...(words === undefined ? {} : { contentDigest: personContentDigest(words) }),
+      })
       if (!attribution.success) return unavailable(new Error("Person attribution requires an exact input UUID"))
       const view = await records.read(binding)
       if (view.kind === "unavailable") return view
@@ -207,12 +232,23 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
       }
       return records.append(binding, [{ format: 1, required: true, ...binding, id: randomUUID(), recordedAt: now(), kind: "person-row", payload: { identity, attribution: attribution.data } }])
     },
+    async findChangedRow(identity) {
+      const view = await records.read(binding)
+      if (view.kind !== "found") return view
+      const snapshot = await scanner.read()
+      if (snapshot.kind !== "found") return snapshot
+      const { changed } = attributedRow(view.value, snapshot.value.rows, identity)
+      return changed === undefined ? { kind: "absent" } : { kind: "found", value: changed.reference }
+    },
     async listLegacyRows() {
       const snapshot = await scanner.read()
       if (snapshot.kind !== "found") return snapshot
       const rows: ClaudeLegacyRow[] = []
       for (const candidate of snapshot.value.rows) {
-        if (candidate.card !== undefined) rows.push({ row: candidate.reference, ...candidate.card })
+        if (candidate.card !== undefined) rows.push({
+          row: candidate.reference, identity: candidate.card.identity,
+          ...(candidate.mark === undefined ? {} : { mark: candidate.mark }),
+        })
       }
       const view = await records.read(binding)
       if (view.kind === "found") for (const preserved of view.value.records) {
@@ -221,7 +257,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
         const identity = record.payload.identity
         const attribution = "attribution" in record.payload ? record.payload.attribution : record.payload.row.person
         if (attribution === undefined) continue
-        const candidate = snapshot.value.rows.find((row) => row.inputUuid === attribution.uuid)
+        const candidate = snapshot.value.rows.find((row) => row.inputUuid === attribution.uuid && holdsWords(row, attribution))
         if (candidate !== undefined && !rows.some((row) => sameRow(row.row, candidate.reference) && identitiesMatch(row.identity, identity))) {
           rows.push({ row: { ...candidate.reference, person: attribution }, identity })
         }

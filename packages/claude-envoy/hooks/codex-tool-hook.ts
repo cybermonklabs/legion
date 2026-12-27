@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import { pluginDataDirectory } from "../src/claude-session"
 import {
   type CodexInboxItem,
@@ -7,6 +8,7 @@ import {
   retryHookTake,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { codexHostRecordsFile, threadIdShape } from "../src/codex/codex-thread-id"
 import {
   codexHookContextDigest,
   completeCodexHookOutput,
@@ -122,6 +124,8 @@ async function postToolUse(text: string): Promise<void> {
       }
     }
   }
+  // With host records, only the row that Codex writes proves the take, and the server records it.
+  if (threadIdShape(sessionId) && existsSync(codexHostRecordsFile(pluginData, sessionId))) return
   await Promise.all(
     taken.map(async ({ item }) => {
       if (parent !== undefined && isAcceptedDispatchMessage(item, sessionId)) return

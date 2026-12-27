@@ -1,5 +1,30 @@
 import type { ExtensionAgentsApi } from "@oh-my-pi/pi-coding-agent";
 
+declare const journalBindingBrand: unique symbol;
+declare const entryReferenceBrand: unique symbol;
+declare const durableEntryBrand: unique symbol;
+
+export interface JournalBinding {
+  readonly sessionId: string;
+  readonly journalId: string;
+  readonly [journalBindingBrand]: true;
+}
+
+export interface EntryReference {
+  readonly binding: JournalBinding;
+  readonly entryId: string;
+  readonly [entryReferenceBrand]: true;
+}
+
+export interface DurableEntry extends EntryReference {
+  readonly [durableEntryBrand]: true;
+}
+
+export interface MessageReceipt {
+  readonly admitted: Promise<void>;
+  readonly durable: Promise<DurableEntry>;
+}
+
 export interface HostModel {
   readonly provider: string;
   readonly id: string;
@@ -21,6 +46,7 @@ export interface SessionContext {
     readonly getHeader?: () => {
       readonly title?: string;
       readonly titleSource?: "auto" | "user";
+      readonly journalId?: string;
     } | null;
     readonly getSessionFile: () => string | undefined;
     readonly ensureOnDisk: () => Promise<void>;
@@ -28,6 +54,11 @@ export interface SessionContext {
     readonly getLeafId?: () => string | null;
     readonly getEntry?: (id: string) => unknown;
     readonly getEntries: () => readonly unknown[];
+    readonly loadHistory?: () => Promise<void>;
+    readonly isHistoryLoaded?: () => boolean;
+    readonly getJournalBinding?: () => JournalBinding;
+    readonly getEntryReference?: (binding: JournalBinding, entryId: string) => EntryReference;
+    readonly confirmEntry?: (reference: EntryReference) => Promise<DurableEntry>;
   };
   readonly setInterval: (callback: () => void, intervalMs: number) => void;
   readonly setTimeout: (callback: () => void | Promise<void>, delayMs: number) => void;
@@ -442,6 +473,25 @@ export interface PiApi {
       readonly origin?: "outside" | "inside";
     }
   ) => void | Promise<void>;
+  readonly sendMessageConfirmed?: <T = unknown>(
+    message: {
+      readonly customType: string;
+      readonly content: string | readonly ContentBlock[];
+      readonly display: boolean;
+      readonly details?: T;
+    },
+    options: {
+      readonly binding: JournalBinding;
+      readonly deliverAs?: "steer" | "aside" | "nextTurn" | "followUp";
+      readonly triggerTurn?: boolean;
+      readonly origin?: "outside" | "inside";
+    }
+  ) => MessageReceipt;
+  readonly appendEntryConfirmed?: <T = unknown>(
+    binding: JournalBinding,
+    customType: string,
+    data?: T
+  ) => Promise<DurableEntry>;
   readonly sendUserMessage: (
     content: string | readonly ContentBlock[],
     options?: {

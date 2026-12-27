@@ -1,4 +1,5 @@
 import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
@@ -44,10 +45,11 @@ import {
 import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
+import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { recordChosenTitle } from "../src/session-state"
 import { shorterInterval } from "../src/shorter-interval"
-import { readTakenMessages } from "../src/taken-messages"
+import { readRecordedTakes, readRecordedTakesFile, readTakenMessages } from "../src/taken-messages"
 import { updateAnsweredMarked } from "../src/update-answered-marker"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -430,12 +432,17 @@ async function answersAfterTakes<Read extends SessionAnswersFilterable>(
   try {
     const directory = pluginDataDirectory(process.env, HOST)
     if (directory === undefined) throw new Error("the plugin's state directory is unset")
-    const [markers, legacy] = await Promise.all([
+    const [markers, legacy, recorded] = await Promise.all([
       readTakenMessages(directory, session, candidates),
       readUserTurnState(userTurnStateFile(directory, session)),
+      HOST === "claude"
+        ? readRecordedTakes(
+            configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),
+            session,
+          )
+        : readRecordedTakesFile(codexHostRecordsFile(directory, session), session),
     ])
-    taken = markers
-    for (const row of legacy.rows) taken.add(row.message_id)
+    taken = new Set([...markers, ...recorded, ...legacy.rows.map((row) => row.message_id)])
   } catch (error) {
     process.stderr.write(
       `envoy: could not read message takes; targeted messages without a final command outcome left out — ${messageFor(error)}\n`,

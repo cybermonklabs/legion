@@ -22,6 +22,7 @@ import {
   sharedCodexRecordFile,
 } from "../src/codex/codex-session-record"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { hookContextRow, inputRows, type RolloutRow } from "./codex-record-fixture"
 import { A, B, sharedCodexFixture } from "./codex-shared-fixture"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -30,6 +31,14 @@ const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 const heldDeadlines = JSON.stringify(
   Bun.resolveSync("@legion/test-fixtures/held-deadlines", import.meta.dir),
 )
+
+/** Writes what Codex writes once the model has an input; only that row proves the delivery. */
+function codexWrites(transcript: string, ...rows: readonly RolloutRow[]): void {
+  const timestamp = new Date().toISOString()
+  for (const { type, payload } of rows) {
+    appendFileSync(transcript, `${JSON.stringify({ timestamp, type, payload })}\n`)
+  }
+}
 
 const { makeDirectory, makePreloadDirectory, stops, startSharedAppServer } = sharedCodexFixture()
 
@@ -136,8 +145,10 @@ describe("Codex delivery transcript synchronization", () => {
         expect(run.queued().some((args) => args.join(" ").includes(nonce))).toBe(false)
         const cards = await takeInbox(inbox, "hook")
         expect(cards).toHaveLength(1)
-        expect(inboxContext(cards.map(({ item }) => item))).toContain(nonce)
+        const context = inboxContext(cards.map(({ item }) => item))
+        expect(context).toContain(nonce)
         expect(await takenBy(inbox, cards[0]?.name ?? "")).toBe("hook")
+        codexWrites(transcript, hookContextRow(context))
         await run.until("the hook-taken card's delivery answer", () => answered(reply))
         expect(
           run.hub.published
@@ -150,6 +161,11 @@ describe("Codex delivery transcript synchronization", () => {
 
       appendFileSync(transcript, line("task_complete", "resumed"))
       run.send(A, 2, "idle-between-turns", "_INBOX.idle")
+      await run.until("the idle delivery queued", () => run.queued().length > 0)
+      codexWrites(
+        transcript,
+        ...inputRows((run.queued()[0]?.[3] ?? "").slice("--message=".length)),
+      )
       await run.until("the idle delivery's answer", () => answered("_INBOX.idle"))
       expect(run.queued()).toHaveLength(1)
       expect(run.queued()[0]?.join(" ")).toContain("idle-between-turns")
@@ -280,8 +296,10 @@ describe("Codex delivery transcript synchronization", () => {
     expect(run.queued()).toEqual([])
     const cards = await takeInbox(inbox, "hook")
     expect(cards).toHaveLength(1)
-    expect(inboxContext(cards.map(({ item }) => item))).toContain("card-for-new-binding")
+    const context = inboxContext(cards.map(({ item }) => item))
+    expect(context).toContain("card-for-new-binding")
     expect(await takenBy(inbox, cards[0]?.name ?? "")).toBe("hook")
+    codexWrites(runningTranscript, hookContextRow(context))
     await run.until("the new binding's hook-taken delivery completed", () =>
       run.hub.published.some(
         (frame) => frame.subject === "_INBOX.after-binding" && frame.payload === "done",

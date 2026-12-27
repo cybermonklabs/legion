@@ -41,7 +41,7 @@ import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
 import { rememberBounded } from "./bounded-set"
-import type { ClaudeRecordRuntime } from "./claude-record-delivery"
+import { ChangedWordsError, type ClaudeRecordRuntime } from "./claude-record-delivery"
 import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import { ComposerSendRefused, PromptDropped, type ModSession } from "./mod-session"
@@ -819,7 +819,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           const uuid = personInputUuid(
             runtime.binding.sessionId, delivery.id, delivery.attempt, delivery.mode,
           )
-          if (options.inbox !== undefined) await runtime.attribute(identity, uuid)
+          if (options.inbox !== undefined) {
+            await runtime.attribute(identity, uuid, acceptedTurn.body)
+          }
           const sent = await guard(async (): Promise<PersonWriteOutcome> => {
             checked()
             if (options.inbox !== undefined) {
@@ -839,12 +841,17 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                 eventId: rendered.envelope?.event_id ?? delivery.id,
                 attribute: async (row) => {
                   checked()
-                  await runtime.attribute(identity, row)
+                  await runtime.attribute(identity, row, acceptedTurn.body)
                   checked()
                 },
-                recordRecovered: async (row) => { await runtime.attribute(identity, row) },
+                recordRecovered: (row) => runtime.attribute(identity, row, acceptedTurn.body),
               })
             } catch (error) {
+              // The mod has the request and can still write the row, so the row decides.
+              if (error instanceof ModRequestUnansweredError) {
+                admit()
+                return "taken"
+              }
               if (!(error instanceof ComposerSendRefused || error instanceof PromptDropped)) throw error
               admit()
               await postFinal({ error: error.message })
@@ -878,6 +885,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                 return { kind: "conversation", shown: true, effect: result }
               }
               stop = result
+            } catch (error) {
+              if (!(error instanceof ChangedWordsError)) throw error
+              await postFinal({ error: error.message })
+              return { kind: "refused", shown: false, reason: error.message }
             } finally {
               polling.abort()
               row.catch(() => undefined)

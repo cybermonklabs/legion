@@ -1,31 +1,41 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { scopedAccess } from "./lib/host-records-access";
+import { openCodexScenarios, type CodexScenarios } from "./lib/host-records-codex-scenarios";
+import type { Rig } from "./lib/host-records-host";
 import { Model } from "./lib/host-records-model";
-import { Refusal, select, selectedSchedules } from "./lib/host-records-options";
+import { Refusal, select, selectedSchedules, type Host } from "./lib/host-records-options";
+import { openPiScenarios } from "./lib/host-records-pi-scenarios";
 import { Relay } from "./lib/host-records-relay-wire";
 import { Scenarios } from "./lib/host-records-scenarios";
 import { cleanEnvironment, command, present, Process, record, until, type Json } from "./lib/host-records-runtime";
-import type { Rig } from "./lib/host-records-host";
 
 async function main(): Promise<void> {
   const placement = process.env.HOST_RECORDS_PLACEMENT === "pod" ? "pod" : "local";
-  const selection = select(process.argv.slice(2), placement);
-  if (process.env.HOST_RECORDS_VALIDATE_ONLY === "1") return;
+  const selection = await select(process.argv.slice(2), placement);
+  const selected = await selectedSchedules(selection);
+  if (process.env.HOST_RECORDS_VALIDATE_ONLY === "1") {
+    console.log(JSON.stringify({ selection, schedules: selected }));
+    return;
+  }
   const root = resolve(import.meta.dir, "../..");
   const inside = relative(root, selection.evidence);
   if (inside === "" || !inside.startsWith("..")) throw new Refusal("--evidence-dir must be outside the checkout");
   if (placement === "local" && existsSync(selection.evidence) && readdirSync(selection.evidence).length > 0) throw new Refusal("--evidence-dir must be new or empty");
   mkdirSync(selection.evidence, { recursive: true, mode: 0o700 });
   const evidence = selection.evidence;
-  writeFileSync(join(evidence, "invocation.json"), JSON.stringify({ argv: process.argv, selection, startedAt: Date.now() }, null, 2));
+  const hosts = [...new Set(selected.map((schedule) => schedule.host))];
+  writeFileSync(join(evidence, "invocation.json"), JSON.stringify({ argv: process.argv, selection, schedules: selected, startedAt: Date.now() }, null, 2));
   const sha = (await command(["git", "-C", root, "rev-parse", "HEAD"])).trim();
   const diff = await command(["git", "-C", root, "diff", "HEAD", "--binary"]);
+  const hostPins: Json = { bun: Bun.version };
   writeFileSync(join(evidence, "source.patch"), diff, { mode: 0o600 });
-  writeFileSync(join(evidence, "source.json"), JSON.stringify({ commit: sha, workingCopyPatch: "source.patch", patchSHA256: new Bun.CryptoHasher("sha256").update(diff).digest("hex"), claude: "2.1.311", bun: Bun.version, image: process.env.HOST_RECORDS_IMAGE }, null, 2));
+  writeFileSync(join(evidence, "source.json"), JSON.stringify({ commit: sha, workingCopyPatch: "source.patch", patchSHA256: new Bun.CryptoHasher("sha256").update(diff).digest("hex"), hosts, bun: Bun.version, image: process.env.HOST_RECORDS_IMAGE }, null, 2));
   const stack = new Process(["bash", join(root, "scripts/e2e/lib/host-records-stack.sh"), join(evidence, "stack")], join(evidence, "stack-process"), cleanEnvironment({
     LEGION_TEST_PG_DSN: process.env.LEGION_TEST_PG_DSN,
     HOST_RECORDS_PREBUILT_DIR: process.env.HOST_RECORDS_PREBUILT_DIR,
     HOST_RECORDS_BASE: selection.base,
+    HOST_RECORDS_HOSTS: hosts.join(","),
     HOST_RECORDS_PLACEMENT: placement,
     HOST_RECORDS_BIND_HOST: placement === "pod" ? "0.0.0.0" : "127.0.0.1",
     HOST_RECORDS_ADVERTISE_HOST: placement === "pod" ? process.env.HOST_RECORDS_ADVERTISE_HOST : "127.0.0.1",
@@ -33,18 +43,17 @@ async function main(): Promise<void> {
   }));
   let model: Model | undefined;
   let relay: Relay | undefined;
-  let scenarios: Scenarios | undefined;
+  const runners = new Map<Host, Scenarios | CodexScenarios>();
   const results: Json[] = [];
   let failed = false, refused = false;
+  const failure = (error: unknown): { reason: string; verdict: "refused" | "fail" } => ({ reason: error instanceof Error ? error.stack ?? error.message : String(error), verdict: error instanceof Refusal ? "refused" : "fail" });
   try {
     const rigFile = join(evidence, "stack", "rig.json");
-    const rig = await until("the isolated NATS/listener/Dispatch stack and packed plugin", () => {
+    const rig = await until("the isolated NATS/listener/Dispatch stack and packed plugins", () => {
       if (stack.child.exitCode !== null) throw new Error(`The isolated stack exited ${stack.child.exitCode}; see ${stack.dir}`);
       const raw = present(rigFile); return raw ? JSON.parse(raw) as Rig : undefined;
     }, 1_800_000);
-    model = new Model(join(evidence, "model-requests.jsonl"), placement === "pod" ? "0.0.0.0" : "127.0.0.1", placement === "pod" ? process.env.HOST_RECORDS_ADVERTISE_HOST : "127.0.0.1");
-    relay = await Relay.open(rig, join(evidence, "relay.jsonl"));
-    scenarios = new Scenarios(rig, model, relay, selection, async (operation) => {
+    const stackCommand = async (operation: string): Promise<void> => {
       const id = crypto.randomUUID();
       stack.write({ id, operation });
       await until(`stack operation ${operation}`, () => {
@@ -52,33 +61,69 @@ async function main(): Promise<void> {
         const raw = present(join(rig.work, `command-${id}.json`));
         return raw && JSON.parse(raw).ok === true ? true : undefined;
       }, 180_000);
-    });
-    const selected = selectedSchedules(selection);
+    };
+    if (hosts.some((host) => host !== "codex")) model = new Model(join(evidence, "model-requests.jsonl"), placement === "pod" ? "0.0.0.0" : "127.0.0.1", placement === "pod" ? process.env.HOST_RECORDS_ADVERTISE_HOST : "127.0.0.1");
+    relay = await Relay.open(rig, join(evidence, "relay.jsonl"));
+    for (const host of hosts) {
+      const hostEvidence = join(evidence, host);
+      mkdirSync(hostEvidence, { recursive: true });
+      const hostSelection = { ...selection, host, evidence: hostEvidence };
+      if (host === "pi") {
+        const scenarios = await openPiScenarios({ rig, model: model!, relay, selection: hostSelection, stackCommand, access: scopedAccess(rig, relay) });
+        runners.set(host, scenarios);
+        hostPins.pi = { omp: scenarios.rig.ompPin, sourcePin: readFileSync(join(root, ".omp-pin"), "utf8").trim() };
+      } else if (host === "codex") {
+        const scenarios = await openCodexScenarios({ rig, relay, selection: hostSelection, evidence: hostEvidence, stackCommand });
+        runners.set(host, scenarios);
+        hostPins.codex = scenarios.install;
+      } else {
+        runners.set(host, new Scenarios(rig, model!, relay, hostSelection, stackCommand));
+        hostPins.claude = { version: "2.1.311" };
+      }
+    }
     for (const schedule of selected) {
       const startedAt = Date.now();
-      const dir = join(evidence, schedule.case, schedule.name);
+      const dir = join(evidence, schedule.host, schedule.case, schedule.name);
+      const scenarios = runners.get(schedule.host)!;
       mkdirSync(dir, { recursive: true });
-      try {
-        await scenarios.run(schedule, dir);
-        const result = { host: "claude", placement, ...schedule, startedAt, endedAt: Date.now(), verdict: "pass" };
-        results.push(result); record(join(evidence, "verdicts.jsonl"), result);
-        console.log(`PASS claude/${placement}/${schedule.case}/${schedule.name}`);
-      } catch (error) {
-        const refusal = error instanceof Refusal;
-        refused ||= refusal; failed ||= !refusal;
-        const result = { host: "claude", placement, ...schedule, startedAt, endedAt: Date.now(), verdict: refusal ? "refused" : "fail", reason: error instanceof Error ? error.stack : String(error) };
-        results.push(result); record(join(evidence, "verdicts.jsonl"), result);
-        console.error(`${refusal ? "REFUSED" : "FAIL"} claude/${placement}/${schedule.case}/${schedule.name}: ${error instanceof Error ? error.message : error}`);
-      } finally { await scenarios.close(); }
+      let problem: unknown;
+      try { await scenarios.run(schedule, dir); }
+      catch (error) { problem = error; }
+      finally {
+        try { await scenarios.close(); }
+        catch (error) { problem ??= error; }
+      }
+      const outcome: { verdict: "pass" | "refused" | "fail"; reason?: string } = problem === undefined ? { verdict: "pass" } : failure(problem);
+      const result = { ...schedule, placement, startedAt, endedAt: Date.now(), hostPins: hostPins[schedule.host], ...outcome };
+      refused ||= result.verdict === "refused";
+      failed ||= result.verdict === "fail";
+      results.push(result);
+      record(join(evidence, "verdicts.jsonl"), result);
+      writeFileSync(join(dir, "verdict.json"), JSON.stringify(result, null, 2));
+      const line = `${result.verdict.toUpperCase()} ${schedule.host}/${placement}/${schedule.case}/${schedule.name}`;
+      if (problem === undefined) console.log(line);
+      else console.error(`${line}: ${problem instanceof Error ? problem.message : problem}`);
     }
+  } catch (error) {
+    refused ||= error instanceof Refusal;
+    failed ||= !(error instanceof Refusal);
+    record(join(evidence, "runner-errors.jsonl"), failure(error));
+    console.error(`host-records-relay: ${error instanceof Error ? error.stack : error}`);
   } finally {
-    await scenarios?.close();
-    await relay?.close();
+    for (const scenarios of runners.values()) {
+      try { await scenarios.close(); }
+      catch (error) { failed = true; record(join(evidence, "runner-errors.jsonl"), failure(error)); }
+      finally { if ("stop" in scenarios) scenarios.stop(); }
+    }
+    try { await relay?.close(); }
+    catch (error) { failed = true; record(join(evidence, "runner-errors.jsonl"), failure(error)); }
     model?.stop();
-    stack.child.stdin.end("stop\n");
+    if (stack.child.exitCode === null) stack.child.stdin.end("stop\n");
     const status = await stack.exited;
     if (status !== 0) failed = true;
-    writeFileSync(join(evidence, "report.json"), JSON.stringify({ selection, testedCommit: sha, hostPins: { claude: "2.1.311", bun: Bun.version }, results, stackExit: status, verdict: failed ? "fail" : refused ? "refused" : "pass" }, null, 2));
+    const complete = results.length === selected.length;
+    if (!complete && !refused) failed = true;
+    writeFileSync(join(evidence, "report.json"), JSON.stringify({ selection, testedCommit: sha, hostPins, schedules: selected, complete, results, stackExit: status, verdict: failed ? "fail" : refused ? "refused" : "pass" }, null, 2));
   }
   process.exitCode = failed ? 1 : refused ? 2 : 0;
   console.log(`Evidence: ${evidence}`);

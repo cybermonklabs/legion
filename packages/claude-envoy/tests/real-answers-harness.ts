@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { appendFileSync, mkdirSync, readFileSync, type Stats, statSync } from "node:fs"
-import { lstat, mkdir, readdir, readFile, utimes, writeFile } from "node:fs/promises"
+import { lstat, readdir, readFile, utimes, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { SessionAnswer } from "@legion/contracts"
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
@@ -22,10 +22,18 @@ import {
 } from "@legion/pi-shared/test/omp-harness"
 import { until } from "@legion/test-fixtures/wait"
 import { connect, headers, StringCodec } from "nats"
+import { claudeHostRecordsFile } from "../src/claude-host-records"
+import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { replayStateFile } from "../src/replay-state"
 import { roleStateFile } from "../src/session-identity"
 import { sessionTitleFile } from "../src/session-state"
-import { QUEUED_SUFFIX, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
+import {
+  QUEUED_SUFFIX,
+  readRecordedTakesFile,
+  recordTakenMessage,
+  takenMarkerName,
+  takenMessagesDirectory,
+} from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
 
 export type Cleanup = (() => Promise<void>)[]
@@ -591,17 +599,6 @@ export async function ageSessionState(
   return paths
 }
 
-export interface FileTimes {
-  readonly path: string
-  readonly mtimeNs: bigint
-  readonly ctimeNs: bigint
-}
-
-export function fileTimes(path: string): FileTimes {
-  const info = statSync(path, { bigint: true })
-  return { path, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs }
-}
-
 export async function cachedListHeader(
   list: string,
   env: Readonly<Record<string, string | undefined>>,
@@ -629,8 +626,20 @@ export async function pathPresent(path: string): Promise<boolean> {
   }
 }
 
+function hostRecordsFile(
+  host: "claude" | "codex",
+  pluginData: string,
+  env: Readonly<Record<string, string | undefined>>,
+  session: string,
+): string {
+  if (host === "codex") return codexHostRecordsFile(pluginData, session)
+  const config = env["CLAUDE_CONFIG_DIR"]
+  if (config === undefined) throw new Error("the Claude session names no CLAUDE_CONFIG_DIR")
+  return claudeHostRecordsFile(config, session)
+}
+
 export async function exerciseRealTakeRetention(options: {
-  readonly host: string
+  readonly host: "claude" | "codex"
   readonly session: string
   readonly pluginData: string
   readonly env: Readonly<Record<string, string | undefined>>
@@ -641,27 +650,37 @@ export async function exerciseRealTakeRetention(options: {
   readonly sweep: (label: string, gone: string) => Promise<void>
 }): Promise<void> {
   const { host, session, pluginData, env, routes, items, takenId, read, sweep } = options
-  const turns = userTurnStateFile(pluginData, session)
+  const records = hostRecordsFile(host, pluginData, env, session)
+  const recorded = async (): Promise<boolean> =>
+    (await readRecordedTakesFile(records, session)).has(takenId)
+  expect(await recorded(), "the actual host recorded the take").toBe(true)
+  // The takeover imports a marker only with its attempt, so this take never reaches the records.
+  const markedOnly = personMessage("LEGACY-MARKER-TAKE")
+  await recordTakenMessage(pluginData, { sessionId: session, messageId: markedOnly.id })
   const markers = takenMessagesDirectory(pluginData, session)
-  const marker = join(markers, takenMarkerName(takenId))
-  expect(await pathPresent(marker), "the actual writer left the take marker").toBe(true)
-  expect(await readFile(marker, "utf8"), "take markers are empty").toBe("")
+  const marker = join(markers, takenMarkerName(markedOnly.id))
+  const age = async (ms: number): Promise<string[]> => {
+    const at = new Date(Date.now() - ms)
+    await utimes(records, at, at)
+    return [records, ...(await ageSessionState(pluginData, env, session, ms))]
+  }
   const cut = Date.now()
   const elapsed = 74 * HOUR
   const at74 = new Date(cut - elapsed).toISOString()
-  routes.items = shiftedItems(items, elapsed)
+  routes.items = shiftedItems(
+    [messageItem(session, markedOnly, { targeted: true }), ...items],
+    elapsed,
+  )
   routes.asOf = at74
-  const aged74 = await ageSessionState(pluginData, env, session, elapsed)
+  const aged74 = await age(elapsed)
   expect(Date.now() - statSync(marker).mtimeMs).toBeGreaterThan(73 * HOUR)
   const canary = userTurnStateFile(pluginData, `sweep-canary-${randomUUID()}`)
-  await mkdir(join(pluginData, "turns"), { recursive: true })
   await writeFile(canary, JSON.stringify({ handled: [], commands: [], rows: [] }))
   const old = new Date(Date.now() - 32 * 24 * HOUR)
   await utimes(canary, old, old)
   await sweep("real cleanup at 74 hours", canary)
   expect(await pathPresent(canary), "the production sweep ran").toBe(false)
-  expect(await pathPresent(turns), "74h is not session expiry").toBe(true)
-  expect(await pathPresent(marker), "no independent 73h marker expiry").toBe(true)
+  expect(await pathPresent(marker), "74h is neither session nor marker expiry").toBe(true)
   const fresh = await read("Fresh old-cut list after more than 73 hours.")
   expectReference(fresh, routes.items, new Set(), `${host} fresh 74h old-cut list`, {
     now: Date.parse(at74),
@@ -681,37 +700,35 @@ export async function exerciseRealTakeRetention(options: {
   })
   routes.unavailable = false
   const beyond30 = 32 * 24 * HOUR
-  const aged32 = await ageSessionState(pluginData, env, session, beyond30)
+  const aged32 = await age(beyond30)
   expect(Date.now() - statSync(marker).mtimeMs).toBeGreaterThan(30 * 24 * HOUR)
-  await sweep("real cleanup after 32 untouched days", turns)
-  expect(await pathPresent(turns), "production cleanup removes the turns snapshot").toBe(false)
+  await sweep("real cleanup after 32 untouched days", markers)
   expect(await pathPresent(markers), "production cleanup removes the take directory").toBe(false)
-  expect(
-    await pathPresent(join(pluginData, "turns", `${encodeURIComponent(session)}${QUEUED_SUFFIX}`)),
-  ).toBe(false)
+  // The next start can rebuild a lost record file from the transcript, so this looks before it.
+  expect(await recorded(), "production cleanup keeps the recorded take").toBe(true)
   const after = await read("Fresh old-cut list after untouched-session cleanup.")
-  expectReference(after, routes.items, new Set([takenId]), `${host} old cut after cleanup`, {
+  expectReference(after, routes.items, new Set([markedOnly.id]), `${host} old cut after cleanup`, {
     now: Date.parse(at74),
     asOf: at74,
   })
-  const evidence = {
+  recordReferenceEvidence(host, {
     kind: "real-take-retention",
     host,
     session,
     takenId,
+    markedOnlyId: markedOnly.id,
     elapsedHours: 74,
     untouchedDays: 32,
     asOf: at74,
     aged74,
     aged32,
+    records,
     marker,
-    turns,
     fresh: newestReference(fresh),
     cached: newestReference(failed),
     after: newestReference(after),
-  }
-  recordReferenceEvidence(host, evidence)
+  })
   console.log(
-    `${host} retention ${session}: actual take ${takenId}; 74h -> production sweep witnessed by ${canary} removed, take retained; fresh and cached provider lists at ${at74} hold it; 32 untouched days -> production cleanup removes turns and markers; fresh old-cut list excludes only ${takenId}`,
+    `${host} retention ${session}: recorded take ${takenId}, marker-only take ${markedOnly.id}; 74h -> production sweep witnessed by ${canary} removed, both takes retained; fresh and cached provider lists at ${at74} hold both; 32 untouched days -> production cleanup removes the markers and keeps the records; fresh old-cut list excludes only ${markedOnly.id}`,
   )
 }

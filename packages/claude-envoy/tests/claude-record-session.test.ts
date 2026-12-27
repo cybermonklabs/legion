@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
@@ -66,9 +66,10 @@ async function handedOff(
 const teams = (topics: readonly string[], team: string): readonly string[] =>
   topics.filter((topic) => topic.startsWith(`notifications.team.${team}`))
 
-test("a handoff without host records does not follow the next session's remembered topics", async () => {
+test("a handoff without host records restores only the next session's own remembered topics", async () => {
   const topics = await handedOff({ previous: "ses_previous", next: "ses_next", pid: 790 })
-  expect(teams(topics, "next")).toEqual([])
+  expect(teams(topics, "next").length).toBeGreaterThan(0)
+  expect(teams(topics, "previous")).toEqual([])
 })
 
 test("a handoff with host records follows the next session's own topics and none of the previous one's", async () => {
@@ -103,6 +104,46 @@ test("an abort ends a startup whose takeover waits on a store that never answers
   await asked.promise
   booting.abort()
   expect(await starting).toBe("ended")
+})
+
+test("a store that stays closed is reported once for each reason, not at each retry", async () => {
+  const written: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  const prefix = "envoy-channel: durable delivery is disconnected — "
+  const reported = (): readonly string[] => written.filter((line) => line.startsWith(prefix))
+  let reason = "the store is closed"
+  let tries = 0
+  try {
+    const session = await startChannelSession(
+      sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
+        heartbeatMs: 25,
+        hostRecords: {
+          configDir: scratch(),
+          requiresKeeper: false,
+          ready: async () => {
+            tries += 1
+            throw new Error(reason)
+          },
+        },
+      }),
+    )
+    try {
+      const closed = tries
+      await waitFor(async () => tries >= closed + 2, "two retries of the closed store")
+      expect(reported()).toEqual([`${prefix}the store is closed\n`])
+      reason = "the disk is full"
+      const full = tries
+      await waitFor(async () => tries >= full + 3, "three retries of the full disk")
+      expect(reported()).toEqual([`${prefix}the store is closed\n`, `${prefix}the disk is full\n`])
+    } finally {
+      await session.shutdown()
+    }
+  } finally {
+    stderr.mockRestore()
+  }
 })
 
 test("a frame is answered done only after its completion is saved off the pod", async () => {

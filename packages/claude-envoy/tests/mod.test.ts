@@ -49,6 +49,8 @@ import {
   type ModEventsBody,
   type ModRequestsBody,
   type ModResultsBody,
+  type ModRowAttribution,
+  type ModRowAttributionAnswer,
   RECOVERY_MARKER_PREFIX,
   unreadRowPrompt,
 } from "../hooks/mod-protocol"
@@ -129,6 +131,10 @@ let draft: PromptBox = { text: "", cursor: 0 }
 let stoppedCommand = false
 let holdNextAppend: PromiseWithResolvers<void> | undefined
 const store = new Map<string, string>()
+const storedPrompts: string[] = []
+let attributeRow = async (_row: ModRowAttribution): Promise<ModRowAttributionAnswer> => ({
+  saved: false,
+})
 
 let session: Session | undefined
 let scratch: string | undefined
@@ -314,9 +320,20 @@ function engineOn(directory: string): EngineInterface {
         const heldAppend = holdNextAppend
         holdNextAppend = undefined
         if (heldAppend !== undefined) await heldAppend.promise
-        const uuid = appendedRow(appends.length + 1)
-        appends.push({ text: rowText(args.message.content), uuid })
-        return { message: { ...args.message, isMeta: true, role: "user" } as const, uuid }
+        const { appended, engine } = started()
+        return await appended(
+          engine,
+          {
+            door: "note",
+            message: { ...args.message, isMeta: true, role: "user" },
+            origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
+            uuid: appendedRow(appends.length + 1),
+          },
+          async (e) => {
+            appends.push({ text: rowText(e.message.content), uuid: e.uuid })
+            return { message: e.message, uuid: e.uuid }
+          },
+        )
       },
     },
     prompt: {
@@ -396,7 +413,10 @@ async function promptRowWritten(text: string, asUser: boolean): Promise<string> 
       origin: { kind: "plugin", name: "claude-envoy" },
       uuid,
     },
-    async (e) => ({ message: e.message, uuid: e.uuid }),
+    async (e) => {
+      storedPrompts.push(e.uuid)
+      return { message: e.message, uuid: e.uuid }
+    },
   )
   return uuid
 }
@@ -487,12 +507,14 @@ function message(
   text: string,
   eventId?: string,
   kind: "card" | "person" = "card",
+  attributionToken?: string,
 ): Promise<ModCallResults["session.message"]> {
   const { server } = started()
   return server.request("session.message", {
     content: [{ text, type: "text" }],
     message: kind === "card" ? { kind, text } : { kind, messageId: MESSAGE, text },
     ...(eventId === undefined ? {} : { eventId }),
+    ...(attributionToken === undefined ? {} : { attributionToken }),
   })
 }
 
@@ -516,6 +538,7 @@ beforeAll(async () => {
   const server = await startModLink({
     sessionId: SESSION_ID,
     env: { XDG_RUNTIME_DIR: directory },
+    attribute: (row) => attributeRow(row),
   })
   const hooks = new Map<string, unknown>()
   const collect: On = (pattern: string, ...rest: unknown[]) => {
@@ -1199,6 +1222,131 @@ test.each(literalBodies)(
   },
   150_000,
 )
+
+function heldAttribution(): {
+  readonly asked: Promise<ModRowAttribution>
+  readonly answer: (answer: ModRowAttributionAnswer) => void
+} {
+  const asked = Promise.withResolvers<ModRowAttribution>()
+  const answered = Promise.withResolvers<ModRowAttributionAnswer>()
+  attributeRow = (row) => {
+    asked.resolve(row)
+    return answered.promise
+  }
+  return { asked: asked.promise, answer: answered.resolve }
+}
+
+test("an idle person's prompt row waits until its UUID is saved", async () => {
+  const { asked, answer } = heldAttribution()
+  const sending = message("words for an idle session", undefined, "person", "idle-token")
+  const row = await asked
+  expect(row).toMatchObject({ token: "idle-token", door: "prompt", phase: "before-next" })
+  expect(storedPrompts).not.toContain(row.uuid)
+  answer({ saved: true })
+  expect(await sending).toEqual({ as: "prompt" })
+  expect(storedPrompts).toContain(row.uuid)
+  await turn("turn-after-attributed-prompt", 1)
+})
+
+test("an event whose prompt row was refused is written when it comes again", async () => {
+  attributeRow = async () => ({ saved: false })
+  const words = "words a stopped server never saved"
+  const sent = submits.length
+  const stored = storedPrompts.length
+  await message(words, "evt-refused", "person", "unknown-token")
+  expect(storedPrompts.length).toBe(stored)
+  await turn("turn-after-refused-prompt", 1)
+  expect(await message(words, "evt-refused")).toEqual({ as: "prompt" })
+  expect(submits.length).toBe(sent + 2)
+  expect(storedPrompts.length).toBe(stored + 1)
+  await turn("turn-after-repeated-prompt", 1)
+})
+
+test("a person's row in a running turn waits until its UUID is saved, and an unsaved one never enters", async () => {
+  const sent = submits.length
+  const stored = appends.length
+  await turn("turn-attributed-note", 1, async () => {
+    attributeRow = async () => ({ saved: false })
+    expect(await message("words not saved", undefined, "person", "unsaved-token")).toEqual({
+      as: "row",
+      deny: "the record of this Dispatch message could not be saved",
+    })
+    expect(appends.length).toBe(stored)
+
+    const { asked, answer } = heldAttribution()
+    const sending = message("words for a running turn", undefined, "person", "note-token")
+    const uuid = appendedRow(stored + 1)
+    expect(await asked).toMatchObject({
+      token: "note-token",
+      uuid,
+      door: "note",
+      phase: "before-next",
+    })
+    expect(appends.length).toBe(stored)
+    answer({ saved: true })
+    expect(await sending).toEqual({ as: "row", uuid })
+    expect(appends.at(-1)).toEqual({ text: "words for a running turn", uuid })
+  })
+  await until("the prompt at the unread row", () => submits.length === sent + 1)
+  await turn("turn-after-attributed-note", 1)
+})
+
+test("a guarded composer row waits until its UUID is saved", async () => {
+  const { appended, engine, promptSubmit, server } = started()
+  const token = "attributed-composer"
+  const text = "words through the composer"
+  const marker = `${RECOVERY_MARKER_PREFIX}${randomUUID()}`
+  draft = { text: "Unsent draft", cursor: 5 }
+  expect(
+    await server.request("composer.prepare", {
+      token,
+      deadline: Date.now() + 3_000,
+      recovery: {
+        kind: "prompt",
+        marker,
+        text,
+        messageId: MESSAGE,
+        attributionToken: "composer-token",
+      },
+    }),
+  ).toEqual({})
+  expect(await server.request("composer.ready", { token })).toEqual({ ready: true })
+  const finishing = server.request("composer.finish", { token, sent: true })
+  draft = { text: "", cursor: 0 }
+  await promptSubmit(engine, { text: marker, origin: { kind: "composer" } }, async (e) => ({
+    text: e.text,
+  }))
+
+  const { asked, answer } = heldAttribution()
+  const uuid = "attributed-composer-row"
+  const written: string[] = []
+  const appending = appended(
+    engine,
+    {
+      door: "prompt",
+      origin: { kind: "composer" },
+      uuid,
+      message: { type: "user", content: [{ type: "text", text }] },
+    },
+    async (e) => {
+      written.push(e.uuid)
+      return { message: e.message, uuid: e.uuid }
+    },
+  )
+  expect(await asked).toMatchObject({
+    token: "composer-token",
+    uuid,
+    door: "prompt",
+    phase: "before-next",
+  })
+  expect(written).toEqual([])
+  answer({ saved: true })
+  await appending
+  expect(written).toEqual([uuid])
+  expect(await finishing).toEqual({ kind: "prompt", uuid })
+  expect((await rowReported(uuid)).dispatchMessageId).toBe(MESSAGE)
+  await turn("turn-after-attributed-composer", 1)
+})
 
 test("a missing marker fails closed, preserves newer input, and never attributes a matching stray row", async () => {
   const { engine, promptSubmit, server } = started()

@@ -19,7 +19,9 @@ export interface ParsedClaudeRecordRow {
   readonly uuid: string
   readonly inputUuid: string
   readonly text: string
-  readonly card?: { readonly identity: HandledIdentity; readonly mark?: string }
+  readonly card?: { readonly identity: HandledIdentity }
+  /** The mark of any Envoy card, also of one that prints no identity, such as a gap notice. */
+  readonly mark?: string
 }
 
 export function parseClaudeRecordRow(value: unknown, sessionId: string): ParsedClaudeRecordRow | undefined {
@@ -50,9 +52,12 @@ export function parseClaudeRecordRow(value: unknown, sessionId: string): ParsedC
   const prefix = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
   const content = text.startsWith(prefix) ? text.slice(prefix.length) : text
   const identity = identityFromCard({ sessionId, journalId: sessionId }, content)
-  const printedMark = readCardMark(content)
-  const card = identity === undefined ? undefined : { identity, ...(printedMark === undefined ? {} : { mark: printedMark }) }
-  return { uuid, inputUuid, text, ...(card === undefined ? {} : { card }) }
+  const mark = readCardMark(content)
+  return {
+    uuid, inputUuid, text,
+    ...(identity === undefined ? {} : { card: { identity } }),
+    ...(mark === undefined ? {} : { mark }),
+  }
 }
 
 export interface ClaudeRecordRow extends ParsedClaudeRecordRow { readonly reference: RowReference }

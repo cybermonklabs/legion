@@ -91,22 +91,19 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   It adds no network call or wait for delivery and keeps the print deadline above.
   Messages without the flag, untargeted issue messages and all other items keep their words,
   order, window and cut.
-  Claude terminal takes are the actual rows in `turns/<encoded-session>.json`, including rows
-  written before this release; a prompt delivery that returns no row is not evidence by itself.
-  Each confirmed terminal row also writes a marker, so the rows list's size bound loses no take.
-  On restoration the server also copies retained legacy row ids into markers.
-  The pane writes a take after the bridge reports that Claude Code took the step.
-  Message cards count after the mod confirms its row or taken prompt, or the pane confirms its step.
+  For native Claude Code and Codex sessions, takes come from the session's append-only host-record
+  file (`CLAUDE_CONFIG_DIR/envoy-host-records-<session>.jsonl` for Claude Code and
+  `PLUGIN_DATA/codex-host-records/<session>.jsonl` for Codex), plus any legacy
+  `turns/<encoded-session>.taken/` markers or `turns/<encoded-session>.json` rows written by an earlier release.
+  A prompt delivery or bridge echo that returns no durable transcript row is not evidence by itself.
+  Message cards count after their completed conversation row is synced locally or confirmed back
+  from the session database by the launcher's keeper, and recorded in the host-record file.
   A BTW counts only after its side answer is posted, not after a failed question's error reply.
   A command counts after its final reply is posted, never at a still-running notice.
   An item's explicit `ran`, `refused` or `not_sent` outcome also counts under either release;
   `not_known` needs a local take recorded after the final reply.
-  These takes use immutable empty files at
-  `turns/<encoded-session>.taken/<encoded-message>.taken`, with 0700 directories and 0600 files,
-  under `CLAUDE_PLUGIN_DATA` (Codex uses `PLUGIN_DATA`, then `CLAUDE_PLUGIN_DATA` where
-  `PLUGIN_DATA` is unset or blank), which every reader and writer resolves one way.
-  Independent hook and server writers cannot overwrite each other's ids or the turns JSON.
-  A marker is on disk when its writer's call returns, so nothing answered after a take precedes it.
+  Sessions served without host records (such as an overridden `ENVOY_SESSION_ID`) still use the
+  legacy marker files under `turns/<encoded-session>.taken/` (0700 directories and 0600 files).
   The hook looks up only the markers of listed targeted messages without a final command outcome.
   A detached refresher from an earlier release kept no structured list: the hook carries its list
   only where this session's local cache re-renders that whole list exactly, its read line's
@@ -128,17 +125,18 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   Envoy's notification stream and relays on `notifications.envoy.deliver.<session_id>`, which
   the server subscribes before it registers: the session's own subject, the stored copies of role
   messages to a role it holds, and every followed topic, in stream order. The
-  server answers each frame `received` as it decodes and `done` once the session has it: in a
-  Legion pane once the bridge reports that Claude Code took the delivery, and in a terminal
-  session once the mod reports the write: a row stored in the turn running
-  (`$.session.append`), or, while the session is idle, a prompt the engine took
-  (`$.prompt.submit`). Envoy sends a frame the mod reported no write for again, and the mod
-  writes each Envoy event once, by its event id (`writeOnce` in `hooks/mod-writer.ts`), so the
-  repeat is answered from the first write's record.
+  server answers each frame `received` as it decodes and `done` only after the durable effect and
+  its host-record completion are confirmed: locally by syncing the completed transcript row and
+  appending/syncing `envoy-host-records-<session>.jsonl`, and in a Legion pod by asking the launcher's
+  keeper to save the transcript row and host records and confirm them back from the session
+  database. While the record store does not answer, the frame stays open with `progress` and is
+  never failed or given up. After a restart, only completed conversation rows and the host-record
+  file decide whether a message was handled; the mod's in-memory `$.store` answers no repeat.
   A frame not taken yet when Claude Code stops, or published while the session was not running
   or disconnected, comes again and is delivered once, for up to 72 hours. A
-  `notifications.team.<name>` topic is stored and delivered like any other followed topic. The
-  resume point is kept in `replay-<session id>.json` with the ledger below.
+  `notifications.team.<name>` topic is stored and delivered like any other followed topic. Follows,
+  ended role-topic drain state and the relay resume point are kept in `envoy-host-records-<session>.jsonl`
+  (and imported from `replay-<session id>.json` at upgrade or after a rollback).
   `sessionRelays` in `packages/envoy/cmd/listener/session_relay.go` implements the listener's side.
 - Nothing is fetched back: a message published while the session was not running, restarting or
   disconnected (NATS restarting, the connection dropped) waits in that consumer and is delivered
@@ -158,12 +156,12 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   heartbeat, and a `/clear` made meanwhile completes on the new connection.
   What the consumer does not hold: anything older than 72 hours, anything from before the session
   followed the topic, and anything from before it first registered; a `/clear` starts afresh, as a
-  new session does. What the session was delivered, and where it read to, are kept in
-  `replay-<session id>.json` in the plugin's
-  data directory, so a resume delivers nothing again (up
-  to 20,000 messages in 72 hours); a crash between handing a message over and recording it
-  can deliver it twice, never lose it. A message that fails three times is replaced by one notice
-  naming it. A registration the listener can give no consumer is refused by name, and the server
+  new session does. Handled messages, command states, gaps, follows and the relay position stay in
+  `host-records-<session>.jsonl` for the conversation's lifetime with no count eviction, and each
+  completed conversation row suppresses a repeat after a crash even if the host stopped before
+  writing the completion record. A message whose delivery handler throws three times outside a
+  store outage is replaced by one notice naming it. A registration the listener can give no
+  consumer is refused by name, and the server
   says once, on stderr and as a notice to the session, that Envoy inbound is unavailable, and asks
   again at every heartbeat. When a registration is accepted after that, it says once on stderr that
   the session receives again, and tells the session once, as a notice, that Envoy inbound is

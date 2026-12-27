@@ -131,6 +131,34 @@ test("person attribution persists before bytes and matches UUID rather than word
   expect(view.value.completions).toHaveLength(0)
 })
 
+test("word-bound person attribution rejects changed words in find, confirm and legacy import, and names the changed row", async () => {
+  const paths = await setup()
+  const person: HandledIdentity = { sessionId: binding.sessionId, source: "dispatch", eventId: "event-words", person: { resource: "message", id: "019c0000-0000-7000-8000-000000000003", target: `session:${binding.sessionId}`, mode: "steer", attempt: 1 } }
+  const records = createClaudeHostRecords({ binding, ...paths })
+  expect((await records.recordPersonAttribution(person, "attributed", "ship the release\n![shot](dispatch://INFRA-1/artifact/shot@v1)")).kind).toBe("committed")
+  await writeFile(paths.transcriptPath, user("attributed", "do not ship the release"))
+  expect(await records.findRow(binding, person)).toEqual({ kind: "absent" })
+  expect((await records.findChangedRow(person)).kind).toBe("found")
+  const legacyChanged = await records.listLegacyRows()
+  if (legacyChanged.kind !== "found") throw new Error(JSON.stringify(legacyChanged))
+  expect(legacyChanged.value).toEqual([])
+  const changed = await records.findChangedRow(person)
+  if (changed.kind !== "found") throw new Error(JSON.stringify(changed))
+  const view = await records.read(binding)
+  if (view.kind !== "found") throw new Error(JSON.stringify(view))
+  const saved = [...view.value.personAttributions.values()][0]!
+  expect((await records.confirmRow(binding, { ...changed.value, person: saved })).kind).toBe("unavailable")
+
+  await writeFile(paths.transcriptPath, JSON.stringify({ type: "user", sessionId: binding.sessionId, uuid: "attributed", message: { role: "user", content: [{ type: "text", text: "ship the release" }, { type: "image" }] } }) + "\n")
+  const matched = await records.findRow(binding, person)
+  if (matched.kind !== "found") throw new Error(JSON.stringify(matched))
+  expect((await records.confirmRow(binding, matched.value)).kind).toBe("found")
+  expect(await records.findChangedRow(person)).toEqual({ kind: "absent" })
+  const legacyMatched = await records.listLegacyRows()
+  if (legacyMatched.kind !== "found") throw new Error(JSON.stringify(legacyMatched))
+  expect(legacyMatched.value).toHaveLength(1)
+})
+
 test("pod outage and replacement never fall back to local confirmation", async () => {
   const paths = await setup()
   const pod = podKeeper(paths.configDir, paths.transcriptPath)

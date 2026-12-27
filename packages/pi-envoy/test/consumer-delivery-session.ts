@@ -110,7 +110,7 @@ export async function bootConsumer(
     readonly unsubscribe?: () => Response;
     readonly clock?: PassClock;
     readonly registry?: InterestEntry;
-    readonly refuseEntry?: (customType: string) => boolean;
+    readonly refuseEntry?: (customType: string, data: unknown) => boolean;
   } = {}
 ) {
   const ownRow = rowCheck();
@@ -232,7 +232,7 @@ export async function bootConsumer(
       else held.push(message);
     },
     appendEntry: (customType: string, data: unknown) => {
-      if (options.refuseEntry?.(customType) === true) {
+      if (options.refuseEntry?.(customType, data) === true) {
         throw new Error("the session file could not be written");
       }
       fixture.pi.appendEntry(customType, data);

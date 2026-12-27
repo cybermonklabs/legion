@@ -1,11 +1,26 @@
 import { describe, expect, test } from "bun:test";
 import { createDeliveryCoordinator, type DeliveryRequest } from "./record-delivery";
-import { ANSWER, BINDING, HOUR, PERSON, T0, deterministicStore, found, immediate, retryGate } from "./records-test-fixtures";
 import type { ConfirmedHostRecords, ConfirmedOutcome, HostRecord } from "./records";
+import {
+  ANSWER,
+  BINDING,
+  deterministicStore,
+  found,
+  HOUR,
+  immediate,
+  PERSON,
+  retryGate,
+  T0,
+} from "./records-test-fixtures";
 
 const answer: ConfirmedOutcome = { kind: "answered-command", shown: false, answer: ANSWER };
 const initialization: HostRecord = {
-  format: 1, required: true, ...BINDING, id: "initial", recordedAt: T0 - 1, kind: "initialization",
+  format: 1,
+  required: true,
+  ...BINDING,
+  id: "initial",
+  recordedAt: T0 - 1,
+  kind: "initialization",
   payload: { firstUpgradedAt: T0 - 1, checkpoint: { sources: [] } },
 };
 
@@ -17,27 +32,45 @@ describe("durable command boundaries", () => {
     await store.open().append(BINDING, [initialization]);
     let launches = 0;
     const coordinator = createDeliveryCoordinator({ records: store.open(), now: () => T0 });
-    const work = coordinator.deliver({ binding: BINDING, identity: PERSON,
+    const work = coordinator.deliver({
+      binding: BINDING,
+      identity: PERSON,
       command: { text: "!once", authoritativeCreatedAt: T0 },
       effect: () => {
         launches += 1;
-        return { admitted: Promise.resolve(), effect: (async () => {
-          expect([...found(await store.open().read(BINDING)).commands.values()][0]?.state).toBe("started");
-          throw new Error("result lost");
-        })() };
+        return {
+          admitted: Promise.resolve(),
+          effect: (async () => {
+            expect([...found(await store.open().read(BINDING)).commands.values()][0]?.state).toBe(
+              "started"
+            );
+            throw new Error("result lost");
+          })(),
+        };
       },
     });
     await expect(work.effect).rejects.toThrow("result lost");
-    const restarted = createDeliveryCoordinator({ records: store.open(), now: () => T0 + 73 * HOUR });
+    const restarted = createDeliveryCoordinator({
+      records: store.open(),
+      now: () => T0 + 73 * HOUR,
+    });
     let recovered = 0;
-    const outcome = await restarted.deliver({ binding: BINDING,
-      identity: { ...PERSON, eventId: "attempt-2", person: { ...PERSON.person!, attempt: 2 } },
+    const outcome = await restarted.deliver({
+      binding: BINDING,
+      identity: { ...PERSON, eventId: "attempt-2", person: { ...PERSON.person, attempt: 2 } },
       command: { text: "!once", authoritativeCreatedAt: T0 + 73 * HOUR },
-      effect: () => { launches += 1; return immediate(answer); },
+      effect: () => {
+        launches += 1;
+        return immediate(answer);
+      },
       recoverCommand: (command) => {
         expect(command.state).toBe("started");
         recovered += 1;
-        return immediate({ kind: "answered-command", shown: false, answer: { ...ANSWER, commandOutcome: "not-known" } });
+        return immediate({
+          kind: "answered-command",
+          shown: false,
+          answer: { ...ANSWER, commandOutcome: "not-known" },
+        });
       },
     }).effect;
     expect(outcome.kind).toBe("answered-command");
@@ -47,18 +80,38 @@ describe("durable command boundaries", () => {
 
   test("answered command returns its recorded answer without launch or repeated Dispatch recovery", async () => {
     const store = deterministicStore(false);
-    await store.open().append(BINDING, [initialization, {
-      format: 1, required: true, ...BINDING, id: "answered", recordedAt: T0, kind: "command-state",
-      payload: { identity: PERSON, command: "!once", state: "answered", answer: ANSWER },
-    }]);
+    await store.open().append(BINDING, [
+      initialization,
+      {
+        format: 1,
+        required: true,
+        ...BINDING,
+        id: "answered",
+        recordedAt: T0,
+        kind: "command-state",
+        payload: { identity: PERSON, command: "!once", state: "answered", answer: ANSWER },
+      },
+    ]);
     let launches = 0;
     let recoveries = 0;
-    const coordinator = createDeliveryCoordinator({ records: store.open(), now: () => T0 + 100 * HOUR });
-    expect(await coordinator.deliver({ binding: BINDING,
-      identity: { ...PERSON, eventId: "again", person: { ...PERSON.person!, attempt: 9 } },
-      effect: () => { launches += 1; return immediate(answer); },
-      recoverCommand: () => { recoveries += 1; return immediate(answer); },
-    }).effect).toEqual(answer);
+    const coordinator = createDeliveryCoordinator({
+      records: store.open(),
+      now: () => T0 + 100 * HOUR,
+    });
+    expect(
+      await coordinator.deliver({
+        binding: BINDING,
+        identity: { ...PERSON, eventId: "again", person: { ...PERSON.person, attempt: 9 } },
+        effect: () => {
+          launches += 1;
+          return immediate(answer);
+        },
+        recoverCommand: () => {
+          recoveries += 1;
+          return immediate(answer);
+        },
+      }).effect
+    ).toEqual(answer);
     expect(launches).toBe(0);
     expect(recoveries).toBe(0);
   });
@@ -69,10 +122,19 @@ describe("durable command boundaries", () => {
     store.setOutage("append");
     const retry = retryGate();
     let launches = 0;
-    const coordinator = createDeliveryCoordinator({ records: store.open(), now: () => T0, awaitRetry: retry.awaitRetry });
-    const work = coordinator.deliver({ binding: BINDING, identity: PERSON,
+    const coordinator = createDeliveryCoordinator({
+      records: store.open(),
+      now: () => T0,
+      awaitRetry: retry.awaitRetry,
+    });
+    const work = coordinator.deliver({
+      binding: BINDING,
+      identity: PERSON,
       command: { text: "!once", authoritativeCreatedAt: T0 },
-      effect: () => { launches += 1; return immediate(answer); },
+      effect: () => {
+        launches += 1;
+        return immediate(answer);
+      },
     });
     await retry.blocked;
     expect(launches).toBe(0);
@@ -88,7 +150,11 @@ describe("guarded command start", () => {
     const store = deterministicStore(false);
     await store.open().append(BINDING, [initialization]);
     let launches = 0;
-    const withdrawn: ConfirmedOutcome = { kind: "withdrawn", shown: false, reason: "Stop before start" };
+    const withdrawn: ConfirmedOutcome = {
+      kind: "withdrawn",
+      shown: false,
+      reason: "Stop before start",
+    };
     const command: GuardedCommand = {
       text: "!once",
       authoritativeCreatedAt: T0,
@@ -96,17 +162,29 @@ describe("guarded command start", () => {
     };
     const coordinator = createDeliveryCoordinator({ records: store.open(), now: () => T0 });
     const stopped = await coordinator.deliver({
-      binding: BINDING, identity: PERSON, command,
-      effect: () => { launches += 1; return immediate(answer); },
+      binding: BINDING,
+      identity: PERSON,
+      command,
+      effect: () => {
+        launches += 1;
+        return immediate(answer);
+      },
     }).effect;
     expect(stopped).toEqual(withdrawn);
     expect(launches).toBe(0);
     expect(found(await store.open().read(BINDING)).commands.size).toBe(0);
     const next = await coordinator.deliver({
       binding: BINDING,
-      identity: { ...PERSON, eventId: "retry-after-stop", person: { ...PERSON.person!, attempt: 2 } },
+      identity: {
+        ...PERSON,
+        eventId: "retry-after-stop",
+        person: { ...PERSON.person, attempt: 2 },
+      },
       command: { text: "!once", authoritativeCreatedAt: T0 },
-      effect: () => { launches += 1; return immediate(answer); },
+      effect: () => {
+        launches += 1;
+        return immediate(answer);
+      },
     }).effect;
     expect(next).toEqual(answer);
     expect(launches).toBe(1);
@@ -120,7 +198,11 @@ describe("guarded command start", () => {
     let stopped = false;
     let launches = 0;
     let recovered = 0;
-    const withdrawn: ConfirmedOutcome = { kind: "withdrawn", shown: false, reason: "Stop during save" };
+    const withdrawn: ConfirmedOutcome = {
+      kind: "withdrawn",
+      shown: false,
+      reason: "Stop during save",
+    };
     const command: GuardedCommand = {
       text: "!once",
       authoritativeCreatedAt: T0,
@@ -130,11 +212,18 @@ describe("guarded command start", () => {
       },
     };
     const coordinator = createDeliveryCoordinator({
-      records: store.open(), now: () => T0, awaitRetry: retry.awaitRetry,
+      records: store.open(),
+      now: () => T0,
+      awaitRetry: retry.awaitRetry,
     });
     const work = coordinator.deliver({
-      binding: BINDING, identity: PERSON, command,
-      effect: () => { launches += 1; return immediate(answer); },
+      binding: BINDING,
+      identity: PERSON,
+      command,
+      effect: () => {
+        launches += 1;
+        return immediate(answer);
+      },
     });
     await retry.blocked;
     stopped = true;
@@ -142,16 +231,30 @@ describe("guarded command start", () => {
     retry.release();
     expect(await work.effect).toEqual(withdrawn);
     expect(launches).toBe(0);
-    expect([...found(await store.open().read(BINDING)).commands.values()][0]?.state).toBe("started");
+    expect([...found(await store.open().read(BINDING)).commands.values()][0]?.state).toBe(
+      "started"
+    );
     const notKnown: ConfirmedOutcome = {
-      kind: "answered-command", shown: false, answer: { ...ANSWER, commandOutcome: "not-known" },
+      kind: "answered-command",
+      shown: false,
+      answer: { ...ANSWER, commandOutcome: "not-known" },
     };
     const next = await createDeliveryCoordinator({ records: store.open(), now: () => T0 }).deliver({
       binding: BINDING,
-      identity: { ...PERSON, eventId: "retry-after-held-save", person: { ...PERSON.person!, attempt: 2 } },
+      identity: {
+        ...PERSON,
+        eventId: "retry-after-held-save",
+        person: { ...PERSON.person, attempt: 2 },
+      },
       command: { text: "!once", authoritativeCreatedAt: T0 },
-      effect: () => { launches += 1; return immediate(answer); },
-      recoverCommand: () => { recovered += 1; return immediate(notKnown); },
+      effect: () => {
+        launches += 1;
+        return immediate(answer);
+      },
+      recoverCommand: () => {
+        recovered += 1;
+        return immediate(notKnown);
+      },
     }).effect;
     expect(next).toEqual(notKnown);
     expect(launches).toBe(0);
@@ -178,7 +281,10 @@ describe("guarded command start", () => {
       },
     };
     const work = createDeliveryCoordinator({ records: store.open(), now: () => T0 }).deliver({
-      binding: BINDING, identity: PERSON, signal: abort.signal, command,
+      binding: BINDING,
+      identity: PERSON,
+      signal: abort.signal,
+      command,
       effect: () => {
         launches += 1;
         entered.resolve();
@@ -203,7 +309,10 @@ describe("guarded command start", () => {
       ...records,
       async append(binding, batch) {
         const result = await records.append(binding, batch);
-        if (result.kind === "committed" && batch.some((record) => record.kind === "command-state")) {
+        if (
+          result.kind === "committed" &&
+          batch.some((record) => record.kind === "command-state")
+        ) {
           order.push("reserved");
         }
         return result;
@@ -222,8 +331,13 @@ describe("guarded command start", () => {
       },
     };
     const outcome = await createDeliveryCoordinator({ records: observed, now: () => T0 }).deliver({
-      binding: BINDING, identity: PERSON, command,
-      effect: () => { order.push("spawn"); return immediate(answer); },
+      binding: BINDING,
+      identity: PERSON,
+      command,
+      effect: () => {
+        order.push("spawn");
+        return immediate(answer);
+      },
     }).effect;
     expect(outcome).toEqual(answer);
     expect(order).toEqual(["guard", "reserved", "spawn"]);
@@ -240,8 +354,13 @@ test("rejects a host start callback before confirmed reservation without spawnin
     withStart: async (_reserve, start) => start(),
   };
   const work = createDeliveryCoordinator({ records: store.open(), now: () => T0 }).deliver({
-    binding: BINDING, identity: PERSON, command,
-    effect: () => { launches += 1; return immediate(answer); },
+    binding: BINDING,
+    identity: PERSON,
+    command,
+    effect: () => {
+      launches += 1;
+      return immediate(answer);
+    },
   });
   await expect(work.effect).rejects.toThrow("Command start requires a confirmed reservation");
   expect(launches).toBe(0);

@@ -389,7 +389,11 @@ export function forwardedRoleEnvelope(role: string, summary: string, label: stri
 export function targetedDispatchEnvelope(
   mode: "aside" | "btw" | "steer",
   dedupeKey: string,
-  frame: { readonly bodyTruncated?: boolean } = {}
+  frame: {
+    readonly attempt?: number;
+    readonly bodyTruncated?: boolean;
+    readonly messageID?: string;
+  } = {}
 ): string {
   return JSON.stringify({
     dedupe_key: dedupeKey,
@@ -405,14 +409,14 @@ export function targetedDispatchEnvelope(
           ...(frame.bodyTruncated === true ? { body_truncated: true } : {}),
           created_at: "2026-09-12T00:00:00Z",
           deliveries: [],
-          id: "11111111-1111-4111-8111-111111111111",
+          id: frame.messageID ?? "11111111-1111-4111-8111-111111111111",
           in_reply_to: null,
           issue_key: "CORE-1",
           target: "session:ses_delivery",
         },
         type: "message.created",
       },
-      delivery: { attempt: 1, mode },
+      delivery: { attempt: frame.attempt ?? 1, mode },
     }),
     payload_summary: `Delivery ${mode} ${dedupeKey}`,
     source: "dispatch",

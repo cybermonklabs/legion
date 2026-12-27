@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
@@ -27,21 +27,115 @@ export function rowText(row: Json): string {
   return row.type === "attachment" ? [text(row.attachment?.prompt), ...(row.rendered ?? []).map((part: Json) => text(part.content))].join("\n") : text(row.message?.content);
 }
 export function matching(raw: string, session: string, marker: string): Json[] { return jsonl(raw).filter((row) => eligible(row, session) && rowText(row).includes(marker)); }
-export async function until<T>(what: string, read: () => T | undefined | Promise<T | undefined>, ms = 60_000): Promise<T> {
+const COMMAND_MS = 900_000;
+function tail(value: string, limit: number): string { return value.length > limit ? `...${value.slice(-limit)}` : value; }
+function describe(observe: () => unknown): string {
+  try { const seen = observe(); return typeof seen === "string" ? seen : JSON.stringify(seen) ?? "nothing"; }
+  catch (error) { return `unreadable: ${String(error)}`; }
+}
+/** An operation that outlived its own deadline, with what was last seen of it. */
+export class DeadlineError extends Error {
+  override readonly name = "DeadlineError";
+  constructor(operation: string, readonly ms: number, readonly observed: string) {
+    super(`Timed out waiting for ${operation} (${ms} ms); last observed: ${observed}`);
+  }
+}
+async function expire<T>(work: Promise<T>, ms: number, failure: () => DeadlineError): Promise<T> {
+  const expired = Promise.withResolvers<never>();
+  const timer = setTimeout(() => {
+    const error = failure();
+    console.error(`host-records wait expired: ${error.message}`);
+    expired.reject(error);
+  }, ms);
+  try { return await Promise.race([work, expired.promise]); } finally { clearTimeout(timer); }
+}
+/** Waits for work that cannot be cancelled. The caller ends whatever still runs after the deadline. */
+export function bounded<T>(operation: string, work: Promise<T>, ms: number, observe: () => unknown = () => "no answer"): Promise<T> {
+  return expire(work, ms, () => new DeadlineError(operation, ms, describe(observe)));
+}
+/** Reads until a value comes. The deadline also ends a read that never returns. */
+export async function until<T>(what: string, read: () => T | undefined | Promise<T | undefined>, ms = 60_000, observe?: () => unknown): Promise<T> {
   const end = Date.now() + ms;
-  do { const value = await read(); if (value !== undefined) return value; await Bun.sleep(50); } while (Date.now() < end);
-  throw new Error(`Timed out waiting for ${what} (${ms} ms)`);
+  let reads = 0;
+  const failure = (progress: string) => new DeadlineError(what, ms, observe === undefined ? progress : `${progress}; ${describe(observe)}`);
+  do {
+    reads += 1;
+    const started = Date.now();
+    const value = await expire((async () => read())(), Math.max(1, end - started), () => failure(`read ${reads} had not returned after ${Date.now() - started} ms`));
+    if (value !== undefined) return value;
+    await Bun.sleep(50);
+  } while (Date.now() < end);
+  const error = failure(`${reads} reads found nothing`);
+  console.error(`host-records wait expired: ${error.message}`);
+  throw error;
 }
 export function lines(stream: NodeJS.ReadableStream, receive: (row: string) => void): void {
   let pending = "";
   stream.setEncoding("utf8");
   stream.on("data", (chunk: string) => { pending += chunk; for (let end = pending.indexOf("\n"); end >= 0; end = pending.indexOf("\n")) { const row = pending.slice(0, end); pending = pending.slice(end + 1); receive(row); } });
 }
-export async function command(argv: string[], cwd?: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
-  const child = Bun.spawn(argv, { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-  const [out, err, status] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-  if (status !== 0) throw new Error(`${argv[0]} ${argv.slice(1).join(" ")} exited ${status}: ${err}`);
-  return out;
+type Member = { pid: number; parent: number; group: number; started: string };
+function runningMember(pid: number): Member | undefined {
+  let raw: string;
+  try { raw = readFileSync(`/proc/${pid}/stat`, "utf8"); }
+  catch (error) { if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined; throw error; }
+  const fields = raw.slice(raw.lastIndexOf(")") + 2).split(" ");
+  return fields[0] === "Z" || fields[0] === "X" ? undefined : { pid, parent: Number(fields[1]), group: Number(fields[2]), started: fields[19]! };
+}
+function send(pid: number, signal: "SIGSTOP" | "SIGKILL"): void {
+  try { process.kill(pid, signal); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+}
+function stopTree(root: number): Member[] {
+  const found = new Map<number, Member>();
+  for (let size = -1; size !== found.size;) {
+    size = found.size;
+    for (const each of readdirSync("/proc").filter((name) => /^\d+$/.test(name)).flatMap((name) => runningMember(Number(name)) ?? [])) {
+      if (found.has(each.pid) || !(each.group === root || found.has(each.parent))) continue;
+      found.set(each.pid, each);
+      send(each.pid, "SIGSTOP");
+    }
+  }
+  return [...found.values()];
+}
+async function killTree(root: number, evidence?: string): Promise<void> {
+  const members = stopTree(root);
+  if (evidence !== undefined) record(evidence, { at: Date.now(), signal: "SIGKILL", processGroup: root, members: members.map(({ pid, started }) => ({ pid, started, exe: (() => { try { return readlinkSync(`/proc/${pid}/exe`); } catch { return "exited"; } })() })) });
+  for (const { pid } of members) send(pid, "SIGKILL");
+  const left = () => members.filter(({ pid, started }) => runningMember(pid)?.started === started);
+  await until(`every process of tree ${root} to end`, () => left().length === 0 ? true : undefined, 20_000, left);
+}
+async function settleChild<T>(child: ChildProcess, ended: Promise<T>, observe: () => unknown): Promise<T> {
+  const operation = `process ${child.pid} to exit and its output to close`;
+  try { return await bounded(operation, ended, 5_000, observe); }
+  catch (error) {
+    if (!(error instanceof DeadlineError)) throw error;
+    for (const stream of [child.stdin, child.stdout, child.stderr]) stream?.destroy();
+    child.unref();
+    return await bounded(operation, ended, 5_000, observe);
+  }
+}
+/** Runs a command to its end. At the deadline it kills the command's whole process tree. */
+export async function command(argv: string[], cwd?: string, env: NodeJS.ProcessEnv = process.env, ms = COMMAND_MS): Promise<string> {
+  const child = spawn(argv[0]!, argv.slice(1), { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const out: Buffer[] = [], err: Buffer[] = [];
+  child.stdout.on("data", (bytes: Buffer) => { out.push(bytes); });
+  child.stderr.on("data", (bytes: Buffer) => { err.push(bytes); });
+  const ended = Promise.withResolvers<number | NodeJS.Signals | null>();
+  child.once("error", ended.reject);
+  child.once("close", (code, signal) => ended.resolve(code ?? signal));
+  const operation = `command ${argv.join(" ").slice(0, 500)}`;
+  const seen = () => ({ pid: child.pid, exit: child.exitCode ?? child.signalCode ?? "still running", stdout: tail(Buffer.concat(out).toString("utf8"), 1_000), stderr: tail(Buffer.concat(err).toString("utf8"), 1_000) });
+  let status: number | NodeJS.Signals | null;
+  try { status = await bounded(operation, ended.promise, ms, seen); }
+  catch (error) {
+    if (!(error instanceof DeadlineError) || child.pid === undefined) throw error;
+    const problems: string[] = [];
+    await killTree(child.pid).catch((problem: unknown) => { problems.push(String(problem)); });
+    await settleChild(child, ended.promise, seen).catch((problem: unknown) => { problems.push(String(problem)); });
+    throw problems.length === 0 ? error : new DeadlineError(operation, ms, `${error.observed}; cleanup: ${problems.join("; ")}`);
+  }
+  if (status !== 0) throw new Error(`${argv[0]} ${argv.slice(1).join(" ")} exited ${status}: ${Buffer.concat(err).toString("utf8")}`);
+  return Buffer.concat(out).toString("utf8");
 }
 export class Process {
   readonly child: ChildProcessWithoutNullStreams;
@@ -60,32 +154,26 @@ export class Process {
     lines(this.child.stdout, (row) => { if (row.startsWith("{")) this.rows.push(JSON.parse(row)); });
   }
   write(value: unknown): void { this.child.stdin.write(`${JSON.stringify(value)}\n`); }
+  observed(): Json {
+    return { pid: this.child.pid, exit: this.child.exitCode ?? this.child.signalCode ?? "still running", stdout: tail(present(join(this.dir, "stdout.log")), 1_000), stderr: tail(present(join(this.dir, "stderr.log")), 1_000) };
+  }
+  /** Waits for a process that was told to end, and lets go of output that something else still holds open. */
+  async settle(): Promise<void> { await settleChild(this.child, this.exited, () => this.observed()); }
   async kill(): Promise<void> {
     const pid = this.child.pid;
-    assert(pid !== undefined);
-    const members = readdirSync("/proc").filter((name) => /^\d+$/.test(name)).flatMap((name) => {
-      const raw = present(`/proc/${name}/stat`); if (!raw) return [];
-      const fields = raw.slice(raw.lastIndexOf(")") + 2).split(" ");
-      return Number(fields[2]) === pid ? [{ pid: Number(name), started: fields[19], exe: (() => { try { return readlinkSync(`/proc/${name}/exe`); } catch { return "exited"; } })() }] : [];
-    });
-    record(join(this.dir, "termination.jsonl"), { at: Date.now(), signal: "SIGKILL", processGroup: pid, members });
-    try { process.kill(-pid, "SIGKILL"); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
-    await this.exited;
-    await until("every captured executable to terminate", () => members.every((member) => {
-      const raw = present(`/proc/${member.pid}/stat`); if (!raw) return true;
-      const fields = raw.slice(raw.lastIndexOf(")") + 2).split(" ");
-      return fields[19] !== member.started || fields[0] === "Z" || fields[0] === "X";
-    }) ? true : undefined);
+    assert(pid !== undefined, `The process of ${this.dir} never started`);
+    try { await killTree(pid, join(this.dir, "termination.jsonl")); } finally { await this.settle(); }
   }
 }
 export async function socketCall(path: string, request: Json): Promise<Json> {
   const socket = createConnection(path);
   const result = Promise.withResolvers<Json>();
-  const timer = setTimeout(() => result.reject(new Error(`Socket request ${request.kind ?? request.operation} timed out`)), 30_000);
+  let last = "no line";
   socket.once("error", result.reject);
-  lines(socket, (line) => { try { const row = JSON.parse(line); if (row.id === request.id || row.requestId === request.requestId) result.resolve(row); } catch (error) { result.reject(error); } });
+  lines(socket, (line) => { last = tail(line, 1_000); try { const row = JSON.parse(line); if (row.id === request.id || row.requestId === request.requestId) result.resolve(row); } catch (error) { result.reject(error); } });
   socket.once("connect", () => socket.write(`${JSON.stringify(request)}\n`));
-  try { return await result.promise; } finally { clearTimeout(timer); socket.destroy(); }
+  try { return await bounded(`socket request ${request.kind ?? request.operation} on ${path}`, result.promise, 30_000, () => ({ connecting: socket.connecting, last })); }
+  finally { socket.destroy(); }
 }
 export function cleanEnvironment(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const inherited = Object.fromEntries(["HOME", "GOPATH", "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR", "npm_config_cache"].flatMap((name) => process.env[name] === undefined ? [] : [[name, process.env[name]]]));
@@ -93,16 +181,20 @@ export function cleanEnvironment(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 export class Rpc {
   readonly replies = new Map<string, Json>();
-  readonly pending = new Map<string, PromiseWithResolvers<Json>>();
+  readonly pending = new Map<string, ReturnType<typeof Promise.withResolvers<Json>>>();
+  private last: Json | undefined;
   constructor(readonly socket: Socket, readonly evidence: string) {
-    lines(socket, (line) => { const row = JSON.parse(line); record(evidence, { at: Date.now(), direction: "in", ...row }); if (row.id) { this.replies.set(row.id, row); this.pending.get(row.id)?.resolve(row); } });
-    socket.on("error", (error) => { for (const pending of this.pending.values()) pending.reject(error); });
+    lines(socket, (line) => { const row = JSON.parse(line); this.last = { type: row.type, id: row.id }; record(evidence, { at: Date.now(), direction: "in", ...row }); if (row.id) { this.replies.set(row.id, row); this.pending.get(row.id)?.resolve(row); } });
+    const fail = (error: Error) => { for (const pending of this.pending.values()) pending.reject(error); };
+    socket.on("error", fail);
+    socket.once("close", () => fail(new Error(`The launcher connection closed; see ${evidence}`)));
   }
   async call(row: Json): Promise<Json> {
+    assert(!this.socket.destroyed, `The launcher connection closed before ${row.type} ${row.id}; see ${this.evidence}`);
     const result = Promise.withResolvers<Json>(); this.pending.set(row.id, result);
     record(this.evidence, { at: Date.now(), direction: "out", ...row });
     this.socket.write(`${JSON.stringify(row)}\n`);
-    const timer = setTimeout(() => result.reject(new Error(`RPC ${row.id} timed out`)), 90_000);
-    try { return await result.promise; } finally { this.pending.delete(row.id); clearTimeout(timer); }
+    try { return await bounded(`launcher RPC ${row.type} ${row.id}`, result.promise, 90_000, () => ({ lastFrame: this.last ?? "none", evidence: this.evidence })); }
+    finally { this.pending.delete(row.id); }
   }
 }

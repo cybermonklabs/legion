@@ -4,7 +4,6 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { REPLAY_STATE_ENTRY } from "../src/missed-messages";
 import {
   bootConsumer,
   type InterestEntry,
@@ -36,6 +35,7 @@ import {
   type SubscriptionControls,
   standInFetch,
 } from "../test/listener-stand-in";
+import { followsIn, positionsIn } from "../test/stored-records";
 
 useExtensionHarness();
 
@@ -164,11 +164,9 @@ describe("consumer delivery", () => {
         rowProbe(() => first.replies(inbox).includes("done"))
       );
 
-      const states = first.fixture.entries
-        .filter((entry) => entry.customType === "envoy-consumer-state")
-        .map((entry) => entry.data as Record<string, unknown>);
+      const states = positionsIn(first.fixture.entries);
       expect(states.filter((state) => "follows" in state)).toHaveLength(1);
-      expect(states.at(-1)).toEqual({ session_id: SESSION, resume: { stream_id: STREAM, seq: 4 } });
+      expect(states.at(-1)).toEqual({ consumer: STREAM, sequence: 4 });
       await first.stop();
 
       const whole = {
@@ -184,12 +182,7 @@ describe("consumer delivery", () => {
       expect(third.registrations[0]?.delivery?.resume).toEqual({ stream_id: STREAM, seq: 4 });
       await third.follow(issueTopic);
       await settle();
-      expect(
-        third.fixture.entries
-          .filter((entry) => entry.customType === "envoy-consumer-state")
-          .map((entry) => entry.data as Record<string, unknown>)
-          .filter((state) => "follows" in state)
-      ).toEqual([]);
+      expect(positionsIn(third.fixture.entries).filter((state) => "follows" in state)).toEqual([]);
     })
   );
 
@@ -201,12 +194,10 @@ describe("consumer delivery", () => {
       const session = await bootConsumer("consumer-state-not-carried", {
         hostSessionID: () => live,
       });
-      const ledgerStates = () =>
-        session.fixture.entries.filter((entry) => entry.customType === REPLAY_STATE_ENTRY);
 
       await session.follow(kept);
       await settle();
-      expect(JSON.stringify(ledgerStates())).toContain(kept);
+      expect(followsIn(session.fixture.entries)?.topics).toContain(kept);
 
       const mark = session.fixture.entries.length;
       live = "ses_after_state";
@@ -215,7 +206,7 @@ describe("consumer delivery", () => {
 
       expect(session.registrations.at(-1)?.topics).toContain("notifications.team.moved-to");
       const appended = session.fixture.entries.slice(mark);
-      expect(appended.filter((entry) => entry.customType === REPLAY_STATE_ENTRY)).toEqual([]);
+      expect(followsIn(appended)).toBeUndefined();
       expect(JSON.stringify(appended)).not.toContain(kept);
       expect(JSON.stringify(appended)).not.toContain("notifications.team.moved-to");
     })
@@ -259,10 +250,7 @@ describe("consumer delivery", () => {
           .filter((published) => published.subject === inbox)
           .map((published) => new TextDecoder().decode(published.data));
       };
-      const consumerStates = () =>
-        JSON.stringify(
-          fixture.entries.filter((entry) => entry.customType === "envoy-consumer-state")
-        );
+      const consumerStates = () => JSON.stringify(positionsIn(fixture.entries));
       const cards = () =>
         fixture.deliveries.filter((delivery) => delivery.customType === "envoy-message");
       const first = "ses_probe_first";
@@ -454,10 +442,7 @@ describe("consumer delivery", () => {
       expect(second.registrations.at(-1)?.topics).not.toContain(base);
       expect([...registry.topics]).not.toContain(topic);
       expect([...registry.topics]).not.toContain(base);
-      const states = second.fixture.entries.filter(
-        (entry) => entry.customType === REPLAY_STATE_ENTRY
-      );
-      expect(states.at(-1)?.data).not.toHaveProperty("unfollowed");
+      expect(followsIn(second.fixture.entries)).not.toHaveProperty("unfollowed");
     })
   );
 
@@ -470,20 +455,22 @@ describe("consumer delivery", () => {
       let refusingState = false;
       const first = await bootConsumer("resume-unwritten-a", {
         registry,
-        refuseEntry: (customType) => refusingState && customType === REPLAY_STATE_ENTRY,
+        refuseEntry: (customType, data) =>
+          refusingState && followsIn([{ type: "custom", customType, data }]) !== undefined,
       });
       await first.follow(unfollowed);
       await settle();
       await unfollowRefused(first, registry, [unfollowed]);
       refusingState = true;
-      await first.follow(unwritten);
-      await settle();
-      expect([...registry.topics]).toContain(unwritten);
-      const states = first.fixture.entries.filter(
-        (entry) => entry.customType === REPLAY_STATE_ENTRY
+      const following = first.follow(unwritten);
+      await until(
+        "the listener's row to name the topic",
+        rowProbe(() => registry.topics.has(unwritten))
       );
-      expect(JSON.stringify(states.at(-1)?.data)).not.toContain(unwritten);
+      await settle();
+      expect(followsIn(first.fixture.entries)?.topics).not.toContain(unwritten);
       await first.stop();
+      await following;
 
       const releasesBefore = registry.releases.length;
       const second = await bootConsumer("resume-unwritten-b", {

@@ -8,6 +8,7 @@ import {
   createClaudeRecordRuntime,
   createClaudeRecordDelivery,
   type ClaudeRecordRuntime,
+  recordClaudeGap,
 } from "../src/claude-record-delivery"
 import type { ChannelNotifier } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
@@ -25,8 +26,8 @@ const frame = (id: string) => ({
   }),
 })
 const runtimes = new Set<ClaudeRecordRuntime>()
-afterEach(() => {
-  for (const runtime of runtimes) runtime.close()
+afterEach(async () => {
+  await Promise.all(Array.from(runtimes, (runtime) => runtime.close()))
   runtimes.clear()
 })
 function runtimeOn(records: ReturnType<typeof createClaudeHostRecords>): ClaudeRecordRuntime {
@@ -135,6 +136,38 @@ test("restart after the row before completion does not hand over again", async (
   expect((await restarted.read()).completions).toHaveLength(1)
 })
 
+test("a keyed gap is recorded only once its row is saved, and a restart does not show it again", async () => {
+  const f = await fixture()
+  const gapId = JSON.stringify(["stream-1", 7])
+  const notice = { kind: "retention_gap", message: "older messages may be missing" } as const
+  const shown: string[] = []
+  const notifier: ChannelNotifier = { async notification({ content }) { shown.push(content) } }
+  const telling = recordClaudeGap(f.runtime, notifier, notice, gapId)
+  await until("the gap's notice", () => shown.length === 1)
+  expect((await f.runtime.read()).gaps.size).toBe(0)
+  await f.row("gap-row", shown[0] ?? "")
+  await telling
+  expect((await f.runtime.read()).gaps.has(gapId)).toBe(true)
+  const restarted = runtimeOn(createClaudeHostRecords({
+    binding, configDir: f.configDir, transcriptPath: f.transcriptPath,
+  }))
+  await recordClaudeGap(restarted, notifier, notice, gapId)
+  expect(shown).toHaveLength(1)
+})
+
+test("a session's message whose payload is an object is completed by its row", async () => {
+  const f = await fixture()
+  const delivery = deliveryOn(f.runtime, {
+    async notification({ content }) { await f.row("one", content) },
+  })
+  const raw = JSON.stringify({
+    source: "agent", source_session: "sender", event_id: "structured", topic: subject,
+    payload_summary: "build state", payload: JSON.stringify({ state: "green", failed: 0 }),
+  })
+  expect(await delivery.enqueue({ subject, raw }, openDelivery)).toBe(true)
+  expect((await f.runtime.read()).completions[0]?.outcome.kind).toBe("conversation")
+})
+
 test("an outage after handover keeps the effect pending without another handover", async () => {
   const f = await fixture()
   let offline = false
@@ -169,16 +202,33 @@ test("an outage after handover keeps the effect pending without another handover
   expect((await runtime.read()).completions).toHaveLength(1)
 })
 
-test("closing a conversation ends its wait on a store that never answers", async () => {
+test("a closed conversation ends its waits at once, and is closed once its running store call ends", async () => {
   const f = await fixture()
-  const runtime = runtimeOn({ ...f.records, append: () => new Promise<never>(() => undefined) })
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const runtime = runtimeOn({
+    ...f.records,
+    async append(address, batch) {
+      entered.resolve()
+      await release.promise
+      return await f.records.append(address, batch)
+    },
+  })
   const saving = runtime
     .append([runtime.record("relay-position", { consumer: "stream-1", sequence: 1 })])
     .then(
       () => "saved",
       () => "ended",
     )
-  await settled()
-  runtime.close()
-  expect(await saving).toBe("ended")
+  await entered.promise
+  let closed = false
+  const closing = runtime.close().then(() => { closed = true })
+  try {
+    expect(await saving).toBe("ended")
+    await settled()
+    expect(closed).toBe(false)
+  } finally {
+    release.resolve()
+  }
+  await closing
 })

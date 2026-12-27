@@ -42,9 +42,12 @@ export interface CodexDeliveryOptions {
 }
 
 export interface CodexDelivery {
+  /** Calls keep their order: each looks at the turn only once the one before it is placed. */
   deliver(item: CodexInboxItem, deliveryKey?: string): Promise<void>
   turnStarted(): void
   turnEnded(): Promise<void>
+  /** The rollout that told of the turn was replaced, so only the new one can say that one runs. */
+  turnForgotten(): void
   sessionEnded(): void
   sessionResumed(): Promise<void>
   rebind(ended?: boolean): Promise<void>
@@ -71,6 +74,8 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   let ended = false
   const waiting = new Map<string, Waiter>()
   let sweeping: Promise<void> = Promise.resolve()
+  let placing: Promise<void> = Promise.resolve()
+  const halted = Promise.withResolvers<void>()
 
   const sweepOnce = async (): Promise<void> => {
     const directories = new Set([options.inboxDirectory(options.sessionId())])
@@ -142,81 +147,107 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     }
   }
 
+  const place = async (
+    item: CodexInboxItem,
+    deliveryKey: string | undefined,
+    earlier: Promise<void>,
+    placed: () => void,
+  ): Promise<void> => {
+    const swept = sweeping
+    const ready = Promise.race([earlier, halted.promise])
+      .then(() => swept)
+      .then(() => options.synchronize?.())
+    sweeping = ready.then(
+      () => undefined,
+      () => undefined,
+    )
+    const bindingCurrent = await ready
+    requireOpen()
+    if (bindingCurrent !== undefined && !bindingCurrent()) {
+      throw new Error(
+        "the Codex session changed while its transcript was being read; the message is sent again",
+      )
+    }
+    const sessionId = options.sessionId()
+    const directory = options.inboxDirectory(sessionId)
+    const dispatchMessageId = item.dispatchMessageId
+    const take = item.take?.sessionId === sessionId ? item.take : undefined
+    const plain = dispatchMessageId !== undefined && take?.messageId === dispatchMessageId
+    // Text rendering can omit the card's transcript ID while retaining the verified take.
+    const cardMessageId =
+      item.cardDispatchMessageId ?? (dispatchMessageId === undefined ? take?.messageId : undefined)
+    const proposed = { inbox: directory, entry: inboxItemName() }
+    const managed = plain && deliveryKey === undefined
+      ? await options.prepareManagedHandoff?.(proposed, { ...item, dispatchMessageId })
+      : cardMessageId !== undefined && take?.messageId === cardMessageId
+        ? await options.resumeManagedHandoff?.(directory, cardMessageId)
+        : undefined
+    if (managed === undefined && (!running || deliveryKey !== undefined)) {
+      await options.queue(item, deliveryKey)
+      return
+    }
+    requireOpen()
+    if (bindingCurrent !== undefined && !bindingCurrent()) {
+      throw new Error("the Codex session changed while preparing its handoff")
+    }
+    const name = (managed ?? proposed).entry
+    const alreadyWaiting = waiting.get(name)
+    if (alreadyWaiting !== undefined) {
+      placed()
+      return alreadyWaiting.done
+    }
+    const managedHookTaken = options.managedHookTaken
+    const managedTaken = options.managedHandoffTaken
+    const confirmHookTake =
+      managed !== undefined && managedTaken !== undefined
+        ? () => managedTaken(managed)
+        : plain && managedHookTaken !== undefined
+          ? () => managedHookTaken(sessionId, directory, name)
+          : undefined
+    const written = Promise.withResolvers<void>()
+    written.promise.catch(() => undefined)
+    const landed = Promise.withResolvers<boolean>()
+    waiting.set(name, {
+      directory,
+      done: written.promise,
+      managed: managed !== undefined,
+      confirmHookTake,
+      landed: landed.promise,
+      resolve: written.resolve,
+      reject: written.reject,
+    })
+    try {
+      if (managed === undefined || (managed.stage && (await hookTakeState(directory, name)) === undefined)) {
+        await putInbox(directory, managed?.item ?? item, name)
+      }
+      landed.resolve(true)
+      placed()
+    } catch (error) {
+      landed.resolve(false)
+      waiting.delete(name)
+      throw error
+    }
+    if (!running && !ended) void sweep()
+    await written.promise
+  }
+
   return {
     async deliver(item, deliveryKey) {
       requireOpen()
-      const ready = sweeping.then(() => options.synchronize?.())
-      sweeping = ready.then(
-        () => undefined,
-        () => undefined,
-      )
-      const bindingCurrent = await ready
-      requireOpen()
-      if (bindingCurrent !== undefined && !bindingCurrent()) {
-        throw new Error(
-          "the Codex session changed while its transcript was being read; the message is sent again",
-        )
-      }
-      const sessionId = options.sessionId()
-      const directory = options.inboxDirectory(sessionId)
-      const dispatchMessageId = item.dispatchMessageId
-      const take = item.take?.sessionId === sessionId ? item.take : undefined
-      const plain = dispatchMessageId !== undefined && take?.messageId === dispatchMessageId
-      // Text rendering can omit the card's transcript ID while retaining the verified take.
-      const cardMessageId =
-        item.cardDispatchMessageId ?? (dispatchMessageId === undefined ? take?.messageId : undefined)
-      const proposed = { inbox: directory, entry: inboxItemName() }
-      const managed = plain && deliveryKey === undefined
-        ? await options.prepareManagedHandoff?.(proposed, { ...item, dispatchMessageId })
-        : cardMessageId !== undefined && take?.messageId === cardMessageId
-          ? await options.resumeManagedHandoff?.(directory, cardMessageId)
-          : undefined
-      if (managed === undefined && (!running || deliveryKey !== undefined)) {
-        await options.queue(item, deliveryKey)
-        return
-      }
-      requireOpen()
-      if (bindingCurrent !== undefined && !bindingCurrent()) {
-        throw new Error("the Codex session changed while preparing its handoff")
-      }
-      const name = (managed ?? proposed).entry
-      const alreadyWaiting = waiting.get(name)
-      if (alreadyWaiting !== undefined) return alreadyWaiting.done
-      const managedHookTaken = options.managedHookTaken
-      const managedTaken = options.managedHandoffTaken
-      const confirmHookTake =
-        managed !== undefined && managedTaken !== undefined
-          ? () => managedTaken(managed)
-          : plain && managedHookTaken !== undefined
-            ? () => managedHookTaken(sessionId, directory, name)
-            : undefined
-      const written = Promise.withResolvers<void>()
-      written.promise.catch(() => undefined)
-      const landed = Promise.withResolvers<boolean>()
-      waiting.set(name, {
-        directory,
-        done: written.promise,
-        managed: managed !== undefined,
-        confirmHookTake,
-        landed: landed.promise,
-        resolve: written.resolve,
-        reject: written.reject,
-      })
+      const placed = Promise.withResolvers<void>()
+      const earlier = placing
+      placing = placed.promise
       try {
-        if (managed === undefined || (managed.stage && (await hookTakeState(directory, name)) === undefined)) {
-          await putInbox(directory, managed?.item ?? item, name)
-        }
-        landed.resolve(true)
-      } catch (error) {
-        landed.resolve(false)
-        waiting.delete(name)
-        throw error
+        await place(item, deliveryKey, earlier, placed.resolve)
+      } finally {
+        placed.resolve()
       }
-      if (!running && !ended) void sweep()
-      await written.promise
     },
     turnStarted() {
       running = true
+    },
+    turnForgotten() {
+      running = false
     },
     turnEnded() {
       running = false
@@ -238,6 +269,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     turnRunning: () => running,
     stop() {
       stopped = true
+      halted.resolve()
       clearInterval(timer)
       return sweeping
         .then(() => {

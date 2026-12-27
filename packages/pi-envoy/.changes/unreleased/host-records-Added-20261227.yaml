@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Record handled relay messages, person turns, command states, keyed gaps, follows, ended role-topic
+  drain state and relay positions in append-only `envoy-host-record` transcript entries in
+  `@sjawhar/pi-envoy`, using the host's confirmed message and entry APIs (`sendMessageConfirmed`,
+  `appendEntryConfirmed`) when available. Keep frames pending with `progress` during store outages,
+  preserve handled identities for the conversation's lifetime without count eviction, keep Stop
+  withdrawals and late display confirmations durable, and import legacy entries at upgrade and after
+  rollbacks. A card held for a session the host has left goes back to the stream and shows only in its
+  own session. A session started with `/new` follows none of the topics of the session it replaces,
+  and a resumed session follows its own again. Keep the addressed session's credential while a
+  closed relay's accept or handoff still runs, including its retry and reply.
+time: 2026-12-27T09:15:00Z
+custom:
+  Issue: INFRA-8612

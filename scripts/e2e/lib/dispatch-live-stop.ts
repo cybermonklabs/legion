@@ -26,7 +26,6 @@ import {
   AGENT_STREAM_PROTOCOL as v,
 } from "../../../packages/contracts/src/agent-stream";
 import { deliverSubject } from "../../../packages/envoy-client/src/consumer-delivery";
-import { STOP_WITHDRAWN_ENTRY } from "../../../packages/pi-envoy/src/stop-withdrawn";
 import {
   ClaudeHost,
   type ClaudeInputs,
@@ -58,6 +57,8 @@ import {
   assistantMessages,
   type Entry,
   entries,
+  HOST_RECORD_ENTRY,
+  hostRecords,
   text,
   userMessages,
 } from "./session-settings-session-file";
@@ -422,13 +423,14 @@ class Proof {
       { timeout: responseMs }
     );
     const result = response.then(async (reply) => {
+      const request: { turn_id?: string } = reply.request().postDataJSON();
       const body: StopReply = await reply.json();
       await Bun.write(
         `${this.rig.evidence}/checks/${currentName()}-stop-${row.turn_id}.json`,
         JSON.stringify(
           {
             at: Date.now(),
-            request: reply.request().postDataJSON(),
+            request,
             response: body,
             session: row.session_id,
             status: reply.status(),
@@ -436,6 +438,10 @@ class Proof {
           null,
           2
         )
+      );
+      expect(
+        request.turn_id === row.turn_id,
+        `browser Stop named turn ${request.turn_id}, not ${row.turn_id}`
       );
       expect(
         row.outcome === "no_answer"
@@ -686,8 +692,8 @@ function assertQueueAbsent(evidence: QueueEvidence, body: string, id: string): v
 
 function assertPrivateEntriesExcluded(posts: readonly ModelPost[]): void {
   expect(
-    posts.every((post) => !JSON.stringify(post.input).includes(STOP_WITHDRAWN_ENTRY)),
-    `a model request contained the private ${STOP_WITHDRAWN_ENTRY} entry`
+    posts.every((post) => !JSON.stringify(post.input).includes(HOST_RECORD_ENTRY)),
+    `a model request contained a private ${HOST_RECORD_ENTRY} entry`
   );
 }
 
@@ -864,19 +870,22 @@ async function queuedSend(proof: Proof, control = false): Promise<void> {
     JSON.stringify(answer.withdrawn) === JSON.stringify([id]),
     `Stop did not withdraw exactly ${id}: ${JSON.stringify(answer)}`
   );
-  const withdrawals = afterStop.transcript.filter(
-    (entry) => entry.type === "custom" && entry.customType === STOP_WITHDRAWN_ENTRY
+  const completions = hostRecords(afterStop.transcript).flatMap((record) =>
+    record.kind === "completion" ? [record] : []
   );
+  const withdrawals = completions.filter(({ payload }) => payload.outcome.kind === "withdrawn");
   const withdrawal = withdrawals[0];
   expect(
     withdrawals.length === 1 &&
-      withdrawal?.data?.turnId === turn.id &&
-      JSON.stringify(withdrawal.data.messageIds) === JSON.stringify([id]) &&
-      typeof withdrawal.data.at === "number" &&
-      Number.isFinite(withdrawal.data.at) &&
-      withdrawal.data.at >= press.clickedAt &&
-      withdrawal.data.at <= Date.now(),
-    `the transcript did not hold one private withdrawal for this press: ${JSON.stringify(withdrawals)}`
+      withdrawal?.sessionId === host.id &&
+      withdrawal.payload.identity.person?.resource === "message" &&
+      withdrawal.payload.identity.person.id === id &&
+      withdrawal.payload.outcome.shown === false &&
+      completions.filter(({ payload }) => payload.identity.person?.id === id).length === 1 &&
+      Number.isFinite(withdrawal.recordedAt) &&
+      withdrawal.recordedAt >= press.clickedAt &&
+      withdrawal.recordedAt <= Date.now(),
+    `the transcript did not hold one saved withdrawal of ${id} for this press: ${JSON.stringify(withdrawals)}`
   );
   assertPrivateEntriesExcluded(modelPosts(proof));
   await page.getByText(STOPPED, { exact: true }).waitFor();

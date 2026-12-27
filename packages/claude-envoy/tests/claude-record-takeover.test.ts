@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -18,7 +18,8 @@ async function setup() {
   await writeFile(transcriptPath, "")
   await mkdir(join(stateDirectory, "turns"), { recursive: true })
   const records = createClaudeHostRecords({ binding, configDir, transcriptPath })
-  return { configDir, stateDirectory, transcriptPath, records, binding }
+  const recordsFile = join(configDir, `envoy-host-records-${sessionId}.jsonl`)
+  return { recordsFile, stateDirectory, records, binding }
 }
 
 test("accepted attempt imports without completion or a second acceptance", async () => {
@@ -30,11 +31,37 @@ test("accepted attempt imports without completion or a second acceptance", async
   expect(result.value.completions).toEqual([])
 })
 
+test("a command an earlier release left queued imports as result not known", async () => {
+  const f = await setup()
+  await writeFile(userTurnStateFile(f.stateDirectory, sessionId), JSON.stringify({ handled: [], commands: [[`${message}#1`, "queued"]], rows: [] }))
+  const result = await takeOverClaudeRecords({ ...f, now: () => 100 })
+  if (result.kind !== "found") throw new Error(JSON.stringify(result))
+  const states = [...result.value.commands.values()].map(({ state }) => state)
+  expect(new Set(states)).toEqual(new Set(["result-not-known"]))
+  expect(result.value.completions).toEqual([])
+})
+
 test("unreadable initialized legacy state never becomes an empty takeover", async () => {
   const f = await setup()
   await writeFile(replayStateFile(f.stateDirectory, sessionId), "not json")
   expect((await takeOverClaudeRecords({ ...f, now: () => 100 })).kind).toBe("unavailable")
   expect((await f.records.read(binding)).kind).toBe("absent")
+})
+
+test("a damaged record file stops the takeover, and only a missing one is rebuilt", async () => {
+  const f = await setup()
+  const topics = ["notifications.team.deploys"]
+  await writeFile(replayStateFile(f.stateDirectory, sessionId), JSON.stringify({ ledger: [], state: { topics } }))
+  expect((await takeOverClaudeRecords({ ...f, now: () => 100 })).kind).toBe("found")
+
+  await writeFile(f.recordsFile, "damaged\n")
+  expect((await takeOverClaudeRecords({ ...f, now: () => 101 })).kind).toBe("unavailable")
+  expect(await readFile(f.recordsFile, "utf8")).toBe("damaged\n")
+
+  await rm(f.recordsFile)
+  const rebuilt = await takeOverClaudeRecords({ ...f, now: () => 102 })
+  if (rebuilt.kind !== "found") throw new Error(JSON.stringify(rebuilt))
+  expect(claudeRecordReplay(rebuilt.value).state?.topics).toEqual(topics)
 })
 
 test("marked legacy replay changes retain record follows and unmarked rollback replaces them", async () => {
@@ -52,4 +79,19 @@ test("marked legacy replay changes retain record follows and unmarked rollback r
   if (result.kind !== "found") throw new Error(JSON.stringify(result))
   expect(claudeRecordReplay(result.value).state?.topics).toEqual(["notifications.team.rollback"])
   expect(result.value.initialization?.firstUpgradedAt).toBe(103)
+})
+
+test("a position saved in the replay file keeps its follow times, ends and owed frames", async () => {
+  const f = await setup()
+  const topic = "notifications.legion.ACME.controller"
+  const consumer = {
+    resume: { stream_id: "stream-1", seq: 7 },
+    follows: { [topic]: 10 },
+    ended: { [topic]: 30 },
+    drain: { passed: 9, owed: [{ seq: 8, subject: topic, stored_at: "2026-12-27T00:00:00Z" }] },
+  }
+  await writeFile(replayStateFile(f.stateDirectory, sessionId), JSON.stringify({ ledger: [], state: { topics: [topic] }, consumer }))
+  const result = await takeOverClaudeRecords({ ...f, now: () => 100 })
+  if (result.kind !== "found") throw new Error(JSON.stringify(result))
+  expect(claudeRecordReplay(result.value).consumer).toEqual(consumer)
 })

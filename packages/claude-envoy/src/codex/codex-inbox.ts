@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { writeAtomicStateFile } from "../session-state"
 import type { TakenMessage } from "../taken-messages"
 
@@ -12,6 +13,8 @@ export interface CodexInboxItem {
   readonly dispatchMessageId?: string
   readonly cardDispatchMessageId?: string
   readonly take?: TakenMessage
+  /** What the message's row is recorded under, once Codex has written it. */
+  readonly identity?: HandledIdentity
 }
 
 export type CodexInboxTaker = "hook" | "server"
@@ -182,10 +185,10 @@ export async function takeInbox(
   return taken
 }
 
-const INBOX_CONTEXT_HEADER =
+export const INBOX_CONTEXT_HEADER =
   "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):"
 
-const DISPATCH_ITEM_PREFIX = "A person wrote to you from Dispatch (message "
+export const DISPATCH_ITEM_PREFIX = "A person wrote to you from Dispatch (message "
 
 export function inboxContext(items: readonly CodexInboxItem[]): string {
   return [
@@ -272,6 +275,37 @@ export function recordQueued(
   const temporary = join(sentDirectory, `.${randomBytes(4).toString("hex")}.tmp`)
   writeFileSync(temporary, JSON.stringify({ sent }), { mode: 0o600 })
   renameSync(temporary, file)
+}
+
+export interface LegacyQueueRun {
+  readonly runId: string
+  readonly at: number
+  readonly digest: string
+  readonly take: TakenMessage
+}
+
+/** The runs whose takes an earlier release kept here. A host with records keeps none. */
+export async function legacyQueueRuns(directory: string): Promise<readonly LegacyQueueRun[]> {
+  const sentDirectory = join(directory, "sent")
+  const names = await readdir(sentDirectory).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT")) return []
+    throw error
+  })
+  const runs: LegacyQueueRun[] = []
+  for (const name of names) {
+    const digest = /^([0-9a-f]{64})\.json$/.exec(name)?.[1]
+    if (digest === undefined) continue
+    const sent = record(JSON.parse(await readFile(join(sentDirectory, name), "utf8")))?.["sent"]
+    if (!Array.isArray(sent)) throw new Error(`${join(sentDirectory, name)} holds no queue runs`)
+    for (const [index, entry] of sent.entries()) {
+      const at = record(entry)?.["at"]
+      const take = takenMessage(record(entry)?.["take"])
+      if (typeof at === "number" && take !== undefined) {
+        runs.push({ runId: `legacy:${digest}:${index}`, at, digest, take })
+      }
+    }
+  }
+  return runs
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
