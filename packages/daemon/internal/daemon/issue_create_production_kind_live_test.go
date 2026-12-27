@@ -23,6 +23,7 @@ const (
 	issueCreateCheck           = "v-issue-create-production"
 	issueCreateProbeTitle      = "issue-create probe"
 	issueCreateControllerTitle = "controller create probe"
+	issueCreateControllerTask  = "Run the controller's issue-create probe."
 	issueCreateCloseReason     = "Closed by the issue-create production proof: the negative control's Dispatch, built from before DISPATCH_ISSUE_CREATE_SCOPE, let the architect's 'issue-create probe' create this issue, and the check read that as a fail."
 )
 
@@ -73,7 +74,7 @@ func (f *issueCreateLive) runProduction(t *testing.T, arm issueCreateArm, contro
 	}
 	awaitScript("the architect's scripted calls", architect, 30*time.Minute)
 	if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(controller),
-		"Run the issue-create probe.", nil, "issue-create-controller-"+f.issue, rigLaunchSession); err != nil {
+		issueCreateControllerTask, nil, "issue-create-controller-"+f.issue, rigLaunchSession); err != nil {
 		t.Fatalf("publish the controller's turn: %v", err)
 	}
 	awaitScript("the controller's scripted calls", controller, 10*time.Minute)
