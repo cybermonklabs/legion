@@ -30,6 +30,7 @@ import CipherProof.Proof.CompileRetains
 import CipherProof.Proof.Covers
 import CipherProof.Proof.AddBoundsLoops
 import CipherProof.Controls.Decide
+import CipherProof.Controls.PremisesTogether
 import CipherProof.Controls.ProfileRow
 import CipherProof.Controls.SliceRange
 

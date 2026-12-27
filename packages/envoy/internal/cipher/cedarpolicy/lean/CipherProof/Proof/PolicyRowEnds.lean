@@ -152,11 +152,12 @@ def MakesNode (newNode : val) : Prop :=
   ∀ g : GoInterface, {{ (True : IProp GF) }} (App (Val newNode) (Val #g)) {{ (nd : AstNode), RET #nd; ⌜nd.v' = g⌝ }}
 
 /-- What is asked of `xast.Inspect`: over a condition's body it keeps what each call of `fn` keeps, it calls `fn` on
-honest nodes alone, and it gives the nodes back. -/
+honest nodes alone, and it gives the nodes back. `fn` is a Go function and not any value that can be called: Go keeps
+it in a cell of a function type, so the Go's `Inspect` could not meet a premise about every such value. -/
 def WalksNodes (inspect : val) (Nodes : List Condition → IProp GF) : Prop :=
-  ∀ (cs : List Condition) (c : Condition), c ∈ cs → ∀ nd : AstNode, nd.v' = c.Body' → ∀ (fn : val) (I : IProp GF),
-    (∀ n : GoInterface, NodeTyped n → {{ I }} (App (Val fn) (Val #n)) {{ (b : Bool), RET #b; I }}) →
-    {{ I ∗ Nodes cs }} (App (App (Val inspect) (Val #nd)) (Val fn)) {{ RET #(); I ∗ Nodes cs }}
+  ∀ (cs : List Condition) (c : Condition), c ∈ cs → ∀ nd : AstNode, nd.v' = c.Body' → ∀ (fn : GoFunc) (I : IProp GF),
+    (∀ n : GoInterface, NodeTyped n → {{ I }} (App (Val #fn) (Val #n)) {{ (b : Bool), RET #b; I }}) →
+    {{ I ∗ Nodes cs }} (App (App (Val inspect) (Val #nd)) (Val #fn)) {{ RET #(); I ∗ Nodes cs }}
 
 attribute [-instance] pure_wp_slice_for_range in
 /-- One row whose id is new. It returns `nil, nil` and an error when the parser fails, when the row's effect is not the
@@ -384,6 +385,7 @@ theorem wp_policy_row_ends (own : GoTree → IProp GF) (reads : GoString → GoI
     wp_auto
     wp_apply (hnode c.Body') as %nd %hnd
     have hmem : c ∈ cs := List.mem_of_getElem? hc
+    rw [recv_eq_func_mk]
     wp_apply (hwalk cs c hmem nd hnd _ (iprop(isPkgInit (PROP := IProp GF)
       pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗ remember_ptr ↦ remember ∗ Groups)) ?cb)
       $$ [Hrem Hgroups Hnodes] as ⟨⟨-, Hrem, Hgroups⟩, Hnodes⟩

@@ -155,8 +155,7 @@ Perennial.CipherBridge.rowsKept_retainsExactly
 # The loop's first error return, for an id that an earlier row has. It comes before the parser.
 Perennial.CipherBridge.wp_policy_body_error_duplicate
 # One row whose id is new, from the first line of the loop's body to each way out of it. Its premises are about
-# ParsePolicy, annotations, addBounds, principalIdentityNames, rememberGroup, NewNode and Inspect. Only for the
-# first is it shown that some function meets it, and nothing here shows that all of them can hold at once.
+# ParsePolicy, annotations, addBounds, principalIdentityNames, rememberGroup, NewNode and Inspect.
 Perennial.CipherBridge.wp_literal_uid
 Perennial.CipherBridge.wp_policy_row_ends
 # That loop, for every list of rows and under the same premises: every row kept, or nil, nil and an error, not
@@ -164,9 +163,16 @@ Perennial.CipherBridge.wp_policy_row_ends
 Perennial.CipherBridge.rowPairs_take
 Perennial.CipherBridge.wp_policy_loop_ends
 # compile itself, for every revision: nil, nil and an error, or a value that meets CompileRetainsExactly. It rests on
-# premises about eight functions that compile calls and one about a policy's memory. None is shown of the Go, and
-# nothing here shows that all of them can hold at once.
+# premises about eight functions that compile calls and one about a policy's memory. None is shown of the Go.
 Perennial.CipherBridge.wp_compile_retains
+# One memory of a policy, and with it the premises that a stand-in can meet, all at once. The functions are stand-ins and
+# not the Go. addBounds and the sort are not among them: their premises name the Go's own functions.
+Perennial.CipherBridge.policyMemory_splits
+Perennial.CipherBridge.policyMemory_conditions
+Perennial.CipherBridge.oneTree_memory
+Perennial.CipherBridge.parseOne_parses
+Perennial.CipherBridge.inspectOnce_walks
+Perennial.CipherBridge.premises_together
 
 # Package initialisation. The theorems named _initialised have no premise about another package. Those
 # before them are given the initialisers of the packages that theirs imports.

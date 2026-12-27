@@ -5,7 +5,8 @@ an error, or a nil error and a value that meets `CompileRetainsExactly`.
 **This rests on premises about eight functions that `compile` calls, and none of them is shown of the Go here:**
 `ParsePolicy`, `annotations`, `addBounds`, `principalIdentityNames`, `groupAddress`, cedar-go's `NewNode` and `Inspect`,
 and `slices.SortFunc` with the comparison that `compile` writes; and on one about the memory of a policy (`GivesConditions`).
-Nothing here shows that all of them can hold at once. A theorem under premises that cannot hold says nothing.
+`Controls/PremisesTogether.lean` meets six of the functions' premises and the one about the memory at once, with
+stand-ins and one memory. That is no evidence about the Go, and `addBounds` and the sort are not in it.
 -/
 module
 
