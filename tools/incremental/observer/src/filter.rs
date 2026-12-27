@@ -41,7 +41,7 @@ const HARMLESS: &[c_long] = &[
     SYS_rt_sigpending, SYS_rt_sigtimedwait, SYS_rt_sigsuspend,
     SYS_sigaltstack, SYS_pause, SYS_restart_syscall, SYS_futex, SYS_futex_waitv, SYS_set_robust_list,
     SYS_get_robust_list, SYS_set_tid_address, SYS_rseq, SYS_getpid, SYS_getppid, SYS_gettid,
-    SYS_getpgrp, SYS_setpgid, SYS_setsid, SYS_arch_prctl, SYS_prctl, SYS_personality,
+    SYS_getpgrp, SYS_setpgid, SYS_setsid, SYS_arch_prctl, SYS_personality,
     // the identity and the limits the process was given (the record holds them from its start)
     SYS_getuid, SYS_geteuid, SYS_getgid, SYS_getegid, SYS_getresuid, SYS_getresgid, SYS_getgroups,
     SYS_setuid, SYS_setgid, SYS_setreuid, SYS_setregid, SYS_setresuid, SYS_setresgid, SYS_setgroups,
@@ -168,6 +168,8 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     block(&mut p, SYS_ioctl, &[i(LD, 0, 0, 24), i(JGE, 0, 2, 0x8900), i(JGT, 1, 0, 0x89ff), no, go]);
     // clone stops where it makes a process and no thread. clone3 has its flags in memory, so it always stops.
     block(&mut p, SYS_clone, &[i(LD, 0, 0, 16), i(JSET, 0, 1, CLONE_THREAD as u32), go, no]);
+    // prctl stops where a process says that it takes in the orphans below it.
+    block(&mut p, SYS_prctl, &[i(LD, 0, 0, 16), i(JEQ, 1, 0, PR_SET_CHILD_SUBREAPER as u32), go, no]);
     // ptrace stops where it takes hold of a process, which may be a stranger's.
     #[allow(clippy::unnecessary_cast)] // musl gives these another type than glibc
     let (attach, seize) = (PTRACE_ATTACH as u32, PTRACE_SEIZE as u32);

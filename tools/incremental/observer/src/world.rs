@@ -17,7 +17,7 @@ use crate::cache::Cache;
 use crate::mem::Whose;
 use crate::own::{Owned, Owner, below, join, split, ups};
 use crate::span::{FILE, Gap, Item, LINK, Mark, NAMES, SHARED, Spans};
-use crate::{Ask, Digest, Fact, Got, Seen, Settings, mem, net};
+use crate::{Ask, Digest, Fact, Got, Seen, Settings, Way, mem, net};
 use libc::*;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1015,10 +1015,12 @@ impl World {
                     self.gap_at(tid, "attribute", &path, "an extended attribute of it");
                 }
             }
-            SYS_fork | SYS_vfork | SYS_clone => self.state().spans.fork(tid),
+            SYS_prctl => self.state().spans.reaps(tid),
+            SYS_fork | SYS_vfork => self.state().spans.fork(tid),
+            SYS_clone => self.fork(tid, args[0]),
             SYS_clone3 => match mem::words::<1>(tid, args[0]) {
-                Ok([flags]) if flags & CLONE_THREAD as u64 != 0 => {}
-                Ok(_) | Err(_) => self.state().spans.fork(tid),
+                Ok([flags]) => self.fork(tid, flags),
+                Err(error) => self.unread(call, error),
             },
             SYS_execve => with(cwd, args[0], &|path| self.exec(tid, path, 0)),
             SYS_execveat => {
@@ -1256,6 +1258,24 @@ impl World {
             Some(peer) => drop(state.bound.insert(peer, target)),
             None => {}
         }
+    }
+
+    /// A process or a thread is made.
+    fn fork(&self, tid: i32, flags: u64) {
+        if flags & CLONE_THREAD as u64 != 0 {
+            return;
+        }
+        if flags & CLONE_PARENT as u64 != 0 {
+            self.gap(
+                tid,
+                "process",
+                "it made a process that is not below it, so nobody knows whose its uses are".to_owned(),
+            );
+        }
+        if flags & CLONE_UNTRACED as u64 != 0 && !crate::notify::works() | (self.settings.way == Way::Trace) {
+            self.gap(tid, "process", "it made a process that no tracer may watch".to_owned());
+        }
+        self.state().spans.fork(tid);
     }
 
     /// Whether another process may be asked for: the work's own, and the client, which lives as long as the work does.

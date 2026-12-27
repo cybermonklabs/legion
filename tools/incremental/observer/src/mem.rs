@@ -235,6 +235,13 @@ pub fn process(pid: i32) -> Option<(i32, u64)> {
     Some((parent, words.nth(17)?.parse().ok()?))
 }
 
+/// When a process began, and where the stack of its program begins.
+pub fn program(pid: i32) -> Option<(u64, u64)> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace().skip(19);
+    Some((words.next()?.parse().ok()?, words.nth(5)?.parse().ok()?))
+}
+
 /// The time now, as [`process`] gives it.
 pub fn now() -> u64 {
     let mut now: timespec = unsafe { std::mem::zeroed() };
@@ -244,8 +251,8 @@ pub fn now() -> u64 {
 }
 
 /// A process that began at this time or later and still runs, below `by`, or as an orphan of the work. `first` is the first
-/// process of the work.
-pub fn started_below(by: i32, first: i32, at: u64) -> Option<i32> {
+/// process of the work. `is_adopted` says of a parent and of the time at which its child began, whether it only took it in.
+pub fn started_below(by: i32, first: i32, at: u64, is_adopted: &dyn Fn(i32, u64) -> bool) -> Option<i32> {
     let me = std::process::id().cast_signed();
     let names = std::fs::read_dir("/proc").ok()?.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok());
     let all: std::collections::HashMap<i32, (i32, u64)> = names.filter_map(|pid| Some((pid, process(pid)?))).collect();
@@ -254,7 +261,9 @@ pub fn started_below(by: i32, first: i32, at: u64) -> Option<i32> {
         for _ in 0..64 {
             match all.get(&at) {
                 Some((parent, _)) if *parent == by => return true,
-                Some((parent, _)) if *parent == me => return at != first,
+                // Another recorder in this program has a first process of its own.
+                Some((parent, _)) if *parent == me => return at != first && !is_owned(at),
+                Some((parent, began)) if is_adopted(*parent, *began) => return true,
                 Some((parent, _)) => at = *parent,
                 None => return false,
             }

@@ -34,6 +34,7 @@ fn main() {
     let mut over: Vec<std::process::Child> = Vec::new();
     let mut threads: Vec<std::thread::JoinHandle<()>> = Vec::new();
     let mut servers = Vec::new();
+    let mut helper: Option<std::process::Child> = None;
     for line in std::io::stdin().lock().lines() {
         let line = line.expect("an order");
         let mut words = line.split_whitespace();
@@ -45,6 +46,37 @@ fn main() {
                 }
             }
             "read" => drop(read(&what)),
+            // A process that is only forked tries to become a program that the kernel refuses, and then does this unit itself.
+            "refused" => {
+                let child = unsafe { libc::fork() };
+                if child == 0 {
+                    let none = c"none".as_ptr();
+                    unsafe { libc::execv(none, [none, std::ptr::null()].as_ptr()) };
+                    if let Some(at) = &mark_at {
+                        mark(at, "begin", &what);
+                        read("b.txt");
+                        mark(at, "end", &what);
+                    }
+                    unsafe { libc::_exit(0) };
+                }
+                unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
+            }
+            // A process that answers over a pipe, with what it read when it was asked first.
+            "helper" => {
+                let line = "while read what; do test -n \"$kept\" || read kept < $what; echo $kept; done";
+                let mut started = std::process::Command::new("/bin/sh");
+                let started =
+                    started.args(["-c", line]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+                helper = Some(started.spawn().expect("a helper"));
+            }
+            "ask" => {
+                let one = helper.as_mut().expect("a helper");
+                writeln!(one.stdin.as_mut().expect("its input"), "{what}").expect("the helper takes it");
+                let mut said = [0u8; 1];
+                while said != *b"\n" {
+                    std::io::Read::read_exact(one.stdout.as_mut().expect("its output"), &mut said).expect("an answer");
+                }
+            }
             "lock" => drop(std::fs::File::open(&what).expect("a file").try_lock()),
             "serve" => {
                 let server = std::os::unix::net::UnixListener::bind(&what).expect("an address");
