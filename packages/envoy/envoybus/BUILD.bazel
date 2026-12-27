@@ -62,7 +62,9 @@ go_test(
         "rooms_test.go",
         "runner_consumer_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/envoybus/envoybustest:go_files",  # keep
+    ],
     embed = [":envoybus"],
     deps = [
         "//packages/envoy/clock/clocktest",

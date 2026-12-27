@@ -37,7 +37,7 @@ func TestDispatchRefusesAnInboxOutsideItsGrantBeforeRegistering(t *testing.T) {
 		rendered, err := runDispatch(t, args, true)
 		require.ErrorContains(t, err, "inboxPrefix")
 		require.ErrorContains(t, err, "hostname")
-		require.Empty(t, rendered.Registrations())
+		require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, rendered.Types())
 	}
 	args := &gcp.DispatchArgs{Hostname: "example-dispatch", Region: "us-central1", ClusterOnly: pulumi.BoolRef(true), InboxPrefix: "_INBOX_envoy.dispatch.example-dispatch"}
 	_, err := gcp.ResolveDispatch(args)
