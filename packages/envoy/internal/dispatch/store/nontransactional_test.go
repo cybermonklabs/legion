@@ -289,7 +289,8 @@ func TestDeferredIndexesBuildTheSecondIndexAfterTheFirstFails(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `create table user_threads (
 		login text, replied_at timestamptz, dismissed_at timestamptz, thread_id text,
 		project_key text, issue_key text, artifact_id text);
-		create table legion_current (value jsonb, field text)`); err != nil {
+		create table legion_current (value jsonb, field text);
+		create table document_block_texts (artifact_id uuid, block_id text, version integer, text text)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.MigrateDeferredIndexes(ctx); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
