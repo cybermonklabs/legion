@@ -54,9 +54,6 @@ func messageScopeFrom(id string) string {
 	return `from messages m ` + messageScopeJoin + ` where m.id = ` + id
 }
 
-var commentStepJoins = commentOwnScopeJoin + ` ` + commentSpecJoin + `
-		left join artifacts own on own.id = ` + commentOwnScope
-
 func storedCommentScopeWalk(start string) string {
 	step := commentOwnScope + `, c.reply_to, cs.id, c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id`
 	return `walk (depth, id, own_doc, reply_to, spec_doc, issue_key, artifact_id,
@@ -136,10 +133,47 @@ func (scope loaderScopeAccess) document(id string) string {
 		where scope_document.id = ` + id + ` and ` + scope.documentAvailable("scope_document") + `)`
 }
 
+func (scope loaderScopeAccess) accessTested(test string) string {
+	if scope.viewer == nil {
+		return `false`
+	}
+	if scope.every != "" {
+		return `(case when ` + scope.every + ` then false else ` + test + ` end)`
+	}
+	return test
+}
+
+func (scope loaderScopeAccess) askHidden() string {
+	return scope.accessTested(`(k.id is not null and not (` + scope.itemReadable("k") + `)
+		and ` + scope.visible("ask", `k.id::text`) + ` and ` + scope.visible("artifact", documentAddressOf(askScope)) + `)`)
+}
+
+func (scope loaderScopeAccess) replyHidden() string {
+	return scope.accessTested(`exists (select 1 from comments scope_reply where scope_reply.id = c.reply_to
+		and not (` + scope.itemReadable("scope_reply") + `) and ` + scope.visible("comment", `scope_reply.id::text`) + `
+		and ` + scope.visible("artifact", documentAddressOf(replySelection(`scope_reply.id`))) + `)`)
+}
+
+func replySelection(id string) string {
+	return `(select coalesce(` + commentOwnScope + `, case when c.reply_to is null then cs.id end)
+		from comments c ` + commentOwnScopeJoin + ` ` + commentSpecJoin + ` where c.id = ` + id + `)`
+}
+
+func documentAddressOf(id string) string {
+	return `(select scope_selected.ref_key from artifacts scope_selected where scope_selected.id = ` + id + `)`
+}
+
+func (scope loaderScopeAccess) commentStepJoins() string {
+	return commentOwnScopeJoin + `
+		cross join lateral (select ` + scope.askHidden() + ` as ask_hidden offset 0) scope_ask
+		cross join lateral (select ` + commentOwnScopeOf(`case when scope_ask.ask_hidden then null::uuid else `+askScope+` end`) + ` as own_doc,
+			case when ` + scope.replyHidden() + ` then null::uuid else c.reply_to end as reply_to offset 0) scope_step`
+}
+
 func (scope loaderScopeAccess) commentBlocked() string {
 	direct := commentOwnScopeOf(`null::uuid`)
 	readable := scope.visible("ask", `k.id::text`) + ` and ` + scope.itemReadable("k")
-	return `(case when ` + direct + ` is null and k.id is not null
+	return `(case when ` + direct + ` is null and k.id is not null and not scope_ask.ask_hidden
 		then ` + askBlocks(readable, `k.issue_key`, `c.issue_key`, askSelectsOnlyItsSpec("k", "ks")) + ` else false end)`
 }
 
@@ -148,19 +182,21 @@ func askBlocks(readable, askIssue, issue, onlySpec string) string {
 }
 
 func (scope loaderScopeAccess) commentWalk(start string) string {
-	step := commentOwnScope + `, ` + scope.documentAvailable("own") + `,
-			c.reply_to, cs.id, case when c.reply_to is null and ` + commentOwnScope + ` is null then ` + scope.documentAvailable("cs") + ` end,
+	joins := scope.commentStepJoins() + ` ` + commentSpecJoin + `
+		left join artifacts own on own.id = scope_step.own_doc`
+	step := `scope_step.own_doc, ` + scope.documentAvailable("own") + `,
+			scope_step.reply_to, cs.id, case when scope_step.reply_to is null and scope_step.own_doc is null then ` + scope.documentAvailable("cs") + ` end,
 			` + scope.commentBlocked() + `, c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id`
 	readable := ` and ` + scope.visible("comment", `c.id::text`) + ` and ` + scope.itemReadable("c")
 	return `walk (depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible, blocked,
 			issue_key, artifact_id, ask_present, ask_issue_key, ask_artifact_id, path) as (
 			select 1, c.id, ` + step + `, array[c.id]
-			from comments c ` + commentStepJoins + `
+			from comments c ` + joins + `
 			where c.id = ` + start + readable + `
 			union all
 			select w.depth + 1, c.id, ` + step + `, w.path || c.id
 			from walk w
-			join comments c on c.id = w.reply_to ` + commentStepJoins + `
+			join comments c on c.id = w.reply_to ` + joins + `
 			where w.own_doc is null and not w.blocked and w.reply_to is not null
 			  and not (w.reply_to = any(w.path))` + readable + `
 		),
@@ -227,9 +263,12 @@ func scopeReaderSQL(param string) (string, loaderScopeAccess) {
 // before target existence, author visibility and reader access are tested. An unavailable target
 // or required intermediary returns SQL null without substitution. An ask the reader may not read,
 // on the comment's own issue and holding no block, valid anchor or owner, still selects that
-// issue's spec in its place, and the walk never passes it. A stored deleted or retired document
-// remains a target. Artifact sources identify themselves; other unsupported kinds name no
-// document. Source-row admission and omission of unrequested scope stay with the caller.
+// issue's spec in its place, and the walk never passes it. A replied-to comment or an ask that
+// the reader may not read only through project or conversation access, while it and the document
+// it selects pass author reservation, adds nothing: the comment resolves from its own remaining
+// inputs, never from that intermediary's selection or past it. A stored deleted or retired
+// document remains a target. Artifact sources identify themselves; other unsupported kinds name
+// no document. Source-row admission and omission of unrequested scope stay with the caller.
 func ScopeColumn(kind, id, param string) string {
 	if kind == "artifact" {
 		return `(select ` + id + `::text as text_scope)`

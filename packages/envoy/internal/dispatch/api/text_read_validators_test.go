@@ -92,6 +92,10 @@ var scopeDependencies = []scopeDependency{
 	{name: "the spec of the answered ask's issue", nodeKind: graphstore.KindArtifact, issueNode: "spec", issueText: "tQr", artifactReason: scopeOwnerFirst,
 		threadsReason: scopeAskEntry},
 	{name: "the parent of a reply", nodeKind: graphstore.KindComment, issueNode: "tC", issueText: "tR", artifactReason: scopeOwnerFirst},
+	{name: "the spec of a reply whose parent another project hides", nodeKind: graphstore.KindArtifact, issueNode: "spec", issueText: "tX",
+		artifactReason: scopeOwnerFirst,
+		threadsReason: "a page of comment threads answers the threads whose root is a comment of the issue (commentThreadsWith); " +
+			"this reply's parent is a comment of another issue, so no thread holds it"},
 	{name: "an intermediate reply of a chain", nodeKind: graphstore.KindComment, issueNode: "tI1", issueText: "tI2", artifactReason: scopeOwnerFirst,
 		threadsReason: "a page of comment threads answers each thread's root and the comments whose reply_to names that root " +
 			"(readCommentThreadPage); the chain's end replies to the chain's middle, a reply, as no writer stores it (writers " +
@@ -379,6 +383,13 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 	seedScopedEventCopy(t, database, f.issue, "comment.created", texts.id("tI1"), chainEnd, "body", "The chain's end.")
 	texts.add("tI2", "comment", chainEnd)
 	comment("tN", "alice", map[string]any{"body": "The newest thread."})
+	hidden := createInteractionIssue(t, handler, "QHID", "A parent another project hides", "# Spec\n\nThe hidden passage.\n")
+	settled = append(settled, hidden.PrimaryArtifactID)
+	hiddenParent := createThreadComment(t, handler, hidden.Key, map[string]any{"body": "A parent bob may not read."}, "alice")
+	seedExec(t, database, "the parent's project made private", `update projects set owner = 'alice', visibility = 'private' where key = 'QHID'`)
+	comment("tX", "alice", map[string]any{"body": "A reply to a comment of another project."})
+	seedExec(t, database, "the reply's parent on the private project's issue", `update comments set reply_to = $2::uuid where id = $1::uuid`,
+		texts.id("tX"), hiddenParent.ID)
 
 	ask := func(name string, input map[string]any) {
 		t.Helper()

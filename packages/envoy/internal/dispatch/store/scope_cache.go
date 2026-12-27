@@ -38,7 +38,7 @@ var scopeCacheIndexes = []string{
 	"scope_cache_sessions_pkey", "scope_cache_sessions_owner", "scope_cache_sessions_generation", "scope_cache_members_person_group",
 }
 
-const ScopeCacheManifest = "fd927c4595c3ad2f993843aabde7bf24"
+const ScopeCacheManifest = "9ecee45476fbc2f703b39c6eecf5f6ea"
 
 var ScopeCacheManifestSQL = func() string {
 	var triggers []string
