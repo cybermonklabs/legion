@@ -1093,7 +1093,9 @@ The input accepts whitespace-separated explicit `//package:target` labels, inclu
 An invalid request fails without a whole-suite fallback.
 The only test invocation is `bazel test --config=ci --nocache_test_results` on those labels as array arguments; each label is first checked with an exact-label Bazel query.
 Tests execute on the hosted runner, not a remote executor.
-The setup restores the Bazel repository cache, and reads and writes the shared remote build cache with the four `LEGION_CACHE_R2_*` secrets that `ci.yaml` uses, so a run can take an artifact that `ci.yaml` built.
+The setup restores the Bazel repository cache.
+When the tested commit is the head of a branch of this repository or is on `main`, the setup also reads and writes the shared remote build cache with the four `LEGION_CACHE_R2_*` secrets that `ci.yaml` uses, so a run can take an artifact that `ci.yaml` built.
+Any other commit, such as a fork's, runs without that cache, because the tested checkout's setup action receives the key that writes it.
 Every requested test still runs: Bazel reuses no test result, and the evidence collector refuses one that the BEP marks as cached.
 
 Download the `test-target-<run-id>-<attempt>` artifact from the run.

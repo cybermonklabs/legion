@@ -76,6 +76,12 @@ jobs:
             --tested-sha="$TESTED_SHA" --labels="$REQUESTED_LABELS" \
             --request-id="$REQUEST_ID" --evidence="$EVIDENCE" --output "$BEP_DIR"
 
+      - name: Choose whether the tested commit gets the shared cache
+        id: cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" cache --output "$BEP_DIR"
+
       - name: Check out tested source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,11 +100,11 @@ jobs:
         with:
           host-go: 'true'
           export-go-env: 'true'
-          require-remote-cache: 'true'
-          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
-          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
-          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
-          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          require-remote-cache: ${{ steps.cache.outputs.use }}
+          cache-r2-endpoint: ${{ steps.cache.outputs.use == 'true' && secrets.LEGION_CACHE_R2_ENDPOINT || '' }}
+          cache-r2-bucket: ${{ steps.cache.outputs.use == 'true' && secrets.LEGION_CACHE_R2_BUCKET || '' }}
+          cache-r2-access-key-id: ${{ steps.cache.outputs.use == 'true' && secrets.LEGION_CACHE_R2_ACCESS_KEY_ID || '' }}
+          cache-r2-secret-access-key: ${{ steps.cache.outputs.use == 'true' && secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY || '' }}
 
       - name: Start isolated test Docker
         id: test-docker

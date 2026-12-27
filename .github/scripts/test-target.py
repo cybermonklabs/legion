@@ -93,6 +93,23 @@ def check(args):
     check_checkout(args.tested_checkout, args.output, request_at(args.output))
 
 
+def cache(args):
+    sha = request_at(args.output)["tested_sha"]
+    repository = os.environ["GITHUB_REPOSITORY"]
+
+    def ask(path, field):
+        return subprocess.check_output(["gh", "api", f"repos/{repository}/{path}", "--jq", field], text=True).strip()
+
+    use = int(ask(f"commits/{sha}/branches-where-head", "length")) > 0 or ask(
+        f"compare/main...{sha}?per_page=1", ".status"
+    ) in {"behind", "identical"}
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        output.write(f"use={str(use).lower()}\n")
+    print(f"shared build cache for {sha}: " + (
+        "used" if use else f"not used, since the commit is neither the head of a branch of {repository} nor on main"
+    ))
+
+
 def run(args):
     request = request_at(args.output)
     check_checkout(args.tested_checkout, args.output, request)
@@ -773,11 +790,12 @@ def main():
     for name in ("check", "run", "collect"):
         command = commands.add_parser(name)
         command.add_argument("--tested-checkout", type=Path, required=True)
-    for command in (prepare_parser, *[commands.choices[name] for name in ("check", "run", "collect")]):
+    commands.add_parser("cache")
+    for command in commands.choices.values():
         command.add_argument("--output", type=lambda value: Path(value).resolve(), required=True)
     args = parser.parse_args()
     try:
-        {"prepare": prepare, "check": check, "run": run, "collect": collect}[args.command](args)
+        {"prepare": prepare, "check": check, "cache": cache, "run": run, "collect": collect}[args.command](args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"test-target: {error}", file=sys.stderr)
         return 1

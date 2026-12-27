@@ -284,6 +284,40 @@ class TestTargetProof(unittest.TestCase):
             self.assertEqual((self.output / item["report"]).read_bytes(), content)
         return proof
 
+    def test_only_a_commit_of_this_repository_gets_the_shared_cache(self):
+        self.prepare()
+        tools = self.root / "gh-tools"
+        tools.mkdir()
+        gh = tools / "gh"
+        gh.write_text(
+            "#!/bin/sh\n"
+            'case "$2" in\n'
+            '  repos/owner/repo/commits/$TESTED/branches-where-head) echo "$HEADS" ;;\n'
+            '  "repos/owner/repo/compare/main...$TESTED?per_page=1") echo "$STATUS" ;;\n'
+            "  *) exit 1 ;;\n"
+            "esac\n"
+        )
+        gh.chmod(0o755)
+        for name, heads, status, given in (
+            ("the head of a branch", "1", "diverged", "use=true\n"),
+            ("an earlier commit of main", "0", "behind", "use=true\n"),
+            ("the tip of main", "0", "identical", "use=true\n"),
+            ("a commit of a fork", "0", "diverged", "use=false\n"),
+            ("a commit of a fork made on main", "0", "ahead", "use=false\n"),
+            ("no answer about its branches", "", "behind", ""),
+            ("a refused question", "1", "behind", ""),
+        ):
+            with self.subTest(name):
+                answer = self.root / "github-output"
+                answer.write_text("")
+                with patch.dict(
+                    os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"], HEADS=heads, STATUS=status,
+                    TESTED="0" * 40 if name == "a refused question" else self.tested_sha,
+                    GITHUB_REPOSITORY="owner/repo", GITHUB_OUTPUT=str(answer),
+                ):
+                    self.command("cache", "--output", self.output, succeeds=bool(given))
+                self.assertEqual(answer.read_text(), given)
+
     def test_evidence_mode_is_retained_and_invalid_mode_keeps_raw_inputs(self):
         self.prepare()
         self.assertEqual(json.loads((self.output / "request.json").read_text()).get("evidence"), "target-exit")
