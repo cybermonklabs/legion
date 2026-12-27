@@ -189,7 +189,9 @@ leg() {
 	# stores no leg at all. Every other chunk of this window was read through --bazel, which is
 	# the default.
 	local mode=${SF_LEG:-bazel}
-	local key=storedfresh-ref-${commit:0:12}-$kind
+	# SF_LEG_KEY sets apart the leg of a label list that is a part of a commit's own, so that it does
+	# not overwrite the archive that a chunk of the whole list stored.
+	local key=storedfresh-ref-${commit:0:12}-${SF_LEG_KEY:-}$kind
 	local base=""
 	while :; do
 		mapfile -t labels <"$list"

@@ -37,14 +37,15 @@ What the plan does not answer, and this does, each from the same query answer:
         `tags:odatrace`.
     A target of another module is no row of this window: `forced_order_intake_test` names
     `packages/daemon` and `./internal/intake`.
-  * A tagged wrapper (`--tagged <tag>`, which the plan reads as `ExactTag`) runs the tests of the
-    package's `_test.go` files that `//go:build <tag>` alone constrains, which
-    `//tools/tagged-tests` names at test time (tools/tagged-tests/tagged.go). They are read here
-    from the commit's own files. A plain `go_test` with `gotags` is no tagged wrapper: it runs its
-    whole binary.
   * A wrapper that names one test in its own `args` (`--test <name>`, or the name as the third
     word of a `timed_service_test`, which is how `issue_create_*_test` and
     `dispatch_basebuild_test` declare it) runs that test alone.
+
+Which tests a Go target runs is the census's answer (`bazel/casecap/census`), which the inventory
+takes its own list from. It reads the files the target itself compiles, so a rule whose `srcs` are a
+part of the package runs that part, and it applies the target's `-test.run`, `-test.skip`, shard
+and `--tagged` tag. The filter written here is the pattern the target declares where that pattern
+gives the same tests over the whole package, and otherwise the names, spelled out.
 
 A target whose filter none of these answers is written with an empty filter and the reason, and
 compare.py reports every row that uses it as incomplete rather than guessing its list.
@@ -57,11 +58,13 @@ is then out of date, which is a finding and not a thing to drop.
 
 import argparse
 import collections
+import json
 import os
 import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 
 FORCED_ORDER_RUN = "//packages/envoy/scripts:forced-order-run.sh"
 FORCED_ORDER = "//packages/envoy/scripts:forced-order.sh"
@@ -69,8 +72,6 @@ ENVOY_MODULE = "packages/envoy"
 RACE_BINARIES = "forced_order_binaries"
 NORACE_BINARIES = "hooked_test_binaries"
 DEFAULT_FORCED_ORDER_TESTS = "TestForcedOrder"
-BUILD_TAG = re.compile(r"^//go:build\s+(.+)$", re.M)
-TEST_FUNC = re.compile(r"^func ((?:Test|Fuzz|Example)[A-Za-z0-9_]*)\s*\(", re.M)
 TEST_NAME = re.compile(r"^(?:Test|Fuzz|Example)[A-Za-z0-9_]*$")
 
 
@@ -96,49 +97,54 @@ def program_of(files):
     return "./" + dirs.most_common(1)[0][0]
 
 
-_files = {}
+def census(root, repo, commit, requests):
+    """{label: the tests it runs, or why there is no answer} from the inventory's own census, over
+    the files of the commit. A request whose files the commit does not hold gets the reason."""
+    listing = subprocess.check_output(["git", "-C", repo, "ls-tree", "-r", "--name-only", commit], text=True)
+    held, out, asked = set(listing.splitlines()), {}, []
+    for request in requests:
+        absent = [name for name in request["Files"] if name not in held]
+        if absent or not request["Files"]:
+            out[request["Label"]] = "the commit does not hold %s" % (absent[:2] or "any file of it")
+        else:
+            asked.append(request)
+    with tempfile.TemporaryDirectory() as tree:
+        names = sorted({name for request in asked for name in request["Files"]})
+        batch = subprocess.run(["git", "-C", repo, "cat-file", "--batch"], stdout=subprocess.PIPE, check=True,
+                               input="".join("%s:%s\n" % (commit, name) for name in names).encode()).stdout
+        at = 0
+        for name in names:
+            end = batch.index(b"\n", at)
+            size = int(batch[at:end].split()[2])
+            path = pathlib.Path(tree) / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(batch[end + 1:end + 1 + size])
+            at = end + size + 2
+        answers = subprocess.run(["go", "run", str(root / "bazel/casecap/census/main.go")], cwd=tree, check=True,
+                                 input="".join(json.dumps(request) + "\n" for request in asked),
+                                 env={**os.environ, "GOWORK": "off", "GO111MODULE": "off"},
+                                 stdout=subprocess.PIPE, text=True).stdout.splitlines()
+    if len(answers) != len(asked):
+        raise SystemExit("the census gave %d answers to %d requests" % (len(answers), len(asked)))
+    for line in answers:
+        answer = json.loads(line)
+        out[answer["Label"]] = set(answer["Names"] or ())
+    return out
 
 
-def test_files(repo, commit, package):
-    """The text of each `_test.go` file of a package at the commit, read once a package with one
-    `git cat-file --batch`. None where the tree cannot be read whole. The answer is taken apart in
-    bytes: `--batch` gives each size in bytes, and these files hold characters of more than one."""
-    if (commit, package) in _files:
-        return _files[commit, package]
-    texts = None
-    listing = subprocess.run(["git", "-C", repo, "ls-tree", "--name-only", "%s:%s" % (commit, package)],
-                             capture_output=True, text=True)
-    if listing.returncode == 0:
-        names = [name for name in listing.stdout.splitlines() if name.endswith("_test.go")]
-        batch = subprocess.run(["git", "-C", repo, "cat-file", "--batch"], capture_output=True,
-                               input="".join("%s:%s/%s\n" % (commit, package, name)
-                                             for name in names).encode())
-        texts, rest = [], batch.stdout
-        for _ in names:
-            header, _, rest = rest.partition(b"\n")
-            parts = header.split()
-            if batch.returncode != 0 or len(parts) != 3 or parts[1] != b"blob":
-                texts = None
-                break
-            size = int(parts[2])
-            texts.append(rest[:size].decode("utf-8", "replace"))
-            rest = rest[size + 1:]
-    _files[commit, package] = texts
-    return texts
-
-
-def tagged_names(repo, commit, package, tag):
-    """The tests of the package's `_test.go` files that `//go:build <tag>` alone constrains, which
-    is what //tools/tagged-tests names when the test runs. None where the tree cannot be read."""
-    texts = test_files(repo, commit, package)
-    if texts is None:
-        return None
-    names = set()
-    for text in texts:
-        constraint = BUILD_TAG.search(text)
-        if constraint and constraint.group(1).strip() == tag:
-            names.update(found for found in TEST_FUNC.findall(text) if found != "TestMain")
-    return sorted(names)
+def filter_of(request, runs, whole, one):
+    """(run, skip, why it has none) of a Go target that runs `runs`, in a package that holds
+    `whole`."""
+    for answer in (runs, whole):
+        if isinstance(answer, str):
+            return "", "", answer
+    if one:
+        runs = runs & {one}
+    if not runs:
+        return "", "", "the census finds no test that this target runs"
+    run, skip = request["Run"] or ".*", request["Skip"]
+    declared = {name for name in whole if re.search(run, name) and not (skip and re.search(skip, name))}
+    return (run, skip, "") if declared == runs else ("^(%s)$" % "|".join(sorted(runs)), "", "")
 
 
 def module_path(repo, commit):
@@ -173,29 +179,28 @@ def named_test(graph, label):
     return None
 
 
-def go_rows(graph, document, repo, commit):
+def go_rows(graph, document, root, repo, commit):
     """(program, variant) -> {label: (run, skip, why it has none)} for the plan's Go targets."""
-    rows = collections.defaultdict(dict)
+    rows, targets, requests = collections.defaultdict(dict), [], []
+    listing = subprocess.check_output(["git", "-C", repo, "ls-tree", "-r", "--name-only", commit, ENVOY_MODULE], text=True)
+    tests = collections.defaultdict(list)
+    for name in listing.splitlines():
+        if name.endswith("_test.go"):
+            tests["./" + os.path.dirname(name)].append(name)
     for target in document["targets"]:
         request = target.get("variant")
         if target["runner"] not in ("go", "go+bun") or not request:
             continue
         program = program_of(request["Files"])
-        if program is None:
+        if program is None or not program.startswith("./" + ENVOY_MODULE):
             continue
-        run, skip, why = request["Run"], request["Skip"], ""
-        if request["ExactTag"]:
-            names = tagged_names(repo, commit, program[2:], request["ExactTag"])
-            if names:
-                run = "^(%s)$" % "|".join(names)
-            else:
-                why = ("no _test.go file of %s is constrained by //go:build %s alone"
-                       % (program, request["ExactTag"]) if names is not None else
-                       "the files of %s cannot be read at this commit" % program)
-        elif not run:
-            one = named_test(graph, target["label"])
-            run = "^%s$" % one if one else ".*"
-        rows[(program, variant_of(request["Race"], request["Tags"]))][target["label"]] = (run, skip, why)
+        targets.append((program, target["label"], request))
+        requests += [request, {**request, "Label": "whole " + target["label"], "Files": tests[program],
+                               "Run": "", "Skip": "", "ExactTag": "", "Shard": 0, "Shards": 1}]
+    answers = census(root, repo, commit, requests)
+    for program, label, request in targets:
+        rows[(program, variant_of(request["Race"], request["Tags"]))][label] = filter_of(
+            request, answers[label], answers["whole " + label], named_test(graph, label))
     return rows
 
 
@@ -291,7 +296,10 @@ def main(argv=None):
 
     graph = RuleGraph.load(saved=args.rules)
     document = inventory_plan.plan(graph, set(), root=pathlib.Path(args.repo))
-    problems = inventory_plan.problems(document)
+    # The executables of the configured graph name the one case of a report that Bazel writes. No
+    # list here is of such a target, so the plan is asked without them.
+    problems = [line for line in inventory_plan.problems(document)
+                if "nothing gathered the executables of the configured graph" not in line]
     if problems:
         print("%s: the plan of this commit is not whole, so no list is written:" % args.commit,
               file=sys.stderr)
@@ -299,7 +307,7 @@ def main(argv=None):
             print("  " + line, file=sys.stderr)
         return 2
 
-    rows = go_rows(graph, document, args.repo, args.commit)
+    rows = go_rows(graph, document, root, args.repo, args.commit)
     for key, targets in script_rows(graph, document).items():
         rows.setdefault(key, {}).update(targets)
     # How a row's targets take their arguments, which is what the reference reads it by. casecap

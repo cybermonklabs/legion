@@ -27,13 +27,16 @@ tool does not write.
 | `run.sh` | one shard inside a Job: `run.sh <shard> <shards> [in-pod\|bazel]` |
 | `reference.sh` | the executed reference of one commit, from that commit's own test targets |
 | `refmap.py` | what the run reported, by program: `observe` for a target, the log by import path for a script target |
-| `lists.py` | the label and filter lists of a commit, from `tools/inventory`'s plan |
-| `subtestnames-kind.patch` | the column that says what the source makes of a refused name |
+| `lists.py` | the label and filter lists of a commit, from `tools/inventory`'s plan and its census |
+| `subtestnames-kind.patch` | a column that says what the source makes of a refused name, and the early return |
+| `names.py` | what the source says of each subtest name a run reports; the judge and `literals.py` share it |
+| `literals.py` | holds the judge's reading of every row to the string literals of the source |
+| `literals_selftest.sh` | its controls: the worlds in which it must fail |
 | `gotestref.sh` | inside a Job: `go test -v` at each commit for the two programs no target runs |
 | `gotestcollect.py` | those events, out of that Job's log and into the workdir |
 | `controls.sh` | the five negative controls the check names |
 | `compare.py` | the judge: `compare.py <workdir> <commits> <programs> [window.tsv]` |
-| `compare_selftest.sh` | breaks the judge on purpose, 24 cases, and watches each fire |
+| `compare_selftest.sh` | breaks the judge on purpose and watches each fault fire |
 | `measure.sh` | what a build Job without PostgreSQL and NATS gives for a program |
 | `commits.txt`, `window.tsv` | the ten commits and their classification |
 | `programs.tsv`, `labels.tsv` | every test program of packages/envoy, its variants and its targets |
@@ -53,32 +56,22 @@ declare they run, from `filters/<commit>.filters.tsv`:
 
 | target | its declared filter, and where it is read |
 | --- | --- |
-| a Go target | the `-test.run` and `-test.skip` of its `<label>_inner` rule, from that commit's `bazel query` answer |
-| a tagged wrapper | the tests of the package's `_test.go` files that `//go:build <tag>` alone constrains, which `//tools/tagged-tests` names at test time |
+| a Go target | the tests that `bazel/casecap/census` reads from the files the target itself compiles, with its `-test.run`, `-test.skip`, shard and `--tagged` tag |
 | `forced_order_*` | `^TestForcedOrder…$`, which `forced-order-run.sh` lists with `-test.list '^TestForcedOrder'` |
 | `lastseqfault_*` | `^TestLastSeqFault`, the case each slice target's `-tests <case>/<trial>` names |
 | `dispatch_build_test` with `test = X` | `^X$`: "run the one top-level test of this name" |
 | `issue_create_*_test` | the test its first argument names |
 
 Every one of these is a filter the target declares at the commit; none is read from what a run
-happened to execute. A target that declares none leaves the row's expected list unmade, and the
-row is incomplete and names it. A row that no target runs (the two programs of `gotestref.sh`)
-expects every listed test, since `go test ./...` runs them all. `compare_selftest.sh` holds the
-control of this: with one target and one world, a test the filter takes and the reference did not
-report makes the row incomplete, and a listed test the filter leaves out does not.
-
-**What is not read yet, and what would read it.** 38 labels of each commit declare their filter on
-the public rule and not on the inner one, so this answer does not hold it: `go_test` keeps the args
-off the inner for a sharded target and for `shared_inner` (`bazel/go/defs.bzl`, `keep_inner_args`),
-and 28 targets of packages/envoy declare `shards`. `filters.py` writes those with the reason, and
-every row that uses one is incomplete and names it. Two things follow from the same gap: the label
-lists hold `name` and not `<name>_shard_2…<name>_shard_N`, so a reference run of them covers shard
-1 alone, and a shared part has no inner at all, so it is in no list. The instrument that answers
-all three is the one `tools/inventory` already uses: a rule graph of the public test rules at the
-commit (`bazel query //... --output=streamed_jsonproto`), whose `args` carry `-test.run`,
-`-test.skip`, `--shard <i> <n>` and `--tagged <tag>` (`bazel/casecap/go_census.py`, `go_request`).
-A `--script` pod holds no Bazel, so that query belongs in a Job that installs bazelisk from the
-commit's own `.github/ci-tools.yaml`, or in `--bazel` mode.
+happened to execute. The census is the inventory's own reader, so there is no second one here.
+`lists.py` writes the pattern a target declares where that pattern gives the census's tests over the
+whole package, and otherwise the names: a target whose `srcs` are a part of the package runs that
+part, as `loadtest_seed_db_test` runs 7 tests of a package whose tagged binary lists 312. A target
+with no answer leaves the row's expected list unmade, and the row is incomplete and names it. A row
+that no target runs (the two programs of `gotestref.sh`) expects every listed test, since
+`go test ./...` runs them all. `compare_selftest.sh` holds the control of this: with one target and
+one world, a test the filter takes and the reference did not report makes the row incomplete, and a
+listed test the filter leaves out does not.
 
 ## The two readings of the window
 
@@ -243,22 +236,39 @@ skip leaves that name without evidence, and the program is reported incomplete a
 A name a run keys that is not in the expected list is a **finding**, not a verdict: none of the
 check's three lists names one. The findings are counted at the end.
 
-**Every subtest name is accounted for, and a name is computed only where the site that computes it
-is shown.** A refusal of `check/subtestnames` says that the scanner could not settle a
-registration, and that is not the same as a name the code makes: at `packages/envoy/cmd/listener`
-117 of its 640 refusals are of a name the source fixes, where a condition or a loop decides when it
-runs. So the row expects a key for each constant name the scanner gives that the reference reports;
-it is incomplete where the reference reports no event for such a name, and where the scanner
-refuses a constant name under one of its tests; and it counts a reported name as computed only
-where the nearest refused test above it has a site whose name the source computes, which the row
-prints. Every other reported name leaves the row incomplete.
+**The run gives the names, and the source says what each one is** (`names.py`). A name is settled at
+its own site: the call of `Run` whose literal is the last part of the name.
 
-What the source says of a refused name is the scanner's own answer. `subtestnames-kind.patch` adds
-one column to the text form of a copy of `check/subtestnames` — `constant`, `computed`, or
-`opaque` where the refused place is no call of `Run` — from go/types' constant value of the name.
-`run.sh` builds that copy, as it builds the traced tool; `check/subtestnames` on the tool branch
-stays as it is. The copy says what the program says: over nine packages of packages/envoy its text
-without the new column, and its JSON form, are identical to the program's.
+| the name | what the row does |
+| --- | --- |
+| the source fixes it, and that of every subtest it is in | expects a key for it in both arms |
+| the code computes its last part, or a subtest it is in | expects none: "a subtest whose name the code computes at run time has no key and runs with its parent" |
+| neither is shown | is incomplete, and names it |
+
+A name that runs with its parent is covered by the nearest test above it that has a name of its own.
+Both arms must give that test a key, or the tool's reason that it has none; where one gives neither,
+the row is incomplete. Each row says how many of its names run with their parent and why, and the
+last lines give the totals beside the count of rows that pass.
+
+A refused constant name that no run reports decides nothing. The findings list every such name with
+its site and its reason.
+
+What the source says of a refused name is the scanner's own answer. `subtestnames-kind.patch` changes
+a copy of `check/subtestnames` in two ways, and `check/subtestnames` on the tool branch stays as it
+is:
+
+- It adds one column to the text form: `constant`, `computed`, or `opaque` where the refused place is
+  no call of `Run`. A literal inside a subtest whose name the code makes is `computed` as well.
+- A `return` that can end a function makes each later call of `Run` in it a refused one. The program
+  takes such a call for one that always runs: `identitytest/contract.go` returns early for a
+  provider that verifies no caller, so four constant names of `internal/cipher/identity/github`
+  never run.
+
+**The judge's reading is held to the source, over all rows.** `literals.py` does not ask the scanner.
+It reads the string literals that the files of each program pass to a call of `Run`, and lists by
+class each reported name that ends in one and that both arms do not key alike. It fails where a name
+has no class, and where a row passes with a name that must have a key or that may come from that
+literal.
 
 A program the pod cannot reach is incomplete and named. It is never dropped, and a smaller run is
 never reported as a pass.
@@ -285,8 +295,8 @@ says it must.
 c3 reads the planted record back from the store, decoded, before the run that must not use it.
 
 `compare_selftest.sh` is the control of the judge itself: a judge that has never failed may be
-sound, or may be unable to fail. It is 41 cases, each with the fault planted on purpose, and the
-known-good world stays a pass in the same run.
+sound, or may be unable to fail. Each case has its fault planted on purpose, and the known-good world
+stays a pass in the same run.
 
 ## The gate on the arms, the reference and gotest
 

@@ -83,7 +83,45 @@
  		w.records = append(w.records, r)
  	}
  }
-@@ -670,7 +692,7 @@
+@@ -551,6 +573,14 @@
+ func (w *walker) walk(n ast.Node, e env) {
+ 	ast.Inspect(n, func(n ast.Node) bool {
+ 		switch n := n.(type) {
++		case *ast.BlockStmt:
++			at := e
++			for _, stmt := range n.List {
++				w.walk(stmt, at)
++				if returns(stmt) {
++					at = at.because("a return above it decides whether it runs")
++				}
++			}
+ 		case *ast.IfStmt:
+ 			if n.Init != nil {
+ 				w.walk(n.Init, e)
+@@ -599,6 +629,22 @@
+ 	})
+ }
+ 
++// returns reports whether the code can end the function it is in, so that nothing says that what
++// follows it runs.
++func returns(n ast.Node) bool {
++	found := false
++	ast.Inspect(n, func(n ast.Node) bool {
++		switch n.(type) {
++		case *ast.FuncLit:
++			return false
++		case *ast.ReturnStmt:
++			found = true
++		}
++		return !found
++	})
++	return found
++}
++
+ func (w *walker) children(parent ast.Node, e env) {
+ 	ast.Inspect(parent, func(n ast.Node) bool {
+ 		if n != nil && n != parent {
+@@ -670,7 +716,7 @@
  		if b.params != nil {
  			w.bind(b.src, b.params, args, e)
  		}
@@ -92,7 +130,7 @@
  		delete(w.active, key)
  	}
  }
-@@ -728,8 +750,10 @@
+@@ -728,8 +774,10 @@
  	if reason != "" {
  		test = cmp.Or(test, e.test)
  		w.poison(test, base, value != nil)

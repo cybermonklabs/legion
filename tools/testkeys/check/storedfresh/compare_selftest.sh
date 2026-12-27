@@ -38,6 +38,8 @@ printf '%s\tplain\n' "$DIR" >"$D/programs.tsv"
 printf '%s\tbody-only\t-\tone body\n%s\t-\ttype-change\tone type\n' "$C1" "$C2" >"$D/window.tsv"
 
 # build W: a world in which every answer is the right one.
+# A key is a hash, as the tool prints it; compare.py takes nothing else for one.
+sum() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
 build() { # workdir
 	local W=$1 c
 	rm -rf "$W"
@@ -58,7 +60,7 @@ build() { # workdir
 		local base=$W/results/$c/$SLUG.plain inv=$W/inventory/$c/$SLUG.plain
 		local arm
 		for arm in kept fresh; do
-			printf 'TestOne\tkey-one\nTestOne/sub\tkey-sub\n' >"$base.$arm.keys"
+			printf 'TestOne\t%s\nTestOne/sub\t%s\n' "$(sum one)" "$(sum sub)" >"$base.$arm.keys"
 			echo 0 >"$base.$arm.status"
 			echo "testkeys: 3 packages, 2 of them our own: 1 parsed or type-checked, 1 summaries read from the store; keys computed; 1.0s" >"$base.$arm.log"
 			echo "$W/store-$c" >"$base.$arm.store"
@@ -120,12 +122,12 @@ build "$W"
 expect "the known-good world" PASS "c-stored-equals-fresh: PASS" "$W"
 
 build "$W"
-printf 'TestOne\tANOTHER-KEY\nTestOne/sub\tkey-sub\n' >"$W/results/$C2/$SLUG.plain.fresh.keys"
+printf 'TestOne\t%s\nTestOne/sub\t%s\n' "$(sum another)" "$(sum sub)" >"$W/results/$C2/$SLUG.plain.fresh.keys"
 expect "two keys differ" FAIL "key(s) differ" "$W"
 
 build "$W"
-printf 'TestOne\tkey-one\n' >"$W/results/$C2/$SLUG.plain.kept.keys"
-printf 'TestOne\tkey-one\n' >"$W/results/$C2/$SLUG.plain.fresh.keys"
+printf 'TestOne\t%s\n' "$(sum one)" >"$W/results/$C2/$SLUG.plain.kept.keys"
+printf 'TestOne\t%s\n' "$(sum one)" >"$W/results/$C2/$SLUG.plain.fresh.keys"
 expect "one expected key removed from both arms" INCOMPLETE "lacks 1 expected key" "$W"
 
 build "$W"
@@ -178,7 +180,6 @@ expect "the kept run only parsed a package outside the changed ones" FAIL "outsi
 # The tool parses every file by its base name (internal/keys/load.go), so the harness's tracer
 # records the SHA-256 of the bytes beside it, and the judge places the pair in the commit's tree.
 # In every world below the kept run type-checks the changed package, `fixture`, and nothing else.
-sum() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
 parsed() { printf 'parse\t%s\t%s\n' "$1" "$2" >>"$W/results/$C2/$SLUG.plain.kept.trace"; }
 
 build "$W"
@@ -244,12 +245,12 @@ expect "an edit to a file go list names nowhere, which the kept run skipped" PAS
 
 # A name keyed under a test whose names the scanner refuses is unresolved, never a failure.
 build "$W"
-for arm in kept fresh; do printf 'TestOne/dyn\tkey-dyn\n' >>"$W/results/$C2/$SLUG.plain.$arm.keys"; done
+for arm in kept fresh; do printf 'TestOne/dyn\t%s\n' "$(sum dyn)" >>"$W/results/$C2/$SLUG.plain.$arm.keys"; done
 printf '%s\t?TestOne\ta_test.go:9\ta loop decides how often it runs: n\tcomputed\n' "$DIR" >>"$W/inventory/$C2/$SLUG.plain.subtests"
 expect "a name keyed under a test the scanner refuses" PASS "so unresolved: 1," "$W"
 
 build "$W"
-for arm in kept fresh; do printf 'TestOne/ghost\tkey-ghost\n' >>"$W/results/$C2/$SLUG.plain.$arm.keys"; done
+for arm in kept fresh; do printf 'TestOne/ghost\t%s\n' "$(sum ghost)" >>"$W/results/$C2/$SLUG.plain.$arm.keys"; done
 expect "a name keyed that the scanner decides and no run reports is a finding" PASS "decides and no run reports: 1," "$W"
 
 # The expected tests of a variant are what its targets declare they run. These two worlds differ
@@ -299,7 +300,7 @@ taken='a refused subtest may have taken its name'
 build "$W"
 reported
 refused TestOne a_test.go:9 "$loop" computed
-expect "a reported subtest whose computing site is shown" PASS "('TestOne/dyn-7', 'TestOne at a_test.go:9 (a loop" "$W"
+expect "a reported subtest whose computing site is shown" PASS "1 reported subtest(s) run with their parent: 1 whose own name the code computes, for example [('TestOne/dyn-7', 'TestOne at a_test.go:9 (a loop" "$W"
 
 # A constant name that the scanner refuses, and the run reports, is expected: both arms must key it.
 for given in "kept fresh:PASS:c-stored-equals-fresh: PASS" ":INCOMPLETE:the read-nothing run lacks 1 expected key(s): ['TestOne/dyn-7']" "kept:FAIL:1 key(s) differ"; do
@@ -346,7 +347,42 @@ reported
 also TestOne/dyn-7/inner
 refused TestOne a_test.go:9 "$loop" computed
 refused TestOne a_test.go:10 'the subtest around it is refused: "inner"' constant
-expect "a constant name inside a computed one, without a key" INCOMPLETE "1 constant-named subtest(s) have no key, inside a subtest whose name the code computes: [('TestOne/dyn-7/inner'" "$W"
+expect "a literal name inside a computed one, without a key" PASS "in the 2 PASS row(s), 2 reported subtests have no key of their own and run with their parent: 1 whose own name the code computes, 1 that a literal names inside" "$W"
+
+# The scanner calls the inner literal computed as well, where a loop is around it.
+build "$W"
+reported
+also TestOne/dyn-7/inner
+refused TestOne a_test.go:9 "$loop" computed
+refused TestOne a_test.go:10 'the subtest around it is refused: "inner"' computed
+expect "the same, where the scanner itself calls it computed" PASS "1 that a literal names inside a subtest whose name the code computes, for example [('TestOne/dyn-7/inner'" "$W"
+
+# That site is not where a name outside the loop comes from.
+build "$W"
+reported
+also TestOne/inner
+refused TestOne a_test.go:9 "$loop" computed
+refused TestOne a_test.go:10 'the subtest around it is refused: "inner"' computed
+expect "a name outside the computed one, of the same text" PASS "2 whose own name the code computes" "$W"
+
+# What runs with its parent is covered by the parent's key, or by the reason that it has none.
+for given in "":INCOMPLETE:"run with a parent that has neither a key nor a reason in the kept run: [('TestOne/dyn-7', 'TestOne')" \
+	"not reusable: planted":INCOMPLETE:"the kept run gives 1 expected name(s) no key"; do
+	build "$W"
+	reported
+	refused TestOne a_test.go:9 "$loop" computed
+	for arm in kept fresh; do
+		awk -F'\t' '$1 != "TestOne"' "$W/results/$C2/$SLUG.plain.$arm.keys" >"$W/without" && mv "$W/without" "$W/results/$C2/$SLUG.plain.$arm.keys"
+		[ -z "${given%%:INC*}" ] || printf 'TestOne\t%s\n' "${given%%:INC*}" >>"$W/results/$C2/$SLUG.plain.$arm.keys"
+	done
+	expect "a computed name whose parent holds: ${given%%:INC*}" INCOMPLETE "${given#*:INCOMPLETE:}" "$W"
+done
+build "$W"
+also TestOne/outer
+also TestOne/outer/dyn-7
+refused TestOne a_test.go:9 'a condition decides whether it runs: "outer"' constant
+refused TestOne a_test.go:10 "$loop" computed
+expect "a computed name whose parent is a constant subtest without a line" INCOMPLETE "[('TestOne/outer/dyn-7', 'TestOne/outer')]" "$W"
 
 # A refused constant name that no run reports is listed with its site and its reason, and decides
 # nothing.

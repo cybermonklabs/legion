@@ -116,6 +116,26 @@ def logs_of(tree, label):
     return sorted(str(path) for path in root.rglob("test.log")) if root.is_dir() else []
 
 
+def cases_of(tree, label):
+    """([(test, result)], why there is none) of a target whose report Bazel wrote, from the record
+    that this repository's Go test wrapper keeps beside it. The wrapper writes one line a top-level
+    test from the binary's own test2json events and ends the record with `complete` only where it
+    read the whole stream (patches/rules_go-case-cap.patch), so a record without that line, or with
+    a line this cannot read, answers nothing."""
+    package, _, name = label.removeprefix("//").partition(":")
+    root = pathlib.Path(tree) / "ordinary" / "testlogs" / package / name
+    cases = []
+    for path in sorted(root.rglob("test.outputs/casecap/*.jsonl")):
+        try:
+            lines = [json.loads(line) for line in path.read_text().splitlines()]
+            if not lines or lines[-1] != {"complete": True}:
+                return [], "%s: %s is not a whole record" % (label, path.name)
+            cases += [(line["case"], line["status"]) for line in lines[:-1]]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            return [], "%s: cannot read %s: %r" % (label, path.name, error)
+    return cases, None
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--observations", required=True)
@@ -184,6 +204,16 @@ def main(argv=None):
             if label in unknown_of:
                 missing.extend(unknown_of[label])
                 continue
+            if args.kind == "go" and [test["name"] for test in target["tests"]] == [label[2:].replace(":", "/")]:
+                # Bazel wrote this report: its one case is the target, and no test of the binary.
+                cases, error = cases_of(args.tree, label)
+                if error:
+                    missing.append(error)
+                    continue
+                if cases:
+                    froms.append("%s\t%d test(s) of the wrapper's own record" % (label, len(cases)))
+                    events += [json.dumps({"Action": result, "Test": name}) for name, result in cases]
+                    continue
             if args.kind == "go":
                 froms.append("%s\t%d test(s) of its report" % (label, len(target["tests"])))
                 for test in target["tests"]:
