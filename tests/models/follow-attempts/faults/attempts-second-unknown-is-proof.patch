@@ -1,0 +1,12 @@
+# attempts-second-unknown-is-proof: a second "unknown" ends the change while the context is registered, although the head was lost and registered again in between.
+--- a/tests/models/follow-attempts/attempts.qnt
++++ b/tests/models/follow-attempts/attempts.qnt
+@@ -237,7 +237,7 @@
+   /// under a registration that no longer resolves. Otherwise the change stays open, and goes again
+   /// under the same id.
+   action hearRefusal(a: Attempt): bool = {
+-    val inLog = a.same
++    val inLog = library.refused and ctx.up
+     all {
+       underWay' = without(underWay, a),
+       change' = if (inLog) NONE else change,

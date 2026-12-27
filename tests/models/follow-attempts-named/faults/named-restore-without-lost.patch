@@ -1,0 +1,14 @@
+# named-restore-without-lost: a restore puts back an older head and does not mark it lost, so what an old attempt names is the newest change again.
+--- a/tests/models/follow-attempts-named/attempts_named.qnt
++++ b/tests/models/follow-attempts-named/attempts_named.qnt
+@@ -109,8 +109,8 @@
+   action loseHead = all {
+     event,
+     ctx.up,
+-    ctx' = { ...ctx, up: false },
+-    changes' = changes.map(c => if (c.registers or c.done) { ...c, live: false } else c),
++    ctx' = ctx,
++    changes' = changes.map(c => { ...c, live: not(c.registers or c.done) }),
+     libraries' = programs.mapBy(p => { ...libraries.get(p), current: false }),
+     hosts' = hosts,
+   }

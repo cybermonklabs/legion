@@ -1,0 +1,12 @@
+# attempts-registration-names-nothing: a registration carries neither expects_change nor acknowledges, so a late one replaces a newer list.
+--- a/tests/models/follow-attempts/attempts.qnt
++++ b/tests/models/follow-attempts/attempts.qnt
+@@ -179,7 +179,7 @@
+     val c = a.of
+     val found = c.under != 0
+     val equal = ctx.up and c.value == ctx.accepted and c.value == ctx.follows
+-    val commits = not(found) and (if (c.registers) c.fits and not(equal) else ctx.up)
++    val commits = not(found) and (if (c.registers) not(equal) else ctx.up)
+     val reg = if (commits and c.registers) freeRegistration else if (found) c.under else ctx.reg
+     val word =
+       if (commits) "ok"

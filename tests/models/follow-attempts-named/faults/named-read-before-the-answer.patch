@@ -1,0 +1,11 @@
+# named-read-before-the-answer: the library reads and decides again while its change has no answer, so two programs undo each other for ever.
+--- a/tests/models/follow-attempts-named/attempts_named.qnt
++++ b/tests/models/follow-attempts-named/attempts_named.qnt
+@@ -138,7 +138,6 @@
+   /// it waits for no answer: a read cannot tell it that its own unfollow committed, once another
+   /// program has followed the topic again. So a change without an answer goes again under its id.
+   action read(p: str): bool = all {
+-    opens(p, changes) == Set(),
+     not(libraries.get(p).current),
+     learns(p, headNow(false), changes),
+     keepCatchup,

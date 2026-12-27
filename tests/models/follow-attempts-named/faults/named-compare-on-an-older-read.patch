@@ -1,0 +1,12 @@
+# named-compare-on-an-older-read: catch-up compares on one read of the head and commits on a later one. Here each attempt under way has compared already when another change commits.
+--- a/tests/models/follow-attempts-named/attempts_named.qnt
++++ b/tests/models/follow-attempts-named/attempts_named.qnt
+@@ -183,7 +183,7 @@
+       ...c, done: c.done or commit, landing: c.landing - 1,
+       answer: if (not(c.open)) "" else if (c.answer != "") c.answer else word,
+     }
+-    val others = changes.exclude(Set(c)).map(o => if (commit) { ...o, live: false } else o)
++    val others = changes.exclude(Set(c)).map(o => if (commit) { ...o, live: o.live and not(o.registers) } else o)
+     all {
+       c.landing > 0,
+       ctx' = if (commit) { up: true, follows: c.value } else ctx,

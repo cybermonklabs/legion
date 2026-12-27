@@ -1914,6 +1914,306 @@
         }
       },
       "inputs": []
+    },
+    {
+      "id": "follow-attempts-named",
+      "kind": "quint",
+      "protocol": "This model covers how a session's follow, unfollow and registration reach catch-up when each names the newest change that the library read: attempts sent again, landing late or refused, restarts, and two programs of one session.",
+      "owner": "INFRA-9025",
+      "dir": "tests/models/follow-attempts-named",
+      "code": [
+        "packages/envoy-client/src",
+        "packages/envoy/internal"
+      ],
+      "quint": {
+        "main": "attempts_named_checks.qnt",
+        "module": "attempts_named_small",
+        "tests": [
+          "attempts_named_test.qnt"
+        ]
+      },
+      "properties": [
+        {
+          "name": "followsAsWanted",
+          "kind": "hold"
+        },
+        {
+          "name": "nothingLandsLate",
+          "kind": "hold"
+        },
+        {
+          "name": "everyChangeEnds",
+          "kind": "hold",
+          "temporal": true,
+          "stage": "exhaustive",
+          "depths": [
+            "deep"
+          ]
+        },
+        {
+          "name": "strayWhileSettled",
+          "kind": "witness"
+        },
+        {
+          "name": "settledAtTheEnd",
+          "kind": "witness"
+        }
+      ],
+      "faults": [
+        {
+          "name": "named-field-ignored",
+          "patch": "tests/models/follow-attempts-named/faults/named-field-ignored.patch",
+          "violates": "followsAsWanted",
+          "tests": [
+            "aStartWithNothingToChangeTest"
+          ]
+        },
+        {
+          "name": "named-compare-on-an-older-read",
+          "patch": "tests/models/follow-attempts-named/faults/named-compare-on-an-older-read.patch",
+          "violates": "followsAsWanted",
+          "tests": [
+            "anUnfollowTakenBackTest"
+          ]
+        },
+        {
+          "name": "named-no-commit-without-change",
+          "patch": "tests/models/follow-attempts-named/faults/named-no-commit-without-change.patch",
+          "violates": "followsAsWanted",
+          "tests": [
+            "anUnfollowTakenBackTest"
+          ]
+        },
+        {
+          "name": "named-start-sends-nothing",
+          "patch": "tests/models/follow-attempts-named/faults/named-start-sends-nothing.patch",
+          "violates": "followsAsWanted",
+          "tests": [
+            "aStartWithNothingToChangeTest"
+          ]
+        },
+        {
+          "name": "named-wish-not-sent-again",
+          "patch": "tests/models/follow-attempts-named/faults/named-wish-not-sent-again.patch",
+          "violates": "followsAsWanted",
+          "tests": [
+            "anUnfollowTakenBackTest"
+          ]
+        },
+        {
+          "name": "named-refused-change-ends",
+          "patch": "tests/models/follow-attempts-named/faults/named-refused-change-ends.patch",
+          "violates": "followsAsWanted",
+          "tests": [
+            "aRefusedFollowGoesAgainTest"
+          ]
+        },
+        {
+          "name": "named-restore-without-lost",
+          "patch": "tests/models/follow-attempts-named/faults/named-restore-without-lost.patch",
+          "violates": "followsAsWanted",
+          "tests": [
+            "aRestoreTest"
+          ]
+        },
+        {
+          "name": "named-read-before-the-answer",
+          "patch": "tests/models/follow-attempts-named/faults/named-read-before-the-answer.patch",
+          "violates": "everyChangeEnds",
+          "tests": [
+            "aReadWaitsForTheAnswerTest"
+          ]
+        },
+        {
+          "name": "named-drop-never-ends",
+          "patch": "tests/models/follow-attempts-named/faults/named-drop-never-ends.patch",
+          "violates": "everyChangeEnds",
+          "tests": [
+            "aDropEndsWithItsCommitTest"
+          ]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": {
+            "seed": "0x9025",
+            "samples": 20000,
+            "steps": 60,
+            "module": "attempts_named_ci"
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 150000,
+            "steps": 60,
+            "module": "attempts_named_ci"
+          },
+          "exhaustive": {
+            "workers": 4,
+            "heap": "10G",
+            "module": "attempts_named_small",
+            "temporal_module": "attempts_named_ends",
+            "timeouts": {
+              "hold": "60m",
+              "temporal": "90m",
+              "witness": "10m",
+              "transpile": "5m"
+            }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "follow-attempts",
+      "kind": "quint",
+      "protocol": "This model covers how a session's follow, unfollow and registration reach catch-up when a follow and an unfollow name nothing: which later change may go out while an earlier one has no answer or was refused, and what a restart has to keep.",
+      "owner": "INFRA-9025",
+      "dir": "tests/models/follow-attempts",
+      "code": [
+        "packages/envoy-client/src",
+        "packages/envoy/internal"
+      ],
+      "quint": {
+        "main": "attempts_checks.qnt",
+        "module": "attempts_small",
+        "tests": [
+          "attempts_test.qnt"
+        ]
+      },
+      "properties": [
+        {
+          "name": "followsAsWanted",
+          "kind": "hold"
+        },
+        {
+          "name": "nothingLandsLate",
+          "kind": "hold"
+        },
+        {
+          "name": "everyChangeEnds",
+          "kind": "hold",
+          "temporal": true,
+          "stage": "exhaustive",
+          "depths": [
+            "deep"
+          ]
+        },
+        {
+          "name": "strayWhileSettled",
+          "kind": "witness"
+        },
+        {
+          "name": "settledAtTheEnd",
+          "kind": "witness"
+        }
+      ],
+      "faults": [
+        {
+          "name": "attempts-no-log",
+          "patch": "tests/models/follow-attempts/faults/attempts-no-log.patch",
+          "violates": "nothingLandsLate",
+          "tests": [
+            "aLateFollowAfterAnUnfollowTest"
+          ]
+        },
+        {
+          "name": "attempts-no-repeat-after-refusal",
+          "patch": "tests/models/follow-attempts/faults/attempts-no-repeat-after-refusal.patch",
+          "violates": "nothingLandsLate",
+          "tests": [
+            "aLateUnfollowAfterARefusalTest"
+          ]
+        },
+        {
+          "name": "attempts-second-unknown-is-proof",
+          "patch": "tests/models/follow-attempts/faults/attempts-second-unknown-is-proof.patch",
+          "violates": "nothingLandsLate",
+          "tests": [
+            "aSecondLossTest"
+          ]
+        },
+        {
+          "name": "attempts-commit-without-pair",
+          "patch": "tests/models/follow-attempts/faults/attempts-commit-without-pair.patch",
+          "violates": "followsAsWanted",
+          "tests": [
+            "anAnswerUnderAnOlderRegistrationTest"
+          ]
+        },
+        {
+          "name": "attempts-same-id-for-ever",
+          "patch": "tests/models/follow-attempts/faults/attempts-same-id-for-ever.patch",
+          "violates": "everyChangeEnds",
+          "tests": [
+            "anUnknownFromTheLogTest"
+          ]
+        },
+        {
+          "name": "attempts-later-change-first",
+          "patch": "tests/models/follow-attempts/faults/attempts-later-change-first.patch",
+          "violates": "nothingLandsLate",
+          "tests": [
+            "aLaterChangeWaitsTest"
+          ]
+        },
+        {
+          "name": "attempts-restart-forgets-change",
+          "patch": "tests/models/follow-attempts/faults/attempts-restart-forgets-change.patch",
+          "violates": "nothingLandsLate",
+          "tests": [
+            "aRestartRepeatsTheChangeTest"
+          ]
+        },
+        {
+          "name": "attempts-restart-forgets-registration",
+          "patch": "tests/models/follow-attempts/faults/attempts-restart-forgets-registration.patch",
+          "violates": "nothingLandsLate",
+          "tests": [
+            "aRestartRepeatsTheRegistrationTest"
+          ]
+        },
+        {
+          "name": "attempts-registration-names-nothing",
+          "patch": "tests/models/follow-attempts/faults/attempts-registration-names-nothing.patch",
+          "violates": "nothingLandsLate",
+          "tests": [
+            "aLateEqualRegistrationAfterAnUnfollowTest"
+          ]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": {
+            "seed": "0x9026",
+            "samples": 20000,
+            "steps": 60,
+            "module": "attempts_ci"
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 150000,
+            "steps": 60,
+            "module": "attempts_ci"
+          },
+          "exhaustive": {
+            "workers": 4,
+            "heap": "10G",
+            "module": "attempts_small",
+            "temporal_module": "attempts_ends",
+            "timeouts": {
+              "hold": "60m",
+              "temporal": "90m",
+              "witness": "10m",
+              "transpile": "5m"
+            }
+          }
+        }
+      },
+      "inputs": []
     }
   ]
 }

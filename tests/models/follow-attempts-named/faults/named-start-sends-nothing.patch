@@ -1,0 +1,12 @@
+# named-start-sends-nothing: a new run sends nothing when its list and the head agree.
+--- a/tests/models/follow-attempts-named/attempts_named.qnt
++++ b/tests/models/follow-attempts-named/attempts_named.qnt
+@@ -126,7 +126,7 @@
+   /// and reads the head before anything else.
+   action restart(p: str): bool = all {
+     event,
+-    learns(p, headNow(true), changes),
++    learns(p, headNow(false), changes),
+     ctx' = ctx,
+   }
+ 

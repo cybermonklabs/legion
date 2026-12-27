@@ -1,0 +1,12 @@
+# attempts-commit-without-pair: P1, as Go does at 97975693: the library takes a commit answer without comparing the registration that it names.
+--- a/tests/models/follow-attempts/attempts.qnt
++++ b/tests/models/follow-attempts/attempts.qnt
+@@ -227,7 +227,7 @@
+     library.known != 0,
+     underWay' = without(underWay, a),
+     change' = NONE,
+-    library' = if (a.reg == library.known) { ...library, has: a.of.value } else library,
++    library' = { ...library, has: a.of.value },
+     registration' = registration,
+     keepRest,
+   }

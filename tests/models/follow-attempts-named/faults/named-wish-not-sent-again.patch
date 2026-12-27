@@ -1,0 +1,12 @@
+# named-wish-not-sent-again: the library sends nothing while the head stands as the host wants it, although an opposite change is still under way.
+--- a/tests/models/follow-attempts-named/attempts_named.qnt
++++ b/tests/models/follow-attempts-named/attempts_named.qnt
+@@ -64,7 +64,7 @@
+ 
+   /// Something that can still commit wants the opposite of the list. A stray can want anything.
+   pure def opposed(p: str, h: Host, lib: Library, cs: Set[Change]): bool =
+-    lib.stray or opens(p, cs).exists(c => c.value != h.list)
++    lib.stray
+ 
+   /// Over a head that is up, the library sends what the host wants until catch-up has it, and also
+   /// while something that wants the opposite can still commit. A change that changes nothing

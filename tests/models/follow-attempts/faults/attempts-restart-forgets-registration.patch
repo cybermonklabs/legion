@@ -1,0 +1,12 @@
+# attempts-restart-forgets-registration: the host does not keep the registration that has no answer, with its id.
+--- a/tests/models/follow-attempts/attempts.qnt
++++ b/tests/models/follow-attempts/attempts.qnt
+@@ -131,7 +131,7 @@
+     event,
+     library' = { known: 0, has: false, unanswered: 1, refused: false },
+     underWay' = each(underWay.filter(a => a.word == ""), a => { ...a, same: false, heard: false }),
+-    ctx' = ctx, change' = change, registration' = registration,
++    ctx' = ctx, change' = change, registration' = NONE,
+   }
+ 
+   // ---- the library sends ----

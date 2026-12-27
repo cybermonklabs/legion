@@ -1,0 +1,13 @@
+# attempts-later-change-first: the library sends the opposite change while the one before it is not settled.
+--- a/tests/models/follow-attempts/attempts.qnt
++++ b/tests/models/follow-attempts/attempts.qnt
+@@ -141,8 +141,7 @@
+   /// The library opens a follow or an unfollow only once the one before it is settled. It need not
+   /// wait for a registration.
+   action openChange = all {
+-    change == NONE,
+-    if (library.known != 0) library.has != wants else (registration != NONE and registration.value != wants),
++    if (change != NONE) change.value != wants else if (library.known != 0) library.has != wants else (registration != NONE and registration.value != wants),
+     change' = { ...NONE, id: freeId, value: wants },
+     library' = { ...library, unanswered: 0, refused: false },
+     registration' = registration, underWay' = underWay,

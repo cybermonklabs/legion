@@ -1,0 +1,12 @@
+# attempts-no-log: catch-up does not look for the id of a follow or an unfollow in its log. A late attempt commits again.
+--- a/tests/models/follow-attempts/attempts.qnt
++++ b/tests/models/follow-attempts/attempts.qnt
+@@ -177,7 +177,7 @@
+   /// commits nothing. A follow or an unfollow over a head that is up always commits.
+   action land(a: Attempt): bool = {
+     val c = a.of
+-    val found = c.under != 0
++    val found = c.registers and c.under != 0
+     val equal = ctx.up and c.value == ctx.accepted and c.value == ctx.follows
+     val commits = not(found) and (if (c.registers) c.fits and not(equal) else ctx.up)
+     val reg = if (commits and c.registers) freeRegistration else if (found) c.under else ctx.reg

@@ -1,0 +1,12 @@
+# named-refused-change-ends: a refused change ends: the library does not compare what it reads with the list.
+--- a/tests/models/follow-attempts-named/attempts_named.qnt
++++ b/tests/models/follow-attempts-named/attempts_named.qnt
+@@ -167,7 +167,7 @@
+   /// host still wants goes out as a new change: a refused follow never ends in silence.
+   action hear(c: Change): bool = all {
+     c.answer != "",
+-    learns(c.by, if (c.answer == "ok") { up: true, has: c.value, current: c.live, stray: false } else headNow(false), changes),
++    learns(c.by, if (c.answer == "ok") { up: true, has: c.value, current: c.live, stray: false } else { ...headNow(false), has: hosts.get(c.by).list }, changes),
+     keepCatchup,
+   }
+ 

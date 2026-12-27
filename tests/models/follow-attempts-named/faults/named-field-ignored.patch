@@ -1,0 +1,12 @@
+# named-field-ignored: catch-up does not know the field, so it commits a follow or an unfollow whatever it names.
+--- a/tests/models/follow-attempts-named/attempts_named.qnt
++++ b/tests/models/follow-attempts-named/attempts_named.qnt
+@@ -177,7 +177,7 @@
+   /// registration of that change no longer resolves. Only then it compares what the change names
+   /// with the head, and commits on the head that it compared.
+   action land(c: Change, resolves: bool): bool = {
+-    val commit = not(c.done) and c.live and c.registers != ctx.up
++    val commit = not(c.done) and (if (c.registers) c.live and not(ctx.up) else ctx.up)
+     val word = if (commit or (c.done and resolves)) "ok" else "no"
+     val landed = {
+       ...c, done: c.done or commit, landing: c.landing - 1,

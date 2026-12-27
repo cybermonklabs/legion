@@ -1,0 +1,13 @@
+# named-no-commit-without-change: a follow or an unfollow that changes nothing is answered "ok" and commits nothing.
+--- a/tests/models/follow-attempts-named/attempts_named.qnt
++++ b/tests/models/follow-attempts-named/attempts_named.qnt
+@@ -178,7 +178,8 @@
+   /// with the head, and commits on the head that it compared.
+   action land(c: Change, resolves: bool): bool = {
+     val commit = not(c.done) and c.live and c.registers != ctx.up
+-    val word = if (commit or (c.done and resolves)) "ok" else "no"
++      and (c.registers or c.value != ctx.follows)
++    val word = if (commit or (c.live and c.registers != ctx.up) or (c.done and resolves)) "ok" else "no"
+     val landed = {
+       ...c, done: c.done or commit, landing: c.landing - 1,
+       answer: if (not(c.open)) "" else if (c.answer != "") c.answer else word,

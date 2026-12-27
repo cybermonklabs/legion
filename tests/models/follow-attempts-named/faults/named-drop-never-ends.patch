@@ -1,0 +1,12 @@
+# named-drop-never-ends: the host keeps a topic as dropped after the unfollow has committed, so two programs undo each other for ever.
+--- a/tests/models/follow-attempts-named/attempts_named.qnt
++++ b/tests/models/follow-attempts-named/attempts_named.qnt
+@@ -81,7 +81,7 @@
+     libraries' = libraries.set(p, lib),
+     hosts' = hosts.setBy(p, h => {
+       list: h.list or (lib.has and not(h.dropped)),
+-      dropped: h.dropped and (not(lib.up) or lib.has or lib.stray),
++      dropped: h.dropped,
+     }),
+     changes' = closed(p, cs),
+   }
