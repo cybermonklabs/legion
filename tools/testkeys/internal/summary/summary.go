@@ -30,8 +30,8 @@ package summary
 // Format names the encoding and the meaning of a Summary. A change to either bumps it, so a summary
 // an older analyser wrote is never read as a current one. Format 5 holds, beside the declarations
 // a package writes, the synthetic nodes and the registration items that give a constant-named
-// subtest a key of its own (Decl's Items).
-const Format = 5
+// subtest a key of its own (Decl's Items). Format 6 adds Decl's Sig and SigRefs.
+const Format = 6
 
 // Summary is the analysis of one package as one test binary compiles it.
 //
@@ -74,6 +74,9 @@ type Summary struct {
 //
 // Refs are the IDs of the declarations of the repository's own modules that it mentions.
 //
+// Sig hashes a function's or method's source without its body, and SigRefs are the Refs that this
+// part mentions. They are what code that names the function without running it can see of it.
+//
 // Runs marks code that every test of a binary that links the package runs: an init function, or a
 // variable whose initializer is not one of the forms that run nothing.
 //
@@ -103,6 +106,8 @@ type Decl struct {
 	File     string   `json:"file"`
 	Local    string   `json:"local"`
 	Refs     []string `json:"refs,omitempty"`
+	Sig      string   `json:"sig,omitempty"`
+	SigRefs  []string `json:"sig_refs,omitempty"`
 	Runs     bool     `json:"runs,omitempty"`
 	Task     bool     `json:"task,omitempty"`
 	Writes   []string `json:"writes,omitempty"`

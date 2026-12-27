@@ -202,11 +202,28 @@ func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit
 	if example != nil {
 		store.WriteParts(h, "output", example.Output, strconv.FormatBool(example.Unordered))
 	}
+	decl.Sig, decl.SigRefs = a.signature(fs, d, m)
 	decl.Writes, decl.Through = writtenVars(a.p.Info, d, false)
 	decl.Mutates, decl.Calls = receiverWrites(a.p.Info, d)
 	decl.Items, decl.Escaping = a.subtests(fs, from, d, decl.ID)
 	a.add(decl, h, m)
 	return initID
+}
+
+// signature hashes a function without its body, and names what that part mentions.
+func (a *analysis) signature(fs *fileScan, d *ast.FuncDecl, whole *mentions) (string, []string) {
+	head, end := a.newMentions(), d.End()
+	if d.Body != nil {
+		end = d.Body.Pos()
+		a.mention(head, d, map[ast.Node]bool{d.Body: true}, nil)
+	} else {
+		a.mention(head, d, nil, nil)
+	}
+	delete(head.refs, declID(a.p.Info.Defs[d.Name]))
+	h := sha256.New()
+	store.WriteParts(h, "signature", a.p.Name, a.p.Language)
+	writeTokens(h, fs.Src, fs.tf.Offset(d.Pos()), fs.tf.Offset(end), func(offset int) string { return whole.names[fs.tf.Pos(offset)] })
+	return hex.EncodeToString(h.Sum(nil)), sorted(head.refs)
 }
 
 // statements reports whether a body holds a statement that the compiler writes code for. An init

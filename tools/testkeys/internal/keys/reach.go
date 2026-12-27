@@ -606,6 +606,17 @@ func uniqueSubtestNames(parent, name string, k int, empty bool) []string {
 // DeclKeys returns the content key of each declaration: the hash of its syntax with the keys of
 // the declarations it references. Declarations that reference each other share one key.
 func (g *Graph) DeclKeys() map[string]string {
+	keys := g.closedKeys("decl-key/v1", func(i int32) string { return g.decls[i].Local }, g.refs)
+	out := make(map[string]string, len(g.decls))
+	for i, d := range g.decls {
+		out[d.ID] = keys[i]
+	}
+	return out
+}
+
+// closedKeys gives each declaration the hash of its own part, which local names, with the keys of
+// the declarations that its edges lead to. Declarations that lead to each other share one key.
+func (g *Graph) closedKeys(format string, local func(int32) string, edges [][]int32) []string {
 	n := len(g.decls)
 	index, low := make([]int32, n), make([]int32, n)
 	for i := range index {
@@ -621,7 +632,7 @@ func (g *Graph) DeclKeys() map[string]string {
 		next++
 		stack = append(stack, v)
 		onStack[v] = true
-		for _, w := range g.refs[v] {
+		for _, w := range edges[v] {
 			if index[w] < 0 {
 				strong(w)
 				low[v] = min(low[v], low[w])
@@ -648,15 +659,15 @@ func (g *Graph) DeclKeys() map[string]string {
 		}
 		var parts []string
 		for _, m := range members {
-			parts = append(parts, "member "+g.decls[m].ID+" "+g.decls[m].Local)
-			for _, ref := range g.refs[m] {
+			parts = append(parts, "member "+g.decls[m].ID+" "+local(m))
+			for _, ref := range edges[m] {
 				if !in[ref] {
 					parts = append(parts, "ref "+g.decls[ref].ID+" "+keys[ref])
 				}
 			}
 		}
 		sort.Strings(parts)
-		key := store.Key(append([]string{"decl-key/v1"}, parts...)...)
+		key := store.Key(append([]string{format}, parts...)...)
 		for _, m := range members {
 			keys[m] = key
 		}
@@ -666,9 +677,5 @@ func (g *Graph) DeclKeys() map[string]string {
 			strong(int32(i))
 		}
 	}
-	out := make(map[string]string, n)
-	for i, d := range g.decls {
-		out[d.ID] = keys[i]
-	}
-	return out
+	return keys
 }

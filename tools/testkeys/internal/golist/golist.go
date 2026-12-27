@@ -64,7 +64,8 @@ type Package struct {
 	Unknown   string
 }
 
-// Binary is the packages of one test binary, each after the packages it imports. Tests are the
+// Binary is the packages of one test binary, each after the packages it imports. Target is the
+// import path of the package under test. Tests are the
 // packages that hold the test functions: the package under test compiled with its _test.go files,
 // and its external test package when it has one. Env holds the go command's settings, without those
 // that only name places or say how modules are fetched, Tags the build tags, Race whether the
@@ -74,6 +75,7 @@ type Package struct {
 // settings do not show what the binary is made of. GOROOT is the Go toolchain's directory, and
 // GCCFlags are those the go command always gives the C compiler; neither enters a key.
 type Binary struct {
+	Target    string
 	Packages  []*Package
 	Tests     []*Package
 	Env       map[string]string
@@ -216,6 +218,7 @@ func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error
 		in[id] = true
 	}
 	target := strings.TrimSuffix(main.ImportPath, ".test")
+	b.Target = target
 	for _, p := range pkgs {
 		if !in[p.ImportPath] {
 			continue
