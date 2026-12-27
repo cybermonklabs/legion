@@ -116,8 +116,8 @@ func TestEveryRewrittenLineKeepsItsNumberAndItsFile(t *testing.T) {
 
 // Bazel gives the rewriter a source and an output directory that are both relative to one root,
 // and the compiler joins a relative directive to the directory of the file that holds it, as
-// go/parser does here. A directive holding the source's path as given, which was this change's
-// first form, names a file below the output directory and is wrong.
+// go/parser does here. A directive that holds the source's path as given names a file
+// below the output directory.
 func TestARewriteNamesItsSourceExactly(t *testing.T) {
 	t.Chdir(t.TempDir())
 	source, out := filepath.Join("packages", "p", "a.go"), filepath.Join("bin", "packages", "p", "p.record")
