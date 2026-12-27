@@ -8,6 +8,7 @@ go_library(
         "order.go",
         "record.go",
         "revision.go",
+        "stored.go",
     ],
     importpath = "github.com/sjawhar/envoy/cievidence",
     visibility = ["//visibility:public"],

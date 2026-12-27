@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "envoybustest",
+    srcs = ["fixtures.go"],
+    importpath = "github.com/sjawhar/envoy/envoybus/envoybustest",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/mergestate",
+    ],
+)

@@ -111,6 +111,7 @@ go_test(
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/metrics",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/sessionanswers",

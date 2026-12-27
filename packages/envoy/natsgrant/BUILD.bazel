@@ -51,6 +51,7 @@ go_test(
         "privatehub_test.go",
         "room_subjects_test.go",
         "session_fixture_test.go",
+        "session_replies_test.go",
         "stream_names_grant_test.go",
         "stream_owners_test.go",
         "task_bucket_test.go",
