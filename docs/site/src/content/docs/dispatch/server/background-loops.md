@@ -56,7 +56,7 @@ The read holds `ACCESS SHARE` on its table until its transaction ends, so a `TRU
 The keyword spec vector pass leaves an issue version whose spec is a document version without a vector to the next first sweep.
 It cannot compare such a row, and a round over the same issues would otherwise take it again without end.
 A build from before that pass empties the keyword table without deleting the pass's marks, so each first sweep deletes the marks of another cursor token before it takes a row.
-The ERROR line `a keyword version names a spec vector that changed` names the first ten of the rows marked `version` whose spec vector is gone or changed size since the pass compared them, and counts them all.
+The ERROR line `a keyword version names a spec vector that changed` names the first ten of the rows marked `version` whose spec vector is gone or changed size since the pass compared them, and counts them all; a search at a past time then matches and ranks those versions by another vector.
 
 ## Documents
 
@@ -101,7 +101,7 @@ A daemon of a build from before `view=observed` ignores it and answers its whole
 
 One project keeps at most `stateMaxWaiting` messages on its runner, so that one daemon that does not answer cannot fill the durable's window and stop the messages of every other project.
 A message past that limit can leave a read owed even while a read is in flight, because its events can be newer than the snapshot of that read.
-A message that finds the project's read owed, and held by no other message, holds it, because no recurring timer reads a daemon: without that message's redelivery, a project that goes quiet would stay stale.
+A message can hold a project's owed read, so that its redelivery makes the read: no recurring timer reads a daemon, and a project that goes quiet would otherwise stay stale.
 The durable sets no `MaxDeliver`, because the server could otherwise drop the message that holds a project's owed read, and the cursor would name a holder that never comes back.
 Keep `stateAckWait` above `ReadRetryAfter`, the longest hand-back delay, so that the delay and not the ack wait says when that message returns.
 While that message holds the read, the durable's ack floor stays below it, and a take-over that creates the durable again replays every later message.

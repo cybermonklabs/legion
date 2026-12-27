@@ -42,7 +42,8 @@ The person whose token, sign-in or login it is has to send each of the first thr
 
 - One narrowed from a person's pod, which the roster admits with no entry: delete the pod, which stops its trades once it is gone, but a pod that something makes again is admitted too.
   To keep out every pod of a person or of a namespace, change the roster's group or `BROKER_PERSON_ROSTER_GROUPS` ([Operate](/legion/broker/operate/#what-to-run)).
-  With a namespace, take out also each other `BROKER_PERSON_` setting that names it or needs one, or the broker does not start.
+  With a namespace, take its entry out of `BROKER_PERSON_POD_ATTESTED_AFTER` too.
+  With the last one, also unset `BROKER_PERSON_POD_ISSUER`, `BROKER_PERSON_POD_API` and `BROKER_PERSON_POD_ACCOUNT`, and `BROKER_PERSON_DOMAIN` where `BROKER_PERSON_CONTAINERS` is unset, or the broker does not start.
   A token already issued lives until it expires or `POST /v1/oauth/revoke` ends it.
 
 - A read entry's token, or one narrowed from the identity token of a pod that an exchange entry lists, of a GitHub workflow or of a Google machine, or from a pane session that such a pod's account or machine registered, which no person's revoke ends: taking its entry out of the broker's settings, which the broker reads when it starts, so a restart refuses its next trade, and waiting for the token to expire.
@@ -89,6 +90,6 @@ Check the body's project, parent and dependency targets before resolving an impo
 The check also comes before a `PATCH` settles the documents of an issue that it closes, so a key that does not exist and a private key get one answer whatever else the body holds.
 Do not treat that as a general existence guarantee: an admitted target can still reach later checks that answer differently from a missing target.
 Use PostgreSQL-compatible UUID handling in project resolvers: PostgreSQL also accepts hyphens after groups of four digits, so a stricter Go parser can miss a row the handler addresses.
-For an ask that the caller cannot see, or a comment's create on an issue that they cannot see, the route runs with the row marked missing rather than answering `404` at the gate: a refusal that the route makes before it reads the row, and the answer that its `Idempotency-Key` keeps, must be the missing row's, or the difference would show that the row exists.
+For an ask that the caller cannot see, or a comment's create on an issue that they cannot see, the request goes on with the row marked missing rather than answering `404` at the gate: a refusal that the route makes before it reads the row, and the answer that its `Idempotency-Key` keeps, must be the missing row's, or the difference would show that the row exists.
 The gate admits every full member to a `sightUntilPrivate` route, so only the route's own checks hold its rows: `GET /api/v2/handoffs/{id}` gives any full member a private project's handoff.
 

@@ -66,7 +66,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 
 - If NATS confirms at the start's own read that `ENVOY_NOTIFICATIONS` is missing, Dispatch logs the stream's name and exits `1` before binding a port.
   Provision the stream before starting Dispatch, normally by starting a shared listener on that bus.
-  The metric `envoy_dispatch_nats_stream_missing` is `1` when it is missing and `0` when present, with no sample while that is unknown and no metric family when NATS is disabled.
+  The metric `envoy_dispatch_nats_stream_missing` is `1` when it is missing and `0` when present, keeps that value while NATS is down, and has no sample while a read that reached NATS could not tell, and no metric family when NATS is disabled.
 
 Document rooms use Postgres, not NATS, so a bus outage alone does not stop room sync.
 Yjs updates commute, so admitted appends from different processes can converge through stored history without a message-bus relay.
@@ -142,11 +142,11 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it, so an older server does not have to guess what the new value means.
-  On an `/api/v2` route whose query Dispatch decodes against its declaration, a new query key is reader-first too, because an older build refuses a key that the route does not declare (`400 QUERY_KEY_UNKNOWN`); it ignores a request header, so the agent history probe opts in with one.
+  On a route whose query Dispatch decodes against its declaration, a new query key is reader-first too, because an older build refuses a key that the route does not declare (`400 QUERY_KEY_UNKNOWN`); it ignores a request header, so the agent history probe opts in with one.
 
 - **Socket frames.**
   A subscribe frame's `resume` must refuse members it does not understand rather than ignore them, because dropping part of a resume token can restart a view at another point.
-  An older build answers a new frame type or view kind `INVALID_FRAME`, and the page reconnects until it reaches a process that serves it.
+  An older build answers a new frame type or view kind `INVALID_FRAME`, and the page then reconnects: make the page keep that subscription and send it again after the reconnect.
 
 - **Response members.**
   A new response member must be optional to older readers, and a newer reader must tolerate its absence from an older server, so either server can answer during a roll.
@@ -229,8 +229,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Stop the processes that migration `20261221082654_owner_lock_gate_retired` names, and boot again after the time its refusal gives; with the migrate step on, run `envoy-dispatch migrate` again instead.
   A stop can start a new window, so a second refusal can give a later time.
   The guard includes a window after a publish with no recorded departure because an older build can begin owner writes before registering.
-  Once the migration has applied, a protocol-0 server cannot: its dashboard publish comes before such writes and is refused.
-  Its registry window is the time before a silent process can be pruned plus the hour in which a departed build still counts.
+  The guard's registry window is the time before a silent process can be pruned plus the hour in which a departed build still counts.
   A passing guard is not proof that an old process ended: it can miss a process cut off for more than about 70 minutes, a slow boot after its publish window, or a process with no retained dashboard row.
   Keep `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark` until a release after the gate-retirement release, because an earlier `owner_lock` call already in flight can resume after the migration and still need them.
 

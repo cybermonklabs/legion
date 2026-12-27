@@ -27,13 +27,14 @@ The outbox writes a role's node only when it settles an event that names the rol
 Run it before you judge a census difference of `kind=role` or `kind=page`.
 It exits 1 when it skipped a row or left one naming no node.
 
-Raise `refs.BlockIndexMarkingRule` when the work owed by a pass changes, so a build with an older rule cannot clear newer work.
+Raise `refs.BlockIndexMarkingRule` when what a pass or its tick owes changes (which documents a build marks, which comments its tick writes), so a build with an older rule cannot clear newer work.
 Block-index event reads stop at the safe horizon because event ids are not commit order and an uncapped cursor can pass an event that is still committing.
 Every tick reads its events, also with no other build live, because an earlier build writes rows with no node and sets no mark.
 Events also owe the object pass, because that build can hold every period of the shared lease while it serves.
+With nothing to write, the object pass took 97 to 190 ms at production's row counts, and at ten times them 0.9 to 1.8 s, with one run of seven at 8.6 s.
 The tick takes document revision rows before nodes, matching the block writers' lock order to avoid a cycle.
 Use a cursor or backfill horizon only from the same marking rule, because another rule proves only its own work.
-The run records its horizon once every event at or below it is final, so every event that the run cannot have seen is above it.
+The run records its horizon before it reads any row, once every event at or below it is final, so every event that the run cannot have seen is above it.
 The document backfill locks the owner and rechecks the row's UUID before writing, so replacing a document at the same address cannot revive its predecessor's node.
 A lens records its document's row id, so that no read answers a removed document's lenses, whatever reused its address.
 The block scope fill takes the document revision fence before node locks to keep the same order as other block writers.
@@ -44,8 +45,9 @@ The catch-up rereads later events under the owner's and ask's locks so an older 
 The answered-ask restore excludes the answerer's credit from the version that straddles the answer time, because that credit can come from copying the answer into the document rather than removing the ask.
 
 Run `envoy-dispatch restore-answered-asks --project <KEY> [--dry-run]` for the decisions step's first two phases, which cover every project (a dry run is refused while the first owes rows, and skips the second), and the restore alone, or `envoy-dispatch convert-decisions --project <KEY> [--dry-run]` for restoration and conversion.
+Run either from the image that the servers run, once no process of another build is live, and a dry run only once every migration is applied: beside another build the command exits 1 after its first two phases and restores nothing.
 Give either the server's `DISPATCH_SERVER_URL`, `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS`, or the versions that it writes lose each reference written as a dashboard URL.
-On each issue's line, `declined` counts the asks not written back because a person removed them, and `removed` the sections deleted because they cite such an ask.
+On each issue's line, `declined` counts only the asks that this run declined because a person removed them, so 0 does not show that none was left out, and `removed` the sections deleted because they cite such an ask.
 Exit 1 can mean an issue is waiting for its block index, not that its committed work was lost.
 A dry run must disable the document service's compaction queue, since compaction commits in a separate transaction that the dry run cannot roll back.
 The restore joins a rowless ask copy to the spec's existing block rather than inserting it again, because settlement would otherwise open a second ask.

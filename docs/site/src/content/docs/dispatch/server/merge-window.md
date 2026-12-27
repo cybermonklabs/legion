@@ -14,12 +14,14 @@ Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:
   Use the deployed App's own installation token for this check, not a `gh` credential, which can hold other permissions.
 
 - Grant the App Checks write, so the evaluator can post the `merge-window` check run.
+  Without it, each process logs one error for a repository, and no other until it can mint the token.
 
-- Grant Contents read in every repository, for the conflict worker's fetches, and in review approval mode also Pull requests read where the base rules require code-owner review, for changed files.
+- Grant Contents read, for the conflict worker's fetches, and Pull requests read, for the window's lists of pull requests and changed files, in every repository.
   Reading a team's members needs an organization permission, so the window uses GitHub's `reviewDecision`, which counts team code owners.
 
 Before a ruleset requires `merge-window`, read what a complete read costs in the `dispatch: merge window reconcile pass` line of a repository's first pass.
-Its queries, points and time are totals over every repository of the pass; the `dispatch: merge window repository read` line gives the `wall` time of that repository alone.
+Its queries, points and time are totals over every repository of the pass; the `dispatch: merge window repository read` line gives the `wall` time of that repository's read, without its reads of changed files.
+A `merge window: answered conflict questions` line of the conflict worker belongs to the `dispatch: merge window pass` line whose `ask_by` equals its `deadline`.
 In the pass line's `requests` field, an empty `installation` means that the client did not know it, and `answer` 0 that no HTTP response came.
 The Envoy App's manifest (`scripts/github-apps/envoy.json`) subscribes to no `repository_ruleset` event, so each repair pass must read the default branch's rules, or the window judges a newly required check by the old ones.
 
@@ -28,7 +30,7 @@ A complete changed-file list becomes eligible for rereading at `windowFileMaxAge
 Keep `windowFileReadTimeout` below `windowFileReadsLeast`, so the first listing ends at its own bound and leaves time for the next pull request.
 Keep `windowPushCommitsWhole` at or below GitHub's [push-payload commit limit](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push): a payload at that limit can omit the commit that changed CODEOWNERS.
 
-When you add draft or stack fields of a pull request, roll the listener before Dispatch, or each new head stays unread until a reconcile read.
+When you add draft or stack fields of a pull request, roll the listener before Dispatch, or Dispatch can judge a new head by a missing or an old value.
 Do not roll the listener back alone to a build that omits the push's `forced` flag: where the envelope carries no GitHub body, a changed branch tip without that flag invalidates its saved file lists even for an ordinary push.
 A Dispatch build that ignores those invalidations can judge by a stale file list, and no command refreshes the lists.
 So before you return to one, switch the window off:
@@ -73,7 +75,7 @@ A webhook delivery that GitHub records as failed may still have reached the stre
 Dispatch's [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/) has GitHub send it again while GitHub still keeps it.
 
 The open pull-request list is GitHub's record of open pull requests and reviews, unlike the search index, which can trail an approval and omit an approved pull request.
-The approval-check read filters suites by App alone because GitHub's `CheckSuiteFilter.checkName` filters a suite's name, not a run's name.
+The approval-check read filters suites by App alone because GitHub's `CheckSuiteFilter.checkName` filters a suite's name, not a run's name: on 2026-12-07 it answered no suite at a head where `CheckRunFilter.checkName` found three runs.
 The response must still identify the expected App, commit and run name: a filter is a request, not proof of the returned run's identity.
 An App has one check suite at a commit unless it creates more, and the runs' filter answers one run of a name in a suite, so the read asks for two suites and two runs in each (`windowApprovalCheckPage`).
 A read that finds a run still running must not stop the ask for its completion, so no read writes `approval_check_asked`.
@@ -123,7 +125,7 @@ One check frees every pull request at its head, so a head needs a place for each
 A passing verdict for another pull request at the same head does not show that a pull request's own stack is current, or that its queue place was read under strict head checks.
 A pull request missing either can keep its own verdict.
 While that verdict fails the head's check, the cap usually gives the head no place, since the cap cannot free a head that its own check holds.
-A pull request whose queue move waits for a read, and that the queue record does not name, keeps its verdict under a cap: a failure would stand on a pull request that GitHub may already have queued.
+A queue cap does not make a pull request wait whose queue move waits for a read and that the queue record does not name: a failure would stand on a pull request that GitHub may already have queued.
 GitHub answers the queue in pages, so a queue that moves between two of them can be read torn: an order that disagrees with GitHub's positions counts as unread.
 
 GitHub blocks a pull request that conflicts with the default branch until the conflict is resolved, whatever the window has not read about other pull requests.

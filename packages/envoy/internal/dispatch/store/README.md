@@ -272,7 +272,7 @@ Keep `client_connection_check_interval = 0` and `client_min_messages = error` on
 A concurrent build's SHARE UPDATE EXCLUSIVE lock permits ordinary reads and writes but delays vacuum, `ANALYZE`, other builds and conflicting DDL.
 
 A bm25 index keeps the `text_config` literal it was built with, so a change to `search_items_bm25_config()` reaches an index only when the builder builds it again.
-After changing the parser, configuration or dictionaries, drop each BM25 index, then restart every server: the builder runs at a server's start, and a server that has once found every index built does not look again.
+After changing the parser, configuration or dictionaries, stop every server, drop each BM25 index, then start the servers: the builder runs at a server's start, and a server that has once found every index built does not look again.
 
 **BM25 word counts.**
 The counts in `search_items_bm25_terms` live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read.
@@ -363,7 +363,7 @@ Run each statement on its own with `PGOPTIONS='-c statement_timeout=0'`, such as
    Check that both narrow indexes are absent and both covering indexes remain valid, ready and live.
 
 Before rolling back to a build that needs the narrow indexes, first replace all retiring processes with a build that keeps the covering indexes and does not retire the narrow ones.
-Rebuild the narrow indexes with `CREATE INDEX CONCURRENTLY` outside a transaction and with `statement_timeout` at 0, using the definitions in [the unread migration](migrations/0095_user_threads.up.sql) and [the dismissed migration](migrations/20261105093503_user_threads_dismissed.up.sql).
+Drop an INVALID index of either name concurrently, then rebuild the narrow indexes with `CREATE INDEX CONCURRENTLY` outside a transaction and with `statement_timeout` at 0, using the definitions in [the unread migration](migrations/0095_user_threads.up.sql) and [the dismissed migration](migrations/20261105093503_user_threads_dismissed.up.sql).
 Start the earlier build, or drop a covering index, only after the catalog shows both narrow indexes valid, ready and live.
 
 ## Repacking search_items after a bm25 index build

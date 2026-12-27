@@ -82,7 +82,7 @@ The entry decides the scope of a trade that asks for none, and a request that na
 A result entry decides its scope whatever the request asks:
 its run's trade that asks for `read`, and a request under any entry that names the scope `results`, are refused `invalid_scope`.
 A deploy entry decides its scope the same way: its run's trade that asks for `read`, and a request under any entry that names the scope `deploys`, are refused `invalid_scope`.
-A trade under any entry but a result entry or a deploy entry, and every other trade, may ask for `read` (`scope=read`, alone or beside `machine`):
+A trade may ask for `read` (`scope=read`, alone or beside `machine`), but not under a job, result or deploy entry, for the actor pilot, from a Dispatch sign-in or a registered session, or for a proxy placeholder:
 its token keeps the session, person, service, machine and projects the same trade would have carried, carries the narrowed word of its project scope and holds `read`, with `person` beside it for a `read-person` token that names a person, and nothing that writes.
 A Legion daemon's trade that asks for `read` holds no `legion-status`.
 Such a trade may also name a cut (`as_of`, an RFC 3339 time with at most six fractional digits, no later than the trade);

@@ -30,6 +30,7 @@ A row that the reader may not read never counts toward a kind's cut-off (`Search
 It does count toward `searchBM25ConditionCandidateLimit`, which bounds the cost of the read.
 On production, with that limit nine searches of 5,217 to 77,737 candidates read 0.15 to 7.26 s faster than by the ordered scans, and two whose words about 200,000 rows held 0.23 and 0.24 s slower.
 In a search that names a project, each kind's scan tests a row's own project label before it looks up the row's owner, so a row of another project usually costs one comparison.
+The capped count does so too: eight counts took 5.18 to 7.50 s without that and 1.56 to 2.36 s with it.
 
 PostgreSQL holds at most 1,048,575 bytes of lexemes and positions in one vector.
 Text with distinct words can reach that bound before it reaches the document-size limit.
@@ -78,7 +79,7 @@ Its operand bound is `searchBM25BooleanOperands`, which reflects pg_textsearch 1
 Stored word counts can spare a long candidate the parse of its whole text when it is scored.
 Keep the ranked BM25 read at the query's top level or in a `FROM` subquery: pg_textsearch 1.5.1 does not take its ranked top-k path inside a CTE.
 The literal query and scan settings also avoid pg_textsearch plans that return nonmatches at score zero or sort on one constant score.
-Boolean scans require `default_text_search_config = english`.
+Boolean scans require `default_text_search_config = english`, because the left side of `@@` is parsed with that setting.
 Every server that loads pg_textsearch below 1.6.0 must set `pg_textsearch.compress_segments` off, as the `gcp:Dispatch` component does on the instance that it creates.
 Version 1.5.1 can read beyond the end of a compressed posting segment and fail searches and vacuum with `XX000 Invalid logical page` ([the upstream defect](https://github.com/timescale/pg_textsearch/issues/584)).
 Cloud SQL's extension list gives no version of pg_textsearch, so read the one that a database holds with `SELECT extversion FROM pg_extension WHERE extname = 'pg_textsearch'`; before the boot creates the extension, read `default_version` from `pg_available_extensions`.
@@ -156,7 +157,7 @@ A bitmap can take more memory than PostgreSQL's estimate, because its page table
 For a reader who cannot see every project, the count tests the visible text of a generated status comment and not its stored text, which can name what the reader may not see.
 
 [`work_mem`](https://www.postgresql.org/docs/18/runtime-config-resource.html#GUC-WORK-MEM) is a per-operation memory budget, not a hard allocation limit or a limit on a statement's total memory.
-Hash operations use `work_mem` times `hash_mem_multiplier`; pgvector's iterative HNSW scans use `work_mem` times `hnsw.scan_mem_multiplier`, and `hnsw.max_scan_tuples` can end one first.
+Hash operations use `work_mem` times `hash_mem_multiplier` (2 by default); pgvector's iterative HNSW scans use `work_mem` times `hnsw.scan_mem_multiplier` (1 by default), and `hnsw.max_scan_tuples` (20,000 by default) can end one first.
 The count's matching-row cap does not bound the work of building its bitmap.
 
 Search's meaning statements inline `q`, the one-row query-parameter CTE, and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
@@ -201,6 +202,7 @@ On an instance that `gcp:Dispatch` made, that lasts only until the component's n
 ### Search records
 
 Use search records for query text and fallback diagnosis because the access log deliberately omits query text.
+Records whose `pipeline_version` differs come from another build, embedder or embedded-text version.
 In a record that a build from before the BM25 ranking stored, `broadened` marks a second search over the question's rarest words, whose steps are `rarest_words` and `broadened_statement`.
 The `fallback_reason` `embed_timeout` also marks a search that ended its embedding to keep `searchEmbedWaitReserve` for the page statement.
 `embed_cancelled` is the search's own end, as when a person types on or an answer run's deadline passes.
@@ -216,7 +218,7 @@ Retry an opened-hit report that arrived before its search record under a new key
 `ts_headline` leaves out a token longer than 2,047 bytes on PostgreSQL 18.7 and one of 2,047 bytes or more on 18.6, so a tag of exactly 2,047 bytes is a space on 18.7 and left out on 18.6, and Dispatch reads both.
 PostgreSQL can treat dotted names and paths as whole tokens and leave their parts unmarked.
 The second-headline gate checks a stem's final `i` as `y` too because English stemming can write a final `y` as `i`.
-Compute the parts headline after pagination because an earlier lateral relation adds join-planning work to every search.
+Select the parts headline over the finished page row, not in a lateral beside the first headline, which would add join-planning work to every search.
 A database locale that reads tag characters differently can prevent source placement, so a snippet can retain `ts_headline`'s representation of those tags.
 
 ### The near-copy check

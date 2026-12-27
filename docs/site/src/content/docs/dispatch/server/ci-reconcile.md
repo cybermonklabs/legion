@@ -3,6 +3,7 @@ title: Legacy CI reconcile
 ---
 
 Past the webhook redelivery window, GitHub never sends a missed webhook again: without the reconcile pass and the verify reads, a head whose completion was missed would wait, or settle without it, and a head that received no webhook would never settle.
+With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can still settle without a run that GitHub never delivered.
 
 - **A stopped head that is current again.**
   Dispatch's stored pull request row does not prove that a commit is still the pull request's head, because the row can lag GitHub.
@@ -76,7 +77,7 @@ Past the webhook redelivery window, GitHub never sends a missed webhook again: w
 
 - The pass takes a listener for one that writes no webhook marks once the newest mark is an hour old (`cireconcile.MarkWindow`), and then reads the open heads in turn.
   An hour in which no webhook wrote a mark looks the same, so a quiet hour also starts such a round.
-  The pass's log line then reads `listener_marks=false`, and its `heads_waiting` also counts heads whose record carries the answer; no `ci reconcile reads a head again later` line names them.
+  The pass's log line then reads `listener_marks=false`, which says nothing of the listener where the line also reads `marks_read=false`, and its `heads_waiting` also counts heads whose record carries the answer; no `ci reconcile reads a head again later` line names them.
   Once the process has read the marks, or has served for an hour, the pass also reads again each stamped head that it has not given up and whose record has not overflowed, because such a listener asks for no read of a head that it holds, so only the pass's own read brings a result whose webhook was lost.
   `cireconcile.UnrecordedRetryMax` ends the pass's memory of when it read a head, so it must stay longer than one round over the open heads, or the heads that the round read first come first again.
 
