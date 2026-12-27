@@ -1146,8 +1146,6 @@ func (m *sessionDelivery) awaitCreate(ctx context.Context, sessionID string) {
 	}
 }
 
-// consumerWriteMayHaveLanded reads each part of a joined error apart: a create that got no answer,
-// joined with a read after it that found no responder, may still have been made.
 func consumerWriteMayHaveLanded(err error) bool {
 	for e := err; e != nil; e = errors.Unwrap(e) {
 		if joined, ok := e.(interface{ Unwrap() []error }); ok && reflect.TypeOf(e) == joinedType {
@@ -1159,8 +1157,6 @@ func consumerWriteMayHaveLanded(err error) bool {
 
 var errConsumerCallUnanswered = errors.New("no answer came before the registration's budget ended")
 
-// unansweredWithin marks only a call that may still be in flight. No responder means nothing took
-// the call, so the listener knows it made nothing, and refuses it by name as before.
 func unansweredWithin(ctx context.Context, err error) error {
 	if ctx.Err() == nil || errors.Is(err, errConsumerCallUnanswered) ||
 		!(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, nats.ErrTimeout)) {

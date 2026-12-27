@@ -1308,11 +1308,14 @@ on any attempt, settles the session consumer's filter against the bucket's row a
 answer was lost, whatever a later call answered. A call that no JetStream API responder takes
 (`nats.ErrNoResponders`: the server found no subscriber on the API subject) is sent again on the
 same pauses, logged at WARN on a line of its own; nothing took it, so it made no create or update.
-A consumer call that the registration's budget ends with no answer from the bus (its deadline, a
-cancel, or no responder by then: `unansweredWithin`) is answered as store work the bus did not
-answer is, `503` with the bus-unanswered prefix and `Retry-After: 1`, logged at WARN on a line of
-its own, so a session holds it as a registration not recorded for certain rather than one refused.
-An answer the server sent, `10008` among them, is still refused `503 consumer_error`.
+A consumer call that the registration's budget ends while it may still be in flight (its
+deadline, a cancel or a request timeout: `unansweredWithin`) is answered as store work the bus did
+not answer is, `503` with the bus-unanswered prefix and `Retry-After: 1`, logged at WARN on a line
+of its own, so a session holds it as a registration not recorded for certain rather than one
+refused. A call no responder took by then made nothing, and an answer the server sent, `10008`
+among them, is still refused `503 consumer_error`. A create that got no answer, joined with a read
+after it that no responder took, may still have been made (`consumerWriteMayHaveLanded` reads
+each part), so its refusal settles the filter.
 
 In the fixed naming mode a registration does not wait for as long as the hub takes over the create
 of a missing consumer (`sendCreate`). Its start and gap are fixed under the session's lock
