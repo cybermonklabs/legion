@@ -97,7 +97,7 @@ func selectRun(ctx context.Context, dir string, filters selection.Options, packa
 	if err := selection.CheckDepth("run", filters.Depth); err != nil {
 		return nil, err
 	}
-	root, catalog, err := loadCatalog(ctx, dir)
+	root, catalog, err := loadCatalog(ctx, dir, filters.Named()...)
 	if err != nil {
 		return nil, err
 	}

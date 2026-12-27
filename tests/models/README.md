@@ -147,6 +147,7 @@ Continuous integration runs the `ci` depth.
 Run the `deep` depth on demand with `models run <id> --depth deep` and the pinned model tools supplied in its environment.
 
 `validate` checks paths, declarations, bounds and whether each fault patch applies to the current files.
+`validate`, `list` and `reads` check every model. `run`, `select` and `build-go` check the models that they are given, and every model where they are given none.
 For source and patch headers, the validator reads UTF-8 and treats CRLF and lone CR as LF.
 It does not run the model checkers.
 `list` validates the manifest and prints each model and its settings, including the effective bounds for the five TLC run kinds and the entry transpile, a fault module's effective `samples` and `steps`, and an inductive stage's effective `timeout`, `heap` and `faults`.

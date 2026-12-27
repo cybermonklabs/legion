@@ -3,6 +3,7 @@ package manifest
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,6 +42,51 @@ func newFixture(t *testing.T) *fixture {
 	f.write(fixtureMain, fixtureSource)
 	f.write(fixturePatch, "--- a/"+fixtureMain+"\n+++ b/"+fixtureMain+"\n@@ -1,3 +1,3 @@\n module fixture {\n-  invariant mutex = true\n+  invariant mutex = false\n   val bothEntered = false\n")
 	return f
+}
+
+func TestALoadOfNamedModelsChecksThoseAlone(t *testing.T) {
+	f := newFixture(t)
+	broken := maps.Clone(f.model)
+	broken["id"] = "broken"
+	broken["faults"] = []fields{{"name": "no-guard", "patch": fixtureDir + "/stale.patch", "violates": "mutex"}}
+	f.write(fixtureDir+"/stale.patch", "--- a/"+fixtureMain+"\n+++ b/"+fixtureMain+"\n@@ -1,1 +1,1 @@\n-no such line\n+another\n")
+	f.data["models"] = []fields{f.model, broken}
+	f.save()
+	for name, tc := range map[string]struct {
+		named []string
+		kept  []string
+	}{
+		"every model":           {nil, nil},
+		"the broken one":        {[]string{"broken"}, nil},
+		"both":                  {[]string{"broken", "fixture"}, nil},
+		"the sound one":         {[]string{"fixture"}, []string{"fixture"}},
+		"one that is not there": {[]string{"absent"}, []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			catalog, err := Load(t.Context(), f.root, tc.named...)
+			if tc.kept == nil {
+				if err == nil || !strings.Contains(err.Error(), "patch does not apply") {
+					t.Fatalf("got %v, want the refusal of the stale patch", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			kept := []string{}
+			for _, m := range catalog.Models() {
+				kept = append(kept, m.ID)
+			}
+			if !slices.Equal(kept, tc.kept) {
+				t.Fatalf("the catalog holds %q, want %q", kept, tc.kept)
+			}
+		})
+	}
+	f.data["models"] = []fields{f.model, f.model}
+	f.save()
+	if _, err := Load(t.Context(), f.root, "fixture"); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("got %v, want the refusal of an ID that two models have", err)
+	}
 }
 
 func (f *fixture) write(path, data string) {
