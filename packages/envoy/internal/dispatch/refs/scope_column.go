@@ -124,8 +124,11 @@ func (scope loaderScopeAccess) accessTested(test string) string {
 }
 
 func (scope loaderScopeAccess) askHidden() string {
-	return scope.accessTested(`(k.id is not null and not (` + scope.itemReadable("k") + `)
-		and ` + scope.visible("ask", `k.id::text`) + ` and ` + scope.visible("artifact", documentAddressOf(askScope)) + `)`)
+	reserved := `k.id is not null and k.block_artifact_id is null and not ` + scope.visible("ask", `k.id::text`) + `
+		and ` + scope.document(store.CastableUUID(`k.anchor->>'artifact_id'`)) + ` is not null`
+	return `(` + scope.accessTested(`(k.id is not null and not (`+scope.itemReadable("k")+`)
+		and `+scope.visible("ask", `k.id::text`)+` and `+scope.visible("artifact", documentAddressOf(askScope))+`)`) + `
+		or ` + reserved + `)`
 }
 
 func (scope loaderScopeAccess) replyHidden() string {
@@ -246,9 +249,11 @@ func scopeReaderSQL(param string) (string, loaderScopeAccess) {
 // issue's spec in its place, and the walk never passes it. A replied-to comment or an ask that
 // the reader may not read only through project or conversation access, while it and the document
 // it selects pass author reservation, adds nothing: the comment resolves from its own remaining
-// inputs, never from that intermediary's selection or past it. A stored deleted or retired
-// document remains a target. Artifact sources identify themselves; other unsupported kinds name
-// no document. Source-row admission and omission of unrequested scope stay with the caller.
+// inputs, never from that intermediary's selection or past it. An author-reserved ask that holds
+// no block, anchored to a document the reader may read, also adds nothing for a reader it is
+// reserved from. A stored deleted or retired document remains a target. Artifact sources identify
+// themselves; other unsupported kinds name no document. Source-row admission and omission of
+// unrequested scope stay with the caller.
 func ScopeColumn(kind, id, param string) string {
 	if kind == "artifact" {
 		return `(select ` + id + `::text as text_scope)`
