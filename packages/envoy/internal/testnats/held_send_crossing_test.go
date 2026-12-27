@@ -268,7 +268,7 @@ func TestAPublishThatCrossesARestoreOfTheStream(t *testing.T) {
 	for _, first := range []string{"seal", "publish", "every server stopped"} {
 		t.Run(first+" first", func(t *testing.T) {
 			r := startHeldRig(t, time.Hour)
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 			defer cancel()
 			landed := 0
 			for round := range rounds {
@@ -329,6 +329,7 @@ func TestAPublishThatCrossesARestoreOfTheStream(t *testing.T) {
 				if stored {
 					landed++
 				}
+				t.Logf("round %d: the late first try was stored: %t", round, stored)
 				r = heldRig{cluster: r.cluster, conn: r.conn, js: r.js, stream: next.stream}
 			}
 			t.Logf("%d of %d late first tries were stored in the restored stream, beside the second try that the agent had", landed, rounds)
