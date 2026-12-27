@@ -157,22 +157,49 @@ func TestAReplacedCodexWorkerGetsItsRestoredAssignmentWithoutASecondCopy(t *test
 		t.Fatalf("new pod ready at generation %d with session %q and backend %q; want a new generation of the same Codex session",
 			ready.Generation, ready.Session, ready.RecordedSessionBackend())
 	}
-	testwait.Eventually(t, "the replacement ready to recognize the restored work", func() bool {
-		for _, line := range linesOf(t, rig.logs, workflow.ReadyNoTaskLine) {
-			if line["reason"] == workflow.ReadyNoTaskHoldsWork && line["launch"] == float64(ready.Generation) {
-				return true
-			}
-		}
-		return false
-	})
+	rig.awaitReadyTaskRefusal(ready.Generation, workflow.ReadyNoTaskHoldsWork)
 	conn := rig.workers[worker]
 	testwait.Eventually(t, "the replacement worker to receive the retry", func() bool { return len(conn.Prompts()) > 0 })
 	rig.settle(worker)
 	rig.drain()
 	rig.settle(worker)
-	if got := conn.Prompts(); len(got) != 1 || got[0].DeliveryID != id {
+	got := conn.Prompts()
+	if len(got) != 1 || got[0].DeliveryID != id || got[0].SendID == "" {
 		t.Fatalf("the replacement worker got %+v, want only the restored delivery %s", got, id)
 	}
+	rig.handle(worker, supervise.StreamTurnStart{Claim: c.Token, DeliveryID: id})
+	rig.handle(worker, supervise.StreamTurnEnd{Claim: c.Token})
+	rig.handle(worker, supervise.StreamPromptResult{Claim: c.Token, Generation: ready.Generation,
+		DeliveryID: id, SendID: got[0].SendID, TurnSequence: 1, AgentInvoked: true, Status: "completed"})
+	rig.awaitClaim(worker, "the retried task to record its completion", func(c supervise.Claim) bool {
+		return c.Pending == nil && c.CompletedPhase.Matches(c.Session, stored.Pending.Generation, phase.Implementing,
+			stored.Pending.PlanTask, silenceEntry, c.WorkRevision)
+	})
+	rig.reportsNothingRunning(worker)
+	rig.displacedInto(worker, podUpdatePreviousPod)
+	nextReady := rig.claimOf(worker)
+	if nextReady.Generation <= ready.Generation || nextReady.Session != c.Session {
+		t.Fatalf("second replacement ready at generation %d with session %q; want a later generation of %s",
+			nextReady.Generation, nextReady.Session, c.Session)
+	}
+	rig.awaitReadyTaskRefusal(nextReady.Generation, workflow.ReadyNoTaskCompleted)
+	rig.drain()
+	rig.settle(worker)
+	if got := rig.workers[worker].Prompts(); len(got) != 0 {
+		t.Fatalf("the completed task was delivered after the next ready: %+v", got)
+	}
+}
+
+func (r *podUpdateRig) awaitReadyTaskRefusal(launch uint64, reason string) {
+	r.t.Helper()
+	testwait.Eventually(r.t, "the replacement ready to give no new task: "+reason, func() bool {
+		for _, line := range linesOf(r.t, r.logs, workflow.ReadyNoTaskLine) {
+			if line["reason"] == reason && line["launch"] == float64(launch) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds(t *testing.T) {

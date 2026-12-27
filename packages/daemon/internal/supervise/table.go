@@ -1431,6 +1431,7 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 		m.askRetired = nil
 	}
 	news, basis := m.turnAnswers(ctx)
+	asked := m.asked.carriedAsk
 	if basis == turnByAsk && start.DeliveryID == "" && !m.asked.carried {
 		basis = turnNone
 	} else {
@@ -1443,7 +1444,7 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 		switch {
 		case basis == turnByAsk:
 			m.forgetOutstanding()
-			m.confirmAsked(p)
+			m.askConfirmed = asked
 		case start.DeliveryID == "" && basis == turnByQuestion:
 			confirm = m.confirmByQuestion
 		case start.DeliveryID == "" && basis == turnByUnansweredPrompt:
@@ -1643,8 +1644,9 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	m.completedTask = ""
-	if r.Status == shimwire.PromptStatusCompleted && r.Error == "" {
-		m.completedTask = m.claim.Pending.ID
+	if p := m.claim.Pending; r.Status == shimwire.PromptStatusCompleted && r.Error == "" &&
+		(p.UpdateRetryRevision == nil || m.updateRetryOwnsResult(p, r.SendID)) {
+		m.completedTask = p.ID
 	}
 	recorded := false
 	if r.TurnSequence != 0 && (r.Status == shimwire.PromptStatusCompleted || r.Error != "") {

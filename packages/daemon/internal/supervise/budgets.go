@@ -499,8 +499,8 @@ func (s issuedSend) same(other issuedSend) bool {
 	return s.delivery == other.delivery && s.Request == other.Request && s.Generation == other.Generation
 }
 
-func (m *Machine) issuedWith(delivery, request string, generation uint64) []issuedSend {
-	return capIssued(append(slices.Clone(m.issued), issuedSend{delivery: delivery, IssuedSend: IssuedSend{Request: request, Generation: generation}}))
+func (m *Machine) issuedWith(delivery string, send IssuedSend) []issuedSend {
+	return capIssued(append(slices.Clone(m.issued), issuedSend{delivery: delivery, IssuedSend: send}))
 }
 
 func capIssued(sends []issuedSend) []issuedSend {

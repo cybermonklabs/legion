@@ -16,18 +16,14 @@ type AskedTask struct {
 }
 
 type askedTask struct {
-	delivery string
-	news     []byte
-	carried  bool
+	carriedAsk
+	news    []byte
+	carried bool
 }
 
 type carriedAsk struct {
 	delivery      string
 	retryRevision WorkRevision
-}
-
-func (m *Machine) confirmAsked(p *Delivery) {
-	m.askConfirmed = carriedAsk{delivery: p.ID, retryRevision: p.PhaseAssignmentRevision}
 }
 
 const codexCarriedOutcomeWindow = 30 * time.Second
@@ -87,7 +83,7 @@ func (m *Machine) AskTask(ctx context.Context, asker Claim, generation uint64, a
 		}
 		d := *m.claim.Pending
 		answer = AskedTask{Task: m.composePrompt(d), DeliveryID: d.ID, Head: d.StartAt.MergedHead}
-		m.asked = askedTask{delivery: d.ID, news: bytes.Clone(d.News)}
+		m.asked = askedTask{carriedAsk: carriedAsk{delivery: d.ID, retryRevision: m.claim.WorkRevision}, news: bytes.Clone(d.News)}
 		m.log.Info("supervise: the claim's own session asked for its task between turns; it is answered the pending task, whose turn its plugin starts, and no prompt of it goes meanwhile",
 			"delivery", d.ID, "issue", m.claim.Issue, "phase", d.Phase, "entry", d.Entry)
 		return nil
@@ -131,10 +127,10 @@ func (m *Machine) AskCarried(ctx context.Context, asker Claim, id string) error 
 		return nil
 	}
 	news := bytes.Clone(m.asked.news)
+	m.askConfirmed = m.asked.carriedAsk
 	m.asked = askedTask{}
 	m.forgetOutstanding()
 	m.unansweredPrompt = unansweredSend{}
-	m.confirmAsked(p)
 	m.log.Info("supervise: the claim's own session says its turn carries the task its ask was answered; the task is confirmed by that turn",
 		"delivery", id, "issue", m.claim.Issue)
 	return m.durableWrite(ctx, StateWorking, func(ctx context.Context) error { return m.confirmCarrying(ctx, news) })
@@ -179,13 +175,20 @@ func (m *Machine) takeBackAsked(ctx context.Context, back askBack) error {
 		m.askConfirmed = carriedAsk{}
 		return m.takeBackPending(ctx, taskRead)
 	case askBackRetired:
-		restored := m.askRetired.Delivery
+		r := m.askRetired
+		restored := r.Delivery
 		m.askRetired = nil
 		if m.owedWrite != nil && m.owedWrite.retire == restored.ID {
 			m.owedWrite.retire, m.owedWrite.completion = "", PhaseCompletion{}
 		}
 		restored.ConfirmedAt = time.Time{}
 		restored.Ran = false
+		// The refused turn's retry stands at a later revision than the assignment's, as after an
+		// update answer in that turn: mark it, so that only a later send, never that turn, completes it.
+		if !r.expires.IsZero() && restored.PhaseAssignment && restored.PhaseAssignmentRevision != r.retryRevision {
+			revision := r.retryRevision
+			restored.UpdateRetryRevision = &revision
+		}
 		m.claim.Pending = &restored
 		if m.claim.RecordedSessionBackend() == runtime.BackendCodex {
 			m.carryPending = true
@@ -194,6 +197,13 @@ func (m *Machine) takeBackAsked(ctx context.Context, back askBack) error {
 		return m.saved(m.writeFailed("PutClaimAndDelivery", m.putClaimAndPending(ctx)))
 	}
 	return nil
+}
+
+// updateRetryOwnsResult tells whether send id of pending update retry p is one this daemon issued
+// at the retry's own revision, after the update answer: only such a send's result may complete p.
+func (m *Machine) updateRetryOwnsResult(p *Delivery, id string) bool {
+	i := m.issuedAt(p.ID, id)
+	return i >= 0 && m.issued[i].RetryRevision != nil && *m.issued[i].RetryRevision == *p.UpdateRetryRevision
 }
 
 func askerMoved(live, asker Claim) bool {

@@ -124,6 +124,7 @@ type Delivery struct {
 	NewsOnly                bool
 	ProviderErrorRetries    int
 	ProviderErrorNote       string
+	UpdateRetryRevision     *WorkRevision
 	RoundNamed              bool
 	Agent                   plan.AgentID
 	StartAt                 StartAt
@@ -135,10 +136,17 @@ type Delivery struct {
 // reads them back when it is built from the row. A send is written before its prompt goes out,
 // and its Answered mark only in the write that carries its answer's count and the end of the
 // silent run.
+//
+// A delivery's UpdateRetryRevision is set only on a retry of a phase assignment whose carried turn
+// an invalidation outdated. It holds the work revision the retry stands at, which each send of it
+// moves to the revision the send goes out at, and that send's RetryRevision holds the same. Only a
+// result of a send whose RetryRevision is the delivery's may complete the assignment. Nil means no
+// such retry, so a stored zero is a revision, not an absence.
 type IssuedSend struct {
-	Request    string
-	Generation uint64
-	Answered   bool
+	Request       string
+	Generation    uint64
+	Answered      bool
+	RetryRevision *WorkRevision
 }
 
 type StartAt struct {
@@ -1229,10 +1237,17 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	d := *m.claim.Pending
 	token, generation := m.claim.Token, m.claim.Generation
 	prompted := runtime.NewSend(d.ID)
-	live := m.issued
-	m.issued = m.issuedWith(d.ID, prompted.ID, generation)
+	live, retry := m.issued, d.UpdateRetryRevision
+	if retry != nil {
+		// This send, not the turn an update answer outdated, may complete the assignment, at the
+		// revision it goes out at.
+		revision := m.claim.WorkRevision
+		m.claim.Pending.UpdateRetryRevision, m.claim.Pending.PhaseAssignmentRevision = &revision, revision
+	}
+	m.issued = m.issuedWith(d.ID, IssuedSend{Request: prompted.ID, Generation: generation, RetryRevision: m.claim.Pending.UpdateRetryRevision})
 	if err := m.putPending(ctx); err != nil {
 		m.issued = live
+		m.claim.Pending.UpdateRetryRevision, m.claim.Pending.PhaseAssignmentRevision = retry, d.PhaseAssignmentRevision
 		m.logStoreFailure(ctx, err, slog.LevelWarn, sendUnstored, "delivery", d.ID, "send", prompted.ID)
 		return nil
 	}

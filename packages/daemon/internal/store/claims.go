@@ -1554,6 +1554,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			AnsweredFailures:        answered.Failures,
 			AnsweredTold:            answered.Told,
 			IssuedSends:             answered.issuedSends(),
+			UpdateRetryRevision:     answered.UpdateRetryRevision,
 			Kept:                    keptDecisions(kept),
 			Resume:                  wait,
 			News:                    designNews(news),
@@ -1682,36 +1683,38 @@ func pluginContractFloorOf(column []byte, delivery string) (int, error) {
 }
 
 type storedAnsweredFailures struct {
-	Delivery string             `json:"delivery"`
-	Failures int                `json:"failures"`
-	Told     bool               `json:"told,omitempty"`
-	Sends    []storedIssuedSend `json:"sends,omitempty"`
+	Delivery            string                  `json:"delivery"`
+	Failures            int                     `json:"failures"`
+	Told                bool                    `json:"told,omitempty"`
+	Sends               []storedIssuedSend      `json:"sends,omitempty"`
+	UpdateRetryRevision *supervise.WorkRevision `json:"updateRetryRevision,omitempty"`
 }
 
 type storedIssuedSend struct {
-	Request    string `json:"request"`
-	Generation uint64 `json:"generation"`
-	Answered   bool   `json:"answered,omitempty"`
+	Request       string                  `json:"request"`
+	Generation    uint64                  `json:"generation"`
+	Answered      bool                    `json:"answered,omitempty"`
+	RetryRevision *supervise.WorkRevision `json:"retryRevision,omitempty"`
 }
 
 func (s storedAnsweredFailures) issuedSends() []supervise.IssuedSend {
 	var sends []supervise.IssuedSend
 	for _, send := range s.Sends {
-		sends = append(sends, supervise.IssuedSend{Request: send.Request, Generation: send.Generation, Answered: send.Answered})
+		sends = append(sends, supervise.IssuedSend{Request: send.Request, Generation: send.Generation, Answered: send.Answered, RetryRevision: send.RetryRevision})
 	}
 	return sends
 }
 
 func answeredFailuresColumn(d supervise.Delivery) ([]byte, error) {
-	if d.AnsweredFailures == 0 && !d.AnsweredTold && len(d.IssuedSends) == 0 {
+	if d.AnsweredFailures == 0 && !d.AnsweredTold && len(d.IssuedSends) == 0 && d.UpdateRetryRevision == nil {
 		return nil, nil
 	}
 	if d.AnsweredFailures < 0 {
 		return nil, fmt.Errorf("negative answered failures %d", d.AnsweredFailures)
 	}
-	stored := storedAnsweredFailures{Delivery: d.ID, Failures: d.AnsweredFailures, Told: d.AnsweredTold}
+	stored := storedAnsweredFailures{Delivery: d.ID, Failures: d.AnsweredFailures, Told: d.AnsweredTold, UpdateRetryRevision: d.UpdateRetryRevision}
 	for _, send := range d.IssuedSends {
-		stored.Sends = append(stored.Sends, storedIssuedSend{Request: send.Request, Generation: send.Generation, Answered: send.Answered})
+		stored.Sends = append(stored.Sends, storedIssuedSend{Request: send.Request, Generation: send.Generation, Answered: send.Answered, RetryRevision: send.RetryRevision})
 	}
 	return json.Marshal(stored)
 }

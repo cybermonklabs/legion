@@ -1624,6 +1624,10 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			m.dropStale("StreamPromptResult", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}
+		if pending.UpdateRetryRevision != nil && ev.SendID != "" && !m.updateRetryOwnsResult(pending, ev.SendID) {
+			m.dropStale("StreamPromptResult", "send", ev.SendID, "a send of the update retry's revision")
+			return false, nil
+		}
 	case StreamLateRefusal:
 		if send := m.send; ev.unawaited() && ev.SendID != "" && send != nil && send.request == ev.SendID {
 			early := ev
