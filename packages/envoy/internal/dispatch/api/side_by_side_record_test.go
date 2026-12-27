@@ -134,7 +134,7 @@ func TestSideBySideRecord(t *testing.T) {
 					for _, step := range steps[route] {
 						if !t.Run(name+": "+step.name(), func(t *testing.T) {
 							rec.drive(t, route, step.Name, step.Method != http.MethodGet)
-							rec.step(t, world.tour, step)
+							rec.sendStep(t, world.tour, step)
 						}) {
 							record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: route, Step: step.Name,
 								Reason: "its tour step failed: the recorder's log names the failure"})
@@ -408,8 +408,8 @@ func (rec *sideBySideRecording) callers(t *testing.T, w *callerWorld, mount call
 	}
 }
 
-// step sends a v2 tour step's request after its Setup, as the caller its request names.
-func (rec *sideBySideRecording) step(t *testing.T, tour *routeTour, step tourStep) {
+// sendStep sends a v2 tour step's request after its Setup, as the caller its request names.
+func (rec *sideBySideRecording) sendStep(t *testing.T, tour *routeTour, step tourStep) {
 	t.Helper()
 	if step.SetupIsolated != nil {
 		t.Skip("the step sets up a tour of its own, whose world the run does not serve")
