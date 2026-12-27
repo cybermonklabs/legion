@@ -940,13 +940,17 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		rig.ageHead(t, 70)
 		settleOwed(t, rig.checkStatesRig)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "in_progress", "")
-		rig.awaitDueMark(t, rig.issue)
+		rig.awaitRecordProcessed(t, 70, eachHeadH1)
 		rig.awaitAcked(t, rig.pushed(t, 70, eachHeadH1, eachHeadH4, rig.issue, time.Now()), "the intake acknowledging the move to H4")
 		if head := rig.headOf(t, 70); head != eachHeadH4 {
 			t.Fatalf("#70 is at %.7s after the push, want H4", head)
 		}
 		settleOwed(t, rig.checkStatesRig)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
+		rig.record(99, eachHeadH2, checkStatesJob, 991, "in_progress", "")
+		rig.awaitRecordProcessed(t, 99, eachHeadH2)
+		wantEachMarked(t, rig, linked, 1, "the run's end at the former head")
+		settleOwed(t, rig.checkStatesRig)
 		reconciler := rig.reconciler(t, client, nil)
 		testwait.Until(t, "the verify pass's marks of the former head H1", func() ([2]int, bool) {
 			reconciler.Verify(t.Context())
