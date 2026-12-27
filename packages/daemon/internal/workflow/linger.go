@@ -929,9 +929,14 @@ func (e *Engine) leaveStoppedMember(ctx context.Context, tx pgx.Tx, member recor
 	return e.endTaskWithLeave(ctx, tx, &member, status)
 }
 
-// The issue can still be open when its previous run ended or verification was parked.
+// Dispatch shows the issue open until it is done: after its previous run ended, and while it is
+// parked out of the workflow.
 func stopReaches(issue record.Issue) bool {
-	return !record.OutOfWorkflow(issue.Status) || record.VerificationParked(issue)
+	return !record.OutOfWorkflow(issue.Status) || parkedOpen(issue)
+}
+
+func parkedOpen(issue record.Issue) bool {
+	return record.OutOfWorkflow(issue.Status) && issue.Status != record.DoneStatus
 }
 
 func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue, status, stopBy string) error {
@@ -1153,12 +1158,15 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 			"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "heldBy", issue.StoppedBy, "cause", string(fact.Cause))
 		return intake.Result{}, nil
 	}
+	in := record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause}
+	if parkedOpen(*issue) && issue.Phase == phase.Done {
+		return intake.Result{}, e.ApplyStop(ctx, tx, *issue, in)
+	}
 	status := labelRemovedLeave
 	if fact.Cause != record.StopLabelRemoved {
 		status = "backlog"
 	}
-	return intake.Result{}, e.stopLeaving(ctx, tx, *issue, status, fact.By,
-		record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause})
+	return intake.Result{}, e.stopLeaving(ctx, tx, *issue, status, fact.By, in)
 }
 
 func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.LingerExpired) (intake.Result, error) {

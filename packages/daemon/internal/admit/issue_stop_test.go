@@ -185,6 +185,77 @@ func TestAStopHoldsAQueuedRootBeneathItUntilItsOwnMove(t *testing.T) {
 	}
 }
 
+func TestAStopReachesAnOpenIssueBeneathAClosedOneAndLeavesTheClosedOneUnmarked(t *testing.T) {
+	t.Parallel()
+	const beneathClosed = "LEGION-8"
+	for _, stopped := range []string{ownerRoot, ownerChild} {
+		t.Run("the stop of "+stopped, func(t *testing.T) {
+			t.Parallel()
+			rig := seedStopTree(t, func(issues map[string]*record.Issue) {
+				issues[beneathClosed] = ownedMember(beneathClosed, ownerGrandchild, "G", phase.Implementing, "in_progress")
+			})
+			closed := issue(t, rig.pool, ownerGrandchild)
+			rig.applyEvent("closed-by-a-person", intake.DispatchIssue{Key: ownerGrandchild, ResolvedRepo: closed.Repo, Seq: closed.LastDispatchSeq + 1,
+				Type: "issue.closed", Status: record.DoneStatus, Title: closed.Title, Rank: closed.Rank, Parent: ownerChild, PersonActor: "smoke", StatusChanged: true})
+			if got, open := issue(t, rig.pool, ownerGrandchild), issue(t, rig.pool, beneathClosed); got.Status != record.DoneStatus || got.StoppedBy != "" ||
+				!record.InWorkflow(open) {
+				t.Fatalf("premise: %s after its person's done stands at %s/%s stopped by %q, and %s beneath it at %s/%s; "+
+					"want the first closed with no stop and the second at work", ownerGrandchild, got.Phase, got.Status, got.StoppedBy, beneathClosed, open.Phase, open.Status)
+			}
+			rig.personMove(stopped, "backlog", stopped == ownerRoot)
+			if got := issue(t, rig.pool, beneathClosed); got.StoppedBy != stopped {
+				t.Fatalf("%s, open beneath the closed %s, is stopped by %q after the person's backlog of %s; want it stopped by %s",
+					beneathClosed, ownerGrandchild, got.StoppedBy, stopped, stopped)
+			}
+			if got := issue(t, rig.pool, ownerGrandchild); got.StoppedBy != "" {
+				t.Fatalf("the closed %s is stopped by %q after the person's backlog of %s; want no mark on an issue Dispatch shows closed",
+					ownerGrandchild, got.StoppedBy, stopped)
+			}
+		})
+	}
+}
+
+func TestAStopFromAnotherProjectHoldsAMemberItsArchitectParkedWithoutASecondLeaveUntilItsOwnTodo(t *testing.T) {
+	t.Parallel()
+	rig := seedStopTree(t, nil)
+	rig.write(ownerGrandchild, "backlog", childArchitect)
+	parked := issue(t, rig.pool, ownerGrandchild)
+	if parked.Phase != phase.Done || parked.Status != "backlog" || parked.StoppedBy != "" {
+		t.Fatalf("premise: %s after its owning architect's backlog stands at %s/%s stopped by %q; want it parked at done in backlog with no stop",
+			ownerGrandchild, parked.Phase, parked.Status, parked.StoppedBy)
+	}
+	notices := func() int {
+		count := 0
+		for _, row := range effects(t, rig.pool) {
+			if notice, ok := row.payload.(record.Notice); ok && row.issue == ownerGrandchild && notice.Kind == "child-status" {
+				count++
+			}
+		}
+		return count
+	}
+	left := notices()
+	if result, err := applyRankedFact(t, t.Context(), rig.pool, "dispatch", "stop-of-another-project",
+		intake.StopReached{Issue: ownerGrandchild, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 3}, rig.engine, rig.admission); err != nil || result.Refusal != nil {
+		t.Fatalf("deliver the stop of OTHER-1 to %s: refusal %+v, error %v", ownerGrandchild, result.Refusal, err)
+	}
+	if got := issue(t, rig.pool, ownerGrandchild); got.StoppedBy != "OTHER-1" || got.Phase != phase.Done || got.Status != "backlog" || notices() != left {
+		t.Fatalf("%s after the stop of OTHER-1 stands at %s/%s stopped by %q with %d notices of its leave; want it held by OTHER-1 where its architect "+
+			"parked it, with the %d notices of that one leave", ownerGrandchild, got.Phase, got.Status, got.StoppedBy, notices(), left)
+	}
+	rig.write(ownerGrandchild, "todo", childArchitect)
+	if got := issue(t, rig.pool, ownerGrandchild); got.StoppedBy != "OTHER-1" || got.Phase != phase.Done {
+		t.Fatalf("%s after its architect's todo stands at %s stopped by %q; want it still held by OTHER-1", ownerGrandchild, got.Phase, got.StoppedBy)
+	}
+	rig.personMove(ownerGrandchild, "backlog", false)
+	if got := issue(t, rig.pool, ownerGrandchild); got.StoppedBy != "OTHER-1" {
+		t.Fatalf("%s after its person's backlog is stopped by %q; want it still held by OTHER-1", ownerGrandchild, got.StoppedBy)
+	}
+	rig.personMove(ownerGrandchild, "todo", false)
+	if got := issue(t, rig.pool, ownerGrandchild); got.StoppedBy != "" || got.Phase == phase.Done {
+		t.Fatalf("%s after its own person's todo stands at %s stopped by %q; want it back in the workflow with no stop", ownerGrandchild, got.Phase, got.StoppedBy)
+	}
+}
+
 func TestAListedTodoIsRecordedWithoutStartingAndDoesNotSpendThePersonsMove(t *testing.T) {
 	t.Parallel()
 	type listing struct {
