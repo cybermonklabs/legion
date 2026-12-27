@@ -8,6 +8,14 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
+const DispatchDrainTimeout = nats.DefaultDrainTimeout
+
+var (
+	ErrDispatchConsumerNotFound = nats.ErrConsumerNotFound
+	ErrDispatchConnectionClosed = nats.ErrConnectionClosed
+	ErrDispatchReconnectBufExceeded = nats.ErrReconnectBufExceeded
+)
+
 type DispatchDurable struct {
 	client *Client
 	name   string

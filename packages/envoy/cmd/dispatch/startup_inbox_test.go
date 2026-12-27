@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -49,7 +50,7 @@ func TestDispatchStartupUsesItsConfiguredInbox(t *testing.T) {
 	require.NoError(t, err)
 	for _, connect := range []struct {
 		name string
-		open func(string) (*bus.Client, error)
+		open func(string) (*envoybus.Publisher, error)
 	}{{"delivery", state.connectIntake}, {"jobs", state.connectIntake}, {"legion", state.connectIntake}, {"dedicated-ci", state.connectCIIntake}} {
 		t.Run(connect.name, func(t *testing.T) {
 			client, err := connect.open(connect.name)
@@ -118,7 +119,7 @@ func TestDispatchStartupUsesItsConfiguredInbox(t *testing.T) {
 	_, err = control.NotificationStreamInfo(request)
 	require.Error(t, err, "the same credential without the prefix must not receive its replies")
 	state.boot.NATSInboxPrefix = ""
-	for _, connect := range []func(string) (*bus.Client, error){state.connectIntake, state.connectCIIntake} {
+	for _, connect := range []func(string) (*envoybus.Publisher, error){state.connectIntake, state.connectCIIntake} {
 		client, err := connect("control")
 		require.NoError(t, err)
 		defer client.Close()

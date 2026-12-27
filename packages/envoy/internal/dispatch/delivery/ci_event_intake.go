@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -11,11 +10,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -25,7 +23,7 @@ import (
 
 const ciIntakeConnectionName = "dispatch-ci-intake"
 
-const ciIntakeDurable = bus.DispatchCIDurable
+const ciIntakeDurable = envoybus.DispatchCIDurable
 
 // ReserveCIIntakeLeases reserves two connections for each durable: one for the intake goroutine
 // to acquire and release its hold, and one for the renewal goroutine. The server reserves these
@@ -41,7 +39,7 @@ func ReserveCIIntakeLeases(callers *store.LeaseCallers) (DurableLeases, error) {
 
 // StartDedicatedCIIntake starts the copy, receipt and repair consumers, each with its own
 // hold and position. After ctx ends the returned function joins all three and closes the client.
-func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow) (stop func(), err error) {
+func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*envoybus.Publisher, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow) (stop func(), err error) {
 	client, err := connect(ciIntakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the CI intake: %w", err)
@@ -79,15 +77,15 @@ func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus
 }
 
 var dedicatedCILanes = [...]struct{ stream, durable, positionKey string }{
-	{cievidence.CopiesStream, bus.DispatchCIDurable, bus.DispatchCICopiesPosition},
+	{cievidence.CopiesStream, envoybus.DispatchCIDurable, envoybus.DispatchCICopiesPosition},
 	{cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsDurable},
-	{bus.Stream, bus.DispatchCINotificationsDurable, bus.DispatchCINotificationsDurable},
+	{envoybus.Stream, envoybus.DispatchCINotificationsDurable, envoybus.DispatchCINotificationsDurable},
 }
 
 // CIIntake is one process's CI-lane intake.
 type CIIntake struct {
 	tuning         *ciIntakeTuning
-	nats           *bus.Client
+	nats           *envoybus.Publisher
 	pool           *store.Pool
 	leases         DurableLeases
 	registry       *cievents.Registry
@@ -112,22 +110,22 @@ type CIIntake struct {
 	pending map[uint64][]func(cievents.HeldMessage)
 }
 
-func newCIIntake(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, leases DurableLeases, registry *cievents.Registry, met *metrics.Registry) *CIIntake {
+func newCIIntake(tuning *ciIntakeTuning, client *envoybus.Publisher, pool *store.Pool, leases DurableLeases, registry *cievents.Registry, met *metrics.Registry) *CIIntake {
 	if met == nil {
 		met = metrics.New()
 	}
-	intake := newCILane(tuning, client, pool, leases, registry, bus.Stream, ciIntakeDurable, ciIntakeDurable)
+	intake := newCILane(tuning, client, pool, leases, registry, envoybus.Stream, ciIntakeDurable, ciIntakeDurable)
 	intake.metrics = registerCIIntakeMetrics(met, intake.heldCount, intake.replayer.Attempts)
 	intake.windowFailures = ciIntakeWindowFailures(met)
 	return intake
 }
 
-func newCILane(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, leases DurableLeases, registry *cievents.Registry, stream, durable, positionKey string) *CIIntake {
+func newCILane(tuning *ciIntakeTuning, client *envoybus.Publisher, pool *store.Pool, leases DurableLeases, registry *cievents.Registry, stream, durable, positionKey string) *CIIntake {
 	intake := &CIIntake{
 		tuning: tuning, nats: client, pool: pool, leases: leases, registry: registry, holder: uuid.New(),
 		stream: stream, durable: durable, positionKey: positionKey, held: map[uint64]bool{}, pending: map[uint64][]func(cievents.HeldMessage){},
 	}
-	if durable == bus.DispatchCIDurable {
+	if durable == envoybus.DispatchCIDurable {
 		intake.replayer = cievents.NewReplayer(registry, intake.publishReplay)
 	}
 	return intake
@@ -253,7 +251,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if c.stream != bus.Stream {
+	if c.stream != envoybus.Stream {
 		if !state.Exists {
 			return errCIDurableGone
 		}
@@ -263,11 +261,11 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		}
 		return requireCIFilter(state.Config, want)
 	}
-	want := bus.DispatchCIDurableConfig()
-	if c.durable == bus.DispatchCINotificationsDurable {
+	want := envoybus.DispatchCIDurableConfig()
+	if c.durable == envoybus.DispatchCINotificationsDurable {
 		want.Durable = c.durable
 		want.FilterSubjects = nil
-		want.DeliverPolicy = nats.DeliverAllPolicy
+		want.DeliverPolicy = envoybus.DeliverAllPolicy
 		want.FilterSubject = contracts.GithubCIRepairFilter()
 	}
 	if state.Exists {
@@ -282,7 +280,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		return err
 	}
 	if position.stored && position.epoch == stream.Epoch && stream.LastSeq >= position.fetchedSeq {
-		want.DeliverPolicy = nats.DeliverByStartSequencePolicy
+		want.DeliverPolicy = envoybus.DeliverByStartSequencePolicy
 		want.OptStartSeq = max(position.fetchedSeq+1, stream.FirstSeq)
 	}
 	if hook := c.tuning.beforeCreate.Load(); hook != nil {
@@ -291,8 +289,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		}
 	}
 	if err := c.nats.CreateCIDurable(ctx, want); err != nil {
-		// Another creator can win even though we own this process's hold.
-		if !errors.Is(err, bus.ErrDurableExists) {
+		if !errors.Is(err, envoybus.ErrDurableExists) {
 			return err
 		}
 		state, err = c.consumerInfo(ctx)
@@ -307,7 +304,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 	return nil
 }
 
-func requireCIFilter(got nats.ConsumerConfig, want string) error {
+func requireCIFilter(got envoybus.ConsumerConfig, want string) error {
 	if got.FilterSubject == want && len(got.FilterSubjects) == 0 ||
 		got.FilterSubject == "" && len(got.FilterSubjects) == 1 && got.FilterSubjects[0] == want {
 		return nil
@@ -315,9 +312,9 @@ func requireCIFilter(got nats.ConsumerConfig, want string) error {
 	return fmt.Errorf("the CI durable has filters %q and %v, want only %q", got.FilterSubject, got.FilterSubjects, want)
 }
 
-func (c *CIIntake) bindCIDurableConfig(ctx context.Context, state bus.CIConsumerState, want nats.ConsumerConfig) error {
+func (c *CIIntake) bindCIDurableConfig(ctx context.Context, state envoybus.CIConsumerState, want envoybus.ConsumerConfig) error {
 	got := state.Config
-	if c.durable == bus.DispatchCINotificationsDurable {
+	if c.durable == envoybus.DispatchCINotificationsDurable {
 		if err := requireCIFilter(got, want.FilterSubject); err != nil {
 			return err
 		}
@@ -344,7 +341,7 @@ func (c *CIIntake) bindCIDurableConfig(ctx context.Context, state bus.CIConsumer
 		}
 		got = info.Config
 	}
-	if differences := bus.CIDurableDifferences(got, want); len(differences) != 0 {
+	if differences := envoybus.CIDurableDifferences(got, want); len(differences) != 0 {
 		c.tuning.log.Warn("dispatch ci intake: durable differs from declaration", "durable", c.durable, "settings", differences)
 	}
 	return nil
@@ -438,7 +435,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	}
 }
 
-func handBack(messages []bus.CIMessage) {
+func handBack(messages []envoybus.CIMessage) {
 	for _, msg := range messages {
 		_ = msg.Nak()
 	}
@@ -492,9 +489,9 @@ func (c *CIIntake) publishReplay(ctx context.Context, item contracts.Envelope) e
 	return err
 }
 
-func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
+func (c *CIIntake) handle(ctx context.Context, messages []envoybus.CIMessage) {
 	epoch := c.epoch.Load()
-	var batch, alone []bus.CIMessage
+	var batch, alone []envoybus.CIMessage
 	newest, oldest := time.Time{}, time.Time{}
 	var newestSeq uint64
 	for _, msg := range messages {
@@ -542,11 +539,11 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 		c.apply(ctx, epoch, batch, false)
 	}
 	for _, msg := range alone {
-		c.apply(ctx, epoch, []bus.CIMessage{msg}, true)
+		c.apply(ctx, epoch, []envoybus.CIMessage{msg}, true)
 	}
 }
 
-func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMessage, alone bool) {
+func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []envoybus.CIMessage, alone bool) {
 	began := time.Now()
 	raws := make([]cievents.Raw, len(messages))
 	var newestSeq uint64
@@ -628,7 +625,7 @@ const ciRefused = "dispatch ci intake: refused a message outside the CI subjects
 
 const ciDuplicate = "dispatch ci intake: refused a copy of a message already applied"
 
-func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64) {
+func (c *CIIntake) settle(msg envoybus.CIMessage, result cievents.Result, epoch int64) {
 	if result.Parked != "" {
 		c.metrics.parked.Inc([2]string{"kind", result.Kind}, [2]string{"reason", result.Parked})
 	}
@@ -681,7 +678,7 @@ func (c *CIIntake) registerHold(seq uint64, work func(cievents.HeldMessage)) {
 	c.pending[seq] = append(c.pending[seq], work)
 }
 
-func (c *CIIntake) startHold(msg bus.CIMessage, kind string) {
+func (c *CIIntake) startHold(msg envoybus.CIMessage, kind string) {
 	c.heldMu.Lock()
 	works := c.pending[msg.StreamSeq]
 	delete(c.pending, msg.StreamSeq)
@@ -766,22 +763,22 @@ func (c *CIIntake) heldCount() int {
 	return len(c.held)
 }
 
-func (c *CIIntake) consumerInfo(ctx context.Context) (bus.CIConsumerState, error) {
+func (c *CIIntake) consumerInfo(ctx context.Context) (envoybus.CIConsumerState, error) {
 	bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
 	defer cancel()
 	return c.nats.CIConsumerInfoOn(bounded, c.stream, c.durable)
 }
 
 type ciStreamReads interface {
-	NotificationStreamInfo(ctx context.Context) (bus.NotificationStreamState, error)
-	CIConsumerInfo(ctx context.Context, durable string) (bus.CIConsumerState, error)
+	NotificationStreamInfo(ctx context.Context) (envoybus.NotificationStreamState, error)
+	CIConsumerInfo(ctx context.Context, durable string) (envoybus.CIConsumerState, error)
 	FirstStoredAfter(ctx context.Context, seq uint64, filters []string) (time.Time, bool, error)
 }
 
-func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet func() bool) (ciStreamReading, bus.CIConsumerState, error) {
+func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet func() bool) (ciStreamReading, envoybus.CIConsumerState, error) {
 	stream, err := hub.NotificationStreamInfo(ctx)
 	if err != nil {
-		return ciStreamReading{}, bus.CIConsumerState{}, fmt.Errorf("read the stream: %w", err)
+		return ciStreamReading{}, envoybus.CIConsumerState{}, fmt.Errorf("read the stream: %w", err)
 	}
 	consumer, err := hub.CIConsumerInfo(ctx, durable)
 	if err != nil {
@@ -813,19 +810,19 @@ func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet 
 	}, consumer, nil
 }
 
-func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
+func (c *CIIntake) watch(ctx context.Context, messages ...envoybus.CIMessage) error {
 	defer func() {
 		if hook := c.tuning.watched.Load(); hook != nil {
 			(*hook)()
 		}
 	}()
-	var consumer bus.CIConsumerState
+	var consumer envoybus.CIConsumerState
 	var checked ciStreamReading
 	read := func(ctx context.Context) (ciStreamReading, error) {
 		bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
 		defer cancel()
 		var err error
-		if c.stream == bus.Stream && c.durable == ciIntakeDurable {
+		if c.stream == envoybus.Stream && c.durable == ciIntakeDurable {
 			checked, consumer, err = readCIStream(bounded, c.nats, c.durable, c.open.quiet)
 		} else {
 			checked, consumer, err = c.readDedicatedCIStream(bounded, messages)
@@ -877,10 +874,10 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 
 // readDedicatedCIStream does not retrieve messages by sequence. The copy stream contains only
 // copies, so its retained head and the first unacknowledged delivery can supply age evidence.
-func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIMessage) (ciStreamReading, bus.CIConsumerState, error) {
+func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []envoybus.CIMessage) (ciStreamReading, envoybus.CIConsumerState, error) {
 	stream, err := c.nats.CIStreamInfo(ctx, c.stream)
 	if err != nil {
-		return ciStreamReading{}, bus.CIConsumerState{}, fmt.Errorf("read stream %s: %w", c.stream, err)
+		return ciStreamReading{}, envoybus.CIConsumerState{}, fmt.Errorf("read stream %s: %w", c.stream, err)
 	}
 	consumer, err := c.nats.CIConsumerInfoOn(ctx, c.stream, c.durable)
 	if err != nil {

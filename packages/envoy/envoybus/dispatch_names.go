@@ -16,6 +16,7 @@ const (
 	KnownSessionBucket string = bus.KnownSessionBucket
 	RoleClaimBucket string = bus.RoleClaimBucket
 	CIStateBucketMaxAge time.Duration = bus.CIStateBucketMaxAge
+	DefaultDrainTimeout time.Duration = bus.DispatchDrainTimeout
 )
 
 var (
@@ -25,4 +26,7 @@ var (
 	ErrSubscriptionHeld error = bus.ErrSubscriptionHeld
 	ErrInvalidKey error = bus.ErrInvalidKey
 	ErrInvalidSubject error = bus.ErrInvalidSubject
+	ErrConsumerNotFound error = bus.ErrDispatchConsumerNotFound
+	ErrConnectionClosed error = bus.ErrDispatchConnectionClosed
+	ErrReconnectBufExceeded error = bus.ErrDispatchReconnectBufExceeded
 )

@@ -409,7 +409,7 @@ const intakeHandBacksSevered = "dispatch delivery: the intake's hold is lost wit
 
 func (d *heldDurable) severHandBacks() {
 	d.tuning.log.Warn(intakeHandBacksSevered, "name", d.name)
-	d.nats.Sever()
+	d.consumer.Sever()
 }
 
 func (d *heldDurable) watchLoss(delivery *intakeDelivery, hold *duty.Hold) {

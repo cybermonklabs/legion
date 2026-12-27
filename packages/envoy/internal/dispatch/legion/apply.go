@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/envoybus"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -75,7 +75,7 @@ func (in *Intake) callRead(project string, current cursor) {
 type messageAttempt struct {
 	message stateMessage
 	bytes   int
-	msg     *natsgo.Msg
+	msg     *envoybus.DurableMessage
 	// seq is the message's sequence in the stream, which names it as the message that holds its
 	// project's owed read (cursor.readHolder), and delivered how many times this durable has
 	// delivered it, which the log lines name: a take-over that creates the durable again starts it
@@ -121,7 +121,7 @@ func (a *messageAttempt) answered(answer readAnswer) {
 // project's owed read from every other one (cursor.readHolder), and how many times this durable
 // has delivered it (NumDelivered), which the log lines name. It is 0 and 0 for a message with no
 // JetStream metadata, which no read rule holds: no delivery of the durable is one.
-func deliveryOf(msg *natsgo.Msg) (seq int64, delivered uint64) {
+func deliveryOf(msg *envoybus.DurableMessage) (seq int64, delivered uint64) {
 	meta, err := msg.Metadata()
 	if err != nil {
 		return 0, 0

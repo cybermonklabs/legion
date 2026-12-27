@@ -1,6 +1,10 @@
 package envoybus
 
-import "context"
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/bus"
+)
 
 // CIConsumerState is the CI durable's acknowledged, pending and configured read position.
 type CIConsumerState struct {
@@ -13,6 +17,7 @@ type CIConsumerState struct {
 	Created            int64
 	FilterSubject      string
 	FilterSubjects     []string
+	Config             ConsumerConfig
 }
 
 // CIConsumerInfo reads a CI durable on the notification stream.
@@ -25,5 +30,6 @@ func (p *Publisher) CIConsumerInfoOn(ctx context.Context, stream, durable string
 	state, err := p.client.CIConsumerInfoOn(ctx, stream, durable)
 	return CIConsumerState{Exists: state.Exists, StreamAbsent: state.StreamAbsent, NumPending: state.NumPending,
 		NumAckPending: state.NumAckPending, AckFloorStreamSeq: state.AckFloorStreamSeq, DeliveredStreamSeq: state.DeliveredStreamSeq,
-		Created: state.Created, FilterSubject: state.Config.FilterSubject, FilterSubjects: state.Config.FilterSubjects}, err
+		Created: state.Created, FilterSubject: state.Config.FilterSubject, FilterSubjects: state.Config.FilterSubjects,
+		Config: ConsumerConfig(bus.DispatchCIStateConfig(state))}, err
 }

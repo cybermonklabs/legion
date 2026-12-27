@@ -20,7 +20,6 @@
 // importer's five-minute pass then leaves the source unread for an hour, so a hand-off that
 // fails is handed back as well, under the head write's bound (errPushNotHandedOver).
 //
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
