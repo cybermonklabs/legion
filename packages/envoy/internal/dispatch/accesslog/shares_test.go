@@ -417,6 +417,17 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			lineCarries: []string{"caller_kind=session caller=session-fedcba9876543210 ", "credential=shared-token"},
 		},
 		{
+			name:    "a session the server accepts for the shared token, by the session",
+			request: direct,
+			note: func(ctx context.Context) {
+				Note(ctx, KindSharedToken, "")
+				NoteActingSession(ctx, "session-accepted-for-the-shared-token")
+			},
+			kind:        "session",
+			key:         "session-accepted-for-the-shared-token",
+			lineCarries: []string{"caller_kind=session caller=session-accepted-for-the-shared-token ", "credential=shared-token"},
+		},
+		{
 			name:        "a personal token, by its id",
 			request:     direct,
 			note:        func(ctx context.Context) { NoteToken(ctx, KindToken, "owner@d.example", "tok-personal-1") },

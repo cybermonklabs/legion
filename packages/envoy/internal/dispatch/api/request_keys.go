@@ -825,6 +825,7 @@ type heldRequestKey struct {
 	committed        bool
 	lapsed           bool
 	expired          bool
+	chargedSession   string
 }
 
 type keyState int
@@ -1004,11 +1005,13 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 		       response is not null, `+recoveryPointRead+`, coalesce((recovery->>'`+pointFinished+`')::boolean, false),
 		       committed_at is not null,
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
-		       created_at < now() - make_interval(secs => $4)
+		       created_at < now() - make_interval(secs => $4),
+		       coalesce(charged_session, '')
 		from request_keys where login = $1 and idempotency_key = $2
 	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
 		&held.digest, &held.method, &held.path, &held.attempt, &held.status, &held.headers,
 		&held.response, &held.kept, &held.recovery, &held.finished, &held.committed, &held.lapsed, &held.expired,
+		&held.chargedSession,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return held, false, nil
@@ -1069,8 +1072,12 @@ func (s *server) answerHeldKey(
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		route.replay(w, r, held, stored)
+		held.noteChargedSession(r.Context())
 	case keyAnswered:
 		s.replayAnswer(w, r, route, held)
+		if held.status != nil && *held.status >= http.StatusOK && *held.status < http.StatusMultipleChoices {
+			held.noteChargedSession(r.Context())
+		}
 	case keyInFlight:
 		s.writeKeyInFlight(w, r, route, key, held.recovery)
 	case keyCommitted:
@@ -1079,6 +1086,12 @@ func (s *server) answerHeldKey(
 		return false
 	}
 	return true
+}
+
+func (held heldRequestKey) noteChargedSession(ctx context.Context) {
+	if held.chargedSession != "" {
+		accesslog.NoteActingSession(ctx, held.chargedSession)
+	}
 }
 
 func (s *server) answerDrainedRepeat(w http.ResponseWriter, r *http.Request, mounted apiRoute, prepared *preparedKeyedRequest, route keyedRoute) {
@@ -1392,9 +1405,9 @@ func (s *server) settleRequestKey(
 		}
 	}
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
-		update request_keys set status = $4, headers = $5, response = $6, leased_at = null
+		update request_keys set status = $4, headers = $5, response = $6, leased_at = null, charged_session = nullif($7, '')
 		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
-	`, claim.login, claim.key, claim.attempt, status, headers, response); err != nil {
+	`, claim.login, claim.key, claim.attempt, status, headers, response, accesslog.ActingSession(r.Context())); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
 }
