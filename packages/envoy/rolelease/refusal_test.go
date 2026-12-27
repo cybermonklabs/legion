@@ -290,6 +290,105 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 				return errors.Join(err, s2Outcome("the later receipt once the refusal completed", passed, rolelease.ReceiptCommitted))
 			})
 		}},
+		{"later-receipt-waits-for-the-slot", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				refused, later, err := s2RefusedBefore(ctx, w)
+				if err != nil {
+					return err
+				}
+				if err := w.helpUntil(ctx, rolelease.RefusalPublishNotice); err != nil {
+					return err
+				}
+				if state := w.state(recProject); state.Handled != refused.seq || state.Pending == nil {
+					return fmt.Errorf("before its notice the refusal left the position at %d with the slot %+v", state.Handled, state.Pending)
+				}
+				before := w.leases.LastSequence()
+				waiting, err := w.receipt(ctx, w.req(later), false)
+				if err := errors.Join(err, s2Outcome("a later receipt past the moved position", waiting, rolelease.ReceiptRetry), s2NoWrite("the waiting receipt", w, before)); err != nil {
+					return err
+				}
+				passed, err := w.receipt(ctx, w.req(later), true)
+				return errors.Join(err, s2Outcome("the later receipt once the slot is clear", passed, rolelease.ReceiptCommitted))
+			})
+		}},
+		{"service-sender", func(impl s2Impl) error {
+			var errs []error
+			for _, kind := range []rolelease.CallerKind{rolelease.CallerDispatch, rolelease.CallerDaemon} {
+				errs = append(errs, s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+					var m s2Msg
+					var err error
+					if kind == rolelease.CallerDaemon {
+						m, err = w.sendDaemon(ctx, recProject)
+					} else {
+						m, err = w.sendDispatch(ctx, recProject)
+					}
+					if err != nil {
+						return err
+					}
+					if d, err := w.refuse(ctx, w.req(m), false); err != nil || d.Outcome != rolelease.ReceiptRefusalInstalled {
+						return fmt.Errorf("the refusal of a %s send answers %q and %v", kind, d.Outcome, err)
+					}
+					if err := w.helpUntil(ctx, rolelease.RefusalMovePosition); err != nil {
+						return err
+					}
+					letters := w.deadLetters(ctx, recProject)
+					if len(letters) != 1 || w.state(recProject).Handled != 0 {
+						return fmt.Errorf("before the position move %d dead letters are stored at position %d, want one at 0", len(letters), w.state(recProject).Handled)
+					}
+					letter, err := native.DecodeDeadLetter(letters[0].Body)
+					if err != nil {
+						return err
+					}
+					other := letter
+					other.SenderRouting.Kind = "dispatch"
+					if kind == rolelease.CallerDispatch {
+						other.SenderRouting.Kind = "daemon"
+					}
+					forged := letters[0]
+					if forged.Body, err = native.EncodeDeadLetter(other); err != nil {
+						return err
+					}
+					slot := *w.state(recProject).Pending
+					_, misnamed := w.impl.move(w.read(), recProject, *slot.Refusal, rolelease.RefusalProgress{DeadLetter: &forged, Start: w.startRead(slot)})
+					if _, err := w.drain(ctx, recProject); err != nil {
+						return err
+					}
+					return errors.Join(
+						s2Expect(letter.SenderRouting == native.DeadLetterSenderRouting{Kind: string(kind), Subject: s2NoticeTopic}, "the dead letter of a %s send routes to %+v", kind, letter.SenderRouting),
+						s2Expect(errors.Is(misnamed, rolelease.ErrRecordState), "a dead letter that names another sender moves the position: %v", misnamed),
+						s2Expect(w.state(recProject).Handled == m.seq && w.state(recProject).Pending == nil && w.noticeCount(m.pub) == 1, "the refusal ends at %d with the slot %+v and %d notices", w.state(recProject).Handled, w.state(recProject).Pending, w.noticeCount(m.pub)))
+				}))
+			}
+			return errors.Join(errs...)
+		}},
+		{"keeps-the-descriptor", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				if _, err := w.send(ctx, recProject, ""); err != nil {
+					return err
+				}
+				synctest.Sleep(rolelease.ExpiryWindow)
+				if _, err := w.expire(ctx, recProject); err != nil {
+					return err
+				}
+				synctest.Sleep(rolelease.EvidenceWindow + time.Second)
+				if err := w.compact(ctx, recProject); err != nil {
+					return err
+				}
+				installed := w.state(recProject).Retention
+				refused, later, err := s2RefusedBefore(ctx, w)
+				if err != nil {
+					return err
+				}
+				if _, err := w.drain(ctx, recProject); err != nil {
+					return err
+				}
+				kept := w.state(recProject)
+				passed, err := w.receipt(ctx, w.req(later), true)
+				return errors.Join(err, s2Outcome("the later receipt", passed, rolelease.ReceiptCommitted),
+					s2Expect(installed != nil && kept.Handled == refused.seq && reflect.DeepEqual(kept.Retention, installed), "the refusal at %d left the descriptor %+v of %+v", kept.Handled, kept.Retention, installed),
+					s2Expect(w.state(recProject).Retention == nil, "a handled receipt above the descriptor left %+v", w.state(recProject).Retention))
+			})
+		}},
 		{"no-delivery-credit", func(impl s2Impl) error {
 			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
 				m, err := w.send(ctx, recProject, "")
@@ -483,12 +582,75 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 	})
 	recRunRows(t, s2Real(), rows, []recFault[s2Impl]{
 		{"refusal-moves-position-before-record", "four-steps-in-order", s2MoveBeforeRecord},
+		{"exempt a service sender from its dead letter", "service-sender", s2MoveBeforeRecord},
+		{"take any dead letter of the copy for the sender's", "service-sender", s2Real().with(func(i *s2Impl) {
+			i.move = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress) (*rolelease.Batch, error) {
+				p.Start = rolelease.NoticeStart{Read: p.Start.Read, WakePending: p.Start.WakePending, Open: p.Start.Open, Settled: p.Start.Settled, Gone: p.Start.Gone}
+				return rolelease.MoveRefusedPosition(read, project, r, p)
+			}
+		})},
+		{"pass a refusal once its position has moved", "later-receipt-waits-for-the-slot", s2Real().with(func(i *s2Impl) {
+			i.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+				return rolelease.DecideReceipt(rewriteRead(read, func(l *rolelease.Lease) {
+					state := l.Active.Projects[req.Project]
+					if p := state.Pending; p != nil && p.Refusal != nil && state.Handled >= p.Refusal.Sequence {
+						state.Pending = nil
+						l.Active.Projects[req.Project] = state
+					}
+				}), req, e, scan)
+			}
+		})},
+		{"remove the descriptor at a refusal's position move", "keeps-the-descriptor", s2Real().with(func(i *s2Impl) {
+			i.move = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress) (*rolelease.Batch, error) {
+				batch, err := rolelease.MoveRefusedPosition(read, project, r, p)
+				if err != nil || batch == nil {
+					return batch, err
+				}
+				return rcRewriteLease(batch, func(l *rolelease.Lease) {
+					state := l.Active.Projects[project]
+					state.Retention = nil
+					l.Active.Projects[project] = state
+				})
+			}
+		})},
 		{"compare only the dead-letter reason kind", "dead-letter-other-agent-input-case", kindOnly},
 		{"refusal-overwrites-pending-slot", "non-empty-slot", overwriteSlot},
 		{"expiry-decides-pending-refusal", "expiry-waits", expiryDecidesRefusal},
 		{"count the refusal as delivery", "no-delivery-credit", s2RefusalCredit},
 		{"let an input claim or a handled receipt for the copy pass the pending refusal", "paused-holder-change", passRefusal},
 	})
+}
+
+func s2RefusedBefore(ctx context.Context, w *s2World) (refused, later s2Msg, err error) {
+	if refused, err = w.send(ctx, recProject, ""); err != nil {
+		return refused, later, err
+	}
+	if later, err = w.send(ctx, recProject, ""); err != nil {
+		return refused, later, err
+	}
+	d, err := w.refuse(ctx, w.req(refused), false)
+	return refused, later, s2Installed(w, d, err, refused)
+}
+
+func (w *s2World) helpUntil(ctx context.Context, stop rolelease.RefusalStep) error {
+	next := w.impl.refusalStep
+	defer func() { w.impl.refusalStep = next }()
+	w.impl.refusalStep = func(state rolelease.ProjectState, p rolelease.RefusalProgress) rolelease.RefusalStep {
+		if step := next(state, p); step != stop {
+			return step
+		}
+		return rolelease.RefusalHold
+	}
+	_, err := w.drain(ctx, recProject)
+	return err
+}
+
+func (w *s2World) sendDispatch(ctx context.Context, project string) (s2Msg, error) {
+	w.n++
+	send := s3Send(fmt.Sprintf("pub-%d", w.n))
+	send.Project, send.SenderKind, send.StatedSender, send.Envelope = project, rolelease.CallerDispatch, "", []byte(rcQuietEnvelope)
+	send.Caller = &rolelease.SendingCaller{Kind: rolelease.CallerDispatch, Identity: "dispatch-1"}
+	return w.admit(ctx, s3KeyOf(send), send, "")
 }
 
 func samePendingSlot(a, b *rolelease.PendingSlot) bool {

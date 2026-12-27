@@ -101,17 +101,34 @@ func (r SendRecord) NoticeInputs() (NoticeSource, error) {
 	return NoticeSource{}, fmt.Errorf("%w: the record keeps neither its message nor what its notice prints", ErrRecordState)
 }
 
-// SenderRouting returns the routing that a refusal's dead letter gives the send's sender: the
-// verified calling session, or the message's stated source session, and the origin subject. It
-// reports false for a send that names no session, whose refusal has no dead letter.
-func (r SendRecord) SenderRouting() (native.DeadLetterSenderRouting, bool) {
-	session := ""
-	if r.Caller != nil && r.Caller.Kind == CallerSession {
-		session = r.Caller.Session
-	} else if source, err := r.NoticeInputs(); err == nil {
-		session = source.SourceSession
+// SenderRouting returns the routing that a refusal's dead letter gives the send's sender, with
+// destination, the subject that the sender's notice goes to: Dispatch and a daemon by their kind,
+// and any other sender by its session, the verified calling one or the message's stated source. It
+// reports false for a sender that none of these names, whose dead letter cannot be built.
+func (r SendRecord) SenderRouting(destination string) (native.DeadLetterSenderRouting, bool) {
+	if r.SenderKind == CallerDispatch || r.SenderKind == CallerDaemon {
+		return native.DeadLetterSenderRouting{Kind: string(r.SenderKind), Subject: destination}, true
 	}
-	return native.DeadLetterSenderRouting{SessionID: session, Subject: r.OriginSubject}, session != ""
+	session := r.sourceSession()
+	return native.DeadLetterSenderRouting{SessionID: session, Subject: destination}, session != ""
+}
+
+func (r SendRecord) sourceSession() string {
+	if r.Caller != nil && r.Caller.Kind == CallerSession {
+		return r.Caller.Session
+	}
+	source, err := r.NoticeInputs()
+	if err != nil {
+		return ""
+	}
+	return source.SourceSession
+}
+
+func (r SendRecord) sentBy(routing native.DeadLetterSenderRouting) bool {
+	if routing.Kind != "" {
+		return routing.Kind == string(r.SenderKind)
+	}
+	return routing.SessionID != "" && routing.SessionID == r.sourceSession()
 }
 
 // owed reports whether the record holds an owed decision of the copy at seq, which is decided

@@ -974,9 +974,8 @@ func (r *recovery) owes(s SendRecord, d SendDecision, n PendingNotice, retained 
 	case r.sentNotice(n, since, func(sent SentNotice) bool { return sent.MsgID == NoticeMsgID(s.PublicationID, d.Nonce) }) == nil:
 		return true, nil
 	case d.Reason == NoticeRefused:
-		_, routable := s.SenderRouting()
 		letter, err := r.deadLetter(s, s.OriginalCopy())
-		return routable && d.Refusal.Holder != "" && letter == nil, err
+		return d.Refusal.Holder != "" && letter == nil, err
 	case !retained || passed(state, s.Copy.Sequence):
 		return false, nil
 	}
@@ -1005,7 +1004,7 @@ func (r *recovery) deadLetter(s SendRecord, original *StoredCopy) (*native.DeadL
 	if err != nil || c == nil {
 		return nil, err
 	}
-	if routing, ok := s.SenderRouting(); !ok || letter.SenderRouting != routing {
+	if !s.sentBy(letter.SenderRouting) {
 		return nil, nil
 	}
 	return &letter, nil

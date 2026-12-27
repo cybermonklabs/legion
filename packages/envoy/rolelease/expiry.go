@@ -250,17 +250,18 @@ func StoredAs(p Publish, stored MailboxCopy) bool {
 // NoticeStart is a notice pass's read of the send's admission record, made when the pass starts
 // and before it sends any wake again: whether the read answered, whether the record's wake mark
 // was pending, whether it was still open, before the end that a loss's notice follows, whether a
-// receipt had settled it, so that it owes no notice, whether the send names no session, so that a
-// refusal's dead letter has no sender to route to, and whether the record is gone. Gone is a send
+// receipt had settled it, so that it owes no notice, and whether the record is gone. Gone is a send
 // that a recovery lost with its copy: its evidence is stored from the slot, and it owes a notice
-// only where a dead letter names its sender.
+// only where a dead letter names its sender. A start that NoticeStartOf made also knows the send, so
+// a refusal's position move refuses a dead letter that names another sender.
 type NoticeStart struct {
 	Read        bool
 	WakePending bool
 	Open        bool
 	Settled     bool
-	Unroutable  bool
 	Gone        bool
+
+	send *SendRecord
 }
 
 // NoticeStartOf returns the pass's start read of the record that slot names, from the read of the
@@ -274,8 +275,7 @@ func NoticeStartOf(slot PendingSlot, record SendRecord, err error) NoticeStart {
 	case err != nil:
 		return NoticeStart{}
 	}
-	_, routable := record.SenderRouting()
-	return NoticeStart{Read: true, WakePending: record.WakePending, Open: record.State == SendAccepting || record.State == SendUncertain, Settled: record.received(), Unroutable: !routable}
+	return NoticeStart{Read: true, WakePending: record.WakePending, Open: record.State == SendAccepting || record.State == SendUncertain, Settled: record.received(), send: &record}
 }
 
 // NoticeProgress is what a pass found of a pending notice's evidence: the gap marker and the

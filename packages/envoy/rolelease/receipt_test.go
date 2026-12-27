@@ -874,10 +874,13 @@ func (w *s2World) drainFrom(ctx context.Context, project string, start rolelease
 }
 
 func (w *s2World) deadLetterInput(project string, refusal rolelease.PendingRefusal) rolelease.DeadLetterInput {
-	return rolelease.DeadLetterInput{
-		Role: recRole, Project: project, Refusal: refusal,
-		Routing: native.DeadLetterSenderRouting{SessionID: recSender, Subject: s3Origin},
+	in := rolelease.DeadLetterInput{Role: recRole, Project: project, Refusal: refusal}
+	if entry := w.entry(rolelease.AdmissionKey(w.lease().Generation, refusal.IDHash)); len(entry.Value) > 0 && !entry.Deleted {
+		if record, err := rolelease.DecodeAdmissionRecord(entry.Key, entry.Value); err == nil && record.Send != nil {
+			in.Routing, _ = record.Send.SenderRouting(s2NoticeTopic)
+		}
 	}
+	return in
 }
 
 func (w *s2World) deadLetters(ctx context.Context, project string) []rolelease.MailboxCopy {

@@ -19,7 +19,7 @@ func s3Verified(kind rolelease.CallerKind, session string, projects ...string) r
 }
 
 func s3Admission(caller rolelease.VerifiedCaller, mode rolelease.SendMode, authority rolelease.RoleAuthority, holder *rolelease.HolderSnapshot) rolelease.SendAdmissionInput {
-	return rolelease.SendAdmissionInput{Sender: rolelease.VerifiedSender{Caller: caller}, Project: recProject, Mode: mode, Authority: authority, Holder: holder}
+	return rolelease.SendAdmissionInput{Sender: rolelease.VerifiedSender{Caller: caller}, Project: recProject, SourceSession: recSender, Mode: mode, Authority: authority, Holder: holder}
 }
 
 func s3HolderIn(state rolelease.HolderState) *rolelease.HolderSnapshot {
@@ -133,6 +133,10 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 		in.Sender.Delegated = &inner
 		return in
 	}
+	sourceless := func(in rolelease.SendAdmissionInput) rolelease.SendAdmissionInput {
+		in.SourceSession = ""
+		return in
+	}
 	tooLarge := func(in rolelease.SendAdmissionInput) rolelease.SendAdmissionInput {
 		in.TooLarge = true
 		return in
@@ -152,6 +156,8 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 		{"dispatch-no-holder", s3Admission(dispatch, ordinary, lease, nil), rolelease.ChooseCanonical, ""},
 		{"dispatch-source-less", s3Admission(dispatch, ordinary, lease, s3HolderIn(rolelease.HolderStopped)), rolelease.ChooseCanonical, ""},
 		{"operator-no-holder", s3Admission(operator, ordinary, lease, nil), rolelease.ChooseCanonical, ""},
+		{"operator-with-no-source-session", sourceless(s3Admission(operator, ordinary, lease, nil)), rolelease.ChooseRejected, rolelease.ReasonNoSourceSession},
+		{"dispatch-with-no-source-session", sourceless(s3Admission(dispatch, ordinary, lease, nil)), rolelease.ChooseCanonical, ""},
 		{"daemon-live", s3Admission(daemon, ordinary, lease, s3HolderIn(rolelease.HolderLive)), rolelease.ChooseCanonical, ""},
 		{"daemon-no-holder", s3Admission(daemon, ordinary, lease, nil), rolelease.ChooseRefusal, rolelease.ReasonUnclaimed},
 		{"daemon-unresponsive", s3Admission(daemon, ordinary, lease, s3HolderIn(rolelease.HolderUnresponsive)), rolelease.ChooseRefusal, rolelease.ReasonHolderLapsed},
@@ -432,6 +438,12 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 		}
 	})
 	faults := []recFault[s3Impl]{
+		{"store-an-operator-send-that-names-no-session", "admission-paths", s3With(real, func(i *s3Impl) {
+			i.decideAdmission = func(in rolelease.SendAdmissionInput) (rolelease.SendAdmission, error) {
+				in.SourceSession = recSender
+				return rolelease.DecideSendAdmission(in)
+			}
+		})},
 		{"refuse-before-the-role-has-moved", "admission-paths", s3With(real, func(i *s3Impl) {
 			i.decideAdmission = func(in rolelease.SendAdmissionInput) (rolelease.SendAdmission, error) {
 				if caller, _, ok := rolelease.SendingCallerOf(in.Sender); ok && in.Authority == rolelease.AuthorityMoving && !slices.Contains(caller.Projects, in.Project) {
