@@ -179,6 +179,9 @@ Before anything turns the copies off, such as a listener rollback or a roll back
 
 4. Only then roll the listener or Dispatch back, or replace the stream.
 
+A Dispatch rolled back past that release still runs its CI repair, under its older rule.
+The database refuses it the answer of a status receipt that names a status version, so such a receipt stays unanswered and its context reads `ci_copy_not_applied`, never whole, until a Dispatch of that release or later reads it again ([CI repair](/legion/dispatch/server/ci-repair/), "What a covered range proves").
+
 ## Recovery
 
 When the copies are to carry every delivery again:
