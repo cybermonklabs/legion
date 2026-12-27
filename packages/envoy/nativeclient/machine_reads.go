@@ -74,9 +74,7 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 	}
 	r := ans.Result
 	m.seeServiceTime(c, r.TailAt)
-	if c.registered {
-		c.markerCheck = false
-	}
+	c.markerCheck = false
 	m.decide(c, r.MailboxStreamID, t.sentAt, restored)
 	if c.unmatched && c.registered {
 		c.unmatched = false
@@ -464,7 +462,6 @@ func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupR
 	c.requested = topics
 	c.unmatched = false
 	c.challenge = nil
-	wasChecking := c.markerCheck
 	c.markerCheck = false
 	if rt := c.retiring; rt != nil {
 		rt.recovering = false
@@ -481,9 +478,6 @@ func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupR
 			purpose = tailIdentity
 		}
 		m.sendTail(c, now, purpose)
-	}
-	if wasChecking {
-		m.redeliver(c)
 	}
 	m.startRead(c)
 }

@@ -246,3 +246,32 @@ func TestARolesLossReportWaitsForTheContextsOwnLossCheck(t *testing.T) {
 	r.noCall(r.host(open.ticket, nativeclient.HostApplied))
 	r.wantCall(r.tailOK(check.Request.RequestID, streamB, 4), r.ctx, native.GapKindStreamReplaced)
 }
+
+// The registration of a context that started again is not answered when the context meets its own
+// loss marker, and the host puts off the session's report that the check's answer brings.
+func TestASessionReportHoldsUpNoRoleAfterTheOwnLossCheck(t *testing.T) {
+	t.Parallel()
+	r, busy, _ := busyRole(t)
+	r.comeBack()
+	r.holdIn(r.ctx)
+	r.step(nativeclient.ContextResumed{Now: r.now, Context: r.ctx, Position: r.startAgain(busy)})
+	start := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+	one[nativeclient.SendRegistration](t, start)
+	r.tailOK(one[nativeclient.SendTail](t, start).Request.RequestID, streamA, 12)
+	marker := one[nativeclient.ReportGap](t, r.live(republished(t, amendedMarker(native.GapKindContextUnknown, r.ctx), r.mailbox, 5, 4, nil)))
+	told := r.host(marker.Ticket, nativeclient.HostApplied)
+	r.written(one[nativeclient.WritePosition](t, told).Write)
+	var session, role []nativeclient.ReportGap
+	for _, g := range all[nativeclient.ReportGap](r.tailOK(one[nativeclient.SendTail](t, told).Request.RequestID, streamB, 13)) {
+		if g.Gap.MailboxSubject == r.subject {
+			role = append(role, g)
+		} else {
+			session = append(session, g)
+		}
+	}
+	if len(session) != 1 || len(role) != 1 {
+		t.Fatalf("%d session and %d role reports of the new stream, want one each", len(session), len(role))
+	}
+	r.host(session[0].Ticket, nativeclient.HostWait)
+	one[nativeclient.SendRoleCatchup](t, r.host(role[0].Ticket, nativeclient.HostApplied))
+}
