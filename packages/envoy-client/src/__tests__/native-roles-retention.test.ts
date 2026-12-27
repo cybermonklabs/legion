@@ -94,6 +94,13 @@ const FOUR = sessionUser("sess-roles-four");
 const FIVE = sessionUser("sess-roles-five");
 /** The session that takes case 5's role from FIVE; it never connects. */
 const FIVE_OTHER = sessionUser("sess-roles-five-other");
+/** The sessions of case 5's runs whose pair a new claim changes: the old message's receipt waits
+ *  out its retry, or is on its way to the service, or the old message is still with the host. */
+const FIVE_CLAIMED = {
+  retry: sessionUser("sess-roles-five-claimed-retry"),
+  late: sessionUser("sess-roles-five-claimed-late"),
+  host: sessionUser("sess-roles-five-claimed-host"),
+} as const;
 const SIX = {
   frame: sessionUser("sess-roles-six-frame"),
   read: sessionUser("sess-roles-six-read"),
@@ -255,6 +262,7 @@ function receiptLog(standIn: RoleStandIn) {
         THREE_AT_FORTY,
         FOUR,
         FIVE,
+        ...Object.values(FIVE_CLAIMED),
         ...Object.values(SIX),
         SEVEN,
         EIGHT,
@@ -945,6 +953,92 @@ function receiptLog(standIn: RoleStandIn) {
         `${c40.digest} already-applied`,
       ]);
     });
+
+    // The restored mailbox holds another message at the old one's number, so a receipt of the old
+    // message under the new pair would pass a message no host has handled. That message waits at
+    // its host while the row looks for one, so a receipt sent by then is the old message's. The
+    // old message's one receipt under the old pair may still come late: it is refused.
+    for (const [owed, what] of [
+      ["retry", "a receipt whose retry comes due"],
+      [
+        "late",
+        "a receipt that reaches the service only then, refused, and whose timeout comes due",
+      ],
+      ["host", "a copy the host answers applied"],
+    ] as const) {
+      test(`(5, new claim) ${what} after a restore and a claim at a higher generation sends no receipt under the new pair: the other message the restored mailbox holds at that number reaches the host as new, and only its own receipt commits`, async () => {
+        const user = FIVE_CLAIMED[owed];
+        const dueMs = 10 * RETRY_MS;
+        expect(dueMs).toBeGreaterThanOrEqual(periods.requestTimeoutMs);
+        const calls = new Map<string, { readonly promise: Promise<void> }>();
+        const holdCall = (digest: string) => {
+          const call = Promise.withResolvers<void>();
+          calls.set(digest, call);
+          return call;
+        };
+        const standIn = await standInFor(user, `case-five-claimed-${owed}`);
+        const run = await begin(user, standIn, {
+          beforeHandle: async (copy) => calls.get(copy.publicationDigest)?.promise,
+        });
+        const { clock, log, session, started } = run;
+        await holdAndRead(run, standIn);
+        const old = await roleCopy(standIn, "old");
+        const oldCall = owed === "host" ? holdCall(old.digest) : undefined;
+        if (owed === "retry") standIn.retryNext(dueMs);
+        if (owed === "late") standIn.holdNext();
+        await standIn.sendFrame(old.sequence);
+        await until("the old message's call", () => started.includes(old.digest));
+        const sent = owed === "host" ? 0 : 1;
+        await until("the old message's receipt", () => standIn.receipts.length === sent);
+        if (owed === "retry") {
+          await until("its retry", () => session.counters().receipts.retried === 1);
+        }
+
+        await cluster.replaceMailboxes();
+        standIn.streamReplaced();
+        for (let last = 0n; last < old.sequence - 1n; ) {
+          last = BigInt((await storeCopy(cluster, harness, FILLER, { label: "restored" })).seq);
+        }
+        const other = await roleCopy(standIn, "other");
+        expect(other.sequence).toBe(old.sequence);
+        const otherCall = holdCall(other.digest);
+        standIn.setLease({ kind: "held", ...user, generation: 2n, epoch: 1n });
+        hold(session, standIn, { holder_generation: 2n, holder_epoch: 1n });
+        oldCall?.resolve();
+        await until("the other message's call", () => started.includes(other.digest));
+
+        const settledRequests = async () => {
+          await taken(session, "what the session was sent");
+          await requestsAnswered(clock, periods);
+        };
+        clock.advance(dueMs);
+        await settledRequests();
+        expect(standIn.receipts).toHaveLength(sent);
+        if (owed === "late") {
+          expect(standIn.releaseHeld()).toBe(1);
+          expect(standIn.receipts[0]).toMatchObject({
+            request: { receipt_seq: old.sequence, holder_generation: PAIR.holder_generation },
+            answer: { outcome: "refused" },
+          });
+          await settledRequests();
+          expect(standIn.receipts).toHaveLength(sent);
+        }
+        expect(standIn.position).toBe(0n);
+
+        otherCall.resolve();
+        await until("the other receipt", () => session.counters().receipts.completed === 1);
+        expect(log.filter((handed) => handed.item === "copy")).toEqual([
+          { item: "copy", key: old.digest, answer: "applied" },
+          { item: "copy", key: other.digest, answer: "applied" },
+        ]);
+        expect(standIn.receipts.slice(sent)).toMatchObject([
+          {
+            request: { receipt_seq: other.sequence, holder_generation: 2n },
+            answer: { outcome: "success", position: other.sequence },
+          },
+        ]);
+      });
+    }
 
     for (const via of ["frame", "read"] as const) {
       test(`(6) after a reconnect at an authoritative position of 20 that an expiry decision moved, which the reconnect's own receipt recovery brings, the gap for 20 still owed reaches the host ${via === "frame" ? "from a live gap frame" : "from role catch-up's answer at the requested position 20"}, and copy 30 then reaches it and commits`, async () => {
