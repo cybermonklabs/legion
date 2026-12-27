@@ -158,7 +158,7 @@ func CheckReadCounts(body []byte, v2, summary bool, want Work) error {
 // WriteTargets are the issues, projects and priority the tests of the priorities read write on,
 // each picked by its role in the fixture's graph rather than by a name of its rows, so one table of
 // writes runs on the small fixture and the corpus alike. Paired writes share a target, so
-// the second reverses the first. Every issue is open and of a public project.
+// the second reverses the first.
 type WriteTargets struct {
 	Unplaced          string
 	Member            string
@@ -172,8 +172,7 @@ type WriteTargets struct {
 }
 
 // PickWriteTargets finds the write targets in raw and members, the rows ExpectedMembers computes
-// from raw, among the public projects q reads (public.projects). It stops t naming each role the
-// fixture holds no issue for.
+// from raw, among the public projects q reads (public.projects).
 func PickWriteTargets(t testing.TB, q store.Queryer, raw RawRows, members []Member) WriteTargets {
 	t.Helper()
 	rows, err := q.Query(t.Context(), `select key from public.projects where visibility = 'public' order by key collate "C"`)

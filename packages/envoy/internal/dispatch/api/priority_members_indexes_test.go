@@ -33,10 +33,9 @@ var priorityMembersReadIndexes = []string{
 // prepared statement settles on (explaintest.AnalyzedGenericPlan) and under the plan made for its
 // values (explaintest.AnalyzedPlanUnder), with no project named and with one. The fixture's
 // priority_members is one page, which the planner reads whole with sequential scans on whatever
-// indexes exist, so with them off the plan shows which index each part's conditions reach
-// (explaintest.AnalyzedPlan says the same of every small fixture). Every read of priority_members
-// must be an index scan of one of priorityMembersReadIndexes whose Index Cond names priority_id,
-// and the two statements must read each of them.
+// indexes exist, so with them off the plan shows which index each part's conditions reach. Every
+// read of priority_members must be an index scan of one of priorityMembersReadIndexes whose Index
+// Cond names priority_id, and the two statements must read each of them.
 //
 // Negative control: the read over the fields from issues (priorityReadIssuesQuery), whose
 // `members` reads every row of the live priorities through priority_members_pkey, fails the check.
