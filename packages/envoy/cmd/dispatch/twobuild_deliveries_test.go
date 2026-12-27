@@ -424,7 +424,13 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 			}), asUser(dispatchTestLogin))
 		messageSent <- answer
 	}()
-	held := listener.awaitSends(t, 2, 60*time.Second, "the previous build's mention and message")
+	// The message shares the mention's chain of sends (messageEventOwnerKey), so its send waits behind
+	// the held mention's and never reaches the listener; the second arrival is the mention's retry,
+	// which could come before the message's post commits. The kill waits for that commit instead.
+	held := listener.awaitSends(t, 1, 60*time.Second, "the previous build's mention")
+	if answer := testwait.Receive(t, "the previous build's answer to the message's post", messageSent); answer.status != http.StatusCreated {
+		t.Fatalf("the %s answered the message's post %d, want 201: %s", builds.previousName(), answer.status, answer.body)
+	}
 
 	if err := previous.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("SIGKILL the %s: %v", builds.previousName(), err)
@@ -432,7 +438,6 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	previous.WaitExit(t, "SIGKILL")
 	requireSendCallersGone(t, held...)
 	listener.letSendsAnswer()
-	<-messageSent
 	if sends := listener.sends(); len(sends) != 0 {
 		t.Fatalf("the listener answered %d send of the killed process, want none: %+v", len(sends), sends)
 	}
