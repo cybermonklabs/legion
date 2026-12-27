@@ -1,0 +1,81 @@
+diff --git a/packages/test-fixtures/src/row-clock.ts b/packages/test-fixtures/src/row-clock.ts
+index 8b92425d99b..bd18edd44cf 100644
+--- a/packages/test-fixtures/src/row-clock.ts
++++ b/packages/test-fixtures/src/row-clock.ts
+@@ -110,37 +110,42 @@ export async function spawnWithinAsync(
+   options: {
+     readonly cwd?: string;
+     readonly env?: Record<string, string | undefined>;
+-  } = {}
++  } = {},
++  fallback?: string[]
+ ): Promise<{ exitCode: number | null; stderr: string }> {
+   const running = currentClock();
+   const timeout = timeoutOf(wait, running);
+-  const child = Bun.spawn(command, {
+-    ...options,
+-    stdin: "ignore",
+-    stdout: "ignore",
+-    stderr: "pipe",
+-  });
++  let child: Pick<ReturnType<typeof Bun.spawn>, "kill"> | undefined;
+   let killed = false;
+   const timer = Number.isFinite(timeout)
+     ? setTimeout(() => {
+         killed = true;
+-        child.kill("SIGKILL");
++        child?.kill("SIGKILL");
+       }, timeout)
+     : undefined;
+-  let exitCode: number | null;
+-  let stderr: Uint8Array;
++  const commands = fallback ? [command, fallback] : [command];
+   try {
+-    let buffer: ArrayBuffer;
+-    [exitCode, buffer] = await Promise.all([
+-      child.exited,
+-      new Response(child.stderr).arrayBuffer(),
+-    ]);
+-    stderr = new Uint8Array(buffer);
++    for (const argv of commands) {
++      const started = Bun.spawn(argv, {
++        ...options,
++        stdin: "ignore",
++        stdout: "ignore",
++        stderr: "pipe",
++      });
++      child = started;
++      const [exitCode, buffer] = await Promise.all([
++        started.exited,
++        new Response(started.stderr).arrayBuffer(),
++      ]);
++      if (killed) throw timedOut(wait, running, timeout, new Uint8Array(buffer));
++      if (argv === fallback || exitCode === 0 || exitCode === null || !fallback) {
++        return { exitCode, stderr: new TextDecoder().decode(buffer) };
++      }
++    }
++    throw new Error("removal command did not produce a result");
+   } finally {
+     clearTimeout(timer);
+   }
+-  if (!killed) return { exitCode, stderr: new TextDecoder().decode(stderr) };
+-  throw timedOut(wait, running, timeout, stderr);
+ }
+ 
+ function timeoutOf(wait: Wait, running: Clock | undefined): number {
+diff --git a/packages/test-fixtures/src/temporary-directories.ts b/packages/test-fixtures/src/temporary-directories.ts
+index db71203a08a..f4898add681 100644
+--- a/packages/test-fixtures/src/temporary-directories.ts
++++ b/packages/test-fixtures/src/temporary-directories.ts
+@@ -167,8 +167,9 @@ async function removeEvery(directories: readonly string[]): Promise<void> {
+         part: `the removal of ${directories.join(", ")}`,
+         boundMs: Number.POSITIVE_INFINITY,
+       },
+-      [process.execPath, REMOVAL_SCRIPT, ...directories],
+-      { cwd: import.meta.dir }
++      ["/bin/rm", "-rf", "--", ...directories],
++      { cwd: import.meta.dir },
++      [process.execPath, REMOVAL_SCRIPT, ...directories]
+     )
+   );
+   if (removal.exitCode !== 0) {

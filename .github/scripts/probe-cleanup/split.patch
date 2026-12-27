@@ -1,0 +1,68 @@
+diff --git a/packages/envoy-client/BUILD.bazel b/packages/envoy-client/BUILD.bazel
+index 2cc11968df0..ee7ae06eed7 100644
+--- a/packages/envoy-client/BUILD.bazel
++++ b/packages/envoy-client/BUILD.bazel
+@@ -102,11 +102,13 @@ _STACK_TESTS = glob(["src/__tests__/*.live.test.ts"]) + [
+ 
+ _DISPATCH_CLI = ["src/__tests__/dispatch-cli.test.ts"]
+ 
++_DISPATCH_CONFIG_CLI = ["src/__tests__/dispatch-config-cli.test.ts"]
++
++_DISPATCH_CONFIG_SHAPES = ["src/__tests__/dispatch-config-shapes.test.ts"]
++
+ _DISPATCH_IO = [
+     "src/__tests__/dispatch-api.test.ts",
+     "src/__tests__/dispatch-bin.test.ts",
+-    "src/__tests__/dispatch-config-cli.test.ts",
+-    "src/__tests__/dispatch-config-shapes.test.ts",
+     "src/__tests__/dispatch-delivery-rank.test.ts",
+     "src/__tests__/dispatch-next-issue.test.ts",
+ ]
+@@ -123,7 +125,7 @@ _PACKAGE_EXPORTS = ["src/__tests__/package-exports.test.ts"]
+ 
+ _DISPATCH_TESTS = glob(
+     ["src/__tests__/dispatch-*.test.ts"],
+-    exclude = _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _LONG + _STACK_TESTS,
++    exclude = _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _LONG + _STACK_TESTS,
+ )
+ 
+ _SETTINGS_TESTS = glob(["src/__tests__/envoy-*.test.ts"])
+@@ -188,7 +190,7 @@ _DISPATCH_SUBCOMMANDS = [
+             "bun_test",
+             glob(
+                 ["**/*.test.ts"],
+-                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
++                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
+             ),
+         ),
+         ("bun_test_connections", _CONNECTION_TESTS),
+@@ -197,6 +199,8 @@ _DISPATCH_SUBCOMMANDS = [
+         ("bun_test_settings", _SETTINGS_TESTS),
+         ("bun_test_transport", _TRANSPORT_TESTS),
+         ("bun_test_dispatch", _DISPATCH_TESTS),
++        ("bun_test_dispatch_config_cli", _DISPATCH_CONFIG_CLI),
++        ("bun_test_dispatch_config_shapes", _DISPATCH_CONFIG_SHAPES),
+         ("bun_test_dispatch_io", _DISPATCH_IO),
+         ("bun_test_dispatch_proxy", _DISPATCH_PROXY),
+         ("bun_test_dispatch_subcommands", _DISPATCH_SUBCOMMANDS),
+diff --git a/packages/envoy-client/README.md b/packages/envoy-client/README.md
+index 90bf9881c2d..1925fe89e2f 100644
+--- a/packages/envoy-client/README.md
++++ b/packages/envoy-client/README.md
+@@ -62,10 +62,12 @@ So a bare `bun test <file>` here has the command-line guard of Bun's 5,000 ms de
+ For the whole local suite, run `bun run test`.
+ 
+ In Bazel, `//packages/envoy-client:bun_test_dispatch_io` covers the raw Dispatch
+-API over HTTP and the command's subprocess cases. `:bun_test_dispatch_subcommands`
+-runs focused command cases such as artifact uploads and historical reads.
+-`:bun_test_device_login` runs the device sign-in and cross-process credential
+-refresh tests.
++API over HTTP and the command's subprocess cases outside config.
++`:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
++config subprocess file, so their combined process starts share no target deadline.
++`:bun_test_dispatch_subcommands` runs focused command cases such as artifact uploads
++and historical reads.
++`:bun_test_device_login` runs the device sign-in and cross-process credential refresh tests.
+ `:bun_test_dispatch_cli` and `:bun_test_dispatch_proxy_process` each run part of
+ one test file, `dispatch-cli.test.ts` and `dispatch-proxy-process.test.ts`. The
+ targets that `envoy_bun_test_parts` names after them in `BUILD.bazel` run the

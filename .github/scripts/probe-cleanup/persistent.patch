@@ -1,0 +1,124 @@
+diff --git a/packages/test-fixtures/src/remove-trees.ts b/packages/test-fixtures/src/remove-trees.ts
+index bf6a67a4807..149b744bb4e 100644
+--- a/packages/test-fixtures/src/remove-trees.ts
++++ b/packages/test-fixtures/src/remove-trees.ts
+@@ -3,18 +3,31 @@ import { chmod, lstat, readdir, rm } from "node:fs/promises";
+ import { join } from "node:path";
+ 
+ if (import.meta.main) {
++  if (process.argv[2] === "--serve") {
++    process.on("message", async (directories: string[]) => {
++      process.send?.({ error: await removeTrees(directories) });
++    });
++  } else {
++    const failure = await removeTrees(process.argv.slice(2));
++    if (failure !== null) {
++      process.stderr.write(`${failure}\n`);
++      process.exit(1);
++    }
++  }
++}
++
++async function removeTrees(directories: string[]): Promise<string | null> {
+   const failures: string[] = [];
+-  for (const directory of process.argv.slice(2).reverse()) {
++  for (const directory of directories.reverse()) {
+     try {
+       await removeTree(directory);
+     } catch (error) {
+       failures.push(`${directory}: ${error instanceof Error ? error.message : String(error)}`);
+     }
+   }
+-  if (failures.length > 0) {
+-    process.stderr.write(`temporary directories left behind:\n  ${failures.join("\n  ")}\n`);
+-    process.exit(1);
+-  }
++  return failures.length === 0
++    ? null
++    : `temporary directories left behind:\n  ${failures.join("\n  ")}`;
+ }
+ 
+ async function removeTree(directory: string): Promise<void> {
+diff --git a/packages/test-fixtures/src/row-clock.ts b/packages/test-fixtures/src/row-clock.ts
+index 8b92425d99b..2487b25ad9a 100644
+--- a/packages/test-fixtures/src/row-clock.ts
++++ b/packages/test-fixtures/src/row-clock.ts
+@@ -143,6 +143,15 @@ export async function spawnWithinAsync(
+   throw timedOut(wait, running, timeout, stderr);
+ }
+ 
++export function processDeadline(wait: Wait): {
++  readonly timeout: number;
++  readonly timedOut: (stderr: Uint8Array) => Error;
++} {
++  const running = currentClock();
++  const timeout = timeoutOf(wait, running);
++  return { timeout, timedOut: (stderr) => timedOut(wait, running, timeout, stderr) };
++}
++
+ function timeoutOf(wait: Wait, running: Clock | undefined): number {
+   const left =
+     running === undefined
+diff --git a/packages/test-fixtures/src/temporary-directories.ts b/packages/test-fixtures/src/temporary-directories.ts
+index db71203a08a..001a8109f53 100644
+--- a/packages/test-fixtures/src/temporary-directories.ts
++++ b/packages/test-fixtures/src/temporary-directories.ts
+@@ -10,7 +10,7 @@ import {
+ } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+-import { onHookClock, spawnWithinAsync } from "./row-clock";
++import { RemovalWorker, removeEvery } from "./remove-trees-client";
+ import { frameLocation } from "./timer-record";
+ 
+ export type TemporaryDirectoriesOptions = {
+@@ -26,8 +26,6 @@ export type TemporaryDirectoryMaker = (suffix?: string) => string;
+ 
+ const NO_HOOK_LIMIT = Number.POSITIVE_INFINITY;
+ 
+-const REMOVAL_SCRIPT = join(import.meta.dir, "remove-trees.ts");
+-
+ export function temporaryDirectories(
+   prefix: string,
+   options: TemporaryDirectoriesOptions = {}
+@@ -36,13 +34,15 @@ export function temporaryDirectories(
+   const made: Made[] = [];
+   const removed: Made[] = [];
+   let rowsEnded = 0;
++  const worker = new RemovalWorker();
+   afterEach(async () => {
+     rowsEnded += 1;
+     const removing = made.splice(0);
+-    await removeEvery(removing.map(({ directory }) => directory));
++    await worker.remove(removing.map(({ directory }) => directory));
+     removed.push(...removing);
+   }, NO_HOOK_LIMIT);
+   afterAll(async () => {
++    await worker.close();
+     const back = removed.splice(0).filter(({ directory }) => present(directory));
+     const unremoved =
+       rowsEnded === 0 ? [] : made.splice(0).filter(({ directory }) => present(directory));
+@@ -158,23 +158,3 @@ function nameTemplate(prefix: string, suffix: string | undefined): string {
+   while (end > 0 && stem.charCodeAt(end - 1) === DASH) end -= 1;
+   return `${stem.slice(0, end)}-`;
+ }
+-
+-async function removeEvery(directories: readonly string[]): Promise<void> {
+-  if (directories.length === 0) return;
+-  const removal = await onHookClock(() =>
+-    spawnWithinAsync(
+-      {
+-        part: `the removal of ${directories.join(", ")}`,
+-        boundMs: Number.POSITIVE_INFINITY,
+-      },
+-      [process.execPath, REMOVAL_SCRIPT, ...directories],
+-      { cwd: import.meta.dir }
+-    )
+-  );
+-  if (removal.exitCode !== 0) {
+-    const said = removal.stderr.trim();
+-    throw new Error(
+-      said === "" ? `the removal of ${directories.join(", ")} exited ${removal.exitCode}` : said
+-    );
+-  }
+-}

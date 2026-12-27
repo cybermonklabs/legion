@@ -1,0 +1,85 @@
+diff --git a/packages/envoy-client/BUILD.bazel b/packages/envoy-client/BUILD.bazel
+index ee7ae06eed7..e38b9d28222 100644
+--- a/packages/envoy-client/BUILD.bazel
++++ b/packages/envoy-client/BUILD.bazel
+@@ -175,12 +175,14 @@ _DISPATCH_SUBCOMMANDS = [
+         size = "small",
+         srcs = files,
+         api = True,
++        before = "cd packages/envoy-client && bun build bin/dispatch.ts --target bun --format esm --compile --bytecode --outfile=bundle/dispatch" if name == "bun_test_dispatch_io" else None,
+         bun_args = [
+             "--timeout",
+             "45000",
+         ] + ["./" + file for file in files],
+         candidates = _TEST_SUPPORT,
+         data = _TEST_DATA,
++        env = {"LEGION_DISPATCH_RANK_TEST_ENTRY": "bundle/dispatch"} if name == "bun_test_dispatch_io" else {},
+         reads = _RUNTIME_READS,
+         script = None,
+         tmpdir_left_empty = True,
+diff --git a/packages/envoy-client/README.md b/packages/envoy-client/README.md
+index 1925fe89e2f..f9993dc7b72 100644
+--- a/packages/envoy-client/README.md
++++ b/packages/envoy-client/README.md
+@@ -63,6 +63,9 @@ For the whole local suite, run `bun run test`.
+ 
+ In Bazel, `//packages/envoy-client:bun_test_dispatch_io` covers the raw Dispatch
+ API over HTTP and the command's subprocess cases outside config.
++The delivery-rank and next-issue cases compile the Dispatch entry to a bytecode
++executable once for the target and start it in a fresh process for each command.
++The pipe-output cases run the entry from source.
+ `:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
+ config subprocess file, so their combined process starts share no target deadline.
+ `:bun_test_dispatch_subcommands` runs focused command cases such as artifact uploads
+diff --git a/packages/envoy-client/src/__tests__/dispatch-delivery-rank.test.ts b/packages/envoy-client/src/__tests__/dispatch-delivery-rank.test.ts
+index 757c83eb5bc..d747af1e893 100644
+--- a/packages/envoy-client/src/__tests__/dispatch-delivery-rank.test.ts
++++ b/packages/envoy-client/src/__tests__/dispatch-delivery-rank.test.ts
+@@ -10,7 +10,11 @@ import { settled } from "@legion/test-fixtures/wait";
+ import { routeAnswer } from "../../test/route-answers";
+ 
+ const bun = hostTool("bun") ?? "bun";
+-const ENTRY = resolve(import.meta.dir, "../../bin/dispatch.ts");
++const compiled = process.env.LEGION_DISPATCH_RANK_TEST_ENTRY;
++const COMMAND =
++  compiled === undefined
++    ? [bun, resolve(import.meta.dir, "../../bin/dispatch.ts")]
++    : [resolve(import.meta.dir, "../..", compiled)];
+ const ROUTE = "/api/v1/projects/CORE/delivery-rank";
+ const ACROSS_ROUTE = "/api/v1/delivery-rank";
+ const OPERATION = "POST /api/v1/projects/{key}/delivery-rank";
+@@ -114,7 +118,7 @@ async function run(
+   argv: readonly string[],
+   options: { stdin?: string; host?: "omp" | "claude" } = {}
+ ): Promise<{ code: number; stdout: string; stderr: string }> {
+-  const child = Bun.spawn([bun, ENTRY, ...argv], {
++  const child = Bun.spawn([...COMMAND, ...argv], {
+     cwd: home,
+     env: {
+       ...bunCacheOff,
+diff --git a/packages/envoy-client/src/__tests__/dispatch-next-issue.test.ts b/packages/envoy-client/src/__tests__/dispatch-next-issue.test.ts
+index 2eef184869b..d54a74512ae 100644
+--- a/packages/envoy-client/src/__tests__/dispatch-next-issue.test.ts
++++ b/packages/envoy-client/src/__tests__/dispatch-next-issue.test.ts
+@@ -12,7 +12,11 @@ import { routeAnswer } from "../../test/route-answers";
+ import { AT, issueBody, UUID } from "./dispatch-command-surface-responses";
+ 
+ const bun = hostTool("bun") ?? "bun";
+-const ENTRY = resolve(import.meta.dir, "../../bin/dispatch.ts");
++const compiled = process.env.LEGION_DISPATCH_RANK_TEST_ENTRY;
++const COMMAND =
++  compiled === undefined
++    ? [bun, resolve(import.meta.dir, "../../bin/dispatch.ts")]
++    : [resolve(import.meta.dir, "../..", compiled)];
+ const ROUTE = "/api/v1/delivery-rank";
+ const SESSION = "next-issue-session";
+ const TOKEN = fixtureSecret("dsp");
+@@ -138,7 +142,7 @@ async function run(
+   flags: readonly string[] = [],
+   options: { host?: "omp" | "claude" } = {}
+ ): Promise<{ code: number; stdout: string; stderr: string }> {
+-  const child = Bun.spawn([bun, ENTRY, "next-issue", ...flags], {
++  const child = Bun.spawn([...COMMAND, "next-issue", ...flags], {
+     cwd: home,
+     env: {
+       ...bunCacheOff,
