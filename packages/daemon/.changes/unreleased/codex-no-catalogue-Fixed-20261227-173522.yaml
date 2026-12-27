@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A Codex worker no longer downloads OpenAI's plugin catalogue, about 120 MB for each new claim.
+time: 2026-12-27T17:35:22Z
+custom:
+    Issue: INFRA-8609

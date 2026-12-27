@@ -1,6 +1,7 @@
 package codexacp
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,7 +12,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -182,6 +185,84 @@ func governedByLaunch(t *testing.T, trusted bool) governed {
 		got.Server = strings.TrimSpace(string(seen))
 	}
 	return got
+}
+
+//nolint:paralleltest // It starts Codex, and a process that is being started shares each launch lock that a test beside it has open.
+func TestALaunchedCodexDownloadsNoPluginCatalogue(t *testing.T) {
+	codex := pinnedCodex(t)
+	launched := filepath.Dir(launchFixture(t, t.TempDir(), codex, "http://127.0.0.1:9/v1").ThreadFile)
+	if asked, said := catalogueHosts(t, codex, launched, "failed to sync curated plugins repo"); len(asked) != 0 {
+		t.Errorf("a launched Codex asks %q for a plugin catalogue:\n%s", asked, said)
+	}
+	before := t.TempDir()
+	home, err := runtime.CodexHome(filepath.Join(before, "claim"), runtime.SpawnSpec{Generation: 7, CodexFreshGeneration: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, filepath.Join(home, ".tmp", "plugins.sync.lock"), "")
+	if again := filepath.Dir(launchFixture(t, before, codex, "http://127.0.0.1:9/v1").ThreadFile); again != home {
+		t.Fatalf("the launch used %s, want the home %s that an earlier release left", again, home)
+	}
+	if asked, said := catalogueHosts(t, codex, home, "failed to sync curated plugins repo"); len(asked) != 0 {
+		t.Errorf("in a home that an earlier release left, Codex asks %q:\n%s", asked, said)
+	}
+	plain := t.TempDir()
+	config, err := os.ReadFile(filepath.Join(launched, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, filepath.Join(plain, "config.toml"), string(config))
+	if asked, said := catalogueHosts(t, codex, plain, "falling back to GitHub HTTP"); !slices.Contains(asked, "github.com:443") {
+		t.Errorf("the control, the same settings in a home of its own, asks only %q: this test no longer sees the download:\n%s", asked, said)
+	}
+}
+
+func catalogueHosts(t *testing.T, codex, home, until string) (asked []string, said string) {
+	t.Helper()
+	var mu sync.Mutex
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r.Host)
+		mu.Unlock()
+		http.Error(w, "no route", http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	command := exec.CommandContext(t.Context(), codex, "app-server")
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "CODEX_HOME=" + home, "HTTPS_PROXY=" + proxy.URL, "RUST_LOG=warn"}
+	stdin, err := command.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr, err := command.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	limit := time.AfterFunc(30*time.Second, func() { _ = command.Process.Kill() })
+	defer limit.Stop()
+	if _, err := io.WriteString(stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"legion","version":"1"}}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	lines, found := bufio.NewScanner(stderr), false
+	for !found && lines.Scan() {
+		log.WriteString(lines.Text() + "\n")
+		found = strings.Contains(lines.Text(), until)
+	}
+	_ = command.Process.Kill()
+	_, _ = io.Copy(io.Discard, stderr)
+	_ = command.Wait()
+	if !found {
+		t.Errorf("Codex never said %q, so what it did with its catalogue is unknown:\n%s", until, log.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return slices.Clone(asked), log.String()
 }
 
 func launchFixture(t *testing.T, root, codex, base string) Config {

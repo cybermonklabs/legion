@@ -224,6 +224,11 @@ while [ "$git_index" -lt "$git_count" ]; do
 done
 printf ']\n' >> "$config"
 mv -fT -- "$config" "$CODEX_HOME/config.toml"
+catalogue_lock="$CODEX_HOME/.tmp/plugins.sync.lock"
+if [ ! -d "$catalogue_lock" ]; then
+  rm -f -- "$catalogue_lock"
+  mkdir -p -- "$catalogue_lock"
+fi
 market=$(mktemp -d "$CODEX_HOME/marketplace.XXXXXX")
 mkdir -p -- "$market/.agents/plugins" "$market/plugins/codex-envoy" "$market/bin"
 cp -R -- "$LEGION_CODEX_PLUGIN_DIR/." "$market/plugins/codex-envoy/"
@@ -252,6 +257,11 @@ func CodexRoleArgs(entry string, args ...string) []string {
 	return append([]string{"--no-env-file", "--config=/dev/null", entry}, args...)
 }
 
+// Argv is the command that writes the launch's Codex home and then runs Codex through legion.
+//
+// The home blocks the download of OpenAI's plugin catalogue, about 120 MB for each new home: the lock that Codex takes
+// before the download is a directory there, so Codex gives up before it asks the network. Codex has no setting for this
+// that holds for one home. The packaged plugin does not come from that catalogue.
 func (i CodexInstall) Argv(legion, base string, model CodexModel, prompt, tokenFile string, writableRoots ...string) []string {
 	var roots strings.Builder
 	for _, root := range writableRoots {
