@@ -120,11 +120,11 @@ func (p *StoredPlan) RequiresMergedNeed(task, need string) bool {
 		return false
 	}
 	input, _ := p.TaskOf(need)
-	return !input.CarriedUnmerged() && core.RequiresMergedNeed(true, p.Implements(need), p.attestsOtherInputs(task))
+	return !input.CarriedUnmerged() && core.RequiresMergedNeed(true, p.Implements(need), p.AttestsOtherInputs(task))
 }
 
-func (p *StoredPlan) attestsOtherInputs(task string) bool {
-	return p.TaskAttestations && !p.Implements(task) && slices.ContainsFunc(p.Steps[task], AttestingStep)
+func (p *StoredPlan) AttestsOtherInputs(task string) bool {
+	return !p.Implements(task) && slices.ContainsFunc(p.Steps[task], AttestingStep)
 }
 
 func (p *StoredPlan) TaskDelivered(task PlanTask) bool {
@@ -187,7 +187,7 @@ func (p *StoredPlan) joinInputs(row PlanTask) (map[string]string, bool) {
 	}
 	direct := slices.DeleteFunc(slices.Clone(row.Needs), skip)
 	inherited := slices.DeleteFunc(p.ImplementationInputs(row.Task), skip)
-	ready := core.ResolveJoinInputs(direct, inherited, p.attestsOtherInputs(row.Task),
+	ready := core.ResolveJoinInputs(direct, inherited, p.AttestsOtherInputs(row.Task),
 		func(id string) (core.TaskInput, bool) {
 			need, ok := p.TaskOf(id)
 			if !ok {

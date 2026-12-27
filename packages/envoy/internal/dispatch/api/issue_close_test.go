@@ -580,14 +580,16 @@ func TestAVerifiedCloseRequiresThePlannedTasksOwnProtectedMerge(t *testing.T) {
 func TestAVerifiedCloseRequiresAProvenFinalHeadForAPositionalPlan(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name, project, finalHead              string
-		proven, otherTask, otherIssue, closes bool
+		name, project, finalHead                      string
+		proven, otherTask, otherIssue, noPull, closes bool
 	}{
 		{name: "missing final head", project: "VCLO0"},
 		{name: "unverified final head", project: "VCLO1", finalHead: headCommit},
 		{name: "different final head", project: "VCLO2", finalHead: newHeadCommit, proven: true},
 		{name: "another task's merge", project: "VCLO3", otherTask: true},
 		{name: "another issue's merge", project: "VCLO5", finalHead: headCommit, proven: true, otherIssue: true},
+		{name: "a run naming no pull whose head merged protected", project: "VCLO6", finalHead: headCommit, proven: true, noPull: true, closes: true},
+		{name: "a run naming no pull beside a task delivered at another head", project: "VCLO7", otherTask: true, noPull: true},
 		{name: "confirmed owned merge", project: "VCLO4", finalHead: headCommit, proven: true, closes: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -598,9 +600,16 @@ func TestAVerifiedCloseRequiresAProvenFinalHeadForAPositionalPlan(t *testing.T) 
 				tasks = append(tasks, map[string]any{"id": "other", "steps": []string{"implementer", "acceptance:owner"}})
 			}
 			wantStatus(t, "register the positional plan", rig.putPlan(t, uuid.NewString(), map[string]any{"tasks": tasks}), http.StatusOK)
-			rig.recordPositionalPass(t, "work", "acceptance", 2, 70, headCommit)
+			work := positionalRun{task: "work", role: "acceptance", place: 2, pull: 70, end: headCommit}
+			if test.noPull {
+				work.pull = 0
+			}
 			if test.otherTask {
-				rig.recordPositionalPass(t, "other", "acceptance", 2, 71, headCommit)
+				work.end = newHeadCommit
+			}
+			rig.recordPositionalPass(t, work)
+			if test.otherTask {
+				rig.recordPositionalPass(t, positionalRun{task: "other", role: "acceptance", place: 2, pull: 71, end: headCommit})
 				rig.protectedMerge(t, 71)
 			} else {
 				owner := rig.issue
@@ -647,8 +656,8 @@ func TestAVerifiedCloseUsesTheAcceptanceAfterJoinedPositionalSteps(t *testing.T)
 			wantStatus(t, "register the joined positional plan", rig.putPlan(t, uuid.NewString(), map[string]any{
 				"tasks": []any{map[string]any{"id": "work", "steps": []string{"implementer", "tester+reviewer", "acceptance:owner"}}},
 			}), http.StatusOK)
-			rig.recordPositionalPass(t, "work", "implementer", 1, 70, headCommit)
-			rig.recordPositionalPass(t, "work", "acceptance", 4, 70, newHeadCommit)
+			rig.recordPositionalPass(t, positionalRun{task: "work", role: "implementer", place: 1, pull: 70, end: headCommit})
+			rig.recordPositionalPass(t, positionalRun{task: "work", role: "acceptance", place: 4, pull: 70, end: newHeadCommit})
 			writeKnownMergeOnBase(t, rig.database, closeRepo, 70, test.finalHead, rig.issue, "main", mergeCommit)
 			verifyFixturePullRepository(t, rig.database, closeRepo, 70)
 
@@ -678,7 +687,7 @@ func TestAVerifiedCloseUsesOnlyTheCurrentOccurrenceAcrossRepositorySpellings(t *
 			wantStatus(t, "register the positional plan", rig.putPlan(t, uuid.NewString(), map[string]any{
 				"tasks": []any{map[string]any{"id": "work", "steps": []string{"implementer", "acceptance:owner"}}},
 			}), http.StatusOK)
-			rig.recordPositionalPass(t, "work", "acceptance", 2, 70, headCommit)
+			rig.recordPositionalPass(t, positionalRun{task: "work", role: "acceptance", place: 2, pull: 70, end: headCommit})
 
 			write := func(repo, head, issue string, observed time.Time) {
 				t.Helper()
@@ -713,18 +722,220 @@ func TestAVerifiedCloseUsesOnlyTheCurrentOccurrenceAcrossRepositorySpellings(t *
 	}
 }
 
-func (rig closeRig) recordPositionalPass(t *testing.T, task, role string, place, number int, head string) {
+func TestAVerifiedCloseOwesAPositionalMergeOnlyForWorkThePlanMerges(t *testing.T) {
+	t.Parallel()
+	yes, no := new(true), new(false)
+	joined := func(left, right, tests *bool) []any {
+		return []any{positionalTask("left", left, nil, "implementer"), positionalTask("right", right, nil, "implementer"),
+			positionalTask("tests", tests, []string{"left", "right"}, "tester")}
+	}
+	joinedRuns := []positionalRun{
+		{task: "left", role: "implementer", place: 1, pull: 70, start: baseMergeCommit, end: headCommit},
+		{task: "right", role: "implementer", place: 1, pull: 71, start: strayCommit, end: newHeadCommit},
+		{task: "tests", role: "tester", place: 1, start: integrationCommit, end: integrationCommit},
+	}
+	work := func(decision *bool) []any { return []any{positionalTask("work", decision, nil, "implementer")} }
+	reviewed := []any{positionalTask("work", yes, nil, "implementer", "reviewer")}
+	needed := []any{positionalTask("made", yes, nil, "implementer"), positionalTask("checks", yes, []string{"made"}, "tester")}
+	carried := func(base, builds *bool) []any {
+		return []any{positionalTask("base", base, nil, "implementer"), positionalTask("builds", builds, []string{"base"}, "implementer")}
+	}
+	for _, test := range []struct {
+		name, project      string
+		tasks              []any
+		runs               []positionalRun
+		merged, unmerged   map[int]string
+		documentOnly       bool
+		refused, delivered []string
+		says, quiet        []string
+	}{
+		{name: "a tester that joins its inputs", project: "VCLP0", tasks: joined(yes, yes, yes), runs: joinedRuns,
+			merged: map[int]string{70: headCommit, 71: newHeadCommit}},
+		{name: "an input of a joining tester keeps its own merge", project: "VCLP1", tasks: joined(yes, yes, yes), runs: joinedRuns,
+			merged: map[int]string{70: headCommit}, refused: []string{"right", "tests"}, delivered: []string{"left"}},
+		{name: "every run unchanged", project: "VCLP2", tasks: reviewed, documentOnly: true,
+			runs: []positionalRun{
+				{task: "work", role: "implementer", place: 1, start: headCommit, end: headCommit},
+				{task: "work", role: "reviewer", place: 2, start: headCommit, end: headCommit},
+			}},
+		{name: "a changed run with no protected merge", project: "VCLP3", tasks: work(yes), documentOnly: true, refused: []string{"work"},
+			quiet: []string{"no start commit"},
+			runs:  []positionalRun{{task: "work", role: "implementer", place: 1, start: baseMergeCommit, end: headCommit}}},
+		{name: "a run without its start commit before an unchanged run", project: "VCLP4", tasks: reviewed, documentOnly: true,
+			refused: []string{"work"}, says: []string{"Dispatch holds no start commit for work's implementer step 1, so its work counts as changed"},
+			runs: []positionalRun{
+				{task: "work", role: "implementer", place: 1, end: headCommit},
+				{task: "work", role: "reviewer", place: 2, start: headCommit, end: headCommit},
+			}},
+		{name: "an input whose producing dependent merges", project: "VCLP5", tasks: carried(no, yes),
+			runs: []positionalRun{
+				{task: "base", role: "implementer", place: 1, start: strayCommit, end: headCommit},
+				{task: "builds", role: "implementer", place: 1, pull: 72, start: headCommit, end: newHeadCommit},
+			},
+			merged: map[int]string{72: newHeadCommit}},
+		{name: "a changed task the daemon does not merge", project: "VCLP6", tasks: work(no), documentOnly: true,
+			runs: []positionalRun{{task: "work", role: "implementer", place: 1, start: baseMergeCommit, end: headCommit}}},
+		{name: "an older daemon's plan with a tester that joins its inputs", project: "VCLP7", tasks: joined(nil, nil, nil),
+			runs: joinedRuns, merged: map[int]string{70: headCommit, 71: newHeadCommit}},
+		{name: "an older daemon's plan with a changed run and no protected merge", project: "VCLP8", tasks: work(nil),
+			documentOnly: true, refused: []string{"work"},
+			runs: []positionalRun{{task: "work", role: "implementer", place: 1, start: baseMergeCommit, end: headCommit}}},
+		{name: "an older daemon's plan with an input its dependent merges at the input's head", project: "VCLP9", tasks: carried(nil, nil),
+			runs: []positionalRun{
+				{task: "base", role: "implementer", place: 1, start: strayCommit, end: headCommit},
+				{task: "builds", role: "implementer", place: 1, pull: 72, start: headCommit, end: headCommit},
+			},
+			merged: map[int]string{72: headCommit}},
+		{name: "an older daemon's plan with an input its needing task's merge delivers", project: "VCLPA", tasks: carried(nil, nil),
+			runs: []positionalRun{
+				{task: "base", role: "implementer", place: 1, start: strayCommit, end: headCommit},
+				{task: "builds", role: "implementer", place: 1, pull: 72, start: headCommit, end: newHeadCommit},
+			},
+			merged: map[int]string{72: newHeadCommit}},
+		{name: "a run naming no pull whose exact head merged protected", project: "VCLPB", tasks: work(yes),
+			runs:   []positionalRun{{task: "work", role: "implementer", place: 1, start: baseMergeCommit, end: headCommit}},
+			merged: map[int]string{70: headCommit}},
+		{name: "two tasks at distinct heads where one head merged", project: "VCLPC",
+			tasks: []any{positionalTask("first", yes, nil, "implementer"), positionalTask("second", yes, nil, "implementer")},
+			runs: []positionalRun{
+				{task: "first", role: "implementer", place: 1, start: baseMergeCommit, end: headCommit},
+				{task: "second", role: "implementer", place: 1, start: strayCommit, end: newHeadCommit},
+			},
+			merged: map[int]string{70: headCommit}, refused: []string{"second"}, delivered: []string{"first"}},
+		{name: "a merged pull at a different head", project: "VCLPD", tasks: work(yes), refused: []string{"work"},
+			runs:   []positionalRun{{task: "work", role: "implementer", place: 1, start: baseMergeCommit, end: headCommit}},
+			merged: map[int]string{70: newHeadCommit}},
+		{name: "an input whose needing task merged at another head", project: "VCLPE", tasks: carried(nil, nil),
+			runs: []positionalRun{
+				{task: "base", role: "implementer", place: 1, start: strayCommit, end: headCommit},
+				{task: "builds", role: "implementer", place: 1, pull: 72, start: headCommit, end: newHeadCommit},
+			},
+			merged: map[int]string{72: integrationCommit}, refused: []string{"base", "builds"}},
+		{name: "an unchanged run after a changed one", project: "VCLPG", tasks: reviewed, documentOnly: true, refused: []string{"work"},
+			runs: []positionalRun{
+				{task: "work", role: "implementer", place: 1, start: baseMergeCommit, end: headCommit},
+				{task: "work", role: "reviewer", place: 2, start: headCommit, end: headCommit},
+			}},
+		{name: "unchanged runs naming a pull not merged", project: "VCLPH", tasks: reviewed, documentOnly: true, refused: []string{"work"},
+			runs: []positionalRun{
+				{task: "work", role: "implementer", place: 1, pull: 74, start: headCommit, end: headCommit},
+				{task: "work", role: "reviewer", place: 2, pull: 74, start: headCommit, end: headCommit},
+			}},
+		{name: "unchanged runs at the head of a pull not merged", project: "VCLPI", tasks: reviewed, documentOnly: true,
+			refused: []string{"work"}, unmerged: map[int]string{73: headCommit},
+			runs: []positionalRun{
+				{task: "work", role: "implementer", place: 1, start: headCommit, end: headCommit},
+				{task: "work", role: "reviewer", place: 2, start: headCommit, end: headCommit},
+			}},
+		{name: "an unchanged run joining work still owed", project: "VCLPJ", tasks: needed, documentOnly: true,
+			refused: []string{"made", "checks"}, runs: []positionalRun{
+				{task: "made", role: "implementer", place: 1, start: baseMergeCommit, end: headCommit},
+				{task: "checks", role: "tester", place: 1, start: headCommit, end: headCommit},
+			}},
+		{name: "a report of no change beside a differing observed start", project: "VCLPK", tasks: reviewed, documentOnly: true,
+			refused: []string{"work"}, runs: []positionalRun{
+				{task: "work", role: "implementer", place: 1, start: baseMergeCommit, end: headCommit, noChange: true},
+				{task: "work", role: "reviewer", place: 2, start: headCommit, end: headCommit, noChange: true},
+			}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, test.project)
+			wantStatus(t, "register the positional plan", rig.putPlan(t, uuid.NewString(), map[string]any{"tasks": test.tasks}), http.StatusOK)
+			handoff := ""
+			for _, run := range test.runs {
+				if run.noChange && handoff == "" {
+					handoff = createIssueDocument(t, rig.handler, rig.issue, "handoff.md", noChangeHandoff).ID
+				}
+				if run.noChange {
+					run.report = handoff
+				}
+				rig.recordPositionalPass(t, run)
+			}
+			for number, head := range test.merged {
+				writeKnownMergeOnBase(t, rig.database, closeRepo, number, head, rig.issue, "main", mergeCommit)
+				verifyFixturePullRepository(t, rig.database, closeRepo, number)
+			}
+			for number, head := range test.unmerged {
+				writeHeadOnBase(t, rig.database, closeRepo, number, head, "closed", rig.issue, "main")
+			}
+			if test.documentOnly {
+				publishGatedSteps(t, rig.handler, rig.project, []string{model.GatedStepCriteria})
+				rig.approveVerification(t, closeDocumentCheck)
+				rig.record(t, "d1", "pass", mergeCommit)
+			}
+
+			response := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
+			if len(test.refused) == 0 {
+				wantClosed(t, response, closeOutcomeClosed)
+				return
+			}
+			refusal := wantCloseRefused(t, response, apicode.CloseDeliveryMissing, append(test.refused, test.says...)...)
+			for _, task := range test.delivered {
+				if strings.Contains(refusal.Reason, task) {
+					t.Fatalf("the refusal %q also names %s, which owes no merge of its own", refusal.Reason, task)
+				}
+			}
+			for _, text := range test.quiet {
+				if strings.Contains(refusal.Reason, text) {
+					t.Fatalf("the refusal %q says %q, which this case does not hold", refusal.Reason, text)
+				}
+			}
+		})
+	}
+}
+
+func TestAPlanOfTasksCannotCarryAPositionalMergeDecision(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLPF")
+	wantStatus(t, "register a task plan with a positional merge decision", rig.putPlan(t, uuid.NewString(), map[string]any{
+		"tasks": []any{closeTask("work", map[string]any{"merges": true, "merges_separately": true})},
+	}), apicode.PlanInput.Status())
+}
+
+func positionalTask(id string, decision *bool, needs []string, steps ...string) map[string]any {
+	task := map[string]any{"id": id, "steps": steps}
+	if decision != nil {
+		task["merges_separately"] = *decision
+	}
+	if needs != nil {
+		task["needs"] = needs
+	}
+	return task
+}
+
+type positionalRun struct {
+	task, role         string
+	place, pull        int
+	start, end, report string
+	noChange           bool
+}
+
+const noChangeHandoff = "No change: the tree already holds this work, so this run made no commit."
+
+func (rig closeRig) recordPositionalPass(t *testing.T, run positionalRun) {
 	t.Helper()
 	path := "/api/v2/issues/" + rig.issue + "/steps/" + uuid.NewString()
 	put := func(path string, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		return rig.serve(rig.daemon.Broker.presenting(t, http.MethodPut, path, rig.daemon.Token, body))
 	}
-	wantStatus(t, "record the passing step", put(path, map[string]any{
-		"task": task, "step": place, "kind": "step", "role": role, "generation": 1,
-		"started_at": at(5 * place), "ended_at": at(5*place + 1), "result": "passed", "repo": closeRepo, "pull_request": number,
-	}), http.StatusOK)
-	wantStatus(t, "record the passing step's commit", put(path+"/commit-set", map[string]any{"end_commit": head}), http.StatusOK)
+	step := map[string]any{
+		"task": run.task, "step": run.place, "kind": "step", "role": run.role, "generation": 1,
+		"started_at": at(5 * run.place), "ended_at": at(5*run.place + 1), "result": "passed",
+	}
+	if run.pull != 0 {
+		step["repo"], step["pull_request"] = closeRepo, run.pull
+	}
+	if run.report != "" {
+		step["report"] = run.report
+	}
+	wantStatus(t, "record the passing step", put(path, step), http.StatusOK)
+	commits := map[string]any{"end_commit": run.end}
+	if run.start != "" {
+		commits["start_commit"] = run.start
+	}
+	wantStatus(t, "record the passing step's commits", put(path+"/commit-set", commits), http.StatusOK)
 }
 
 func TestANoTaskCloseCreditsOnlyItsOwnAttributedProtectedMerge(t *testing.T) {
@@ -926,7 +1137,10 @@ func TestAVerifiedCloseRefusesAnOpenAsk(t *testing.T) {
 
 func (rig closeRig) putPlan(t *testing.T, id string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	body["source"], body["generation"] = "default", 1
+	if _, named := body["source"]; !named {
+		body["source"] = "default"
+	}
+	body["generation"] = 1
 	route := apiRoute{routeRow: routeRow{Method: http.MethodPut, Pattern: "/api/v2/issues/" + rig.issue + "/plans/" + id}}
 	return rig.serve(rig.request(t, route, tourRequest{As: rig.daemon, Body: body}, ""))
 }

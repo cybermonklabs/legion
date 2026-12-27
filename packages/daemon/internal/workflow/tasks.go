@@ -12,8 +12,8 @@ import (
 )
 
 func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
-	if stored.TaskAttestations {
-		_, ready := stored.JoinInputs(task.Task)
+	_, ready := stored.JoinInputs(task.Task)
+	if stored.TaskAttestations || ready && stored.AttestsOtherInputs(task.Task) {
 		return ready
 	}
 	for _, need := range task.Needs {

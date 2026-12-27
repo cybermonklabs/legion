@@ -4,6 +4,9 @@
     "base": {
       "type": "string"
     },
+    "github_readiness": {
+      "$ref": "#/components/schemas/GitHubReadiness"
+    },
     "head": {
       "type": "string"
     },

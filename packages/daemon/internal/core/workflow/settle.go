@@ -22,6 +22,7 @@ func settle(s State, at core.Time) (State, []Effect) {
 	st.settleAttestations()
 	st.endOverRuns(nil)
 	st.resumeLegacyStarts()
+	st.finishUnchangedMerges()
 	if !allTasksSettledExcept(s.Tasks, -1) {
 		st.finishIssueAfterMerge()
 	}
@@ -157,7 +158,7 @@ func (st *stepping) resumeLegacyStarts() {
 
 func (st *stepping) startCarriedTask(ti int, t Task) {
 	inputs, ready := joinInputs(st.s.Tasks, t, st.s.Attests)
-	if !st.s.Attests {
+	if !st.s.Attests && (!ready || !attestsOtherInputs(t)) {
 		ready = true
 		for _, id := range t.Needs {
 			if need, ok := taskOf(st.s.Tasks, id); !ok || need.State != TaskDone && need.State != TaskVerifying {

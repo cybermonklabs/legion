@@ -138,6 +138,11 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, err
 	}
 	if record.OutOfWorkflow(fact.Status) {
+		if issue.Phase == phase.Done {
+			if err := e.personsBacklogConfirmsNeverMerged(ctx, tx, *issue, fact); err != nil {
+				return intake.Result{}, err
+			}
+		}
 		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
 			return intake.Result{}, err
 		}
@@ -322,6 +327,33 @@ func (e *Engine) observedIssue(ctx context.Context, tx pgx.Tx, issue record.Issu
 	issue.Title, issue.Rank, issue.Priority, issue.Resolved, issue.Parent, issue.LastDispatchSeq = fact.Title, fact.Rank, fact.Priority, fact.Resolved, record.ParentOf(fact.Parent), fact.Seq
 	issue.HandedOver, issue.DispatchStatus, issue.Ancestry = fact.HandedOver, fact.Status, ancestry
 	return issue, nil
+}
+
+func (e *Engine) personsBacklogConfirmsNeverMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	person := fact.DispatchUser()
+	if person == "" || fact.Status != "backlog" || issue.Status != record.DoneStatus {
+		return nil
+	}
+	history, err := e.store.MergeHistoryOf(ctx, tx, issue.Key)
+	if err != nil || history.Class == record.MergeHistoryAnswered {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a person confirms that the work of a closed issue never merged", "issue", issue.Key,
+		"person", person, "class", history.Class)
+	return e.store.ConfirmNeverMerged(ctx, tx, issue.Key)
+}
+
+func (e *Engine) PersonsMoveDecideOf(ctx context.Context, tx pgx.Tx, issues []record.Issue) (map[string]bool, error) {
+	unread := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		if !record.InWorkflow(issue) {
+			unread = append(unread, issue.Key)
+		}
+	}
+	if len(unread) == 0 {
+		return nil, nil
+	}
+	return e.store.OpenPersonRequests(ctx, tx, unread)
 }
 
 func (e *Engine) keepStatus(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {

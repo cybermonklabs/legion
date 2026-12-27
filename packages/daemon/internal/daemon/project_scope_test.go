@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -566,71 +567,177 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 	}
 }
 
-func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.T) {
+func TestTheFirstRosterReadLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	raw := record.NewStore()
-	records := projectRecords{Store: raw, project: "LEGION"}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, ProductionCheckBound: time.Hour, ProductionCheckRole: claim.RoleTester}, quietLogger(), workflowtest.Core)
-	merging := func(project, key, repo string, number int) (record.Issue, record.PullRequest) {
-		return record.Issue{Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: project, Title: key,
-				Phase: phase.Merging, Generation: 1, Status: "retro", Rank: key},
-			record.PullRequest{State: record.PullRequestMerged, Issue: key, Repo: repo, Number: number, Branch: "legion/" + key,
-				HeadSHA: fmt.Sprintf("h%d", number), Failing: []string{}}
-	}
-	ownIssue, ownPR := merging("LEGION", "LEGION-301", "sjawhar/legion", 1)
-	theirIssue, theirPR := merging("OTHER", "OTHER-1", "acme/other", 6)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		for _, seed := range []struct {
-			issue record.Issue
-			pr    record.PullRequest
-		}{{ownIssue, ownPR}, {theirIssue, theirPR}} {
-			if _, err := seedIssueAt(ctx, tx, raw, seed.issue, phase.Merging); err != nil {
-				return err
+	for _, row := range []struct {
+		name    string
+		records func(record.Store) record.Store
+	}{
+		{name: "the project's records", records: func(raw record.Store) record.Store { return projectRecords{Store: raw, project: "LEGION"} }},
+		{name: "the raw store", records: func(raw record.Store) record.Store { return raw }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := openOutboxStore(t, isolatedOutboxPool(t))
+			pool := st.Pool()
+			raw := record.NewStore()
+			records := row.records(raw)
+			const own, theirs, team = "LEGION-301", "OTHER-1", "LEGION-302"
+			const run, attempt = "3f0d5a8e-6b1c-4e0a-9a51-2c6f4b0b7d11", "9b2e7c44-0f3a-4d6e-8c1b-5a7d2e9f3c20"
+			passed := strings.Repeat("e", 40)
+			stands := func(issue *record.Issue) string {
+				if issue == nil {
+					return "no record"
+				}
+				return fmt.Sprintf("%s's record in %s, status %s, merge %+v, lingering until %v", issue.Project, issue.Phase, issue.Status, issue.Merge, issue.LingerUntil)
 			}
-			if err := raw.PutPullRequest(ctx, tx, seed.pr); err != nil {
-				return err
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				for _, key := range []string{own, theirs} {
+					issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
+						Project: claim.ProjectOfKey(key), Title: key, Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: key}
+					if _, err := seedIssueAt(ctx, tx, raw, issue, phase.Merging); err != nil {
+						return err
+					}
+					passing := "default"
+					if key == theirs {
+						// OTHER-1's merged pull is at the head of a second task, m, so a take of its merge would not be its last:
+						// it would open OTHER-1's production check and queue its rows, which the assertions below must see.
+						version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+							GivenBy: "owner", GivenAt: time.Now().UTC()}
+						tasks := []record.PlanTask{{Issue: key, Generation: 1, PlanVersion: 1, Task: "m", BlockText: "Task m.", Merges: true,
+							State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge}}}
+						steps := []record.PlanStep{
+							{Issue: key, Generation: 1, Task: "m", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-m"},
+							{Issue: key, Generation: 1, Task: "m", Position: 2, Role: "tester", Type: "testing", Agent: "tester-m"},
+						}
+						if err := raw.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+							return err
+						}
+						passing = "m"
+					}
+					if err := raw.SetPassedHead(ctx, tx, key, 1, passing, passed); err != nil {
+						return err
+					}
+					seeded, err := raw.Issue(ctx, tx, key)
+					if err != nil {
+						return err
+					}
+					if seeded == nil || seeded.Phase != phase.Merging || seeded.Merge.Merged() {
+						return fmt.Errorf("%s stands as %s, want it merging with no merge", key, stands(seeded))
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("record the merging issues of both projects: %v", err)
 			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("record the merged issues of both projects: %v", err)
-	}
+			snapshot := func(key string, revision int64, number int) dispatch.WorkflowSnapshot {
+				return dispatch.WorkflowSnapshot{Issue: key, Project: claim.ProjectOfKey(key), Revision: revision, Open: true, Status: "in_progress", Labeled: true,
+					Plan: &dispatch.WorkflowPlan{ID: "plan-" + key, Generation: 1, Source: "owner", Tasks: []dispatch.WorkflowTask{{ID: "default", Needs: []string{}}}},
+					PullRequests: []dispatch.WorkflowPull{{Repository: "acme/widgets", Number: number, Head: passed, Merge: strings.Repeat("d", 40),
+						State: "merged", Base: "main", Protected: true}}}
+			}
+			ours, outside := snapshot(own, 9, 1), snapshot(theirs, 8, 6)
+			outside.Tasks = []dispatch.WorkflowTaskSlot{{ID: "needed", Key: "needed", Attempt: attempt, TeamRun: run, ReadinessRevision: 8}}
+			outside.Attempts = []dispatch.WorkflowAttempt{{ID: attempt, Task: "needed", TaskKey: "needed", TeamRun: run, TeamProject: "LEGION", TeamIssue: team,
+				Current: true, Definition: dispatch.WorkflowTask{ID: "needed", Role: "implementer", Needs: []string{}}}}
+			board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body any
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues" && r.URL.Query().Get("project") == "LEGION":
+					body = []map[string]any{{"key": own, "status": "in_progress", "labels": []string{dispatch.LegionLabel}, "last_seq": ours.Revision}}
+				case outsideTaskRosterRequest(r, "LEGION"):
+					body = map[string]any{"grants": []dispatch.OutsideTaskGrant{{Issue: theirs, Revision: outside.Revision, Task: "needed", Attempt: attempt,
+						TeamRun: run, TeamIssue: team}}}
+				case cutoverSnapshot(r, own):
+					body = ours
+				case cutoverSnapshot(r, theirs):
+					body = outside
+				default:
+					t.Errorf("unexpected Dispatch request: %s %s", r.Method, r.URL)
+					http.NotFound(w, r)
+					return
+				}
+				writeOutsideTaskTestJSON(t, w, body)
+			}))
+			t.Cleanup(board.Close)
+			client := dispatch.New(board.URL, 1, board.Client().Transport)
+			w := &workflowRuntime{bootStore: st, pool: pool, records: records, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
+				log: quietLogger(), now: time.Now, issueReconcileWake: make(chan struct{}, 1)}
+			w.engine = workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+				Linger: time.Hour, ProductionCheckBound: time.Hour, ProductionCheckRole: claim.RoleTester}, quietLogger(), w.workflowCore)
+			applied := make(chan string, 4)
+			queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+				err := w.applyTaskSnapshot(ctx, snapshot, client, nil)
+				if err != nil {
+					t.Errorf("apply the snapshot of %s: %v", snapshot.Issue, err)
+				}
+				applied <- snapshot.Issue
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			queue.prepare = w.prepareTaskWorkflow
+			rostering, stop := context.WithCancel(ctx)
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				queue.runRoster(rostering)
+			}()
+			t.Cleanup(func() {
+				stop()
+				<-stopped
+			})
 
-	if _, err := intake.ApplyFact(ctx, pool, "daemon", "boot-1", intake.DaemonBooted{Boot: 1}, engine); err != nil {
-		t.Fatalf("apply the boot: %v", err)
-	}
-	var own, theirs *record.Issue
-	var check *record.ProductionCheck
-	var rows int
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if own, err = raw.Issue(ctx, tx, ownIssue.Key); err != nil {
-			return err
-		}
-		if theirs, err = raw.Issue(ctx, tx, theirIssue.Key); err != nil {
-			return err
-		}
-		if check, err = raw.NewestProductionCheck(ctx, tx, theirIssue.Key); err != nil {
-			return err
-		}
-		return tx.QueryRow(ctx, `select count(*) from outbox where issue = $1`, theirIssue.Key).Scan(&rows)
-	}); err != nil {
-		t.Fatalf("read the records after the boot: %v", err)
-	}
-	if own == nil || own.Phase != phase.Verifying {
-		t.Fatalf("%s after the boot = %+v, want it in verifying: its merge was reported", ownIssue.Key, own)
-	}
-	if theirs == nil || theirs.Project != "OTHER" || theirs.Phase != phase.Merging || theirs.Status != "retro" || theirs.LingerUntil != nil {
-		t.Errorf("%s after the boot = %+v, want OTHER's record merging and lingering nowhere, as OTHER's daemon left it", theirIssue.Key, theirs)
-	}
-	if check != nil {
-		t.Errorf("%s's production check after the boot = %+v, want none: the issue is OTHER's", theirIssue.Key, check)
-	}
-	if rows != 0 {
-		t.Errorf("the boot queued %d outbox rows keyed %s, want none: OTHER's daemon runs every row of its issues", rows, theirIssue.Key)
+			for read := 1; read <= 2; read++ {
+				queue.requestRoster()
+				var got []string
+				for range 2 {
+					got = append(got, testwait.ReceiveWithin(t, taskCutoverObservation, fmt.Sprintf("a snapshot of roster read %d", read),
+						"the roster lists LEGION-301 and grants OTHER-1 to LEGION-302", applied))
+				}
+				if slices.Sort(got); !slices.Equal(got, []string{own, theirs}) {
+					t.Fatalf("roster read %d applied the snapshots of %q, want %s and %s", read, got, own, theirs)
+				}
+				var mine, their *record.Issue
+				var check *record.ProductionCheck
+				var rows, takes int
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					if mine, err = raw.Issue(ctx, tx, own); err != nil {
+						return err
+					}
+					if their, err = raw.Issue(ctx, tx, theirs); err != nil {
+						return err
+					}
+					if check, err = raw.NewestProductionCheck(ctx, tx, theirs); err != nil {
+						return err
+					}
+					if err := tx.QueryRow(ctx, `select count(*) from outbox where issue = $1`, theirs).Scan(&rows); err != nil {
+						return err
+					}
+					return tx.QueryRow(ctx, `select count(*) from core_events e
+						cross join lateral jsonb_array_elements(nullif(e.effects, 'null'::jsonb)) x(effect)
+						where e.subject = $1 and x.effect #>> '{Workflow,Kind}' = 'take_merge'`, own).Scan(&takes)
+				}); err != nil {
+					t.Fatalf("read the records after roster read %d: %v", read, err)
+				}
+				if mine == nil || mine.Phase != phase.Verifying || takes != 1 {
+					t.Fatalf("after roster read %d %s stands as %s with its merge taken %d times; want it in verifying with its merge taken once: Dispatch shows its protected merge at its passed head",
+						read, own, stands(mine), takes)
+				}
+				if their == nil || their.Project != "OTHER" || their.Phase != phase.Merging || their.Status != "in_progress" || their.LingerUntil != nil || their.Merge.Merged() {
+					t.Errorf("after roster read %d %s stands as %s, want OTHER's record merging with no merge and lingering nowhere, as OTHER's daemon left it", read, theirs, stands(their))
+				}
+				if check != nil {
+					t.Errorf("after roster read %d %s's production check = %+v, want none: the issue is OTHER's", read, theirs, check)
+				}
+				if rows != 0 {
+					t.Errorf("after roster read %d the outbox holds %d rows keyed %s, want none: OTHER's daemon runs every row of its issues", read, rows, theirs)
+				}
+			}
+		})
 	}
 }
 

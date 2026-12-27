@@ -161,7 +161,7 @@ func tokenPermissionRefusals(logs *syncBuffer, hub *testnatscallout.Hub) string 
 	lines := linesNaming(logs.String(), "NATS refused the daemon a permission")
 	lines = append(lines, linesNaming(hub.ServerLog(), "Publish Violation")...)
 	lines = append(lines, linesNaming(hub.ServerLog(), "Subscription Violation")...)
-	return strings.Join(withoutEarlierDelete(lines), "\n")
+	return strings.Join(withoutEarlierDeletes(lines), "\n")
 }
 
 func requireLogsNoToken(t *testing.T, logged, token string) {
@@ -220,7 +220,7 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 		t.Fatalf("the hub lists the workflow connection as %+v, want one connection named %q authorized as %s", listed, name, tokenUser)
 	}
 
-	for _, consumer := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer} {
+	for _, consumer := range []string{dispatchGrantConsumer, wakeGrantConsumer} {
 		if _, err := stream.Consumer(t.Context(), consumer); err != nil {
 			t.Fatalf("the workflow's connect through the auth service created no %s: %v\n%s", consumer, err, tokenPermissionRefusals(logs, hub))
 		}

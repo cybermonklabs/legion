@@ -169,7 +169,7 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 		if architectStarts(t, pool, finishedRoot) != 0 {
 			t.Fatalf("the reopened root was promoted with every slot taken")
 		}
-		recordMerged(t, pool, 5, "merge-5")
+		takeMergeOf(t, pool, engine, awaiting, 5, "merge-5")
 		assertStepWrites(t, pool, awaiting, end("passed", "merge", 0, 1, 1))
 		apply(t, pool, admission, "slot-freed", intake.DispatchIssue{Key: "LEGION-50", ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "backlog", Title: "LEGION-50", Rank: "Z", HandedOver: true}, engine)
 		if architectStarts(t, pool, finishedRoot) != 1 {
@@ -195,7 +195,7 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 		if got := issue(t, pool, awaiting); got.Generation != 2 {
 			t.Fatalf("the handed-over member stands at generation %d, want 2", got.Generation)
 		}
-		recordMerged(t, pool, 5, "merge-5")
+		takeMergeOf(t, pool, engine, awaiting, 5, "merge-5")
 		assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2), end("passed", "merge", 0, 2, 2))
 	})
 }

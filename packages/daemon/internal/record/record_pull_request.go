@@ -58,6 +58,10 @@ type PullRequest struct {
 	MergeSHA           string
 	MergedAt           time.Time
 	MergedAsOwn        bool
+	// DispatchProtected is Dispatch's answer whether the pull request's merge is protected:
+	// merged into its repository's default branch with a merge commit at a valid head.
+	// It is nil when Dispatch never answered for the row.
+	DispatchProtected *bool
 }
 
 func (pr *PullRequest) ChangedAfter(other *PullRequest) bool {

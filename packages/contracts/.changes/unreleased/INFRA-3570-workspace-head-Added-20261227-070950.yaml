@@ -1,0 +1,5 @@
+kind: Added
+body: 'The daemon contract entry workspace-head-observation adds workspaceHead to a claim registration and startObservations to a step completion, and the Dispatch plan task schemas carry merges_separately.'
+time: 2026-12-27T07:09:50Z
+custom:
+    Issue: INFRA-3570
