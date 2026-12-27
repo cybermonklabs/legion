@@ -2,7 +2,7 @@
 
 load("@rules_go//go:def.bzl", "GoArchive", "GoInfo", "go_context", "go_rule")
 load("@rules_go//go/private/rules:transition.bzl", "non_go_transition")
-load(":index.bzl", "BuildOptionsInfo", "GeneratedSourcesInfo", "MODULE", "NATIVE", "RECORDER", "archive_closure", "build_options", "run_indexgen")
+load(":index.bzl", "BuildOptionsInfo", "GeneratedSourcesInfo", "MODULE", "RECORDER", "build_options", "native_compile", "native_importers", "run_indexgen")
 load(":native.bzl", "observed_archives", "replace_source")
 
 _PACKAGES = "packages/envoy/"
@@ -105,33 +105,29 @@ generated_library = go_rule(
 )
 
 def _native_receipts(target):
-    selected = {}
+    importers = native_importers([target[BuildOptionsInfo].archive])
+    if not importers:
+        fail("%s: final archive closure has no NATS root" % target.label)
+    selected = {importer.source.importmap: True for importer in importers}
     receipts = []
     files = []
-    for archive in archive_closure([target[BuildOptionsInfo].archive]):
-        info = archive.source
-        if info.importpath != NATIVE and not any([selected.get(dep.source.importmap, False) for dep in info.deps]):
-            continue
-        selected[info.importmap] = True
-        if info.importpath.startswith(MODULE):
-            continue
+    for importer in importers:
+        info = importer.source
         sources = info.srcs + info.embedsrcs
         receipts.append({
             "importpath": info.importpath,
             "importmap": info.importmap,
-            "file": archive.data.file.path,
-            "compile": json.encode({
-                "srcs": [file.short_path for file in info.srcs],
-                "embedsrcs": [file.short_path for file in info.embedsrcs],
-                "deps": [{"importpath": dep.source.importpath, "archive": dep.data.file.short_path} for dep in info.deps],
-                "mode": {"pure": info.mode.pure, "race": info.mode.race, "tags": list(info.mode.tags), "goos": info.mode.goos, "goarch": info.mode.goarch},
-                "gc_goopts": list(info.gc_goopts),
-            }),
+            "file": importer.data.file.path,
+            "export": importer.data.export_file.path,
+            "compile": native_compile(info, info.mode),
+            "dependencies": [
+                {"importpath": dep.source.importpath, "file": dep.data.file.path, "export": dep.data.export_file.path}
+                for dep in info.deps
+                if dep.source.importmap in selected
+            ],
             "sources": [{"path": file.short_path, "file": file.path} for file in sources],
         })
-        files += sources + [archive.data.file]
-    if not selected:
-        fail("%s: final archive closure has no NATS root" % target.label)
+        files += sources + [importer.data.file, importer.data.export_file]
     return receipts, files
 
 def _build_manifest_impl(ctx):

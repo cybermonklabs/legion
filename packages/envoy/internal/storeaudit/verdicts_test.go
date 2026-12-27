@@ -57,7 +57,8 @@ const (
 // grant can show one in; the first hub's Apply is held to each key of a configuration as the server
 // answers it; a readiness read that waits for its answer delays no read after it; a driven session's
 // consumer is no bind of the process; and the stored reports of two builds are compared on their
-// bound identities, complete runs, windows and whole sets of requests, never repetition counts. One
+// bound identities, complete runs, the phases and least windows the register requires of each run,
+// whatever both reports claim, and whole sets of requests, never repetition counts. One
 // row starts a nats-server of its own, for the lines a real server writes. Each row fails where its
 // judgment is removed.
 func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
@@ -320,6 +321,24 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 					if says := strings.Contains(strings.Join(r.notes, "\n"), "may stop"); says != (r.unread && !must) {
 						t.Errorf("%s %s without %s: the notes %q say that a start may stop: %t, where each untagged start must serve: %t", name, b, store, r.notes, says, must)
 					}
+				}
+			}
+		}
+	})
+	t.Run("a missing-alone run serves, holds, repeats and retries as its store's opens do", func(t *testing.T) {
+		list := register(t)
+		for _, name := range audit.Switched {
+			p := processNamed(t, list, name)
+			for _, store := range audit.MissingAloneStores(list, p) {
+				r := missingAloneRun(t, list, p, store, untagged)
+				got := storedPhases{serves: !r.unread || r.mustServe, read: !r.unread, hold: r.untilHold, event: strings.Join(r.retryEvents, " ")}
+				if r.repeats {
+					got.serving = 2 * logPeriod
+				}
+				want := storedMissing[name][store]
+				want.event, _, _ = strings.Cut(want.event, ":")
+				if got != want {
+					t.Errorf("%s without %s: the rig observes %+v, want %+v", name, store, got, want)
 				}
 			}
 		}
@@ -1203,14 +1222,10 @@ func storedInputs() audit.BuildInputs {
 	}
 	inputs := audit.BuildInputs{Sources: one("internal/bus/nats.go"), Inventory: one("internal/bus"), Dependencies: one("go.sum"), Workspace: one("go.work"),
 		Tools: one("instrument"), SDK: audit.BuildSDK{Version: "go1.27.3", Files: one("bin/go")}, IndexSHA256: strings.Repeat("b", 64), TransformOptions: []string{}}
-	inputs.Native = []audit.BuildInput{
-		{Path: "observed/nats.go", SHA256: strings.Repeat("b", 64)},
-		{Path: "observed/storeaudit_native.go", SHA256: strings.Repeat("c", 64)},
-		{Path: "original/nats.go", SHA256: strings.Repeat("a", 64)},
-	}
 	for _, root := range slices.Sorted(maps.Keys(storedBinaries)) {
 		inputs.Roots = append(inputs.Roots, audit.BuildRootInput{Root: root, MapInputSHA256: strings.Repeat("c", 64), Original: link(), Tagged: link("storeaudit")})
 	}
+	bindNative(&inputs)
 	return inputs
 }
 
@@ -1224,30 +1239,70 @@ func storedManifest(t testing.TB, inputs audit.BuildInputs) *audit.BuildManifest
 	for _, root := range slices.Sorted(maps.Keys(storedBinaries)) {
 		manifest.Roots = append(manifest.Roots, audit.BuildRoot{Root: root, MapSHA256: strings.Repeat("d", 64),
 			OriginalSHA256: storedBinaries[root][untagged], TaggedSHA256: storedBinaries[root][storeaudit],
-			OriginalArchives: storedArchives(inputs, untagged), TaggedArchives: storedArchives(inputs, storeaudit)})
+			OriginalArchives: nativeArchives(untagged), TaggedArchives: nativeArchives(storeaudit)})
 	}
 	return manifest
-}
-
-func storedArchives(inputs audit.BuildInputs, build audit.Build) []audit.BuildArchive {
-	prefix := "original/"
-	if build == storeaudit {
-		prefix = "observed/"
-	}
-	var sources []audit.BuildInput
-	for _, input := range inputs.Native {
-		if strings.HasPrefix(input.Path, prefix) && strings.HasSuffix(input.Path, ".go") {
-			sources = append(sources, input)
-		}
-	}
-	return []audit.BuildArchive{{ImportPath: "github.com/nats-io/nats.go", ImportMap: "github.com/nats-io/nats.go",
-		ArchiveSHA256: strings.Repeat("e", 64), CompileSHA256: strings.Repeat("f", 64), Sources: sources}}
 }
 
 var storedEvents = map[string][]string{
 	storesites.WebhookListener:  {"ci-copy-reference: resolved", "reconnect: 3 connections dropped"},
 	storesites.DispatchListener: {"reconnect: 3 connections dropped"},
 	storesites.Dispatch:         {"ci-verification-read: 404", "role-routed-outbox: published", "ci-state-recreated: made again"},
+}
+
+type storedPhases struct {
+	serves, read  bool
+	hold, serving time.Duration
+	event         string
+}
+
+var storedMissing = map[string]map[string]storedPhases{
+	storesites.WebhookListener: {
+		"ENVOY_CI_COPIES":      {serves: true, read: true, serving: 6 * time.Second, event: "ci-copy-reference: resolved"},
+		"ENVOY_CI_EVENTS":      {hold: 4 * time.Second, serving: 6 * time.Second},
+		"ENVOY_NOTIFICATIONS":  {hold: 4 * time.Second, serving: 6 * time.Second},
+		"KV_envoy_ci_state":    {hold: 4 * time.Second},
+		"KV_envoy_dpop_proofs": {hold: 4 * time.Second, serving: 6 * time.Second},
+		"KV_envoy_interests":   {hold: 4 * time.Second},
+		"KV_envoy_merge_state": {serves: true, read: true, hold: 4 * time.Second, serving: 6 * time.Second},
+		"KV_envoy_roles":       {hold: 4 * time.Second},
+		"KV_envoy_sessions":    {hold: 4 * time.Second},
+		"KV_legion_agents":     {serves: true, hold: 4 * time.Second, serving: 6 * time.Second},
+	},
+	storesites.DispatchListener: {
+		"ENVOY_NOTIFICATIONS":  {hold: 4 * time.Second, serving: 6 * time.Second},
+		"KV_envoy_dpop_proofs": {hold: 4 * time.Second, serving: 6 * time.Second},
+		"KV_envoy_interests":   {hold: 4 * time.Second},
+		"KV_envoy_roles":       {hold: 4 * time.Second},
+		"KV_envoy_sessions":    {hold: 4 * time.Second},
+		"KV_legion_agents":     {serves: true, hold: 4 * time.Second, serving: 6 * time.Second},
+	},
+	storesites.Dispatch: {
+		"ENVOY_CI_COPIES":             {serves: true, hold: 4 * time.Second, serving: 6 * time.Second},
+		"ENVOY_CI_RECEIPTS":           {serves: true, hold: 4 * time.Second, serving: 6 * time.Second},
+		"ENVOY_NOTIFICATIONS":         {serving: 6 * time.Second},
+		"KV_envoy_ci_state":           {hold: 6 * time.Second},
+		"KV_envoy_merge_state":        {serves: true, hold: 6 * time.Second, serving: 6 * time.Second},
+		"KV_envoy_private_projects":   {serves: true, read: true, hold: 6 * time.Second, serving: 6 * time.Second},
+		"KV_envoy_sessions":           {serves: true, read: true, event: "role-routed-outbox: published"},
+		"KV_envoy_webhook_redelivery": {serves: true, hold: 6 * time.Second, serving: 6 * time.Second},
+	},
+}
+
+func storedMissingStart(process string, phases storedPhases, reached string) audit.StartReport {
+	start := audit.StartReport{ReadinessRead: phases.read, Observation: audit.Observation{Barrier: audit.BarrierNamed, Reached: reached,
+		Plan: audit.ObservationPlan{Window: phases.hold, Serving: phases.serving, Retries: phases.event != ""}, Lasted: phases.hold}}
+	if phases.serves {
+		start.ServedAfter, start.Observation.Served = "300ms", 8*time.Second
+	}
+	if phases.event != "" {
+		proof := audit.RetryProgress{EventID: 3, Initial: 1, Final: 3, Failures: 2, NamedAt: reached, Ordinals: []int{2, 3}}
+		if process == storesites.WebhookListener {
+			proof.EventID, proof.StreamSeq = 0, 2
+		}
+		start.Retries, start.Observation.Lasted = []audit.RetryProgress{proof}, 7*time.Second
+	}
+	return start
 }
 
 func storedReport(run audit.RunSelection, b build, identity audit.BuildIdentity, stores []string) *audit.Report {
@@ -1267,7 +1322,13 @@ func storedReport(run audit.RunSelection, b build, identity audit.BuildIdentity,
 	case audit.ScenarioControl:
 		start = audit.StartReport{Observation: audit.Observation{Barrier: audit.BarrierStart, Reached: reached, Plan: window, Lasted: 6 * time.Second}}
 	case audit.ScenarioMissing:
-		start = audit.StartReport{Observation: audit.Observation{Barrier: audit.BarrierNamed, Reached: reached, Plan: audit.ObservationPlan{Window: 4 * time.Second}, Lasted: 4 * time.Second}}
+		phases := storedMissing[run.Process][run.Variant]
+		start = storedMissingStart(run.Process, phases, reached)
+		report.Starts = []audit.StartReport{start, start}
+		if phases.event != "" {
+			report.Events, report.Starts[0].EventsCompleted = []string{phases.event}, reached
+		}
+		return report
 	}
 	report.Starts = []audit.StartReport{start, start}
 	if run.Scenario == audit.ScenarioOwn {
@@ -1308,6 +1369,11 @@ func boundStoredReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, run := range runs {
+		if _, ok := storedMissing[run.Process][run.Variant]; run.Scenario == audit.ScenarioMissing && !ok {
+			t.Fatalf("the stored reports give no phases of the run %s", run.ID)
+		}
+	}
 	manifest := storedManifest(t, storedInputs())
 	digest, err := manifest.Digest()
 	if err != nil {
@@ -1327,6 +1393,8 @@ func boundStoredReports(t *testing.T) {
 		control = "control/dispatch-listener/release"
 		own     = "own/dispatch/production/less-absent"
 		missing = "missing/dispatch/KV_envoy_sessions/release"
+		waits   = "missing/dispatch/KV_envoy_merge_state/release"
+		stops   = "missing/webhook-listener/ENVOY_NOTIFICATIONS/release"
 		beside  = "beside-without-added/dispatch/release"
 	)
 	webhook := processNamed(t, list, storesites.WebhookListener)
@@ -1498,13 +1566,48 @@ func boundStoredReports(t *testing.T) {
 		}, "start 2 was observed otherwise"},
 		{"windows after other barriers", list, func(r stored) {
 			r.report(first, storeaudit).Starts[0].Observation.Barrier = audit.BarrierServing
-		}, "start 1 was observed otherwise"},
+		}, first},
+		{"a control's restart that served in one build", list, func(r stored) {
+			restart := &r.report(control, storeaudit).Starts[1]
+			restart.ServedAfter, restart.Observation.Barrier, restart.Observation.Served = "300ms", audit.BarrierServing, 7*time.Second
+		}, "start 2 was observed otherwise"},
+		{"windows from the serving point, before the driven events ended, in both", list, func(r stored) {
+			both(r, first, func(report *audit.Report) {
+				report.Starts[0].Observation.Barrier = audit.BarrierServing
+				report.Starts[0].EventsCompleted = "2026-12-26T10:00:06Z"
+			})
+		}, first},
+		{"windows from the start, before the driven events ended, in both", list, func(r stored) {
+			both(r, first, func(report *audit.Report) {
+				report.Starts[0].Observation.Barrier = audit.BarrierStart
+				report.Starts[0].EventsCompleted = "2026-12-26T10:00:06Z"
+			})
+		}, first},
+		{"a first start named in both on a hub that lacks no store, with no window", list, func(r stored) {
+			both(r, first, func(report *audit.Report) {
+				observed := &report.Starts[0].Observation
+				observed.Barrier, observed.Plan.Window, observed.Lasted = audit.BarrierNamed, 0, 0
+			})
+		}, first},
+		{"a restart named in both on a hub that lacks no store, with no window", list, func(r stored) {
+			both(r, first, func(report *audit.Report) {
+				observed := &report.Starts[1].Observation
+				observed.Barrier, observed.Plan.Window, observed.Lasted = audit.BarrierNamed, 0, 0
+			})
+		}, first},
+		{"windows planned shorter in both than the run's periodic tasks take", list, func(r stored) {
+			both(r, first, func(report *audit.Report) {
+				for i := range report.Starts {
+					report.Starts[i].Observation.Plan.Window, report.Starts[i].Observation.Lasted = time.Second, time.Second
+				}
+			})
+		}, first},
 		{"a window cut short in both", list, func(r stored) {
 			both(r, first, func(report *audit.Report) { report.Starts[1].Observation.Lasted = 5 * time.Second })
 		}, "less than its window of 6s"},
 		{"a window after no barrier", list, func(r stored) {
 			both(r, first, func(report *audit.Report) { report.Starts[0].Observation.Barrier = "" })
-		}, "follows no barrier"},
+		}, first},
 		{"a start that ran on too little from its serving point", list, func(r stored) {
 			both(r, first, func(report *audit.Report) { report.Starts[1].Observation.Plan.Serving = 12 * time.Second })
 		}, "after its serving point, less than 12s"},
@@ -1553,10 +1656,75 @@ func boundStoredReports(t *testing.T) {
 		}, ""},
 		{"a driven event retried once in both", list, func(r stored) {
 			both(r, missing, func(report *audit.Report) {
-				report.Starts[0].Observation.Plan.Retries = true
 				report.Starts[0].Retries = []audit.RetryProgress{{EventID: 3, Initial: 1, Final: 2, Failures: 1}}
 			})
 		}, "before two retries"},
+		{"a missing store named before its driven event completed", list, func(r stored) {
+			both(r, missing, func(report *audit.Report) { report.Starts[0].EventsCompleted = "2026-12-26T10:00:06Z" })
+		}, ""},
+		{"a missing store named after its driven event completed", list, func(r stored) {
+			both(r, missing, func(report *audit.Report) { report.Starts[0].EventsCompleted = "2026-12-26T10:00:04Z" })
+		}, ""},
+		{"the retries of a driven event left out of both", list, func(r stored) {
+			both(r, missing, func(report *audit.Report) {
+				for i := range report.Starts {
+					report.Starts[i].Observation.Plan.Retries, report.Starts[i].Retries = false, nil
+				}
+			})
+		}, missing},
+		{"the serving point, the driven event and its retries left out of both", list, func(r stored) {
+			both(r, missing, func(report *audit.Report) {
+				report.Events = nil
+				for i := range report.Starts {
+					observed := report.Starts[i].Observation
+					report.Starts[i] = audit.StartReport{Observation: audit.Observation{Barrier: observed.Barrier, Reached: observed.Reached}}
+				}
+			})
+		}, missing},
+		{"a start that served without a store, was read for readiness and ended by itself in both", list, func(r stored) {
+			both(r, missing, func(report *audit.Report) { report.Starts[1].Exited = true })
+		}, missing},
+		{"the hold after the naming line left out of both", list, func(r stored) {
+			both(r, waits, func(report *audit.Report) {
+				for i := range report.Starts {
+					report.Starts[i].Observation.Plan.Window, report.Starts[i].Observation.Lasted = 0, 0
+				}
+			})
+		}, waits},
+		{"the log periods after the serving point left out of both", list, func(r stored) {
+			both(r, waits, func(report *audit.Report) {
+				for i := range report.Starts {
+					report.Starts[i].Observation.Plan.Serving, report.Starts[i].Observation.Served = 0, time.Second
+				}
+			})
+		}, waits},
+		{"the whole plan of a run whose store is missing left out of both", list, func(r stored) {
+			both(r, waits, func(report *audit.Report) {
+				for i := range report.Starts {
+					report.Starts[i].Observation.Plan, report.Starts[i].Observation.Lasted = audit.ObservationPlan{}, 0
+				}
+			})
+		}, waits},
+		{"a start that served without a store and ended by itself inside its hold in both", list, func(r stored) {
+			both(r, waits, func(report *audit.Report) {
+				report.Starts[1].Exited, report.Starts[1].Observation.Lasted = true, time.Second
+			})
+		}, waits},
+		{"a start that stopped in both without a store it must serve without", list, func(r stored) {
+			both(r, waits, func(report *audit.Report) {
+				stopped := &report.Starts[1]
+				stopped.ServedAfter, stopped.Exited, stopped.ExitCode = "", true, 1
+				stopped.Observation.Served, stopped.Observation.Lasted = 0, 100*time.Millisecond
+			})
+		}, waits},
+		{"starts that stopped in both without a store they wait for", list, func(r stored) {
+			both(r, stops, func(report *audit.Report) {
+				for i := range report.Starts {
+					stopped := &report.Starts[i]
+					stopped.Exited, stopped.ExitCode, stopped.Observation.Lasted = true, 1, 100*time.Millisecond
+				}
+			})
+		}, ""},
 		{"a start that served in neither build where it must", list, func(r stored) {
 			both(r, first, func(report *audit.Report) { report.Starts[1].ServedAfter = "" })
 		}, "start 2 reached no serving point"},
@@ -1776,8 +1944,7 @@ func buildManifestBindsFiles(t *testing.T) {
 			m.Roots[1].TaggedArchives = append(m.Roots[1].TaggedArchives, m.Roots[1].TaggedArchives[0])
 		}},
 		{"an external importer with generated sources", func(m *audit.BuildManifest) {
-			m.Roots[1].TaggedArchives = append(m.Roots[1].TaggedArchives, audit.BuildArchive{ImportPath: "github.com/nats-io/nats.go/jetstream", ImportMap: "github.com/nats-io/nats.go/jetstream",
-				ArchiveSHA256: strings.Repeat("e", 64), CompileSHA256: strings.Repeat("f", 64), Sources: []audit.BuildInput{{Path: "generated/jetstream.go", SHA256: strings.Repeat("a", 64)}}})
+			m.Roots[1].TaggedArchives[1].Sources[1].Path = "generated/jetstream.go"
 		}},
 		{"a link option", func(m *audit.BuildManifest) {
 			m.Inputs.Roots[1].Tagged.XDefs = map[string]string{"runtime.godebugDefault": "panicnil=1"}

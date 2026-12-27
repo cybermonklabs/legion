@@ -40,6 +40,7 @@ const (
 
 type run struct {
 	selected     audit.RunSelection
+	required     audit.RunRequirements
 	process      storesites.Process
 	settings     storesites.Settings
 	hub          string
@@ -70,7 +71,14 @@ func selectedRun(t testing.TB, list storesites.List, scenario, process, variant,
 	if err != nil {
 		t.Fatal(err)
 	}
-	return run{selected: selected, process: processNamed(t, list, process), settings: selected.Settings, hub: selected.Hub, build: b, serving: 90 * time.Second}
+	p := processNamed(t, list, process)
+	required, err := audit.Requirements(list, p, selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run{selected: selected, required: required, process: p, settings: selected.Settings, hub: selected.Hub, build: b, serving: 90 * time.Second,
+		unread: !required.Read, mustServe: required.Serves, repeats: required.Serving > 0, untilHold: required.Hold, retryEvents: required.RetryEvents,
+		drives: func(event string) bool { return slices.Contains(required.Events, event) }}
 }
 
 func productionRun(p storesites.Process, hub string, b build, switched bool) run {
@@ -78,10 +86,7 @@ func productionRun(p storesites.Process, hub string, b build, switched bool) run
 }
 
 func (r run) window(list storesites.List) time.Duration {
-	if len(registeredTasks(list, r.process.Name, r.settings)) == 0 {
-		return passMargin
-	}
-	return periodCap + passMargin
+	return audit.ObservationWindow(list, r.process.Name, r.settings)
 }
 
 func (r run) planned(list storesites.List, i int) time.Duration {
@@ -92,9 +97,10 @@ func (r run) planned(list storesites.List, i int) time.Duration {
 	return max(window, r.floor-time.Duration(i)*window)
 }
 
-const logPeriod = min(time.Minute, periodCap)
-
-const passMargin = 3 * time.Second
+const (
+	logPeriod  = audit.LogPeriod
+	passMargin = audit.PassMargin
+)
 
 type result struct {
 	audit.Report
@@ -176,7 +182,6 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		if _, err := attributor(t, r.process.Command[0]); err != nil {
 			t.Fatalf("storeaudit semantic index prerequisite: %v", err)
 		}
-		res.RecorderLimit = "Three kinds of request that a server saw are dropped, so their run fails: one published after its call's start plus its wait, whose reply comes too late or never; one that opens while a close waits for the PONG of its last fence; and one still unanswered when a start fails at its first read of ENVOY_NOTIFICATIONS, whose connection closes with no fence. Write judgments use the untagged server evidence."
 	}
 	defer func() {
 		res.Took = time.Since(ran).Round(time.Second).String()
@@ -266,16 +271,15 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			}
 			res.Events, res.remade, res.Sessions, report.Gates = drove.events, drove.remade, drove.sessions, drove.gates
 		}
-		observed, reached := audit.Observation{Barrier: audit.BarrierStart, Plan: audit.ObservationPlan{Window: r.planned(list, i), Retries: retries != nil}}, s.began
+		plan, reached := r.required.Plan(false), s.began
+		plan.Window = r.planned(list, i)
 		if !served.IsZero() {
-			observed.Barrier, reached = audit.BarrierServing, time.Now()
+			reached = time.Now()
 		}
 		if !completed.IsZero() {
-			observed.Barrier, reached = audit.BarrierEvents, completed
+			reached = completed
 		}
-		if r.repeats {
-			observed.Plan.Serving = 2 * logPeriod
-		}
+		observed := audit.Observation{Barrier: audit.ObservationBarrier(!served.IsZero(), !completed.IsZero(), false), Plan: plan}
 		end := reached.Add(observed.Plan.Window)
 		if floored := from.Add(r.floor - lasted); i == audit.RunStarts-1 && r.floor > 0 && floored.After(end) {
 			end = floored
@@ -383,7 +387,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			report.NamingHold = time.Since(namedAt).Round(time.Millisecond).String()
 		}
 		if until != nil && (!namedAt.IsZero() || until()) {
-			observed.Barrier, observed.Plan.Window, reached = audit.BarrierNamed, r.untilHold, cmp.Or(namedAt, time.Now())
+			observed.Barrier, observed.Plan.Window, reached = audit.BarrierNamed, r.required.Plan(true).Window, cmp.Or(namedAt, time.Now())
 		}
 		if r.during != nil {
 			r.during(t, i, s)
@@ -489,18 +493,6 @@ func loggedTask(task, output string) string {
 	return ""
 }
 
-func registeredTasks(list storesites.List, p string, run storesites.Settings) []string {
-	tasks := map[string]bool{}
-	for _, site := range list.Sites {
-		for _, reach := range reachesOf(site, p, run) {
-			if task, ok := strings.CutPrefix(reach.By, storesites.ByLoop); ok {
-				tasks[task] = true
-			}
-		}
-	}
-	return slices.Sorted(maps.Keys(tasks))
-}
-
 func shownTasks(list storesites.List, p string, run storesites.Settings, requested map[storeVerb]bool, output string) map[string]string {
 	openers := map[string]map[string]bool{}
 	for _, site := range list.Sites {
@@ -515,7 +507,7 @@ func shownTasks(list storesites.List, p string, run storesites.Settings, request
 		}
 	}
 	shown := map[string]string{}
-	for _, task := range registeredTasks(list, p, run) {
+	for _, task := range audit.PeriodicTasks(list, p, run) {
 		if shown[task] = loggedTask(task, output); shown[task] != "" {
 			continue
 		}
@@ -543,7 +535,7 @@ func describeTasks(tasks map[string]string) []string {
 
 func reachedTasks(list storesites.List, p string, run storesites.Settings, reached map[storesites.SiteKey]bool, output string) map[string]string {
 	tasks := map[string]string{}
-	for _, task := range registeredTasks(list, p, run) {
+	for _, task := range audit.PeriodicTasks(list, p, run) {
 		tasks[task] = "no site reached"
 		if taskLines[task] != "" {
 			tasks[task] = cmp.Or(loggedTask(task, output), "no line of its own")

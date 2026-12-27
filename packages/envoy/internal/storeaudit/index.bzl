@@ -127,6 +127,20 @@ def module_archives(root):
     """Returns module archives in dependency order, rejecting competing package instances."""
     return [archive for archive in archive_closure([root]) if archive.source.importpath.startswith(MODULE)]
 
+def native_importers(roots):
+    """Returns the NATS root archive and each external archive that imports it, by import path, from the first root that reaches it."""
+    reaching = {}
+    importers = {}
+    for root in roots:
+        for archive in archive_closure([root]):
+            info = archive.source
+            if info.importpath != NATIVE and not any([dep.source.importmap in reaching for dep in info.deps]):
+                continue
+            reaching[info.importmap] = True
+            if not info.importpath.startswith(MODULE):
+                importers.setdefault(info.importpath, archive)
+    return [importers[path] for path in sorted(importers.keys())]
+
 BuildOptionsInfo = provider(fields = {
     "options": "The actual declared binary link options.",
     "archive": "The original GoArchive closure.",
@@ -134,12 +148,13 @@ BuildOptionsInfo = provider(fields = {
     "compile_files": "Declared files referenced by those receipts.",
 })
 
-def _compilation(info):
+def _compilation(info, selected = None):
+    selected = info.mode if selected == None else selected
     mode = {}
-    for name in dir(info.mode):
+    for name in dir(selected):
         if name in ("to_json", "to_proto"):
             continue
-        value = getattr(info.mode, name)
+        value = getattr(selected, name)
         mode[name] = value.short_path if type(value) == "File" else value
     return {
         "label": str(info.label),
@@ -162,6 +177,13 @@ def _compilation(info):
         "clinkopts": list(info.clinkopts),
         "testfilter": info.testfilter,
     }
+
+def native_compile(info, mode, observed = False):
+    """Returns the canonical compile receipt of a native importer in mode, with the NATS root's sources by file name."""
+    receipt = _compilation(info, mode)
+    if info.importpath == NATIVE:
+        receipt["srcs"] = [file.basename for file in info.srcs] + (["storeaudit_native.go"] if observed else [])
+    return json.encode(receipt)
 
 def _build_options_impl(target, ctx):
     archive = target[GoArchive]
@@ -255,6 +277,7 @@ def _generated_sources_impl(ctx):
     compilations = []
     compile_files = []
     validations = []
+    recorder = ctx.attr.recorder[GoArchive]
     for i, root in enumerate(ctx.attr.roots):
         if not root.startswith(MODULE) or root in roots:
             fail("%s: invalid or repeated module root %s" % (ctx.label, root))
@@ -268,15 +291,23 @@ def _generated_sources_impl(ctx):
             fail("%s: original/tagged source selections must have no tags/storeaudit respectively" % ctx.label)
         if tagged.options["x_defs"].get(RECORDER + ".Root") != root:
             fail("%s: tagged source binary must link %s.Root to %s" % (ctx.label, RECORDER, root))
-        roots[root] = {"root": root, "map_input_sha256": "", "original": original.options, "tagged": tagged.options}
+        tagged_importers = native_importers([tagged.archive, recorder])
+        roots[root] = {
+            "root": root,
+            "map_input_sha256": "",
+            "original": original.options,
+            "tagged": tagged.options,
+            "original_importers": [native_compile(archive.source, original.archive.source.mode) for archive in native_importers([original.archive])],
+            "tagged_importers": [native_compile(archive.source, tagged.archive.source.mode, observed = True) for archive in tagged_importers],
+        }
         closure = archive_closure([original.archive]) + archive_closure([tagged.archive])
         archives += [archive for archive in closure if archive.source.importpath.startswith(MODULE)]
         compilations.append(depset([json.encode(_compilation(archive.source)) for archive in closure]))
-        compile_files.append(depset([file for archive in closure for file in archive.source.srcs + archive.source.embedsrcs]))
+        compile_files.append(depset([file for archive in closure + tagged_importers for file in archive.source.srcs + archive.source.embedsrcs]))
         compilations += [original.compilations, tagged.compilations]
         compile_files += [original.compile_files, tagged.compile_files]
         validations += [data._validation_output for data in original.archive.transitive.to_list() + tagged.archive.transitive.to_list() if data._validation_output]
-    archives += module_archives(ctx.attr.recorder[GoArchive])
+    archives += module_archives(recorder)
     compilations.append(depset([json.encode(_compilation(archive.source)) for archive in archives]))
     compile_files.append(depset([file for archive in archives for file in archive.source.srcs + archive.source.embedsrcs]))
     for archive in archives:

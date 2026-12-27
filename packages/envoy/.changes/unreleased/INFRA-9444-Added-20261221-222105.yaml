@@ -42,7 +42,9 @@ body: |-
   Requests sent by a caller's trace observer retain their nested ancestry but prove only their own
   native invocation, not the outer request.
   Completed nested trace calls restore their enclosing pending request without borrowing inner
-  receipts. Application context methods run outside recorder and gate locks; return errors do not
+  receipts. Each traced send replaces its exact-path response owner before caller-observer reentry;
+  a nested or newer response cannot settle an outer or older candidate.
+  Application context methods run outside recorder and gate locks; return errors do not
   decide enqueue identity or invoke application error methods.
   Finite recursive creation and adoption ancestry remains complete beyond 128 activations.
   Declared Bazel actions generate tagged module sources and one observation variant of the pinned
@@ -53,14 +55,16 @@ body: |-
   dependency throughout their closures. External importers keep original sources. Untagged binaries,
   tests and images keep original dependencies.
   A final manifest binds original source inventories, dependency/workspace selection, SDK, generator,
-  native and module maps, final archive selections, link options and both finished binaries.
+  native and module maps, expected native-importer populations, per-build compile/dependency
+  selections, final archives, link options and both finished binaries.
   Only tagged builds embed its pre-link input identity.
   Missing, stale, cross-root or mismatched artifacts fail without a direct-Go or static fallback.
   Recovery relays preserve non-nil panics; after a legacy nil panic occurs, a relay that recovers nil
   records `legacy_nil_panic` and exits nonzero, invalidating that run rather than inventing evidence.
   Stored reports and justified skips retain their manifest, root, pre-link and binary identities.
-  A process-free comparator checks complete paired runs, post-event observation windows, the
-  registered readiness floor and operation sets.
+  A process-free comparator checks complete paired runs, required serving and event phases,
+  post-event observation windows, missing-store retry holds, registered readiness floors and
+  operation sets.
 time: 2026-12-21T22:21:05Z
 custom:
     Issue: INFRA-9444

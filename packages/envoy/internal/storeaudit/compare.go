@@ -173,12 +173,26 @@ func checkReport(list storesites.List, p storesites.Process, run RunSelection, r
 			return fmt.Errorf("the run's set of store requests names %s twice", operation)
 		}
 	}
+	required, err := Requirements(list, p, run)
+	if err != nil {
+		return err
+	}
 	var events []string
 	if report.Starts[0].ServedAfter != "" {
-		events = drivenEvents(list, run)
+		events = required.Events
 	}
 	if drove := slices.Sorted(slices.Values(report.EventNames())); !slices.Equal(drove, events) {
 		return fmt.Errorf("the run drove the events %q, want %q", drove, events)
+	}
+	for i, start := range report.Starts {
+		served := start.ServedAfter != ""
+		if required.Serves && !served {
+			return fmt.Errorf("start %d reached no serving point, which each start of the run must", i+1)
+		}
+		barrier := ObservationBarrier(served, i == 0 && len(events) > 0, required.Named)
+		if err := checkStart(start, report.Build, required, barrier); err != nil {
+			return fmt.Errorf("start %d: %w", i+1, err)
+		}
 	}
 	if len(events) > 0 {
 		start := report.Starts[0]
@@ -194,15 +208,6 @@ func checkReport(list storesites.List, p storesites.Process, run RunSelection, r
 			if completed.After(reached) {
 				return errors.New("events completed after the start's observation barrier")
 			}
-		}
-	}
-	serves := !slices.Contains([]string{ScenarioEmpty, ScenarioControl, ScenarioMissing}, run.Scenario)
-	for i, start := range report.Starts {
-		if serves && start.ServedAfter == "" {
-			return fmt.Errorf("start %d reached no serving point, on a hub that holds every store it needs", i+1)
-		}
-		if err := checkStart(start, report.Build); err != nil {
-			return fmt.Errorf("start %d: %w", i+1, err)
 		}
 	}
 	floor, err := OwnHubFloor(p, run)
@@ -223,26 +228,31 @@ func checkReport(list storesites.List, p storesites.Process, run RunSelection, r
 	return nil
 }
 
-func checkStart(start StartReport, build Build) error {
-	observed := start.Observation
-	if !slices.Contains([]string{BarrierStart, BarrierServing, BarrierEvents, BarrierNamed}, observed.Barrier) {
-		return fmt.Errorf("the start's window follows no barrier: %q", observed.Barrier)
+func checkStart(start StartReport, build Build, required RunRequirements, barrier string) error {
+	observed, least := start.Observation, required.Plan(barrier == BarrierNamed)
+	if observed.Barrier != barrier {
+		return fmt.Errorf("the start's window follows the barrier %q, want %s", observed.Barrier, barrier)
 	}
 	reached, err := time.Parse(time.RFC3339Nano, observed.Reached)
 	if err != nil {
 		return fmt.Errorf("the start gives no time of its barrier: %w", err)
 	}
-	if observed.Plan.Window <= 0 && observed.Barrier != BarrierNamed {
-		return fmt.Errorf("the start plans no window after its barrier %s", observed.Barrier)
+	served := start.ServedAfter != ""
+	switch {
+	case observed.Plan.Window < least.Window:
+		return fmt.Errorf("the start plans a window of %s after its barrier %s, less than the run's %s", observed.Plan.Window, barrier, least.Window)
+	case served && observed.Plan.Serving < least.Serving:
+		return fmt.Errorf("the start plans %s after its serving point, less than the run's %s", observed.Plan.Serving, least.Serving)
+	case least.Retries && !observed.Plan.Retries:
+		return fmt.Errorf("the start plans no wait for the retries of its driven events %q", required.RetryEvents)
+	case start.Exited && served && (barrier != BarrierNamed || required.Read):
+		return fmt.Errorf("the process served and ended by itself with code %d, in its window after its barrier %s", start.ExitCode, barrier)
 	}
-	if start.Exited && (observed.Barrier == BarrierServing || observed.Barrier == BarrierEvents) {
-		return fmt.Errorf("the process served and ended by itself with code %d, in its window after its barrier %s", start.ExitCode, observed.Barrier)
-	}
-	if !start.Exited {
+	if !start.EndedItsStart() {
 		if observed.Lasted < observed.Plan.Window {
 			return fmt.Errorf("the start ran on %s after its barrier %s, less than its window of %s", observed.Lasted, observed.Barrier, observed.Plan.Window)
 		}
-		if start.ServedAfter != "" && observed.Served < observed.Plan.Serving {
+		if served && observed.Served < observed.Plan.Serving {
 			return fmt.Errorf("the start ran on %s after its serving point, less than %s", observed.Served, observed.Plan.Serving)
 		}
 		if observed.Plan.Retries && (len(start.Retries) == 0 || slices.ContainsFunc(start.Retries, func(p RetryProgress) bool { return !p.Complete() })) {

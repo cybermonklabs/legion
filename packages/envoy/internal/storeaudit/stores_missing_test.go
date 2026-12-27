@@ -50,33 +50,26 @@ func missingAloneRun(t testing.TB, list storesites.List, p storesites.Process, s
 	t.Helper()
 	r := selectedRun(t, list, audit.ScenarioMissing, p.Name, store, grantRelease, b)
 	r.missing = map[string]missingMessage{store: missingMessages(t, list, p.Name, r.settings)[store]}
-	r.lacks, r.retryEvents = store, repeatedEventsReaching(t, list, p.Name, r.settings, store)
+	r.lacks = store
 	r.names = func(line string) bool { return namesMissing(line, r.missing) }
 	r.until = func(out string) bool { return slices.ContainsFunc(namingLines(out, namesOf(store)), r.names) }
-	events := audit.EventsReaching(list, p.Name, r.settings, store)
-	r.drives = func(event string) bool { return events[event] }
 	r.grant = grantRelease + ", alone: a run of a store missing alone takes no reduced-grant run"
-	copied := slices.Contains(copiedBuckets(list), strings.TrimPrefix(store, "KV_"))
-	mayStop := copied || slices.Contains(startNeeds, store)
-	r.unread = openedAtStart(list, p.Name, r.settings, store)
-	r.repeats, r.mustServe = !copied, !mayStop
 	if r.unread && !r.mustServe {
 		r.serving = r.window(list)
 	}
-	var why string
-	r.untilHold, why = holdAfterNaming(t, list, p, r.settings, store)
+	_, why := holdAfterNaming(t, list, p, r.settings, store)
 	r.notes = []string{fmt.Sprintf("each start runs on %s after the line that names %s: %s", r.untilHold, store, why)}
 	if len(r.retryEvents) > 0 {
 		r.notes[0] = fmt.Sprintf("each start runs on after the line that names %s until %s; its window, %s from serving, stretches to the outbox's next attempt before that line and to the event's next two retries after it; elapsed hold and attempts are in each start's report", store, why, r.window(list))
 	}
 	if r.unread {
 		note := "no readiness read: the process opens the missing store at its start"
-		if mayStop {
+		if !r.mustServe {
 			note += ", and may stop"
 		}
 		r.notes = append(r.notes, note)
 	}
-	if r.mustServe {
+	if r.repeats && r.mustServe {
 		r.notes = append(r.notes, fmt.Sprintf("each start runs on from its serving point for two log periods of %s at least, until two lines from there name %s", logPeriod, store))
 	}
 	return r
@@ -91,8 +84,6 @@ func shortHolds(starts []startReport, hold time.Duration) []string {
 	}
 	return problems
 }
-
-var startNeeds = []string{"ENVOY_NOTIFICATIONS", "ENVOY_CI_EVENTS", "KV_envoy_dpop_proofs"}
 
 func repeatProblems(starts []startReport, store string) []string {
 	var problems []string
@@ -110,77 +101,27 @@ func repeatProblems(starts []startReport, store string) []string {
 	return problems
 }
 
-const startRetry = 2 * time.Second
-
-var loopRetry = map[string]time.Duration{
-	"merge-state-open":        2 * time.Second,
-	"intake-takeover":         2 * time.Second,
-	"ci-intake-bind":          2 * time.Second,
-	"merge-state-reader":      min(5*time.Second, periodCap),
-	"ci-verify":               min(5*time.Second, periodCap),
-	"private-projects-writer": min(5*time.Second, periodCap),
-	"ci-reconcile":            min(5*time.Minute, periodCap),
-	"redelivery-sweep":        min(10*time.Second, periodCap),
-}
-
 func holdAfterNaming(t testing.TB, list storesites.List, p storesites.Process, run storesites.Settings, store string) (time.Duration, string) {
 	t.Helper()
-	var interval time.Duration
-	periods := map[string]time.Duration{}
-	for _, site := range list.Sites {
-		if site.Store != store {
-			continue
-		}
-		for _, reach := range reachesOf(site, p.Name, run) {
-			if reach.Use != storesites.UseOpen {
-				continue
-			}
-			var period time.Duration
-			task, loop := strings.CutPrefix(reach.By, storesites.ByLoop)
-			switch {
-			case reach.By == storesites.ByStart && p.Command[0] == "envoy-listener":
-				period = startRetry
-			case loop:
-				var known bool
-				if period, known = loopRetry[task]; !known {
-					t.Fatalf("the register names the periodic task %s of %s, which opens %s, and the rig knows no period of it", task, p.Name, store)
-				}
-			default:
-				continue
-			}
-			periods[reach.By] = period
-			interval = max(interval, period)
-		}
+	hold, intervals, err := audit.NamingHold(list, p, run, store)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if repeated := repeatedEventsReaching(t, list, p.Name, run, store); len(repeated) > 0 {
 		var why []string
 		for _, event := range repeated {
 			why = append(why, retryDescription(event))
 		}
-		return 2 * interval, strings.Join(why, "; ")
+		return hold, strings.Join(why, "; ")
 	}
-	if interval == 0 {
+	if hold == 0 {
 		return 0, "no open of it comes again: the driven events do not retry, and a start of " + p.Name + " that lacks a store it opens ends"
 	}
 	var by []string
-	for _, reach := range slices.Sorted(maps.Keys(periods)) {
-		by = append(by, fmt.Sprintf("%s every %s", reach, periods[reach]))
+	for _, reach := range slices.Sorted(maps.Keys(intervals)) {
+		by = append(by, fmt.Sprintf("%s every %s", reach, intervals[reach]))
 	}
-	return 2 * interval, "two retry intervals of its opens (" + strings.Join(by, ", ") + ")"
-}
-
-func openedAtStart(list storesites.List, p string, run storesites.Settings, store string) bool {
-	for _, site := range list.Sites {
-		if site.Store != store {
-			continue
-		}
-		if slices.ContainsFunc(reachesOf(site, p, run), func(r storesites.Reach) bool {
-			return (r.Use == storesites.UseOpen || r.Use == storesites.UseProbe) && r.When == storesites.WhenStart
-		}) {
-			return true
-		}
-	}
-	return false
+	return hold, "two retry intervals of its opens (" + strings.Join(by, ", ") + ")"
 }
 
 func waitFloor(t testing.TB, list storesites.List, p storesites.Process, run storesites.Settings, held []string) (time.Duration, []string) {

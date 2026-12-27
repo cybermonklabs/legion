@@ -404,6 +404,7 @@ go_test(
         "fill_test.go",
         "launch_added_test.go",
         "launch_test.go",
+        "manifest_native_test.go",
         "ownhub_test.go",
         "reconnect_test.go",
         "retries_test.go",

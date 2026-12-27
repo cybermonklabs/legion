@@ -53,6 +53,7 @@ func productionAttributionRequiresBazelPrerequisites(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputs.Roots = []audit.BuildRootInput{{Root: target, MapInputSHA256: mapInput, Original: inputs.Roots[0].Original, Tagged: inputs.Roots[0].Tagged}}
+	bindNative(&inputs)
 	generated.Prelink, err = audit.PrelinkIdentity(inputs)
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +80,7 @@ func productionAttributionRequiresBazelPrerequisites(t *testing.T) {
 	}
 	manifest := &audit.BuildManifest{Version: audit.BuildManifestVersion, Prelink: generated.Prelink, Inputs: inputs,
 		Roots: []audit.BuildRoot{{Root: target, MapSHA256: mapHash, OriginalSHA256: binaryHash, TaggedSHA256: binaryHash,
-			OriginalArchives: storedArchives(inputs, untagged), TaggedArchives: storedArchives(inputs, storeaudit)}}}
+			OriginalArchives: nativeArchives(untagged), TaggedArchives: nativeArchives(storeaudit)}}}
 	manifestFile := filepath.Join(directory, "manifest.json")
 	if err := audit.WriteBuildManifest(manifestFile, manifest); err != nil {
 		t.Fatal(err)
@@ -88,6 +89,12 @@ func productionAttributionRequiresBazelPrerequisites(t *testing.T) {
 	if _, err := audit.LoadAttributor(files, moduleRoot, list, storesites.AuditSelection()); err != nil {
 		t.Fatalf("bound explicit-file route fixture: %v", err)
 	}
+	t.Run("native importers bind their own build", func(t *testing.T) {
+		nativeImportersBindTheirOwnBuild(t, files, func(files audit.AttributionFiles) error {
+			_, err := audit.LoadAttributor(files, moduleRoot, list, storesites.AuditSelection())
+			return err
+		})
+	})
 	changed := t.TempDir()
 	if err := os.WriteFile(filepath.Join(changed, "go.mod"), []byte("module changed\n"), 0o600); err != nil {
 		t.Fatal(err)

@@ -188,26 +188,10 @@ var eventRetries = map[string]retryKind{
 
 func repeatedEventsReaching(t testing.TB, list storesites.List, process string, settings storesites.Settings, store string) []string {
 	t.Helper()
-	var repeated []string
-	for _, site := range list.Sites {
-		if site.Store != store {
-			continue
-		}
-		for _, reach := range reachesOf(site, process, settings) {
-			event, isEvent := strings.CutPrefix(reach.By, storesites.ByEvent)
-			if reach.Use != storesites.UseOpen || !isEvent {
-				continue
-			}
-			kind, known := eventRetries[event]
-			if !known {
-				t.Fatalf("the rig knows no retry behavior of event %s of %s", event, process)
-			}
-			if kind != noRetry && !slices.Contains(repeated, event) {
-				repeated = append(repeated, event)
-			}
-		}
+	repeated, err := audit.RepeatedEventsReaching(list, process, settings, store)
+	if err != nil {
+		t.Fatal(err)
 	}
-	slices.Sort(repeated)
 	return repeated
 }
 

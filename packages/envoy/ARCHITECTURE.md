@@ -146,6 +146,7 @@ The three share one module, which pins their dependency versions, and one image;
   Untagged binaries, tests and image builds use original module and dependency sources.
   The tagged recorder and bus tests use the observed archive throughout their embedded libraries, direct dependencies and helpers, in each test's compiler mode.
   A final manifest binds source inventories and bytes, workspace and dependency selection, SDK, generator, link options, both source maps, final archive selections and both finished binaries.
+  Each root's pre-link inputs bind the native reverse-importer population and each build's compile modes, options and dependency selections; final receipts must cover that population and use their own build's dependency archives.
   Only tagged binaries embed the pre-link identity; the manifest is written after linking to avoid a hash cycle.
   Missing, stale, cross-root or mismatched artifacts fail attribution without a direct-Go or static-execution fallback.
 
@@ -163,6 +164,7 @@ The three share one module, which pins their dependency versions, and one image;
 - The tagged recorder binds each candidate to an opaque native receipt only after its own publication enters the native buffer on one dialed socket.
   A receipt alone proves no delivery, generated origin or Raw subject.
   A reply or fence can confirm only a candidate with a receipt, using that receipt's socket endpoints.
+  Traced responses consume the current goroutine's exact native-path owner, which each send replaces independently of publication arming and candidate settlement.
   A successful fence also requires the same current socket and no write failure.
   The audit judges writes from untagged processes independently and matches each server observation once.
   Every confirmed record also needs a distinct server observation.
@@ -171,7 +173,8 @@ The three share one module, which pins their dependency versions, and one image;
   Nested observer requests and adopted children retain causal ancestry, never another request's physical identity or native proof.
   A launched callable uses the same captured token for adoption and invocation, and attribution requires their joins to identify the same original launch.
   Stored reports and justified skips bind to the manifest and their own finished binary, and a process-free comparator checks complete paired inventories, settings, grants, observation windows and run-wide operation sets.
-  Event-relative windows begin after driven work completes, and the rig and comparator derive the own-hub probe floor from the same registered readiness settings.
+  The rig and comparator share run-derived serving, event, retry and observation minima, so symmetric reports cannot omit a required phase or weaken its plan.
+  Event-relative windows begin after driven work completes, except a missing-store naming barrier may precede completion of the event it diagnoses.
   The `ci` job runs the code rule, generated fixture proofs, the audit's tests that run no process and nine untagged per-merge process runs.
   Other process runs carry `manual`, so those fast runs alone are not the whole audit.
   A store that a later release adds to such a process is opened after the process is ready, so a release whose row the topology Job has not applied yet still serves and waits for that store.

@@ -123,6 +123,7 @@ def observed_test(name, of, tagged = False, **kwargs):
         name = observed,
         library = embedded[0],
         deps = build.get("deps", []),
+        tags = ["manual"],
         testonly = True,
     )
     kwargs.update(embed = [":" + observed], deps = [])

@@ -222,7 +222,7 @@ func newLaunch(t testing.TB, p storesites.Process, run storesites.Settings, b bu
 	return l
 }
 
-const periodCap = 3 * time.Second
+const periodCap = audit.PeriodCap
 
 func periodCapLine(output string, timing map[string]string) string {
 	for line := range strings.Lines(output) {

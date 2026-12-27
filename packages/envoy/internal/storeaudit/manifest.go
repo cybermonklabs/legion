@@ -57,12 +57,16 @@ type LinkOptions struct {
 }
 
 // BuildRootInput is what one root contributes to the pre-link identity. MapInputSHA256 is of the
-// root's generated map before it names that identity, so the map can then name it.
+// root's generated map before it names that identity, so the map can then name it. The importers
+// are the canonical compile receipts of the pinned NATS package and of each external package that
+// imports it, by import path: the archives each build must finish, and how it must compile them.
 type BuildRootInput struct {
-	Root           string      `json:"root"`
-	MapInputSHA256 string      `json:"map_input_sha256"`
-	Original       LinkOptions `json:"original"`
-	Tagged         LinkOptions `json:"tagged"`
+	Root              string      `json:"root"`
+	MapInputSHA256    string      `json:"map_input_sha256"`
+	Original          LinkOptions `json:"original"`
+	Tagged            LinkOptions `json:"tagged"`
+	OriginalImporters []string    `json:"original_importers"`
+	TaggedImporters   []string    `json:"tagged_importers"`
 }
 
 // BuildInputs are the inputs of both builds, all known before either links.
@@ -219,6 +223,12 @@ func PrelinkIdentity(inputs BuildInputs) (string, error) {
 		if err := root.Tagged.check(Tagged); err != nil {
 			return "", fmt.Errorf("the build manifest's root %s: %w", root.Root, err)
 		}
+		if _, err := nativeCompiles(Untagged, root.Original, root.OriginalImporters); err != nil {
+			return "", fmt.Errorf("the build manifest's root %s: %w", root.Root, err)
+		}
+		if _, err := nativeCompiles(Tagged, root.Tagged, root.TaggedImporters); err != nil {
+			return "", fmt.Errorf("the build manifest's root %s: %w", root.Root, err)
+		}
 	}
 	data, err := json.Marshal(inputs)
 	if err != nil {
@@ -250,10 +260,10 @@ func (m *BuildManifest) Validate() error {
 		if !validSHA256(root.MapSHA256) || !validSHA256(root.OriginalSHA256) || !validSHA256(root.TaggedSHA256) {
 			return fmt.Errorf("the build manifest's root %s lacks the digest of a finished artifact", root.Root)
 		}
-		if err := checkNativeArchives(m.Inputs, Untagged, root.OriginalArchives); err != nil {
+		if err := checkNativeArchives(m.Inputs, m.Inputs.Roots[i], Untagged, root.OriginalArchives); err != nil {
 			return fmt.Errorf("the build manifest's root %s: %w", root.Root, err)
 		}
-		if err := checkNativeArchives(m.Inputs, Tagged, root.TaggedArchives); err != nil {
+		if err := checkNativeArchives(m.Inputs, m.Inputs.Roots[i], Tagged, root.TaggedArchives); err != nil {
 			return fmt.Errorf("the build manifest's root %s: %w", root.Root, err)
 		}
 		relay, previous := false, ""

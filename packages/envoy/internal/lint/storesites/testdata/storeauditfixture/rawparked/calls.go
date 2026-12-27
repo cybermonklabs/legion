@@ -9,17 +9,29 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 type event struct {
-	Phase string `json:"phase"`
-	Name  string `json:"name,omitempty"`
-	Error string `json:"error,omitempty"`
+	Phase         string `json:"phase"`
+	Name          string `json:"name,omitempty"`
+	Result        string `json:"result,omitempty"`
+	Error         string `json:"error,omitempty"`
+	Subscriptions int    `json:"subscriptions,omitempty"`
+}
+
+func outcome(name, result string, err error) event {
+	value := event{Phase: "returned", Name: name, Result: result}
+	if err != nil {
+		value.Error = err.Error()
+	}
+	return value
 }
 
 type output struct {
@@ -52,26 +64,104 @@ func (ctx *beforePublication) Err() error {
 	return ctx.Context.Err()
 }
 
-func requests(conn *nats.Conn) []func(context.Context, context.Context) error {
-	first := func(native, observed context.Context) error {
+type request struct {
+	name string
+	send func(context.Context, context.Context, <-chan struct{}) (*nats.Msg, error)
+}
+
+func settled(recorded siterecord.Request, reply *nats.Msg, err error) (*nats.Msg, error) {
+	if reply != nil {
+		recorded.Answered()
+	}
+	recorded.Returned(err)
+	return reply, err
+}
+
+func requests(conn *nats.Conn) []request {
+	first := func(native, observed context.Context, _ <-chan struct{}) (*nats.Msg, error) {
 		recorded := siterecord.Raw(observed, conn, "$JS.API.STREAM.INFO.S")
-		_, err := conn.RequestWithContext(native, "$JS.API.STREAM.INFO.S", nil)
-		recorded.Returned(err)
-		return err
+		reply, err := conn.RequestWithContext(native, "$JS.API.STREAM.INFO.S", nil)
+		return settled(recorded, reply, err)
 	}
 	unrelated := func(value string) string { return value }
 	_ = unrelated("separating-literal")
-	second := func(native, observed context.Context) error {
+	second := func(native, observed context.Context, _ <-chan struct{}) (*nats.Msg, error) {
 		recorded := siterecord.Raw(observed, conn, "$JS.API.STREAM.INFO.S")
-		_, err := conn.RequestWithContext(native, "$JS.API.STREAM.INFO.S", nil)
-		recorded.Returned(err)
-		return err
+		reply, err := conn.RequestWithContext(native, "$JS.API.STREAM.INFO.S", nil)
+		return settled(recorded, reply, err)
 	}
-	return []func(context.Context, context.Context) error{first, second}
+	return []request{
+		{"first", first},
+		{"second", second},
+		{"Publish", func(_, observed context.Context, released <-chan struct{}) (*nats.Msg, error) {
+			recorded := siterecord.Raw(observed, conn, "$JS.API.STREAM.INFO.S")
+			err := conn.Publish("$JS.API.STREAM.INFO.S", nil)
+			recorded.Published()
+			<-released
+			return settled(recorded, nil, err)
+		}},
+		{"PublishRequest", func(_, observed context.Context, released <-chan struct{}) (*nats.Msg, error) {
+			recorded := siterecord.Raw(observed, conn, "$JS.API.STREAM.INFO.S")
+			err := conn.PublishRequest("$JS.API.STREAM.INFO.S", "unread", nil)
+			recorded.Published()
+			<-released
+			return settled(recorded, nil, err)
+		}},
+		{"PublishMsg", func(_, observed context.Context, released <-chan struct{}) (*nats.Msg, error) {
+			recorded := siterecord.Raw(observed, conn, "$JS.API.STREAM.INFO.S")
+			err := conn.PublishMsg(&nats.Msg{Subject: "$JS.API.STREAM.INFO.S"})
+			recorded.Published()
+			<-released
+			return settled(recorded, nil, err)
+		}},
+		{"Request", func(_, observed context.Context, _ <-chan struct{}) (*nats.Msg, error) {
+			recorded := siterecord.Raw(observed, conn, "$JS.API.STREAM.INFO.S")
+			reply, err := conn.Request("$JS.API.STREAM.INFO.S", nil, time.Hour)
+			return settled(recorded, reply, err)
+		}},
+		{"RequestMsg", func(_, observed context.Context, _ <-chan struct{}) (*nats.Msg, error) {
+			recorded := siterecord.Raw(observed, conn, "$JS.API.STREAM.INFO.S")
+			reply, err := conn.RequestMsg(&nats.Msg{Subject: "$JS.API.STREAM.INFO.S"}, time.Hour)
+			return settled(recorded, reply, err)
+		}},
+		{"RequestMsgWithContext", func(native, observed context.Context, _ <-chan struct{}) (*nats.Msg, error) {
+			recorded := siterecord.Raw(observed, conn, "$JS.API.STREAM.INFO.S")
+			reply, err := conn.RequestMsgWithContext(native, &nats.Msg{Subject: "$JS.API.STREAM.INFO.S"})
+			return settled(recorded, reply, err)
+		}},
+	}
+}
+
+func handles(conn *nats.Conn) (nats.JetStreamContext, jetstream.JetStream, error) {
+	legacy, err := bus.RecordedJetStream(conn, nats.MaxWait(time.Minute))
+	if err != nil {
+		return nil, nil, err
+	}
+	options := []jetstream.JetStreamOpt{jetstream.WithDefaultTimeout(time.Minute)}
+	modern, err := jetstream.New(conn, append(options, siterecord.TypedTrace(conn, options)...)...)
+	return legacy, siterecord.JetStreamNew(modern), err
+}
+
+func listings(legacy nats.JetStreamContext, modern jetstream.JetStream) (string, error) {
+	var names []string
+	for name := range legacy.StreamNames() {
+		names = append(names, name)
+	}
+	lister := modern.StreamNames(context.Background())
+	for name := range lister.Name() {
+		names = append(names, name)
+	}
+	listed := strings.Join(names, " ")
+	if err := lister.Err(); err != nil {
+		return listed, err
+	}
+	_, err := modern.Stream(context.Background(), "S")
+	return listed, err
 }
 
 func Run(url, records, mode string) error {
-	if mode != "denied" && mode != "cutoff" {
+	mode, old := strings.CutSuffix(mode, "-old")
+	if mode != "denied" && mode != "cutoff" && mode != "listings" {
 		return fmt.Errorf("unknown rawparked case %q", mode)
 	}
 	if records == "" {
@@ -85,6 +175,7 @@ func Run(url, records, mode string) error {
 		return err
 	}
 	defer conn.Close()
+	conn.Opts.UseOldRequestStyle = old
 	out := &output{}
 	var deniedOnce sync.Once
 	conn.SetErrorHandler(func(nc *nats.Conn, sub *nats.Subscription, err error) {
@@ -109,28 +200,37 @@ func Run(url, records, mode string) error {
 		name string
 		err  error
 	}
-	returned := make(chan result, 2)
-	start := func(name string, which int, native context.Context) {
+	held := make(chan struct{})
+	returned := make(chan result, len(calls))
+	start := func(name string, requested request, native context.Context, released <-chan struct{}) {
 		go func() {
-			err := calls[which](native, ctx)
+			reply, err := requested.send(native, ctx, released)
 			text := ""
-			if err != nil {
-				text = err.Error()
+			if reply != nil {
+				text = string(reply.Data)
 			}
-			out.emit(event{Phase: "returned", Name: name, Error: text})
+			out.emit(outcome(name, text, err))
 			returned <- result{name: name, err: err}
 		}()
 	}
-	out.emit(event{Phase: "ready"})
-	if mode == "denied" {
-		start("blocked", 0, block)
-		<-block.entered
-		start("parked", 0, ctx)
-	} else {
-		start("first", 0, ctx)
-	}
-	secondStarted := mode == "denied"
+	waiting := 0
 	finished := false
+	out.emit(event{Phase: "ready"})
+	switch mode {
+	case "denied":
+		start("blocked", calls[0], block, held)
+		<-block.entered
+		start("parked", calls[0], ctx, held)
+	case "listings":
+		legacy, modern, err := handles(conn)
+		if err != nil {
+			return err
+		}
+		names, err := listings(legacy, modern)
+		out.emit(outcome("listings", names, err))
+		finished = true
+		out.emit(event{Phase: "finished"})
+	}
 	commands := bufio.NewScanner(os.Stdin)
 	for commands.Scan() {
 		command := strings.TrimSpace(commands.Text())
@@ -142,12 +242,22 @@ func Run(url, records, mode string) error {
 			}
 		}
 		switch command {
-		case "second":
-			if finished || mode != "cutoff" || secondStarted {
-				return fmt.Errorf("second outside first live cutoff request")
+		case "answered":
+			if finished || mode != "cutoff" || waiting != 0 {
+				return fmt.Errorf("answered outside an idle cutoff case")
 			}
-			secondStarted = true
-			start("second", 1, ctx)
+			answered := make(chan struct{})
+			close(answered)
+			for _, requested := range calls {
+				start(requested.name, requested, ctx, answered)
+				<-returned
+			}
+		case "next":
+			if finished || mode != "cutoff" || waiting == len(calls) {
+				return fmt.Errorf("next outside a cutoff case with a request left")
+			}
+			start(calls[waiting].name, calls[waiting], ctx, held)
+			waiting++
 		case "fence":
 			if finished {
 				return fmt.Errorf("fence after finish")
@@ -155,7 +265,7 @@ func Run(url, records, mode string) error {
 			siterecord.Denied(conn)
 			out.emit(event{Phase: "fenced"})
 		case "closing":
-			if finished || mode != "cutoff" || !secondStarted {
+			if finished || mode != "cutoff" || waiting != len(calls) {
 				return fmt.Errorf("closing outside live cutoff case")
 			}
 			siterecord.Closing(conn)
@@ -164,12 +274,13 @@ func Run(url, records, mode string) error {
 				return fmt.Errorf("request %s returned during Closing: %v", early.name, early.err)
 			default:
 			}
-			out.emit(event{Phase: "closing"})
+			out.emit(event{Phase: "closing", Subscriptions: conn.NumSubscriptions()})
 		case "finish":
-			if finished || !secondStarted {
+			if finished || mode == "cutoff" && waiting != len(calls) {
 				return fmt.Errorf("finish outside complete live request set")
 			}
 			conn.Close()
+			close(held)
 			if mode == "denied" {
 				parked := <-returned
 				if parked.name != "parked" || !errors.Is(parked.err, nats.ErrConnectionClosed) {
@@ -181,11 +292,8 @@ func Run(url, records, mode string) error {
 					return fmt.Errorf("blocked request returned %s: %v", blocked.name, blocked.err)
 				}
 			} else {
-				for range 2 {
-					result := <-returned
-					if !errors.Is(result.err, nats.ErrConnectionClosed) {
-						return fmt.Errorf("request %s returned %v", result.name, result.err)
-					}
+				for range calls {
+					<-returned
 				}
 			}
 			cancel()

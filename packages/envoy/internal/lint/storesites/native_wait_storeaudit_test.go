@@ -31,9 +31,11 @@ no_auth_user: "waiter"
 `
 
 type waitPhase struct {
-	Phase string `json:"phase"`
-	Name  string `json:"name"`
-	Error string `json:"error"`
+	Phase         string `json:"phase"`
+	Name          string `json:"name"`
+	Result        string `json:"result"`
+	Error         string `json:"error"`
+	Subscriptions int    `json:"subscriptions"`
 }
 
 type waitingFixture struct {
@@ -44,97 +46,186 @@ type waitingFixture struct {
 	records string
 }
 
-func waitKey(ordinal int) []register.SiteKey {
-	return []register.SiteKey{{Package: fixtureLibraries + "rawparked", Function: "requests", Call: "(*github.com/nats-io/nats.go.Conn).RequestWithContext", Store: "S", Ordinal: ordinal}}
+var rawRequests = []struct {
+	name, method string
+	ordinal      int
+	replies      bool
+}{
+	{"first", "RequestWithContext", 0, true},
+	{"second", "RequestWithContext", 1, true},
+	{"Publish", "Publish", 0, false},
+	{"PublishRequest", "PublishRequest", 0, false},
+	{"PublishMsg", "PublishMsg", 0, false},
+	{"Request", "Request", 0, true},
+	{"RequestMsg", "RequestMsg", 0, true},
+	{"RequestMsgWithContext", "RequestMsgWithContext", 0, true},
+}
+
+func rawKey(method string, ordinal int) []register.SiteKey {
+	return []register.SiteKey{{Package: fixtureLibraries + "rawparked", Function: "requests", Call: "(*github.com/nats-io/nats.go.Conn)." + method, Store: "S", Ordinal: ordinal}}
 }
 
 func TestGeneratedNativeWaitConfirmsOnlyWhatWasSent(t *testing.T) {
 	fixture := loadGeneratedFixture(t, "runner")
 	closed := nats.ErrConnectionClosed.Error()
-	t.Run("a refused request is confirmed in its wait and an unsent one at the same call is not", func(t *testing.T) {
-		t.Parallel()
-		for _, tagged := range []bool{false, true} {
-			_, url := testnats.StartConfig(t, refusedWaiter, nil, true)
-			run := startWaiting(t, fixture, tagged, url, "denied")
-			run.expect(t, waitPhase{Phase: "ready"})
-			run.expect(t, waitPhase{Phase: "blocked", Name: "blocked"})
-			run.expect(t, waitPhase{Phase: "denied"})
-			if tagged {
-				testwait.Until(t, "a fence to confirm the refused request in its native wait", func() (struct{}, bool) {
-					run.send(t, "fence")
-					run.expect(t, waitPhase{Phase: "fenced"})
-					return struct{}{}, slices.Contains(run.ends(t), "confirmed")
+	for _, style := range []struct {
+		name, suffix  string
+		subscriptions int
+	}{{"new", "", 1}, {"old", "-old", 5}} {
+		t.Run(style.name+"/a refused request is confirmed in its wait and an unsent one at the same call is not", func(t *testing.T) {
+			t.Parallel()
+			for _, tagged := range []bool{false, true} {
+				_, url := testnats.StartConfig(t, refusedWaiter, nil, true)
+				run := startWaiting(t, fixture, tagged, url, "denied"+style.suffix)
+				run.expect(t, waitPhase{Phase: "ready"})
+				run.expect(t, waitPhase{Phase: "blocked", Name: "blocked"})
+				run.expect(t, waitPhase{Phase: "denied"})
+				if tagged {
+					testwait.Until(t, "a fence to confirm the refused request in its native wait", func() (struct{}, bool) {
+						run.send(t, "fence")
+						run.expect(t, waitPhase{Phase: "fenced"})
+						return struct{}{}, slices.Contains(run.ends(t), "confirmed")
+					})
+					if ends := run.ends(t); !slices.Equal(ends, []string{"", "confirmed"}) {
+						t.Fatalf("the unsent and the refused request ended %q, want only the refused one confirmed", ends)
+					}
+					run.requireWaiting(t)
+				}
+				run.send(t, "finish")
+				run.requireReturned(t, map[string]string{"blocked": closed, "parked": closed})
+				if !tagged {
+					run.stop(t)
+					run.requireNoRecords(t)
+					continue
+				}
+				testwait.Until(t, "the closed connection to drop the unsent request", func() (struct{}, bool) {
+					return struct{}{}, !slices.Contains(run.ends(t), "")
 				})
-				if ends := run.ends(t); !slices.Equal(ends, []string{"", "confirmed"}) {
-					t.Fatalf("the unsent and the refused request ended %q, want only the refused one confirmed", ends)
-				}
-				run.requireWaiting(t)
-			}
-			run.send(t, "finish")
-			run.requireReturned(t, map[string]string{"blocked": closed, "parked": closed})
-			if !tagged {
 				run.stop(t)
-				run.requireNoRecords(t)
-				continue
-			}
-			testwait.Until(t, "the closed connection to drop the unsent request", func() (struct{}, bool) {
-				return struct{}{}, !slices.Contains(run.ends(t), "")
-			})
-			run.stop(t)
-			candidates, records, err := readGeneratedEvidence(run.records)
-			if err != nil || len(candidates) != 2 || len(records) != 1 || candidates[0].Terminal != "dropped" || candidates[1].Terminal != "confirmed" {
-				t.Fatalf("the run left %+v, error %v; want the unsent request dropped and the refused one confirmed", candidates, err)
-			}
-			if unsent := candidates[0].Evidence.Publication; unsent == nil || !unsent.Matched {
-				t.Fatalf("the unsent request holds publication %+v, so its missing confirmation shows nothing", unsent)
-			}
-			requireKeys(t, fixture, records, waitKey(0)...)
-			requireRefusal(t, fixture, withoutExecution(t, records[0]))
-		}
-	})
-	t.Run("a request cut off in its wait is confirmed whatever its literal's number", func(t *testing.T) {
-		t.Parallel()
-		for _, tagged := range []bool{false, true} {
-			_, url := testnats.StartConfig(t, "", nil, true)
-			arrived := make(chan string, 2)
-			server, err := nats.Connect(url, nats.NoReconnect())
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(server.Close)
-			if _, err := server.Subscribe(streamInfoOfS, func(message *nats.Msg) { arrived <- message.Subject }); err != nil {
-				t.Fatal(err)
-			}
-			if err := server.FlushWithContext(testwait.Context(t)); err != nil {
-				t.Fatal(err)
-			}
-			run := startWaiting(t, fixture, tagged, url, "cutoff")
-			run.expect(t, waitPhase{Phase: "ready"})
-			testwait.Receive(t, "the first request to reach the server", arrived)
-			run.send(t, "second")
-			testwait.Receive(t, "the second request to reach the server", arrived)
-			run.send(t, "closing")
-			run.expect(t, waitPhase{Phase: "closing"})
-			if tagged {
-				if ends := run.ends(t); !slices.Equal(ends, []string{"confirmed", "confirmed"}) {
-					t.Fatalf("the waiting requests ended %q before their connection closed, want both confirmed", ends)
+				candidates, records, err := readGeneratedEvidence(run.records)
+				if err != nil || len(candidates) != 2 || len(records) != 1 || candidates[0].Terminal != "dropped" || candidates[1].Terminal != "confirmed" {
+					t.Fatalf("the run left %+v, error %v; want the unsent request dropped and the refused one confirmed", candidates, err)
 				}
-				run.requireWaiting(t)
+				if unsent := candidates[0].Evidence.Publication; unsent == nil || !unsent.Matched {
+					t.Fatalf("the unsent request holds publication %+v, so its missing confirmation shows nothing", unsent)
+				}
+				requireKeys(t, fixture, records, rawKey("RequestWithContext", 0)...)
+				requireRefusal(t, fixture, withoutExecution(t, records[0]))
 			}
-			run.send(t, "finish")
-			run.requireReturned(t, map[string]string{"first": closed, "second": closed})
-			run.stop(t)
-			if !tagged {
-				run.requireNoRecords(t)
-				continue
+		})
+		t.Run(style.name+"/a request cut off in its wait is confirmed whatever its entry and its literal's number", func(t *testing.T) {
+			t.Parallel()
+			for _, tagged := range []bool{false, true} {
+				_, url := testnats.StartConfig(t, "", nil, true)
+				arrived := make(chan *nats.Msg, 2*len(rawRequests))
+				serve(t, url, streamInfoOfS, func(message *nats.Msg) { arrived <- message })
+				run := startWaiting(t, fixture, tagged, url, "cutoff"+style.suffix)
+				run.expect(t, waitPhase{Phase: "ready"})
+				run.send(t, "answered")
+				released := map[string]string{}
+				for _, request := range rawRequests {
+					message := testwait.Receive(t, "the answered "+request.name+" to reach the server", arrived)
+					returned := waitPhase{Phase: "returned", Name: request.name}
+					released[request.name] = ""
+					if request.replies {
+						if err := message.Respond([]byte("answer")); err != nil {
+							t.Fatal(err)
+						}
+						returned.Result, released[request.name] = "answer", closed
+					}
+					run.expect(t, returned)
+				}
+				for _, request := range rawRequests {
+					run.send(t, "next")
+					testwait.Receive(t, "the waiting "+request.name+" to reach the server", arrived)
+				}
+				run.send(t, "closing")
+				run.expect(t, waitPhase{Phase: "closing", Subscriptions: style.subscriptions})
+				if tagged {
+					if ends := run.ends(t); !slices.Equal(ends, slices.Repeat([]string{"confirmed"}, 2*len(rawRequests))) {
+						t.Fatalf("the answered and the waiting requests ended %q before their connection closed, want each confirmed", ends)
+					}
+					run.requireWaiting(t)
+				}
+				run.send(t, "finish")
+				run.requireReturned(t, released)
+				run.stop(t)
+				if !tagged {
+					run.requireNoRecords(t)
+					continue
+				}
+				candidates, records, err := readGeneratedEvidence(run.records)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var want [][]register.SiteKey
+				for _, request := range rawRequests {
+					want = append(want, rawKey(request.method, request.ordinal))
+				}
+				requireExecutedRequests(t, fixture, generatedFixtureRun{Records: records, Candidates: candidates}, slices.Repeat(want, 2)...)
+				for _, record := range records {
+					requireRefusal(t, fixture, withPublication(record, nil))
+				}
 			}
-			candidates, records, err := readGeneratedEvidence(run.records)
-			if err != nil {
-				t.Fatal(err)
+		})
+	}
+}
+
+func TestGeneratedListingPagesKeepTheirOwnRequests(t *testing.T) {
+	const (
+		legacy      = "(github.com/nats-io/nats.go.JetStreamManager)."
+		modern      = "(github.com/nats-io/nats.go/jetstream.StreamManager)."
+		streamNames = "$JS.API.STREAM.NAMES"
+	)
+	key := func(call, store string) register.SiteKey {
+		return register.SiteKey{Package: fixtureLibraries + "rawparked", Function: "listings", Call: call, Store: store}
+	}
+	fixture := loadGeneratedFixture(t, "runner")
+	for _, tagged := range []bool{false, true} {
+		_, url := testnats.StartConfig(t, "", nil, true)
+		serve(t, url, "$JS.API.STREAM.>", func(message *nats.Msg) {
+			answer := `{"config":{"name":"S"}}`
+			if message.Subject == streamNames {
+				answer = `{"total":2,"offset":0,"limit":1,"streams":["S"]}`
+				if strings.Contains(string(message.Data), `"offset":1`) {
+					answer = `{"total":2,"offset":1,"limit":1,"streams":["T"]}`
+				}
 			}
-			requireExecutedRequests(t, fixture, generatedFixtureRun{Records: records, Candidates: candidates}, waitKey(0), waitKey(1))
+			_ = message.Respond([]byte(answer))
+		})
+		run := startWaiting(t, fixture, tagged, url, "listings")
+		run.expect(t, waitPhase{Phase: "ready"})
+		run.expect(t, waitPhase{Phase: "returned", Name: "listings", Result: "S T S T"})
+		run.expect(t, waitPhase{Phase: "finished"})
+		run.stop(t)
+		if !tagged {
+			run.requireNoRecords(t)
+			continue
 		}
-	})
+		candidates, records, err := readGeneratedEvidence(run.records)
+		if err != nil || len(records) != len(candidates) {
+			t.Fatalf("the listings left candidates %+v, error %v; want each confirmed", candidates, err)
+		}
+		objectSubjects(t, records, streamNames, streamNames, streamNames, streamNames, streamInfoOfS)
+		for i, want := range []register.SiteKey{
+			key(legacy+"StreamNames", ""), key(legacy+"StreamNames", ""),
+			key(modern+"StreamNames", ""), key(modern+"StreamNames", ""), key(modern+"Stream", "S"),
+		} {
+			requireKeys(t, fixture, records[i:i+1], want)
+			requireRefusal(t, fixture, withoutExecution(t, records[i]))
+		}
+	}
+}
+
+func serve(t *testing.T, url, subject string, handle nats.MsgHandler) {
+	t.Helper()
+	server := testnats.Connect(t, url)
+	if _, err := server.Subscribe(subject, handle); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func startWaiting(t *testing.T, fixture *generatedFixture, tagged bool, url, mode string) *waitingFixture {
@@ -212,8 +303,8 @@ func (run *waitingFixture) requireReturned(t *testing.T, want map[string]string)
 	returned := map[string]string{}
 	for range want {
 		phase := testwait.Receive(t, "a released request to return", run.phases)
-		if phase.Phase != "returned" {
-			t.Fatalf("the fixture reached %+v, want a returned request", phase)
+		if phase.Phase != "returned" || phase.Result != "" {
+			t.Fatalf("the fixture reached %+v, want a request returned with no reply", phase)
 		}
 		returned[phase.Name] = phase.Error
 	}

@@ -70,19 +70,22 @@ var nativeShapes = []nativeShape{
 		{"nc.publish(", nativeSelection("subj")},
 	}},
 	{"nats.go", "(*Conn).PublishMsg", "2670d4bbed3d08551555734f1f124d9d7de3676e25b251f710960612d5f19c1f", []nativeChange{
-		{"nc.publish(", nativeSelection("m.Subject")},
+		{"if m == nil {\n\t\treturn ErrInvalidMsg\n\t}", nativeMessageSelection("m.Subject")},
+		{"nc.publish(", nativeArgument},
 	}},
 	{"nats.go", "(*Conn).PublishRequest", "28b9836720f9dd56b6cb380b100dea6997608afe17e4eaedfd700351044bc883", []nativeChange{
 		{"nc.publish(", nativeSelection("subj")},
 	}},
 	{"nats.go", "(*Conn).RequestMsg", "83bb81892e2b9bb7161497f1619c651e08af930fd86efc9e24d75e009dfa30ba", []nativeChange{
-		{"nc.request(", nativeSelection("msg.Subject")},
+		{"if msg == nil {\n\t\treturn nil, ErrInvalidMsg\n\t}", nativeMessageSelection("msg.Subject")},
+		{"nc.request(", nativeArgument},
 	}},
 	{"nats.go", "(*Conn).Request", "920462e936571a82a53f5df665b97cd58da34d560683c091ef30cdd06ecce257", []nativeChange{
 		{"nc.request(", nativeSelection("subj")},
 	}},
 	{"context.go", "(*Conn).RequestMsgWithContext", "973eb642e8143e4a4e1554453c643e5c11b955f3fac86f7fead1ae98c09c58e8", []nativeChange{
-		{"nc.requestWithContext(", nativeSelection("msg.Subject")},
+		{"if msg == nil {\n\t\treturn nil, ErrInvalidMsg\n\t}", nativeMessageSelection("msg.Subject")},
+		{"nc.requestWithContext(", nativeArgument},
 	}},
 	{"context.go", "(*Conn).RequestWithContext", "b2659591417160507284622664787634804f0b942d0f64d94311f5093bf74c33", []nativeChange{
 		{"nc.requestWithContext(", nativeSelection("subj")},
@@ -171,11 +174,16 @@ func (nc *Conn) storeauditEnqueued(receipt *storeauditCell) {
 
 func nativeSelection(subject string) string { return "nc.storeauditSelect(" + subject + "), " }
 
+func nativeMessageSelection(subject string) string {
+	return "; storeauditReceipt := nc.storeauditSelect(" + subject + ")"
+}
+
 // ObserveNative generates the observed NATS root package from the original sources in files. Each of
-// the seven public publish and request methods selects one receipt from the connection's dialer
-// before it calls a context, and the append that queues the publication stores the socket that the
-// dialer returned. A declaration on that path that differs from the reviewed one is refused, and so
-// is another use of its helpers.
+// the seven public publish and request methods selects one receipt from the connection's dialer at
+// its entry, after any check for a nil message and before it encodes a header or calls a context,
+// and the append that queues the publication stores the socket that the dialer returned. A
+// declaration on that path that differs from the reviewed one is refused, and so is another use of
+// its helpers.
 func ObserveNative(files []File) (*NativeOutput, error) {
 	sources, err := readNative(files)
 	if err != nil {

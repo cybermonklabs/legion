@@ -178,19 +178,19 @@ var nativeEntries = []nativeEntry{
 	{"Publish", "nats.go:4715", false, func(_ context.Context, conn *nats.Conn, subject string) error {
 		return conn.Publish(subject, nil)
 	}},
-	{"PublishMsg", "nats.go:4896", false, func(_ context.Context, conn *nats.Conn, subject string) error {
+	{"PublishMsg", "nats.go:4877", false, func(_ context.Context, conn *nats.Conn, subject string) error {
 		return conn.PublishMsg(message(subject))
 	}},
 	{"PublishRequest", "nats.go:4903", false, func(_ context.Context, conn *nats.Conn, subject string) error {
 		return conn.PublishRequest(subject, "unread", nil)
 	}},
-	{"RequestMsg", "nats.go:5147", false, func(_ context.Context, conn *nats.Conn, subject string) error {
+	{"RequestMsg", "nats.go:5141", false, func(_ context.Context, conn *nats.Conn, subject string) error {
 		return answered(conn.RequestMsg(message(subject), answerWait))
 	}},
 	{"Request", "nats.go:5153", false, func(_ context.Context, conn *nats.Conn, subject string) error {
 		return answered(conn.Request(subject, nil, answerWait))
 	}},
-	{"RequestMsgWithContext", "context.go:31", true, func(ctx context.Context, conn *nats.Conn, subject string) error {
+	{"RequestMsgWithContext", "context.go:26", true, func(ctx context.Context, conn *nats.Conn, subject string) error {
 		return answered(conn.RequestMsgWithContext(ctx, message(subject)))
 	}},
 	{"RequestWithContext", "context.go:37", true, func(ctx context.Context, conn *nats.Conn, subject string) error {
@@ -291,6 +291,7 @@ func TestARefusedPublicationLeavesItsReceiptEmpty(t *testing.T) {
 	ended, cancel := context.WithCancel(testwait.Context(t))
 	cancel()
 	var absent context.Context
+	malformed := &nats.Msg{Subject: "subject", Header: nats.Header{"two words": {"value"}}}
 	for _, row := range []struct {
 		name    string
 		refusal error
@@ -300,6 +301,9 @@ func TestARefusedPublicationLeavesItsReceiptEmpty(t *testing.T) {
 		{"a reply with a space", nats.ErrBadSubject, func() error { return conn.PublishRequest("subject", "two words", nil) }},
 		{"no context", nats.ErrInvalidContext, func() error { _, err := conn.RequestWithContext(absent, "subject", nil); return err }},
 		{"an ended context", context.Canceled, func() error { _, err := conn.RequestWithContext(ended, "subject", nil); return err }},
+		{"a malformed header published", nats.ErrBadHeaderMsg, func() error { return conn.PublishMsg(malformed) }},
+		{"a malformed header requested", nats.ErrBadHeaderMsg, func() error { _, err := conn.RequestMsg(malformed, answerWait); return err }},
+		{"a malformed header before an ended context", nats.ErrBadHeaderMsg, func() error { _, err := conn.RequestMsgWithContext(ended, malformed); return err }},
 		{"a payload over the server's limit", nats.ErrMaxPayload, func() error { return conn.Publish("subject", make([]byte, conn.MaxPayload()+1)) }},
 		{"a flush that fails inside the append", errWriteRefused, func() error {
 			dialer.refuseWrites.Store(true)

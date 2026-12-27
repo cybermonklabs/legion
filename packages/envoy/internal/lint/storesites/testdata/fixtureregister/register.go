@@ -92,6 +92,12 @@ func Extend(list register.List) register.List {
 	for ordinal := range 2 {
 		add(&list, Libraries+"rawparked", "requests", "(*github.com/nats-io/nats.go.Conn).RequestWithContext", "S", ordinal, register.VerbInfo)
 	}
+	for _, method := range []string{"Publish", "PublishRequest", "PublishMsg", "Request", "RequestMsg", "RequestMsgWithContext"} {
+		add(&list, Libraries+"rawparked", "requests", "(*github.com/nats-io/nats.go.Conn)."+method, "S", 0, register.VerbInfo)
+	}
+	add(&list, Libraries+"rawparked", "listings", "(github.com/nats-io/nats.go.JetStreamManager).StreamNames", "", 0, register.VerbNames)
+	add(&list, Libraries+"rawparked", "listings", "(github.com/nats-io/nats.go/jetstream.StreamManager).StreamNames", "", 0, register.VerbNames)
+	add(&list, Libraries+"rawparked", "listings", "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream", "S", 0, register.VerbInfo)
 	return list
 }
 func boundaryRows(list *register.List) {

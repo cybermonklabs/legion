@@ -99,8 +99,6 @@ type Report struct {
 	Took string `json:"took"`
 	// ObservationProblems are the observations the rig could not classify or tie to a connection.
 	ObservationProblems []string `json:"observation_problems,omitempty"`
-	// RecorderLimit names cases in which the recorder drops a request a server saw.
-	RecorderLimit string `json:"recorder_accepted_limit,omitempty"`
 	// Identity is the build of the binary file the run executed.
 	Identity BuildIdentity `json:"build_identity"`
 	// Stores are the stores the run's hub held as the run began, sorted.

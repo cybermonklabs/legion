@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -226,6 +228,7 @@ func withLegacyTrace(c *connection, s *scope, opts []nats.JSOpt, wait time.Durat
 	return append(kept, nats.ClientTrace{
 		RequestSent: func(subject string, payload []byte) {
 			r := openRequest(c, s, subject, wait)
+			ownResponse(r)
 			if caller.RequestSent != nil {
 				caller.RequestSent(subject, payload)
 			}
@@ -258,7 +261,9 @@ func TypedTrace(conn *nats.Conn, opts []jetstream.JetStreamOpt) []jetstream.JetS
 func typedTrace(c *connection, s *scope, timeout time.Duration) *jetstream.ClientTrace {
 	return &jetstream.ClientTrace{
 		RequestSent: func(subject string, _ []byte) {
-			if r := openRequest(c, s, subject, timeout); r != nil {
+			r := openRequest(c, s, subject, timeout)
+			ownResponse(r)
+			if r != nil {
 				armPublication(&r.activation, r)
 			}
 		},
@@ -300,6 +305,7 @@ type candidate struct {
 	connection *connection
 	receipt    atomic.Pointer[net.Conn]
 	activation publicationActivation
+	response   responsePath
 	goroutine  uint64
 	subject    string
 	scope      *scope
@@ -307,6 +313,16 @@ type candidate struct {
 	terminal   bool
 	evidence   *Evidence
 	attempt    *rawAttempt
+}
+
+const (
+	legacyRequest = "github.com/nats-io/nats%2ego.(*js).apiRequestWithContext"
+	typedRequest  = "github.com/nats-io/nats.go/jetstream.(*jetStream).apiRequest"
+)
+
+type responsePath struct {
+	goroutine uint64
+	frames    string
 }
 
 // Request is the candidate of one raw stream request.
@@ -319,7 +335,8 @@ var requests = struct {
 	open        map[uint64]*candidate
 	scopes      map[uint64]*scope
 	activations map[uint64]*publicationActivation
-}{open: map[uint64]*candidate{}, scopes: map[uint64]*scope{}, activations: map[uint64]*publicationActivation{}}
+	responders  map[responsePath]*candidate
+}{open: map[uint64]*candidate{}, scopes: map[uint64]*scope{}, activations: map[uint64]*publicationActivation{}, responders: map[responsePath]*candidate{}}
 
 func (c callee) begin(ctx context.Context) (*scope, func(error)) { return c.start(ctx, 0) }
 
@@ -377,6 +394,7 @@ func endScope(s *scope) {
 	for _, r := range requests.open {
 		if r.scope == s {
 			pending = append(pending, r)
+			disownResponseLocked(r)
 		}
 	}
 	for owner, held := range requests.activations {
@@ -529,22 +547,71 @@ func terminalLocked(r *candidate, ended record) {
 	}
 	r.terminal = true
 	delete(requests.open, r.id)
+	disownResponseLocked(r)
 	disarmPublicationLocked(&r.activation)
 	ended.ID = r.id
 	write(r.path, ended)
 }
 
-func response(c *connection, subject string) {
-	id := goroutine()
-	requests.Lock()
-	var answering *candidate
-	for held := requests.activations[id]; held != nil && answering == nil; held = held.before {
-		if r := held.candidate; r != nil && held == &r.activation && !held.ended && r.connection == c && r.subject == subject {
-			answering = r
+func callingResponsePath() responsePath {
+	frames := runtime.CallersFrames(callers(3))
+	frame, more := frames.Next()
+	if frame.Function != legacyRequest && frame.Function != typedRequest {
+		return responsePath{}
+	}
+	var path strings.Builder
+	frame.PC = 0
+	for {
+		path.WriteString(frame.Function)
+		path.WriteByte(0)
+		var addresses [34]byte
+		b := strconv.AppendUint(addresses[:0], uint64(frame.Entry), 16)
+		b = append(b, 0)
+		b = strconv.AppendUint(b, uint64(frame.PC), 16)
+		b = append(b, 0)
+		path.Write(b)
+		if !more {
+			return responsePath{goroutine: goroutine(), frames: path.String()}
 		}
+		frame, more = frames.Next()
+	}
+}
+
+func ownResponse(r *candidate) {
+	if r == nil {
+		return
+	}
+	path := callingResponsePath()
+	if path == (responsePath{}) {
+		return
+	}
+	requests.Lock()
+	defer requests.Unlock()
+	if r.terminal {
+		delete(requests.responders, path)
+		return
+	}
+	r.response = path
+	requests.responders[path] = r
+}
+
+func disownResponseLocked(r *candidate) {
+	if requests.responders[r.response] == r {
+		delete(requests.responders, r.response)
+	}
+}
+
+func response(c *connection, subject string) {
+	path := callingResponsePath()
+	requests.Lock()
+	r := requests.responders[path]
+	if r != nil && r.connection == c && r.subject == subject {
+		delete(requests.responders, path)
+	} else {
+		r = nil
 	}
 	requests.Unlock()
-	answered(answering)
+	answered(r)
 }
 
 func answered(r *candidate) {
@@ -655,7 +722,8 @@ func Closing(conn *nats.Conn) {
 			return
 		}
 		if !time.Now().Before(end) || !unsettled(c) {
-			fence(c, eligibleCandidates(c, source.Socket))
+			queued := queuedCandidates(c)
+			fence(c, candidatesOn(queued, c.source().Socket))
 			return
 		}
 		time.Sleep(time.Millisecond)
@@ -674,17 +742,30 @@ func unsettled(c *connection) bool {
 	return false
 }
 
-func eligibleCandidates(c *connection, socket any) []*candidate {
+func queuedCandidates(c *connection) map[*candidate]net.Conn {
 	requests.Lock()
 	defer requests.Unlock()
-	var eligible []*candidate
+	queued := map[*candidate]net.Conn{}
 	for _, r := range requests.open {
-		receipt := r.receipt.Load()
-		if r.connection == c && receipt != nil && *receipt == socket {
-			eligible = append(eligible, r)
+		if receipt := r.receipt.Load(); r.connection == c && receipt != nil {
+			queued[r] = *receipt
 		}
 	}
-	return eligible
+	return queued
+}
+
+func candidatesOn(queued map[*candidate]net.Conn, socket any) []*candidate {
+	var batch []*candidate
+	for r, receipt := range queued {
+		if receipt == socket {
+			batch = append(batch, r)
+		}
+	}
+	return batch
+}
+
+func eligibleCandidates(c *connection, socket any) []*candidate {
+	return candidatesOn(queuedCandidates(c), socket)
 }
 
 func fence(c *connection, batch []*candidate) {

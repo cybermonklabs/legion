@@ -1,11 +1,15 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	audit "github.com/sjawhar/envoy/internal/storeaudit"
 	"github.com/sjawhar/envoy/internal/storeaudit/instrument"
 	register "github.com/sjawhar/envoy/internal/storesites"
 )
@@ -112,5 +116,44 @@ func TestDeclaredInputsFollowDeclaredDirectoryRoot(t *testing.T) {
 	}
 	if len(inputs) != 1 || inputs[0].Path != "sdk/source.go" {
 		t.Fatalf("declared tree input = %+v", inputs)
+	}
+}
+
+func TestFinishedArchivesHashTheArchiveEachImporterCompiledAgainst(t *testing.T) {
+	const (
+		nats      = "github.com/nats-io/nats.go"
+		jetstream = "github.com/nats-io/nats.go/jetstream"
+	)
+	digest := func(contents string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(contents))) }
+	for _, side := range []string{"observed", "original"} {
+		t.Run(side, func(t *testing.T) {
+			root := t.TempDir()
+			for _, name := range []string{"observed/nats.a", "observed/nats.x", "original/nats.a", "original/nats.x", "jetstream.a", "jetstream.x", "nats.go", "jetstream.go"} {
+				writeInput(t, root, name, name)
+			}
+			path := writeInput(t, root, "config.json", `{"generation":"generation","roots":[{"root":"root","tagged_archives":[
+				{"importpath":"`+jetstream+`","importmap":"`+jetstream+`","file":"jetstream.a","export":"jetstream.x","compile":"the importer's receipt",
+					"dependencies":[{"importpath":"`+nats+`","file":"`+side+`/nats.a","export":"`+side+`/nats.x"}],"sources":[{"path":"jetstream.go","file":"jetstream.go"}]},
+				{"importpath":"`+nats+`","importmap":"`+nats+`","file":"observed/nats.a","export":"observed/nats.x","compile":"the root's receipt",
+					"dependencies":[],"sources":[{"path":"nats.go","file":"nats.go"}]}]}]}`)
+			var config manifestConfig
+			if err := decodeFile(path, &config); err != nil {
+				t.Fatal(err)
+			}
+			archives, err := finishArchives(root, config.Roots[0].TaggedArchives)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []audit.BuildArchive{
+				{ImportPath: nats, ImportMap: nats, ArchiveSHA256: digest("observed/nats.a"), ExportSHA256: digest("observed/nats.x"), CompileSHA256: digest("the root's receipt"),
+					Dependencies: []audit.ArchiveDependency{}, Sources: []audit.BuildInput{{Path: "nats.go", SHA256: digest("nats.go")}}},
+				{ImportPath: jetstream, ImportMap: jetstream, ArchiveSHA256: digest("jetstream.a"), ExportSHA256: digest("jetstream.x"), CompileSHA256: digest("the importer's receipt"),
+					Dependencies: []audit.ArchiveDependency{{ImportPath: nats, ArchiveSHA256: digest(side + "/nats.a"), ExportSHA256: digest(side + "/nats.x")}},
+					Sources:      []audit.BuildInput{{Path: "jetstream.go", SHA256: digest("jetstream.go")}}},
+			}
+			if !reflect.DeepEqual(archives, want) {
+				t.Errorf("finished archives = %+v, want %+v", archives, want)
+			}
+		})
 	}
 }

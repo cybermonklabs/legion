@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -888,6 +890,71 @@ func TestAClosingFenceTakesARequestOpenedWhileItLooks(t *testing.T) {
 	}
 }
 
+func TestAClosingFenceTakesARequestQueuedOnANewerSocketAsItReads(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		opened bool
+	}{
+		{"opened on the replaced socket", true},
+		{"opened on the newer socket", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			path := recorderFile(t)
+			uri := startRefusing(t)
+			ctx := testwait.Context(t)
+			conn, dialer := tracedConnection(t, uri, asUser(uri, "reader"), nats.ReconnectWait(10*time.Millisecond), nats.ErrorHandler(quiet))
+			state := connectionFor(conn)
+			opened, send := make(chan struct{}), make(chan struct{})
+			js := tracedContext(t, conn, nats.ClientTrace{RequestSent: func(string, []byte) {
+				close(opened)
+				<-send
+			}})
+			returned := make(chan error, 1)
+			request := func() {
+				_, err := js.StreamNameBySubject("refused", nats.Context(ctx))
+				returned <- err
+			}
+			var closing atomic.Bool
+			var replaced, newest Source
+			state.transport.Snapshot = func() Source {
+				source := dialer.source()
+				if closing.CompareAndSwap(true, false) {
+					replaced, newest = source, reconnected(t, conn, dialer)
+					close(send)
+					if !row.opened {
+						go request()
+					}
+					testwait.Until(t, "the request to queue on the newer socket", func() (int, bool) {
+						count := len(eligibleCandidates(state, newest.Socket))
+						return count, count == 1
+					})
+				}
+				return source
+			}
+			if row.opened {
+				go request()
+				testwait.Receive(t, "the request to open on the replaced socket", opened)
+			}
+			closing.Store(true)
+			Closing(conn)
+			conn.Close()
+			if err := testwait.Receive(t, "the cut-off request to return", returned); !errors.Is(err, nats.ErrConnectionClosed) {
+				t.Fatalf("the cut-off request returned %v, want the closed connection's error", err)
+			}
+			awaitEnded(t, path)
+			openedOn := newest
+			if row.opened {
+				openedOn = replaced
+			}
+			lines := recorderLines(t, path)
+			if len(lines) != 2 || lines[0].LocalAddr != openedOn.LocalAddr || lines[1].Event != "confirmed" ||
+				lines[1].LocalAddr != newest.LocalAddr || lines[1].RemoteAddr != newest.RemoteAddr || newest.LocalAddr == replaced.LocalAddr {
+				t.Fatalf("recorded %+v, want the STREAM.NAMES opened on %s and confirmed on %s", lines, openedOn.LocalAddr, newest.LocalAddr)
+			}
+		})
+	}
+}
+
 // TestTheRecorderLetsAClosedConnectionGo: the recorder holds no connection past its close, whether
 // or not it knows the connection's socket. It fails where a closed connection stays in the
 // recorder's table until the process ends.
@@ -1112,6 +1179,333 @@ func TestANativeContextsRequestCannotTakeTheOuterReceipt(t *testing.T) {
 			candidates, ends := awaitEnded(t, path)
 			if len(candidates) != 1 || ends[candidates[0].ID] != row.want {
 				t.Fatalf("candidates %+v ended %v, want the outer one %s", candidates, ends, row.want)
+			}
+		})
+	}
+}
+
+type streamRead func(context.Context) (string, error)
+
+func legacyStreamRead(js nats.JetStreamContext) streamRead {
+	return func(ctx context.Context) (string, error) {
+		info, err := js.StreamInfo("same", nats.Context(ctx))
+		if err != nil {
+			return "", err
+		}
+		return info.Config.Name, nil
+	}
+}
+
+func wrappedStreamRead(t *testing.T, conn *nats.Conn) streamRead {
+	t.Helper()
+	return legacyStreamRead(tracedContext(t, conn))
+}
+
+func unwrappedStreamRead(t *testing.T, conn *nats.Conn) streamRead {
+	t.Helper()
+	js, err := conn.JetStream(LegacyTrace(conn, nil)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return legacyStreamRead(js)
+}
+
+func typedStreamRead(t *testing.T, conn *nats.Conn) streamRead {
+	t.Helper()
+	made, err := jetstream.New(conn, TypedTrace(conn, nil)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := JetStreamNew(made)
+	return func(ctx context.Context) (string, error) {
+		stream, err := js.Stream(ctx, "same")
+		if err != nil {
+			return "", err
+		}
+		return stream.CachedInfo().Config.Name, nil
+	}
+}
+
+func TestAnInnerRequestsReplyNeverSettlesTheOuterRequest(t *testing.T) {
+	const (
+		subject = "$JS.API.STREAM.INFO.same"
+		missing = `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`
+		found   = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"same"}}`
+	)
+	panicked := errors.New("the inner request's context panicked")
+	_, uri := testnats.StartConfig(t, `authorization { users: [
+		{ user: "admin", password: "admin" },
+		{ user: "reader", password: "reader", permissions: { publish: { allow: ">", deny: "refused" }, subscribe: ">" } }
+	] }`, nil, false)
+	for _, row := range []struct {
+		name           string
+		outer, inner   func(*testing.T, *nats.Conn) streamRead
+		settled, ended string
+		wantErr        error
+		want           string
+	}{
+		{"fenced, then answered", wrappedStreamRead, wrappedStreamRead, "fenced", "answered", nats.ErrStreamNotFound, "confirmed"},
+		{"typed, fenced, then answered", typedStreamRead, typedStreamRead, "fenced", "answered", jetstream.ErrStreamNotFound, "confirmed"},
+		{"dropped as it opens, then answered", wrappedStreamRead, wrappedStreamRead, "dropped", "answered", nats.ErrStreamNotFound, "dropped"},
+		{"fenced, then canceled", wrappedStreamRead, wrappedStreamRead, "fenced", "canceled", context.Canceled, "confirmed"},
+		{"fenced, then panicked", wrappedStreamRead, wrappedStreamRead, "fenced", "panicked", panicked, "confirmed"},
+		{"in the outer scope, answered", wrappedStreamRead, unwrappedStreamRead, "", "answered", nats.ErrStreamNotFound, "confirmed"},
+		{"in the outer scope, fenced, then answered", wrappedStreamRead, unwrappedStreamRead, "fenced", "answered", nats.ErrStreamNotFound, "confirmed"},
+		{"in the outer scope, fenced, then canceled", wrappedStreamRead, unwrappedStreamRead, "fenced", "canceled", context.Canceled, "confirmed"},
+		{"in no scope, fenced, then answered", unwrappedStreamRead, unwrappedStreamRead, "fenced", "answered", nats.ErrStreamNotFound, "confirmed"},
+		{"in no scope, fenced, then canceled", unwrappedStreamRead, unwrappedStreamRead, "fenced", "canceled", context.Canceled, "confirmed"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			path := recorderFile(t)
+			responder, err := nats.Connect(uri, asUser(uri, "admin"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(responder.Close)
+			requested := make(chan *nats.Msg, 2)
+			if _, err := responder.ChanSubscribe(subject, requested); err != nil {
+				t.Fatal(err)
+			}
+			if err := responder.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			conn, dialer := tracedConnection(t, uri, asUser(uri, "reader"), nats.ErrorHandler(func(nc *nats.Conn, sub *nats.Subscription, err error) {
+				if sub == nil && errors.Is(err, nats.ErrPermissionViolation) {
+					Denied(nc)
+				}
+			}))
+			local := conn.LocalAddr()
+			readOuter, readInner := row.outer(t, conn), row.inner(t, conn)
+			base, cancelBase := context.WithTimeout(testwait.Context(t), time.Minute)
+			defer cancelBase()
+			waiting, cancelInner := context.WithCancel(base)
+			defer cancelInner()
+			outer := &reentrantRecorderContext{Context: base, method: "Err"}
+			inner := &reentrantRecorderContext{Context: waiting, method: "Err"}
+			innerReturned := make(chan error, 1)
+			var reads atomic.Int64
+			var writeFailed atomic.Bool
+			connectionFor(conn).transport.Snapshot = func() Source {
+				source := dialer.source()
+				source.WriteFailed = writeFailed.Load()
+				switch reads.Add(1) {
+				case 1:
+					outer.call = func() {
+						var err error
+						defer func() {
+							if failure, ok := recover().(error); ok {
+								err = failure
+							}
+							innerReturned <- err
+						}()
+						_, err = readInner(inner)
+					}
+				case 2:
+					source.Closed = row.settled == "dropped"
+				}
+				return source
+			}
+			type result struct {
+				name string
+				err  error
+			}
+			outerReturned := make(chan result, 1)
+			go func() {
+				name, err := readOuter(outer)
+				outerReturned <- result{name, err}
+			}()
+			request := testwait.Receive(t, "the inner request", requested)
+			if row.settled == "fenced" {
+				if err := conn.Publish("refused", nil); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Until(t, "another request's refusal to fence the inner request", func() (int, bool) {
+					count := len(confirmedLines(t, path))
+					return count, count == 1
+				})
+			}
+			switch row.ended {
+			case "answered":
+				if err := request.Respond([]byte(missing)); err != nil {
+					t.Fatal(err)
+				}
+			case "panicked":
+				inner.call = func() { panic(panicked) }
+				cancelInner()
+			case "canceled":
+				cancelInner()
+			}
+			if err := testwait.Receive(t, "the inner request to return", innerReturned); !errors.Is(err, row.wantErr) {
+				t.Fatalf("the inner request returned %v, want %v", err, row.wantErr)
+			}
+			request = testwait.Receive(t, "the outer request", requested)
+			writeFailed.Store(true)
+			if err := request.Respond([]byte(found)); err != nil {
+				t.Fatal(err)
+			}
+			if got := testwait.Receive(t, "the outer request to return", outerReturned); got.err != nil || got.name != "same" {
+				t.Fatalf("the outer request returned %q, %v, want its own stream", got.name, got.err)
+			}
+			conn.Close()
+			candidates, ends := awaitEnded(t, path)
+			if len(candidates) != 2 || candidates[0].Subject != subject || candidates[1].Subject != subject ||
+				candidates[0].LocalAddr != local || candidates[1].LocalAddr != local ||
+				ends[candidates[0].ID] != "confirmed" || ends[candidates[1].ID] != row.want {
+				t.Fatalf("candidates %+v ended %v, want the outer request confirmed by its own reply and the inner one %s", candidates, ends, row.want)
+			}
+		})
+	}
+}
+
+func TestATracedRequestEndsOnGoexit(t *testing.T) {
+	path := recorderFile(t)
+	_, uri := testnats.Start(t)
+	conn, dialer := tracedConnection(t, uri)
+	base, cancel := context.WithTimeout(testwait.Context(t), time.Minute)
+	defer cancel()
+	ctx := &reentrantRecorderContext{Context: base, method: "Err"}
+	var first atomic.Bool
+	connectionFor(conn).transport.Snapshot = func() Source {
+		if first.CompareAndSwap(false, true) {
+			ctx.call = runtime.Goexit
+		}
+		return dialer.source()
+	}
+	read := wrappedStreamRead(t, conn)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = read(ctx)
+		t.Error("the traced request returned after Goexit")
+	}()
+	testwait.Receive(t, "the traced request to end with its goroutine", done)
+	candidates, ends := awaitEnded(t, path)
+	if len(candidates) != 1 || ends[candidates[0].ID] != "dropped" {
+		t.Fatalf("Goexit left candidates %+v ended %v, want one unsent request dropped", candidates, ends)
+	}
+	if name, err := read(base); name != "" || !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Fatalf("the later request returned %q, %v, want not found", name, err)
+	}
+	candidates, ends = awaitEnded(t, path)
+	if len(candidates) != 2 || ends[candidates[0].ID] != "dropped" || ends[candidates[1].ID] != "confirmed" {
+		t.Fatalf("candidates %+v ended %v, want only the later request confirmed", candidates, ends)
+	}
+}
+
+func TestRepeatedRequestPathsHaveOnlyTheirNewestResponseOwner(t *testing.T) {
+	const (
+		subject = "$JS.API.STREAM.INFO.same"
+		found   = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"same"}}`
+	)
+	_, uri := testnats.StartConfig(t, "", nil, true)
+	for _, row := range []struct {
+		name                        string
+		dropped, fenceNew, fenceOld bool
+		wantOld, wantNew            string
+	}{
+		{"new request already dropped", true, false, false, "", "dropped"},
+		{"new request fenced before its reply", false, true, false, "", "confirmed"},
+		{"old fence finishes in the new observer", false, false, true, "confirmed", "confirmed"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			path := recorderFile(t)
+			responder, err := nats.Connect(uri)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(responder.Close)
+			requested := make(chan *nats.Msg, 2)
+			if _, err := responder.ChanSubscribe(subject, requested); err != nil {
+				t.Fatal(err)
+			}
+			if err := responder.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			conn, dialer := tracedConnection(t, uri)
+			state := connectionFor(conn)
+			var dropNext atomic.Bool
+			state.transport.Snapshot = func() Source {
+				source := dialer.source()
+				source.Closed = dropNext.Swap(false)
+				return source
+			}
+			var old *candidate
+			sent := 0
+			js, err := conn.JetStream(LegacyTrace(conn, []nats.JSOpt{nats.ClientTrace{
+				RequestSent: func(string, []byte) {
+					sent++
+					if sent == 2 && row.fenceOld {
+						fence(state, []*candidate{old})
+					}
+				},
+			}})...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := legacyStreamRead(js)
+			base, cancelBase := context.WithTimeout(testwait.Context(t), time.Minute)
+			defer cancelBase()
+			first, cancelFirst := context.WithCancel(base)
+			defer cancelFirst()
+			type result struct {
+				name string
+				err  error
+			}
+			again := make(chan struct{})
+			returned := make(chan result, 2)
+			go func() {
+				for i, ctx := range []context.Context{first, base} {
+					name, err := read(ctx)
+					returned <- result{name, err}
+					if i == 0 {
+						select {
+						case <-again:
+						case <-base.Done():
+							return
+						}
+					}
+				}
+			}()
+			testwait.Receive(t, "the first request to reach the server", requested)
+			cancelFirst()
+			if got := testwait.Receive(t, "the first request to return", returned); got.name != "" || !errors.Is(got.err, context.Canceled) {
+				t.Fatalf("the first request returned %q, %v, want its cancellation", got.name, got.err)
+			}
+			initial, ends := resolved(t, path)
+			if len(initial) != 1 || len(ends) != 0 {
+				t.Fatalf("the unanswered first request recorded %+v, %v, want one pending candidate", initial, ends)
+			}
+			requests.Lock()
+			old = requests.open[initial[0].ID]
+			requests.Unlock()
+			dropNext.Store(row.dropped)
+			close(again)
+			request := testwait.Receive(t, "the second request at the same call site", requested)
+			if row.fenceNew {
+				queued := recorderLines(t, path)
+				requests.Lock()
+				newest := requests.open[queued[len(queued)-1].ID]
+				requests.Unlock()
+				fence(state, []*candidate{newest})
+			}
+			if err := request.Respond([]byte(found)); err != nil {
+				t.Fatal(err)
+			}
+			if got := testwait.Receive(t, "the second request to return", returned); got.name != "same" || got.err != nil {
+				t.Fatalf("the second request returned %q, %v, want its own stream", got.name, got.err)
+			}
+			candidates, ends := resolved(t, path)
+			if len(candidates) != 2 || ends[candidates[0].ID] != row.wantOld || ends[candidates[1].ID] != row.wantNew {
+				t.Fatalf("candidates %+v ended %v, want the old request %q and the new one %q", candidates, ends, row.wantOld, row.wantNew)
+			}
+			conn.Close()
+			candidates, ends = awaitEnded(t, path)
+			wantOld := row.wantOld
+			if wantOld == "" {
+				wantOld = "dropped"
+			}
+			if ends[candidates[0].ID] != wantOld || ends[candidates[1].ID] != row.wantNew {
+				t.Fatalf("after close, candidates %+v ended %v, want the old request %q and the new one %q", candidates, ends, wantOld, row.wantNew)
 			}
 		})
 	}
