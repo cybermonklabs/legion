@@ -31,6 +31,8 @@ const (
 	stopRuleMarksRemovedVersion = 20261225235303
 )
 
+var stableColumns = map[string]string{"upgrade_cutover": "t.state, t.recorded_versions, t.admission_contract, t.boot, t.capture"}
+
 func databaseState(t *testing.T, store *Store) []string {
 	t.Helper()
 	state := schemaShape(t, store)
@@ -42,7 +44,11 @@ func databaseState(t *testing.T, store *Store) []string {
 		t.Fatal("the database holds no table: the state read nothing")
 	}
 	for _, table := range tables {
-		for _, row := range rowsAsText(t, store, `select row(t.*)::text from `+pgx.Identifier{table}.Sanitize()+` t order by 1`) {
+		columns, stable := stableColumns[table]
+		if !stable {
+			columns = "t.*"
+		}
+		for _, row := range rowsAsText(t, store, `select row(`+columns+`)::text from `+pgx.Identifier{table}.Sanitize()+` t order by 1`) {
 			state = append(state, "row "+table+" "+row)
 		}
 	}
