@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
@@ -23,9 +24,9 @@ var ciTestEnvelope = contracts.Envelope{
 	IssuedAt: 1, PayloadSummary: "workflow_job completed", TraceID: "trace-ci",
 }
 
-func ciCountedClient(t *testing.T, options ...ConnectOption) (*Client, *countedPublisher) {
+func ciCountedClient(t *testing.T) (*Client, *countedPublisher) {
 	t.Helper()
-	client, counted := countedClient(t, options...)
+	client, counted := countedClient(t)
 	for _, store := range topology.Declared() {
 		if store.Name() == topology.CIEventsStream {
 			config := store.Config()
@@ -91,8 +92,11 @@ var errAFourthSend = errors.New("the publish began a fourth send after the test 
 func TestACIPublishNoStreamTakesEndsWithinItsBound(t *testing.T) {
 	t.Parallel()
 	bounds := &endedBounds{}
-	client, counted := ciCountedClient(t, WithPublishAcknowledgementClock(bounds))
-	ctx, stop := context.WithCancelCause(context.WithValue(testwait.Context(t), firstReadLimitKey{}, time.Hour))
+	pauses := clocktest.New(time.Unix(0, 0))
+	pauses.MoveAtEachArm(t)
+	client, counted := ciCountedClient(t)
+	client.publishAcknowledgementClock = bounds
+	ctx, stop := context.WithCancelCause(context.WithValue(context.WithValue(testwait.Context(t), firstReadLimitKey{}, time.Hour), noStreamClockKey{}, pauses))
 	defer stop(nil)
 	var mu sync.Mutex
 	var answered2, began3 time.Time
@@ -102,7 +106,7 @@ func TestACIPublishNoStreamTakesEndsWithinItsBound(t *testing.T) {
 		defer mu.Unlock()
 		switch n {
 		case 3:
-			began3 = time.Now()
+			began3 = pauses.Now()
 		case 4:
 			close(fourth)
 			stop(errAFourthSend)
@@ -112,7 +116,7 @@ func TestACIPublishNoStreamTakesEndsWithinItsBound(t *testing.T) {
 		if n == 2 {
 			mu.Lock()
 			defer mu.Unlock()
-			answered2 = time.Now()
+			answered2 = pauses.Now()
 		}
 	}
 	counted.read = func(sent int) {
@@ -150,7 +154,28 @@ func TestACIPublishNoStreamTakesEndsWithinItsBound(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if gap, least := began3.Sub(answered2), promptRedialBase/2; gap < least {
-		t.Fatalf("the third send began %s after the second send's answer, want at least %s: the pause before a third send is never shorter", gap, least)
+		t.Fatalf("the pause clock moved %s from the second send's answer to the third send, want at least %s: the pause before a third send is never shorter", gap, least)
+	}
+}
+
+func TestACIPublishEndsWhenItsBoundEndsInAPauseBetweenSends(t *testing.T) {
+	t.Parallel()
+	bounds := &endedBounds{}
+	pauses := clocktest.New(time.Unix(0, 0))
+	client, counted := ciCountedClient(t)
+	client.publishAcknowledgementClock = bounds
+	ctx := context.WithValue(testwait.Context(t), noStreamClockKey{}, pauses)
+	published := make(chan error, 1)
+	go func() {
+		_, err := client.PublishCI(ctx, ciTestEnvelope)
+		published <- err
+	}()
+	pauses.AwaitArmed(t, "the publish's pause after a no-stream answer", 1)
+	sent := len(counted.messages())
+	bounds.endCI()
+	err := testwait.Receive(t, "the publish to end, its pause clock never moved, after the test ended its CI bound in that pause", published)
+	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) || len(counted.messages()) != sent {
+		t.Fatalf("a CI publish whose bound ended in its pause after send %d = %v after %d sends, want nats.ErrNoStreamResponse without ErrUnacknowledged and no send after the bound ended", sent, err, len(counted.messages()))
 	}
 }
 
