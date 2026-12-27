@@ -386,8 +386,8 @@ func (r *dispatchBrokerRig) roleMessage(issue string) (string, int) {
 		r.t.Fatalf("Dispatch answered the message to role:%s on %s with %+v, want an id and one attempt", rigDaemonRole, issue, message)
 	}
 	attempt := message.Deliveries[0].Attempt
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
+	settled := fmt.Sprintf("attempt %d of message %s to role:%s to settle", attempt, message.ID, rigDaemonRole)
+	delivery := testwait.Until(r.t, settled, func() (rigDelivery, bool) {
 		var read struct {
 			Message struct {
 				Deliveries []rigDelivery `json:"deliveries"`
@@ -398,18 +398,12 @@ func (r *dispatchBrokerRig) roleMessage(issue string) (string, int) {
 		if len(deliveries) != 1 || deliveries[0].Attempt != attempt {
 			r.t.Fatalf("message %s has attempts %+v, want only its original attempt %d", message.ID, deliveries, attempt)
 		}
-		delivery := deliveries[0]
-		if delivery.State != "pending" {
-			if delivery.SessionID != daemon {
-				r.t.Fatalf("attempt %d of message %s to role:%s settled %s for session %q, want it recorded for %s", attempt, message.ID, rigDaemonRole, delivery.State, delivery.SessionID, daemon)
-			}
-			return message.ID, attempt
-		}
-		if time.Now().After(deadline) {
-			r.t.Fatalf("attempt %d of message %s to role:%s had not settled two minutes after the message: %+v", attempt, message.ID, rigDaemonRole, deliveries)
-		}
-		time.Sleep(250 * time.Millisecond)
+		return deliveries[0], deliveries[0].State != "pending"
+	})
+	if delivery.SessionID != daemon {
+		r.t.Fatalf("attempt %d of message %s to role:%s settled %s for session %q, want it recorded for %s", attempt, message.ID, rigDaemonRole, delivery.State, delivery.SessionID, daemon)
 	}
+	return message.ID, attempt
 }
 
 func (r *dispatchBrokerRig) roleMention(issue string) (string, string, int) {
