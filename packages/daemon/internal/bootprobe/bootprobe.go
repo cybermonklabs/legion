@@ -173,30 +173,10 @@ func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities,
 		capabilitiesMark, capabilities, modelFallbackMark, modelFallback, ompVersionMark, ompVersion, sessionIDFlagMark, sessionIDFlag, resumeInCWDFlagMark, resumeInCWDFlag, contract)
 }
 
-const (
-	HarnessExecRefused         = 42
-	HarnessProbePodUIDVariable = "POD_UID"
-	HarnessTerminationFile     = "/dev/termination-log"
-)
-
-type HarnessFailure struct {
-	PodUID           string `json:"pod_uid"`
-	Harness          string `json:"harness"`
-	Version          string `json:"version"`
-	ExecutableSHA256 string `json:"executable_sha256"`
-	Reason           string `json:"reason"`
-	Stage            string `json:"stage"`
-}
-
-type HarnessReceipt struct {
-	Tool, Version, SHA256 string
-}
-
 type ImageReport struct {
-	ModelFallback   string
-	CapacityWaits   int
-	CapacityReason  string
-	HarnessReceipts [2]HarnessReceipt `json:",omitzero"`
+	ModelFallback  string
+	CapacityWaits  int
+	CapacityReason string
 }
 
 const markThenContract = `(?: .*)? daemon-api-version=[0-9]+$`

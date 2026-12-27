@@ -67,6 +67,8 @@ var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its
 
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
 
+var ErrHarnessUnconfirmed = errors.New("the serving launcher did not confirm the outcome of the client replacement")
+
 type AwaitingPodRound struct {
 	Pod    Locator
 	Reason string

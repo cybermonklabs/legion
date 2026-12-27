@@ -997,7 +997,6 @@ COPY --from=bazel /out/bazeliskrc /home/legion/.bazeliskrc
 COPY --from=plugin-deps /out/codegraph /opt/codegraph
 COPY --from=plugin-deps /opt/omp-plugins /opt/omp-plugins
 COPY --from=tools /opt/omp /opt/omp
-COPY --chmod=0555 packages/daemon/docker/harness-runtime.py /opt/legion/bin/harness-runtime
 COPY --chmod=0555 packages/daemon/docker/omp-runtime.sh /opt/legion/lib/omp-runtime
 COPY --chmod=0555 packages/daemon/docker/claude-runtime.sh /opt/legion/bin/claude-runtime
 RUN --mount=type=bind,source=.omp-pin,target=/tmp/omp-pin \
@@ -1008,7 +1007,7 @@ RUN --mount=type=bind,source=.omp-pin,target=/tmp/omp-pin \
     cd /tmp/claude-verification; \
     cp /tmp/claude-lock/package*.json .; \
     PATH="/opt/node/bin:$PATH" npm ci --ignore-scripts --omit=dev --no-audit --no-fund --cache "$PWD/cache"; \
-    claude="$(python3 -c 'import json; print(json.load(open("package.json"))["dependencies"]["@anthropic-ai/claude-code"])')"; \
+    claude="$(/opt/node/bin/node -p 'require("./package.json").dependencies["@anthropic-ai/claude-code"]')"; \
     install -d -m 0755 /opt/legion/harness-defaults; \
     hash="$(sha256sum /opt/omp/bin/omp)"; \
     printf '%s %s\n' "${pin##*@}" "${hash%% *}" > /opt/legion/harness-defaults/omp; \

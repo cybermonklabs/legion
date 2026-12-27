@@ -148,7 +148,6 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	p.launchRounds = &launchRounds{}
 	p.pauseFlag = &pauseFlag{}
 	opts := reads.opts
-	opts.HarnessProbe = boot.probe
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
@@ -176,13 +175,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 		if !ok {
 			return bootprobe.ImageReport{}, fmt.Errorf("the image probe needs the Agent Sandbox runtime, not %T", rt)
 		}
-		live := func() (bootprobe.ImageReport, error) {
-			report, err := sandboxed.ProbeImage(ctx, boot.probe)
-			if err == nil {
-				err = sandboxed.ConfirmBootHarnesses(report)
-			}
-			return report, err
-		}
+		live := func() (bootprobe.ImageReport, error) { return sandboxed.ProbeImage(ctx, boot.probe) }
 		if verdictFile == "" {
 			return live()
 		}
@@ -191,15 +184,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 			reads.opts.Log.Warn("daemon: running the worker image probe; could not fingerprint the rendered probe", "error", err)
 			return live()
 		}
-		report, err := probeOrUseVerdict(verdictFile, probeIdentity(cfg, reads, boot.probe, digest), time.Now(), reads.opts.Log, live)
-		if err != nil {
-			return report, err
-		}
-		if err := sandboxed.ConfirmBootHarnesses(report); err != nil {
-			reads.opts.Log.Warn("daemon: running the worker image probe; its saved harness receipts do not match", "error", err)
-			return live()
-		}
-		return report, nil
+		return probeOrUseVerdict(verdictFile, probeIdentity(cfg, reads, boot.probe, digest), time.Now(), reads.opts.Log, live)
 	}
 	if o.probe != nil {
 		p.probe = o.probe

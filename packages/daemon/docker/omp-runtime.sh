@@ -1,3 +1,3 @@
 #!/bin/sh
 set -eu
-exec /opt/legion/bin/harness-runtime omp -- "$@"
+exec /opt/legion/bin/legion harness-runtime omp -- "$@"

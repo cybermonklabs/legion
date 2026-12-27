@@ -77,14 +77,11 @@ by the daemon. The file holds the same variable names and string values:
 
 Use either this file or the direct selection variables. Mount a projected
 ConfigMap as a directory so the daemon can see updates.
-Legion reads the whole file for a new generation, verifies that exact selection
-with the image probe, and passes the snapshot to its launcher. The running
-generation keeps its executable. Change a selection between turns, and keep the
-preceding selection available for rollback.
-On a runtime-only image, standalone launches use the image's default Oh My Pi
-selection through the same cache. Set `LEGION_HARNESS_REQUIRE_ROLE_OMP=1` in a
-derived image to refuse Oh My Pi role launches without an operator selection.
-This leaves standalone image checks and installed-client images unchanged.
+Legion takes a snapshot of the selection for a new generation. The launcher
+checks the image minimum, executable SHA-256 and client version before use.
+A running role keeps its current executable. Changing the file does not
+restart any role. On runtime-only images, a standalone Oh My Pi launch with
+neither selection variable uses the image's default version and digest.
 
 When replacing a running role, the launcher holds the verified executable and
 checks the session store before stopping the old generation. If the replacement
@@ -107,25 +104,19 @@ restores the original from the session store. If the stored session changed,
 the local file changed again or the original cannot be verified, the launcher
 refuses recovery rather than overwriting an unknown conversation.
 
-`LEGION_HARNESS_CACHE_URL` can name a deployment's internal cache. The image's
-`/opt/legion/bin/harness-runtime serve 13385` serves configured releases from
-`LEGION_HARNESS_CONFIG_FILE` and stores them in `LEGION_HARNESS_CACHE_DIR`.
-To protect a working release across failed candidates, set
-`LEGION_HARNESS_RETAIN_FILE` on the cache alone. Mount the approved selection
-in the same JSON format and update it only after validating a replacement.
-The cache coalesces concurrent fills, retains the selected and approved builds
-and otherwise keeps one previous build per tool. Deploy it with its own writable volume
-and restrict its endpoint to its intended workers. Workers copy the executable
-into a local cache, then verify those bytes before execution.
-Without a cache URL the source is the official Oh My Pi release or Anthropic's
-native npm package. Do not publish the downloaded Claude Code executable in a
-redistributed image.
+By default, the worker downloads from Oh My Pi's release archive or Anthropic's
+native npm package and reuses verified files under the user's cache directory.
+Set `LEGION_HARNESS_CACHE_DIR` to choose a different absolute directory. To
+reuse content across workers, set `LEGION_HARNESS_CACHE_URL` to an HTTP(S)
+mirror of the raw executables. Legion reads
+`/<tool>/<version>/<executable-sha256>` relative to that URL, where `<tool>` is
+`omp` or `claude`. A failed mirror request does not bypass the mirror.
+Do not include the downloaded Claude Code binary in a redistributed image.
 
-Inspect the resolved executable with `/opt/legion/bin/harness-runtime omp --verify`
-or `/opt/legion/bin/harness-runtime claude --verify`. The receipt names the full selected release and
-the executable digest. The image probe records that identity in its boot result.
-When the kernel rejects the verified executable's format, the probe records the
-Pod UID and selection in its Kubernetes termination message.
+Run `legion harness-runtime omp --fetch` or `legion harness-runtime claude --fetch`
+to download and check the executable digest without executing it. The command
+prints the verified local path. To check execution, replace `--fetch` with
+`-- --version`. Selected clients run from sealed Linux file descriptors.
 
 ## Cluster access
 

@@ -15,8 +15,6 @@ const (
 	PreparedHarnessFDVariable        = "LEGION_HARNESS_PREPARED_FD"
 	HarnessReadyDir                  = ".harness-ready"
 	HarnessConfigFileVariable        = "LEGION_HARNESS_CONFIG_FILE"
-	HarnessReceiptPrefix             = "legion harness verified: "
-	HarnessRuntimeExecutable         = "/opt/legion/bin/harness-runtime"
 	ClaudeRuntimeExecutable          = "/opt/legion/bin/claude-runtime"
 	HarnessRecordedOMPVariable       = "LEGION_HARNESS_RECORDED_OMP"
 )
@@ -52,10 +50,6 @@ func (h HarnessIdentity) Environment() []string {
 		key = "CLAUDE"
 	}
 	return []string{"LEGION_HARNESS_" + key + "_VERSION=" + h.Version, "LEGION_HARNESS_" + key + "_SHA256=" + h.SHA256}
-}
-
-func (h HarnessIdentity) Receipt() string {
-	return HarnessReceiptPrefix + h.Tool + " " + h.Version + " " + h.SHA256
 }
 
 func HarnessSelections(env []string) ([]HarnessIdentity, error) {
@@ -98,24 +92,6 @@ func HarnessSelectionVariable(name string) bool {
 
 func HarnessLaunchVariable(name string) bool {
 	return HarnessSelectionVariable(name) || name == HarnessConfigFileVariable || name == PreparedHarnessFDVariable || name == HarnessRecordedOMPVariable
-}
-
-func HarnessReceipts(output string) []HarnessIdentity {
-	var receipts []HarnessIdentity
-	for line := range strings.SplitSeq(output, "\n") {
-		if !strings.HasPrefix(line, HarnessReceiptPrefix) {
-			continue
-		}
-		fields := strings.Fields(strings.TrimPrefix(line, HarnessReceiptPrefix))
-		if len(fields) != 3 {
-			continue
-		}
-		h := HarnessIdentity{Tool: fields[0], Version: fields[1], SHA256: fields[2]}
-		if h.Validate() == nil {
-			receipts = append(receipts, h)
-		}
-	}
-	return receipts
 }
 
 type LauncherPrepareHarness struct {

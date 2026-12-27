@@ -47,6 +47,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		clicmd.Group(&cobra.Command{Use: "controller", Short: clicmd.ControllerShort}),
 		newWorkerShimCommand(stdout, own),
 		newLauncherCommand(stdout, stderr),
+		newHarnessRuntimeCommand(stdout, own),
 		newClaudeBridgeCommand(stdout, stderr),
 		newCodexBridgeCommand(stdout, stderr),
 		newModelTokenCommand(stdout, own),

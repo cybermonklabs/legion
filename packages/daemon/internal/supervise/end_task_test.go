@@ -75,6 +75,26 @@ func TestARefusedHarnessPreparationLeavesTheRegisteredGenerationUsable(t *testin
 	}
 }
 
+func TestUnconfirmedReplacementWithoutPreflightSnapshotDoesNotStopOrRetry(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	before := h.claim()
+	stops, resumes, spawns := len(h.calls("Stop")), len(h.calls("Resume")), len(h.calls("Spawn"))
+	h.rt.OnResume = func(context.Context) error { return runtime.ErrHarnessUnconfirmed }
+	if err := h.m.launchNow(h.ctx, false, false, false, noEnd); !errors.Is(err, runtime.ErrHarnessUnconfirmed) {
+		t.Fatalf("unconfirmed launch returned %v", err)
+	}
+	h.wantCalls("Stop", stops)
+	h.wantCalls("Resume", resumes+1)
+	h.wantCalls("Spawn", spawns)
+	h.wantState(StateFailed)
+	after := h.claim()
+	if after.Session != before.Session || after.SessionFile != before.SessionFile || after.Locator != nil {
+		t.Fatal("an unconfirmed replacement must not open a blank session or report a live process")
+	}
+}
+
 func TestOnlyAnExplicitHarnessPrecommitRefusalRestoresTheServingGeneration(t *testing.T) {
 	t.Parallel()
 	for _, preserved := range []bool{true, false} {
@@ -94,7 +114,7 @@ func TestOnlyAnExplicitHarnessPrecommitRefusalRestoresTheServingGeneration(t *te
 				if preserved {
 					return &runtime.HarnessStartPreserved{Previous: *before.Locator, Cause: bad}
 				}
-				return errors.New(bad.Error())
+				return errors.Join(runtime.ErrHarnessUnconfirmed, bad)
 			}
 			stops := len(h.calls("Stop"))
 			err := h.m.launchNow(h.ctx, false, false, false, endStalePlugin)
@@ -102,8 +122,10 @@ func TestOnlyAnExplicitHarnessPrecommitRefusalRestoresTheServingGeneration(t *te
 				t.Fatalf("the candidate refusal returned %v", err)
 			}
 			if !preserved {
-				if len(h.calls("Stop")) == stops {
-					t.Fatal("an ambiguous candidate failure was treated as proof that the earlier generation survived")
+				h.wantCalls("Stop", stops)
+				h.wantState(StateFailed)
+				if h.claim().Session != before.Session || h.claim().SessionFile != before.SessionFile || h.claim().Locator != nil {
+					t.Fatal("an uncertain replacement must preserve the recorded session, not assert a surviving process")
 				}
 				return
 			}

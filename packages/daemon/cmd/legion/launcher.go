@@ -16,6 +16,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
+func newHarnessRuntimeCommand(stdout, stderr io.Writer) *cobra.Command {
+	cmd := &cobra.Command{Use: "harness-runtime {omp|claude} {--fetch|-- [args...]}", Hidden: true, DisableFlagParsing: true}
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int {
+		if err := launcher.RunClient(ctx, args, stdout, stderr); err != nil {
+			redact.PrintRefusal(stderr, "legion harness-runtime", err)
+			return 1
+		}
+		return 0
+	})
+	return cmd
+}
+
 func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 	return newLauncherCommandRunning(stdout, stderr, func(ctx context.Context, cfg launcher.Config) error {
 		defer podLogs(stderr)()

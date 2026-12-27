@@ -27,6 +27,7 @@ import (
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -214,9 +215,6 @@ func TestASelectedHarnessForcedReplacementLeavesTheLivePodAndRole(t *testing.T) 
 			"LEGION_HARNESS_OMP_SHA256":  strings.Repeat("a", 64),
 		}
 	})
-	r.harnessProbeMu.Lock()
-	r.harnessVerified = slices.Clone(r.probeHarnesses)
-	r.harnessProbeMu.Unlock()
 	g.clearActions()
 	apply, release, err := r.PrepareHarnessStart(g.ctx, old, spec.Generation+1, func(context.Context) (runtime.Backend, error) { return runtime.BackendOmp, nil })
 	if err != nil || release == nil {
@@ -251,8 +249,35 @@ func TestASelectedHarnessForcedReplacementLeavesTheLivePodAndRole(t *testing.T) 
 	}
 }
 
+// The launcher wait acquires its own deadline after the live-pod check.
+// Fail the pod there so the test cannot pass on the earlier refusal.
+type endDuringLauncherWait struct {
+	clock.Clock
+	budget time.Duration
+	end    func()
+}
+
+func (c *endDuringLauncherWait) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d == c.budget && c.end != nil {
+		end := c.end
+		c.end = nil
+		end()
+	}
+	return c.Clock.WithTimeout(ctx, d)
+}
+
 func TestLateReplacementFailureUsesOnlyTheServingLaunchersPreparedExecutable(t *testing.T) {
 	t.Parallel()
+	runPreparedRecovery(t, false)
+}
+
+func TestRecoveryCannotReportASuccessWhenTheServingPodHasEnded(t *testing.T) {
+	t.Parallel()
+	runPreparedRecovery(t, true)
+}
+
+func runPreparedRecovery(t *testing.T, ended bool) {
+	t.Helper()
 	g := newRig(t, nil)
 	spec := workerSpec(t)
 	old := g.spawn(spec)
@@ -264,9 +289,6 @@ func TestLateReplacementFailureUsesOnlyTheServingLaunchersPreparedExecutable(t *
 	r := restartedOver(t, g, old, func(o *Options) {
 		o.Pod.Env = map[string]string{"LEGION_HARNESS_OMP_VERSION": "1.2.4", "LEGION_HARNESS_OMP_SHA256": strings.Repeat("b", 64)}
 	})
-	r.harnessProbeMu.Lock()
-	r.harnessVerified = slices.Clone(r.probeHarnesses)
-	r.harnessProbeMu.Unlock()
 	apply, release, err := r.PrepareHarnessStart(g.ctx, old, spec.Generation+1, func(context.Context) (runtime.Backend, error) { return runtime.BackendOmp, nil })
 	if err != nil || release == nil {
 		t.Fatalf("prepare: %v", err)
@@ -285,6 +307,28 @@ func TestLateReplacementFailureUsesOnlyTheServingLaunchersPreparedExecutable(t *
 		t.Fatal("a different launcher could use the recovery")
 	}
 	before := len(g.sent(spec.Claim))
+	if ended {
+		base := r.clock
+		defer func() { r.clock = base }()
+		s, err := r.storedSandbox(old.Sandbox.Name)
+		if err != nil || s == nil {
+			t.Fatalf("the serving sandbox is missing: %v", err)
+		}
+		trigger := &endDuringLauncherWait{Clock: base, budget: launcherBackstop(r.startBound(s), r.bootTimeout, r.ProvisionBound()), end: func() {
+			g.editPod(old.Sandbox.Name, "the serving pod exits in awaitRoleLauncher", func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed })
+		}}
+		r.clock = trigger
+		loc, err := r.Resume(runtime.WithHarnessRecovery(g.ctx, recovery), &old, spec)
+		if trigger.end != nil || !errors.Is(err, runtime.ErrHarnessUnconfirmed) || loc.Sandbox != nil {
+			t.Fatalf("lost the recorded session by accepting an ended pod without a start: %+v %v", loc, err)
+		}
+		for _, sent := range g.sent(spec.Claim)[before:] {
+			if _, ok := sent.(shimwire.LauncherStart); ok {
+				t.Fatal("the terminated pod received a recovery start")
+			}
+		}
+		return
+	}
 	loc, err := r.Resume(runtime.WithHarnessRecovery(g.ctx, recovery), &old, spec)
 	if err != nil || loc.Sandbox.PodUID != old.Sandbox.PodUID || loc.Sandbox.Generation != 3 {
 		t.Fatalf("resume in the same pod: %+v, %v", loc, err)

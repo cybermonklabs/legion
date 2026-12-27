@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const (
@@ -85,7 +84,6 @@ type ImageProbe struct {
 	RoleReferences     promptrefs.Names
 	RequireResumeInCWD bool
 	Resources          corev1.ResourceRequirements
-	harnesses          []corev1.EnvVar
 }
 
 func probeCommandBudget(budget time.Duration) time.Duration {
@@ -212,67 +210,6 @@ func (r *Runtime) ProbeInputDigest(p ImageProbe) (string, error) {
 
 func (p *Prober) ProbeInputDigest(probe ImageProbe) (string, error) {
 	return p.r.ProbeInputDigest(probe)
-}
-
-func (r *Runtime) validateHarnesses(ctx context.Context, selection []corev1.EnvVar) error {
-	if len(selection) == 0 {
-		return nil
-	}
-	r.harnessProbeMu.Lock()
-	defer r.harnessProbeMu.Unlock()
-	if slices.EqualFunc(r.harnessVerified, selection, func(a, b corev1.EnvVar) bool {
-		return a.Name == b.Name && a.Value == b.Value
-	}) {
-		return nil
-	}
-	probe := r.harnessProbe
-	probe.harnesses = selection
-	if _, err := r.ProbeImage(ctx, probe); err != nil {
-		return err
-	}
-	r.harnessVerified = slices.Clone(selection)
-	return nil
-}
-
-// ConfirmBootHarnesses matches even a saved boot verdict to this runtime's selected executables.
-func (r *Runtime) ConfirmBootHarnesses(report bootprobe.ImageReport) error {
-	if _, err := matchHarnessReceipts(report.HarnessReceipts[:], r.probeHarnesses); err != nil {
-		return err
-	}
-	r.harnessProbeMu.Lock()
-	defer r.harnessProbeMu.Unlock()
-	r.harnessVerified = slices.Clone(r.probeHarnesses)
-	return nil
-}
-
-func matchHarnessReceipts(receipts []bootprobe.HarnessReceipt, selection []corev1.EnvVar) ([2]bootprobe.HarnessReceipt, error) {
-	var matched [2]bootprobe.HarnessReceipt
-	var values []string
-	for _, entry := range selection {
-		values = append(values, entry.Name+"="+entry.Value)
-	}
-	wants, err := shimwire.HarnessSelections(values)
-	if err != nil {
-		return matched, err
-	}
-	for i, want := range wants {
-		count := 0
-		for _, receipt := range receipts {
-			if receipt.Tool != want.Tool {
-				continue
-			}
-			count++
-			if shimwire.HarnessIdentity(receipt) != want {
-				count = -1
-				break
-			}
-		}
-		if count != 1 {
-			return matched, fmt.Errorf("%s %s has no matching executable receipt for %s", want.Tool, want.Version, want.SHA256)
-		}
-		matched[i] = bootprobe.HarnessReceipt(want)
-	}
-	return matched, nil
 }
 
 func (r *Runtime) probeAttempt(ctx context.Context, p ImageProbe, name, digest string) bootprobe.Outcome {
@@ -404,93 +341,8 @@ func (r *Runtime) probeAttempt(ctx context.Context, p ImageProbe, name, digest s
 			return *verdict
 		}
 	}
-	selection := p.harnesses
-	if selection == nil {
-		selection = r.probeHarnesses
-	}
-	if evidence, observed, ok := harnessProbeFailure(finished, selection, r.image); ok {
-		r.log.Warn("worker image harness executable refused",
-			"project", r.project, "namespace", r.namespace, "pod", finished.Name, "pod_uid", evidence.PodUID,
-			"sandbox_uid", string(uid), "probe_container", probeContainer, "probe_exit_code", bootprobe.HarnessExecRefused,
-			"runnable_image", r.image, "pod_spec_image", r.image, "observed_image_id", observed.ImageID, "runtime_config_image", observed.Image,
-			"pod_created_at", finished.CreationTimestamp.Time, "probe_finished_at", observed.State.Terminated.FinishedAt.Time, "harness", evidence.Harness,
-			"version", evidence.Version, "executable_sha256", evidence.ExecutableSHA256,
-			"reason", evidence.Reason, "stage", evidence.Stage)
-		return imageRefusal(digest, "probe pod %s could not execute %s %s at verified digest %s",
-			name, evidence.Harness, evidence.Version, evidence.ExecutableSHA256)
-	}
 	logTail, logErr := r.probeLog(ctx, name)
-	outcome = r.judge(name, digest, finished, logTail, logErr, p.Contract, p.RequireResumeInCWD)
-	if len(selection) != 0 && outcome.Refusal != nil {
-		return bootprobe.Outcome{Detail: fmt.Sprintf("the selected harness was not verified: %v", outcome.Refusal)}
-	}
-	if !outcome.Passed {
-		return outcome
-	}
-	var receipts []bootprobe.HarnessReceipt
-	for _, receipt := range shimwire.HarnessReceipts(logTail) {
-		receipts = append(receipts, bootprobe.HarnessReceipt(receipt))
-	}
-	checked, err := matchHarnessReceipts(receipts, selection)
-	if err != nil {
-		return bootprobe.Outcome{Detail: fmt.Sprintf("probe pod %s: %v", name, err)}
-	}
-	outcome.Report.HarnessReceipts = checked
-	return outcome
-}
-
-func harnessProbeFailure(pod *corev1.Pod, selection []corev1.EnvVar, expected string) (bootprobe.HarnessFailure, corev1.ContainerStatus, bool) {
-	if pod.Status.Phase != corev1.PodFailed || pod.UID == "" || kubeletFailure(pod) != "" {
-		return bootprobe.HarnessFailure{}, corev1.ContainerStatus{}, false
-	}
-	declared := false
-	for _, container := range pod.Spec.Containers {
-		if container.Name == probeContainer && container.Image == expected {
-			declared = true
-		}
-	}
-	_, wanted, pinned := strings.Cut(expected, "@")
-	if !declared || !pinned || !strings.HasPrefix(wanted, "sha256:") {
-		return bootprobe.HarnessFailure{}, corev1.ContainerStatus{}, false
-	}
-	var env []string
-	for _, entry := range selection {
-		env = append(env, entry.Name+"="+entry.Value)
-	}
-	selected, err := shimwire.HarnessSelections(env)
-	if err != nil || len(selected) == 0 {
-		return bootprobe.HarnessFailure{}, corev1.ContainerStatus{}, false
-	}
-	for _, container := range pod.Status.ContainerStatuses {
-		exit := container.State.Terminated
-		if container.Name != probeContainer || container.ImageID == "" || exit == nil || exit.ExitCode != bootprobe.HarnessExecRefused {
-			continue
-		}
-		actual := strings.TrimPrefix(container.ImageID, "docker-pullable://")
-		actual = strings.TrimPrefix(actual, "docker://")
-		actual = strings.TrimPrefix(actual, "containerd://")
-		if _, digest, found := strings.Cut(actual, "@"); found {
-			actual = digest
-		}
-		if actual != wanted {
-			continue
-		}
-		var evidence bootprobe.HarnessFailure
-		if err := json.Unmarshal([]byte(exit.Message), &evidence); err != nil ||
-			evidence.PodUID != string(pod.UID) || evidence.Reason != "launcher_binary_failed" || evidence.Stage != "verify_exec" {
-			continue
-		}
-		tool := evidence.Harness
-		if tool == "claudeCode" {
-			tool = "claude"
-		} else if tool != "omp" {
-			continue
-		}
-		if slices.Contains(selected, shimwire.HarnessIdentity{Tool: tool, Version: evidence.Version, SHA256: evidence.ExecutableSHA256}) {
-			return evidence, container, true
-		}
-	}
-	return bootprobe.HarnessFailure{}, corev1.ContainerStatus{}, false
+	return r.judge(name, digest, finished, logTail, logErr, p.Contract, p.RequireResumeInCWD)
 }
 
 func kubeletFailure(pod *corev1.Pod) string {
@@ -1175,26 +1027,14 @@ func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) p
 			command = append(command, bootprobe.RoleConfigFilesFlag, bootprobe.RoleConfigFilesValue(string(role), value.Files))
 		}
 	}
-	harnesses := p.harnesses
-	if harnesses == nil {
-		harnesses = r.probeHarnesses
-	}
 	container := corev1.Container{
 		Name:            probeContainer,
 		Image:           r.image,
 		Command:         command,
-		Env:             slices.Concat(r.operatorEnv(), harnesses, r.providersPointers(), r.sessionDSNPointer(), []corev1.EnvVar{{Name: bootprobe.ImageProbeRunVariable, Value: bootprobe.ImageProbeRunBoot}}),
+		Env:             slices.Concat(r.operatorEnv(), r.providersPointers(), r.sessionDSNPointer(), []corev1.EnvVar{{Name: bootprobe.ImageProbeRunVariable, Value: bootprobe.ImageProbeRunBoot}}),
 		VolumeMounts:    slices.Concat([]corev1.VolumeMount{{Name: roleProbeVolume, MountPath: RoleProbeDir}}, providersMounts, r.pod.VolumeMounts),
 		Resources:       p.Resources,
 		SecurityContext: restrictedContainer(),
-	}
-	if len(harnesses) != 0 {
-		container.TerminationMessagePath = bootprobe.HarnessTerminationFile
-		container.TerminationMessagePolicy = corev1.TerminationMessageReadFile
-		uid := corev1.EnvVar{Name: bootprobe.HarnessProbePodUIDVariable, ValueFrom: &corev1.EnvVarSource{
-			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.uid"},
-		}}
-		container.Env = slices.Insert(container.Env, len(container.Env)-1, uid)
 	}
 	kubeletLiteral(&container)
 	return probeSandbox{

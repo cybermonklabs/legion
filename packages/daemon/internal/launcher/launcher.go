@@ -75,7 +75,7 @@ type Config struct {
 	watchmanLaunch                          func(WatchmanConfig) ([]string, []string, error)
 	watchmanRestartDelay                    time.Duration
 	testPG                                  testPGConfig
-	harnessRuntime                          string
+	prepareClient                           func(context.Context, shimwire.HarnessIdentity, []string, io.Writer) (*os.File, os.FileInfo, error)
 	harnessDefaults                         string
 }
 
@@ -345,7 +345,6 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 	if err != nil {
 		return false, fmt.Errorf("read the runtime image's default harness: %w", err)
 	}
-	m.defaultOMP = defaultOMP
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
@@ -770,10 +769,10 @@ type manager struct {
 	mu                 sync.Mutex
 	child              *child
 	lastExit           *shimwire.LauncherExit
+	lastStart          *shimwire.LauncherStartResult
 	lastStop           uint64
 	requests           map[string]request
 	prepared           *preparedHarness
-	defaultOMP         *shimwire.HarnessIdentity
 	recovery           *preparedHarness
 	credentialRead     func(matched bool)
 	childStarting      func(mark startMark)
@@ -845,7 +844,7 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 
 func (m *manager) state() error {
 	m.mu.Lock()
-	state := shimwire.LauncherState{LastExit: m.lastExit}
+	state := shimwire.LauncherState{LastExit: m.lastExit, LastStart: m.lastStart}
 	if m.child != nil {
 		state.Child = &shimwire.LauncherChild{Generation: m.child.generation, PID: m.child.pid}
 	}
@@ -919,8 +918,6 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 		if err := runtime.CodexInstallFromEnv(command.Env).Validate(); err != nil {
 			return refuse(err)
 		}
-	} else if err := requireRoleOMP(m.defaultOMP, startHarnessTool(command.Env), command.Env); err != nil {
-		return refuse(err)
 	}
 	if command.PreparedHarness == "" {
 		prepared = nil
@@ -1281,6 +1278,9 @@ func (m *manager) awaitGitHubCredential(ctx context.Context, env []string, gener
 func (m *manager) remember(id string, body []byte, result shimwire.Frame) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if start, ok := result.(shimwire.LauncherStartResult); ok {
+		m.lastStart = &start
+	}
 	m.requests[id] = request{body: body, result: result}
 }
 

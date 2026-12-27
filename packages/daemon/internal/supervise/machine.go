@@ -2018,6 +2018,13 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			launching = l.harnessContext(starting)
 		}
 		loc, way, specRepository, err := m.start(launching, token, l.serving)
+		if starting.Err() != nil && l.serving != nil && errors.Is(context.Cause(starting), context.DeadlineExceeded) {
+			// A completed or stopped start can be confirmed after the request
+			// deadline. Finish only that recorded transition, on a fresh bound.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(starting), m.deps.Timeouts.Boot)
+			defer cancel()
+			starting = ctx
+		}
 		if l.releaseHarness != nil {
 			l.releaseHarness()
 			l.releaseHarness = nil
@@ -2074,6 +2081,13 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			l.harnessContext = func(ctx context.Context) context.Context { return runtime.WithHarnessRecovery(ctx, recovery) }
 			l.charged, l.stopFirst = false, false
 			continue
+		}
+		if errors.Is(err, runtime.ErrHarnessUnconfirmed) || l.serving == nil && (errors.As(err, new(*runtime.HarnessStartRecovery)) || errors.As(err, new(*runtime.HarnessStartPreserved))) {
+			m.claim.BootTokenHash, m.claim.CapabilityHash = nil, nil
+			m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+			writing, cancel := m.bounded(context.WithoutCancel(ctx))
+			defer cancel()
+			return m.failLaunch(writing, err, "the recorded client replacement was not confirmed")
 		}
 		m.retireHarnessServing(ctx, &l)
 		if starting.Err() != nil {
@@ -2554,7 +2568,8 @@ const (
 )
 
 func keepRecordedSession(ctx context.Context, err error) bool {
-	return runtime.HarnessRecoveryFrom(ctx) != nil || errors.As(err, new(*runtime.HarnessStartPreserved)) || errors.As(err, new(*runtime.HarnessStartRecovery))
+	return runtime.HarnessRecoveryFrom(ctx) != nil || errors.Is(err, runtime.ErrHarnessUnconfirmed) ||
+		errors.As(err, new(*runtime.HarnessStartPreserved)) || errors.As(err, new(*runtime.HarnessStartRecovery))
 }
 
 func preserveServingBeforeStart(serving *Claim, err error) error {

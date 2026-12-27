@@ -436,13 +436,6 @@ func TestAnOlderLauncherGetsNeitherPrepareNorStopForASelectedHarness(t *testing.
 	if err := os.WriteFile(file, []byte(`{"LEGION_HARNESS_OMP_VERSION":"1.2.3","LEGION_HARNESS_OMP_SHA256":"`+strings.Repeat("a", 64)+`"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	selection, err := g.r.harnessEnvironment()
-	if err != nil {
-		t.Fatal(err)
-	}
-	g.r.harnessProbeMu.Lock()
-	g.r.harnessVerified = selection
-	g.r.harnessProbeMu.Unlock()
 	before := len(g.sent(spec.Claim))
 	_, release, err := g.r.PrepareHarnessStart(g.ctx, previous, spec.Generation+1, func(context.Context) (runtime.Backend, error) {
 		return runtime.BackendOmp, nil

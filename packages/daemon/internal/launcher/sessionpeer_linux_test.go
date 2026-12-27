@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -245,6 +246,12 @@ func TestASealedRolesExecutableKeepsTheWriterAndMemoryIdentity(t *testing.T) {
 	}
 }
 
+func cachedClient(path string) func(context.Context, shimwire.HarnessIdentity, []string, io.Writer) (*os.File, os.FileInfo, error) {
+	return func(_ context.Context, h shimwire.HarnessIdentity, _ []string, _ io.Writer) (*os.File, os.FileInfo, error) {
+		return sealHarness(path, h.SHA256)
+	}
+}
+
 func TestPreparingTheReplacementLeavesTheOldProcessUntilVerifiedStart(t *testing.T) {
 	t.Parallel()
 	sleep, err := exec.LookPath("sleep")
@@ -256,11 +263,8 @@ func TestPreparingTheReplacementLeavesTheOldProcessUntilVerifiedStart(t *testing
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	cached, helper := filepath.Join(dir, "cached"), filepath.Join(dir, "helper")
+	cached := filepath.Join(dir, "cached")
 	if err := os.WriteFile(cached, body, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(helper, []byte(fmt.Sprintf("#!/bin/sh\n[ \"$1 $2\" = 'omp --prepare-path' ] || exit 2\nprintf '%%s\\n' %q\n", cached)), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	var storeDown atomic.Bool
@@ -270,7 +274,7 @@ func TestPreparingTheReplacementLeavesTheOldProcessUntilVerifiedStart(t *testing
 		}
 		return nil
 	}}
-	g := newSessionRig(t, Config{harnessRuntime: helper, SessionDatabase: testDatabase, SessionDialer: dialer.build})
+	g := newSessionRig(t, Config{prepareClient: cachedClient(cached), SessionDatabase: testDatabase, SessionDialer: dialer.build})
 	old := shimwire.LauncherStart{ID: "old", Generation: 1, Argv: []string{sleep, "600"}, Files: map[string]string{"old": "old generation file"}}
 	if result := g.start(old); !result.OK || g.latest.Child == nil {
 		t.Fatalf("earlier process did not start: %+v", result)
@@ -366,17 +370,14 @@ func recoverStoppedHarness(t *testing.T, fault string) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	helper, cache := filepath.Join(dir, "helper"), filepath.Join(dir, "cache")
-	if err := os.WriteFile(helper, []byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' %q\n", cache)), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	cache := filepath.Join(dir, "cache")
 	dsn := testdb.PlainDatabase(t, "legion_harness_recovery")
 	database, dialer := sessionDatabaseAt(t, dsn)
 	file := filepath.Join(dir, "dsn")
 	if err := os.WriteFile(file, []byte(dsn), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	g := claudeRigOn(t, newSessionRig(t, Config{harnessRuntime: helper, harnessDefaults: dir, StopGrace: time.Second,
+	g := claudeRigOn(t, newSessionRig(t, Config{prepareClient: cachedClient(cache), harnessDefaults: dir, StopGrace: time.Second,
 		SessionDatabase: database, SessionDialer: dialer.build}), file)
 	if _, err := ompsessions.Import(t.Context(), g.conn, g.transcript, []byte("{}\n"), time.Now()); err != nil {
 		t.Fatal(err)
@@ -522,18 +523,15 @@ func TestACommittedPreparedStartFinishesAfterADaemonReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	cached, helper := filepath.Join(dir, "cached"), filepath.Join(dir, "helper")
+	cached := filepath.Join(dir, "cached")
 	if err := os.WriteFile(cached, body, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(helper, []byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' %q\n", cached)), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	token := ownToken("launcher-token")
 	endpoint := listenForLauncher(t, token)
 	managers, err := newManagers(Config{Connect: "tcp://" + endpoint.Addr().String(), Token: token,
 		Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", PrivateDir: shortTempDir(t),
-		Stderr: &lockedBuffer{}, StopGrace: time.Second, harnessRuntime: helper}, &pidGuard{})
+		Stderr: &lockedBuffer{}, StopGrace: time.Second, prepareClient: cachedClient(cached)}, &pidGuard{})
 	if err != nil {
 		t.Fatal(err)
 	}

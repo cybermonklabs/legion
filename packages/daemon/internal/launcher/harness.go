@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -61,20 +60,6 @@ func selectedHarness(tool string, env []string) (shimwire.HarnessIdentity, error
 		}
 	}
 	return shimwire.HarnessIdentity{}, nil
-}
-
-func requireRoleOMP(defaultOMP *shimwire.HarnessIdentity, tool string, env []string) error {
-	if defaultOMP == nil || tool != "omp" || os.Getenv("LEGION_HARNESS_REQUIRE_ROLE_OMP") != "1" {
-		return nil
-	}
-	omp, err := selectedHarness("omp", env)
-	if err != nil {
-		return err
-	}
-	if omp.Tool == "" {
-		return errors.New("this worker requires an explicit Oh My Pi version and executable SHA-256")
-	}
-	return nil
 }
 
 func startHarnessTool(env []string) string {
@@ -242,9 +227,6 @@ func (m *manager) prepareHarness(ctx context.Context, command shimwire.LauncherP
 	if err := command.Validate(); err != nil {
 		return refuse(err)
 	}
-	if err := requireRoleOMP(defaultOMP, command.Harness.Tool, command.Env); err != nil {
-		return refuse(err)
-	}
 	selected, _ := selectedHarness(command.Harness.Tool, command.Env)
 	if selected.Tool == "" && (defaultOMP == nil || *defaultOMP != command.Harness) {
 		return refuse(errors.New("the image does not declare this default Oh My Pi executable"))
@@ -255,27 +237,15 @@ func (m *manager) prepareHarness(ctx context.Context, command shimwire.LauncherP
 	if stale {
 		return refuse(fmt.Errorf("cannot prepare generation %d after it started or ended", command.Generation))
 	}
-	path := m.cfg.harnessRuntime
-	if path == "" {
-		path = shimwire.HarnessRuntimeExecutable
+	prepare := m.cfg.prepareClient
+	if prepare == nil {
+		prepare = prepareClient
 	}
 	bounded, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(bounded, path, command.Harness.Tool, "--prepare-path")
-	cmd.Env = mergeEnv(withoutHarnessSelection(os.Environ()), command.Env)
-	cmd.Stderr = m.stderr
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+	file, info, err := prepare(bounded, command.Harness, mergeEnv(withoutHarnessSelection(os.Environ()), command.Env), m.stderr)
 	if err != nil {
-		return refuse(fmt.Errorf("prepare %s %s in this pod: %w", command.Harness.Tool, command.Harness.Version, err))
-	}
-	artifact := strings.TrimSpace(string(out))
-	if !filepath.IsAbs(artifact) || strings.ContainsAny(artifact, "\r\n") {
-		return refuse(errors.New("harness runtime returned no absolute executable path"))
-	}
-	file, info, err := sealHarness(artifact, command.Harness.SHA256)
-	if err != nil {
-		return refuse(fmt.Errorf("seal %s %s for generation %d: %w", command.Harness.Tool, command.Harness.Version, command.Generation, err))
+		return refuse(fmt.Errorf("prepare %s %s for generation %d: %w", command.Harness.Tool, command.Harness.Version, command.Generation, err))
 	}
 	if err := bounded.Err(); err != nil {
 		_ = file.Close()

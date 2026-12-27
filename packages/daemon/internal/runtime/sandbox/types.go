@@ -146,7 +146,6 @@ type Options struct {
 	AgentSecrets                             *AgentSecrets
 	ControllerSlackChannels                  []string
 	Pod                                      Pod
-	HarnessProbe                             ImageProbe
 	RoleApps                                 appauth.RoleApps
 	RoleConfigFiles                          map[claim.Role][]string
 	ExperimentVariants                       []runtime.Variant

@@ -2,13 +2,11 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -227,26 +225,6 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 			}
 		}
 	}
-	var receipts []shimwire.HarnessIdentity
-	for _, want := range selected {
-		cmd := exec.CommandContext(ctx, shimwire.HarnessRuntimeExecutable, want.Tool, "--verify")
-		cmd.Env = shimwire.WithoutEnv(environ, shimwire.PreparedHarnessFDVariable)
-		cmd.Stderr = stderr
-		out, err := cmd.Output()
-		if err != nil {
-			fmt.Fprintf(stderr, "legion probe-image: verify %s %s: %v\n", want.Tool, want.Version, err)
-			if bootRun && ctx.Err() == nil {
-				return recordHarnessProbeFailure(bootprobe.HarnessTerminationFile, os.Getenv(bootprobe.HarnessProbePodUIDVariable), want, err, stderr)
-			}
-			return 1
-		}
-		observed := shimwire.HarnessReceipts(string(out))
-		if len(observed) != 1 || observed[0] != want {
-			fmt.Fprintf(stderr, "legion probe-image: %s %s has no matching executable receipt for %s\n", want.Tool, want.Version, want.SHA256)
-			return 1
-		}
-		receipts = append(receipts, observed[0])
-	}
 	env := map[string]string{}
 	for _, pair := range environ {
 		if name, value, ok := strings.Cut(pair, "="); ok {
@@ -362,34 +340,8 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	if natsUser != "" {
 		fmt.Fprintln(stdout, bootprobe.NATSUserLine(natsUser))
 	}
-	for _, receipt := range receipts {
-		fmt.Fprintln(stdout, receipt.Receipt())
-	}
 	fmt.Fprintln(stdout, bootprobe.OKLine(omp, expected, sessionStorage, agentModels, checked, modelFallback, ompVersion, sessionFlags.SessionID, sessionFlags.ResumeInCWD))
 	return 0
-}
-
-func recordHarnessProbeFailure(path, uid string, want shimwire.HarnessIdentity, err error, stderr io.Writer) int {
-	var exit *exec.ExitError
-	if uid == "" || !errors.As(err, &exit) || exit.ExitCode() != bootprobe.HarnessExecRefused {
-		return 1
-	}
-	tool := want.Tool
-	if tool == "claude" {
-		tool = "claudeCode"
-	}
-	body, err := json.Marshal(bootprobe.HarnessFailure{
-		PodUID: uid, Harness: tool, Version: want.Version, ExecutableSHA256: want.SHA256,
-		Reason: "launcher_binary_failed", Stage: "verify_exec",
-	})
-	if err == nil {
-		err = os.WriteFile(path, body, 0o600)
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "legion probe-image: write the harness refusal receipt: %v\n", err)
-		return 1
-	}
-	return bootprobe.HarnessExecRefused
 }
 
 type roleOverlays struct {

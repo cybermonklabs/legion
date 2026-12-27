@@ -517,26 +517,48 @@ func (d *launchers) discardHarness(ctx context.Context, launcher *launcherSessio
 	}
 }
 
+// The caller's deadline says nothing about which client is alive. Force a
+// fresh handshake and read its state, never replaying a start as a query.
+func (d *launchers) reconcilePrepared(ctx context.Context, token claim.Token, original *launcherSession, command shimwire.LauncherStart) (shimwire.Frame, error) {
+	original.close()
+	observe, cancel := context.WithTimeout(context.WithoutCancel(ctx), apiTimeout)
+	defer cancel()
+	session, err := d.await(observe, token, original.podUID)
+	if err != nil || !sameHarnessLauncher(original, session) {
+		return nil, errors.Join(runtime.ErrHarnessUnconfirmed, err)
+	}
+	session.mu.Lock()
+	state := session.state
+	session.mu.Unlock()
+	if !d.current(session) {
+		return nil, runtime.ErrHarnessUnconfirmed
+	}
+	if command.Replace != nil && state.Child != nil && state.Child.Generation == command.Replace.Generation {
+		return shimwire.LauncherStartResult{ID: command.ID, PreservedGeneration: state.Child.Generation, Error: "the serving client is still running"}, nil
+	}
+	result := state.LastStart
+	if result == nil || result.ID != command.ID {
+		return nil, runtime.ErrHarnessUnconfirmed
+	}
+	if result.OK && state.Child != nil && state.Child.Generation == command.Generation && result.RunningGeneration == command.Generation {
+		return *result, nil
+	}
+	if !result.OK && result.PreservedGeneration == 0 && state.Child == nil && result.Recovery != nil && command.Replace != nil &&
+		result.Recovery.StoppedGeneration == command.Replace.Generation && result.Recovery.ID != "" && result.Recovery.Harness.Validate() == nil {
+		return *result, nil
+	}
+	return nil, runtime.ErrHarnessUnconfirmed
+}
+
 func (d *launchers) start(ctx context.Context, token claim.Token, session *launcherSession, command shimwire.LauncherStart) error {
 	if d.beforeStart != nil {
 		d.beforeStart(ctx, token)
 	}
 	answer, _, err := d.requestSession(ctx, session, command, command.ID)
-	unsent := errors.Is(err, errLauncherUnsent)
-	if err != nil && command.PreparedHarness != "" && ctx.Err() == nil {
-		reconnected, awaitErr := d.await(ctx, token, session.podUID)
-		if awaitErr == nil && sameHarnessLauncher(session, reconnected) && session != reconnected {
-			answer, _, err = d.requestSession(ctx, reconnected, command, command.ID)
-			unsent = unsent && errors.Is(err, errLauncherUnsent)
-		}
+	if err != nil && command.PreparedHarness != "" {
+		answer, err = d.reconcilePrepared(ctx, token, session, command)
 	}
 	if err != nil {
-		if command.PreparedHarness != "" && command.Replace != nil && unsent {
-			return &runtime.HarnessStartPreserved{
-				Previous: runtime.Locator{Claim: token, Sandbox: &runtime.SandboxLocator{PodUID: session.podUID, Generation: command.Replace.Generation}},
-				Cause:    err,
-			}
-		}
 		return err
 	}
 	result, ok := answer.(shimwire.LauncherStartResult)

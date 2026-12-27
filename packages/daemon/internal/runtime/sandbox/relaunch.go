@@ -92,11 +92,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	if recovery == nil {
-		if err := r.validateHarnesses(ctx, l.harnesses); err != nil {
-			return runtime.Locator{}, fmt.Errorf("launch %s: check its selected harnesses before relaunch: %w", spec.Claim, err)
-		}
-	}
 	release, err := r.lockPod(ctx, l.name)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("launch %s: take its pod's launch turn: %w", spec.Claim, err)
@@ -478,6 +473,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.terminationGrace))
 	defer cancel()
 	if ended {
+		if recovery != nil || (preflight != nil && preflight.id != "") {
+			previousUntouched = false
+			return fail("resume the recorded client", runtime.ErrHarnessUnconfirmed)
+		}
 		r.forget(spec.Claim)
 		r.join(loc)
 		return loc, nil
@@ -618,6 +617,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	previousUntouched = false
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
+		if preparation != "" {
+			return fail("start through its authenticated launcher", err)
+		}
 		return fail("start through its authenticated launcher", errors.Join(err, r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)))
 	}
 	if preflight != nil && preparation == preflight.id {
@@ -670,9 +672,6 @@ func (r *Runtime) PrepareHarnessStart(ctx context.Context, previous runtime.Loca
 	r.launchers.mu.Unlock()
 	if len(selection) == 0 && (session == nil || session.defaultOMP == nil) {
 		return apply, nil, nil
-	}
-	if err := r.validateHarnesses(ctx, selection); err != nil {
-		return nil, nil, fmt.Errorf("check the replacement's selected harnesses: %w", err)
 	}
 	bounded, cancel := context.WithTimeout(ctx, r.bootTimeout)
 	defer cancel()

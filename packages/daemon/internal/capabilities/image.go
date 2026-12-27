@@ -215,7 +215,7 @@ func claudeCode(ctx context.Context, img Image) (string, bool) {
 		evidence = append(evidence, img.ClaudeRoot+" holds "+claudePluginEvidence)
 	}
 	if envValue(img.Env, "LEGION_HARNESS_CLAUDE_VERSION") != "" || envValue(img.Env, "LEGION_HARNESS_CLAUDE_SHA256") != "" {
-		r := img.run(ctx, "/opt/legion/bin/harness-runtime", "claude", "--", "--version")
+		r := img.run(ctx, "/opt/legion/bin/claude-runtime", "--version")
 		if r.err != nil || r.exit != 0 {
 			why = append(why, r.failure())
 		} else {
