@@ -450,6 +450,8 @@ These observations prove the paths that ran, not every branch; the static reader
 `TestDocumentFreeGraphMigrationHasNoGateAndExactEffects` checks the empty-document fixture's nodes, tuples, heads, identity, absence of publication and absence of a document-gate lock in every mode.
 `TestTheReviewedCloseIsTheInstalledInertBody` reads the installed trigger, function body and settings, with a removed-seal-check control.
 `cmd/dispatch/graph_migration_lock_test.go` is the shared multiprocess harness for later migrations; add their arms there rather than copying the harness.
+The lock probe starts with every embedded migration except the files in its arm, including higher versions that merged first.
+It checks the recorded versions before opening the reader and writer. The separate apply-order test compares that deployed order with a fresh installation.
 
 **Graph writers register one graph plan per transaction.**
 `Pool.Begin` and `Pool.BeginTx` wrap every transaction, including transactions `pgx.BeginFunc` and `pgx.BeginTxFunc` begin over the pool.

@@ -28,31 +28,45 @@ var graphMigrationArms = []struct {
 	{"protocol zero schema and arrivals", []string{"20261224201607_graph_transaction_protocol.up.sql", "20261224201635_graph_transaction_arrivals.up.sql"}, "99990101000000_graph_lock_following.up.sql"},
 }
 
-func graphMigrationPartition(t *testing.T, source []pgmigrate.Migration, files []string) (prefix, added fstest.MapFS) {
+func graphMigrationPartition(t *testing.T, source []pgmigrate.Migration, files []string) (base, added fstest.MapFS) {
 	t.Helper()
+	base = fstest.MapFS{}
 	added = fstest.MapFS{}
-	first := 0
 	for _, migration := range source {
-		if !slices.Contains(files, migration.Name) {
-			continue
+		// Main can acquire higher versions while the graph migrations are under review.
+		set := base
+		if slices.Contains(files, migration.Name) {
+			set = added
 		}
-		if first == 0 || migration.Version < first {
-			first = migration.Version
-		}
-		added["migrations/"+migration.Name] = &fstest.MapFile{Data: []byte(migration.SQL)}
+		set["migrations/"+migration.Name] = &fstest.MapFile{Data: []byte(migration.SQL)}
 	}
 	for _, file := range files {
 		if added["migrations/"+file] == nil {
 			t.Fatalf("required added migration %s is absent", file)
 		}
 	}
-	prefix = fstest.MapFS{}
-	for _, migration := range source {
-		if migration.Version < first {
-			prefix["migrations/"+migration.Name] = &fstest.MapFile{Data: []byte(migration.SQL)}
+	return base, added
+}
+
+func requireGraphMigrationBase(t *testing.T, ctx context.Context, db *store.Store, embedded []pgmigrate.Migration, additions []string) {
+	t.Helper()
+	var versions []int64
+	if err := db.Pool.QueryRow(ctx, `select array_agg(version order by version) from schema_migrations`).Scan(&versions); err != nil {
+		t.Fatal(err)
+	}
+	if len(versions) == 0 {
+		t.Fatal("the migration runner recorded no base versions")
+	}
+	for _, migration := range embedded {
+		_, recorded := slices.BinarySearch(versions, int64(migration.Version))
+		if recorded == slices.Contains(additions, migration.Name) {
+			t.Errorf("before the lock probe, recorded %s=%t, want %t", migration.Name, recorded, !recorded)
 		}
 	}
-	return prefix, added
+	if len(versions)+len(additions) != len(embedded) || t.Failed() {
+		t.Fatalf("the runner recorded %d base versions before %d additions, want all %d embedded versions", len(versions), len(additions), len(embedded))
+	}
+	t.Logf("before the lock probe, the runner recorded %d base versions: %v", len(versions), versions)
 }
 
 //nolint:paralleltest // The observer must see the ALTER probe waiting on graph_tuples before the probe returns under its 15-second deadline.
@@ -80,8 +94,9 @@ func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {
 			}
 			baseline, added := graphMigrationPartition(t, embedded, arm.files)
 			if err := db.MigrateSet(setup, baseline); err != nil {
-				t.Fatalf("apply migration prefix before %s: %v", arm.name, err)
+				t.Fatalf("apply incorporated base before %s: %v", arm.name, err)
 			}
+			requireGraphMigrationBase(t, setup, db, embedded, arm.files)
 			if following != nil {
 				err := db.MigrateSet(setup, following)
 				var pgErr *pgconn.PgError
