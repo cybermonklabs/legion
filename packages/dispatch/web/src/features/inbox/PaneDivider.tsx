@@ -56,7 +56,7 @@ export function PaneDivider({ onWidthChange, width }: PaneDividerProps): ReactNo
       aria-valuemin={LIST_MIN_WIDTH}
       aria-valuenow={drawn}
       aria-valuetext={`List ${drawn} px wide`}
-      className={`col-start-2 row-start-2 mx-2 h-full w-0.5 shrink-0 cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+      className={`col-start-2 row-start-2 mx-2 h-full w-0.5 shrink-0 cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 xl:mx-3 ${borderDefault} ${focusVisibleRing}`}
       data-testid="inbox-pane-divider"
       onDoubleClick={() => setWidth(DEFAULT_LIST_WIDTH)}
       onKeyDown={(event) => {

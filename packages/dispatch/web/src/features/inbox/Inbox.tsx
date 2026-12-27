@@ -1641,10 +1641,10 @@ function InboxBody({
   };
   const doneControl = <DoneControl done={done} onPress={toggleDone} />;
   const headerLineOf = (controls?: ReactNode, insideColumns = false): ReactNode =>
-    columns && !insideColumns ? null : header.kind === "page" ? (
+    insideColumns !== (columns && tightHead) ? null : header.kind === "page" ? (
       columns ? (
         <div
-          className={tightHead ? "col-start-1 row-start-1 mb-2 pr-3" : "col-span-full row-start-1 mb-4"}
+          className={tightHead ? "col-start-1 row-start-1 mb-2 pr-3" : "mb-4"}
           data-inbox-head=""
         >
           <h1 className="sr-only">Inbox</h1>
