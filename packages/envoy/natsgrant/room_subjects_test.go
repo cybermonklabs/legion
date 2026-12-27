@@ -2,11 +2,9 @@ package natsgrant_test
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -64,26 +62,21 @@ func roomGrantProblem(name string, grant natsgrant.Permissions, dispatch bool) e
 		return fmt.Errorf("%s: open %s direction", name, direction)
 	}
 	for _, direction := range []struct {
-		name        string
-		allow, deny []string
+		name   string
+		allow  []string
+		admits func(subject string) bool
 	}{
-		{"publish", grant.Publish, grant.PublishDeny},
-		{"subscribe", grant.Subscribe, grant.SubscribeDeny},
+		{"publish", grant.Publish, func(subject string) bool { return publishes(grant, subject) }},
+		{"subscribe", grant.Subscribe, func(subject string) bool { return admitsPlain(grant, subject) }},
 	} {
 		if !dispatch {
-			for _, entry := range direction.allow {
-				if natsserver.SubjectsCollide(strings.Fields(entry)[0], "dispatch.rooms.>") {
-					return fmt.Errorf("%s: %s allow entry %q overlaps dispatch.rooms.>", name, direction.name, entry)
-				}
+			if reach := reachingEntries(direction.allow, "dispatch.rooms.>"); len(reach) > 0 {
+				return fmt.Errorf("%s: %s allow entry %q overlaps dispatch.rooms.>", name, direction.name, reach[0])
 			}
 			continue
 		}
 		for _, subject := range []string{"dispatch.rooms.d.k", "dispatch.rooms.d.k.r"} {
-			matches := func(entry string) bool {
-				fields := strings.Fields(entry)
-				return len(fields) > 0 && natsserver.SubjectMatchesFilter(subject, fields[0])
-			}
-			if !slices.ContainsFunc(direction.allow, matches) || slices.ContainsFunc(direction.deny, matches) {
+			if !direction.admits(subject) {
 				return fmt.Errorf("%s: %s does not admit %q", name, direction.name, subject)
 			}
 		}
