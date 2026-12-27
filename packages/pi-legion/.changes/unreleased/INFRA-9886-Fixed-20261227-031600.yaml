@@ -3,6 +3,7 @@ body: |-
   Controller scenario tests ignore environment prebuilts outside Bazel and prepare their own checkout.
   Historical profiles pack their own plugins even when the current checkout requires keyed prebuilts.
   T36 retains fixed stage boundaries and existing logs under declared test outputs without changing shell output capture.
+  Controller scoring redacts overlapping credential literals in judge input and request diagnostics without changing credential grammar or evidence-binding rules.
 time: 2026-12-27T03:16:00Z
 custom:
   Issue: INFRA-9886

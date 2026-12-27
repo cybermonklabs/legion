@@ -513,7 +513,10 @@ def retain_bound_diagnostics(output, logs, labels, results, errors):
             for item in result.get("testActionOutput", []):
                 name = item.get("name", "")
                 if not (
-                    name in {"test.outputs", "test.outputs_manifest"}
+                    name in {
+                        "test.outputs", "test.outputs_manifest",
+                        "test.outputs_manifest__MANIFEST", "test.outputs__outputs.zip",
+                    }
                     or name.startswith(("test.outputs/", "test.outputs_manifest/"))
                 ):
                     continue

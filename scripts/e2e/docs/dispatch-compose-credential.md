@@ -14,6 +14,9 @@ bazel test --config=ci //scripts:dispatch_compose_credential_live_test
 This small, short test uses declared binaries and loaded images; it builds or pulls nothing at test runtime.
 It starts its own PostgreSQL, real identity issuer, real broker and NATS auth-callout hub, then starts the production Compose Dispatch twice against that same hub.
 PostgreSQL initializes while the independent issuer and NATS start; its readiness and SQL checks still precede the broker start.
+PostgreSQL uses Docker's default bridge and fixed container port 5432 without publishing a host port.
+The proof inspects its confirmed run-owned container ID and validates that container's bridge IPv4 address before constructing the database URLs.
+The issuer, broker, NATS hub and production Compose Dispatch use the daemon's host network.
 The test uses the production entrypoint, image user and read-only token-directory bind.
 A staging helper copies the token onto the Docker daemon's host, since the sandbox's file paths are not paths on that host.
 The token directory holds only `token`, mode 0644, with mode 0755 on the directory and mode 0700 on its parent.
@@ -27,8 +30,11 @@ Sanitized logs and health, connection, refusal and resource summaries are retain
 The test log records phase times and bounded sanitized container logs on failure.
 The two starts share their run-owned data volume so that Dispatch keeps its generated signing key while a stopped predecessor's database registration expires.
 Teardown removes only the run's Compose service, helper containers, volumes and staged path.
-Containers and volumes carry a private per-run ownership label; cleanup reconciles acquisitions before deleting containers by ID or volumes by their verified names.
-The staging helper creates its parent exclusively and checks an ownership marker in that closed parent before removing the staged path.
+Cleanup retains confirmed immutable container IDs when a later inspection fails, and reconciles uncertain acquisitions only when it can read their ownership labels.
+Containers are removed by ID; volumes require fresh ownership validation because their names are not immutable IDs.
+The confirmed staging helper attempts marker-checked path removal before helper removal, including when its running state is unknown.
+The staging parent is created exclusively; path removal refuses a symbolic link or a mismatched ownership marker.
+Inspection and cleanup errors remain failures even when other owned resources are removed.
 
 The label runs in the normal affected pull-request CI placement, which provides the isolated Docker daemon described in [Tests that start containers](../../../docs/testing/bazel-test-containers.md).
 A Legion issue pod has no Docker and cannot run this live case.
@@ -99,5 +105,6 @@ It also executes the manual entry through URI construction to check that unrelat
 Independent verification removes dollar escaping or either limit in temporary copies and requires the render check to fail; the label does not run those mutations itself.
 `compose_nats_token_test` checks the unchanged production directory bind, `/dev/null` fallback and executed entrypoint on both Compose versions.
 The ownership label exercises the live driver's acquisition and cleanup methods through a controlled Docker transport, with actual staging-directory operations on private scratch storage.
-It checks collisions, partial starts and uncertain results; it does not prove live credential admission or real Docker collision behavior.
+It checks collisions, partial starts, post-acquisition inspection failures, staging-helper state, marker and symlink refusal, name replacement and the owned PostgreSQL bridge endpoint.
+It does not prove live credential admission or real Docker collision behavior.
 None of these smaller labels substitutes for the live admitted/unset pair.

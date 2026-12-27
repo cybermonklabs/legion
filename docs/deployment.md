@@ -38,7 +38,7 @@ Both tmux and Kubernetes launches carry `LEGION_ROLE_PROFILE=rebuilt`, including
 The operator-controller secret response retains `roleProfile: rebuilt` for existing clients.
 Existing launch records retain their historical profile; every new launch records `rebuilt`.
 A role an issue's plan defines keeps its own prompt between shared guidance.
-Alerts and watched workflows' failed runs leave the controller.
+Alerts never reach the controller.
 Set `LEGION_ALERT_TOPIC` to their destination; with the variable unset, the daemon logs each as undelivered.
 
 Each of Legion's roles also gets its repository's role file, `.legion/roles/<role>.md`, where that file exists.
@@ -508,10 +508,15 @@ A 422 to a keyed dispatch may be the key's fault, which GitHub answers where a w
 Before that send, the relay marks the attempt answered, so nothing it records holds a later identical dispatch, which goes out at once. That send carries no `request_id`, so no look could tell its run from another agent's, and the relay never answers gh with a run it found by listing. An identical dispatch made while that send is in flight finds the new read, which takes no key, and goes out as written with nothing journaled: the relay records no keyed attempt for a send that carried no key.
 Where that send's answer is lost, or GitHub answers it with a 5xx, the call fails with the relay's own answer, a 502 for a lost answer and GitHub's status for a 5xx. Its message says that the outcome is unknown and a run may have started, to check `gh run list --workflow <w> --event workflow_dispatch` (`<w>` the workflow dispatched) before dispatching again, and carries GitHub's 422 message. Where the relay's new read showed the workflow without `request_id`, the message also says that the workflow would need to declare it, as a string input carried in its `run-name`, to have its dispatches keyed; where that read failed, it says nothing of it, since the workflow may declare it already and the 422 be the agent's own.
 The `release.yaml`, `docs-pages.yaml` and `test-target.yaml` dispatches declare `request_id` and carry it in their run names.
-To build test images, run `gh workflow run release.yaml --ref <branch-or-tag>` on a ref other than `main`.
-The release workflow builds the Listener, worker and loadtest images at that commit without registry write permission.
+To build test images, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>`.
+The release workflow builds the worker, Listener, merge window, intake receiver and NATS hub images from that commit without registry write permission.
+It builds the loadtest image only if the selected commit contains `packages/envoy/docker/loadtest.Dockerfile`.
+It builds the PostgreSQL fixture only if the selected commit contains `bazel/images/postgres/BUILD.bazel`.
 After the build succeeds, the "Publish the Envoy Listener release" workflow on `main` pushes only `test-<full commit SHA>` tags.
-Find its `Publish test images · <full commit SHA>` run and use the digest of the image you need from the run summary.
+If the selected commit has the loadtest Dockerfile, the publisher requires both architecture archives before it pushes any tag.
+If the selected commit requires the PostgreSQL fixture, the publisher checks its archive before pushing any tag.
+The PostgreSQL fixture uses `ghcr.io/cybermonklabs/legion/postgres-fixture`, separate from the NATS hub's `ci` package.
+Find the `Publish test images · build <run-id>` run for the build and use the image digest in its summary.
 Production releases run only on a push to `main`.
 Retry only the newest push-triggered release after this cutover with `gh run rerun <run-id> --failed`.
 An older rerun keeps its original workflow and trigger and can replace the newest pending release.
@@ -1123,6 +1128,7 @@ Only after every label, declared attempt, run, shard and report passes validatio
 Any refusal leaves `cases` empty, per-report case counts null and completeness unknown, with no certified Go-event references.
 Every available confined XML and log is then retained as an UNVERIFIED diagnostic, including reports copied before a later label or attempt failed; its bytes prove no attempt or case ran.
 Requested targets' regular files under `test.outputs`, and Bazel's output archive and manifest, are copied as bytes and never extracted.
+The BEP names `test.outputs__outputs.zip` and `test.outputs_manifest__MANIFEST`, along with shorthand and slash-prefixed forms, use that same confined diagnostic-copy path.
 `diagnostics` records each retained path, byte count, SHA-256 and only the configuration, run, shard and attempt identity actually observed.
 An interrupted stream uses the confined requested-target fallback, without inventing missing identity.
 All diagnostic files remain `UNVERIFIED`; `diagnostic_errors` reports missing, unsafe, conflicting or unreadable files separately from the evidence verdict.
@@ -1549,7 +1555,6 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_GH_PATH` | sets | The real gh the pane's `legion gh` wrapper runs, resolved by the daemon so that no wrapper answers in its place. |
 | `LEGION_LEAK_CHECKER_MANIFEST_SHA256` | sets | The deployment's leak-check manifest digest, which a pane's `legion gh` holds the installed check to. |
 | `LEGION_CONTROLLER` | sets | `1` on the controller's own pane, which the plugin classifies the session by. |
-| `LEGION_SLACK_CHANNELS` | sets | The controller pane's Slack channels, always empty here: only a controller enrolled with the secrets broker may have them. |
 | `GH_CONFIG_DIR` | sets | The bundle directory of the owner the launch's repository routes to, so the pane's gh acts as the role's App. |
 | `GIT_TERMINAL_PROMPT` | sets | `0`: a git in a pane must fail rather than wait at a prompt for a credential, since nobody is there to answer it. |
 | `ENVOY_URL` | sets | The Envoy address the pane's client dials. |
@@ -1660,7 +1665,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `XDG_*` | removes | Under a pane user, the daemon's own XDG base directories, `XDG_RUNTIME_DIR` among them, are the daemon user's, which the pane user neither reads nor writes. |
 
 - **`pane_env`** refuses every name the runtime sets on a pane itself (its own `LEGION_*` names,
-  the gh variables, `PI_CONFIG_FILES`, `LEGION_CONTROLLER`, `LEGION_SLACK_CHANNELS`), the
+  the gh variables, `PI_CONFIG_FILES`, `LEGION_CONTROLLER`), the
   variables it sets on every Claude Code pane
   (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_DISABLE_CRON`), the one it sets to `1` on every pane that
   resumes a recorded Oh My Pi session (`OMP_SESSION_EXCLUSIVE`, which holds that Oh My Pi to the
@@ -1957,8 +1962,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   Entry numbers start at 1.
   A write or removal error uses `[the variable name]` for a token-shaped filename in the provider keys directory.
 - **`controller: daemon`** works under tmux too: the daemon launches the controller in a pane of
-  its own window, `controller`, working in `<state_dir>/controller`, told `LEGION_CONTROLLER=1` and
-  an empty `LEGION_SLACK_CHANNELS`, and supervises it like a root architect. It needs
+  its own window, `controller`, working in `<state_dir>/controller`, told `LEGION_CONTROLLER=1`,
+  and supervises it like a root architect. It needs
   `dispatch_url`. A project with no GitHub owner to mint for runs it with gh acting as nobody, its
   gh directory empty.
 - **The daemon replaces its own controller's session** under `controller: daemon`, under either

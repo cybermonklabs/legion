@@ -650,6 +650,8 @@ Those walks require the isolated harness with `DISPATCH_E2E_MODELS=fake`; the na
 When the page dist emits DeliveryPage, the walk opens the June 1–2, 2024 window, requires the timeline heading and chart canvas, then clicks List and checks both seeded PR identities and titles.
 The current page instead must redirect `/delivery` to Inbox.
 The manual interaction inventory supplements the unchanged requirement that every emitted JavaScript and CSS file answer 200.
+When a visit fails, its primary error is retained before visibility diagnostics, including when an after-step changes which initial locators remain visible.
+A failed visibility diagnostic is retained alongside that error rather than replacing it.
 
 The walk rows also check browser RUM where the run serves it.
 While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.

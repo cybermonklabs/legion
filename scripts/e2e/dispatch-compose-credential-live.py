@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import collections
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -513,28 +514,51 @@ class CredentialProof:
         env_file = self.write_private("postgres.env", "POSTGRES_PASSWORD=" + self.password + "\n")
         self.postgres = self.create_container("postgres", self.pg_image, [
             "--shm-size", "1g", "--tmpfs", "/var/lib/postgresql:rw",
-            "--publish", "127.0.0.1::5432", "--env-file", env_file,
+            "--env-file", env_file,
         ], [
             "postgres", "-c", "shared_preload_libraries=pg_stat_statements,pg_textsearch",
             "-c", "pg_textsearch.compress_segments=off", "-c", "max_prepared_transactions=10",
         ], memory="2g")
         self.start(self.postgres)
 
+    def postgres_address(self):
+        identity = self.container_ids.get(self.postgres)
+        require(identity is not None, "PostgreSQL has no confirmed container identity")
+        owned = self.owned_resources("container", self.inspect_resources("container", [identity]))
+        require(len(owned) == 1 and owned[0]["Id"] == identity, "PostgreSQL's confirmed container is not owned")
+        host = owned[0].get("HostConfig", {})
+        network = owned[0].get("NetworkSettings", {})
+        require(host.get("NetworkMode") in ("default", "bridge"), "PostgreSQL is not on the default Docker bridge")
+        require(
+            not host.get("PortBindings") and not host.get("PublishAllPorts")
+            and not any((network.get("Ports") or {}).values()),
+            "PostgreSQL published a host port",
+        )
+        value = network.get("Networks", {}).get("bridge", {}).get("IPAddress")
+        require(isinstance(value, str), "owned PostgreSQL reported no valid bridge IPv4 address")
+        try:
+            address = ipaddress.IPv4Address(value)
+        except (ipaddress.AddressValueError, TypeError):
+            raise ProofFailure("owned PostgreSQL reported no valid bridge IPv4 address") from None
+        require(
+            not (address.is_loopback or address.is_unspecified or address.is_multicast or address.is_reserved),
+            "owned PostgreSQL reported no usable bridge IPv4 address",
+        )
+        return str(address) + ":5432"
+
     def wait_postgres(self):
+        endpoint = self.postgres_address()
         self.until("PostgreSQL's final initialization server", self.logs[self.postgres].pg_is_ready, containers=[self.postgres])
         self.until("PostgreSQL select 1", self.postgres_answers, containers=[self.postgres])
-        published = self.docker("reading PostgreSQL's published address", "port", self.postgres, "5432/tcp").stdout.strip()
-        self.address(published)
-        require(published.startswith("127.0.0.1:"), "PostgreSQL was not published on 127.0.0.1")
         self.broker_database = "dcc_broker_" + self.run_id
         self.dispatch_database = "dcc_dispatch_" + self.run_id
         self.docker(
-            "creating run-owned databases", "exec", self.postgres, "psql", "-Xq",
+            "creating run-owned databases", "exec", self.container_ids[self.postgres], "psql", "-Xq",
             "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres",
             "-c", 'CREATE DATABASE "' + self.broker_database + '"',
             "-c", 'CREATE DATABASE "' + self.dispatch_database + '"',
         )
-        base = "postgres://postgres:" + self.password + "@" + published + "/"
+        base = "postgres://postgres:" + self.password + "@" + endpoint + "/"
         self.broker_dsn = base + self.broker_database + "?sslmode=disable"
         self.dollar_marker = "credential-proof$DCC_LITERAL"
         query = urllib.parse.urlencode({"sslmode": "disable", "application_name": self.dollar_marker}, safe="$")
@@ -542,7 +566,7 @@ class CredentialProof:
 
     def postgres_answers(self):
         result = self.docker(
-            "probing PostgreSQL", "exec", self.postgres, "psql", "-XAtq",
+            "probing PostgreSQL", "exec", self.container_ids[self.postgres], "psql", "-XAtq",
             "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres", "-c", "select 1",
             check=False, cap=1,
         )
@@ -862,6 +886,7 @@ class CredentialProof:
             except Exception:
                 self.cleanup_errors.append("saving sanitized evidence failed")
             existing = []
+            identities = dict(self.container_ids)
             if self.containers:
                 try:
                     existing = self.owned_resources("container", self.inspect_resources("container", self.containers))
@@ -875,7 +900,8 @@ class CredentialProof:
                     } for container in existing])
                 except Exception:
                     self.cleanup_errors.append("reading registered resource summaries failed")
-            remaining = [container["Id"] for container in existing if container["Name"].lstrip("/") != self.stage]
+            identities.update(self.container_ids)
+            remaining = [identity for name, identity in identities.items() if name != self.stage]
             if remaining:
                 self.cleanup_command(
                     "removing Compose Dispatch and fixture containers",
@@ -892,11 +918,11 @@ class CredentialProof:
                         )
                 except Exception:
                     self.cleanup_errors.append("reading volume ownership failed")
-            stage = next((container for container in existing if container["Name"].lstrip("/") == self.stage), None)
-            if stage is not None:
-                identity = stage["Id"]
+            identity = identities.get(self.stage)
+            if identity is not None:
+                stage = next((container for container in existing if container["Id"] == identity), None)
                 if self.stage_attempted:
-                    if not stage["State"]["Running"]:
+                    if stage is None or stage.get("State", {}).get("Running") is not True:
                         self.cleanup_command("restarting the staging helper for removal", ["docker", "start", identity])
                     self.cleanup_command(
                         "removing daemon-side token staging",

@@ -153,6 +153,8 @@ Dispatch token literals use `dsp_` followed by 43 URL-safe base64 characters, in
 That fixed-length match has no word-boundary requirement, including when embedded in a longer value or followed by a suffix.
 Bearer, JWT and `e2e-token` prefixes match at the start of a value or after any character other than an ASCII letter or digit, including `_`.
 The same delimiter rule follows `e2e-token`; Bearer and JWT payloads retain their existing alphabets, minimum lengths and suffix handling.
+The scorer finds overlapping credential matches in each original string and merges overlapping spans before emitting redacted text.
+JSON values and unclassified-request diagnostics use the same operation; text created by redaction is never scanned again.
 
 Update strict-schema readers before enabling the proxy's new marker value, or deploy them together.
 A reader that predates `bodyIncomplete` rejects either marker; a reader that accepts only `"ambiguous-members"` rejects `"member-inspection-limit"`.

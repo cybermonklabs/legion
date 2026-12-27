@@ -1461,30 +1461,64 @@ class TestTargetProof(unittest.TestCase):
         self.assertEqual(proof["unverified_reports"], [])
 
     def test_bound_output_archive_and_manifest_are_copied_without_extraction(self):
-        events, report = self.fixture()
+        native_identity = {
+            "label": "//packages/envoy/internal/dispatch/store/storetest:storetest_test",
+            "run": 1, "shard": 1, "attempt": 1,
+            "configuration": {"id": "39d7b5f6c77898927df1f1859d886de196962a3e77935ff358e35ec581382aeb"},
+        }
         expected = {
             "test.outputs/outputs.zip": b"PK\x03\x04not an archive to extract\x00\xff",
             "test.outputs_manifest/MANIFEST": b"nested/stderr.log\t25\ttext/plain\n",
         }
-        for (relative, content), name in zip(expected.items(), ("test.outputs", "test.outputs_manifest")):
-            source = report / relative
-            source.parent.mkdir(parents=True, exist_ok=True)
-            source.write_bytes(content)
-            events[1]["testResult"]["testActionOutput"].append({"name": name, "uri": source.as_uri()})
-        self.save_events(events)
-        self.collect()
-        proof = json.loads((self.output / "proof.json").read_text())
-        self.assertEqual(proof["errors"], [])
-        self.assertEqual(proof["cases"], {LABEL: 2})
-        self.assertEqual(proof["diagnostic_errors"], [])
-        self.assertEqual(len(proof["diagnostics"]), 2)
-        for item in proof["diagnostics"]:
-            content = expected[item["source"].removeprefix("example/proof_test/")]
-            self.assertEqual((self.output / item["report"]).read_bytes(), content)
-            self.assertEqual(item["size_bytes"], len(content))
-            self.assertEqual(item["sha256"], hashlib.sha256(content).hexdigest())
-            self.assertNotIn("configuration", item["identity"])
-        self.assertFalse(any(path.name == "stderr.log" for path in (self.output / "diagnostics").rglob("*")))
+        for names, emitted in (
+            (("test.outputs", "test.outputs_manifest"), False),
+            (("test.outputs/outputs.zip", "test.outputs_manifest/MANIFEST"), False),
+            (("test.outputs__outputs.zip", "test.outputs_manifest__MANIFEST"), True),
+        ):
+            with self.subTest(names=names):
+                label = native_identity["label"] if emitted else LABEL
+                events, report = self.fixture(label=label)
+                if emitted:
+                    events[1]["id"]["testResult"] = native_identity
+                    events[1]["testResult"]["executionInfo"]["strategy"] = "processwrapper-sandbox"
+                for (relative, content), name in zip(expected.items(), names):
+                    source = report / relative
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    source.write_bytes(content)
+                    events[1]["testResult"]["testActionOutput"].append({
+                        "name": name, "uri": source.as_uri(), "length": len(content),
+                        "digest": hashlib.sha256(content).hexdigest(),
+                    })
+                events[1]["testResult"]["testActionOutput"].extend([
+                    {"name": "test.outputs__unexpected", "uri": (report / "test.outputs/outputs.zip").as_uri()},
+                    {"name": "test.outputs_manifest__unexpected", "uri": (report / "test.outputs_manifest/MANIFEST").as_uri()},
+                ])
+                self.save_events(events)
+                self.collect(process=emitted)
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertEqual(proof["errors"], [])
+                self.assertEqual(proof["cases"], {label: 2})
+                self.assertEqual(proof["report_evidence"][label], [{
+                    "run": 1, "shard": 1, "attempt": 1, "provenance": "test_xml",
+                    "cases": 2, "nested_case_completeness": "reported",
+                }])
+                self.assertEqual(proof["diagnostic_errors"], [])
+                self.assertEqual(proof["unverified_reports"], [])
+                self.assertEqual(len(proof["diagnostics"]), 2)
+                prefix = report.relative_to(self.root / "testlogs").as_posix() + "/"
+                self.assertCountEqual([item["source"] for item in proof["diagnostics"]],
+                                      [prefix + relative for relative in expected])
+                for item in proof["diagnostics"]:
+                    content = expected[item["source"].removeprefix(prefix)]
+                    self.assertEqual((self.output / item["report"]).read_bytes(), content)
+                    self.assertEqual(item["label"], label)
+                    self.assertEqual(item["identity"], events[1]["id"]["testResult"])
+                    self.assertEqual(item["evidence"], "UNVERIFIED")
+                    self.assertEqual(item["size_bytes"], len(content))
+                    self.assertEqual(item["sha256"], hashlib.sha256(content).hexdigest())
+                    if not emitted:
+                        self.assertNotIn("configuration", item["identity"])
+                self.assertFalse(any(path.name == "stderr.log" for path in (self.output / "diagnostics").rglob("*")))
 
     def test_fallback_diagnostics_survive_failure_timeout_and_interruption_without_invented_identity(self):
         events, report = self.fixture()

@@ -966,10 +966,14 @@ async function walk(
           await expect.poll(() => pending.size).toBe(0);
         }
       } catch (error) {
+        problems.push(String(error));
         for (const locator of shows) {
-          if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
+          try {
+            if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
+          } catch (diagnosticError) {
+            problems.push(String(diagnosticError));
+          }
         }
-        if (problems.length === 0) problems.push(String(error));
       }
       if (problems.length > 0) failures.push({ problems, url: visit.url });
     }
@@ -1323,10 +1327,14 @@ async function roll(
           .toBe(true);
         if (refused.length === before.refused) await visit.after?.(page);
       } catch (error) {
+        problems.push(String(error));
         for (const locator of shows) {
-          if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
+          try {
+            if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
+          } catch (diagnosticError) {
+            problems.push(String(diagnosticError));
+          }
         }
-        if (problems.length === 0) problems.push(String(error));
       }
       problems.push(...refused.slice(before.refused));
       if (problems.length > 0) {

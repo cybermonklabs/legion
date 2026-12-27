@@ -6,6 +6,8 @@ body: |-
   A sealed Compose proof verifies real issuer/broker/NATS admission and credential-less refusal.
   Its two Dispatch starts retain their generated signing key until final cleanup.
   Manual proof database URLs preserve PostgreSQL URI values, and cleanup removes only proof-owned resources.
+  Cleanup retains confirmed container IDs after inspection failures and attempts staged-path removal before deleting its helper.
+  The sealed proof uses PostgreSQL's owned bridge address without publishing a host port.
   Deployment guidance requires an encrypted remote NATS link and explains URL credential precedence.
   Count-filter checks declare the shared Design contrast types they read.
   Attribution proofs keep pushed fixture heads current and report failed delivery prerequisites before dependent checks.
