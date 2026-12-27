@@ -18,10 +18,9 @@ check() {
 }
 reported() { grep -q -E "(^|/)$fixture/$1: livecommits: " <<<"$log" && echo true || echo false; }
 
-[ -d "$dir" ] || { echo "nogocheck: $dir is no directory of nogo findings" >&2; exit 1; }
-log=$(cat "$dir/nogo.log" 2>/dev/null || true)
+log=$(cat "$dir/nogo.log") || { echo "nogocheck: no nogo log of $fixture to read" >&2; exit 1; }
 echo "The fixture's nogo log:"
-printf '%s\n' "${log:-(none: nogo found nothing)}"
+printf '%s\n' "$log"
 declare -A line_logs
 for pair in "$@"; do
   line_fixture=${pair%%=*}
