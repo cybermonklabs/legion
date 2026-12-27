@@ -209,11 +209,12 @@ func (p *transactionProbe) Head(ctx context.Context, owner, repo, number, sha st
 	p.asked++
 	var open int
 	if err := p.pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-		where datname = current_database() and pid <> pg_backend_pid() and xact_start is not null`).Scan(&open); err != nil {
+		where datname = current_database() and backend_type = 'client backend'
+			and pid <> pg_backend_pid() and xact_start is not null`).Scan(&open); err != nil {
 		p.t.Errorf("look for an open transaction: %v", err)
 	}
 	if open != 0 {
-		p.t.Errorf("%d transactions are open while the CI records are read, want none", open)
+		p.t.Errorf("open transactions while the CI records are read = %d, want 0", open)
 	}
 	return p.records.Head(ctx, owner, repo, number, sha)
 }
