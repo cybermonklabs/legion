@@ -546,7 +546,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-one names are leased. The fourteen timer loops also record each pass in duty_passes
+// Thirty-two names are leased. The fourteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -584,6 +584,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     legion-state-events.
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
 //   - search-items-fill: the BM25 counts fill (api.RunBM25CountsFill).
+//   - search-word-counts-fill: the search word counts' walk (api.RunSearchWordCountsFill), which
+//     the BM25 counts fill's caller runs once that fill has returned, so the one caller is inside
+//     one of the two names at a time.
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens, restore-decided-wordings and
 //     fill-review-content-hashes: the four sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.
@@ -639,9 +642,10 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
-// more, the BM25 counts fill one more, the meaning vector fill one more, the check states settler
-// one more, the HNSW freeze one more, the four sequential boot repairs one more, the three CI
-// intake holds and renewals six more, and the push sender's hold and renewal two more.
+// more, the BM25 counts fill and then the search word counts' walk one more, the meaning vector
+// fill one more, the check states settler one more, the HNSW freeze one more, the four sequential
+// boot repairs one more, the three CI intake holds and renewals six more, and the push sender's
+// hold and renewal two more.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.

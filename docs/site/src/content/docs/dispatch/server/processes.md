@@ -162,6 +162,7 @@ What the two processes share, and what each keeps to itself:
   Every other failure — no listener configured, a 403 the mode was refused with, a session that does not advertise it, a 409 for a stopped session, a 400 — settles at once.
   An intent still pending 24 hours after its commit settles `failed` with no further send, whether or not the relay tried it before; later deliveries to the same addressee then go on (`loadDuePassIntents`, `settlePastBoundIntent`).
   It records its last failure verbatim; without one, a tried intent reports that it may already have been delivered, and an untried one reports that it was not sent.
+  Where the post or its attempt holds a value that the server cannot decode, the intent and its attempt end with that error, after the last failure if there is one, and with no receipt event; an ERROR line names the intent (`endUnreadableIntent`).
   The request waits none of that out:
   a message's create and a Retry wait at most a second on the server's clock for the relay to settle the attempt they opened, and answer it `pending` when it has not settled by then (`awaitRelayOutcome`, R5 of dispatch://INFRA-7343), while a comment's create and a broadcast's create wait for nothing and answer their attempts pending.
   A mention of a session that is really gone therefore reads `failed: no live session` about twelve seconds after the write, whenever its reader next reads it.
@@ -226,7 +227,8 @@ What the two processes share, and what each keeps to itself:
   The settlement resumption is leased because a settlement reads the store under the document's lock whichever process runs it, so one process per minute arms every owed settlement.
 
 - The BM25 counts fill (lease `search-items-fill`, `api.RunBM25CountsFill`) is leased and is no loop of a cadence: it is one pass over the search table's long texts, started once at boot, and it takes its lease with no period because its record in `search_items_bm25_terms_fill` says when there is nothing left to do.
-  A process that finds the lease held logs the skip and tries again every five minutes until that record reads done, so a holder killed mid-pass costs the fill one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the counts are written.
+  A process that finds the lease held logs the skip and tries again every five minutes until that record reads done, so a holder killed mid-pass costs the fill one wait rather than lasting until something next boots.
+  Once that fill returns, its goroutine runs the search word counts' walk (lease `search-word-counts-fill`, `api.RunSearchWordCountsFill`) on the fill's reservation of the lease pool, so the two never hold a connection at once: the walk walks whenever a project is on the counts' not-filled list, looking every minute, and takes its lease with no period.
 
 - Held duties use a renewable hold, not a lease for each pass or delivery.
   Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lock, and the file text extractor's claim of its rows of `file_text` for a minute (`api.RunFileTextExtractor`, [Backfills](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files)).

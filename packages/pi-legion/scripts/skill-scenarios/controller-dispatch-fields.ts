@@ -116,6 +116,21 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"],
+      ["PUT", "/api/v2/issues/{key}/runs/{run}/report"],
+    ]),
+    fields: exclusions(["binding_id", "the launch binding's nonzero UUID"]),
+  },
+  {
+    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/report"]]),
+    fields: exclusions(
+      ["after_receipt", "the returned report receipt's nonzero UUID that a correction names"],
+      ["failed_tasks.[]", "identifiers of failed implementation input tasks"],
+      ["verdict", "state or routing tags (pass or fail)"]
+    ),
+  },
+  {
+    match: routes([
       ["PUT", "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
       ["PUT", "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
       [
@@ -484,6 +499,13 @@ const SCOPED_QUERY = [
     fields: exclusions(
       ["as", "test-only stream selector"],
       ["before", "test-only history cursor the hook answers"]
+    ),
+  },
+  {
+    match: routes([["DELETE", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),
+    fields: exclusions(
+      ["cancel downgrade", "launch retirement flags (true or false)"],
+      ["obsolete_receipt", "the obsolete report receipt's nonzero UUID"]
     ),
   },
 ];

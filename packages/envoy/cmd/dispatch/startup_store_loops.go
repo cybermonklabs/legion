@@ -45,7 +45,10 @@ func (startup *startupState) startStoreLoops() {
 		startup.startMeaningVectorIndexBuild()
 	}
 	go api.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents)
-	go api.RunBM25CountsFill(ctx, database, leases.bm25CountsFill, startup.answersLatency, startup.serving)
+	go func() {
+		api.RunBM25CountsFill(ctx, database, leases.bm25CountsFill, startup.answersLatency, startup.serving)
+		api.RunSearchWordCountsFill(ctx, database, leases.bm25CountsFill)
+	}()
 	go api.RunFileTextExtractor(ctx, database, startup.fileStore)
 	startup.startSearchIndexBuild()
 	go api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
