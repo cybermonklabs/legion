@@ -531,6 +531,55 @@ read in the last 2 hours and does not list the decider, that is a broken approva
 session is answered `403 GRANT_CHAIN_INVALID`, and the line
 `broker: a grant's approval chain does not verify; it releases nothing` is written beside it.
 
+## Google session grants
+
+A `google-session` secret releases a JSON Web Token (JWT) for Google Workload Identity Federation.
+It uses agent tier and requires a `max-grant` of one hour or less.
+For a shared session secret, set `owner` to `shared` and list the registered VM and pod services in `requesters`.
+The deployment enables signing for a stored secret with `BROKER_GOOGLE_SESSION_SECRETS`, a whitespace-separated list of `<SECRET>=<key version>` entries.
+The stored `kms_key_version` must match that binding exactly.
+Give the broker `roles/cloudkms.signer` on the dedicated key for this issuer.
+A missing or mismatched binding is refused as `class=binding` before a signature.
+The grant creation check validates the value and binding without signing.
+
+The value has this form.
+
+```json
+{
+  "kms_key_version": "projects/example/locations/global/keyRings/sessions/cryptoKeys/oidc/cryptoKeyVersions/1",
+  "issuer": "https://broker.example.com",
+  "audience": "https://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/sessions/providers/broker",
+  "kid": "sessions-1",
+  "accounts": {
+    "example-fleet": ["dev-box-example-dev", "dev-box-example-research"],
+    "example-worker": ["legion-example-worker"]
+  }
+}
+```
+
+The broker signs with Cloud Key Management Service using `RS256` and the configured `kid`.
+The JWT has claims `iss`, `aud`, `sub`, `iat`, `exp` and `account`.
+Set `issuer`, `audience` and `kid` to the values the Google provider expects.
+Each `accounts` entry lists the account slugs allowed for one verified service.
+The broker selects a single `account` from the verified runtime and checks that the service allows it.
+A VM can assert `dev-box-<project>` for the project in its verified Compute Engine identity.
+A Legion pod can assert the `legion-<project>-worker` name of its verified Kubernetes service account.
+An unlisted service or a different runtime's account is refused.
+
+The subject is `<owner>:<session>`.
+The owner is the lowercase local part of the enrolled person's canonical sign-in email within `BROKER_SIGNIN_DOMAIN`, or the verified service name for a session that acts for no person.
+The owner uses `[a-z0-9._-]`, the enrolled session name uses `[A-Za-z0-9-]`, and the whole subject is at most 127 bytes.
+An enrollment without a session name is refused.
+Attribution is to the enrolled session name.
+A holder of a launcher credential for the same person or Google account can enroll under that session name.
+The broker verifies a pod's unique identifier and uses the session name its launcher supplied.
+
+The assertion expires at the earlier of the grant's end and one hour after issuance.
+Google Security Token Service sets the federated token's expiry to the assertion's expiry.
+For service account impersonation, set `service_account_impersonation.token_lifetime_seconds` to `900` in the external account file so that client requests 15-minute access tokens.
+The broker cannot enforce the lifetime of an access token that another client requests from Google IAM Credentials with the federated token.
+A failed mint ends the call without a credential.
+
 ## Anthropic federation grants
 
 An `anthropic-federation` secret gives a session an Anthropic access token for one organization,

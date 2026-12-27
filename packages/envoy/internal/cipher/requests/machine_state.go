@@ -704,6 +704,7 @@ type enrollmentRow struct {
 	// first issuer's, and for every other kind: a service's pod names its exchange entry's project
 	// only while that entry names this issuer (credentialProjects). Host is that credential's host.
 	Operator, Service, Subject, Issuer, Host *string
+	LauncherSubject                          *string
 	RuntimeID, Slot                          string
 	// SessionID is the Envoy session this enrollment recorded, empty for one that names none.
 	// It is read with the rest of the row, rather than looked up when a decision is logged, so
@@ -743,10 +744,11 @@ type enrollmentRow struct {
 // caller that decides
 // for the session reads it after locking the session's row, which RevokeByApprover holds while it
 // withholds, so a withhold either committed before the read or waits for the caller.
-// Create's check mint is the one caller that reads it on the pool under no lock
-// (checkProfiles): it decides only whether that request would reach a person and so whether to
-// ask GitHub about the request's profiles, never what the request is given, so a withhold that
-// commits beside it changes nothing but whether one check runs.
+// Create's checks before its transaction are the one caller that reads it on the pool under no
+// lock (checkBeforeCreate, which reads it once for both): they decide only whether that request
+// would reach a person, and so whether to ask GitHub about its profiles and whether to check a
+// google-session secret's binding, never what the request is given, so a withhold that commits
+// beside it changes nothing but whether one check runs.
 // The withheld names are read by the enrollment's own id, and an adoption carries a session's
 // withheld_secrets rows to the enrollment it moves to, so these are the names withheld from the
 // session rather than from a box it has left.
@@ -759,8 +761,8 @@ func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, fac
 	return m.requesterFor(ctx, q, m.principalOf(e), e, facts)
 }
 
-// requesterFor combines the authenticated principal with live withheld names and restriction
-// facts. Policy and request.created audit use the same person and service.
+// requesterFor adds live withheld names, restriction facts and the service
+// eligible to request a Google session assertion to the authenticated principal.
 func (m *Machine) requesterFor(ctx context.Context, q querier, principal SessionPrincipal, e enrollmentRow, facts projectFacts) (policy.Requester, error) {
 	if m.rolePodRosterStale(e) {
 		return policy.Requester{}, rolePodRosterUnavailable()
@@ -776,7 +778,11 @@ func (m *Machine) requesterFor(ctx context.Context, q querier, principal Session
 	if err != nil {
 		return policy.Requester{}, err
 	}
-	return facts.requester(policy.Requester{Operator: principal.Person, Service: principal.Service, Withheld: withheld, Restricted: e.Restricted}), nil
+	googleService, _ := m.googleSessionRuntime(e)
+	return facts.requester(policy.Requester{
+		Operator: principal.Person, Service: principal.Service, GoogleSessionService: googleService,
+		Withheld: withheld, Restricted: e.Restricted,
+	}), nil
 }
 
 // rosterMoved is a decision refused because its roster reading names another person than the
@@ -1189,7 +1195,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		}
 		if attempt == 1 {
 			if narrowing == nil {
-				if blocked, err = m.checkProfiles(ctx, principal, enr, scope, names, sorted, set, facts, obj.Reason, target, checkAlways); err != nil {
+				if blocked, err = m.checkBeforeCreate(ctx, principal, enr, scope, names, sorted, set, facts, obj.Reason, target, checkAlways); err != nil {
 					return Request{}, err
 				}
 			}
@@ -3048,10 +3054,10 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if err := tx.QueryRow(ctx, `select e.id,
 			e.dormant_since is not null or (e.revoked_at is null
 				and (enrollment_lease_live(e.lease_expires_at) or (`+enrollmentWouldGoDormant+`))),
-			e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.runtime_id, coalesce(e.session_id,'')
+			e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.runtime_id, coalesce(e.session_id,''), c.subject
 		from requests req join enrollments e on e.id = req.enrollment_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where req.record_id=$1 for share of e`, recordID).
-		Scan(&enr.ID, &mayGrant, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.RuntimeID, &enr.SessionID); err != nil {
+		Scan(&enr.ID, &mayGrant, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.RuntimeID, &enr.SessionID, &enr.LauncherSubject); err != nil {
 		return Decision{}, false, err
 	}
 	if m.testAdoptionHook != nil {
@@ -3588,10 +3594,10 @@ func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string,
 // The row carries the one roster reading the decision that reads it rests on (rosterRead).
 func (m *Machine) enrollment(ctx context.Context, id string) (enrollmentRow, error) {
 	var e enrollmentRow
-	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.issuer, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, coalesce(e.claim,'') from enrollments e
+	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.issuer, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, coalesce(e.claim,''), c.subject from enrollments e
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)`, id).
-		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Issuer, &e.Thumbprint, &e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.Claim)
+		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Issuer, &e.Thumbprint, &e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.Claim, &e.LauncherSubject)
 	if err != nil {
 		return e, err
 	}
