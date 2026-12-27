@@ -140,7 +140,7 @@ func linksOut(viewer func() string) string {
 	leftOut := `not exists (select 1 from own x where x.kind = f.node_kind and x.id = f.node_id)`
 	if viewer != nil {
 		leftOut += `
-		  and (` + textLink("f", closureLinkKinds) + ` or ` + sourceReadable("f.node_kind", "f.node_id", closureSeen, true, viewer) + `)`
+		  and (` + textLink("f", closureLinkKinds) + ` or ` + blockEndReadable("f.node_kind", "f.node_id", closureSeen, true, viewer) + `)`
 	}
 	return `
 		with own_documents as (
@@ -246,7 +246,7 @@ func linksIn(viewer func() string) string {
 	}
 	readable := ""
 	if viewer != nil {
-		readable = ` and ` + sourceReadable("r.node_kind", "r.node_id", closureSeen, true, viewer)
+		readable = ` and ` + blockEndReadable("r.node_kind", "r.node_id", closureSeen, true, viewer)
 	}
 	return `
 		with own_documents as (

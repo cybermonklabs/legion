@@ -27,6 +27,10 @@ func sourceReadable(kindExpr, idExpr, seen string, byRefKey bool, viewer func() 
 	return sql.String()
 }
 
+func blockEndReadable(kindExpr, idExpr, seen string, byRefKey bool, viewer func() string) string {
+	return `(` + kindExpr + ` <> '` + BlockNodeKind + `' or ` + blockSourceReadable(idExpr, seen, byRefKey, viewer) + `)`
+}
+
 type sourceAccessRule func(id, seen string, byRefKey bool, viewer func() string) string
 
 const everyRowTrue = `true`

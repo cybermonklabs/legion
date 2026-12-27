@@ -886,20 +886,19 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 	case query.Direction == "out":
 		args = append(args, pmdoc.LinkKinds())
 		link := textLink("e", "$"+strconv.Itoa(len(args)))
-		far := `(e.other_kind <> '` + BlockNodeKind + `' or ` + blockSourceReadable("e.other_id", seen, true, nil) + `)`
-		if viewer != nil {
-			far = sourceReadable("e.other_kind", "e.other_id", seen, true, viewer)
-		}
-		sql.WriteString(" and (" + link + " or " + far + ")")
+		sql.WriteString(" and (" + link + " or " + blockEndReadable("e.other_kind", "e.other_id", seen, true, viewer) + ")")
 	default:
 		citer := unhiddenKind(BlockNodeKind, "e.other_id", seen)
-		if viewer == nil {
-			citer += ` and ` + blockSourceReadable("e.other_id", seen, false, nil)
+		unresolved := query.viewer != nil
+		if !unresolved || viewer == nil {
+			citer += ` and ` + blockSourceReadable("e.other_id", seen, false, viewer)
 		}
-		rule := "(e.other_kind <> '" + BlockNodeKind + "' or (" + citer + "))" +
-			" and (e.other_kind <> '" + graphstore.KindPage + "' or " + pageSourceReadable("e.other_id", seen, false, viewer) + ")"
-		if viewer != nil {
+		rule := "(e.other_kind <> '" + BlockNodeKind + "' or (" + citer + "))"
+		switch {
+		case unresolved && viewer != nil:
 			rule += " and " + sourceReadable("e.other_kind", "e.other_id", seen, false, viewer)
+		case unresolved:
+			rule += " and (e.other_kind <> '" + graphstore.KindPage + "' or " + pageSourceReadable("e.other_id", seen, false, nil) + ")"
 		}
 		if writtenIn {
 			// A block's link and its store relations, read by their writers, were held to them
