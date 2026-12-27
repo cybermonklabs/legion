@@ -698,9 +698,21 @@ The compatibility patch carries complete old and new files, generated with `git 
 The test reconstructs both versions and verifies their Git blob IDs before parsing BUILD, `.bzl` and `MODULE.bazel` files with buildtools, Go module files with modfile, and Go source with `go/parser`.
 It accepts edits only to existing `BUILD`, `BUILD.bazel`, `.bzl`, `MODULE.bazel`, `go.mod`, `go.work`, `go.sum`, `go.work.sum` and `.go` files; renames, copies, mode changes, additions, deletions, binary sections and incomplete file contents are refused.
 It applies two checks and refuses the first failure with its file and changed line.
-First, no added or removed line may hold a folded module's path in any file, a carried label (`//x`, `//:x`, `:x`, or their `@`, `@@` and `@legion` forms, excluding `"//conditions:default"` and bare `:x` in Go source) in any file outside `go.*`, or `name =`, `visibility =` or `default_visibility =` in a BUILD or `.bzl` file.
-Second, it strips only the expressly permitted dependency-edit forms from both parsed sides, formats the remainder, and refuses the first difference: strings in a literal `tags` list; outside-repository labels in literal `deps`, `data`, `srcs` and `embedsrcs` lists (including through `+` and `select`); outside `load` paths without changing load symbols; any of those attributes, `+` operands or outside-keyed/default `select` calls left empty; `MODULE.bazel` `bazel_dep`, `use_repo` and `go_deps.*` calls whose `patches` and Gazelle `resolve` directives name only outside labels; `go.mod` and `go.work` `require`, `exclude`, `retract`, `go` and `toolchain` lines that name no folded module; sums files and Go source (apart from decoded Go string literals matching a folded path or carried label); and ordinary comments plus outside-label Gazelle `resolve` directives.
-An outside label, call or emptied attribute with `# keep` stays in, and every other Gazelle directive stays in; only `tags` removes its `# keep`.
+
+- The first check reads each added or removed line.
+  It refuses a folded module's path in any file.
+  It refuses a carried label (`//x`, `//:x`, `:x`, or their `@`, `@@` and `@legion` forms, but not `"//conditions:default"`) in a BUILD, `.bzl` or `MODULE.bazel` file.
+  In Go source it reads each line of a decoded string literal and each comment body, skipping only a `//go:`, `//nolint` or `//lint:` marker, and a bare `:x` there is no label.
+  It refuses `name =`, `visibility =` or `default_visibility =` in a BUILD or `.bzl` file, whatever the file's name.
+
+- The second check parses both sides, takes out only the permitted dependency-edit forms, formats the rest without the line-break choices the parser records for lists, dictionaries, calls and tuples, and refuses the first difference.
+  The permitted forms are strings in a literal `tags` list; outside-repository labels in literal `deps`, `data`, `srcs` and `embedsrcs` lists, also through `+` and `select`; and outside `load` paths, but not the symbols a load binds.
+  Each of those attributes, `+` operands and `select` calls that this leaves empty goes too, and so does an outside-keyed `select` entry left empty where the `select`'s default is empty.
+  In `MODULE.bazel` it takes out `bazel_dep`, `use_repo` and `go_deps.*` calls whose `patches` and Gazelle `resolve` directives name only outside labels.
+  In `go.mod` and `go.work` it takes out `require`, `exclude`, `retract`, `go` and `toolchain` lines that name no folded module.
+  It takes out sums files and Go source whole, since the first check covers them, and every comment except `# keep` and a Gazelle directive other than a `resolve` to an outside label.
+
+An outside label, call, `select` entry or emptied attribute with `# keep` stays in; only `tags` removes its `# keep`.
 The guard evaluates no Starlark: bindings, aliases, mutations, defaults and moved entries remain differences and are refused.
 The native action checks the fixture's repository identity before and after applying the patch.
 Whether a dependency change needs each hunk, and whether a Go hunk changes a declaration named by a carried map, stays with review.

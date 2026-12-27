@@ -5,9 +5,10 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"fmt"
-	"go/ast"
 	"go/parser"
+	"go/scanner"
 	"go/token"
+	"hash"
 	"path"
 	"regexp"
 	"slices"
@@ -18,14 +19,26 @@ import (
 	"golang.org/x/mod/modfile"
 )
 
+type nativeClockKind uint8
+
+const (
+	nativeClockKindInvalid nativeClockKind = iota
+	nativeClockKindBuild
+	nativeClockKindModuleBazel
+	nativeClockKindGoMod
+	nativeClockKindGoWork
+	nativeClockKindSum
+	nativeClockKindGo
+)
+
 var (
 	nativeClockFullIndex      = regexp.MustCompile(`^index ([0-9a-f]{40}|[0-9a-f]{64})\.\.([0-9a-f]{40}|[0-9a-f]{64}) (100644|100755)$`)
 	nativeClockPatchHunk      = regexp.MustCompile(`^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@(?: .*)?$`)
 	nativeClockQuotedPath     = regexp.MustCompile(`^"([^"\\]|\\([abfnrtv\\"]|[0-3][0-7]{2}))*"$`)
 	nativeClockFoldedPath     = regexp.MustCompile(`github\.com/sjawhar/(envoy|legion)($|[^\w.-]|\.(?:$|[^\w]))|(^|[^\w.-])census($|[^\w-])`)
 	nativeClockCarriedLabel   = regexp.MustCompile("(^|[\\s\"'`(\\[{,=])((@@?(legion\\+?)?)?//:?|:)[\\w.]")
-	nativeClockGoCarriedLabel = regexp.MustCompile("[\\s\"'`(\\[{,=](@@?(legion\\+?)?)?//:?[\\w.]")
-	nativeClockGoCommentNote  = regexp.MustCompile(`(^|\s)//(go:|nolint|lint:|\s*)`)
+	nativeClockGoCarriedLabel = regexp.MustCompile("(^|[\\s\"'`(\\[{,=])(@@?(legion\\+?)?)?//:?[\\w.]")
+	nativeClockGoDirective    = regexp.MustCompile(`^(?:go:\S*|nolint\S*|lint:\S*)`)
 	nativeClockProtectedAttr  = regexp.MustCompile(`\b(name|visibility|default_visibility)\s*=(?:[^=]|$)`)
 	nativeClockOutsideLabel   = regexp.MustCompile(`^@@?([\w.+~-]+)//`)
 	nativeClockKeepComment    = regexp.MustCompile(`^#\s*keep\b`)
@@ -59,14 +72,14 @@ func nativeClockPatchProblems(diff string) []string {
 		for last < len(lines) && !strings.HasPrefix(lines[last], "diff --git ") {
 			last++
 		}
-		file, versions, changed, err := nativeClockPatchFiles(lines[first:last])
+		file, kind, versions, changed, err := nativeClockPatchFiles(lines[first:last])
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("%s:1: %v", file, err))
 		} else if seen[file] {
 			problems = append(problems, file+":1: repeated git diff path")
 		} else {
 			seen[file] = true
-			if problem := nativeClockCompareFile(file, versions, changed); problem != "" {
+			if problem := nativeClockCompareFile(file, kind, versions, changed); problem != "" {
 				problems = append(problems, problem)
 			}
 		}
@@ -75,12 +88,12 @@ func nativeClockPatchProblems(diff string) []string {
 	return problems
 }
 
-func nativeClockPatchFiles(section []string) (string, [2][]byte, [2][]nativeClockChangedLine, error) {
+func nativeClockPatchFiles(section []string) (string, nativeClockKind, [2][]byte, [2][]nativeClockChangedLine, error) {
 	file := "patch"
 	var versions [2][]byte
 	var changedLines [2][]nativeClockChangedLine
-	fail := func(reason string) (string, [2][]byte, [2][]nativeClockChangedLine, error) {
-		return file, versions, changedLines, fmt.Errorf("%s", reason)
+	fail := func(reason string) (string, nativeClockKind, [2][]byte, [2][]nativeClockChangedLine, error) {
+		return file, nativeClockKindInvalid, versions, changedLines, fmt.Errorf("%s", reason)
 	}
 	if len(section) == 0 || !strings.HasPrefix(section[0], "diff --git ") {
 		return fail("expected git diff header")
@@ -93,7 +106,8 @@ func nativeClockPatchFiles(section []string) (string, [2][]byte, [2][]nativeCloc
 	if files[0] != files[1] {
 		return fail("only existing-file edits are permitted")
 	}
-	if nativeClockFileKind(file) == "" {
+	kind := nativeClockFileKind(file)
+	if kind == nativeClockKindInvalid {
 		return fail("not a BUILD, module, .bzl or Go file")
 	}
 	if len(section) < 6 {
@@ -196,24 +210,19 @@ func nativeClockPatchFiles(section []string) (string, [2][]byte, [2][]nativeCloc
 		if bytes.IndexByte(data, 0) >= 0 {
 			return fail("binary file content is not permitted")
 		}
-		var got string
-		header := []byte(fmt.Sprintf("blob %d\x00", len(data)))
+		var h hash.Hash
 		if len(index[1+side]) == 40 {
-			hash := sha1.New()
-			hash.Write(header)
-			hash.Write(data)
-			got = fmt.Sprintf("%x", hash.Sum(nil))
+			h = sha1.New()
 		} else {
-			hash := sha256.New()
-			hash.Write(header)
-			hash.Write(data)
-			got = fmt.Sprintf("%x", hash.Sum(nil))
+			h = sha256.New()
 		}
-		if got != index[1+side] {
+		fmt.Fprintf(h, "blob %d\x00", len(data))
+		h.Write(data)
+		if fmt.Sprintf("%x", h.Sum(nil)) != index[1+side] {
 			return fail(fmt.Sprintf("file version %d does not match its complete Git blob id", side+1))
 		}
 	}
-	return file, versions, changedLines, nil
+	return file, kind, versions, changedLines, nil
 }
 
 func nativeClockDiffPaths(header string) ([2]string, error) {
@@ -267,111 +276,177 @@ func nativeClockPatchPath(value, prefix string) (string, error) {
 	return file, nil
 }
 
-func nativeClockFileKind(file string) string {
+func nativeClockFileKind(file string) nativeClockKind {
 	switch base := path.Base(file); {
-	case base == "BUILD.bazel" || base == "BUILD" || strings.HasSuffix(base, ".bzl") || base == "MODULE.bazel":
-		return "build"
-	case base == "go.mod" || base == "go.work":
-		return "module"
+	case base == "MODULE.bazel":
+		return nativeClockKindModuleBazel
+	case base == "BUILD.bazel" || base == "BUILD" || strings.HasSuffix(base, ".bzl"):
+		return nativeClockKindBuild
+	case base == "go.mod":
+		return nativeClockKindGoMod
+	case base == "go.work":
+		return nativeClockKindGoWork
 	case base == "go.sum" || base == "go.work.sum":
-		return "sum"
+		return nativeClockKindSum
 	case strings.HasSuffix(base, ".go"):
-		return "go"
+		return nativeClockKindGo
 	}
-	return ""
+	return nativeClockKindInvalid
 }
 
-func nativeClockCompareFile(file string, versions [2][]byte, changed [2][]nativeClockChangedLine) string {
+func nativeClockCompareFile(file string, kind nativeClockKind, versions [2][]byte, changed [2][]nativeClockChangedLine) string {
 	for side := range changed {
 		for _, ch := range changed[side] {
-			if what := nativeClockForbiddenLine(file, ch.text); what != "" {
+			if what := nativeClockForbiddenLine(kind, ch.text); what != "" {
 				return fmt.Sprintf("%s:%d: changes a line that holds %s: %s", file, ch.line, what, strings.TrimSpace(ch.text))
+			}
+		}
+		if kind == nativeClockKindGo {
+			if problem := nativeClockForbiddenGoTokens(file, versions[side], changed[side]); problem != "" {
+				return problem
 			}
 		}
 	}
 	var rest [2][]nativeClockRemainder
-	var fileType build.FileType
 	for side, data := range versions {
-		items, kind, err := nativeClockStripFile(file, data)
+		items, err := nativeClockStripFile(file, kind, data)
 		if err != nil {
 			return fmt.Sprintf("%s:1: cannot parse file version %d: %v", file, side+1, err)
 		}
 		rest[side] = items
-		fileType = kind
 	}
-	return nativeClockCompareRemainder(file, rest[0], rest[1], fileType, changed)
+	return nativeClockCompareRemainder(file, rest[0], rest[1], changed)
 }
 
-func nativeClockForbiddenLine(file, line string) string {
-	base := path.Base(file)
-	clean := strings.NewReplacer(`"//conditions:default"`, "", `'//conditions:default'`, "").Replace(line)
-	switch {
-	case nativeClockFoldedPath.MatchString(line):
+func nativeClockCleanSelectDefault(text string) string {
+	return strings.NewReplacer(`"//conditions:default"`, "", `'//conditions:default'`, "").Replace(text)
+}
+
+func nativeClockForbiddenLine(kind nativeClockKind, line string) string {
+	if nativeClockFoldedPath.MatchString(line) {
 		return "a folded module's path"
-	case strings.HasSuffix(base, ".go"):
-		if nativeClockGoCarriedLabel.MatchString(nativeClockGoCommentNote.ReplaceAllString(clean, "$1 ")) {
+	}
+	switch kind {
+	case nativeClockKindBuild:
+		if nativeClockCarriedLabel.MatchString(nativeClockCleanSelectDefault(line)) {
 			return "a carried label"
 		}
-	case strings.HasPrefix(base, "go."):
-	case nativeClockCarriedLabel.MatchString(clean):
-		return "a carried label"
-	case base != "MODULE.bazel" && nativeClockProtectedAttr.MatchString(line):
-		return "a name or a visibility"
+		if nativeClockProtectedAttr.MatchString(line) {
+			return "a name or a visibility"
+		}
+	case nativeClockKindModuleBazel:
+		if nativeClockCarriedLabel.MatchString(nativeClockCleanSelectDefault(line)) {
+			return "a carried label"
+		}
 	}
 	return ""
 }
 
-func nativeClockStripFile(file string, data []byte) ([]nativeClockRemainder, build.FileType, error) {
-	switch nativeClockFileKind(file) {
-	case "module":
-		items, err := nativeClockStripModule(file, data)
-		return items, build.TypeDefault, err
-	case "sum":
-		return nil, build.TypeDefault, nil
-	case "go":
-		items, err := nativeClockStripGo(file, data)
-		return items, build.TypeDefault, err
-	case "build":
+func nativeClockForbiddenGoTokens(file string, data []byte, changed []nativeClockChangedLine) string {
+	changedLines := map[int]string{}
+	for _, ch := range changed {
+		changedLines[ch.line] = ch.text
+	}
+	fset := token.NewFileSet()
+	tf := fset.AddFile(file, fset.Base(), len(data))
+	var sc scanner.Scanner
+	sc.Init(tf, data, nil, scanner.ScanComments)
+	check := func(line int, text string, isString bool) string {
+		if nativeClockFoldedPath.MatchString(text) {
+			return fmt.Sprintf("%s:%d: changes a line that holds a folded module's path: %s", file, line, strings.TrimSpace(changedLines[line]))
+		}
+		clean := nativeClockCleanSelectDefault(text)
+		if isString {
+			clean = strings.ReplaceAll(clean, "//conditions:default", "")
+		}
+		if nativeClockGoCarriedLabel.MatchString(clean) {
+			return fmt.Sprintf("%s:%d: changes a line that holds a carried label: %s", file, line, strings.TrimSpace(changedLines[line]))
+		}
+		return ""
+	}
+	for {
+		pos, tok, lit := sc.Scan()
+		if tok == token.EOF {
+			return ""
+		}
+		if tok != token.STRING && tok != token.COMMENT {
+			continue
+		}
+		startLine := tf.Line(pos)
+		endLine := startLine + strings.Count(lit, "\n")
+		touchesChanged := false
+		for line := startLine; line <= endLine; line++ {
+			if _, ok := changedLines[line]; ok {
+				touchesChanged = true
+				break
+			}
+		}
+		if !touchesChanged {
+			continue
+		}
+		var segments []string
+		switch tok {
+		case token.STRING:
+			decoded, err := strconv.Unquote(lit)
+			if err != nil {
+				continue
+			}
+			segments = strings.Split(decoded, "\n")
+		case token.COMMENT:
+			body := lit
+			if rest, ok := strings.CutPrefix(body, "//"); ok {
+				body = nativeClockGoDirective.ReplaceAllString(rest, "")
+			} else if rest, ok := strings.CutPrefix(body, "/*"); ok {
+				body = strings.TrimSuffix(rest, "*/")
+			}
+			segments = strings.Split(body, "\n")
+		}
+		for i, seg := range segments {
+			line := startLine
+			if len(segments) == endLine-startLine+1 {
+				line = startLine + i
+			}
+			if _, ok := changedLines[line]; !ok {
+				continue
+			}
+			if problem := check(line, seg, tok == token.STRING); problem != "" {
+				return problem
+			}
+		}
+	}
+}
+
+func nativeClockStripFile(file string, kind nativeClockKind, data []byte) ([]nativeClockRemainder, error) {
+	switch kind {
+	case nativeClockKindGoMod, nativeClockKindGoWork:
+		return nativeClockStripModule(file, kind, data)
+	case nativeClockKindSum:
+		return nil, nil
+	case nativeClockKindGo:
+		if _, err := parser.ParseFile(token.NewFileSet(), file, data, parser.SkipObjectResolution); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	case nativeClockKindBuild:
 		parsed, err := build.Parse(file, data)
 		if err != nil {
-			return nil, build.TypeDefault, err
+			return nil, err
 		}
-		return nativeClockStripStarlark(parsed, path.Base(file) == "MODULE.bazel"), parsed.Type, nil
-	default:
-		return nil, build.TypeDefault, fmt.Errorf("not a BUILD, module, .bzl or Go file")
-	}
-}
-
-func nativeClockStripGo(file string, data []byte) ([]nativeClockRemainder, error) {
-	fset := token.NewFileSet()
-	parsed, err := parser.ParseFile(fset, file, data, parser.SkipObjectResolution)
-	if err != nil {
-		return nil, err
-	}
-	var rest []nativeClockRemainder
-	ast.Inspect(parsed, func(node ast.Node) bool {
-		lit, ok := node.(*ast.BasicLit)
-		if !ok || lit.Kind != token.STRING {
-			return true
-		}
-		value, err := strconv.Unquote(lit.Value)
+		return nativeClockStripBuild(parsed), nil
+	case nativeClockKindModuleBazel:
+		parsed, err := build.Parse(file, data)
 		if err != nil {
-			return true
+			return nil, err
 		}
-		if nativeClockForbiddenLine(file, strconv.Quote(value)) != "" {
-			rest = append(rest, nativeClockRemainder{
-				text: strconv.Quote(value),
-				line: fset.Position(lit.Pos()).Line,
-			})
-		}
-		return true
-	})
-	return rest, nil
+		return nativeClockStripModuleBazel(parsed), nil
+	default:
+		return nil, fmt.Errorf("not a BUILD, module, .bzl or Go file")
+	}
 }
 
-func nativeClockStripModule(file string, data []byte) ([]nativeClockRemainder, error) {
+func nativeClockStripModule(file string, kind nativeClockKind, data []byte) ([]nativeClockRemainder, error) {
 	var syntax *modfile.FileSyntax
-	if path.Base(file) == "go.work" {
+	if kind == nativeClockKindGoWork {
 		parsed, err := modfile.ParseWork(file, data, nil)
 		if err != nil {
 			return nil, err
@@ -385,9 +460,9 @@ func nativeClockStripModule(file string, data []byte) ([]nativeClockRemainder, e
 		syntax = parsed.Syntax
 	}
 	var rest []nativeClockRemainder
-	keep := func(kind string, tokens []string, comments *modfile.Comments, line int) {
-		text := kind + " " + strings.TrimPrefix(strings.Join(tokens, " "), kind+" ")
-		if slices.Contains([]string{"require", "exclude", "retract", "go", "toolchain"}, kind) && !nativeClockFoldedPath.MatchString(text) {
+	keep := func(directive string, args []string, comments *modfile.Comments, line int) {
+		text := strings.TrimSpace(directive + " " + strings.Join(args, " "))
+		if slices.Contains([]string{"require", "exclude", "retract", "go", "toolchain"}, directive) && !nativeClockFoldedPath.MatchString(text) {
 			return
 		}
 		for _, c := range slices.Concat(comments.Before, comments.Suffix, comments.After) {
@@ -399,16 +474,16 @@ func nativeClockStripModule(file string, data []byte) ([]nativeClockRemainder, e
 		switch stmt := stmt.(type) {
 		case *modfile.Line:
 			if len(stmt.Token) > 0 {
-				keep(stmt.Token[0], stmt.Token, stmt.Comment(), stmt.Start.Line)
+				keep(stmt.Token[0], stmt.Token[1:], stmt.Comment(), stmt.Start.Line)
 			}
 		case *modfile.LineBlock:
 			if len(stmt.Token) == 0 {
 				continue
 			}
-			kind := stmt.Token[0]
+			directive := stmt.Token[0]
 			before := len(rest)
 			for _, line := range stmt.Line {
-				keep(kind, line.Token, line.Comment(), line.Start.Line)
+				keep(directive, line.Token, line.Comment(), line.Start.Line)
 			}
 			if len(rest) > before {
 				var header []string
@@ -417,7 +492,7 @@ func nativeClockStripModule(file string, data []byte) ([]nativeClockRemainder, e
 				}
 				if len(header) > 0 {
 					rest = slices.Insert(rest, before, nativeClockRemainder{
-						text: kind + " " + strings.Join(header, " "),
+						text: directive + " " + strings.Join(header, " "),
 						line: stmt.Start.Line,
 					})
 				}
@@ -446,6 +521,8 @@ func nativeClockCommentGroups(expr build.Expr) []*build.Comments {
 		groups = append(groups, &expr.End.Comments)
 	case *build.LoadStmt:
 		groups = append(groups, &expr.Rparen.Comments)
+	case *build.IfStmt:
+		groups = append(groups, &expr.ElsePos.Comments)
 	}
 	return groups
 }
@@ -478,18 +555,40 @@ func nativeClockIsOutsideLabel(expr build.Expr) bool {
 	return ok && !nativeClockHasKeep(expr) && nativeClockIsOutsideLabelValue(lit.Value)
 }
 
-func nativeClockStripStarlark(parsed *build.File, module bool) []nativeClockRemainder {
-	var directives []nativeClockRemainder
+func nativeClockSelectDict(expr build.Expr) (*build.DictExpr, bool) {
+	call, ok := expr.(*build.CallExpr)
+	if !ok || len(call.List) != 1 {
+		return nil, false
+	}
+	name, ok := call.X.(*build.Ident)
+	if !ok || name.Name != "select" {
+		return nil, false
+	}
+	dict, ok := call.List[0].(*build.DictExpr)
+	return dict, ok
+}
+
+func nativeClockSelectKeyAllowed(expr build.Expr) (isDefault bool, ok bool) {
+	key, isStr := expr.(*build.StringExpr)
+	if !isStr {
+		return false, false
+	}
+	if key.Value == "//conditions:default" {
+		return true, true
+	}
+	return false, nativeClockIsOutsideLabel(key)
+}
+
+func nativeClockStripStarlarkCommon(parsed *build.File) {
 	stripComments := func(comments *build.Comments) {
 		for _, group := range []*[]build.Comment{&comments.Before, &comments.Suffix, &comments.After} {
-			*group = slices.DeleteFunc(slices.Clone(*group), func(c build.Comment) bool {
+			*group = slices.DeleteFunc(*group, func(c build.Comment) bool {
 				if nativeClockKeepComment.MatchString(c.Token) {
 					return false
 				}
-				match := nativeClockGazelleResolve.FindStringSubmatch(c.Token)
-				outside := match != nil && nativeClockIsOutsideLabelValue(match[1])
-				if strings.Contains(c.Token, "gazelle:") && !outside {
-					directives = append(directives, nativeClockRemainder{text: c.Token, line: c.Start.Line})
+				if strings.Contains(c.Token, "gazelle:") {
+					match := nativeClockGazelleResolve.FindStringSubmatch(c.Token)
+					return match != nil && nativeClockIsOutsideLabelValue(match[1])
 				}
 				return true
 			})
@@ -506,42 +605,28 @@ func nativeClockStripStarlark(parsed *build.File, module bool) []nativeClockRema
 			load.Module.Value = "@outside"
 		}
 	}
-	if module {
-		parsed.Stmt = slices.DeleteFunc(parsed.Stmt, func(stmt build.Expr) bool {
-			call, ok := stmt.(*build.CallExpr)
-			return ok && !nativeClockHasKeep(call) && nativeClockIsOutsideModuleCall(call)
-		})
-	} else {
-		build.Walk(parsed, func(node build.Expr, _ []build.Expr) {
-			call, ok := node.(*build.CallExpr)
-			if !ok {
-				return
-			}
-			call.List = slices.DeleteFunc(call.List, func(arg build.Expr) bool {
-				assign, ok := arg.(*build.AssignExpr)
-				if !ok {
-					return false
-				}
-				key, _ := assign.LHS.(*build.Ident)
-				switch {
-				case key == nil:
-					return false
-				case key.Name == "tags":
-					assign.RHS = nativeClockStripList(assign.RHS, func(elem build.Expr) bool {
-						_, ok := elem.(*build.StringExpr)
-						return ok
-					})
-					return nativeClockEmptyList(assign.RHS)
-				case nativeClockDepAttrs[key.Name]:
-					assign.RHS = nativeClockStripList(assign.RHS, nativeClockIsOutsideLabel)
-					return nativeClockEmptyList(assign.RHS) && !nativeClockHasKeep(assign)
-				default:
-					return false
-				}
-			})
-		})
-	}
-	rest := directives
+}
+
+func nativeClockClearLayoutFlags(parsed *build.File) {
+	build.Walk(parsed, func(node build.Expr, _ []build.Expr) {
+		switch node := node.(type) {
+		case *build.ListExpr:
+			node.ForceMultiLine = false
+		case *build.DictExpr:
+			node.ForceMultiLine = false
+		case *build.CallExpr:
+			node.ForceMultiLine = false
+			node.ForceCompact = false
+		case *build.TupleExpr:
+			node.ForceMultiLine = false
+			node.ForceCompact = false
+		}
+	})
+}
+
+func nativeClockStarlarkRemainder(parsed *build.File) []nativeClockRemainder {
+	nativeClockClearLayoutFlags(parsed)
+	var rest []nativeClockRemainder
 	appendFileComments := func(comments []build.Comment) {
 		for _, c := range comments {
 			rest = append(rest, nativeClockRemainder{text: c.Token, line: c.Start.Line})
@@ -550,7 +635,7 @@ func nativeClockStripStarlark(parsed *build.File, module bool) []nativeClockRema
 	appendFileComments(parsed.Comment().Before)
 	appendFileComments(parsed.Comment().Suffix)
 	for _, stmt := range parsed.Stmt {
-		text := nativeClockFormatExpr(stmt, parsed.Type)
+		text := nativeClockFormatExpr(stmt)
 		if text == "" {
 			continue
 		}
@@ -565,8 +650,50 @@ func nativeClockStripStarlark(parsed *build.File, module bool) []nativeClockRema
 	return rest
 }
 
-func nativeClockFormatExpr(expr build.Expr, fileType build.FileType) string {
-	lines := strings.Split(build.FormatString(&build.File{Type: fileType, Stmt: []build.Expr{expr}}), "\n")
+func nativeClockStripModuleBazel(parsed *build.File) []nativeClockRemainder {
+	nativeClockStripStarlarkCommon(parsed)
+	parsed.Stmt = slices.DeleteFunc(parsed.Stmt, func(stmt build.Expr) bool {
+		call, ok := stmt.(*build.CallExpr)
+		return ok && !nativeClockHasKeep(call) && nativeClockIsOutsideModuleCall(call)
+	})
+	return nativeClockStarlarkRemainder(parsed)
+}
+
+func nativeClockStripBuild(parsed *build.File) []nativeClockRemainder {
+	nativeClockStripStarlarkCommon(parsed)
+	build.Walk(parsed, func(node build.Expr, _ []build.Expr) {
+		call, ok := node.(*build.CallExpr)
+		if !ok {
+			return
+		}
+		call.List = slices.DeleteFunc(call.List, func(arg build.Expr) bool {
+			assign, ok := arg.(*build.AssignExpr)
+			if !ok {
+				return false
+			}
+			key, _ := assign.LHS.(*build.Ident)
+			switch {
+			case key == nil:
+				return false
+			case key.Name == "tags":
+				assign.RHS = nativeClockStripList(assign.RHS, func(elem build.Expr) bool {
+					_, ok := elem.(*build.StringExpr)
+					return ok
+				})
+				return nativeClockEmptyList(assign.RHS)
+			case nativeClockDepAttrs[key.Name]:
+				assign.RHS = nativeClockStripList(assign.RHS, nativeClockIsOutsideLabel)
+				return nativeClockEmptyList(assign.RHS) && !nativeClockHasKeep(assign)
+			default:
+				return false
+			}
+		})
+	})
+	return nativeClockStarlarkRemainder(parsed)
+}
+
+func nativeClockFormatExpr(expr build.Expr) string {
+	lines := strings.Split(build.FormatString(&build.File{Type: build.TypeBuild, Stmt: []build.Expr{expr}}), "\n")
 	lines = slices.DeleteFunc(lines, func(line string) bool { return strings.TrimSpace(line) == "" })
 	return strings.Join(lines, "\n")
 }
@@ -579,7 +706,7 @@ func nativeClockEmptyList(expr build.Expr) bool {
 func nativeClockStripList(expr build.Expr, drop func(build.Expr) bool) build.Expr {
 	switch expr := expr.(type) {
 	case *build.ListExpr:
-		expr.List = slices.DeleteFunc(slices.Clone(expr.List), drop)
+		expr.List = slices.DeleteFunc(expr.List, drop)
 	case *build.BinaryExpr:
 		if expr.Op == "+" {
 			expr.X, expr.Y = nativeClockStripList(expr.X, drop), nativeClockStripList(expr.Y, drop)
@@ -590,19 +717,28 @@ func nativeClockStripList(expr build.Expr, drop func(build.Expr) bool) build.Exp
 				return expr.X
 			}
 		}
-	case *build.CallExpr:
-		if name, ok := expr.X.(*build.Ident); ok && name.Name == "select" && len(expr.List) == 1 {
-			if dict, ok := expr.List[0].(*build.DictExpr); ok {
-				empty := true
-				for _, entry := range dict.List {
-					entry.Value = nativeClockStripList(entry.Value, drop)
-					key, _ := entry.Key.(*build.StringExpr)
-					empty = empty && nativeClockEmptyList(entry.Value) && !nativeClockHasKeep(entry) &&
-						key != nil && (key.Value == "//conditions:default" || nativeClockIsOutsideLabel(key))
+	default:
+		if dict, ok := nativeClockSelectDict(expr); ok {
+			hasEmptyDefault := false
+			for _, entry := range dict.List {
+				entry.Value = nativeClockStripList(entry.Value, drop)
+				if isDefault, allowed := nativeClockSelectKeyAllowed(entry.Key); allowed && isDefault && nativeClockEmptyList(entry.Value) {
+					hasEmptyDefault = true
 				}
-				if empty && !nativeClockHasKeep(expr) {
-					return &build.ListExpr{}
-				}
+			}
+			if hasEmptyDefault {
+				dict.List = slices.DeleteFunc(dict.List, func(entry *build.KeyValueExpr) bool {
+					isDefault, allowed := nativeClockSelectKeyAllowed(entry.Key)
+					return allowed && !isDefault && nativeClockEmptyList(entry.Value) && !nativeClockHasKeep(entry)
+				})
+			}
+			empty := true
+			for _, entry := range dict.List {
+				_, allowed := nativeClockSelectKeyAllowed(entry.Key)
+				empty = empty && nativeClockEmptyList(entry.Value) && !nativeClockHasKeep(entry) && allowed
+			}
+			if empty && !nativeClockHasKeep(expr) {
+				return &build.ListExpr{}
 			}
 		}
 	}
@@ -617,17 +753,14 @@ func nativeClockOnlyOutsideLabels(expr build.Expr) bool {
 		})
 	case *build.BinaryExpr:
 		return expr.Op == "+" && nativeClockOnlyOutsideLabels(expr.X) && nativeClockOnlyOutsideLabels(expr.Y)
-	case *build.CallExpr:
-		if name, ok := expr.X.(*build.Ident); ok && name.Name == "select" && len(expr.List) == 1 {
-			if dict, ok := expr.List[0].(*build.DictExpr); ok && !nativeClockHasKeep(expr) {
-				for _, entry := range dict.List {
-					key, _ := entry.Key.(*build.StringExpr)
-					if key == nil || (key.Value != "//conditions:default" && !nativeClockIsOutsideLabel(key)) || !nativeClockOnlyOutsideLabels(entry.Value) {
-						return false
-					}
+	default:
+		if dict, ok := nativeClockSelectDict(expr); ok && !nativeClockHasKeep(expr) {
+			for _, entry := range dict.List {
+				if _, allowed := nativeClockSelectKeyAllowed(entry.Key); !allowed || !nativeClockOnlyOutsideLabels(entry.Value) {
+					return false
 				}
-				return true
 			}
+			return true
 		}
 	}
 	return false
@@ -661,39 +794,71 @@ func nativeClockIsOutsideModuleCall(call *build.CallExpr) bool {
 	return outside
 }
 
+type nativeClockMismatchKind uint8
+
+const (
+	nativeClockMismatchNone nativeClockMismatchKind = iota
+	nativeClockMismatchRemoved
+	nativeClockMismatchAdded
+	nativeClockMismatchChanged
+)
+
+func nativeClockFirstMismatch[T any](before, after []T, text func(T) string) (nativeClockMismatchKind, int) {
+	for i := range max(len(before), len(after)) {
+		if i < len(before) && i < len(after) && text(before[i]) == text(after[i]) {
+			continue
+		}
+		if i >= len(after) || i+1 < len(before) && text(before[i+1]) == text(after[i]) {
+			return nativeClockMismatchRemoved, i
+		}
+		if i >= len(before) || i+1 < len(after) && text(before[i]) == text(after[i+1]) {
+			return nativeClockMismatchAdded, i
+		}
+		return nativeClockMismatchChanged, i
+	}
+	return nativeClockMismatchNone, 0
+}
+
+func nativeClockChangedLineIn(expr build.Expr, changed []nativeClockChangedLine) (int, bool) {
+	start, end := expr.Span()
+	first := start.Line
+	for _, c := range expr.Comment().Before {
+		first = min(first, c.Start.Line)
+	}
+	for _, ch := range changed {
+		if ch.line >= first && ch.line <= end.Line {
+			return ch.line, true
+		}
+	}
+	return start.Line, false
+}
+
 func nativeClockRemainderLine(item nativeClockRemainder, changed []nativeClockChangedLine) int {
 	if item.expr != nil {
-		start, end := item.expr.Span()
-		for _, ch := range changed {
-			if ch.line >= start.Line && ch.line <= end.Line {
-				return ch.line
-			}
-		}
+		line, _ := nativeClockChangedLineIn(item.expr, changed)
+		return max(1, line)
 	}
 	return max(1, item.line)
 }
 
-func nativeClockCompareRemainder(file string, before, after []nativeClockRemainder, fileType build.FileType, changed [2][]nativeClockChangedLine) string {
-	for i := range max(len(before), len(after)) {
-		if i < len(before) && i < len(after) && before[i].text == after[i].text {
-			continue
-		}
-		if i >= len(after) || i+1 < len(before) && before[i+1].text == after[i].text {
-			line := nativeClockRemainderLine(before[i], changed[0])
-			return fmt.Sprintf("%s:%d: changes more than a dependency change needs: removed %q", file, line, nativeClockFirstLine(before[i].text))
-		}
-		if i >= len(before) || i+1 < len(after) && before[i].text == after[i+1].text {
-			line := nativeClockRemainderLine(after[i], changed[1])
-			return fmt.Sprintf("%s:%d: changes more than a dependency change needs: added %q", file, line, nativeClockFirstLine(after[i].text))
-		}
-		line := after[i].line
+func nativeClockCompareRemainder(file string, before, after []nativeClockRemainder, changed [2][]nativeClockChangedLine) string {
+	kind, i := nativeClockFirstMismatch(before, after, func(item nativeClockRemainder) string { return item.text })
+	switch kind {
+	case nativeClockMismatchNone:
+		return ""
+	case nativeClockMismatchRemoved:
+		line := nativeClockRemainderLine(before[i], changed[0])
+		return fmt.Sprintf("%s:%d: changes more than a dependency change needs: removed %q", file, line, nativeClockFirstLine(before[i].text))
+	case nativeClockMismatchAdded:
+		line := nativeClockRemainderLine(after[i], changed[1])
+		return fmt.Sprintf("%s:%d: changes more than a dependency change needs: added %q", file, line, nativeClockFirstLine(after[i].text))
+	default:
 		if before[i].expr != nil && after[i].expr != nil {
-			line = nativeClockFirstDiffLine(before[i].expr, after[i].expr, fileType)
+			line, detail := nativeClockFirstDiff(before[i].expr, after[i].expr, changed)
+			return fmt.Sprintf("%s:%d: changes more than a dependency change needs: %s", file, max(1, line), detail)
 		}
-		line = max(1, line)
-		return fmt.Sprintf("%s:%d: changes more than a dependency change needs: %q became %q", file, line, nativeClockFirstLine(before[i].text), nativeClockFirstLine(after[i].text))
+		return fmt.Sprintf("%s:%d: changes more than a dependency change needs: %q became %q", file, max(1, after[i].line), nativeClockFirstLine(before[i].text), nativeClockFirstLine(after[i].text))
 	}
-	return ""
 }
 
 func nativeClockFirstLine(text string) string {
@@ -701,160 +866,159 @@ func nativeClockFirstLine(text string) string {
 	return line
 }
 
-func nativeClockFirstDiffLine(before, after build.Expr, fileType build.FileType) int {
-	diffSlice := func(oldList, newList []build.Expr) (int, bool) {
-		for i := range max(len(oldList), len(newList)) {
-			if i >= len(newList) {
-				start, _ := oldList[i].Span()
-				return start.Line, true
-			}
-			if i >= len(oldList) {
-				start, _ := newList[i].Span()
-				return start.Line, true
-			}
-			if nativeClockFormatExpr(oldList[i], fileType) != nativeClockFormatExpr(newList[i], fileType) {
-				if i+1 < len(oldList) && nativeClockFormatExpr(oldList[i+1], fileType) == nativeClockFormatExpr(newList[i], fileType) {
-					start, _ := oldList[i].Span()
-					return start.Line, true
-				}
-				if i+1 < len(newList) && nativeClockFormatExpr(oldList[i], fileType) == nativeClockFormatExpr(newList[i+1], fileType) {
-					start, _ := newList[i].Span()
-					return start.Line, true
-				}
-				return nativeClockFirstDiffLine(oldList[i], newList[i], fileType), true
+func nativeClockExprs[E build.Expr](items []E) []build.Expr {
+	out := make([]build.Expr, len(items))
+	for i, item := range items {
+		out[i] = item
+	}
+	return out
+}
+
+func nativeClockFirstDiff(before, after build.Expr, changed [2][]nativeClockChangedLine) (int, string) {
+	diffSlice := func(oldList, newList []build.Expr) (int, string, bool) {
+		kind, i := nativeClockFirstMismatch(oldList, newList, nativeClockFormatExpr)
+		switch kind {
+		case nativeClockMismatchNone:
+			return 0, "", false
+		case nativeClockMismatchRemoved:
+			line, _ := nativeClockChangedLineIn(oldList[i], changed[0])
+			return line, fmt.Sprintf("removed %q", nativeClockFirstLine(nativeClockFormatExpr(oldList[i]))), true
+		case nativeClockMismatchAdded:
+			line, _ := nativeClockChangedLineIn(newList[i], changed[1])
+			return line, fmt.Sprintf("added %q", nativeClockFirstLine(nativeClockFormatExpr(newList[i]))), true
+		default:
+			line, detail := nativeClockFirstDiff(oldList[i], newList[i], changed)
+			return line, detail, true
+		}
+	}
+	diffPairs := func(pairs ...[2]build.Expr) (int, string, bool) {
+		for _, pair := range pairs {
+			if nativeClockFormatExpr(pair[0]) != nativeClockFormatExpr(pair[1]) {
+				line, detail := nativeClockFirstDiff(pair[0], pair[1], changed)
+				return line, detail, true
 			}
 		}
-		return 0, false
+		return 0, "", false
 	}
 	switch a := before.(type) {
 	case *build.LoadStmt:
 		if b, ok := after.(*build.LoadStmt); ok {
-			if nativeClockFormatExpr(a.Module, fileType) != nativeClockFormatExpr(b.Module, fileType) {
-				return nativeClockFirstDiffLine(a.Module, b.Module, fileType)
+			if line, detail, found := diffPairs([2]build.Expr{a.Module, b.Module}); found {
+				return line, detail
 			}
-			oldTo := make([]build.Expr, len(a.To))
-			for i, ident := range a.To {
-				oldTo[i] = ident
+			if line, detail, found := diffSlice(nativeClockExprs(a.To), nativeClockExprs(b.To)); found {
+				return line, detail
 			}
-			newTo := make([]build.Expr, len(b.To))
-			for i, ident := range b.To {
-				newTo[i] = ident
-			}
-			if line, found := diffSlice(oldTo, newTo); found {
-				return line
-			}
-			oldFrom := make([]build.Expr, len(a.From))
-			for i, ident := range a.From {
-				oldFrom[i] = ident
-			}
-			newFrom := make([]build.Expr, len(b.From))
-			for i, ident := range b.From {
-				newFrom[i] = ident
-			}
-			if line, found := diffSlice(oldFrom, newFrom); found {
-				return line
+			if line, detail, found := diffSlice(nativeClockExprs(a.From), nativeClockExprs(b.From)); found {
+				return line, detail
 			}
 		}
 	case *build.CallExpr:
 		if b, ok := after.(*build.CallExpr); ok {
-			if nativeClockFormatExpr(a.X, fileType) != nativeClockFormatExpr(b.X, fileType) {
-				return nativeClockFirstDiffLine(a.X, b.X, fileType)
+			if line, detail, found := diffPairs([2]build.Expr{a.X, b.X}); found {
+				return line, detail
 			}
-			if line, found := diffSlice(a.List, b.List); found {
-				return line
+			if line, detail, found := diffSlice(a.List, b.List); found {
+				return line, detail
 			}
 		}
 	case *build.AssignExpr:
 		if b, ok := after.(*build.AssignExpr); ok && a.Op == b.Op {
-			if nativeClockFormatExpr(a.LHS, fileType) != nativeClockFormatExpr(b.LHS, fileType) {
-				return nativeClockFirstDiffLine(a.LHS, b.LHS, fileType)
-			}
-			if nativeClockFormatExpr(a.RHS, fileType) != nativeClockFormatExpr(b.RHS, fileType) {
-				return nativeClockFirstDiffLine(a.RHS, b.RHS, fileType)
+			if line, detail, found := diffPairs([2]build.Expr{a.LHS, b.LHS}, [2]build.Expr{a.RHS, b.RHS}); found {
+				return line, detail
 			}
 		}
 	case *build.ListExpr:
 		if b, ok := after.(*build.ListExpr); ok {
-			if line, found := diffSlice(a.List, b.List); found {
-				return line
+			if line, detail, found := diffSlice(a.List, b.List); found {
+				return line, detail
 			}
 		}
 	case *build.TupleExpr:
 		if b, ok := after.(*build.TupleExpr); ok {
-			if line, found := diffSlice(a.List, b.List); found {
-				return line
+			if line, detail, found := diffSlice(a.List, b.List); found {
+				return line, detail
 			}
 		}
 	case *build.DictExpr:
 		if b, ok := after.(*build.DictExpr); ok {
-			oldList := make([]build.Expr, len(a.List))
-			for i, entry := range a.List {
-				oldList[i] = entry
-			}
-			newList := make([]build.Expr, len(b.List))
-			for i, entry := range b.List {
-				newList[i] = entry
-			}
-			if line, found := diffSlice(oldList, newList); found {
-				return line
+			if line, detail, found := diffSlice(nativeClockExprs(a.List), nativeClockExprs(b.List)); found {
+				return line, detail
 			}
 		}
 	case *build.KeyValueExpr:
 		if b, ok := after.(*build.KeyValueExpr); ok {
-			if nativeClockFormatExpr(a.Key, fileType) != nativeClockFormatExpr(b.Key, fileType) {
-				return nativeClockFirstDiffLine(a.Key, b.Key, fileType)
-			}
-			if nativeClockFormatExpr(a.Value, fileType) != nativeClockFormatExpr(b.Value, fileType) {
-				return nativeClockFirstDiffLine(a.Value, b.Value, fileType)
+			if line, detail, found := diffPairs([2]build.Expr{a.Key, b.Key}, [2]build.Expr{a.Value, b.Value}); found {
+				return line, detail
 			}
 		}
 	case *build.BinaryExpr:
 		if b, ok := after.(*build.BinaryExpr); ok && a.Op == b.Op {
-			if nativeClockFormatExpr(a.X, fileType) != nativeClockFormatExpr(b.X, fileType) {
-				return nativeClockFirstDiffLine(a.X, b.X, fileType)
-			}
-			if nativeClockFormatExpr(a.Y, fileType) != nativeClockFormatExpr(b.Y, fileType) {
-				return nativeClockFirstDiffLine(a.Y, b.Y, fileType)
+			if line, detail, found := diffPairs([2]build.Expr{a.X, b.X}, [2]build.Expr{a.Y, b.Y}); found {
+				return line, detail
 			}
 		}
 	case *build.DefStmt:
 		if b, ok := after.(*build.DefStmt); ok && a.Name == b.Name {
-			if line, found := diffSlice(a.Params, b.Params); found {
-				return line
+			if line, detail, found := diffSlice(a.Params, b.Params); found {
+				return line, detail
 			}
-			if line, found := diffSlice(a.Body, b.Body); found {
-				return line
+			if line, detail, found := diffSlice(a.Body, b.Body); found {
+				return line, detail
 			}
 		}
 	case *build.IfStmt:
 		if b, ok := after.(*build.IfStmt); ok {
-			if nativeClockFormatExpr(a.Cond, fileType) != nativeClockFormatExpr(b.Cond, fileType) {
-				return nativeClockFirstDiffLine(a.Cond, b.Cond, fileType)
+			if line, detail, found := diffPairs([2]build.Expr{a.Cond, b.Cond}); found {
+				return line, detail
 			}
-			if line, found := diffSlice(a.True, b.True); found {
-				return line
+			if line, detail, found := diffSlice(a.True, b.True); found {
+				return line, detail
 			}
-			if line, found := diffSlice(a.False, b.False); found {
-				return line
+			if line, detail, found := diffSlice(a.False, b.False); found {
+				return line, detail
 			}
 		}
 	case *build.ForStmt:
 		if b, ok := after.(*build.ForStmt); ok {
-			if nativeClockFormatExpr(a.Vars, fileType) != nativeClockFormatExpr(b.Vars, fileType) {
-				return nativeClockFirstDiffLine(a.Vars, b.Vars, fileType)
+			if line, detail, found := diffPairs([2]build.Expr{a.Vars, b.Vars}, [2]build.Expr{a.X, b.X}); found {
+				return line, detail
 			}
-			if nativeClockFormatExpr(a.X, fileType) != nativeClockFormatExpr(b.X, fileType) {
-				return nativeClockFirstDiffLine(a.X, b.X, fileType)
-			}
-			if line, found := diffSlice(a.Body, b.Body); found {
-				return line
+			if line, detail, found := diffSlice(a.Body, b.Body); found {
+				return line, detail
 			}
 		}
 	}
-	start, _ := after.Span()
-	if start.Line > 0 {
-		return start.Line
+	if line, detail, found := nativeClockFirstCommentDiff(before, after); found {
+		return line, detail
 	}
-	start, _ = before.Span()
-	return start.Line
+	line, found := nativeClockChangedLineIn(after, changed[1])
+	if !found {
+		if old, ok := nativeClockChangedLineIn(before, changed[0]); ok || line <= 0 {
+			line = old
+		}
+	}
+	return line, fmt.Sprintf("%q became %q", nativeClockFirstLine(nativeClockFormatExpr(before)), nativeClockFirstLine(nativeClockFormatExpr(after)))
+}
+
+func nativeClockFirstCommentDiff(before, after build.Expr) (int, string, bool) {
+	oldGroups, newGroups := nativeClockCommentGroups(before), nativeClockCommentGroups(after)
+	for i := range min(len(oldGroups), len(newGroups)) {
+		for _, pair := range [][2][]build.Comment{
+			{oldGroups[i].Before, newGroups[i].Before},
+			{oldGroups[i].Suffix, newGroups[i].Suffix},
+			{oldGroups[i].After, newGroups[i].After},
+		} {
+			kind, idx := nativeClockFirstMismatch(pair[0], pair[1], func(c build.Comment) string { return c.Token })
+			switch kind {
+			case nativeClockMismatchRemoved:
+				return pair[0][idx].Start.Line, fmt.Sprintf("removed %q", pair[0][idx].Token), true
+			case nativeClockMismatchAdded:
+				return pair[1][idx].Start.Line, fmt.Sprintf("added %q", pair[1][idx].Token), true
+			case nativeClockMismatchChanged:
+				return pair[1][idx].Start.Line, fmt.Sprintf("%q became %q", pair[0][idx].Token, pair[1][idx].Token), true
+			}
+		}
+	}
+	return 0, "", false
 }
