@@ -25,7 +25,7 @@ func TestRedeliveryStateOpensWithThreeReplicas(t *testing.T) {
 	t.Parallel()
 	const copies = 3
 	cluster := testnats.StartCluster(t, copies)
-	state := publishertest.OpenRedeliveryState(t, []string{cluster.URL()}, nil, "", copies, redeliver.Retention)
+	state := publishertest.OpenRedeliveryState(t, cluster.URLs(), nil, "", copies, redeliver.Retention)
 	state.AwaitReplicas(t, copies)
 }
 
