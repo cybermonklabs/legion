@@ -187,12 +187,12 @@ func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 // Each route group's reads are dealt to scopedCostPartsPerGroup parts by FNV-1a of the read's name
 // (scopedCostPartOf), so a read keeps its part while others come and go, and each part is a test of
 // its own, named for its group and part, on a database of its own with its own seed and counted
-// server. One test of a whole group took 35 to 40 s on a hosted runner, and with 3 parts a group the
-// slowest part still took 31 to 33 s there; a part pays the setup again (the clone and
-// seedScopedReads, 6 to 11 s there) and stays far inside the 60 s case cap. The part tests are
-// declared one after another, and api_test's shards deal top-level tests by their place in the
-// binary's list, so each part runs on a shard of its own. TestScopedReadInventoryAndCostBudgetMatchParts
-// requires a test for each part of each group.
+// server. One test of a whole group took 25.1 to 39.6 s on a hosted runner (seven of eight times at
+// 35.4 s or more), and with 3 parts a group the slowest part still took 31 to 33 s there; a part pays
+// the setup again (the clone and seedScopedReads, 7.1 to 11.4 s there) and stays far inside the 60 s
+// case cap. The part tests are declared one after another, and api_test's shards deal top-level
+// tests by their place in the binary's list, so each part runs on a shard of its own.
+// TestScopedReadInventoryAndCostBudgetMatchParts requires a test for each part of each group.
 //
 // The budget (scopedReadCostsGolden) holds the count of each read, and each part compares its own
 // entries with it exactly: a change that intends to move a count writes it again with
