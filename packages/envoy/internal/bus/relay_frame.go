@@ -123,9 +123,12 @@ func isRelayScopeSubject(subject string) bool {
 	return !strings.Contains(session, ".") && project == token
 }
 
-// RelayFrameCopy is the inverse of RelayFrameSubjects: the stored subject and the origin of the copy
-// a relay shows under shown with the scope subject scope, "" for none, and whether a relay can
-// write that pair at all.
+// RelayFrameCopy is the stored subject and the origin of a copy that RelayFrameSubjects shows under
+// shown with the scope subject scope, "" for none, and whether a relay can write that pair at all.
+// Two copies have the pair of a session's agent subject and its own per-session form: one stored on
+// the form, which RelayFrameCopy answers, and one stored on the agent subject whose trusted origin
+// is the form, as a message handed from the session to another and back is. Both name the same
+// session, projects and repository.
 func RelayFrameCopy(shown, scope string) (stored, origin string, writes bool) {
 	stored, origin = shown, scope
 	switch form, ok := contracts.PerSessionFormOf(scope); {

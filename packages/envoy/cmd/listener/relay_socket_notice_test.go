@@ -107,7 +107,21 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		item.PayloadSummary = strings.Repeat("s", limit)
 		return item
 	}
-	ownForm := "notifications.dispatch.agent.PRIV." + session
+	returned := func(form string) (uint64, []byte) {
+		t.Helper()
+		if shown, scope := bus.RelayFrameSubjects(agent, form); shown != agent || scope != form {
+			t.Fatalf("UNKNOWN: the relay shows a copy on %s first published on %s under %q and %q, not as one stored on the form", agent, form, shown, scope)
+		}
+		data := marshalListenerEnvelope(t, tooLarge(agent))
+		ack, err := client.JS().PublishMsg(&natsgo.Msg{Subject: agent, Header: natsgo.Header{native.HeaderOriginSubject: {form}}, Data: data})
+		if err != nil {
+			t.Fatalf("store a copy first published on %s on %s: %v", form, agent, err)
+		}
+		return ack.Sequence, data
+	}
+	ownForm, ownMergeState := "notifications.dispatch.agent.PRIV."+session, "notifications.github._._.merge_state."+session+".acme.widgets.7"
+	returnedSeq, returnedData := returned(ownForm)
+	returnedMergeSeq, returnedMergeData := returned(ownMergeState)
 	formSeq, formData := store(ownForm, tooLarge(contracts.AgentSubject("PRIV", session)))
 	otherFormSeq, otherFormData := store("notifications.dispatch.agent.PRIV."+other, tooLarge(contracts.AgentSubject("PRIV", other)))
 	projectSeq, projectData := store(contracts.AgentSubject("PRIV", session), tooLarge(contracts.AgentSubject("PRIV", session)))
@@ -161,6 +175,9 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		{"a message stored to look like a notice, relayed as itself", headerOf(resemblingSeq), resemblingData, framePasses()},
 		{"a frame whose source readers disagree on", honest, doubled, frameDrops(withheldAmbiguousKey)},
 		{"the relay's notice of the session's own form copy, under the session's agent subject", formHeader(formSeq, ownForm), noticeOf(formSeq, formData, formHeader(formSeq, ownForm)), framePasses()},
+		{"the relay's notice of a copy on the session's agent subject that was first published on its own Dispatch form", formHeader(returnedSeq, ownForm), noticeOf(returnedSeq, returnedData, formHeader(returnedSeq, ownForm)), framePasses()},
+		{"the relay's notice of a copy on the session's agent subject that was first published on its own merge-state form", formHeader(returnedMergeSeq, ownMergeState), noticeOf(returnedMergeSeq, returnedMergeData, formHeader(returnedMergeSeq, ownMergeState)), framePasses()},
+		{"a notice naming another form of the session than the one its copy was first published on", formHeader(returnedSeq, ownMergeState), noticeOf(returnedSeq, returnedData, formHeader(returnedSeq, ownMergeState)), unread},
 		{"a notice of the session's own form copy that names no form", headerOf(formSeq), noticeOf(formSeq, formData, headerOf(formSeq)), unread},
 		{"a notice naming the session's own form at the sequence of a message on its agent subject", formHeader(seq, ownForm), noticeOf(seq, data, formHeader(seq, ownForm)), unread},
 		{"a notice under the session's agent subject at the sequence of another session's form copy", headerOf(otherFormSeq), noticeOf(otherFormSeq, otherFormData, headerOf(otherFormSeq)), unread},
@@ -274,6 +291,7 @@ func TestTheFrameAfterALaneRefusedNoticeCarriesTheJoinedGapReason(t *testing.T) 
 					t.Fatalf("build the notice of the message at %d: %v", ack.Sequence, err)
 				}
 				header := bus.RelayFrameHeader(agent, ack.Sequence, streamID, 1, time.Now(), mark.gap, mark.reason)
+				bus.MarkRelayScope(header, lane)
 				if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: header, Data: notice}); err != nil {
 					t.Fatalf("publish the notice of the message at %d: %v", ack.Sequence, err)
 				}

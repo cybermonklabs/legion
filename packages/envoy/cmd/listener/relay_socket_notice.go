@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -73,7 +74,7 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 	if err != nil {
 		return noticeHold(withheldNoticeUnread), err
 	}
-	original, err := storedMessageOn(ctx, socket.sockets.client, stored, seq)
+	original, err := socket.noticeOriginal(ctx, subject, stored, seq)
 	if err == nil {
 		var current string
 		if current, err = socket.sockets.client.StreamID(ctx); err == nil && current != streamID {
@@ -101,6 +102,21 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 	socket.endNoticeHolds()
 	verdict.projected = nil
 	return verdict, nil
+}
+
+func (socket *relaySocket) noticeOriginal(ctx context.Context, shown, stored string, seq uint64) (bus.StoredMessage, error) {
+	original, err := storedMessageOn(ctx, socket.sockets.client, stored, seq)
+	if err == nil || stored == shown || errors.Is(err, bus.ErrUnreadableSubject) {
+		return original, err
+	}
+	copied, copiedErr := storedMessageOn(ctx, socket.sockets.client, shown, seq)
+	if copiedErr == nil && copied.Keep.Origin != stored {
+		copiedErr = fmt.Errorf("the message at sequence %d of %s was first published on %s, not %s", seq, shown, copied.Keep.Origin, stored)
+	}
+	if copiedErr != nil {
+		return bus.StoredMessage{}, errors.Join(err, copiedErr)
+	}
+	return copied, nil
 }
 
 func relayNoticeIdentity(header nats.Header) (subject string, seq uint64, streamID string, err error) {

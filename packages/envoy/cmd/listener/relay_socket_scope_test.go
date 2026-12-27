@@ -66,14 +66,18 @@ func TestTheSocketRefusesAScopeSubjectItCannotTrustAndOwesItsGap(t *testing.T) {
 			if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
 				t.Fatalf("flush the receipts' watch: %v", err)
 			}
-			stored := func(shown string) ([]byte, uint64) {
+			stored := func(shown, origin string) ([]byte, uint64) {
 				t.Helper()
 				item := listenerTestEnvelope(shown, "scope-refused-"+id.New())
 				if branch == "a claimed notice" {
 					item.PayloadSummary = strings.Repeat("s", scopeNoticeLimit)
 				}
 				original := marshalListenerEnvelope(t, item)
-				ack, err := owner.JS().Publish(shown, original)
+				msg := &natsgo.Msg{Subject: shown, Header: natsgo.Header{}, Data: original}
+				if origin != "" {
+					msg.Header.Set(native.HeaderOriginSubject, origin)
+				}
+				ack, err := owner.JS().PublishMsg(msg)
 				if err != nil {
 					t.Fatalf("store a message on %s: %v", shown, err)
 				}
@@ -165,7 +169,7 @@ func TestTheSocketRefusesAScopeSubjectItCannotTrustAndOwesItsGap(t *testing.T) {
 			} {
 				for _, gap := range []bool{false, true} {
 					before := withheldCount(t, met, row.reason)
-					original, seq := stored(row.shown)
+					original, seq := stored(row.shown, "")
 					header := bus.RelayFrameHeader(row.shown, seq, streamID, 1, time.Now(), gap, bus.RelayGapRetention)
 					row.scope(header)
 					if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: header, Data: frameData(row.shown, original, seq, header)}); err != nil {
@@ -194,11 +198,11 @@ func TestTheSocketRefusesAScopeSubjectItCannotTrustAndOwesItsGap(t *testing.T) {
 					next(gap)
 				}
 			}
-			original, seq := stored(form)
+			original, seq := stored(agent, form)
 			header := bus.RelayFrameHeader(agent, seq, streamID, 1, time.Now(), false, bus.RelayGapRetention)
 			header[scopeSubjectHeader] = []string{form}
 			if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: header, Data: frameData(agent, original, seq, header)}); err != nil {
-				t.Fatalf("publish the frame of the session's own form: %v", err)
+				t.Fatalf("publish the frame of a copy first published on the session's own form: %v", err)
 			}
 			frame := nextMsgFrame(t, client)
 			if named := hostFrameNamesScope(frame); len(named) > 0 {
