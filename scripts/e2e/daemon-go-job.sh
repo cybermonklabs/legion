@@ -120,22 +120,27 @@ if [ -z "$patch" ] && [ "$ref" = "$(git -C "$root" rev-parse HEAD)" ] &&
   copy_checkout=false
 fi
 work_root=$(realpath -m -- "${TMPDIR:-$(dirname -- "$out")}")
-proc_stat='^([0-9]+) \(.*\) ([A-Za-z])( -?[0-9]+){18} ([0-9]+) '
-boot_id='' pid_ns='' client=''
-if { read -r boot_id </proc/sys/kernel/random/boot_id && pid_ns=$(readlink /proc/self/ns/pid) && read -r stat </proc/self/stat; } 2>/dev/null &&
-  [[ $stat =~ $proc_stat ]]; then
-  client="${BASH_REMATCH[1]} ${BASH_REMATCH[4]} $boot_id $pid_ns"
+client_record='' boot_id='' pid_ns='' stat_fields=()
+daemon_go_process() {
+  local stat
+  { read -r stat <"/proc/$1/stat"; } 2>/dev/null || return 1
+  read -r -a stat_fields <<<"${stat##*) }" || return 1
+  [ "${#stat_fields[@]}" -gt 19 ]
+}
+if { read -r boot_id </proc/sys/kernel/random/boot_id && read -r client_pid _ </proc/self/stat; } 2>/dev/null &&
+  pid_ns=$(readlink /proc/self/ns/pid) && daemon_go_process "$client_pid"; then
+  client_record="$client_pid ${stat_fields[19]} $boot_id $pid_ns"
 fi
 daemon_go_left_by_dead_client() {
-  local dir=$1 line pid start stat recent
+  local dir=$1 old_pid old_start old_boot old_ns recent
   [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] || return 1
-  if { read -r line <"$dir/client"; } 2>/dev/null && [[ $line =~ ^([0-9]+)\ ([0-9]+)\ ([0-9a-f-]{36})\ (.+)$ ]]; then
-    pid=${BASH_REMATCH[1]} start=${BASH_REMATCH[2]}
-    if [ -n "$boot_id" ] && [ "${BASH_REMATCH[3]}" != "$boot_id" ]; then return 0; fi
-    if [ "${BASH_REMATCH[3]} ${BASH_REMATCH[4]}" = "$boot_id $pid_ns" ]; then
-      [ -e "/proc/$pid" ] || return 0
-      { read -r stat <"/proc/$pid/stat"; } 2>/dev/null && [[ $stat =~ $proc_stat ]] || return 1
-      [[ ${BASH_REMATCH[2]} = [XZ] || ${BASH_REMATCH[4]} != "$start" ]]
+  if { read -r old_pid old_start old_boot old_ns <"$dir/client"; } 2>/dev/null &&
+    [[ $old_pid =~ ^[0-9]+$ && $old_start =~ ^[0-9]+$ && $old_boot =~ ^[0-9a-f-]{36}$ && -n $old_ns ]]; then
+    if [ -n "$boot_id" ] && [ "$old_boot" != "$boot_id" ]; then return 0; fi
+    if [ "$old_boot $old_ns" = "$boot_id $pid_ns" ]; then
+      [ -e "/proc/$old_pid" ] || return 0
+      daemon_go_process "$old_pid" || return 1
+      [[ ${stat_fields[0]} = [XZ] || ${stat_fields[19]} != "$old_start" ]]
       return
     fi
   elif [ ! -f "$dir/tree.index" ]; then
@@ -155,7 +160,7 @@ done
 { mkdir -p "$work_root" && work=$(mktemp -d "$work_root/daemon-go-job.XXXXXXXX"); } ||
   refuse "cannot make a work directory in $work_root; set TMPDIR to a directory the client can write"
 trap 'rm -rf -- "$work"' EXIT
-[ -z "$client" ] || printf '%s\n' "$client" >"$work/client" || refuse "cannot write in the work directory $work"
+[ -z "$client_record" ] || printf '%s\n' "$client_record" >"$work/client" || refuse "cannot write in the work directory $work"
 GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
 if [ -n "$patch" ]; then
   [ -f "$patch" ] || refuse 'patch is not a file'
