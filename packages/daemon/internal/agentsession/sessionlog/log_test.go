@@ -1422,18 +1422,17 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		event.TurnEnded{Turn: 1, Code: event.CodeDone})); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver,
-		event.SessionEnded{Code: event.CodeDone})); err != nil {
+	stopSeq, _, err := l.AppendInput(ctx, child, testOwner, mustEvent(t, event.KindStopRequested,
+		event.AuthorGateway, event.StopRequested{DeliveryID: "stop-child", Reason: "test"}), AppendOpts{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	next("the child's end", func(n Notice) bool { return n.Session == child })
+	next("the child's stop request", func(n Notice) bool { return n.Session == child })
+	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: stopSeq, DeliveryID: "stop-child"})); err != nil {
+		t.Fatal(err)
+	}
 	if err := l.Release(ctx, child, childEpoch); err != nil {
-		t.Fatal(err)
-	}
-	next("the ended child again, from a sweep, while its end is unpublished", func(n Notice) bool { return n.Session == child })
-	childEpoch = acquire(t, l, child, "driver")
-	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindChildEndPublished, event.AuthorDriver,
-		event.ChildEndPublished{Parent: first, DeliveryID: event.ChildEndDeliveryID(child)})); err != nil {
 		t.Fatal(err)
 	}
 	snap, err := l.Load(ctx, child)
@@ -1447,18 +1446,12 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Head.Spec.Root != first || snap.Head.State != StateEnded || !snap.Head.ChildEndPublished || unfinished {
-		t.Fatalf("the published child: root %s (want %s), state %s, published %v, unfinished %v",
-			snap.Head.Spec.Root, first, snap.Head.State, snap.Head.ChildEndPublished, unfinished)
+	if snap.Head.Spec.Root != first || len(snap.Head.StopPending) != 0 || unfinished {
+		t.Fatalf("the stopped child: root %s (want %s), pending %v, unfinished %v",
+			snap.Head.Spec.Root, first, snap.Head.StopPending, unfinished)
 	}
-	if _, _, err := l.AppendInput(ctx, child, testOwner, input(t, "late", true, "to an ended child"), AppendOpts{}); !errors.Is(err, ErrEnded) {
-		t.Fatalf("a wake input to an ended child: %v, want ErrEnded", err)
-	}
-	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		return tx.QueryRow(ctx, pg.Read(`select unfinished from sessions where id = $1`, child)).Scan(&unfinished)
-	})
-	if err != nil || unfinished {
-		t.Fatalf("an ended child with a wake input is unfinished %v, %v; want false", unfinished, err)
+	if _, _, err := l.AppendInput(ctx, child, testOwner, input(t, "late", true, "to a stopped child"), AppendOpts{}); err != nil {
+		t.Fatalf("a wake input to a stopped child: %v, want it kept", err)
 	}
 }
 

@@ -119,15 +119,16 @@ const (
 // ToolStarted records a start before the tool runs. Executor authors must name their live
 // registration and the claimed workspace; a driver starting a compiled tool only names the call.
 type ToolStarted struct {
-	CallID              string `json:"call_id"`
-	ExecutorID          string `json:"executor_id"`
-	PID                 int    `json:"pid"`
-	PGID                int    `json:"pgid"`
-	WorkspaceDir        string `json:"workspace_dir,omitempty"`
-	ExecutorIncarnation string `json:"executor_incarnation,omitempty"`
-	CgroupID            uint64 `json:"cgroup_id,omitempty"`
-	Generation          int64  `json:"generation"`
-	Namespace           bool   `json:"namespace,omitempty"`
+	CallID              string     `json:"call_id"`
+	ExecutorID          string     `json:"executor_id"`
+	AttemptID           *uuid.UUID `json:"attempt_id,omitempty"`
+	PID                 int        `json:"pid"`
+	PGID                int        `json:"pgid"`
+	WorkspaceDir        string     `json:"workspace_dir,omitempty"`
+	ExecutorIncarnation string     `json:"executor_incarnation,omitempty"`
+	CgroupID            uint64     `json:"cgroup_id,omitempty"`
+	Generation          int64      `json:"generation"`
+	Namespace           bool       `json:"namespace,omitempty"`
 }
 
 // ToolResult is the body of KindToolResult. OutputRef names the output chunks [From, To) that
@@ -197,6 +198,10 @@ const ReasonNothingToCompact = "nothing_to_compact"
 
 const ReasonStopping = "stopping"
 
+// ReasonInterrupted retires a compaction a takeover ended. The new worker writes it with no
+// request, because nobody waits for its answer.
+const ReasonInterrupted = "interrupted"
+
 // HistoryRecoveryNotice accompanies a checkpoint that replaces a refused window.
 const HistoryRecoveryNotice = "The provider refused the previous context window. The harness compacted it before this request. Earlier history may be summarized or shortened; the original remains in the session log."
 
@@ -217,6 +222,15 @@ type CompactRequested struct {
 type Incarnation struct {
 	ExecutorID  string    `json:"executor_id"`
 	Incarnation uuid.UUID `json:"incarnation"`
+}
+
+type LaunchReserved struct {
+	AttemptID uuid.UUID `json:"attempt_id"`
+	Incarnation
+	Generation int64  `json:"generation"`
+	LaunchKind string `json:"launch_kind"`
+	CallID     string `json:"call_id,omitempty"`
+	CgroupID   uint64 `json:"cgroup_id,omitempty"`
 }
 
 type StopRequested struct {
@@ -265,6 +279,9 @@ type ProcessesEnded struct {
 	Scope      string `json:"scope,omitempty"`
 	CgroupID   uint64 `json:"cgroup_id,omitempty"`
 	RequestSeq int64  `json:"request_seq,omitempty"`
+	// DrainID names the challenge a drained observation answers. Evidence taken after a
+	// retirement drains the session's fork rights carries it; older evidence has none.
+	DrainID *uuid.UUID `json:"drain_id,omitempty"`
 }
 
 type ProcessesLost struct {
@@ -278,6 +295,30 @@ type CgroupRetired struct {
 	CgroupID   uint64 `json:"cgroup_id"`
 	RequestSeq int64  `json:"request_seq"`
 	Cutoff     int64  `json:"cutoff"`
+}
+
+// EvidenceSettled is written by the log alone, once every obligation of the session on one
+// executor incarnation through CoveredThrough is discharged. It is the one record that ends the
+// session's wait on that incarnation; a ticketed processes_ended or a no-fork close never does.
+type EvidenceSettled struct {
+	Incarnation
+	CoveredThrough int64         `json:"covered_through"`
+	Basis          EvidenceBasis `json:"basis"`
+}
+
+// EvidenceBasis is the widest scope among the evidence an EvidenceSettled rests on.
+type EvidenceBasis string
+
+const (
+	// BasisGenerations: no covered generation was lost; each ended by its own report or close.
+	BasisGenerations EvidenceBasis = "generations"
+	// BasisSessionCgroup: a lost generation is covered by the session cgroup's evidence.
+	BasisSessionCgroup EvidenceBasis = "session_cgroup"
+)
+
+// Valid reports whether b is one of the bases above.
+func (b EvidenceBasis) Valid() bool {
+	return b == BasisGenerations || b == BasisSessionCgroup
 }
 
 type EvidenceAsked struct {

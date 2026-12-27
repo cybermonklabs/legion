@@ -1,0 +1,223 @@
+package sessionlog
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+)
+
+// LaunchRequest is one fork the executor asks to be admitted before it makes it. AttemptID is the
+// caller's stable identity for the attempt; a repeat of it answers the first receipt.
+type LaunchRequest struct {
+	AttemptID  uuid.UUID
+	LaunchKind string
+	CallID     string
+	Generation int64
+	CgroupID   uint64
+	LauncherID uuid.UUID
+}
+
+// LaunchTicket is the receipt of an admitted attempt. It is not a fork right.
+type LaunchTicket struct {
+	AttemptID uuid.UUID
+	Seq       int64
+}
+
+// Forker is the identity of the process that took the fork right, recorded so a later
+// reconciliation can prove that exact process is gone.
+type Forker struct {
+	PID             int
+	StartTicks      int64
+	BootID          string
+	PIDNamespace    uint64
+	CgroupNamespace uint64
+}
+
+// DrainRequest names the sealed instance whose outside fork rights have closed.
+type DrainRequest struct {
+	RequestSeq  int64
+	Incarnation uuid.UUID
+	Generation  int64
+	CgroupID    uint64
+}
+
+// Drain is the challenge a trusted observer must hold before it reads emptiness, and echo in the
+// report it then writes. The log keeps one per sealed instance and request, so a retry, including
+// one after the observer restarts, answers the same challenge.
+type Drain struct {
+	DrainID     uuid.UUID
+	Cutoff      int64
+	CoversSeq   int64
+	RequestSeq  int64
+	Incarnation uuid.UUID
+	Generation  int64
+	CgroupID    uint64
+}
+
+// ReserveToolAttempt admits one fork under the session lock, the reporter's current registration
+// and the holder's live lease, and commits launch_reserved with it.
+func (l *PG) ReserveToolAttempt(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, epoch int64, req LaunchRequest) (LaunchTicket, error) {
+	var seq int64
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		if err := tx.QueryRow(ctx, pg.Write(`select public.agentsession_reserve_tool_attempt(
+				$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+			sid, reporter.ExecutorID, reporter.Incarnation, reporter.Token, epoch, req.AttemptID,
+			req.LaunchKind, req.CallID, req.Generation, int64(req.CgroupID), req.LauncherID)).Scan(&seq); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return LaunchTicket{}, fmt.Errorf("sessionlog: reserve attempt %s of %s: %w", req.AttemptID, sid, launchError(err))
+	}
+	return LaunchTicket{AttemptID: req.AttemptID, Seq: seq}, nil
+}
+
+// ConsumeLaunchTicket grants the fork right once, to the designated launcher, and records the
+// forker's identity. Any repeat, a replaced reporter, a seal or a stop answers false.
+func (l *PG) ConsumeLaunchTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, attemptID, launcherID uuid.UUID, f Forker) (bool, error) {
+	var granted bool
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Write(`select public.agentsession_consume_launch_ticket(
+				$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+			sid, reporter.ExecutorID, reporter.Incarnation, reporter.Token, attemptID, launcherID,
+			int64(f.PID), f.StartTicks, f.BootID, int64(f.PIDNamespace), int64(f.CgroupNamespace))).Scan(&granted)
+	})
+	if err != nil {
+		return false, fmt.Errorf("sessionlog: consume attempt %s of %s: %w", attemptID, sid, launchError(err))
+	}
+	return granted, nil
+}
+
+// AbortLaunchTicket closes a right with the proof that no fork can follow it.
+func (l *PG) AbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, attemptID, launcherID uuid.UUID, proof string) error {
+	return l.closeTicket(ctx, sid, reporter, attemptID, launcherID, "abort", proof)
+}
+
+// HandoffLaunchTicket closes a right against the child it became. The generation still owes the
+// evidence that the child ended.
+func (l *PG) HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, attemptID, launcherID uuid.UUID, child string) error {
+	return l.closeTicket(ctx, sid, reporter, attemptID, launcherID, "handoff", child)
+}
+
+func (l *PG) closeTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, attemptID, launcherID uuid.UUID, reason, detail string) error {
+	var closed bool
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		if err := tx.QueryRow(ctx, pg.Write(`select public.agentsession_close_launch_ticket(
+				$1, $2, $3, $4, $5, $6, $7, $8)`,
+			sid, reporter.ExecutorID, reporter.Incarnation, reporter.Token, attemptID, launcherID,
+			reason, detail)).Scan(&closed); err != nil {
+			return err
+		}
+		if !closed {
+			return ErrNoTicket
+		}
+		return settleEvidence(ctx, tx, sid, reporter.ExecutorID, reporter.Incarnation)
+	})
+	if err != nil {
+		return fmt.Errorf("sessionlog: close attempt %s of %s as %s: %w", attemptID, sid, reason, launchError(err))
+	}
+	return nil
+}
+
+// ConfirmDrained mints, or answers again, the challenge the trusted observer needs before it
+// reads emptiness. It refuses while any outside right of the sealed instance can still fork.
+func (l *PG) ConfirmDrained(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, req DrainRequest) (Drain, error) {
+	out := Drain{RequestSeq: req.RequestSeq, Incarnation: req.Incarnation,
+		Generation: req.Generation, CgroupID: req.CgroupID}
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Write(`select drain_id, cutoff, covers_seq
+			from public.agentsession_confirm_drained($1, $2, $3, $4, $5, $6, $7, $8)`,
+			sid, reporter.ExecutorID, reporter.Incarnation, reporter.Token, req.RequestSeq,
+			req.Incarnation, req.Generation, int64(req.CgroupID))).Scan(&out.DrainID, &out.Cutoff, &out.CoversSeq)
+	})
+	if err != nil {
+		return Drain{}, fmt.Errorf("sessionlog: confirm drained for %s of %s: %w", req.Incarnation, sid, launchError(err))
+	}
+	return out, nil
+}
+
+// settleEvidence appends evidence_settled when every obligation of the session on one incarnation
+// through its watermark is discharged: no start above the cutoff, no lost generation, and no
+// launch ticket that can still fork. It writes nothing when one is still owed, and nothing twice.
+func settleEvidence(ctx context.Context, tx pg.Tx, sid uuid.UUID, executorID string, incarnation uuid.UUID) error {
+	var covered, settled int64
+	var owed, lost, cgroupEvidence bool
+	key := executorID + "/" + incarnation.String()
+	err := tx.QueryRow(ctx, pg.Write(`with entry as (
+			select s.reapers -> $2 as e from public.sessions s where s.id = $1
+		), tickets as (
+			select coalesce(max(t.seq), 0) as top, count(*) filter (where t.state <> 'closed') as open
+			from public.launch_tickets t where t.session_id = $1 and t.incarnation = $3
+		), settled as (
+			select coalesce(max(e.seq), 0) as seq,
+				coalesce(max((e.body ->> 'covered_through')::bigint), 0) as covered
+			from public.events e where e.session_id = $1 and e.kind = 'evidence_settled'
+				and e.body ->> 'incarnation' = $3::text
+		)
+		select greatest(coalesce((entry.e ->> 'cutoff')::bigint, 0), tickets.top),
+			coalesce((entry.e ->> 'last_started')::bigint, 0) > coalesce((entry.e ->> 'cutoff')::bigint, 0)
+				or tickets.open > 0,
+			jsonb_array_length(coalesce(entry.e -> 'lost', '[]'::jsonb)) > 0,
+			exists (select 1 from public.events e where e.session_id = $1 and e.kind = 'processes_ended'
+				and e.body ->> 'scope' = 'session_cgroup' and e.body ->> 'incarnation' = $3::text
+				and e.seq > settled.seq),
+			settled.covered
+		from entry, tickets, settled`, sid, key, incarnation)).Scan(&covered, &owed, &lost, &cgroupEvidence, &settled)
+	if err != nil {
+		return err
+	}
+	if owed || lost || covered == 0 || covered <= settled {
+		return nil
+	}
+	basis := event.BasisGenerations
+	if cgroupEvidence {
+		basis = event.BasisSessionCgroup
+	}
+	ev, err := event.New(event.KindEvidenceSettled, event.AuthorDriver, event.EvidenceSettled{
+		Incarnation:    event.Incarnation{ExecutorID: executorID, Incarnation: incarnation},
+		CoveredThrough: covered, Basis: basis})
+	if err != nil {
+		return err
+	}
+	h, err := lockHead(ctx, tx, sid, nil)
+	if err != nil {
+		return err
+	}
+	if _, err := h.insert(ctx, tx, ev); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, pg.Write(`select public.agentsession_settle_reaper($1, $2, $3)`,
+		sid, key, covered)); err != nil {
+		return err
+	}
+	return commitSession(ctx, tx, h)
+}
+
+// revokeLaunchTickets closes every right of the session that was never taken, which a stop or a
+// seal does before anything observes emptiness.
+func revokeLaunchTickets(ctx context.Context, tx pg.Tx, sid uuid.UUID) error {
+	_, err := tx.Exec(ctx, pg.Write(`select public.agentsession_revoke_launch_tickets($1)`, sid))
+	return err
+}
+
+func launchError(err error) error {
+	var db *pgconn.PgError
+	if errors.As(err, &db) {
+		switch db.Code {
+		case "P1015":
+			return fmt.Errorf("%s: %w", db.Message, ErrLaunchConflict)
+		case "P1016":
+			return fmt.Errorf("%s: %w", db.Message, ErrNoDrain)
+		case "P1017":
+			return fmt.Errorf("%s: %w", db.Message, ErrNotDrained)
+		}
+	}
+	return appendCallError(err)
+}

@@ -574,15 +574,15 @@ func TestTheGatewaysInputsKeepTheirRules(t *testing.T) {
 
 	ref := &event.WorkspaceRef{ExecutorID: "exec-1", Dir: "/work/x"}
 	set := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{DeliveryID: "ws-1", Workspace: ref, Reason: event.WorkspacePause})
-	closing := mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close-1", Reason: "done"})
+	stopping := mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: "stop-1", Reason: "done"})
 	for range 2 {
 		mustAppend(t, l, parent, set, AppendOpts{})
-		mustAppend(t, l, parent, closing, AppendOpts{})
+		mustAppend(t, l, parent, stopping, AppendOpts{})
 	}
 	snap, err = l.Load(ctx, parent)
-	if err != nil || snap.Head.HeadSeq != last+2 || snap.Head.Spec.Workspace == nil || *snap.Head.Spec.Workspace != *ref || !snap.Head.ClosePending {
-		t.Fatalf("after a workspace and a close sent twice: seq %d (want %d), workspace %+v, close %v, %v",
-			snap.Head.HeadSeq, last+2, snap.Head.Spec.Workspace, snap.Head.ClosePending, err)
+	if err != nil || snap.Head.Spec.Workspace == nil || *snap.Head.Spec.Workspace != *ref || len(snap.Head.StopPending) != 1 {
+		t.Fatalf("after a workspace and a stop sent twice: seq %d, workspace %+v, pending %v, %v",
+			snap.Head.HeadSeq, snap.Head.Spec.Workspace, snap.Head.StopPending, err)
 	}
 	mustAppend(t, l, parent, mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{DeliveryID: "ws-2", Reason: event.WorkspaceRelease}), AppendOpts{})
 	if snap, err = l.Load(ctx, parent); err != nil || snap.Head.Spec.Workspace != nil {
@@ -593,14 +593,12 @@ func TestTheGatewaysInputsKeepTheirRules(t *testing.T) {
 	}
 
 	var children []uuid.UUID
-	for i, detached := range []bool{false, true, false} {
-		child, err := l.Create(ctx, testOwner, SessionSpec{Parent: &parent, Key: fmt.Sprint("call-", i), Detached: detached, Agent: "a", AgentDigest: "d", Depth: 1})
+	for i := range 3 {
+		child, err := l.Create(ctx, testOwner, SessionSpec{Parent: &parent, Key: fmt.Sprint("call-", i), Agent: "a", AgentDigest: "d", Depth: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !detached {
-			children = append(children, child)
-		}
+		children = append(children, child)
 	}
 	if got, err := l.Children(ctx, parent); err != nil || !slices.Equal(got, children) {
 		t.Fatalf("children %v, %v; want %v", got, err, children)
@@ -760,9 +758,9 @@ func TestTheRegistriesKeepDefinitionsAndExecutors(t *testing.T) {
 	}
 }
 
-// A compaction request and a close request committed while no Wake listens are found by the first
-// sweep of a Wake started later, and a checkpoint, a compaction_failed and a session's end each
-// answer theirs.
+// A compaction request and a stop request committed while no Wake listens are found by the first
+// sweep of a Wake started later, and a checkpoint, a compaction_failed and a stop's completion
+// each answer theirs.
 func TestRequestsCommittedWithNoWakeListeningAreSwept(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Minute)
@@ -770,7 +768,7 @@ func TestRequestsCommittedWithNoWakeListeningAreSwept(t *testing.T) {
 	defer cancel()
 	compact, closing := newSession(t, l), newSession(t, l)
 	mustAppend(t, l, compact, mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: "c1", Method: event.MethodSoft}), AppendOpts{})
-	mustAppend(t, l, closing, mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "x1", Reason: "done"}), AppendOpts{})
+	stopSeq, _ := mustAppend(t, l, closing, mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: "x1", Reason: "done"}), AppendOpts{})
 	woken, err := l.Wake(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -793,7 +791,8 @@ func TestRequestsCommittedWithNoWakeListeningAreSwept(t *testing.T) {
 		event.CompactionFailed{Order: []event.Method{event.MethodSoft}, Attempts: []event.Attempt{{Method: event.MethodSoft, Reason: "provider_error"}}}))
 	failed := unfinished(t, l, compact)
 	closeEpoch := acquire(t, l, closing, "driver")
-	mustWrite(t, l, closing, closeEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeClosed}))
+	mustWrite(t, l, closing, closeEpoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: stopSeq, DeliveryID: "x1"}))
 	if answered || !asked || failed || unfinished(t, l, closing) {
 		t.Fatalf("unfinished after the checkpoint %v, after a second request %v, after its failure %v, after the end %v; want false, true, false, false",
 			answered, asked, failed, unfinished(t, l, closing))
@@ -923,11 +922,11 @@ func TestExecutorStopSurvivesTerminalResultAndRegistration(t *testing.T) {
 	registered.ExecutorIncarnation = current.String()
 	stop := ExecutorStop{Session: sid, Call: "cancelled", Epoch: epoch}
 	checkStops(first)
-	if err := l.FinishExecutorStop(ctx, endpoint.ID, first, stop); !errors.Is(err, ErrNoExecutor) {
+	if err := l.FinishExecutorStop(ctx, ExecutorCredential{ExecutorID: endpoint.ID, Incarnation: first, Token: endpoint.Token}, stop); !errors.Is(err, ErrNoExecutor) {
 		t.Fatalf("stale executor acknowledged a stop: %v", err)
 	}
 	checkStops(current, stop)
-	if err := l.FinishExecutorStop(ctx, endpoint.ID, current, stop); err != nil {
+	if err := l.FinishExecutorStop(ctx, ExecutorCredential{ExecutorID: endpoint.ID, Incarnation: current, Token: endpoint.Token}, stop); err != nil {
 		t.Fatal(err)
 	}
 	checkStops(current)
@@ -956,34 +955,37 @@ func TestExecutorStopSurvivesTerminalResultAndRegistration(t *testing.T) {
 	mustWrite(t, l, sid, epoch, cancel)
 	late := ExecutorStop{Session: sid, Call: "late-cancel", Epoch: epoch}
 	checkStops(current, late)
-	if err := l.FinishExecutorStop(ctx, endpoint.ID, current, late); err != nil {
+	if err := l.FinishExecutorStop(ctx, ExecutorCredential{ExecutorID: endpoint.ID, Incarnation: current, Token: endpoint.Token}, late); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, l, sid, epoch, cancel)
 	checkStops(current)
 }
 
-// An ended session takes no gateway input of any kind, under the row's lock, while a repeat of a
-// delivery committed before the end is still answered with its first entry.
-func TestAnEndedSessionTakesNoInput(t *testing.T) {
+// A stopped session keeps every gateway input for its next turn, under the row's lock, and a
+// repeat of a delivery committed before the stop is still answered with its first entry.
+func TestAStoppedSessionKeepsItsInput(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Minute)
 	ctx := testwait.Context(t)
 	sid := newSession(t, l)
 	before, _ := mustAppend(t, l, sid, input(t, "before", true, "x"), AppendOpts{})
+	stopSeq, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+		event.StopRequested{DeliveryID: "stop-1", Reason: "test"}), AppendOpts{})
 	epoch := acquire(t, l, sid, "driver")
-	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: stopSeq, DeliveryID: "stop-1", SettledInputSeqs: []int64{before}}))
 	for _, in := range []event.Event{
 		input(t, "after", true, "x"),
-		mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close-after"}),
+		mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: "stop-after", Reason: "again"}),
 		mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel-after"}),
 	} {
-		if _, _, err := l.AppendInput(ctx, sid, testOwner, in, AppendOpts{}); !errors.Is(err, ErrEnded) {
-			t.Fatalf("a %s after the end: %v, want ErrEnded", in.Kind, err)
+		if _, _, err := l.AppendInput(ctx, sid, testOwner, in, AppendOpts{}); err != nil {
+			t.Fatalf("a %s after the stop: %v, want it kept", in.Kind, err)
 		}
 	}
-	if seq, dup := mustAppend(t, l, sid, input(t, "before", true, "x"), AppendOpts{IfIdle: true}); !dup || seq != before {
-		t.Fatalf("a repeat of a delivery from before the end answered %d, %v; want %d, true", seq, dup, before)
+	if seq, dup := mustAppend(t, l, sid, input(t, "before", true, "x"), AppendOpts{}); !dup || seq != before {
+		t.Fatalf("a repeat of a delivery from before the stop answered %d, %v; want %d, true", seq, dup, before)
 	}
 }
 
@@ -1010,7 +1012,7 @@ func TestATurnEndsWithATurnCode(t *testing.T) {
 			t.Fatalf("after ending turn %d with %q: open turn %d, error %v; want no open turn", turn, code, snap.Head.OpenTurn, err)
 		}
 	}
-	for _, code := range []event.TurnCode{event.CodeClosed, ""} {
+	for _, code := range []event.TurnCode{"closed", ""} {
 		if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver,
 			event.TurnEnded{Turn: 99, Code: code})); !errors.Is(err, ErrWriter) {
 			t.Fatalf("a turn ended with %q: %v, want ErrWriter", code, err)
