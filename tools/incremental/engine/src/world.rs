@@ -4,11 +4,12 @@
 //! `tree …`, with the digest of a list that has the name and the content of each entry.
 
 use crate::message::{Answer, Question};
+use crate::{Error, On, Result};
 use sha2::{Digest, Sha256};
 use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::fs::{self, File, FileType, Metadata};
+use std::fs::{self, File, FileType, Metadata, TryLockError};
 use std::io::{self, ErrorKind, Read, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -194,6 +195,18 @@ impl World {
     /// Paths that are not absolute are below `root`.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into(), seen: RefCell::default() }
+    }
+
+    /// Keeps other engines out of this directory for as long as the lock lives. They would write the same outputs.
+    pub fn lock(&self) -> Result<File> {
+        let root = File::open(&self.root).on(self.root.display())?;
+        match root.try_lock() {
+            Ok(()) => Ok(root),
+            Err(TryLockError::WouldBlock) => {
+                Err(Error::new(format!("another engine works in {}", self.root.display())))
+            }
+            Err(TryLockError::Error(error)) => Err(error).on(self.root.display()),
+        }
     }
 
     /// Takes what an earlier engine saw.

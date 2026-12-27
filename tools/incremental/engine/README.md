@@ -25,6 +25,7 @@ Your program first says which plug-in it is:
 Change `version` when your program does the work in another way or names its questions in another way.
 Nothing that another version made is used, so a repaired bug in your program also needs a new version.
 Then your program answers two requests until its input ends.
+The engine waits for each answer as long as it takes.
 
 ### `answer`: what is so today?
 
@@ -184,4 +185,6 @@ The store is a directory.
 `stamps` keeps the digest of each file for as long as its time, size and inode stay the same.
 `layers` and `stamps` only save time, and can be deleted at any moment.
 `incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
+One engine at most works in a project directory at a time; another one ends with an error.
+Several can share a store.
 The engine compares file times, so the store and the project have to be on file systems with the same clock.

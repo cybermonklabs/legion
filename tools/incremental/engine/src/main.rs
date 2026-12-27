@@ -108,6 +108,7 @@ fn open(options: &Options) -> Result<(World, Store)> {
 
 fn run(options: &Options) -> Result<bool> {
     let (world, store) = open(options)?;
+    let _lock = world.lock()?;
     let mut plugin = Program::start(options.plugin.clone(), world.place(""))?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     let ends = drive(&mut engine, &options.units, options.jobs)?;
@@ -119,6 +120,7 @@ fn run(options: &Options) -> Result<bool> {
 
 fn say_status(options: &Options) -> Result<()> {
     let (world, store) = open(options)?;
+    let _lock = world.lock()?;
     let mut plugin = Program::start(options.plugin.clone(), world.place(""))?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     for (unit, now) in status(&mut engine, &options.units)? {
@@ -135,6 +137,7 @@ fn say_status(options: &Options) -> Result<()> {
 
 fn check(options: &Options) -> Result<bool> {
     let (world, store) = open(options)?;
+    let _lock = world.lock()?;
     let mut plugin = Program::start(options.plugin.clone(), world.place(""))?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     let (answers, differences) = engine.check()?;
@@ -219,6 +222,7 @@ fn because(why: &Why) -> String {
 
 fn serve(options: &Options) -> Result<()> {
     let (world, store) = open(options)?;
+    let _lock = world.lock()?;
     let (from, to) = (std::io::stdin().lock(), std::io::stdout().lock());
     if options.plugin.is_empty() {
         return host::serve(&mut Engine::new(world, store, None, options.maker.clone())?, from, to);

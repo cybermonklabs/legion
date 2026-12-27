@@ -215,8 +215,9 @@ impl<'a> Engine<'a> {
         today.check(&mut from, now)
     }
 
+    /// A moment that has begun. What changed right before it can count as changed since then, which only costs time.
     fn now(&self) -> Result<Moment> {
-        self.store.tick().map(Moment::now)
+        self.store.moment().map(Moment::now)
     }
 
     /// Makes these units run, also where a record holds.
@@ -313,7 +314,7 @@ impl<'a> Engine<'a> {
         let mut is_last = false;
         loop {
             self.turn += 1;
-            let at = self.now()?;
+            let at = self.store.tick().map(Moment::now)?;
             let withdrawn = self.store.withdrawn()?;
             self.today.begin(at);
             for (asker, question, given) in &given {

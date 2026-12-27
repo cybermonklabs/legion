@@ -320,13 +320,15 @@ impl Store {
 
     /// Waits until the file system gives another time than now, and gives that. What changed before has an earlier time.
     pub fn tick(&self) -> Result<SystemTime> {
-        let now = self.moment()?;
+        let mut now = self.moment()?;
         loop {
             std::thread::sleep(Duration::from_micros(500));
             let next = self.moment()?;
             if next > now {
                 return Ok(next);
             }
+            // The clock can go back.
+            now = next;
         }
     }
 
