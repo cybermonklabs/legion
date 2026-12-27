@@ -1,9 +1,16 @@
 package supervise
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 const stopRow = int64(40)
@@ -166,6 +173,193 @@ func TestAnAskedRetryOfAStoppedClaimStartsItAndReleasesTheStop(t *testing.T) {
 				if got.StoppedStartRow != tc.stopped {
 					t.Fatalf("%s records the stop at row %d after the request, want %d", where, got.StoppedStartRow, tc.stopped)
 				}
+			}
+		})
+	}
+}
+
+func stoppedBehind(t *testing.T, task bool, wrap func(*memStore) Store) *harness {
+	t.Helper()
+	h := newBareHarness(t)
+	if task {
+		h.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return true, nil }
+	}
+	if wrap != nil {
+		h.deps.Store = wrap(h.store)
+	}
+	c := queuedClaim()
+	c.State, c.Generation, c.LastStartRow, c.StoppedStartRow = StateQueued, 3, 31, stopRow
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	return h
+}
+
+func wantStopAt(t *testing.T, h *harness, when string, want int64) {
+	t.Helper()
+	for where, got := range map[string]Claim{"the machine": h.claim(), "the store": h.store.load(h.token)} {
+		if got.StoppedStartRow != want {
+			t.Fatalf("%s: %s records the stop at row %d, want %d", when, where, got.StoppedStartRow, want)
+		}
+	}
+}
+
+func TestAnAskedRetryWritesTheStopsReleaseWithTheClaimItAdmits(t *testing.T) {
+	t.Parallel()
+	t.Run("a task worker's retry, then a rebuild, then the task queue's start", func(t *testing.T) {
+		t.Parallel()
+		h := stoppedBehind(t, true, nil)
+
+		if err := h.handle(RequestAskedRetry{Claim: h.token, By: AskedByOperator}); err != nil {
+			t.Fatalf("the retry of the task worker answered %v", err)
+		}
+		h.wantStarts(h.token, 0)
+		wantStopAt(t, h, "after the retry", 0)
+		h.restart()
+		wantStopAt(t, h, "after a rebuild from the store", 0)
+
+		if err := h.m.StartTaskProcess(h.ctx, nil); err != nil {
+			t.Fatalf("the task queue's start after the rebuild answered %v", err)
+		}
+		h.wantStarts(h.token, 1)
+	})
+
+	t.Run("a retry the launch check refuses releases the stop in the store and says so", func(t *testing.T) {
+		t.Parallel()
+		var check *unansweredCheckLaunchStore
+		h := stoppedBehind(t, false, func(s *memStore) Store {
+			check = &unansweredCheckLaunchStore{memStore: s, failing: true}
+			return check
+		})
+
+		err := h.handle(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
+
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("released the stop at outbox row %d", stopRow)) {
+			t.Fatalf("the retry the launch check refused answered %v, want an error that says it released the stop at row %d", err, stopRow)
+		}
+		h.wantStarts(h.token, 0)
+		wantStopAt(t, h, "after the refused launch", 0)
+		h.restart()
+		wantStopAt(t, h, "after a rebuild from the store", 0)
+	})
+
+	t.Run("a retry refused at its admission keeps the stop", func(t *testing.T) {
+		t.Parallel()
+		h := stoppedBehind(t, false, func(s *memStore) Store { return &epochStore{memStore: s, reserved: true} })
+
+		if err := h.handle(RequestAskedRetry{Claim: h.token, By: AskedByOperator}); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
+			t.Fatalf("the retry the admission refused answered %v, want %v", err, treelifecycle.ErrCleanupReserved)
+		}
+		h.wantStarts(h.token, 0)
+		wantStopAt(t, h, "after the refused retry", stopRow)
+	})
+}
+
+func TestAHoldsConsumptionReleasesNoStopAndItsLaunchIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		stopped int64
+		park    bool
+		starts  int
+	}{
+		{name: "a stop, no parked launch", stopped: stopRow},
+		{name: "a stop, a parked launch", stopped: stopRow, park: true},
+		{name: "control: no stop, no parked launch", starts: 1},
+		{name: "control: no stop, a parked launch", park: true, starts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newBareHarness(t)
+			c := heldClaim("operator")
+			c.State, c.Generation, c.LastStartRow, c.StoppedStartRow = StateQueued, 3, stopRow, tc.stopped
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			if tc.park {
+				wantRefusedOrNone(t, h.handle(RequestSpawn{Claim: h.token}))
+				h.wantStarts(h.token, 0)
+			}
+
+			err := h.handle(ConsumeHold{Claim: h.token, By: AskedByOperator})
+
+			h.wantStarts(h.token, tc.starts)
+			if h.claim().Held != "" {
+				t.Fatalf("the machine holds the claim by %q after the consumption, want no hold", h.claim().Held)
+			}
+			wantStopAt(t, h, "after the consumption", tc.stopped)
+			if tc.stopped == 0 {
+				if err != nil {
+					t.Fatalf("the consumption of the claim no stop released answered %v", err)
+				}
+				return
+			}
+			var refused *RefusedError
+			if !errors.As(err, &refused) || !errors.Is(err, ErrStopFenced) {
+				t.Fatalf("the consumption of the stopped claim answered %v, want the stop's refusal (%v)", err, ErrStopFenced)
+			}
+		})
+	}
+}
+
+func TestAStopsRefusalOfATimersLaunchIsLoggedAsRoutine(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		stopped int64
+		starts  int
+	}{
+		{name: "stopped", stopped: stopRow},
+		{name: "control: no stop", starts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := stoppedAt(t, tc.stopped, StateQueued, true)
+
+			wantRefusedOrNone(t, h.handle(RequestSpawn{Claim: h.token}))
+			h.advance(wakeInterval + wakePart)
+
+			h.wantStarts(h.token, tc.starts)
+			if levels := h.records.levels(timerLine); slices.Contains(levels, slog.LevelError) {
+				t.Fatalf("the timer's launch logged %q at %v, want no error", timerLine, levels)
+			}
+			if tc.stopped != 0 && len(h.records.of("supervise: a stop refused a timer's launch")) == 0 {
+				t.Fatal("the stop's refusal of the timer's launch was not logged as the stop's refusal")
+			}
+		})
+	}
+}
+
+func TestATaskTakenAfterTheStopHandsItsStartOverAndAnOlderOneDoesNot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		stopped int64
+		row     int64
+		starts  int
+		last    int64
+	}{
+		{name: "a task taken before the stop", stopped: stopRow, row: 35, last: 31},
+		{name: "a task taken at the stop's own row", stopped: stopRow, row: stopRow, last: 31},
+		{name: "a task taken with no row of its own", stopped: stopRow, row: 0, last: 31},
+		{name: "a task taken after the stop", stopped: stopRow, row: 41, starts: 1, last: 41},
+		{name: "control: no stop, a task taken at an older row", row: 35, starts: 1, last: 31},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := stoppedAt(t, tc.stopped, StateQueued, false)
+
+			if err := h.m.TaskStartHandedOver(h.ctx, tc.row); err != nil {
+				t.Fatalf("hand the task taken at row %d over: %v", tc.row, err)
+			}
+			err := h.m.StartTaskProcess(h.ctx, nil)
+
+			wantRefusedOrNone(t, err)
+			h.wantStarts(h.token, tc.starts)
+			if got := h.store.load(h.token).LastStartRow; got != tc.last {
+				t.Fatalf("the claim's last start row is %d, want %d", got, tc.last)
 			}
 		})
 	}

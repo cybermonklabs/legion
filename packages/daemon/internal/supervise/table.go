@@ -1965,7 +1965,7 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 		}
 	}
 	requested := exemptWake(ev) || !m.claim.ProjectReleased()
-	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, "", m.takingReadmission(spawn.Readmission))
+	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, "", false, m.takingReadmission(spawn.Readmission))
 }
 
 func register(m *Machine, ctx context.Context, ev Event) error {
@@ -2084,6 +2084,11 @@ func (m *Machine) resumeRefusal(ctx context.Context, request string, start Start
 }
 
 func retry(m *Machine, ctx context.Context, ev Event) error {
+	_, asked := ev.(RequestAskedRetry)
+	return retryReleasing(m, ctx, ev, asked)
+}
+
+func retryReleasing(m *Machine, ctx context.Context, ev Event, releasesStop bool) error {
 	var start StartWork
 	if r, ok := ev.(RequestRetry); ok {
 		start = r.Start
@@ -2103,7 +2108,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		oneAttemptLeft = r.OneAttemptLeft
 	}
 	leftSession, refusedRun, lastRefusal := m.claim.Session, m.claim.RefusedRun(), m.claim.LastRefusal()
-	return m.revive(ctx, "retry", exemptWake(ev), true, nil, start, newSession, func() {
+	return m.revive(ctx, "retry", exemptWake(ev), true, nil, start, newSession, releasesStop, func() {
 		if fresh {
 			m.log.Info("supervise: retrying in a new session", "why", why, "session", leftSession,
 				"refusedRun", refusedRun, "lastRefusal", lastRefusal)
@@ -2120,7 +2125,6 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		switch ev := ev.(type) {
 		case RequestAskedRetry:
 			m.clearLaunchFailures()
-			m.claim.StoppedStartRow = 0
 		case RequestRetry:
 			m.takeReadmission(ev.Readmission)
 		}

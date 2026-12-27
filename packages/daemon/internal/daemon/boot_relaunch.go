@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -215,6 +216,42 @@ func recordedDeaths(claims []supervise.Claim) []claim.Token {
 		}
 	}
 	return deaths
+}
+
+func (s *supervision) letOutOwedHoldLaunches(ctx context.Context, relaunched []claim.Token) {
+	st := s.supervisor.store
+	if st == nil {
+		return
+	}
+	owed, err := store.OwedHoldLaunches(ctx, st.Pool(), api.IssueStandsInWorkflow)
+	if err != nil {
+		s.log.Error("supervise: the boot could not read the launches consumed holds owe; each such claim stays queued until it is retried", "error", err)
+		return
+	}
+	for _, o := range owed {
+		if slices.Contains(relaunched, o.Token) {
+			continue
+		}
+		if o.Stale != nil {
+			s.log.Info("supervise: an earlier daemon committed the consumption of this claim's hold, and its issue no longer stands as the consumption found it; the boot lets out no launch",
+				"claim", o.Token, "reason", o.Stale.Error())
+			continue
+		}
+		m, ok := s.supervisor.Machine(o.Token)
+		if !ok {
+			continue
+		}
+		by := supervise.AskedByOperator
+		if o.By == store.HoldByController {
+			by = supervise.AskedByController
+		}
+		s.log.Info("supervise: an earlier daemon committed the consumption of this claim's hold and did not make the launch it lets out; the boot lets it out",
+			"claim", o.Token, "consumedBy", string(o.By))
+		err := m.Handle(pg.Worker(ctx, pg.ClassSupervise), supervise.ConsumeHold{Claim: o.Token, By: by, Owed: true})
+		if err != nil && !errors.Is(err, supervise.ErrStopFenced) {
+			s.supervisor.decisionFailed(o.Token, "ConsumeHold", err, "supervise: let out the launch a consumed hold owes")
+		}
+	}
 }
 
 func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {

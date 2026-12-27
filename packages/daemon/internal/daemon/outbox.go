@@ -2761,10 +2761,29 @@ func (r *outbox) handOffImportedWorkerStart(ctx context.Context, row record.Outb
 	if r.readAffectedIssue == nil {
 		return true, errors.New("outbox has no current issue reader for an imported worker start")
 	}
+	if err := r.handImportedStartOver(ctx, row, payload); err != nil {
+		return true, err
+	}
 	if err := r.readAffectedIssue(ctx, row.Issue); err != nil {
 		return true, err
 	}
 	return true, r.owedRowDropped(ctx, row.Issue, payload)
+}
+
+func (r *outbox) handImportedStartOver(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
+	if r.supervisor == nil {
+		return nil
+	}
+	token, _, err := claim.ResolveSlot(r.project, row.Issue, payload.Role, payload.Claim)
+	if err != nil {
+		return fmt.Errorf("derive the claim of the imported worker start at outbox row %d: %w", row.ID, err)
+	}
+	machine, release, found, err := r.supervisor.MachineOf(ctx, token)
+	if err != nil || !found {
+		return err
+	}
+	defer release()
+	return machine.TaskStartHandedOver(ctx, row.ID)
 }
 
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (runErr error) {
@@ -2944,7 +2963,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	switch payload.Op {
 	case "start":
-		if found && row.ID <= machine.Claim().StoppedStartRow {
+		if found && machine.Claim().StopOutlives(row.ID) {
 			r.log.Info("outbox start was queued before the stop that released its claim's session; finished without starting it",
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token, "stopped-start-row", machine.Claim().StoppedStartRow)
 			return r.owedRowDropped(ctx, issue.Key, payload)
