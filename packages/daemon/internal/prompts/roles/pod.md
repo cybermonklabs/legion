@@ -6,9 +6,7 @@
 
 - **Spec.** Judge the work against the approved spec's goal and requirements. For a child issue, use the child spec version its parent architect approved. Until then, use the parent's approved spec. If no approval applies, use the spec at the issue's entry to `in_progress`. Send requests to change them to the architect. Act on those requests only after the new spec version is approved.
 
-- **Fix the defects of this change.** Fix a defect that this change causes or needs fixed. If the claim holder of an issue tracking the defect is fixing it, tell them what you need and by when. If the defect remains then, fix it and record the fix. Link each repository's pull requests in the work record.
-
-- **Report other defects.** A defect that this change neither causes nor needs fixed does not hold or widen the change. Add your evidence to the issue that covers it, and link that issue from yours. If no issue covers it, ask the project's controller for one without the `legion` label.
+- **Fix defects here.** Fix defects you find during this change, even with an open issue. If the claim holder of an issue tracking the defect is fixing it, tell them what you need and by when. If the defect remains then, fix it and record the fix. Link each repository's pull requests in the work record. Only if fixing the defect here would delay delivery more, ask the project's controller or a person for a separate issue, and say why. The new issue takes its parent's priority.
 
 - **Roles.** The plan assigns who builds, tests and reviews. Within your role, make fixes that the plan does not assign to another role. Exchange evidence directly through Envoy using Legion role addresses. If your role approves work, approve only behavior you did not write.
 

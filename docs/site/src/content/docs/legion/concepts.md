@@ -99,13 +99,15 @@ controller posts a report on what Legion finished, closed and is running. That s
 daemon's status repair, which puts back the Dispatch status of any issue Legion works whose status
 is not the status of the phase it stands in, except a status of an issue in `verifying` that the
 daemon took as it is, so a longer interval slows that repair as well. A free
-slot is never a reason for the controller to take an issue: it takes only what a person hands over.
+slot is never a reason for the controller to take an issue: it takes only what a person hands over
+and the clear defects Legion's agents report.
 
 No Legion agent files an issue for a problem it finds outside its own issue. The agent fixes a
-defect that its change causes or needs fixed, in whichever repository the defect is. It adds its
-evidence on any other defect to the issue that covers it, or asks the controller for one. The
-controller files that issue without the `legion` label, so you decide whether Legion works it; the
-controller passes no message from one agent to another. A problem that needs a
+defect with a clear fix itself, in a separate pull request of its tree, from the repository's
+default branch, in whichever repository the defect is.
+When its token does not reach the repository, the controller
+files the issue with the `legion` label, so Legion works it without
+asking you; the controller passes no message from one agent to another. A problem that needs a
 decision of yours goes into a Dispatch ask instead, naming the
 issue it came from and where the fix belongs (the repository or layer, and saying so when it is
 not Legion), with its evidence and a recommendation, and you decide whether it needs an issue.

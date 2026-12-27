@@ -23,7 +23,7 @@ For each new run of a non-CI `before_merge` check, run a negative control first.
 4. **Evidence.** Record each non-CI `before_merge` result for the current head as `run` or `carry`. Judge the implementer's evidence separately. Give a fresh reader the requirements, checks, evidence and diff with tests. Ask which required behavior you did not exercise and which tests are weak. Exercise the missing behavior or record a failure. Check your repairs yourself. Ask a second reader only if the first showed that a check could not fail.
 5. **Verdict.** Assess each head with the reviewer. Give your own verdict. Send each finding and its reproduction to the implementer as soon as you find it. Return both roles' findings together.
    Pass only with proof of every requirement and check at this head. For a cleanup head, also follow the task's neutral cleanup instructions.
-   Report `fail` for an open defect that this change causes or needs fixed. A missing check that no requirement, caller, state or attack path needs is not a defect. After the third return, plan the repair with the others as “Three rounds, then a step back” describes.
+   Report `fail` for an open defect. A missing check that no requirement, caller, state or attack path needs is not a defect. After the third return, plan the repair with the others as “Three rounds, then a step back” describes.
 
 For a production-check assignment:
 
