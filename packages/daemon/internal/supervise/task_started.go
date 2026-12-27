@@ -11,6 +11,8 @@ import (
 // ControllerStartMessage is the task that a controller the daemon started gets first.
 const ControllerStartMessage = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
+// TaskKind says how a delivery ends. A TaskOfPhase ends with the agent's completion, a
+// retrospective's and a production look's among them; each other kind ends with its turn.
 type TaskKind string
 
 const (
@@ -27,7 +29,7 @@ func (d Delivery) Kind() TaskKind {
 		return TaskOfRestart
 	case d.NewsOnly || d.WaitID != "":
 		return TaskOfNews
-	case d.Phase != "":
+	case d.reportsBack():
 		return TaskOfPhase
 	case d.Task == ControllerStartMessage:
 		return TaskOfControllerStart

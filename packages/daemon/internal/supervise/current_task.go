@@ -28,14 +28,15 @@ func (t CurrentTask) Started() bool {
 	return !t.Delivery.ConfirmedAt.IsZero() || t.Delivery.Interrupted
 }
 
-// reportsBack says that a completion ends the task. Every other delivery ends with the turn that
-// took it: an operator's task, news, the end of a declared wait and the sentence of a relaunch.
+// reportsBack says that a completion ends the task: a phase's, a retrospective's or a look's at
+// production. Every other delivery ends with the turn that took it: an operator's task, news, the
+// end of a declared wait and the sentence of a relaunch.
 func (d Delivery) reportsBack() bool {
-	return d.Phase != "" && !d.NewsOnly && d.WaitID == "" && !d.Relaunch()
+	return (d.Phase != "" || d.RetroRun != 0 || d.CheckLook.Look != 0) && !d.NewsOnly && d.WaitID == "" && !d.Relaunch()
 }
 
 func (r RequestDeliver) reportsBack() bool {
-	return Delivery{ID: r.ID, Phase: r.Phase, NewsOnly: r.NewsOnly, WaitID: r.WaitID}.reportsBack()
+	return Delivery{ID: r.ID, Phase: r.Phase, RetroRun: r.RetroRun, CheckLook: r.CheckLook, NewsOnly: r.NewsOnly, WaitID: r.WaitID}.reportsBack()
 }
 
 // unreported is the task that Claim.Current keeps, unless the claim was given a newer entry since:
@@ -45,6 +46,16 @@ func (c Claim) unreported() *Delivery {
 		return d
 	}
 	return nil
+}
+
+// OwesReportOn says whether the delivery id is the task that the claim's next completion ends. A
+// newer task in the slot is that task from the moment it is queued, before the agent has read it.
+func (c Claim) OwesReportOn(id string) bool {
+	if p := c.Pending; p != nil && p.reportsBack() {
+		return p.ID == id
+	}
+	d := c.unreported()
+	return d != nil && d.ID == id
 }
 
 // currentDelivery is the delivery in the slot while the agent has not read it or owes a report on
