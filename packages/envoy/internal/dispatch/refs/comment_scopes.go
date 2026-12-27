@@ -35,7 +35,8 @@ func commentScopes(rows, askIDs, param string, bound bool) string {
 	reader, scope := scopeReaderSQL(param)
 	scope.reserved = `(select held from scope_reserved)`
 	direct := commentOwnScopeOf(`null::uuid`)
-	blocked := `(case when ` + direct + ` is null and listed_ask.id is not null then not listed_ask.readable else false end)`
+	blocked := `(case when ` + direct + ` is null and listed_ask.id is not null
+		then ` + askBlocks(`listed_ask.readable`, `listed_ask.issue_key`, `c.issue_key`, `listed_ask.only_spec`) + ` else false end)`
 	commentReadable := scope.visible("comment", `c.id::text`) + ` and ` + scope.itemReadable("c")
 	quotedKind, quotedID := replyBlockHolder(`c.replies_to_block`)
 	quotedScope := sourceByKind(`l.quoted_kind`, `l.quoted_id`, ``, func(kind string) string {
@@ -89,8 +90,9 @@ func commentScopes(rows, askIDs, param string, bound bool) string {
 		` + reader + `,
 		scope_reserved (held) as (select ` + anyScopeNodeReserved() + `),
 		listed_asks as materialized (
-			select k.id, ` + askScope + ` as doc,
+			select k.id, k.issue_key, ` + askScope + ` as doc,
 			       ` + scope.visible("ask", `k.id::text`) + ` and ` + scope.itemReadable("k") + ` as readable,
+			       ` + askSelectsOnlyItsSpec("k", "ks") + ` as only_spec,
 			       ` + askDependent + ` as dependent
 			from asks k ` + askScopeJoin + `
 			where k.id = any(` + askIDs + `)

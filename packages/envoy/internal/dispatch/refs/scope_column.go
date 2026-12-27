@@ -138,8 +138,13 @@ func (scope loaderScopeAccess) document(id string) string {
 
 func (scope loaderScopeAccess) commentBlocked() string {
 	direct := commentOwnScopeOf(`null::uuid`)
+	readable := scope.visible("ask", `k.id::text`) + ` and ` + scope.itemReadable("k")
 	return `(case when ` + direct + ` is null and k.id is not null
-		then not (` + scope.visible("ask", `k.id::text`) + ` and ` + scope.itemReadable("k") + `) else false end)`
+		then ` + askBlocks(readable, `k.issue_key`, `c.issue_key`, askSelectsOnlyItsSpec("k", "ks")) + ` else false end)`
+}
+
+func askBlocks(readable, askIssue, issue, onlySpec string) string {
+	return `not ((` + readable + `) or ` + askIssue + ` = ` + issue + ` and ` + onlySpec + `)`
 }
 
 func (scope loaderScopeAccess) commentWalk(start string) string {
@@ -220,9 +225,11 @@ func scopeReaderSQL(param string) (string, loaderScopeAccess) {
 // block, valid anchor, owner, then issue spec. A comment selects local anchor, owner, its ask's
 // choice (including the ask's issue spec), then its reply chain and root spec. Selection happens
 // before target existence, author visibility and reader access are tested. An unavailable target
-// or required intermediary returns SQL null without substitution. A stored deleted or retired
-// document remains a target. Artifact sources identify themselves; other unsupported kinds name
-// no document. Source-row admission and omission of unrequested scope stay with the caller.
+// or required intermediary returns SQL null without substitution. An ask the reader may not read,
+// on the comment's own issue and holding no block, valid anchor or owner, still selects that
+// issue's spec in its place, and the walk never passes it. A stored deleted or retired document
+// remains a target. Artifact sources identify themselves; other unsupported kinds name no
+// document. Source-row admission and omission of unrequested scope stay with the caller.
 func ScopeColumn(kind, id, param string) string {
 	if kind == "artifact" {
 		return `(select ` + id + `::text as text_scope)`

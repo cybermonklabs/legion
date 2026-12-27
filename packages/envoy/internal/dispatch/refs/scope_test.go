@@ -237,6 +237,7 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		issue       = "ACME-1"
 		bare        = "ACME-2"
 		secretIssue = "ACME-3"
+		otherIssue  = "ACME-4"
 		missing     = "00000000-0000-4000-8000-0000000000ff"
 		malformed   = "not-a-uuid"
 	)
@@ -244,19 +245,19 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	createReferenceIssue(t, tx, issue, "ACME")
 	insertResolverIssue(t, tx, bare, 2)
 	insertResolverIssue(t, tx, secretIssue, 3)
+	insertResolverIssue(t, tx, otherIssue, 4)
 	spec := insertScopeDocument(t, tx, issue, "spec", true)
 	notes := insertScopeDocument(t, tx, issue, "notes", false)
 	project, _ := createReferenceArtifact(t, tx, "", "ACME", "handbook")
 	secret := insertScopeDocument(t, tx, issue, "secret", false)
 	secretSpec := insertScopeDocument(t, tx, secretIssue, "spec", true)
-	authorOnly := map[string]bool{}
+	otherSpec := insertScopeDocument(t, tx, otherIssue, "spec", true)
 	for _, document := range []string{secret, secretSpec} {
 		var address string
 		if err := tx.QueryRow(ctx, `select ref_key from artifacts where id = $1`, document).Scan(&address); err != nil {
 			t.Fatalf("read the address of document %s: %v", document, err)
 		}
 		reserveForAuthor(t, tx, "artifact", address)
-		authorOnly[document] = true
 	}
 
 	blockAsk := insertScopeBlockAsk(t, tx, issue, notes, "q1")
@@ -328,6 +329,15 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	privateAsk := insertScopeAsk(t, tx, issue, "", nil)
 	privateAskReply := askReplyOf(t, tx, privateAsk)
 	reserveForAuthor(t, tx, "ask", privateAsk)
+	privateBareAsk := insertScopeAsk(t, tx, bare, "", nil)
+	privateBareAskReply := insertScopeComment(t, tx, scopeComment{issueKey: bare, askID: privateBareAsk, replyTo: anchoredOnBare})
+	reserveForAuthor(t, tx, "ask", privateBareAsk)
+	privateOtherAsk := insertScopeAsk(t, tx, otherIssue, "", nil)
+	privateOtherAskReply := askReplyOf(t, tx, privateOtherAsk)
+	reserveForAuthor(t, tx, "ask", privateOtherAsk)
+	privateSecretAsk := insertScopeAsk(t, tx, issue, "anchor", secret)
+	privateSecretAskReply := askReplyOf(t, tx, privateSecretAsk)
+	reserveForAuthor(t, tx, "ask", privateSecretAsk)
 	privateMessage := insertScopeMessage(t, tx, issue)
 	reserveForAuthor(t, tx, "message", privateMessage)
 	secretIssueAsk := insertScopeAsk(t, tx, secretIssue, "", nil)
@@ -407,6 +417,9 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		{"a reply to an ask on a block of a document reserved for its author", Target{"comment", secretAskReply}, secret, true},
 		{"an ask reserved for its author", Target{"ask", privateAsk}, spec, true},
 		{"a reply to an ask reserved for its author", Target{"comment", privateAskReply}, spec, false},
+		{"a reply to an ask reserved for its author, of an issue that holds no document, in a thread anchored to a document", Target{"comment", privateBareAskReply}, notes, true},
+		{"a reply to an ask of another issue reserved for its author", Target{"comment", privateOtherAskReply}, otherSpec, true},
+		{"a reply to an ask reserved for its author and anchored to a document reserved for its author", Target{"comment", privateSecretAskReply}, secret, true},
 		{"a message reserved for its author", Target{"message", privateMessage}, spec, true},
 		{"an ask of an issue whose spec is reserved for its author", Target{"ask", secretIssueAsk}, secretSpec, true},
 		{"a comment of an issue whose spec is reserved for its author", Target{"comment", secretIssueComment}, secretSpec, true},
@@ -414,7 +427,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		{"a message of an issue whose spec is reserved for its author", Target{"message", secretIssueMessage}, secretSpec, true},
 		{"an anchored comment of an issue whose spec is reserved for its author", Target{"comment", anchoredOnSecretIssue}, notes, false},
 	}
-	unsettledForOthers := map[Target]bool{{"comment", privateAskReply}: true}
 
 	scalar := func(t *testing.T, who model.Actor, source Target) string {
 		t.Helper()
@@ -545,7 +557,7 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		return body, block
 	}
 
-	agree := func(t *testing.T, who model.Actor, want func(scope string, reserved bool) string, unreadable map[string]bool) {
+	agree := func(t *testing.T, who model.Actor, want func(scope string, reserved bool) string) {
 		t.Helper()
 		who = recordedReader(t, tx, who)
 		credential, err := ScopeReaderArg(who, nil)
@@ -579,11 +591,7 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		_, alone := listed(t, "CommentScopes of the quoting comments alone", credential, quoting)
 		for _, shape := range shapes {
 			reference := scalar(t, who, shape.Target)
-			if unreadable != nil && unsettledForOthers[shape.Target] {
-				if unreadable[reference] {
-					t.Errorf("ScopeOf answers %q for %s, a document this reader may not read", reference, shape.name)
-				}
-			} else if expected := want(shape.scope, shape.reserved); reference != expected {
+			if expected := want(shape.scope, shape.reserved); reference != expected {
 				t.Errorf("ScopeOf answers %q for %s; want %q, or the fixture decides nothing", reference, shape.name, expected)
 			}
 			if got := mixed[shape.Target]; got != reference {
@@ -625,16 +633,12 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	}
 	for _, reader := range readers {
 		t.Run(reader.name, func(t *testing.T) {
-			unreadable := authorOnly
-			if reader.author {
-				unreadable = nil
-			}
 			agree(t, reader.who, func(scope string, reserved bool) string {
 				if reserved && !reader.author {
 					return ""
 				}
 				return scope
-			}, unreadable)
+			})
 		})
 	}
 	if _, err := tx.Exec(ctx, `update graph_nodes set visibility = $1 where visibility <> $1`, graphstore.VisibilityProject); err != nil {
@@ -645,7 +649,7 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	}
 	for _, reader := range readers {
 		t.Run(reader.name+" once nothing is reserved", func(t *testing.T) {
-			agree(t, reader.who, func(scope string, _ bool) string { return scope }, nil)
+			agree(t, reader.who, func(scope string, _ bool) string { return scope })
 		})
 	}
 
