@@ -929,3 +929,86 @@ func TestNoCatchupReadNamesTheNotificationsPassSubject(t *testing.T) {
 		t.Errorf("the replica made no read of %s in %s, want the walk's reads of the copies", native.ControlPassSubject, native.ControlStream)
 	}
 }
+
+func TestEachRunningReplicaSendsAnOwnMailboxCopyAboveTheRestoredControlFloor(t *testing.T) {
+	names := []string{"a", "b"}
+	for target, name := range names {
+		t.Run("replica "+name, func(t *testing.T) {
+			cc := newClosingCase(t)
+			mail := func(project string) uint64 {
+				return cc.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cc.n.ctx, OriginSubject: contracts.AgentSubject(project, rigSession), Data: []byte(project + " body")})
+			}
+			w, p := mail(waitW), mail(closingP)
+			before := cc.r.writer.ControlIdentity()
+			logs := []*logLines{{}, {}}
+			answering := []*recorder[string]{{}, {}}
+			framed := []*recorder[uint64]{{}, {}}
+			var replicas []*replica
+			for i, running := range names {
+				config := cc.passes.config(running, logs[i])
+				config.hooks.Answering = func(_ context.Context, request listenerwire.CatchupQueuedRequest) {
+					answering[i].add(request.ContextID)
+				}
+				config.hooks.Framed = func(_ context.Context, _ listenerwire.CatchupQueuedRequest, seq uint64) { framed[i].add(seq) }
+				replicas = append(replicas, cc.r.start(running, 0, config))
+			}
+			restored := cc.pass(line(closingP, native.ProjectVisibilityPublic, 10))
+			archive := controlArchive(t, cc.r)
+			for range 3 {
+				cc.pass(line(closingP, native.ProjectVisibilityPrivate, 20))
+			}
+			old := cc.pass(line(closingP, native.ProjectVisibilityPrivate, 20))
+			for _, running := range names {
+				cc.passes.await(t, running, before, old)
+			}
+
+			after := cc.restoreControlFrom(archive)
+			for _, running := range replicas {
+				requireApplied(t, running, after, restored)
+			}
+
+			cc.r.writer.Notification(alphaTopic, []byte("newest before the first pass after the restore"))
+			next := cc.pass(line(closingP, native.ProjectVisibilityPrivate, 20), line(waitW, native.ProjectVisibilityPublic, 21))
+			if next >= old {
+				t.Fatalf("the first copy after the restore landed at %d, want below the replicas' old position %d", next, old)
+			}
+			for _, running := range replicas {
+				requireApplied(t, running, after, next)
+			}
+			(&visibilityWaitCase{t: t, r: cc.r, replicas: replicas}).only(target)
+
+			requestID := newRequestID()
+			cc.n.send(own(requestID, 0))
+			answer, at := cc.n.answerOf(requestID)
+			frames := cc.n.framesOf(requestID, at)
+			var sent []uint64
+			for _, d := range frames {
+				sent = append(sent, d.frame.Sequence)
+			}
+			other := 1 - target
+			if !slices.Equal(answering[target].all(), []string{cc.n.ctx}) || !slices.Equal(framed[target].all(), sent) || len(answering[other].all()) != 0 || len(framed[other].all()) != 0 {
+				t.Fatalf("N's read of the frames %v was answered by replica %s for %v with the frames %v, and by replica %s for %v with the frames %v; want replica %s alone",
+					sent, name, answering[target].all(), framed[target].all(), names[other], answering[other].all(), framed[other].all(), name)
+			}
+			if answer.Result == nil {
+				type wait struct{ Msg, Ctx, Project, Cause, Read string }
+				var waits []wait
+				for text := range strings.Lines(logs[target].String()) {
+					var logged wait
+					if json.Unmarshal([]byte(text), &logged) == nil && logged.Msg == "catch-up waits before an undecided copy" {
+						waits = append(waits, logged)
+					}
+				}
+				applied := catchup.AppliedForTest(replicas[target].service)
+				stream, tip := applied.NewestRead()
+				age := cc.r.streamInfo(bus.Stream).State.LastTime.Sub(applied.Record.CoveredAt)
+				t.Fatalf("replica %s refused N's own-mailbox read of W's copy %d: answer %s, %d frames, waits %+v, applied copy %d of %s, newest read %d of %s, old position %d, covered %s before the newest notification",
+					name, w, encoded(answer), len(frames), waits, applied.Seq, applied.Identity, tip, stream, old, age)
+			}
+			if !slices.Equal(sent, []uint64{w, p}) || frames[0].frame.Item.Type != native.ItemTypeCopy {
+				t.Fatalf("replica %s sent %d frames %+v, want W's copy %d, then P's copy %d withheld", name, len(frames), frames, w, p)
+			}
+			requireWithheld(t, frames[1:], p)
+		})
+	}
+}

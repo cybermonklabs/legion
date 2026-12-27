@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -5916,6 +5917,56 @@ func TestAPassWritesTheWitnessOfAHeadOnItsLastPagePastUnavailableAndRefusedKeys(
 		restart.first(restart.name)
 		restart.then(restart.name)
 	}
+}
+
+func TestAPassWritesTheWitnessForTailAndRetryAfterExpiry(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	state := testWrittenResolution(t, r, "24d")
+	c := state.c
+	before := r.writer.Head(c.sid, c.ctx)
+	registration := before.Value.Registration
+	new40 := native.ContextRetirementPair{Seq: 40, Stream: r.writer.RegistrationStream()}
+	a := r.start("a", 0, replicaConfig{now: func() time.Time { return time.Now().Add(49 * time.Hour) }})
+	collectionPass(t, passCollector(a))
+	h := r.writer.Head(c.sid, c.ctx)
+	if h.Value == nil || h.Value.Registration.Witness == nil || h.Value.Registration.Witness.Seq != new40.Seq || h.Value.Registration.Witness.Stream != new40.Stream || h.Revision == before.Revision {
+		raw, _ := json.Marshal(h)
+		t.Errorf("the pass left no witness of new40 in the head %s, want %+v over revision %d", raw, new40, before.Revision)
+	}
+	state.expireThrough = r.writer.Landed(c.sid, c.ctx, h.Revision)
+	state.expireRecords(t, r)
+	stopReplica(t, a)
+	landSync(t, r)
+	r.start("b", 1, replicaConfig{})
+
+	const tailWhat = "the tail check after new40 expired"
+	revision, last := headRevision(t, r, c), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	tail := c.tailCheck()
+	for range tailRetries {
+		if tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalUnavailable {
+			break
+		}
+		tail = c.tailCheck()
+	}
+	if tail.Result == nil || tail.Result.Registration.Change != registration.ID || tail.Result.Registration.Seq != new40.Seq || tail.Result.Registration.Stream != new40.Stream {
+		t.Errorf("%s answered %s, want the registration %s at new40 %+v", tailWhat, encoded(tail), registration.ID, new40)
+	}
+	committedNothing(t, r, c, tailWhat, revision, last)
+
+	const retryWhat = "the registration's retry after new40 expired"
+	revision, last = headRevision(t, r, c), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	retry := c.registerWith(retryOf(state.registration))
+	for range unavailableRetries {
+		if retry.Refusal == nil || retry.Refusal.Refused != native.ContextRefusalUnavailable {
+			break
+		}
+		retry = c.registerWith(retryOf(state.registration))
+	}
+	if retry.Result == nil || retry.Result.Commit.Change != state.registration.Change || retry.Result.Commit.RegistrationSeq != new40.Seq || retry.Result.Commit.RegistrationStream != new40.Stream || retry.Result.Commit.Seq != new40.Seq {
+		raw, _ := json.Marshal(retry)
+		t.Errorf("%s answered %s, want the registration %s at new40 %+v with seq %d", retryWhat, raw, state.registration.Change, new40, new40.Seq)
+	}
+	committedNothing(t, r, c, retryWhat, revision, last)
 }
 
 // A retry whose original commit lands while the retry runs takes effect once (case 3, third run):

@@ -407,9 +407,95 @@ go_test(
     ],
 )
 
-_HEAD_CYCLES = "TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt"
+_LONG_CASES = [
+    "TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnection",
+    "TestAConfirmationRefusedBeforeAnAuthCalloutHoldNamesOnlyTheCopyReadAfterTheRelease",
+    "TestAContextStoresAtMostBPlusCTimesItsWindow",
+    "TestAContextWrittenEveryFewMinutesStillLosesItsDueText",
+    "TestACountedSightingEndsAndItsReplacementKeepsItsPlaceInTheGauge",
+    "TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDue",
+    "TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDueWithACommit",
+    "TestADueHeadWhoseOtherKeysAreYoungIsRecordedOnce",
+    "TestAHeldAttemptEndedByItsContextsBoundDeletesItsHold",
+    "TestAHeldSendReachesNoServerAfterTheConfirmationPart2Of4",
+    "TestAHeldSendReachesNoServerAfterTheConfirmationPart3Of4",
+    "TestAHoldOfAKilledReplicaGoesItsTTLAfterItsRenewal",
+    "TestAKeyWhoseScanMissedItsRetiredHeadKeepsItsNeededText",
+    "TestAKeyWithNoHeadGoesWithin74HoursOfItsWriteUnlessItsHeadersNameAHeadThatNeedsIt",
+    "TestAKilledReplicasRequestFinishesOnTheOtherWhenTheDurablesLeaderIsKilledSixSecondsLater",
+    "TestAPartRequestsRetriesStoreTheRestAtTheRefillRate",
+    "TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours",
+    "TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds",
+    "TestAPinnedConnectionIsNotDialedAgainWithTheTokenItEndedBefore",
+    "TestAQueuedClientAdvancesThroughEveryRequestWaitingLongerThanAckWait",
+    "TestAQuietContextReadingPastTheTTLHasNoRetentionGap",
+    "TestAQuietContextReadingPastTheTTLHasNoRetentionGapWithTheClockSAhead",
+    "TestAQuietContextReadingPastTheTTLHasNoRetentionGapWithTheClockSBehind",
+    "TestARefusedServerOnOneConnectionAloneStopsServing",
+    "TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours",
+    "TestARestoreDuringAnAuthCalloutHoldKeepsTheLossMarkTheHeldCommitWouldClear",
+    "TestARetiredContextsKeysAreNotStoredAgainAndGoAfterRetirementPlus72Hours",
+    "TestARetiredHeadStaysUntil72HoursAfterANotificationsRestoreInItsLife",
+    "TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave",
+    "TestARetirementAfterANotificationsRestoreIsNotCollectedEarly",
+    "TestAStorageReconnectBeforeThePinnedEndKeepsTheWritersReads",
+    "TestATextStoredAgainByTheCollectorGoesWithin74HoursOfThatStoreOnceItsHeadIsPurged",
+    "TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt",
+    "TestAWaitKeepsItsStartAcrossThreeReplicas",
+    "TestAnAuthCalloutHoldKeepsBothReplicasDialingAndEachWriteAfterItRestsOnAReadAfterIt",
+    "TestAnOrphanKeyGoesAtTheTerminalBoundBeforeItsUnchangedHeadMarkerExpires",
+    "TestAnOrphanKeyWithOnlyAFenceHeaderGoesAtTheTerminalBoundWhileItsHeadMarkerStands",
+    "TestAnOwnMailboxCopyOfUnknownVisibilityWaits",
+    "TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation",
+    "TestAnUnknownOrUndecodableConfirmationStopsTheReplicaPart3Of4",
+    "TestAnUnreadServerOnAnyConnectionStopsServing",
+    "TestCatchUpKeepsServingWhenDispatchAndFanoutGoSilent",
+    "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart10Of10",
+    "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart1Of10",
+    "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart2Of10",
+    "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart3Of10",
+    "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart4Of10",
+    "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart7Of10",
+    "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart8Of10",
+    "TestCollectionKeepsItsBoundsAcrossA150HourOwnerOutage",
+    "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations",
+    "TestDispatchsFollowersReadListsEachFollowingSessionOnce",
+    "TestEveryConditionalWriteTakesEachRefusalShapeOnAHoldsFirstPut",
+    "TestEveryConditionalWriteTakesEachRefusalShapeOnARateSlotsCreate",
+    "TestEveryReaderAnswersTheResolutionCase24e2Rt33",
+    "TestFirstDeployRow01AckLostAfterCommit",
+    "TestFirstDeployRow01FirstStoreRefused",
+    "TestFirstDeployRow04HealthzSilent",
+    "TestFirstDeployRow05EntryNotFound",
+    "TestFirstDeployRow06BothLate",
+    "TestFirstDeployRow07NoStepReport",
+    "TestFirstDeployRow08NoList",
+    "TestFirstDeployRow08PartitionAcquiring",
+    "TestFirstDeployRow08RouterAcquiring",
+    "TestFirstDeployRow11StepOffThenSigterm",
+    "TestFirstDeployRow14AboveACut",
+    "TestFirstDeployRow14NoStartedAt",
+    "TestProvedContextsLoseTheirKeysOnTimeThroughASourceOutageAndTheirHeadsAfterIt",
+    "TestTheControlStoresAgeOutToALoneValidationRecordStopsServingAndConfirming",
+    "TestTheLargestChangeInPartsAnswersEachRequestWithinHalfItsRequestTime",
+    "TestTheRecordFollowsAClockStepAndARestore",
+    "TestTheRecordFollowsACopyStoredWithNoRenewalDue",
+    "TestTheRecordFollowsAHeldPublishOfALowerRecord",
+    "TestTheRecordFollowsCopiesAcrossFailedReadsAndARefusedStore",
+    "TestTheRecordFollowsTheFastCopiesAndTheHeldReads",
+    "TestTheRetirementDecisionDatesARetiredHead43b2",
+    "TestTheRolloutRunKeepsTokenOrderAndTheAdmissionBound",
+    "TestTheSenderHoldsOneNoticeAfterDroppedAcknowledgementsAndARestart",
+    "TestTheStoreNamesACopyStillHeldPastTheMaxAge",
+    "TestTheTransferGateAnswersEachState",
+    "TestThirtyThousandEmptyPartsStoreWhatTheBalanceAdmits",
+    "TestUnderAHoldingLatchAKeyAtAnotherPlacePagesOnce",
+]
 
-_COLLECTION_CYCLES = "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations"
+_LONG_CASE_CPU = {
+    "TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt": "cpu:2",
+    "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations": "cpu:4",
+}
 
 # keep
 go_tagged_test(
@@ -417,10 +503,7 @@ go_tagged_test(
     of = "catchup_test",
     args = [
         "-test.skip",
-        anchored([
-            _HEAD_CYCLES,
-            _COLLECTION_CYCLES,
-        ]),
+        anchored(_LONG_CASES),
     ],
     data = [
         "//packages/contracts:fixtures/envoy-native/scope-permits.json",
@@ -451,7 +534,7 @@ go_tagged_test(
         "LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
     },
     images = ["//bazel/images:ci_nats_2_15_4_alpine"],
-    shards = 690,
+    shards = 765,
     tag = "natslive",
     tags = [
         "requires-docker",
@@ -460,49 +543,30 @@ go_tagged_test(
 )
 
 # keep
-go_test_part(
-    name = "catchup_natslive_head_cycles_test",
-    size = "small",
-    of = "catchup_natslive_sharded_test",
-    args = [
-        "-test.run",
-        anchored([_HEAD_CYCLES]),
-    ],
-    deadline = 60,
-    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
-    shared = True,
-    tags = [
-        "cpu:2",
-        "requires-docker",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "catchup_natslive_collection_cycles_test",
-    size = "small",
-    of = "catchup_natslive_sharded_test",
-    args = [
-        "-test.run",
-        anchored([_COLLECTION_CYCLES]),
-    ],
-    deadline = 60,
-    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
-    shared = True,
-    tags = [
-        "cpu:4",
-        "requires-docker",
-    ],
-)
+[
+    go_test_part(
+        name = "catchup_natslive_" + case,
+        size = "small",
+        of = "catchup_natslive_sharded_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        images = ["//bazel/images:ci_nats_2_15_4_alpine"],
+        shared = True,
+        tags = [
+            _LONG_CASE_CPU.get(case, "resources:cpu:0.34"),
+            "requires-docker",
+        ],
+    )
+    for case in _LONG_CASES
+]
 
 # keep
 test_suite(
     name = "catchup_natslive_test",
-    tests = [
-        ":catchup_natslive_collection_cycles_test",
-        ":catchup_natslive_head_cycles_test",
-        ":catchup_natslive_sharded_test",
-    ] + [":catchup_natslive_sharded_test_shard_%d" % n for n in range(2, 691)],
+    tests = [":catchup_natslive_" + case for case in _LONG_CASES] + [":catchup_natslive_sharded_test"] + [":catchup_natslive_sharded_test_shard_%d" % n for n in range(2, 766)],
 )
 
 # keep
