@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/scope_column.go
++++ b/packages/envoy/internal/dispatch/refs/scope_column.go
+@@ -124,7 +124,7 @@
+ }
+ 
+ func (scope loaderScopeAccess) askHidden() string {
+-	return `(k.id is not null and not (` + scope.visible("ask", `k.id::text`) + ` and ` + scope.itemReadable("k") + `)
++	return `(k.id is not null and (` + reservedNode("ask", `k.id::text`) + ` or not ` + scope.itemReadable("k") + `)
+ 		and ` + scope.visible("artifact", documentAddressOf(askScope)) + `)`
+ }
+ 

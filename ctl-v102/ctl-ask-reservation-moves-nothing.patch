@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/dispatch/refs/scope_evidence.go
++++ b/packages/envoy/internal/dispatch/refs/scope_evidence.go
+@@ -25,7 +25,7 @@
+ 
+ func commentEvidenceWalk(start string) string {
+ 	owner := scopeAccessOwner(`c.issue_key`, `c.artifact_id`)
+-	askRefused := `(` + scopeAccessOwner(`k.issue_key`, `k.artifact_id`) + ` is distinct from ` + owner + ` or ` + reservedNode("ask", `k.id::text`) + `)`
++	askRefused := `(` + scopeAccessOwner(`k.issue_key`, `k.artifact_id`) + ` is distinct from ` + owner + `)`
+ 	replyCrosses := `exists (select 1 from comments scope_parent where scope_parent.id = c.reply_to
+ 		and ` + scopeAccessOwner(`scope_parent.issue_key`, `scope_parent.artifact_id`) + ` is distinct from ` + owner + `
+ 		and not ` + reservedNode("comment", `scope_parent.id::text`) + `
+@@ -57,7 +57,8 @@
+ 			select array_agg(row(w.id, w.own_doc, w.reply_to, w.spec_doc,
+ 			       ` + scopeOwnerEvidence(`w.issue_key`, `w.artifact_id`) + `,
+ 			       ` + visibilityEvidence("comment", `w.id::text`) + `,
+-			       (select case when ` + commentOwnScopeOf(`null::uuid`) + ` is null then ` + scopeAskEvidence(`c.ask_id`) + ` end from comments c where c.id = w.id),
++			       (select case when ` + commentOwnScopeOf(`null::uuid`) + ` is null then (select row(k.id, ` + askDocuments("k") + `, ` + askScope + `,
++			         ` + scopeOwnerEvidence(`k.issue_key`, `k.artifact_id`) + `, ` + scopeDocumentEvidence(askScope) + `)::text ` + askScopeFrom(`c.ask_id`) + `) end from comments c where c.id = w.id),
+ 			       ` + scopeDocumentEvidence(`w.own_doc`) + `,
+ 			       case when w.spec_read then ` + scopeDocumentEvidence(`w.spec_doc`) + ` end)::text order by w.depth)::text
+ 			from walk w))::text`
