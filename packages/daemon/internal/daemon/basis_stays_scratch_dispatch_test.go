@@ -962,6 +962,9 @@ func testPendingBasisWaitResolution(t *testing.T) {
 	r.openedOnBasis(approved.sibling.root, approved.parent, 1, approved.basisVersion)
 	t.Logf("the person's approval of version %d of %s opened %s and %s; the comment on %s:\n%s", approved.basisVersion, approved.parent.Key,
 		approved.root.Key, approved.sibling.root.Key, approved.root.Key, message)
+
+	r.restart()
+	testPendingBasisAncestorChanges(r)
 }
 
 func testPendingBasisWaitEndings(t *testing.T, requestActions bool) {
@@ -1080,23 +1083,6 @@ func testPendingBasisExistingTrees(t *testing.T) {
 		t.Fatalf("the member %s stands at %s after its root's step opened again, want planning", member.member.Key, standing)
 	}
 	t.Logf("%s opened again on version %d of %s with its member %s in planning, told the opening", member.root.Key, member.basisVersion, member.parent.Key, member.member.Key)
-
-	nested := r.pendingWorld([]string{"Weather balloon tracker", "Atmospheric sampling", "National forecasting overhaul"}, pendingOptions{place: ancestorMember})
-	r.registerOn(nested.basisRun)
-	r.pendingRegistered(nested.basisRun, nested.ask, phase.Admitted)
-	r.approve(nested.parent.PrimaryArtifactID)
-	r.openedOnBasis(nested.root, nested.parent, 1, nested.basisVersion)
-
-	onBacklog := r.pendingWorld([]string{"Seed vault humidity", "Agricultural heritage archive"}, pendingOptions{place: ancestorOnBacklog})
-	r.registerOn(onBacklog.basisRun)
-	r.pendingRegistered(onBacklog.basisRun, onBacklog.ask, phase.Admitted)
-	r.handovers.hold(onBacklog.parent.Key, 1)
-	r.approve(onBacklog.parent.PrimaryArtifactID)
-	started := r.launchedArchitect(onBacklog.parent.Key)
-	r.openedOnBasis(onBacklog.root, onBacklog.parent, 1, onBacklog.basisVersion)
-	r.restsOn(onBacklog.parent.Key, onBacklog.root.Key, phase.Planning)
-	t.Logf("the person's approval of %s on the backlog opened %s and admitted %s, whose architect holds its start task %s of generation %d while %s rests on it",
-		onBacklog.parent.Key, onBacklog.root.Key, onBacklog.parent.Key, started.ID, started.Generation, onBacklog.root.Key)
 }
 
 func testPendingBasisRecoveryAndRegistration(t *testing.T) {
@@ -1110,9 +1096,6 @@ func testPendingBasisRecoveryAndRegistration(t *testing.T) {
 	restarted := r.pendingWorld([]string{"Tidal turbine monitor", "Offshore energy pilot"}, pendingOptions{place: ancestorLive})
 	r.registerOn(restarted.basisRun)
 	r.pendingRegistered(restarted.basisRun, restarted.ask, phase.Admitted)
-	testwait.Eventually(t, "the pending-basis seed of "+restarted.root.Key+" to run", func() bool {
-		return r.outboxCount(restarted.root.Key, record.OutboxKindPendingBasisSeed) == 0
-	})
 	r.dispatchRowsDone(restarted.root.Key)
 	r.pendingRegistered(restarted.basisRun, restarted.ask, phase.Admitted)
 	r.d.stop()
@@ -1148,6 +1131,45 @@ func testPendingBasisRecoveryAndRegistration(t *testing.T) {
 	r.openedOnBasis(window.root, window.parent, 1, window.basisVersion)
 	t.Logf("the approval inside the registration's window reached %s only through its pending seed", window.root.Key)
 
+	inside := r.pendingWorld([]string{"Glasshouse vent opener", "Botanical garden renewal"}, pendingOptions{place: ancestorLive, noV4: true})
+	reached, release = pause.arm(t, inside.root.Key)
+	answered = sendHeld(t, r.d, "/legion/v1/gates/register", basisCall(inside.grant(), inside.root, inside.rootVersion, inside.parent.PrimaryArtifactID, inside.basisVersion, basisReason))
+	heldAfterReads(t, reached, answered)
+	asked := r.requestChanges(inside.parent.PrimaryArtifactID, "Name p2's owner.")
+	r.applied(r.newestEvent(inside.parent.Key, "artifact.changes_requested", nil))
+	if told := r.notices(inside.root.Key, "basis-changes-requested"); len(told) != 0 || len(r.gates(inside.root.Key)) != 0 {
+		t.Fatalf("while the registration of %s is held, it holds gates %+v and basis-changes-requested notices %+v, want neither: the live event found no step",
+			inside.root.Key, r.gates(inside.root.Key), told)
+	}
+	release()
+	if answer := releasedAnswer(t, answered); answer.err != nil || answer.status != http.StatusOK {
+		t.Fatalf("the held registration of %s = %d %s (%v), want 200", inside.root.Key, answer.status, answer.body, answer.err)
+	}
+	r.openedOnBasis(inside.root, inside.parent, 1, inside.basisVersion)
+	r.basisChangesTold(inside.basisRun, asked, true)
+}
+
+func testPendingBasisInvalidRequests(t *testing.T) {
+	r := newPendingBasisRig(t, nil)
+
+	reviewed := r.pendingWorld([]string{"Orchestra pit lift", "Opera house refurbishment"}, pendingOptions{place: ancestorUnrecorded})
+	r.requestChanges(reviewed.parent.PrimaryArtifactID, "Not yet.")
+	r.quiet(reviewed.parent.Key)
+	basisCases{r: r, root: reviewed.root}.refused("a pending basis on a version that holds a changes request",
+		basisCall(reviewed.grant(), reviewed.root, reviewed.rootVersion, reviewed.parent.PrimaryArtifactID, reviewed.basisVersion, basisReason),
+		http.StatusConflict, "BASIS_NOT_APPROVED", fmt.Sprintf("a changes request on version %d by user:smoke", reviewed.basisVersion))
+	unasked := r.pendingWorld([]string{"Ballroom chandelier hoist", "Civic hall restoration"}, pendingOptions{place: ancestorUnrecorded, noRequest: true})
+	basisCases{r: r, root: unasked.root}.refused("a pending basis on a version with no open request",
+		basisCall(unasked.grant(), unasked.root, unasked.rootVersion, unasked.parent.PrimaryArtifactID, unasked.basisVersion, basisReason),
+		http.StatusConflict, "BASIS_NOT_APPROVED", fmt.Sprintf("an approval of version 3 by user:smoke, older than its latest version %d, and no open approval request",
+			unasked.basisVersion))
+
+	testPendingBasisNestedAndBacklog(r)
+}
+
+func testPendingBasisAncestorChanges(r *personHandoverRig) {
+	t := r.t
+
 	for _, tc := range []struct {
 		names []string
 		place pendingPlace
@@ -1166,23 +1188,6 @@ func testPendingBasisRecoveryAndRegistration(t *testing.T) {
 		r.basisChangesTold(header.basisRun, asked, tc.place.recorded())
 	}
 
-	inside := r.pendingWorld([]string{"Glasshouse vent opener", "Botanical garden renewal"}, pendingOptions{place: ancestorLive, noV4: true})
-	reached, release = pause.arm(t, inside.root.Key)
-	answered = sendHeld(t, r.d, "/legion/v1/gates/register", basisCall(inside.grant(), inside.root, inside.rootVersion, inside.parent.PrimaryArtifactID, inside.basisVersion, basisReason))
-	heldAfterReads(t, reached, answered)
-	asked := r.requestChanges(inside.parent.PrimaryArtifactID, "Name p2's owner.")
-	r.applied(r.newestEvent(inside.parent.Key, "artifact.changes_requested", nil))
-	if told := r.notices(inside.root.Key, "basis-changes-requested"); len(told) != 0 || len(r.gates(inside.root.Key)) != 0 {
-		t.Fatalf("while the registration of %s is held, it holds gates %+v and basis-changes-requested notices %+v, want neither: the live event found no step",
-			inside.root.Key, r.gates(inside.root.Key), told)
-	}
-	release()
-	if answer := releasedAnswer(t, answered); answer.err != nil || answer.status != http.StatusOK {
-		t.Fatalf("the held registration of %s = %d %s (%v), want 200", inside.root.Key, answer.status, answer.body, answer.err)
-	}
-	r.openedOnBasis(inside.root, inside.parent, 1, inside.basisVersion)
-	r.basisChangesTold(inside.basisRun, asked, true)
-
 	later := r.pendingWorld([]string{"Planetarium seat booking", "Science museum expansion"}, pendingOptions{place: ancestorLive, noV4: true})
 	r.registerOn(later.basisRun)
 	r.openedOnBasis(later.root, later.parent, 1, later.basisVersion)
@@ -1200,18 +1205,23 @@ func testPendingBasisRecoveryAndRegistration(t *testing.T) {
 	r.basisChangesTold(later.basisRun, reviews[0], true)
 }
 
-func testPendingBasisInvalidRequests(t *testing.T) {
-	r := newPendingBasisRig(t, nil)
+func testPendingBasisNestedAndBacklog(r *personHandoverRig) {
+	t := r.t
 
-	reviewed := r.pendingWorld([]string{"Orchestra pit lift", "Opera house refurbishment"}, pendingOptions{place: ancestorUnrecorded})
-	r.requestChanges(reviewed.parent.PrimaryArtifactID, "Not yet.")
-	r.quiet(reviewed.parent.Key)
-	basisCases{r: r, root: reviewed.root}.refused("a pending basis on a version that holds a changes request",
-		basisCall(reviewed.grant(), reviewed.root, reviewed.rootVersion, reviewed.parent.PrimaryArtifactID, reviewed.basisVersion, basisReason),
-		http.StatusConflict, "BASIS_NOT_APPROVED", fmt.Sprintf("a changes request on version %d by user:smoke", reviewed.basisVersion))
-	unasked := r.pendingWorld([]string{"Ballroom chandelier hoist", "Civic hall restoration"}, pendingOptions{place: ancestorUnrecorded, noRequest: true})
-	basisCases{r: r, root: unasked.root}.refused("a pending basis on a version with no open request",
-		basisCall(unasked.grant(), unasked.root, unasked.rootVersion, unasked.parent.PrimaryArtifactID, unasked.basisVersion, basisReason),
-		http.StatusConflict, "BASIS_NOT_APPROVED", fmt.Sprintf("an approval of version 3 by user:smoke, older than its latest version %d, and no open approval request",
-			unasked.basisVersion))
+	nested := r.pendingWorld([]string{"Weather balloon tracker", "Atmospheric sampling", "National forecasting overhaul"}, pendingOptions{place: ancestorMember})
+	r.registerOn(nested.basisRun)
+	r.pendingRegistered(nested.basisRun, nested.ask, phase.Admitted)
+	r.approve(nested.parent.PrimaryArtifactID)
+	r.openedOnBasis(nested.root, nested.parent, 1, nested.basisVersion)
+
+	onBacklog := r.pendingWorld([]string{"Seed vault humidity", "Agricultural heritage archive"}, pendingOptions{place: ancestorOnBacklog})
+	r.registerOn(onBacklog.basisRun)
+	r.pendingRegistered(onBacklog.basisRun, onBacklog.ask, phase.Admitted)
+	r.handovers.hold(onBacklog.parent.Key, 1)
+	r.approve(onBacklog.parent.PrimaryArtifactID)
+	started := r.launchedArchitect(onBacklog.parent.Key)
+	r.openedOnBasis(onBacklog.root, onBacklog.parent, 1, onBacklog.basisVersion)
+	r.restsOn(onBacklog.parent.Key, onBacklog.root.Key, phase.Planning)
+	t.Logf("the person's approval of %s on the backlog opened %s and admitted %s, whose architect holds its start task %s of generation %d while %s rests on it",
+		onBacklog.parent.Key, onBacklog.root.Key, onBacklog.parent.Key, started.ID, started.Generation, onBacklog.root.Key)
 }
