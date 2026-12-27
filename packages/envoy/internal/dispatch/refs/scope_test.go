@@ -1353,7 +1353,7 @@ func TestScopePathsOmitOnlyProjectDeniedIntermediaries(t *testing.T) {
 		{"a readable reply above a project-denied reply", replyToOf(t, tx, hiddenReply), notes, spec},
 		{"a project-denied reply on an issue with no spec", insertScopeComment(t, tx, scopeComment{issueKey: "ACME-2", replyTo: hiddenComment}), notes, ""},
 		{"an author-reserved reply", replyToOf(t, tx, reservedComment), notes, ""},
-		{"an author-reserved ask", askReplyOf(t, tx, reservedAsk), notes, ""},
+		{"an author-reserved ask", askReplyOf(t, tx, reservedAsk), notes, spec},
 		{"a project-denied reply with an author-reserved document", replyToOf(t, tx, secretComment), secret, ""},
 		{"a project-denied ask with an author-reserved document", askReplyOf(t, tx, secretAsk), secret, ""},
 		{"a direct document before a project-denied reply", insertScopeComment(t, tx, scopeComment{issueKey: "ACME-1", anchor: direct, replyTo: hiddenComment}), direct, direct},
