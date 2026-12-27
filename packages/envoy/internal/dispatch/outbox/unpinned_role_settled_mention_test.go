@@ -44,7 +44,7 @@ func TestAForwardCarriesTheKeyOfALiveUnnamedMentionBesideASettledOne(t *testing.
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 
-	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, liveTarget, "steer"))
+	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, liveTarget, "steer", 1))
 	prefixed := contracts.RoleForwardDedupePrefix + fmt.Sprintf("dispatch-%d", comment.ID)
 	forwards := recv.receivedNow(t, rig.client)
 	if len(forwards) != 1 || forwards[0].DedupeKey != want {
@@ -92,7 +92,7 @@ func TestAForwardCarriesTheKeyOfALapsedUnnamedMentionBesideASettledOne(t *testin
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 
-	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, lapsedTarget, "steer"))
+	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, lapsedTarget, "steer", 1))
 	prefixed := contracts.RoleForwardDedupePrefix + fmt.Sprintf("dispatch-%d", comment.ID)
 	forwards := recv.receivedNow(t, rig.client)
 	if len(forwards) != 1 || forwards[0].DedupeKey != want {
@@ -137,7 +137,7 @@ func TestAForwardGoesUnkeyedOnceTheOneUnnamedMentionHasSettled(t *testing.T) {
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 
 	want := contracts.RoleForwardDedupePrefix + fmt.Sprintf("dispatch-%d", comment.ID)
-	mentionKey := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	mentionKey := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	forwards := recv.receivedNow(t, rig.client)
 	if len(forwards) != 1 || forwards[0].DedupeKey != want {
 		t.Fatalf("%s was sent %+v in the pass that read the comment, want one copy under %q: the comment's one unnamed mention has settled, so nothing is owed for the forward to wait on and no send of this comment will ever carry %q, which a copy keyed by that mention would claim at this host",

@@ -41,7 +41,7 @@ func TestAThreadAuthorsCopyWaitsForAnUnnamedMentionPastItsLease(t *testing.T) {
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 
 	eventKey := fmt.Sprintf("dispatch-%d", comment.ID)
-	mentionKey := contracts.AgentSendDedupeKey(author, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	mentionKey := contracts.AgentSendDedupeKey(author, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	authorSubject := contracts.LegacyAgentSubject(author)
 	attempts, failure, reached := eventState(t, rig.database, comment.ID)
 	if publishedAt(t, rig.database, comment.ID) == nil {

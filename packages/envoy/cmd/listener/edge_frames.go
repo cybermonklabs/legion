@@ -231,10 +231,7 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	case named || delivery == nil:
 		return frameDrops(withheldDispatchProjectUnread), true
 	}
-	direct, err := dispatchDirectMessage(event, delivery, sessionID)
-	if err == nil && !direct {
-		direct, err = dispatchDirectPost(event, delivery, sessionID)
-	}
+	direct, err := dispatchDirectFrame(event, delivery, sessionID)
 	switch {
 	case err != nil:
 		return frameKeyWithheld(err), true
@@ -416,6 +413,14 @@ func dispatchDirectPost(event map[string]json.RawMessage, delivery json.RawMessa
 		}
 	}
 	return true, nil
+}
+
+func dispatchDirectFrame(event map[string]json.RawMessage, delivery json.RawMessage, sessionID string) (bool, error) {
+	direct, err := dispatchDirectMessage(event, delivery, sessionID)
+	if err == nil && !direct {
+		direct, err = dispatchDirectPost(event, delivery, sessionID)
+	}
+	return direct, err
 }
 
 func exactJSONObject(doc []byte) (map[string]json.RawMessage, error) {

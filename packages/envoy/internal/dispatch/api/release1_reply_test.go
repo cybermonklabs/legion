@@ -23,9 +23,10 @@ import (
 // addressed to S, both attempts pending and naming no session.
 //
 // Another session T is refused each first: 403 ACCEPT_FORBIDDEN on the first post's accept, and
-// 403 REPLY_FORBIDDEN on the message and comment replies and error callbacks, leaving each attempt
-// unchanged. Then S's accept is taken (200, accepted by S), S's two replies are taken (201, sent
-// to S with the reply), and S's two error callbacks are taken (200, failed by S with the refusal).
+// 403 REPLY_FORBIDDEN on the message and comment replies and error callbacks, each refused error
+// callback leaving its attempt unchanged. Then S's accept is taken (200, accepted by S), S's two
+// replies are taken (201, sent to S with the reply), and S's two error callbacks are taken (200,
+// failed by S with the refusal).
 func TestAReleaseOneAttemptsAddresseeIsAnsweredOnBothSides(t *testing.T) {
 	t.Parallel()
 	const addressee, other = "ses_release1_addressee", "ses_release1_other"

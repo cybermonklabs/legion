@@ -15,6 +15,7 @@ import (
 	"testing"
 	"unicode/utf16"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -745,6 +746,65 @@ func TestAShortIDSkipsAnOwnerlessComment(t *testing.T) {
 				t.Errorf("%s as %s: status=%d body=%s, want 409 ID_AMBIGUOUS listing the two comments on the issue alone",
 					path, reader.name, ambiguous.Code, ambiguous.Body.String())
 			}
+		}
+	}
+}
+
+func TestBlockTextsLeavesOutAnOwnerlessCommentsBlock(t *testing.T) {
+	t.Parallel()
+	thread := newOwnerlessThread(t)
+	text := func(comment, block string) (string, bool) {
+		t.Helper()
+		var node string
+		if err := thread.database.Pool.QueryRow(context.Background(), `
+			select node_id from comment_blocks where comment_id = $1 and block_id = $2
+		`, comment, block).Scan(&node); err != nil {
+			t.Fatalf("read the node of block %s of comment %s: %v", block, comment, err)
+		}
+		target := refs.Target{Kind: refs.ItemComment.BlockKind(), ID: node}
+		texts, _, err := refs.BlockTexts(context.Background(), thread.database.Pool, model.Actor{Kind: "user", ID: "alice"}, []refs.Target{target})
+		if err != nil {
+			t.Fatalf("read the text of block %s of comment %s: %v", block, comment, err)
+		}
+		read, answered := texts[target]
+		return read, answered
+	}
+	if read, answered := text(thread.post, thread.tailBlock); answered {
+		t.Errorf("the ownerless comment's block answers %q, want no text", read)
+	}
+	for _, control := range thread.controls {
+		if read, answered := text(control.id, control.tailBlock); !answered || !strings.Contains(read, control.marker) {
+			t.Errorf("the block of %s answers %q (answered %t), want its text", control.name, read, answered)
+		}
+	}
+}
+
+// An agent's answer keeps a link's words only where they are the linked post's own first line. So
+// the link of an ownerless comment is rewritten as any wrong guess is, also under its real first
+// line, and nobody learns from it which words the post opens with.
+func TestAnAgentsAnswerDoesNotConfirmAnOwnerlessCommentsFirstLine(t *testing.T) {
+	t.Parallel()
+	thread := newOwnerlessThread(t)
+	keeps := func(ref, words string) bool {
+		t.Helper()
+		run := uuid.NewString()
+		answer := "[" + words + "](" + ref + ")"
+		kept, err := goingStoredAnswer(answer, &goingRunResults{ctx: t.Context(), q: thread.database.Pool, run: run},
+			&goingAnswerItems{ctx: t.Context(), q: thread.database.Pool, run: run, reader: refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"})})
+		if err != nil {
+			t.Fatalf("store the answer %q: %v", answer, err)
+		}
+		return kept == answer
+	}
+	if keeps(thread.ref(thread.post), ownerlessHead+" opens this comment.") {
+		t.Errorf("the answer keeps the ownerless comment's first line as its link's words, want it rewritten as a wrong guess is")
+	}
+	for _, control := range thread.controls {
+		if !keeps(control.ref, control.marker+" opens this comment.") {
+			t.Errorf("the answer rewrites the link titled with the first line of %s, want it kept", control.name)
+		}
+		if keeps(control.ref, "Words of no post.") {
+			t.Errorf("the answer keeps words that %s does not open with, want them rewritten", control.name)
 		}
 	}
 }

@@ -44,7 +44,7 @@ func TestAnUnnamedRoleMentionPinnedToTheThreadAuthorShowsItTheCommentTwice(t *te
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 
 	eventKey := fmt.Sprintf("dispatch-%d", comment.ID)
-	mentionKey := contracts.AgentSendDedupeKey(author, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	mentionKey := contracts.AgentSendDedupeKey(author, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	_, _, reached := eventState(t, rig.database, comment.ID)
 	authorSubject := contracts.LegacyAgentSubject(author)
 	if !slices.Contains(reached, authorSubject) {
@@ -133,7 +133,7 @@ func TestAnUnnamedRoleMentionPinnedToAFollowerShowsItTheCommentTwice(t *testing.
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 
 	eventKey := fmt.Sprintf("dispatch-%d", comment.ID)
-	mentionKey := contracts.AgentSendDedupeKey(follower, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	mentionKey := contracts.AgentSendDedupeKey(follower, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	_, _, reached := eventState(t, rig.database, comment.ID)
 	followerSubject := contracts.LegacyAgentSubject(follower)
 	if !slices.Contains(reached, followerSubject) {
@@ -213,7 +213,7 @@ func TestAnUnnamedRoleMentionPinnedToAPrimaryDocumentAuthorShowsItTheCommentTwic
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 
 	eventKey := fmt.Sprintf("dispatch-%d", comment.ID)
-	mentionKey := contracts.AgentSendDedupeKey(writer, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	mentionKey := contracts.AgentSendDedupeKey(writer, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	_, _, reached := eventState(t, rig.database, comment.ID)
 	writerSubject := contracts.LegacyAgentSubject(writer)
 	if !slices.Contains(reached, writerSubject) {

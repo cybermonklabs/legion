@@ -229,7 +229,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			wantKeys: map[string]string{
 				"notifications.agent.session-claimant": "dispatch-100",
 				"notifications.agent.session-writer": contracts.AgentSendDedupeKey("session-writer",
-					model.CommentMentionIdempotencyKey("00000000-0000-0000-0000-000000000016", "session:session-writer", "steer")),
+					model.CommentMentionIdempotencyKey("00000000-0000-0000-0000-000000000016", "session:session-writer", "steer", 1)),
 			},
 		},
 		{

@@ -82,7 +82,7 @@ func TestADeleteSettlesOnlyThisBuildsPendingAttempts(t *testing.T) {
 		rig.exec(`
 			insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery, dedupe_id)
 			values ('comment', $1, 'session:s2', 1, 'issue:' || $2, 's2', 'mention', 'btw', $3)
-		`, message, issue, model.CommentMentionIdempotencyKey(message, "session:s2", "btw"))
+		`, message, issue, model.CommentMentionIdempotencyKey(message, "session:s2", "btw", 1))
 		answer := deleteBesideTheLaterRelease[model.Message](t, handler, database, "/api/v1/messages/", message,
 			`select 'message attempt 2', coalesce(string_agg(to_jsonb(d)::text, E'\n'), '') from message_deliveries d
 			 where d.message_id = any($1::uuid[]) and d.attempt = 2`,

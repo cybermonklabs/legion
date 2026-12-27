@@ -59,7 +59,7 @@ func TestAForwardKeyedByADeliveredMentionSkipsTheWaitForAnUnnamedMention(t *test
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 
-	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, holderTarget, "steer"))
+	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, holderTarget, "steer", 1))
 	if publishedAt(t, rig.database, comment.ID) == nil {
 		attempts, due := nextAttempt(t, rig.database, comment.ID)
 		t.Fatalf("the comment was not published in the pass that read it: attempt_count %d, next_attempt_at %v. Its forward carries %q, the key of the holder's own mention of this comment, which that host claimed when the send landed - the copy is dropped there, so waiting for an unnamed mention no key stands for prevents no double and holds the holder's later events for nothing",
@@ -137,7 +137,7 @@ func TestAForwardKeyedByAFailedMentionStillWaitsForAnUnnamedMention(t *testing.T
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 
-	failedKey := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, holderTarget, "steer"))
+	failedKey := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, holderTarget, "steer", 1))
 	if got := recv.receivedNow(t, rig.client); len(got) != 0 {
 		t.Fatalf("%s was sent %v while a resend of two unnamed mentions no key stands for is owed, want nothing: the only key this forward has is %q, the key of this holder's own mention of the comment, whose send failed and may never have landed - that host may never have claimed it, so the copy stands beside the mention a resend pins here rather than being dropped. Only a mention that delivered claims its key at the host (mentionHolds.keyedByADeliveredMention, settledMention.beats)",
 			holder, keysOf(got), failedKey)
