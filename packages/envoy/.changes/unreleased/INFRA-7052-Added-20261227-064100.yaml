@@ -1,0 +1,5 @@
+kind: Added
+body: A focused held-stream regression reads the acknowledged context sync, its sourced copy and the notification barrier to check that none carries a negative or never-expiring message TTL.
+custom:
+  Issue: INFRA-7052
+time: 2026-12-27T06:41:00Z

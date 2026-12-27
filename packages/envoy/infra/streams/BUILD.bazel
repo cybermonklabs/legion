@@ -54,6 +54,7 @@ go_test(
         "drain_test.go",
         "export_test.go",
         "forcedorder_test.go",
+        "held_negative_ttl_test.go",
         "lower_test.go",
         "missing_test.go",
         "request_test.go",

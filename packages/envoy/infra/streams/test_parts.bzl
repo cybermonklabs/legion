@@ -18,6 +18,7 @@ _PARTS = {
         "TestTheCensusSetsTheNotificationStreamToLimitsFirst",
     ],
     "streams_check_test": ["TestStreamsCheckChangesNothing"],
+    "streams_held_negative_ttl_test": ["TestHeldWritesCarryNoNegativeTTL"],
     "streams_lower_drain_refusals_test": [
         "TestStreamsLowerDrainsOnlyThroughTheDeclaredConsumer",
         "TestStreamsLowerEndsAtADrainTheGrantRefuses",
