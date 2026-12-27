@@ -51,6 +51,12 @@ func EncodeRoleReceiptAnswer(a RoleReceiptAnswer) ([]byte, error) {
 	return append(out, '}'), nil
 }
 
+// ReceiptRefusalEndsHold reports whether a refused receipt's reason says that the role's hold is
+// no longer the client's. Every other reason, known or not, leaves the hold with the client.
+func ReceiptRefusalEndsHold(reason string) bool {
+	return slices.Contains(receiptHoldEndingRefusals, reason)
+}
+
 var errReceiptAnswer = errors.New("native: not a role receipt answer")
 
 func DecodeRoleReceiptAnswer(data []byte) (RoleReceiptAnswer, error) {
@@ -93,7 +99,7 @@ func DecodeRoleReceiptAnswer(data []byte) (RoleReceiptAnswer, error) {
 		answer.RetryAfterMs = interval
 	case ReceiptOutcomeRefused:
 		var reason string
-		if json.Unmarshal(fields["reason"], &reason) != nil || !slices.Contains(receiptRefusals, reason) {
+		if json.Unmarshal(fields["reason"], &reason) != nil || len(reason) > ReceiptReasonMaxBytes || !receiptReasonPattern.MatchString(reason) {
 			return RoleReceiptAnswer{}, fmt.Errorf("%w: reason %s", errReceiptAnswer, fields["reason"])
 		}
 		answer.Reason = reason

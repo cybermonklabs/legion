@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A role receipt answer's refusal reasons are `other_holder`, `other_pair`, `input_claimed` and
+  `not_owed` (`ROLE_RECEIPT_REFUSALS`). Only `other_holder` and `other_pair` end the client's hold
+  of the role (`ROLE_RECEIPT_HOLD_ENDING_REFUSALS`, `roleReceiptRefusalEndsHold`).
+  `decodeRoleReceiptAnswer` reads a refusal whose reason is a word it does not know as a refusal
+  for that word, where the word matches `ROLE_RECEIPT_REASON_PATTERN` (`^[a-z][a-z0-9_-]*$`) and
+  is at most `ROLE_RECEIPT_REASON_MAX_BYTES` (64) bytes long; any other reason is still a malformed
+  answer. A decoded refusal's `reason` is a `string`, and `encodeRoleReceiptAnswer` still refuses
+  a reason that is not in `ROLE_RECEIPT_REFUSALS`.
+time: 2026-12-24T19:43:07Z
+custom:
+    Issue: INFRA-9024

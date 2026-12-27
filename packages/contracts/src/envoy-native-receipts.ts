@@ -1,3 +1,4 @@
+import { utf8Bytes } from "./dispatch-text-rules";
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { RecordReader } from "./envoy-native-record-reader";
 import { wholeNumberText } from "./envoy-native-text";
@@ -5,8 +6,32 @@ import { wholeNumberText } from "./envoy-native-text";
 export const ROLE_RECEIPT_PROTOCOL = 1;
 export const ROLE_RECEIPT_OUTCOMES = ["success", "retry", "refused"] as const;
 export type RoleReceiptOutcome = (typeof ROLE_RECEIPT_OUTCOMES)[number];
-export const ROLE_RECEIPT_REFUSALS = ["other_holder", "other_pair"] as const;
+export const ROLE_RECEIPT_REFUSALS = [
+  "other_holder",
+  "other_pair",
+  "input_claimed",
+  "not_owed",
+] as const;
 export type RoleReceiptRefusal = (typeof ROLE_RECEIPT_REFUSALS)[number];
+/**
+ * The refusals that say the role's hold is no longer the client's. Every other reason, known or
+ * not, leaves the hold with the client.
+ */
+export const ROLE_RECEIPT_HOLD_ENDING_REFUSALS = [
+  "other_holder",
+  "other_pair",
+] as const satisfies readonly RoleReceiptRefusal[];
+/**
+ * The form of a refusal's reason, of at most ROLE_RECEIPT_REASON_MAX_BYTES bytes. A decoder reads
+ * a refusal whose reason has this form but is none of ROLE_RECEIPT_REFUSALS as a refusal for that
+ * word, so the role service can add a reason before the libraries that read it are released.
+ */
+export const ROLE_RECEIPT_REASON_PATTERN = /^[a-z][a-z0-9_-]*$/;
+export const ROLE_RECEIPT_REASON_MAX_BYTES = 64;
+
+export function roleReceiptRefusalEndsHold(reason: string): boolean {
+  return (ROLE_RECEIPT_HOLD_ENDING_REFUSALS as readonly string[]).includes(reason);
+}
 
 export type RoleReceiptAnswer =
   | { readonly outcome: "success"; readonly receipt_seq: bigint; readonly position: bigint }
@@ -14,7 +39,7 @@ export type RoleReceiptAnswer =
   | {
       readonly outcome: "refused";
       readonly receipt_seq: bigint;
-      readonly reason: RoleReceiptRefusal;
+      readonly reason: string;
     };
 
 const OUTCOME_FIELDS = {
@@ -39,7 +64,7 @@ export function encodeRoleReceiptAnswer(answer: RoleReceiptAnswer): string {
       if (answer.retry_after_ms < 1) throw new RangeError("a retry interval is above 0");
       return `${head},"retry_after_ms":${jsonNumber(answer.retry_after_ms)}}`;
     case "refused":
-      if (!ROLE_RECEIPT_REFUSALS.includes(answer.reason)) {
+      if (!(ROLE_RECEIPT_REFUSALS as readonly string[]).includes(answer.reason)) {
         throw new TypeError(`unknown refusal ${answer.reason}`);
       }
       return `${head},"reason":"${answer.reason}"}`;
@@ -69,7 +94,13 @@ function readAnswer(reader: RecordReader): RoleReceiptAnswer {
       return {
         outcome,
         receipt_seq: receiptSeq,
-        reason: reader.oneOf("reason", ROLE_RECEIPT_REFUSALS),
+        reason: reader.matching(
+          "reason",
+          (value) =>
+            utf8Bytes(value) <= ROLE_RECEIPT_REASON_MAX_BYTES &&
+            ROLE_RECEIPT_REASON_PATTERN.test(value),
+          "a refusal reason"
+        ),
       };
   }
 }
