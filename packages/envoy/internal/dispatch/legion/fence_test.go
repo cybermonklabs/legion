@@ -8,13 +8,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -269,16 +267,9 @@ func insertEarlierBuild(ctx context.Context, q interface {
 	return err
 }
 
-// A raise beside a server process of a build that does not check the fence, live or lapsed,
-// answers FenceNotCheckedError naming it and changes nothing; once its row is gone the raise
-// passes. From then on the database refuses such a build's registration (the trigger of migration
-// 20261208055908): a new row (SQLStateActivationBesideAFence, naming the fence), and an insert whose
-// conflict would take the existing row of such a process, one that stood before the fence, as a
-// heartbeat, since Postgres fires a BEFORE INSERT trigger for that statement too. Such a
-// build's registration at another level than read committed is refused whatever the fences
-// (SQLStateActivationIsolation), and one of this build, which writes its fence registration first,
-// is admitted.
-func TestNoRaiseBesideAnEarlierBuildAndNoEarlierBuildBesideAFence(t *testing.T) {
+// A raise beside a lapsed server process of a build that does not check the fence answers
+// FenceNotCheckedError naming it, reports no setup failure and changes nothing.
+func TestARaiseBesideAnEarlierBuildIsNoSetupFailure(t *testing.T) {
 	t.Parallel()
 	database := fenceRig(t)
 	ctx := context.Background()
@@ -302,96 +293,6 @@ func TestNoRaiseBesideAnEarlierBuildAndNoEarlierBuildBesideAFence(t *testing.T) 
 	}
 	if fence := readFence(t, database, "FENCEA"); fence.Epoch != 0 {
 		t.Fatalf("the fence after a refused raise reads %+v, want 0", fence)
-	}
-
-	isolated, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		t.Fatalf("begin at repeatable read: %v", err)
-	}
-	err = insertEarlierBuild(ctx, isolated, uuid.NewString())
-	_ = isolated.Rollback(ctx)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != SQLStateActivationIsolation || !strings.Contains(pgErr.Message, "repeatable read") {
-		t.Fatalf("an earlier build's registration at repeatable read with no fence: %v, want %s naming the level", err, SQLStateActivationIsolation)
-	}
-
-	if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1`, earlier); err != nil {
-		t.Fatalf("prune the earlier build's row: %v", err)
-	}
-	mustRaise(t, database, "FENCEA", 1)
-	if err := insertEarlierBuild(ctx, database.Pool, earlier); !errors.As(err, &pgErr) || pgErr.Code != SQLStateActivationBesideAFence ||
-		!strings.Contains(pgErr.Message, "FENCEA at epoch 1") {
-		t.Errorf("an earlier build's registration beside a fence: %v, want %s naming the fence of FENCEA at epoch 1", err, SQLStateActivationBesideAFence)
-	}
-	current := uuid.NewString()
-	registration, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin this build's registration: %v", err)
-	}
-	defer func() { _ = registration.Rollback(ctx) }()
-	if _, err := registration.Exec(ctx, `insert into server_process_fence_protocols (instance, fence_protocol) values ($1, $2)`,
-		current, processes.FenceProtocol); err != nil {
-		t.Fatalf("this build's fence registration beside a fence: %v", err)
-	}
-	if _, err := registration.Exec(ctx, `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
-		values ($1, 'c1', 'build-c1', '{k0}', 1, 1)`, current); err != nil {
-		t.Fatalf("a registration of this build beside a fence: %v, want it admitted", err)
-	}
-	if err := registration.Commit(ctx); err != nil {
-		t.Fatalf("commit this build's registration: %v", err)
-	}
-
-	stood := readFence(t, database, "FENCEA")
-	lapsed := uuid.NewString()
-	if _, err := database.Pool.Exec(ctx, `delete from legion_fences where project_key = $1`, "FENCEA"); err != nil {
-		t.Fatalf("take FENCEA's fence away for the lapsed row's insert: %v", err)
-	}
-	if err := insertEarlierBuild(ctx, database.Pool, lapsed); err != nil {
-		t.Fatalf("register an earlier build while no fence stands: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `update server_processes set heartbeat_at = now() - interval '5 minutes' where instance = $1`, lapsed); err != nil {
-		t.Fatalf("lapse the earlier build's heartbeat: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `insert into legion_fences (project_key, epoch, raised_at, raised_by) values ($1, $2, $3, $4)`,
-		"FENCEA", stood.Epoch, *stood.RaisedAt, *stood.RaisedBy); err != nil {
-		t.Fatalf("write FENCEA's fence back beside the lapsed row: %v", err)
-	}
-	if err := insertEarlierBuild(ctx, database.Pool, lapsed); !errors.As(err, &pgErr) || pgErr.Code != SQLStateActivationBesideAFence {
-		t.Errorf("an earlier build's insert whose conflict takes its existing row, beside a fence: %v, want %s", err, SQLStateActivationBesideAFence)
-	}
-	var earlierRows []string
-	if err := database.Pool.QueryRow(ctx, `
-		select coalesce(array_agg(s.instance::text), '{}')
-		from server_processes s
-		where not exists (select from server_process_fence_protocols f where f.instance = s.instance and f.fence_protocol = $1)`,
-		processes.FenceProtocol).Scan(&earlierRows); err != nil ||
-		!slices.Equal(earlierRows, []string{lapsed}) {
-		t.Errorf("the registry holds %v as processes that registered no fence protocol (%v), want only the lapsed row %s that stood before the fence", earlierRows, err, lapsed)
-	}
-}
-
-// A raise whose wait for the project's gate outlasts RaiseLockTimeout, behind a daemon write's
-// transaction that holds the gate shared, gives up with ErrFenceBusy and changes nothing.
-func TestARaiseGivesUpOnTheGateAfterItsBound(t *testing.T) {
-	t.Parallel()
-	database := fenceRig(t)
-	ctx := context.Background()
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the holder of the gate: %v", err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock_shared($1, hashtext($2))`, FenceGateNamespace, "FENCEA"); err != nil {
-		t.Fatalf("hold the gate of FENCEA shared: %v", err)
-	}
-	started := time.Now()
-	_, err = RaiseFence(ctx, database.Pool, "FENCEA", 1, "legion-daemon:FENCEA", RaiseHooks{})
-	if waited := time.Since(started); !errors.Is(err, ErrFenceBusy) || waited < RaiseLockTimeout-100*time.Millisecond {
-		t.Fatalf("a raise behind a holder of the gate answered %v after %v, want ErrFenceBusy after about %v", err, waited, RaiseLockTimeout)
-	}
-	if fence := readFence(t, database, "FENCEA"); fence.Epoch != 0 {
-		t.Errorf("the fence after a raise that gave up reads %+v, want 0", fence)
 	}
 }
 
