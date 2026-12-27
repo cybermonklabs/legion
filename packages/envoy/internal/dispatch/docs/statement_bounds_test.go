@@ -3,7 +3,10 @@ package docs
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -314,31 +317,36 @@ func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 }
 
 // The block-index reconciliation's pass over an owed document (indexOwedDocument) runs every
-// statement of its transaction under wholeVersionStatementTimeout, not the role's default, as a
-// settlement does: a document whose write left its blocks to the pass (deferBlockIndexBlocks) is
-// indexed in that transaction alone. Here the role's default is storetest.LockWaitRoleDefault on
-// the test's database, a transaction of the test's holds document_blocks in access exclusive mode,
-// so a read of the pass's queues behind the lock, and the test holds it for
-// storetest.LockWaitPastTheDefault past that moment. Once the lock is let go the tick indexes the
-// document, and the inserts its transaction made ran under the pass's bound, on the backend that
-// queued.
+// statement of its transaction under wholeVersionStatementTimeout, not the default its connection
+// starts at, as a settlement does: a document whose write left its blocks to the pass
+// (deferBlockIndexBlocks) is indexed in that transaction alone. Here each connection of the
+// service's store starts at storetest.LockWaitRoleDefault and runs at the role's production
+// default, store.RoleStatementTimeout, until the pass begins its transaction on it: the test then
+// puts that connection back to its starting default just before the begin and lifts it again once
+// the transaction ends (beginsAtDefault), so no other statement of the tick runs under the short
+// default. A transaction of the test's holds document_blocks in access exclusive mode, so a read
+// of the pass's queues behind the lock, and the test holds it for storetest.LockWaitPastTheDefault
+// past that moment. Once the lock is let go the tick indexes the document, and the inserts its
+// transaction made ran under the pass's bound, on the backend that queued.
 //
-//nolint:paralleltest // every statement outside the pass runs under the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push one of them past.
+//nolint:paralleltest // the pass's transaction begins at the 200 ms storetest.LockWaitRoleDefault, a wall-clock bound parallel tests' load could push the statements that begin it past.
 func TestTheBlockIndexReconciliationRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 	database := storetest.Open(t)
 	inserts := recordInsertTimeouts(t, database, "graph_nodes", "document_blocks", "graph_tuples", "events")
-	slow := atRoleDefault(t, database, storetest.LockWaitRoleDefault)
+	begins := &beginsAtDefault{query: wholeVersionBeginQuery, bound: storetest.LockWaitRoleDefault, lifted: store.RoleStatementTimeout}
+	slow := storetest.Reopened(t, database, begins.configure)
 	service := blockIndexServiceOn(t, slow)
 	owed := createOwedDocument(t, slow, service, "CORE-1", "", "bounded", "First.\n\nSecond.\n\nThird.\n", "")
 	settle(t, slow, owed)
 
 	var tick BlockIndexTick
 	var tickErr error
+	begins.armed.Store(true)
 	queued := holdDocumentBlocksPastTheDefault(t, database, "the block-index tick", 0, func() {
 		tick, tickErr = service.ReconcileBlockIndex(context.Background(), BlockIndexCursors{}, liveAheadDocuments{})
 	})
 	if tickErr != nil || tick.Documents != 1 {
-		t.Fatalf("the block-index tick indexed %d document(s) (%v), want the owed one: its read waited %s past the role's default of %s, which must not have ended it",
+		t.Fatalf("the block-index tick indexed %d document(s) (%v), want the owed one: its read waited %s past its connection's default of %s, which must not have ended it",
 			tick.Documents, tickErr, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
 	}
 	switch at := blockIndexAt(t, slow, owed); {
@@ -348,7 +356,88 @@ func TestTheBlockIndexReconciliationRunsEveryStatementUnderItsOwnBound(t *testin
 		t.Fatalf("the document's blocks are indexed at version %d after the tick, want 1", *at)
 	}
 	recorded := transactionInserts(t, inserts(), "document_blocks")
+	begins.require(t, recorded[0].PID)
 	requireWholeVersionInserts(t, "the block-index pass", recorded, queued)
+}
+
+type beginsAtDefault struct {
+	query         string
+	bound, lifted time.Duration
+	armed         atomic.Bool
+
+	mu              sync.Mutex
+	conn            *pgx.Conn
+	reset           time.Duration
+	setErr, liftErr error
+	ended           bool
+}
+
+type endsAtDefault struct{}
+
+func (b *beginsAtDefault) configure(config *pgxpool.Config) {
+	config.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(b.bound.Milliseconds(), 10)
+	connected := config.AfterConnect
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		if _, err := conn.Exec(ctx, "set statement_timeout = "+strconv.FormatInt(b.lifted.Milliseconds(), 10)); err != nil {
+			return err
+		}
+		if connected == nil {
+			return nil
+		}
+		return connected(ctx, conn)
+	}
+	config.ConnConfig.Tracer = b
+}
+
+func (b *beginsAtDefault) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == b.query && b.armed.CompareAndSwap(true, false) {
+		var reset int64
+		err := conn.QueryRow(ctx, `select reset_val::bigint from pg_settings where name = 'statement_timeout'`).Scan(&reset)
+		if err == nil {
+			_, err = conn.Exec(ctx, "set statement_timeout = default")
+		}
+		b.mu.Lock()
+		b.conn, b.reset, b.setErr = conn, time.Duration(reset)*time.Millisecond, err
+		b.mu.Unlock()
+		return ctx
+	}
+	if data.SQL != "commit" && data.SQL != "rollback" {
+		return ctx
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if conn != b.conn || b.ended {
+		return ctx
+	}
+	return context.WithValue(ctx, endsAtDefault{}, true)
+}
+
+func (b *beginsAtDefault) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ends, _ := ctx.Value(endsAtDefault{}).(bool); !ends {
+		return
+	}
+	_, err := conn.Exec(context.WithValue(ctx, endsAtDefault{}, false), "set statement_timeout = "+strconv.FormatInt(b.lifted.Milliseconds(), 10))
+	b.mu.Lock()
+	b.ended, b.liftErr = true, err
+	b.mu.Unlock()
+}
+
+func (b *beginsAtDefault) require(t *testing.T, pass uint32) {
+	t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch {
+	case b.conn == nil:
+		t.Fatalf("no transaction began with %q, or this test reads nothing", b.query)
+	case b.conn.PgConn().PID() != pass:
+		t.Fatalf("the transaction that began at the starting default ran on backend %d, and the pass's inserts on backend %d", b.conn.PgConn().PID(), pass)
+	case b.setErr != nil:
+		t.Fatalf("put the pass's connection back to its starting default: %v", b.setErr)
+	case b.reset != b.bound:
+		t.Fatalf("the pass's connection starts at statement_timeout %s, want %s, or this test reads nothing", b.reset, b.bound)
+	case !b.ended || b.liftErr != nil:
+		t.Fatalf("the pass's transaction ended %t, and its connection was lifted to %s again with %v, want ended and nil", b.ended, b.lifted, b.liftErr)
+	}
 }
 
 // The index of a whole version in a transaction that wholeVersionBeginQuery did not begin - the
