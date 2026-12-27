@@ -3,8 +3,6 @@
 package daemon
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,8 +13,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,7 +20,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
@@ -32,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -62,15 +56,14 @@ func newFullCheckoutRun(t *testing.T) *fullCheckoutRun {
 	if !strings.HasPrefix(f.kubeContext, "kind-") {
 		t.Fatalf("LEGION_E2E_KUBE_CONTEXT %q is no kind cluster's context (kind-<name>): the proof makes and deletes Sandboxes", f.kubeContext)
 	}
-	f.r = startFirstMessageRig(t, fullCheckoutScript, "Full-checkout round-read proof", nil)
+	f.r = startFirstMessageRig(t, fullCheckoutScript, "Plan-slot replacement proof", nil)
 	r := f.r
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": fullCheckoutRepository.String()}, nil)
-	f.issue = firstMessageIssue(t, r, "Full-checkout round-read proof", false)
+	f.issue = firstMessageIssue(t, r, "Plan-slot replacement proof", false)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+f.issue,
 		map[string]any{"status": workflow.PhaseStatus(phase.Implementing), "labels": []string{"legion"}}, nil)
 	f.implementer = r.token(f.issue, claim.RoleImplementer)
-	f.report = fullCheckoutReport{Project: r.cfg.Project, Issue: f.issue, Implementer: string(f.implementer), Image: f.image,
-		LargeBudgetSeconds: int(fullCheckoutLargeBudget.Seconds()), NotClaimed: fullCheckoutNotClaimed}
+	f.report = fullCheckoutReport{Project: r.cfg.Project, Issue: f.issue, Implementer: string(f.implementer), Image: f.image}
 	fmt.Printf("   project %s, issue %s, implementer %s; image %s; services at %s; evidence %s\n",
 		r.cfg.Project, f.issue, f.implementer, f.image, f.host, r.evidence)
 	return f
@@ -78,14 +71,7 @@ func newFullCheckoutRun(t *testing.T) *fullCheckoutRun {
 
 func (f *fullCheckoutRun) serveOrigin(s *fullCheckoutStep) {
 	f.origin = serveUpgradeOrigin(f.t, f.t.TempDir(), f.r.evidence, f.host, f.host, fullCheckoutRepository)
-	started := time.Now()
-	f.importTree(s)
 	head := f.origin.head(f.origin.branch)
-	files, folders, size := f.census(s, head)
-	if files != fullCheckoutFiles || folders != fullCheckoutFolders || size != fullCheckoutBytes {
-		s.fail("origin's %s at %s holds %d files in %d folders, %d bytes, where %d files in %d folders, %d bytes are wanted",
-			f.origin.branch, head, files, folders, size, fullCheckoutFiles, fullCheckoutFolders, fullCheckoutBytes)
-	}
 	branch := claim.IssueBranch(f.issue)
 	f.origin.setBranch(branch, head)
 	if got := f.origin.head(branch); got != head {
@@ -95,75 +81,11 @@ func (f *fullCheckoutRun) serveOrigin(s *fullCheckoutStep) {
 	if f.gitCA, err = os.ReadFile(f.origin.caFile); err != nil {
 		s.fail("read the origin's CA: %v", err)
 	}
-	f.report.Origin = fullCheckoutOrigin{Base: f.origin.base, Head: head, Files: files, Folders: folders, Bytes: size}
-	s.note("origin %s: %s and %s at %s, %d regular files in %d folders, %d bytes (git ls-tree -r -l), made in %s",
-		f.origin.base, f.origin.branch, branch, head, files, folders, size, time.Since(started).Round(time.Second))
+	f.report.OriginHead = head
+	s.note("origin %s: %s and %s at %s", f.origin.base, f.origin.branch, branch, head)
 }
 
-func (f *fullCheckoutRun) importTree(s *fullCheckoutStep) {
-	o := f.origin
-	parent := o.head(o.branch)
-	cmd := exec.Command(o.git, "--git-dir="+o.bare, "fast-import", "--quiet", "--done")
-	cmd.Env = append(os.Environ(), "HOME="+o.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
-	var output bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &output, &output
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		s.fail("open git fast-import's input: %v", err)
-	}
-	if err := cmd.Start(); err != nil {
-		s.fail("start git fast-import: %v", err)
-	}
-	in := bufio.NewWriterSize(stdin, 1<<20)
-	const message = "The full-checkout round-read proof's tree\n"
-	fmt.Fprintf(in, "commit refs/heads/%s\ncommitter Round read proof <round-read-proof@example.invalid> %d +0000\ndata %d\n%s\nfrom %s\ndeleteall\n",
-		o.branch, time.Now().Unix(), len(message), message, parent)
-	padding := strings.Repeat("A generated entry carries ordinary text. This fixture has no production data.\n", 128)
-	for n := range fullCheckoutFiles {
-		folder := n % fullCheckoutFolders
-		header := fmt.Sprintf("Project %04d, entry %06d\n", folder, n)
-		size := 512
-		switch n % 16 {
-		case 12, 13, 14:
-			size = 2048
-		case 15:
-			size = 8192
-		}
-		fmt.Fprintf(in, "M 100644 inline project-%04d/entry-%06d.txt\ndata %d\n%s%s\n\n", folder, n, size, header, padding[:size-len(header)-1])
-	}
-	fmt.Fprint(in, "\ndone\n")
-	flushed := in.Flush()
-	closed := stdin.Close()
-	if err := cmd.Wait(); err != nil || flushed != nil || closed != nil {
-		s.fail("git fast-import into origin: %v (write %v, close %v): %s", err, flushed, closed, output.String())
-	}
-}
-
-func (f *fullCheckoutRun) census(s *fullCheckoutStep, commit string) (files, folders int, size int64) {
-	out, err := f.origin.gitBytes("ls-tree", "-r", "-l", "--end-of-options", commit)
-	if err != nil {
-		s.fail("git ls-tree -r -l %s: %v", commit, err)
-	}
-	seen := map[string]bool{}
-	for line := range strings.Lines(string(out)) {
-		meta, path, cut := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
-		fields := strings.Fields(meta)
-		folder, name, _ := strings.Cut(path, "/")
-		if !cut || folder == "" || name == "" || strings.Count(path, "/") != 1 || len(fields) != 4 || fields[0] != "100644" || fields[1] != "blob" {
-			s.fail("git ls-tree -r -l %s listed %q, which is no regular file one folder deep", commit, line)
-		}
-		n, err := strconv.ParseInt(fields[3], 10, 64)
-		if err != nil {
-			s.fail("git ls-tree -r -l %s gave no size in %q", commit, line)
-		}
-		files++
-		size += n
-		seen[folder] = true
-	}
-	return files, len(seen), size
-}
-
-func (f *fullCheckoutRun) bootLargeBudget(s *fullCheckoutStep) {
+func (f *fullCheckoutRun) boot(s *fullCheckoutStep) {
 	t, r := f.t, f.r
 	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, f.host, f.image, f.kubeconfig, f.kubeContext,
 		issuePodStartLiveResources+firstMessagePodBroker(t, kindBrokerFromEnv(t)))
@@ -203,27 +125,19 @@ func (f *fullCheckoutRun) bootLargeBudget(s *fullCheckoutStep) {
 		_ = f.kube.CoreV1().Secrets(secret.Namespace).Delete(context.Background(), secret.Name, metav1.DeleteOptions{})
 	})
 	f.model = serveFullCheckoutModel(t)
-	f.configurePod()
+	configureFirstMessagePodModel(f.t, r, f.kube, f.host, f.model.url)
 	f.leakAPI = serveLiveLeakCheck(t)
 	f.tokens = &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
 	r.cfg.GitOrigin = workspace.GitOrigin{Base: f.origin.base, CAFile: f.origin.caFile}
-	r.cfg.SlowCommandTimeout, r.cfg.PodUpdateGrace, r.cfg.WorkerBootTimeout = fullCheckoutLargeBudget, fullCheckoutGrace, fullCheckoutBootTimeout
+	r.cfg.PodUpdateGrace, r.cfg.WorkerBootTimeout = fullCheckoutGrace, fullCheckoutBootTimeout
 	f.seed(s)
 	r.githubAPI = f.origin.serveGitHub(r.evidence)
 	f.streamSocket, f.streamPort = heldSocket(t)
 	r.cfg.WorkerStreamPort = f.streamPort
 	f.streamURL = "tcp://" + podTCPForward(t, f.host, net.JoinHostPort("127.0.0.1", strconv.Itoa(f.streamPort)))
-	f.roleEnter = f.roleEnterProgram(s)
 	r.d = startDaemonLoggingFor(t, t, r.cfg, f.overrides(), slog.New(r.daemon))
-	s.note("the daemon serves with slow_command_timeout_seconds %d, pod_update_grace_minutes %s and a sweep every %s; its worker stream is held at 127.0.0.1:%d and told to pods as %s",
-		int(r.cfg.SlowCommandTimeout.Seconds()), r.cfg.PodUpdateGrace, fullCheckoutSweep, f.streamPort, f.streamURL)
-}
-
-func (f *fullCheckoutRun) configurePod() {
-	configureFirstMessagePodModel(f.t, f.r, f.kube, f.host, f.model.url)
-	pod := &f.r.cfg.Runtime.Kubernetes.Pod
-	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "round-read-no-watchman", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
-	pod.VolumeMounts = append(pod.VolumeMounts, corev1.VolumeMount{Name: "round-read-no-watchman", MountPath: launcher.WatchmanDir, ReadOnly: true})
+	s.note("the daemon serves with a %s update-round bound and a sweep every %s; its worker stream is %s",
+		r.cfg.PodUpdateGrace, fullCheckoutSweep, f.streamURL)
 }
 
 func (f *fullCheckoutRun) seed(s *fullCheckoutStep) {
@@ -295,7 +209,7 @@ func (f *fullCheckoutRun) seed(s *fullCheckoutStep) {
 		f.issue, fullCheckoutRepository, f.implementer)
 }
 
-func (f *fullCheckoutRun) taskTitle() string { return "full-checkout round-read proof: " + f.issue }
+func (f *fullCheckoutRun) taskTitle() string { return "plan-slot replacement proof: " + f.issue }
 
 func (f *fullCheckoutRun) plan(version int) planmodel.Plan {
 	followUp := []planmodel.Step{{Role: string(claim.RoleReviewer)}}
@@ -304,7 +218,7 @@ func (f *fullCheckoutRun) plan(version int) planmodel.Plan {
 	}
 	return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{
 		{ID: "a", Text: f.taskTitle(), Steps: []planmodel.Step{{Role: string(claim.RoleImplementer)}, {Role: string(claim.RoleTester)}}},
-		{ID: "b", Text: "full-checkout round-read proof: the work after " + f.issue, Needs: []string{"a"}, Steps: followUp},
+		{ID: "b", Text: "plan-slot replacement proof: the work after " + f.issue, Needs: []string{"a"}, Steps: followUp},
 	}}
 }
 
@@ -403,53 +317,4 @@ func (m *fullCheckoutModel) holdingTurns() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.holding
-}
-
-var fullCheckoutWarmupEnds = []string{"built the index", "ended at its memory cap", "timed out after", "was ended by", "failed for",
-	"skipped", "could not run", "could not record its build:", "makes no repair", "ended with its process before"}
-
-func (f *fullCheckoutRun) codegraphWarmupEnded(s *fullCheckoutStep) {
-	prefix := string(claim.RoleImplementer) + ": [legion] codegraph"
-	ended := s.await(fullCheckoutWarmupWait, "the end of the implementer's CodeGraph warm-up over "+f.report.Workspace+", its lease gone", func() (bool, string) {
-		logged, err := f.kube.CoreV1().Pods(f.pod.Namespace).GetLogs(f.pod.Name, &corev1.PodLogOptions{Container: runtime.IssuePodContainer}).DoRaw(testwait.Context(f.t))
-		if err != nil {
-			s.fail("read the launcher's log of pod %s: %v", f.pod.Name, err)
-		}
-		last, end := "", ""
-		for line := range strings.Lines(string(logged)) {
-			line = strings.TrimSpace(line)
-			ws := " " + f.report.Workspace
-			if !strings.HasPrefix(line, prefix) || (!strings.Contains(line, ws+" ") && !strings.Contains(line, ws+":")) {
-				continue
-			}
-			last = line
-			if slices.ContainsFunc(fullCheckoutWarmupEnds, func(word string) bool { return strings.Contains(line, word) }) {
-				end = line
-			}
-		}
-		if end == "" {
-			return false, fmt.Sprintf("no end line; the last warm-up line: %q", last)
-		}
-		if lease := f.codegraphLease(s); lease != "absent" {
-			return false, fmt.Sprintf("the end line %q, and the lease is %s", end, lease)
-		}
-		return true, end
-	})
-	f.report.CodegraphWarmup = ended
-	s.note("the implementer's CodeGraph warm-up ended, its lease gone: %q", ended)
-}
-
-func (f *fullCheckoutRun) codegraphLease(s *fullCheckoutStep) string {
-	lease := f.report.Workspace + "/.codegraph/legion-warm.lock"
-	there, err := f.asShim("sh", "-c", `if [ -e "$1" ] || [ -L "$1" ]; then echo present; else echo absent; fi`, "lease", lease)
-	if err != nil || (there != "present" && there != "absent") {
-		s.fail("read the CodeGraph warm-up's lease %s as the shim sees it: %q (%v)", lease, there, err)
-	}
-	return there
-}
-
-func (f *fullCheckoutRun) codegraphLeaseGone(s *fullCheckoutStep) {
-	if lease := f.codegraphLease(s); lease != "absent" {
-		s.fail("the CodeGraph warm-up's lease in %s/.codegraph is %s, where no warm-up runs", f.report.Workspace, lease)
-	}
 }

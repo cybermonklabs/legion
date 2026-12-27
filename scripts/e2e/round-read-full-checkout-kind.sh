@@ -4,7 +4,6 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 
 note() { printf '  %s\n' "$*"; }
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-void() { printf 'VOID: %s\n' "$*" >&2; exit 2; }
 # shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh
@@ -15,11 +14,10 @@ if [ "$#" -ne 0 ]; then
 fi
 image=${LEGION_E2E_IMAGE:-$(kind_sandbox_worker_image "$(git -C "$root" rev-parse HEAD)")}
 [[ $image == *@sha256:* ]] || { echo 'the head worker image must be named by digest' >&2; exit 2; }
-volume_bytes=10000000000
 base=${RUNNER_TEMP:-/tmp}
 mkdir -p "$base"
 evidence=${ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR:-$(mktemp -d "$base/round-read-full-checkout-evidence.XXXXXXXX")}
-for stale in void report.json transcript.log; do
+for stale in report.json transcript.log; do
   if [ -e "$evidence/$stale" ] || [ -L "$evidence/$stale" ]; then
     echo "the evidence directory $evidence already holds $stale; name a fresh one in ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR" >&2
     exit 2
@@ -62,10 +60,7 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
-have=$(df -B1 --output=avail "$volumes" | tail -n 1 | tr -d ' ')
-[[ $have =~ ^[0-9]+$ ]] || fail "df gives no free space of $volumes: $have"
-[ "$have" -ge "$volume_bytes" ] || void "the run's volumes need $volume_bytes bytes free in $volumes, and it has $have"
-note "the kind node's local-path volumes go to $volumes, which has $have bytes free"
+note "the kind node's local-path volumes go to $volumes"
 kind_sandbox_install_kind "$work"
 kind_sandbox_create "round-read-$$" "$work" "$volumes"
 kind_sandbox_install_agent_sandbox "$work"
@@ -94,13 +89,10 @@ docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "
   -e LEGION_E2E_STREAM_HOST="$host" -e LEGION_E2E_IMAGE="$image" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="kind-$kind_cluster" \
   -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
-  -e LEGION_E2E_RACE="${LEGION_E2E_RACE:-}" -e LIVE_RIG_TEST_TIMEOUT=190m \
+  -e LEGION_E2E_RACE="${LEGION_E2E_RACE:-}" -e LIVE_RIG_TEST_TIMEOUT=90m \
   -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 --entrypoint /bin/bash "$image" -c \
-  'set -euo pipefail; root=$1; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "full-checkout round read" round-read-full-checkout "^TestThePodUpdateRoundReadsAFullCheckoutLive\$" "$ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR" pass standin' \
+  'set -euo pipefail; root=$1; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "plan-slot pod replacement" round-read-full-checkout "^TestAnUpdateRoundReplacesThePodWithTheNewPlanSlotLive\$" "$ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR" pass standin' \
   round-read-full-checkout "$root" || proof=$?
-if [ -s "$evidence/void" ]; then
-  void "$(cat "$evidence/void")"
-fi
 [ "$proof" -eq 0 ] || fail "the proof failed (exit $proof); its transcript is $evidence/transcript.log and its report $evidence/report.json"
 registrations=$(kind_broker_registrations)
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"

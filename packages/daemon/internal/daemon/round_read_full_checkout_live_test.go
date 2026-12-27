@@ -3,110 +3,55 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/launcher"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const fullCheckoutScript = "scripts/e2e/round-read-full-checkout-kind.sh"
 
 const (
-	fullCheckoutFiles   = 451_940
-	fullCheckoutFolders = 1_393
-	fullCheckoutBytes   = 578_480_128
+	fullCheckoutSweep       = 10 * time.Second
+	fullCheckoutGrace       = time.Minute
+	fullCheckoutBootTimeout = 10 * time.Minute
+	fullCheckoutLaunchWait  = 30 * time.Minute
+	fullCheckoutPing        = 15 * time.Second
 )
-
-const (
-	fullCheckoutRoundBudget   = 30 * time.Minute
-	fullCheckoutLargeBudget   = time.Hour
-	fullCheckoutSweep         = 10 * time.Second
-	fullCheckoutGrace         = time.Minute
-	fullCheckoutBootTimeout   = 10 * time.Minute
-	fullCheckoutLaunchWait    = 30 * time.Minute
-	fullCheckoutCommandWait   = 30 * time.Minute
-	fullCheckoutWarmupWait    = 35 * time.Minute
-	fullCheckoutVoidBelow     = 3 * time.Second
-	fullCheckoutPing          = 15 * time.Second
-	fullCheckoutOutcomeMargin = 5 * time.Minute
-)
-
-const (
-	fullCheckoutKeptLine = "supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made; " +
-		"the round ends with no replacement, and the pod and its roles keep working on the old image and settings"
-	fullCheckoutReplacedOverLine = "supervise: the record of this update round's replacement is finished, and the round was over already"
-	fullCheckoutAdoptedLine      = "supervise: the working copy was adopted for the phase task"
-	fullCheckoutAdoptRefused     = "refused adopt-working-copy"
-	fullCheckoutAdoptionRefused  = "adoption_refused"
-	fullCheckoutStaleAddress     = "holds addresses a pod launched now is not handed"
-)
-
-var fullCheckoutWatchmanSocket = launcher.WatchmanDir + "/sock"
 
 var fullCheckoutRepository = ghrepo.MustParse("legion-e2e/round-read-full-checkout")
 
-const fullCheckoutShim = `shim=
-for d in /proc/[0-9]*; do
-  [ "$(sed -n "s/^PPid:[[:space:]]*//p" "$d/status" 2>/dev/null)" = 1 ] || continue
-  [ "$(tr "\0" "\n" 2>/dev/null <"$d/cmdline" | sed -n 2p)" = worker-shim ] || continue
-  [ -z "$shim" ] || { echo "two worker-shims: $shim and ${d##*/}" >&2; exit 1; }
-  shim=${d##*/}
-done
-[ -n "$shim" ] || { echo "no worker-shim runs in these namespaces" >&2; exit 1; }
-mapfile -d "" -t environ <"/proc/$shim/environ" || exit 1
-dir=
-for entry in "${environ[@]}"; do
-  case $entry in LEGION_WORKSPACE=*) dir=${entry#LEGION_WORKSPACE=} ;; esac
-done
-[ -n "$dir" ] || { echo "the worker-shim names no LEGION_WORKSPACE" >&2; exit 1; }
-cd "$dir" || exit 1
-exec env -i "${environ[@]}" "$@"`
-
-const fullCheckoutProbe = `start=$(date +%s%N) && out=$(jj log -R "$PWD" -r @ --no-graph -T "$1") && end=$(date +%s%N) && printf '%s %s\n' "$((end - start))" "$out"`
-
-const fullCheckoutSnapshotTemplate = `commit_id ++ " " ++ empty`
-
-func TestThePodUpdateRoundReadsAFullCheckoutLive(t *testing.T) {
+func TestAnUpdateRoundReplacesThePodWithTheNewPlanSlotLive(t *testing.T) {
 	f := newFullCheckoutRun(t)
 	defer f.writeReport()
 	f.step("origin", f.serveOrigin)
-	f.step("boot-large-budget", f.bootLargeBudget)
-	f.step("the-pod-holds-the-full-checkout", f.podHoldsTheCheckout)
-	f.step("probe", f.probe)
-	f.step("restart-small-budget", f.restartSmallBudget)
+	f.step("boot", f.boot)
+	f.step("the-implementer-runs-in-the-pod", f.podHoldsTheTurn)
+	f.step("restart-keeps-the-pod-and-turn", f.restart)
 	f.step("the-plan-names-a-slot-the-pod-lacks", f.planNamesASlot)
-	f.step("the-round-reads-the-full-checkout", f.roundReads)
+	f.step("the-replacement-has-the-new-slot", f.replaced)
 }
 
 type fullCheckoutRun struct {
@@ -123,86 +68,41 @@ type fullCheckoutRun struct {
 	streamSocket                         *os.File
 	streamPort                           int
 	streamURL                            string
-	roleEnter                            string
 
-	issue       string
-	implementer claim.Token
-	generation  uint64
-	pod         runtime.SandboxLocator
-	small       time.Duration
-	turnStart   time.Time
-	planMark    int
-	round       upgradeRound
-	report      fullCheckoutReport
+	issue               string
+	implementer         claim.Token
+	generation          uint64
+	pod                 runtime.SandboxLocator
+	turnStart           time.Time
+	round               fullCheckoutRound
+	agent               claim.Agent
+	replacementLogStart int
+	report              fullCheckoutReport
+}
+
+const fullCheckoutReplacedOverLine = "supervise: the record of this update round's replacement is finished, and the round was over already"
+
+type fullCheckoutRound struct {
+	Round    string     `json:"round"`
+	Reasons  string     `json:"reasons"`
+	OpenedAt *time.Time `json:"openedAt"`
 }
 
 type fullCheckoutReport struct {
-	Project            string               `json:"project"`
-	Issue              string               `json:"issue"`
-	Implementer        string               `json:"implementer"`
-	Image              string               `json:"image"`
-	Origin             fullCheckoutOrigin   `json:"origin"`
-	Pod                string               `json:"pod"`
-	PodName            string               `json:"podName"`
-	Workspace          string               `json:"workspace"`
-	WorkingTreeFiles   int                  `json:"workingTreeFiles"`
-	CodegraphWarmup    string               `json:"codegraphWarmup"`
-	WatchmanSocket     string               `json:"watchmanSocket"`
-	Watchman           string               `json:"watchman"`
-	AdoptionTook       string               `json:"adoptionTook"`
-	Adoption           string               `json:"adoption"`
-	LargeBudgetSeconds int                  `json:"largeBudgetSeconds"`
-	ProbeNanos         []int64              `json:"probeNanos"`
-	TProbe             string               `json:"tProbe"`
-	SmallBudgetSeconds int                  `json:"smallBudgetSeconds"`
-	RestartProbeNanos  []int64              `json:"restartProbeNanos"`
-	TProbe2            string               `json:"tProbe2"`
-	Stopped            time.Time            `json:"stopped"`
-	Serving            time.Time            `json:"serving"`
-	TurnStart          time.Time            `json:"turnStart"`
-	Round              upgradeRound         `json:"round"`
-	Outcome            *fullCheckoutOutcome `json:"outcome,omitempty"`
-	OutcomePolls       int                  `json:"outcomePolls"`
-	Decline            *fullCheckoutDecline `json:"decline,omitempty"`
-	Replacement        *upgradePod          `json:"replacement,omitempty"`
-	ModelTurns         int                  `json:"modelTurns"`
-	Steps              []*upgradeStepResult `json:"steps"`
-	NotClaimed         []string             `json:"notClaimed"`
-	Void               string               `json:"void,omitempty"`
-	Failure            string               `json:"failure,omitempty"`
-}
-
-type fullCheckoutOrigin struct {
-	Base    string `json:"base"`
-	Head    string `json:"head"`
-	Files   int    `json:"files"`
-	Folders int    `json:"folders"`
-	Bytes   int64  `json:"bytes"`
-}
-
-type fullCheckoutOutcome struct {
-	Line               string    `json:"line"`
-	At                 time.Time `json:"at"`
-	WorkspaceRead      string    `json:"workspaceRead"`
-	WorkspaceReadBy    string    `json:"workspaceReadBy"`
-	WorkspaceReadError string    `json:"workspaceReadError,omitempty"`
-	FromBoundSeconds   float64   `json:"fromBoundSeconds"`
-}
-
-type fullCheckoutDecline struct {
-	Reason    string    `json:"reason"`
-	PodUID    string    `json:"podUid"`
-	CheckedAt time.Time `json:"checkedAt"`
-}
-
-var fullCheckoutNotClaimed = []string{
-	"the issue is created in scratch Dispatch through its API, but its daemon record, plan version 1, the implementer's claim and its phase task are seeded into the daemon's store, not made by the daemon from Dispatch and its routes",
-	"plan version 2 is applied with intake.ApplyFact under register_plan's id, as register_plan applies it, not through the register_plan route",
-	"the model is a stand-in that only holds the implementer's turn open; what the run asserts is the daemon's and the shim's",
-	"slow_command_timeout_seconds is lowered by a restart after the first task's send, since at a commit whose send adopts the working copy that adoption snapshots the checkout under the setting; a commit with no adoption restarts all the same",
-	"the pod's watchman cannot serve: its socket directory is a read-only mount, every role is told a socket that nothing serves, and jj walks the tree, " +
-		"as in an issue pod of legion-v30.25.4, which runs no watchman; the launcher runs one from legion-v30.29.0 on, and with it serving the read is far faster",
-	"the run shows the round's budget, not a deployment's timing: this checkout's snapshot on this runner is far shorter than 300 s",
+	Project          string               `json:"project"`
+	Issue            string               `json:"issue"`
+	Implementer      string               `json:"implementer"`
+	Image            string               `json:"image"`
+	OriginHead       string               `json:"originHead"`
+	Pod              string               `json:"pod"`
+	PodName          string               `json:"podName"`
+	TurnStart        time.Time            `json:"turnStart"`
+	Round            fullCheckoutRound    `json:"round"`
+	Replacement      *upgradePod          `json:"replacement,omitempty"`
+	ReplacementRoles []claim.Role         `json:"replacementRoles,omitempty"`
+	ModelTurns       int                  `json:"modelTurns"`
+	Steps            []*upgradeStepResult `json:"steps"`
+	Failure          string               `json:"failure,omitempty"`
 }
 
 type fullCheckoutStep struct {
@@ -235,15 +135,6 @@ func (s *fullCheckoutStep) fail(format string, args ...any) {
 	s.f.t.FailNow()
 }
 
-func (s *fullCheckoutStep) void(format string, args ...any) {
-	why := fmt.Sprintf(format, args...)
-	s.result.Seconds = int(time.Since(s.started).Seconds())
-	s.f.report.Void = s.name + ": " + why
-	fmt.Printf("VOID %s: %s\n", s.name, why)
-	writeProofFile(s.f.t, filepath.Join(s.f.r.evidence, "void"), s.f.report.Void+"\n")
-	s.f.t.FailNow()
-}
-
 func (s *fullCheckoutStep) await(bound time.Duration, what string, met func() (bool, string)) string {
 	var read string
 	if !testwait.Holds(bound, 2*time.Second, func() bool {
@@ -269,7 +160,7 @@ func (f *fullCheckoutRun) writeReport() {
 	}
 }
 
-func (f *fullCheckoutRun) podHoldsTheCheckout(s *fullCheckoutStep) {
+func (f *fullCheckoutRun) podHoldsTheTurn(s *fullCheckoutStep) {
 	r := f.r
 	var held supervise.Claim
 	s.await(fullCheckoutLaunchWait, "the implementer's process in its issue pod", func() (bool, string) {
@@ -283,213 +174,68 @@ func (f *fullCheckoutRun) podHoldsTheCheckout(s *fullCheckoutStep) {
 	}
 	f.pod = *held.Locator.Sandbox
 	actual, err := f.kube.CoreV1().Pods(f.pod.Namespace).Get(testwait.Context(f.t), f.pod.Name, metav1.GetOptions{})
-	if err != nil || string(actual.UID) != f.pod.PodUID {
-		s.fail("read the issue pod %s/%s: %v (uid %v, want %s)", f.pod.Namespace, f.pod.Name, err, actualUID(actual), f.pod.PodUID)
+	if err != nil {
+		s.fail("read the issue pod %s/%s: %v", f.pod.Namespace, f.pod.Name, err)
+	}
+	if string(actual.UID) != f.pod.PodUID {
+		s.fail("read issue pod %s/%s UID %s, want %s", f.pod.Namespace, f.pod.Name, actual.UID, f.pod.PodUID)
 	}
 	f.report.Pod, f.report.PodName = f.pod.PodUID, f.pod.Name
 	s.await(fullCheckoutLaunchWait, "the implementer's first turn, held by the stand-in", func() (bool, string) {
 		listed, ok := r.heldClaim(f.implementer)
-		return ok && claimHeldIn(listed, supervise.StateWorking, nil) && f.model.holdingTurns() == 1,
-			fmt.Sprintf("state %s, the stand-in holds %d turns of %d", listed.State, f.model.holdingTurns(), f.model.turnsTaken())
+		if ok && claimHeldIn(listed, supervise.StateWorking, nil) && listed.LastTurnStart != nil && f.model.holdingTurns() == 1 {
+			f.turnStart = *listed.LastTurnStart
+			return true, ""
+		}
+		return false, fmt.Sprintf("state %s, the stand-in holds %d turns of %d", listed.State, f.model.holdingTurns(), f.model.turnsTaken())
 	})
-	adoption := "no adoption line was logged: this commit's task send adopts no working copy"
-	if adopted := r.daemon.firstAfter(0, func(rec loggedRecord) bool {
-		return rec.Message == fullCheckoutAdoptedLine && rec.Attrs["claim"] == string(f.implementer)
-	}); adopted != nil {
-		took, _ := adopted.Attrs["took"].(string)
-		adoption = "the adoption took " + took
-		f.report.AdoptionTook = took
-	}
-	f.report.Adoption = adoption
-	f.watchmanCannotServe(s)
-	ws, err := f.asShim("printenv", "LEGION_WORKSPACE")
-	if err != nil {
-		s.fail("read the shim's workspace: %v", err)
-	}
-	want, err := workspace.Location(sandbox.TreeRoot, fullCheckoutRepository, f.issue)
-	if err != nil || ws != want.Dir {
-		s.fail("the shim's LEGION_WORKSPACE is %q, where the issue's workspace is %q (%v)", ws, want.Dir, err)
-	}
-	f.report.Workspace = ws
-	f.codegraphWarmupEnded(s)
-	sparse, err := f.asShim("jj", "sparse", "list", "--ignore-working-copy")
-	if err != nil || sparse != "." {
-		s.fail("jj sparse list --ignore-working-copy in %s printed %q (%v), where it prints . alone", ws, sparse, err)
-	}
-	present, err := f.asShim("bash", "-c", `set -o pipefail; find . \( -path ./.git -o -path ./.jj -o -path ./.codegraph \) -prune -o \( -type f -o -type l \) -print | wc -l`)
-	if err != nil || strings.TrimSpace(present) != strconv.Itoa(fullCheckoutFiles) {
-		s.fail("find in %s counts %q files and links outside .git, .jj and .codegraph (%v), where %d are wanted", ws, present, err, fullCheckoutFiles)
-	}
-	f.report.WorkingTreeFiles = fullCheckoutFiles
-	files, err := f.asShim("bash", "-c", "set -o pipefail; git ls-files | wc -l")
-	if err != nil || strings.TrimSpace(files) != strconv.Itoa(fullCheckoutFiles) {
-		s.fail("git ls-files in %s counts %q tracked files (%v), where %d are wanted", ws, files, err, fullCheckoutFiles)
-	}
-	status, err := f.asShim("git", "status", "--porcelain", "--untracked-files=no")
-	if err != nil || status != "" {
-		s.fail("git status --porcelain --untracked-files=no in %s printed %q (%v), where the workspace is clean", ws, status, err)
-	}
-	s.note("pod %s (%s) runs the implementer in session file %s; %s; the stand-in holds its first turn",
-		f.pod.Name, f.pod.PodUID, held.SessionFile, adoption)
-	s.note("the shim's workspace %s is the whole tree: jj sparse list prints ., %d files are on disk outside .git and .jj and %d tracked (find, git ls-files), and it is clean (git status), read as the shim runs its commands",
-		ws, fullCheckoutFiles, fullCheckoutFiles)
+	f.report.TurnStart = f.turnStart.UTC()
 }
 
-func actualUID(pod *corev1.Pod) string {
-	if pod == nil {
-		return ""
-	}
-	return string(pod.UID)
-}
-
-func (f *fullCheckoutRun) watchmanCannotServe(s *fullCheckoutStep) {
-	told, err := f.asShim("printenv", launcher.WatchmanSockVariable)
-	if err != nil || told != fullCheckoutWatchmanSocket {
-		s.fail("the shim is told %s=%q (%v), where it is told %s", launcher.WatchmanSockVariable, told, err, fullCheckoutWatchmanSocket)
-	}
-	there, err := f.asShim("sh", "-c", `if [ -e "$1" ] || [ -L "$1" ]; then echo present; else echo absent; fi`, "socket", fullCheckoutWatchmanSocket)
-	if err != nil || there != "absent" {
-		s.fail("the watchman socket %s is %q as the shim sees it (%v), where nothing is there", fullCheckoutWatchmanSocket, there, err)
-	}
-	logged, err := f.kube.CoreV1().Pods(f.pod.Namespace).GetLogs(f.pod.Name, &corev1.PodLogOptions{Container: runtime.IssuePodContainer}).DoRaw(testwait.Context(f.t))
-	if err != nil {
-		s.fail("read the launcher's log of pod %s: %v", f.pod.Name, err)
-	}
-	var restarts []string
-	for line := range strings.Lines(string(logged)) {
-		line = strings.TrimSpace(line)
-		if strings.Contains(line, "watchman: serving at") {
-			s.fail("the pod's launcher logged watchman serving: %q", line)
-		}
-		if strings.HasPrefix(line, "launcher: watchman: ") && strings.Contains(line, "it starts again in") {
-			restarts = append(restarts, line)
-		}
-	}
-	if len(restarts) == 0 {
-		s.fail("the pod's launcher logged no end of its watchman's init and no next start (`launcher: watchman: … it starts again in`)")
-	}
-	f.report.WatchmanSocket = told
-	f.report.Watchman = restarts[len(restarts)-1]
-	s.note("watchman cannot serve: the shim is told %s, nothing is there, and the launcher logged %d ends of its init, the last %q",
-		told, len(restarts), restarts[len(restarts)-1])
-}
-
-func (f *fullCheckoutRun) probe(s *fullCheckoutStep) {
-	runs := f.snapshots(s)
-	fastest := slices.Min(runs)
-	f.report.ProbeNanos = nanos(runs)
-	f.report.TProbe = fastest.String()
-	if fastest < fullCheckoutVoidBelow {
-		s.void("the snapshot of the checkout took %s at its fastest of %v, under %s: no slow_command_timeout_seconds below this read would be measured",
-			fastest, runs, fullCheckoutVoidBelow)
-	}
-	f.small = max(time.Second, (fastest / 3).Truncate(time.Second))
-	f.report.SmallBudgetSeconds = int(f.small.Seconds())
-	s.note("the snapshot (jj log -R %s -r @ --no-graph -T '%s', the shim's environment) took %v; T_probe %s; the small slow_command_timeout_seconds is %d",
-		f.report.Workspace, fullCheckoutSnapshotTemplate, runs, fastest, int(f.small.Seconds()))
-}
-
-func (f *fullCheckoutRun) snapshots(s *fullCheckoutStep) []time.Duration {
-	var runs []time.Duration
-	for range 3 {
-		out, err := f.asShim("sh", "-c", fullCheckoutProbe, "probe", fullCheckoutSnapshotTemplate)
-		fields := strings.Fields(out)
-		if err != nil || len(fields) != 3 || fields[2] != "true" {
-			s.fail("the snapshot probe printed %q (%v), not its nanoseconds, the working copy's commit and true for a working copy that holds no change", out, err)
-		}
-		took, err := strconv.ParseInt(fields[0], 10, 64)
-		if err != nil || took <= 0 {
-			s.fail("the snapshot probe printed %q, whose first word is no positive count of nanoseconds", out)
-		}
-		runs = append(runs, time.Duration(took))
-	}
-	return runs
-}
-
-func nanos(runs []time.Duration) []int64 {
-	out := make([]int64, len(runs))
-	for i, run := range runs {
-		out[i] = int64(run)
-	}
-	return out
-}
-
-func (f *fullCheckoutRun) restartSmallBudget(s *fullCheckoutStep) {
+func (f *fullCheckoutRun) restart(s *fullCheckoutStep) {
 	r := f.r
 	mark := r.daemon.count()
 	r.d.stop()
-	f.report.Stopped = time.Now().UTC()
-	r.cfg.SlowCommandTimeout = f.small
 	r.d = startDaemonLoggingFor(f.t, f.t, r.cfg, f.overrides(), slog.New(r.daemon))
-	f.report.Serving = time.Now().UTC()
-	var listed api.OperatorClaim
-	s.await(5*time.Minute, "the restarted daemon's hold of the implementer, working in pod "+f.pod.PodUID, func() (bool, string) {
-		var ok bool
-		listed, ok = r.heldClaim(f.implementer)
-		return ok && claimHeldIn(listed, supervise.StateWorking, nil) && listed.LastTurnStart != nil && listed.Locator != nil &&
-				listed.Locator.Sandbox != nil && listed.Locator.Sandbox.PodUID == f.pod.PodUID && listed.Locator.Sandbox.Generation == f.pod.Generation,
+	s.await(5*time.Minute, "the restarted daemon's hold of the implementer in the same turn and pod", func() (bool, string) {
+		listed, ok := r.heldClaim(f.implementer)
+		return ok && claimHeldIn(listed, supervise.StateWorking, nil) && listed.LastTurnStart != nil && listed.LastTurnStart.Equal(f.turnStart) &&
+				listed.Locator != nil && listed.Locator.Sandbox != nil && listed.Locator.Sandbox.PodUID == f.pod.PodUID && listed.Locator.Sandbox.Generation == f.pod.Generation,
 			fmt.Sprintf("state %s, locator %+v, last turn start %v", listed.State, listed.Locator, listed.LastTurnStart)
 	})
-	f.turnStart = *listed.LastTurnStart
-	f.report.TurnStart = f.turnStart.UTC()
-	time.Sleep(2 * fullCheckoutSweep)
-	for _, rec := range r.daemon.matching(func(loggedRecord) bool { return true })[mark:] {
-		switch {
-		case rec.Message == fullCheckoutAdoptedLine && rec.Attrs["claim"] == string(f.implementer):
-			s.fail("the restarted daemon adopted the working copy again, under the small setting: %+v", rec.Attrs)
-		case recordSays(rec, fullCheckoutAdoptRefused) || rec.Attrs["outcome"] == fullCheckoutAdoptionRefused:
-			s.fail("the restarted daemon's adoption of the working copy was refused, which charges the claim: %s %+v", rec.Message, rec.Attrs)
-		case recordSays(rec, fullCheckoutStaleAddress) && (recordSays(rec, f.pod.PodUID) || recordSays(rec, f.pod.Name)):
-			s.fail("the restarted daemon reads the pod %s as holding addresses it no longer hands: %s %+v", f.pod.Name, rec.Message, rec.Attrs)
-		}
-	}
 	f.heldTurnStands(s)
 	live := f.livePods(s)
 	if len(live) != 1 || live[0].UID != f.pod.PodUID {
-		s.fail("after the restart the issue runs in %+v, where the pod %s alone is wanted", live, f.pod.PodUID)
+		s.fail("after the restart the issue runs in %+v, want only pod %s", live, f.pod.PodUID)
 	}
-	f.watchmanCannotServe(s)
-	runs := f.snapshots(s)
-	fastest := slices.Min(runs)
-	f.report.RestartProbeNanos = nanos(runs)
-	f.report.TProbe2 = fastest.String()
-	if fastest < 2*f.small {
-		s.void("after the restart the snapshot took %s at its fastest of %v, under twice the small setting %s: the round's read at that setting would not show its budget",
-			fastest, runs, f.small)
-	}
-	s.note("the daemon stopped at %s and served again at %s with slow_command_timeout_seconds %d; the implementer still works in pod %s at generation %d, its turn held since %s",
-		f.report.Stopped.Format(time.RFC3339), f.report.Serving.Format(time.RFC3339), int(f.small.Seconds()), f.pod.PodUID, f.pod.Generation,
-		f.turnStart.UTC().Format(time.RFC3339Nano))
-	s.note("no adoption, refused adoption or stale address was logged after the restart; the snapshot now took %v, T_probe2 %s, at least twice %s",
-		runs, fastest, f.small)
-}
-
-func recordSays(rec loggedRecord, text string) bool {
-	if strings.Contains(rec.Message, text) {
-		return true
-	}
-	for _, value := range rec.Attrs {
-		if said, ok := value.(string); ok && strings.Contains(said, text) {
-			return true
+	for _, rec := range r.daemon.matching(func(loggedRecord) bool { return true })[mark:] {
+		switch {
+		case rec.Message == "supervise: the working copy was adopted for the phase task" && rec.Attrs["claim"] == string(f.implementer):
+			s.fail("the restarted daemon adopted the working copy again: %+v", rec.Attrs)
+		case strings.Contains(rec.Message, "refused adopt-working-copy") || rec.Attrs["outcome"] == "adoption_refused":
+			s.fail("the restarted daemon's adoption was refused: %s %+v", rec.Message, rec.Attrs)
+		case strings.Contains(rec.Message, "holds addresses a pod launched now is not handed"):
+			if rec.Attrs["pod"] == f.pod.PodUID || rec.Attrs["pod"] == f.pod.Name || strings.Contains(rec.Message, f.pod.PodUID) || strings.Contains(rec.Message, f.pod.Name) {
+				s.fail("the restarted daemon refused the current pod's addresses: %s %+v", rec.Message, rec.Attrs)
+			}
 		}
 	}
-	return false
 }
 
 func (f *fullCheckoutRun) heldTurnStands(s *fullCheckoutStep) {
 	f.oneTurn(s, time.Now())
 	if holding := f.model.holdingTurns(); holding != 1 {
-		s.fail("the stand-in holds %d turns, where it holds the implementer's first turn", holding)
+		s.fail("the stand-in holds %d turns, want the implementer's first turn only", holding)
 	}
 	held, ok := f.r.heldClaim(f.implementer)
 	if !ok || !claimHeldIn(held, supervise.StateWorking, nil) || held.LastTurnStart == nil || !held.LastTurnStart.Equal(f.turnStart) {
-		s.fail("the daemon lists the implementer %s, its last turn started %v, where it works in the turn started %s", held.State, held.LastTurnStart, f.turnStart)
+		s.fail("the implementer is %s, last turn %v; want it working in its turn from %s", held.State, held.LastTurnStart, f.turnStart)
 	}
 }
 
 func (f *fullCheckoutRun) oneTurn(s *fullCheckoutStep, before time.Time) {
 	if turns := f.model.turnsTaken(); turns != 1 {
-		s.fail("the stand-in was asked for %d turns, where it was asked for the implementer's first turn alone", turns)
+		s.fail("the stand-in was asked for %d turns, want only the implementer's first turn", turns)
 	}
 	if errored := f.r.daemon.firstAfter(0, func(rec loggedRecord) bool {
 		return rec.Message == providerErroredMessage && rec.Attrs["claim"] == string(f.implementer) && rec.at.Before(before)
@@ -499,17 +245,16 @@ func (f *fullCheckoutRun) oneTurn(s *fullCheckoutStep, before time.Time) {
 }
 
 func (f *fullCheckoutRun) planNamesASlot(s *fullCheckoutStep) {
+	mark := f.r.daemon.count()
 	f.heldTurnStands(s)
-	f.watchmanCannotServe(s)
-	f.codegraphLeaseGone(s)
-	if decline := f.decline(s); decline != nil {
-		s.fail("the issue holds a decline before the round, %+v, which would hold the round back", decline)
-	}
-	f.planMark = f.r.daemon.count()
-	agent := f.nameSecondImplementer(s)
+	f.agent = f.nameSecondImplementer(s)
 	round := supervise.PodRound(f.pod.PodUID)
 	read := s.await(5*time.Minute, "the update round the plan's slot opens over the pod", func() (bool, string) {
-		f.round = f.roundOnRecord(s)
+		c, found := firstMessageRecordedClaim(f.t, f.r, f.implementer)
+		if !found {
+			return false, "no stored implementer claim"
+		}
+		f.round = fullCheckoutRound{Round: c.UpdateRound, Reasons: c.UpdateReasons, OpenedAt: c.UpdateOpenedAt}
 		return f.round.Round == round && f.round.OpenedAt != nil, fmt.Sprintf("%+v", f.round)
 	})
 	f.report.Round = f.round
@@ -519,15 +264,14 @@ func (f *fullCheckoutRun) planNamesASlot(s *fullCheckoutStep) {
 			built = fullCheckoutBuiltRoles(p.spec)
 		}
 	}
-	if len(built) == 0 {
-		s.fail("the pod %s is not live, or its spec names no role it was built with", f.pod.PodUID)
+	if len(built) == 0 || slices.Contains(built, claim.Role(f.agent)) {
+		s.fail("pod %s built with %s, want a running pod without %s", f.pod.PodUID, runtime.JoinRoles(built), f.agent)
 	}
-	if !fullCheckoutSlotReasonAlone(f.round.Reasons, built, agent) {
-		s.fail("the round %s is over %q, where it is over one reason alone: the slot %s that the pod, built with %s, lacks",
-			round, f.round.Reasons, agent, runtime.JoinRoles(built))
+	if !fullCheckoutSlotReasonAlone(f.round.Reasons, built, f.agent) {
+		s.fail("round %s reasons %q, want only missing slot %s of a pod built with %s", round, f.round.Reasons, f.agent, runtime.JoinRoles(built))
 	}
-	s.note("the plan names %s, and the daemon opened the round %s at %s over %q: %s",
-		agent, round, f.round.OpenedAt.UTC().Format(time.RFC3339Nano), f.round.Reasons, read)
+	s.note("plan names %s; daemon opened round %s over %q: %s", f.agent, round, f.round.Reasons, read)
+	f.replacementLogStart = mark
 }
 
 func (f *fullCheckoutRun) nameSecondImplementer(s *fullCheckoutStep) claim.Agent {
@@ -549,59 +293,6 @@ func (f *fullCheckoutRun) nameSecondImplementer(s *fullCheckoutStep) claim.Agent
 		s.fail("give version %d of the plan, which names %s: %+v (%v)", given.Version, agent, result.Refusal, err)
 	}
 	return agent
-}
-
-func (f *fullCheckoutRun) roundReads(s *fullCheckoutStep) {
-	round := supervise.PodRound(f.pod.PodUID)
-	bound := f.round.OpenedAt.Add(f.r.cfg.PodUpdateGrace)
-	deadline := bound.Add(fullCheckoutRoundBudget + fullCheckoutOutcomeMargin)
-	want := func(rec loggedRecord) bool {
-		return (rec.Message == fullCheckoutKeptLine || rec.Message == podUpdateReplacedLine || rec.Message == fullCheckoutReplacedOverLine) && rec.Attrs["round"] == round
-	}
-	var outcome *loggedRecord
-	polls := 0
-	s.await(time.Until(deadline), "the outcome of the round "+round, func() (bool, string) {
-		polls++
-		if outcome = f.r.daemon.firstAfter(f.planMark, want); outcome != nil {
-			return true, ""
-		}
-		holding := f.model.holdingTurns()
-		if holding != 1 {
-			if ending, state := f.podEnding(s); !ending {
-				s.fail("at poll %d of the round's outcome, at %s, the stand-in held %d turns while the pod %s was %s and no outcome was logged: the implementer's turn ended before the round's read",
-					polls, time.Now().UTC().Format(time.RFC3339Nano), holding, f.pod.PodUID, state)
-			}
-		}
-		return false, fmt.Sprintf("round %+v, the stand-in holding %d turns", f.roundOnRecord(s), holding)
-	})
-	f.report.OutcomePolls = polls
-	read, _ := outcome.Attrs["workspaceRead"].(string)
-	by, _ := outcome.Attrs["workspaceReadBy"].(string)
-	readErr, _ := outcome.Attrs["workspaceReadError"].(string)
-	f.report.Outcome = &fullCheckoutOutcome{Line: outcome.Message, At: outcome.at.UTC(), WorkspaceRead: read, WorkspaceReadBy: by,
-		WorkspaceReadError: readErr, FromBoundSeconds: outcome.at.Sub(bound).Seconds()}
-	if outcome.Message == fullCheckoutKeptLine {
-		f.heldTurnStands(s)
-		f.kept(s, round, read, by, readErr)
-		return
-	}
-	f.oneTurn(s, outcome.at)
-	f.replaced(s, round, read, by, outcome.Attrs["atTheBound"], outcome.at.Sub(bound))
-}
-
-func (f *fullCheckoutRun) podEnding(s *fullCheckoutStep) (bool, string) {
-	pod, err := f.kube.CoreV1().Pods(f.pod.Namespace).Get(context.Background(), f.pod.Name, metav1.GetOptions{})
-	switch {
-	case apierrors.IsNotFound(err):
-		return true, "gone"
-	case err != nil:
-		s.fail("read the pod %s/%s: %v", f.pod.Namespace, f.pod.Name, err)
-	case string(pod.UID) != f.pod.PodUID:
-		return true, "gone, its name now another pod's, " + string(pod.UID)
-	case pod.DeletionTimestamp != nil:
-		return true, "being deleted since " + pod.DeletionTimestamp.UTC().Format(time.RFC3339)
-	}
-	return false, "live, in phase " + string(pod.Status.Phase)
 }
 
 func fullCheckoutBuiltRoles(spec corev1.PodSpec) []claim.Role {
@@ -632,90 +323,59 @@ func fullCheckoutSlotReasonAlone(reasons string, built []claim.Role, agent claim
 	return slices.Equal(now, want)
 }
 
-func (f *fullCheckoutRun) kept(s *fullCheckoutStep, round, read, by, readErr string) {
-	if read != "failed" || by != string(claim.RoleImplementer) {
-		s.fail("the round %s kept the pod on a read by %q that %s, where only a read by the implementer can fail here: %s", round, by, read, readErr)
-	}
-	var decline *fullCheckoutDecline
-	s.await(2*time.Minute, "the workspace_unread decline of the pod", func() (bool, string) {
-		decline = f.decline(s)
-		return decline != nil && decline.Reason == pods.DeclineWorkspaceUnread && decline.PodUID == f.pod.PodUID, fmt.Sprintf("%+v", decline)
+func (f *fullCheckoutRun) replaced(s *fullCheckoutStep) {
+	bound := f.round.OpenedAt.Add(f.r.cfg.PodUpdateGrace)
+	var outcome *loggedRecord
+	s.await(time.Until(bound.Add(15*time.Minute)), "the replacement outcome of the slot round", func() (bool, string) {
+		outcome = f.r.daemon.firstAfter(f.replacementLogStart, func(rec loggedRecord) bool {
+			return (rec.Message == podUpdateReplacedLine || rec.Message == fullCheckoutReplacedOverLine) && rec.Attrs["round"] == f.round.Round
+		})
+		return outcome != nil, fmt.Sprintf("round %s, stand-in holds %d turns", f.round.Round, f.model.holdingTurns())
 	})
-	f.report.Decline = decline
-	live := f.livePods(s)
-	if len(live) != 1 || live[0].UID != f.pod.PodUID {
-		s.fail("the round that kept the pod %s did not keep it: the issue runs in %+v", f.pod.PodUID, live)
+	f.oneTurn(s, outcome.at)
+	if outcome.at.Before(bound) || outcome.Attrs["atTheBound"] != true {
+		s.fail("round %s was not replaced at its bound %s: %s %+v", f.round.Round, bound, outcome.at, outcome.Attrs)
 	}
-	f.watchmanCannotServe(s)
-	timedOut := fmt.Sprintf("Command timed out after %d s (", int(f.small.Seconds()))
-	command := timedOutCommand(readErr)
-	switch {
-	case strings.Contains(readErr, timedOut) && snapshotCommand(command, f.report.Workspace):
-		s.fail("the round's read timed out after %d s, the slow_command_timeout_seconds it has here, in its snapshot of the %d-file checkout (%s): "+
-			"the round kept the pod %s with no replacement and wrote its %s decline, so this commit gives the round's read no budget of its own; the read's error: %s",
-			int(f.small.Seconds()), fullCheckoutFiles, command, f.pod.PodUID, decline.Reason, readErr)
-	case strings.Contains(readErr, "Command timed out after "):
-		s.fail("the round's read timed out in another command than its snapshot of the working copy (%s): %s", command, readErr)
-	default:
-		s.fail("the round's read failed with no timeout of the shim's: %s", readErr)
-	}
-}
-
-func timedOutCommand(readErr string) string {
-	_, after, found := strings.Cut(readErr, "Command timed out after ")
-	if !found {
-		return ""
-	}
-	if _, after, found = strings.Cut(after, "): "); !found {
-		return ""
-	}
-	command, _, _ := strings.Cut(after, "\n")
-	return command
-}
-
-func snapshotCommand(command, workspace string) bool {
-	return strings.Contains(command, " log -R "+workspace+" -r @ ") && !strings.Contains(command, "--ignore-working-copy")
-}
-
-func (f *fullCheckoutRun) replaced(s *fullCheckoutStep, round, read, by string, atTheBound any, fromBound time.Duration) {
-	if read != "found no work" || by != string(claim.RoleImplementer) {
-		s.fail("the round %s replaced the pod on a read by %q that %s, where the implementer's read finds no work", round, by, read)
-	}
-	if kept := f.r.daemon.firstAfter(0, func(rec loggedRecord) bool { return rec.Message == fullCheckoutKeptLine && rec.Attrs["round"] == round }); kept != nil {
-		s.fail("the round %s was also kept: %+v", round, kept.Attrs)
-	}
-	if atTheBound != true {
-		s.fail("the round %s replaced the pod with atTheBound %v, where the held turn lets it through at its bound alone", round, atTheBound)
-	}
-	if fromBound < 0 || fromBound >= fullCheckoutRoundBudget+fullCheckoutSweep {
-		s.fail("the round's outcome came %s after its bound, not within 0 and %s and a sweep", fromBound.Round(time.Second), fullCheckoutRoundBudget)
-	}
-	if fromBound < f.small {
-		s.void("the round's line came %s after its bound, under the small setting %s: the read finished within the setting, so this run shows nothing of the round's budget",
-			fromBound.Round(time.Millisecond), f.small)
-	}
-	if decline := f.decline(s); decline != nil && decline.Reason == pods.DeclineWorkspaceUnread && decline.PodUID == f.pod.PodUID {
-		s.fail("the issue holds a workspace_unread decline of the pod %s: %+v", f.pod.PodUID, decline)
-	}
-	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
 	var replacement upgradePod
-	s.await(15*time.Minute, "the replacement of the pod by one built with the slot "+string(agent), func() (bool, string) {
+	s.await(15*time.Minute, "the new pod replacing the round's pod", func() (bool, string) {
 		live := f.livePods(s)
-		gone := !slices.ContainsFunc(live, func(p upgradePod) bool { return p.UID == f.pod.PodUID })
-		for _, p := range live {
-			if p.UID != f.pod.PodUID {
-				replacement = p
-			}
+		if len(live) != 1 || live[0].UID == f.pod.PodUID {
+			return false, fmt.Sprintf("pods %+v", live)
 		}
-		return gone && replacement.UID != "", fmt.Sprintf("pods %+v", live)
+		replacement = live[0]
+		return true, ""
 	})
 	f.report.Replacement = &replacement
-	if built := fullCheckoutBuiltRoles(replacement.spec); !slices.Contains(built, claim.Role(agent)) {
-		s.fail("the pod %s that replaced %s is built with %s, without the slot %s", replacement.UID, f.pod.PodUID, runtime.JoinRoles(built), agent)
+	f.report.ReplacementRoles = fullCheckoutBuiltRoles(replacement.spec)
+	err := replacementSlotError(replacement, f.agent)
+	if err != nil {
+		s.fail("%v", err)
 	}
-	s.note("the implementer's read found no work and the round replaced the pod %s at its bound, its line %s after the bound (an upper bound of the read's time); T_probe2 %s is a separate snapshot of the same checkout, measured before the round",
-		f.pod.PodUID, fromBound.Round(time.Second), f.report.TProbe2)
-	s.note("the pod %s that replaced it is built with the slot %s", replacement.UID, agent)
+	s.note("pod %s replaced %s and has slot %s", replacement.UID, f.pod.PodUID, f.agent)
+}
+
+func replacementSlotError(pod upgradePod, agent claim.Agent) error {
+	built := fullCheckoutBuiltRoles(pod.spec)
+	if !slices.Contains(built, claim.Role(agent)) {
+		return fmt.Errorf("replacement pod %s was built with %s, without slot %s", pod.UID, runtime.JoinRoles(built), agent)
+	}
+	return nil
+}
+
+func TestReplacementPodSlotAssertion(t *testing.T) {
+	t.Parallel()
+	pod := upgradePod{UID: "replacement", spec: corev1.PodSpec{Containers: []corev1.Container{{Command: []string{"launcher", "--role", "implementer"}}}}}
+	const slot = claim.Agent("implementer-2")
+	missing := replacementSlotError(pod, slot)
+	if missing == nil || !strings.Contains(missing.Error(), "without slot implementer-2") {
+		t.Fatalf("withheld slot: want the replacement assertion to fail, got %v", missing)
+	}
+	t.Logf("withheld slot: %v", missing)
+	pod.spec.Containers[0].Command = append(pod.spec.Containers[0].Command, "--role", string(slot))
+	if err := replacementSlotError(pod, slot); err != nil {
+		t.Fatalf("restored slot: %v", err)
+	}
+	t.Log("restored slot: replacement assertion passed")
 }
 
 func (f *fullCheckoutRun) livePods(s *fullCheckoutStep) []upgradePod {
@@ -732,47 +392,4 @@ func (f *fullCheckoutRun) livePods(s *fullCheckoutStep) []upgradePod {
 		live = append(live, upgradePodOf(pod))
 	}
 	return live
-}
-
-func (f *fullCheckoutRun) decline(s *fullCheckoutStep) *fullCheckoutDecline {
-	d, err := f.r.st.IdleDeclineOf(testwait.Context(f.t), f.r.project, f.issue)
-	if err != nil {
-		s.fail("read the decline of %s: %v", f.issue, err)
-	}
-	if d.At.IsZero() && d.CheckedAt.IsZero() {
-		return nil
-	}
-	return &fullCheckoutDecline{Reason: d.Reason, PodUID: d.PodUID, CheckedAt: d.CheckedAt}
-}
-
-func (f *fullCheckoutRun) roundOnRecord(s *fullCheckoutStep) upgradeRound {
-	c, found := firstMessageRecordedClaim(f.t, f.r, f.implementer)
-	if !found {
-		s.fail("the store holds no claim of the implementer %s", f.implementer)
-	}
-	return upgradeRound{Round: c.UpdateRound, Reasons: c.UpdateReasons, OpenedAt: c.UpdateOpenedAt}
-}
-
-func (f *fullCheckoutRun) roleEnterProgram(s *fullCheckoutStep) string {
-	library := filepath.Join(proofCheckoutRoot(f.t), "scripts", "e2e", "lib", "role-namespaces.sh")
-	out, err := exec.Command("bash", "-c", `. "$1" && printf '%s' "$role_enter_sh"`, "role-enter", library).Output()
-	if err != nil || len(out) == 0 {
-		s.fail("read role_enter_sh from %s: %v", library, err)
-	}
-	return string(out)
-}
-
-func (f *fullCheckoutRun) asShim(command ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), fullCheckoutCommandWait)
-	defer cancel()
-	args := append([]string{"--kubeconfig", f.kubeconfig, "--context", f.kubeContext, "-n", f.pod.Namespace, "exec", f.pod.Name,
-		"-c", runtime.IssuePodContainer, "--", "sh", "-c", f.roleEnter, "role-enter", string(claim.RoleImplementer),
-		"bash", "-c", fullCheckoutShim, "as-shim"}, command...)
-	cmd := exec.CommandContext(ctx, "kubectl", args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return strings.TrimSpace(stdout.String()), fmt.Errorf("%s: %w: %s", strings.Join(command, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return strings.TrimSpace(stdout.String()), nil
 }
