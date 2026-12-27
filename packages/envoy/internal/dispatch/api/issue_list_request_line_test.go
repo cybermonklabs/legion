@@ -2,12 +2,14 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 )
@@ -84,5 +86,38 @@ func TestTheRequestLineNamesTheAdvancesFormAndNoID(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, advancesFormsCapture), []byte(strings.Join(captured, "\n")+"\n"), 0o644); err != nil {
 			t.Fatalf("write %s to %s: %v", advancesFormsCapture, dir, err)
 		}
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestAnIssueListsRequestLineNamesEachParameterItsRouteDeclares(t *testing.T) {
+	logged := captureLog(t)
+	paths := map[string]string{
+		"/api/v1/issues":                "/api/v1/issues",
+		"/api/v2/issues":                "/api/v2/issues",
+		"/api/v2/projects/{key}/issues": "/api/v2/projects/PA/issues",
+	}
+	read := 0
+	for _, route := range (&server{}).routes() {
+		path, list := paths[route.Pattern]
+		if !list || route.Method != http.MethodGet {
+			continue
+		}
+		read++
+		handler := accesslog.Handler(route.Pattern, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil)
+		for _, key := range declaredQueryOf(route) {
+			mark := logged.Len()
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path+"?"+key+"=x", nil))
+			lines := accesslogtest.Lines(logged.String()[mark:])
+			if len(lines) != 1 {
+				t.Fatalf("GET %s?%s wrote %d request lines, want one:\n%s", path, key, len(lines), strings.Join(lines, "\n"))
+			}
+			if named, _ := horizontest.Field(lines[0], "query_keys"); named != key {
+				t.Errorf("%s declares the parameter %s, and its line names query_keys %q: add the name to accesslog's issueListQueryKeys", route.Pattern, key, named)
+			}
+		}
+	}
+	if read != len(paths) {
+		t.Fatalf("the route table holds %d of the %d issue-list routes", read, len(paths))
 	}
 }

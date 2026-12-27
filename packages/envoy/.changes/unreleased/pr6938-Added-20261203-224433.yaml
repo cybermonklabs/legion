@@ -82,8 +82,9 @@ body: |-
   every route, a gzip trailer that fails, or a failed last write of an answer already flushed or of
   more than 2,048 bytes, is now an early end, whose request line reads `aborted=true`, beside
   `stream_end=write` on a streamed answer and on a failed gzip trailer, where the line read as a
-  whole answer before. The request line names `query_keys`, an issue list's `advances_form`, and a
-  streamed answer's `stream_hold_start_ms`, `stream_hold_ms`, `stream_fetches`, `first_byte_ms`
+  whole answer before. An issue list's request line names `query_keys`, the parameters its query uses,
+  and `advances_form`; a name the lists do not take is never written. A streamed answer's line
+  names `stream_hold_start_ms`, `stream_hold_ms`, `stream_fetches`, `first_byte_ms`
   (the first flush that carried a body byte to the client, named only where a fetch returned a row
   after it) and `stream_end`. The tenfold load harness cycles priority and advances value sets within each
   form's existing request rate, with independent pagers and latency results for each set, each set

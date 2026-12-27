@@ -4518,7 +4518,8 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
      their mean and their highest mean over a whole minute, from the step's `samples.json`.
 
   The request-line fields these rows read are Dispatch's access-log fields (`internal/dispatch/accesslog/accesslog.go`).
-  `query_keys` names a request's distinct query keys, sorted, and no value.
+  `query_keys` names the parameters that an issue-list request uses, each once and sorted, and no value.
+  A name that the lists do not take is left out, and no other route's line has the field.
   `advances_form` is `one`, `keyword` or `several` on an issue-list line whose `advances` filter names something.
   A streamed answer's line names `stream_fetches`, the blocks it fetched; `stream_hold_start_ms` and `stream_hold_ms`, when it took a pooled connection and how long it held it; and `first_byte_ms`, its first flush that carried a byte, where a fetch after that flush returned a row.
   An early end names `aborted=true` and, on a streamed answer, `stream_end`: `database`, `timeout` or `write`.

@@ -996,40 +996,41 @@ func valueOf(t *testing.T, line, key string) (string, bool) {
 }
 
 //nolint:paralleltest // its rows swap the default logger (capture, logtest.SetDefault).
-func TestTheRequestLineNamesItsQueryKeysAndNoValue(t *testing.T) {
-	var long []string
-	for index := range 40 {
-		long = append(long, fmt.Sprintf("key-%02d-kkkk", index))
-	}
-	longQuery := url.Values{}
-	for _, key := range long {
-		longQuery.Add(key, "value-of-"+key)
-	}
-	if joined := strings.Join(long, ","); len(joined) <= fieldBytes {
-		t.Fatalf("the long query's names join to %d bytes, want more than %d so the field is clipped", len(joined), fieldBytes)
+func TestAnIssueListsLineNamesTheParametersItsQueryUsesAndNoTextOfTheCaller(t *testing.T) {
+	const v1List, v2List, projectList = "/api/v1/issues", "/api/v2/issues", "/api/v2/projects/{key}/issues"
+	every := url.Values{}
+	for _, key := range issueListQueryKeys {
+		every.Add(key, "text-value")
 	}
 	for _, row := range []struct {
-		name, target, want string
-		carried            bool
+		name, route, target, want string
+		method                    string
 	}{
-		{name: "repeated, escaped and bare names", carried: true, want: "label,open,project,status",
-			target: "/api/v1/issues?status=value-one&project=value-two&status=value-three&%6Cabel=value-four&open"},
-		{name: "no query", target: "/api/v1/issues"},
-		{name: "an empty query", target: "/api/v1/issues?"},
-		{name: "more names than the field keeps", carried: true, want: Clip(strings.Join(long, ",")),
-			target: "/api/v1/issues?" + longQuery.Encode()},
+		{name: "repeated, escaped and bare names", route: v1List, want: "label,open,project,status",
+			target: "/api/v1/issues?status=text-one&project=text-two&status=text-three&%6Cabel=text-four&open"},
+		{name: "no query", route: v1List, target: "/api/v1/issues"},
+		{name: "an empty query", route: v1List, target: "/api/v1/issues?"},
+		{name: "every name the lists take", route: v2List, want: strings.Join(issueListQueryKeys, ","), target: "/api/v2/issues?" + every.Encode()},
+		{name: "a title search with an unencoded &", route: v2List, want: "q,status", target: "/api/v2/issues?q=text-one&text-two&status=todo"},
+		{name: "a project's title search with an unencoded &", route: projectList, want: "q", target: "/api/v2/projects/P01/issues?q=text-one&text-two=text-three"},
+		{name: "names no list takes", route: v1List, target: "/api/v1/issues?text-one&text-two=1"},
+		{name: "a create on the list's path", route: v1List, method: http.MethodPost, target: "/api/v1/issues?project=text-one"},
+		{name: "a search with an unencoded &", route: "/api/v1/search", target: "/api/v1/search?q=text-one&text-two&project=P01"},
+		{name: "a bare search text", route: "/api/v1/search", target: "/api/v1/search?text-one"},
+		{name: "a related check with an unencoded &", route: "/api/v1/projects/{key}/related",
+			target: "/api/v1/projects/P01/related?title=text-one&text-two&text=text-three&text-four"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := capture(t)
-			Handler("/api/v1/issues", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
-				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, row.target, nil))
+			Handler(row.route, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
+				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(cmp.Or(row.method, http.MethodGet), row.target, nil))
 			got := line(t, logged)
 			keys, carried := valueOf(t, got, "query_keys")
-			if carried != row.carried || keys != row.want {
-				t.Fatalf("access-log line %q names query_keys %q (carried %v), want %q (carried %v)", got, keys, carried, row.want, row.carried)
+			if carried != (row.want != "") || keys != row.want {
+				t.Errorf("access-log line %q names query_keys %q (carried %v), want %q", got, keys, carried, row.want)
 			}
-			if strings.Contains(got, "value-") {
-				t.Fatalf("access-log line %q carries a value of its query", got)
+			if strings.Contains(got, "text-") {
+				t.Errorf("access-log line %q carries text of its query", got)
 			}
 			accesslogtest.Timings(t, got)
 		})

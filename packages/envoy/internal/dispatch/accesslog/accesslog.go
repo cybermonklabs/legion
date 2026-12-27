@@ -48,7 +48,9 @@
 // (NoteInboxGated, NoteInboxQuoted).
 //
 // The line never carries a token, a cookie, a query string's values, a request body or a response
-// body: of the query it names the keys alone (query_keys), each once and sorted. A search's line
+// body. An issue list's line names the parameters its query uses (query_keys), each once and sorted,
+// from the names the lists take. Any other name in a query can be text its caller wrote, as after
+// an & a search did not encode, so no line carries it. A search's line
 // carries the keyed hash of the search in place of its query string (NoteSearch): the key is one
 // the server makes when it starts and never writes out, so the hash tells repeats of one search
 // apart from other searches and gives a reader no way back to the text. A read of a route that
@@ -61,9 +63,9 @@
 // A dashboard page's line carries the build the page names (web_build): its request header, or the
 // one query parameter its live socket names it in, since a browser sets no header on a websocket.
 // A replies read's inbox_state and inbox_page are words the route chose from its parsed query,
-// never the query's text. The text in the line a caller wrote - the method, the path, the query's
-// keys, the Host, the session id a bearer names, the address a proxy forwarded, the user agent and
-// the page's build - is each clipped to fieldBytes without keeping a partial rune (Clip). A
+// never the query's text. The text in the line a caller wrote - the method, the path, the Host, the
+// session id a bearer names, the address a proxy forwarded, the user agent and the page's build -
+// is each clipped to fieldBytes without keeping a partial rune (Clip). A
 // search's record names the caller noted on the request (Caller), which is the line's caller but
 // for a broker token whose proved session the line names, where the record keeps the token's
 // writer. It keeps the same cut of shared text a database column can store. Where it cannot, the
@@ -77,7 +79,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -1557,7 +1558,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if build := pageBuild(rec.route, r); build != "" {
 		attrs = append(attrs, fieldWebBuild, Clip(build))
 	}
-	if keys := queryKeys(r); keys != "" {
+	if keys := queryKeys(rec.route, r); keys != "" {
 		attrs = append(attrs, fieldQueryKeys, keys)
 	}
 	if advancesForm != "" {
@@ -1641,11 +1642,27 @@ func (rec *recorder) streamAttrs(attrs []any, end time.Time, aborted bool) []any
 	return attrs
 }
 
-func queryKeys(r *http.Request) string {
-	if r.URL.RawQuery == "" {
+var issueListRoutes = []string{"/api/v1/issues", "/api/v2/issues", "/api/v2/projects/{key}/issues"}
+
+var issueListQueryKeys = []string{
+	"advances", "after", "ancestor", "as_of", "changed_after", "claim", "closed_before", "closed_from", "closed_since",
+	"closed_to", "key", "label", "limit", "moved", "offset", "open", "open_asks", "order", "own", "parent", "pinned",
+	"priority", "project", "q", "ref", "roots", "route_status", "session", "sort", "status", "unread", "updated_from",
+	"updated_since", "updated_to",
+}
+
+func queryKeys(route string, r *http.Request) string {
+	if r.URL.RawQuery == "" || r.Method != http.MethodGet || !slices.Contains(issueListRoutes, route) {
 		return ""
 	}
-	return Clip(strings.Join(slices.Sorted(maps.Keys(r.URL.Query())), ","))
+	query := r.URL.Query()
+	var used []string
+	for _, key := range issueListQueryKeys {
+		if query.Has(key) {
+			used = append(used, key)
+		}
+	}
+	return strings.Join(used, ",")
 }
 
 func wantsBrowserTiming(r *http.Request, route string) bool {
