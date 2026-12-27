@@ -56,7 +56,6 @@ type serverSearchState struct {
 	keepLosingKeywordRead       bool
 	duplicateBound              time.Duration
 	beforeDuplicateRead         func(ctx context.Context) error
-	betweenKeptCountReads       func(ctx context.Context) error
 	nearCopyRowID               func() string
 	referencesBound             time.Duration
 	searchFallbackBudget        time.Duration

@@ -14,8 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -925,4 +928,87 @@ func TestCrossProjectRelatedFiltersNonQualifyingAsksRatherThanPagingPastThem(t *
 		"which the leg still offers; the statement asks for %d rows (contracts.SearchKindDepth) and filters those two "+
 		"inside its candidate window rather than paging past them",
 		offered, contracts.SearchKindDepth)
+}
+
+// TestALongQueueNamesNoHiddenItem: with the search items worker stopped and 1,000 rows and more
+// waiting for it, a question's check names no item its reader may not read, though search_items and
+// the vectors still hold each as the worker last wrote it. Three items match closer than any the
+// reader may read: an answered question of a project bob never reads, one of a project he then
+// loses, and a comment that is then deleted. The near-copy gate refuses his copy of an issue that
+// still waits in the queue, and names that issue alone. The server is marked as running a worker,
+// so no read drains the queue.
+func TestALongQueueNamesNoHiddenItem(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const waiting = 1000
+	embedder := newCrossProjectEmbedder()
+	for _, text := range crossProjectQueryTexts() {
+		embedder.vectors[text] = queryVector()
+	}
+	options := nearCopyVerdictOptions(t)
+	options.embedder, options.relatedBound, options.searchItemsWorkerRuns = embedder, meaningVerdictBound(t), true
+	handler, database, deps, _ := newRegisteredTestServer(t, options)
+	seedMember(t, database, deps, "bob", "full", "")
+	question := func(project, text string, similarity float64, axis int) string {
+		t.Helper()
+		createSuggestionProject(t, handler, project)
+		return seedAnsweredQuestion(t, handler, database, embedder, createSearchIssue(t, handler, project, "Backlog runbook", "What to do when the backlog grows."),
+			text, "The page store.", similarity, axis)
+	}
+	hide := func(project string) {
+		t.Helper()
+		accessWrite(t, database, "give "+project+" to alice and make it private", func(tx pgx.Tx) error {
+			by := model.Actor{Kind: "user", ID: "alice"}
+			if _, _, err := access.SetOwner(ctx, tx, deps.Events, project, "alice", by); err != nil {
+				return err
+			}
+			_, _, err := access.SetVisibility(ctx, tx, deps.Events, project, model.ProjectPrivate, by)
+			return err
+		})
+	}
+	never := question("XNEVER", "Which cache do we drop when the backlog grows?", 0.98, 2)
+	lost := question("XLOST", "Which store do we empty first when the backlog grows?", 0.97, 3)
+	hide("XNEVER")
+	createSuggestionProject(t, handler, "XLONG")
+	readable := createSearchIssue(t, handler, "XLONG", "Backlog planning", "Notes.")
+	embedder.vectors[issueEmbeddingText("Backlog planning", "Notes.")] = angledVector(0.8, 4)
+	host := createSearchIssue(t, handler, "XLONG", "Harbour lantern rota", "")
+	comment := decodeBody[model.Comment](t, wantStatus(t, "comment on "+host, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+host+"/comments",
+		map[string]any{"body": "Drop the page cache first when the backlog grows."}, "alice"), http.StatusCreated)).ID
+	embedWindowsAs(t, database, embedder.fakeEmbedder, "comment_block", "comment/"+comment, angledVector(0.96, 5))
+	processAllPending(t, database, embedder)
+	drainSearchItems(t, ctx, database)
+	named := func() []string {
+		t.Helper()
+		offered := crossRouteSuggestions(t, "bob's question", dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/XLONG/related",
+			map[string]any{"title": crossProjectQuestion}, "bob"))
+		return crossProjectItemIDs(slices.Concat(offered.Related, offered.OtherProjects))
+	}
+	if got := named(); !slices.Contains(got, readable) || !slices.Contains(got, comment) || !slices.Contains(got, lost) || slices.Contains(got, never) {
+		t.Fatalf("control: with every item taken bob's question names %v, want %s, %s and %s and not %s", got, readable, comment, lost, never)
+	}
+
+	original := requireCreatedIssue(t, createIssueRequest(t, handler, duplicateCopyBody("XLONG")))
+	seedExec(t, database, "rows that wait for the worker",
+		`insert into search_items_queue (kind, item_id) select 'comment', gen_random_uuid()::text from generate_series(1, $1)`, waiting)
+	wantStatus(t, "delete the comment", dispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+comment, nil, "alice"), http.StatusOK)
+	hide("XLOST")
+	if got := named(); !slices.Contains(got, readable) || slices.Contains(got, comment) || slices.Contains(got, lost) || slices.Contains(got, never) {
+		t.Errorf("with the queue long bob's question names %v, want %s and none of the deleted %s, %s of the lost XLOST and %s of XNEVER",
+			got, readable, comment, lost, never)
+	}
+	refusal := requireDuplicateRefusal(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", duplicateCopyBody("XLONG"), "bob"))
+	if len(refusal.Candidates) != 1 || refusal.Candidates[0].Key != original.Key {
+		t.Errorf("with the queue long the gate names %+v, want %s alone, which still waits in the queue", refusal.Candidates, original.Key)
+	}
+	var rows int
+	var deletionWaits, commentHeld bool
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from search_items_queue),
+		       exists (select from search_items_queue where kind = 'comment' and item_id = $1),
+		       exists (select from search_items where kind = 'comment' and id = $1 and length(search) > 0)`, comment).Scan(&rows, &deletionWaits, &commentHeld); err != nil ||
+		rows < waiting || !deletionWaits || !commentHeld {
+		t.Errorf("control: after the reads %d rows wait, the deletion among them %t, and search_items holds the comment's words %t (%v), want %d or more and both",
+			rows, deletionWaits, commentHeld, err, waiting)
+	}
 }

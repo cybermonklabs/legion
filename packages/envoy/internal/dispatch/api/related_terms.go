@@ -442,21 +442,10 @@ func relatedTermPickedOf(lexemes string) string {
 }
 
 var relatedTermSetSQL = `
-with queued as materialized (
-  select distinct q.kind, q.item_id as id from search_items_queue q
-),
-live as materialized (
-  select s.at, ` + relatedTermRowOwn + ` as own
-    from unnest($7::text[], $8::text[], $9::text[], $10::text[], $11::text[])
-         with ordinality as s (kind, id, issue_key, node_kind, node_id, at)
-   where ` + relatedTermRowReadable + `
-),
-replaced as materialized (
-  select ` + relatedTermPickedOf("w.lexemes") + ` as held
-    from queued q
-    join search_items s on s.kind = q.kind and s.id = q.id
-    cross join lateral (select tsvector_to_array(s.search) offset 0) as w (lexemes)
-   where s.project_key = $2 and cardinality(w.lexemes) > 0
+with kept as materialized (
+  select coalesce((select f.done from search_items_fill f), false) and not coalesce(p.listed, false) as answers,
+         coalesce(p.items, 0) as items
+    from (select $2::text as key) k left join search_word_projects p on p.project_key = k.key
 ),
 reserved (kind, id) as materialized (
   select g.kind, g.id
@@ -475,7 +464,6 @@ hidden as materialized (
     join search_items s on s.kind = r.kind and s.id = r.id
     cross join lateral (select tsvector_to_array(s.search) offset 0) as w (lexemes)
    where s.project_key = $2 and cardinality(w.lexemes) > 0
-     and not exists (select from queued q where q.kind = s.kind and q.id = s.id)
      and not ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, "$5") + `
 ),
 held (kind, id) as (
@@ -500,27 +488,20 @@ owned as materialized (
   select ` + relatedTermPickedOf("tsvector_to_array(s.search)") + ` as held
     from held h join search_items s on s.kind = h.kind and s.id = h.id
    where s.project_key = $2 and ` + relatedTermRowOwn + `
-     and not exists (select from queued q where q.kind = s.kind and q.id = s.id)
      and not exists (select from hidden x where x.kind = s.kind and x.id = s.id)
 ),
 changed (lexeme, delta) as (
   select w.word, w.items from search_word_counts w where w.project_key = $2 and w.word = any($1::text[])
   union all
-  select h.lexeme, 1
-    from unnest($12::bigint[], $13::text[]) as h (at, lexeme) join live s on s.at = h.at
-   where not s.own
-  union all
-  select u.lexeme, -1 from replaced r cross join lateral unnest(r.held) u (lexeme)
-  union all
   select u.lexeme, -1 from hidden r cross join lateral unnest(r.held) u (lexeme)
   union all
   select u.lexeme, -1 from owned r cross join lateral unnest(r.held) u (lexeme)
 )
-select null::text, (coalesce((select p.items from search_word_projects p where p.project_key = $2), 0)
-                    + (select count(*) from live) - (select count(*) from replaced) - (select count(*) from hidden))::int
+select null::text, case when k.answers then (k.items - (select count(*) from hidden))::int end from kept k
 union all
 select c.lexeme, sum(c.delta)::int
   from changed c
+ where (select k.answers from kept k)
  group by c.lexeme`
 
 var (
@@ -577,7 +558,7 @@ func (s *server) pickRelatedTerms(
 	for index, candidate := range candidates {
 		lexemes[index] = candidate.Lexeme
 	}
-	items, df, err := s.readRelatedTermCounts(ctx, q, project, lexemes, exclude, who, viewer)
+	items, df, err := readRelatedTermCounts(ctx, q, project, lexemes, exclude, who, viewer)
 	if err != nil {
 		return relatedTerms{}, err
 	}
@@ -587,129 +568,52 @@ func (s *server) pickRelatedTerms(
 	return chooseRelatedTerms(candidates, items, drop), nil
 }
 
-func (s *server) readRelatedTermCounts(
+func readRelatedTermCounts(
 	ctx context.Context, q queryer, project string, lexemes []string, exclude relatedExclusion,
 	who model.Actor, viewer model.Viewer,
 ) (int, map[string]int, error) {
 	if !viewerReads(viewer, project) {
 		return 0, nil, nil
 	}
-	tx, end, err := beginRelatedTermRead(ctx, q)
+	arguments := []any{lexemes, project, exclude.issueKey, exclude.artifact(), refs.VisibilityArg(who)}
+	// The set statement goes unnamed (pgx.QueryExecModeCacheDescribe), so Postgres plans it for its
+	// values on every run and makes the vector of the pick's lexemes that each stored row is cut to
+	// (relatedTermPickedOf) once. A generic plan reads $1 as a parameter and makes that vector again,
+	// twice, for each row it cuts.
+	items, df, err := queryRelatedTermCounts(ctx, q, relatedTermSetSQL, append([]any{pgx.QueryExecModeCacheDescribe}, arguments...)...)
 	if err != nil {
 		return 0, nil, err
 	}
-	defer end()
-	keys, kept, err := readRelatedTermQueuedKeys(ctx, tx, project)
-	if err != nil {
-		return 0, nil, err
-	}
-	items, df := 0, make(map[string]int, len(lexemes))
-	if !kept {
-		rows, err := tx.Query(ctx, relatedTermCountsSQL, lexemes, project, exclude.issueKey, exclude.artifact(),
-			refs.VisibilityArg(who), access.VisibilityArgument(viewer))
+	if items == nil {
+		items, df, err = queryRelatedTermCounts(ctx, q, relatedTermCountsSQL, append(arguments, access.VisibilityArgument(viewer))...)
 		if err != nil {
 			return 0, nil, err
 		}
-		if err := addRelatedTermCounts(rows, &items, df); err != nil {
-			return 0, nil, err
-		}
-		return items, df, nil
 	}
-	live, err := s.queuedLiveRows.read(ctx, tx, project, keys, s.log())
-	if err != nil {
-		return 0, nil, err
-	}
-	if s.betweenKeptCountReads != nil {
-		if err := s.betweenKeptCountReads(ctx); err != nil {
-			return 0, nil, err
-		}
-	}
-	// The set statement goes unnamed (pgx.QueryExecModeCacheDescribe), so Postgres plans it for
-	// its values on every run, and makes the vector of the pick's lexemes each stored row is cut to
-	// (relatedTermPickedOf) once, as it plans. A connection's prepared statement may run a generic
-	// plan from its sixth run, and Postgres takes that plan once the queued items make each plan
-	// for the values cost more than the generic plan's estimate; it reads $1 as a parameter, and
-	// makes that vector again, twice, for each row it cuts.
-	rows, err := tx.Query(ctx, relatedTermSetSQL,
-		append([]any{pgx.QueryExecModeCacheDescribe}, relatedTermSetArguments(project, lexemes, exclude, who, viewer, live)...)...)
-	if err != nil {
-		return 0, nil, err
-	}
-	if err := addRelatedTermCounts(rows, &items, df); err != nil {
-		return 0, nil, err
-	}
-	return items, df, nil
+	return *items, df, nil
 }
 
-func beginRelatedTermRead(ctx context.Context, q queryer) (pgx.Tx, func(), error) {
-	if tx, ok := q.(pgx.Tx); ok {
-		return tx, func() {}, nil
-	}
-	pool, ok := q.(interface {
-		BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
-	})
-	if !ok {
-		return nil, nil, fmt.Errorf("a pick reads its counts in a transaction or opens one on a pool, and %T is neither", q)
-	}
-	tx, err := pool.BeginTx(ctx, relatedTermReadOptions)
+func queryRelatedTermCounts(ctx context.Context, q queryer, statement string, arguments ...any) (*int, map[string]int, error) {
+	rows, err := q.Query(ctx, statement, arguments...)
 	if err != nil {
-		return nil, nil, fmt.Errorf("begin the read of the pick's counts: %w", err)
+		return nil, nil, err
 	}
-	return tx, func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)
-		defer cancel()
-		_ = tx.Rollback(rollback)
-	}, nil
-}
-
-func relatedTermSetArguments(
-	project string, lexemes []string, exclude relatedExclusion, who model.Actor, viewer model.Viewer, live []*queuedLiveRow,
-) []any {
-	picked := make(map[string]struct{}, len(lexemes))
-	for _, lexeme := range lexemes {
-		picked[lexeme] = struct{}{}
-	}
-	kinds, ids, issues := make([]string, 0, len(live)), make([]string, 0, len(live)), make([]*string, 0, len(live))
-	nodeKinds, nodeIDs := make([]string, 0, len(live)), make([]string, 0, len(live))
-	heldAt, held := []int64{}, []string{}
-	for _, row := range live {
-		if row.lexemes == "" {
-			continue
-		}
-		var issue *string
-		if row.issueKey != "" {
-			issue = &row.issueKey
-		}
-		kinds, ids, issues = append(kinds, row.item.Kind), append(ids, row.item.ID), append(issues, issue)
-		nodeKinds, nodeIDs = append(nodeKinds, row.nodeKind), append(nodeIDs, row.nodeID)
-		at := int64(len(kinds))
-		for rest := row.lexemes; rest != ""; {
-			end := strings.IndexByte(rest, 0)
-			if _, ok := picked[rest[:end]]; ok {
-				heldAt, held = append(heldAt, at), append(held, rest[:end])
-			}
-			rest = rest[end+1:]
-		}
-	}
-	return []any{lexemes, project, exclude.issueKey, exclude.artifact(), refs.VisibilityArg(who), access.VisibilityArgument(viewer),
-		kinds, ids, issues, nodeKinds, nodeIDs, heldAt, held}
-}
-
-func addRelatedTermCounts(rows pgx.Rows, items *int, df map[string]int) error {
 	defer rows.Close()
+	var items *int
+	df := make(map[string]int)
 	for rows.Next() {
 		var lexeme *string
-		var count int
+		var count *int
 		if err := rows.Scan(&lexeme, &count); err != nil {
-			return err
+			return nil, nil, err
 		}
 		if lexeme == nil {
-			*items += count
+			items = count
 		} else {
-			df[*lexeme] += count
+			df[*lexeme] = *count
 		}
 	}
-	return rows.Err()
+	return items, df, rows.Err()
 }
 
 func chooseRelatedTerms(candidates []relatedCandidate, items int, drop bool) relatedTerms {

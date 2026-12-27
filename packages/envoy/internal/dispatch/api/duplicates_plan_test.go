@@ -307,14 +307,11 @@ func requireLexemeCutsReadTheirValues(t testing.TB, what string, plan json.RawMe
 }
 
 // TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun runs a pick as a create's gate and
-// check run it (pickRelatedTerms on the server's pool) seven times on one connection, over a queue
-// that names each of the plan corpus's rows of GATE (seedNearCopyPlanCorpus), which search_items
-// also holds, so the set statement (relatedTermSetSQL) reads each one as live and as replaced. It
-// holds the set statement's plan on every run to what the plan for its values does
-// (requireLexemeCutsReadTheirValues), read with VERBOSE, which prints the expressions each node
-// computes. The pool prepares every statement it sends, and Postgres may run a prepared
-// statement's sixth and later runs under the generic plan it keeps, which it takes where arrays as
-// long as this queue's make each plan for the values cost more than the generic plan's estimate.
+// check run it (pickRelatedTerms on the server's pool) seven times on one connection, over the plan
+// corpus's rows of GATE (seedNearCopyPlanCorpus). It holds the set statement's plan on every run to
+// what the plan for its values does (requireLexemeCutsReadTheirValues), read with VERBOSE, which
+// prints the expressions each node computes. The pool prepares every statement it sends, and
+// Postgres may run a prepared statement's sixth and later runs under the generic plan it keeps.
 // The control is that generic plan, which a connection that keeps generic plans (plan_cache_mode
 // = force_generic_plan) runs: it must fail the check, or the check could not tell a run planned
 // for its values from one that is not.
@@ -323,8 +320,6 @@ func TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 	ctx := context.Background()
 	_, database, deps := newTestServer(t, testServerOptions{})
 	seedNearCopyPlanCorpus(t, database, 40)
-	seedExec(t, database, "queue the project's rows again",
-		`insert into search_items_queue (kind, item_id) select kind, id from search_items where project_key = $1`, nearCopyPlanProject)
 	words := make([]string, 0, 12)
 	for k := range 12 {
 		words = append(words, nearCopyPlanWord(k))
