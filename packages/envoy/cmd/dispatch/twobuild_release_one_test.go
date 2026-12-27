@@ -995,6 +995,12 @@ func TestABaseRepeatOfAReleaseOneKeyedMessageWriteIsRetryable(t *testing.T) {
 		t.Run(row.what, func(t *testing.T) {
 			key := uuid.NewString()
 			first := requireReleaseOneStatus(t, "release 1's keyed write", releaseOneCall(t, head, http.MethodPost, row.path, row.body, asReleaseOneKeyed(key)), http.StatusCreated)
+			testwait.Until(t, "release 1's own sends to end, whose outcome is no write of the base's", func() (int, bool) {
+				pending := releaseOneCount(t, roll.database, "count release 1's pending attempts", `
+					select count(*) from comment_deliveries d join comments c on c.id = d.comment_id
+					where not c.moved and d.state = 'pending'`)
+				return pending, pending == 0
+			})
 			before := releaseOneKeyedDigest(t, roll.database)
 			repeat := releaseOneCall(t, base, http.MethodPost, row.path, row.body, asReleaseOneKeyed(key))
 			if repeat.status != http.StatusServiceUnavailable || repeat.code() != "RECOVERY_UNREADABLE" || repeat.header.Get("Idempotency-Replayed") != "" {
