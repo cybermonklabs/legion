@@ -53,6 +53,7 @@ spec:
         image: ghcr.io/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
         env:
         - {name: COMMIT, value: '@COMMIT@'}
+        - {name: PREVIEW_BUCKET, value: '@PREVIEW_BUCKET@'}
         - {name: ARCHIVE_PREFIX, value: '@ARCHIVE_PREFIX@'}
         - {name: HOME, value: /work/home}
         command: [/bin/bash, -c]

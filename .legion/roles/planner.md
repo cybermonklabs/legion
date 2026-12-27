@@ -22,7 +22,7 @@
 - **A change to a launch, a pod or the daemon's run** names the live proof of `scripts/e2e/` as the task's full check.
 
 - **CI lanes.**
-  A pull request's run builds the targets the change reaches and runs the reached tests whose timeout is short or moderate and that are not tagged `external`; the merge group or the merge bot's train runs every required test before the merge, the others among them, and no label changes that.
+  A pull request's run builds selected affected targets without the `manual` tag but runs only the `small` tests among them, so a green run is not evidence that medium or larger tests passed. No pull request label changes these filters.
   Run `bazel test` on the test label at the head with the configuration in `CONTRIBUTING.md`, or use `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID when the pod cannot run it.
 
 - **A changelog fragment** goes to each changed package that `.github/changelog-packages` lists.

@@ -178,7 +178,7 @@ func TestDispatchRefusesAnEventStoreValueDispatchWouldRefuse(t *testing.T) {
 		notURL  = "eventStore.url must be an absolute http(s) URL, such as http://<name>.<namespace>.svc.cluster.local:8123, as Dispatch requires of DISPATCH_CLICKHOUSE_URL (not echoed)"
 		credURL = "eventStore.url must carry no user, password, query or fragment: Dispatch refuses DISPATCH_CLICKHOUSE_URL holding one, and it renders as a plain environment variable (not echoed)"
 		noUser  = "eventStore.schemaUser is blank: Dispatch refuses DISPATCH_CLICKHOUSE_SCHEMA_USER blank beside DISPATCH_CLICKHOUSE_URL, since the event schema's migrations run as that user"
-		noRead  = "eventStore.readUser is blank: Dispatch reads none of the store's views with DISPATCH_CLICKHOUSE_READ_USER blank, and its board, Delivery and Pipeline say telemetry not configured"
+		noRead  = "eventStore.readUser is blank: Dispatch reads none of the store's views with DISPATCH_CLICKHOUSE_READ_USER blank, and its Legion board says telemetry not configured"
 	)
 	for _, row := range []struct {
 		name, input string
@@ -339,7 +339,7 @@ func TestConstructTakesTheEventStoreReadLogin(t *testing.T) {
 
 	env := appEnv(t, m)
 	require.Equal(t, eventStoreReadUser, env["DISPATCH_CLICKHOUSE_READ_USER"],
-		"without the read user, Dispatch's board, Delivery and Pipeline say telemetry not configured")
+		"without the read user, Dispatch's Legion board says telemetry not configured")
 	require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": "DISPATCH_CLICKHOUSE_READ_PASSWORD"}, env["DISPATCH_CLICKHOUSE_READ_PASSWORD"],
 		"the read password reaches the container from the Secret alone")
 	secret := m.Named(t, "kubernetes:core/v1:Secret", "example-dispatch-dispatch")
