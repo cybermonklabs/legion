@@ -16,7 +16,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The job takes its helper scripts from that parent too, once it has found the parent in the target branch's history.
   The base that GitHub stores for the pull request can be days older, so the job does not take its helpers from there.
   The job fails if that first parent lacks a helper that the job lists, so merge a new helper before the pull request that lists it.
-  Add no top-level `source` to the repository, because the job checks out the merge there.
+  The job checks out the merge in `source/`, so it refuses a pull request whose merge tracks a top-level `source`.
   GitHub reports merge conflicts and does not start this job until they are resolved.
   Bazel-diff selects the affected targets.
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
@@ -24,6 +24,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   Tests that run outside the sandbox must also declare every input they read.
   The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
+  The `Build and test` step has 20 minutes. Bazel schedules builds and small tests together, so an unrelated build failure does not prevent a test from running.
+  For a push to `main`, the `main-cache` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
+  If none is found, it checks the inventory against the previous tip and selects all targets.
   The `ci` job starts without a restored Bazel repository cache and uses the remote action cache when configured.
   The separate `repository-cache.yaml` workflow fetches and saves Bazel's repository cache on pushes to `main`.
   The build service runs the full suite.
