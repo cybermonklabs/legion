@@ -335,6 +335,57 @@ func TestARecordNamesTheContainerWhereAPackageReadItAtTheStart(t *testing.T) {
 	}
 }
 
+// A ".." after a link leads to the parent of what the link names, and not to where the text says.
+func TestAPathThroughALinkNamesTheFileThatWasRead(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go":         "package project\n",
+		"p_test.go":    "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestThroughALink(t *testing.T) {\n\tdata, err := os.ReadFile(\"link/../said.txt\")\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tt.Log(string(data))\n}\n",
+		"far/deep/x":   "x",
+		"far/said.txt": "one",
+		"said.txt":     "another file",
+	})
+	if err := os.Symlink(filepath.Join("far", "deep"), filepath.Join(w.root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	w.settled()
+	w.write("said.txt", "still another file")
+	w.expect("an edit to a file that the test did not read")
+	w.write("far/said.txt", "two")
+	w.expect("an edit to the file that it read", "TestThroughALink")
+}
+
+// A process makes such a value once, and the marks of that are the first test's alone.
+func TestAValueThatIsMadeOnceCountsForEachTestThatIsGivenIt(t *testing.T) {
+	w := watch(t, map[string]string{
+		"once.go":      "package project\n\nimport (\n\t\"os\"\n\t\"sync\"\n)\n\nvar said = sync.OnceValue(func() string { return load() })\n\nfunc load() string {\n\tdata, _ := os.ReadFile(\"said.txt\")\n\treturn \"said \" + string(data)\n}\n\nfunc Said() string { return said() }\n",
+		"once_test.go": "package project\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) { t.Log(Said()) }\n\nfunc TestSecond(t *testing.T) { t.Log(Said()) }\n",
+		"said.txt":     "one",
+	})
+	w.args = append(w.args, "-together")
+	w.settled()
+	w.edit("once.go", `return "said "`, `return "it said "`)
+	w.expect("an edit to the function that makes the value", "TestFirst", "TestSecond")
+	w.settled()
+	w.write("said.txt", "two")
+	w.expect("an edit to the file that it is made from", "TestFirst", "TestSecond")
+}
+
+// Many programs share the directory for temporary files, and what they do there is nothing to a test that only makes a
+// directory of its own in it and asks where that is.
+func TestATestThatResolvesItsTemporaryDirectoryIsKept(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go":      "package project\n",
+		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n\t\"testing\"\n)\n\nfunc TestResolves(t *testing.T) {\n\tdir, err := filepath.EvalSymlinks(t.TempDir())\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif _, err := os.Stat(filepath.Dir(filepath.Dir(dir))); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
+	})
+	temporary := t.TempDir()
+	w.env = append(w.env, "TMPDIR="+temporary)
+	w.settled()
+	if err := os.WriteFile(filepath.Join(temporary, "another program's"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w.expect("a file of another program in the directory for temporary files")
+}
+
 // The engine closes the input of a plug-in when it is gone or has all it wants, and the next one works in the same tree.
 func TestTheTestsEndWhereTheInputEnds(t *testing.T) {
 	h := only(t, map[string]string{"p.go": "package project\n", "p_test.go": waits})

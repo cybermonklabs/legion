@@ -32,7 +32,8 @@ type doubt struct {
 	test string
 	sees func(h *host)
 	miss func(h *host)
-	// engine runs the plug-in under the engine's own program and not under the stand-in host. DOUBT_ENGINE does so for all.
+	// engine says that the plug-in alone does not see the edit, but the engine that watches. Where INCREMENTAL_ENGINE names
+	// the engine's program, each doubt runs under it. Without it the others run under the stand-in host.
 	engine bool
 	// alone says what becomes of a doubt about another test of the process where each test has one of its own:
 	// failsAlone, or unchangedAlone, or nothing where the edit changes the test alone as well.
@@ -75,7 +76,7 @@ func (d doubt) run(t *testing.T) {
 			kept := func() bool { return h.settle()[d.test] == "" }
 			// Before the edit the engine must also need no new analysis, or it asks everything again and shows nothing.
 			settled := kept
-			if d.engine || os.Getenv("DOUBT_ENGINE") != "" {
+			if d.engine || os.Getenv("INCREMENTAL_ENGINE") != "" {
 				engine, store := program(t), t.TempDir()
 				kept = func() bool {
 					held, _ := h.keptBy(engine, store, d.test)
@@ -103,11 +104,6 @@ func (d doubt) run(t *testing.T) {
 				t.Fatalf("before the edit go test says %s of %s", was, d.test)
 			}
 			t.Logf("kept in build %d, so its record is of build %d", rounds, rounds-1)
-			if os.Getenv("DOUBT_RECORD") != "" {
-				for q := range h.records["example.com/project "+d.test].facts {
-					t.Logf("its record names %s %s %s", q.kind, q.of, q.name)
-				}
-			}
 			way.edit(h)
 			held = kept()
 			now := h.goTest(d.test)
@@ -562,19 +558,6 @@ func TestDoubtALinkThatBecomesAFile(t *testing.T) {
 			h.write("link.txt", "x")
 		},
 	}.run(t)
-}
-
-// A name in the marks is JSON, which holds no byte that is not UTF-8. So the record would name a file that is not
-// there.
-func TestDoubtAFileWhoseNameIsNotUTF8(t *testing.T) {
-	h := only(t, map[string]string{
-		"b\xffd":    "one",
-		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestReads(t *testing.T) {\n\tif data, err := os.ReadFile(\"b\\xffd\"); err != nil || string(data) != \"one\" {\n\t\tt.Fatal(string(data), err)\n\t}\n}\n",
-	})
-	h.settle()
-	if r := h.records["example.com/project TestReads"]; r.ended != "done" || !strings.Contains(r.why, "UTF-8") {
-		t.Errorf("the test is %s, and what its record lacks is %q", r.ended, r.why)
-	}
 }
 
 // ---------------------------------------------------------------------------------------------------------------

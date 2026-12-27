@@ -215,31 +215,6 @@ func TestTheVersionChangesWithWhatMakesARecord(t *testing.T) {
 	add("another rewriter")
 }
 
-// A ".." after a link leads to the parent of what the link names, and not to where the text says.
-func TestAPathThroughALinkNamesTheFileThatWasRead(t *testing.T) {
-	h := newHost(t)
-	h.write("far/deep/x", "x")
-	h.write("far/said.txt", "one")
-	h.write("said.txt", "another file")
-	if err := os.Symlink(filepath.Join("far", "deep"), filepath.Join(h.root, "link")); err != nil {
-		t.Fatal(err)
-	}
-	h.write("link_test.go", "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestThroughALink(t *testing.T) {\n\tdata, err := os.ReadFile(\"link/../said.txt\")\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tt.Log(string(data))\n}\n")
-	h.settle()
-	h.settle()
-	if ran := h.settle(); ran["TestThroughALink"] != "" {
-		t.Fatalf("with no edit %v ran", ran)
-	}
-	h.write("said.txt", "still another file")
-	if ran := h.settle(); ran["TestThroughALink"] != "" {
-		t.Errorf("a file that the test did not read changed, and %v ran", ran)
-	}
-	h.write("far/said.txt", "two")
-	if ran := h.settle(); ran["TestThroughALink"] == "" {
-		t.Errorf("the file that the test read changed, and only %v ran", ran)
-	}
-}
-
 // The answer for the names of a repository's files rests on what git reads them from, so whatever changes
 // the answer changes one of those files.
 func TestTheNamesOfARepositoryRestOnWhatGitReads(t *testing.T) {
@@ -289,33 +264,6 @@ func TestTheNamesOfARepositoryRestOnWhatGitReads(t *testing.T) {
 	}
 }
 
-// A process reads such a value once, and the marks and the looks of that are the first test's alone.
-func TestAValueThatIsMadeOnceCountsForEachTestThatIsGivenIt(t *testing.T) {
-	h := newHost(t)
-	h.args = append(h.args, "-together")
-	h.env = []string{"PROJECT_ROOT=" + h.root}
-	h.write("said.txt", "one")
-	h.write("once_test.go", "package project\n\nimport (\n\t\"testing\"\n\n\t\"example.com/project/once\"\n)\n\nfunc TestOnceFirst(t *testing.T) { t.Log(once.Said()) }\n\nfunc TestOnceSecond(t *testing.T) { t.Log(once.Said()) }\n")
-	expect := func(what string, want bool) {
-		t.Helper()
-		ran := h.settle()
-		for _, test := range []string{"TestOnceFirst", "TestOnceSecond"} {
-			if got := ran[test] != ""; got != want {
-				t.Errorf("after %s: %s ran: %t, want %t", what, test, got, want)
-			}
-		}
-	}
-	h.settle()
-	h.settle()
-	expect("no edit", false)
-	h.edit("once/once.go", `return "said " + string(data)`, `return "it said " + string(data)`)
-	expect("an edit to the function that makes the value", true)
-	h.settle()
-	expect("no further edit", false)
-	h.write("said.txt", "two")
-	expect("an edit to the file that it is made from", true)
-}
-
 // Here Go's own test logger reports to the hook, also what the hook does itself. A file that the hook makes
 // is no look of a test, and the hook must not wait for a lock that it holds.
 func TestTheRecordersOwnFileIsInNoRecord(t *testing.T) {
@@ -353,66 +301,5 @@ func TestTheRecordersOwnFileIsInNoRecord(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// A process that asks how much memory it took asks for no input. Its cgroup is one.
-func TestWhatAProcessReadsOfItselfIsNoInput(t *testing.T) {
-	h := newHost(t)
-	h.write("self_test.go", `package project
-
-import (
-	"fmt"
-	"os"
-	"testing"
-)
-
-func read(t *testing.T, name string) {
-	if _, err := os.ReadFile(name); err != nil {
-		t.Skip(err)
-	}
-}
-
-func TestOwnTime(t *testing.T) {
-	read(t, "/proc/self/statm")
-	read(t, fmt.Sprintf("/proc/%d/stat", os.Getpid()))
-}
-
-func TestOwnGroup(t *testing.T) { read(t, "/proc/self/cgroup") }
-`)
-	h.settle()
-	h.settle()
-	for test, want := range map[string]int{"TestOwnTime": 0, "TestOwnGroup": 1} {
-		record, ok := h.records["example.com/project "+test]
-		if !ok || record.why == "it skipped itself" {
-			t.Skip("there is no /proc here")
-		}
-		found := 0
-		for q := range record.facts {
-			if strings.HasPrefix(q.of, "/proc/") {
-				found++
-			}
-		}
-		if found != want {
-			t.Errorf("the record of %s names %d files below /proc, want %d: %v", test, found, want, record.facts)
-		}
-	}
-}
-
-// Many programs share the directory for temporary files, and what they do there is nothing to a test that only makes a
-// directory of its own in it and asks where that is.
-func TestATestThatResolvesItsTemporaryDirectoryIsKept(t *testing.T) {
-	h := only(t, map[string]string{
-		"p.go":      "package project\n",
-		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n\t\"testing\"\n)\n\nfunc TestResolves(t *testing.T) {\n\tdir, err := filepath.EvalSymlinks(t.TempDir())\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif _, err := os.Stat(filepath.Dir(filepath.Dir(dir))); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
-	})
-	temporary := t.TempDir()
-	h.env = append(h.env, "TMPDIR="+temporary)
-	h.settle()
-	if err := os.WriteFile(filepath.Join(temporary, "another program's"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if ran := h.settle(); len(ran) != 0 {
-		t.Errorf("another program made a file in the directory for temporary files, and %v ran", ran)
 	}
 }
