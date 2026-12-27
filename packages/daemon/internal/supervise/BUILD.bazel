@@ -37,6 +37,8 @@ go_library(
         "sessionhold.go",
         "sessionrun.go",
         "stallbackstop.go",
+        "start_answer.go",
+        "start_owed.go",
         "table.go",
         "task_guidance.go",
         "turnoutcome.go",

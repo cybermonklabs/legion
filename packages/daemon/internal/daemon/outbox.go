@@ -2790,6 +2790,14 @@ func startRetry(token claim.Token, payload record.SuperviseRequest, work supervi
 		Readmission: readmissionOf(payload), Start: work}
 }
 
+// startOwedWait keeps the row of a start its claim's machine took and has not confirmed: settle
+// finishes no row that answers a wait, and delivers it again, payload untouched, at its retry delay,
+// while the issue's drain goes on to its other rows. It is routine, so a long pause does not raise
+// the row's wait to a warning.
+func startOwedWait(owed error) error {
+	return wait.Routine(wait.Errorf("outbox start waits for its claim to confirm the start: %w", owed))
+}
+
 func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
 	if payload.Readmission == nil {
 		return supervise.Readmission{}
@@ -3265,6 +3273,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		case supervise.StateLaunching:
 			if wake := machine.View().WakeWaiting; payload.Readmission == nil || wake == nil || wake.Kind != supervise.WakeLaunchHeld {
+				brought = machine.PausedStart()
 				break
 			}
 			if err := machine.Handle(ctx, startRetry(token, payload, work)); err != nil {
@@ -3282,6 +3291,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if err := machine.Handle(ctx, again); err != nil {
 				brought = fmt.Errorf("retry claim %s: %w", token, err)
 			}
+		}
+		if errors.Is(brought, supervise.ErrStartOwed) {
+			return startOwedWait(brought)
 		}
 		if payload.Readmission != nil {
 			if err := machine.TakeReadmission(ctx, readmissionOf(payload)); err != nil {

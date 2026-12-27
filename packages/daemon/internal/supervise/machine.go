@@ -954,6 +954,16 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 			m.pinHelloKey(m.claim.Locator.Incarnation, identity.Thumbprint)
 		}
 	}
+	if carriesStart(ev) {
+		if owed := m.pausedStart(); owed != nil {
+			return owed
+		}
+		defer func() {
+			if err == nil && m.refusal == nil {
+				err = m.parkedByPause()
+			}
+		}()
+	}
 	dropped := m.dropWakeFor(ev)
 	if err := m.runParkedLaunchNow(ctx, ev); err != nil {
 		return err
