@@ -91,7 +91,7 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 	requireUpkeepWindowsKept(t, windows, upkeepWindows(t, db, releaseBeforeShape), written)
 
 	stop(t, older)
-	recount := holdInTransaction(t, db, `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`)
+	recount := holdInTransaction(t, db, holdEarlierRecount)
 	older = pair.startPrevious(t, nil)
 	requireHeld(t, recount, "the release before's recount")
 	upkeepVersion(t, older, before.Key, "An old write before its recount commits.")
@@ -128,6 +128,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	head := b.startCurrent(t, upkeepBlockIndexWake())
+	waitForKeptCounts(t, db)
 	prepareUpkeepProject(t, db, head)
 	issue := createUpkeepIssue(t, head, "The head queues this issue")
 	upkeepVersion(t, head, issue.Key, "The head already applied this version.")
@@ -171,6 +172,8 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	for name, value := range model.env {
 		olderEnv[name] = value
 	}
+	requireKeptCountsMatchSource(t, db)
+	recount := holdInTransaction(t, db, holdEarlierRecount)
 	older := b.launchPrevious(t, olderEnv)
 	testwait.Until(t, "the release before's boot block index to leave a comment or ask window mark before it registers", func() (withOutput[bool], bool) {
 		requireBooting(t, older)
@@ -191,6 +194,8 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	assertUpkeepRoutes(t, db, source, older)
 	requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	requireUpkeepWindowsKept(t, windows, upkeepWindows(t, db, releaseBeforeShape), written)
+	requireHeld(t, recount, "the release before's recount")
+	endHold(t, recount)
 	model.open()
 	upkeepExec(t, db, `update embeddings e set next_attempt_at=now()
 		from unnest($1::text[],$2::text[]) k(kind,id) where (e.kind,e.id)=(k.kind,k.id)`, kinds, ids)
@@ -260,6 +265,7 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	env, calls := upkeepModel(t, rejectedUpkeepText)
 	env[blockIndexWakeSetting] = "1"
 	head := b.startCurrent(t, env)
+	waitForKeptCounts(t, db)
 	prepareUpkeepProject(t, db, head)
 	issue := createUpkeepIssue(t, head, rejectedUpkeepText)
 	waitForUpkeepDeath(t, db, "embedding_queue", issue.Key)
@@ -276,12 +282,17 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	windows := upkeepWindows(t, db, releaseBeforeShape)
 	stop(t, head)
 	failedCalls := calls.Load()
+	requireKeptCountsMatchSource(t, db)
+	recount := holdInTransaction(t, db, holdEarlierRecount)
 	older := b.startPrevious(t, env)
 	requireEarlierUpkeep(t, db)
 	first := readUpkeepCoverage(t, older, "/api/v1/search/coverage")
 	if first.Kinds.Issue.Failed != 1 {
 		t.Fatalf("the first rollback read counts %+v, want one failed issue", first.Kinds.Issue)
 	}
+	assertUpkeepRoutes(t, db, readCoverageOracles(t).before, older)
+	requireHeld(t, recount, "the release before's recount")
+	endHold(t, recount)
 	requireUpkeepItemsKept(t, headItems, requireUpkeepItemsMatchSource(t, db, releaseBeforeShape))
 	requireUpkeepWindowsKept(t, windows, upkeepWindows(t, db, releaseBeforeShape))
 	probe := createUpkeepIssue(t, older, "A later healthy issue proves its scanner ran")
@@ -1375,6 +1386,58 @@ func readUpkeepState(t *testing.T, db *store.Store) (marking, activated bool) {
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select marking, activated_at is not null from search_upkeep_state where id`).Scan(&marking, &activated))
 	return marking, activated
 }
+
+func waitForKeptCounts(t *testing.T, db *store.Store) {
+	t.Helper()
+	testwait.Eventually(t, "the head to fill the counts the kept triggers hold", func() bool { return filled(t, db) })
+}
+
+const keptCountsDifferences = `
+with text as (
+	select i.key, i.created_at, issue_embedding_text(i.title, issue_embedding_spec(i.key)) as body from issues i
+), issue as (
+	select x.key, x.body ~ '[^[:space:]]' as has_text, coalesce(e.dead, false) as dead, greatest(e.pending_since, x.created_at) as waited_since,
+		coalesce(e.embedding is not null and e.embedded_hash = encode(sha256(convert_to(x.body, 'UTF8')), 'hex'), false) as matched, e.model
+	from text x left join embeddings e on e.kind = 'issue' and e.id = x.key
+), state as (
+	select key, has_text, matched, case when matched then coalesce(model, '') else '' end as model, dead, waited_since from issue
+), source as (
+	select 'issue' as kind, model, matched, dead, count(*) as items from state where has_text group by 2, 3, 4
+	union all
+	select kind, case when matched then coalesce(model, '') else '' end, matched, dead, count(*) from (
+		select kind, model, dead, coalesce(embedding is not null and embedded_hash = content_hash, false) as matched
+		from embeddings where kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and text_snapshot ~ '[^[:space:]]'
+	) w group by 1, 2, 3, 4
+	union all select 'document_version', '', false, false, count(*) from artifact_versions
+	union all select 'result', '', false, false, count(*) from check_results
+	union all select 'handoff', '', false, false, count(*) from handoffs
+	union all select 'component', '', false, false, count(*) from components
+), kept as (
+	select kind, model, matched, dead, sum(items) as items from (
+		select kind, model, matched, dead, items from search_coverage_counts
+		union all select kind, model, matched, dead, items from search_coverage_deltas
+	) c group by 1, 2, 3, 4
+)
+select format('the state of issue %s is %s, the source says %s', key, to_jsonb(k) - 'inputs', to_jsonb(s))
+from search_coverage_issues k full join state s using (key)
+where (k.has_text, k.matched, k.model, k.dead, k.waited_since) is distinct from (s.has_text, s.matched, s.model, s.dead, s.waited_since)
+union all
+select format('%s of model %L, matched %s, dead %s: %s kept, %s in the source', kind, model, matched, dead, coalesce(k.items, 0), coalesce(s.items, 0))
+from kept k full join source s using (kind, model, matched, dead)
+where coalesce(k.items, 0) <> coalesce(s.items, 0)`
+
+func requireKeptCountsMatchSource(t *testing.T, db *store.Store) {
+	t.Helper()
+	rows, err := db.Pool.Query(t.Context(), keptCountsDifferences)
+	upkeepRequire(t, err)
+	differences, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	upkeepRequire(t, err)
+	if len(differences) != 0 {
+		t.Fatalf("with no build running, the counts the release before reads differ from their source:\n%s", strings.Join(differences, "\n"))
+	}
+}
+
+const holdEarlierRecount = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
 
 func holdHeadUpkeepRecount(t *testing.T, db *store.Store) {
 	t.Helper()

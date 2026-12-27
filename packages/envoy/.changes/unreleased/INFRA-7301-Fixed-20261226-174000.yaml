@@ -1,5 +1,5 @@
 kind: Fixed
-body: Strengthen upkeep tests to verify deferred message-window and ask-settlement writes, coverage repair without vector-row updates, and exactly one legacy dead-mark update. After every counted write they compare each kind's lacking count and oldest age and the totals as well, and they prove that the coverage pass repairs a stale or missing queue row without writing a vector row.
+body: Strengthen upkeep tests to verify deferred message-window and ask-settlement writes, coverage repair without vector-row updates, and exactly one legacy dead-mark update. After every counted write they compare each kind's lacking count and oldest age and the totals as well, and they prove that the coverage pass repairs a stale or missing queue row without writing a vector row. After a rollback they read the release before's coverage answers before its own recount can correct them.
 time: 2026-12-26T17:40:00Z
 custom:
   Issue: INFRA-7301
