@@ -7,7 +7,7 @@ body: |-
   The new issue page's Dashboard tab reuses the issue and coverage reads the page already made, so opening it no longer reads either a second time.
   Browser tests follow the issue page's ten tabs, its document-scoped and batched reads and a sent message's first pending state, and the two-build test opens an answer card, so it loads that card's script.
   The draft stream tests hold the model's reply until a draft was sent, so a slow database read cannot hide it.
-  The test of the Spec page's Decision and ask reads waits for its own edits to be saved before it opens the page.
+  The test of the Spec page's Decision and ask reads waits for the Spec's own question to open before it opens the page.
   The two-process editing test measures its one-second deliveries with no other test beside it.
   The two-process browser suite runs its dashboard tests in 24 targets instead of 12, its web app tests beside the previous release's in four instead of three, and its tests against the previous release's server in seven instead of one.
   The search tests at an earlier time run each reader as a test of its own, within the 60-second limit of one test.
