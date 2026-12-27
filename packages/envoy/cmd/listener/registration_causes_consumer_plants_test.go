@@ -108,11 +108,15 @@ func (c *heldPullCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, 
 		if sessionID == s.id {
 			sent := c.pulls.Sent()
 			c.register(t, s, "the registration that lands between the second listener's read of the deleted entry and its delete of the consumer", wantFullPath)
+			if c.heldPull != nil {
+				c.heldPull()
+			}
 			testwait.Eventually(t, "the relay run that registration starts to send its pull request", func() bool { return c.pulls.Sent() > sent })
 			awaitPulled(t, c.a.consumers, []string{s.id})
 			c.register(t, s, "the heartbeat kept before the second listener deletes the consumer", wantUnchangedPath)
 			heard, paused = c.a.logCount(causeRelayPullEnded, s.id), c.a.logCount(causeRelayPaused, s.id)
 			beforeDelete = c.wire.syncRig(t, c.a.sessionConsumerRig)
+			c.holdRelayLoop(t)
 		}
 	})
 	b.hooks.beforeDeleteRepair.set(func(sessionID string) {
@@ -283,6 +287,7 @@ func plantConsumerDeletedAndCreated(t *testing.T) {
 		t.Fatalf("B recreated the consumer at %d, want a new start past %d", info.Config.OptStartSeq, before.Config.OptStartSeq)
 	}
 	answer := c.register(t, s, "the registration after a second listener deleted the consumer and created it again", wantFullPath)
+	c.resumeRelayLoop()
 	if answer.Delivery == nil || answer.Delivery.ConsumerStart != info.Config.OptStartSeq {
 		t.Errorf("the full registration after the repair answered %s, want the consumer's start %d", answer.raw, info.Config.OptStartSeq)
 	}

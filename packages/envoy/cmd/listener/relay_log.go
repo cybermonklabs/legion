@@ -140,7 +140,7 @@ func relayEndCause(reason relayCancelReason) string {
 		return "not_ours"
 	case relayCancelSessionGone:
 		return "session_gone"
-	case relayCancelBindingLost:
+	case relayCancelTermEnded:
 		return "binding_lost"
 	case relayCancelListenerStopping:
 		return "listener_stopping"

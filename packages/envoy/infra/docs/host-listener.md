@@ -137,9 +137,11 @@ envoy-infra:gcp:Dispatch needs a "random" provider in its providers option
 
 By default the docker provider waits up to 90 seconds for the container's health check to pass,
 and `pulumi up` fails if it does not. The check passes once `/healthz` answers `200`, which it does
-from `starting` on, before the listener has connected to NATS, with one exception: while the start
-waits for a key-value bucket it copies that the server does not hold, `/healthz` answers 503
-`"waiting"` and every route 503, so the wait fails and `pulumi up` with it. Make the bucket with
+only when the listener is ready to serve: it has connected to NATS, opened its routes and proved
+the other facts of its first readiness (below). So a listener that cannot reach its NATS server
+within the 90 seconds fails `pulumi up`. So does one whose server does not hold a key-value bucket
+that the listener copies: while the start waits for the bucket, `/healthz` answers 503 `"waiting"`
+and every route 503. Make the bucket with
 [`envoy-infra buckets create`](buckets.md), and the start goes on; apply again once it
 serves. A listener is connected when `/healthz` answers `"status":"healthy"` or
 `"status":"degraded"`. A degraded answer is either a dependency that repairs itself, such as a role
@@ -149,8 +151,8 @@ either way the listener behind it is connected and serving. The answers are list
 [Health and readiness](https://cybermonklabs.github.io/legion/dispatch/envoy/#health-and-readiness).
 
 `waitForHealthy: false` creates the container without waiting on its health check. Use it for a
-listener that cannot reach its NATS server when the stack is applied: Docker restarts the listener
-until it connects.
+listener that cannot reach its NATS server when the stack is applied: the listener stays up and
+tries again every 2 seconds until it connects.
 
 ### The watchdog
 

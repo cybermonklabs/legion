@@ -1,7 +1,6 @@
 # Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
 agent_subject_wake_test.go 1 pending
 edge_live_test.go 1 pending
-listener_durable_names_test.go 1 pending
 lock_held_loss_test.go 1 pending
 lost_reply_relay_test.go 1 pending
 marker_gate_test.go 2 pending

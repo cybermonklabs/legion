@@ -1,0 +1,53 @@
+kind: Changed
+body: |-
+    `envoy-listener` supports active and standby pods for one `ENVOY_MACHINE_ID`. Only the
+    delivery lease holder receives the machine's durable, relays its session consumers and runs
+    holder-only maintenance. No-lease and edge listeners run one pod per machine id. Every pod
+    serves the API, webhooks and role lane.
+
+    The lease uses compare-and-set, a new identity at each take and monotonic validity. Lost or
+    late write answers are reconciled from the record, and unresolved ownership survives until
+    a release or transfer is proved. Every call has a deadline. A receive term expires by its
+    own timer even while a lease request is unanswered, stops its relays and loops, and cannot
+    handle messages under another term's lease.
+
+    A subscription is active only after a round trip shows that the server accepted it. The
+    lease records that subscription evidence; expiry alone never permits receiving beside an
+    old build's binding. A graceful stop releases before draining for a fast handover, then
+    clears its subscription evidence with a second fenced write after the drain. The successor
+    settles outstanding messages before handling them in stream order. The durable keeps its
+    name and cursor; a standby never rewrites its policy.
+    After an old build's binding ends, the holder moves an unbound durable under that build's
+    policy to a proved new subscription, so a returning old connection cannot receive beside it.
+    Reconnects are judged before policy correction; two pods of this build keep the same subject.
+
+    First readiness proves both registry copies, fresh naming admission and a current
+    lease observation when a lease applies. Until both copies have completed one usable
+    read, followed-topic messages retry with a bounded delay and at most 128 waiting.
+    Agent messages continue. Later losses do not repeat the first-readiness wait; a
+    stopped cache watcher still answers 503. Unread copies and unusable leases report their
+    duration and emit the ERROR alarm after 135 s, then every five minutes. If the
+    self-health monitor ends the pod sooner, a standing no-deliverer failure alarms at exit.
+    A refused durable subscription or read keeps the lease and answers 503 from its first refused try.
+    Start-time reads retry unanswered requests, and bucket or stream subject overlap waits for
+    the other stream to release its subjects. Retry steps use the client's current connection.
+    Replaced connections reopen the spent-proof store without clearing the token verifier's
+    cache or limits. Store hooks reconcile a connection replaced before their registration.
+    With fixed consumer names, the receiver reads the cutover marker on a replaced connection
+    itself, so a slow or failed reconnect hook does not hold its delivery up.
+    As before, a grant-refused marker read means no marker and opens the gate.
+    Interest-row reads also use the replacement connection before its watch succeeds, without
+    filling the old watch's cache. Queued durable replies use the current connection.
+    A term that ends takes no new message, but keeps its in-hand message alive and answers it once.
+
+    Registrations through a standby restart or resume the active relay by epoch, and a late
+    consumer create republishes its registration. A pod that accepted GitHub deliveries before
+    its merge-state store opened refreshes once after opening, including a standby. A message
+    to a session with no record keeps the remaining 60 s wait across a handover instead of
+    waking a restarting session early. A holder-only loop still running when receiving ends logs
+    `a holder-only loop was still running when receiving ended`; shutdown's `a KV bucket pass still
+    running at shutdown` WARN remains for the per-pod KV loops. The listener README describes the
+    limits and rollback risks.
+time: 2026-10-28T10:24:27.185064233Z
+custom:
+    Issue: pr2404

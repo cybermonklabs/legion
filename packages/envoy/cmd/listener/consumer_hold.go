@@ -53,7 +53,7 @@ func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		} else if cfg.deferredUnplaceable.holdForConsumer(metadata.Sequence.Stream) {
 			cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
 			cfg.messagesNAKed.Inc()
-			message.finalizeAfter(cfg.copyHold())
+			message.retryAfter(cfg.copyHold())
 			return
 		} else {
 			cfg.logger.DeliveryLog(slog.LevelWarn, consumerCopyUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",

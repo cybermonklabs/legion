@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -86,8 +87,8 @@ func nextOf(t *testing.T, standIn *listenertest.StandIn, text string) listenerte
 	}
 }
 
-// W1, the live, unseen relay (Verification's l-v-move-windows). A relays a session; B, of A's
-// machine id, starts with its bind held. With A's health probe held, A's run pauses on an
+// W1, the live, unseen relay (Verification's l-v-move-windows). A relays a session. B has
+// an old grant without the lease bucket and starts with its bind held. With A's health probe held, A's run pauses on an
 // unanswered setup frame and sends it again as its probe; the session's received to the probe
 // takes A's run to the full restart, which recreates the consumer after B's start, and A is held
 // before it pulls: the test's own read of the consumer finds it created after a server time read
@@ -101,7 +102,17 @@ func nextOf(t *testing.T, standIn *listenertest.StandIn, text string) listenerte
 // barrier or on an event.
 func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 	t.Parallel()
-	_, uri := testnats.Start(t)
+	seed, public := testnats.User(t)
+	_, uri := testnats.StartConfig(t, fmt.Sprintf(`no_auth_user: operator
+authorization {
+	users: [
+		{user: operator, password: operator}
+		{nkey: "%s", permissions: {
+			publish: {allow: [">"], deny: ["$JS.API.STREAM.*.KV_envoy_listener", "$JS.API.CONSUMER.*.KV_envoy_listener.>", "$KV.envoy_listener.>"]}
+			subscribe: {allow: [">"]}
+		}}
+	]
+}`, public), []string{"-js"}, true)
 	const machine, sessionID = "move-windows", "ses_move_windows"
 	publisher := connectPublisher(t, uri)
 	a := startMoveListenerOf(t, pacedMoveListenerBinary(t), uri, machine, false)
@@ -111,7 +122,7 @@ func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 	beat.register(t, a.Port, consumerRegistration(sessionID, "epoch-1"))
 	requireFrameOf(t, standIn, publisher, sessionID, "A relays "+sessionID)
 
-	b := startMoveListenerOf(t, pacedMoveListenerBinary(t), uri, machine, true)
+	b := startMoveListenerOf(t, pacedMoveListenerBinary(t), uri, machine, true, bus.NkeySeedEnvVar+"="+seed)
 	health := a.Control.Arm(t, barrierListenerBeforeHealthCheck, listenertest.Selector{})
 	afterB := serverNow(t, publisher)
 

@@ -170,10 +170,20 @@ func claimWithEpoch(t *testing.T, reg *Registry, req RoleClaimRequest) RoleClaim
 	if err != nil {
 		t.Fatalf("SetRoleWithPrevious(%s, %s, %q): %v", req.Role, req.SessionID, req.ClientInstanceID, err)
 	}
-	stored := storedRoleClaim(t, reg, req.Role)
+	stored := storedAsReturned(t, reg, req.Role)
 	if !reflect.DeepEqual(claim, stored) {
 		t.Fatalf("SetRoleWithPrevious returned %+v, want stored claim %+v", claim, stored)
 	}
+	return claim
+}
+
+func storedAsReturned(t *testing.T, reg *Registry, role string) RoleClaim {
+	t.Helper()
+	return withoutStoredTime(storedRoleClaim(t, reg, role))
+}
+
+func withoutStoredTime(claim RoleClaim) RoleClaim {
+	claim.Created = time.Time{}
 	return claim
 }
 
@@ -494,7 +504,7 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 			if err != nil {
 				t.Fatalf("direct read %d: %v", i, err)
 			}
-			if !reflect.DeepEqual(direct, initial) {
+			if !reflect.DeepEqual(withoutStoredTime(direct), initial) {
 				t.Fatalf("direct read %d = %+v, want %+v", i, direct, initial)
 			}
 			ledger.recordSame(t, fmt.Sprintf("direct read %d", i), direct, false)
@@ -503,7 +513,7 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 			if err != nil {
 				t.Fatalf("leader read %d: %v", i, err)
 			}
-			if !reflect.DeepEqual(leader, initial) {
+			if !reflect.DeepEqual(withoutStoredTime(leader), initial) {
 				t.Fatalf("leader read %d = %+v, want %+v", i, leader, initial)
 			}
 			ledger.recordSame(t, fmt.Sprintf("leader read %d", i), leader, false)
@@ -621,7 +631,7 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("first processless SetRole: %v", err)
 		}
-		if stored := storedRoleClaim(t, reg, role); !reflect.DeepEqual(first, stored) {
+		if stored := storedAsReturned(t, reg, role); !reflect.DeepEqual(first, stored) {
 			t.Fatalf("SetRole returned %+v, want stored %+v", first, stored)
 		}
 		ledger.recordRaised(t, "first processless grant", first)
@@ -631,7 +641,7 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("second processless SetRole: %v", err)
 		}
-		if stored := storedRoleClaim(t, reg, role); !reflect.DeepEqual(second, stored) {
+		if stored := storedAsReturned(t, reg, role); !reflect.DeepEqual(second, stored) {
 			t.Fatalf("second SetRole returned %+v, want stored %+v", second, stored)
 		}
 		ledger.recordRaised(t, "second processless grant", second)
@@ -699,7 +709,7 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 			t.Fatalf("adoption renewed %v after wait outlasted context, want none", renewal.Renewed)
 		}
 
-		stood := storedRoleClaim(t, reg, role)
+		stood := storedAsReturned(t, reg, role)
 		if !reflect.DeepEqual(stood, initial) {
 			t.Fatalf("after failed adoption wait, stored claim = %+v, want untouched %+v", stood, initial)
 		}
@@ -1034,7 +1044,7 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 			t.Fatalf("errors.Is must match ErrRoleEpochAheadOfClock (%v) to ErrRoleClaimContended", err)
 		}
 
-		stood := storedRoleClaim(t, reg2, role)
+		stood := storedAsReturned(t, reg2, role)
 		if !reflect.DeepEqual(stood, c1) {
 			t.Fatalf("after timed-out wait, stored claim = %+v, want untouched %+v", stood, c1)
 		}
@@ -1273,7 +1283,7 @@ func TestARoleClaimsEpochRisesPastARestoreAndANewRoleBucket(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RoleClaimFromLeader after raise: %v", err)
 		}
-		if !reflect.DeepEqual(direct, leader) || direct.HolderEpoch() <= highestBefore {
+		if !reflect.DeepEqual(withoutStoredTime(direct), withoutStoredTime(leader)) || direct.HolderEpoch() <= highestBefore {
 			t.Fatalf("reads after raise: direct=%+v leader=%+v, want identical claim above %d", direct, leader, highestBefore)
 		}
 		ledger.recordRaised(t, "raised claim read", direct)
