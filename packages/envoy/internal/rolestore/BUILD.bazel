@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rolestore",
+    srcs = [
+        "bucket.go",
+        "leader.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/rolestore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/roleservice",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "rolestore_test",
+    size = "small",
+    srcs = ["bucket_test.go"],
+    deps = [
+        ":rolestore",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/roleservice",
+        "//packages/envoy/internal/roleservice/storetest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "roleservice",
+    srcs = [
+        "claim.go",
+        "engine.go",
+        "records.go",
+        "stores.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/roleservice",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
+    ],
+)
+
+go_test(
+    name = "roleservice_test",
+    size = "small",
+    srcs = ["claim_test.go"],
+    deps = [
+        "//packages/envoy/internal/roleservice/storetest",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
+    ],
+)
