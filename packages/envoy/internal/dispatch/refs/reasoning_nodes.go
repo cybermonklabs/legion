@@ -38,6 +38,11 @@ func standingIssueSQL(kindExpr, idExpr string, documentIssue func(address string
 		limit 1)`
 }
 
+func standingEndpointsHeldSQL(kindExpr, idExpr string, reader *placementReader) string {
+	return `(` + standingWalkSQL(`standing_end`, kindExpr, idExpr, nil, reader) + `
+		select coalesce(bool_and(` + reader.parentHeld(`standing_end.kind`, `standing_end.id`) + `), true) from standing_end)`
+}
+
 func StandingDocumentSQL(kindExpr, idExpr string) string {
 	address := graphstore.AddressKindSQL(`standing_document.kind`, `standing_document.id`)
 	return `(` + standingWalkSQL(`standing_document`, kindExpr, idExpr, nil, nil) + `
@@ -152,8 +157,22 @@ func documentIssueSQL(address string) string {
 }
 
 type placementReader struct {
-	seen   string
-	viewer func() string
+	seen          string
+	viewer        func() string
+	riskPlacement string
+}
+
+func (r *placementReader) riskBlock(kindExpr, idExpr string) string {
+	if r == nil || r.riskPlacement == "" {
+		return `false`
+	}
+	return `(` + r.riskPlacement + ` and ` + documentBlockAddress(kindExpr, idExpr) + `)`
+}
+
+func (r *placementReader) parentHeld(kindExpr, idExpr string) string {
+	return `(case when ` + documentBlockAddress(kindExpr, idExpr) + ` then ` +
+		unhiddenKind(BlockNodeKind, idExpr, r.seen) + ` and ` + placedBlockReadable(idExpr, r.seen, r.viewer) + `
+		else true end)`
 }
 
 func (r *placementReader) documentIssue(address string) string {
@@ -244,12 +263,21 @@ type placedNode struct {
 	version              int
 }
 
+func removedBlockPinSQL(document, block string) string {
+	return indexedBelowSQL(document, removedAtSQL(document, block))
+}
+
 func pinnedParentSQL(kindExpr, idExpr string, reader *placementReader) string {
 	held, pinnedReadable := "", ""
 	if reader != nil {
 		held = ` and ` + documentBlockReadable("held_block", reader.seen, reader.viewer)
 		pinnedReadable = `
 			and ` + documentReadable("pinned_document", reader.seen, reader.viewer)
+		if reader.riskPlacement != "" {
+			riskBlock := reader.riskBlock(kindExpr, idExpr)
+			pinnedReadable += `
+			and (not ` + riskBlock + ` or ` + unhiddenKind(BlockNodeKind, idExpr, reader.seen) + `)`
+		}
 	}
 	block := `substr(` + idExpr + `, length(pinned_document.ref_key) + 2)`
 	last := `(select max(last_version.number) from artifact_versions last_version where last_version.artifact_id = pinned_document.id)`
@@ -396,14 +424,23 @@ func placedOnBlock(gone string) string {
 func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, ids []string, placement *placedParents, reader *model.Viewer, nodes map[[2]string]resolvedNode) error {
 	args := []any{StoredKindOf(kind), ids, graphstore.StateGone, VisibilityArg(who)}
 	var placing *placementReader
+	kept := placementKept("$3")
 	if reader != nil {
 		placing = &placementReader{seen: "$4", viewer: readerArgument(binder(&args), *reader)}
+		if kind == graphstore.KindRisk {
+			placing.riskPlacement = `true`
+		}
+		kept = `pinned.version is not null or (placed_parent.state_held is distinct from $3 and ` + placing.parentHeld(`placed.to_kind`, `placed.to_id`) + `)`
+	}
+	issue := standingIssueSQL(`placed.to_kind`, `placed.to_id`, documentIssueSQL, placing)
+	if placing != nil {
+		issue = `case when ` + standingEndpointsHeldSQL(`placed.to_kind`, `placed.to_id`, placing) + ` then ` + issue + ` end`
 	}
 	rows, err := q.Query(ctx, `
 		select held.id, held.made_by, held.made_at, state, visibility, held.project_key, `+standingText[kind]("held", "$4")+`,
-		       case when `+placementKept("$3")+` then placed.to_kind end,
-		       case when `+placementKept("$3")+` then placed.to_id end,
-		       `+standingIssueSQL(`placed.to_kind`, `placed.to_id`, documentIssueSQL, placing)+`, `+pinnedParentColumns("pinned")+`
+		       case when `+kept+` then placed.to_kind end,
+		       case when `+kept+` then placed.to_id end,
+		       `+issue+`, `+pinnedParentColumns("pinned")+`
 		from graph_nodes held
 		`+placementJoins("held", placing)+`
 		where `+heldNodesWhere(kind), args...)
@@ -507,12 +544,17 @@ func readPlacedParents(ctx context.Context, q store.Queryer, who model.Actor, vi
 	if err != nil {
 		return nil, err
 	}
+	placing := &placementReader{seen: seen, viewer: reader}
+	if slices.Contains(kinds, graphstore.KindRisk) {
+		placing.riskPlacement = `e.other_kind = '` + graphstore.KindRisk + `'`
+	}
 	statement := `select e.other_kind, array_agg(distinct placed.to_id)
 		from (` + rows + `) as e
 		join graph_nodes held on held.kind = ` + storedKindSQL(`e.other_kind`) + ` and held.id = e.other_id
-		` + placementJoins("held", &placementReader{seen: seen, viewer: reader}) + `
+		` + placementJoins("held", placing) + `
 		where e.other_kind in (` + store.QuoteLiterals(kinds) + `) and held.state <> '` + graphstore.StateGone + `'
 			and ` + VisibleRow("held", seen) + ` and ` + placedOnBlock(`'`+graphstore.StateGone+`'`) + `
+			and ` + placing.parentHeld(`placed.to_kind`, `placed.to_id`) + `
 		group by e.other_kind`
 	scanned, err := q.Query(ctx, statement, plannedWithValues(args)...)
 	if err != nil {
