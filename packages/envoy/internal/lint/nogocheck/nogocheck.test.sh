@@ -33,8 +33,10 @@ echo "case: //nolint"
 check "the write behind //nolint:livecommits is reported" "$(reported 'helper.go:6:[0-9]+')"
 check "the write behind //nolint is reported" "$(reported 'helper.go:7:[0-9]+')"
 echo "case: a //line directive that names a file the rule's config leaves out"
-hidden='(^|/)packages/envoy/internal/lint/nogocheck/testdata/cmd/listener/hidden.go:8:[0-9]+: registrationcauses: refusedHidden '
-check "the cause under it is reported at its own file and line" "$(grep -q -E "$hidden" <<<"$line_log" && echo true || echo false)"
+listener=packages/envoy/internal/lint/nogocheck/testdata/cmd/listener
+unlisted() { grep -q -E "(^|/)$listener/$1:[0-9]+: registrationcauses: $2 " <<<"$line_log" && echo true || echo false; }
+check "a cause in a file with no directive is reported" "$(unlisted 'plain.go:3' refusedPlain)"
+check "the cause under the directive is reported at its own file and line" "$(unlisted 'hidden.go:8' refusedHidden)"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"
