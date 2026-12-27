@@ -323,7 +323,8 @@ func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2Issue
 	var with string
 	switch {
 	case !f.hasFilter():
-		with = issueContinuedPlainTerms(terms) + issueContinuedFiltered("issues i", pinnedJoin, columns, issueContinuedPlainFilters(f.ProjectScan, terms))
+		with = issueContinuedFiltered("issues i", pinnedJoin, columns,
+			`where `+issueFilteredRowFilterOver(f.ProjectScan, true, issueListArmsOverSets)+issuePriorityTypeGuard+issueAdvancesTypeGuard)
 	case terms.Priority || terms.Advances:
 		startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, "$19", true)
 		with = startTerms + `, ` + issueFilteredMatchTerms("candidates i", pinnedJoin, chainTerm, true, columns, "", terms.Priority, terms.Advances)
@@ -337,41 +338,6 @@ func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2Issue
 	}
 	limit := param()
 	return `with recursive ` + with + `, ` + issueContinuedKeyWrite(param, limit, order, true)
-}
-
-func issueContinuedPlainTerms(terms v2IssueFilterTerms) string {
-	seen := issueSeenV2("$19")
-	with := ""
-	if terms.Advances {
-		with += issueAdvancesStatedTerms(advancesLiveNow, seen) + `, `
-		if terms.Own {
-			with += issueAdvancesOriginatingTerms(seen) + `, `
-		} else {
-			with += issueAdvancingTerms(false, seen) + `, `
-		}
-	}
-	if terms.Priority {
-		with += issuePriorityFilterTermsV2 + `, `
-	}
-	return with
-}
-
-func issueContinuedPlainFilters(oneProject bool, terms v2IssueFilterTerms) string {
-	filters := `where ` + issueFilteredRowFilterOver(oneProject, true, issueListArmsOverSets)
-	if terms.Priority {
-		filters += "\n\t\t  and " + issueListPriorityFilter
-	} else {
-		filters += issuePriorityTypeGuard
-	}
-	switch {
-	case terms.Own:
-		filters += "\n\t\t  and (" + issueListAdvancesUnfiltered + "\n\t\t       or " + issueListAdvancesOriginatingFilter + ")"
-	case terms.Advances:
-		filters += "\n\t\t  and (" + issueListAdvancesUnfiltered + "\n\t\t       or " + issueListAdvancingFilter + ")"
-	default:
-		filters += issueAdvancesTypeGuard
-	}
-	return filters
 }
 
 func issueContinuedFiltered(from, pinnedJoin, columns, filters string) string {

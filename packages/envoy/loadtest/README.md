@@ -5405,7 +5405,8 @@ another locale or provider ends the run with 4.
 
 `loadgen continuation-cost -url <Dispatch on loopback> -pg-file <file> -token-file <file> -caller
 <login> -project <key> -log <Dispatch's access log> -out <dir> [-expect-total <n>]
-[-quiet-wait <duration>] [-node <name>] [-limited-token-file <file> -limited-caller <login>]` refuses a Dispatch that is not on this machine's loopback,
+[-quiet-wait <duration>] [-node <name>] [-title-word <word>]
+[-limited-token-file <file> -limited-caller <login>]` refuses a Dispatch that is not on this machine's loopback,
 since each first page it sends writes a continuation. `-node`, the node the Job's pod runs on
 (`CONTINUATION_NODE`, the downward API's `spec.nodeName`, which `run.txt` names too), goes into
 `summary.json` (`node`) and `report.md`. As the caller, one request at a time, at `limit=250`:

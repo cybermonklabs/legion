@@ -44,8 +44,9 @@
 #                     (first-issues-rank), and one more first-page group of the list
 #                     (first-issues-dirty10, first-project-dirty10) once a tenth of issues' heap
 #                     pages are dirtied with autovacuum off on issues alone (put back after each
-#                     group, also when it failed; a share of pages not all-visible outside 9% to
-#                     12% ends the run with 4); after the last group, the wait of at most 10
+#                     group, also when it failed; the run ends with 4 where it dirtied fewer than
+#                     9% or more than 12% of the pages, or where fewer than 9% are not all-visible
+#                     then); after the last group, the wait of at most 10
 #                     minutes for one autovacuum of issues (its start, its wait and the pages after
 #                     it in summary.json; its elapsed time in the PostgreSQL log,
 #                     log_autovacuum_min_duration being 0 on issues meanwhile); its filtered groups
@@ -146,8 +147,8 @@
 # when the harness could not run it, which it reads from the text its tools print as well as from
 # their status (a build or a seed that did not say it was done, a patch that does not apply, a
 # preflight that refused the data, a database that did not go quiet within continuation-cost's
-# -quiet-wait, a dirty group whose share of pages not all-visible lay outside 9% to 12% or whose
-# statement on issues failed, a window measured three times in vain, a named test that reported
+# -quiet-wait, a dirty group that dirtied fewer than 9% or more than 12% of issues' pages, left
+# fewer than 9% not all-visible, or whose statement on issues failed, a window measured three times in vain, a named test that reported
 # SKIP or no verdict, a SQL hook's file the run could not copy or whose statement failed, a
 # negative control whose judge did not fail the largest list's growth verdict). The
 # manifest's podFailurePolicy ends the Job on 3 and 4; a reclaimed pod (any other status, a

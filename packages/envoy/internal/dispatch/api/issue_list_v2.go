@@ -115,20 +115,9 @@ func (f v2IssueFilterSet) prefix() string {
 type v2IssueFilterTerms struct {
 	Priority bool
 	Advances bool
-	Own      bool
 }
 
-func v2IssueFilterTermsOf(filtered, namesPriority, namesAdvances, own bool) v2IssueFilterTerms {
-	return v2IssueFilterTerms{Priority: namesPriority, Advances: namesAdvances, Own: namesAdvances && own && !filtered}
-}
-
-func v2IssueFilterTermsForms(filtered bool) []v2IssueFilterTerms {
-	forms := []v2IssueFilterTerms{{}, {Priority: true}, {Advances: true}, {Priority: true, Advances: true}}
-	if !filtered {
-		forms = append(forms, v2IssueFilterTerms{Advances: true, Own: true}, v2IssueFilterTerms{Priority: true, Advances: true, Own: true})
-	}
-	return forms
-}
+var v2IssueFilterTermsForms = []v2IssueFilterTerms{{}, {Priority: true}, {Advances: true}, {Priority: true, Advances: true}}
 
 type v2Order int
 
@@ -225,7 +214,7 @@ func (k v2IssueListTextKey) name() string {
 		for _, part := range []struct {
 			set  bool
 			name string
-		}{{k.terms.Priority, "_priority"}, {k.terms.Advances, "_advances"}, {k.terms.Own, "_own"}, {k.routes, "_routes"}} {
+		}{{k.terms.Priority, "_priority"}, {k.terms.Advances, "_advances"}, {k.routes, "_routes"}} {
 			if part.set {
 				name += part.name
 			}
@@ -657,10 +646,8 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 						key := v2IssueListTextKey{filters: plain, order: order, pinned: pinned, routes: routes, continued: true, stored: true, drops: drops}
 						texts[key] = issueStoredContinuedV2Query(plain.ProjectScan, pinned, order, drops, routes)
 					}
-					for _, terms := range v2IssueFilterTermsForms(false) {
-						key := v2IssueListTextKey{filters: plain, order: order, pinned: pinned, routes: routes, continued: true, terms: terms}
-						texts[key] = issueContinuedListingV2Query(plain, pinned, terms, routes, order)
-					}
+					key := v2IssueListTextKey{filters: plain, order: order, pinned: pinned, routes: routes, continued: true}
+					texts[key] = issueContinuedListingV2Query(plain, pinned, v2IssueFilterTerms{}, routes, order)
 				}
 			}
 		}
@@ -695,7 +682,7 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 				for _, order := range v2Orders {
 					key.order = order
 					texts[key] = issueFilteredListingV2Query(set, pinned, routes, order)
-					for _, terms := range v2IssueFilterTermsForms(set.hasFilter()) {
+					for _, terms := range v2IssueFilterTermsForms {
 						continued := v2IssueListTextKey{filters: set, order: order, pinned: pinned, routes: routes, continued: true, terms: terms}
 						texts[continued] = issueContinuedListingV2Query(set, pinned, terms, routes, order)
 					}

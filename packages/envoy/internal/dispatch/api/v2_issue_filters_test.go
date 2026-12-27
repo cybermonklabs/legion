@@ -2240,8 +2240,12 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			for _, form := range []struct{ priority, advances, own bool }{
 				{}, {priority: true}, {advances: true}, {advances: true, own: true}, {priority: true, advances: true}, {priority: true, advances: true, own: true},
 			} {
+				plain := strings.HasPrefix(set.prefix, "plain")
+				if plain && (form.priority || form.advances) {
+					continue
+				}
 				for _, routes := range []bool{false, true} {
-					openOnly := strings.HasPrefix(set.prefix, "plain") && !pinned && !form.priority && !form.advances && !routes
+					openOnly := plain && !pinned && !routes
 					target := withQuery("/api/v2/issues", "continuation=true&limit=1")
 					for _, query := range []struct {
 						set   bool
@@ -2256,7 +2260,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 						}
 					}
 					inventory = append(inventory, textRow{
-						name: keyStatementName(set.prefix, pinned, form.priority, form.advances, form.own, routes), target: target,
+						name: keyStatementName(set.prefix, pinned, form.priority, form.advances, routes), target: target,
 						pinned: pinned, continued: true,
 						expected: func(c accessCred) []storedIssueMeta {
 							return filterOracle(c, func(m storedIssueMeta) bool {

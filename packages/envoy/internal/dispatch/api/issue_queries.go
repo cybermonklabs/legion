@@ -290,19 +290,15 @@ const issueListFilterTermsAfterLabel = `
 		  and ` + issueListClosedFilter + `
 		  and ` + issueListAdvancesFilter
 
-const issueListPriorityFilter = `((cardinality($7::smallint[]) = 0 and not $8::boolean)
+const (
+	issueListPriorityFilter = `((cardinality($7::smallint[]) = 0 and not $8::boolean)
 		       or i.priority = any($7::smallint[])
 		       or i.key in (select key from priority_inherited where priority = any($7::smallint[]))
 		       or i.key in (select key from priority_none))`
-
-const (
-	issueListAdvancesFilter = `(` + issueListAdvancesUnfiltered + `
-		       or ` + issueListAdvancingFilter + `
-		       or ` + issueListAdvancesOriginatingFilter + `)`
-	issueListAdvancesUnfiltered = `(cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)`
-	issueListAdvancingFilter    = `(not $15::boolean and (i.key in (select key from advancing where named or $13::boolean)
-		           or ($12::boolean and i.key not in (select key from advancing))))`
-	issueListAdvancesOriginatingFilter = `($15::boolean and i.key in (select key from advances_originating where named or $13::boolean))`
+	issueListAdvancesFilter = `((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
+		       or (not $15::boolean and (i.key in (select key from advancing where named or $13::boolean)
+		           or ($12::boolean and i.key not in (select key from advancing))))
+		       or ($15::boolean and i.key in (select key from advances_originating where named or $13::boolean)))`
 )
 
 const issueListFiltersV2Parameters = 18
@@ -438,13 +434,15 @@ func issueAdvancesFilterTermsJoining(live string, seen func(alias string) string
 }
 
 func issueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias string) string) string {
-	return issueAdvancesStatedTerms(live, seen) + `, ` + issueAdvancingTerms(atCut, seen) + `, ` + issueAdvancesOriginatingTerms(seen)
-}
-
-func issueAdvancesStatedTerms(live string, seen func(alias string) string) string {
+	seedJoin, seedSeen, childSeen := "", "", ""
 	narrow := `and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`
 	if seen != nil {
+		seedJoin, seedSeen, childSeen = ` join issues si on si.key = s.key`, ` and `+seen("si"), ` and `+seen("c")
 		narrow = `and (t.to_id = any($11::text[]) or $12::boolean or $13::boolean)`
+	}
+	children := refs.IssueChildrenLateral("c", "a.key")
+	if atCut {
+		children = `join issues c on c.parent_key = a.key`
 	}
 	return `advances_relations as (
 		select newest.from_id as key, newest.to_id as priority
@@ -457,19 +455,7 @@ func issueAdvancesStatedTerms(live string, seen func(alias string) string) strin
 		select key, bool_or(priority = any($11::text[])) as named
 		from advances_relations
 		group by key
-	)`
-}
-
-func issueAdvancingTerms(atCut bool, seen func(alias string) string) string {
-	seedJoin, seedSeen, childSeen := "", "", ""
-	if seen != nil {
-		seedJoin, seedSeen, childSeen = ` join issues si on si.key = s.key`, ` and `+seen("si"), ` and `+seen("c")
-	}
-	children := refs.IssueChildrenLateral("c", "a.key")
-	if atCut {
-		children = `join issues c on c.parent_key = a.key`
-	}
-	return `advances_spread as (
+	), advances_spread as (
 		select s.key, s.named, 0 as depth from advances_stated s` + seedJoin + ` where not $15::boolean and (s.named or $12::boolean or $13::boolean)` + seedSeen + `
 		union all
 		select c.key, a.named, a.depth + 1
@@ -477,11 +463,7 @@ func issueAdvancingTerms(atCut bool, seen func(alias string) string) string {
 		where a.depth < ` + parentDepthCapSQL + childSeen + `
 	), advancing as (
 		select key, bool_or(named) as named from advances_spread group by key
-	)`
-}
-
-func issueAdvancesOriginatingTerms(seen func(alias string) string) string {
-	return `advances_origin_keys as (
+	), advances_origin_keys as (
 		select key from advances_stated where $15::boolean and (named or $13::boolean)
 	), ` + advancesOriginTerms("advances_relations", "advances_origin_keys", seen) + `, advances_originating as (
 		select key, bool_or(priority = any($11::text[])) as named

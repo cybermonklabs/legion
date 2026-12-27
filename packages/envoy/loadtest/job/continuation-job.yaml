@@ -115,7 +115,7 @@ spec:
         runAsNonRoot: true
         fsGroup: 1000
       activeDeadlineSeconds: ${CONTINUATION_DEADLINE}   # equal to the Job's
-      # A TERM first waits for the running loadgen's own cleanup (at most 25 s), which puts the
+      # A TERM first waits for the running loadgen's own cleanup, which puts the
       # autovacuum of issues back, then the run's end drops a disposable index on the copy under a
       # bound of its own and copies the logs; a SIGKILL before then can leave the copy with either.
       terminationGracePeriodSeconds: 120
