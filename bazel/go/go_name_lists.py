@@ -43,6 +43,11 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    or a name two lists take, runs once, not twice. A part of another build runs a test again on
    purpose (pmdoc's tables without inlining, the stamped merge-order tests, a two-build scenario
    under its tag), and the race build compiles no test of a `//go:build !race` file.
+   `TestRegistryMoves` in `//tools/moves/registry` is the one same-build exception: `registry_test`,
+   `registry_fold_test` and `registry_format_test` share one binary and each run `TestRegistryMoves`,
+   dispatching disjoint map partitions via Bazel's `TEST_TARGET` (`registryTargetOf`). Every other
+   test in `//tools/moves/registry`, `registry_fixtures_test`, and every other package remains
+   subject to rule 5.
    What rule 5 does not check: a target with no -test.skip runs every test of its package, its
    parts' too, so a skip deleted whole goes unseen; two targets that both run the package with no
    -test.run are not compared; a tagged wrapper (--tagged) is no part; and a build is read from the
@@ -106,6 +111,12 @@ TELEMETRY_PACKAGE = "packages/envoy/internal/dispatch/telemetry"
 TELEMETRY_MEMORY_MB = 1500
 TELEMETRY_MEMORY_TAG = f"resources:memory:{TELEMETRY_MEMORY_MB}"
 RESERVATION_TAG = "resources:memory:"
+REGISTRY_MAP_TEST = "TestRegistryMoves"
+REGISTRY_MAP_TARGETS = frozenset({
+    "//tools/moves/registry:registry_test",
+    "//tools/moves/registry:registry_fold_test",
+    "//tools/moves/registry:registry_format_test",
+})
 
 LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
 
@@ -1227,6 +1238,11 @@ def run_of(test: GoTest) -> tuple:
             flag_value(test.args, "-test.fuzz") or None)
 
 
+def shared_registry_map_test(name: str, first: str, second: str) -> bool:
+    """Whether two targets legitimately share TestRegistryMoves by dispatching disjoint maps via TEST_TARGET."""
+    return name == REGISTRY_MAP_TEST and first in REGISTRY_MAP_TARGETS and second in REGISTRY_MAP_TARGETS
+
+
 def model_go_tests() -> list:
     """The model manifest's Go test patterns and whether a CI property runs each one."""
     manifest = json.loads(Path("tests/models/manifest.json").read_text())
@@ -1381,12 +1397,16 @@ def main() -> str | None:
                     continue
                 skipped = set().union(*(hit for _, hit in named(skip, runs[part])))
                 for name in sorted(runs[part] - skipped):
+                    if shared_registry_map_test(name, label, part):
+                        continue
                     problems.append(f"{label}: its -test.skip does not take {name}, which {part} runs by its -test.run "
                                     "in the same build, so CI runs it in both: take it in the skip, or out of the "
                                     "part's list")
         for first, second in itertools.combinations(parts, 2):
             if run_of(rules[first]) == run_of(rules[second]):
                 for name in sorted(runs[first] & runs[second]):
+                    if shared_registry_map_test(name, first, second):
+                        continue
                     problems.append(f"//{package}: {name} is in the -test.run of both {first} and {second}, which "
                                     "run it in the same build, so CI runs it twice: take it out of one of the lists")
     return given.get("--findings")
