@@ -493,7 +493,7 @@ func (f *fatalRecorder) Logf(format string, args ...any) {
 }
 
 func (f *fatalRecorder) Deadline() (time.Time, bool) {
-	return time.Now().Add(testwait.Margin + recordedWaitSpan), true
+	return time.Now().Add(testwait.Margin() + recordedWaitSpan), true
 }
 
 const recordedWaitSpan = 2 * time.Second

@@ -3,7 +3,7 @@
 A target with a `deadline` runs under `bazel/sh/deadline.sh`, which bounds its whole run, setup and cleanup included.
 Its bounds come in this order, so a Go test that hangs inside `m.Run` prints every goroutine's stack before anything kills it:
 
-1. A wait of `testwait` (both modules' `internal/testwait`) gives up 30 s before go test's alarm, naming what it waited for.
+1. A wait of `testwait` (both modules' `internal/testwait`) gives up 30 s before go test's alarm, or a quarter of the binary's `-test.timeout` before it where that is shorter, naming what it waited for.
 
 2. Go test's alarm (`-test.timeout`) panics the binary with every goroutine's stack no later than the end of `deadline.sh`'s budget, 5 s before its TERM.
    `deadline.sh` exports that budget as `TEST_TIMEOUT` (at least 1 s), and its end, in epoch seconds, as `LEGION_DEADLINE_END`.

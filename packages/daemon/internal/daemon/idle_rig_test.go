@@ -595,7 +595,7 @@ func (r *idleWakeRig) boot() {
 	r.stopMu.Lock()
 	r.stop, r.done = cancel, done
 	r.stopMu.Unlock()
-	r.owner().Cleanup(r.stopDaemon)
+	r.owner().Cleanup(r.stopDaemonAtCleanup)
 	if r.options.StageBound == 0 {
 		awaitHealthz(r.t, r.cfg, done)
 	} else {
@@ -646,7 +646,7 @@ func (r *idleWakeRig) awaitBoundedHealthz(done chan error) {
 func (r *idleWakeRig) observeStage(what string, read func(context.Context) (bool, string)) {
 	r.t.Helper()
 	r.t.Logf("image drift: waiting for %s", what)
-	bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin)
+	bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin())
 	ctx, cancel := context.WithTimeout(r.t.Context(), bound)
 	defer cancel()
 	var last string
@@ -744,23 +744,65 @@ func idleRigLogTail(name string) (tail string, omitted int64, err error) {
 }
 
 func (r *idleWakeRig) stopDaemon() {
+	done := r.detachDaemon()
+	if done == nil {
+		return
+	}
+	if r.options.StageBound != 0 {
+		bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin())
+		reportRunError(r.t, testwait.ReceiveWithin(r.t, bound, "image drift: daemon stop", r.diagnose(), done))
+		return
+	}
+	reportRunError(r.t, testwait.Receive(r.t, "the daemon's run to return after its stop", done))
+}
+
+// The registered cleanup can run after a body wait gave up at the ordinary cutoff, which then has
+// passed, so its stop waits to the teardown deadline instead.
+func (r *idleWakeRig) stopDaemonAtCleanup() {
+	if done := r.detachDaemon(); done != nil {
+		awaitStopAtTeardown(r.t, r.options.StageBound, done, r.diagnose)
+	}
+}
+
+func (r *idleWakeRig) detachDaemon() <-chan error {
 	r.stopMu.Lock()
 	stop, done := r.stop, r.done
 	r.stop, r.done = nil, nil
 	r.stopMu.Unlock()
 	if stop == nil {
-		return
+		return nil
 	}
 	stop()
-	if r.options.StageBound != 0 {
-		bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin)
-		if err := testwait.ReceiveWithin(r.t, bound, "image drift: daemon stop", r.diagnose(), done); err != nil {
-			r.t.Errorf("run: %v", err)
-		}
-		return
+	return done
+}
+
+func awaitStopAtTeardown(t testing.TB, bound time.Duration, done <-chan error, diagnose func() string) {
+	ctx, cancel := testwait.TeardownContext(t)
+	defer cancel()
+	if bound != 0 {
+		var cancelBound context.CancelFunc
+		ctx, cancelBound = context.WithTimeout(ctx, bound)
+		defer cancelBound()
 	}
-	if err := testwait.Receive(r.t, "the daemon's run to return after its stop", done); err != nil {
-		r.t.Errorf("run: %v", err)
+	select {
+	case err := <-done:
+		reportRunError(t, err)
+		return
+	case <-ctx.Done():
+	}
+	select {
+	case err := <-done:
+		reportRunError(t, err)
+	default:
+		end, _ := ctx.Deadline()
+		t.Errorf("the daemon's run had not returned after its stop by its cleanup deadline %s\n%s", end.UTC().Format(time.RFC3339Nano), diagnose())
+	}
+}
+
+func reportRunError(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Errorf("run: %v", err)
 	}
 }
 
