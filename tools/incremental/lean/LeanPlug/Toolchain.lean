@@ -1,0 +1,108 @@
+import Lake
+import LeanPlug.Sees
+
+/-!
+# The toolchain, and the setup of a compile
+
+What a module loads from the toolchain and from its own project, as `lake build` hands it to `lean`. This is Lake's own
+walk (`Lake.UsagePlan.walkSlots`, `Lake.mkModuleSetup`) over data that the caller has.
+-/
+
+open Lean Lean.ModuleUsage Lake Lake.Usage System
+
+namespace LeanPlug
+
+/-- The toolchain's modules and their records. -/
+structure Tool where
+  memo : Memo
+  root : FilePath
+  /-- The SHA-256 that the toolchain's manifest lists for a file. -/
+  exact? : String → Option String
+  /-- The toolchain modules that are in the index. -/
+  indexed : IO.Ref (Std.HashSet Name)
+  /-- The entries of the toolchain modules that some set of imports reaches. -/
+  reached : IO.Ref (Std.HashMap (Array Name) (NameMap ImportArtifacts))
+
+def Tool.new (memo : Memo) (root : FilePath) (exact? : String → Option String) : BaseIO Tool :=
+  return {memo, root, exact?, indexed := ← IO.mkRef {}, reached := ← IO.mkRef {}}
+
+def Tool.libDir (t : Tool) : FilePath := t.root / "lib" / "lean"
+
+def ofExcept (what : String) : Except String α → IO α
+  | .ok a => return a
+  | .error e => throw <| IO.userError s!"{what}: {e}"
+
+/-- The record of a toolchain module. -/
+def Tool.record (t : Tool) (arts : NameMap ImportArtifacts) (m : Name) : IO LoadedContrib := do
+  let some path := (arts.find? m).bind (·.contrib?) | throw <| IO.userError s!"the toolchain has no record of {m}"
+  match ← ((private% Lake.Build.Usage.Decide Lake.Usage.Memo.loadContrib) t.memo
+      (t.libDir / path)).run with
+  | .ok loaded => return loaded
+  | .error r => throw <| IO.userError r.render
+
+/-- The entries of the toolchain modules that `roots` reach, as Lake's `toolchainImportArts` finds them. -/
+def Tool.arts (t : Tool) (roots : Array Name) : IO (NameMap ImportArtifacts) := do
+  let key := (roots.qsort Name.quickLt).eraseReps
+  if let some arts := (← t.reached.get)[key]? then return arts
+  let mut todo := key
+  let mut out : NameMap ImportArtifacts := {}
+  repeat
+    let some n := todo.back? | break
+    todo := todo.pop
+    if out.contains n then continue
+    let some tm ← t.memo.toolchainModule? t.libDir t.exact? n
+      | throw <| IO.userError s!"no module of the project or the toolchain is named {n}"
+    out := out.insert n {toArrays := tm.arts, contrib? := tm.contrib?, origin? := some .toolchain}
+    todo := todo ++ tm.imports.map (·.module)
+  t.reached.modify (·.insert key out)
+  return out
+
+/-- Puts the toolchain modules that `roots` reach into the index of `r`, so that it knows which names of the project the
+toolchain declares too. -/
+def Tool.addTo (t : Tool) (r : Records) (roots : Array Name) : IO Unit := do
+  let new := roots.filter fun n => !n.isAnonymous
+  if ← new.allM fun n => return (← t.indexed.get).contains n then return
+  let arts ← t.arts new
+  let setup : ModuleSetup := {name := `toolchain, importArts := arts, importArtsComplete := true}
+  let c ← Closure.ofSetup setup (fun m => t.record arts m) (new.map ({module := ·})) false
+  r.addToolchain c
+  t.indexed.modify fun s => c.modules.foldl (init := s) (·.insert ·.name)
+
+/-- The entries of the project modules that the imports `imports` of the module `self` reach, each with the parts that
+Lake hands a compile. -/
+def ownArts (self : Name) (level : UsagePlan.ImporterLevel) (imports : Array Import)
+    (importsOf : Name → Option (Array Import)) (filesOf : Name → Option (UsagePlan.SlotFiles FilePath)) :
+    NameMap ImportArtifacts :=
+  let target (i : Import) : Option Name := (importsOf i.module).map fun _ => i.module
+  let walk : UsagePlan.SlotWalk Id Name Import ImportArtifacts := {
+    name := id, imports := fun m => pure ((importsOf m).getD #[]), target
+    importAll := (·.importAll), isExported := (·.isExported), isMeta := (·.isMeta)
+    slot := fun m all => pure <| .ofArrays <| (filesOf m).elim #[] (·.slot all)
+    kind := fun arts => UsagePlan.slotKind arts.toArrays
+    hand := fun h arts =>
+      match h.rows? arts.olean?.toArray arts.oleanServer?.toArray arts.irSig?.toArray arts.irParts with
+      | some rows => .ofArrays rows
+      | none => arts }
+  Id.run <| UsagePlan.walkSlots walk level .build <|
+    imports.filterMap fun i => UsagePlan.DirectImport.ofMention? self i (target i)
+
+/-- The header of a module as its importers follow it. -/
+structure Header where
+  imports : Array Import
+  files : UsagePlan.SlotFiles FilePath
+  contrib : FilePath
+
+/-- Every module that the module `self` with these imports loads, as `lake build` hands it: the project's, which
+`headers` gives, and the toolchain's. -/
+def Tool.importArts (t : Tool) (self : Name) (level : UsagePlan.ImporterLevel) (imports : Array Import)
+    (headers : Name → Option Header) : IO (NameMap ImportArtifacts) := do
+  let own := ownArts self level imports (fun n => (headers n).map (·.imports)) fun n => (headers n).map (·.files)
+  let outside (is : Array Import) : Array Name :=
+    is.filterMap fun i => if (headers i.module).isSome then none else some i.module
+  let roots := own.foldl (init := outside imports) fun acc n _ => acc ++ (headers n).elim #[] (outside ·.imports)
+  let mut arts ← t.arts roots
+  for (n, a) in own do
+    arts := arts.insert n {a with contrib? := (headers n).map (·.contrib), origin? := some .workspace}
+  return arts
+
+end LeanPlug

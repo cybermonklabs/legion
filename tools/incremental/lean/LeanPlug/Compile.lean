@@ -1,0 +1,124 @@
+import LeanPlug.Project
+import Lake.Build.Usage.SelfCheck
+
+/-!
+# One compile
+
+Runs `lean` as `lake build` runs it, puts the outputs in their places, and reads back what the compile asked: the
+questions of its trace, and the files that `lean --reads` lists beside the imports.
+-/
+
+open Lean Lean.ModuleUsage Lake Lake.Usage System
+
+namespace LeanPlug
+
+/-- What a compile asked of the machine, for the engine to answer. -/
+inductive Used where
+  | file (path : String)
+  | dir (path : String)
+  deriving BEq, Hashable
+
+structure Compiled where
+  /-- Why it failed. -/
+  failed? : Option String := none
+  outputs : Array (String × FilePath) := #[]
+  /-- The messages, as Lake keeps them. -/
+  log : String := ""
+  questions : Array (Question × Digest) := #[]
+  used : Array Used := #[]
+  /-- The files of other modules that it opened, for which its questions stand. -/
+  inParts : Array String := #[]
+  /-- What may be missing from the questions, each a sentence. -/
+  missing : Array String := #[]
+  ms : Nat := 0
+
+/-- What the read record at `file` says that the compile used, besides the imports of `setup`, the scratch directory
+`stage` and the setup file: files and directories, and what no question can stand for. -/
+def readsOf (p : Project) (file : FilePath) (setup : ModuleSetup) (stage setupFile : FilePath) :
+    IO (Array Used × Array String × Array String) := do
+  let bad (why : String) := (#[], #[], #[why])
+  let some j := (← (IO.FS.readFile file).toBaseIO).toOption >>= fun t => (Json.parse t).toOption
+    | return bad "it left no list of the files that it read"
+  unless (j.getObjValAs? Nat "version").toOption == some Lean.ReadRecord.version do
+    return bad "its list of read files has another version"
+  let .ok (rows : Array (Array String)) := j.getObjValAs? _ "reads" | return bad "its list of read files is damaged"
+  let handed : Std.HashSet String := setup.importArts.foldl (init := {}) fun s _ a =>
+    if a.origin? == some .toolchain then s else a.toArrays.foldl (init := s) fun s part =>
+      part.foldl (init := s) (·.insert ·.toString)
+  let mut used : Std.HashSet Used := {}
+  let mut parts : Std.HashSet String := {}
+  let mut missing := #[]
+  for r in rows do
+    let #[path, op, phases, state, _, _, _, _] := r | return bad "its list of read files is damaged"
+    if op == "getenv" then
+      -- the compile's environment is fixed (`compileLeanModule`), and its identity holds each variable but these two
+      if state != "unset" && (path == "LEAN_PATH" || path == "LD_LIBRARY_PATH") then missing := missing.push s!"it read the variable {path}"
+      continue
+    if path == setupFile.toString || path.startsWith (stage.toString ++ "/") || path == stage.toString then continue
+    if handed.contains path && phases == "h" then
+      parts := parts.insert (p.name path)
+      continue
+    match op with
+    | "open" | "digest" | "exists" | "mmap" => used := used.insert (.file (p.name path))
+    | "readdir" => used := used.insert (.dir (p.name path))
+    | _ => missing := missing.push s!"no question stands for `{op}` of {path}"
+  return (used.toArray, parts.toArray, missing)
+
+/-- Compiles `m`, whose imports are settled. -/
+def Project.compile (p : Project) (m : Name) : IO Compiled := do
+  let start ← IO.monoMsNow
+  let s ← p.source m
+  let mod := s.module
+  let (spec, closure) ← match ← p.closure s with
+    | .ok r => pure r
+    | .error r => return {failed? := some r.render}
+  let stage := mod.pkg.buildDir / "leanplug" / m.toString
+  if ← stage.pathExists then IO.FS.removeDirAll stage
+  IO.FS.createDirAll stage
+  let staged (file : FilePath) : FilePath := stage / (file.fileName.getD "out")
+  let reads := stage / "reads.lean.json"
+  let args := mod.weakLeanArgs ++ mod.leanArgs ++ #[s!"--reads={reads}", s!"--qtrace={staged mod.qtraceFile}",
+    s!"--qcontrib={staged mod.qcontribFile}", s!"--qtimes={staged mod.qtimesFile}",
+    s!"--qtrace-identity={(compileIdentity spec).hex}"]
+  let parts : Array (String × FilePath) := #[("olean", mod.oleanFile), ("ilean", mod.ileanFile), ("c", mod.cFile)] ++
+    if s.isModule then #[("olean.server", mod.oleanServerFile), ("olean.private", mod.oleanPrivateFile),
+      ("ir.sig", mod.irSigFile), ("ir", mod.irFile)] else #[]
+  let out (part : String) : Option FilePath := (parts.find? (·.1 == part)).map (staged ·.2)
+  let arts : ModuleArtifacts := {
+    lean? := mod.leanFile, olean? := out "olean", oleanServer? := out "olean.server", oleanPrivate? := out "olean.private"
+    ilean? := out "ilean", irSig? := out "ir.sig", ir? := out "ir", c? := out "c" }
+  let relFile : FilePath := spec.sourceName
+  let act : LogIO Unit := compileLeanModule relFile relFile spec.setup mod.setupFile arts args p.ws.leanPath p.lean.lean
+    (takeSlot := false) (cwd? := some mod.pkg.dir) (leanEnv := p.env.filter (·.1 != "PATH"))
+  let (ok?, log) ← act.run?
+  let logText := (toJson (log.filter (·.level ≥ .info))).compress
+  if ok?.isNone then
+    let errors := log.entries.filter (·.level == .error) |>.map (·.message.trimAscii.toString)
+    return {failed? := some ("; ".intercalate errors.toList), log := logText, ms := (← IO.monoMsNow) - start}
+  let mut missing := #[]
+  if (← p.readSource mod).sha256 != s.sha256 then missing := missing.push "its source changed while it compiled"
+  let bytes ← IO.FS.readBinFile (staged mod.qtraceFile)
+  let trace ← ofExcept "its question trace" (Trace.decode? bytes)
+  -- the reads that no question stands for, as Lake's decision refuses them (`candidateFailure`, `searchFreeRefusal?`)
+  let strict ← mayBeStrict spec
+  for (flag, detail) in trace.flags do
+    unless flag == .sealed && clockOnly strict trace.sealedReaders do missing := missing.push s!"{flag.label}: {detail}"
+  unless trace.searchFree do missing := missing.push "it could load an import through the search path"
+  let (used, inParts, unread) ← readsOf p reads spec.setup stage mod.setupFile
+  -- Lake's own check: the answers that the compile saw are the ones that the records of its imports give
+  let check ← SelfCheck.compare trace (← p.answerer spec closure)
+  for (q, saw, now) in check.misses do
+    missing := missing.push s!"it saw {saw.text} for {q.render}, and the records of its imports give {now.text}"
+  let mut outputs := #[]
+  for (part, file) in parts ++ #[("qcontrib", mod.qcontribFile), ("qtrace", mod.qtraceFile)] do
+    if ← (staged file).pathExists then
+      if let some dir := file.parent then IO.FS.createDirAll dir
+      IO.FS.rename (staged file) file
+      outputs := outputs.push (part, file)
+  IO.FS.removeDirAll stage
+  p.readRecord m
+  return {
+    outputs, log := logText, questions := trace.questions, used, inParts, missing := missing ++ unread
+    ms := (← IO.monoMsNow) - start }
+
+end LeanPlug
