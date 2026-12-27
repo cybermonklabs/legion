@@ -3,6 +3,12 @@
 `bun test` runs every file of a package in one process, so what one file leaves behind is what the next file reads:
 a directory, an environment variable, a port, a container, a cache.
 These rules are how a file leaves nothing behind.
+
+A controller-p0 process case declares its read files in `packages/pi-legion/BUILD.bazel`.
+The scored and capture input targets run one shared guard, `controller-p0-inputs.test.ts`, against their respective data sets.
+It follows imports and literal paths, includes each explicitly declared computed read, and names missing paths as failed tests.
+Its planted-removal rows keep the import, shell-path and computed-read checks from passing when a path is absent.
+
 `@legion/test-fixtures` holds the shared pieces, and nine packages depend on it:
 cipher-client, claude-envoy, contracts, dispatch, envoy-client, pi-envoy, pi-legion, pi-shared and proof-editor.
 The one Bun package that does not is the fixture package itself, whose tests import its sources by relative path.
@@ -38,7 +44,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   the most one run holds at once, times the runs that may share the host, because a tmpfs is often small (a Kubernetes pod's is 64 MiB), keeps what a stopped run never removed, and fails a write past its end with ENOSPC.
   tmpfs charges a page for each file that holds data, so a suite that removes files it has read holds less.
   Both remove a tree a test left read-only:
-  the removal chmods `u+rwX` down the tree first, following no symlink out of it and leaving a file's own mode alone, because `rmSync` alone fails on the 0555 directories and 0444 files a Go module cache writes, and because a file in such a tree can be a hard link to one outside it.
+  the removal runs `/bin/rm -rf` first, and only when that fails or cannot be started (ENOENT or EACCES) chmods `u+rwX` down the tree and removes it again, following no symlink out of it and leaving a file's own mode alone, because `rm -rf` alone fails on the 0555 directories a Go module cache writes, and because a file in such a tree can be a hard link to one outside it.
 
 - When a test writes temporary files Bun loads as modules, pass `bunModuleRoot()` (`@legion/test-fixtures/bun-module-root`) as the `root` of `temporaryDirectory` or `temporaryDirectories`.
   It tries `tmpdir()`, its nearest clean non-root ancestor when `tmpdir()` holds `?` or `\`, then `/tmp`.
@@ -66,7 +72,8 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   Under a `HOME` of the test's own it refuses the real home's config as untrusted, or finds no version, and exits 1 before the program runs;
   behind a stand-in of the same name first on `PATH` it falls back to the stand-in, which runs the shim again, and mise stops with "shim fallback recursion detected".
   `hostTool` takes what `mise which` names for a shim, or the program the shim would fall back to, and skips the directory a stand-in lives in when it is given one.
-  So every gate and every PATH a test builds from it holds real programs (`hostToolsBin` links them into a directory of the test's own), and on a host without mise it runs no mise at all.
+  On a host without mise, `hostTool` does not run mise.
+  Use `hostToolsBin` from `@legion/test-fixtures/host-tools-bin` to link the resolved programs into a directory for the test's `PATH`.
   `hostTool` sees through a link to mise alone: a `python3` first on `PATH` that is a wrapper script, not a link to mise, it returns unchanged (`programAt`), and a wrapper that finds its program through the caller's `HOME` fails under the child's.
   A test that runs a rig's children under a `HOME` of its own, where they start tools by name, gives them `callerMiseEnvironment(stateDir)` (`@legion/test-fixtures/mise-environment`), which makes their mise state directory and fills it with the caller's trust records, so a shim they reach finds the caller's installs, configuration and trust records, and applies none of that configuration's `[env]` over the variables the test gives them (`MISE_NO_ENV=1`).
 
@@ -196,3 +203,9 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   On Linux such a client no longer reaches it; elsewhere it still can.
   And it reads each POST body with `readStandinBody` (`standin-body`), which refuses a non-empty body that is no JSON object with a 400 naming the request, prints the same line, and leaves the request unrecorded, where a parse that throws out of `Bun.serve`'s `fetch` fails whichever test is running.
   A request with a JSON object body, an empty body or no body is recorded and answered as the case's own answer decides.
+
+- A pane that `runLegionPane` builds loads `packages/pi-shared/test/standin-send-order-extension.ts` before every other extension, and that extension numbers each request in the order in which its thread of Oh My Pi sent it.
+  The stand-in records a request when it has read the body, and two requests that Oh My Pi has in flight at once reach it in either order, so the stand-in's order is not the order in which Oh My Pi sent them.
+  A check that reads the order of a pane's requests takes them from `inSendOrder` (`packages/pi-shared/test/standin-send-order.ts`).
+  `inSendOrder` refuses a request that it selects and that came with no number.
+  It also refuses a launch whose requests came from two threads: a subagent of Oh My Pi can run in a thread of its own, and no number orders its requests among its parent's.

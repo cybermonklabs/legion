@@ -268,9 +268,13 @@ func knownSessionMoveHook(known *session.KnownSessions, logger *logging.Logger) 
 	}
 }
 
-func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []listenerCache) bool {
+func rebuildCannotRepair(err error) bool {
 	var missing *bucketsMissingError
-	if err == nil || errors.Is(err, errRoleLaneInactive) || !client.Connected() || errors.As(err, &missing) {
+	return errors.Is(err, errRoleLaneInactive) || errors.As(err, &missing)
+}
+
+func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []listenerCache) bool {
+	if err == nil || rebuildCannotRepair(err) || !client.Connected() {
 		return false
 	}
 	if errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, errDurableUnbound) ||
@@ -407,7 +411,7 @@ func runSelfHealthMonitor(
 						logger.Warn("self-health probe after rebuild failed", slog.Int("consecutive", terminalFailures), slog.String("error", err.Error()))
 						if readsDisconnected() {
 							disconnectedFailures = 1
-						} else if errors.Is(err, errRoleLaneInactive) {
+						} else if rebuildCannotRepair(err) {
 							terminalFailures = 0
 						}
 					}
@@ -1107,6 +1111,8 @@ func main() {
 
 	var startingClient atomic.Pointer[bus.Client]
 	start := newNATSStart(listenerCredentialWait)
+	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
+	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
 	start.extra = dialOptions
 	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
 
@@ -1709,7 +1715,16 @@ func main() {
 
 	monitorCtx, monitorCancel := context.WithCancel(context.Background())
 	probeDurable := func() error {
-		err := durableProbe(monitorCtx, client, consumer)
+		err := durableProbe(monitorCtx, client, consumer, func(info *nats.ConsumerInfo, at time.Time) {
+			if relays.owned.Load() {
+				return
+			}
+			subject := info.Config.DeliverSubject
+			acquisition := bindings.acquire()
+			acquisition.read(info, at, subject)
+			acquisition.bound(subject)
+			relays.setOwned(true)
+		})
 		if errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, errDurableUnbound) {
 			relays.setOwned(false)
 		}

@@ -61,7 +61,7 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 	reader := refs.VisibilityArg(who)
 	after := ""
 	if c := asked.cursor; c != nil {
-		if c.Issue != key || c.Branch != branch {
+		if c.Issue != key || !c.matchesBranch(branch) || c.SourceArtifact != "" {
 			return displaymodel.IssueTreeRead{}, errorf(apicode.InvalidQuery, "cursor does not match this branch: read its first page again")
 		}
 		after = c.Source
