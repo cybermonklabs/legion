@@ -39,11 +39,22 @@ pub const NEVER_SEEN: &[&str] = &[
     "random numbers",
     "the processor's own answers (cpuid, rdtsc)",
     "the order in which threads and processes ran",
-    "permission bits other than execute, and the owner, of a path",
-    "the time of a file whose content is the same, and the time of a directory",
-    "who connects to a port that the work opens",
+    "permission bits other than whether anybody may execute it, and the owner, of a path",
+    "the number, the names, the holes and the flags of a file, and whether two names are one file",
+    "the time of a file whose content is the same, the time of a directory, and the size of a file that may not be read",
+    "the order in which a directory gives its names",
+    "who connects to a port that the work opens, and whether a port was free",
     "how much time and memory the work used",
-    "a change by somebody else during the run that was taken back before anybody asked again",
+    "the load, the free memory and the number of processes, which come with the total memory",
+    "which processors the work may use, beside how many",
+    "how much space is free in a file system, where that was asked through an open file (`fstatfs`)",
+    "how wide the terminal is",
+    "a signal from outside, and what inotify tells of the files of others",
+    "a change by somebody else during the run that was taken back before anybody asked again, or that was made through a \
+     shared mapping",
+    "what an earlier unit left in the memory, in an open file or in a helper of the process that does this one, and what two \
+     units hand each other over a pipe",
+    "what was in a file before the unit wrote its own result there",
     "where the root is: a path below it is named from there",
     "which file system is mounted at a path below /proc or /sys",
     "an extended attribute of a file that had none",
@@ -305,10 +316,10 @@ impl Watched {
     /// Ends the process and everything that it started, also what left its process group or its session.
     pub fn kill(&mut self) {
         self.process.kill();
-        // One that is about to start another can do so until it is dead, so this looks again until none is left.
+        // Those that lost their parent before this. The recorder is the one that they were given to.
         for _ in 0..100 {
-            let left: Vec<i32> =
-                self.world.processes().into_iter().filter(|pid| mem::alive(*pid) && mem::in_tree(*pid)).collect();
+            let is_left = |pid: &i32| mem::whose(*pid) == mem::Whose::Work && !mem::is_dead(*pid);
+            let left: Vec<i32> = self.world.known().into_iter().filter(is_left).collect();
             if left.is_empty() {
                 return;
             }

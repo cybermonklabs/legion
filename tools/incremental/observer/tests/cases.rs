@@ -3,6 +3,7 @@
 //! Each case runs one small program under the recorder and asks the record at once. Then it changes one input and asks
 //! again. The controls hide one call at a time from the recorder: at least one case must then fail, or no case rests on it.
 
+mod outside;
 mod small;
 
 use std::collections::BTreeMap;
@@ -85,6 +86,12 @@ fn odd(name: &'static str, way: &[&str], want: Want) -> Case {
 /// A line of the shell, in the directory of the case.
 fn sh(name: &'static str, line: &str, want: Want) -> Case {
     case(name, &["/bin/sh", "-c", line], want)
+}
+
+/// The record has this text.
+fn has(mut case: Case, text: &'static str) -> Case {
+    case.has = Some(text);
+    case
 }
 
 impl Case {
@@ -210,10 +217,6 @@ fn cases() -> Vec<Case> {
     };
     let with_env = |mut case: Case, name, value: &str| {
         case.env_after.insert(name, value.to_owned());
-        case
-    };
-    let has = |mut case: Case, text| {
-        case.has = Some(text);
         case
     };
     let mut all = vec![
@@ -417,13 +420,19 @@ fn cases() -> Vec<Case> {
             assert!(Command::new("/bin/sh").args(["-c", line, "sh"]).arg(d.join("t")).status().unwrap().success());
         }),
         odd("a path that is not UTF-8", &["look-ff", "{d}"], gap("name: ")),
-        odd("a file through io_uring", &["uring", "{d}/a"], gap("io_uring")).setup(old()),
+        // The kernel seems to have none, so the program reads the file in the plain way.
+        odd("a file by a program that would like io_uring", &["uring-or-read", "{d}/a"], changed("file a"))
+            .setup(old())
+            .change(new()),
         odd("a file by a 32-bit call", &["int80", "{d}/a"], gap("32-bit")).setup(old()),
         odd("shared memory of the system", &["shm"], gap("call: call 29")),
         odd("the free space of a disk", &["statfs", "{d}"], gap("how much space is free")),
         odd("the free space of what the kernel makes up", &["statfs", "/sys"], Want::Same),
         odd("the free space where nothing is", &["statfs", "{d}/a"], changed("file a: was nothing")).change(old()),
-        odd("the free space of a disk, by descriptor", &["fstatfs", "{d}"], gap("how much space is free")),
+        has(
+            odd("the free space of a disk, by descriptor", &["fstatfs", "{d}"], Want::Same),
+            "through an open file (`fstatfs`)",
+        ),
         odd("a file handle", &["handle", "{d}/a"], gap("call: call 303")).setup(old()),
         odd("a program run from memory", &["memfd-exec"], gap("program: ")),
         odd("a mount of its own", &["mount", "{d}/s", "{d}/t"], gap("namespace: "))
@@ -518,6 +527,7 @@ fn cases() -> Vec<Case> {
         gap("process: it asks for a process"),
     ));
     all.extend(small::cases());
+    all.extend(outside::cases());
     let mut own_net =
         odd("a server of its own, in a network of its own", &["netns-own"], gap("a question about the network"));
     own_net.lacks = Some("network: ");

@@ -42,7 +42,8 @@ pub fn is_empty(tid: i32, at: u64) -> bool {
 }
 
 /// A path argument, made absolute. Empty where the call gave an empty path.
-pub fn path(tid: i32, dir: i32, at: u64) -> Result<Vec<u8>, i32> {
+/// With that, whether it ends in a slash or in `/.`, so that the kernel follows a link there.
+pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool), i32> {
     let mut b = [0u8; PATH_MAX as usize];
     // Most paths are short: read one small piece first.
     let mut got = read(tid, at, &mut b[..256])?;
@@ -57,15 +58,16 @@ pub fn path(tid: i32, dir: i32, at: u64) -> Result<Vec<u8>, i32> {
         }
     };
     if end == 0 {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
+    let follows = b[..end].ends_with(b"/") || b[..end].ends_with(b"/.");
     if b[0] == b'/' {
-        return Ok(clean(&b[..end]));
+        return Ok((clean(&b[..end]), follows));
     }
     let mut base = if dir == AT_FDCWD { link(&format!("/proc/{tid}/cwd"))? } else { fd_path(tid, dir)? };
     base.push(b'/');
     base.extend_from_slice(&b[..end]);
-    Ok(clean(&base))
+    Ok((clean(&base), follows))
 }
 
 pub fn absolute(tid: i32, dir: i32, path: &[u8]) -> Vec<u8> {
@@ -141,7 +143,16 @@ pub fn link_end(p: &[u8]) -> Vec<u8> {
 /// The start of a program's file.
 pub fn head(p: &[u8]) -> Option<Vec<u8>> {
     use std::io::Read;
-    let f = std::fs::File::open(Path::new(std::ffi::OsStr::from_bytes(p))).ok()?;
+    use std::os::unix::fs::OpenOptionsExt;
+    // Only a file can be a program. A FIFO would keep the recorder waiting for somebody who writes to it.
+    let f = std::fs::File::options()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(Path::new(std::ffi::OsStr::from_bytes(p)))
+        .ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
     let mut b = Vec::with_capacity(PAGE);
     f.take(PAGE as u64).read_to_end(&mut b).ok()?;
     Some(b)
@@ -290,11 +301,6 @@ pub fn is_dead(tid: i32) -> bool {
     }
 }
 
-/// Whether a process is alive.
-pub fn alive(pid: i32) -> bool {
-    pid > 0 && (unsafe { kill(pid, 0) } == 0 || errno() == EPERM)
-}
-
 /// The processes that a [`crate::Watched`] waits for itself. Nothing else may bury one of them: two recorders can run in
 /// one process, and each has to hear how its own work ended.
 static OWNED: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
@@ -333,21 +339,63 @@ pub fn bury() {
     }
 }
 
-/// Whether a process descends from the observer. An orphan is given to the observer, which asked
-/// for that (PR_SET_CHILD_SUBREAPER), so the chain does not break.
-pub fn in_tree(pid: i32) -> bool {
-    let me = std::process::id() as i32;
-    let mut p = pid;
-    while p > 1 {
-        if p == me {
-            return true;
-        }
-        match status(p, "PPid") {
-            Some(up) => p = up,
-            None => return true, // gone or never there: nothing outside answered
+/// Whose a process is, as far as the kernel says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whose {
+    /// Of the work: it is below the recorder.
+    Work,
+    /// The recorder itself, which is the parent of the work.
+    Client,
+    Stranger,
+    /// No process has this number.
+    Nobody,
+}
+
+/// Whose the process with this number is.
+pub fn whose(pid: i32) -> Whose {
+    let me = std::process::id().cast_signed();
+    if pid == me {
+        return Whose::Client;
+    }
+    let mut at = pid;
+    for step in 0..256 {
+        match process(at) {
+            Some((parent, _)) if parent == me => return Whose::Work,
+            Some((parent, _)) if parent > 0 => at = parent,
+            Some(_) => return Whose::Stranger,
+            // One above it has just ended. Its children are given to somebody, and that is told at the next look.
+            None if step == 0 => return Whose::Nobody,
+            None => return if process(pid).is_some() { whose_again(pid, me) } else { Whose::Nobody },
         }
     }
-    false
+    Whose::Stranger
+}
+
+fn whose_again(pid: i32, me: i32) -> Whose {
+    if parents(pid).last().and_then(|top| process(*top)).is_some_and(|(parent, _)| parent == me) {
+        Whose::Work
+    } else {
+        Whose::Stranger
+    }
+}
+
+/// All processes below this one.
+pub fn below(first: i32) -> Vec<i32> {
+    let names = std::fs::read_dir("/proc").into_iter().flatten();
+    let pids = names.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok());
+    let all: std::collections::HashMap<i32, i32> = pids.filter_map(|pid| Some((pid, process(pid)?.0))).collect();
+    let is_below = |pid: &i32| {
+        let mut at = *pid;
+        for _ in 0..256 {
+            match all.get(&at) {
+                Some(parent) if *parent == first => return true,
+                Some(parent) => at = *parent,
+                None => return false,
+            }
+        }
+        false
+    };
+    all.keys().filter(|pid| is_below(pid)).copied().collect()
 }
 
 pub fn age_ms(t: (i64, i64)) -> i64 {

@@ -51,31 +51,6 @@ fn int80(path: &str) {
     }
 }
 
-/// Opens and reads a file through a ring: the only call is io_uring_enter.
-fn uring(path: &str) {
-    unsafe {
-        let mut p = [0u32; 30];
-        let r = must(syscall(SYS_io_uring_setup, 4, p.as_mut_ptr()), "io_uring_setup");
-        let map = |len: usize, off: i64| {
-            mmap(std::ptr::null_mut(), len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, r, off) as *mut u8
-        };
-        let (sq, cq, sqes) = (map(4096, 0), map(4096, 0x800_0000), map(4096, 0x1000_0000) as *mut u64);
-        let name = c(path);
-        // sq_off: head tail mask entries flags dropped array; cq_off: head tail mask entries overflow cqes
-        *sqes = 18 | (AT_FDCWD as u32 as u64) << 32; // IORING_OP_OPENAT
-        *sqes.add(1) = 0;
-        *sqes.add(2) = name.as_ptr() as u64;
-        *(sq.add(p[16] as usize) as *mut u32) = 0;
-        *(sq.add(p[11] as usize) as *mut u32) = 1;
-        must(syscall(SYS_io_uring_enter, r, 1, 1, 1, 0, 0), "io_uring_enter");
-        let res = *(cq.add(p[25] as usize + 8) as *const i32);
-        println!("ring open: {res}");
-        if res >= 0 {
-            show_fd(res);
-        }
-    }
-}
-
 /// Makes this very call, whatever the C library would make in its place, and then uses what it did.
 fn raw(call: &str, one: &str, two: &str) {
     let here = AT_FDCWD;
@@ -186,6 +161,26 @@ fn send_list(call: &str, to: &str) {
             let mut all = [mmsghdr { msg_hdr: message, msg_len: 0 }];
             // The call itself, since musl makes several `sendmsg` of it.
             println!("{}", syscall(SYS_sendmmsg, from, all.as_mut_ptr(), 1, 0));
+        }
+    }
+}
+
+/// Asks something about a process.
+fn probe(what: &str, pid: i32) -> i64 {
+    let mut out = [0u64; 32];
+    let head = [0x2008_0522u32, pid as u32];
+    unsafe {
+        match what {
+            "getpgid" => syscall(SYS_getpgid, pid),
+            "getsid" => syscall(SYS_getsid, pid),
+            "getpriority" => syscall(SYS_getpriority, PRIO_PROCESS, pid),
+            "prlimit" => syscall(SYS_prlimit64, pid, RLIMIT_NOFILE, 0, out.as_mut_ptr()),
+            "sched_getparam" => syscall(SYS_sched_getparam, pid, out.as_mut_ptr()),
+            "sched_getaffinity" => syscall(SYS_sched_getaffinity, pid, 128, out.as_mut_ptr()),
+            "capget" => syscall(SYS_capget, head.as_ptr(), out.as_mut_ptr()),
+            "tkill" => syscall(SYS_tkill, pid, 0),
+            "killpg" => syscall(SYS_kill, -pid, 0),
+            other => panic!("odd: no question named {other}"),
         }
     }
 }
@@ -419,7 +414,76 @@ fn main() {
         },
         "netlink-other" => unsafe { println!("{}", socket(AF_NETLINK, SOCK_RAW, NETLINK_AUDIT)) },
         "int80" => int80(s(1)),
-        "uring" => uring(s(1)),
+        "uring-or-read" => unsafe {
+            let mut parameters = [0u8; 120];
+            if syscall(SYS_io_uring_setup, 4, parameters.as_mut_ptr()) >= 0 {
+                println!("there is a ring");
+                std::process::exit(1);
+            }
+            show(s(1));
+        },
+        "getlk" | "lease" => unsafe {
+            let f = must(open(c(s(1)).as_ptr(), O_RDWR) as _, "open");
+            let mut lock: flock = std::mem::zeroed();
+            lock.l_type = F_WRLCK as _;
+            println!(
+                "{}",
+                if s(0) == "getlk" { fcntl(f, F_GETLK, &raw mut lock) } else { fcntl(f, F_SETLEASE, F_WRLCK) }
+            );
+            println!("{}", lock.l_type);
+        },
+        // Is the server, or else calls the one that is there.
+        "unix-or-call" => match std::os::unix::net::UnixListener::bind(s(1)) {
+            Ok(_) => println!("it serves"),
+            Err(_) => println!("{:?}", std::os::unix::net::UnixStream::connect(s(1)).map(drop)),
+        },
+        "abstract-or-call" => {
+            use std::os::linux::net::SocketAddrExt;
+            let at = std::os::unix::net::SocketAddr::from_abstract_name(s(1)).unwrap();
+            match std::os::unix::net::UnixListener::bind_addr(&at) {
+                Ok(_) => println!("it serves"),
+                Err(_) => println!("{:?}", std::os::unix::net::UnixStream::connect_addr(&at).map(drop)),
+            }
+        }
+        "unix-by-fd" => unsafe {
+            let dir = must(open(c(s(1)).as_ptr(), O_PATH) as _, "open");
+            let path = format!("/proc/self/fd/{dir}/{}", s(2));
+            println!("{:?}", std::os::unix::net::UnixStream::connect(path).map(drop));
+        },
+        "bind" => println!("{:?}", std::net::TcpListener::bind(s(1)).map(drop)),
+        "tcp-shared" => unsafe {
+            let to: std::net::SocketAddrV4 = s(1).parse().unwrap();
+            let l = socket(AF_INET, SOCK_STREAM, 0);
+            let one = 1;
+            setsockopt(l, SOL_SOCKET, SO_REUSEPORT, (&raw const one).cast(), 4);
+            let mut at: sockaddr_in = std::mem::zeroed();
+            at.sin_family = AF_INET as _;
+            at.sin_port = to.port().to_be();
+            at.sin_addr.s_addr = u32::from(*to.ip()).to_be();
+            must(bind(l, (&raw const at).cast(), size_of::<sockaddr_in>() as _) as _, "bind");
+            must(listen(l, 8) as _, "listen");
+            println!("{:?}", std::net::TcpStream::connect(to).map(drop));
+        },
+        "probe" => println!("{}", probe(s(1), s(2).parse().unwrap())),
+        "probe-own" => {
+            let mut child = Command::new("/bin/sleep").arg("5").spawn().unwrap();
+            for what in [
+                "getpgid",
+                "getsid",
+                "getpriority",
+                "prlimit",
+                "sched_getparam",
+                "sched_getaffinity",
+                "capget",
+                "tkill",
+            ] {
+                for pid in [std::process::id() as i32, child.id() as i32] {
+                    println!("{what}: {}", probe(what, pid) >= 0);
+                }
+            }
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
         "xattr" => unsafe {
             let mut b = [0u8; 64];
             println!("{}", getxattr(c(s(1)).as_ptr(), c"user.x".as_ptr(), b.as_mut_ptr().cast(), 64));

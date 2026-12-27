@@ -76,7 +76,8 @@ pub fn start(
     if pid == 0 {
         unsafe {
             prctl(PR_SET_PDEATHSIG, SIGKILL);
-            setpgid(0, 0);
+            // The recorder's own program may ignore it, as each one written in Rust does.
+            signal(SIGPIPE, SIG_DFL);
             let mut answer = if chdir(dir.as_ptr()) == 0 { 0 } else { -errno() };
             if let Some(filter) = filter
                 && answer == 0
@@ -165,12 +166,24 @@ impl Child {
 }
 
 impl Child {
-    /// Ends the process and everything that it started. A process group is what the work would have to leave on purpose.
+    /// Ends the process and all that is below it.
     pub fn kill(&mut self) {
         if self.pid > 0 {
-            unsafe {
-                libc::kill(-self.pid, SIGKILL);
-                libc::kill(self.pid, SIGKILL);
+            // First each is stopped, so that none starts another one while this looks for them.
+            let mut all = Vec::new();
+            for _ in 0..100 {
+                let new: Vec<i32> = crate::mem::below(self.pid).into_iter().filter(|pid| !all.contains(pid)).collect();
+                if new.is_empty() {
+                    break;
+                }
+                for pid in &new {
+                    unsafe { libc::kill(*pid, SIGSTOP) };
+                }
+                all.extend(new);
+            }
+            all.push(self.pid);
+            for pid in all {
+                unsafe { libc::kill(pid, SIGKILL) };
             }
             wait(self.pid);
             self.pid = -1;

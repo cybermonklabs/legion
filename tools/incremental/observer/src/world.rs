@@ -14,6 +14,7 @@
 
 use crate::answer::{self, Stamp};
 use crate::cache::Cache;
+use crate::mem::Whose;
 use crate::own::{Owned, Owner, below, join, split, ups};
 use crate::span::{FILE, Gap, Item, LINK, Mark, NAMES, SHARED, Spans};
 use crate::{Ask, Digest, Fact, Got, Seen, Settings, mem, net};
@@ -89,6 +90,8 @@ struct State {
     canary: bool,
     /// Whether the work ever made a netlink socket.
     has_netlink: bool,
+    /// The processes that set a timer. Its signal ends a wait.
+    timers: HashSet<i32>,
 }
 
 /// What one watched process used.
@@ -127,6 +130,7 @@ impl World {
             own_sockets: HashMap::new(),
             canary: false,
             has_netlink: false,
+            timers: HashSet::new(),
         };
         Self {
             mark: settings.mark.as_deref().map(Mark::new),
@@ -149,9 +153,9 @@ impl World {
         self.cache.lock().unwrap_or_else(|held| held.into_inner())
     }
 
-    /// Every process of the work that started a program.
-    pub fn processes(&self) -> Vec<i32> {
-        self.state().spans.programs()
+    /// Every process of the work that was ever seen.
+    pub fn known(&self) -> Vec<i32> {
+        self.state().spans.known()
     }
 
     /// Writes the digests that this run found, for the next one.
@@ -175,7 +179,7 @@ impl World {
             }
         }
         // A process is born with these, and the calls that ask for them bring nothing in, so they never stop.
-        for what in ["identity", "limits"] {
+        for what in ["identity", "limits", "terminal"] {
             spans.targets[SHARED].note(Item::Host(what));
         }
     }
@@ -309,7 +313,7 @@ impl World {
             let there = there.map_or_else(|| answer::stat(&had.path, true), Ok);
             match &there {
                 // What the kernel makes up has no stamp that says anything, so it is read at once.
-                Ok(found) if found.st_mode & S_IFMT == S_IFREG && !answer::is_made_up(&had.path) => {
+                Ok(found) if found.st_mode & S_IFMT == S_IFREG && !answer::is_on_made_up(&had.path, found) => {
                     let stamp = answer::stamp(found);
                     had.stamp = Some((stamp, found.st_mode));
                     // A write within one tick of the clock would not move the stamp, so content that has only just changed
@@ -319,6 +323,10 @@ impl World {
                     }
                 }
                 _ => had.file = Some(answer::file(&had.path, &there)),
+            }
+            // The recorder looks from its own process, so there it sees its own files and not those of the work.
+            if !had.path.starts_with(b"/proc/") && is_by_way_of_proc(&had.path, &there) {
+                return Some(("process", "it leads through /proc/self by another way".to_owned()));
             }
             None
         });
@@ -663,6 +671,17 @@ impl World {
             self.close(&mut state, path);
             self.close_listing(&mut state, path);
         }
+        let real = |state: &mut State, path: &[u8]| {
+            let (dir, name) = split(path);
+            Peer::Unix(join(&state.owned.real_dir(dir), name))
+        };
+        if let Some(by) = {
+            let from = real(&mut state, from);
+            state.bound.remove(&from)
+        } {
+            let to = real(&mut state, to);
+            state.bound.insert(to, by);
+        }
         state.owned.rename(from, to, target, is_new, is_link, is_dir);
     }
 
@@ -674,7 +693,8 @@ impl World {
         if depth == 0 && answer::stat(path, true).is_ok_and(|there| answer::runs(there.st_mode)) {
             self.state().spans.exec(tid);
         }
-        if answer::stat(path, true).is_ok_and(|there| there.st_mode & (S_ISUID | S_ISGID) != 0) {
+        let has_rights = |there: stat64| there.st_mode & (S_ISUID | S_ISGID) != 0 || answer::has_capabilities(path);
+        if answer::stat(path, true).is_ok_and(has_rights) {
             // The filter needs no_new_privs, and that takes these rights away, so the work may go another way than it goes
             // when nobody watches.
             self.gap_at(tid, "program", path, "it ran without the rights that its file gives");
@@ -703,12 +723,20 @@ impl World {
 
     fn peer(&self, call: &Call, at: u64, len: u64) {
         match mem::sockaddr(call.tid, at, len as usize) {
-            Ok(address) => {
-                if let Some(peer) = parse_peer(&address, call.tid) {
-                    self.reach(call, peer);
-                }
-            }
+            Ok(address) => match parse_peer(&address, call.tid).map(|peer| self.as_seen(call.tid, peer)) {
+                Some(Some(peer)) => self.reach(call, peer),
+                Some(None) => self.gap(call.tid, "network", "an address that only the work itself knows".to_owned()),
+                None => {}
+            },
             Err(error) => self.unread(call, error),
+        }
+    }
+
+    /// The address as the recorder has to name it: a path can lead through an open directory, as `/proc/self/fd/7/socket`.
+    fn as_seen(&self, tid: i32, peer: Peer) -> Option<Peer> {
+        match peer {
+            Peer::Unix(path) => self.own_view(tid, &path).map(Peer::Unix),
+            peer => Some(peer),
         }
     }
 
@@ -719,10 +747,8 @@ impl World {
         let found: Result<Vec<usize>, String> = match &peer {
             Peer::Unix(path) => {
                 let is_there = answer::stat(path, true).is_ok();
-                let by = {
-                    let state = self.state();
-                    state.bound.get(&peer).copied()
-                };
+                let end = mem::realpath(path).unwrap_or_else(|| path.clone());
+                let by = self.state().bound.get(&Peer::Unix(end)).copied();
                 match by {
                     // The name of a socket that the work made can be another one at the next run, and says nothing.
                     Some(by) if is_there => Ok(vec![by]),
@@ -732,24 +758,28 @@ impl World {
                     }
                 }
             }
-            Peer::Abstract(_) => {
-                let by = self.state().bound.get(&peer).copied();
-                by.map(|by| vec![by]).ok_or_else(|| "what it answers is not in the record".to_owned())
-            }
+            Peer::Abstract(name) => match net::abstracts(&call.tid.to_string(), name) {
+                Ok(who) => {
+                    let state = self.state();
+                    let who: Vec<u64> =
+                        who.into_iter().filter(|(_, takes_calls)| *takes_calls).map(|(one, _)| one).collect();
+                    let own: Option<Vec<usize>> = who.iter().map(|one| state.own_sockets.get(one).copied()).collect();
+                    match own {
+                        // It was the work's own and is closed, or nobody ever had it.
+                        Some(own) if own.is_empty() => {
+                            let by = state.bound.get(&peer).map(|by| vec![*by]);
+                            by.ok_or_else(|| "nobody listens there, and that is in no record".to_owned())
+                        }
+                        own => own.ok_or_else(|| "what it answers is not in the record".to_owned()),
+                    }
+                }
+                Err(error) => Err(format!("error {error} at the question who listens there")),
+            },
             Peer::Inet(address) if !net::is_here(address.ip()) => {
                 Err("what it answers is not in the record".to_owned())
             }
             Peer::Inet(address) => {
-                let who = call.tid.to_string();
-                let there = match mem::socket_protocol(call.tid, call.args[0] as i32) {
-                    Ok(protocol) => net::listeners(&who, protocol, *address),
-                    // gVisor does not say it. Then whoever has the port under either protocol can be the one.
-                    Err(EOPNOTSUPP) => net::listeners(&who, IPPROTO_TCP, *address).and_then(|mut all| {
-                        all.extend(net::listeners(&who, IPPROTO_UDP, *address)?);
-                        Ok(all)
-                    }),
-                    Err(error) => Err(error),
-                };
+                let there = self.listeners(call, *address);
                 let mut state = self.state();
                 match there {
                     // It was the work's own and is closed. That nobody has it now is no answer from outside.
@@ -812,10 +842,14 @@ impl World {
             let who = names.next().unwrap_or(b"");
             let what = names.next().unwrap_or(b"").to_vec();
             match std::str::from_utf8(who).ok().and_then(|who| who.parse::<i32>().ok()) {
-                Some(pid) if !mem::in_tree(pid) => {
+                Some(pid) if [Whose::Stranger, Whose::Client].contains(&mem::whose(pid)) => {
                     let text = format!("it reads {} of a process that is not the work's", answer::text(&what));
                     self.gap(tid, "process", text);
                     return None;
+                }
+                // Nobody has the number. A process of the work that has ended had it, or anybody can get it.
+                Some(pid) if mem::whose(pid) == Whose::Nobody => {
+                    return (!self.state().spans.is_known(pid)).then(|| path.to_vec());
                 }
                 Some(pid) => (pid, what),
                 None if who == b"self" || who == b"thread-self" => (tid, what),
@@ -831,7 +865,12 @@ impl World {
         let depth = match what.split(|byte| *byte == b'/').next().unwrap_or(b"") {
             b"root" | b"cwd" | b"exe" => 1,
             b"fd" | b"map_files" => 2,
-            name if OF_ITSELF.contains(&name) => return None,
+            name if OF_ITSELF.contains(&name) => {
+                if name == b"status" {
+                    self.host(tid, "cpus");
+                }
+                return None;
+            }
             name => {
                 let what = format!("/proc/self/{}: what it holds is in no record", answer::text(name));
                 self.gap(tid, "process", what);
@@ -845,7 +884,10 @@ impl World {
         }
         let to = mem::proc_link(who, &link.join(&b'/')).ok()?;
         if let Some(gone) = to.strip_suffix(b" (deleted)") {
-            if gone.starts_with(b"/") && !self.is_own(tid, gone) {
+            // Memory of its own, or a file that it made with no name (O_TMPFILE).
+            let has_no_name = gone.starts_with(b"/memfd:")
+                || split(gone).1.strip_prefix(b"#").is_some_and(|name| name.iter().all(u8::is_ascii_digit));
+            if gone.starts_with(b"/") && !has_no_name && !self.is_own(tid, gone) {
                 self.gap_at(tid, "moved", gone, "opened again after it was taken away");
             }
             return None;
@@ -874,9 +916,11 @@ impl World {
         let args = &call.args;
         let cwd = AT_FDCWD as u64;
         let tid = call.tid;
+        let ends_in_slash = Cell::new(false);
         let at = |dir: u64, path: u64| match mem::path(tid, dir as i32, path) {
-            Ok(path) if path.is_empty() => Some(path),
-            Ok(path) => {
+            Ok((path, _)) if path.is_empty() => Some(path),
+            Ok((path, ends)) => {
+                ends_in_slash.set(ends);
                 if self.mark.as_ref().is_some_and(|mark| mark.has(&path)) {
                     self.state().spans.look(tid, &path);
                     return None;
@@ -907,7 +951,7 @@ impl World {
         };
         let follows = |flags: u64| flags & AT_SYMLINK_NOFOLLOW as u64 == 0;
         let look_as = |path: &[u8], follow: bool| {
-            if follow {
+            if follow || ends_in_slash.get() {
                 self.look(tid, path);
             } else {
                 self.look_at(tid, path);
@@ -932,12 +976,12 @@ impl World {
                 Err(error) => self.unread(call, error),
             },
             SYS_stat | SYS_access | SYS_chdir => with(cwd, args[0], &|path| self.look(tid, path)),
-            SYS_lstat | SYS_readlink => with(cwd, args[0], &|path| self.look_at(tid, path)),
+            SYS_lstat | SYS_readlink => with(cwd, args[0], &|path| look_as(path, false)),
             SYS_newfstatat => with(args[0], args[1], &|path| look_as(path, follows(args[3]))),
             SYS_statx => with(args[0], args[1], &|path| look_as(path, follows(args[2]))),
             SYS_faccessat2 => with(args[0], args[1], &|path| look_as(path, follows(args[3]))),
             SYS_faccessat => with(args[0], args[1], &|path| self.look(tid, path)),
-            SYS_readlinkat => with(args[0], args[1], &|path| self.look_at(tid, path)),
+            SYS_readlinkat => with(args[0], args[1], &|path| look_as(path, false)),
             SYS_inotify_add_watch => with(cwd, args[1], &|path| self.look(tid, path)),
             SYS_getdents | SYS_getdents64 => match mem::fd_path(tid, args[0] as i32) {
                 Ok(path) => {
@@ -955,12 +999,6 @@ impl World {
                     self.gap_at(tid, "host", path, "how much space is free in its file system");
                 }
             }),
-            SYS_fstatfs => {
-                let path = mem::fd_path(tid, args[0] as i32).unwrap_or_default();
-                if path.starts_with(b"/") && !answer::is_made_up(&path) {
-                    self.gap_at(tid, "host", &path, "how much space is free in its file system");
-                }
-            }
             SYS_getxattr | SYS_lgetxattr | SYS_listxattr | SYS_llistxattr => with(cwd, args[0], &|path| {
                 look_as(path, matches!(call.nr as c_long, SYS_getxattr | SYS_listxattr));
                 if !self.is_new(tid, path) && answer::has_attributes(path) {
@@ -968,7 +1006,11 @@ impl World {
                 }
             }),
             SYS_fgetxattr | SYS_flistxattr => {
-                let path = mem::fd_path(tid, args[0] as i32).unwrap_or_default();
+                let path = match mem::fd_path(tid, args[0] as i32) {
+                    Ok(path) => path,
+                    Err(EBADF | ENOENT) => return,
+                    Err(error) => return self.unread(call, error),
+                };
                 if path.starts_with(b"/") && !self.is_new(tid, &path) && answer::has_attributes(&path) {
                     self.gap_at(tid, "attribute", &path, "an extended attribute of it");
                 }
@@ -1064,11 +1106,8 @@ impl World {
                 }
                 Ok(address) => {
                     let peer = parse_peer(&address, tid);
-                    if let Some(Peer::Unix(path)) = &peer {
-                        self.make(tid, path, false);
-                    }
-                    // With port 0 the kernel picks one; the socket's own number is known already.
-                    self.bound(call, peer);
+                    // With port 0 the kernel picks one; the socket's own number is known then.
+                    self.bind(call, peer.and_then(|peer| self.as_seen(tid, peer)));
                 }
                 Err(error) => self.unread(call, error),
             },
@@ -1080,22 +1119,26 @@ impl World {
                 self.interfaces(tid);
             }
             SYS_socket => self.gap(tid, "network", format!("a socket of the family {}", args[0])),
-            SYS_uname => self.host(tid, "uname"),
-            SYS_sched_getaffinity => self.host(tid, "cpus"),
+            SYS_uname => {
+                self.host(tid, "uname");
+                self.host(tid, "hostname");
+            }
+            SYS_sched_getaffinity => {
+                self.process(tid, args[0] as i32);
+                self.host(tid, "cpus");
+            }
             SYS_sysinfo => self.host(tid, "memory"),
             SYS_seccomp if args[1] & 8 == 0 => {} // a filter that only refuses; the kernel asks both
             SYS_seccomp => self.gap(tid, "call", "seccomp: a second recorder is refused under this one".to_owned()),
-            SYS_io_uring_setup => {
-                self.gap(tid, "call", "io_uring: files opened through a ring make no call".to_owned());
-            }
             SYS_mount | SYS_umount2 | SYS_pivot_root | SYS_chroot | SYS_move_mount | SYS_fsmount => {
                 let what = "the work changed where a path leads, and the recorder reads paths from outside".to_owned();
                 self.gap(tid, "namespace", what);
             }
             SYS_flock => self.lock(call, args[1] as i32 & LOCK_NB != 0),
+            SYS_fcntl if args[1] as i32 == F_SETLEASE => self.lock(call, true),
             SYS_fcntl => match mem::words::<1>(tid, args[2]) {
                 Ok([lock]) if lock as u16 as i32 == F_UNLCK => {}
-                Ok(_) => self.lock(call, [F_SETLK, F_OFD_SETLK].contains(&(args[1] as i32))),
+                Ok(_) => self.lock(call, ![F_SETLKW, F_OFD_SETLKW].contains(&(args[1] as i32))),
                 Err(error) => self.unread(call, error),
             },
             SYS_getcwd => match mem::cwd(tid) {
@@ -1105,19 +1148,94 @@ impl World {
             SYS_ioctl if INTERFACES.contains(&args[1]) => self.interfaces(tid),
             SYS_ioctl => self.gap(tid, "host", format!("a question about the network, ioctl {:#x}", args[1])),
             // Go asks so for each program that it starts, and for itself.
-            SYS_kill | SYS_pidfd_open => {
-                let who = args[0] as i32;
-                let is_own = self.state().spans.is_known(who) || mem::alive(who) && mem::in_tree(who);
-                if who > 0 && !is_own {
-                    self.gap(tid, "process", "it asks for a process that is not the work's".to_owned());
-                }
+            SYS_kill
+            | SYS_pidfd_open
+            | SYS_getpgid
+            | SYS_getsid
+            | SYS_prlimit64
+            | SYS_tkill
+            | SYS_tgkill
+            | SYS_rt_sigqueueinfo
+            | SYS_rt_tgsigqueueinfo
+            | SYS_sched_getparam
+            | SYS_sched_getscheduler
+            | SYS_sched_getattr
+            | SYS_sched_rr_get_interval => self.process(tid, args[0] as i32),
+            // The first argument says what the second is the number of. For getpriority 0 is a process and 1 a group, and for
+            // ioprio_get 1 and 2.
+            SYS_getpriority if args[0] <= 1 => self.process(tid, args[1] as i32),
+            SYS_ioprio_get if [1, 2].contains(&args[0]) => self.process(tid, args[1] as i32),
+            SYS_getpriority | SYS_ioprio_get => {
+                self.gap(tid, "process", "it asks for all processes of a user".to_owned());
             }
-            SYS_ptrace if mem::in_tree(args[1] as i32) => {}
-            SYS_process_vm_readv | SYS_process_vm_writev if mem::in_tree(args[0] as i32) => {}
+            SYS_capget => match mem::words::<1>(tid, args[0]) {
+                Ok([head]) => self.process(tid, (head >> 32) as i32),
+                Err(error) => self.unread(call, error),
+            },
+            SYS_alarm | SYS_setitimer | SYS_timer_settime => {
+                let who = mem::group(tid);
+                self.state().timers.insert(who);
+            }
+            SYS_ptrace if mem::whose(args[1] as i32) == Whose::Work => {}
+            SYS_process_vm_readv | SYS_process_vm_writev if mem::whose(args[0] as i32) == Whose::Work => {}
             SYS_ptrace | SYS_process_vm_readv | SYS_process_vm_writev => {
                 self.gap(tid, "process", "it takes hold of a process that is not the work's".to_owned());
             }
             number => self.gap(tid, "call", format!("call {number} is not known to the recorder")),
+        }
+    }
+
+    /// The work gives a socket an address.
+    fn bind(&self, call: &Call, peer: Option<Peer>) {
+        let tid = call.tid;
+        let is_free = match &peer {
+            Some(Peer::Unix(path)) => {
+                // The call makes the path, and it is refused where anything is there.
+                let is_free = answer::stat(path, false).is_err_and(|error| error == ENOENT);
+                self.make(tid, path, false);
+                is_free
+            }
+            Some(peer) => match self.holders(call, peer) {
+                Ok(who) => {
+                    let state = self.state();
+                    who.iter().all(|one| state.own_sockets.contains_key(one))
+                }
+                Err(error) => return self.unread(call, error),
+            },
+            None => true,
+        };
+        if is_free {
+            return self.bound(call, peer);
+        }
+        if let Some(peer @ (Peer::Abstract(_) | Peer::Inet(_))) = &peer {
+            let what = format!("{}: somebody else has the address that the work asks for", self.named_peer(peer));
+            self.gap(tid, "network", what);
+        }
+    }
+
+    /// The kernel's numbers of the sockets that have this address.
+    fn holders(&self, call: &Call, peer: &Peer) -> Result<Vec<u64>, i32> {
+        let who = call.tid.to_string();
+        match peer {
+            Peer::Unix(_) => Ok(Vec::new()),
+            Peer::Abstract(name) => Ok(net::abstracts(&who, name)?.into_iter().map(|(inode, _)| inode).collect()),
+            Peer::Inet(address) if address.port() == 0 => Ok(Vec::new()), // the kernel picks a free one
+            Peer::Inet(address) => self.listeners(call, *address),
+        }
+    }
+
+    /// The kernel's numbers of the sockets that answer at this address.
+    fn listeners(&self, call: &Call, address: SocketAddr) -> Result<Vec<u64>, i32> {
+        let who = call.tid.to_string();
+        match mem::socket_protocol(call.tid, call.args[0] as i32) {
+            Ok(protocol) => net::listeners(&who, protocol, address),
+            // gVisor does not say it. Then whoever has the port under either protocol can be the one.
+            Err(EOPNOTSUPP) => {
+                let mut all = net::listeners(&who, IPPROTO_TCP, address)?;
+                all.extend(net::listeners(&who, IPPROTO_UDP, address)?);
+                Ok(all)
+            }
+            Err(error) => Err(error),
         }
     }
 
@@ -1128,10 +1246,29 @@ impl World {
         let mut state = self.state();
         let target = state.spans.target(call.tid);
         state.own_sockets.extend(inode.map(|inode| (inode, target)));
-        if let Some(Peer::Inet(address)) = &peer {
-            state.own_ports.insert(address.port(), target);
+        match peer {
+            Some(Peer::Inet(address)) => drop(state.own_ports.insert(address.port(), target)),
+            Some(Peer::Unix(path)) => {
+                let (dir, name) = split(&path);
+                let real = join(&state.owned.real_dir(dir), name);
+                state.bound.insert(Peer::Unix(real), target);
+            }
+            Some(peer) => drop(state.bound.insert(peer, target)),
+            None => {}
         }
-        state.bound.extend(peer.map(|peer| (peer, target)));
+    }
+
+    /// Whether another process may be asked for: the work's own, and the client, which lives as long as the work does.
+    fn process(&self, tid: i32, who: i32) {
+        // 0 is the caller's own group, and a number below it a group by its first process.
+        if who == 0 {
+            return;
+        }
+        let first = who.saturating_abs();
+        let is_known = who != -1 && self.state().spans.is_known(first);
+        if !is_known && (who == -1 || ![Whose::Work, Whose::Client].contains(&mem::whose(first))) {
+            self.gap(tid, "process", "it asks for a process that is not the work's".to_owned());
+        }
     }
 
     /// The network interfaces are asked for. A network of the work's own is another one than the engine can ask about.
@@ -1181,7 +1318,7 @@ impl World {
         }
     }
 
-    /// A lock of a file. One that waits has one answer; one that only tries tells whether somebody else held it, which
+    /// A lock of a file. One that waits has one answer, unless a timer ends the wait. One that only tries or asks tells whether somebody else held it, which
     /// nothing in the record explains unless the file is the unit's own.
     fn lock(&self, call: &Call, tries: bool) {
         let path = match mem::fd_path(call.tid, call.args[0] as i32) {
@@ -1189,7 +1326,8 @@ impl World {
             Err(EBADF | ENOENT) => return,
             Err(error) => return self.unread(call, error),
         };
-        if tries && path.starts_with(b"/") && !self.is_new(call.tid, &path) {
+        let has_timer = || self.state().timers.contains(&mem::group(call.tid));
+        if (tries || has_timer()) && path.starts_with(b"/") && !self.is_new(call.tid, &path) {
             self.gap_at(call.tid, "lock", &path, "whether another process held a lock on it");
         }
     }
@@ -1197,7 +1335,11 @@ impl World {
     /// Descriptors that the work is born with. Nothing opens them under the recorder's eye. With `piped` its input and
     /// its output are pipes to the recorder's own client, which says itself what it puts there.
     pub fn inherited(&self, piped: bool) {
-        for fd in if piped { 2 } else { 0 }..256 {
+        let open = std::fs::read_dir("/proc/self/fd").into_iter().flatten();
+        let mut open: Vec<i32> = open.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok()).collect();
+        open.retain(|fd| !piped || *fd >= 2);
+        open.sort_unstable();
+        for fd in open {
             let mut there: stat64 = unsafe { std::mem::zeroed() };
             if unsafe { fstat64(fd, &raw mut there) } != 0 {
                 continue;
@@ -1205,14 +1347,18 @@ impl World {
             if unsafe { fcntl(fd, F_GETFD) } & FD_CLOEXEC != 0 {
                 continue;
             }
-            let writes_only = unsafe { fcntl(fd, F_GETFL) } & O_ACCMODE == O_WRONLY;
+            let how = unsafe { fcntl(fd, F_GETFL) };
+            let writes_only = how & O_ACCMODE == O_WRONLY;
             let path = std::fs::read_link(format!("/proc/self/fd/{fd}"))
                 .map(|path| path.into_os_string().into_encoded_bytes())
                 .unwrap_or_default();
-            if writes_only || fd == 1 || fd == 2 || path == b"/dev/null" {
+            let is_file = there.st_mode & S_IFMT == S_IFREG;
+            // Whether standard error is a terminal is a fact of its own. What goes out over a pipe brings nothing in.
+            let is_out = fd == 2 || (fd == 1 && unsafe { isatty(1) } != 1);
+            if writes_only || path == b"/dev/null" || (is_out && !is_file) {
                 continue;
             }
-            if there.st_mode & S_IFMT == S_IFREG {
+            if is_file && !path.ends_with(b" (deleted)") {
                 self.content(0, &path);
             } else {
                 let what = format!("descriptor {fd} was open at the start: {}", answer::text(&path));
@@ -1465,6 +1611,22 @@ impl World {
         }
         seen
     }
+}
+
+/// Whether a path outside `/proc` leads through a link there, or to what the kernel says about the process that looks. What it
+/// says about the whole machine or about its mounts is the same for the recorder.
+fn is_by_way_of_proc(path: &[u8], there: &There) -> bool {
+    // Also where nothing is there for the recorder.
+    if answer::is_through_proc(path) {
+        return true;
+    }
+    let Ok(found) = there else { return false };
+    let me = format!("/proc/{}/", std::process::id());
+    let about_me = |real: Vec<u8>| {
+        let what = real.strip_prefix(me.as_bytes())?;
+        Some(![&b"mountinfo"[..], b"mounts", b"cgroup"].contains(&what))
+    };
+    answer::is_on_made_up(path, found) && mem::realpath(path).and_then(about_me).unwrap_or(false)
 }
 
 /// What a look found, or its error.

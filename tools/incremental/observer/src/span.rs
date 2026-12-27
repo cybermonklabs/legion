@@ -191,6 +191,8 @@ pub struct Spans {
     families: HashMap<Root, usize>,
     /// The processes that started a program, with when they began.
     programs: HashMap<i32, u64>,
+    /// Every process of the work that was ever seen.
+    known: HashSet<i32>,
     /// The spans in which a process was made.
     forked: HashSet<usize>,
     /// How many lists there were, with those that went into a longer one.
@@ -213,6 +215,7 @@ impl Spans {
             by_family,
             families: HashMap::new(),
             programs: HashMap::new(),
+            known: HashSet::new(),
             forked: HashSet::new(),
             named: 0,
             name,
@@ -268,20 +271,22 @@ impl Spans {
         }
     }
 
-    /// Whether this process of the work started a program, now or before.
+    /// Whether this is or was a process of the work.
     pub fn is_known(&self, pid: i32) -> bool {
-        self.programs.contains_key(&pid)
+        self.known.contains(&pid)
     }
 
-    /// Every process of the work that started a program.
-    pub fn programs(&self) -> Vec<i32> {
-        self.programs.keys().copied().collect()
+    /// Every process of the work that was ever seen.
+    pub fn known(&self) -> Vec<i32> {
+        self.known.iter().copied().collect()
     }
 
     fn line(&mut self, tid: i32) -> &Line {
         let (programs, first, by_family) = (&self.programs, self.first, self.by_family);
+        let known = &mut self.known;
         self.lines.entry(tid).or_insert_with(|| {
             let mut line = Line { chain: mem::parents(tid), ..Line::default() };
+            known.extend(&line.chain);
             // An orphan has lost its parents, and with them whose memory it has or who reads from it.
             if by_family && line.chain.last() == Some(&first) {
                 let is_program = |who: &i32| {

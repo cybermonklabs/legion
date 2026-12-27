@@ -19,7 +19,7 @@ pub const REFUSED: &str = "not readable";
 
 /// The names of the facts of the machine that are a question. Each has the same answer while the machine is the same, which
 /// is what makes it one; free space and the clock do not and are gaps.
-pub const HOST: &[&str] = &["uname", "cpus", "memory", "identity", "limits", "interfaces"];
+pub const HOST: &[&str] = &["uname", "hostname", "cpus", "memory", "identity", "limits", "interfaces", "terminal"];
 
 /// The identity of a file's content for as long as nothing writes to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -112,9 +112,44 @@ pub fn has_attributes(path: &[u8]) -> bool {
     cstr(path).is_some_and(|path| unsafe { listxattr(path.as_ptr(), std::ptr::null_mut(), 0) } != 0)
 }
 
+/// Whether the file gives rights to the program that is started from it, beside those of its owner.
+pub fn has_capabilities(path: &[u8]) -> bool {
+    let name = c"security.capability";
+    cstr(path).is_some_and(|path| unsafe { getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) } > 0)
+}
+
 /// A file whose content the kernel makes at each read, so that its stamp says nothing about it.
 pub fn is_made_up(path: &[u8]) -> bool {
     path.starts_with(b"/proc/") || path.starts_with(b"/sys/") || path == b"/proc" || path == b"/sys"
+}
+
+/// The same by the file system that the file is on, for a path that leads there through a link, such as `/etc/mtab`.
+pub fn is_on_made_up(path: &[u8], there: &stat64) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    static KNOWN: LazyLock<Mutex<HashMap<u64, bool>>> = LazyLock::new(Mutex::default);
+    let mut known = KNOWN.lock().unwrap_or_else(|held| held.into_inner());
+    *known.entry(there.st_dev).or_insert_with(|| {
+        // proc, sysfs, cgroup and cgroup2, debugfs, tracefs, securityfs, bpf
+        const KINDS: [u32; 8] =
+            [0x9fa0, 0x6265_6572, 0x0027_e0eb, 0x6367_7270, 0x6462_6720, 0x7472_6163, 0x7363_6673, 0xcafe_4a11];
+        let mut on: statfs = unsafe { std::mem::zeroed() };
+        let asked = cstr(path).is_some_and(|path| unsafe { statfs(path.as_ptr(), &raw mut on) } == 0);
+        asked && KINDS.contains(&(on.f_type as u32))
+    })
+}
+
+/// Whether a path goes through a link of `/proc`, such as `/proc/self/cwd`, which leads another process elsewhere.
+pub fn is_through_proc(path: &[u8]) -> bool {
+    const RESOLVE_NO_MAGICLINKS: u64 = 2;
+    let Some(path) = cstr(path) else { return false };
+    let how = [(O_PATH | O_CLOEXEC) as u64, 0, RESOLVE_NO_MAGICLINKS];
+    let fd = unsafe { syscall(SYS_openat2, AT_FDCWD, path.as_ptr(), how.as_ptr(), size_of_val(&how)) };
+    if fd >= 0 {
+        unsafe { close(fd as c_int) };
+        return false;
+    }
+    errno() == ELOOP
 }
 
 /// The digest of these bytes, as the engine writes it.
@@ -258,6 +293,15 @@ fn interfaces() -> Option<String> {
         };
         let is_up = if flags & IFF_UP != 0 { "up" } else { "down" };
         let family = if one.ifa_addr.is_null() { 0 } else { i32::from(unsafe { (*one.ifa_addr).sa_family }) };
+        let mask = if family == AF_INET && !one.ifa_netmask.is_null() {
+            let mask = unsafe { &*one.ifa_netmask.cast::<sockaddr_in>() };
+            format!("/{}", mask.sin_addr.s_addr.count_ones())
+        } else if family == AF_INET6 && !one.ifa_netmask.is_null() {
+            let mask = unsafe { &*one.ifa_netmask.cast::<sockaddr_in6>() };
+            format!("/{}", mask.sin6_addr.s6_addr.iter().map(|byte| byte.count_ones()).sum::<u32>())
+        } else {
+            String::new()
+        };
         let address = match family {
             AF_INET => {
                 let address = unsafe { &*one.ifa_addr.cast::<sockaddr_in>() };
@@ -269,7 +313,7 @@ fn interfaces() -> Option<String> {
             }
             _ => String::new(),
         };
-        found.insert(format!("{name} {kind} {is_up} {address}").trim_end().to_owned());
+        found.insert(format!("{name} {kind} {is_up} {address}{mask}").trim_end().to_owned());
         at = one.ifa_next;
     }
     unsafe { freeifaddrs(first) };
@@ -280,7 +324,8 @@ fn interfaces() -> Option<String> {
 pub fn host(what: &str) -> Got {
     let found = unsafe {
         match what {
-            "uname" => {
+            // The name of the machine is a fact of its own: a client that runs on many machines can accept that one alone.
+            "uname" | "hostname" => {
                 let mut said: utsname = std::mem::zeroed();
                 if uname(&mut said) != 0 {
                     return Got::Unknown;
@@ -288,8 +333,15 @@ pub fn host(what: &str) -> Got {
                 let word = |field: &[c_char]| {
                     field.iter().take_while(|byte| **byte != 0).map(|byte| *byte as u8 as char).collect::<String>()
                 };
-                format!("{} {} {}", word(&said.sysname), word(&said.release), word(&said.machine))
+                if what == "hostname" {
+                    format!("{} {}", word(&said.nodename), word(&said.domainname))
+                } else {
+                    let words = [word(&said.sysname), word(&said.release), word(&said.version), word(&said.machine)];
+                    words.join(" ")
+                }
             }
+            // Whether standard error is one, which the work has from the client.
+            "terminal" => if isatty(2) == 1 { "yes" } else { "no" }.to_owned(),
             // How many processors the work may use, not which: the kernel may move it between them at any moment.
             "cpus" => {
                 let mut may: cpu_set_t = std::mem::zeroed();
@@ -314,11 +366,16 @@ pub fn host(what: &str) -> Got {
             "identity" => {
                 let mut groups = [0 as gid_t; 256];
                 let count = getgroups(groups.len() as c_int, groups.as_mut_ptr()).max(0) as usize;
-                let mask = umask(0o77);
-                umask(mask);
+                // From the kernel's own text: `umask` would set it for a moment, and for every thread of the client.
+                let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+                let field = |name: &str| {
+                    let value = status.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':'));
+                    value.map_or_else(|| "not told".to_owned(), |value| value.trim().to_owned())
+                };
                 let mut groups = groups[..count].to_vec();
                 groups.sort_unstable();
-                format!("uid {} gid {} groups {groups:?} umask {mask:o}", getuid(), getgid())
+                let (mask, may) = (field("Umask"), field("CapEff"));
+                format!("uid {} gid {} groups {groups:?} umask {mask} capabilities {may}", getuid(), getgid())
             }
             "limits" => (0..16)
                 .map(|which| {
@@ -326,6 +383,7 @@ pub fn host(what: &str) -> Got {
                     getrlimit(which, &mut limit);
                     format!("{} {}", limit.rlim_cur as i64, limit.rlim_max as i64)
                 })
+                .chain([format!("nice {}", getpriority(PRIO_PROCESS, 0))])
                 .collect::<Vec<String>>()
                 .join(", "),
             "interfaces" => return interfaces().map_or(Got::Unknown, Got::Found),
