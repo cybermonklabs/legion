@@ -64,7 +64,10 @@ func TestAPassDuringAReleasesWriteReadsARecordedChildAtTheStatusTheReleaseWrites
 	t.Parallel()
 	const child = "LEGION-219"
 	a := newAdoptionHarness(t, 2)
-	a.observe(child, 1, "icebox", adoptionTree, false)
+	// The daemon records a child under a live tree when Dispatch shows it at todo; a person then moves it
+	// back to backlog, where its record stays, and the architect releases it again.
+	a.observe(child, 1, "todo", adoptionTree, false)
+	a.observe(child, 2, "backlog", adoptionTree, false)
 	a.shows(child, "backlog", adoptionTree, 2, false)
 
 	window := releaseWithAPassInItsWriteWindow(t, a, child)
@@ -110,8 +113,13 @@ func TestARefusedReleaseWritePutsTheReadStatusBackInTheCopy(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-219"
 	a := newAdoptionHarness(t, 2)
-	a.observe(child, 1, "backlog", adoptionTree, false)
-	a.shows(child, "backlog", adoptionTree, 1, false)
+	a.observe(child, 1, "todo", adoptionTree, false)
+	a.observe(child, 2, "backlog", adoptionTree, false)
+	a.shows(child, "backlog", adoptionTree, 2, false)
+	var recorded bool
+	if err := a.store.Pool().QueryRow(context.Background(), `select exists (select 1 from issues where key = $1)`, child).Scan(&recorded); err != nil || !recorded {
+		t.Fatalf("%s recorded before its release = %t (%v), want it recorded: the release enters only a recorded child into the copy", child, recorded, err)
+	}
 	a.statuses.writeBackErr = &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: "INVALID_STATUS", Message: "todo is refused for this issue"}
 	if recorder := a.release(child); recorder.Code == http.StatusOK {
 		t.Fatalf("release of %s with its write refused = %d %s, want the refusal answered", child, recorder.Code, recorder.Body)
