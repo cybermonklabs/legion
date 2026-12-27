@@ -10,10 +10,22 @@ nogo_findings(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/docs",
 )
 
+nogo_findings(
+    name = "line_fixture_findings",
+    srcs = glob(["testdata/cmd/listener/*.go"]),
+    importpath = "github.com/sjawhar/envoy/cmd/listener",
+)
+
 harness_test(
     name = "nogocheck_test",
     size = "small",
     src = "nogocheck.test.sh",
-    args = ["$(rootpath :fixture_findings)"],
-    data = [":fixture_findings"],
+    args = [
+        "$(rootpath :fixture_findings)",
+        "$(rootpath :line_fixture_findings)",
+    ],
+    data = [
+        ":fixture_findings",
+        ":line_fixture_findings",
+    ],
 )

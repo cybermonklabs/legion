@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-dir=${1:?usage: nogocheck.test.sh <nogo findings directory>}
+usage="usage: nogocheck.test.sh <nogo findings directory> <nogo findings directory of the //line fixture>"
+dir=${1:?$usage}
+lines=${2:?$usage}
 fixture=packages/envoy/internal/lint/nogocheck/testdata/internal/dispatch/nogotest
 
 PASS=0
@@ -16,10 +18,13 @@ check() {
 }
 reported() { grep -q -E "(^|/)$fixture/$1: livecommits: " <<<"$log" && echo true || echo false; }
 
-[ -d "$dir" ] || { echo "nogocheck: $dir is no directory of nogo findings" >&2; exit 1; }
+for findings in "$dir" "$lines"; do
+  [ -d "$findings" ] || { echo "nogocheck: $findings is no directory of nogo findings" >&2; exit 1; }
+  echo "The nogo log of $findings:"
+  cat "$findings/nogo.log" 2>/dev/null || echo "(none: nogo found nothing)"
+done
 log=$(cat "$dir/nogo.log" 2>/dev/null || true)
-echo "The fixture's nogo log:"
-printf '%s\n' "${log:-(none: nogo found nothing)}"
+line_log=$(cat "$lines/nogo.log" 2>/dev/null || true)
 echo
 
 echo "case: a file the build leaves out"
@@ -27,6 +32,9 @@ check "the write in commit_darwin.go is reported" "$(reported 'commit_darwin.go:
 echo "case: //nolint"
 check "the write behind //nolint:livecommits is reported" "$(reported 'helper.go:6:[0-9]+')"
 check "the write behind //nolint is reported" "$(reported 'helper.go:7:[0-9]+')"
+echo "case: a //line directive that names a file the rule's config leaves out"
+hidden='(^|/)packages/envoy/internal/lint/nogocheck/testdata/cmd/listener/hidden.go:8:[0-9]+: registrationcauses: refusedHidden '
+check "the cause under it is reported at its own file and line" "$(grep -q -E "$hidden" <<<"$line_log" && echo true || echo false)"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

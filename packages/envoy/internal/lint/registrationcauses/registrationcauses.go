@@ -10,6 +10,10 @@
 // cause the code declares or writes as a constant. A value of the type made at run time in another
 // way, as by a generic function or by decoding, is no element of it, and the counter counts it as
 // other.
+//
+// Each report names the file and line as they stand on disk, whatever a //line directive says of
+// them: nogo's config keeps this rule to the module's own files by the name a report gives.
+//
 // TestTheRefusalCausesAreTheDocsList (cmd/listener) holds docs/architecture.md's list of
 // registration refusals to registrationRefusalCauses.
 package registrationcauses
@@ -80,22 +84,22 @@ func run(pass *analysis.Pass) (any, error) {
 			object, _ = pass.TypesInfo.Uses[identifier].(*types.Const)
 		}
 		if declared[object] == nil {
-			report.Reportf(pass, element.Pos(), "an element of %s that is no identifier of a %s constant of the listener's non-test files: name each cause by its constant", census, causeType)
+			reportf(pass, element.Pos(), "an element of %s that is no identifier of a %s constant of the listener's non-test files: name each cause by its constant", census, causeType)
 			continue
 		}
 		listed[object] = true
 		value := constant.StringVal(object.Val())
 		if value == unlisted {
-			report.Reportf(pass, element.Pos(), "%s holds %q, the label envoy_registrations_refused_total keeps for a cause outside %s: give the cause a value of its own", object.Name(), value, census)
+			reportf(pass, element.Pos(), "%s holds %q, the label envoy_registrations_refused_total keeps for a cause outside %s: give the cause a value of its own", object.Name(), value, census)
 		}
 		if values[value] {
-			report.Reportf(pass, element.Pos(), "%s holds %q, which an earlier element of %s holds: two causes under one label cannot be told apart", object.Name(), value, census)
+			reportf(pass, element.Pos(), "%s holds %q, which an earlier element of %s holds: two causes under one label cannot be told apart", object.Name(), value, census)
 		}
 		values[value] = true
 	}
 	for object, name := range declared {
 		if !listed[object] {
-			report.Reportf(pass, name.Pos(), "%s is a refusal cause that %s does not name, so envoy_registrations_refused_total has no label for it and the docs list is never held to it: add it to %s",
+			reportf(pass, name.Pos(), "%s is a refusal cause that %s does not name, so envoy_registrations_refused_total has no label for it and the docs list is never held to it: add it to %s",
 				name.Name, census, census)
 		}
 	}
@@ -109,7 +113,7 @@ func run(pass *analysis.Pass) (any, error) {
 				return node != literal
 			case *ast.AssignStmt:
 				if node.Tok == token.ADD_ASSIGN && len(node.Lhs) == 1 && types.Identical(pass.TypesInfo.TypeOf(node.Lhs[0]), cause.Type()) {
-					report.Reportf(pass, node.Pos(), "a sum that makes a %s from a value that is no constant, so no list can hold the cause it counts: count each cause by a constant %s names", causeType, census)
+					reportf(pass, node.Pos(), "a sum that makes a %s from a value that is no constant, so no list can hold the cause it counts: count each cause by a constant %s names", causeType, census)
 					return false
 				}
 				return true
@@ -120,6 +124,12 @@ func run(pass *analysis.Pass) (any, error) {
 		})
 	}
 	return nil, nil
+}
+
+func reportf(pass *analysis.Pass, at token.Pos, format string, args ...any) {
+	if site, ok := report.SiteOf(pass, at); !ok || report.At(pass, site, format, args...) != nil {
+		report.Reportf(pass, at, format, args...)
+	}
 }
 
 func test(pass *analysis.Pass, at token.Pos) bool {
@@ -138,7 +148,7 @@ func causeExpression(pass *analysis.Pass, expression ast.Expr, cause types.Type,
 			}
 		}
 		if typed.Value.Kind() != constant.String || !values[constant.StringVal(typed.Value)] {
-			report.Reportf(pass, expression.Pos(), "%s, a refusal cause written as %s, is the value of no constant %s names, so envoy_registrations_refused_total has no label for it and the docs list is never held to it: declare it as a constant and add it to %s",
+			reportf(pass, expression.Pos(), "%s, a refusal cause written as %s, is the value of no constant %s names, so envoy_registrations_refused_total has no label for it and the docs list is never held to it: declare it as a constant and add it to %s",
 				typed.Value.ExactString(), types.ExprString(expression), census, census)
 		}
 		return false
@@ -146,12 +156,12 @@ func causeExpression(pass *analysis.Pass, expression ast.Expr, cause types.Type,
 	switch expression := ast.Unparen(expression).(type) {
 	case *ast.CallExpr:
 		if conversion := pass.TypesInfo.Types[expression.Fun]; conversion.IsType() && len(expression.Args) == 1 && !types.Identical(pass.TypesInfo.TypeOf(expression.Args[0]), cause) {
-			report.Reportf(pass, expression.Pos(), "%s makes a %s from a value that is no constant, so no list can hold the cause it counts: count each cause by a constant %s names", types.ExprString(expression), causeType, census)
+			reportf(pass, expression.Pos(), "%s makes a %s from a value that is no constant, so no list can hold the cause it counts: count each cause by a constant %s names", types.ExprString(expression), causeType, census)
 			return false
 		}
 	case *ast.BinaryExpr:
 		if expression.Op == token.ADD {
-			report.Reportf(pass, expression.Pos(), "%s makes a %s from a value that is no constant, so no list can hold the cause it counts: count each cause by a constant %s names", types.ExprString(expression), causeType, census)
+			reportf(pass, expression.Pos(), "%s makes a %s from a value that is no constant, so no list can hold the cause it counts: count each cause by a constant %s names", types.ExprString(expression), causeType, census)
 			return false
 		}
 	}
