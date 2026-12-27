@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -127,13 +126,12 @@ func (state *startupState) connectRelay() (*envoybus.SessionReplies, error) {
 	return envoybus.ConnectSessionReplies("dispatch-agent-stream", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSInboxPrefix)
 }
 
-func (state *startupState) connectIntake(name string) (*bus.Client, error) {
-	return bus.Connect(state.envoyConfig.Envoy.NatsURLs, state.boot.serverClient(bus.WithEnvironment(state.env.lookup), bus.WithName(name),
-		bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
+func (state *startupState) connectIntake(name string) (*envoybus.Publisher, error) {
+	return envoybus.ConnectIntake(name, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSInboxPrefix)
 }
 
-func (state *startupState) connectCIIntake(name string) (*bus.Client, error) {
-	return bus.Connect(state.envoyConfig.Envoy.NatsURLs, state.boot.serverClient(bus.WithEnvironment(state.env.lookup), bus.WithName(name))...)
+func (state *startupState) connectCIIntake(name string) (*envoybus.Publisher, error) {
+	return envoybus.ConnectPublisher(name, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSInboxPrefix, envoybus.PublisherClocks{})
 }
 
 func (state *startupState) connectKeptExpiries() (*envoybus.KeptExpiries, error) {

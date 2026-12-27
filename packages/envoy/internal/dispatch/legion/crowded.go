@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/envoybus"
 )
 
 const stateMaxWaiting = 16
@@ -17,15 +17,15 @@ func crowdedKey(project string) string {
 
 type waitingCounts struct {
 	projects map[string]int
-	keyed    map[*natsgo.Msg]string
+	keyed    map[*envoybus.DurableMessage]string
 	calling  map[string]bool
 }
 
 func newWaitingCounts() waitingCounts {
-	return waitingCounts{projects: map[string]int{}, keyed: map[*natsgo.Msg]string{}, calling: map[string]bool{}}
+	return waitingCounts{projects: map[string]int{}, keyed: map[*envoybus.DurableMessage]string{}, calling: map[string]bool{}}
 }
 
-func (in *Intake) finished(msg *natsgo.Msg) {
+func (in *Intake) finished(msg *envoybus.DurableMessage) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	project, keyed := in.waiting.keyed[msg]

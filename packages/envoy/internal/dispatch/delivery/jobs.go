@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -9,11 +8,9 @@ import (
 	"sync"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -65,18 +62,22 @@ const (
 	jobCheckTimeout  = 10 * time.Second
 )
 
-func newJobIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, c intakeClock, settings *SettingsCache) *JobIntake {
+func newJobIntake(tuning *intakeTuning, natsClient *envoybus.Publisher, pool *store.Pool, leases DurableLeases, github *githubapp.Client, c intakeClock, settings *SettingsCache) *JobIntake {
 	j := &JobIntake{
 		pool: pool, github: github, settings: settings,
 		ctx: context.Background(), pending: map[runKey]*pendingRun{},
 		reads: make(chan struct{}, reconcilePartialConcurrency),
 	}
-	j.heldDurable = newHeldDurable(tuning, natsClient, leases, jobConsumerConfig, jobKey, j.deliver)
+	var consumer *envoybus.PushConsumer
+	if natsClient != nil {
+		consumer = natsClient.JobConsumer()
+	}
+	j.heldDurable = newHeldDurable(tuning, natsClient, consumer, leases, jobConsumerConfig, jobKey, j.deliver)
 	j.clock = c
 	return j
 }
 
-func jobKey(*natsgo.Msg) (string, *contracts.Envelope, bool) { return "job", nil, true }
+func jobKey(*envoybus.DurableMessage) (string, *contracts.Envelope, bool) { return "job", nil, true }
 
 func (j *JobIntake) Run(ctx context.Context) {
 	j.ctx = githubrate.WithCaller(ctx, IntakeCaller)
@@ -84,12 +85,12 @@ func (j *JobIntake) Run(ctx context.Context) {
 	j.run(ctx)
 }
 
-func jobConsumerConfig(*intakeTuning) natsgo.ConsumerConfig {
-	return natsgo.ConsumerConfig{
-		Durable:       bus.DispatchJobDurable,
+func jobConsumerConfig(*intakeTuning) envoybus.ConsumerConfig {
+	return envoybus.ConsumerConfig{
+		Durable:       envoybus.DispatchJobDurable,
 		FilterSubject: jobSubject,
-		DeliverPolicy: natsgo.DeliverNewPolicy,
-		AckPolicy:     natsgo.AckExplicitPolicy,
+		DeliverPolicy: envoybus.DeliverNewPolicy,
+		AckPolicy:     envoybus.AckExplicitPolicy,
 		AckWait:       jobAckWait,
 		MaxAckPending: jobMaxAckPending,
 		Metadata:      consumerGenerationMetadata(),
