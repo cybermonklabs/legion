@@ -2441,7 +2441,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   It is 0 whenever no session is on an earlier plugin, which is every moment but the minutes
   after a boot onto a new plugin contract.
 
-  The `consumer` lines are the lag of the daemon's four durable consumers on the
+  The `consumer` lines are the lag of the daemon's durable consumers on the
   `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),
   `legion-go-<project>-github` (the GitHub events of the project's
   repositories), `legion-go-<project>-wake` (the Envoy listener's wake reports) and
@@ -2547,7 +2547,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   `webhook App missing` lines from, this release's and one of contract 152's alike — and `caches`,
   the caches of repositories no live record names, each kept until its `retainedUntil`; a plugin
   of an earlier contract is served the block in the shape it reads),
-  `consumers` (one entry for each of the four durable consumers, in the order of the `consumer`
+  `consumers` (one entry for each of those durable consumers, in the order of the `consumer`
   lines: its `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
   stream time of the oldest waiting message and its age in whole seconds, both null when nothing
   waits or that message could not be read; `lastHandledAt`, null before the first; `stalled`; and
