@@ -37,19 +37,27 @@ func hashes() []string {
 }
 
 type line struct {
-	Kind    string   `json:"kind"`
-	Base    int      `json:"base"`
-	Path    string   `json:"path"`
-	Skipped int      `json:"skipped"`
-	Decls   []string `json:"decls"`
-	Hashes  []string `json:"hashes"`
-	Parts   []string `json:"parts"`
-	Package string   `json:"package"`
-	Result  string   `json:"result"`
-	IDs     string   `json:"ids"`
+	Kind    string      `json:"kind"`
+	Base    int         `json:"base"`
+	Path    string      `json:"path"`
+	Skipped int         `json:"skipped"`
+	Decls   []string    `json:"decls"`
+	Hashes  []string    `json:"hashes"`
+	Parts   []string    `json:"parts"`
+	Package string      `json:"package"`
+	Result  string      `json:"result"`
+	IDs     string      `json:"ids"`
+	Seen    [][2]string `json:"seen"`
 }
 
 func child(t *testing.T, pattern string, pass bool) []line {
+	t.Helper()
+	return childWith(t, pattern, pass)
+}
+
+// childWith runs the tests that pattern names in a recording child, with these variables more, and gives the
+// lines of the file it writes.
+func childWith(t *testing.T, pattern string, pass bool, env ...string) []line {
 	t.Helper()
 	if rechook.Recording() {
 		t.Skip("this process is the recorded child")
@@ -60,7 +68,7 @@ func child(t *testing.T, pattern string, pass bool) []line {
 		t.Fatal(err)
 	}
 	run := exec.Command(binary, "-test.run="+pattern)
-	run.Env = append(os.Environ(), "LEGION_RECORD_RAW="+dir)
+	run.Env = append(append(os.Environ(), "LEGION_RECORD_RAW="+dir), env...)
 	out, err := run.CombinedOutput()
 	if pass != (err == nil) {
 		t.Fatalf("the child of %s ended with %v, and it should %s:\n%s", pattern, err, map[bool]string{true: "pass", false: "fail"}[pass], out)
@@ -247,6 +255,57 @@ func TestASubtestNamesThePackageOfTheTestAroundIt(t *testing.T) {
 // A test that calls another test as a function gives it its own name, so the called one is no unit
 // that a run has. Its line names no package, which keeps its record from being whole, and what it
 // ran is in the record of the test that called it.
+// What a test looks at through the os package is in its own line, with the files and variables of the tests
+// above it and below it, and nothing of the test beside it. A subtest's line holds what the test above it looked
+// at itself, whenever it did, as it holds what that test ran. What a process looks at before its first test
+// belongs to no test. Saw is called by the test logger of the standard library, which only code compiled into
+// the standard library can hand over, so the fixture calls it as that logger would.
+func TestEachTestNamesWhatItLookedAtOutsideTheProcess(t *testing.T) {
+	seen := map[string][][2]string{}
+	for _, held := range childWith(t, "^(TestRecordedLooking|TestRecordedLookingBeside)$", true, "RECTEST_LOOK_FIRST=1") {
+		name := strings.Join(held.Parts, "/")
+		if held.Kind == "unattributed" {
+			name = "no test"
+		}
+		seen[name] = append(seen[name], held.Seen...)
+	}
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][][2]string{
+		"no test":                   {{"getenv", "BEFORE_ANY_TEST"}},
+		"TestRecordedLooking":       {{"getenv", "LOOKED_AT"}, {"open", here + "/inner.txt"}, {"stat", "/absolute"}},
+		"TestRecordedLooking/inner": {{"getenv", "LOOKED_AT"}, {"open", here + "/inner.txt"}, {"stat", "/absolute"}},
+		"TestRecordedLookingBeside": {{"getenv", "BESIDE"}},
+	}
+	for name, list := range want {
+		if got := seen[name]; !slices.Equal(got, list) {
+			t.Errorf("%s saw %q, want %q", name, got, list)
+		}
+	}
+}
+
+func init() {
+	if os.Getenv("RECTEST_LOOK_FIRST") != "" {
+		rechook.Saw("getenv", "BEFORE_ANY_TEST")
+	}
+}
+
+func TestRecordedLooking(t *testing.T) {
+	childOnly(t)
+	rectest.Start(marks, t)
+	rechook.Saw("getenv", "LOOKED_AT")
+	rechook.Saw("stat", "/absolute")
+	rectest.Run(t, "inner", func(t *testing.T) { rechook.Saw("open", "inner.txt") })
+}
+
+func TestRecordedLookingBeside(t *testing.T) {
+	childOnly(t)
+	rectest.Start(marks, t)
+	rechook.Saw("getenv", "BESIDE")
+}
+
 func TestATestCalledAsAFunctionIsNoUnitOfItsOwn(t *testing.T) {
 	lines := child(t, "^TestRecordedCaller$", true)
 	compare(t, records(t, lines), map[string][]int{

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -138,6 +139,25 @@ func TestARewriteNamesItsSourceExactly(t *testing.T) {
 	at := fset.PositionFor(file.Decls[len(file.Decls)-1].Pos(), true)
 	if at.Filename != source || at.Line != 3 {
 		t.Errorf("the rewrite places F at %s:%d, want %s:3", at.Filename, at.Line, source)
+	}
+}
+
+// A build that lays the hook under another path, as one that puts it into the standard library does, names
+// that path in every file the rewriter writes, for the hook and for what a test file calls.
+func TestTheHookIsImportedByThePathThatIsGiven(t *testing.T) {
+	source := write(t, t.TempDir(), "a_test.go", "package p\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {}\n")
+	for _, given := range []string{"", "laidhook"} {
+		want := given
+		if want == "" {
+			want = hookPath
+		}
+		out := rewritten(t, Options{ImportPath: "example.com/p", Hook: given, Var: "p", External: true, Files: []string{source}})
+		if got := string(out["legion_rec_p.go"]); !strings.Contains(got, strconv.Quote(want)) {
+			t.Errorf("with -hook %q the registration imports\n%s\nwant %s", given, got, want)
+		}
+		if got := string(out["a_test.go"]); !strings.Contains(got, strconv.Quote(want+"/rectest")) {
+			t.Errorf("with -hook %q the test file holds\n%s\nwant %s", given, got, want+"/rectest")
+		}
 	}
 }
 
