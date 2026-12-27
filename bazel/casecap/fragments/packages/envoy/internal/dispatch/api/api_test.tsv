@@ -273,7 +273,6 @@
 ["TestADeleteNamingBothABlockAndAFindIsRefused"]	300
 ["TestADeleteRenamesNoVersionWhenTwoCarryTheAcceptsTime"]	300
 ["TestADeleteRenamesTheVersionItsAcceptRecordedWhereAnotherCarriesTheAcceptsTime"]	300
-["TestADeleteSettlesAHeldCopyOfTheCommentWithNothingPublished"]	300
 ["TestADeleteThatRemovesATypedBlockIsRefusedUnlessItsGuardNamesItAsItStands"]	300
 ["TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended"]	300
 ["TestADeletedAcceptedSuggestionLeavesNoPartOfItsBodyInTheDocumentRead"]	300

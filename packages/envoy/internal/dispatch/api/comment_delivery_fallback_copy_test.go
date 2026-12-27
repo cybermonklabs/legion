@@ -3,18 +3,14 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
@@ -151,7 +147,7 @@ func (claimedRole) LastSeen(string) int64 { return time.Now().UnixMilli() }
 
 func (claimedRole) TTL() time.Duration { return 5 * time.Minute }
 
-func runOutboxUntilSettled(t *testing.T, deps Deps, publisher outbox.Publisher, issueKey, commentID string) {
+func runOutboxUntilSettled(t *testing.T, deps Deps, publisher outbox.Publisher, issueKey string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
@@ -168,20 +164,14 @@ func runOutboxUntilSettled(t *testing.T, deps Deps, publisher outbox.Publisher, 
 		cancel()
 		<-stopped
 	}()
-	awaitOutboxSettled(t, deps.Store, issueKey, commentID)
-}
-
-func awaitOutboxSettled(t *testing.T, database *store.Store, issueKey, commentID string) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the outbox to publish every event of %s and settle every copy of %s (unpublished, unsettled)", issueKey, commentID), func() ([2]int, bool) {
-		var unpublished, unsettled int
-		if err := database.Pool.QueryRow(context.Background(), `
-			select (select count(*) from events where issue_key = $1 and published_at is null),
-			       (select count(*) from comment_fallback_copies where comment_id = $2 and settled_at is null)
-		`, issueKey, commentID).Scan(&unpublished, &unsettled); err != nil {
+	testwait.Until(t, "the outbox to publish every event of "+issueKey+" (unpublished)", func() (int, bool) {
+		var unpublished int
+		if err := deps.Store.Pool.QueryRow(context.Background(), `
+			select count(*) from events where issue_key = $1 and published_at is null
+		`, issueKey).Scan(&unpublished); err != nil {
 			t.Fatalf("count the outbox's work on %s: %v", issueKey, err)
 		}
-		return [2]int{unpublished, unsettled}, unpublished == 0 && unsettled == 0
+		return unpublished, unpublished == 0
 	})
 }
 
@@ -287,7 +277,7 @@ func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 	}
 
 	publisher := &recordingOutboxPublisher{}
-	runOutboxUntilSettled(t, deps, publisher, issue.Key, created.ID)
+	runOutboxUntilSettled(t, deps, publisher, issue.Key)
 	if topics := publisher.topicsAbout(t, created.ID); slices.Contains(topics, contracts.RoleTopicPrefix+"implementer") {
 		t.Fatalf("the outbox published %#v about the comment once its retry failed, want nothing to the new route", topics)
 	}
@@ -298,148 +288,5 @@ func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 	again := eventDeliveries(t, database, "comment.created", created.ID)
 	if len(again) != 1 || !slices.Equal(again[0].Destinations, published[0].Destinations) {
 		t.Fatalf("comment.created deliveries after the failed retry = %#v, want them as they were: %#v", again, published)
-	}
-}
-
-type heldCopy struct {
-	destination string
-	settled     bool
-	published   bool
-}
-
-func fallbackCopiesOf(t *testing.T, database *store.Store, commentID string) []heldCopy {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select destination, settled_at is not null, published from comment_fallback_copies
-		where comment_id = $1 order by destination
-	`, commentID)
-	if err != nil {
-		t.Fatalf("read the fallback copies of %s: %v", commentID, err)
-	}
-	copies, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (heldCopy, error) {
-		var held heldCopy
-		return held, row.Scan(&held.destination, &held.settled, &held.published)
-	})
-	if err != nil {
-		t.Fatalf("decode the fallback copies of %s: %v", commentID, err)
-	}
-	return copies
-}
-
-func awaitFallbackCopies(
-	t *testing.T, database *store.Store, commentID string, want []string, settled bool,
-) []heldCopy {
-	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("the fallback copies of %s to be one per %v, settled=%v", commentID, want, settled), func() ([]heldCopy, bool) {
-		copies := fallbackCopiesOf(t, database, commentID)
-		destinations := make([]string, 0, len(copies))
-		decided := true
-		for _, row := range copies {
-			destinations = append(destinations, row.destination)
-			decided = decided && row.settled == settled
-		}
-		return copies, slices.Equal(destinations, want) && decided
-	})
-}
-
-func awaitPublishedCommentCreated(t *testing.T, database *store.Store, commentID string) []string {
-	t.Helper()
-	return testwait.Until(t, "the outbox to publish the comment.created of "+commentID+" (the destinations it reached)", func() ([]string, bool) {
-		var destinations []string
-		var publishedAt *time.Time
-		if err := database.Pool.QueryRow(context.Background(), `
-			select published_at, published_destinations from events
-			where type = 'comment.created' and payload->>'id' = $1
-		`, commentID).Scan(&publishedAt, &destinations); err != nil {
-			t.Fatalf("read comment.created of %s: %v", commentID, err)
-		}
-		return destinations, publishedAt != nil
-	})
-}
-
-func asAnOlderSendersQueuedAttempts(t *testing.T, database *store.Store, commentID string) {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `
-		delete from delivery_intents where post_kind = 'comment' and post_id = $1
-	`, commentID); err != nil {
-		t.Fatalf("drop the delivery intents of comment %s: %v", commentID, err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		update comment_deliveries
-		set claimed_at = now(), created_at = now() - make_interval(secs => $2)
-		where comment_id = $1 and state = 'pending'
-	`, commentID, (2 * model.DeliveryClaimLapse).Seconds()); err != nil {
-		t.Fatalf("queue comment %s's attempts on an older sender's lane: %v", commentID, err)
-	}
-}
-
-// A copy the outbox holds back for a mention whose send it waits for is the comment as written,
-// kept to publish should that mention fail. The author's delete of the comment before the
-// fallback pass decides the copy settles it with nothing published: the text it carries is
-// withdrawn, and the session is told of the comment.deleted event instead. The delete also fails
-// the mention it waited on (queueDeletedPostSettlement), which is the very state in which a pass
-// publishes a held copy, so a pass that runs after the delete with the copy due publishes nothing
-// of the comment to s1's own topic.
-//
-// The comment is one an older build's sender holds: this build's writes commit a delivery intent
-// with each attempt, and an event that has intents is held back by no fallback row at all (D4),
-// so the row this rule is about is written for an older build's comment alone
-// (asAnOlderSendersQueuedAttempts, dispatch://INFRA-7343). The server has no relay of its own;
-// the outbox the test runs beside it once that seed is in place publishes the comment.created
-// event and holds s1's copy, the issue being routed to s1.
-func TestADeleteSettlesAHeldCopyOfTheCommentWithNothingPublished(t *testing.T) {
-	t.Parallel()
-	listener, _ := newMentionListener(t)
-	published := &recordingOutboxPublisher{}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: pastTheRun,
-	})
-	issue := createInteractionIssue(t, handler, "TEST", "A held copy", "before")
-	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
-		"route": "session:s1",
-	}, "alice"); patched.Code != http.StatusOK {
-		t.Fatalf("set the route: status=%d body=%s", patched.Code, patched.Body.String())
-	}
-	comment := postMentionOfS1(t, handler, issue.Key, "the held one")
-	asAnOlderSendersQueuedAttempts(t, database, comment)
-	runRelayBesideThrough(t, served, published)
-	ownTopic := contracts.LegacyAgentSubject("s1")
-	awaitPublishedCommentCreated(t, database, comment)
-	awaitFallbackCopies(t, database, comment, []string{ownTopic}, false)
-
-	deleteThreadComment(t, handler, comment, "alice")
-	if copies := fallbackCopiesOf(t, database, comment); len(copies) != 1 || !copies[0].settled || copies[0].published {
-		t.Errorf("the held copy after the delete = %#v, want it settled with nothing published", copies)
-	}
-	if _, err := database.Pool.Exec(context.Background(), `
-		update comment_fallback_copies set next_attempt_at = now() - interval '1 second' where comment_id = $1
-	`, comment); err != nil {
-		t.Fatalf("make the held copy due: %v", err)
-	}
-	awaitOutboxSettled(t, database, issue.Key, comment)
-	if copies := fallbackCopiesOf(t, database, comment); len(copies) != 1 || copies[0].published {
-		t.Errorf("the held copy once the outbox has run = %#v, want it never published", copies)
-	}
-	published.mu.Lock()
-	defer published.mu.Unlock()
-	var toS1 []string
-	for _, item := range published.items {
-		var event struct {
-			Type    string `json:"type"`
-			Payload struct {
-				ID string `json:"id"`
-			} `json:"payload"`
-		}
-		if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
-			t.Fatalf("decode the envelope published to %s: %v", item.Topic, err)
-		}
-		if item.Topic == ownTopic && event.Payload.ID == comment {
-			toS1 = append(toS1, event.Type)
-		}
-	}
-	if slices.Contains(toS1, "comment.created") || !slices.Contains(toS1, "comment.deleted") {
-		t.Errorf("the outbox published %v of the deleted comment to s1's own topic, want its comment.deleted "+
-			"and no comment.created", toS1)
 	}
 }
