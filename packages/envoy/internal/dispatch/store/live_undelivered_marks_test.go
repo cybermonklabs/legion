@@ -2,12 +2,15 @@ package store
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestUndeliveredMarksRepairAfterTheIdentityFillFinished(t *testing.T) {
@@ -150,11 +153,27 @@ func (g *undeliveredMarkCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 
 func (*undeliveredMarkCommit) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+//nolint:paralleltest // It captures the process-wide default logger through logtest.SetDefault.
 func TestUndeliveredMarksRetainUnverifiedSourcesWithoutBlockingLaterMarks(t *testing.T) {
-	t.Parallel()
-	for _, problem := range []string{"no-notes", "different-roles", "different-issue", "missing-source", "pending-source", "pending-note", "partial-identity", "wrong-author", "missing-message"} {
-		t.Run(problem, func(t *testing.T) {
-			t.Parallel()
+	for _, problem := range []struct {
+		name, cause string
+	}{
+		{"no-notes", "notes"},
+		{"different-roles", "role"},
+		{"different-issue", "issue"},
+		{"empty-role", "role"},
+		{"missing-source", "events"},
+		{"cross-issue-source", "issue"},
+		{"missing-source-issue", "issue"},
+		{"pending-source", ""},
+		{"pending-note", ""},
+		{"partial-identity", "identity"},
+		{"wrong-identity", "identity"},
+		{"wrong-author", "author"},
+		{"missing-author", "author"},
+		{"missing-issue", "issue"},
+	} {
+		t.Run(problem.name, func(t *testing.T) {
 			database := openTestStore(t)
 			ctx := t.Context()
 			event := seedLiveNote(t, database)
@@ -167,7 +186,7 @@ func TestUndeliveredMarksRetainUnverifiedSourcesWithoutBlockingLaterMarks(t *tes
 					return err
 				}
 				var statement string
-				switch problem {
+				switch problem.name {
 				case "no-notes":
 					statement = `update outbox_role_undelivered_notes set message_id = null, posted_at = null`
 				case "different-roles":
@@ -177,18 +196,29 @@ func TestUndeliveredMarksRetainUnverifiedSourcesWithoutBlockingLaterMarks(t *tes
 						from outbox_role_undelivered_notes`
 				case "different-issue":
 					statement = `update outbox_role_undelivered_notes set issue_key = 'HOME-2'`
+				case "empty-role":
+					statement = `update outbox_role_undelivered_notes set role = ' '`
 				case "missing-source":
 					statement = `update outbox_role_undelivered_notes set event_id = event_id + 1000000`
+				case "cross-issue-source":
+					statement = `update events set issue_key = 'HOME-2'`
+				case "missing-source-issue":
+					statement = `update events set issue_key = null`
 				case "pending-source":
 					statement = `update events set target_project_keys = null`
 				case "pending-note":
 					statement = `update outbox_role_undelivered_notes set target_project_keys = null`
 				case "partial-identity":
 					statement = `update messages set undelivered_event_ids = array[1::bigint]`
+				case "wrong-identity":
+					statement = `update messages set undelivered_role = 'other-role',
+						undelivered_event_ids = array(select event_id from outbox_role_undelivered_notes order by event_id)`
 				case "wrong-author":
 					statement = `update messages set author = '{"kind":"user","id":"carol"}'`
-				case "missing-message":
-					statement = `delete from messages`
+				case "missing-author":
+					statement = `update messages set author = '{}'`
+				case "missing-issue":
+					statement = `update messages set issue_key = null, target = 'session:recipient'`
 				}
 				_, err := tx.Exec(ctx, statement)
 				return err
@@ -197,16 +227,52 @@ func TestUndeliveredMarksRetainUnverifiedSourcesWithoutBlockingLaterMarks(t *tes
 			}
 			changeRow(t, database, `insert into live_undelivered_marks_owed (message_id)
 				select $1::uuid from generate_series(1, $2::integer)`, message, UndeliveredMarksBatch)
+			const retained = `select
+				(select jsonb_agg(to_jsonb(mark) - 'next_attempt_at' order by id)::text from live_undelivered_marks_owed mark),
+				(select to_jsonb(m)::text from messages m where id = $1::uuid)`
+			var marksBefore, messageBefore string
+			if err := database.Pool.QueryRow(ctx, retained, message).Scan(&marksBefore, &messageBefore); err != nil {
+				t.Fatal(err)
+			}
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
 			for _, want := range []int{UndeliveredMarksBatch, 1, 0} {
+				before := len(records.Records())
 				if taken, repaired, err := database.DrainUndeliveredMarks(ctx); err != nil || taken != want || repaired != 0 {
 					t.Fatalf("unverified drain took=%d repaired=%d (%v), want %d pending marks and no repair", taken, repaired, err, want)
+				}
+				warnings := 0
+				for _, record := range records.Records()[before:] {
+					if record.Level != slog.LevelWarn {
+						continue
+					}
+					warnings++
+					if got := loggedAttr(t, record, "message_id").String(); got != message {
+						t.Errorf("warning message_id=%q, want %q", got, message)
+					}
+					reason := loggedAttr(t, record, "reason").String()
+					if problem.cause == "" || !strings.Contains(strings.ToLower(reason), problem.cause) {
+						t.Errorf("warning reason=%q, want a cause about %q", reason, problem.cause)
+					}
+				}
+				if got, wantWarning := warnings > 0, want > 0 && problem.cause != ""; got != wantWarning {
+					t.Errorf("drain took %d marks and logged %d warnings, want warning=%t", want, warnings, wantWarning)
 				}
 			}
 			var pending int
 			if err := database.Pool.QueryRow(ctx, `select count(*) from live_undelivered_marks_owed`).Scan(&pending); err != nil || pending != UndeliveredMarksBatch+1 {
 				t.Fatalf("unverified queue has %d marks (%v), want every mark retained", pending, err)
 			}
-			if problem == "pending-source" {
+			var marksAfter, messageAfter string
+			if err := database.Pool.QueryRow(ctx, retained, message).Scan(&marksAfter, &messageAfter); err != nil || marksAfter != marksBefore || messageAfter != messageBefore {
+				t.Fatalf("unverified drain changed retained marks or message (%v)\nmarks before %s\nmarks after %s\nmessage before %s\nmessage after %s",
+					err, marksBefore, marksAfter, messageBefore, messageAfter)
+			}
+			var deferred bool
+			if err := database.Pool.QueryRow(ctx, `select bool_and(next_attempt_at > now()) from live_undelivered_marks_owed`).Scan(&deferred); err != nil || !deferred {
+				t.Fatalf("retained marks deferred=%t (%v), want every next attempt in the future", deferred, err)
+			}
+			if problem.name == "pending-source" {
 				changeRow(t, database, `update events set target_project_keys = '{SOURCE}' where id = $1`, event)
 				changeRow(t, database, `update live_undelivered_marks_owed set next_attempt_at = '-infinity'`)
 				if taken, repaired, err := database.DrainUndeliveredMarks(ctx); err != nil || taken != UndeliveredMarksBatch || repaired != 1 {
@@ -217,8 +283,8 @@ func TestUndeliveredMarksRetainUnverifiedSourcesWithoutBlockingLaterMarks(t *tes
 	}
 }
 
+//nolint:paralleltest // It captures the process-wide default logger through logtest.SetDefault.
 func TestUndeliveredMarksDeferALockedMessageAndRepairTheNextOne(t *testing.T) {
-	t.Parallel()
 	database := openTestStore(t)
 	ctx := t.Context()
 	event := seedLiveNote(t, database)
@@ -240,8 +306,15 @@ func TestUndeliveredMarksDeferALockedMessageAndRepairTheNextOne(t *testing.T) {
 	if _, err := owner.Exec(ctx, `select id from messages where id = $1 for no key update`, held); err != nil {
 		t.Fatal(err)
 	}
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
 	if taken, repaired, err := database.DrainUndeliveredMarks(ctx); err != nil || taken != 2 || repaired != 1 {
 		t.Fatalf("locked drain took=%d repaired=%d (%v), want one deferred and one repaired", taken, repaired, err)
+	}
+	for _, record := range records.Records() {
+		if record.Level == slog.LevelWarn {
+			t.Errorf("locked message logged a warning: %s", record.Message)
+		}
 	}
 	var queued string
 	if err := database.Pool.QueryRow(ctx, `select message_id::text from live_undelivered_marks_owed`).Scan(&queued); err != nil || queued != held {
@@ -249,8 +322,8 @@ func TestUndeliveredMarksDeferALockedMessageAndRepairTheNextOne(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // It captures the process-wide default logger through logtest.SetDefault.
 func TestUndeliveredMarksDeferAnOwnerWithoutLockingItsMessage(t *testing.T) {
-	t.Parallel()
 	database := openTestStore(t)
 	ctx := t.Context()
 	event := seedLiveNote(t, database)
@@ -285,8 +358,15 @@ func TestUndeliveredMarksDeferAnOwnerWithoutLockingItsMessage(t *testing.T) {
 	if err := LockOwner(ctx, holder, IssueOwner("HOME-1")); err != nil {
 		t.Fatal(err)
 	}
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
 	if taken, repaired, err := database.DrainUndeliveredMarks(ctx); err != nil || taken != 2 || repaired != 1 {
 		t.Fatalf("owner-held drain took=%d repaired=%d (%v), want one deferred and one repaired", taken, repaired, err)
+	}
+	for _, record := range records.Records() {
+		if record.Level == slog.LevelWarn {
+			t.Errorf("held owner logged a warning: %s", record.Message)
+		}
 	}
 	if _, err := holder.Exec(ctx, `select id from messages where id = $1 for no key update nowait`, held); err != nil {
 		t.Fatalf("deferred owner acquired its message row: %v", err)

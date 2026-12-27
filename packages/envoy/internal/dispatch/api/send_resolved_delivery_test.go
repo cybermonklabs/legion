@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -21,6 +22,7 @@ import (
 
 func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 	t.Parallel()
+	database := storetest.Open(t)
 	session := "s1"
 	live := ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: &session}
 	kept := keptForPlanner()
@@ -96,7 +98,7 @@ func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 			if tc.late {
 				window = 150 * time.Millisecond
 			}
-			s := &server{deps: Deps{Envoy: envoy.New(url, envoy.WithTimeout(window), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, url)))}}
+			s := &server{deps: Deps{System: database, Envoy: envoy.New(url, envoy.WithTimeout(window), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, url)))}}
 			ctx, cancel := context.WithCancel(context.Background())
 			answered, returned := make(chan sendOutcome, 1), make(chan struct{})
 			testcleanup.Add(t, func() {
@@ -129,6 +131,7 @@ func keptForPlanner() ResolvedMention {
 
 func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) {
 	t.Parallel()
+	database := storetest.Open(t)
 	for _, tc := range []struct {
 		name        string
 		status      int
@@ -155,7 +158,7 @@ func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) 
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			testcleanup.Add(t, listener.Close)
-			s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
+			s := &server{deps: Deps{System: database, Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
 			outcome := s.sendResolvedDelivery(context.Background(), testDelivery(keptForPlanner(), "role:planner"))
 			if outcome.failure != "" || outcome.envelopeID == nil || outcome.queued != tc.wantQueued || outcome.reached != tc.wantReached {
 				t.Fatalf("sendResolvedDelivery = %+v, want an envelope, queued %v and the session %q reached", outcome, tc.wantQueued, tc.wantReached)
@@ -173,9 +176,9 @@ func testDelivery(target ResolvedMention, route string) resolvedDelivery {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre(t *testing.T) {
 	t.Parallel()
+	database := storetest.Open(t)
 	for _, tc := range []struct {
 		name    string
 		answer  http.HandlerFunc
@@ -208,7 +211,7 @@ func TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre(t *testing.T) {
 			if tc.late {
 				window = 150 * time.Millisecond
 			}
-			s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(window), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
+			s := &server{deps: Deps{System: database, Envoy: envoy.New(listener.URL, envoy.WithTimeout(window), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
 			outcome := s.sendResolvedDelivery(context.Background(), testDelivery(keptForPlanner(), "role:planner"))
 			if outcome.failure != tc.failure || outcome.envelopeID != nil || outcome.queued {
 				t.Fatalf("sendResolvedDelivery = %+v, want failure %q with no envelope", outcome, tc.failure)
@@ -219,12 +222,13 @@ func TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre(t *testing.T) {
 
 func TestAConnectedOnlySendToAKeptRoleIsNotKept(t *testing.T) {
 	t.Parallel()
+	database := storetest.Open(t)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected request %s %s: a connected-only send keeps nothing for a role", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	testcleanup.Add(t, listener.Close)
-	s := &server{deps: Deps{Envoy: envoy.New(listener.URL)}}
+	s := &server{deps: Deps{System: database, Envoy: envoy.New(listener.URL)}}
 	kept := keptForPlanner()
 	delivery := testDelivery(kept, "role:planner")
 	delivery.connectedOnly = true
@@ -235,9 +239,9 @@ func TestAConnectedOnlySendToAKeptRoleIsNotKept(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAnswer(t *testing.T) {
 	t.Parallel()
+	database := storetest.Open(t)
 	stopped := "stopped-2"
 	handedOff := ResolvedMention{
 		Target: "session:stopped-2", Delivery: "steer", SessionID: &stopped,
@@ -271,7 +275,7 @@ func TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAn
 				_, _ = w.Write([]byte(tc.answer))
 			}))
 			testcleanup.Add(t, listener.Close)
-			s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
+			s := &server{deps: Deps{System: database, Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
 			outcome := s.sendResolvedDelivery(context.Background(), testDelivery(handedOff, tc.route))
 			if !tc.refused {
 				if outcome.failure != "" || outcome.refused != nil || outcome.queued || outcome.envelopeID == nil ||
@@ -290,9 +294,9 @@ func TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAn
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestASendTheListenerCouldNotConfirmStoredIsRecordedAsPossiblyDelivered(t *testing.T) {
 	t.Parallel()
+	database := storetest.Open(t)
 	session := "s1"
 	live := ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: &session}
 	send := func(body string) sendOutcome {
@@ -303,7 +307,7 @@ func TestASendTheListenerCouldNotConfirmStoredIsRecordedAsPossiblyDelivered(t *t
 			_, _ = w.Write([]byte(body))
 		}))
 		testcleanup.Add(t, listener.Close)
-		s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
+		s := &server{deps: Deps{System: database, Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
 		return s.sendResolvedDelivery(context.Background(), testDelivery(live, "session:s1"))
 	}
 	maybe := send(`{"code":"maybe_stored","error":"envoy: the message bus did not answer: publish unacknowledged"}`)
@@ -321,6 +325,7 @@ func TestASendTheListenerCouldNotConfirmStoredIsRecordedAsPossiblyDelivered(t *t
 
 func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 	t.Parallel()
+	database := storetest.Open(t)
 	session := "s1"
 	live := ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: &session}
 	for _, tc := range []struct {
@@ -342,7 +347,7 @@ func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer listener.Close()
-			s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
+			s := &server{deps: Deps{System: database, Envoy: envoy.New(listener.URL, envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
 			outcome := s.sendResolvedDelivery(context.Background(), testDelivery(live, "session:s1"))
 			if outcome.failure == "" || outcome.envelopeID != nil {
 				t.Fatalf("a send the listener answered %d = %+v, want a failure and no envelope", tc.status, outcome)

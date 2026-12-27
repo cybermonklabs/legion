@@ -57,7 +57,7 @@ func (rig *liveSocketRig) hubOnClock(fake *clocktest.Fake) *hubRig {
 	hub := &hubRig{
 		handler: rig.handler, database: rig.database, deps: rig.served.deps,
 		hub: rig.served.deliveryHub, relay: rig.served.eventRelay,
-		hubStore: rig.served.deps.Store, clock: clock,
+		hubStore: rig.served.deps.System, hubRequests: rig.served.deps.Store, clock: clock,
 	}
 	hub.hub.clock = clock
 	hub.observeHub()
@@ -744,9 +744,11 @@ func TestARevokedBearerClosesItsSocketWithPolicyViolation(t *testing.T) {
 	t.Parallel()
 	resolutions := clocktest.New(time.Now())
 	opened := resolutions.Now()
-	rig := newLiveSocketRig(t, testServerOptions{clock: resolutions, liveSocketClock: clocktest.Held()}, nil)
+	answer := newPrivacyAnswer(t, resolutions)
+	rig := newLiveSocketRig(t, testServerOptions{clock: resolutions, liveSocketClock: clocktest.Held(), privacyAnswer: answer}, nil)
 	check := rig.served.deps.CredentialCheck
 	minted := mintAgentToken(t, rig.handler)
+	requireHeldOpen(t, answer, rig.database)
 	client := rig.dial(t, withBearer(minted.Token))
 
 	next := driveHeartbeats(t, resolutions, opened.Add(check), 3, check, 1)

@@ -216,19 +216,45 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 }
 
 func (d *socketEventDelivery) visiblePage(page []relayedEvent) ([]relayedEvent, error) {
+	pageRestricted := false
+	for _, event := range page {
+		if event.Restricted {
+			pageRestricted = true
+			break
+		}
+	}
 	viewer, held := socketContextViewer(d.ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held {
+		return nil, errNoRequestViewer
+	}
+	readCtx := d.ctx
+	if pageRestricted || !viewerSeesEveryRow(viewer) {
+		if reader, ok := model.SocketReader(d.ctx); ok {
+			fresh, err := d.server.resolveSocketViewer(d.ctx, reader)
+			if err != nil {
+				return nil, err
+			}
+			viewer = fresh
+			reader.Viewer = &fresh
+			readCtx = socketReaderContext(d.ctx, reader)
+		}
+	}
+	if viewerSeesEveryRow(viewer) {
 		return page, nil
 	}
 	ids := make([]int64, len(page))
 	for index := range page {
 		ids[index] = page[index].Event.ID
 	}
-	ctx, cancel := d.server.socketReadContext(d.ctx)
+	ctx, cancel := d.server.socketReadContext(readCtx)
 	defer cancel()
+	marks, arguments, err := d.server.ownMarksInSight(ctx, socketReaderActor(ctx), []any{ids})
+	if err != nil {
+		return nil, err
+	}
 	rows, err := d.server.readEventRows(ctx, model.Actor{}, eventSelect+`
-		where e.id = any($1::bigint[]) order by e.id asc
-	`, ids)
+		where e.id = any($1::bigint[]) and `+eventPeopleKnown+marks+` order by e.id asc
+	`, arguments...)
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +325,10 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 	ctx, cancel := d.server.socketReadContext(d.ctx)
 	defer cancel()
 	viewer, held := socketContextViewer(ctx)
-	scoped := held && !viewerSeesEveryRow(viewer)
+	if !held {
+		return nil, errNoRequestViewer
+	}
+	scoped := !viewerSeesEveryRow(viewer)
 	var rows []model.Event
 	var err error
 	if scoped {
@@ -312,9 +341,14 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 		if !unchanged {
 			return nil, errSocketEventLogChanged
 		}
+		var marks string
+		arguments := []any{ids}
+		if marks, arguments, err = d.server.ownMarksInSight(ctx, socketReaderActor(ctx), arguments); err != nil {
+			return nil, err
+		}
 		rows, err = d.server.readEventRows(ctx, model.Actor{}, eventSelect+`
-			where e.id = any($1::bigint[]) order by e.id asc
-		`, ids)
+			where e.id = any($1::bigint[]) and `+eventPeopleKnown+marks+` order by e.id asc
+		`, arguments...)
 	} else {
 		rows, err = d.server.readEventRows(systemLogRead(withHeldViewer(ctx, *model.ServerViewer)), model.Actor{}, eventSelect+`
 			where e.id > $1 and e.id <= $2
@@ -431,7 +465,14 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 		return eventReplay{start: published, after: published, lag: replayLag{events: lagAtLeast(behind)}}, nil
 	}
 	lag := replayLag{events: lagExactly(behind)}
-	missed, err := s.readEventRows(systemLogRead(withHeldViewer(ctx, *model.ServerViewer)), model.Actor{}, eventSelect+`
+	viewer, held := socketContextViewer(ctx)
+	if !held {
+		return eventReplay{lag: lag}, errNoRequestViewer
+	}
+	if !viewerSeesEveryRow(viewer) {
+		return s.scopedReplayThrough(ctx, from, published, publishedAt, complete, behind, lag)
+	}
+	missed, restricted, err := s.readEventRowsWithRestriction(systemLogRead(withHeldViewer(ctx, *model.ServerViewer)), model.Actor{}, eventRestrictedSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		order by e.id asc limit $4
@@ -440,6 +481,74 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 		return eventReplay{lag: lag}, err
 	}
 	if len(missed) != behind {
+		return eventReplay{lag: lag}, errSocketEventLogChanged
+	}
+	if len(missed) > 0 {
+		s.eventRelay.noteRestricted(restricted)
+		if restricted {
+			if reader, ok := model.SocketReader(ctx); ok {
+				fresh, err := s.resolveSocketViewer(ctx, reader)
+				if err != nil {
+					return eventReplay{lag: lag}, err
+				}
+				if !viewerSeesEveryRow(fresh) {
+					reader.Viewer = &fresh
+					return s.scopedReplayThrough(socketReaderContext(ctx, reader), from, published, publishedAt, complete, behind, lag)
+				}
+			}
+		}
+	}
+	replayed := make([]relayedEvent, 0, len(missed))
+	size := 0
+	for _, event := range missed {
+		encoded, err := encodeLiveEvent(event)
+		if err != nil {
+			return eventReplay{lag: lag}, err
+		}
+		size += len(encoded)
+		if size > maxLiveReplayBytes {
+			lag.bytes = lagAtLeast(size)
+			return eventReplay{start: published, after: published, lag: lag}, nil
+		}
+		replayed = append(replayed, relayedEvent{Event: event, Encoded: encoded, Restricted: restricted})
+	}
+	lag.bytes = lagExactly(size)
+	return eventReplay{events: replayed, complete: complete, start: from, after: published, lag: lag}, nil
+}
+
+func (s *server) scopedReplayThrough(ctx context.Context, from, published int64, publishedAt time.Time, complete bool, behind int, lag replayLag) (eventReplay, error) {
+	if behind == 0 {
+		lag.bytes = lagExactly(0)
+		return eventReplay{complete: complete, start: from, after: published, lag: lag}, nil
+	}
+	readCtx := ctx
+	if reader, ok := model.SocketReader(ctx); ok {
+		fresh, err := s.resolveSocketViewer(ctx, reader)
+		if err != nil {
+			return eventReplay{lag: lag}, err
+		}
+		reader.Viewer = &fresh
+		readCtx = socketReaderContext(ctx, reader)
+	}
+	marks, arguments, err := s.ownMarksInSight(readCtx, socketReaderActor(readCtx), []any{from, published, maxLiveReplay})
+	if err != nil {
+		return eventReplay{lag: lag}, err
+	}
+	missed, err := s.readEventRows(readCtx, model.Actor{}, eventSelect+`
+		where e.id > $1 and e.id <= $2 and `+eventPeopleKnown+marks+`
+		order by e.id asc limit $3
+	`, arguments...)
+	if err != nil {
+		return eventReplay{lag: lag}, err
+	}
+	var unchanged bool
+	if err := s.deps.Store.Pool.QueryRow(systemLogRead(ctx), `
+		select exists (select 1 from events c where c.id = $1 and c.created_at = $2)
+		  and (select count(*) from (select 1 from events where id > $3 and id <= $1 order by id limit $4) as b) = $5
+	`, published, publishedAt, from, maxLiveReplay+1, behind).Scan(&unchanged); err != nil {
+		return eventReplay{lag: lag}, err
+	}
+	if !unchanged {
 		return eventReplay{lag: lag}, errSocketEventLogChanged
 	}
 	replayed := make([]relayedEvent, 0, len(missed))
@@ -454,7 +563,7 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 			lag.bytes = lagAtLeast(size)
 			return eventReplay{start: published, after: published, lag: lag}, nil
 		}
-		replayed = append(replayed, relayedEvent{Event: event, Encoded: encoded})
+		replayed = append(replayed, relayedEvent{Event: event, Encoded: encoded, Restricted: true})
 	}
 	lag.bytes = lagExactly(size)
 	return eventReplay{events: replayed, complete: complete, start: from, after: published, lag: lag}, nil

@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
@@ -273,6 +274,7 @@ type testServerOptions struct {
 	parentStatusRuleProjects     []string
 	listenerRosterUncached       bool
 	notices                      *pglisten.Hub
+	privacyAnswer                *privacyanswer.Guard
 	outboxPublisher              outbox.Publisher
 	ciRecords                    delivery.CIRecords
 	checkStatesCurrentHeadExpiry bool
@@ -552,6 +554,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		notices = newNoticeHub(database)
 	}
 	deps.Notices = options.notices
+	deps.PrivacyAnswer = options.privacyAnswer
 	if options.pageWaits != nil {
 		deps.Attributor.WithPageWaits(options.pageWaits)
 	}
@@ -2487,13 +2490,14 @@ func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration)
 	t.Helper()
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
+	requests := storetest.Request(t, database)
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
 	})
 	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: requests, System: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documentService, Events: broker, CredentialCheck: check,
 	})
 	if err != nil {

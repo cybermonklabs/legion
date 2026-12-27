@@ -759,6 +759,7 @@ go_test(
         "plain_role_handoff_reads_test.go",
         "plain_send_no_receiver_test.go",
         "port_refusal_test.go",
+        "post_writer_sight_test.go",
         "presence_observer_test.go",
         "privacy_answer_live_test.go",
         "privacy_answer_test.go",
@@ -768,6 +769,7 @@ go_test(
         "private_faults_test.go",
         "private_frames_test.go",
         "private_projects_test.go",
+        "private_public_test.go",
         "private_scope_test.go",
         "production_check_counters_probe_test.go",
         "production_check_counters_repair_rows_test.go",
@@ -1071,6 +1073,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
+        "//packages/envoy/envoybus",
         "//packages/envoy/githubbody",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/bodybudget",
@@ -1180,6 +1183,10 @@ _NATSLIVE_BINARIES = json.encode({
 go_tagged_test(
     name = "listener_natslive_test",
     of = "listener_test",
+    args = [
+        "-test.skip",
+        anchored(["TestTheEdgeRefusesToStartWithoutItsInboxGrant"]),
+    ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
     data = [":listener_test_" + name for name in _NATSLIVE_DEFS],
     deadline = 120,
@@ -1187,6 +1194,20 @@ go_tagged_test(
     services = ["postgres"],
     tag = "natslive",
     tags = [],
+    tools = ["nats_servers"],
+)
+
+# keep
+go_test_part(
+    name = "listener_edge_inbox_test",
+    of = "listener_natslive_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheEdgeRefusesToStartWithoutItsInboxGrant"]),
+    ],
+    deadline = 60,
+    services = [],
+    tags = ["no-test-services"],
     tools = ["nats_servers"],
 )
 

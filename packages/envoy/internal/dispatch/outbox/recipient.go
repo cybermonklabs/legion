@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-10021
 package outbox
 
 import (
@@ -6,17 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// RecipientMayReadEnvelope authorizes a trusted Dispatch envelope against its authoritative stored row.
+// RecipientMayReadEnvelope authorizes a trusted Dispatch envelope against its authoritative stored row, and a
+// comment's or a message's receiving session against what the writer of that row may see.
 func (deps Deps) RecipientMayReadEnvelope(ctx context.Context, q store.Queryer, actor model.Actor, item contracts.Envelope) (bool, error) {
 	if item.Source != "dispatch" {
 		return true, nil
@@ -29,7 +30,49 @@ func (deps Deps) RecipientMayReadEnvelope(ctx context.Context, q store.Queryer, 
 	if err != nil {
 		return false, err
 	}
-	return deps.RecipientMayReadStored(ctx, q, actor, table, id)
+	return deps.RecipientMayReadStored(ctx, q, actor, table, id, envelopeTarget(table, item, actor.ID))
+}
+
+// ProjectedSummary is the payload summary of item once its event reads as projected, and empty where item keeps
+// its own. The envelope of a document's event names the document's slug in its summary alone.
+func ProjectedSummary(item contracts.Envelope, event, projected model.Event) (string, error) {
+	for _, carried := range [...]*model.Event{&event, &projected} {
+		encoded, err := json.Marshal(carried.Payload)
+		if err != nil {
+			return "", err
+		}
+		if err := json.Unmarshal(encoded, &carried.Payload); err != nil {
+			return "", err
+		}
+	}
+	slug := payloadString(event.Payload, "artifact_slug")
+	if slug == "" {
+		owner, _, _ := strings.Cut(item.PayloadSummary, " ")
+		if named, found := strings.CutPrefix(owner, event.Project+"/"); found {
+			slug = named
+		}
+	}
+	summary := payloadSummary(projected, slug)
+	if summary == payloadSummary(event, slug) {
+		return "", nil
+	}
+	return summary, nil
+}
+
+// envelopeTarget is what the post behind item is addressed to. An event is addressed to nobody: it reaches a
+// session through its issue, whoever wrote it.
+func envelopeTarget(table string, item contracts.Envelope, sessionID string) string {
+	if table != "comments" && table != "messages" {
+		return ""
+	}
+	role, onLane := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix)
+	if !onLane {
+		role = item.Role
+	}
+	if role != "" {
+		return "role:" + role
+	}
+	return "session:" + sessionID
 }
 
 func (deps Deps) recipientAccessRequired(ctx context.Context, q store.Queryer) (bool, error) {
@@ -43,7 +86,7 @@ func envelopeRecipientRow(item contracts.Envelope) (string, string, error) {
 	if eventID, err := strconv.ParseInt(item.SourceEventID, 10, 64); err == nil && eventID > 0 && item.EventID == "dispatch-"+item.SourceEventID {
 		return "events", item.SourceEventID, nil
 	}
-	if post, ok := bus.ParseDispatchPostEventID(item.SourceEventID); ok {
+	if post, ok := envoybus.ParseDispatchPostEventID(item.SourceEventID); ok {
 		if post.Kind == listenerwire.DispatchPostComment {
 			return "comments", post.ID, nil
 		}
@@ -75,21 +118,9 @@ func envelopeRecipientRow(item contracts.Envelope) (string, string, error) {
 }
 
 func recipientMayReceive(ctx context.Context, deps Deps, item contracts.Envelope, sessionID string) (bool, error) {
-	var required bool
-	err := deps.lanes.statement(func() error {
-		var err error
-		required, err = deps.recipientAccessRequired(ctx, deps.Store.Pool)
-		return err
-	})
+	required, actor, err := receivingCredential(ctx, deps, sessionID)
 	if err != nil || !required {
 		return !required && err == nil, err
-	}
-	actor := model.Actor{Kind: "session", ID: sessionID}
-	if sessionID != "" && deps.RecipientCredential != nil {
-		actor, err = deps.RecipientCredential(ctx, sessionID)
-		if err != nil {
-			return false, err
-		}
 	}
 	var allowed bool
 	err = deps.lanes.statement(func() error {
@@ -98,6 +129,69 @@ func recipientMayReceive(ctx context.Context, deps Deps, item contracts.Envelope
 		return err
 	})
 	return allowed, err
+}
+
+// receivingCredential is what the current registration of a session authenticated with, read only while a recipient
+// check is required.
+func receivingCredential(ctx context.Context, deps Deps, sessionID string) (required bool, actor model.Actor, err error) {
+	actor = model.Actor{Kind: "session", ID: sessionID}
+	err = deps.lanes.statement(func() error {
+		var err error
+		required, err = deps.recipientAccessRequired(ctx, deps.Store.Pool)
+		return err
+	})
+	if err != nil || !required || sessionID == "" || deps.RecipientCredential == nil {
+		return required, actor, err
+	}
+	actor, err = deps.RecipientCredential(ctx, sessionID)
+	return required, actor, err
+}
+
+// answerMayReach judges the copy of an answer for a session that nothing but the answer's text names: its writer may
+// see the session, and the session may read the event.
+func answerMayReach(ctx context.Context, deps Deps, event model.Event, sessionID string) (bool, error) {
+	required, actor, err := receivingCredential(ctx, deps, sessionID)
+	if err != nil || !required {
+		return !required && err == nil, err
+	}
+	target := "session:" + sessionID
+	mayRead := func(target string) (allowed bool, err error) {
+		err = deps.lanes.statement(func() error {
+			var err error
+			allowed, err = deps.RecipientMayReadStored(ctx, deps.Store.Pool, actor, "events", strconv.FormatInt(event.ID, 10), target)
+			return err
+		})
+		return allowed, err
+	}
+	allowed, err := mayRead(target)
+	if err != nil || allowed {
+		return allowed, err
+	}
+	var tokenGone bool
+	if err := deps.lanes.statement(func() error {
+		return deps.Store.Pool.QueryRow(ctx, `
+			select coalesce(e.writer_project, '') = '' and coalesce(e.actor->'act' ? 'token_id', false) and not exists (
+				select from agent_tokens token where token.id::text = e.actor->'act'->>'token_id' and token.revoked_at is null)
+			from events e where e.id = $1
+		`, event.ID).Scan(&tokenGone)
+	}); err != nil {
+		return false, err
+	}
+	reason := "its writer may not see the session"
+	if tokenGone {
+		reason = "the token that wrote it is revoked or gone"
+	} else if actor.Credential != nil {
+		reads, err := mayRead("")
+		if err != nil {
+			return false, err
+		}
+		if !reads {
+			reason = "the session may not read it"
+		}
+	}
+	slog.Info("dispatch outbox: an answer does not reach a session that it names",
+		"event_id", event.ID, "ask", payloadString(event.Payload, "id"), "target", target, "reason", reason)
+	return false, nil
 }
 
 func recipientDestination(ctx context.Context, deps Deps, item contracts.Envelope, forward *roleForward) (bool, error) {
@@ -126,7 +220,7 @@ func recipientDestination(ctx context.Context, deps Deps, item contracts.Envelop
 		return false, fmt.Errorf("decode withheld role event: %w", err)
 	}
 	if event.Type == model.ControllerFeedEventType {
-		forward.heldState, forward.err = heldControllerVacant, errControllerVacant
+		forward.heldState, forward.err = heldControllerIneligible, errControllerIneligible
 	} else {
 		forward.keptFor = role
 	}

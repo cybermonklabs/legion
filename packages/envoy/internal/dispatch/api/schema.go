@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type blockSchemaRead struct {
@@ -103,7 +104,7 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(store.WithSystemWork(ctx), wantsDisplayTrees(r))
 	answer.LensKinds = readLensKinds(catalogue, reader)
 	_ = tx.Rollback(ctx)
 	reader.resolve()

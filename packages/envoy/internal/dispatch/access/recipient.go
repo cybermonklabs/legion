@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 // RecipientActor builds the authenticated actor for a receiving registration credential.
@@ -75,27 +76,32 @@ func RecipientMayRead(ctx context.Context, q store.Queryer, credential model.Act
 	return ViewerMayRead(viewer, projects, parties), nil
 }
 
-// RecipientAccessRequired reports whether the deployment currently has any private project or
-// restricted member, without caching.
+// RecipientAccessRequired reports whether the deployment currently requires recipient checks,
+// including a project's latest closing preparation, without caching.
 func RecipientAccessRequired(ctx context.Context, q store.Queryer) (bool, error) {
 	var required bool
 	err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
-		return q.QueryRow(ctx, `
-			select exists (select 1 from public.projects where visibility = 'private')
-				or exists (select 1 from public.people where member_kind = 'restricted')
-		`).Scan(&required)
+		return q.QueryRow(ctx, `select `+accessrule.PrivacyRequiredSQL).Scan(&required)
 	})
 	return required, err
 }
 
 // RecipientMayReadStored evaluates the canonical row predicate in the same statement that resolves
 // the receiving credential. The queryer must be the system pool or the item's write transaction.
-func RecipientMayReadStored(ctx context.Context, q store.Queryer, credential model.Actor, table, id string) (bool, error) {
+// target is what a comment or a message is addressed to, or what the text of an answer's event names:
+// the stored writer must then see the receiving session as well (WriterSeesSQL). An empty target asks
+// nothing about the writer. A session that an answer names can have no credential yet, because it has
+// not registered. Its writer's sight alone decides then, and the listener judges the session when it
+// delivers the copy.
+func RecipientMayReadStored(ctx context.Context, q store.Queryer, credential model.Actor, table, id, target string) (bool, error) {
 	identity, err := recipientRowIdentity(table)
 	if err != nil {
 		return false, err
 	}
 	if credential.Credential == nil {
+		if table == "events" && target != "" {
+			return WriterSeesSession(ctx, q, table, id, target, credential.ID)
+		}
 		required, err := RecipientAccessRequired(ctx, q)
 		return !required && err == nil, err
 	}
@@ -111,13 +117,100 @@ func RecipientMayReadStored(ctx context.Context, q store.Queryer, credential mod
 	if err != nil {
 		return false, err
 	}
+	arguments := []any{id, argument}
+	if target != "" {
+		predicate = `(` + predicate + `) and ` + writerSeesSession(table, "$3::text", "$4::text")
+		arguments = append(arguments, target, credential.ID)
+	}
 	var allowed bool
 	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `with recipient as (select `+ResolveArgumentSQL("$2")+` as viewer)
 			select exists(select from public.`+table+` item cross join recipient
-				where `+identity+` and (`+predicate+`))`, id, argument).Scan(&allowed)
+				where `+identity+` and (`+predicate+`))`, arguments...).Scan(&allowed)
 	})
 	return allowed, err
+}
+
+// WriterSeesSession reads what WriterSeesSQL says. The queryer must be the system pool or a transaction of it.
+func WriterSeesSession(ctx context.Context, q store.Queryer, table, id, target, session string) (bool, error) {
+	identity, err := recipientRowIdentity(table)
+	if err != nil {
+		return false, err
+	}
+	var sees bool
+	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select coalesce((select `+writerSeesSession(table, "$2::text", "$3::text")+`
+			from public.`+table+` item where `+identity+`), false)`, id, target, session).Scan(&sees)
+	})
+	return sees, err
+}
+
+// WriterSeesSQL is whether the stored writer of the comment or message id may see session now. target is what the
+// post is addressed to. The server's own post reaches every session: its notices must arrive.
+func WriterSeesSQL(table, id, target, session string) string {
+	return `coalesce((select ` + writerSeesSession(table, target, session) + `
+		from public.` + table + ` item where item.id = ` + id + `), false)`
+}
+
+// WriterSeesTargetSQL is whether the stored writer of the comment or message id may see what the post is addressed
+// to: the session that target names, or the project that a Legion role's name works for.
+func WriterSeesTargetSQL(table, id, target string) string {
+	return `coalesce((select ` + writerSees(table, target, `case when `+target+` like 'session:%'
+			then `+SessionClause("substring("+target+" from 9)", "writer.viewer")+`
+			else `+RoleProjectClause(roleProjectSQL("substring("+target+" from 6)"), "writer.viewer")+` end`) + `
+		from public.` + table + ` item where item.id = ` + id + `), false)`
+}
+
+func writerSeesSession(table, target, session string) string {
+	return writerSees(table, target, SessionClause(session, "writer.viewer"))
+}
+
+// writerSees is clause over writer.viewer, the viewer that the writer of item is now. A writer whose credential is
+// gone sees nothing.
+func writerSees(table, target, clause string) string {
+	return `(coalesce(item.` + writerActor(table) + `->>'kind', '') = 'system' or coalesce((select ` + clause + `
+		from (select ` + ResolveArgumentSQL("held.credential") + ` as viewer
+			from (select ` + writerCredential(table, target) + ` as credential offset 0) held
+			where held.credential is not null offset 0) writer), false))`
+}
+
+func writerActor(table string) string {
+	if table == "events" {
+		return "actor"
+	}
+	return "author"
+}
+
+// writerCredential is the credential that wrote item, with the grants of now: the row's person and the list of
+// writerProjects. It resolves as a broker's, because only a person who came through the broker can have written
+// without a people row, and that person counts as a full member.
+func writerCredential(table, target string) string {
+	return `(select jsonb_build_object('person', nullif(lower(item.writer_person), ''), 'broker', true,
+			'agent', cardinality(credential.projects) > 0, 'listed', credential.projects)
+		from (select ` + writerProjects(table, target) + ` as projects) credential
+		where credential.projects is not null)`
+}
+
+// writerProjects is the list of the credential that wrote item. A post's row records one project, and the list of a
+// credential that names several is on the intent of the post's newest attempt for target. An event has no intent, so
+// there the list of a personal token is the token's own, and null once the token is revoked or gone.
+func writerProjects(table, target string) string {
+	held := `array_remove(array[nullif(item.writer_project, '')], null)`
+	kinds := `'` + model.IntentPostMessage + `', '` + model.IntentPostBroadcast + `'`
+	switch table {
+	case "events":
+		return `case when nullif(item.writer_project, '') is null and item.actor->'act' ? 'token_id'
+			then (select token.projects from public.agent_tokens token
+				where token.id::text = item.actor->'act'->>'token_id' and token.revoked_at is null)
+			else ` + held + ` end`
+	case "comments":
+		kinds = `'` + model.IntentPostComment + `'`
+	}
+	return `coalesce(
+			(select sent.writer_projects from public.delivery_intents sent
+				where sent.post_kind in (` + kinds + `) and sent.post_id = item.id
+				order by sent.target = ` + target + ` desc, sent.attempt desc limit 1),
+			` + held + `)`
 }
 
 // RecipientStoredHasProject reports whether a stored row names any project.

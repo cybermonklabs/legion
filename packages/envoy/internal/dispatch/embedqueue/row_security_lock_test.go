@@ -217,8 +217,21 @@ func runAskClaimLockCases(t *testing.T, keyChanging bool) {
 				if err := askGate.Rollback(ctx); err != nil {
 					t.Fatalf("release the writer's ask-row gate: %v", err)
 				}
-				_, askFinished := storetest.WaitForQueuedBehind(t, followerHold, writerPID, updated)
-				t.Logf("after releasing the ask-row gate: ask update finished=%t; otherwise it waits behind follower holder %d", askFinished, followerPID)
+				// The order in which a propagation reaches the scanner's embedding and the held follower is the
+				// generator's, so the update may wait for either.
+				waitsFor := testwait.Until(t, "the ask update to finish or to wait for a lock", func() ([]int32, bool) {
+					select {
+					case <-updated:
+						return nil, true
+					default:
+					}
+					var blockers []int32
+					if err := database.Pool.QueryRow(ctx, `select pg_blocking_pids($1)`, int32(writerPID)).Scan(&blockers); err != nil {
+						t.Fatalf("read what the ask update waits for: %v", err)
+					}
+					return blockers, len(blockers) > 0
+				})
+				t.Logf("after releasing the ask-row gate the ask update waits for backends %v, and has finished where it waits for none", waitsFor)
 				if err := claimHold.Rollback(ctx); err != nil {
 					t.Fatalf("release the scanner's embedding-row gate: %v", err)
 				}

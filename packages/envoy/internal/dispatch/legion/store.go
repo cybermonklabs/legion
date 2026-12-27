@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -300,7 +302,7 @@ func recordRead(ctx context.Context, tx pgx.Tx, project, reason string, read *wh
 		text := read.failure.Error()
 		failure = &text
 	}
-	if _, err := tx.Exec(ctx, insertRead, project, read.at, read.failure == nil, failure, readBytes(read.bytes), readKindRead, reason); err != nil {
+	if _, err := tx.Exec(ctx, insertRead, project, read.at, read.failure == nil, failure, readBytes(read.bytes), readKindRead, reason, nil); err != nil {
 		return 0, fmt.Errorf("store the Legion state read of %s: %w", project, err)
 	}
 	if err := NotifyRead(ctx, tx, project); err != nil {
@@ -309,12 +311,109 @@ func recordRead(ctx context.Context, tx pgx.Tx, project, reason string, read *wh
 	return written, nil
 }
 
-// insertRead appends one legion_reads row: project, read_at, ok, error, bytes, kind and reason.
-// recorded_at is the transaction's own time, its default.
+// insertRead appends one legion_reads row: project, read_at, ok, error, bytes, kind, reason and
+// projects, which only a batch of events records (batchProjects). recorded_at is the transaction's
+// own time, its default.
 const insertRead = `
-	insert into legion_reads (project, read_at, ok, error, bytes, kind, reason)
-	values ($1, $2, $3, $4, $5, $6, $7)
+	insert into legion_reads (project, read_at, ok, error, bytes, kind, reason, projects)
+	values ($1, $2, $3, $4, $5, $6, $7, $8::text[])
 `
+
+// batchProjects are the projects of the issues that a batch's events are about, sorted, as its
+// legion_reads row records them for a reader who may not see each of them. It answers nil, which
+// tells no such reader of the batch, where an event can name an issue whose project this build
+// cannot read. The caller has not recorded the batch yet: an admission event restates the whole
+// block, so only the block recorded before it names an issue that left.
+func batchProjects(ctx context.Context, tx pgx.Tx, project string, events []stateEvent) ([]string, error) {
+	var admission []byte
+	if slices.ContainsFunc(events, func(event stateEvent) bool { return event.Kind == eventAdmission }) {
+		if err := tx.QueryRow(ctx, `
+			select value from legion_current where project = $1 and issue_key = $2 and field = $3
+		`, project, AdmissionKey, FieldAdmission).Scan(&admission); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("read the admission block of %s before its state events: %w", project, err)
+		}
+	}
+	return eventProjects(project, events, admission), nil
+}
+
+// eventProjects is batchProjects over the admission block recorded before the batch. It reads every
+// issue key that an event holds at any depth, so a member that this build does not know counts too.
+// An event that names no issue is about the daemon's own project, and so is a boot, whose settings
+// name none. A wait names an ask or a document of its own issue by id, which adds no project.
+func eventProjects(project string, events []stateEvent, admission []byte) []string {
+	projects := map[string]bool{}
+	for _, event := range events {
+		named := map[string]bool{}
+		switch event.Kind {
+		case eventBoot:
+		case eventAdmission:
+			if !addIssueProjects(named, event.raw) || !addIssueProjects(named, admission) {
+				return nil
+			}
+		case eventChange:
+			if _, ok := contracts.IssueProject(event.Issue); !ok || !addIssueProjects(named, event.raw) {
+				return nil
+			}
+			for _, change := range event.Changes {
+				if change.Field == changeTree && !(namesNoUnreadIssue(change.Old) && namesNoUnreadIssue(change.New)) {
+					return nil
+				}
+			}
+		default:
+			return nil
+		}
+		if len(named) == 0 {
+			named[project] = true
+		}
+		maps.Copy(projects, named)
+	}
+	return slices.Sorted(maps.Keys(projects))
+}
+
+// addIssueProjects adds to projects the project of each issue key in raw, and reports whether raw
+// could be read.
+func addIssueProjects(projects map[string]bool, raw []byte) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return false
+	}
+	var add func(any)
+	add = func(value any) {
+		switch value := value.(type) {
+		case string:
+			if project, ok := contracts.IssueProject(value); ok {
+				projects[project] = true
+			}
+		case []any:
+			for _, item := range value {
+				add(item)
+			}
+		case map[string]any:
+			for name, member := range value {
+				add(name)
+				add(member)
+			}
+		}
+	}
+	add(value)
+	return true
+}
+
+// namesNoUnreadIssue reports whether a tree's root is absent or a key that names its project.
+func namesNoUnreadIssue(raw json.RawMessage) bool {
+	var root *string
+	if len(raw) == 0 || json.Unmarshal(raw, &root) == nil && root == nil {
+		return true
+	}
+	if root == nil {
+		return false
+	}
+	_, ok := contracts.IssueProject(*root)
+	return ok
+}
 
 // readBytes is a whole read's size as its legion_reads row records it. bytes is an integer column
 // (migration 20261103170923_legion_state), so a size past what it holds, the Content-Length of an
@@ -341,24 +440,29 @@ var ReadKinds = []string{readKindRead, readKindEvents}
 // intake applies, which its last message writes (applyBatch), and one for each whole read.
 const ReadRetention = 7 * 24 * time.Hour
 
-// PruneReads deletes every read older than ReadRetention that is not its project's newest, and
-// answers how many it deleted: the table is append-only, a row per batch of state events and per
-// whole read, and the intake runs this after a batch at most once an hour (Intake.pruneHourly), as
-// delivery.PruneChanges keeps delivery_changes from the loop that writes it.
+// PruneReads deletes every read older than ReadRetention that is not the newest row of its project,
+// kind and recorded projects, and answers how many it deleted: the table is append-only, a row per
+// batch of state events and per whole read, and the intake runs this after a batch at most once an
+// hour (Intake.pruneHourly), as delivery.PruneChanges keeps delivery_changes from the loop that
+// writes it.
 //
-// Each project keeps its newest read whatever its age, because that row is the freshness the
-// board's header shows: a daemon nobody has read for a week reads as a stale read, never as a
-// daemon that was never read. The newest is the newest Dispatch wrote, by recorded_at and then id,
-// as the header reads it (api/legion_board.go): a batch's read_at is the daemon's clock and a whole
-// read's is Dispatch's, so read_at does not order the two kinds. The cutoff is the database's own
-// now(), so one clock decides whichever replica prunes.
+// Each project keeps the newest of these rows whatever its age: a daemon nobody has read for a week
+// reads as a stale read, never as a daemon that was never read. A reader who may not see every
+// project gets the newest row whose projects they see (api/legion_board.go), so a batch of other
+// projects must not end that row: its time would go back and tell them of the batch. The newest is
+// the newest Dispatch wrote, by recorded_at and then id, as the header reads it: a batch's read_at
+// is the daemon's clock and a whole read's is Dispatch's, so read_at does not order the two kinds.
+// The cutoff is the database's own now(), so one clock decides whichever replica prunes.
 func PruneReads(ctx context.Context, pool *store.Pool) (int64, error) {
 	tag, err := pool.Exec(ctx, `
 		delete from legion_reads old
 		where old.read_at < now() - $1::interval
 		  and exists (
 		    select 1 from legion_reads newer
-		    where newer.project = old.project and (newer.recorded_at, newer.id) > (old.recorded_at, old.id)
+		    where newer.project = old.project
+		      and newer.kind = old.kind
+		      and newer.projects is not distinct from old.projects
+		      and (newer.recorded_at, newer.id) > (old.recorded_at, old.id)
 		  )
 	`, ReadRetention)
 	if err != nil {

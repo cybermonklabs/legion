@@ -32,9 +32,6 @@ func TestAKeyFillTriesEveryFirstUseBeforeItsProgressLock(t *testing.T) {
 		t.Fatalf("hold the later session's first use: held=%t err=%v", held, err)
 	}
 	var next int64
-	if err := holder.QueryRow(ctx, `select next_block from key_fills where table_name='agent_sessions' for update`).Scan(&next); err != nil {
-		t.Fatal(err)
-	}
 	fake := FakeClockForTest(database)
 	fillCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
@@ -62,6 +59,39 @@ func TestAKeyFillTriesEveryFirstUseBeforeItsProgressLock(t *testing.T) {
 		}
 		if waiting {
 			t.Fatal("fill queued behind the progress row or a held first use instead of yielding")
+		}
+		var paused bool
+		fake.SetWhen(func(now time.Time, deadlines []time.Time) (time.Time, bool) {
+			for _, deadline := range deadlines {
+				if deadline.Equal(now.Add(cursorFillXidPoll)) {
+					return deadline, true
+				}
+				if deadline.Equal(now.Add(keyFillPause)) {
+					paused = true
+				}
+			}
+			return now, false
+		})
+		return paused, paused
+	})
+	if err := holder.QueryRow(ctx, `select next_block from key_fills where table_name='agent_sessions' for update`).Scan(&next); err != nil {
+		t.Fatal(err)
+	}
+	fake.Set(fake.Armed()[0])
+	testwait.Until(t, "the fill to yield again while its progress row is held", func() (bool, bool) {
+		select {
+		case err := <-done:
+			t.Fatalf("fill returned while a needed first use and its progress were held: %v", err)
+		default:
+		}
+		var waiting bool
+		if err := holder.QueryRow(ctx, `select exists(select from pg_stat_activity
+			where datname=current_database() and pid <> pg_backend_pid()
+			and pg_backend_pid()=any(pg_blocking_pids(pid)))`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			t.Fatal("fill queued behind its progress before trying every first use")
 		}
 		var paused bool
 		fake.SetWhen(func(now time.Time, deadlines []time.Time) (time.Time, bool) {

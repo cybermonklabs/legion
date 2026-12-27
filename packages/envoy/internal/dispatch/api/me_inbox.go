@@ -217,6 +217,8 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	if err != nil {
 		return meInbox{}, err
 	}
+	projectionCtx := withHeldViewer(ctx, page.Viewer)
+	projectApprovalGates(projectionCtx, gates)
 	shapeBuilt(request.Trees, func(reader *displayTreeReader) {
 		for _, gate := range gates {
 			registerApprovalGateTrees(reader, gate)
@@ -237,7 +239,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	threadRanks := make([]*meInboxPriorityRank, len(page.Threads))
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.Go(func() error {
-		reads, ranks, err := s.decodeInboxAsks(groupCtx, page.Asks, request.RewriteBound)
+		reads, ranks, err := s.decodeInboxAsks(groupCtx, page.Viewer, page.Asks, request.RewriteBound)
 		if err != nil {
 			return err
 		}
@@ -254,7 +256,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			}
 			reader.primeDisplayTrees(stored)
 		}
-		asks, askRanks = shapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
+		asks, askRanks = shapeInboxAsks(withHeldViewer(groupCtx, page.Viewer), reads, s.askRouteReachReader(groupCtx), reader), ranks
 		reader.resolve()
 		return s.inboxAtTheCutUnder(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})
@@ -317,7 +319,7 @@ func meInboxAskPlaces(entries []inbox.Entry) func(int) string {
 	return func(index int) string { return places[index] }
 }
 
-func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound time.Duration) ([]inboxAskRead, []*meInboxPriorityRank, error) {
+func (s *server) decodeInboxAsks(ctx context.Context, viewer model.Viewer, rows []inbox.AskRow, bound time.Duration) ([]inboxAskRead, []*meInboxPriorityRank, error) {
 	reads := make([]inboxAskRead, len(rows))
 	ranks := make([]*meInboxPriorityRank, len(rows))
 	pointers := make([]*model.Ask, len(rows))
@@ -325,6 +327,7 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound
 	parts := refs.AskPartRows{}
 	rewrites := map[string]model.TextRewrite{}
 	_, atCut := asof.CutFrom(ctx)
+	projection := withHeldViewer(ctx, viewer)
 	for index, row := range rows {
 		var opened *int64
 		var rankID, rankTitle, rankRank, scope *string
@@ -340,7 +343,7 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound
 		if rankID != nil {
 			ranks[index] = &meInboxPriorityRank{ID: *rankID, Name: derefString(rankTitle), Rank: derefString(rankRank)}
 		}
-		thread, err := decodeAskThreadParts(ctx, row)
+		thread, err := decodeAskThreadParts(projection, row)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -366,8 +369,12 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound
 		}
 		reads[index] = inboxAskRead{ask: ask, thread: thread}
 	}
+	replies := make([][]model.Comment, len(reads))
 	for index := range reads {
-		pointers[index] = &reads[index].ask.Ask
+		pointers[index], replies[index] = &reads[index].ask.Ask, reads[index].thread.replies
+	}
+	if err := s.hideCommentRecipients(ctx, s.deps.Store.Pool, replies...); err != nil {
+		return nil, nil, err
 	}
 	if !atCut {
 		applyAskBacklinkCounts(pointers, counts)

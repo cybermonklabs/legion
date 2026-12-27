@@ -85,7 +85,7 @@ func performOwnerLocks(fragment string) (update, row, known bool) {
 		return false, false, false
 	}
 	parsed, err := pgquery.ParsePlPgSqlToJSON("create function ownerlocks_fragment() returns trigger language plpgsql as " +
-		performDelimiter + "begin\n" + fragment + "\nend\n" + performDelimiter)
+		performDelimiter + "begin\n" + strings.TrimSuffix(strings.TrimSpace(fragment), ";") + ";\nend\n" + performDelimiter)
 	if err != nil {
 		return false, false, false
 	}

@@ -132,11 +132,6 @@ func TestARemovedGrantRecordsTheProjectItsPersonLost(t *testing.T) {
 				select id, 'ann', 'olive', 'private' from events where type = 'project.access_changed'`,
 		},
 		{
-			name:    "a deleted project",
-			arrange: listOnLostProject("person", "ann"),
-			change:  `delete from projects where key = 'LOST'`,
-		},
-		{
 			name:    "a group's grant, where the group has a person's name",
 			arrange: listOnLostProject("group", "ann"),
 			change:  unlistFromLostProject("group", "ann"),

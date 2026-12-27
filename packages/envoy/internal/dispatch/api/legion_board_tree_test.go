@@ -455,13 +455,14 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 	}
 	seedLegionRead(t, rig.database, "INFRA", now.Add(-time.Minute), "")
 	legionExec(t, rig.database, `alter table handoffs rename to handoffs_unreadable`)
-	if _, err := rig.hub.server.readLegionBoard(t.Context(), "INFRA", []string{"INFRA"}, now); err == nil {
+	reader := rig.hub.server.requestContext(socketReaderContext(t.Context(), deliveryReader(t, rig.database)))
+	if _, err := rig.hub.server.readLegionBoard(reader, "INFRA", []string{"INFRA"}, now); err == nil {
 		t.Fatal("the board's read succeeded with no handoffs table, so nothing here fails a Legion read")
 	}
 
 	board, timeline := newFakeLiveConn(), newFakeLiveConn()
-	rig.hub.Subscribe(board, subscribeFrame("board", legionView("INFRA")))
-	rig.hub.Subscribe(timeline, subscribeFrame("timeline", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(board, subscribeFrame(t, rig.hub, "board", legionView("INFRA")))
+	rig.hub.Subscribe(timeline, subscribeFrame(t, rig.hub, "timeline", presetView(deliveryLiveTimeline, 7, "")))
 	testcleanup.Add(t, func() {
 		rig.hub.Close(board)
 		rig.hub.Close(timeline)

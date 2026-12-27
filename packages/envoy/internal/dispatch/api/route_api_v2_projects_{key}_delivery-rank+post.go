@@ -15,12 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Auth: authAny,
+		OwnerRules: []store.OwnerRule{store.OwnerComputesAdmittedDeliveryRank},
+		Method:     http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Auth: authAny,
 		Sight:    sightPath,
 		Resource: "delivery-rank", Kind: kindComputation, DelegationRead: true,
 		NoRequestKey: true,
@@ -127,15 +129,24 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var readAt time.Time
-	err = tx.QueryRow(ctx, `select now() from projects where key = $1`, key).Scan(&readAt)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !readable.Covers(key)) {
-		err = errorf(apicode.ProjectNotFound, "project not found")
+	var loaded deliveryrank.Loaded
+	rank := func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `select now() from projects where key = $1`, key).Scan(&readAt)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !readable.Covers(key)) {
+			return errorf(apicode.ProjectNotFound, "project not found")
+		}
+		if err != nil {
+			return err
+		}
+		loaded, err = deliveryrank.Load(ctx, tx, key, request.Returned, request.Starting, request.Holding, readable)
+		return err
 	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if len(named) == 0 {
+		err = rank(tx)
+	} else {
+		// A snapshot holds what the credential's person sees, not its listed project.
+		err = store.AsOwner(ctx, tx, store.OwnerComputesAdmittedDeliveryRank, rank)
 	}
-	loaded, err := deliveryrank.Load(ctx, tx, key, request.Returned, request.Starting, request.Holding, readable)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -37,8 +37,17 @@ type deliverySubscription struct {
 	readerEpoch <-chan struct{}
 }
 
+const restrictedDeliveryViewMessage = "this live view holds deployment-wide delivery rows, so it answers no restricted member"
+
+func callerIsRestricted(caller model.Actor) bool {
+	return caller.Viewer != nil && caller.Viewer.Restricted
+}
+
 func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscription) bool {
 	spec, refusal := parseDeliveryLiveView(frame.View)
+	if refusal == nil && spec.classes().reads == viewReadsDelivery && callerIsRestricted(frame.Caller) {
+		refusal = invalidLiveView(apicode.RestrictedMember.V1Name(), restrictedDeliveryViewMessage)
+	}
 	if refusal == nil && spec.kind == legionBoardView {
 		refusal = spec.seenBy(frame.Visible)
 	}
@@ -97,10 +106,11 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	view.subs[sub] = struct{}{}
 	subs[frame.Sub] = sub
 	switch {
-	case view.body != nil && !view.dirty && !view.computing:
+	case view.body != nil && !view.dirty && !view.computing && !view.staleEpoch():
 		h.answerLocked(g, sub)
 	case view.computing || view.dirty:
 	default:
+		view.spec.reader, view.spec.readerEpoch = spec.reader, spec.readerEpoch
 		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	}
 	return true
@@ -223,13 +233,17 @@ type deliveryView struct {
 	pipe                  pipelinePopulation
 	readFrom              time.Time
 	body                  *deliveryLiveEncoded
+	bodyEpoch             <-chan struct{}
 	seq                   int64
+	wireSeq               int64
 	readingSeq            int64
 	changedAt             *time.Time
 	from, at              time.Time
 	expiry                time.Time
 	issues, ancestors     map[string]struct{}
 	sessions              map[string]string
+	unfetchable           int
+	hasUnfetchable        bool
 }
 
 type deliverySub struct {
@@ -274,6 +288,18 @@ func (spec *deliveryLiveSpec) forReader(reader model.Actor, epoch <-chan struct{
 		return
 	}
 	spec.key += "\x00" + socketViewerKey(*reader.Viewer)
+}
+
+func (spec deliveryLiveSpec) isScoped() bool {
+	return spec.reader != nil && spec.reader.Viewer != nil && !viewerSeesEveryRow(*spec.reader.Viewer)
+}
+
+func (spec deliveryLiveSpec) isScopedDelivery() bool {
+	return spec.classes().reads == viewReadsDelivery && spec.isScoped()
+}
+
+func (view *deliveryView) staleEpoch() bool {
+	return view.spec.isScopedDelivery() && (view.bodyEpoch == nil || epochEnded(view.bodyEpoch))
 }
 
 type legionSubCheck struct {
@@ -334,7 +360,7 @@ func (h *deliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, vi
 	_ = spec.seenBy(viewer.Sees)
 	reader := sub.caller
 	reader.Viewer = &viewer
-	spec.forReader(reader, nil)
+	spec.forReader(reader, sub.readerEpoch)
 	g.leaveLocked(sub)
 	view := g.views[spec.key]
 	if view == nil {

@@ -54,7 +54,7 @@ func openLegionIssuePage(t *testing.T, hub string, rig *hubRig, key string) *leg
 		t.Fatalf("the legion_issue view of %s: refusal = %+v, want none", key, refusal)
 	}
 	page := &legionIssuePage{hub: hub, rig: rig, conn: newFakeLiveConn(), key: key, view: spec.key}
-	rig.hub.Subscribe(page.conn, subscribeFrame(legionIssueSub, view))
+	rig.hub.Subscribe(page.conn, subscribeFrame(t, rig.hub, legionIssueSub, view))
 	snapshot := page.conn.snapshot(t, legionIssueSub)
 	requireLegionNames(t, key, decodeLegionIssue(t, snapshot.Body))
 	requireSameBody(t, "hub "+hub+"'s snapshot of "+key, snapshot.Body,
@@ -477,7 +477,7 @@ func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefus
 	seedLegionProjects(t, rig.handler, "LIVE")
 	nameLegionDaemon(t, rig.handler, "LIVE", "http://legion-live.internal:13370")
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(legionIssueSub, legionIssueSubscription("LIVE-999")))
+	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, legionIssueSub, legionIssueSubscription("LIVE-999")))
 	refusal := conn.refusal(t, legionIssueSub, "NOT_FOUND")
 	rig.requireNothingSent(t, conn, "the refusal of a key Dispatch does not hold")
 	routed := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/LIVE-999/legion", nil, "alice")

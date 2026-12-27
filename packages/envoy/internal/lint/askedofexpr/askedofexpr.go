@@ -2,13 +2,13 @@
 // in one spelling: AskedOfPersonExpression (internal/dispatch/inbox/inboxsql/asks.go).
 //
 // An ask waits on the person it was handed to, else the assignee of its issue, else the default
-// assignee of the project reached through either owner. Each of the nine reads names the constant,
+// assignee of the project reached through either owner. Each of the eight reads names the constant,
 // and the rule and its join are spelled once, in inboxsql's asks.go. The two-step spelling
 // that stops at the assignee would send an unassigned issue's question to nobody.
 //
 // The rule reads each non-test file of the module as written, its comments included, for the
 // rule's opening in each spelling SQL's lexical rules give it (RuleNeedle) and for the join; and
-// it checks that all nine reads in packages api and inboxsql use the shared expression.
+// it checks that all eight reads in packages api and inboxsql use the shared expression.
 // Matching the opening catches copies that omit the project default. Test files and .sql files
 // are outside this Go analyzer's scope.
 package askedofexpr
@@ -44,7 +44,7 @@ var reads = map[string][]string{
 	routes.APIPackage: {
 		"readInboxAsks's query", "listOpenAsks's query",
 		"handAskOn's query", "askWaitingOnPerson's query", "readMyAnswers's query",
-		"WaitingPairs's query", "AskWaitsOn's query",
+		"WaitingPairs's query",
 	},
 	RulePackage: {"AskReadColumns", "myRepliesNotOpenAsk"},
 }

@@ -125,6 +125,10 @@ begin
     return null;
 end $$;
 
+revoke all on function public.delivery_pull_requests_changed() from public;
+revoke all on function public.delivery_runs_changed() from public;
+revoke all on function public.delivery_run_jobs_changed() from public;
+
 create or replace function public.pull_request_window_checks_version() returns trigger language plpgsql as $$
 begin
     if tg_op <> 'UPDATE' or

@@ -55,7 +55,7 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 		upsertPR(t, rig.database, pr)
 	}
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
 	held := conn.snapshot(t, "t").Body
 	rig.settlePastQuiet(t)
 	if got := hubSessionTitles(t, held); got[named] != named || got[nameless] != nameless {

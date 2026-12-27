@@ -72,11 +72,10 @@ func (s *server) lockedCommentForCorrection(
 	return comment, true
 }
 
-// refuseNotTheAuthor answers 403 NOT_AUTHOR to a correction of a post - kind is "comment" or
 func refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, kind, verb string, author, writer model.Actor) {
 	writeError(w, r, apicode.NotAuthor, fmt.Sprintf(
 		"only the %s author may %s it: Dispatch records %s as its author, and this request writes as %s",
-		kind, verb, writerNamed(author), writerNamed(writer)))
+		kind, verb, writerNamed(namedActor(r.Context(), author)), writerNamed(writer)))
 }
 
 func writerNamed(actor model.Actor) string {
@@ -166,7 +165,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
+	comment, err = s.hydrateAnsweredComment(r.Context(), tx, actor, comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -359,7 +358,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	var intentIDs []string
 	if len(addedMentions) > 0 {
-		if err := queueMentionIntents(ledger, comment, addedMentions, &intentIDs); err != nil {
+		if err := queueMentionIntents(r.Context(), ledger, comment, addedMentions, &intentIDs); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -403,6 +402,10 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	hydrated, err := s.hydrateCommentDeliveriesAndReplies(r.Context(), tx, actor, []model.Comment{comment})
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.hideCommentRecipients(r.Context(), tx, hydrated); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -746,7 +749,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	events = append(events, event)
-	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
+	comment, err = s.hydrateAnsweredComment(r.Context(), tx, actor, comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

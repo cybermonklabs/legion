@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// ErrKeyFillsGone is key_fills not being there to read, which no later try mends.
-var ErrKeyFillsGone = errors.New("the key fills have no key_fills table to record their places in")
+// ErrKeyFillsGone is key_fills or key_fill_control not being there to read, which no later try mends.
+var ErrKeyFillsGone = errors.New("the key fill cannot read its progress or its pause")
 
 type keyFill struct {
 	table     string
@@ -25,6 +25,7 @@ type keyFill struct {
 	progress  string
 	run       func(context.Context, pgx.Tx, string, string) (int64, error)
 	firstUses string
+	around    aroundBatch
 }
 
 var errKeyFillFirstUseHeld = errors.New("a session's first use holds a key needed by the fill, or another batch moved its progress")
@@ -93,7 +94,20 @@ func (s *Store) FillKeys(ctx context.Context, log *slog.Logger) error {
 	return s.fillKeys(ctx, log, RowSecurityClasses, rowSecurityKeyFills())
 }
 
-// KeyFillsDone says whether every table that FillKeys fills has its done_at.
+// RowSecurityOwedTables returns the sorted canonical table names whose rows are unfinished repairs of stored keys.
+func RowSecurityOwedTables() []string {
+	var tables []string
+	for name, table := range RowSecurityClasses {
+		if table.Owes {
+			tables = append(tables, name)
+		}
+	}
+	slices.Sort(tables)
+	return tables
+}
+
+// KeyFillsDone says whether every key fill has its done_at, the fill is not paused,
+// and no class-declared stored-key repair mark remains.
 func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
 	keyFills := rowSecurityKeyFills()
 	tables := make([]string, len(keyFills))
@@ -103,9 +117,13 @@ func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
 			tables[index] = fill.progress
 		}
 	}
+	statement := `select exists (select from key_fill_control where not paused)
+		and (select count(*) = cardinality($1::text[]) from key_fills where table_name = any($1) and done_at is not null)`
+	for _, table := range RowSecurityOwedTables() {
+		statement += " and not exists (select from " + pgx.Identifier{"public", table}.Sanitize() + ")"
+	}
 	var done bool
-	if err := s.Pool.QueryRow(ctx, `select count(*) = cardinality($1::text[]) from key_fills where table_name = any($1) and done_at is not null`,
-		tables).Scan(&done); err != nil {
+	if err := s.Pool.QueryRow(ctx, statement, tables).Scan(&done); err != nil {
 		return false, fmt.Errorf("read whether the key fills are done: %w", progressRowGone(ErrKeyFillsGone, err))
 	}
 	return done, nil
@@ -134,8 +152,8 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			return err
 		}
 	}
-	if _, err := s.Pool.Exec(ctx, `insert into key_fills (table_name) values ($1) on conflict (table_name) do nothing`, progress); err != nil {
-		return progressRowGone(ErrKeyFillsGone, err)
+	if done, err := s.prepareKeyFill(ctx, fill, progress); err != nil || done {
+		return err
 	}
 	said := s.clk().Now()
 	var peek func(context.Context, pgx.Tx) (blockPlace, error)
@@ -165,6 +183,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 		over:    fill.over,
 		peek:    peek,
 		prepare: prepare,
+		around:  fill.around,
 		load: func(ctx context.Context, tx pgx.Tx) (place blockPlace, err error) {
 			err = tx.QueryRow(ctx, `select next_block, stale, done_at is not null, filled from key_fills where table_name = $1 for update`, progress).
 				Scan(&place.next, &place.stale, &place.done, &place.filled)
@@ -191,6 +210,51 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			return nil
 		},
 	})
+}
+
+func (s *Store) prepareKeyFill(ctx context.Context, fill keyFill, progress string) (bool, error) {
+	attempt := fill.around
+	if attempt == nil {
+		attempt = func(_ context.Context, batch func() (bool, error)) (bool, error) { return batch() }
+	}
+	var own string
+	done, err := attempt(ctx, func() (bool, error) {
+		var marked, finished bool
+		if err := s.Pool.QueryRow(ctx, `select exists (select from key_fills where table_name = $1 and started_at is not null),
+			exists (select from key_fills where table_name = $2 and done_at is not null)`, fill.table, progress).Scan(&marked, &finished); err != nil {
+			return false, progressRowGone(ErrKeyFillsGone, err)
+		}
+		if marked && finished {
+			return true, nil
+		}
+		if !marked {
+			if _, err := s.Pool.Exec(ctx, `insert into key_fills (table_name, started_at) values ($1, now())
+				on conflict (table_name) do update set started_at = excluded.started_at where key_fills.started_at is null`, fill.table); err != nil {
+				return false, progressRowGone(ErrKeyFillsGone, err)
+			}
+		}
+		if progress != fill.table {
+			if _, err := s.Pool.Exec(ctx, `insert into key_fills (table_name) values ($1) on conflict (table_name) do nothing`, progress); err != nil {
+				return false, progressRowGone(ErrKeyFillsGone, err)
+			}
+		}
+		return false, s.Pool.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&own)
+	})
+	if err != nil || done {
+		return done, err
+	}
+	for {
+		ended, err := attempt(ctx, func() (ended bool, err error) {
+			err = s.Pool.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot()) > $1::text::xid8`, own).Scan(&ended)
+			return ended, err
+		})
+		if err != nil || ended {
+			return false, err
+		}
+		if err := s.clk().Sleep(ctx, cursorFillXidPoll); err != nil {
+			return false, err
+		}
+	}
 }
 
 type blockPlace struct {
@@ -267,6 +331,7 @@ type blockWalk struct {
 	over      string
 	peek      func(context.Context, pgx.Tx) (blockPlace, error)
 	prepare   func(ctx context.Context, tx pgx.Tx, first, past string) error
+	around    aroundBatch
 	load      func(context.Context, pgx.Tx) (blockPlace, error)
 	run       func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error)
 	save      func(context.Context, pgx.Tx, blockPlace) error
@@ -276,7 +341,7 @@ type blockWalk struct {
 func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 	step := blockStep{blocks: keyFillBlocks}
 	for {
-		done, err := s.walkBatch(ctx, walk, &step)
+		done, err := s.walkAttempt(ctx, walk, &step)
 		switch {
 		case err == nil && done:
 			return nil

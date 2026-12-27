@@ -190,7 +190,10 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		heldText = ""
 		event, err = s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor,
 			model.ProjectCreatedPayload{Project: created.Project, Visibility: visibility}))
-		return err
+		if err != nil {
+			return err
+		}
+		return store.AnnounceAccessChange(r.Context(), tx)
 	})
 	if err != nil {
 		if heldText != "" && isUniqueViolation(err) {

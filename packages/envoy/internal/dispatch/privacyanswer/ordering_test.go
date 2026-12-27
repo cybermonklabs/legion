@@ -14,13 +14,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -171,16 +169,13 @@ func TestSecondRestrictionStaysRestrictedAfterFirstIsLifted(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, r.guard.Check(t.Context(), r.db))
 	second := beginGuardTx(t, r.db)
-	done := runGuardCall(func() error { return r.guard.Restrict(t.Context(), second) })
-	r.fake.AwaitArmedAt(t, "the second restriction to publish before waiting", r.fake.Now().Add(35*time.Second))
+	require.NoError(t, r.guard.Restrict(t.Context(), second))
 	_, err = r.db.Pool.Exec(t.Context(), `update projects set visibility = 'public' where key = 'FIRST'`)
 	require.NoError(t, err)
-	other := bustest.Client(t, r.url, bus.WithEnvironment(testnats.SeedOnly("")))
+	other := connectPrivacyAnswer(t, r.url, "")
 	checker := Guard{Client: other, Clock: clocktest.TimeoutsAtGiveUp(t, r.fake)}
 	require.NoError(t, checker.Check(t.Context(), r.db))
 	answerOf(t, other, bus.PrivacyAnswerRestricted)
-	r.fake.Advance(35 * time.Second)
-	require.NoError(t, testwait.Receive(t, "the second restriction's full wait", done))
 	_, err = second.Exec(t.Context(), `update projects set visibility = 'private' where key = 'SECOND'`)
 	require.NoError(t, err)
 	require.NoError(t, second.Commit(t.Context()))

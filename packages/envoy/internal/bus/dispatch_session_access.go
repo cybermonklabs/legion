@@ -38,11 +38,16 @@ type DispatchSessionAccessRequest struct {
 }
 
 // DispatchSessionAccessAnswer is Dispatch's answer. Settled is false while a later identical use
-// can still place the session.
+// can still place the session. Payload and PayloadSummary replace those of an allowed item for its
+// receiver, and each is empty where the item keeps its own. OmitInReplyTo is true where the item's
+// InReplyTo names what its receiver may not read.
 type DispatchSessionAccessAnswer struct {
-	Allowed bool   `json:"allowed"`
-	Settled bool   `json:"settled"`
-	Error   string `json:"error,omitempty"`
+	Allowed        bool   `json:"allowed"`
+	Settled        bool   `json:"settled"`
+	Payload        string `json:"payload,omitempty"`
+	PayloadSummary string `json:"payload_summary,omitempty"`
+	OmitInReplyTo  bool   `json:"omit_in_reply_to,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 // DispatchSessionAccess asks Dispatch over one client's connection.
@@ -71,11 +76,11 @@ func (s *DispatchSessionAccess) Request(ctx context.Context, request DispatchSes
 	reply := DispatchSessionAccessReplyPrefix + strings.TrimPrefix(nats.NewInbox(), nats.InboxPrefix)
 	sub, err := conn.SubscribeSync(reply)
 	if err != nil {
-		return answer, err
+		return answer, Reconnecting(err)
 	}
 	defer func() { _ = sub.Unsubscribe() }()
 	if err := conn.PublishRequest(DispatchSessionAccessSubject, reply, data); err != nil {
-		return answer, err
+		return answer, Reconnecting(err)
 	}
 	msg, err := sub.NextMsgWithContext(ctx)
 	if err != nil {

@@ -100,7 +100,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		return sendOutcome{failure: target.ResolveError}
 	}
 	if target.redirect == nil || target.redirect.keepForRole == "" {
-		if failure := s.postRecipientFailure(ctx, d.post, deref(target.SessionID)); failure != "" {
+		if failure := s.postRecipientFailure(ctx, d.post, d.route, deref(target.SessionID)); failure != "" {
 			return sendOutcome{failure: failure}
 		}
 	}
@@ -508,7 +508,7 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment
 	ownerColumn, ownerID := commentEventOwner(comment)
 	var event model.Event
 	var actor, payload []byte
-	if err := q.QueryRow(ctx, eventSelect+`
+	if err := q.QueryRow(ctx, eventColumns+eventFrom+`
 		where e.`+ownerColumn+` = $1 and e.type = 'comment.created' and e.payload ->> 'id' = $2
 		order by e.seq desc
 		limit 1
@@ -679,6 +679,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		attempt = settled
 		return settled.State != model.DeliveryStatePending, nil
 	})
+	s.hideCommittedRecipients(r.Context(), commentDeliveryIdentity(&attempt))
 	WriteJSON(w, http.StatusCreated, attempt)
 }
 
@@ -710,6 +711,7 @@ func (s *server) commitMentionRetryIntent(
 		reason:     model.IntentReasonMention,
 		delivery:   attempt.Delivery,
 		dedupeID:   model.CommentMentionIdempotencyKey(claimed.comment.ID, target, claimed.mentionMode),
+		projects:   senderProjects(ctx),
 	}, &created.ID, int64(created.Seq), claimed.claimedAt)
 	if err != nil {
 		return model.CommentDelivery{}, retriedIntent{}, err
@@ -838,7 +840,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if prepared, ok := s.prepareRecipientRequest(w, r, sessionTarget(actor)); !ok {
+	if prepared, ok := s.prepareRecipientRequest(w, r, nil, sessionTarget(actor)...); !ok {
 		return
 	} else {
 		r = prepared
@@ -1035,14 +1037,16 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	var follow asks.PlannedFollow
 	if plan.thread.AskID != nil {
-		if err := s.refuseStoredRecipients(r.Context(), tx, "asks", *plan.thread.AskID, sessionTarget(actor), "follow this ask"); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 		var err error
 		if follow, err = asks.PlanFollowAuthor(r.Context(), tx, *plan.thread.AskID, actor, plan.createdAt); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+		if follow.Added {
+			if err := s.refuseStoredRecipients(r.Context(), tx, "asks", *plan.thread.AskID, sessionTarget(actor), "follow this ask"); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
 	}
 	if err := plan.parentIndex.Write(r.Context(), tx); err != nil {

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,6 +41,18 @@ const eventFrom = `
 
 const eventSelect = eventColumns + eventFrom
 
+const eventRestrictedSelect = eventColumns + `, (` + privacyanswer.RequiredSQL + `)` + eventFrom
+
+// eventPeopleKnown leaves out of a statement over events e the events that tell a limited member
+// of a person it may not know: the pins, read marks, snoozes and dismissals of others, and the
+// change of a default assignee. It stands before the statement's limit, because a reader of the log
+// takes a short page for its end. A read that runs as the server carries no viewer, so there the
+// condition would drop these events for every reader.
+const eventPeopleKnown = `((select public.dispatch_viewer_open())
+	or (e.type <> 'settings.project_default_assignee.updated'
+		and (e.type not in ('user_state.updated', 'user_thread_state.updated')
+			or e.payload->>'login' = (select public.dispatch_viewer_person()))))`
+
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -54,6 +67,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	_, limited := restrictedPersonViewer(r.Context())
+	projected := viewerHidesRows(r.Context())
 	var kept listAnswerKey
 	issueHeld := false
 	if !atCut && !limited {
@@ -69,11 +83,13 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		kept = listAnswerKeyFor(r, eventFeedRoute, key, "")
 		kept.etag = s.eventFeedETag(who, basis, options, kept.sight, trees)
-		if answerNotModified(w, r, kept.etag) {
-			return
-		}
-		if s.listAnswers.answer(w, kept) {
-			return
+		if !projected {
+			if answerNotModified(w, r, kept.etag) {
+				return
+			}
+			if s.listAnswers.answer(w, kept) {
+				return
+			}
 		}
 		issueHeld = basis.held
 	}
@@ -91,10 +107,11 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	reader.resolve()
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
+		passJudgedClaims(w)
 		WriteJSON(w, http.StatusOK, scopedEvents(events))
 		return
 	}
-	encoded, err := encodeListAnswer(scopedEvents(events))
+	encoded, err := encodeListAnswer(r.Context(), scopedEvents(events))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -103,7 +120,22 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.writePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
+	if projected {
+		s.writeProjectedEventAnswer(w, r, kept, encoded, trees)
+		return
+	}
 	s.writeListAnswer(w, kept, encoded, issueHeld)
+}
+
+func (s *server) writeProjectedEventAnswer(w http.ResponseWriter, r *http.Request, key listAnswerKey, encoded listAnswerBytes, trees bool) {
+	hash := sha256.New()
+	_, _ = fmt.Fprintf(hash, "projected_event_page=%q\n", key.etag)
+	_, _ = hash.Write(encoded)
+	key.etag = s.listETag(hash, trees)
+	if answerNotModified(w, r, key.etag) {
+		return
+	}
+	s.writeListAnswer(w, key, encoded, false)
 }
 
 func (s *server) eventFeedETag(who model.Actor, basis eventFeedBasis, options eventListOptions, sight string, trees bool) string {
@@ -195,6 +227,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events, reader)
 	reader.resolve()
+	passJudgedClaims(w)
 	WriteJSON(w, http.StatusOK, events)
 }
 
@@ -332,14 +365,35 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 }
 
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
+	marks, arguments, err := s.ownMarksInSight(ctx, who, []any{after, through, limit})
+	if err != nil {
+		return nil, err
+	}
 	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2 and `+eventPeopleKnown+marks+`
 		order by e.id asc limit $3
-	`, after, through, limit)
+	`, arguments...)
 }
 
-func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
-	return s.readEventRows(ctx, who, eventSelect+`
+// Row security serves a person's own marks by login and knows no scopes, so an agent without the
+// person scope would learn which sessions of other projects its person marks. The condition stands
+// before the statement's limit, because a reader of the log takes a short page for its end.
+func (s *server) ownMarksInSight(ctx context.Context, who model.Actor, arguments []any) (string, []any, error) {
+	if who.Credential.Holds(model.ScopePerson) {
+		return "", arguments, nil
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return "", arguments, err
+	}
+	arguments = append(arguments, access.VisibilityArgument(viewer))
+	param := "$" + strconv.Itoa(len(arguments))
+	return ` and (e.type <> '` + agentMarkEvent + `' or e.payload->>'login' is distinct from ` + access.ViewerPerson(param) +
+		` or ` + access.SessionClause("e.payload->>'session_id'", param) + `)`, arguments, nil
+}
+
+func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, bool, error) {
+	return s.readEventRowsWithRestriction(ctx, who, eventRestrictedSelect+`
 		where e.id > $1 and e.id <= $2
 		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
 		order by e.id asc limit $3
@@ -390,10 +444,19 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 	return s.readEventPage(ctx, who, false, query, arguments...)
 }
 
+func (s *server) readEventRowsWithRestriction(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, bool, error) {
+	return s.readEventPageWithRestriction(ctx, who, false, true, query, arguments...)
+}
+
 func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool, query string, arguments ...any) ([]model.Event, error) {
+	events, _, err := s.readEventPageWithRestriction(ctx, who, scoped, false, query, arguments...)
+	return events, err
+}
+
+func (s *server) readEventPageWithRestriction(ctx context.Context, who model.Actor, scoped, withRestricted bool, query string, arguments ...any) ([]model.Event, bool, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
 	events := []model.Event{}
@@ -401,7 +464,7 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	var event model.Event
 	var actor, payload []byte
 	var scope, askScope *string
-	var quotesAsk bool
+	var quotesAsk, restricted bool
 	destinations := []any{
 		&event.ID,
 		&event.IssueKey,
@@ -414,13 +477,16 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 		&event.CreatedAt,
 		&payload,
 	}
+	if withRestricted {
+		destinations = append(destinations, &restricted)
+	}
 	if scoped {
 		destinations = append(destinations, &scope, &quotesAsk, &askScope)
 	}
 	for rows.Next() {
 		event = model.Event{}
 		if err := rows.Scan(destinations...); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		event.Payload = json.RawMessage(payload)
 		if _, ofPost := eventSourceKinds[event.Type]; scoped && ofPost {
@@ -433,31 +499,37 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 		actors = append(actors, actor)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for index, actor := range actors {
 		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
-			return nil, fmt.Errorf("decode event actor: %w", err)
+			return nil, false, fmt.Errorf("decode event actor: %w", err)
 		}
 	}
 	if err := s.attachAskEventFields(ctx, who, events); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := s.attachPostMarks(ctx, events); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
-		seesUnknownReplySource := s.eventSeesUnknownReplySource(ctx, viewer)
+		if err := s.attachApprovalFollowers(ctx, events); err != nil {
+			return nil, false, err
+		}
+		reader, err := s.newEventReader(ctx, viewer, len(events), func(index int) model.Event { return events[index] })
+		if err != nil {
+			return nil, false, err
+		}
 		for i := range events {
-			if _, err := projectEventRelationships(&events[i], viewer, seesUnknownReplySource); err != nil {
-				return nil, err
+			if _, err := projectEventRelationships(&events[i], reader); err != nil {
+				return nil, false, err
 			}
 		}
 	}
-	return events, nil
+	return events, restricted, nil
 }
 
 type scopedEvent struct {
@@ -645,6 +717,44 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 			return fmt.Errorf("encode %s payload: %w", payload.event.Type, err)
 		}
 		payload.event.Payload = json.RawMessage(encoded)
+	}
+	return nil
+}
+
+func (s *server) attachApprovalFollowers(ctx context.Context, events []model.Event) error {
+	ids := []int64{}
+	indices := make(map[int64]int)
+	for index := range events {
+		if !strings.HasPrefix(events[index].Type, "comment.") {
+			continue
+		}
+		ids = append(ids, events[index].ID)
+		indices[events[index].ID] = index
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select e.id, `+asof.ApprovalFollowerActorsSQL("e")+`
+		from events e where e.id = any($1::bigint[])
+	`, ids)
+	if err != nil {
+		return fmt.Errorf("read copied approval follower actors: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var followers map[string]model.Actor
+		if err := rows.Scan(&id, &followers); err != nil {
+			return err
+		}
+		index := indices[id]
+		if len(followers) != 0 {
+			events[index].ApprovalFollowers = followers
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
 	}
 	return nil
 }

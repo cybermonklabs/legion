@@ -60,11 +60,11 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
 type keyedRoute struct {
-	replay                 keyedReplay
-	resumes                bool
-	refuse                 func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	reread                 keyedReread
-	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	replay                keyedReplay
+	resumes               bool
+	refuse                func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	reread                keyedReread
+	authorizeStoredAnswer func(http.ResponseWriter, *http.Request, int, []byte) bool
 }
 
 func (s *server) keyedReplays() map[string]keyedRoute {
@@ -233,13 +233,9 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	}
 	base := keyedRoute{
 		replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey,
-		authorizeStoredSuccess: mounted.AuthorizeStoredSuccess,
+		authorizeStoredAnswer: mounted.AuthorizeStoredAnswer,
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if hidesPathTarget(r) {
-			handler(w, r)
-			return
-		}
 		key, present, err := requestKeyHeader(r)
 		if present && mounted.AuthorizeRequestKey != nil && !mounted.AuthorizeRequestKey(w, r) {
 			return
@@ -263,7 +259,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			handler(w, r)
 			return
 		}
-		if !s.keyedPathVisible(w, r) {
+		if !s.keyedPathVisible(w, r, handler) {
 			return
 		}
 		if err != nil {
@@ -358,6 +354,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		var keepsFailure atomic.Bool
 		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
+		runs = withRefusalItems(runs, &answer.items)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
 		run(answer, r.WithContext(runs))
 		stopRenewing()
@@ -688,6 +685,7 @@ type heldRequestKey struct {
 	linkValues       map[string][]string
 	filePickerUpload filePickerUpload
 	recipients       *model.WriteRecipients
+	refusalItems     []refusalItem
 	response         []byte
 	kept             bool
 	recovery         json.RawMessage
@@ -904,6 +902,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 		held.sourceID = *source
 	}
 	held.recipients = takeStoredWriteRecipients(held.headers)
+	held.refusalItems = takeStoredRefusalItems(held.headers)
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
 	filterKeyedHeaders(held.headers)
@@ -1061,6 +1060,10 @@ func (s *server) writeKeyInFlight(w http.ResponseWriter, r *http.Request, route 
 }
 
 func (s *server) writeUnjudgedKeyInFlight(w http.ResponseWriter, r *http.Request, route keyedRoute, login, key string) {
+	if route.refuse == nil && contextSeesEveryRow(r.Context()) {
+		s.writeKeyInFlight(w, r, route, key, nil)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()
 	held, found, err := s.readHeldRequestKey(ctx, login, key)
@@ -1121,8 +1124,12 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		return
 	}
 	if held.kept && !ended {
-		if route.authorizeStoredSuccess != nil && *held.status >= 200 && *held.status < 300 &&
-			!route.authorizeStoredSuccess(w, r, held.response) {
+		if route.authorizeStoredAnswer != nil && !route.authorizeStoredAnswer(w, r, *held.status, held.response) {
+			return
+		}
+		readable, err := s.readsRefusalItems(r.Context(), held.refusalItems)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)
@@ -1136,10 +1143,18 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			return
 		}
 		projected = projected || projectedAuxiliary
+		if !readable {
+			if body, err = withholdRefusal(r.Context(), *held.status, body); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
 		headers := held.headers
-		if projected {
+		if projected || !readable {
 			headers = headers.Clone()
 			headers.Del("Content-Length")
+		}
+		if projected {
 			headers.Del("Location")
 			headers.Del("Link")
 			headers.Del("ETag")
@@ -1322,6 +1337,12 @@ func (s *server) settleRequestKey(
 		}
 		if artifactID, version := accesslog.FilePickerUpload(r.Context()); artifactID != "" && version > 0 {
 			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
+		}
+		if status < http.StatusOK || status >= http.StatusMultipleChoices {
+			if err := storeRefusalItems(headers, answer.items.list()); err != nil {
+				slog.Error("dispatch: store the items of a keyed refusal", "error", err)
+				return
+			}
 		}
 	}
 	relation, source := keyedResponseSource(r, status, answer.body.Bytes())
@@ -1506,6 +1527,7 @@ type keyedAnswer struct {
 	body       bytes.Buffer
 	passed     bool
 	recipients *model.WriteRecipients
+	items      refusalItems
 }
 
 func (a *keyedAnswer) Header() http.Header {

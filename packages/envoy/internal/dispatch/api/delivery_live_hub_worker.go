@@ -120,6 +120,7 @@ func (h *deliveryHub) nextWakeLocked(g *hubGeneration, now time.Time) (time.Time
 
 type deliveryViewRead struct {
 	seq               int64
+	wireSeq           int64
 	changedAt         *time.Time
 	settings          delivery.DeliverySettings
 	pop               deliveryPopulation
@@ -186,12 +187,14 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		view.countMark(deliveryMarkRetry)
 	default:
 		if g.epoch != epoch {
-			read.seq, read.changedAt = 0, nil
+			read.seq, read.wireSeq, read.changedAt = 0, 0, nil
 		}
+		prevUnfetchable, prevHasUnfetchable := view.unfetchable, view.hasUnfetchable
 		view.settings, view.pop, view.pipe, view.readFrom = read.settings, read.pop, read.pipe, read.from
-		view.body, view.seq, view.changedAt = &read.body, read.seq, read.changedAt
+		view.body, view.bodyEpoch, view.seq, view.wireSeq, view.changedAt = &read.body, spec.readerEpoch, read.seq, read.wireSeq, read.changedAt
 		view.from, view.at, view.expiry = read.from, read.at, read.expiry
 		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
+		view.unfetchable, view.hasUnfetchable = read.unfetchable, classes.reads == viewReadsDelivery
 		sending := time.Now()
 		if spec.kind == legionBoardView {
 			sent = h.sendCheckedLocked(g, view, checks, now)
@@ -202,16 +205,28 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		if classes.reads != viewReadsDelivery {
 			break
 		}
+		scoped := spec.isScoped()
 		if !g.known {
+			if read.settings.LastError != nil {
+				slog.Warn("dispatch: delivery reconcile error", "error", *read.settings.LastError)
+			}
 			kept := g.fresh
+			sharedUnfetchable := read.unfetchable
+			if scoped {
+				sharedUnfetchable = 0
+			}
 			g.fresh = deliveryFreshnessHeard{
 				lastEventAt: read.settings.LastEventAt, lastReconcileAt: read.settings.LastReconcileAt,
-				lastError: freshnessError(read.settings.LastError), unfetchable: read.unfetchable,
+				lastError: freshnessError(read.settings.LastError), unfetchable: sharedUnfetchable,
 			}
 			g.sent, g.known = g.verdictLocked(now), true
 			if g.heard != heard {
 				g.fresh.lastEventAt, g.fresh.lastReconcileAt, g.fresh.lastError = kept.lastEventAt, kept.lastReconcileAt, kept.lastError
 				h.judgeLocked(g, now)
+			}
+		} else if scoped {
+			if prevHasUnfetchable && prevUnfetchable != read.unfetchable {
+				h.sendScopedFreshnessLocked(g, view, now)
 			}
 		} else {
 			g.fresh.unfetchable = read.unfetchable
@@ -229,12 +244,19 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	classes := spec.classes()
 	var read deliveryViewRead
 	started := time.Now()
-	head, err := delivery.ChangesHead(ctx, pool)
+	var head, visibleHead delivery.ChangeCursor
+	var err error
+	if spec.isScoped() {
+		head, visibleHead, err = delivery.ChangesHeadForViewer(ctx, pool, *spec.reader.Viewer)
+	} else {
+		head, err = delivery.ChangesHead(ctx, pool)
+		visibleHead = head
+	}
 	read.times.read = time.Since(started)
 	if err != nil {
 		return read, err
 	}
-	read.seq, read.changedAt = head.Seq, head.At
+	read.seq, read.wireSeq, read.changedAt = head.Seq, visibleHead.Seq, visibleHead.At
 	h.note(deliveryHubNote{what: "recompute position", view: spec.key, through: read.seq})
 	h.mu.Lock()
 	view.readingSeq, view.reading = read.seq, true
@@ -516,8 +538,12 @@ func (h *deliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
 	sent := h.answerBodyLocked(sub)
 	if sub.needsVerdict {
 		sub.needsVerdict = false
-		if g.known {
-			h.sendForViewer(sub, g.freshnessFrameLocked(g.sent))
+		if g.known && !callerIsRestricted(sub.caller) {
+			verdict := g.sent
+			if sub.view.hasUnfetchable {
+				verdict.unfetchable = sub.view.unfetchable
+			}
+			h.sendFreshnessForViewer(sub, g.freshnessFrameLocked(verdict), true)
 		}
 	}
 	return sent
@@ -527,7 +553,7 @@ func (h *deliveryHub) answerBodyLocked(sub *deliverySub) bool {
 	view := sub.view
 	sub.told = false
 	if sub.needsSnapshot {
-		h.sendForViewer(sub, view.body.snapshot(sub.id, view.seq, view.changedAt))
+		h.sendForViewer(sub, view.body.snapshot(sub.id, view.wireSeq, view.changedAt))
 		sub.revs, sub.needsSnapshot = view.body.revs, false
 		return true
 	}
@@ -535,7 +561,7 @@ func (h *deliveryHub) answerBodyLocked(sub *deliverySub) bool {
 	if !changed {
 		return false
 	}
-	delta.Sub, delta.Seq, delta.ChangedAt = sub.id, strconv.FormatInt(view.seq, 10), view.changedAt
+	delta.Sub, delta.Seq, delta.ChangedAt = sub.id, strconv.FormatInt(view.wireSeq, 10), view.changedAt
 	h.sendForViewer(sub, delta)
 	sub.revs = view.body.revs
 	return true

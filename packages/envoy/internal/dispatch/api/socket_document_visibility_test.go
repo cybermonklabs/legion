@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -91,9 +92,23 @@ func TestADocumentsNewWriterStopsTheNextOutboundFrameWithoutAnAccessNotice(t *te
 		t.Fatal(err)
 	}
 	service := routedDocuments(t, rig.served)
-	if _, err := replaceDocumentText(database, service, room, "# Initially readable\n", model.BrowserActor("alice")); err != nil {
-		t.Fatal(err)
+	commitVersion := func(markdown string, actor model.Actor, created bool, base *model.EditPrecondition) {
+		t.Helper()
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(t.Context())
+		joined, ledger := service.Join(t.Context(), tx)
+		defer ledger.Discard()
+		if _, err := docs.WriteDocumentText(joined, service, room, markdown, actor, nil, created, base); err != nil {
+			t.Fatal(err)
+		}
+		if err := ledger.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
+	commitVersion("# Initially readable\n", model.BrowserActor("alice"), true, nil)
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	recipient := openRigRoom(t, server, room, asUser("bob"), "the conversation document's recipient")
@@ -106,9 +121,11 @@ func TestADocumentsNewWriterStopsTheNextOutboundFrameWithoutAnAccessNotice(t *te
 	epoch := rig.served.socketAccess.Epoch()
 	writer := model.Actor{Kind: "session", ID: plannerSessionID, Project: new("VAULT"), Owner: new("alice")}
 	const private = "# Newly private latest-version text\n"
-	if _, err := replaceDocumentText(database, service, room, private, writer); err != nil {
+	base, err := replacementPrecondition(t.Context(), service, room)
+	if err != nil {
 		t.Fatal(err)
 	}
+	commitVersion(private, writer, false, base)
 	var legacyProject, protectedProject, latestProject *string
 	if err := database.Pool.QueryRow(t.Context(), `
 		select a.project_key, a.subject_project,

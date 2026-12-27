@@ -15,11 +15,11 @@ const (
 
 func targetOnlyClasses() RowSecurityList {
 	return RowSecurityList{
-		targetSource: {Class: RowSecurityProject},
-		targetMiddle: {Class: RowSecurityLink, Unkeyed: true, TargetOnly: true, EachTarget: true,
+		targetSource: {Class: RowSecurityProject, KeyOrder: []string{"id"}, LockOrder: 100},
+		targetMiddle: {Class: RowSecurityLink, Unkeyed: true, TargetOnly: true, EachTarget: true, KeyOrder: []string{"id"}, LockOrder: 200,
 			Parents: from{rowOf(targetSource, "p.id = t.source_id")},
 			Targets: from{rowOf(targetSource, "p.id = t.parent_id")}},
-		targetLeaf: {Class: RowSecurityLink, Unkeyed: true, TargetOnly: true, EachTarget: true,
+		targetLeaf: {Class: RowSecurityLink, Unkeyed: true, TargetOnly: true, EachTarget: true, KeyOrder: []string{"id"}, LockOrder: 300,
 			Parents: from{rowOf(targetMiddle, "p.id = t.source_id")},
 			Targets: from{secondProjectOf(rowOf(targetMiddle, "p.id = t.parent_id"))}},
 	}

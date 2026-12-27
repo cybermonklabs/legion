@@ -242,13 +242,7 @@ func (s *Sender) post(ctx context.Context, tx pgx.Tx, d delivery, person *waitin
 	if err != nil {
 		return 0, fmt.Errorf("refresh the push recipient's waiting asks: %w", err)
 	}
-	clear(person.pairs)
-	for _, pair := range pairs {
-		if pair.Login == d.login {
-			person.pairs[pair.AskID] = pair
-		}
-	}
-	person.sortIDs()
+	setPersonWaiting(person, d.login, pairs)
 	pair, waiting := person.pairs[d.ask]
 	if !waiting {
 		return 0, errWaitEnded
@@ -268,17 +262,61 @@ func (s *Sender) post(ctx context.Context, tx pgx.Tx, d delivery, person *waitin
 	if err != nil {
 		return loggedResult(http.StatusBadRequest)
 	}
-	stillWaiting, err := s.cfg.AskWaitsOn(ctx, tx, d.ask, d.login, s.cfg.Clock.Now())
+	rechecked, err := s.cfg.WaitingPairs(ctx, tx, []string{d.login}, s.cfg.Clock.Now())
 	if err != nil {
-		return 0, fmt.Errorf("recheck the push delivery's waiting ask: %w", err)
+		return 0, fmt.Errorf("recheck the push recipient's waiting asks: %w", err)
 	}
-	if !stillWaiting {
+	if !sameWaitingSet(person.pairs, rechecked, d.login) {
+		setPersonWaiting(person, d.login, rechecked)
 		return 0, errWaitEnded
 	}
 	bounded, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	status, _ := webpush.Send(bounded, s.cfg.Client, d.endpoint, body, authorization, base64.RawURLEncoding.EncodeToString(id[:]))
 	return loggedResult(status)
+}
+
+func setPersonWaiting(person *waitingForPerson, login string, pairs []WaitingPair) {
+	clear(person.pairs)
+	for _, pair := range pairs {
+		if pair.Login == login {
+			person.pairs[pair.AskID] = pair
+		}
+	}
+	person.sortIDs()
+}
+
+func sameWaitingSet(expected map[string]WaitingPair, current []WaitingPair, login string) bool {
+	seen := make(map[string]struct{}, len(expected))
+	for _, pair := range current {
+		if pair.Login != login {
+			continue
+		}
+		want, ok := expected[pair.AskID]
+		if !ok || !sameWaitingPair(want, pair) {
+			return false
+		}
+		seen[pair.AskID] = struct{}{}
+	}
+	return len(seen) == len(expected)
+}
+
+func sameWaitingPair(a, b WaitingPair) bool {
+	return a.AskID == b.AskID &&
+		a.Login == b.Login &&
+		a.ProjectKey == b.ProjectKey &&
+		sameOptionalString(a.IssueKey, b.IssueKey) &&
+		sameOptionalString(a.IssueTitle, b.IssueTitle) &&
+		sameOptionalString(a.DocumentSlug, b.DocumentSlug) &&
+		sameOptionalString(a.DocumentName, b.DocumentName) &&
+		a.Question == b.Question
+}
+
+func sameOptionalString(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func (s *Sender) failed(ctx context.Context, tx pgx.Tx, d delivery, attempts int, again bool) error {

@@ -52,20 +52,25 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 	if err != nil {
 		return noticeHold(withheldNoticeUnread), err
 	}
-	if socket.sockets.recipient != nil {
-		message := bus.SessionMessage{Subject: original.Subject, Data: original.Data, StreamSeq: original.Sequence, StoredAt: original.Time}
-		if verdict := socket.sockets.recipient(ctx, socket.session, message); verdict.action != framePass {
-			return noticeHold(withheldNoticeRecipient), nil
-		}
-	}
-	if bytes.Equal(msg.Data, original.Data) {
-		return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, msg.Data), nil
-	}
 	verdict := edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, original.Data)
 	if verdict.action != framePass {
 		return verdict, nil
 	}
+	itself := bytes.Equal(msg.Data, original.Data)
 	original.Data = verdict.data(original.Data)
+	if socket.sockets.recipient != nil {
+		message := bus.SessionMessage{Subject: original.Subject, Data: original.Data, StreamSeq: original.Sequence, StoredAt: original.Time}
+		recipient := socket.sockets.recipient(ctx, socket.session, message)
+		if recipient.action != framePass {
+			return noticeHold(withheldNoticeRecipient), nil
+		}
+		if recipient.projected != nil {
+			verdict.projected, original.Data = recipient.projected, *recipient.projected
+		}
+	}
+	if itself {
+		return verdict, nil
+	}
 	if err := socket.canonicalNotice(msg, original, streamID); err != nil {
 		return noticeHold(withheldNoticeNotCanonical), err
 	}

@@ -59,10 +59,9 @@ begin
     execute format('alter table %s drop constraint if exists %I cascade', held.relation, held.conname);
   end loop;
 end $$`)
-	// first_at can cross the completed-history boundary only when the fixture has a finite one, and a copied row has keys
-	// only when it names a stored source.
 	for _, statement := range []string{
-		`update session_history_complete set complete_from = '2026-01-01'`,
+		`insert into session_history_complete (singleton, complete_from) values (true, '2026-01-01')
+			on conflict (singleton) do update set complete_from = excluded.complete_from`,
 		`update agent_sessions set first_at = '2026-02-01', seen_before = false`,
 		`update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by ctid limit 1)`,
 		`update request_key_steps set entry = '{"key":"KEYCASE-1"}'`,
@@ -275,8 +274,11 @@ var stampStates = map[string][]string{
 		`from_kind = 'note', from_id = 'missing-node', to_kind = 'note', to_id = 'missing-target', who = '{"kind":"user","id":"carol"}'`,
 		`to_kind = 'issue', to_id = 'KEYCASE-1', copied_owner_required = true, copied_parties = '{person:carol}'`,
 	},
-	"workflow_nodes":                {`kind = 'step', id = 'stamp-step'`},
-	"workflow_tuples":               {`from_kind = 'step', from_id = 'stamp-node', ` + namesOtherIssue},
+	"workflow_nodes": {`kind = 'step', id = 'stamp-step'`},
+	"workflow_tuples": {
+		`from_kind = 'step', from_id = 'stamp-node', ` + namesOtherIssue,
+		`from_kind = 'step', from_id = 'missing-node', to_kind = 'step', to_id = 'missing-target', who = '{"kind":"user","id":"carol"}'`,
+	},
 	"outbox_role_undelivered_notes": {`issue_key = 'KEYCASE-2', event_id = 900000002 then copied_project_keys = '{ALPHA}'`},
 	"merge_bot_tree_checks":         {`members = '[]'`},
 	"delivery_changes": {
@@ -661,8 +663,9 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 			retained := !entry.TargetOnly && (entry.Writer || slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Copy })) &&
 				slices.Contains([]string{entry.KeyColumn(), "owner", entry.PartiesColumn(), "writer_decides", "writer_origin"}, column)
 			writerRecord := entry.Writer && slices.Contains([]string{"writer_project", "writer_person", "writer_recorded"}, column)
-			if !retained && !writerRecord {
-				t.Errorf("the stamp of %s puts back every value written to %s, which is neither retained protection nor its writing credential", table, column)
+			recipientDecision := entry.Recipient != "" && slices.Contains([]string{"recipient_project", "recipient_person", "recipient_decided"}, column)
+			if !retained && !writerRecord && !recipientDecision {
+				t.Errorf("the stamp of %s puts back every value written to %s, which is neither retained protection, nor its writing credential, nor what its recipient gave it", table, column)
 			}
 		}
 	}

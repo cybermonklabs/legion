@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An event on a topic that a session follows, and that Dispatch refuses to the session's recorded credential, ends after one delivery to the listener instead of coming again until it expires and holding up later frames. It is acknowledged and counted under `reason="recipient_refused"` in `envoy_private_frames_withheld_total`, or at an edge in `envoy_edge_github_withheld_total`, and in `envoy_session_delivery_refusals_total`. An item whose verdict is unread, an item on the session's own subject and a copy that waits for a role are given back as before. A delivered Dispatch event holds no more than its receiver may read: where Dispatch's event projection changes the event for that session, its answer carries the payload and summary that the listener writes into the session's frame, and `in_reply_to` leaves the envelope where the payload does not name the item that it answers. While every project and person is unrestricted, frames keep their bytes and Dispatch is not asked.
+time: 2026-12-27T14:05:00Z
+custom:
+  Issue: INFRA-10021

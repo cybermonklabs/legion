@@ -865,11 +865,37 @@ func (f itemRowFixture) anchorBlockID(t *testing.T, commentID string) string {
 
 func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 	t.Helper()
-	return oneConnectionStoreOn(t, deps.Store.Pool.Config())
+	if !deps.Store.Pool.IsRequest() {
+		return oneConnectionStoreOn(t, deps.Store.Pool.Config())
+	}
+	callStore, _, _, systemPID := oneConnectionRequestStore(t, deps)
+	return callStore, systemPID
+}
+
+func oneConnectionRequestStore(t *testing.T, deps Deps) (requests, system *store.Store, requestPID, systemPID uint32) {
+	t.Helper()
+	if deps.System == nil || deps.System.Pool.IsRequest() {
+		t.Fatalf("oneConnectionRequestStore: a request Store needs an owner System store")
+	}
+	return oneConnectionRequestStoreOn(t, deps.System.Pool.Config())
+}
+
+func oneConnectionRequestStoreOn(t *testing.T, config *pgxpool.Config) (requests, system *store.Store, requestPID, systemPID uint32) {
+	t.Helper()
+	system, systemPID = oneConnectionStoreOn(t, config)
+	requests = storetest.Request(t, system)
+	ctx, _ := storetest.WithOwnRequestStatements(store.WithViewer(context.Background(), store.Viewer{}))
+	if err := requests.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&requestPID); err != nil {
+		t.Fatalf("read the request call's backend pid: %v", err)
+	}
+	return requests, system, requestPID, systemPID
 }
 
 func oneConnectionStoreOn(t *testing.T, config *pgxpool.Config) (*store.Store, uint32) {
 	t.Helper()
+	if config.ConnConfig.RuntimeParams["role"] == store.RequestRole {
+		t.Fatalf("oneConnectionStoreOn: %s config needs a request pool opened beside an owner pool, not store.NewPool", store.RequestRole)
+	}
 	config.MaxConns = 1
 	config.MinConns = 0
 	config.MinIdleConns = 0

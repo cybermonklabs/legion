@@ -11,9 +11,8 @@ import (
 
 const (
 	attributeSecondPullRequest = `update pull_request_heads set issue_key = 'KEYCASE-2' where number = 2`
-	moveSecondIssue            = `update issues set project_key = 'GAMMA' where key = 'KEYCASE-2'`
-
-	pullRequestTargetRows = `
+	moveSecondIssue            = `update pull_request_heads set issue_key = 'GAMMA-3' where number = 2`
+	pullRequestTargetRows      = `
 		select 'pull_request_heads ' || number as place, to_jsonb(t) as held from pull_request_heads t
 		union all select 'ci_workflow_runs ' || run_id, to_jsonb(t) from ci_workflow_runs t
 		union all select 'delivery_runs ' || run_id, to_jsonb(t) from delivery_runs t
@@ -25,6 +24,8 @@ func seedPullRequestTargets(t *testing.T, database *Store) {
 	t.Helper()
 	seedContentProjects(t, database)
 	changeRow(t, database, `
+		insert into issues (key, project_key, number, title, rank, created_by)
+			values ('GAMMA-3', 'GAMMA', 3, 'Gamma pull request target', '00000000000000000003', '{"kind":"user","id":"carol"}');
 		insert into repo_projects (repo, project, created_by) values ('acme/widgets', 'ALPHA', '{"kind":"user","id":"carol"}');
 		insert into pull_request_heads (repo, number, head_sha, state, issue_key) values
 			('acme/widgets', 1, 'shared', 'open', 'KEYCASE-1'),
@@ -70,7 +71,7 @@ func pullRequestTargetProblems(t *testing.T, q Queryer, shared, second string) [
 func pullRequestTargetSources(t *testing.T, q Queryer) string {
 	t.Helper()
 	var held string
-	if err := q.QueryRow(t.Context(), `select jsonb_agg(held - array['target_project_keys', 'target_owner_required', 'target_parties',
+	if err := q.QueryRow(t.Context(), `select jsonb_agg(held - array['issue_key', 'target_project_keys', 'target_owner_required', 'target_parties',
 		'copied_project_keys', 'copied_owner_required', 'copied_parties'] order by place)::text from (`+pullRequestTargetRows+`) stored`).Scan(&held); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +100,6 @@ func TestPullRequestTargetsReachEveryRunThroughTheInstalledStages(t *testing.T) 
 			require("after the inserts", database.Pool, `["SEEDA"]`, `[]`)
 			changeRow(t, database, attributeSecondPullRequest)
 			require("after the late attribution", database.Pool, `["SEEDA", "SEEDB"]`, `["SEEDB"]`)
-
 			before := pullRequestTargetSources(t, database.Pool)
 			tx, err := database.Pool.Begin(t.Context())
 			if err != nil {
@@ -109,15 +109,15 @@ func TestPullRequestTargetsReachEveryRunThroughTheInstalledStages(t *testing.T) 
 			if _, err := tx.Exec(t.Context(), moveSecondIssue); err != nil {
 				t.Fatal(err)
 			}
-			require("inside the moving transaction", tx, `["GAMMA", "SEEDA"]`, `["GAMMA"]`)
+			require("inside the re-attributing transaction", tx, `["GAMMA", "SEEDA"]`, `["GAMMA"]`)
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			require("after the move rolls back", database.Pool, `["SEEDA", "SEEDB"]`, `["SEEDB"]`)
+			require("after the re-attribution rolls back", database.Pool, `["SEEDA", "SEEDB"]`, `["SEEDB"]`)
 			changeRow(t, database, moveSecondIssue)
-			require("after the move commits", database.Pool, `["GAMMA", "SEEDA"]`, `["GAMMA"]`)
+			require("after the re-attribution commits", database.Pool, `["GAMMA", "SEEDA"]`, `["GAMMA"]`)
 			if after := pullRequestTargetSources(t, database.Pool); after != before {
-				t.Errorf("the move changed more than the targets: %s, before %s", after, before)
+				t.Errorf("the re-attribution changed more than the targets: %s, before %s", after, before)
 			}
 		})
 	}

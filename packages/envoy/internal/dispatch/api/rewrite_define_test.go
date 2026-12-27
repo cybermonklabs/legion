@@ -2864,7 +2864,7 @@ func TestASideQuestionNotSentKeepsAnAnswerThatLanded(t *testing.T) {
 	claims := make([]sideQuestionClaim, 0, 2)
 	for _, id := range []string{answeredFirst.ID, unanswered.ID} {
 		rig.oweSideQuestion(id)
-		claim, err := rig.served.claimSideQuestion(t.Context(), id)
+		claim, err := rig.served.claimSideQuestion(store.WithSystemWork(t.Context()), id)
 		if err != nil || claim.at.IsZero() {
 			t.Fatalf("claim definition %s's side question: %v, %v", id, claim, err)
 		}

@@ -451,3 +451,31 @@ func TestAStandInIsAlwaysMade(t *testing.T) {
 		})
 	}
 }
+
+func TestAStandInCarriesNoApprovalFollowerProvenance(t *testing.T) {
+	t.Parallel()
+	event := model.Event{ID: 17, Type: "comment.created", Project: "PUB", Payload: map[string]any{
+		"id":           "comment",
+		"ask_id":       "approval",
+		"body":         strings.Repeat("body", 100),
+		"ask_sessions": []string{"private-renewer"},
+	}}
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := standInEnvelope(contracts.Envelope{EventID: "dispatch-17", Payload: string(encoded)})
+	var got struct {
+		Payload map[string]json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(item.Payload), &got); err != nil {
+		t.Fatal(err)
+	}
+	var sessions []string
+	if err := json.Unmarshal(got.Payload["ask_sessions"], &sessions); err != nil || !slices.Equal(sessions, []string{"private-renewer"}) {
+		t.Fatalf("stand-in ask_sessions = %v (%v), want [private-renewer]: %s", sessions, err, item.Payload)
+	}
+	if _, carried := got.Payload["approval_followers"]; carried {
+		t.Fatalf("stand-in carries approval follower provenance to the listener: %s", item.Payload)
+	}
+}

@@ -702,8 +702,15 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 		return
 	}
 	held := updateAnswer.at.Sub(released)
-	groups, err := ListSessionGroups(ctx, pool)
-	if err != nil {
+	var groups []SessionGroup
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if err := store.SetViewer(ctx, tx, store.Viewer{Open: true}); err != nil {
+			return err
+		}
+		var err error
+		groups, err = ListSessionGroups(ctx, tx)
+		return err
+	}); err != nil {
 		t.Fatalf("read the groups: %v", err)
 	}
 	stored := map[string][]string{}
@@ -773,6 +780,10 @@ func TestAFactsAndAFilingsWriteTakeNoChangeLogLock(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	if _, err := pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('OUT', 'Outbox', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ('OUT-1', 'OUT', 1, 'Named by a fact and a filing', 'backlog', '{"kind":"user","id":"alice"}', 'a')`); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ kind, sql string }{

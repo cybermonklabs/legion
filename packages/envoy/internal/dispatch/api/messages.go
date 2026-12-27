@@ -191,6 +191,9 @@ func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point me
 	if err := s.hydrateWrittenMessage(ctx, s.deps.Store.Pool, &message); err != nil {
 		return model.Message{}, err
 	}
+	if err := s.hideMessageRecipients(ctx, s.deps.Store.Pool, &message); err != nil {
+		return model.Message{}, err
+	}
 	return message, nil
 }
 
@@ -231,6 +234,9 @@ func (s *server) freshMessage(ctx context.Context, who model.Actor, id string) (
 		return model.Message{}, err
 	}
 	if err := s.hydrateWrittenMessage(ctx, pool, &message); err != nil {
+		return model.Message{}, err
+	}
+	if err := s.hideMessageRecipients(ctx, pool, &message); err != nil {
 		return model.Message{}, err
 	}
 	return message, nil
@@ -296,6 +302,42 @@ func planMessageNode(
 	return graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(graphstore.MessageNode(id, project, parties, author, at))}, nil), nil
 }
 
+func (s *server) prepareMessageRecipient(
+	ctx context.Context, issueKey *string, input createMessageInput, actor model.Actor,
+) (context.Context, error) {
+	takesThreadTarget := input.Target == nil && input.InReplyTo != nil && actor.Kind == "user"
+	if input.Target == nil && !takesThreadTarget {
+		return ctx, nil
+	}
+	pool := s.deps.Store.Pool
+	required, err := access.RecipientAccessRequired(ctx, pool)
+	if err != nil || !required {
+		return ctx, err
+	}
+	if issueKey != nil {
+		if _, _, err := issueStatus(ctx, *issueKey, pooledOwnerRead(pool)); err != nil {
+			return ctx, err
+		}
+	}
+	parent, err := loadMessageReplyParent(ctx, pool, issueKey, input.Target, input.InReplyTo)
+	if err != nil {
+		return ctx, err
+	}
+	if parent.Deleted {
+		return ctx, deletedPostError(refs.ItemMessage)
+	}
+	target := input.Target
+	if takesThreadTarget {
+		if target, _, err = threadRootDelivery(ctx, pool, *input.InReplyTo); err != nil {
+			return ctx, err
+		}
+	}
+	if target == nil {
+		return ctx, nil
+	}
+	return s.prepareRecipientCheck(ctx, []string{*target})
+}
+
 func (s *server) createStoredMessage(
 	ctx context.Context,
 	chosenID string,
@@ -305,20 +347,9 @@ func (s *server) createStoredMessage(
 	connectedOnly bool,
 	actor model.Actor,
 ) (model.Message, *writeAdvice, error) {
-	target := input.Target
-	if target == nil && input.InReplyTo != nil && actor.Kind == "user" {
-		var err error
-		target, _, err = threadRootDelivery(ctx, s.deps.Store.Pool, *input.InReplyTo)
-		if err != nil {
-			return model.Message{}, nil, err
-		}
-	}
-	if target != nil {
-		var err error
-		ctx, err = s.prepareRecipientCheck(ctx, []string{*target})
-		if err != nil {
-			return model.Message{}, nil, err
-		}
+	ctx, err := s.prepareMessageRecipient(ctx, issueKey, input, actor)
+	if err != nil {
+		return model.Message{}, nil, err
 	}
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -523,6 +554,7 @@ func (s *server) createStoredMessage(
 				delivery:      delivery,
 				connectedOnly: connectedOnly,
 				dedupeID:      model.MessageIdempotencyKey(messageID, delivery),
+				projects:      senderProjects(ctx),
 			}, &intentIDs)
 		}
 		if input.recordWith != nil {
@@ -569,6 +601,7 @@ func (s *server) createStoredMessage(
 				message.Deliveries = []model.MessageDelivery{settled}
 				return settled.State != model.DeliveryStatePending, nil
 			})
+		s.hideCommittedRecipients(ctx, messageDeliveryIdentity(*message.Target, &message.Deliveries[0]))
 	}
 	return message, advice, nil
 }
@@ -678,7 +711,7 @@ func messageReplyParentOf(message model.Message) messageReplyParent {
 }
 
 func loadMessageReplyParent(
-	ctx context.Context, tx pgx.Tx, issueKey, target, inReplyTo *string,
+	ctx context.Context, q store.Queryer, issueKey, target, inReplyTo *string,
 ) (messageReplyParent, error) {
 	if inReplyTo == nil {
 		return messageReplyParent{}, nil
@@ -697,14 +730,14 @@ func loadMessageReplyParent(
 	var parentBody string
 	var err error
 	if issueKey != nil {
-		err = tx.QueryRow(ctx, `
+		err = q.QueryRow(ctx, `
 			select body, target, in_reply_to::text, deleted_at is not null from messages where id = $1 and issue_key = $2
 		`, *inReplyTo, *issueKey).Scan(&parentBody, &parent.Target, &parent.InReplyTo, &parent.Deleted)
 	} else {
 		if target == nil {
 			return messageReplyParent{}, invalid
 		}
-		err = tx.QueryRow(ctx, `
+		err = q.QueryRow(ctx, `
 			with recursive thread as (
 				select id, body, issue_key, target, in_reply_to, deleted_at, 0 as depth from messages where id = $1
 				union all
@@ -958,7 +991,24 @@ func (s *server) hydrateMessageThreadRows(ctx context.Context, q queryer, who mo
 		return nil, nil, err
 	}
 	nameMessageScopes(roots, replies, scopes)
-	return deliveries, replies, nil
+	if !viewerHidesRows(ctx) {
+		return deliveries, replies, nil
+	}
+	shown := chainMessages(replies)
+	for _, root := range roots {
+		shown = append(shown, &model.Message{Target: root.Target, Deliveries: deliveries[root.ID]})
+	}
+	return deliveries, replies, s.hideMessageRecipients(ctx, q, shown...)
+}
+
+func chainMessages(chains map[string][]model.Message) []*model.Message {
+	var messages []*model.Message
+	for _, chain := range chains {
+		for index := range chain {
+			messages = append(messages, &chain[index])
+		}
+	}
+	return messages
 }
 
 func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roots []model.Message, trees bool) ([]messageRead, error) {
@@ -1067,11 +1117,12 @@ var agentConversationRootsCTE = `
 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
 			from messages m
 			join message_deliveries d on d.message_id = m.id
-			where m.in_reply_to is null and d.session_id = $3::text
+			where m.in_reply_to is null and d.session_id = $3::text and ` + access.SessionClause("$3::text", "$4") + `
 		),
 		candidates as (
 			select m.* from targeted m
-			where m.issue_key is null or ` + access.IssueProjectClause("m.issue_key", "$4") + `
+			where (m.issue_key is null or ` + access.IssueProjectClause("m.issue_key", "$4") + `)
+			  and m.id <> all($5::uuid[])
 		),
 		-- One walk down every candidate's replies, not one per candidate. A lateral per root
 		-- estimates at the recursive walk's cost times the number of roots, which put the plan
@@ -1130,23 +1181,52 @@ var agentConversationWindow = agentConversationRootsCTE + `,
 var agentConversationPage = agentConversationRootsCTE + `
 	select ` + messageColumns + `, unread
 	from roots
-	where not $5::boolean or unread
+	where not $6::boolean or unread
 	order by moved desc, id desc
-	limit $6 offset $7`
+	limit $7 offset $8`
 
-func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error) {
+func conversationViewer(ctx context.Context, q store.Queryer) (model.Viewer, error) {
 	caller, ok := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
 	if !ok {
-		return nil, errNoRequestViewer
+		return model.Viewer{}, errNoRequestViewer
 	}
 	if caller.err != nil {
-		return nil, caller.err
+		return model.Viewer{}, caller.err
 	}
 	_, viewer, err := snapshotViewerOf(withRequestViewer(ctx, caller.actor), q)
-	if err != nil {
-		return nil, err
+	return viewer, err
+}
+
+// A row of an earlier build was sent whoever wrote it, and does not record its writer.
+var unsentRootsQuery = `
+	select m.id::text from public.messages m
+	where m.in_reply_to is null and m.target = 'session:' || $1::text and m.writer_recorded
+	  and (m.author->>'kind' = 'user' and lower(m.author->>'id') = $2) is not true
+	  and not exists (select from public.message_deliveries d where d.message_id = m.id and d.state = 'sent')
+	  and exists (select from public.agent_sessions held where held.id = $1::text)
+	  and ` + access.SessionClause("$1::text", "$3") + `
+	  and not ` + access.WriterSeesSQL("messages", "m.id", "m.target", "$1::text")
+
+// unsentRoots are the messages addressed to session that never went to it, because their writer may not see it. They
+// stay out of the session's list for whoever sees the session, but for their writer. Whoever does not see it reads
+// them there, as in the list of a session that Dispatch never recorded, which leaves nothing out for anybody.
+func unsentRoots(ctx context.Context, q store.Queryer, viewer model.Viewer, login, session string) ([]string, error) {
+	unsent := []string{}
+	if viewerSeesEveryRow(viewer) {
+		return unsent, nil
 	}
-	return access.VisibilityArgument(viewer), nil
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, unsentRootsQuery, session, model.CanonicalLogin(login), access.VisibilityArgument(viewer))
+		if err != nil {
+			return err
+		}
+		unsent, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the messages that never went to the session: %w", err)
+	}
+	return unsent, nil
 }
 
 func (s *server) agentConversations(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
@@ -1155,19 +1235,23 @@ func (s *server) agentConversations(ctx context.Context, actor model.Actor, sess
 		return nil, 0, err
 	}
 	defer tx.Rollback(ctx)
-	visibility, err := conversationVisibility(ctx, tx)
+	viewer, err := conversationViewer(ctx, tx)
+	if err != nil {
+		return nil, 0, err
+	}
+	unsent, err := unsentRoots(ctx, tx, viewer, actor.ID, session)
 	if err != nil {
 		return nil, 0, err
 	}
 	statement := agentConversationWindow
-	args := append(unreadDirectRepliesArgs(actor.ID, &session), visibility)
+	args := append(unreadDirectRepliesArgs(actor.ID, &session), access.VisibilityArgument(viewer), unsent)
 	var total int
 	if query != nil {
 		statement = agentConversationPage
 		args = append(args, query.Unread, query.Limit, query.Offset)
 		if err := tx.QueryRow(ctx, agentConversationRootsCTE+`
-			select count(*) from roots where not $5::boolean or unread
-		`, args[:5]...).Scan(&total); err != nil {
+			select count(*) from roots where not $6::boolean or unread
+		`, args[:6]...).Scan(&total); err != nil {
 			return nil, 0, fmt.Errorf("count the session's conversations: %w", err)
 		}
 	}

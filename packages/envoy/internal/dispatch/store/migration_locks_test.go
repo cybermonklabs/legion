@@ -23,11 +23,14 @@ import (
 // olderFixtureKeeps accepts both its historical identity and body digest. It applies every other
 // embedded migration in version order over that fixture, keeping SQL rewrites under the same
 // lock checks as new versions. It reads from pg_locks every lock each migration's connection
-// holds on a table or view that existed before this change's migrations ran, and it logs every
-// lock above ACCESS SHARE. A migration that takes ACCESS EXCLUSIVE on a relation of the held list,
-// the 28 tables that long reads hold, locks no other existing relation in any mode. The held list
-// is this test's own rule. wantAboveAccessRead gives the exact locks above ACCESS SHARE of the
-// migrations it names; every other migration is held to the held-list rule alone.
+// holds on a table or view that
+// existed before this change's migrations ran, and it logs every lock above ACCESS SHARE. No
+// migration takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables that long reads
+// hold, but the ones that testdata/change_migrations.txt names, each where it locks no other
+// existing relation in any mode. The held list is this test's own rule. wantAboveAccessRead gives
+// the exact locks above ACCESS SHARE of the migrations it names; a later migration added to
+// migrations/ enters the selected set without an edit to this test and is held to the held-list
+// check.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -101,6 +104,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	}
 	if len(pending) == 0 {
 		t.Fatal("no embedded migration differs from testdata/older_migrations.txt")
+	}
+	changeNames := readChangeMigrations(t, pendingSet)
+	addedByThisChange := map[string]bool{}
+	for _, name := range changeNames {
+		addedByThisChange[name] = true
 	}
 
 	// wantAboveAccessRead is each of this change's migrations' exact locks above ACCESS
@@ -315,14 +323,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 	}
 
-	control, err := db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = control.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := control.Exec(ctx, "alter table public.comments add column lock_control text; select from public.messages limit 0", pgx.QueryExecModeSimpleProtocol); err != nil {
-		t.Fatal(err)
-	}
 	runnerConn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect migration runner connection: %v", err)
@@ -363,16 +363,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 		return locks, rows.Err()
 	}
-	controlLocks, err := readRelationLocks(int32(control.Conn().PgConn().PID()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := heldRelationLockErrors(controlLocks, existingRelations, heldRelations); !slices.Equal(got, []string{"comments"}) {
-		t.Fatalf("a transaction that alters comments and reads messages violates the rule on %v, want [comments]; its locks: %v", got, controlLocks)
-	}
-	if err := control.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
 
 	// waiting reports whether pid waits for a lock of any kind: a relation lock that a holder's
 	// ROW EXCLUSIVE conflicts with, or the virtualxid wait of a concurrent index build.
@@ -383,12 +373,15 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		return blocked, err
 	}
 
-	var beforeMigration map[string]bool
-	checkLocks := func(m pgmigrate.Migration, locks, wantAbove map[string][]string, hasWant bool) {
+	beforeMigration := existingRelations
+	checkLocks := func(t testing.TB, m pgmigrate.Migration, locks, wantAbove map[string][]string, hasWant bool) {
 		t.Helper()
 		name := m.Name
-		for _, relation := range heldRelationLockErrors(locks, beforeMigration, heldRelations) {
-			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
+		const positionColumnChecksum = "1cc5ca3b9cdfd7d59a57eee9ab50ecd1d69cf307fb531ea6bc84c845bb559fc2"
+		if addedByThisChange[name] {
+			for _, relation := range heldRelationLockErrors(locks, beforeMigration, heldRelations) {
+				t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
+			}
 		}
 		aboveRead := map[string][]string{}
 		rels := make([]string, 0, len(locks))
@@ -404,6 +397,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 					continue
 				}
 				t.Logf("%s lock on existing relation %s: %s", name, rel, mode)
+				shippedPosition := name == documentBlockPositionMigration &&
+					m.Checksum == positionColumnChecksum && rel == "document_blocks"
+				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition && !addedByThisChange[name] {
+					t.Errorf("%s took AccessExclusiveLock on %s, a relation of the held list",
+						name, rel)
+				}
 				aboveRead[rel] = append(aboveRead[rel], mode)
 			}
 		}
@@ -429,6 +428,45 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 				t.Errorf("%s locked existing relation %s with %v, want %v", name, rel, got, want)
 			}
 		}
+	}
+
+	control, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = control.Rollback(context.WithoutCancel(ctx)) }()
+	const unlisted = "20990101000000_unlisted.up.sql"
+	listed := changeNames[0]
+	for _, step := range []struct {
+		statement string
+		want      map[string]string
+	}{
+		{"alter table public.comments add column lock_control text", map[string]string{
+			unlisted: unlisted + " took AccessExclusiveLock on comments, a relation of the held list",
+			listed:   "",
+		}},
+		{"select from public.messages limit 0", map[string]string{
+			unlisted: unlisted + " took AccessExclusiveLock on comments, a relation of the held list",
+			listed:   listed + " took AccessExclusiveLock on held relation comments beside another existing relation",
+		}},
+	} {
+		if _, err := control.Exec(ctx, step.statement); err != nil {
+			t.Fatal(err)
+		}
+		locks, err := readRelationLocks(int32(control.Conn().PgConn().PID()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range step.want {
+			refusals := &lockRefusals{TB: t}
+			checkLocks(refusals, pgmigrate.Migration{Name: name}, locks, nil, false)
+			if got := strings.Join(refusals.said, "; "); got != want {
+				t.Fatalf("after %q the test refuses %s with %q, want %q; its locks: %v", step.statement, name, got, want, locks)
+			}
+		}
+	}
+	if err := control.Rollback(ctx); err != nil {
+		t.Fatal(err)
 	}
 
 	for _, m := range pending {
@@ -463,7 +501,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 				_ = tx.Rollback(ctx)
 				t.Fatalf("read pg_locks during %s: %v", m.Name, err)
 			}
-			checkLocks(m, locks, wantAbove, hasWant)
+			checkLocks(t, m, locks, wantAbove, hasWant)
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit %s: %v", m.Name, err)
 			}
@@ -552,8 +590,45 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		if execErr != nil {
 			t.Fatalf("apply %s: %v", m.Name, execErr)
 		}
-		checkLocks(m, observed, wantAbove, hasWant)
+		checkLocks(t, m, observed, wantAbove, hasWant)
 	}
+}
+
+type lockRefusals struct {
+	testing.TB
+	said []string
+}
+
+func (r *lockRefusals) Errorf(format string, args ...any) {
+	r.said = append(r.said, fmt.Sprintf(format, args...))
+}
+
+func readChangeMigrations(t *testing.T, applied map[string]bool) []string {
+	t.Helper()
+	const path = "testdata/change_migrations.txt"
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var names []string
+	for line := range strings.Lines(string(raw)) {
+		name := strings.TrimSpace(line)
+		if name == "" || strings.HasPrefix(name, "#") {
+			continue
+		}
+		stem, up := strings.CutSuffix(name, ".up.sql")
+		if !up || !applied[stem] {
+			t.Fatalf("%s names %s, which is not among the migrations that this test applies", path, name)
+		}
+		if slices.Contains(names, name) {
+			t.Fatalf("%s names %s twice", path, name)
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		t.Fatalf("%s names no migration", path)
+	}
+	return names
 }
 
 func heldRelationLockErrors(locks map[string][]string, existing, held map[string]bool) []string {

@@ -292,6 +292,8 @@ type Viewer struct {
 	AnyPrivate      bool
 	Lists           []string
 	HeldTo          string
+
+	SessionTuplesMarked bool `json:"-"`
 }
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its
@@ -539,7 +541,7 @@ type ProjectAccess struct {
 	NotSignedIn            []string   `json:"not_signed_in"`
 }
 
-// AccessGroup is a named list of full members that an access list can name: its one owner, the
+// AccessGroup is a named list of people that an access list can name: its one owner, the
 // full member who made it or was given it, and its members, sorted and never null.
 type AccessGroup struct {
 	Name        string   `json:"name"`
@@ -966,6 +968,8 @@ const ClaimHolderUnknown = "unknown"
 // Every field is null when nobody holds the issue, and when a person does: a human holder has no
 // session state to read, and only a person releases their claim. TakeableAt is null for a live
 // holder, which no waiting frees, and for an unknown one, which the read cannot judge.
+// A hidden session reports unknown while it keeps its claim, or gone and the read time once it is takeable;
+// its last-seen time is never returned.
 type IssueClaimLiveness struct {
 	HolderState *string    `json:"holder_state"`
 	LastSeen    *time.Time `json:"last_seen"`
@@ -2404,8 +2408,9 @@ type AskEdit struct {
 // replies on its own topic: the asker, every session that replied, and any session
 // a human added. A session may leave; a human may add or remove any session.
 type AskFollower struct {
-	SessionID string    `json:"session_id"`
-	Since     time.Time `json:"since"`
+	SessionID  string    `json:"session_id"`
+	Since      time.Time `json:"since"`
+	FollowedBy Actor     `json:"-"`
 }
 
 // AskFollowerEventPayload is the payload of ask.follower_added and
@@ -4622,20 +4627,21 @@ type DocumentRead struct {
 
 // Event is the immutable event-log record for a Dispatch mutation.
 type Event struct {
-	ID             int64                      `json:"id"`
-	IssueKey       *string                    `json:"issue_key"`
-	ArtifactID     *string                    `json:"artifact_id"`
-	ProjectKey     *string                    `json:"-"`
-	Project        string                     `json:"project"`
-	Seq            int                        `json:"seq"`
-	Type           string                     `json:"type"`
-	Actor          Actor                      `json:"actor"`
-	Notify         bool                       `json:"notify"`
-	CreatedAt      time.Time                  `json:"created_at"`
-	Payload        any                        `json:"payload"`
-	Trees          map[string]json.RawMessage `json:"trees,omitempty"`
-	Scope          TextScope                  `json:"-"`
-	QuotedAskScope TextScope                  `json:"-"`
+	ID                int64                      `json:"id"`
+	IssueKey          *string                    `json:"issue_key"`
+	ArtifactID        *string                    `json:"artifact_id"`
+	ProjectKey        *string                    `json:"-"`
+	Project           string                     `json:"project"`
+	Seq               int                        `json:"seq"`
+	Type              string                     `json:"type"`
+	Actor             Actor                      `json:"actor"`
+	Notify            bool                       `json:"notify"`
+	CreatedAt         time.Time                  `json:"created_at"`
+	Payload           any                        `json:"payload"`
+	Trees             map[string]json.RawMessage `json:"trees,omitempty"`
+	Scope             TextScope                  `json:"-"`
+	QuotedAskScope    TextScope                  `json:"-"`
+	ApprovalFollowers map[string]Actor           `json:"-"`
 }
 
 // EditPrecondition asks Dispatch to apply document operations only against the

@@ -48,6 +48,17 @@ To compare locally, pass `--repo_env=LEGION_BASE_SHA=<commit>`; pull-request CI 
 To inspect the base's files, use `bash bazel/change-base.sh <checkout> <commit> <out> <path>...`.
 Without a base, the test checks against the seed alone unless the configuration requires a base.
 
+Dispatch tests that use `storetest` compare each server statement sent as `dispatch_app` with the owner's index searches when the test process ends.
+The check keeps batch members and transaction statements, excludes owner-role work, and fails the process when a required search is lost or cannot be proved.
+A statement whose every sender lies in a `_test.go` file or in `storetest` is not judged at process end and is counted in the summary line as `N sent by tests alone`; if a production file also sends the same SQL text, the production sender's text and place are judged.
+A production function called from a test counts as a server sender from its production source file, including when a `_test.go` `Queryer` or `Tx` wrapper forwards its `Exec`, `Query`, `QueryRow` or `SendBatch` call.
+A direct read or write of a table whose request policy is `false` also fails, including when `dispatch_app` privileges on that table are revoked, unless its sending function has a documented server-table use.
+Schema-constrained one-row tables are reported separately; each other protected table must hold 100 seeded rows, because Postgres does not use the large-table statistics that the check sets while a table holds no page.
+The sixteen controls calibrate plans and closed-table detection.
+The summary line names the PostgreSQL version, and a result counts only on the version that `bazel/postgres/extensions.bzl` pins.
+PostgreSQL 18.7 drops an index condition that applies a leaky function to a value from an outer query ([CVE-2026-116327](https://www.postgresql.org/docs/release/18.7/)); 18.6 keeps it, so a run there misses the loss.
+The report names the paths it cannot observe, including triggers, policy-only calls and separate server processes.
+
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
 The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
 Every package calls `all_files()` in `bazel/go/defs.bzl` to declare its own files.

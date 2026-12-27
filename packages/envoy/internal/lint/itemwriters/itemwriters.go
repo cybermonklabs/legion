@@ -233,6 +233,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
 	},
+	"internal/dispatch/store/storetest/request_rows.go": {
+		"seedRows": "none, and none to take: storetest seeds synthetic rows inside a rolled-back test transaction of its own to judge request plans, never in a serving database",
+	},
 	"internal/pgmigrate/baseline.go": {
 		"RecordBaseline": versionTableException,
 	},

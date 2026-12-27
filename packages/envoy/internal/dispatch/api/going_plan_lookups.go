@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -192,7 +194,7 @@ func (b *planBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 	judge := judgement{holder: issue.Claim}
 	err := claimBlockedBy(issue.Claim, b.writer.actor, rule, judge, time.Now())
 	if errors.Is(err, errHolderUnjudged) {
-		judge.live, err = b.server.fetchHolderLiveness(ctx, *issue.Claim)
+		judge.live, err = b.server.fetchHolderLiveness(ctx, b.q, b.viewer, *issue.Claim)
 		if err == nil {
 			err = claimBlockedBy(issue.Claim, b.writer.actor, rule, judge, time.Now())
 		}
@@ -214,13 +216,21 @@ func goingPlanPermission(err error) error {
 
 func (b *planBackend) Observe(ctx context.Context, change agentwire.PlanChange) (goingplan.Observation, error) {
 	if change.Tool == "dispatch_doc_edit" || change.Tool == "dispatch_suggest" {
-		return b.observeDocument(ctx, change)
+		shown, err := b.observeDocument(ctx, change)
+		if err != nil {
+			return shown, err
+		}
+		err = b.hideHolders(ctx, &shown)
+		return shown, err
 	}
 	shown, err := goingplan.Observe(ctx, b.lookups, goingplan.Row{Tool: change.Tool, Arguments: change.Arguments, Needs: change.Needs}, nil)
 	if err != nil {
 		return goingplan.Observation{}, err
 	}
 	if err := shown.FilterRelationships(ctx, b.visibleIssues); err != nil {
+		return goingplan.Observation{}, err
+	}
+	if err := b.hideHolders(ctx, &shown); err != nil {
 		return goingplan.Observation{}, err
 	}
 	return shown, nil
@@ -265,6 +275,7 @@ func (b *planBackend) document(ctx context.Context, issueRef, artifactRef string
 	if artifact.Kind != "doc" || artifact.Retired {
 		return issue, artifact, planTargetRefusal()
 	}
+	noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: artifact.ID})
 	return issue, artifact, nil
 }
 
@@ -369,7 +380,51 @@ func (b *planBackend) releaseRow(ctx context.Context, row *goingplan.Row) error 
 		}
 		return err
 	}
-	return row.FilterRelationships(ctx, b.visibleIssues)
+	if err := row.FilterRelationships(ctx, b.visibleIssues); err != nil {
+		return err
+	}
+	return b.hideHolders(ctx, &row.Observation)
+}
+
+// hideHolders shows the system actor where a session that the person may not see holds the issue's claim. A plan's
+// frames pass no HTTP answer, whose writer hides a holder. Authorize judges the claim itself.
+func (b *planBackend) hideHolders(ctx context.Context, shown *goingplan.Observation) error {
+	var before, after *goingplan.Holder
+	if slices.Contains(shown.Fields, "claim") {
+		if err := json.Unmarshal(shown.Before, &before); err != nil {
+			return fmt.Errorf("decode the claim before a planned change: %w", err)
+		}
+		if err := json.Unmarshal(shown.After, &after); err != nil {
+			return fmt.Errorf("decode the claim after a planned change: %w", err)
+		}
+	}
+	var sessions []string
+	for _, holder := range []*goingplan.Holder{shown.Claim, before, after} {
+		if holder != nil && holder.Kind == "session" {
+			sessions = append(sessions, holder.ID)
+		}
+	}
+	if len(sessions) == 0 {
+		return nil
+	}
+	seen, err := visibleSessions(ctx, b.q, sessions, b.viewer)
+	if err != nil {
+		return err
+	}
+	hidden := func(holder *goingplan.Holder) bool {
+		return holder != nil && holder.Kind == "session" && !seen[holder.ID]
+	}
+	unnamed := goingplan.Holder{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+	if hidden(shown.Claim) {
+		shown.Claim = &unnamed
+	}
+	if hidden(before) {
+		shown.Before = goingValue(unnamed)
+	}
+	if hidden(after) {
+		shown.After = goingValue(unnamed)
+	}
+	return nil
 }
 
 func (b *planBackend) StatusSteps(ctx context.Context, opts goingplan.StatusOptions) ([]goingplan.StatusStep, error) {
@@ -522,6 +577,7 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	}
 	b.protection.projects = append(b.protection.projects, issue.Project)
 	b.issues[ref], b.issues[issue.Key] = issue, issue
+	noteRefusalItem(ctx, refusalItem{Table: "issues", ID: issue.Key})
 	return issue, nil
 }
 

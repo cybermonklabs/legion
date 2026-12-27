@@ -85,7 +85,7 @@ func TestAMarkMadeBeforeAReadTakesItsPositionIsThatReadsToAnswer(t *testing.T) {
 			rig := newStillHubRig(t, func(hub *deliveryHub) { pause = pauseNotes(hub) })
 			seedHubSettings(t, rig.database)
 			conn := newFakeLiveConn()
-			rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+			rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
 			held := conn.snapshot(t, "t").Body
 			rig.settlePastQuiet(t)
 
@@ -130,7 +130,7 @@ func TestAChangeAfterAReadsPositionRecomputesTheViewAgain(t *testing.T) {
 	rig := newStillHubRig(t, func(hub *deliveryHub) { pause = pauseNotes(hub) })
 	seedHubSettings(t, rig.database)
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
 	held := conn.snapshot(t, "t").Body
 	rig.settlePastQuiet(t)
 
@@ -170,7 +170,7 @@ func TestAChangeLogResetDuringAReadKeepsTheViewDirty(t *testing.T) {
 	rig := newStillHubRig(t, func(hub *deliveryHub) { pause = pauseNotes(hub) })
 	seedHubSettings(t, rig.database)
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
 	held := conn.snapshot(t, "t").Body
 	rig.settlePastQuiet(t)
 
@@ -218,7 +218,7 @@ func TestAnIssueTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain(t *testi
 	seedHubSettings(t, rig.database)
 	issue := createHubIssue(t, rig.handler, map[string]any{"title": "Ship widgets"})
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
 	held := conn.snapshot(t, "t").Body
 	rig.settlePastQuiet(t)
 
@@ -255,7 +255,7 @@ func TestASessionTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain(t *test
 	seedHubSettings(t, rig.database)
 	createHubIssue(t, rig.handler, map[string]any{"title": "Hold the project"})
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
 	held := conn.snapshot(t, "t").Body
 	rig.settlePastQuiet(t)
 

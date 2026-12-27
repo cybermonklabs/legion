@@ -531,9 +531,9 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the access writes: %v", err)
 	}
-	seedExec(t, database, "the sessions' projects filled", `insert into session_projects_filled default values`)
-	seedExec(t, database, "a session that acted in HIDDEN",
-		`insert into session_projects (session_id, project_key) values ('session-in-hidden', 'HIDDEN')`)
+	seedExec(t, database, "a session placed in HIDDEN",
+		`insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys)
+		 values ('session-in-hidden', 'HIDDEN', true, array['HIDDEN'])`)
 
 	const ofHidden, ofNoProject = "the hidden ledger", "anything at all"
 	ids := seedSearchRecords(t, database,

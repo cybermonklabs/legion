@@ -143,13 +143,17 @@ func TestAFeedCopyIsForwardedToTheControllerRoleHolder(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
 	seedProject(t, rig.database)
-	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'TT'`); err != nil {
-		t.Fatalf("make the feed project private: %v", err)
+	for _, statement := range []string{
+		`update projects set visibility = 'private' where key = 'TT'`,
+		`insert into people (email, member_kind) values ('controller@example.com', 'full')`,
+		`insert into project_access (project_key, principal_kind, principal, added_by) values ('TT', 'person', 'controller@example.com', '{"kind":"user","id":"alice"}')`,
+		`insert into projects (key, name, default_assignee) values ('OTHER', 'Other', 'alice')`,
+	} {
+		if _, err := rig.database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("seed private feed project access (%s): %v", statement, err)
+		}
 	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('OTHER', 'Other', 'alice')`); err != nil {
-		t.Fatalf("create the other project: %v", err)
-	}
-	rig.claim(t, feedRole, feedHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
+	rig.claim(t, feedRole, feedHolder, recipientRegistration("controller@example.com", "controller-reg", "TT"))
 	const otherRole, otherHolder = "legion-other-controller", "ses_other_controller"
 	rig.claim(t, otherRole, otherHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
 	other := rig.receiver(t, otherHolder)
@@ -157,7 +161,9 @@ func TestAFeedCopyIsForwardedToTheControllerRoleHolder(t *testing.T) {
 	recv := rig.receiver(t, feedHolder)
 	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
 
-	outbox := holding(t, rig.deps())
+	deps := rig.deps()
+	deps.RecipientCredential = rigRecipientCredential(rig)
+	outbox := holding(t, deps)
 	outbox.scan(t.Context(), unfenced{})
 	outbox.scan(t.Context(), unfenced{})
 

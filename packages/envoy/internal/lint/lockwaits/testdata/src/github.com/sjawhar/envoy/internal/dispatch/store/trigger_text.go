@@ -203,6 +203,14 @@ func ordinaryKeyShare() string {
 	return `select 1 from public.issues p where p.key = 'A-1' for key share` // want `^lockwaits: internal/dispatch/store/trigger_text\.go ordinaryKeyShare is in lockwaits\.Exemptions as .* but it is not the text of a trigger function: `
 }
 
+func quotedPerform() string {
+	return `select 'perform' from public.issues p where p.key = 'A-1' for key share` // want `^lockwaits: internal/dispatch/store/trigger_text\.go quotedPerform is in lockwaits\.Exemptions as .* but it is not the text of a trigger function: `
+}
+
+func quotedBodyPerform() string {
+	return `create function public.quoted_body() returns trigger language plpgsql as $$ begin perform 1 from public.issues p where p.title = 'for key share' for update; return null; end $$;` // want `^lockwaits: internal/dispatch/store/trigger_text\.go quotedBodyPerform is in lockwaits\.Exemptions as .* but its lock is not a for key share: `
+}
+
 func functionBesideAStatement() string {
 	return `create function public.beside() returns trigger language plpgsql as $$ begin return null; end $$; select 1 from public.issues p for key share;` // want `^lockwaits: internal/dispatch/store/trigger_text\.go functionBesideAStatement is in lockwaits\.Exemptions as .* but it is not the text of a trigger function: `
 }

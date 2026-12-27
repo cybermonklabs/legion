@@ -48,7 +48,7 @@ type routing struct {
 	claimant string
 }
 
-const readBatchSQL = `
+var readBatchSQL = `
 	with fresh as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
 		from events

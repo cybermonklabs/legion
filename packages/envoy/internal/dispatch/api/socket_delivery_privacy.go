@@ -7,6 +7,7 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -46,6 +47,12 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
 		reader := sub.caller
 		reader.Viewer = &viewer
 		spec := sub.view.spec
+		if spec.classes().reads == viewReadsDelivery && viewer.Restricted {
+			sub.conn.Send(liveRefusal(sub.id, apicode.RestrictedMember.V1Name(), restrictedDeliveryViewMessage))
+			h.dropLocked(sub.conn, sub.id)
+			h.mu.Unlock()
+			continue
+		}
 		if spec.kind == legionBoardView {
 			spec.key, spec.visible = legionBoardView+"|"+spec.project+"|", nil
 			if refusal := spec.seenBy(viewer.Sees); refusal != nil {
@@ -59,6 +66,9 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
 		sub.caller, sub.readerEpoch = reader, epoch
 		if spec.key == sub.view.spec.key {
 			sub.view.spec.reader, sub.view.spec.readerEpoch = &reader, epoch
+			if spec.isScopedDelivery() && sub.view.bodyEpoch != epoch {
+				h.markDirtyLocked(g, sub.view, h.clock.Now(), deliveryCauseSubscribe)
+			}
 			h.mu.Unlock()
 			continue
 		}
@@ -76,23 +86,44 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
 }
 
 type queuedDeliveryFrame struct {
-	wire     any
-	epoch    <-chan struct{}
-	viewer   string
-	sub      string
-	hub      *deliveryHub
-	snapshot bool
+	wire               any
+	epoch              <-chan struct{}
+	viewer             string
+	sub                string
+	hub                *deliveryHub
+	snapshot           bool
+	deliveryBody       bool
+	deliverySnapshot   bool
+	verdictOnSubscribe bool
 }
 
 func (h *deliveryHub) sendForViewer(sub *deliverySub, frame any) bool {
+	return h.sendFreshnessForViewer(sub, frame, false)
+}
+
+func (h *deliveryHub) sendFreshnessForViewer(sub *deliverySub, frame any, verdictOnSubscribe bool) bool {
 	if socket, ok := sub.conn.(*liveSocket); ok {
 		viewer := ""
 		if sub.view.spec.reader != nil && sub.view.spec.reader.Viewer != nil {
 			viewer = socketViewerKey(*sub.view.spec.reader.Viewer)
 		}
+		_, freshness := frame.(DeliveryLiveFreshness)
+		isDelivery := sub.view.spec.classes().reads == viewReadsDelivery
+		epoch := sub.readerEpoch
+		if !freshness && isDelivery && sub.view.bodyEpoch != nil {
+			epoch = sub.view.bodyEpoch
+		}
 		_, snapshot := frame.(DeliveryLiveSnapshot)
 		return socket.Send(queuedDeliveryFrame{
-			wire: frame, epoch: sub.readerEpoch, viewer: viewer, sub: sub.id, hub: h, snapshot: snapshot,
+			wire:               frame,
+			epoch:              epoch,
+			viewer:             viewer,
+			sub:                sub.id,
+			hub:                h,
+			snapshot:           snapshot,
+			deliveryBody:       !freshness && isDelivery,
+			deliverySnapshot:   snapshot && isDelivery,
+			verdictOnSubscribe: verdictOnSubscribe,
 		})
 	}
 	return sub.conn.Send(frame)
@@ -112,6 +143,9 @@ func (h *deliveryHub) resendSnapshot(socket *liveSocket, id string) {
 func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDeliveryFrame) bool {
 	_, freshness := frame.wire.(DeliveryLiveFreshness)
 	if (!freshness || frame.viewer == "") && !epochEnded(frame.epoch) && !socket.deliveryDiscard[frame.sub] {
+		if frame.deliverySnapshot && frame.viewer != "" {
+			socket.noteSnapshotFreshness(frame)
+		}
 		return socket.writeFrame(ctx, frame.wire)
 	}
 	server := frame.hub.server
@@ -123,7 +157,11 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 			socket.close(gws.CloseTryAgainLater, "")
 			return false
 		}
-		if !freshness && (epochEnded(epoch) || socketViewerKey(*reader.Viewer) != frame.viewer) {
+		if freshness && reader.Viewer.Restricted {
+			return true
+		}
+		newKey := socketViewerKey(*reader.Viewer)
+		if !freshness && (epochEnded(epoch) || newKey != frame.viewer || (frame.deliveryBody && newKey != "" && epochEnded(frame.epoch))) {
 			if socket.deliveryDiscard == nil {
 				socket.deliveryDiscard = map[string]bool{}
 			}
@@ -146,22 +184,66 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 			}
 			continue
 		}
+		if fresh, ok := projected.(DeliveryLiveFreshness); ok {
+			if newKey == "" {
+				socket.deliveryFreshnessSent = nil
+			} else {
+				verdict := deliveryFreshnessVerdict{
+					lastError:   fresh.Freshness.LastError,
+					stale:       fresh.Stale,
+					unfetchable: fresh.Freshness.UnfetchableCount,
+				}
+				if !frame.verdictOnSubscribe && socket.deliveryFreshnessSent != nil && freshnessVerdictEqual(*socket.deliveryFreshnessSent, verdict) {
+					return true
+				}
+				socket.deliveryFreshnessSent = &verdict
+			}
+		}
 		if !freshness {
 			delete(socket.deliveryDiscard, frame.sub)
+			if frame.deliverySnapshot && newKey != "" {
+				socket.noteSnapshotFreshness(frame)
+			}
 		}
 		return socket.writeFrame(ctx, projected)
 	}
 }
 
+func (socket *liveSocket) noteSnapshotFreshness(frame queuedDeliveryFrame) {
+	if socket.deliveryFreshnessSent != nil {
+		return
+	}
+	snap, ok := frame.wire.(DeliveryLiveSnapshot)
+	if !ok {
+		return
+	}
+	var decoded struct {
+		Freshness delivery.DeliveryFreshnessView `json:"freshness"`
+	}
+	if err := json.Unmarshal(snap.Body, &decoded); err != nil {
+		return
+	}
+	verdict := verdictForFreshness(decoded.Freshness, frame.hub.clock.Now())
+	socket.deliveryFreshnessSent = &verdict
+}
+
 func (s *server) projectDeliveryFrame(ctx context.Context, frame queuedDeliveryFrame) (any, error) {
 	fresh, ok := frame.wire.(DeliveryLiveFreshness)
-	if !ok || !viewerHidesRows(ctx) || fresh.Freshness.LastError == nil {
+	if !ok {
 		return frame.wire, nil
 	}
-	lastError := *fresh.Freshness.LastError
-	if err := projectRelationshipText(ctx, s.deps.Store.Pool, &lastError); err != nil {
+	viewer, err := s.currentViewer(ctx)
+	if err != nil {
 		return nil, err
 	}
-	fresh.Freshness.LastError = &lastError
+	if viewerSeesEveryRow(viewer) {
+		return frame.wire, nil
+	}
+	if err := s.projectDeliveryFreshness(ctx, &fresh.Freshness); err != nil {
+		return nil, err
+	}
+	if fresh.Freshness.UnfetchableCount, err = s.countVisibleUnfetchablePullRequests(ctx); err != nil {
+		return nil, err
+	}
 	return fresh, nil
 }

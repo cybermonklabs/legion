@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -99,8 +100,19 @@ func requirePublicTransportAcknowledged(t *testing.T, consumer *recipientConsume
 }
 
 func TestAllPublicTransportDeliveryBehaviorUnchanged(t *testing.T) {
+	publicTransportDeliversAsOnMain(t, newRoleRig)
+	t.Run("rows_with_empty_keys_and_the_fill_paused", func(t *testing.T) {
+		publicTransportDeliversAsOnMain(t, func(t *testing.T) *roleRig {
+			rig := newRoleRig(t)
+			storetest.LeaveRowKeysEmpty(t, rig.database)
+			return rig
+		})
+	})
+}
+
+func publicTransportDeliversAsOnMain(t *testing.T, newRig func(*testing.T) *roleRig) {
 	t.Run("route_reply_with_credential_service_unavailable", func(t *testing.T) {
-		rig := newRoleRig(t)
+		rig := newRig(t)
 		const recipient = "public-route"
 		durable := newRecipientConsumer(t, rig, recipient)
 		seedIssue(t, rig.database, "T-1", new("session:"+recipient))
@@ -131,7 +143,7 @@ func TestAllPublicTransportDeliveryBehaviorUnchanged(t *testing.T) {
 	})
 
 	t.Run("follower_answer_with_unknown_receiving_session", func(t *testing.T) {
-		rig := newRoleRig(t)
+		rig := newRig(t)
 		const recipient = "public-unknown-follower"
 		durable := newRecipientConsumer(t, rig, recipient)
 		seedIssue(t, rig.database, "T-1", nil)
@@ -164,7 +176,7 @@ func TestAllPublicTransportDeliveryBehaviorUnchanged(t *testing.T) {
 	})
 
 	t.Run("fallback_writer_holds_then_delivers_after_failed_mention", func(t *testing.T) {
-		rig := newRoleRig(t)
+		rig := newRig(t)
 		durable := newRecipientConsumer(t, rig, "s1")
 		deps := publicTransportParityDeps(t, rig, true)
 		comment := seedHeldFallbackCopy(t.Context(), t, deps)
@@ -210,7 +222,7 @@ func TestAllPublicTransportDeliveryBehaviorUnchanged(t *testing.T) {
 	})
 
 	t.Run("vacant_role_lost_ack_retry_and_later_holder_handover", func(t *testing.T) {
-		rig := newRoleRig(t)
+		rig := newRig(t)
 		const role, holder = "public-vacant-role", "public-later-holder"
 		const roleTopic = "notifications.role.public-vacant-role"
 		durable := newRecipientConsumer(t, rig, holder)
@@ -300,5 +312,65 @@ func TestAllPublicTransportDeliveryBehaviorUnchanged(t *testing.T) {
 		}
 		requirePublicTransportPublished(t, rig, event, 1, roleTopic)
 		requirePublicTransportAcknowledged(t, durable, 2)
+	})
+
+	t.Run("approval_reply_carries_no_approval_followers_and_matches_main_bytes", func(t *testing.T) {
+		rig := newRig(t)
+		const follower = "public-approval-follower"
+		durable := newRecipientConsumer(t, rig, follower)
+		seedIssue(t, rig.database, "T-1", nil)
+		author := model.Actor{Kind: "user", ID: "alice"}
+		const askID = "11111111-1111-4111-8111-111111111111"
+		const commentID = "22222222-2222-4222-8222-222222222222"
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			insert into asks (id, issue_key, author, question, kind, approval)
+			values ($1::uuid, 'T-1', '{"kind":"session","id":"public-approval-follower"}', 'Approve spec?', 'approval',
+				'{"artifact_id":"33333333-3333-4333-8333-333333333333","name":"spec.md","version":1,"requested_version":1,
+				  "documents":[{"artifact_id":"33333333-3333-4333-8333-333333333333","name":"spec.md","version":1,"requested_version":1}]}')
+		`, askID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			insert into ask_followers (ask_id, session_id)
+			values ($1::uuid, $2)
+		`, askID, follower); err != nil {
+			t.Fatal(err)
+		}
+		event := appendEvent(t, rig.database, rig.broker, model.Event{
+			IssueKey: new("T-1"), Type: "comment.created", Actor: author,
+			Payload: map[string]any{
+				"id":           commentID,
+				"issue_key":    "T-1",
+				"ask_id":       askID,
+				"body":         "Approved in public.",
+				"ask_sessions": []string{follower},
+			},
+		})
+		event.Project = "TT"
+		wantBytes, err := json.Marshal(struct {
+			model.Event
+			Quiet bool `json:"quiet"`
+		}{Event: event, Quiet: false})
+		if err != nil {
+			t.Fatal(err)
+		}
+		box := holding(t, publicTransportParityDeps(t, rig, true))
+		box.scan(t.Context(), unfenced{})
+		got := durable.take(t, 1)[0]
+		var delivered map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(got.Payload), &delivered); err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal(delivered["payload"], &payload); err != nil {
+			t.Fatal(err)
+		}
+		if _, present := payload["approval_followers"]; present {
+			t.Fatalf("all-public approval reply carries approval_followers: %s", got.Payload)
+		}
+		if got.Payload != string(wantBytes) {
+			t.Fatalf("all-public approval reply payload differs from main bytes:\ngot:  %s\nwant: %s", got.Payload, wantBytes)
+		}
+		requirePublicTransportAcknowledged(t, durable, 1)
 	})
 }

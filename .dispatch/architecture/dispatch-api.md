@@ -1,7 +1,7 @@
 ---
 title: Dispatch API handlers
 parent: dispatch-server
-depends_on: {contracts: build, clock: build, envoy-listener: build, envoy-ci-evidence: build, claude-envoy-bridge: runtime, daemon: runtime, envoy-client: runtime, pi-envoy: runtime, pi-shared: runtime, dispatch-lib: build, dispatch-platform: build, dispatch-live: build, dispatch-projects: build, dispatch-identity: build, dispatch-github: build, dispatch-graph: build, dispatch-issues: build, dispatch-documents: build, dispatch-docs: build, dispatch-pmdoc: build, dispatch-architecture: build, dispatch-priorities: build, dispatch-deploys: build, dispatch-delivery: build, dispatch-store: build, dispatch-legion: build, dispatch-asks: build, dispatch-posts: build, dispatch-checks: build, dispatch-agents: build, dispatch-search: build, dispatch-going: build, dispatch-usecases: build, dispatch-model: build, dispatch-versions: build, dispatch-web: runtime, dispatch-refs: build}
+depends_on: {contracts: build, clock: build, envoy: build, envoy-listener: build, envoy-ci-evidence: build, claude-envoy-bridge: runtime, daemon: runtime, envoy-client: runtime, pi-envoy: runtime, pi-shared: runtime, dispatch-lib: build, dispatch-platform: build, dispatch-live: build, dispatch-projects: build, dispatch-identity: build, dispatch-github: build, dispatch-graph: build, dispatch-issues: build, dispatch-documents: build, dispatch-docs: build, dispatch-pmdoc: build, dispatch-architecture: build, dispatch-priorities: build, dispatch-deploys: build, dispatch-delivery: build, dispatch-store: build, dispatch-legion: build, dispatch-asks: build, dispatch-posts: build, dispatch-checks: build, dispatch-agents: build, dispatch-search: build, dispatch-going: build, dispatch-usecases: build, dispatch-model: build, dispatch-versions: build, dispatch-web: runtime, dispatch-refs: build}
 paths: [packages/envoy/internal/dispatch/api, packages/envoy/internal/dispatch/draftstream, packages/envoy/internal/dispatch/inbox, packages/envoy/internal/dispatch/issuetree, packages/envoy/internal/dispatch/openapifiles, packages/envoy/internal/dispatch/reviewer]
 ---
 
@@ -18,6 +18,11 @@ Live delivery keeps raw settings, populations, job names and the generation's fr
 Viewer-specific selection uses local projected display text, while job matching and grouping use the raw values.
 Encoded answers and expiry results belong to the viewer-keyed cache; standalone freshness is projected at the frame writer.
 The frame writer rejects an obsolete access epoch, and the all-public path adds no projection reads.
+An event page read for a viewer with hidden rows is never kept, and its tag is taken of the projected bytes: a session or an item can become hidden without a new event.
+
+The event of a person's own agent mark reaches them whether its session is visible, hidden or missing, so its absence never says that a session exists.
+Row security gives that event by login and knows no scopes, so each statement that reads the log for a recipient applies `ownMarksInSight` before its limit: a credential without the person scope gets the mark only on a session it may see.
+The event is appended as the tables' owner under a declared rule, because its writer may not see the session.
 
 A committed empty document-removal answer remains replayable after its source row is physically removed.
 Only the same caller, key, method and original path can select that retained answer, under its complete stored protection and the caller's current access.

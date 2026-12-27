@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -286,10 +287,11 @@ func QueueFollowers(b *pgx.Batch, askID string, followers *[]model.AskFollower) 
 	})
 }
 
-const followersStatement = `
-		select session_id, since from ask_followers
-		where ask_id = $1
-		order by since, session_id
+var followersStatement = `
+		select f.session_id, f.since, ` + asof.FollowerActorSQL("f") + `
+		from ask_followers f
+		where f.ask_id = $1
+		order by f.since, f.session_id
 	`
 
 func scanFollowers(rows pgx.Rows, askID string) ([]model.AskFollower, error) {
@@ -297,7 +299,7 @@ func scanFollowers(rows pgx.Rows, askID string) ([]model.AskFollower, error) {
 	followers := []model.AskFollower{}
 	for rows.Next() {
 		var follower model.AskFollower
-		if err := rows.Scan(&follower.SessionID, &follower.Since); err != nil {
+		if err := rows.Scan(&follower.SessionID, &follower.Since, &follower.FollowedBy); err != nil {
 			return nil, fmt.Errorf("scan follower of ask %q: %w", askID, err)
 		}
 		followers = append(followers, follower)

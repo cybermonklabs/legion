@@ -36,6 +36,8 @@ var testTriggerLocks = map[string]map[string][]string{
 		"stampLocksOnAnyUpdate":        {"perform 1 from public.%s p where %s for key share"},
 		"stampLocksOnAnAnsweredUpdate": {"perform 1 from public.%s p where %s for key share"},
 		"stampLocksAlways":             {"perform 1 from public.%s p where %s for key share"}},
+	"internal/dispatch/store/row_security_document_revisions.go": TriggerLocks["internal/dispatch/store/row_security_document_revisions.go"],
+	"internal/dispatch/store/row_security_issue_sessions.go":     TriggerLocks["internal/dispatch/store/row_security_issue_sessions.go"],
 }
 
 // If this test fails because it is brittle, delete it.

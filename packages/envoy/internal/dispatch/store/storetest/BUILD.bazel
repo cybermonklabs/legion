@@ -25,7 +25,14 @@ go_library(
         "plans.go",
         "question_map_revisions.go",
         "request.go",
+        "request_calls.go",
+        "request_controls.go",
+        "request_indexes.go",
+        "request_plans.go",
+        "request_rows.go",
+        "request_statements.go",
         "rollback.go",
+        "row_keys.go",
         "runs.go",
         "second.go",
         "send_request_key_column.go",
@@ -37,11 +44,15 @@ go_library(
         "traced.go",
         "version_form.go",
     ],
-    embedsrcs = ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
+    embedsrcs = [
+        "testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",
+        "testdata/index-sweep-control.jsonl",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
@@ -57,6 +68,9 @@ go_library(
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
     ],
 )
 
@@ -67,7 +81,10 @@ go_test(
         "filled_test.go",
         "fixture_timeout_test.go",
         "jit_test.go",
+        "parallel_functions_test.go",
         "pool_hold_test.go",
+        "request_indexes_test.go",
+        "request_rows_test.go",
         "sent_test.go",
         "sent_wire_test.go",
         "storetest_test.go",
@@ -76,6 +93,7 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 1800,  # keep
     embed = [":storetest"],
+    embedsrcs = ["testdata/unsafe-on-main-signatures.txt"],
     race = "on",  # keep
     services = ["postgres"],
     deps = [

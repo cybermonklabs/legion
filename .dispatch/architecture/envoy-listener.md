@@ -13,8 +13,8 @@ The answer expires 30 seconds after the read starts on either the monotonic or w
 A refused read, an invalid or server-written record, or a stored answer that is now missing makes it unknown at once.
 Every listener mode holds its read grant; only Dispatch writes the answer.
 
-Registration and role claims store the receiving credential independently of their report to Dispatch's canonical session-use writer.
-A report never delays or refuses the operation, and an unsettled use is reported again on a later registration or claim.
+Registration and claims that hold or replace a registration store the receiving credential independently of their report to Dispatch's canonical session-use writer; a non-broker claim on an existing own registration keeps its scope and credential unchanged and reports no use.
+A report never delays or refuses the operation, and an unsettled use is reported again on a later registration or claim that stores a credential.
 Changes to committed session-use facts announce `events.SessionAccessChannel` in that transaction.
 A failed report can leave a use unrecorded indefinitely if no later operation records it.
 These reports neither fence direct-NATS producers nor establish complete historical session use.

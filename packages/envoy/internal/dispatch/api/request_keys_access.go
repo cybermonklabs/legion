@@ -34,7 +34,7 @@ func keyedSourceColumn(relation string) string {
 	switch relation {
 	case "issues", "projects":
 		return "key"
-	case "messages", "comments", "asks", "broadcasts", "artifacts", "definitions", "check_results", "handoffs", "going_requests", "going_runs", "search_records":
+	case "messages", "comments", "asks", "broadcasts", "artifacts", "definitions", "check_results", "handoffs", "going_requests", "going_runs", "search_records", "agent_sessions":
 		return "id"
 	}
 	return ""
@@ -93,6 +93,10 @@ func (s *server) prepareRemovedArtifactReplay(r *http.Request) (*http.Request, e
 	if err != nil {
 		return r, nil
 	}
+	r, viewer, resolved, viewerErr := s.requestViewerOf(r)
+	if viewerErr == nil && resolved && viewerSeesEveryRow(viewer) {
+		return r, nil
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), keyedBookkeeping)
 	defer cancel()
 	held, found, err := s.readHeldRequestKey(ctx, requestKeyLogin(actor, human), key)
@@ -109,12 +113,11 @@ func (s *server) prepareRemovedArtifactReplay(r *http.Request) (*http.Request, e
 	if !removed || len(r.PathValue("id")) < 8 {
 		return r, nil
 	}
-	_, viewer, resolved, err := s.requestViewerOf(r)
-	if err != nil {
-		return r, err
+	if viewerErr != nil {
+		return r, viewerErr
 	}
 	if !resolved {
-		return r, nil
+		return r, errNoRequestViewer
 	}
 	originalID := r.PathValue("id")
 	r.SetPathValue("id", held.sourceID)
@@ -181,9 +184,15 @@ func keyedPathSource(r *http.Request) (relation, id string) {
 	return "", ""
 }
 
-func (s *server) keyedPathVisible(w http.ResponseWriter, r *http.Request) bool {
+// keyedPathVisible answers a keyed request whose path names a row that its caller does not see, as one
+// that names no row, before its key is read. A route of the hidden-target check answers both by its handler.
+func (s *server) keyedPathVisible(w http.ResponseWriter, r *http.Request, handler http.HandlerFunc) bool {
 	relation, id := keyedPathSource(r)
-	if relation == "" || id == "" {
+	route, mounted := mountedRoute(r.Context())
+	if kind := r.PathValue("kind"); mounted && holdsSegments(route.Pattern, "/marks/{kind}/{id}") && (kind == "ask" || kind == "thread") {
+		relation, id = "asks", r.PathValue("id")
+	}
+	if relation == "" || id == "" || mounted && s.signedInAtABearerRoute(r, *route) {
 		return true
 	}
 	r, viewer, resolved, err := s.requestViewerOf(r)
@@ -191,10 +200,14 @@ func (s *server) keyedPathVisible(w http.ResponseWriter, r *http.Request) bool {
 		s.writeAuthenticationError(w, r, err)
 		return false
 	}
-	if !resolved || viewerSeesEveryRow(viewer) {
+	if !resolved {
+		s.writeHandlerError(w, r, errNoRequestViewer)
+		return false
+	}
+	if viewerSeesEveryRow(viewer) {
 		return true
 	}
-	if route, mounted := mountedRoute(r.Context()); mounted && relation == "projects" {
+	if mounted && relation == "projects" {
 		rule, err := s.keyedMetadataRule(r, *route, viewer)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
@@ -212,14 +225,22 @@ func (s *server) keyedPathVisible(w http.ResponseWriter, r *http.Request) bool {
 			return visible
 		}
 	}
-	var visible bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from `+
-		pgx.Identifier{relation}.Sanitize()+` where `+pgx.Identifier{keyedSourceColumn(relation)}.Sanitize()+`::text = $1)`,
-		id).Scan(&visible); err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
+	visible := false
+	if !hidesPathTarget(r) {
+		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from `+
+			pgx.Identifier{relation}.Sanitize()+` where `+pgx.Identifier{keyedSourceColumn(relation)}.Sanitize()+`::text = $1)`,
+			id).Scan(&visible); err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
 	}
 	if !visible {
+		if mounted {
+			if _, hidden := s.seenTargetOf(*route, handler); hidden != nil {
+				hidden(w, r)
+				return false
+			}
+		}
 		s.writeKeyedPathMissing(w, r)
 	}
 	return visible
@@ -374,7 +395,8 @@ func (s *server) authorizeKeyedAnswer(w http.ResponseWriter, r *http.Request, he
 		return false
 	}
 	if !resolved {
-		return true
+		s.writeHandlerError(w, r, errNoRequestViewer)
+		return false
 	}
 	visible, err := s.keyedAnswerVisible(r, held, viewer)
 	if err != nil {
@@ -400,6 +422,10 @@ func (s *server) authorizeKeyedAnswer(w http.ResponseWriter, r *http.Request, he
 	}
 	code, noun := apicode.NotFound, "row"
 	if route, mounted := mountedRoute(r.Context()); mounted {
+		if _, interrupt := s.keyedInterruptSession(held); interrupt && isInterruptRoute(*route) {
+			writeAgentInterruptNoResponder(w, r)
+			return false
+		}
 		code, noun = sightNotFound(*route)
 	}
 	writeError(w, r, code, noun+" not found")
@@ -407,15 +433,25 @@ func (s *server) authorizeKeyedAnswer(w http.ResponseWriter, r *http.Request, he
 }
 
 func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer model.Viewer) (bool, error) {
+	if viewerSeesEveryRow(viewer) {
+		return true, nil
+	}
 	ctx := r.Context()
-	if removed, replay := r.Context().Value(removedArtifactReplayKey{}).(removedArtifactReplay); replay &&
+	removed, replay := ctx.Value(removedArtifactReplayKey{}).(removedArtifactReplay)
+	if replay &&
 		(held.login != removed.held.login || held.key != removed.held.key || held.digest != removed.held.digest ||
 			held.sourceID != removed.held.sourceID || held.sourceID != r.PathValue("id") || !removedArtifactSuccess(r, held)) {
 		return false, nil
 	}
+	if writes, carried := viewerFrom(ctx); carried {
+		viewer = writes
+	}
 	relation, id := keyedRecoverySource(held)
 	legacy := relation == "" && held.recovery == nil
 	if legacy {
+		if sessionID, interrupt := s.keyedInterruptSession(held); interrupt {
+			return s.interruptSessionReadable(ctx, r, viewer, sessionID)
+		}
 		relation, id = s.legacyKeyedSource(ctx, held)
 	}
 	if relation == "projects" && id != "" && held.method == r.Method && held.path == r.URL.Path {
@@ -494,7 +530,7 @@ func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer
 
 func (s *server) replayGoingRunState(w http.ResponseWriter, r *http.Request, stored []byte) bool {
 	route, mounted := mountedRoute(r.Context())
-	if !mounted || !strings.HasSuffix(route.Pattern, "/going-runs/{id}/state") {
+	if !mounted || !strings.HasSuffix(route.Pattern, "/going-runs/{id}/state") || contextSeesEveryRow(r.Context()) {
 		return false
 	}
 	id, caller, ok := s.callGoingRun(w, r)
@@ -543,8 +579,11 @@ func (s *server) refreshKeyedRecipients(ctx context.Context, body []byte) []byte
 
 func (s *server) keyedAnswerReadable(r *http.Request, held heldRequestKey) (bool, error) {
 	r, viewer, resolved, err := s.requestViewerOf(r)
-	if err != nil || !resolved {
-		return !resolved && err == nil, err
+	if err != nil {
+		return false, err
+	}
+	if !resolved {
+		return false, errNoRequestViewer
 	}
 	return s.keyedAnswerVisible(r, held, viewer)
 }

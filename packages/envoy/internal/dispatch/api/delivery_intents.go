@@ -25,6 +25,17 @@ type deliveryIntentInsert struct {
 	delivery      string
 	connectedOnly bool
 	dedupeID      string
+	projects      []string
+}
+
+// senderProjects is the list of a sending credential that names several projects: the post records its writer's
+// person and one project, which is all that any other credential has.
+func senderProjects(ctx context.Context) []string {
+	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
+	if !carried || lazy.caller.Credential == nil || len(lazy.caller.Credential.Projects) < 2 {
+		return nil
+	}
+	return lazy.caller.Credential.Projects
 }
 
 func intentAddressee(target string) string {
@@ -76,7 +87,7 @@ func queueMentionAttempt(
 }
 
 func queueMentionIntents(
-	ledger *docs.Ledger, comment model.Comment, mentions []model.Mention, ids *[]string,
+	ctx context.Context, ledger *docs.Ledger, comment model.Comment, mentions []model.Mention, ids *[]string,
 ) error {
 	ownerKey := commentEventOwnerKey(comment)
 	return ledger.Queue(func(b *store.WriteBatch) error {
@@ -91,6 +102,7 @@ func queueMentionIntents(
 				reason:     model.IntentReasonMention,
 				delivery:   mention.Delivery,
 				dedupeID:   model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery),
+				projects:   senderProjects(ctx),
 			}, ids)
 		}
 		return nil
@@ -99,16 +111,16 @@ func queueMentionIntents(
 
 func queueLatestEventDeliveryIntent(b *store.WriteBatch, intent deliveryIntentInsert, ids *[]string) {
 	b.Queue("insert delivery intent", `
-		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
+		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, writer_projects)
 		select
 			$1, $2, $3, $4, e.id, $5, e.seq,
-			$6, $7, $8, $9, $10, now()
+			$6, $7, $8, $9, $10, now(), $11
 		from events e
 		where e.id = `+store.LatestEventID+`
 		returning id::text
 	`,
 		intent.postKind, intent.postID, intent.target, intent.attempt, intent.eventOwner,
-		intent.addressee, intent.reason, intent.delivery, intent.connectedOnly, intent.dedupeID,
+		intent.addressee, intent.reason, intent.delivery, intent.connectedOnly, intent.dedupeID, intent.projects,
 	).QueryRow(func(row pgx.Row) error {
 		var id string
 		if err := row.Scan(&id); err != nil {
@@ -123,13 +135,13 @@ func insertDeliveryIntentTx(
 	ctx context.Context, tx pgx.Tx, intent deliveryIntentInsert, eventID *int64, eventSeq int64, claimedAt time.Time,
 ) (id string, inserted bool, err error) {
 	err = tx.QueryRow(ctx, `
-		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, writer_projects)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		on conflict (post_kind, post_id, target, attempt) do nothing
 		returning id::text
 	`,
 		intent.postKind, intent.postID, intent.target, intent.attempt, eventID, intent.eventOwner, eventSeq,
-		intent.addressee, intent.reason, intent.delivery, intent.connectedOnly, intent.dedupeID, claimedAt,
+		intent.addressee, intent.reason, intent.delivery, intent.connectedOnly, intent.dedupeID, claimedAt, intent.projects,
 	).Scan(&id)
 	if err == nil {
 		return id, true, nil

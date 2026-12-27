@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -51,7 +52,8 @@ type Triggers struct {
 	// Sent is each use in this package that can send a trigger function's text of another package.
 	Sent []SentTrigger
 
-	index func() *uses
+	index     func() *uses
+	functions func() *functionTexts
 }
 
 // SentTrigger is a use that can send the trigger function's text of Site.
@@ -75,9 +77,103 @@ func (t *Triggers) follow() *flow {
 	return &flow{uses: t.index(), reached: map[types.Object]bool{}, written: map[types.Object]bool{}}
 }
 
+// AssemblyFault says why the text that expression spells is not only a part of trigger functions'
+// text, or nothing. It follows the text to where it first joins text that creates a function: in one
+// chain or one call of textPackages, or in a strings.Builder or a bytes.Buffer that this package
+// writes both to. A text that joins none, or one of a function that does not return trigger, is at
+// fault.
+func (t *Triggers) AssemblyFault(expression ast.Expr) string {
+	f := t.follow()
+	f.functions = t.functions()
+	at, _ := f.root.FindNode(expression)
+	f.climb(at)
+	if f.joined != inATrigger {
+		return "it is not assembled into a trigger function"
+	}
+	return ""
+}
+
+// EnclosedFault says why the text that expression spells can be the text of a function that is no
+// trigger function, or nothing: one chain or one call of textPackages puts it in such a function's
+// text. A text that only shares a strings.Builder or a bytes.Buffer with one is not at fault.
+func (t *Triggers) EnclosedFault(expression ast.Expr) string {
+	f := t.follow()
+	f.functions = t.functions()
+	at, _ := f.root.FindNode(expression)
+	f.climb(at)
+	if f.enclosed&^inATrigger != 0 {
+		return "it is in the text of a function that does not return trigger"
+	}
+	return ""
+}
+
+// UnlistedFault says why the text that expression spells is not only a part of the text of functions
+// that LockFunctions names, or nothing. It follows the text to where AssemblyFault does.
+func (t *Triggers) UnlistedFault(expression ast.Expr) string {
+	f := t.follow()
+	f.functions = t.functions()
+	at, _ := f.root.FindNode(expression)
+	f.climb(at)
+	if f.joined != inALockFunction {
+		return "it is not only in the text of functions that lockwaits.LockFunctions names"
+	}
+	return ""
+}
+
+type functionKind uint8
+
+const (
+	inATrigger functionKind = 1 << iota
+	inALockFunction
+	inAnotherFunction
+)
+
+type functionTexts struct {
+	spelled map[ast.Node]functionKind
+	written map[types.Object]functionKind
+}
+
+var (
+	createsAFunction = regexp.MustCompile(`\bcreate (?:or replace )?function\b ?(?:public\.)?([^ (]*)`)
+	returnsTrigger   = regexp.MustCompile(`\breturns trigger\b`)
+)
+
+func indexFunctions(u *uses, files []sqltext.File) *functionTexts {
+	texts := &functionTexts{spelled: map[ast.Node]functionKind{}, written: map[types.Object]functionKind{}}
+	for _, file := range files {
+		if file.Test {
+			continue
+		}
+		for _, statement := range file.Statements() {
+			created := createsAFunction.FindAllStringSubmatch(statement.Text, -1)
+			if len(created) == 0 {
+				continue
+			}
+			kind := inAnotherFunction
+			switch {
+			case len(returnsTrigger.FindAllString(statement.Text, -1)) == len(created):
+				kind = inATrigger
+			case !slices.ContainsFunc(created, func(match []string) bool { return !slices.Contains(LockFunctions, match[1]) }):
+				kind = inALockFunction
+			}
+			texts.spelled[statement.Expr] = kind
+			f := &flow{uses: u, reached: map[types.Object]bool{}, written: map[types.Object]bool{}, oneStep: true}
+			at, _ := f.root.FindNode(statement.Expr)
+			f.climb(at)
+			for object := range f.reached {
+				if isBuilder(object.Type()) {
+					texts.written[object] |= kind
+				}
+			}
+		}
+	}
+	return texts
+}
+
 func readTriggerTexts(pass *analysis.Pass) (any, error) {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	t := &Triggers{index: sync.OnceValue(func() *uses { return indexUses(pass, folded.Files) })}
+	t.functions = sync.OnceValue(func() *functionTexts { return indexFunctions(t.index(), folded.Files) })
 	held := map[types.Object]string{}
 	hold := func(f *flow, site string) {
 		for object := range f.reached {
@@ -95,7 +191,7 @@ func readTriggerTexts(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		for _, statement := range file.Statements() {
-			if !performs.MatchString(statement.Text) && !strings.Contains(statement.Text, " returns trigger ") {
+			if !performs.MatchString(statement.Text) && !strings.Contains(statement.Text, " returns trigger ") && !sourceRead.MatchString(strings.TrimSpace(statement.Text)) {
 				continue
 			}
 			text, _ := folded.Text(statement.Expr)
@@ -261,6 +357,12 @@ type flow struct {
 	*uses
 	reached, written map[types.Object]bool
 	sent             []SentTrigger
+	// functions, where it is set, ends the flow where its text joins the text of a function, whose
+	// kind joined takes, and enclosed too where one expression holds both.
+	functions        *functionTexts
+	joined, enclosed functionKind
+	// oneStep ends the flow at each object that its text is first kept in.
+	oneStep bool
 }
 
 func (f *flow) climb(at inspector.Cursor) {
@@ -277,12 +379,18 @@ func (f *flow) climb(at inspector.Cursor) {
 			if node.Op != token.ADD {
 				return
 			}
+			if f.joinsAFunction(node) {
+				return
+			}
 		case *ast.UnaryExpr:
 			if node.Op != token.AND {
 				return
 			}
 		case *ast.CallExpr:
 			if !f.called(at, node, kind, index) {
+				return
+			}
+			if f.joinsAFunction(node) {
 				return
 			}
 		case *ast.ReturnStmt:
@@ -317,6 +425,23 @@ func (f *flow) climb(at inspector.Cursor) {
 		}
 		at = parent
 	}
+}
+
+func (f *flow) joinsAFunction(node ast.Node) bool {
+	if f.functions == nil {
+		return false
+	}
+	var enclosed, joined functionKind
+	ast.Inspect(node, func(part ast.Node) bool {
+		enclosed |= f.functions.spelled[part]
+		if name, ok := part.(*ast.Ident); ok {
+			joined |= f.functions.written[origin(f.info.ObjectOf(name))]
+		}
+		return true
+	})
+	f.enclosed |= enclosed
+	f.joined |= joined | enclosed
+	return joined|enclosed != 0
 }
 
 func (f *flow) assigned(at inspector.Cursor, targets []ast.Expr, values, index int) {
@@ -371,6 +496,10 @@ func (f *flow) store(at inspector.Cursor, target ast.Expr) {
 		return
 	}
 	object := origin(f.info.ObjectOf(name))
+	if f.functions != nil && f.functions.written[object] != 0 {
+		f.joined |= f.functions.written[object]
+		return
+	}
 	f.hold(object)
 	held, isParameter := f.parameters[object]
 	if !isParameter || f.written[object] || !shared(object.Type()) {
@@ -399,6 +528,9 @@ func (f *flow) hold(object types.Object) {
 		return
 	}
 	f.reached[object] = true
+	if f.oneStep {
+		return
+	}
 	if function := f.answers[object]; function != nil {
 		f.hold(function)
 	}

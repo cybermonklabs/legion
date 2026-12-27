@@ -16,6 +16,47 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// OwnerManagesSessionGroups reads complete shared membership before applying the caller's
+// canonical session visibility.
+const OwnerManagesSessionGroups store.OwnerRule = "read complete session groups and answer only admitted groups"
+
+func sessionGroupContext(ctx context.Context) context.Context {
+	if reader, socket := model.SocketReader(ctx); socket {
+		viewer := store.Viewer{}
+		if reader.Viewer != nil {
+			viewer = store.Viewer{
+				Person: reader.Viewer.Person, Session: reader.Viewer.Session, Sees: reader.Viewer.Sees,
+				HeldTo: reader.Viewer.HeldTo, Open: reader.Viewer.Open,
+			}
+		}
+		return store.WithViewer(ctx, viewer)
+	}
+	return ctx
+}
+
+var sessionGroupSessionPolicy = func() string {
+	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, "agent_sessions", "group_session", store.RowSecurityViewer{
+		Projects: `(select public.dispatch_viewer_projects())`,
+		Open:     `(select public.dispatch_viewer_open())`,
+		Parties:  `(select public.dispatch_viewer_parties())`,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return predicate
+}()
+
+func sessionGroupSessionVisible(session string) string {
+	return `coalesce((
+		select ` + sessionGroupSessionPolicy + ` from public.agent_sessions group_session
+		where group_session.id = ` + session + `), (select public.dispatch_viewer_open()))`
+}
+
+func sessionGroupVisible(group string) string {
+	return `not exists (select from public.delivery_session_group_members group_member
+		where group_member.group_id = ` + group + ` and not ` + sessionGroupSessionVisible("group_member.session_id") + `)`
+}
+
 type SessionGroup struct {
 	ID        string      `json:"id"`
 	Name      string      `json:"name"`
@@ -86,21 +127,26 @@ func scanSessionGroup(row pgx.Row) (SessionGroup, error) {
 }
 
 func ListSessionGroups(ctx context.Context, q store.Queryer) ([]SessionGroup, error) {
-	rows, err := q.Query(ctx, `select `+sessionGroupColumns+` `+sessionGroupFrom+`
-		group by g.id order by lower(g.name), g.id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	ctx = sessionGroupContext(ctx)
 	groups := []SessionGroup{}
-	for rows.Next() {
-		group, err := scanSessionGroup(rows)
+	err := store.AsOwnerIn(ctx, q, OwnerManagesSessionGroups, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select `+sessionGroupColumns+` `+sessionGroupFrom+`
+			where `+sessionGroupVisible("g.id")+`
+			group by g.id order by lower(g.name), g.id`)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		groups = append(groups, group)
-	}
-	return groups, rows.Err()
+		defer rows.Close()
+		for rows.Next() {
+			group, err := scanSessionGroup(rows)
+			if err != nil {
+				return err
+			}
+			groups = append(groups, group)
+		}
+		return rows.Err()
+	})
+	return groups, err
 }
 
 const sessionGroupByID = `select ` + sessionGroupColumns + ` ` + sessionGroupFrom + ` where g.id = $1::uuid group by g.id`

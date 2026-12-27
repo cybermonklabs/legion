@@ -211,12 +211,17 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		events = append(events, versionEvent)
 	}
+	answered := []model.Comment{answer}
+	if err := s.hideCommentRecipients(r.Context(), tx, answered); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), appendedEvents(events...)...)
-	WriteJSON(w, http.StatusOK, answer)
+	WriteJSON(w, http.StatusOK, answered[0])
 }
 
 func renameAcceptedVersion(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment model.Comment) (*model.RenamedVersion, error) {

@@ -188,14 +188,20 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		after = *positions.after
 	}
 	arguments := []any{after, through}
-	statement := eventSelect + ` where e.id > $1 and e.id <= $2`
+	statement := eventSelect + ` where e.id > $1 and e.id <= $2 and ` + eventPeopleKnown
 	if positions.before != nil {
 		arguments = append(arguments, *positions.before)
 		statement += ` and e.id < $3`
 	}
+	who := s.requestReader(r)
+	marks, arguments, err := s.ownMarksInSight(r.Context(), who, arguments)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	arguments = append(arguments, query.Limit, query.Offset)
-	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := s.readEventRows(r.Context(), s.requestReader(r), statement, arguments...)
+	statement += marks + fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
+	events, err := s.readEventRows(r.Context(), who, statement, arguments...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -203,6 +209,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events, reader)
 	reader.resolve()
+	passJudgedClaims(w)
 	WriteJSON(w, http.StatusOK, logPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
 }
 
@@ -340,15 +347,18 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	_, limited := restrictedPersonViewer(r.Context())
+	projected := viewerHidesRows(r.Context())
 	var kept listAnswerKey
 	if !limited {
 		kept = listAnswerKeyFor(r, eventFeedV2Route, key, "")
 		kept.etag = s.eventFeedV2ETag(who, basis, read, kept.sight, trees)
-		if answerNotModified(w, r, kept.etag) {
-			return
-		}
-		if s.listAnswers.answer(w, kept) {
-			return
+		if !projected {
+			if answerNotModified(w, r, kept.etag) {
+				return
+			}
+			if s.listAnswers.answer(w, kept) {
+				return
+			}
 		}
 	}
 	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
@@ -361,12 +371,17 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader.resolve()
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
+		passJudgedClaims(w)
 		WriteJSON(w, http.StatusOK, scopedEventPage(events))
 		return
 	}
-	encoded, err := encodeListAnswer(scopedEventPage(events))
+	encoded, err := encodeListAnswer(r.Context(), scopedEventPage(events))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if projected {
+		s.writeProjectedEventAnswer(w, r, kept, encoded, trees)
 		return
 	}
 	s.writeListAnswer(w, kept, encoded, true)

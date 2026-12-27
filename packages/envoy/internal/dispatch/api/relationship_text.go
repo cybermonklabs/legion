@@ -10,92 +10,101 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-var relationshipIssueKeyPattern = regexp.MustCompile(`\b` + text.IssueKeyShape + `\b`)
+// An underscore beside a key is emphasis, though \b reads it as more of the word. The last group
+// is empty where the key ends.
+var relationshipIssueKeyPattern = regexp.MustCompile(`(?:\b|_)(` + text.IssueKeyShape + `)([0-9A-Za-z]?)`)
 
-func projectRelationshipText(ctx context.Context, q store.Queryer, texts ...*string) error {
-	if !viewerHidesRows(ctx) || len(texts) == 0 {
+// No issue is numbered 0, so hiddenIssueKeys judges a key that ends so by its project alone.
+const projectAloneSuffix = "-0"
+
+func (s *server) projectRelationshipText(ctx context.Context, q store.Queryer, texts ...*string) error {
+	if !viewerHidesRows(ctx) {
 		return nil
 	}
+	read := make([]relationshipText, len(texts))
 	var keys []string
-	for _, field := range texts {
-		if field == nil || *field == "" {
+	for index, field := range texts {
+		if field == nil {
 			continue
 		}
-		keys = append(keys, relationshipIssueKeyPattern.FindAllString(*field, -1)...)
-	}
-	if len(keys) == 0 {
-		return nil
+		read[index] = readRelationshipText(*field, s.deps.Origins)
+		for _, name := range read[index].names {
+			keys = append(keys, name.key)
+		}
 	}
 	hidden, err := hiddenIssueKeys(ctx, q, keys)
-	if err != nil {
+	if err != nil || len(hidden) == 0 {
 		return err
 	}
-	if len(hidden) == 0 {
-		return nil
-	}
-	for _, field := range texts {
-		if field == nil || *field == "" || !containsHiddenIssueKey(*field, hidden) {
-			continue
+	for index, field := range texts {
+		if field != nil {
+			*field = read[index].without(hidden)
 		}
-		*field = blankHiddenIssueReferences(*field, hidden)
 	}
 	return nil
 }
 
-func blankHiddenIssueReferences(value string, hidden map[string]bool) string {
-	spans := text.ReferenceSpans(value)
-	if len(spans) > 0 {
-		var out strings.Builder
-		last := 0
-		for _, span := range spans {
-			if span[0] < last {
-				continue
-			}
-			out.WriteString(blankHiddenIssueKeys(value[last:span[0]], hidden))
-			part := value[span[0]:span[1]]
-			if !containsHiddenIssueKey(part, hidden) {
-				out.WriteString(part)
-			}
-			last = span[1]
+type relationshipText struct {
+	value string
+	names []relationshipName
+}
+
+// relationshipName is a key and the span that goes where the key is hidden: the key's own where the
+// text writes it bare, the whole reference's where a reference names it.
+type relationshipName struct {
+	start, end int
+	key        string
+}
+
+func readRelationshipText(value string, origins text.Origins) relationshipText {
+	read := relationshipText{value: value}
+	at := 0
+	for _, span := range text.ReferenceSpans(value) {
+		read.names = append(read.names, issueKeysWithin(value, at, span[0])...)
+		start := span[0]
+		at = start + len(text.SpanReference(value, start, span[1]))
+		for _, name := range issueKeysWithin(value, start, at) {
+			read.names = append(read.names, relationshipName{start: start, end: at, key: name.key})
 		}
-		out.WriteString(blankHiddenIssueKeys(value[last:], hidden))
-		value = out.String()
-	} else {
-		value = blankHiddenIssueKeys(value, hidden)
+		if ref, ok := text.LocateSpan(value[start:at], origins, false); ok && ref.Project != "" {
+			read.names = append(read.names, relationshipName{start: start, end: at, key: ref.Project + projectAloneSuffix})
+		}
 	}
-	return strings.TrimSpace(collapseRedactedSpaces(value))
+	read.names = append(read.names, issueKeysWithin(value, at, len(value))...)
+	return read
 }
 
-func containsHiddenIssueKey(value string, hidden map[string]bool) bool {
-	return slices.ContainsFunc(relationshipIssueKeyPattern.FindAllString(value, -1), func(key string) bool {
-		return hidden[key]
-	})
-}
-
-func blankHiddenIssueKeys(value string, hidden map[string]bool) string {
-	return relationshipIssueKeyPattern.ReplaceAllStringFunc(value, func(key string) string {
-		if hidden[key] {
-			return ""
+func issueKeysWithin(value string, from, to int) []relationshipName {
+	var names []relationshipName
+	for _, match := range relationshipIssueKeyPattern.FindAllStringSubmatchIndex(value[from:to], -1) {
+		if match[4] == match[5] {
+			start, end := from+match[2], from+match[3]
+			names = append(names, relationshipName{start: start, end: end, key: value[start:end]})
 		}
-		return key
-	})
-}
-
-func collapseRedactedSpaces(value string) string {
-	var out strings.Builder
-	out.Grow(len(value))
-	prevSpace := false
-	for i := range len(value) {
-		ch := value[i]
-		if ch == ' ' {
-			if prevSpace {
-				continue
-			}
-			prevSpace = true
-		} else {
-			prevSpace = false
-		}
-		out.WriteByte(ch)
 	}
-	return out.String()
+	return names
+}
+
+func (t relationshipText) without(hidden map[string]bool) string {
+	if !slices.ContainsFunc(t.names, func(name relationshipName) bool { return hidden[name.key] }) {
+		return t.value
+	}
+	out := make([]byte, 0, len(t.value))
+	kept := 0
+	for _, name := range t.names {
+		if !hidden[name.key] || name.start < kept {
+			continue
+		}
+		out = append(out, t.value[kept:name.start]...)
+		kept = name.end
+		rest := t.value[kept:]
+		switch {
+		case (len(out) == 0 || out[len(out)-1] == ' ' || out[len(out)-1] == '\n') && strings.HasPrefix(rest, " "):
+			kept++
+		case (rest == "" || rest[0] == '\n') && len(out) > 0 && out[len(out)-1] == ' ' &&
+			(len(out) == 1 || out[len(out)-2] != ' ' && out[len(out)-2] != '\n'):
+			out = out[:len(out)-1]
+		}
+	}
+	return string(append(out, t.value[kept:]...))
 }

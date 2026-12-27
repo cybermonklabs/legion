@@ -46,8 +46,8 @@ func seedHubDelivery(t *testing.T, rig *hubRig) hubDeliverySeed {
 func subscribeDeliveryViews(t *testing.T, rig *hubRig, conn *fakeLiveConn) (held map[string]json.RawMessage, kinds map[string]string) {
 	t.Helper()
 	kinds = map[string]string{"t": deliveryLiveTimeline, "m": deliveryLiveMeasures}
-	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
-	rig.hub.Subscribe(conn, subscribeFrame("m", presetView(deliveryLiveMeasures, 28, "")))
+	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "m", presetView(deliveryLiveMeasures, 28, "")))
 	held = map[string]json.RawMessage{}
 	for sub, snapshot := range conn.firstSnapshots(t, "t", "m") {
 		held[sub] = snapshot.Body
@@ -180,13 +180,13 @@ func TestAPriorityChangeWithNoEventShowsAtTheNextFreshRead(t *testing.T) {
 	rig := newHubRig(t, nil)
 	seed := seedHubDelivery(t, rig)
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
 	conn.snapshot(t, "t")
 	rig.settle(t)
 
 	setOwnPriority(t, rig, seed.r2, new(0))
 	later := newFakeLiveConn()
-	rig.hub.Subscribe(later, subscribeFrame("m", presetView(deliveryLiveMeasures, 28, "")))
+	rig.hub.Subscribe(later, subscribeFrame(t, rig.hub, "m", presetView(deliveryLiveMeasures, 28, "")))
 	snapshot := later.snapshot(t, "m")
 	c1 := seed.names.name(seed.c1)
 	if !unownedP0Keys(t, snapshot.Body, deliveryLiveMeasures)[seed.c1] {
@@ -219,7 +219,7 @@ func newP0SetRig(t *testing.T) (*hubRig, *notePause, p0SetSeed) {
 	seed.low = createHubIssue(t, rig.handler, map[string]any{"title": "Fix a broken link", "parent": seed.other})
 	seed.names = issueNames{seed.root: "root", seed.mid: "mid", seed.child: "child", seed.other: "other", seed.low: "low"}
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame("m", presetView(deliveryLiveMeasures, 28, "")))
+	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "m", presetView(deliveryLiveMeasures, 28, "")))
 	conn.snapshot(t, "m")
 	rig.settle(t)
 	return rig, pause, seed

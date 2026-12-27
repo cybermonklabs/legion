@@ -254,6 +254,11 @@ func (s *server) resolveBroadcastSessions(
 			dispatchenvoy.ErrUnavailable, decided, len(requested), budget, ctx.Err(),
 		)
 	}
+	for _, sessionID := range requested {
+		if _, resolved := live[sessionID]; resolved {
+			noteRefusalItem(ctx, refusalItem{Table: "agent_sessions", ID: sessionID})
+		}
+	}
 	return live, nil
 }
 
@@ -389,6 +394,7 @@ func (s *server) writeBroadcast(
 				delivery:      delivery,
 				connectedOnly: false,
 				dedupeID:      model.MessageIdempotencyKey(message.ID, delivery),
+				projects:      senderProjects(ctx),
 			}, &intentIDs)
 			return nil
 		}); err != nil {
@@ -552,6 +558,14 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	if err != nil {
 		return nil, err
 	}
+	shown := chainMessages(replies)
+	for index := range messages {
+		messages[index].Deliveries = deliveries[messages[index].ID]
+		shown = append(shown, &messages[index])
+	}
+	if err := s.hideMessageRecipients(ctx, s.deps.Store.Pool, shown...); err != nil {
+		return nil, err
+	}
 	if err := hydrateThreadReplyBlocks(ctx, s.deps.Store.Pool, who, messages, replies); err != nil {
 		return nil, err
 	}
@@ -560,7 +574,6 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	}
 	recipients := make([]broadcastRecipient, len(messages))
 	for index, message := range messages {
-		message.Deliveries = deliveries[message.ID]
 		recipients[index].SessionID = strings.TrimPrefix(messageTarget(message.Target), "session:")
 		recipients[index].Message.Message = message
 		recipients[index].Message.shape(reader)

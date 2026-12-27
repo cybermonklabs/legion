@@ -95,6 +95,7 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		attempt = settled
 		return settled.State != model.DeliveryStatePending, nil
 	})
+	s.hideCommittedRecipients(r.Context(), messageDeliveryIdentity(messageTarget(message.Target), &attempt))
 	WriteJSON(w, http.StatusCreated, attempt)
 }
 
@@ -438,7 +439,11 @@ func lockWithdrawnMessages(ctx context.Context, tx pgx.Tx, ids []string) error {
 
 type pendingMessageDelivery struct {
 	attemptClaim
-	resolved      ResolvedMention
+	resolved ResolvedMention
+	// unseen is messageRelay's. holderUnseen is that the writer may not see the holder of the role that the message
+	// is addressed to, so the row names no session.
+	unseen        bool
+	holderUnseen  bool
 	urgency       *string
 	connectedOnly bool
 	frame         []byte

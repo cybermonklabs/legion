@@ -14,10 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// withinSeenTarget holds a request for the ask, or for a comment's create the issue, that its path
-// names to what its caller sees, the rule withinSeenDocument holds a document to: one its caller
+// withinSeenTarget marks a request whose path names an ask, or for a comment's create an issue, that
+// its caller does not see (hidesPathTarget). The owner reads the row, since the request role finds no
+// hidden one, and a hidden row then answers by the handler as a missing one does.
 func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	seen, hidden := s.seenTargetOf(route, handler)
 	if seen == nil {
@@ -40,7 +42,12 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 			handler(w, r)
 			return
 		}
-		found, sees, err := seen(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r, viewer)
+		var found, sees bool
+		err = store.AsOwnerIn(r.Context(), s.deps.Store.Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
+			var err error
+			found, sees, err = seen(asof.WithoutCut(r.Context()), q, r, viewer)
+			return err
+		})
 		switch {
 		case err != nil:
 			s.writeHandlerError(w, r, err)
@@ -63,24 +70,24 @@ var (
 		access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2")
 )
 
-type seenResolver func(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (found, sees bool, err error)
+type seenResolver func(ctx context.Context, q store.Queryer, r *http.Request, viewer model.Viewer) (found, sees bool, err error)
 
-func seenAsk(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
+func seenAsk(ctx context.Context, q store.Queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
 	return readAskSeen(ctx, q, r.PathValue("id"), viewer)
 }
 
-func seenMarkedAsk(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
+func seenMarkedAsk(ctx context.Context, q store.Queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
 	if kind := r.PathValue("kind"); kind != "ask" && kind != "thread" {
 		return false, false, nil
 	}
 	return seenAsk(ctx, q, r, viewer)
 }
 
-func seenIssue(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
+func seenIssue(ctx context.Context, q store.Queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
 	return scanSeen(q.QueryRow(ctx, seenIssueStatement, r.PathValue("key"), access.VisibilityArgument(viewer)), "the issue "+r.PathValue("key"))
 }
 
-func readAskSeen(ctx context.Context, q queryer, id string, viewer model.Viewer) (bool, bool, error) {
+func readAskSeen(ctx context.Context, q store.Queryer, id string, viewer model.Viewer) (bool, bool, error) {
 	return scanSeen(q.QueryRow(ctx, seenAskStatement, id, access.VisibilityArgument(viewer)), "the ask "+id)
 }
 

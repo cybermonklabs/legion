@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"io"
 	"net"
 	"net/http"
 	"sync"
@@ -69,25 +70,71 @@ func (s *server) documentRoomReads(ctx context.Context, reader documentSocketRea
 
 type documentPrivacyWriter struct {
 	http.ResponseWriter
-	server *server
-	reader documentSocketReader
-	room   string
-	ctx    context.Context
+	server  *server
+	socket  documentSocket
+	reader  documentSocketReader
+	room    string
+	ctx     context.Context
+	decided bool
+	refused bool
 }
 
 func (w *documentPrivacyWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+func (w *documentPrivacyWriter) WriteHeader(status int) {
+	if w.decided {
+		return
+	}
+	w.decided = true
+	allowed, err := w.server.documentRoomReads(context.WithoutCancel(w.ctx), w.reader, w.room)
+	if err == nil && allowed {
+		w.ResponseWriter.WriteHeader(status)
+		return
+	}
+	if err != nil {
+		w.server.log().Error("dispatch: verify the document socket's protected row before refusing admission", "room", w.room, "error", err)
+	}
+	w.refused = true
+	header := w.ResponseWriter.Header()
+	header.Del("Sec-Websocket-Version")
+	header.Del("Upgrade")
+	w.refuseHidden(w.ResponseWriter)
+}
+
+func (w *documentPrivacyWriter) Write(p []byte) (int, error) {
+	if !w.decided {
+		w.WriteHeader(http.StatusOK)
+	}
+	if w.refused {
+		return len(p), nil
+	}
+	return w.ResponseWriter.Write(p)
+}
+
 func (w *documentPrivacyWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	var headers http.Header
+	if w.ResponseWriter != nil {
+		headers = w.ResponseWriter.Header().Clone()
+	}
 	conn, buffered, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err != nil {
 		return nil, nil, err
 	}
-	return &documentPrivacyConn{Conn: conn, writer: w}, buffered, nil
+	return &documentPrivacyConn{Conn: conn, writer: w, headers: headers}, buffered, nil
+}
+
+func (w *documentPrivacyWriter) refuseHidden(target http.ResponseWriter) {
+	if w.socket != nil {
+		w.socket.RefuseHiddenDocument(target)
+		return
+	}
+	http.Error(target, "document not found", http.StatusNotFound)
 }
 
 type documentPrivacyConn struct {
 	net.Conn
 	writer   *documentPrivacyWriter
+	headers  http.Header
 	upgraded bool
 	failed   bool
 	header   [10]byte
@@ -117,9 +164,41 @@ func (c *documentPrivacyConn) Write(p []byte) (int, error) {
 	if err != nil {
 		writer.server.log().Error("dispatch: read the protected row of an open document socket's room", "room", writer.room, "error", err)
 	}
+	if !c.upgraded {
+		c.writeHiddenDocument()
+	}
 	c.failed = true
 	_ = c.Conn.Close()
 	return 0, net.ErrClosed
+}
+
+func (c *documentPrivacyConn) writeHiddenDocument() {
+	header := c.headers.Clone()
+	if header == nil {
+		header = make(http.Header)
+	}
+	header.Del("Sec-Websocket-Version")
+	header.Del("Upgrade")
+	answer := errorAnswer{header: header}
+	c.writer.refuseHidden(&answer)
+	status := answer.status
+	if status == 0 {
+		status = http.StatusNotFound
+	}
+	body := answer.body.Bytes()
+	response := &http.Response{
+		StatusCode:    status,
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Header:        answer.header,
+		Body:          io.NopCloser(bytes.NewReader(body)),
+		ContentLength: int64(len(body)),
+		Close:         true,
+	}
+	var wire bytes.Buffer
+	if err := response.Write(&wire); err == nil {
+		_, _ = c.Conn.Write(wire.Bytes())
+	}
 }
 
 func (c *documentPrivacyConn) admissionClose(p []byte) bool {

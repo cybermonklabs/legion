@@ -28,7 +28,7 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 	seedLegionBoard(t, rig.database, "HUB", rig.clock.Now())
 	frame := legionView("HUB")
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame("b", frame))
+	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "b", frame))
 	conn.snapshot(t, "b")
 	rig.settleConnected(t)
 
@@ -84,7 +84,7 @@ func TestTheHubDrainsBeforeItReadsTheLog(t *testing.T) {
 
 	frame := legionView("HUB")
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame("b", frame))
+	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "b", frame))
 	conn.snapshot(t, "b")
 	rig.settle(t)
 

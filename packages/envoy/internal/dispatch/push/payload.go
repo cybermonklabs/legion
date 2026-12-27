@@ -89,6 +89,9 @@ func (s *Sender) payload(pair WaitingPair, person *waitingForPerson, origin stri
 	case pair.DocumentName != nil && pair.DocumentSlug != nil:
 		title = pair.ProjectKey + ": " + *pair.DocumentName
 		navigate = origin + "/projects/" + url.PathEscape(pair.ProjectKey) + "/documents/" + url.PathEscape(*pair.DocumentSlug) + "?ask=" + url.QueryEscape(pair.AskID)
+	case pair.AskID != "":
+		title = "Question"
+		navigate = origin + "/?item=" + url.QueryEscape(pair.AskID)
 	default:
 		return nil, errors.New("push ask has no notification address")
 	}

@@ -27,6 +27,7 @@ type routeRoster struct {
 	sessions   []envoy.Session
 	entries    map[string]int
 	holders    map[string]string
+	hidden     map[string]bool
 	err        error
 }
 
@@ -67,6 +68,38 @@ type rosterFetch struct {
 }
 
 func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
+	roster, err := s.readListenerRoster(ctx)
+	if err != nil {
+		return routeRoster{}, err
+	}
+	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); !carried || len(roster.sessions) == 0 {
+		return roster, nil
+	}
+	viewer, err := s.currentViewer(ctx)
+	if err != nil {
+		return routeRoster{}, err
+	}
+	if viewerSeesEveryRow(viewer) {
+		return roster, nil
+	}
+	ids := make([]string, len(roster.sessions))
+	for index, session := range roster.sessions {
+		ids[index] = session.SessionID
+	}
+	seen, err := s.projectVisibleSessions(ctx, ids, viewer)
+	if err != nil {
+		return routeRoster{}, err
+	}
+	roster.hidden = make(map[string]bool, len(ids)-len(seen))
+	for _, id := range ids {
+		if !seen[id] {
+			roster.hidden[id] = true
+		}
+	}
+	return roster, nil
+}
+
+func (s *server) readListenerRoster(ctx context.Context) (routeRoster, error) {
 	if s.deps.Envoy == nil {
 		return routeRoster{reason: model.RouteReasonUnreachable}, nil
 	}
@@ -295,6 +328,9 @@ func (r routeRoster) reach(route *string) model.IssueRouteReach {
 	case "session":
 		holder = parsed.ID
 	}
+	if r.hidden[holder] {
+		return model.IssueRouteReach{RouteStatus: new(model.RouteNoHolder)}
+	}
 	switch r.state(holder) {
 	case envoy.StateLive:
 		return model.IssueRouteReach{RouteStatus: new(model.RouteLive), RouteHolder: &holder}
@@ -319,6 +355,13 @@ func (r routeRoster) claimLiveness(claim *model.IssueClaim, now time.Time) model
 		lastSeen = r.sessions[index].LastSeen
 	}
 	judged := judgeClaim(held, lastSeen, now)
+	if r.hidden[claim.Actor.ID] {
+		// A later takeable_at is the last-seen time plus a fixed wait, so it would tell that time.
+		if !judged.takeable {
+			return model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}
+		}
+		return model.IssueClaimLiveness{HolderState: new(envoy.StateGone), TakeableAt: new(now.UTC())}
+	}
 	liveness := model.IssueClaimLiveness{HolderState: new(held)}
 	if !judged.lastSeen.IsZero() {
 		liveness.LastSeen = &judged.lastSeen

@@ -64,26 +64,23 @@ func (p TextVersionParts) Whole() string {
 // the items' own tables. Its columns, in this order, are a contract its readers build on
 // (TestTheKeywordRelationAnswersTheContractColumns): kind text, id text, issue_key text,
 // project_key text, event_id bigint, event_seq integer, started_at timestamptz, body text,
-// spec_artifact_id uuid, spec_version integer, search tsvector, deleted_at timestamptz and
-// match_search tsvector.
+// spec_artifact_id uuid, spec_version integer, search tsvector and deleted_at timestamptz.
 //
-// search is the version's whole vector, which a reader ranks and rechecks a match on, and
-// match_search the vector the row stores, which the table's GIN index holds, so a reader that
-// matches through the index names match_search (migration 20261202072449). They differ only for
-// an issue version that search_text_versions_spec marks 'version': the keyword fill writes every
-// issue version whole and marks none, and its background pass narrows an issue version that a
-// later version of the same issue has replaced, storing ts_filter(whole, '{a}') ||
-// strip(av.search), where av is the spec version's row of artifact_versions the version names
-// by spec_artifact_id and spec_version, and marking it 'version' where the whole vector
-// recomposes from that. For such a row search is ts_filter(search, '{a}') || setweight(av.search,
-// 'C') (TextVersionParts), which the pass proved equal to the whole vector it replaced, and the
-// stored vector where no av.search is found; for every other row it is the stored vector. The
-// stored vector holds the same lexemes as the whole one, so it answers a query's words alone, the
-// query's querytree with each phrase operator made & (lexemes, & and |), as the whole one does: a
-// search at a past time matches match_search by the words alone through the index
-// (api.searchAsOfQueryWords) and keeps and ranks the rows whose search matches the query, unless
-// its querytree is T, which it tests on search with no index read. The mark and av.search are
-// each read by a unique key in the select list, as deleted_at is, so a statement that never reads
+// search is the version's whole vector, which a reader ranks and rechecks a match on. It differs
+// from the stored vector only for an issue version that search_text_versions_spec marks 'version':
+// the keyword fill writes every issue version whole and marks none, and its background pass
+// narrows an issue version that a later version of the same issue has replaced, storing
+// ts_filter(whole, '{a}') || strip(av.search), where av is the spec version's row of artifact_versions
+// the version names by spec_artifact_id and spec_version, and marking it 'version' where the whole
+// vector recomposes from that. For such a row search is ts_filter(search, '{a}') ||
+// setweight(av.search, 'C') (TextVersionParts), which the pass proved equal to the whole vector it
+// replaced, and the stored vector where no av.search is found; for every other row it is the stored
+// vector. The stored vector holds the same lexemes as the whole one, so it answers a query's words
+// alone, the query's querytree with each phrase operator made & (lexemes, & and |), as the whole
+// one does. A search at a past time reads indexed keys through dispatch_text_version_search_keys
+// and keeps and ranks the rows whose search matches the query, unless its querytree is T, which
+// it tests on search with no index read. The mark and av.search are each read by a unique key in
+// the select list, as deleted_at is, so a statement that never reads
 // search reads neither, and one that reads it for only some rows (those the index matched, say)
 // reads them for those rows alone. The mark, its row and the vector it names are read in one
 // statement's snapshot, and the pass writes a narrowed row and its mark in one statement, so a
@@ -132,8 +129,7 @@ func (v TextVersions) SQL() string {
                                 where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
           when 'message' then (select m.deleted_at from public.messages m
                                 where m.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
-        end as deleted_at,
-        v.search as match_search
+        end as deleted_at
    from public.search_text_versions v
   where v.started_at <= ` + cut + `
     and not exists (select from public.search_text_versions l

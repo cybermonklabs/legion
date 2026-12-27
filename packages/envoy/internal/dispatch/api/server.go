@@ -54,6 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
@@ -313,6 +314,10 @@ type Deps struct {
 	// redial, after which a notice sent while it had no connection is read again. Its handlers are
 	// registered before the hub runs. Nil is a server that hears none.
 	Notices *pglisten.Hub
+	// PrivacyAnswer is the process's check of whether anything is restricted. While it holds open, an
+	// open socket keeps its access until a notice of a change (startSocketAccessRefresh). Nil, in a
+	// process with no NATS client, is a server that ends every socket's kept access at each refresh.
+	PrivacyAnswer *privacyanswer.Guard
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing at the first check that refuses the caller. The check
 	// reads the identity cache (IdentityCache) and a broker token's kept answer
@@ -716,6 +721,8 @@ type DepsInput struct {
 	// caller runs the hub after it builds the server, since a hub takes no registration once it
 	// runs (pglisten.Hub).
 	Notices *pglisten.Hub
+	// PrivacyAnswer is the process's check of whether anything is restricted; see Deps.PrivacyAnswer.
+	PrivacyAnswer *privacyanswer.Guard
 	// CredentialCheck replaces how often the document and live sockets resolve their caller again
 	// (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
 	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, under the test hooks).
@@ -922,6 +929,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SafeDeleteHooks:              input.SafeDeleteHooks,
 		BeforeDeliveryCommit:         input.BeforeDeliveryCommit,
 		Notices:                      input.Notices,
+		PrivacyAnswer:                input.PrivacyAnswer,
 		CredentialCheck:              check,
 		RouteRosterTTL:               input.RouteRosterTTL,
 		ListenerTakeoverWindow:       input.ListenerTakeoverWindow,
@@ -1489,6 +1497,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		deps.Notices.Handle(events.SessionAccessChannel, invalidate)
 		deps.Notices.OnConnected(s.socketAccess.Invalidate)
 	}
+	if deps.PrivacyAnswer != nil {
+		deps.PrivacyAnswer.OnRestricted(s.socketAccess.Invalidate)
+	}
 	if deps.Store != nil {
 		s.startSocketAccessRefresh(lifetime)
 	}
@@ -1826,6 +1837,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.Sight == sightProjectSettings {
 		handler = s.holdOpenViewer("limited members cannot change project settings", handler)
 	}
+	if route.Auth != authPublic {
+		handler = s.viewRequest(s.hideSessionActors(handler))
+	}
 	// Outside the scope gate and every layer inside it, so that, on routes without
 	// CallerIntrospection, a read-only token on a row outside the read class, or one that carries
 	// a cut on a read of kind asOfNoHistory, a results token on a row the results list does not
@@ -1837,7 +1851,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// checks and the Idempotency-Key, none of which it reaches, so it claims no key. It is inside
 	// the drain, as the scope gate is, so a client that asked to be told to continue is handled as
 	// for every other early answer.
-	handler = s.refuseLimitedToken(route.Method+" "+route.Pattern, route, s.viewRequest(handler))
+	handler = s.refuseLimitedToken(route.Method+" "+route.Pattern, route, handler)
 	// One place for the whole table: every answer says its body depends on Dispatch-Trees
 	// (varyOnDisplayTrees), so no cache between a browser and Dispatch hands a reader with
 	// trees an answer written for a reader without them. It is outside the scope gate and the
@@ -2217,7 +2231,20 @@ func (s *server) signInLogin(r *http.Request) (string, error) {
 	return s.deps.Identity.Login(r)
 }
 
-const roomReadInterval = socketAccessRefreshInterval
+const (
+	roomReadInterval = socketAccessRefreshInterval
+	// openRoomReadInterval is the pace while nothing is restricted (roomReadEvery).
+	openRoomReadInterval = 15 * time.Second
+)
+
+// roomReadEvery is how long after one read of its credential's project a document socket starts the next. The
+// first restriction ends the held answer and starts a read at once (server.socketAccess), so the open pace delays none.
+func (s *server) roomReadEvery() time.Duration {
+	if answer := s.deps.PrivacyAnswer; answer != nil && answer.HeldOpen() {
+		return openRoomReadInterval
+	}
+	return roomReadInterval
+}
 
 // roomReadPaceKey is the request-context key of a document socket's roomReadPace.
 type roomReadPaceKey struct{}
@@ -2233,7 +2260,7 @@ type roomReadPace struct{ next time.Time }
 // clock, as the checks are.
 func (s *server) paceRoomReads(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		pace := &roomReadPace{next: s.clock().Now().Add(roomReadInterval)}
+		pace := &roomReadPace{next: s.clock().Now().Add(s.roomReadEvery())}
 		handler(w, r.WithContext(context.WithValue(r.Context(), roomReadPaceKey{}, pace)))
 	}
 }
@@ -2250,7 +2277,7 @@ func (s *server) roomReadDue(r *http.Request) bool {
 	if now.Before(pace.next) {
 		return false
 	}
-	pace.next = now.Add(roomReadInterval)
+	pace.next = now.Add(s.roomReadEvery())
 	return true
 }
 

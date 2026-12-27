@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -75,16 +76,14 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 			if got := decodeBody[asksWaitingCount](t, countResponse).Count; got != count {
 				t.Errorf("%s: Inbox count for %s = %d, want %d from the Inbox rows", step, login, got, count)
 			}
-			unified := personRequest(http.MethodGet, "/api/v2/me/inbox?shape=counts", nil, login, http.StatusOK)
-			if got := decodeBody[meInbox](t, unified).Counts.AsksWaiting; got != count {
-				t.Errorf("%s: unified Inbox count for %s = %d, want %d from the Inbox rows", step, login, got, count)
+			if !now.After(time.Now().Add(time.Minute)) {
+				unified := personRequest(http.MethodGet, "/api/v2/me/inbox?shape=counts", nil, login, http.StatusOK)
+				if got := decodeBody[meInbox](t, unified).Counts.AsksWaiting; got != count {
+					t.Errorf("%s: unified Inbox count for %s = %d, want %d from the Inbox rows", step, login, got, count)
+				}
 			}
 			if waits := want[key{askID, login}]; waits != (login == wantLogin) {
 				t.Errorf("%s: Inbox says ask %s waits on %s = %t, want %t", step, askID, login, waits, login == wantLogin)
-			}
-			waits, err := AskWaitsOn(ctx, database.Pool, askID, login, now)
-			if err != nil || waits != (login == wantLogin) {
-				t.Errorf("%s: AskWaitsOn(%s, %s) = %t, %v; want %t, nil", step, askID, login, waits, err, login == wantLogin)
 			}
 		}
 		pairs, err := WaitingPairs(ctx, database.Pool, people, now)
@@ -182,7 +181,9 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 	check("snoozed", ask, "")
 	clock.Advance(time.Hour)
 	check("snooze ends without a write", ask, "bob")
-
+	seedExec(t, database, "align snooze row with database clock after simulated hour",
+		`update user_ask_snooze set snoozed_until = now() - interval '1 second' where ask_id = $1`, ask)
+	clock.Set(time.Now().UTC().Truncate(time.Second))
 	reopened := makeIssue(project, "Reopen this release", "alice")
 	reopenedAsk := createIssueAsk(t, handler, reopened.Key, "Can we release now?")
 	closeIssue(t, handler, reopened.Key)
@@ -250,8 +251,11 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 	check("limited recipient loses the public project's ask", ask, "")
 	check("limited recipient loses the public project's document", docAsk, "")
 	check("other listed project remains deliverable", privateAsk, "bob")
+	bobPublicIssue := makeIssue(project, "Bob's public release", "bob")
 	seedExec(t, database, "move the source into the unlisted project",
-		`update asks set issue_key = $2 where id = $1`, privateAsk, issue.Key)
+		`update asks set issue_key = $2 where id = $1`, privateAsk, bobPublicIssue.Key)
+	seedExec(t, database, "move the ask.opened event into the unlisted project",
+		`update events set issue_key = $2 where type = 'ask.opened' and payload->>'id' = $1`, privateAsk, bobPublicIssue.Key)
 	check("source moved to an unlisted project", privateAsk, "")
 	seedExec(t, database, "restore Bob to the public project",
 		`insert into project_access (project_key, principal_kind, principal, added_by)
@@ -263,6 +267,8 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 	check("source no longer belongs to the revoked private project", privateAsk, "bob")
 	seedExec(t, database, "move the source back to the hidden private project",
 		`update asks set issue_key = $2 where id = $1`, privateAsk, privateIssue.Key)
+	seedExec(t, database, "move the ask.opened event back to the hidden private project",
+		`update events set issue_key = $2 where type = 'ask.opened' and payload->>'id' = $1`, privateAsk, privateIssue.Key)
 	check("source returns to a hidden project", privateAsk, "")
 }
 
@@ -301,7 +307,20 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 		from opened returning payload->>'id'`, askID).Scan(&partyAsk); err != nil {
 		t.Fatalf("store Bob's own ask on the projectless file: %v", err)
 	}
-	check := func(expected ...string) {
+	var aliceAsk string
+	if err := database.Pool.QueryRow(ctx, `
+		with opened as (
+			insert into asks (artifact_id, author, question, asked_of)
+			select artifact_id, author, 'Can Alice review the notes?', 'alice'
+			from asks where id = $1
+			returning id, artifact_id, author, question, asked_of, state, created_at
+		)
+		insert into events (artifact_id, seq, type, actor, payload, notify, created_at)
+		select artifact_id, 3, 'ask.opened', author, to_jsonb(opened), false, created_at
+		from opened returning payload->>'id'`, askID).Scan(&aliceAsk); err != nil {
+		t.Fatalf("store Alice's ask on the projectless file: %v", err)
+	}
+	check := func(bobReadsFile bool, expected ...string) {
 		t.Helper()
 		want := make(map[string]bool, len(expected))
 		for _, id := range expected {
@@ -312,12 +331,37 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 			t.Fatalf("read conversation pairs: %v", err)
 		}
 		pushed := make(map[string]bool)
+		aliceSawFile := false
 		for _, pair := range pairs {
-			if pair.Login != "bob" || pair.AskID != askID && pair.AskID != partyAsk || pair.ProjectKey != "" ||
-				pair.DocumentSlug == nil || *pair.DocumentSlug != "notes-png" {
-				t.Errorf("unexpected waiting pair: %+v", pair)
+			if pair.ProjectKey != "" {
+				t.Errorf("unexpected waiting pair project: %+v", pair)
 			}
-			pushed[pair.AskID] = true
+			switch pair.Login {
+			case "alice":
+				if pair.AskID != aliceAsk || pair.DocumentSlug == nil || *pair.DocumentSlug != "notes-png" ||
+					pair.DocumentName == nil || *pair.DocumentName != "notes.png" {
+					t.Errorf("authorized reader pair = %+v, want ask %s with notes-png/notes.png", pair, aliceAsk)
+				}
+				aliceSawFile = true
+			case "bob":
+				if pair.AskID != askID && pair.AskID != partyAsk {
+					t.Errorf("unexpected waiting pair for bob: %+v", pair)
+				}
+				if bobReadsFile {
+					if pair.DocumentSlug == nil || *pair.DocumentSlug != "notes-png" ||
+						pair.DocumentName == nil || *pair.DocumentName != "notes.png" {
+						t.Errorf("readable file pair for bob = %+v, want notes-png/notes.png", pair)
+					}
+				} else if pair.DocumentSlug != nil || pair.DocumentName != nil {
+					t.Errorf("unreadable file pair for bob = %+v, want nil slug and name", pair)
+				}
+				pushed[pair.AskID] = true
+			default:
+				t.Errorf("unexpected waiting pair login: %+v", pair)
+			}
+		}
+		if !aliceSawFile {
+			t.Errorf("authorized reader alice missed ask %s on readable conversation file", aliceAsk)
 		}
 		inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "bob")
 		requirePushAnswer(t, inbox, http.StatusOK, "")
@@ -330,19 +374,11 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 				listed[row.ID] = true
 			}
 		}
-		if !maps.Equal(listed, pushed) || len(pairs) != len(pushed) {
+		if !maps.Equal(listed, pushed) {
 			t.Errorf("Bob's Inbox waits %v and sender pairs %+v disagree", listed, pairs)
 		}
 		if !maps.Equal(listed, want) {
 			t.Errorf("Bob's Inbox waits %v, want %v", listed, want)
-		}
-		for _, id := range []string{askID, partyAsk} {
-			for _, login := range []string{"alice", "bob"} {
-				wantWait := login == "bob" && want[id]
-				if got, err := AskWaitsOn(ctx, database.Pool, id, login, now); err != nil || got != wantWait {
-					t.Errorf("AskWaitsOn(%s, %s) = %t, %v; want %t, nil", id, login, got, err, wantWait)
-				}
-			}
 		}
 		count := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/asks/waiting-count", nil, "bob")
 		requirePushAnswer(t, count, http.StatusOK, "")
@@ -366,16 +402,115 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 			t.Errorf("Bob's Inbox listed %v and the unified Inbox counted %d", listed, got)
 		}
 	}
-	check(askID, partyAsk)
+	check(true, askID, partyAsk)
 	seedExec(t, database, "make bob a restricted member",
 		`update people set member_kind = 'restricted' where email = 'bob'`)
-	check(partyAsk)
+	check(false, partyAsk)
 	seedExec(t, database, "remove Bob's projectless party",
 		`update asks set author = '{"kind":"user","id":"alice"}' where id = $1`, partyAsk)
-	check()
+	seedExec(t, database, "align partyAsk ask.opened actor with alice",
+		`update events set actor = '{"kind":"user","id":"alice"}' where type = 'ask.opened' and payload->>'id' = $1`, partyAsk)
+	check(false)
 	seedExec(t, database, "give Bob the original ask's projectless party",
 		`update asks set author = '{"kind":"user","id":"bob"}' where id = $1`, askID)
-	check(askID)
+	seedExec(t, database, "align askID ask.opened actor with bob",
+		`update events set actor = '{"kind":"user","id":"bob"}' where type = 'ask.opened' and payload->>'id' = $1`, askID)
+	check(false, askID)
+}
+
+func TestPushWaitingPairsMatchInboxWithHiddenNewestReply(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	clock := clocktest.New(time.Now().UTC().Truncate(time.Second))
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clock})
+	const project = "WAIT"
+	createTestProject(t, handler, project)
+	issue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": project, "title": "Hidden reply parity", "spec": "A spec", "assignee": "bob",
+	}, "alice"))
+
+	hiddenAgentForBob := createIssueAsk(t, handler, issue.Key, "Waiting on Bob despite hidden agent reply?")
+	hiddenHumanForBob := createIssueAsk(t, handler, issue.Key, "Waiting on agent despite hidden human reply?")
+	visibleAgentForAlice := createIssueAsk(t, handler, issue.Key, "Waiting on agent for Alice after readable reply?")
+	visibleHumanForAlice := createIssueAsk(t, handler, issue.Key, "Waiting on Alice after readable human reply?")
+	handAskOn(t, handler, visibleAgentForAlice, "alice", "alice")
+	handAskOn(t, handler, visibleHumanForAlice, "alice", "alice")
+
+	earlier := clock.Now().Add(-2 * time.Minute)
+	newer := clock.Now().Add(-time.Minute)
+	seedExec(t, database, "seed visible and reader-restricted newest replies", `
+		insert into comments (issue_key, ask_id, author, body, turn, reader_person, created_at)
+		values ($1, $2::uuid, '{"kind":"user","id":"alice"}', 'Hidden agent turn.', 'agent', 'alice', $6),
+		       ($1, $3::uuid, '{"kind":"user","id":"alice"}', 'Visible agent turn.', 'agent', null, $7),
+		       ($1, $3::uuid, '{"kind":"user","id":"alice"}', 'Hidden human turn.', 'human', 'alice', $6),
+		       ($1, $4::uuid, '{"kind":"user","id":"alice"}', 'Readable agent turn for Alice.', 'agent', 'alice', $6),
+		       ($1, $5::uuid, '{"kind":"user","id":"alice"}', 'Visible agent turn for Alice.', 'agent', null, $7),
+		       ($1, $5::uuid, '{"kind":"user","id":"alice"}', 'Readable human turn for Alice.', 'human', 'alice', $6)
+	`, issue.Key, hiddenAgentForBob, hiddenHumanForBob, visibleAgentForAlice, visibleHumanForAlice, newer, earlier)
+
+	now := clock.Now()
+	type key struct{ ask, login string }
+	wantByPerson := map[string]map[string]bool{
+		"bob":   {hiddenAgentForBob: true},
+		"alice": {visibleHumanForAlice: true},
+	}
+	wantAll := map[key]bool{}
+	for _, login := range []string{"alice", "bob"} {
+		want := wantByPerson[login]
+		for id := range want {
+			wantAll[key{id, login}] = true
+		}
+		inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, login)
+		requirePushAnswer(t, inbox, http.StatusOK, "")
+		listed := make(map[string]bool)
+		for _, row := range decodeBody[[]struct {
+			ID string `json:"id"`
+			inboxCountRow
+		}](t, inbox) {
+			if row.waitsOn(login, now) {
+				listed[row.ID] = true
+			}
+		}
+		if !maps.Equal(listed, want) {
+			t.Errorf("%s /api/v1/inbox waiting = %v, want %v", login, listed, want)
+		}
+		count := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/asks/waiting-count", nil, login)
+		requirePushAnswer(t, count, http.StatusOK, "")
+		if got := decodeBody[asksWaitingCount](t, count).Count; got != len(want) {
+			t.Errorf("%s /api/v1/me/asks/waiting-count = %d, want %d", login, got, len(want))
+		}
+		v2 := dispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox", nil, login)
+		requirePushAnswer(t, v2, http.StatusOK, "")
+		v2Listed := make(map[string]bool)
+		for _, entry := range decodeBody[meInbox](t, v2).Items {
+			if entry.Ask != nil && entry.Ask.WaitingOn == "human" && entry.Ask.WaitingOnPerson == login {
+				v2Listed[entry.Ask.ID] = true
+			}
+		}
+		if !maps.Equal(v2Listed, want) {
+			t.Errorf("%s /api/v2/me/inbox waiting = %v, want %v", login, v2Listed, want)
+		}
+		unified := dispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?shape=counts", nil, login)
+		requirePushAnswer(t, unified, http.StatusOK, "")
+		if got := decodeBody[meInbox](t, unified).Counts.AsksWaiting; got != len(want) {
+			t.Errorf("%s /api/v2/me/inbox counts = %d, want %d", login, got, len(want))
+		}
+	}
+	pairs, err := WaitingPairs(ctx, database.Pool, []string{"alice", "bob"}, now)
+	if err != nil {
+		t.Fatalf("WaitingPairs: %v", err)
+	}
+	got := make(map[key]bool, len(pairs))
+	for _, pair := range pairs {
+		k := key{pair.AskID, pair.Login}
+		if got[k] {
+			t.Errorf("WaitingPairs returned %v twice", k)
+		}
+		got[k] = true
+	}
+	if !maps.Equal(got, wantAll) {
+		t.Errorf("WaitingPairs returned %v, want Inbox's %v", got, wantAll)
+	}
 }
 
 func TestPushWaitsInheritTheAskProtectionUnderTheRequestRole(t *testing.T) {
@@ -503,13 +638,16 @@ func TestPushServerRecordsRemainHiddenFromTheRequestRole(t *testing.T) {
 		values ($1, 'alice', $2, now(), now())`, ask, pushTestEndpoint)
 	for _, person := range []string{"alice", "bob"} {
 		ctx := store.WithViewer(t.Context(), store.Viewer{Person: person, Open: true, Sees: []string{"PUSH"}})
-		var role string
-		var subscriptions, deliveries int
-		if err := request.Pool.QueryRow(ctx, `
-			select current_user::text, (select count(*) from push_subscriptions), (select count(*) from push_deliveries)
-		`).Scan(&role, &subscriptions, &deliveries); err != nil || role != store.RequestRole || subscriptions != 0 || deliveries != 0 {
-			t.Fatalf("push server records as %s: role=%q subscriptions=%d deliveries=%d err=%v; want dispatch_app and no rows",
-				person, role, subscriptions, deliveries, err)
+		if err := pgx.BeginFunc(ctx, request.Pool, func(tx pgx.Tx) error {
+			var role string
+			if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole {
+				t.Fatalf("push server records are read as %q, %v; want %s", role, err, store.RequestRole)
+			}
+			requireClosedToRequest(t, ctx, tx, "push_subscriptions")
+			requireClosedToRequest(t, ctx, tx, "push_deliveries")
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

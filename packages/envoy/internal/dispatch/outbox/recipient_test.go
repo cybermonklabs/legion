@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -409,8 +412,13 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 		box := holding(t, deps)
 		box.scan(t.Context(), unfenced{})
 		durable.take(t, 0)
-		if publishedAt(t, rig.database, event.ID) != nil || len(keptCopies(t, rig.client, feedRole)) != 0 {
-			t.Fatal("the ineligible controller's feed was settled or placed on the expiring kept lane")
+		attempts, failure, _ := eventState(t, rig.database, event.ID)
+		if publishedAt(t, rig.database, event.ID) != nil || len(keptCopies(t, rig.client, feedRole)) != 0 ||
+			attempts != 1 || !strings.Contains(publishFailure(failure), errControllerIneligible.Error()) ||
+			strings.Contains(publishFailure(failure), errControllerVacant.Error()) {
+			t.Fatalf("ineligible controller hold: published=%v kept=%d attempts=%d failure=%q, want pending with %q and not %q",
+				publishedAt(t, rig.database, event.ID), len(keptCopies(t, rig.client, feedRole)), attempts, publishFailure(failure),
+				errControllerIneligible.Error(), errControllerVacant.Error())
 		}
 		if err := rig.sessions.Put(feedHolder, recipientRegistration("recipient@example.com", "eligible-registration", "TT")); err != nil {
 			t.Fatal(err)
@@ -446,6 +454,182 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 	})
 }
 
+const hiddenSession = "ses_hidden"
+
+var (
+	outsideWriter = model.Actor{Kind: "user", ID: "bob@example.com"}
+	insideWriter  = model.Actor{Kind: "user", ID: "dave@example.com"}
+)
+
+// newHiddenSessionRig places hiddenSession in the private project PRIV, which insideWriter sees and outsideWriter
+// does not. The issue T-1 is public, routes to route, and the session may read it.
+func newHiddenSessionRig(t *testing.T, route *string) (*roleRig, Deps) {
+	t.Helper()
+	rig := newRoleRig(t)
+	seedIssue(t, rig.database, "T-1", route)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee, visibility) values ('PRIV', 'Private', 'alice', 'private')`,
+		`insert into people (email, member_kind) values ('bob@example.com', 'full'), ('dave@example.com', 'full')`,
+		`insert into project_access (project_key, principal_kind, principal, added_by) values ('PRIV', 'person', 'dave@example.com', '{"kind":"user","id":"alice"}')`,
+		`insert into agent_sessions (id, person, project_key, placed_by_broker, target_project_keys) values ('` + hiddenSession + `', 'dave@example.com', 'PRIV', true, array['PRIV'])`,
+	} {
+		if _, err := rig.database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rig.sessions.Put(hiddenSession, recipientRegistration(insideWriter.ID, "registration", "TT", "PRIV")); err != nil {
+		t.Fatal(err)
+	}
+	deps := rig.deps()
+	deps.RecipientCredential = rigRecipientCredential(rig)
+	return rig, deps
+}
+
+const namingQuestion = "Which build ships?"
+
+func appendNamingAnswer(t *testing.T, rig *roleRig, asker, writer model.Actor, named string) model.Event {
+	t.Helper()
+	ask := seedAsk(t, rig.database, "T-1", asker, namingQuestion)
+	return appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new("T-1"), Type: "ask.answered", Actor: writer,
+		Payload: model.AskAnsweredEventPayload{
+			AskEventPayload: model.NewAskEventPayload(model.Ask{
+				ID: ask, IssueKey: new("T-1"), Question: namingQuestion, State: "answered",
+			}, model.ReferenceChanges{}, ""),
+			NamedTargets: []string{"session:" + named},
+		},
+	})
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestAnAnswerIsJudgedForTheSessionThatItsTextNames(t *testing.T) {
+	logged := &logtest.Buffer{}
+	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+	rig, deps := newHiddenSessionRig(t, nil)
+	durable := newRecipientConsumer(t, rig, hiddenSession)
+	box := holding(t, deps)
+	tokenOf := func(name, revoked string, projects ...string) model.Actor {
+		t.Helper()
+		var id string
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			insert into agent_tokens (owner, name, token_hash, prefix, projects, revoked_at)
+			values ($1, $2, convert_to($2, 'UTF8'), 'test', $3, nullif($4, '')::timestamptz) returning id::text
+		`, insideWriter.ID, name, projects, revoked).Scan(&id); err != nil {
+			t.Fatalf("mint %s: %v", name, err)
+		}
+		writer := insideWriter
+		writer.Act = &model.ActorAct{TokenID: id, TokenName: name}
+		return writer
+	}
+	person, named := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "session", ID: hiddenSession}
+	const unseen = "its writer may not see the session"
+	check := func(t *testing.T, asker, writer model.Actor, reason string) {
+		t.Helper()
+		event := appendNamingAnswer(t, rig, asker, writer, hiddenSession)
+		box.scan(t.Context(), unfenced{})
+		if publishedAt(t, rig.database, event.ID) == nil {
+			t.Fatalf("the outbox is not done with the answer %d", event.ID)
+		}
+		want := 1
+		if reason != "" {
+			want = 0
+		}
+		for _, item := range durable.take(t, want) {
+			requireRecipientEvent(t, item, event, "question", namingQuestion)
+		}
+		lines := logged.Lines(fmt.Sprintf("event_id=%d ", event.ID))
+		if said := strings.Contains(lines, "reason="); said != (reason != "") || !strings.Contains(lines, reason) {
+			t.Errorf("the log says of the answer:\n%s\nwant the reason %q", lines, reason)
+		}
+	}
+	for _, row := range []struct {
+		name          string
+		asker, writer model.Actor
+		reason        string
+	}{
+		{"a person who may not see it", person, outsideWriter, unseen},
+		{"a person who sees it", person, insideWriter, ""},
+		{"a token that lists its project", person, tokenOf("both", "", "TT", "PRIV"), ""},
+		{"a token that does not list its project", person, tokenOf("one", "", "TT"), unseen},
+		{"a token revoked since", person, tokenOf("revoked", "2026-12-27T00:00:00Z", "TT", "PRIV"), "the token that wrote it is revoked or gone"},
+		{"a person who may not see it, to its own question", named, outsideWriter, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) { check(t, row.asker, row.writer, row.reason) })
+	}
+	t.Run("a person who sees it, on a question that it may not read", func(t *testing.T) {
+		for _, statement := range []string{
+			`insert into project_access (project_key, principal_kind, principal, added_by) values ('TT', 'person', 'dave@example.com', '{"kind":"user","id":"alice"}')`,
+			`update projects set visibility = 'private' where key = 'TT'`,
+		} {
+			if _, err := rig.database.Pool.Exec(t.Context(), statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := rig.sessions.Put(hiddenSession, recipientRegistration(insideWriter.ID, "narrowed-registration", "PRIV")); err != nil {
+			t.Fatal(err)
+		}
+		check(t, person, insideWriter, "the session may not read it")
+	})
+}
+
+func TestAnAnswerThatNamesAnUnknownSessionWaitsWhileAProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	rig, deps := newHiddenSessionRig(t, nil)
+	const unknown = "ses_unknown"
+	event := appendNamingAnswer(t, rig, model.Actor{Kind: "user", ID: "alice"}, outsideWriter, unknown)
+	holding(t, deps).scan(t.Context(), unfenced{})
+	// The session registers only now, and its consumer reads its subject from the stream's first message.
+	copies := newRecipientConsumer(t, rig, unknown).take(t, 1)
+	requireRecipientEvent(t, copies[0], event, "question", namingQuestion)
+}
+
+func TestAHiddenSessionThatACommentNamesGetsItOnceAsAFollower(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, target, state, intent string
+		writer                      model.Actor
+		copies                      int
+	}{
+		{"its id", "session:" + hiddenSession, model.DeliveryStateFailed, model.IntentFailed, outsideWriter, 1},
+		{"a role that keeps the mention from it", "role:reviewer", model.DeliveryStateQueued, model.IntentQueued, outsideWriter, 1},
+		{"a role that keeps the mention, by a writer who sees it", "role:reviewer", model.DeliveryStateQueued, model.IntentQueued, insideWriter, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, deps := newHiddenSessionRig(t, new("session:"+hiddenSession))
+			durable := newRecipientConsumer(t, rig, hiddenSession)
+			const body = "Please look at this."
+			comment := seedComment(t, rig.database, "T-1", row.writer, body, nil)
+			event := appendEvent(t, rig.database, rig.broker, model.Event{
+				IssueKey: new("T-1"), Type: "comment.created", Actor: row.writer,
+				Payload: map[string]any{"id": comment, "issue_key": "T-1", "body": body,
+					"mentions": []any{map[string]any{"target": row.target, "delivery": "steer", "session_id": nil}}},
+			})
+			for _, seed := range []struct {
+				statement string
+				args      []any
+			}{
+				{`insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')`, []any{comment, row.target}},
+				{`insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at) values ($1, $2, 1, 'steer', $3, now())`,
+					[]any{comment, row.target, row.state}},
+				{`insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, dedupe_id, state, settled_at)
+					values ('comment', $1, $2, 1, $3, 'issue:T-1', 1, 'somebody', 'mention', 'steer', $4, $5, now())`,
+					[]any{comment, row.target, event.ID, model.CommentMentionIdempotencyKey(comment, row.target, "steer"), row.intent}},
+			} {
+				if _, err := rig.database.Pool.Exec(t.Context(), seed.statement, seed.args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			box := holding(t, deps)
+			box.scan(t.Context(), unfenced{})
+			box.scan(t.Context(), unfenced{})
+			for _, item := range durable.take(t, row.copies) {
+				requireRecipientEvent(t, item, event, "body", body)
+			}
+		})
+	}
+}
+
 func TestSessionTransportOwnThreadReplyReachesLimitedParty(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -455,6 +639,9 @@ func TestSessionTransportOwnThreadReplyReachesLimitedParty(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(ctx, `
 		insert into people(email, member_kind) values ('limited@example.com', 'restricted'), ('other@example.com', 'restricted')
 	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `insert into agent_sessions (id, person) values ($1, 'limited@example.com')`, recipient); err != nil {
 		t.Fatal(err)
 	}
 	var rootID, replyID string

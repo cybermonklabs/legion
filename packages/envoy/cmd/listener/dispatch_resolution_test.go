@@ -451,6 +451,7 @@ func dispatchMux(
 		t.Fatalf("parse the shared agent token: %v", err)
 	}
 	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
+	requests := dispatchstoretest.Request(t, database)
 	broker := events.NewBroker()
 	caller := identity.HeaderIdentity{People: people}
 	documents := docs.New(docs.Deps{
@@ -466,7 +467,8 @@ func dispatchMux(
 		}
 	})
 	input := dispatchapi.DepsInput{
-		Store:       database,
+		Store:       requests,
+		System:      database,
 		Identity:    caller,
 		AgentTokens: tokens,
 		ServerURL:   "https://dispatch.example",
@@ -1143,19 +1145,16 @@ func TestSharedListenerProjectsAnUnprovenLegacyReply(t *testing.T) {
 	if _, err := rig.harness.client.JS().Publish(subject, routed(t, event, subject, "")); err != nil {
 		t.Fatal(err)
 	}
-	check := func(frame relayedFrame, authorized bool) {
-		t.Helper()
+	for reader, frames := range map[string]<-chan relayedFrame{"both-projects": allowed.frames, "one-project": limited.frames} {
+		frame := testwait.Receive(t, "the legacy reply for the "+reader+" session", frames)
 		var read struct{ Payload model.CommentEventPayload }
 		if err := json.Unmarshal([]byte(frame.item.Payload), &read); err != nil {
 			t.Fatal(err)
 		}
 		got := read.Payload
-		if got.Body != commentBody || got.ReplyBlock == nil ||
-			strings.Contains(got.ReplyBlock.Text, "PRIV-2") != authorized ||
-			(got.ReplyBlock.Quote != nil && *got.ReplyBlock.Quote == oldQuote) != authorized {
-			t.Errorf("both-projects reader %t: %s", authorized, frame.item.Payload)
+		if got.Body != commentBody || got.ReplyBlock == nil || strings.Contains(got.ReplyBlock.Text, "PRIV-2") ||
+			got.ReplyBlock.Quote != nil && *got.ReplyBlock.Quote == oldQuote {
+			t.Errorf("the %s session's frame carries a quote whose source is unknown: %s", reader, frame.item.Payload)
 		}
 	}
-	check(testwait.Receive(t, "legacy quote for the authorized session", allowed.frames), true)
-	check(testwait.Receive(t, "legacy frame for the one-project session", limited.frames), false)
 }

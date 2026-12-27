@@ -101,6 +101,8 @@ var testExemptions = map[string]map[string][]exemption{
 		"builtThenSent":                {{"function public.built(", triggerFunctionText}},
 		"keptInAField":                 {{"function public.kept(", triggerFunctionText}},
 		"ordinaryKeyShare":             {{"select 1 from public.issues", triggerFunctionText}},
+		"quotedPerform":                {{"for key share", triggerFunctionText}},
+		"quotedBodyPerform":            {{"function public.quoted_body(", triggerFunctionText}},
 		"functionBesideAStatement":     {{"for key share", triggerFunctionText}},
 		"anonymousBlockLock":           {{"for key share", triggerFunctionText}},
 		"strongerTriggerLock":          {{"function public.stronger(", triggerFunctionText}},
@@ -245,5 +247,24 @@ create or replace function planted_redefined() returns void language sql as $$ s
 	want := []string{"planted_lock", "planted_lock_of_locks", "planted_nested_lock", "planted_table_lock"}
 	if got := LockFunctionsIn(migrations); !slices.Equal(got, want) {
 		t.Errorf("LockFunctionsIn of the planted migrations = %q, want %q", got, want)
+	}
+}
+
+func TestQuotedLocksDoNotQualifyForATriggerKeyShareExemption(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, text string
+	}{
+		{"quotedPerform", "select 'perform 1 from public.artifacts source where source.id = $1 for key share;'"},
+		{"quotedBodyPerform", "create function fixture() returns trigger language plpgsql as $$ begin raise notice 'perform 1 from public.artifacts source where source.id = new.id for key share;'; return new; end $$;"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for _, lock := range TriggerLocks(row.text) {
+				if fault := lock.KeyShareFault(); fault == "" {
+					t.Errorf("quoted lock text qualifies for a trigger-key-share exemption: %s", lock.Statement)
+				}
+			}
+		})
 	}
 }

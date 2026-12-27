@@ -3,12 +3,14 @@ package outbox
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 // errIntentCopyWaits is what a copy of an event whose comment has delivery intents answers while
@@ -26,7 +28,9 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 // session the copy is bound for. It reads those mentions' attempts as they stand after the
 // intent(s) on this chain have settled:
 //   - if any attempt of one of them ended sent or queued naming sessionID, returns skip = true
-//     (the session already got the comment through the mention);
+//     (the session already got the comment through the mention). A role mention that the listener
+//     keeps, which names no session, counts as one too, unless its writer may not see sessionID
+//     (keptMentionDecides);
 //   - if one of them is still pending for sessionID - an attempt naming it, or an unpinned
 //     attempt of a role target this session may hold (copyWaitsForIntentAttempt) - returns
 //     errIntentCopyWaits, so the copy waits for the mention's outcome rather than going under
@@ -54,6 +58,7 @@ func decidePostIntentCopy(
 			       coalesce(m.delivery, d.delivery),
 			       d.state,
 			       d.session_id is null and d.target like 'role:%',
+			       d.session_id is null and d.state = 'queued' and (`+accessrule.PrivacyRequiredSQL+`),
 			       `+model.MentionAbandonedSQL("d")+`
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
@@ -68,7 +73,7 @@ func decidePostIntentCopy(
 		}
 		attempts, qErr = pgx.CollectRows(rows, func(row pgx.CollectableRow) (intentCopyAttempt, error) {
 			var read intentCopyAttempt
-			return read, row.Scan(&read.target, &read.mode, &read.state, &read.unpinnedRole, &read.abandoned)
+			return read, row.Scan(&read.target, &read.mode, &read.state, &read.unpinnedRole, &read.keptJudged, &read.abandoned)
 		})
 		return qErr
 	}); err != nil {
@@ -78,9 +83,12 @@ func decidePostIntentCopy(
 	// role whose newest attempt is pending: a settled one decides the copy on its own.
 	seenNewest := map[string]bool{}
 	taken, pending := false, false
+	var kept []string
 	var failedTarget, failedMode string
 	for _, read := range attempts {
-		if model.DeliveryTaken(read.state) {
+		if read.keptJudged {
+			kept = append(kept, read.target)
+		} else if model.DeliveryTaken(read.state) {
 			taken = true
 		}
 		if seenNewest[read.target] {
@@ -98,6 +106,14 @@ func decidePostIntentCopy(
 			}
 		}
 	}
+	for _, target := range slices.Compact(kept) {
+		if taken {
+			break
+		}
+		if taken, err = keptMentionDecides(ctx, deps, commentID, target, sessionID); err != nil {
+			return false, "", err
+		}
+	}
 	switch {
 	case taken:
 		return true, "", nil
@@ -110,15 +126,35 @@ func decidePostIntentCopy(
 	return false, "", nil
 }
 
+// keptMentionDecides reports whether the mention that the listener keeps for the role target decides
+// the copy bound for sessionID. It does not where the mention's writer may not see that session: the
+// listener keeps the mention from the session even while it holds the role, so the session's own copy
+// is all that it gets of the comment.
+func keptMentionDecides(ctx context.Context, deps Deps, commentID, target, sessionID string) (bool, error) {
+	required, actor, err := receivingCredential(ctx, deps, sessionID)
+	if err != nil || !required {
+		return err == nil, err
+	}
+	var reaches bool
+	err = deps.lanes.statement(func() error {
+		var err error
+		reaches, err = deps.RecipientMayReadStored(ctx, deps.Store.Pool, actor, "comments", commentID, target)
+		return err
+	})
+	return reaches, err
+}
+
 // intentCopyAttempt is one comment_deliveries row the copy decision read: its mention's target
 // and mode, the attempt's state, whether it is an attempt of a role target that names no session
-// yet, and whether it reads abandoned (model.MentionAbandonedSQL), which bounds the wait on one
-// whose role the batch cannot resolve.
+// yet, whether it is kept for its role while a session's access is judged (keptMentionDecides), and
+// whether it reads abandoned (model.MentionAbandonedSQL), which bounds the wait on one whose role the
+// batch cannot resolve.
 type intentCopyAttempt struct {
 	target       string
 	mode         string
 	state        string
 	unpinnedRole bool
+	keptJudged   bool
 	abandoned    bool
 }
 

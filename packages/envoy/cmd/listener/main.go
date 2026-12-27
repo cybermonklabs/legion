@@ -1382,9 +1382,11 @@ func main() {
 		wakes = newWakeReporter(wakesCtx, client)
 	}
 
+	sessionAccess := bus.NewDispatchSessionAccess(client)
 	var handoff *legionHandoff
 	if edge == nil {
-		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
+		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents,
+			sessionAccess: sessionAccess, privacy: privacy, logger: logger}
 	}
 	var private *privateProjects
 	var stopPrivate func()
@@ -1413,7 +1415,6 @@ func main() {
 	met.NewGaugeFunc("envoy_privacy_answer_unknown",
 		"1 while the listener holds no valid privacy answer younger than 30 s on both the monotonic and wall clocks, so requests that need it are answered 503 private_projects_unknown and Dispatch frames wait; 0 while it holds one",
 		privacy.unknown)
-	sessionAccess := bus.NewDispatchSessionAccess(client)
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		sessionAccess:         sessionAccess,

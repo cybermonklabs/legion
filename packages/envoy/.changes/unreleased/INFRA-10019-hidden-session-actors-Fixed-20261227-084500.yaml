@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch replaces a session actor of a project the reader cannot see with `{"kind":"system","id":"dispatch"}` in every JSON answer, including lists, compressed comment lists, repeated keyed answers and refusals, and in every event, including lists, live events and replays, while keeping the visible item and its text. A payload of any event kind leaves out `references_changed` entries the reader cannot see. A limited member's event lists leave out other people's pins, read marks, snoozes, dismissals and default-assignee changes before the limit. A project's own events hide an actor whom the limited member may not know, and a controller change hides a session the reader cannot see.
+time: 2026-12-27T08:45:00Z
+custom:
+  Issue: INFRA-10019

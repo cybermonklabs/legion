@@ -2552,9 +2552,11 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 }
 
 func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, frame *relayFrame) error {
-	if verdict := m.recipientWithholds(ctx, run.sessionID, msg); verdict.action != framePass {
+	recipient := m.recipientWithholds(ctx, run.sessionID, msg)
+	if recipient.action != framePass {
 		return errors.New("the receiving registration no longer authorizes the frame")
 	}
+	msg.Data = recipient.data(msg.Data)
 	header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, frame.streamID, msg.Delivered, msg.StoredAt, frame.gap, frame.gapReason)
 	if frame.proofReply != "" {
 		header.Set(relayHeaderFirstHandling, frame.proofEpoch)

@@ -33,6 +33,8 @@ func claimHolder(actor model.Actor, liveTitle string) string {
 	return "session " + actor.ID + " (" + title + ")"
 }
 
+const hiddenClaimHolder = "a session that you may not see"
+
 type claimConflict struct {
 	claim      model.IssueClaim
 	liveTitle  string
@@ -40,6 +42,7 @@ type claimConflict struct {
 	lastSeen   time.Time
 	takeableAt time.Time
 	forcible   bool
+	hidden     bool
 }
 
 func (c *claimConflict) Error() string {
@@ -51,6 +54,13 @@ func (c *claimConflict) Error() string {
 	if c.claim.Actor.Kind != "session" {
 		return fmt.Sprintf("%s claimed this issue at %s; ask %s to release it, %s",
 			claimHolder(c.claim.Actor, ""), at, c.claim.Actor.ID, alternative)
+	}
+	if c.hidden {
+		remedy := "any human can release it"
+		if c.forcible {
+			remedy = "a human can force the claim"
+		}
+		return fmt.Sprintf("%s claimed this issue at %s; %s", hiddenClaimHolder, at, remedy)
 	}
 	switch {
 	case c.state == envoy.StateUnresponsive && c.lastSeen.IsZero():
@@ -72,18 +82,37 @@ func (c *claimConflict) Error() string {
 	)
 }
 
+func contendedClaimText(holder, issue string) string {
+	return holder + " holds the claim on " + issue +
+		" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
+}
+
 type issueClaimedError struct {
 	Claim *model.IssueClaim `json:"claim"`
 	Code  string            `json:"code"`
 	Error string            `json:"error"`
 }
 
+// withHiddenHolder is the claim for a reader who may not see the session that holds it. An actor names its
+// project only where its token was held to one, so the reader's own judgement of the session decides here.
+func withHiddenHolder(claim model.IssueClaim) *model.IssueClaim {
+	claim.Actor = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+	return &claim
+}
+
 func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err error) {
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
+		claim := &conflict.claim
+		if conflict.hidden {
+			claim = withHiddenHolder(conflict.claim)
+		} else if sessionID := issueClaimSession(claim); sessionID != "" {
+			noteRefusalItem(r.Context(), refusalItem{Table: "agent_sessions", ID: sessionID})
+		}
 		code, status := refusalPair(r, apicode.IssueClaimed)
+		passJudgedClaims(w)
 		WriteJSON(w, status, issueClaimedError{
-			Claim: &conflict.claim,
+			Claim: claim,
 			Code:  code,
 			Error: conflict.Error(),
 		})
@@ -95,11 +124,34 @@ func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err err
 type holderLiveness struct {
 	fetched bool
 	holder  *envoy.Session
+	hidden  bool
 }
 
 var errHolderUnjudged = errors.New("claim holder was not covered by the liveness snapshot")
 
-func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClaim) (holderLiveness, error) {
+// fetchHolderLiveness reads what the viewer sees on q, because a plan judges inside its own
+// transaction, where the pool refuses a second connection.
+func (s *server) fetchHolderLiveness(ctx context.Context, q store.Queryer, viewer model.Viewer, holder model.IssueClaim) (holderLiveness, error) {
+	live, err := s.readHolderLiveness(ctx, holder)
+	if err == nil && live.holder == nil {
+		return live, nil
+	}
+	seen, seenErr := visibleSessions(ctx, q, []string{holder.Actor.ID}, viewer)
+	switch {
+	case seenErr != nil:
+		return holderLiveness{}, seenErr
+	case seen[holder.Actor.ID]:
+		return live, err
+	case err != nil:
+		s.log().WarnContext(ctx, "dispatch: could not read a hidden claim holder's session", "session", holder.Actor.ID, "error", err)
+		return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
+			"Dispatch could not reach the Envoy listener, so it cannot tell whether %s is still working", hiddenClaimHolder)
+	}
+	live.hidden = true
+	return live, nil
+}
+
+func (s *server) readHolderLiveness(ctx context.Context, holder model.IssueClaim) (holderLiveness, error) {
 	if s.deps.Envoy == nil {
 		return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
 			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", claimHolder(holder.Actor, ""))
@@ -156,6 +208,7 @@ func claimBlockedBy(
 	return &claimConflict{
 		claim: *current, liveTitle: holder.Title, state: holder.State,
 		lastSeen: taking.lastSeen, takeableAt: taking.takeableAt, forcible: rule.forcible,
+		hidden: judged.live.hidden,
 	}
 }
 
@@ -208,7 +261,11 @@ func (s *server) judgeHolder(
 	if !errors.Is(claimBlockedBy(holder, actor, rule, judged, time.Now()), errHolderUnjudged) {
 		return judged, nil
 	}
-	judged.live, err = s.fetchHolderLiveness(ctx, *holder)
+	viewer, err := s.currentViewer(ctx)
+	if err != nil {
+		return judgement{}, err
+	}
+	judged.live, err = s.fetchHolderLiveness(ctx, s.deps.Store.Pool, viewer, *holder)
 	if err != nil {
 		return judgement{}, err
 	}
@@ -510,10 +567,27 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 	}
 	message := "the claim on " + key + " changed twice while this request ran, so nothing was applied; read the issue and try again"
 	if current != nil {
-		message = claimHolder(current.Actor, "") + " holds the claim on " + key +
-			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
+		message = contendedClaimText(claimHolder(current.Actor, ""), key)
+		if sessionID := issueClaimSession(current); sessionID != "" {
+			viewer, err := s.currentViewer(r.Context())
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			seen, err := visibleSessions(r.Context(), s.deps.Store.Pool, []string{sessionID}, viewer)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if !seen[sessionID] {
+				current, message = withHiddenHolder(*current), contendedClaimText(hiddenClaimHolder, "this issue")
+			} else {
+				noteRefusalItem(r.Context(), refusalItem{Table: "agent_sessions", ID: sessionID})
+			}
+		}
 	}
 	code, status := refusalPair(r, apicode.ClaimContended)
+	passJudgedClaims(w)
 	WriteJSON(w, status, issueClaimedError{
 		Claim: current,
 		Code:  code,

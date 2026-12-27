@@ -28,9 +28,9 @@ const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
 const storedWriteRecipients = storedSuccessorValue + "write recipients"
 
 const writeRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
-	"It is a write-time routing snapshot, not a delivery receipt. It omits sessions and roles the caller cannot read, including hidden holders in recorded attempts. " +
+	"It is a write-time routing snapshot, not a delivery receipt. It omits sessions and the roles of projects that the caller cannot read. A session or a role that the written post or answer itself names stays, and reads as one that does not exist. A role held by a session that the caller cannot read reads as a role that nobody holds. " +
 	"For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
-	"A snapshot that omits identities never claims the audience is complete. An event-bearing write by a limited member never claims completeness either. A known empty audience means nobody. " +
+	"Leaving out an identity does not change known, so a known empty audience means nobody that the caller can read. An event-bearing write by a limited member never claims completeness. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
 	"For an array or bodiless success, Prefer: " + recipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
 	"A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. " +
@@ -217,7 +217,7 @@ func (answer recipientJSON) MarshalJSON() ([]byte, error) {
 }
 
 func (s *server) visibleReplayRecipients(ctx context.Context, stored *model.WriteRecipients) *model.WriteRecipients {
-	if stored == nil || len(stored.EventIDs) == 0 {
+	if stored == nil || len(stored.EventIDs) == 0 || contextSeesEveryRow(ctx) {
 		return stored
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `select id from events where id = any($1::bigint[]) order by id`, stored.EventIDs)
@@ -235,7 +235,7 @@ func (s *server) visibleReplayRecipients(ctx context.Context, stored *model.Writ
 }
 
 func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
-	answer := s.visibleReplayRecipients(ctx, &model.WriteRecipients{Known: true, EventIDs: ids})
+	ctx, answer := s.visibleWriteRecipientEvents(ctx, ids)
 	answer.Items = []model.WriteRecipient{}
 	ids = answer.EventIDs
 	if answer.EventIDs == nil {
@@ -278,7 +278,9 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	}
 	filter := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
 	var pendingPeople []model.WriteRecipient
+	var named []string
 	for _, event := range selected {
+		named = append(named, answerTargets(event.Event)...)
 		addRecipient := add
 		if limited {
 			addRecipient = func(item model.WriteRecipient) {
@@ -331,7 +333,7 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 			pendingPeople = pendingPeople[:0]
 		}
 	}
-	if err := s.filterWriteRecipientIdentities(ctx, viewer, answer); err != nil {
+	if err := s.filterWriteRecipientIdentities(ctx, viewer, named, answer); err != nil {
 		answer.Known = false
 		answer.Items = []model.WriteRecipient{}
 		return answer
@@ -369,90 +371,141 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	return answer
 }
 
-func (s *server) filterWriteRecipientIdentities(ctx context.Context, viewer model.Viewer, answer *model.WriteRecipients) error {
+func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (context.Context, *model.WriteRecipients) {
+	answer := &model.WriteRecipients{Known: len(ids) == 0}
+	if len(ids) == 0 {
+		return ctx, answer
+	}
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return ctx, answer
+	}
+	defer tx.Rollback(ctx)
+	ctx, _, err = snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return ctx, answer
+	}
+	rows, err := tx.Query(ctx, `select id from events where id = any($1::bigint[]) order by id`, ids)
+	if err != nil {
+		return ctx, answer
+	}
+	visible, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return ctx, answer
+	}
+	answer.EventIDs = visible
+	answer.Known = len(visible) == len(ids)
+	return ctx, answer
+}
+
+func answerTargets(event model.Event) []string {
+	if event.Type != "ask.answered" {
+		return nil
+	}
+	payload, _ := event.Payload.(map[string]any)
+	values, _ := payload["named_targets"].([]any)
+	targets := make([]string, 0, len(values))
+	for _, value := range values {
+		if target, ok := value.(string); ok {
+			targets = append(targets, target)
+		}
+	}
+	return targets
+}
+
+// filterWriteRecipientIdentities answers as if no session that the viewer may not see were there: known is what it
+// would be then. named are the targets of an answer's text. A target that the write itself names stays in the
+// answer as one that does not exist does, or its absence would tell the two apart.
+func (s *server) filterWriteRecipientIdentities(ctx context.Context, viewer model.Viewer, named []string, answer *model.WriteRecipients) error {
 	if viewerSeesEveryRow(viewer) {
 		return nil
 	}
-	visible := map[string]bool{}
-	var kinds, ids []string
-	collect := func(kind, id string) {
-		if kind != "session" && kind != "role" {
-			return
-		}
-		key := kind + ":" + id
-		if _, exists := visible[key]; exists {
-			return
-		}
-		visible[key] = false
-		kinds, ids = append(kinds, kind), append(ids, id)
-	}
+	var sessions, roles []string
 	for _, item := range answer.Items {
-		collect(item.Kind, item.ID)
+		switch item.Kind {
+		case "session":
+			sessions = append(sessions, item.ID)
+		case "role":
+			roles = append(roles, item.ID)
+		}
 		if item.SessionID != nil {
-			collect("session", *item.SessionID)
+			sessions = append(sessions, *item.SessionID)
 		}
 		for _, attempt := range item.Attempts {
-			kind, id, _ := strings.Cut(attempt.Target, ":")
-			collect(kind, id)
 			if attempt.SessionID != nil {
-				collect("session", *attempt.SessionID)
+				sessions = append(sessions, *attempt.SessionID)
 			}
 		}
 	}
-	if len(ids) == 0 {
-		return nil
-	}
+	var hidden, foreign map[string]bool
 	if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, `select named.kind || ':' || named.id
-			from unnest($1::text[], $2::text[]) as named(kind, id)
-			where (named.kind = 'session' and `+access.SessionClause("named.id", "$3")+`)
-				or (named.kind = 'role' and `+access.RoleClause("named.id", "$3")+`)`,
-			kinds, ids, access.VisibilityArgument(viewer))
-		if err != nil {
+		var err error
+		if hidden, err = hiddenSessions(ctx, q, viewer, sessions); err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var key string
-			if err := rows.Scan(&key); err != nil {
-				return err
-			}
-			visible[key] = true
-		}
-		return rows.Err()
+		foreign, err = rolesOfHiddenProjects(ctx, q, viewer, roles)
+		return err
 	}); err != nil {
 		return err
 	}
-	hidden := func(kind, id string) bool {
-		if kind != "session" && kind != "role" {
-			return false
-		}
-		if visible[kind+":"+id] {
-			return false
-		}
-		answer.Known = false
-		return true
-	}
 	answer.Items = slices.DeleteFunc(answer.Items, func(item model.WriteRecipient) bool {
-		return hidden(item.Kind, item.ID)
+		target := item.Kind + ":" + item.ID
+		return (hidden[item.ID] && item.Kind == "session" || foreign[item.ID] && item.Kind == "role") &&
+			!slices.Contains(named, target) &&
+			!slices.ContainsFunc(item.Attempts, func(attempt model.WriteRecipientAttempt) bool { return attempt.Target == target })
 	})
 	for index := range answer.Items {
 		item := &answer.Items[index]
-		if item.SessionID != nil && hidden("session", *item.SessionID) {
+		ofHiddenProject := item.Kind == "role" && foreign[item.ID]
+		switch {
+		case ofHiddenProject || item.SessionID != nil && hidden[*item.SessionID]:
 			item.SessionID = nil
+			if ofHiddenProject && len(item.Attempts) > 0 {
+				item.State = "attempted"
+			}
+			if item.State != "attempted" {
+				item.State = "will_keep"
+			}
+		case item.Kind == "session" && hidden[item.ID]:
+			item.State = "routed"
+			if len(item.Attempts) > 0 {
+				item.State = "attempted"
+			}
 		}
-		item.Attempts = slices.DeleteFunc(item.Attempts, func(attempt model.WriteRecipientAttempt) bool {
-			kind, id, _ := strings.Cut(attempt.Target, ":")
-			return hidden(kind, id)
-		})
-		for index := range item.Attempts {
-			attempt := &item.Attempts[index]
-			if attempt.SessionID != nil && hidden("session", *attempt.SessionID) {
+		for at := range item.Attempts {
+			attempt := &item.Attempts[at]
+			if attempt.SessionID != nil && attempt.Target != "session:"+*attempt.SessionID &&
+				(ofHiddenProject || hidden[*attempt.SessionID]) {
 				attempt.SessionID = nil
+				answer.Known = answer.Known && attempt.Kept
 			}
 		}
 	}
 	return nil
+}
+
+func rolesOfHiddenProjects(ctx context.Context, q store.Queryer, viewer model.Viewer, roles []string) (map[string]bool, error) {
+	if len(roles) == 0 {
+		return nil, nil
+	}
+	projects := make([]string, len(roles))
+	for index, role := range roles {
+		projects[index] = contracts.RoleProject(role)
+	}
+	rows, err := q.Query(ctx, `select named.role from unnest($1::text[], $2::text[]) as named(role, project)
+		where not `+access.RoleProjectClause("named.project", "$3"), roles, projects, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, err
+	}
+	named, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	foreign := make(map[string]bool, len(named))
+	for _, role := range named {
+		foreign[role] = true
+	}
+	return foreign, nil
 }
 
 var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + ` from asks a` + inboxsql.AskedOfPersonJoins + `

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A reader who may not see the session that holds an issue's claim reads the system actor as its holder in every answer and event, also where the stored claim names no project. An ask's thread answers `claimant` null, and the text and plan rows of the command bar follow the same rule. An error that quotes a session's title reads `the delivery failed` in a delivery and its event for a reader who may not read that title. The Legion board and an issue's Legion state show each reader the time of the newest read that is whole or about issues of projects they see. Dispatch records those projects in `legion_reads.projects`, and a batch of state events recorded without them counts only for a reader who sees every project.
+time: 2026-12-27T15:30:00Z
+custom:
+  Issue: INFRA-10021

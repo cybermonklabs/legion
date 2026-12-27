@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -45,6 +46,97 @@ func (s *server) queueAskParts(
 	beside model.ReferenceChanges,
 ) (model.ReferenceChanges, error) {
 	return ledger.QueueAskParts(ctx, ask, indexed, s.deps.Origins, document, at, questionReconciled, beside)
+}
+
+func approvalReferenceID(kind, id string) string {
+	if kind == "ask" {
+		return id
+	}
+	if kind == "ask_block" {
+		if itemKind, askID, _, valid := refs.ParseItemBlockNode(id); valid && itemKind == refs.ItemAsk {
+			return askID
+		}
+	}
+	return ""
+}
+
+func hiddenApprovalReferenceRequesters(ctx context.Context, q queryer, ids []string) (map[string]model.Actor, error) {
+	if len(ids) == 0 || !viewerHidesRows(ctx) {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `
+		select a.id::text, a.author, coalesce(i.project_key, ar.project_key, '')
+		from asks a
+		left join issues i on i.key = a.issue_key
+		left join artifacts ar on ar.id = a.artifact_id
+		where a.id::text = any($1::text[]) and a.kind = 'approval'
+	`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read approval reference attribution: %w", err)
+	}
+	defer rows.Close()
+	var hidden map[string]model.Actor
+	sees := referenceSeen(ctx)
+	for rows.Next() {
+		var id, source string
+		var author model.Actor
+		if err := rows.Scan(&id, &author, &source); err != nil {
+			return nil, err
+		}
+		if hidesDispatchActor(author, source, sees) {
+			if hidden == nil {
+				hidden = make(map[string]model.Actor)
+			}
+			hidden[id] = author
+		}
+	}
+	return hidden, rows.Err()
+}
+
+func projectApprovalReferenceNodes(ctx context.Context, q queryer, nodes []*model.GraphNode) error {
+	if !viewerHidesRows(ctx) {
+		return nil
+	}
+	var ids []string
+	for _, node := range nodes {
+		if id := approvalReferenceID(node.Kind, node.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	hidden, err := hiddenApprovalReferenceRequesters(ctx, q, ids)
+	if err != nil || len(hidden) == 0 {
+		return err
+	}
+	project := func(actors []model.Actor, requester model.Actor) []model.Actor {
+		if !slices.ContainsFunc(actors, func(actor model.Actor) bool { return actor.SameAs(requester) }) {
+			return actors
+		}
+		actors = slices.Clone(actors)
+		for i, actor := range actors {
+			if actor.SameAs(requester) {
+				actors[i] = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+			}
+		}
+		return actors
+	}
+	for _, node := range nodes {
+		if requester, held := hidden[approvalReferenceID(node.Kind, node.ID)]; held {
+			node.MadeBy = project(node.MadeBy, requester)
+			node.ChangedBy = project(node.ChangedBy, requester)
+		}
+	}
+	return nil
+}
+
+func projectApprovalReferenceLinks(ctx context.Context, q queryer, links []model.ReferenceLink) error {
+	if !viewerHidesRows(ctx) {
+		return nil
+	}
+	nodes := make([]*model.GraphNode, len(links))
+	for i := range links {
+		nodes[i] = &links[i].Node
+	}
+	return projectApprovalReferenceNodes(ctx, q, nodes)
 }
 
 const referencesSinceWait = time.Second
@@ -223,6 +315,22 @@ func (s *server) readReferences(
 		Node:         graphNodeRead{GraphNode: node},
 		Edges:        graphEdgeReads(edges, trees, footnotes.excerpts, s.graphExcerptsHidden(listed, trees)),
 		UnknownKinds: unknownKinds,
+	}
+	if viewerHidesRows(r.Context()) {
+		nodes := make([]*model.GraphNode, 0, 1+2*len(answer.Edges))
+		nodes = append(nodes, &answer.Node.GraphNode)
+		for i := range answer.Edges {
+			nodes = append(nodes, &answer.Edges[i].Node)
+			if block := answer.Edges[i].Block; block != nil {
+				projected := *block
+				answer.Edges[i].Block = &projected
+				nodes = append(nodes, &projected)
+			}
+		}
+		if err := projectApprovalReferenceNodes(r.Context(), s.deps.Store.Pool, nodes); err != nil {
+			s.writeHandlerError(w, r, err)
+			return graphReferencesRead{}, false
+		}
 	}
 	answer.Node.shape(reader, footnotes, prefixes)
 	reader.resolve()
@@ -1055,6 +1163,12 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
 			return err
 		}
+		if viewerHidesRows(ctx) {
+			list.edges, err = s.visibleApprovalFollowerEdges(ctx, tx, query, list.edges)
+			if err != nil {
+				return err
+			}
+		}
 		if query.Direction == "in" {
 			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
 				return err
@@ -1071,6 +1185,53 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 		return err
 	})
 	return list, err
+}
+
+func (s *server) visibleApprovalFollowerEdges(ctx context.Context, q queryer, query refs.Query, edges []refs.Edge) ([]refs.Edge, error) {
+	if !slices.ContainsFunc(edges, func(edge refs.Edge) bool { return edge.Kind == "followed_by" }) {
+		return edges, nil
+	}
+	type membership struct{ ask, session string }
+	hidden := make(map[membership]bool)
+	ids := make(map[string]bool)
+	for _, edge := range edges {
+		if edge.Kind != "followed_by" {
+			continue
+		}
+		id := query.ID
+		if query.Direction == "in" {
+			id = edge.Node.ID
+		}
+		ids[id] = true
+	}
+	for id := range ids {
+		ask, err := s.loadAsk(ctx, q, id)
+		if err != nil {
+			return nil, err
+		}
+		if ask.Kind != "approval" {
+			continue
+		}
+		followers, err := asks.Followers(ctx, q, id)
+		if err != nil {
+			return nil, err
+		}
+		for _, follower := range followers {
+			if hiddenApprovalFollower(follower, approvalAskSource(ask), referenceSeen(ctx)) {
+				hidden[membership{id, follower.SessionID}] = true
+			}
+		}
+	}
+	return slices.DeleteFunc(edges, func(edge refs.Edge) bool {
+		if edge.Kind != "followed_by" {
+			return false
+		}
+		key := membership{query.ID, edge.Node.ID}
+		if query.Direction == "in" {
+			key = membership{edge.Node.ID, query.ID}
+		}
+		return hidden[key]
+	}), nil
 }
 
 func statusReferenceBlockTexts(ctx context.Context, q store.Queryer, edges []refs.Edge) (map[string]string, error) {
@@ -1133,6 +1294,12 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 	answer := artifactReferencesRead{
 		Outgoing:     seenOutgoing(r.Context(), outgoing),
 		ReferencedBy: displaymodel.ReferencedByWithTrees(seenReferencedBy(r.Context(), referencedBy)),
+	}
+	for i := range answer.Outgoing {
+		if artifact := answer.Outgoing[i].Artifact; artifact != nil {
+			projected := visibleArtifactAttribution(r.Context(), *artifact)
+			answer.Outgoing[i].Artifact = &projected
+		}
 	}
 	registerBacklinkExcerpts(answer.ReferencedBy, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, answer)

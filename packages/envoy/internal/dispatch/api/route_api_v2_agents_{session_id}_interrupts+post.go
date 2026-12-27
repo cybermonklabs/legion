@@ -61,8 +61,9 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusOK, Response: agentInterruptResponse{},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: agentInterruptNoAnswerResponse{}}},
 		},
-		OAuthScopes: v2PersonScope,
-		Scope:       scopeSession, SessionPath: "session_id",
+		AuthorizeStoredAnswer: s.authorizeStoredInterrupt,
+		OAuthScopes:           v2PersonScope,
+		Scope:                 scopeSession, SessionPath: "session_id",
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			{Condition: apicode.InterruptSessionNotUUID, Code: apicode.SessionIDInput},

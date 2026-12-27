@@ -176,6 +176,7 @@ go_test(
         "refs_store_forms_owed_test.go",
         "refs_test.go",
         "repos_test.go",
+        "request_index_test.go",
         "resolver_test.go",
         "restated_block_state_test.go",
         "scope_evidence_test.go",

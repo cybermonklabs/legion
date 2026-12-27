@@ -1,16 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -160,21 +162,6 @@ func (d *listenerDeps) reportReceiving(ctx context.Context, sessionID string, cr
 	return context.WithValue(ctx, reportedReceivingKey{}, reported)
 }
 
-func (d *listenerDeps) writeReceiving(ctx context.Context, sessionID string, required bool, write func(context.Context) error) error {
-	if required {
-		return write(ctx)
-	}
-	writeCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(sendSessionReadTimeout))
-	err := write(writeCtx)
-	cancel()
-	if err == nil || d.sessionAccess == nil || d.privacy.current() != bus.PrivacyAnswerOpen {
-		return err
-	}
-	d.receivingReports.logger.Warn("listener did not store a receiving credential while the stored privacy answer is open",
-		slog.String("session_id", sessionID), slog.Any("error", err))
-	return nil
-}
-
 func receivingFromContext(ctx context.Context) *session.ReceivingCredential {
 	reported, ok := ctx.Value(reportedReceivingKey{}).(reportedReceiving)
 	if !ok {
@@ -200,45 +187,88 @@ func (d *listenerDeps) knownReceivingCredential(r *http.Request) []listenerwire.
 	return []listenerwire.SessionCredential{receivingCredential(r)}
 }
 
-func (cfg listenerDeliveryHandlerConfig) recipientAllows(ctx context.Context, sessionID string, item contracts.Envelope) (bool, error) {
+const withheldRecipientRefused = "recipient_refused"
+
+type recipientOutcome uint8
+
+const (
+	recipientUndecided recipientOutcome = iota
+	recipientRefused
+	recipientAllowed
+)
+
+type recipientVerdict struct {
+	outcome                 recipientOutcome
+	payload, payloadSummary string
+	omitInReplyTo           bool
+}
+
+func (cfg listenerDeliveryHandlerConfig) judgeRecipient(ctx context.Context, sessionID string, item contracts.Envelope) (recipientVerdict, error) {
+	allowed := recipientVerdict{outcome: recipientAllowed}
 	if cfg.sessionAccess == nil || item.Source != "dispatch" {
-		return true, nil
+		return allowed, nil
 	}
 	answer := cfg.privacy.current()
 	if answer == "" {
-		return false, errPrivacyAnswerUnknown
+		return recipientVerdict{}, errPrivacyAnswerUnknown
 	}
 	if answer == bus.PrivacyAnswerRestricted {
 		entry, found, err := cfg.sessions.StoredByWriter(ctx, sessionID)
 		if err != nil || !found {
-			return false, err
+			return recipientVerdict{}, err
 		}
-		credential, _ := entry.ReceivingCredential()
+		credential, recorded := entry.ReceivingCredential()
 		verdict, err := cfg.sessionAccess.Request(ctx, bus.DispatchSessionAccessRequest{Session: sessionID, Credential: credential, Item: &item})
-		if err != nil || !verdict.Allowed {
-			return false, err
+		if err != nil {
+			return recipientVerdict{}, err
+		}
+		if !verdict.Allowed {
+			if recorded && cfg.refusalStands(ctx, sessionID, entry, item) {
+				return recipientVerdict{outcome: recipientRefused}, nil
+			}
+			return recipientVerdict{}, nil
 		}
 		current, found, err := cfg.sessions.StoredByWriter(ctx, sessionID)
 		if err != nil || !found || !entry.SameReceivingRegistration(current) {
-			return false, err
+			return recipientVerdict{}, err
 		}
+		allowed.payload, allowed.payloadSummary, allowed.omitInReplyTo = verdict.Payload, verdict.PayloadSummary, verdict.OmitInReplyTo
 	}
+	if holds, err := cfg.holdsRoleOf(ctx, sessionID, item); err != nil || !holds {
+		return recipientVerdict{}, err
+	}
+	switch current := cfg.privacy.current(); {
+	case current == bus.PrivacyAnswerOpen, current == bus.PrivacyAnswerRestricted && answer == bus.PrivacyAnswerRestricted:
+		return allowed, nil
+	default:
+		return recipientVerdict{}, errPrivacyAnswerUnknown
+	}
+}
+
+func (cfg listenerDeliveryHandlerConfig) refusalStands(ctx context.Context, sessionID string, asked session.SessionEntry, item contracts.Envelope) bool {
+	current, found, err := cfg.sessions.StoredByWriter(ctx, sessionID)
+	if err != nil || !found || !asked.SameReceivingRegistration(current) {
+		return false
+	}
+	holds, err := cfg.holdsRoleOf(ctx, sessionID, item)
+	return err == nil && holds && cfg.privacy.current() == bus.PrivacyAnswerRestricted
+}
+
+func (cfg listenerDeliveryHandlerConfig) holdsRoleOf(ctx context.Context, sessionID string, item contracts.Envelope) (bool, error) {
 	role, lane := roleOfLaneTopic(item.Topic)
 	if !lane {
 		role = item.Role
 	}
-	if role != "" {
-		holder, _, err := readRoleClaimHolder(ctx, cfg, role)
-		if err != nil || holder != sessionID {
-			return false, err
-		}
-	}
-	switch current := cfg.privacy.current(); {
-	case current == bus.PrivacyAnswerOpen, current == bus.PrivacyAnswerRestricted && answer == bus.PrivacyAnswerRestricted:
+	if role == "" {
 		return true, nil
-	default:
-		return false, errPrivacyAnswerUnknown
 	}
+	holder, _, err := readRoleClaimHolder(ctx, cfg, role)
+	return err == nil && holder == sessionID, err
+}
+
+func (cfg listenerDeliveryHandlerConfig) recipientAllows(ctx context.Context, sessionID string, item contracts.Envelope) (bool, error) {
+	recipient, err := cfg.judgeRecipient(ctx, sessionID, item)
+	return err == nil && recipient.outcome == recipientAllowed, err
 }
 
 func (cfg listenerDeliveryHandlerConfig) keptRecipientAllows(ctx context.Context, sessionID string, item contracts.Envelope) (bool, error) {
@@ -272,10 +302,97 @@ func (m *sessionRelays) recipientWithholds(ctx context.Context, sessionID string
 		}
 		return framePasses()
 	}
-	if allowed, err := m.cfg.recipientAllows(ctx, sessionID, item); err != nil || !allowed {
+	if msg.Subject == dispatchStartedSubject && item.Topic == dispatchStartedSubject {
+		return framePasses()
+	}
+	recipient, err := m.cfg.judgeRecipient(ctx, sessionID, item)
+	switch {
+	case recipient.outcome == recipientRefused && strings.HasPrefix(msg.Subject, bus.DispatchTopicPrefix):
+		return frameDrops(withheldRecipientRefused)
+	case err != nil || recipient.outcome != recipientAllowed:
+		return frameGivesBack()
+	case recipient.payload == "" && recipient.payloadSummary == "" && !recipient.omitInReplyTo:
+		return framePasses()
+	}
+	data, err := replaceFrameField(msg.Data, "payload", recipient.payload)
+	if err == nil {
+		data, err = replaceFrameField(data, "payload_summary", recipient.payloadSummary)
+	}
+	if err == nil && recipient.omitInReplyTo {
+		data, err = removeFrameField(data, "in_reply_to")
+	}
+	if err != nil {
+		m.logger.Warn("listener could not put what Dispatch answered into a frame; the consumer delivers it again",
+			slog.String("session_id", sessionID), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
 		return frameGivesBack()
 	}
-	return framePasses()
+	projected := json.RawMessage(data)
+	return frameVerdict{action: framePass, projected: &projected}
+}
+
+type frameField struct {
+	start, value, end int
+	first             bool
+}
+
+func findFrameField(data []byte, name string) (field frameField, found bool, err error) {
+	if _, named, err := exactJSONField(data, name); err != nil || !named {
+		return frameField{}, false, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if _, err := decoder.Token(); err != nil {
+		return frameField{}, false, err
+	}
+	opening := int(decoder.InputOffset())
+	for start := opening; decoder.More(); {
+		key, err := decoder.Token()
+		if err != nil {
+			return frameField{}, false, err
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return frameField{}, false, err
+		}
+		end := int(decoder.InputOffset())
+		if key == name {
+			return frameField{start: start, value: end - len(value), end: end, first: start == opening}, true, nil
+		}
+		start = end
+	}
+	return frameField{}, false, nil
+}
+
+func replaceFrameField(data []byte, name, text string) ([]byte, error) {
+	if text == "" {
+		return data, nil
+	}
+	field, found, err := findFrameField(data, name)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("the frame has no %s to replace", name)
+	}
+	encoded, err := json.Marshal(text)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Concat(data[:field.value], encoded, data[field.end:]), nil
+}
+
+func removeFrameField(data []byte, name string) ([]byte, error) {
+	field, found, err := findFrameField(data, name)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return data, nil
+	}
+	rest := data[field.end:]
+	if field.first {
+		rest = bytes.TrimPrefix(bytes.TrimLeft(rest, " \t\r\n"), []byte(","))
+	}
+	return slices.Concat(data[:field.start], rest), nil
 }
 
 func writeSessionAccessRegistration(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, sessionID string) {

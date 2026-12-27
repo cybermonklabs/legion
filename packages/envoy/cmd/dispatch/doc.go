@@ -257,7 +257,8 @@
 // envoy_dispatch_outbox_role_forwards_held_total{holder_state} counts a role forward that waits
 // for its holder without sending. unresponsive means the holder is past the live window. undated
 // means the holder has no date. unresolved means the role claim or the holder’s session could not
-// be read.
+// be read. unclaimed-controller means no live session holds the project's controller role.
+// ineligible-controller means the controller role's live holder may not read the project.
 //
 // A role hold waits for a session. It does not count as a publish failure.
 //

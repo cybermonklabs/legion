@@ -721,7 +721,9 @@ publish also logs at ERROR, naming the subject: `dispatch outbox: publish event`
 `envoy_dispatch_outbox_role_forwards_held_total` counts a role-routed event the outbox held
 rather than sent, labelled `holder_state` with the state its holder was in: `unresponsive` for a
 holder that stopped answering, `undated` for one nothing dates, `unresolved` for a claim or
-session read that did not answer. An event's hold is a wait and not a failure - nothing was sent,
+session read that did not answer, `unclaimed-controller` when no live session holds the project's
+controller role, and `ineligible-controller` when the controller role's live holder may not read
+the project. An event's hold is a wait and not a failure - nothing was sent,
 the holder keeps its claim, and the event is retried until the session answers - so it is counted
 here rather than with the failures above, and its event's back-off is logged at INFO
 (`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is

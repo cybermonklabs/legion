@@ -73,8 +73,23 @@ func (s *server) getLegionAdmissionBlocks(w http.ResponseWriter, r *http.Request
 		for _, key := range keys {
 			seen[key] = true
 		}
+		var active []string
 		for _, project := range projects {
 			filterLegionAdmission(project.Admission, seen)
+			if project.Admission != nil && project.Admission.P0Holders != nil {
+				active = append(active, project.Admission.Active...)
+			}
+		}
+		resolved, err := readResolvedPriorities(ctx, tx, active)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		for _, project := range projects {
+			if project.Admission != nil && project.Admission.P0Holders != nil {
+				count := countVisibleP0Holders(project.Admission.Active, resolved)
+				project.Admission.P0Holders = &count
+			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

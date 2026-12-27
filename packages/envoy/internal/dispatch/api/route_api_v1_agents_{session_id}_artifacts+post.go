@@ -6,7 +6,7 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+	OwnerRules: []store.OwnerRule{store.OwnerAllocatesArtifactAddress, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:     http.MethodPost, Pattern: "/api/v1/agents/{session_id}/artifacts", Auth: authAny,
 	Sight: sightPath,
 	Description: "Upload a file or image to an agent's conversation (multipart, as an issue upload, its kind read from " +
@@ -32,7 +32,9 @@ var _ = declareRoute(routeDecl{
 		"(<>\"'`[]|) is 400 INVALID_SESSION_ID on every agent artifact route. On this one, a caller that " +
 		"does not see every row gets the 404 of a conversation it may not read first, whatever the " +
 		"session_id's shape; every read of a conversation's files answers such a caller 403 " +
-		"RESTRICTED_MEMBER until a later slice holds its rows to that caller.",
+		"RESTRICTED_MEMBER until a later slice holds its rows to that caller. An upload under a hidden " +
+		"file's name creates the caller's own file at the next free slug and returns none of the hidden " +
+		"file's versions.",
 	Handler:    (*server).uploadAgentArtifact,
 	Successor:  successorIs(http.MethodPost, "/agents/{session_id}/artifacts"),
 	WriteClass: scopeSession,

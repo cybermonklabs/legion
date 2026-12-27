@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -23,6 +24,8 @@ type undeliveredMark struct {
 
 // DrainUndeliveredMarks repairs verified late-marked summaries on one owner-pool connection.
 // Unverified or busy messages remain owed, deferred so they cannot hold later marks back.
+// Unverified identities log a warning with the message id and reason.
+// Busy rows and pending keys do not log a warning.
 func (s *Store) DrainUndeliveredMarks(ctx context.Context) (taken, repaired int, err error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
@@ -104,11 +107,16 @@ func (s *Store) DrainUndeliveredMarks(ctx context.Context) (taken, repaired int,
 func repairUndeliveredMark(ctx context.Context, tx pgx.Tx, message string) (resolved, changed bool, err error) {
 	var ownerIssue *string
 	err = tx.QueryRow(ctx, `select issue_key from public.messages where id = $1::uuid`, message).Scan(&ownerIssue)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && ownerIssue == nil {
+	if errors.Is(err, pgx.ErrNoRows) {
+		slog.WarnContext(ctx, "dispatch: undelivered summary repair remains owed", "message_id", message, "reason", "message is absent")
 		return false, false, nil
 	}
 	if err != nil {
 		return false, false, err
+	}
+	if ownerIssue == nil {
+		slog.WarnContext(ctx, "dispatch: undelivered summary repair remains owed", "message_id", message, "reason", "message has no issue owner")
+		return false, false, nil
 	}
 	owners := []Owner{IssueOwner(*ownerIssue)}
 	held, err := TryLockOwners(ctx, tx, owners...)
@@ -125,12 +133,22 @@ func repairUndeliveredMark(ctx context.Context, tx pgx.Tx, message string) (reso
 		undelivered_role, undelivered_event_ids from public.messages where id = $1::uuid for no key update nowait`, message).
 		Scan(&issue, &authorKind, &authorID, &role, &recordedIDs)
 	if errors.Is(err, pgx.ErrNoRows) {
+		slog.WarnContext(ctx, "dispatch: undelivered summary repair remains owed", "message_id", message, "reason", "message is absent")
 		return false, false, nil
 	}
 	if err != nil {
 		return false, false, err
 	}
-	if issue == nil || *issue != *ownerIssue || authorKind != "system" || authorID != "dispatch-outbox" || (role == nil) != (recordedIDs == nil) {
+	if issue == nil || *issue != *ownerIssue {
+		slog.WarnContext(ctx, "dispatch: undelivered summary repair remains owed", "message_id", message, "reason", "message issue owner changed or is absent")
+		return false, false, nil
+	}
+	if authorKind != "system" || authorID != "dispatch-outbox" {
+		slog.WarnContext(ctx, "dispatch: undelivered summary repair remains owed", "message_id", message, "reason", "message author is not the dispatch-outbox system author")
+		return false, false, nil
+	}
+	if (role == nil) != (recordedIDs == nil) {
+		slog.WarnContext(ctx, "dispatch: undelivered summary repair remains owed", "message_id", message, "reason", "message has a partial source identity")
 		return false, false, nil
 	}
 	_, noteComplete, _ := RowSecurityKeyCheck(RowSecurityClasses, "outbox_role_undelivered_notes")
@@ -141,7 +159,7 @@ func repairUndeliveredMark(ctx context.Context, tx pgx.Tx, message string) (reso
 	}
 	ids := make([]int64, 0)
 	var sourceRole string
-	agree := true
+	agree, keysReady := true, true
 	for rows.Next() {
 		var id int64
 		var noteRole, noteIssue string
@@ -153,14 +171,27 @@ func repairUndeliveredMark(ctx context.Context, tx pgx.Tx, message string) (reso
 		if len(ids) == 0 {
 			sourceRole = noteRole
 		}
-		agree = agree && complete && noteRole == sourceRole && noteIssue == *issue && id > 0
+		agree = agree && noteRole == sourceRole && noteIssue == *issue && id > 0
+		keysReady = keysReady && complete
 		ids = append(ids, id)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return false, false, err
 	}
-	if len(ids) == 0 || !agree || strings.TrimSpace(sourceRole) == "" || role != nil && (*role != sourceRole || !slices.Equal(recordedIDs, ids)) {
+	if len(ids) == 0 {
+		slog.WarnContext(ctx, "dispatch: undelivered summary repair remains owed", "message_id", message, "reason", "message has no source notes")
+		return false, false, nil
+	}
+	if !agree || strings.TrimSpace(sourceRole) == "" {
+		slog.WarnContext(ctx, "dispatch: undelivered summary repair remains owed", "message_id", message, "reason", "source notes have an invalid role, issue, or event identity")
+		return false, false, nil
+	}
+	if role != nil && (*role != sourceRole || !slices.Equal(recordedIDs, ids)) {
+		slog.WarnContext(ctx, "dispatch: undelivered summary repair remains owed", "message_id", message, "reason", "message source identity differs from its source notes")
+		return false, false, nil
+	}
+	if !keysReady {
 		return false, false, nil
 	}
 	rows, err = tx.Query(ctx, `select id from public.events where id = any($1::bigint[]) order by id for key share nowait`, ids)
@@ -172,6 +203,7 @@ func repairUndeliveredMark(ctx context.Context, tx pgx.Tx, message string) (reso
 		return false, false, err
 	}
 	if !slices.Equal(ids, sources) {
+		slog.WarnContext(ctx, "dispatch: undelivered summary repair remains owed", "message_id", message, "reason", "source events are absent or do not match the notes")
 		return false, false, nil
 	}
 	_, eventComplete, _ := RowSecurityKeyCheck(RowSecurityClasses, "events")
@@ -182,6 +214,7 @@ func repairUndeliveredMark(ctx context.Context, tx pgx.Tx, message string) (reso
 		return false, false, err
 	}
 	sources = sources[:0]
+	keysReady = true
 	for rows.Next() {
 		var id int64
 		var complete bool
@@ -190,7 +223,8 @@ func repairUndeliveredMark(ctx context.Context, tx pgx.Tx, message string) (reso
 			rows.Close()
 			return false, false, err
 		}
-		agree = agree && complete && sameIssue != nil && *sameIssue
+		agree = agree && sameIssue != nil && *sameIssue
+		keysReady = keysReady && complete
 		sources = append(sources, id)
 	}
 	rows.Close()
@@ -198,6 +232,10 @@ func repairUndeliveredMark(ctx context.Context, tx pgx.Tx, message string) (reso
 		return false, false, err
 	}
 	if !agree || !slices.Equal(ids, sources) {
+		slog.WarnContext(ctx, "dispatch: undelivered summary repair remains owed", "message_id", message, "reason", "source events do not belong to the message issue")
+		return false, false, nil
+	}
+	if !keysReady {
 		return false, false, nil
 	}
 	if _, err := tx.Exec(ctx, `select id from public.events
@@ -213,11 +251,7 @@ func repairUndeliveredMark(ctx context.Context, tx pgx.Tx, message string) (reso
 			return false, false, err
 		}
 	}
-	if err := RefreshCopiedRowSecurityUnderOwners(ctx, tx, owners, "messages", "t.id = $1::uuid", message); err != nil {
-		return false, false, err
-	}
-	if err := RefreshCopiedRowSecurityUnderOwners(ctx, tx, owners, "events",
-		"t.type like 'message.%' and coalesce(t.payload ->> 'message_id', t.payload ->> 'id') = $1", message); err != nil {
+	if err := RepairMessageProtectionUnderOwners(ctx, tx, owners, message); err != nil {
 		return false, false, err
 	}
 	if err := RefreshCopiedRowSecurityUnderOwners(ctx, tx, owners, "events",

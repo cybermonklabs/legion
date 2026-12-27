@@ -127,6 +127,10 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := s.hideMessageRecipients(r.Context(), tx, &message); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var event model.Event
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		if err := history(b); err != nil {
@@ -238,6 +242,10 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		graphstore.QueueCaused(b, messageNode, graphstore.LatestEvent)
 		return nil
 	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.hideMessageRecipients(r.Context(), tx, &message); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

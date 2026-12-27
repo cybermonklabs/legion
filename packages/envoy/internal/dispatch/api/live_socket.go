@@ -69,7 +69,8 @@ type liveSocket struct {
 	ending       sync.WaitGroup
 	beforePick   func(socket *liveSocket, takesStream bool)
 
-	deliveryDiscard map[string]bool
+	deliveryDiscard       map[string]bool
+	deliveryFreshnessSent *deliveryFreshnessVerdict
 }
 
 func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *liveSocket {
@@ -607,10 +608,11 @@ func (s *server) shutAllLiveSockets(code int, reason string) {
 }
 
 type liveSocketSet struct {
-	mu      sync.Mutex
-	open    map[*liveSocket]struct{}
-	serving duty.Work
-	viewers socketViewerReads
+	mu           sync.Mutex
+	open         map[*liveSocket]struct{}
+	serving      duty.Work
+	viewers      socketReads[model.Viewer]
+	everyProject socketReads[bool]
 }
 
 func (set *liveSocketSet) add(socket *liveSocket) bool {

@@ -23,11 +23,25 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 			select 1
 			from %[4]sproject_access listed
 			join %[4]saccess_group_members member on member.group_name = listed.principal
-			join %[4]speople full_member on full_member.email = member.person and full_member.member_kind = 'full'
 			where listed.project_key = %[3]s.key and listed.principal_kind = 'group' and member.person = %[1]s
 			offset 0)
 		or (%[3]s.visibility = 'public' and %[2]s = 'full'))`, personExpr, memberExpr, projectAlias, schema)
 }
+
+// RestrictedSQL is the boolean SQL condition answering whether a project is private or a person limited.
+const RestrictedSQL = `exists (select 1 from public.projects where visibility = 'private')
+	or exists (select 1 from public.people where member_kind = 'restricted')`
+
+// PrivacyRequiredSQL is the boolean SQL condition answering whether the database requires
+// recipient checks, including a project's latest closing preparation.
+const PrivacyRequiredSQL = RestrictedSQL + `
+	or exists (
+		select 1 from (
+			select distinct on (project_key) state
+			from public.project_privacy_preparations
+			order by project_key, revision desc
+		) latest where state in ('preparing', 'committed')
+	)`
 
 const SessionOwnerLock = "dispatch-session-owner"
 

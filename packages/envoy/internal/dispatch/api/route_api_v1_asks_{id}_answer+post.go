@@ -37,7 +37,10 @@ var _ = declareRoute(routeDecl{
 		"the block would exceed a document limit and make the document bigger. The block still states who " +
 		"answered and when. Dispatch reads the answer’s party references in text order. named_targets lists " +
 		"each session:<id> or role:<token> once and is absent when none qualifies. Unroutable references are " +
-		"ignored. The route does not limit the number of named parties or refuse an answer because of them. " +
+		"ignored. The route does not limit the number of named parties. While access is restricted, an answer " +
+		"that names a session whose credential may not read the ask is 403 SESSION_OUTSIDE_PROJECT and writes " +
+		"nothing. A named session that the caller may not see refuses nothing, as one that does not exist, and " +
+		"neither does one whose registration cannot be read, whose copy waits until it can. " +
 		"The outbox sends the event to each named session’s topic and forwards role copies to the role " +
 		"holder. A session that also asked or follows receives one copy. The outbox records publication in " +
 		"published_destinations and retries failed sends with backoff. The outbox can keep a role copy for " +

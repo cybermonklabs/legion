@@ -64,8 +64,14 @@ func TestDeliveryWarningReportsTheDatabaseCodeWithoutCredentials(t *testing.T) {
 	cfg := f.config()
 	var output bytes.Buffer
 	cfg.Logger = slog.New(slog.NewTextHandler(&output, nil))
-	cfg.AskWaitsOn = func(context.Context, store.Queryer, string, string, time.Time) (bool, error) {
-		return false, &pgconn.PgError{Code: "42501", Message: "unexpected device " + d.Endpoint}
+	read := cfg.WaitingPairs
+	calls := 0
+	cfg.WaitingPairs = func(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]WaitingPair, error) {
+		calls++
+		if calls >= 3 {
+			return nil, &pgconn.PgError{Code: "42501", Message: "unexpected device " + d.Endpoint}
+		}
+		return read(ctx, q, logins, now)
 	}
 	f.start(cfg)
 	f.clock.AwaitArmedAt(t, "retry after a failed wait check", f.clock.Now().Add(2*time.Second))

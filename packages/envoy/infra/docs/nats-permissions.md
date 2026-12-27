@@ -227,6 +227,8 @@ alone, answering every other caller `403` naming `source`. A Dispatch whose own 
 `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`), therefore sends no direct message through the listener's send
 route. A message to a session that no store of the listener knows still goes, since Dispatch
 publishes it on the session's subject itself, with its own NATS user (`queueForUnknownSession`).
+For a session that the message's writer may not see, that publish carries no text and goes to
+`notifications.envoy.kept.unseen` (`bus.UnseenSessionSubject`), which no consumer of the stream reads.
 
 The deny alone does not stop a user that may create or update a stream from putting a message on a
 lane. Either call carries the stream's whole configuration, and the server acts on it with no

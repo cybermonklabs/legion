@@ -216,17 +216,21 @@ type stateEvent struct {
 	// observations is what the event observes, each value through its field's one conversion
 	// (state.go's phaseValue and the rest), which decodeEvents fills.
 	observations []Observation
+	// raw is the whole event, whose members this build does not read can name an issue too
+	// (batchProjects).
+	raw json.RawMessage
 }
 
 // stateChange is one field of a change event: the field and its new value, the value the state
-// route serves at that issue. A claim names its role. The old value is not read: legion_current
-// holds what Dispatch observed last. A designGate change, one step's design-gate answer, also names
-// its step, and Dispatch observes neither (changeObservation's default): no whole read serves the
-// field, so legion_current could never restate it after a gap, and the store that keeps the lane's
-// history reads it from the bus.
+// route serves at that issue. A claim names its role. The old value is no observation, since
+// legion_current holds what Dispatch observed last: only batchProjects reads it. A designGate change,
+// one step's design-gate answer, also names its step, and Dispatch observes neither
+// (changeObservation's default): no whole read serves the field, so legion_current could never
+// restate it after a gap, and the store that keeps the lane's history reads it from the bus.
 type stateChange struct {
 	Field string          `json:"field"`
 	Role  string          `json:"role"`
+	Old   json.RawMessage `json:"old"`
 	New   json.RawMessage `json:"new"`
 }
 
@@ -295,12 +299,17 @@ func decodeStateMessage(envelope *contracts.Envelope, data []byte) (stateMessage
 // held part's as it was held.
 func decodeEvents(raw json.RawMessage) ([]stateEvent, error) {
 	var events []stateEvent
+	var raws []json.RawMessage
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &events); err != nil {
 			return nil, fmt.Errorf("decode the events: %w", err)
 		}
+		if err := json.Unmarshal(raw, &raws); err != nil {
+			return nil, fmt.Errorf("decode the events: %w", err)
+		}
 	}
 	for index := range events {
+		events[index].raw = raws[index]
 		if err := events[index].observe(); err != nil {
 			return nil, fmt.Errorf("event %d: %w", events[index].Seq, err)
 		}

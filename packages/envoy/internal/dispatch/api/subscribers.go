@@ -227,6 +227,11 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 		}
 		result = append(result, entry)
 	}
+	result, err = s.visibleSubscribers(r.Context(), result)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
 	sort.SliceStable(result, func(left, right int) bool {
 		if result[left].LastSeen != result[right].LastSeen {
 			return result[left].LastSeen > result[right].LastSeen
@@ -234,6 +239,41 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 		return result[left].SessionID < result[right].SessionID
 	})
 	return result, true
+}
+
+func (s *server) visibleSubscribers(ctx context.Context, listed []subscriber) ([]subscriber, error) {
+	viewer, err := s.currentViewer(ctx)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return listed, err
+	}
+	ids := make([]string, len(listed))
+	for index, entry := range listed {
+		ids[index] = entry.SessionID
+	}
+	seen, err := s.projectVisibleSessions(ctx, ids, viewer)
+	if err != nil {
+		return nil, err
+	}
+	visible := slices.DeleteFunc(listed, func(entry subscriber) bool { return !seen[entry.SessionID] })
+	var titled []string
+	for _, entry := range visible {
+		if entry.Title != "" {
+			titled = append(titled, entry.SessionID)
+		}
+	}
+	if len(titled) == 0 {
+		return visible, nil
+	}
+	titles, err := s.visibleSessionTitles(ctx, s.deps.Store.Pool, titled)
+	if err != nil {
+		return nil, err
+	}
+	for index := range visible {
+		if title, held := titles[visible[index].SessionID]; held {
+			visible[index].Title = title
+		}
+	}
+	return visible, nil
 }
 
 func (s *server) removesAsPerson(w http.ResponseWriter, r *http.Request) (person, ok bool) {
@@ -463,7 +503,7 @@ func (s *server) finishPendingRemoval(w http.ResponseWriter, r *http.Request, ow
 		return
 	}
 	if requestID == nil {
-		writeError(w, r, apicode.SubscriberNotFound, "session is not subscribed")
+		writeNotSubscribed(w, r)
 		return
 	}
 	event, completeErr := s.completeSubscriptionRemoval(r.Context(), own, sessionID, *requestID, actor)
@@ -475,6 +515,24 @@ func (s *server) finishPendingRemoval(w http.ResponseWriter, r *http.Request, ow
 		s.publish(r.Context(), *event)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func writeNotSubscribed(w http.ResponseWriter, r *http.Request) {
+	writeError(w, r, apicode.SubscriberNotFound, "session is not subscribed")
+}
+
+// removesHiddenSubscriber does not judge a session that removes its own subscription. Only a proven session counts:
+// any caller can name a hidden session as itself in the body.
+func (s *server) removesHiddenSubscriber(ctx context.Context, remover model.Actor, sessionID string) (bool, error) {
+	if remover.Kind == "session" && remover.ID == sessionID && remover.Proven {
+		return false, nil
+	}
+	viewer, err := s.currentViewer(ctx)
+	if err != nil {
+		return false, err
+	}
+	seen, err := s.projectVisibleSessions(ctx, []string{sessionID}, viewer)
+	return !seen[sessionID], err
 }
 
 func (s *server) unsubscribeSession(
@@ -489,13 +547,25 @@ func (s *server) unsubscribeSession(
 		return
 	}
 	sessionID := r.PathValue("session_id")
-	interest, err := s.deps.Envoy.Interest(r.Context(), sessionID)
+	hidden, err := s.removesHiddenSubscriber(r.Context(), actor, sessionID)
 	if err != nil {
-		if errors.Is(err, envoy.ErrNotFound) {
-			s.finishPendingRemoval(w, r, own, sessionID, actor)
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// A hidden session's topics are read too: a failed read refuses an id that follows nothing, so it refuses a
+	// hidden one.
+	interest, err := s.deps.Envoy.Interest(r.Context(), sessionID)
+	if err != nil && !errors.Is(err, envoy.ErrNotFound) {
+		if errors.Is(err, envoy.ErrUnavailable) {
+			s.log().WarnContext(r.Context(), "dispatch: read subscriber topics from the Envoy listener", "session", sessionID, "error", err)
+			writeError(w, r, apicode.EnvoyUnavailable, "Dispatch could not reach the Envoy listener")
 			return
 		}
 		s.writeEnvoyError(w, r, err)
+		return
+	}
+	if hidden {
+		writeNotSubscribed(w, r)
 		return
 	}
 	matched := matchingTopics(interest.Topics, bases...)
