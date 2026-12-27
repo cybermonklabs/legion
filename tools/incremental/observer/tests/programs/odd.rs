@@ -532,7 +532,8 @@ fn main() {
             println!("{:?}", std::net::TcpStream::connect(s(1)).map(drop));
         }
         "left" => {
-            Command::new(own).args(["sleep"]).process_group(0).spawn().unwrap();
+            // It lives on when this one has ended, so nobody waits for it.
+            drop(Command::new(own).args(["sleep"]).process_group(0).spawn().unwrap());
         }
         "sleep" => std::thread::sleep(std::time::Duration::from_secs(5)),
         // Many processes and threads at once, each with files of its own.

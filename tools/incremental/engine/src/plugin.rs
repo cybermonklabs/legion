@@ -240,7 +240,9 @@ impl Program {
             Output::Text(_) => None,
         };
         let made: Vec<PathBuf> = ran.outputs.values().filter_map(made).collect();
-        let Some(seen) = self.process.seen(&ran.unit, &made) else { return Event::Ran(ran) };
+        let parts: Vec<PathBuf> =
+            ran.parts.iter().flat_map(|part| &part.files).map(|path| self.root.join(path)).collect();
+        let Some(seen) = self.process.seen(&ran.unit, &made, &parts) else { return Event::Ran(ran) };
         for (name, used) in seen.lists {
             let used = used.into_iter().map(|(question, answer)| Asked::Got(question, answer)).collect();
             self.events.push_back(Event::Shared(name, used));

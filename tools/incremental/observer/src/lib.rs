@@ -44,13 +44,15 @@ pub const NEVER_SEEN: &[&str] = &[
     "how much time and memory the work used",
     "where the root is: a path below it is named from there",
     "which file system is mounted at a path below /proc or /sys",
+    "an extended attribute of a file that had none",
     "a question to the kernel that a netlink socket sends with `write`, or with `send` and no address",
     "which of the given variables were read, so every given variable counts",
 ];
 
-/// The gap that a client accepts where the first process is not the work but the program that hands it out: what that very
-/// process does outside the units, such as what it reads to find out which units there are. The client answers for it, and
-/// each record says so. What the first process starts is still seen.
+/// The gap that a client accepts where the first process is not the work but the program that hands it out. Then what other
+/// processes do outside the units counts only for the units of their own family (`src/span.rs`), such as what they read to
+/// find out which units there are. What such a process hands to the one that does a unit, as an argument, a variable or over
+/// a pipe, is the client's to answer for, and each record says so.
 pub const PLUG_IN: &str = "plug-in";
 
 /// The variable in which the work is told where its marks are.
@@ -159,7 +161,7 @@ pub struct Seen {
     /// Why this record may not be used, each as a text. It is empty where nothing is missing.
     pub gaps: Vec<String>,
     /// The gaps that the client accepted and that this record has. They are named and not compared.
-    pub accepted: Vec<String>,
+    pub accepted: std::collections::BTreeSet<String>,
 }
 
 impl Seen {
@@ -241,15 +243,16 @@ impl Watched {
         self.process.pipes.take()
     }
 
-    /// What this unit used. The plug-in must have said that it ended, so that its end mark came before this. `results`
-    /// are the paths that the unit was to make: what it asked about one of them before it wrote there is no input.
-    pub fn seen(&self, unit: &str, results: &[PathBuf]) -> Seen {
-        self.world.seen_of(Some(unit), results)
+    /// What this unit used. The plug-in must have said that it ended, so that its end mark came before this. `results` are
+    /// the paths that the unit was to make: what it asked about one of them before it wrote there is no input. For `parts`
+    /// the client answers, with all that is below them: nothing about them is a gap.
+    pub fn seen(&self, unit: &str, results: &[PathBuf], parts: &[PathBuf]) -> Seen {
+        self.world.seen_of(Some(unit), results, parts)
     }
 
     /// What belongs to no unit, for a process that marks nothing.
     pub fn whole(&self) -> Seen {
-        self.world.seen_of(None, &[])
+        self.world.seen_of(None, &[], &[])
     }
 
     /// Ends the process and everything that it started, also what left its process group or its session.

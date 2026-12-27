@@ -13,7 +13,7 @@
 
 use crate::answer::{self, Stamp};
 use crate::cache::Cache;
-use crate::span::{APART, FILE, Item, LINK, Mark, NAMES, SHARED, Spans};
+use crate::span::{FILE, Gap, Item, LINK, Mark, NAMES, SHARED, Spans};
 use crate::{Ask, Fact, Got, Seen, Settings, mem, net};
 use libc::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -95,8 +95,6 @@ struct State {
     bound: BTreeMap<Peer, usize>,
     own_ports: HashMap<u16, usize>,
     own_sockets: HashMap<u64, usize>,
-    /// Every process of the work that started a program.
-    processes: HashSet<i32>,
     /// Whether the one look came that only the recorder knows of.
     canary: bool,
 }
@@ -118,14 +116,14 @@ pub struct World {
 impl World {
     /// A world for one process, which is `first`, under what the client said. `name` tells its shared lists from another process's.
     pub fn new(settings: Settings, env: &[(String, OsString)], first: i32, name: String) -> Self {
-        let apart = settings.accepted.iter().any(|one| one == crate::PLUG_IN).then_some(first);
+        let by_family = settings.accepted.iter().any(|one| one == crate::PLUG_IN);
         let value = |name: &String| match env.iter().find(|(other, _)| other == name) {
             None => Got::Absent,
             Some((_, value)) => value.clone().into_string().map_or(Got::Unknown, Got::Found),
         };
         let given = settings.variables.iter().map(|name| (name.clone(), value(name))).collect();
         let state = State {
-            spans: Spans::new(settings.mark.as_deref(), apart, name),
+            spans: Spans::new(settings.mark.as_deref(), first, by_family, name),
             answers: Vec::new(),
             places: HashMap::new(),
             by_file: HashMap::new(),
@@ -136,7 +134,6 @@ impl World {
             bound: BTreeMap::new(),
             own_ports: HashMap::new(),
             own_sockets: HashMap::new(),
-            processes: HashSet::new(),
             canary: false,
         };
         Self {
@@ -161,7 +158,7 @@ impl World {
 
     /// Every process of the work that started a program.
     pub fn processes(&self) -> Vec<i32> {
-        self.state().processes.iter().copied().collect()
+        self.state().spans.programs()
     }
 
     /// Writes the digests that this run found, for the next one.
@@ -181,7 +178,7 @@ impl World {
         for (name, _) in env {
             if name != crate::MARK && !self.settings.variables.contains(name) {
                 let what = format!("{name}: the work is given it, and nobody said that it is given");
-                spans.gap(SHARED, "variable", what);
+                spans.gap(SHARED, "variable", b"", what);
             }
         }
         // A process is born with these, and the calls that ask for them bring nothing in, so they never stop.
@@ -192,13 +189,18 @@ impl World {
 
     /// Notes something that the recorder itself could not do. It belongs to no unit, so it counts for all of them.
     pub fn blind(&self, what: String) {
-        self.state().spans.gap(SHARED, "recorder", what);
+        self.state().spans.gap(SHARED, "recorder", b"", what);
     }
 
     fn gap(&self, tid: i32, kind: &'static str, what: String) {
+        self.gap_at(tid, kind, b"", what);
+    }
+
+    /// Notes what was not seen of a path.
+    fn gap_at(&self, tid: i32, kind: &'static str, path: &[u8], what: impl Into<String>) {
         let mut state = self.state();
         let target = state.spans.target(tid);
-        state.spans.gap(target, kind, what);
+        state.spans.gap(target, kind, path, what.into());
     }
 
     fn host(&self, tid: i32, what: &'static str) {
@@ -209,11 +211,6 @@ impl World {
 }
 
 impl State {
-    /// Whether a span may take what another made as its own: its own, and what belongs to no unit.
-    fn is_own(by: usize, target: usize) -> bool {
-        by == target || by == SHARED
-    }
-
     /// Which span made what is at a path, or changed it last.
     fn maker(&self, path: &[u8]) -> Option<usize> {
         let changed = self.changed.get(path).copied();
@@ -224,7 +221,7 @@ impl State {
         if self.made.is_empty() && self.changed.is_empty() {
             return Owner::Outside;
         }
-        let own = |path: &[u8]| self.maker(path).is_some_and(|by| Self::is_own(by, target));
+        let own = |path: &[u8]| self.maker(path).is_some_and(|by| self.spans.is_own(by, target));
         let is_dotted = path.windows(4).any(|part| part == b"/../") || path.ends_with(b"/..");
         // A made link counts where the kernel goes through it: anywhere above the last name, and at the last name where the
         // call follows.
@@ -354,7 +351,7 @@ impl World {
         }
         state.spans.targets[target].note(Item::Path(place, kind));
         if let Some((kind, what)) = gap {
-            state.spans.gap(target, kind, what);
+            state.spans.gap(target, kind, path, what);
         }
     }
 
@@ -408,7 +405,7 @@ impl World {
             _ => false,
         };
         if answer::stat(path, true).is_ok_and(|there| !is_known(&there)) && !self.is_own(tid, path) {
-            self.gap(tid, "device", format!("{}: what it gives is not in the record", answer::text(path)));
+            self.gap_at(tid, "device", path, "what it gives is not in the record");
         }
     }
 
@@ -424,9 +421,7 @@ impl World {
                     had.names = Some(names);
                     None
                 }
-                Err(error) => {
-                    Some(("unreadable", format!("{}: error {error} at its listing", answer::text(&had.path))))
-                }
+                Err(error) => Some(("unreadable", format!("error {error} at its listing"))),
             }
         });
     }
@@ -442,7 +437,7 @@ impl World {
     fn is_new(&self, tid: i32, path: &[u8]) -> bool {
         let mut state = self.state();
         let target = state.spans.target(tid);
-        ups(path).any(|above| state.made.get(above).is_some_and(|made| made.new && State::is_own(made.by, target)))
+        ups(path).any(|above| state.made.get(above).is_some_and(|made| made.new && state.spans.is_own(made.by, target)))
     }
 
     /// Reads the content that a question left open, where the file is still the one that the work got.
@@ -597,8 +592,8 @@ impl World {
         let is_own = matches!(state.owner(from, false, target), Owner::Own);
         if is_dir && !is_own {
             // Everything below it is at a new name now, under which it would count as the span's own.
-            let what = format!("{}: the work moved a directory that it did not make", answer::text(from));
-            state.spans.gap(target, "moved", what);
+            let what = "the work moved a directory that it did not make".to_owned();
+            state.spans.gap(target, "moved", from, what);
         }
         if !is_own {
             // Under its new name the file would count as the span's own, so its content is read first.
@@ -625,14 +620,14 @@ impl World {
     /// the interpreter of a script and the loader of a dynamic program.
     fn exec(&self, tid: i32, path: &[u8], depth: u32) {
         self.content(tid, path);
-        let who = mem::group(tid);
-        self.state().processes.insert(who);
         let Some(head) = mem::head(path) else { return }; // not there, or refused: the look says so
+        if depth == 0 && answer::stat(path, true).is_ok_and(|there| answer::runs(there.st_mode)) {
+            self.state().spans.exec(tid);
+        }
         if answer::stat(path, true).is_ok_and(|there| there.st_mode & (S_ISUID | S_ISGID) != 0) {
             // The filter needs no_new_privs, and that takes these rights away, so the work may go another way than it goes
             // when nobody watches.
-            let what = format!("{}: it ran without the rights that its file gives", answer::text(path));
-            self.gap(tid, "program", what);
+            self.gap_at(tid, "program", path, "it ran without the rights that its file gives");
         }
         if let Some(line) = head.strip_prefix(b"#!") {
             let line = line.split(|byte| *byte == b'\n').next().unwrap_or(b"");
@@ -640,8 +635,7 @@ impl World {
             match words.next() {
                 Some(word) if word.starts_with(b"/") && depth < 5 => self.exec(tid, word, depth + 1),
                 _ => {
-                    let what = format!("{}: its #! line names no whole path", answer::text(path));
-                    self.gap(tid, "program", what);
+                    self.gap_at(tid, "program", path, "its #! line names no whole path");
                 }
             }
         } else if head.starts_with(b"\x7fELF") {
@@ -649,13 +643,11 @@ impl World {
                 Ok(Some(loader)) => self.content(tid, &loader),
                 Ok(None) => {}
                 Err(()) => {
-                    let what = format!("{}: its loader could not be read", answer::text(path));
-                    self.gap(tid, "program", what);
+                    self.gap_at(tid, "program", path, "its loader could not be read");
                 }
             }
         } else {
-            let what = format!("{}: a format that only the kernel's own settings explain", answer::text(path));
-            self.gap(tid, "program", what);
+            self.gap_at(tid, "program", path, "a format that only the kernel's own settings explain");
         }
     }
 
@@ -722,11 +714,11 @@ impl World {
         let target = state.spans.target(call.tid);
         let why = match found {
             Ok(None) => return,
-            Ok(Some(by)) if State::is_own(by, target) => return,
+            Ok(Some(by)) if state.spans.is_own(by, target) => return,
             Ok(Some(_)) => "another unit of this process started it, and what it holds is in no record".to_owned(),
             Err(why) => why,
         };
-        state.spans.gap(target, "network", format!("{}: {why}", peer.text()));
+        state.spans.gap(target, "network", b"", format!("{}: {why}", peer.text()));
     }
 
     /// The recorder could not read the call's memory. EFAULT is the call's own fault: the kernel refuses it too, so the
@@ -788,8 +780,7 @@ impl World {
         let to = mem::proc_link(who, &link.join(&b'/')).ok()?;
         if let Some(gone) = to.strip_suffix(b" (deleted)") {
             if gone.starts_with(b"/") && !self.is_own(tid, gone) {
-                let what = format!("{}: opened again after it was taken away", answer::text(gone));
-                self.gap(tid, "moved", what);
+                self.gap_at(tid, "moved", gone, "opened again after it was taken away");
             }
             return None;
         }
@@ -887,31 +878,32 @@ impl World {
                 self.look(tid, path);
                 // Where nothing is, that is the answer, and the look has it. What the kernel makes up takes no space.
                 if answer::stat(path, true).is_ok() && !answer::is_made_up(path) {
-                    let what = format!("{}: how much space is free in its file system", answer::text(path));
-                    self.gap(tid, "host", what);
+                    self.gap_at(tid, "host", path, "how much space is free in its file system");
                 }
             }),
             SYS_fstatfs => {
                 let path = mem::fd_path(tid, args[0] as i32).unwrap_or_default();
                 if path.starts_with(b"/") && !answer::is_made_up(&path) {
-                    let what = format!("{}: how much space is free in its file system", answer::text(&path));
-                    self.gap(tid, "host", what);
+                    self.gap_at(tid, "host", &path, "how much space is free in its file system");
                 }
             }
             SYS_getxattr | SYS_lgetxattr | SYS_listxattr | SYS_llistxattr => with(cwd, args[0], &|path| {
                 look_as(path, matches!(call.nr as c_long, SYS_getxattr | SYS_listxattr));
-                if !self.is_new(tid, path) {
-                    let what = format!("{}: an extended attribute of it", answer::text(path));
-                    self.gap(tid, "attribute", what);
+                if !self.is_new(tid, path) && answer::has_attributes(path) {
+                    self.gap_at(tid, "attribute", path, "an extended attribute of it");
                 }
             }),
             SYS_fgetxattr | SYS_flistxattr => {
                 let path = mem::fd_path(tid, args[0] as i32).unwrap_or_default();
-                if path.starts_with(b"/") && !self.is_new(tid, &path) {
-                    let what = format!("{}: an extended attribute of it", answer::text(&path));
-                    self.gap(tid, "attribute", what);
+                if path.starts_with(b"/") && !self.is_new(tid, &path) && answer::has_attributes(&path) {
+                    self.gap_at(tid, "attribute", &path, "an extended attribute of it");
                 }
             }
+            SYS_fork | SYS_vfork | SYS_clone => self.state().spans.fork(tid),
+            SYS_clone3 => match mem::words::<1>(tid, args[0]) {
+                Ok([flags]) if flags & CLONE_THREAD as u64 != 0 => {}
+                Ok(_) | Err(_) => self.state().spans.fork(tid),
+            },
             SYS_execve => with(cwd, args[0], &|path| self.exec(tid, path, 0)),
             SYS_execveat => {
                 if args[4] & EMPTY != 0 && mem::is_empty(tid, args[1]) {
@@ -1033,7 +1025,7 @@ impl World {
             SYS_ioctl => self.gap(tid, "host", format!("a question about the network, ioctl {:#x}", args[1])),
             SYS_kill => {
                 let who = args[0] as i32;
-                let is_own = self.state().processes.contains(&who) || mem::alive(who) && mem::in_tree(who);
+                let is_own = self.state().spans.is_known(who) || mem::alive(who) && mem::in_tree(who);
                 if who > 0 && !is_own {
                     self.gap(tid, "process", "it asks for a process that is not the work's".to_owned());
                 }
@@ -1111,8 +1103,7 @@ impl World {
             Err(error) => return self.unread(call, error),
         };
         if tries && path.starts_with(b"/") && !self.is_new(call.tid, &path) {
-            let what = format!("{}: whether another process held a lock on it", answer::text(&path));
-            self.gap(call.tid, "lock", what);
+            self.gap_at(call.tid, "lock", &path, "whether another process held a lock on it");
         }
     }
 
@@ -1155,10 +1146,9 @@ impl World {
 
     /// The facts of a list of uses, and what of them moved while the work ran. `target` is the span whose list it is, and
     /// `results` what that unit was to make.
-    fn facts(&self, items: &[Item], target: usize, results: &[PathBuf]) -> (Vec<Fact>, Vec<String>) {
+    fn facts(&self, items: &[Item], target: usize, results: &[PathBuf]) -> (Vec<Fact>, Vec<Gap>) {
         let state = &mut *self.state();
-        let results = results.iter().chain(&self.settings.results);
-        let results: Vec<&[u8]> = results.map(|at| at.as_os_str().as_encoded_bytes()).collect();
+        let results = self.results(results);
         let (mut facts, mut moved) = (Vec::with_capacity(items.len()), Vec::new());
         for item in items {
             let (place, kind) = match item {
@@ -1178,21 +1168,21 @@ impl World {
             // made to put a result in. Only the client can say what a result is: a file that the unit looked for, did not
             // find and then made, such as a cache, stays a question, because the next run would read what is there.
             let path = state.answers[place].path.clone();
-            let is_own = state.maker(&path).is_some_and(|by| State::is_own(by, target));
+            let is_own = state.maker(&path).is_some_and(|by| state.spans.is_own(by, target));
             let is_new = state.made.get(&path).is_some_and(|made| made.new);
             if is_own && results.iter().any(|at| below(&path, at) || is_new && below(at, &path)) {
                 continue;
             }
             self.settle(&mut state.answers[place]);
             let had = &state.answers[place];
-            let name = answer::text(&path);
+            let gap = |what: &str| Gap { kind: "moved", at: path.clone(), what: what.to_owned() };
             match kind {
                 FILE => {
                     let Some(got) = had.file.clone() else {
                         continue;
                     };
                     if got == Got::Unknown || (!had.closed && !is_same_file(had, &got)) {
-                        moved.push(format!("{name}: its content changed while the work ran, or can not be read"));
+                        moved.push(gap("its content changed while the work ran, or can not be read"));
                     }
                     facts.push((Ask::File(self.named(&path)), got));
                 }
@@ -1201,7 +1191,7 @@ impl World {
                         continue;
                     };
                     if !had.closed && got != answer::link(&path, &answer::stat(&path, false)) {
-                        moved.push(format!("{name}: what is at the path changed while the work ran"));
+                        moved.push(gap("what is at the path changed while the work ran"));
                     }
                     facts.push((Ask::Link(self.named(&path)), got));
                 }
@@ -1212,7 +1202,7 @@ impl World {
                     let closed = had.closed;
                     let (fact, same) = self.listing(state, &path, &names, target, closed);
                     if !same {
-                        moved.push(format!("{name}: its list of names changed while the work ran"));
+                        moved.push(gap("its list of names changed while the work ran"));
                     }
                     facts.push(fact);
                 }
@@ -1233,8 +1223,8 @@ impl World {
     ) -> (Fact, bool) {
         let is_ours = |name: &[u8]| {
             let whole = join(path, name);
-            let made = state.made.get(&whole).is_some_and(|made| State::is_own(made.by, target));
-            made || state.changed.get(&whole).is_some_and(|by| State::is_own(*by, target))
+            let made = state.made.get(&whole).is_some_and(|made| state.spans.is_own(made.by, target));
+            made || state.changed.get(&whole).is_some_and(|by| state.spans.is_own(*by, target))
         };
         let mut without: Vec<String> = Vec::new();
         let mut kept: Vec<(Vec<u8>, u32)> = Vec::new();
@@ -1262,67 +1252,73 @@ impl World {
         })
     }
 
-    /// What a unit used, or what belongs to no unit where none is named. `results` says what that unit was to make.
-    pub fn seen_of(&self, unit: Option<&str>, results: &[PathBuf]) -> Seen {
+    /// Where the results of a unit are, with those that the client named for all.
+    fn results<'a>(&'a self, results: &'a [PathBuf]) -> Vec<&'a [u8]> {
+        results.iter().chain(&self.settings.results).map(|at| at.as_os_str().as_encoded_bytes()).collect()
+    }
+
+    /// What a unit used, or what belongs to no unit where none is named. `results` says what that unit was to make, and
+    /// `parts` for which paths, with all below them, the client answers.
+    pub fn seen_of(&self, unit: Option<&str>, results: &[PathBuf], parts: &[PathBuf]) -> Seen {
+        let mut seen = Seen::default();
         let mut state = self.state();
-        let span = unit.map_or(Ok(SHARED), |unit| state.spans.of(unit));
-        let (new, names) = state.spans.cut();
-        let target = *span.as_ref().unwrap_or(&SHARED);
-        let own = if target == SHARED { Vec::new() } else { state.spans.targets[target].items.clone() };
-        let is_blind = !state.canary;
-        let mut seen = Seen { names, ..Seen::default() };
-        // A fact of the machine that the client accepts is not asked again, so the record has to name it.
-        for item in state.spans.targets[SHARED].items.iter().chain(&own) {
-            if let Item::Host(what) = item
-                && self.accepts("host", what)
-            {
-                seen.accepted.push(format!("host: {what}"));
-            }
-        }
-        if !state.spans.targets[APART].items.is_empty() || !state.spans.targets[APART].gaps.is_empty() {
-            seen.accepted.push(format!("{}: what its own process used outside the units", crate::PLUG_IN));
-        }
-        drop(state);
-        if is_blind {
+        if !state.canary {
             let what = "recorder: it did not see the one look that only it knows of, so nothing that it says holds";
             seen.gaps.push(what.to_owned());
         }
+        let span = unit.map_or(Ok(SHARED), |unit| state.spans.of(unit));
+        let target = *span.as_ref().unwrap_or(&SHARED);
         seen.gaps.extend(span.err());
-        if let Some((name, items)) = new {
-            let (facts, moved) = self.facts(&items, SHARED, if target == SHARED { results } else { &[] });
+        let (shared, is_more) = state.spans.shared_with(target);
+        if is_more {
+            seen.accepted
+                .insert(format!("{}: what other processes than its own used outside the units", crate::PLUG_IN));
+        }
+        let mut new = Vec::new();
+        for one in &shared {
+            let (list, names) = state.spans.cut(*one);
+            new.extend(list);
+            seen.names.extend(names);
+        }
+        drop(state);
+        for (whose, name, items) in new {
+            let (facts, moved) = self.facts(&items, whose, if target == SHARED { results } else { &[] });
             // What moved in a shared list counts for every unit that has the list, and not only for this one.
-            for what in moved {
-                self.state().spans.gap(SHARED, "moved", what);
-            }
+            let spans = &mut self.state().spans;
+            moved.into_iter().for_each(|gap| *spans.targets[whose].gaps.entry(gap).or_default() += 1);
             seen.shared.push((name, facts));
         }
-        // Only now: what moved in the shared list is a gap of this unit as well.
-        let mut gaps = {
-            let state = self.state();
-            let mut gaps = state.spans.targets[SHARED].gaps.clone();
-            if target != SHARED {
-                for (gap, times) in &state.spans.targets[target].gaps {
-                    *gaps.entry(gap.clone()).or_default() += times;
-                }
-            }
-            gaps
-        };
+        let own = if target == SHARED { Vec::new() } else { self.state().spans.targets[target].items.clone() };
         let (facts, moved) = self.facts(&own, target, results);
         seen.asked = facts;
-        for what in moved {
-            *gaps.entry(("moved", what)).or_default() += 1;
+        let state = self.state();
+        let results = self.results(results);
+        let parts: Vec<&[u8]> = parts.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
+        let mut gaps: BTreeMap<Gap, u64> = moved.into_iter().map(|gap| (gap, 1)).collect();
+        for whose in shared.iter().chain((target != SHARED).then_some(&target)) {
+            let one = &state.spans.targets[*whose];
+            // A fact of the machine that the client accepts is not asked again, so the record has to name it.
+            let accepted = one.hosts.iter().filter(|what| self.accepts("host", what));
+            seen.accepted.extend(accepted.map(|what| format!("host: {what}")));
+            for (gap, times) in &one.gaps {
+                *gaps.entry(gap.clone()).or_default() += times;
+            }
         }
-        for ((kind, what), times) in gaps {
+        for (Gap { kind, at, what }, times) in gaps {
+            let is_result = results.iter().any(|result| below(&at, result))
+                && state.maker(&at).is_some_and(|by| state.spans.is_own(by, target));
+            if is_result || parts.iter().any(|part| below(&at, part)) {
+                continue;
+            }
+            let what = if at.is_empty() { what } else { format!("{}: {what}", answer::text(&at)) };
             if self.accepts(kind, &what) {
-                seen.accepted.push(format!("{kind}: {what}"));
+                seen.accepted.insert(format!("{kind}: {what}"));
             } else if times > 1 {
                 seen.gaps.push(format!("{kind}: {what} ({times} times)"));
             } else {
                 seen.gaps.push(format!("{kind}: {what}"));
             }
         }
-        seen.accepted.sort_unstable();
-        seen.accepted.dedup();
         seen
     }
 }

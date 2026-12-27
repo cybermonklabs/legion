@@ -57,8 +57,9 @@ pub type Pipes = (Box<dyn Write>, Box<dyn Read + Send>);
 pub trait Started {
     /// Takes its input and its output. They can be taken once.
     fn pipes(&mut self) -> Option<Pipes>;
-    /// What a unit used that has just ended and made these files, or `None` where nobody watched.
-    fn seen(&mut self, unit: &str, made: &[PathBuf]) -> Option<Seen>;
+    /// What a unit used that has just ended and made these files, or `None` where nobody watched. The plug-in answers for
+    /// the paths in `parts` and for all below them, so nothing about them is missing.
+    fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen>;
     /// Ends it, and where it is watched also all that it started.
     fn kill(&mut self);
     /// Waits until it ends. Gives how it failed, or `None` where it did not.
@@ -88,7 +89,7 @@ impl Started for Child {
         Some((Box::new(to), Box::new(from)))
     }
 
-    fn seen(&mut self, _: &str, _: &[PathBuf]) -> Option<Seen> {
+    fn seen(&mut self, _: &str, _: &[PathBuf], _: &[PathBuf]) -> Option<Seen> {
         None
     }
 
@@ -163,8 +164,8 @@ mod watched {
             Some((Box::new(to), Box::new(from)))
         }
 
-        fn seen(&mut self, unit: &str, made: &[PathBuf]) -> Option<Seen> {
-            let seen = self.process.seen(unit, made);
+        fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {
+            let seen = self.process.seen(unit, made, parts);
             let missing = seen.missing();
             let mut lists: Vec<_> = seen.shared.into_iter().map(|(name, used)| (name, facts(used))).collect();
             let mut names = seen.names;

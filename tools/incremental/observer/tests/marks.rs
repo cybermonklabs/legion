@@ -18,10 +18,10 @@ fn worker() -> PathBuf {
     at.join("toy-worker")
 }
 
-/// A scratch directory with three files to read, and marks in it.
+/// A scratch directory with files to read, and marks in it.
 fn ready(name: &str) -> (Scratch, Settings) {
     let scratch = Scratch::new(name);
-    for (name, what) in [("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")] {
+    for (name, what) in [("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n"), ("d.txt", "d\n")] {
         scratch.write(name, what);
     }
     let mut settings = settings(&scratch.at);
@@ -42,9 +42,9 @@ fn what_a_unit_used_between_its_marks_is_its_own() {
         assert_eq!(worker.ask(order), "ok", "{order}");
     }
     let mut lists = Lists::default();
-    let one = worker.watched.seen("one", &[]);
+    let one = worker.watched.seen("one", &[], &[]);
     let one_all = lists.all(&one);
-    let two = worker.watched.seen("two", &[]);
+    let two = worker.watched.seen("two", &[], &[]);
     let two_all = lists.all(&two);
     assert_eq!(one.gaps, Vec::<String>::new());
     assert_eq!(two.gaps, Vec::<String>::new());
@@ -64,7 +64,7 @@ fn a_unit_whose_end_mark_is_missing_has_no_record() {
     for order in ["begin one", "read a.txt"] {
         worker.ask(order);
     }
-    let one = worker.watched.seen("one", &[]);
+    let one = worker.watched.seen("one", &[], &[]);
     assert!(one.gaps.iter().any(|gap| gap.contains("end mark")), "{:?}", one.gaps);
     worker.end();
 }
@@ -76,7 +76,7 @@ fn a_unit_that_never_marked_itself_has_no_record_where_others_did() {
     for order in ["begin one", "read a.txt", "end one"] {
         worker.ask(order);
     }
-    let two = worker.watched.seen("two", &[]);
+    let two = worker.watched.seen("two", &[], &[]);
     assert!(two.gaps.iter().any(|gap| gap.contains("begin mark")), "{:?}", two.gaps);
     worker.end();
 }
@@ -89,9 +89,9 @@ fn two_units_at_once_in_one_process_share_everything_and_guess_nothing() {
         worker.ask(order);
     }
     let mut lists = Lists::default();
-    let one = worker.watched.seen("one", &[]);
+    let one = worker.watched.seen("one", &[], &[]);
     let one_all = lists.all(&one);
-    let two = worker.watched.seen("two", &[]);
+    let two = worker.watched.seen("two", &[], &[]);
     let two_all = lists.all(&two);
     // a.txt was read while both were open, so it is shared and counts for both. b.txt was read when only `two` was open.
     assert!(!files(&one.asked).contains(&"a.txt".to_owned()), "{:?}", files(&one.asked));
@@ -109,7 +109,7 @@ fn a_process_that_outlives_its_unit_is_named_and_its_unit_has_no_record() {
     for order in ["begin one", "child c.txt", "end one", "wait"] {
         worker.ask(order);
     }
-    let one = worker.watched.seen("one", &[]);
+    let one = worker.watched.seen("one", &[], &[]);
     assert!(one.gaps.iter().any(|gap| gap.contains("left the process")), "{:?}", one.gaps);
     worker.end();
 }
@@ -122,9 +122,9 @@ fn what_a_thread_reads_after_the_end_mark_is_shared_and_not_the_units() {
         worker.ask(order);
     }
     let mut lists = Lists::default();
-    let one = worker.watched.seen("one", &[]);
+    let one = worker.watched.seen("one", &[], &[]);
     let _one_all = lists.all(&one);
-    let two = worker.watched.seen("two", &[]);
+    let two = worker.watched.seen("two", &[], &[]);
     let two_all = lists.all(&two);
     // The thread read c.txt after the end mark: that is in no span, so it is shared and counts for the units after it.
     assert!(!files(&one.asked).contains(&"c.txt".to_owned()), "{:?}", files(&one.asked));
@@ -140,14 +140,14 @@ fn a_shared_list_counts_for_every_unit_that_came_after_it() {
         worker.ask(order);
     }
     let mut lists = Lists::default();
-    let one = worker.watched.seen("one", &[]);
+    let one = worker.watched.seen("one", &[], &[]);
     let one_all = lists.all(&one);
     assert!(!one.names.is_empty(), "a unit names every shared list up to its end");
     assert!(files(&one_all).contains(&"a.txt".to_owned()), "{:?}", files(&one_all));
     worker.ask("read c.txt");
     worker.ask("begin two");
     worker.ask("end two");
-    let two = worker.watched.seen("two", &[]);
+    let two = worker.watched.seen("two", &[], &[]);
     let two_all = lists.all(&two);
     assert!(two_all.iter().any(|(ask, _)| *ask == observer::Ask::File("c.txt".to_owned())), "{:?}", files(&two_all));
     assert!(two.names.len() > one.names.len(), "a later unit names more lists: {:?} {:?}", one.names, two.names);
@@ -164,9 +164,9 @@ fn what_one_unit_made_is_an_input_of_the_next() {
         worker.ask(order);
     }
     let mut lists = Lists::default();
-    let one = worker.watched.seen("one", &[]);
+    let one = worker.watched.seen("one", &[], &[]);
     let _ = lists.all(&one);
-    let two = worker.watched.seen("two", &[]);
+    let two = worker.watched.seen("two", &[], &[]);
     assert!(files(&lists.all(&two)).contains(&"out.txt".to_owned()), "{:?}", files(&two.asked));
     worker.end();
 }
@@ -178,33 +178,82 @@ fn what_was_shared_and_one_unit_changed_is_an_input_of_the_next() {
     for order in ["make s.txt", "begin one", "make s.txt", "end one", "begin two", "read s.txt", "end two"] {
         worker.ask(order);
     }
-    let two = worker.watched.seen("two", &[]);
+    let two = worker.watched.seen("two", &[], &[]);
     assert!(files(&two.asked).contains(&"s.txt".to_owned()), "{:?}", files(&two.asked));
     worker.end();
 }
 
+/// The order in which a plug-in's own process hands out work: it reads, starts a helper that reads, and starts a worker.
+fn hand_out(line: &str, name: &str, accepts: bool) -> (Scratch, Worker) {
+    let (scratch, mut settings) = ready(name);
+    if accepts {
+        settings.accepted = vec![observer::PLUG_IN.to_owned()];
+    }
+    let line = line.replace("WORKER", worker().to_str().expect("its path"));
+    let worker = Worker::start(&["/bin/sh", "-c", &line], &scratch.at, &settings);
+    (scratch, worker)
+}
+
 #[test]
-fn a_client_can_answer_for_what_the_first_process_does_outside_the_units() {
-    let orders = ["read a.txt", "begin one", "read b.txt", "end one", "child c.txt", "wait", "begin two", "end two"];
+fn what_other_programs_do_outside_the_units_counts_unless_the_client_answers_for_it() {
     for accepts in [false, true] {
-        let (scratch, mut settings) = ready(if accepts { "apart" } else { "not-apart" });
-        if accepts {
-            settings.accepted = vec![observer::PLUG_IN.to_owned()];
-        }
-        let mut worker = start(&settings, &scratch.at);
-        for order in orders {
+        let name = if accepts { "family" } else { "no-family" };
+        let (_scratch, mut worker) = hand_out("read x < a.txt; cat b.txt > /dev/null; WORKER; true", name, accepts);
+        for order in ["read c.txt", "begin one", "read d.txt", "end one"] {
             worker.ask(order);
         }
         let mut lists = Lists::default();
-        let one = worker.watched.seen("one", &[]);
-        assert_eq!(files(&lists.all(&one)).contains(&"a.txt".to_owned()), !accepts);
-        assert!(files(&one.asked).contains(&"b.txt".to_owned()), "what it does in a unit is that unit's");
-        let two = lists.all(&worker.watched.seen("two", &[]));
-        assert!(files(&two).contains(&"c.txt".to_owned()), "what it starts is still seen: {:?}", files(&two));
+        let one = worker.watched.seen("one", &[], &[]);
+        let used = files(&lists.all(&one));
+        for (file, counts) in [("a.txt", !accepts), ("b.txt", !accepts), ("c.txt", true), ("d.txt", true)] {
+            assert_eq!(used.contains(&file.to_owned()), counts, "{file}, accepts {accepts}: {used:?}");
+        }
         assert_eq!(one.accepted.iter().any(|what| what.starts_with("plug-in: ")), accepts, "{:?}", one.accepted);
-        // Then a unit that marks nothing has no record, since what it did could be what the client answers for.
-        let three = worker.watched.seen("three", &[]);
-        assert!(three.gaps.iter().any(|gap| gap.contains("begin mark")), "{:?}", three.gaps);
+        assert_eq!(one.gaps, Vec::<String>::new());
+        // Then a unit that nobody marked has no record, since it can have been done by a process that is left out.
+        let two = worker.watched.seen("two", &[], &[]);
+        assert!(two.gaps.iter().any(|gap| gap.contains("begin mark")), "{:?}", two.gaps);
         worker.end();
     }
+}
+
+#[test]
+fn a_worker_that_was_only_forked_has_what_its_parent_read() {
+    // The shell reads a.txt, and forks itself for the part in brackets, which marks the unit with a look of its own.
+    let line = "read x < a.txt; (test -e $INCREMENTAL_MARK/begin/one; read y < b.txt; test -e $INCREMENTAL_MARK/end/one); \
+                echo ok; read stop";
+    let (_scratch, mut worker) = hand_out(line, "forked", true);
+    assert_eq!(worker.hear(), "ok");
+    let mut lists = Lists::default();
+    let one = worker.watched.seen("one", &[], &[]);
+    let used = files(&lists.all(&one));
+    assert!(used.contains(&"a.txt".to_owned()) && used.contains(&"b.txt".to_owned()), "{used:?}");
+    assert_eq!(one.gaps, Vec::<String>::new());
+    worker.end();
+}
+
+#[test]
+fn a_child_that_makes_no_call_of_its_own_is_found_when_it_outlives_the_unit() {
+    // The part in brackets only waits for its input: it opens nothing and starts nothing.
+    let line = "exec 3<&0; test -e $INCREMENTAL_MARK/begin/one; (read stop <&3) & test -e $INCREMENTAL_MARK/end/one; echo ok; wait";
+    let (_scratch, mut worker) = hand_out(line, "silent", false);
+    assert_eq!(worker.hear(), "ok");
+    let one = worker.watched.seen("one", &[], &[]);
+    assert!(one.gaps.iter().any(|gap| gap.contains("left the process")), "{:?}", one.gaps);
+    worker.end();
+}
+
+#[test]
+fn a_gap_about_a_path_that_the_client_answers_for_is_none() {
+    let (scratch, settings) = ready("parts");
+    scratch.write("tool/lock", "");
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "lock tool/lock", "end one"] {
+        worker.ask(order);
+    }
+    let one = worker.watched.seen("one", &[], &[]);
+    assert!(one.gaps.iter().any(|gap| gap.starts_with("lock: ")), "{:?}", one.gaps);
+    let one = worker.watched.seen("one", &[], &[scratch.at.join("tool")]);
+    assert_eq!(one.gaps, Vec::<String>::new());
+    worker.end();
 }

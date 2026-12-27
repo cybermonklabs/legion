@@ -102,6 +102,11 @@ pub fn from(error: i32) -> Got {
     }
 }
 
+/// Whether a file has any extended attribute that this process may know of.
+pub fn has_attributes(path: &[u8]) -> bool {
+    cstr(path).is_some_and(|path| unsafe { listxattr(path.as_ptr(), std::ptr::null_mut(), 0) } != 0)
+}
+
 /// A file whose content the kernel makes at each read, so that its stamp says nothing about it.
 pub fn is_made_up(path: &[u8]) -> bool {
     path.starts_with(b"/proc/") || path.starts_with(b"/sys/") || path == b"/proc" || path == b"/sys"

@@ -83,6 +83,13 @@ impl Worker {
         said.trim_end().to_owned()
     }
 
+    /// Waits for the next line that it writes.
+    pub fn hear(&mut self) -> String {
+        let mut said = String::new();
+        self.from.read_line(&mut said).expect("the worker says something");
+        said.trim_end().to_owned()
+    }
+
     /// As [`Worker::ask`], for a worker that may end instead of answering. `None` where it said nothing more.
     pub fn ask_or_end(&mut self, line: &str) -> Option<String> {
         if writeln!(self.to, "{line}").and_then(|()| self.to.flush()).is_err() {

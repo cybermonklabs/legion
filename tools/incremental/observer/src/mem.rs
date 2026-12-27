@@ -215,6 +215,46 @@ pub fn socket_protocol(tid: i32, fd: i32) -> Result<i32, i32> {
     }
 }
 
+/// The parent of a process and when it began, in ticks since the machine started.
+pub fn process(pid: i32) -> Option<(i32, u64)> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The name of its program comes second, and can hold anything.
+    let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace().skip(1);
+    let parent = words.next()?.parse().ok()?;
+    Some((parent, words.nth(17)?.parse().ok()?))
+}
+
+/// The time now, as [`process`] gives it.
+pub fn now() -> u64 {
+    let mut now: timespec = unsafe { std::mem::zeroed() };
+    unsafe { clock_gettime(CLOCK_BOOTTIME, &raw mut now) };
+    let ticks = unsafe { sysconf(_SC_CLK_TCK) }.max(1).unsigned_abs();
+    now.tv_sec.unsigned_abs() * ticks + now.tv_nsec.unsigned_abs() * ticks / 1_000_000_000
+}
+
+/// A process that began at this time or later and still runs, below `by`, or as an orphan of the work. `first` is the first
+/// process of the work.
+pub fn started_below(by: i32, first: i32, at: u64) -> Option<i32> {
+    let me = std::process::id().cast_signed();
+    let names = std::fs::read_dir("/proc").ok()?.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok());
+    let all: std::collections::HashMap<i32, (i32, u64)> = names.filter_map(|pid| Some((pid, process(pid)?))).collect();
+    let is_below = |pid: i32| {
+        let mut at = pid;
+        for _ in 0..64 {
+            match all.get(&at) {
+                Some((parent, _)) if *parent == by => return true,
+                Some((parent, _)) if *parent == me => return at != first,
+                Some((parent, _)) => at = *parent,
+                None => return false,
+            }
+        }
+        false
+    };
+    // A process that has ended and that its parent did not bury yet can answer nobody.
+    let runs = |pid: i32| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|text| !text.contains(") Z "));
+    all.iter().find(|(pid, (_, began))| began + 1 >= at && is_below(**pid) && runs(**pid)).map(|(pid, _)| *pid)
+}
+
 fn status(pid: i32, key: &str) -> Option<i32> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     s.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.trim().parse().ok())

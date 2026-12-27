@@ -390,8 +390,6 @@ fn cases() -> Vec<Case> {
         odd("a path that is not UTF-8", &["look-ff", "{d}"], gap("name: ")),
         odd("a file through io_uring", &["uring", "{d}/a"], gap("io_uring")).setup(old()),
         odd("a file by a 32-bit call", &["int80", "{d}/a"], gap("32-bit")).setup(old()),
-        odd("an extended attribute", &["xattr", "{d}/a"], gap("attribute: ")).setup(old()),
-        odd("an extended attribute of a descriptor", &["fxattr", "{d}/a"], gap("attribute: ")).setup(old()),
         odd("shared memory of the system", &["shm"], gap("call: call 29")),
         odd("the free space of a disk", &["statfs", "{d}"], gap("how much space is free")),
         odd("the free space of what the kernel makes up", &["statfs", "/sys"], Want::Same),
@@ -426,9 +424,21 @@ fn cases() -> Vec<Case> {
     all.push(has(into.setup(file("s/a", "old")), r#"{"file":"s"}"#));
     let script = odd("a script by execveat", &["raw", "execveat", "{d}/s"], changed("file s"));
     all.push(script.setup(program("s", "#!/bin/sh\necho old")).change(program("s", "#!/bin/sh\necho new")));
+    let marked = || {
+        both(old(), |d: &Path| {
+            let set = Command::new(ODD).args(["raw", "setxattr"]).arg(d.join("a")).output().unwrap();
+            assert!(set.status.success(), "{set:?}");
+        })
+    };
     for call in ["lgetxattr", "listxattr", "llistxattr", "flistxattr"] {
-        all.push(odd("an attribute by one call", &["raw", call, "{d}/a"], gap("attribute: ")).setup(old()));
+        all.push(odd("an attribute by one call", &["raw", call, "{d}/a"], gap("attribute: ")).setup(marked()));
     }
+    all.push(odd("an extended attribute", &["xattr", "{d}/a"], gap("attribute: ")).setup(marked()));
+    all.push(odd("an extended attribute of a descriptor", &["fxattr", "{d}/a"], gap("attribute: ")).setup(marked()));
+    all.push(has(
+        odd("a file that has no attribute", &["xattr", "{d}/a"], Want::Same).setup(old()),
+        "extended attribute",
+    ));
     for call in ["creat", "mkdir", "mkdirat", "mknod", "mknodat", "symlink", "symlinkat"] {
         let make = odd("something made by one call", &["raw", call, "{d}/t", "to"], Want::Same).leaves();
         all.push(make.change(|d| fs::remove_file(d.join("t")).or_else(|_| fs::remove_dir(d.join("t"))).unwrap()));
@@ -676,8 +686,13 @@ fn watched() -> Vec<(String, i64)> {
 }
 
 /// Calls that no case can rest on, each with the reason.
-const NOT_TRIED: &[(&str, &str)] =
-    &[("SYS_faccessat", "the recorder's own test look, so every record is incomplete without it")];
+const NOT_TRIED: &[(&str, &str)] = &[
+    ("SYS_faccessat", "the recorder's own test look, so every record is incomplete without it"),
+    ("SYS_fork", "only units have use for it, and tests/marks.rs has them"),
+    ("SYS_vfork", "as fork"),
+    ("SYS_clone", "as fork"),
+    ("SYS_clone3", "as fork"),
+];
 
 macro_rules! numbers {
     ($($name:ident)*) => { &[$((stringify!($name), libc::$name)),*] };
@@ -692,7 +707,7 @@ const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_utimes SYS_setxattr SYS_removexattr SYS_utimensat SYS_futimesat SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_connect
     SYS_sendto SYS_sendmsg SYS_sendmmsg SYS_bind SYS_listen SYS_socket SYS_uname SYS_sched_getaffinity SYS_sysinfo
     SYS_seccomp SYS_io_uring_setup SYS_mount SYS_umount2 SYS_pivot_root SYS_chroot SYS_move_mount SYS_fsmount SYS_flock
-    SYS_fcntl SYS_getcwd SYS_ioctl SYS_kill SYS_ptrace SYS_process_vm_readv SYS_process_vm_writev
+    SYS_fork SYS_vfork SYS_clone SYS_clone3 SYS_fcntl SYS_getcwd SYS_ioctl SYS_kill SYS_ptrace SYS_process_vm_readv SYS_process_vm_writev
 };
 
 #[test]

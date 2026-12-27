@@ -139,6 +139,7 @@ Your program lives until the engine ends, so it can keep workers warm between re
 
 - `parts` names files that the process opened and used only in part, with one list of questions that stand for them all: `[{"files": ["words.idx"], "asked": [0, 1]}]`.
   These questions count, and the files as a whole do not.
+  A directory stands for all that is below it, such as `.my-plugin/cache`.
 
 - If a unit can use what an earlier one in its process left behind, such as a server, the questions behind that are this unit's too.
 
@@ -193,9 +194,9 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
 - Your program gets `PATH` and the variables that `--give` names, and no other.
   Nobody sees which unit reads a variable, so each counts for every unit.
 
-- If your program itself reads much to find out which units there are, use `--accept plug-in`.
-  Then what this one process does outside the marks does not count, and it is on you to ask a question for what matters of it.
-  What it starts is still seen.
+- If your program reads much to find out which units there are, or hands the work to other processes, use `--accept plug-in`.
+  Then what is used outside the marks counts only for the units of the same family: a program that was started, with the processes that it forked and all that these started.
+  What one family hands to another, as an argument, a variable or over a pipe, is on you: ask a question for what matters of it.
 
 - `parts` works as without `--watch`: a file that you name there goes out of what the engine saw.
 

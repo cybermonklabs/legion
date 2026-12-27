@@ -24,8 +24,10 @@ What the process and its children used between the two marks is that unit's. A m
 to everything below that process, never to the whole request: eight test programs side by side, each with its own mark, are
 eight spans and nothing of the eight is mixed.
 
-Everything else is shared, and counts for each unit that ends after it: what the process did before a unit can have gone
-into that unit, and what it does after the unit's end can not. Where a process and those above it have two marks open at
+Everything else is shared, and counts for each unit that ends after it: what was done before a unit can have gone into that
+unit, and what is done after the unit's end can not. If the client accepts `plug-in`, it counts only for the units of its own
+family: a program that was started, with the processes that it forked and all that these started. They share its memory or
+read from it. What one family hands to another as an argument, a variable or over a pipe is then the client's to answer for. Where a process and those above it have two marks open at
 once, nothing is guessed: it is shared for both.
 
 A record says that it may not be used where the begin or the end mark is missing, and where a process that the unit started
@@ -35,8 +37,7 @@ A file that one unit made or changed is an input of every other unit that reads 
 gap for the others.
 
 What this does not tell: what a unit left in the memory of the process, such as a module that it loaded. The plug-in has to
-ask a question for that. A child process that only reads its pipes, and never makes a call that stops, is not found at the
-end mark either.
+ask a question for that.
 
 ## What the client has to say
 
@@ -50,8 +51,8 @@ None of it is about a language (`Settings`):
   unit of the process. A variable that the process has and that nobody named here is a gap.
 - `accepted`: the gaps that the client accepts, and the facts of the machine that it does not want compared: by kind
   (`host`), or by kind and the start of the text (`host: cpus`, `host: /work: how much space`). They do not make a record
-  incomplete, and every record that has one names it. `plug-in` accepts what the first process itself does outside the
-  units, for a program that only hands out the work.
+  incomplete, and every record that has one names it. `plug-in` is for a program that only
+  hands out the work (above).
 
 A file that a unit looked for, did not find and then made stays a question (`nothing` was there), unless the client calls it
 a result. So a unit that keeps a cache runs a second time before it is kept: the first run made the cache, and the second

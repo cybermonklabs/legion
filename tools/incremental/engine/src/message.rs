@@ -384,11 +384,12 @@ pub enum Asked<Q = Question> {
     Alone(Question),
 }
 
-/// Files that a process opened and used only in part.
+/// Files that a process opened and used only in part, or directories whose files the plug-in answers for, such as its own
+/// memory of earlier runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Part<Q = Question> {
-    /// Their paths.
+    /// Their paths. That of a directory stands for all that is below it.
     pub files: Vec<String>,
     /// The questions that stand for them all. They count for the unit, and the content of a file as a whole does not.
     pub asked: Vec<Asked<Q>>,

@@ -17,17 +17,25 @@ struct Project {
     units: Vec<&'static str>,
     options: Vec<&'static str>,
     level: Option<&'static str>,
+    hands_out: bool,
 }
 
 impl Project {
     fn new(units: &[&'static str], options: &[&'static str]) -> Self {
-        Self { scratch: Scratch::new(), units: units.to_vec(), options: options.to_vec(), level: None }
+        Self {
+            scratch: Scratch::new(),
+            units: units.to_vec(),
+            options: options.to_vec(),
+            level: None,
+            hands_out: false,
+        }
     }
 
     fn engine(&self, command: &str) -> Command {
         let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
         engine.arg(command).arg("--store").arg(self.scratch.store_dir());
         engine.env_remove("DEMO_LEVEL").envs(self.level.map(|level| ("DEMO_LEVEL", level)));
+        engine.env_remove("HAND_OUT").envs(self.hands_out.then_some(("HAND_OUT", "1")));
         engine
     }
 
@@ -56,6 +64,8 @@ impl Project {
         String::from_utf8(shown.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
     }
 }
+
+type Change = Box<dyn Fn(&Project)>;
 
 const NONE: &[String] = &[];
 
@@ -137,7 +147,7 @@ fn whatever_a_unit_asked_the_engine_finds_the_same_when_nothing_changed() {
     assert!(ran.is_empty(), "{ran:?}");
     assert_eq!(project.ran(), NONE);
 
-    let changes: [(&str, Box<dyn Fn(&Project)>); 6] = [
+    let changes: [(&str, Change); 6] = [
         ("absent", Box::new(|one| one.scratch.write("nothing.txt", ""))),
         ("dir", Box::new(|one| one.scratch.write("dir/new", ""))),
         (
@@ -220,4 +230,34 @@ fn a_unit_that_reads_what_another_made_runs_when_that_comes_out_different() {
     project.scratch.write("a.txt", "two");
     assert_eq!(project.ran(), ["copy", "reads"]);
     assert_eq!(project.records("reads")[0]["outputs"]["found"]["text"], "TWO");
+}
+
+#[test]
+fn a_plug_in_that_hands_out_its_units_keeps_each_by_what_its_worker_used() {
+    let units = ["one=read:a.txt", "two=read:b.txt", "made=copy:a.txt"];
+    let mut project = Project::new(&units, &["--watch", "--give", "HAND_OUT"]);
+    project.hands_out = true;
+    for name in ["a.txt", "b.txt", "plan.txt"] {
+        project.scratch.write(name, "one");
+    }
+    // What the plug-in itself read counts for all.
+    project.run();
+    project.run();
+    project.scratch.write("plan.txt", "two");
+    assert_eq!(project.ran().len(), 3);
+
+    project.options.extend(["--accept", "plug-in"]);
+    assert_eq!(project.ran(), NONE, "what was seen when nothing was accepted still holds");
+    project.scratch.write("plan.txt", "three");
+    assert_eq!(project.ran().len(), 3, "and it rests on what the plug-in read");
+    project.scratch.write("plan.txt", "four");
+    assert_eq!(project.ran(), NONE, "now the plug-in answers for that");
+    project.scratch.write("b.txt", "two");
+    assert_eq!(project.ran(), ["two"]);
+    project.scratch.write("a.txt", "two");
+    assert_eq!(project.ran(), ["made", "one"]);
+    let record = project.records("two")[0].to_string();
+    assert!(record.contains(r#"{"accepted":"plug-in: "#), "{record}");
+    assert!(!record.contains("memory"), "the plug-in answers for its memory: {record}");
+    assert!(record.contains(r#""b.txt""#) && !record.contains(r#""plan.txt""#), "{record}");
 }

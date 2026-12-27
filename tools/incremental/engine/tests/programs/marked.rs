@@ -1,6 +1,9 @@
 //! A plug-in that says nothing of what its units use. It only marks where each begins and ends.
 //!
 //! Its arguments are the units: `name=how:what`, such as `one=read:a.txt`. A unit gives what it found as a text.
+//!
+//! With `HAND_OUT` set it reads `plan.txt` for itself and starts a process for each unit, which marks it. `memory` is a
+//! directory of its own that every unit reads and writes, and it answers for that.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -46,8 +49,29 @@ fn say(reply: &Value) {
     writeln!(out, "{reply}").and_then(|()| out.flush()).expect("the engine reads");
 }
 
+fn remember(unit: &str) {
+    let _ = std::fs::read_dir("memory").map(Iterator::count);
+    let log = std::fs::OpenOptions::new().create(true).append(true).open("memory/log");
+    writeln!(log.expect("its memory"), "{unit}").expect("its memory");
+}
+
 fn main() {
-    let units: Vec<String> = std::env::args().skip(1).collect();
+    let mut units: Vec<String> = std::env::args().skip(1).collect();
+    let hands_out = std::env::var_os("HAND_OUT").is_some();
+    if units.first().is_some_and(|word| word == "work") {
+        let (name, work_of) = units[1].split_once('=').expect("a unit");
+        let (how, what) = work_of.split_once(':').expect("how and what");
+        mark("begin", name);
+        remember(name);
+        let outputs = work(how, what);
+        mark("end", name);
+        return say(&outputs);
+    }
+    if hands_out {
+        let _ = std::fs::read_to_string("plan.txt");
+        std::fs::create_dir_all("memory").expect("its memory");
+    }
+    units.retain(|unit| unit.contains('='));
     let how_of = |name: &str| units.iter().find_map(|unit| unit.strip_prefix(name)?.strip_prefix('=')).expect("a unit");
     say(&json!({"plugin": {"speaks": 3, "name": "marked", "version": "1"}}));
     for request in stdin().lock().lines() {
@@ -65,6 +89,15 @@ fn main() {
         for unit in request["run"]["units"].as_array().into_iter().flatten() {
             let name = unit["unit"].as_str().expect("its name");
             let (how, what) = how_of(name).split_once(':').expect("how and what");
+            if hands_out {
+                let whole = format!("{name}={how}:{what}");
+                let done =
+                    std::process::Command::new(std::env::current_exe().expect("this")).args(["work", &whole]).output();
+                let outputs: Value = serde_json::from_slice(&done.expect("a worker").stdout).expect("what it made");
+                let parts = json!([{"files": ["memory"], "asked": []}]);
+                say(&json!({"ran": {"unit": name, "ended": "done", "outputs": outputs, "parts": parts}}));
+                continue;
+            }
             mark("begin", name);
             let outputs = work(how, what);
             // One that forgets to say where it ends.

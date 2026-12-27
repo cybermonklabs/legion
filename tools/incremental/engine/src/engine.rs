@@ -1179,8 +1179,7 @@ impl<'a> Engine<'a> {
                     (self.store.facts.notes.number(Note { question: *question, answer, for_all: None }), true)
                 }
             };
-            let in_part = |path: &String| parts.binary_search(path).is_ok();
-            if matches!(self.store.facts.question(note), Question::File(path) if in_part(path)) {
+            if is_in_part(self.store.facts.question(note), parts) {
                 continue;
             }
             if is_alone {
@@ -1282,4 +1281,17 @@ fn with_for_all(today: &Today, facts: &mut Facts, list: &Notes, belongs: impl Fn
 
 fn text(question: &Question) -> String {
     serde_json::to_string(question).unwrap_or_default()
+}
+
+/// Whether a question is about the content of one of these paths, or about something below one that is a directory.
+fn is_in_part(question: &Question, parts: &[String]) -> bool {
+    let is_part = |path: &str| parts.binary_search_by(|part| part.as_str().cmp(path)).is_ok();
+    let is_below = |path: &str| path.match_indices('/').any(|(end, _)| end > 0 && is_part(&path[..end]));
+    match question {
+        Question::File(path) | Question::Dir(path) | Question::DirWithout(path, _) | Question::Tree(path) => {
+            is_part(path) || is_below(path)
+        }
+        Question::Link(path) => is_below(path),
+        _ => false,
+    }
 }

@@ -44,6 +44,7 @@ fn main() {
                 }
             }
             "read" => drop(read(&what)),
+            "lock" => drop(std::fs::File::open(&what).expect("a file").try_lock()),
             "make" => std::fs::write(&what, "made\n").expect("a file"),
             // A process that the unit starts and that is still running when the unit ends.
             "child" => {

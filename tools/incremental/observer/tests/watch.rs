@@ -179,5 +179,5 @@ fn a_fact_of_the_machine_that_the_client_accepts_is_named_and_not_asked() {
     let facts = all(&seen);
     assert_eq!(asked(&facts, &Ask::Host("uname".to_owned())), None);
     assert!(asked(&facts, &Ask::Host("limits".to_owned())).is_some(), "only what it named is accepted");
-    assert!(seen.accepted.contains(&"host: uname".to_owned()), "{:?}", seen.accepted);
+    assert!(seen.accepted.contains("host: uname"), "{:?}", seen.accepted);
 }

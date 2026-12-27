@@ -35,7 +35,7 @@ const HARMLESS: &[c_long] = &[
     SYS_mlock2, SYS_munlock, SYS_mlockall, SYS_munlockall, SYS_membarrier, SYS_pkey_alloc, SYS_pkey_free,
     SYS_pkey_mprotect, SYS_remap_file_pages, SYS_mbind, SYS_set_mempolicy, SYS_get_mempolicy,
     // processes, threads, signals
-    SYS_clone, SYS_clone3, SYS_unshare, SYS_fork, SYS_vfork, SYS_exit, SYS_exit_group, SYS_wait4, SYS_waitid,
+    SYS_unshare, SYS_exit, SYS_exit_group, SYS_wait4, SYS_waitid,
     SYS_tkill, SYS_tgkill, SYS_pidfd_send_signal, SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn,
     SYS_rt_sigpending, SYS_rt_sigtimedwait, SYS_rt_sigqueueinfo, SYS_rt_tgsigqueueinfo, SYS_rt_sigsuspend,
     SYS_sigaltstack, SYS_pause, SYS_restart_syscall, SYS_futex, SYS_futex_waitv, SYS_set_robust_list,
@@ -75,6 +75,7 @@ const LD: u16 = 0x20;
 const JEQ: u16 = 0x15;
 const JGE: u16 = 0x35;
 const JGT: u16 = 0x25;
+const JSET: u16 = 0x45;
 const RET: u16 = 0x06;
 
 pub struct Filter(Vec<Insn>);
@@ -144,6 +145,8 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     block(&mut p, SYS_flock, &[i(LD, 0, 0, 24), i(JEQ, 0, 1, LOCK_UN as u32), go, no]);
     // ioctl 0x89xx asks about network interfaces; the rest works on a descriptor already seen.
     block(&mut p, SYS_ioctl, &[i(LD, 0, 0, 24), i(JGE, 0, 2, 0x8900), i(JGT, 1, 0, 0x89ff), no, go]);
+    // clone stops where it makes a process and no thread. clone3 has its flags in memory, so it always stops.
+    block(&mut p, SYS_clone, &[i(LD, 0, 0, 16), i(JSET, 0, 1, CLONE_THREAD as u32), go, no]);
     // ptrace stops where it takes hold of a process, which may be a stranger's.
     block(&mut p, SYS_ptrace, &[i(LD, 0, 0, 16), i(JEQ, 2, 0, PTRACE_ATTACH), i(JEQ, 1, 0, PTRACE_SEIZE), go, no]);
     // Runs of neighbouring numbers. Linux 5.11 and later caches the answer for each number that
@@ -187,6 +190,7 @@ impl Filter {
                 JEQ => a == i.k,
                 JGE => a >= i.k,
                 JGT => a > i.k,
+                JSET => a & i.k != 0,
                 c => panic!("code {c:#x}"),
             };
             at += if yes { i.jt } else { i.jf } as usize;
