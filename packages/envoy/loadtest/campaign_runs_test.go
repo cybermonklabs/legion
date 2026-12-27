@@ -217,6 +217,14 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 		if !slices.Equal(bounds, want) {
 			t.Errorf("%s's %s run takes the graph bounds %v, want %v", j.Shape, j.Kind, bounds, want)
 		}
+		kindsFile := argAfter(args, "--graph-kinds")
+		if j.Kind == shapeKindControl {
+			if kindsFile != "" {
+				t.Errorf("the base control takes graph kinds %s", kindsFile)
+			}
+		} else if raw, err := os.ReadFile(kindsFile); err != nil || !json.Valid(raw) || !strings.Contains(string(raw), `"bounds"`) {
+			t.Errorf("%s's %s run has no carried graph-kinds record: %q (%v)", j.Shape, j.Kind, raw, err)
+		}
 	}
 	if d := st.Dumps[0]; !slices.Equal(d.Bounds, []string{"ask_part>10000", "issue>=5100"}) || !json.Valid(d.BoundsRecord) {
 		t.Errorf("the dump keeps the bounds %v and the record %s, want meaning-bounds'", d.Bounds, d.BoundsRecord)

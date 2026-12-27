@@ -107,7 +107,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		_, _ = fmt.Fprintln(fs.Output(), "meaning_graphs (graph-walkable's reading at each edge of the window), passes where both edges read every")
 		_, _ = fmt.Fprintln(fs.Output(), "meaning graph walkable that is large by its kinds' bounds and comparisons, fails naming each such graph not")
 		_, _ = fmt.Fprintln(fs.Output(), "walkable and its edge, and is unmeasured, naming why, where an edge is missing, unmeasured or holds a kind")
-		_, _ = fmt.Fprintln(fs.Output(), "with no bound. For a judge input of judge-input -base-build it writes neither search void line, "+measureRunBaseBuild)
+		_, _ = fmt.Fprintln(fs.Output(), "with no bound or a graph of unknown kind. For a judge input of judge-input -base-build it writes neither search void line, "+measureRunBaseBuild)
 		_, _ = fmt.Fprintln(fs.Output(), "in their place, ungated ("+baseBuildNote+"), and holds its degraded answers to the same rule as any run's.")
 		_, _ = fmt.Fprintln(fs.Output(), "With -named-changes it asks git whether the run's Dispatch build holds each named change, names each in the")
 		_, _ = fmt.Fprintln(fs.Output(), "report's header and says on each line of a lacked change's routes and families that the build lacks it.")

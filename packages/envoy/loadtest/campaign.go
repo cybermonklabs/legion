@@ -1068,7 +1068,7 @@ type campaignTools interface {
 	ImageDigest(ctx context.Context, image, tag string) (string, error)
 	UnruledTables(ctx context.Context, dsnFile string) ([]string, error)
 	Catalog(ctx context.Context, clusterSh, namespace, image, out string) error
-	MeaningBounds(ctx context.Context, binary, repo, commit string, constants []string) (string, error)
+	MeaningBounds(ctx context.Context, binary, repo, commit, out string, constants []string) (string, error)
 	ListInstances(ctx context.Context, project, prefix string) ([]json.RawMessage, error)
 	MemoryMax(ctx context.Context, project, instance string, from, to time.Time) (float64, bool, error)
 	StoreMigrations(ctx context.Context, repo, commit string) (map[string]string, error)
@@ -1673,15 +1673,18 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 			return err
 		}
 	}
-	if d.Bounds == nil {
+	kindsPath := c.path("dumps", strconv.Itoa(d.Index), "graph-kinds.json")
+	if _, err := os.Stat(kindsPath); d.Bounds == nil || errors.Is(err, os.ErrNotExist) {
 		var err error
-		if d.Bounds, d.BoundsRecord, d.Depths, err = c.meaningAt(ctx, d.ServerCommit); err != nil {
+		if d.Bounds, d.BoundsRecord, d.Depths, err = c.meaningAt(ctx, d.ServerCommit, kindsPath); err != nil {
 			return err
 		}
-		c.say("dump %d: the exact-read bounds at %s are %s; its depths %v", d.Index, d.ServerCommit, strings.Join(d.Bounds, " "), d.Depths)
+		c.say("dump %d: the exact-read bounds at %s are %s; its depths %v; graph kinds %s", d.Index, d.ServerCommit, strings.Join(d.Bounds, " "), d.Depths, kindsPath)
 		if err := c.save(); err != nil {
 			return err
 		}
+	} else if err != nil {
+		return fmt.Errorf("dump %d's graph kinds %s: %w", d.Index, kindsPath, err)
 	}
 	if c.st.Config.RecallTestPackage != "" {
 		if _, err := c.recallBinary(ctx, d.ServerCommit, c.version()); err != nil {
@@ -2560,7 +2563,7 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--seed-manifest", "--seed-issue",
 	"--before-multiply-sql", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
 	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute", "--prepare-record", "--search-index-fix", "--swap-index", "--swap-index-bytes",
-	"--production-env", "--database-gauge-project"}
+	"--production-env", "--database-gauge-project", "--graph-kinds"}
 
 func (c *campaign) toolArgs() []string {
 	return append(c.scratchToolArgs(), "--prod-address", c.st.Config.ProdAddress)
@@ -3986,7 +3989,7 @@ func (c *campaign) fixVersion(ctx context.Context, v string, f campaignVersionFl
 	next.Fix = v
 	c.st.RecallVersions = append(c.st.RecallVersions, next)
 	if len(next.Constants) > len(cur.Constants) {
-		if _, _, d.Depths, err = c.meaningAt(ctx, d.ServerCommit); err != nil {
+		if _, _, d.Depths, err = c.meaningAt(ctx, d.ServerCommit, ""); err != nil {
 			return err
 		}
 	}
@@ -6025,6 +6028,11 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 		for _, b := range d.Bounds {
 			args = append(args, "--graph-bound", b)
 		}
+		kindsPath := c.path("dumps", strconv.Itoa(d.Index), "graph-kinds.json")
+		if _, err := os.Stat(kindsPath); err != nil {
+			return nil, nil, nil, fmt.Errorf("dump %d has no graph kinds from meaning-bounds -out at %s: %w", d.Index, kindsPath, err)
+		}
+		args = append(args, "--graph-kinds", kindsPath)
 	}
 	if r.Kind == shapeKindControl {
 		args = append(args, "--base-build", "--dispatch-image", c.st.Checks.BaseImage)
@@ -7369,7 +7377,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 				return err
 			}
 			if given["depth-constant"] {
-				if _, _, last.Depths, err = c.meaningAt(ctx, last.ServerCommit); err != nil {
+				if _, _, last.Depths, err = c.meaningAt(ctx, last.ServerCommit, ""); err != nil {
 					return err
 				}
 			}
@@ -8659,8 +8667,14 @@ func (podCampaignTools) MemoryMax(ctx context.Context, project, instance string,
 	return peak, true, nil
 }
 
-func (podCampaignTools) MeaningBounds(ctx context.Context, binary, repo, commit string, constants []string) (string, error) {
+func (podCampaignTools) MeaningBounds(ctx context.Context, binary, repo, commit, outFile string, constants []string) (string, error) {
 	args := []string{"meaning-bounds", "-repo", repo, "-commit", commit}
+	if outFile != "" {
+		if err := os.MkdirAll(filepath.Dir(outFile), 0o755); err != nil {
+			return "", err
+		}
+		args = append(args, "-out", outFile)
+	}
 	for _, name := range constants {
 		args = append(args, "-constant", name)
 	}
@@ -8683,7 +8697,7 @@ func (c *campaign) newHead(ctx context.Context, from *campaignDump, server, base
 	case c.st.Config.RecallTestPackage != "" && !campaignFullCommit(server):
 		return fmt.Errorf("-server-commit %q is not a full commit (40 lower-case hex digits): the recall check's test is built at it, and its record names it", server)
 	}
-	_, _, depths, err := c.meaningAt(ctx, server)
+	_, _, depths, err := c.meaningAt(ctx, server, "")
 	if err != nil {
 		return err
 	}
@@ -8721,16 +8735,16 @@ func (c *campaign) constants() map[string]string {
 	return constants
 }
 
-func (c *campaign) meaningAt(ctx context.Context, commit string) ([]string, json.RawMessage, map[string]int64, error) {
+func (c *campaign) meaningAt(ctx context.Context, commit, out string) ([]string, json.RawMessage, map[string]int64, error) {
 	cfg := c.st.Config
 	mapped := c.constants()
 	names := slices.Sorted(maps.Keys(mapped))
 	constants := slices.Compact(slices.Sorted(maps.Values(mapped)))
-	out, err := c.tools.MeaningBounds(ctx, cfg.HarnessLoadgen, cfg.Repo, commit, constants)
+	outText, err := c.tools.MeaningBounds(ctx, cfg.HarnessLoadgen, cfg.Repo, commit, out, constants)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("meaning-bounds at the head's commit %s: %w", commit, err)
 	}
-	bounds, record, err := parseMeaningBounds(out)
+	bounds, record, err := parseMeaningBounds(outText)
 	if err != nil {
 		return nil, nil, nil, err
 	}

@@ -375,7 +375,7 @@
 #       multiply again (which itself resumes).
 #   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
 #                 --mix-hour day|peak|HH --duration D [--warmup 30s] [--probe both|one]
-#                 [--hot-set-relations FILE] [--graph-bound KIND>N|KIND>=N]...
+#                 [--hot-set-relations FILE] [--graph-bound KIND>N|KIND>=N --graph-kinds FILE]...
 #                 [--create-project KEY]
 #                 [--schedule FILE [--schedule-start-minute N]]
 #                 [--merges-per-day N [--merge-views N]]
@@ -429,9 +429,11 @@
 #       comment) goes into the step directory and to loadgen pg-statements -hot-set-relations,
 #       which sizes each listed relation at the window's start. Each --graph-bound is a kind's
 #       exact-read bound in the server's build, as loadgen meaning-bounds prints it, KIND>N or
-#       KIND>=N, held to that form alone (graph-walkable and pg-statements refuse a kind they do not
-#       know, and a catalog holding a kind given no bound); with none, pg-statements reads no
-#       meaning graph, and the step's meaning-graphs.json, which job-files ships, records
+#       KIND>=N, paired with --graph-kinds FILE (loadgen meaning-bounds -out's JSON record, whose
+#       key, column and predicate match each graph to its kind); graph-walkable and pg-statements
+#       refuse a missing --graph-kinds, a kind they do not know, or a catalog holding a kind given
+#       no bound. With none, pg-statements reads no meaning graph, and the step's meaning-graphs.json,
+#       which job-files ships, records
 #       meaning_graphs null and why. --embed-query-delays FILE goes into
 #       the runner, to loadgen stub-embed -query-delays (the stub embedder's delays by query) and to
 #       loadgen judge-input -embed-query-delays, which reads it beside the stub embedder's log, copied
@@ -1021,7 +1023,7 @@
 #                  (--neighbour-profile FILE
 #                  [--neighbour-conns N] [--neighbour-start-minute S] | --drop-neighbours)
 #                  --wave N --run-kind first|second|control|control-delay|rerun|ladder
-#                  [--keep-instance] [--base-build] [--dispatch-env NAME=VALUE]... [--graph-bound KIND>N|KIND>=N]...
+#                  [--keep-instance] [--base-build] [--dispatch-env NAME=VALUE]... [--graph-bound KIND>N|KIND>=N]... [--graph-kinds FILE]
 #                  [--production-env NAME=VALUE]... [--database-gauge-project P]
 #                  [--prewarm-log-pattern TEXT] [--headroom F[,F...] --headroom-duration D]
 #                  [--prewarm STEP[,STEP...] --prewarm-duration D --prewarm-at OFFSET
@@ -1088,7 +1090,7 @@
 #       one's is prewarm-log-<step>.txt, a prewarm step's <step> its id: one Job log holds every
 #       step's files, and a name there is one file), while loadgen
 #       graph-walkable -pg-file <the clone's DSN> -wait -interval 5s -stall-log that file
-#       -stall-after 30m [-deadline T] -bound 'KIND>N'... -out /work/steps/<step>/graphs-warm.json
+#       -stall-after 30m [-deadline T] -bound 'KIND>N'... -out /work/steps/<step>/graphs-warm.json -graph-kinds /work/steps/<step>/graph-kinds.json
 #       (graphs-warm-<step>.json after the measured step, which also ships its judge-input.json,
 #       meta.json and summary.json as judge-input-<step>.json, meta-<step>.json and
 #       summary-<step>.json, and its fleet.json, images.json, layout.json, stand-ins.json,
@@ -1149,7 +1151,7 @@
 #       time, its source the first accepted connection, at most 1800 s); then, with the pods'
 #       prewarm lines streaming into the step's prewarm-log.txt as above, loadgen graph-walkable
 #       -wait -interval 5s -stall-log that file -stall-after 30m -timeout <the rest of the step's
-#       window> -bound 'KIND>N'... -out graphs-warm-<step>.json, a runner job, waits until the meaning
+#       window> -bound 'KIND>N'... -out graphs-warm-<step>.json -graph-kinds graph-kinds.json, a runner job, waits until the meaning
 #       graphs are walkable again (its exit 1, not back by then, the log stalled or the step's yield,
 #       is recorded, not fatal; exit 4 stops the run), and loadgen prewarm-rate reads the log;
 #       prewarm-arm-<step>.json records the times and that exit. After the step, loadgen
@@ -1446,7 +1448,7 @@
 #       --mix, --schedule or --reuse-copy file, a stand-in's sample (--chat-sample, --gateway-sample,
 #       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample, --legion-sample,
 #       --file-store-sample), --github-fake-graphql-costs,
-#       --webhook-rates, --background-base, --hot-set-relations, --embed-query-delays,
+#       --webhook-rates, --background-base, --hot-set-relations, --graph-kinds, --embed-query-delays,
 #       --neighbour-profile, prepare's and calibrate's --neighbour-schema, derive's and shape's
 #       --prepare-record, --mark-sql, --guard-sql and --before-multiply-sql
 #       (each of them, under keys
@@ -6940,7 +6942,7 @@ UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replica
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty"
-REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute warmup probe hot-set-relations fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency embed-query-delays phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
+REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute warmup probe hot-set-relations graph-kinds fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency embed-query-delays phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
 
 layout_opts() {
   local memory=$1 role f api worker
@@ -7556,6 +7558,18 @@ replay_mix_check_opts() {
     die "$cmd: --hot-set-relations '${OPT[hot-set-relations]}' is not a file: one relation name a line, # for a comment, which loadgen pg-statements sizes at the window's start"
   [ -z "${OPT[embed-query-delays]:-}" ] || [ -f "${OPT[embed-query-delays]}" ] ||
     die "$cmd: --embed-query-delays '${OPT[embed-query-delays]}' is not a file: the stub embedder's delays by query, for loadgen stub-embed -query-delays"
+  if [ -n "${OPT[graph-kinds]:-}" ]; then
+    [ -f "${OPT[graph-kinds]}" ] ||
+      die "$cmd: --graph-kinds '${OPT[graph-kinds]}' is not a file: loadgen meaning-bounds -out's JSON record of each kind's key, column, predicate and bound"
+  fi
+  if [ "$cmd" != shape ]; then
+    if ((${#GRAPH_BOUNDS[@]} > 0)) && [ -z "${OPT[graph-kinds]:-}" ]; then
+      die "$cmd: --graph-bound requires --graph-kinds FILE: loadgen meaning-bounds -out's JSON record, whose key, column and predicate match each graph to its kind"
+    fi
+    if ((${#GRAPH_BOUNDS[@]} == 0)) && [ -n "${OPT[graph-kinds]:-}" ]; then
+      die "$cmd: --graph-kinds belongs to --graph-bound, which is not given"
+    fi
+  fi
   if [ -n "${OPT[schedule]+set}" ]; then
     [ -f "$schedule" ] || die "$cmd: --schedule '$schedule' is not a file"
     schedule_hour=$(jq -er '
@@ -8424,6 +8438,7 @@ replay_mix_run() {
     runner_put "$schedule" "$schedule_path"
   fi
   [ -z "${OPT[webhook-rates]:-}" ] || runner_put "${OPT[webhook-rates]}" "/work/steps/$name/webhook-rates.json"
+  [ -n "$REPLAY_BASE_BUILD" ] || [ -z "${OPT[graph-kinds]:-}" ] || runner_put "${OPT[graph-kinds]}" "/work/steps/$name/graph-kinds.json"
   [ -z "${OPT[background-base]:-}" ] || runner_put "${OPT[background-base]}" "/work/steps/$name/$BACKGROUND_BASE_FILE"
   replay_credentials_prepare "$name"
   delivery_settings_give "$name"
@@ -8458,6 +8473,7 @@ replay_mix_run() {
   if [ -z "$REPLAY_BASE_BUILD" ] && ((${#GRAPH_BOUNDS[@]} > 0)); then
     pg_args=(-meaning-graphs)
     for bound in "${GRAPH_BOUNDS[@]}"; do pg_args+=(-bound "$bound"); done
+    pg_args+=(-graph-kinds "/work/steps/$name/graph-kinds.json")
   elif [ -z "$REPLAY_BASE_BUILD" ]; then
     replay_meaning_graphs_unread "$name"
   fi
@@ -8887,7 +8903,7 @@ cmd_run_job() {
         die "run-job: recall's --check-binary is a test binary, over the 1 MiB one ConfigMap holds, so no Job of run-job carries it; run cluster.sh recall --check-binary where the binary is"
         ;;
       --mix | --schedule | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | \
-        --hot-set-relations | --embed-query-delays | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
+        --hot-set-relations | --graph-kinds | --embed-query-delays | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
         --mark-sql | --guard-sql | --seed-manifest | --prepare-record | --ci-backfill-check)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"

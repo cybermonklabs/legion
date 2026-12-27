@@ -1052,6 +1052,32 @@ func TestJudgeVoidsARunWhoseLargeMeaningGraphsWereNotWalkable(t *testing.T) {
 	}
 }
 
+func TestJudgeJudgesEachPerKindGraphByItsOwnBoundAndUnknownAsUnmeasured(t *testing.T) {
+	bounds := map[string]meaningBound{
+		"issue":         {Bound: 5100, LargeWhen: ">="},
+		"comment_block": {Bound: 10000, LargeWhen: ">"},
+	}
+	issueBound := bounds["issue"]
+	commentBound := bounds["comment_block"]
+	issueWarm := judgeMeaningGraph{Partition: "public.meaning_vectors_p_infra", Graph: "public.meaning_vectors_p_infra_issue_hnsw", Kind: "issue", KindKey: "issue", Bound: &issueBound, Copies: map[string]int64{"issue": 6000, "comment_block": 500}, Walkable: true}
+	commentSmallCold := judgeMeaningGraph{Partition: "public.meaning_vectors_p_infra", Graph: "public.meaning_vectors_p_infra_comment_hnsw", Kind: "comment_block", KindKey: "comment", Bound: &commentBound, Copies: map[string]int64{"issue": 6000, "comment_block": 500}, Walkable: false}
+	commentLargeCold := judgeMeaningGraph{Partition: "public.meaning_vectors_p_infra", Graph: "public.meaning_vectors_p_infra_comment_hnsw", Kind: "comment_block", KindKey: "comment", Bound: &commentBound, Copies: map[string]int64{"issue": 6000, "comment_block": 10001}, Walkable: false}
+	unknownGraph := judgeMeaningGraph{Partition: "public.meaning_vectors_p_infra", Graph: "public.extra_hnsw", Kind: "unknown", Unmeasured: "predicate matches no kind", Copies: map[string]int64{"issue": 6000}, Walkable: false}
+
+	read := func(graphs ...judgeMeaningGraph) *judgeMeaningGraphsReading {
+		return &judgeMeaningGraphsReading{Bounds: bounds, Graphs: graphs}
+	}
+	if m := graphNotWalkableMeasure(&judgeMeaningGraphs{Start: read(issueWarm, commentSmallCold), End: read(issueWarm, commentSmallCold)}, ""); m.State != measurePass {
+		t.Errorf("cold small comment graph beside large warm issue graph = %+v, want pass", m)
+	}
+	if m := graphNotWalkableMeasure(&judgeMeaningGraphs{Start: read(issueWarm, commentSmallCold), End: read(issueWarm, commentLargeCold)}, ""); m.State != measureFail || !strings.Contains(m.Reason, "public.meaning_vectors_p_infra_comment_hnsw") {
+		t.Errorf("cold large comment graph = %+v, want fail naming comment graph", m)
+	}
+	if m := graphNotWalkableMeasure(&judgeMeaningGraphs{Start: read(issueWarm), End: read(issueWarm, unknownGraph)}, ""); m.State != measureUnmeasured || !strings.Contains(m.Reason, "public.extra_hnsw") || !strings.Contains(m.Reason, "unknown") {
+		t.Errorf("unknown-kind graph = %+v, want unmeasured naming graph and unknown", m)
+	}
+}
+
 // A base build's run, judge-input -base-build, holds no search void line, since its build has no
 // meaning-vector reach or prewarm, and holds run.base_build in their place; every other void line
 // stays, and its degraded answers count as any run's. The same step judged without the flag has

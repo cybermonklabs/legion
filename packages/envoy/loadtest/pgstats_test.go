@@ -115,12 +115,12 @@ func (f *fakePGStats) relationSizes(_ context.Context, names []string) ([]pgRela
 	return out, nil
 }
 
-func (f *fakePGStats) meaningGraphs(_ context.Context, bounds map[string]meaningBound) (meaningGraphsReading, error) {
+func (f *fakePGStats) meaningGraphs(_ context.Context, kinds meaningGraphKinds) (meaningGraphsReading, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	i := len(f.graphsAt)
 	f.graphsAt = append(f.graphsAt, f.windowReads)
-	f.graphsBounds = bounds
+	f.graphsBounds = kinds.bounds()
 	if i == 0 && f.graphsErr != nil {
 		return meaningGraphsReading{}, f.graphsErr
 	}
@@ -296,6 +296,20 @@ func fakeMeaningGraphs(walkable bool) meaningGraphsReading {
 var fakeMeaningBounds = map[string]meaningBound{"comment_block": {Bound: 10000, LargeWhen: ">"}, "issue": {Bound: 5100, LargeWhen: ">="}}
 
 const fakeMeaningBoundsFlag = "comment_block>10000,issue>=5100"
+
+func fakeMeaningKindsFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "graph-kinds.json")
+	if err := writeIndentedJSON(path, map[string]any{
+		"bounds": map[string]any{
+			"comment_block": map[string]any{"key": "comment", "column": "comment_bits", "predicate": "", "bound": 10000, "large_when": ">"},
+			"issue":         map[string]any{"key": "issue", "column": "embedding_prefix", "predicate": "kind = 'issue'", "bound": 5100, "large_when": ">="},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 func runPGStatementsAgainst(t *testing.T, db pgStatsDB, extra ...string) (string, pgStatementsOut, []byte, error) {
 	t.Helper()
@@ -867,7 +881,7 @@ func withFakePGStatementsSignals(t *testing.T) chan os.Signal {
 // and holds no meaning_graphs.
 func TestPGStatementsReadsTheMeaningGraphsAtBothEdges(t *testing.T) {
 	db := newFakePGStats()
-	_, f, _, err := runPGStatementsAgainst(t, db, "-meaning-graphs", "-bound", fakeMeaningBoundsFlag)
+	_, f, _, err := runPGStatementsAgainst(t, db, "-meaning-graphs", "-bound", fakeMeaningBoundsFlag, "-graph-kinds", fakeMeaningKindsFile(t))
 	if err != nil {
 		t.Fatalf("pg-statements: %v", err)
 	}
@@ -900,7 +914,7 @@ func TestPGStatementsReadsTheMeaningGraphsAtBothEdges(t *testing.T) {
 func TestPGStatementsRecordsAFailedMeaningGraphsReadingAsUnmeasured(t *testing.T) {
 	db := newFakePGStats()
 	db.graphsErr = errors.New(`relation "public.projects" does not exist`)
-	_, f, _, err := runPGStatementsAgainst(t, db, "-meaning-graphs", "-bound", fakeMeaningBoundsFlag)
+	_, f, _, err := runPGStatementsAgainst(t, db, "-meaning-graphs", "-bound", fakeMeaningBoundsFlag, "-graph-kinds", fakeMeaningKindsFile(t))
 	if err != nil {
 		t.Fatalf("pg-statements: %v", err)
 	}
@@ -916,6 +930,17 @@ func TestPGStatementsRecordsAFailedMeaningGraphsReadingAsUnmeasured(t *testing.T
 	}
 	if len(f.Statements) != 2 {
 		t.Errorf("the window holds %d statements, want the 2 that grew", len(f.Statements))
+	}
+}
+
+func TestPGStatementsRequiresTheServerKindsRecord(t *testing.T) {
+	db := newFakePGStats()
+	_, _, _, err := runPGStatementsAgainst(t, db, "-meaning-graphs", "-bound", fakeMeaningBoundsFlag)
+	if err == nil || !strings.Contains(err.Error(), "-graph-kinds") {
+		t.Fatalf("pg-statements without the server kinds record returned %v", err)
+	}
+	if len(db.graphsAt) != 0 {
+		t.Fatal("pg-statements read graph kinds without their source record")
 	}
 }
 

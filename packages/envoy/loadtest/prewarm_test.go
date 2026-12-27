@@ -329,6 +329,9 @@ func TestPrewarmReportPostsTheGraphsWarmByMinute(t *testing.T) {
 		{"graph": "public.meaning_vectors_p_small_hnsw", "large": false, "walkable": false, "why": "not resident", "bytes": 10},
 		{"graph": "public.meaning_vectors_p_legion_hnsw", "large": true, "walkable": true, "why": "", "bytes": 7000},
 	}
+	body["graphs"].([]map[string]any)[0]["kind"] = "document_block"
+	body["graphs"].([]map[string]any)[0]["kind_key"] = "document"
+	body["graphs"].([]map[string]any)[0]["bound"] = map[string]any{"bound": 10000, "large_when": ">"}
 	run := func(extra ...string) prewarmReport {
 		t.Helper()
 		out := filepath.Join(t.TempDir(), "r.json")
@@ -364,6 +367,10 @@ func TestPrewarmReportPostsTheGraphsWarmByMinute(t *testing.T) {
 	if len(r.GraphsStillCold) != 1 || r.GraphsStillCold[0].Graph != "public.meaning_vectors_p_infra_hnsw" ||
 		r.GraphsStillCold[0].Why != "no residency row under this start" || r.GraphsStillCold[0].Bytes != 5000 {
 		t.Errorf("graphs still cold %+v, want the large graph not walkable with why", r.GraphsStillCold)
+	}
+	if len(r.GraphsStillCold) != 1 || r.GraphsStillCold[0].Kind != "document_block" || r.GraphsStillCold[0].KindKey != "document" ||
+		r.GraphsStillCold[0].Bound == nil || *r.GraphsStillCold[0].Bound != (meaningBound{Bound: 10000, LargeWhen: ">"}) {
+		t.Fatalf("the still-cold graph lost its kind or bound: %+v", r.GraphsStillCold)
 	}
 
 	if base := run("-base-build"); base.GraphsByMinute != nil || base.GraphsStillCold != nil {

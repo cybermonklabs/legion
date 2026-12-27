@@ -934,7 +934,7 @@ func (f *fakeCampaignTools) UnruledTables(context.Context, string) ([]string, er
 	return f.unruled, nil
 }
 
-func (f *fakeCampaignTools) MeaningBounds(_ context.Context, _, _, commit string, constants []string) (string, error) {
+func (f *fakeCampaignTools) MeaningBounds(_ context.Context, _, _, commit, out string, constants []string) (string, error) {
 	values := map[string]any{}
 	for _, name := range constants {
 		values[name] = map[string]any{"value": f.depths[commit], "decl": "var", "file": "packages/envoy/internal/dispatch/api/search.go", "symbol": name}
@@ -944,9 +944,23 @@ func (f *fakeCampaignTools) MeaningBounds(_ context.Context, _, _, commit string
 	if err := json.Unmarshal([]byte(rest), &rec); err != nil {
 		return "", err
 	}
-	rec["commit"], rec["constants"] = commit, values
+	rec["commit"] = commit
+	if len(values) > 0 {
+		rec["constants"] = values
+	}
 	b, err := json.Marshal(rec)
-	return first + "\n" + string(b) + "\n", err
+	if err != nil {
+		return "", err
+	}
+	if out != "" {
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(out, append(b, '\n'), 0o644); err != nil {
+			return "", err
+		}
+	}
+	return first + "\n" + string(b) + "\n", nil
 }
 
 func (f *fakeCampaignTools) ListInstances(_ context.Context, _, prefix string) ([]json.RawMessage, error) {
@@ -989,7 +1003,7 @@ const (
 	testSearchFailedLine = `time=2026-12-22T09:01:40Z level=ERROR msg="dispatch: the background build of the search indexes failed; trying again later" retry=1m0s`
 )
 
-const testMeaningBounds = "-bound ask_part>10000 -bound issue>=5100\n{\"commit\": \"0123456789abcdef\", \"bounds\": {\"ask_part\": {\"bound\": 10000, \"large_when\": \">\"}, \"issue\": {\"bound\": 5100, \"large_when\": \">=\"}}}\n"
+const testMeaningBounds = "-bound ask_part>10000 -bound issue>=5100\n{\"commit\": \"0123456789abcdef\", \"bounds\": {\"ask_part\": {\"key\": \"ask\", \"column\": \"embedding_prefix\", \"predicate\": \"kind = 'ask_part'\", \"bound\": 10000, \"large_when\": \">\"}, \"issue\": {\"key\": \"issue\", \"column\": \"embedding_prefix\", \"predicate\": \"kind = 'issue'\", \"bound\": 5100, \"large_when\": \">=\"}}}\n"
 
 type testCampaign struct {
 	t          *testing.T

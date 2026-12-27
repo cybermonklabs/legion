@@ -465,8 +465,22 @@ type shapeStillCold struct {
 }
 
 type shapeColdGraph struct {
-	Graph string `json:"graph"`
-	Why   string `json:"why"`
+	Partition string        `json:"partition,omitempty"`
+	Graph     string        `json:"graph"`
+	Kind      string        `json:"kind,omitempty"`
+	KindKey   string        `json:"kind_key,omitempty"`
+	Bound     *meaningBound `json:"bound,omitempty"`
+	Why       string        `json:"why"`
+}
+
+func shapeColdGraphLabel(partition, graph, kind string) string {
+	if graph != "" {
+		return graph
+	}
+	if kind != "" && kind != meaningGraphKindAll {
+		return fmt.Sprintf("%s (%s, no graph)", partition, kind)
+	}
+	return fmt.Sprintf("%s (no graph)", partition)
 }
 
 const shapeGraphsWaitLate = "late"
@@ -477,10 +491,14 @@ type shapeGraphsWarm struct {
 	ReadAt        *time.Time `json:"read_at"`
 	ServerStarted *time.Time `json:"server_started"`
 	Graphs        []struct {
-		Graph    string `json:"graph"`
-		Large    bool   `json:"large"`
-		Walkable bool   `json:"walkable"`
-		Why      string `json:"why"`
+		Partition string        `json:"partition,omitempty"`
+		Graph     string        `json:"graph"`
+		Kind      string        `json:"kind,omitempty"`
+		KindKey   string        `json:"kind_key,omitempty"`
+		Bound     *meaningBound `json:"bound,omitempty"`
+		Large     bool          `json:"large"`
+		Walkable  bool          `json:"walkable"`
+		Why       string        `json:"why"`
 	} `json:"graphs"`
 }
 
@@ -1047,7 +1065,7 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 		var cold []string
 		for _, g := range warm.Graphs {
 			if g.Large && !g.Walkable {
-				cold = append(cold, g.Graph)
+				cold = append(cold, shapeColdGraphLabel(g.Partition, g.Graph, g.Kind))
 			}
 		}
 		void(voidColdGraph, fmt.Sprintf("the meaning graphs were not walkable before the warm-up (%s gave up: %s; still cold: %s), so nothing was replayed",
@@ -2227,7 +2245,7 @@ func readStillCold(dir string) (*shapeStillCold, error) {
 	}
 	for _, g := range warm.Graphs {
 		if g.Large && !g.Walkable {
-			cold.Graphs = append(cold.Graphs, shapeColdGraph{Graph: g.Graph, Why: g.Why})
+			cold.Graphs = append(cold.Graphs, shapeColdGraph{Partition: g.Partition, Graph: g.Graph, Kind: g.Kind, KindKey: g.KindKey, Bound: g.Bound, Why: g.Why})
 		}
 	}
 	f, err := os.Open(filepath.Join(dir, cold.Log))
@@ -2706,7 +2724,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 		}
 		fmt.Fprintf(&b, "\n### %s, %s\n\n", name, dir)
 		for _, g := range cold.Graphs {
-			fmt.Fprintf(&b, "- %s still cold: %s\n", g.Graph, cmp.Or(g.Why, "no reason given"))
+			fmt.Fprintf(&b, "- %s still cold: %s\n", shapeColdGraphLabel(g.Partition, g.Graph, g.Kind), cmp.Or(g.Why, "no reason given"))
 		}
 		if len(cold.Graphs) == 0 {
 			b.WriteString("- no large graph still cold\n")

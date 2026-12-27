@@ -58,6 +58,7 @@ cmd_shape() {
   if [ -n "$REPLAY_BASE_BUILD" ]; then
     [ "${OPT[run-kind]}" = control ] || die "shape: --base-build runs the control, so its --run-kind is control, not '${OPT[run-kind]}'"
     ((${#GRAPH_BOUNDS[@]} == 0)) || die "shape: --graph-bound belongs to the graph waits, and --base-build runs none: $SHAPE_BASE_BUILD_NOTE"
+    [ -z "${OPT[graph-kinds]:-}" ] || die "shape: --graph-kinds belongs to the graph waits, and --base-build runs none: $SHAPE_BASE_BUILD_NOTE"
     [ -z "${OPT[prewarm-log-pattern]+set}" ] || die "shape: --prewarm-log-pattern belongs to the graph waits, and --base-build runs none: $SHAPE_BASE_BUILD_NOTE"
     [ -z "${OPT[after-hour-bound]+set}" ] ||
       die "shape: --after-hour-bound is the bound of item 2's counts after the measured step of a run at the head's build, and --base-build runs the base's control, which has none"
@@ -65,6 +66,8 @@ cmd_shape() {
     [ "${OPT[run-kind]}" != control ] || die "shape: --run-kind control is the base's control run, which --base-build runs"
     ((${#GRAPH_BOUNDS[@]} > 0)) ||
       die "shape: --graph-bound is required, once for each kind the server's build bounds (KIND>N or KIND>=N, as loadgen meaning-bounds prints them): every graph wait and every reading of the meaning graphs takes them"
+    [ -n "${OPT[graph-kinds]:-}" ] ||
+      die "shape: --graph-kinds FILE is required: loadgen meaning-bounds -out's JSON record, whose key, column and predicate match each graph to its kind"
   fi
   AFTER_HOUR_BOUND_S=""
   if [ -n "${OPT[after-hour-bound]+set}" ]; then
@@ -1206,7 +1209,7 @@ shape_past_60_watch() {
       case $walked in
         0) note "replay-mix $name: the meaning graphs are walkable again, so the prewarm has ended; the step's window runs $SHAPE_PREWARM_SECONDS s at least" ;;
         1) note "replay-mix $name: the prewarm log did not grow for $SHAPE_GRAPH_STALL_AFTER, so the prewarm has ended at its last pass line with the meaning graphs not walkable; the step's window runs $SHAPE_PREWARM_SECONDS s at least" ;;
-        4) die "replay-mix $name: loadgen graph-walkable refused its wait (exit 4): it cannot read its stall log $step/$(prewarm_log_file "$name"), or the catalog holds copies of a kind no --graph-bound gives a bound of; see $dir/$job.log" ;;
+        4) die "replay-mix $name: loadgen graph-walkable refused its wait (exit 4): it cannot read its stall log $step/$(prewarm_log_file "$name"), the catalog holds copies of a kind no --graph-bound gives a bound of, or an HNSW graph matches no kind of --graph-kinds; see $dir/$job.log" ;;
         *) die "replay-mix $name: loadgen graph-walkable after the $id step's restart ended with '$walked'; see $dir/$job.log" ;;
       esac
       SHAPE_PAST_60_WRC=$walked
@@ -1305,7 +1308,7 @@ prewarm_graph_wait() {
   case $PREWARM_WRC in
     0) ;;
     1) note "replay-mix $name: the meaning graphs were not walkable again within the $rest s left of the step's window, or before its yield; the step's report says they did not return" ;;
-    4) die "replay-mix $name: loadgen graph-walkable refused its wait (exit 4): it cannot read its stall log /work/steps/$name/$(prewarm_log_file "$name"), or the catalog holds copies of a kind no --graph-bound gives a bound of; see $dir/$job.log" ;;
+    4) die "replay-mix $name: loadgen graph-walkable refused its wait (exit 4): it cannot read its stall log /work/steps/$name/$(prewarm_log_file "$name"), the catalog holds copies of a kind no --graph-bound gives a bound of, or an HNSW graph matches no kind of --graph-kinds; see $dir/$job.log" ;;
     *) die "replay-mix $name: loadgen graph-walkable after the $id step's ${PREWARM_KIND[$id]} ended with '$PREWARM_WRC'; see $dir/$job.log" ;;
   esac
 }
@@ -1330,12 +1333,12 @@ shape_past_60_end() {
 }
 
 graph_walkable_script() {
-  local out=$1 bounds="" bound
+  local out=$1 bounds="" bound kinds=${1%/*}/graph-kinds.json
   shift
   for bound in ${GRAPH_BOUNDS[@]+"${GRAPH_BOUNDS[@]}"}; do bounds+=" -bound '$bound'"; done
   # shellcheck disable=SC2016
-  printf '# graph-walkable\nDSN_DBNAME=dispatch\n%s\n/work/loadgen graph-walkable -pg-file "$f" -wait %s%s -out %s\n' \
-    "$COPY_DSN_ENV_PREFIX" "$*" "$bounds" "$out"
+  printf '# graph-walkable\nDSN_DBNAME=dispatch\n%s\n/work/loadgen graph-walkable -pg-file "$f" -wait %s%s -out %s -graph-kinds %s\n' \
+    "$COPY_DSN_ENV_PREFIX" "$*" "$bounds" "$out" "$kinds"
 }
 
 replay_graphs_warm() {
@@ -1363,7 +1366,7 @@ replay_graphs_warm() {
   case $rc in
     0 | 1) ;;
     3) [ -n "$deadline" ] || die "replay-mix $name: loadgen graph-walkable ended late (exit 3), though its wait had no -deadline: $output" ;;
-    4) die "replay-mix $name: loadgen graph-walkable refused its wait (exit 4): it cannot read its stall log $log, or the catalog holds copies of a kind no --graph-bound gives a bound of: $output" ;;
+    4) die "replay-mix $name: loadgen graph-walkable refused its wait (exit 4): it cannot read its stall log $log, the catalog holds copies of a kind no --graph-bound gives a bound of, or an HNSW graph matches no kind of --graph-kinds: $output" ;;
     *) die "replay-mix $name: loadgen graph-walkable ended with exit $rc (above), so whether the meaning graphs are walkable is unknown and no replay ran" ;;
   esac
   replay_prewarm_rate "$name"

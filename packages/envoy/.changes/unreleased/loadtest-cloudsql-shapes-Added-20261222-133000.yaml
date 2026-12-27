@@ -197,6 +197,7 @@ body: |-
   The copy, private-copy scrub and background tests whose migrated template and seeded fixture
   fill a 60-second budget run as medium tests with the moderate timeout, each in one target, and
   four fast loadtest tests give up their medium budgets for them and run as small tests.
+  `loadgen graph-walkable` and `pg-statements -meaning-graphs` read every usable HNSW graph per `meaning_vectors` partition by access method and `graph_oid`, match each graph's predicate or key column against `meaning-bounds -out`'s required `-graph-kinds` record (`unknown` when unmatched, `all` for a partition's lone unfiltered graph), and carry one entry per graph with its kind and bound through the judge, prewarm report and shapes report.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502
