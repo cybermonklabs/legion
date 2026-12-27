@@ -52,7 +52,7 @@ its work is done, folded into another issue or no longer needed.
 
 The controller never takes an issue on its own, whatever slots are free: Legion works what a person
 hands it, and the clear defects its own agents report. You can also ask the
-controller to hand an issue over for you, in a message or in Slack. An agent that finds a defect
+controller in a message to hand an issue over for you. An agent that finds a defect
 outside its own issue whose fix needs no choice of yours fixes it itself, in a separate pull
 request of its tree, from the repository's default branch, in whichever repository the
 defect is. The controller
@@ -69,22 +69,6 @@ the work first: an issue starts no phase of its own while Dispatch shows an open
 so a parent's own pull request is built and merged after its children's. A child filed under an
 issue already at work stops that issue's phase. The issue waits, shown `in_progress`, and goes on
 by itself once its children are done ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
-
-## Ask Legion in Slack
-
-In a Slack channel your operator connected to the project, mention the Legion app (`@Legion`) and
-the project's controller answers in that thread:
-
-- A question about what Legion is doing ("what are you working on?", "where is ACME-12?") is
-  answered from the daemon's state and Dispatch.
-- A request for work is filed as a Dispatch issue in the project, and the reply names it with its
-  link. The issue carries the `legion` label, so Legion takes it, only when you ask Legion to do the
-  work; otherwise it waits for a person to hand it over.
-- A question an issue's architect owns is passed to that architect, and the reply says so; its
-  answer comes on the issue.
-
-The controller answers only the channels the operator listed, and not while it is stopped: a
-mention made then gets no reply, so ask again once it runs.
 
 ## Answer the questions and approve the spec
 
