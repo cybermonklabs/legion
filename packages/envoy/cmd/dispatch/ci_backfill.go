@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -24,10 +25,13 @@ import (
 const ciBackfillUserAgent = "envoy-dispatch-ci-backfill"
 
 func ciBackfill(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
-	return runCIBackfill(ctx, args, env, out, errOut, clock.Real(), nil)
+	return runCIBackfill(ctx, args, env, out, errOut, clock.Real(), nil, nil)
 }
 
-func runCIBackfill(ctx context.Context, args []string, env settingValues, out, errOut io.Writer, clk clock.Clock, network http.RoundTripper) int {
+// natsLog is the NATS client's logger, and nil keeps the process's default logger. The client
+// writes its close lines after Close returns, so a caller inside a test binary passes a logger it
+// owns, and no later test that swaps the default logger reads them.
+func runCIBackfill(ctx context.Context, args []string, env settingValues, out, errOut io.Writer, clk clock.Clock, network http.RoundTripper, natsLog *slog.Logger) int {
 	flags := flag.NewFlagSet("ci-backfill", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	flags.Usage = func() {
@@ -86,7 +90,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		return 1
 	}
 	defer database.Pool.Close()
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-ci-backfill"))
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-ci-backfill"), bus.WithLogger(natsLog))
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: connect NATS: %v\n", err)
 		return 1

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `ci-backfill` and the `ci-lane` control commands take the logger of their NATS client from their
+  caller. A test that runs either command inside its test binary gives the client a logger it owns,
+  so the client's "envoy nats disconnected" and "envoy nats connection closed" lines, which it
+  writes after `Close` returns, no longer land in a later test that replaced the process's default
+  logger and reads every record. The deployed commands pass none and keep the default logger.
+time: 2026-12-27T23:45:00Z
+custom:
+  Issue: INFRA-8087

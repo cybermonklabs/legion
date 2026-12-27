@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -265,11 +267,19 @@ type backfillRig struct {
 	clock   *clocktest.Fake
 	env     map[string]string
 	network http.RoundTripper
+	natsLog *slog.Logger
 }
 
 func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 	t.Helper()
 	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start)}
+	natsLines := &logtest.Buffer{}
+	r.natsLog = slog.New(slog.NewTextHandler(natsLines, nil))
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the commands' NATS client lines:\n%s", natsLines.String())
+		}
+	})
 	r.activateLongAgo()
 	r.clock.MoveAtEachArm(t)
 	_, r.natsURL = testnats.Start(t)
@@ -389,7 +399,7 @@ func wholeRun(sha string, id, suite int64, name string) []string {
 func (r *backfillRig) run(args ...string) (int, string) {
 	r.t.Helper()
 	var out bytes.Buffer
-	code := runCIBackfill(r.t.Context(), args, envGetter(r.env), &out, &out, r.clock, r.network)
+	code := runCIBackfill(r.t.Context(), args, envGetter(r.env), &out, &out, r.clock, r.network, r.natsLog)
 	return code, out.String()
 }
 
