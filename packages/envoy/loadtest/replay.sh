@@ -376,6 +376,9 @@ cmd_replay_get() {
   has_seed=$(jq '.seed != null' "$manifest")
   if [ "$has_seed" = true ]; then
     running postgres || die "Postgres is not running; stack.sh start first (replay-get restores the seed into it)"
+    local build_versions
+    build_versions=$(stack_build_migration_versions) || exit 1
+    seed_reuse_check "$build_versions" "$(jq -er .seed.migration "$manifest")" "manifest $manifest" manifest
   fi
   local started=$SECONDS
   replay_get_bundle "$manifest" "$REPLAY_DIR" "$from_dir" loadgen
@@ -420,6 +423,8 @@ cmd_replay_prepare() {
   [ $# -eq 0 ] || die "usage: stack.sh replay-prepare"
   need_stack
   running postgres || die "Postgres is not running; stack.sh start first"
+  local build_versions
+  build_versions=$(stack_build_migration_versions) || exit 1
   build_key
   local restored=$REPLAY_DIR/seed-restored.json
   { [ -f "$restored" ] && db_exists "$REPLAY_SEED_DB"; } ||
@@ -433,13 +438,15 @@ cmd_replay_prepare() {
     die "the restored replay seed's check did not pass (the manifest's seed.check.passed is not true); refusing to prepare it"
   local db=dispatch_replay_$BUILD_KEY rec=$REPLAY_DIR/prepared/$BUILD_KEY.json
   if [ -f "$rec" ] && db_exists "$db" && [ "$(jq -r .seed_dump_sha256 "$rec")" = "$seed_sha" ] &&
-    retired_fills_finished sql "$db"; then
+    retired_fills_finished sql "$db" "$build_versions"; then
+    seed_template_check sql "$db" "$build_versions"
     touch_prepared "$rec"
     note "prepared template $db for this build (envoy-dispatch from $BUILD_COMMIT) exists; reused"
     return 0
   fi
-  retired_fills_finished sql "$REPLAY_SEED_DB" ||
-    die "replay-prepare: $(retired_fills_refusal "$REPLAY_SEED_DB") Run that release on postgres://postgres@127.0.0.1:$(port postgres)/$REPLAY_SEED_DB, stop it once the fills finish, then run stack.sh replay-prepare again: it starts the build under test only on a seed whose fills are confirmed finished"
+  retired_fills_finished sql "$REPLAY_SEED_DB" "$build_versions" ||
+    die "replay-prepare: $(retired_fills_refusal "$REPLAY_SEED_DB") Run that release on postgres://postgres@127.0.0.1:$(port postgres)/$REPLAY_SEED_DB and stop it once the fills finish. Before preparing a template, move any old replay ID tables as README.md, Finishing the seed's one-time fills, describes; then run stack.sh replay-prepare again"
+  seed_template_check sql "$REPLAY_SEED_DB" "$build_versions"
   local p
   for p in nats listener; do [ -x "$(binary_of "$p")" ] || die "no $(binary_of "$p"); run stack.sh setup first"; done
   local started=$SECONDS log=$LOGS/dispatch-replay-prepare-$BUILD_KEY.log
@@ -508,6 +515,8 @@ cmd_reset_replay() {
   local log=${1:-$LOGS/dispatch.log}
   need_stack
   running postgres || die "Postgres is not running; stack.sh start first"
+  local build_versions
+  build_versions=$(stack_build_migration_versions) || exit 1
   build_key
   local db=dispatch_replay_$BUILD_KEY rec=$REPLAY_DIR/prepared/$BUILD_KEY.json restored=$REPLAY_DIR/seed-restored.json
   { [ -f "$rec" ] && db_exists "$db"; } ||
@@ -516,8 +525,9 @@ cmd_reset_replay() {
   seed_sha=$(jq -r .seed_dump_sha256 "$rec")
   { [ -f "$restored" ] && [ "$(jq -r .seed_dump_sha256 "$restored")" = "$seed_sha" ]; } ||
     die "prepared template $db was made from seed dump $seed_sha, not the restored one; run stack.sh replay-prepare"
-  retired_fills_finished sql "$db" ||
+  retired_fills_finished sql "$db" "$build_versions" ||
     die "the one-time fills that Dispatch no longer runs are not confirmed finished in prepared template $db; run stack.sh replay-prepare, which makes it again from a finished seed or says how to finish the seed"
+  seed_template_check sql "$db" "$build_versions"
   local last=$REPLAY_DIR/last-reset.json
   rm -f -- "$last"
   stop_one dispatch

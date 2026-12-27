@@ -37,10 +37,12 @@
 #
 # A --replay step replays the LINUX bundle (README.md, The replay) instead: stack.sh setup
 # (incremental; with --dispatch-commit, envoy-dispatch from that commit, a rev that names no commit
-# refused before anything starts), start, replay-get (the manifest's parts, default
-# replay-2026-10-26.json; nothing to do once done; LOADTEST_REPLAY_ISSUE names the issue they are
-# file artifacts of and is required, refused here before anything starts), replay-prepare (this
-# build's template, once per build, refused until the seed's retired fills are confirmed finished)
+# refused before anything starts), start, replay-get (the manifest's parts; for a current build
+# --manifest must name the manifest of a dump whose retired fills finished, since the default,
+# replay-2026-10-26.json, is refused before transfer; compatibility and hashes are checked even for
+# cached parts; LOADTEST_REPLAY_ISSUE names the issue the parts are file artifacts of and is
+# required), replay-prepare (this build's template, once per build; for a build holding any
+# retired-fill creator, refused until the seed's retired fills are confirmed finished)
 # and reset --replay, then `loadgen run -source replay` with the
 # -replay-* flags: --rate, --reads, --read-mix, --uploads, --from, --to, --roster and --keys-file
 # are -replay-rate, -replay-reads, -replay-read-mix, -replay-uploads, -replay-from, -replay-to,

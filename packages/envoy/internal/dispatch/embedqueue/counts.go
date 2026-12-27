@@ -52,20 +52,9 @@ const (
 // recounted at most that much longer.
 const coverageFirstBackoff = 10 * time.Second
 
-// coverageRecountTimeout is T, the one deadline of a whole recount (CountsDeps.recount). It is
-// sized as the larger of two times. The first is four times the recount's own longest time in the
-// coverage-scale Job, rounded up to the next 10 s. The second is four times the longer of two
-// production runs of main's coverage statement, a first run and a second run right after it,
-// through a production read-only login; where that login's 30 s statement bound cut a run, the
-// bound is at least 120 s.
-//
-// The scale run at 4c73bcc9 (2026-11-24), at scale 3.6 of scripts/coverage-scale.sh's corpus,
-// held 3,582,232 items, 2.2 times production's 1,622,093 on 2026-11-24. Its longest whole recount
-// took 18,167 ms, in the state where no page of embeddings is all-visible ("all"). Four times
-// 18,167 ms, rounded up, is 80 s. A raise of the bound lengthens the span coverageDeltaBound is
-// sized over, one recount bound and one fold period.
-//
-// The recounts' spacing follows from it (recountGap).
+// coverageRecountTimeout bounds one recount, including the first count over empty coverage
+// tables. Keeping it finite bounds the delta rows that coverageDeltaBound must allow between
+// folds while a recount holds the shared lock.
 const coverageRecountTimeout = 80 * time.Second
 
 // recountSchedule is the recount's interval and jitter for T, the recount's deadline: the

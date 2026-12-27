@@ -126,10 +126,13 @@ The [store's contract](https://github.com/cybermonklabs/legion/blob/main/package
 
 Keep a Dispatch server running while the queue worker rebuilds the rows.
 Run the following with `psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1`.
+The recipe disables this session's statement timeout so the whole-source insert is not cut short by the server role's 30-second default.
 It queues every current source item, including an item whose `search_items` row is missing, and every existing search row so the worker also removes rows whose source is gone.
 The worker reads current source rows when it drains each batch; do not truncate `search_items` or reset a retired fill marker.
 
 ```sql
+set statement_timeout = 0;
+
 insert into search_items_queue (kind, item_id)
 select 'issue', key from issues
 union
@@ -146,6 +149,7 @@ select kind, id from search_items;
 
 The rebuild runs in the worker's ordinary batches while searches remain available.
 Search can omit an item whose row is missing until its batch finishes.
+The new text of an edit can wait behind the rows queued before it.
 Repeat `select count(*) from search_items_queue;` until the queue is empty, then search for the item again.
 On a database receiving writes, new queue entries can arrive during that wait.
 The recipe rebuilds `search_items` from its sources; it does not repair a missing `document_search` row or another source projection.
@@ -337,7 +341,8 @@ The [HTTP API reference](/legion/dispatch/reference/api/) defines the report and
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines coverage storage and read bounds.
 
 Coverage reconciliation checks source rows, including writes made with triggers disabled or under `session_replication_role = replica`.
-After such writes, as in a restored copy, the report counts too little until the next recount ends, which each server runs as soon as it serves and logs as `coverage counts recounted`.
+After such writes, the report can count too many or too few items until the next recount ends.
+Each server starts a recount as soon as it serves and logs completion as `coverage counts recounted`; later writes made with triggers disabled wait for the periodic recount.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) documents the reconciliation schedule, bounds and diagnostics.
 
 The report's statement runs in a read-only transaction under a `statement_timeout` of 10 s:

@@ -1424,9 +1424,11 @@ Before rolling back to a release that builds them at startup, wait until all the
 
 This version reads what ten one-time fills of earlier releases wrote as complete, and runs none of them.
 Before you upgrade an existing database, run this query on it.
-If it does not answer `0`, keep a database running `legion-envoy-v45.3.0` or later on its own release until it does.
+If it does not answer `0`, keep the database on `legion-envoy-v45.3.0`, or a later release that still runs the fills, until it does.
 A database running an older release must first upgrade to `legion-envoy-v45.3.0` and wait for `0` before upgrading further.
 A failed query, including one whose fill tables do not exist yet, does not confirm completion.
+If this version already runs on a database that an earlier release created, and the query answers above `0`, run a release that still runs the fills until it answers `0`, then return to this version.
+Restoring a backup taken before the fills finished leaves the same gap under this release, and the auto-deployer starts the newest image without asking.
 
 ```sql
 select (select count(*) from session_titles_backfill)
@@ -1441,7 +1443,7 @@ select (select count(*) from session_titles_backfill)
      + case when exists (select from search_coverage_filled) then 0 else 1 end as unfinished;
 ```
 
-Otherwise searches, issue lists, priorities and session names leave out or misreport the rows a fill had not reached.
+Otherwise searches, issue lists, priorities, session names, the Legion board and Legion facts leave out or misreport the rows a fill had not reached.
 A database this version creates has no older rows and needs no fill, whatever the query answers.
 
 `migrate` also fails when it cannot count the asks outside `asks_anchor_artifact_id`; a start with

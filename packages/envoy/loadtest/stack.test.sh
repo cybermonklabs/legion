@@ -6,6 +6,8 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fixtures=$here/testdata
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
+retired_fill_creators=(20261101182501 20261109120100 20261117100016 20261124011834 20261201082431
+  20261203101734 20261204124952 20261205103102 20261206010102 20261206095644)
 
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
@@ -128,6 +130,11 @@ write_fixture_record() {
   write_build_json "$1" "$tree" head tree false '' '' false
 }
 
+identify_record() {
+  # shellcheck disable=SC2016 # jq expands the filter's variable.
+  json_set "$BIN/envoy-dispatch.json" '.dispatch_binary_sha256 = $sha' --arg sha "$(sha256_of "$BIN/envoy-dispatch")"
+}
+
 case_historical() (
   rig historical
   printf '2\n' >"$ROOT/help-exit"
@@ -184,12 +191,13 @@ case_readyz_timeout() (
 
 case_record_readers() (
   rig "$1"
-  local record=$fixtures/$1.json sha commit fixture_migration fixture_versions
+  local record=$BIN/envoy-dispatch.json sha commit fixture_migration fixture_versions
+  cp -- "$fixtures/$1.json" "$record"
+  identify_record
   sha=$(jq -er .dispatch_binary_sha256 "$record")
   commit=$(jq -er .dispatch_commit "$record")
   fixture_migration=$(jq -er .newest_migration "$record")
   fixture_versions=$(jq -ec .migrations "$record")
-  cp -- "$record" "$BIN/envoy-dispatch.json"
   launch
   local pprof=DISPATCH_PPROF_PORT
   if jq -e '.dispatch_pprof_overlay == true' "$record" >/dev/null; then pprof=LOADTEST_DISPATCH_PPROF_PORT; fi
@@ -213,15 +221,23 @@ BASH
 if [ "${1:-}" = --version ]; then echo 'pg_dump (PostgreSQL) 18.6'; exit 0; fi
 printf 'dump\n' >"${*: -1}"
 BASH
+  printf '%s\n' "$fixture_versions" >"$ROOT/ledger.json"
+  cat >"$PGBIN/psql" <<'BASH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then echo 'psql (PostgreSQL) 18.6'; else cat "$(dirname -- "$(dirname -- "$0")")/ledger.json"; fi
+BASH
+  chmod +x -- "$PGBIN/psql"
   chmod +x -- "$ROOT/lib/stack.sh" "$PGBIN/postgres" "$PGBIN/pg_dump"
   cp -p -- "$BIN/envoy-dispatch" "$BIN/nats-server"
   cp -p -- "$BIN/envoy-dispatch" "$BIN/envoy-listener"
   cp -p -- "$BIN/envoy-dispatch" "$BIN/loadgen"
-  db_exists() { [ "$1" = "$REPLAY_SEED_DB" ]; }
   build_commit() { echo checkout; }
   build_dirty() { echo false; }
   sql() {
     case "$2" in
+      "select count(*) from pg_database where datname = "*)
+        if [[ $2 == *"'$REPLAY_SEED_DB'" ]]; then echo 1; else echo 0; fi
+        ;;
       *search_coverage_filled*) echo 0 ;;
       'select max(version)'*) printf '%s\n' "$fixture_migration" ;;
       'select coalesce(json_agg'*) printf '%s\n' "$fixture_versions" ;;
@@ -261,6 +277,15 @@ BASH
   fi
   grep -F "Dispatch $commit" "$ROOT/prepare-notes" | grep -qF '99999999999999' || fail 'prepare_stack did not name the build and missing migration'
   printf 'PASS: %s: prepare_stack migrations\n' "$1"
+  jq 'del(.migrations)' "$compatible" >"$SEED_META"
+  local creator=20261101182501
+  jq --argjson creator "$creator" '.migrations | map(select(. != $creator))' "$record" >"$ROOT/ledger.json"
+  if bash -c 'source "$1"; resolve_paths; prepare_stack' _ "$ROOT/lib/common.sh" 2>"$ROOT/prepare-notes"; then
+    fail 'prepare_stack accepted a missing creator with highest-only seed metadata'
+  fi
+  grep -qF "$creator" "$ROOT/prepare-notes" || fail 'prepare_stack did not read the template ledger'
+  printf '%s\n' "$fixture_versions" >"$ROOT/ledger.json"
+  bash -c 'source "$1"; resolve_paths; prepare_stack' _ "$ROOT/lib/common.sh"
 
   # shellcheck disable=SC2034 # cmd_replay_seed reads REPLAY_MIGRATION.
   REPLAY_MIGRATION=$fixture_migration
@@ -279,27 +304,35 @@ BASH
 
 case_replay_fills() (
   rig replay-fills
-  local record=$fixtures/build-record-migrate-step.json dbs=$ROOT/dbs key template prepared migration answer
+  local record=$BIN/envoy-dispatch.json dbs=$ROOT/dbs key template prepared fixture_migration fixture_ledger answer command creator
+  cp -- "$fixtures/build-record-migrate-step.json" "$record"
+  identify_record
   key=$(jq -r '.dispatch_binary_sha256[:16]' "$record")
   template=dispatch_replay_$key prepared=$REPLAY_DIR/prepared/$key.json
-  migration=$(jq -r .newest_migration "$record")
+  fixture_migration=$(jq -r .newest_migration "$record")
+  fixture_ledger=$(jq -c .migrations "$record")
   mkdir -p -- "$dbs" "$REPLAY_DIR"
-  cp -- "$record" "$BIN/envoy-dispatch.json"
   cp -p -- "$BIN/envoy-dispatch" "$BIN/nats-server"
   cp -p -- "$BIN/envoy-dispatch" "$BIN/envoy-listener"
   printf '{"migration":114,"seed_dump_sha256":"fake-dump","check_passed":true}\n' >"$REPLAY_DIR/seed-restored.json"
-  db_exists() { [ -f "$dbs/$1" ]; }
   sql() {
     local name
     case "$2" in
+      "select count(*) from pg_database where datname = "*)
+        name=${2#*"'"}
+        name=${name%"'"}
+        if [ -f "$dbs/$name" ]; then echo 1; else echo 0; fi
+        ;;
       *search_coverage_filled*)
+        printf '%s\n' "$1" >>"$ROOT/fill-reads"
         if [ "$(<"$dbs/$1")" = error ]; then
           printf 'ERROR:  relation "public.session_titles_backfill" does not exist\n' >&2
           return 1
         fi
         cat -- "$dbs/$1"
         ;;
-      'select max(version)'*) printf '%s\n' "$migration" ;;
+      'select max(version)'*) printf '%s\n' "$fixture_migration" ;;
+      'select coalesce(json_agg(version order by version)'*) printf '%s\n' "$fixture_ledger" ;;
       'select to_regclass'*) echo f ;;
       'drop database if exists '*) rm -f -- "$dbs/${2##* }" ;;
       'create database '*' template '*)
@@ -314,6 +347,10 @@ case_replay_fills() (
   wait_quiet() { QUIET_SECONDS=0; }
   start_listener() { :; }
   start_nats() { :; }
+  loadgen() {
+    [[ $* == 'replay-checksum -db dispatch' ]] || fail "unexpected loadgen: $*"
+    printf '{"md5":"old-pair"}\n'
+  }
 
   for answer in 1 '' error; do
     printf '%s\n' "$answer" >"$dbs/$REPLAY_SEED_DB"
@@ -326,7 +363,7 @@ case_replay_fills() (
 
   printf '0\n' >"$dbs/$REPLAY_SEED_DB"
   cmd_replay_prepare
-  jq -e --argjson v "$migration" '.seed_dump_sha256 == "fake-dump" and .migration_before == $v' "$prepared" >/dev/null ||
+  jq -e --argjson v "$fixture_migration" '.seed_dump_sha256 == "fake-dump" and .migration_before == $v' "$prepared" >/dev/null ||
     fail "replay-prepare did not record the finished seed at the migration its database holds: $(<"$prepared")"
   grep -qx launch "$trace" || fail 'replay-prepare recorded a template without starting the build under test'
 
@@ -349,10 +386,232 @@ case_replay_fills() (
   grep -qx launch "$trace" || fail 'replay-prepare did not prepare an unfinished template again from a finished seed'
   [[ $(<"$dbs/$template") == 0 ]] || fail 'the template prepared again is not the finished seed'
 
-  migration=99999999999999
+  : >"$trace"
+  local full_ledger=$fixture_ledger
+  fixture_ledger='[114]'
+  if (cmd_replay_prepare) 2>"$ROOT/notes"; then fail 'cached replay-prepare skipped the actual template ledger'; fi
+  expect_trace ''
+  if (cmd_reset_replay) 2>"$ROOT/notes"; then fail 'reset --replay skipped the actual template ledger'; fi
+  expect_trace ''
+  fixture_ledger=$full_ledger
+
+  fixture_migration=99999999999999
   if (cmd_replay_prepare) 2>"$ROOT/notes"; then fail 'replay-prepare took a build older than the seed database'; fi
   grep -qF "older than the replay seed's 99999999999999" "$ROOT/notes" ||
     fail "the refusal does not name the migration the seed database holds: $(<"$ROOT/notes")"
+
+  printf '\n' >>"$BIN/envoy-dispatch"
+  json_set "$record" '.dispatch_commit = "old" | .migrations = [1,114] | .newest_migration = 114 | .migrate_step = false'
+  identify_record
+  key=$(jq -r '.dispatch_binary_sha256[:16]' "$record")
+  template=dispatch_replay_$key prepared=$REPLAY_DIR/prepared/$key.json
+  fixture_migration=114 fixture_ledger='[1,114]'
+  printf 'error\n' >"$dbs/$REPLAY_SEED_DB"
+  : >"$trace"
+  : >"$ROOT/fill-reads"
+  cmd_replay_prepare
+  grep -qx launch "$trace" || fail 'an old build did not prepare its own old replay seed'
+  jq -e '.migration_before == 114 and .migration_after == 114' "$prepared" >/dev/null ||
+    fail "the old replay pair did not stay at migration 114: $(<"$prepared")"
+  : >"$trace"
+  cmd_replay_prepare
+  expect_trace ''
+  cmd_reset_replay
+  grep -qx launch "$trace" || fail 'an old build did not start from its old replay template'
+  jq -e --arg template "$template" '.template == $template and .migration == 114' "$REPLAY_DIR/last-reset.json" >/dev/null ||
+    fail "the old replay reset did not record its template: $(<"$REPLAY_DIR/last-reset.json")"
+  [ ! -s "$ROOT/fill-reads" ] || fail "an old build read progress tables its seed does not have: $(<"$ROOT/fill-reads")"
+
+  : >"$trace"
+  for fixture_ledger in '[]' unreadable; do
+    for command in cmd_replay_prepare cmd_reset_replay; do
+      if ("$command") 2>"$ROOT/notes"; then fail "$command took an old template whose ledger is $fixture_ledger"; fi
+      expect_trace ''
+    done
+  done
+  fixture_ledger='[1,114]'
+  for answer in '[]' null '["114x"]'; do
+    json_set "$record" ".migrations = $answer"
+    for command in cmd_replay_prepare cmd_reset_replay; do
+      if ("$command") 2>"$ROOT/notes"; then fail "$command took a build record whose migrations are $answer"; fi
+      expect_trace ''
+    done
+  done
+  json_set "$record" '.migrations = [1,114]'
+  printf '\n' >>"$BIN/envoy-dispatch"
+  for command in cmd_replay_prepare cmd_reset_replay; do
+    if ("$command") 2>"$ROOT/notes"; then fail "$command took the build record of another executable"; fi
+    grep -qF 'stack.sh setup' "$ROOT/notes" || fail "$command does not say how to replace a stale build record: $(<"$ROOT/notes")"
+    expect_trace ''
+  done
+
+  for creator in "${retired_fill_creators[@]}"; do
+    printf '1\n' >"$dbs/$REPLAY_SEED_DB"
+    if retired_fills_finished sql "$REPLAY_SEED_DB" $'114\n'"$creator"; then
+      fail "a build that holds $creator skipped its unfinished fills"
+    fi
+    printf '0\n' >"$dbs/$REPLAY_SEED_DB"
+    retired_fills_finished sql "$REPLAY_SEED_DB" $'114\n'"$creator" || fail "a build that holds $creator was refused finished fills"
+  done
+  for answer in '' unknown $'114\nunknown' '114 115'; do
+    if (retired_fills_finished sql "$REPLAY_SEED_DB" "$answer") 2>"$ROOT/notes"; then
+      fail "the fill check took the unreadable build migrations '$answer'"
+    fi
+  done
+)
+
+case_seed_reuse() (
+  rig seed-reuse
+  mkdir -p -- "$ROOT/migrations/20261101182501_directory.up.sql"
+  [[ -z $(build_migration_versions "$ROOT/migrations") ]] || fail 'migration reader accepted a directory or an unmatched glob'
+  : >"$ROOT/migrations/0114_old.up.sql"
+  [[ $(build_migration_versions "$ROOT/migrations") == 114 ]] || fail 'migration reader did not read the real migration file'
+  local record=$fixtures/build-record-migrate-step.json versions creator answer command
+  versions='[114,20261101182501,20261109120100,20261117100016,20261124011834,20261201082431,20261203101734,20261204124952,20261205103102,20261206010102,20261206095644,20261225111033]'
+  jq --argjson versions "$versions" '.migrations = $versions | .newest_migration = 20261225111033' "$record" >"$BIN/envoy-dispatch.json"
+  identify_record
+  printf '%s\n' "$versions" >"$ROOT/ledger.json"
+  printf '{"migration":20261225111033}\n' >"$SEED_META"
+  printf '1\n' >"$ROOT/presence"
+  stop_one() { printf 'stop %s\n' "$1" >>"$trace"; }
+  start_nats() { printf 'nats\n' >>"$trace"; }
+  start_listener() { printf 'listener\n' >>"$trace"; }
+  start_dispatch() { printf 'dispatch\n' >>"$trace"; }
+  install_commit_trigger() { printf 'trigger %s\n' "$1" >>"$trace"; }
+  sql() {
+    case "$2" in
+      "select count(*) from pg_database where datname = 'dispatch_seed'")
+        if [[ $(<"$ROOT/presence") == error ]]; then return 1; fi
+        cat -- "$ROOT/presence"
+        ;;
+      'select coalesce(json_agg(version order by version)'*)
+        [[ $1 == dispatch_seed ]] || fail "ordinary guard read $1 instead of dispatch_seed"
+        if [[ $(<"$ROOT/ledger.json") == error ]]; then return 1; fi
+        cat -- "$ROOT/ledger.json"
+        ;;
+      *search_coverage_filled*) fail 'ordinary seed reuse read fill markers' ;;
+      'select count(*) from events') echo 8000 ;;
+      'drop database '* | 'create database '*) printf '%s\n' "$2" >>"$trace" ;;
+      *) fail "unexpected SQL: $*" ;;
+    esac
+  }
+  loadgen() { printf 'loadgen %s\n' "$1" >>"$trace"; }
+  for answer in error '' unreadable 2 $'0\n1'; do
+    printf '%s\n' "$answer" >"$ROOT/presence"
+    for command in cmd_seed cmd_reset; do
+      if ("$command") 2>"$ROOT/notes"; then fail "$command ran although the template lookup answered '$answer'"; fi
+      expect_trace ''
+      ! grep -qF 'no template database' "$ROOT/notes" || fail "$command read the template lookup '$answer' as an absent template"
+    done
+  done
+  printf '0\n' >"$ROOT/presence"
+  if (cmd_reset) 2>"$ROOT/notes"; then fail 'reset accepted an explicitly absent template'; fi
+  grep -qF 'no template database dispatch_seed' "$ROOT/notes" || fail 'explicit absence did not identify the missing template'
+  expect_trace ''
+  printf '1\n' >"$ROOT/presence"
+  printf '[114,20261225111033]\n' >"$ROOT/ledger.json"
+  if (cmd_seed) 2>"$ROOT/notes"; then fail 'seed reused a template missing a creator'; fi
+  expect_trace ''
+  printf '%s\n' "$versions" >"$ROOT/ledger.json"
+  for creator in "${retired_fill_creators[@]}"; do
+    jq --argjson creator "$creator" 'map(select(. != $creator))' <<<"$versions" >"$ROOT/ledger.json"
+    if (cmd_reset) 2>"$ROOT/notes"; then fail "reset accepted missing creator $creator below the ledger maximum"; fi
+    grep -qF "$creator" "$ROOT/notes" && grep -qi 'seed again' "$ROOT/notes" ||
+      fail 'reset refusal did not identify the creator and advise seeding again'
+    expect_trace ''
+  done
+  printf '%s\n' "$versions" >"$ROOT/ledger.json"
+  cmd_reset
+  expect_trace $'stop dispatch\nstop listener\ndrop database if exists dispatch\ncreate database dispatch template dispatch_seed\ntrigger dispatch\nstop nats\nnats\nlistener\ndispatch'
+  : >"$trace"
+  cmd_seed
+  expect_trace 'trigger dispatch_seed'
+  : >"$trace"
+  printf '[]\n' >"$ROOT/ledger.json"
+  if (cmd_reset) 2>"$ROOT/notes"; then fail 'reset accepted an empty template ledger'; fi
+  expect_trace ''
+  printf 'error\n' >"$ROOT/ledger.json"
+  if (cmd_reset) 2>"$ROOT/notes"; then fail 'reset accepted a failed ledger read'; fi
+  expect_trace ''
+  printf '\n' >"$ROOT/ledger.json"
+  if (cmd_reset) 2>"$ROOT/notes"; then fail 'reset accepted an empty ledger response'; fi
+  for malformed in null '{}' '[null]' '[-1]' '[1.5]' '[114] [20261225111033]'; do
+    printf '%s\n' "$malformed" >"$ROOT/ledger.json"
+    if (cmd_reset) 2>"$ROOT/notes"; then fail "reset accepted malformed ledger $malformed"; fi
+    expect_trace ''
+  done
+  expect_trace ''
+  printf '%s\n' "$versions" >"$ROOT/ledger.json"
+  jq 'del(.migrations)' "$BIN/envoy-dispatch.json" >"$ROOT/highest.json"
+  cp -- "$ROOT/highest.json" "$BIN/envoy-dispatch.json"
+  git() {
+    [[ $* == *'ls-tree --name-only '* ]] || fail "unexpected git: $*"
+    printf '%s\n' 0114_old.up.sql 20261101182501_document_search_backfill.up.sql 20261225111033_new.up.sql
+  }
+  cmd_reset
+  grep -qx dispatch "$trace" || fail 'highest-only build record did not use its own commit migrations'
+  : >"$trace"
+  printf '[114,20261225111033]\n' >"$ROOT/ledger.json"
+  if (cmd_reset) 2>"$ROOT/notes"; then fail 'highest-only build record hid a missing creator'; fi
+  expect_trace ''
+  : >"$trace"
+  printf '{"dispatch_commit":"old","newest_migration":114,"migrations":[1,114]}\n' >"$BIN/envoy-dispatch.json"
+  printf '[1,114]\n' >"$ROOT/ledger.json"
+  cmd_reset
+  grep -qx 'dispatch' "$trace" || fail 'matching old build and seed did not start'
+  : >"$trace"
+  cmd_seed
+  expect_trace 'trigger dispatch_seed'
+
+  identify_record
+  : >"$trace"
+  cmd_reset
+  grep -qx dispatch "$trace" || fail 'matching identified old build and seed did not start'
+  : >"$trace"
+  printf '\n' >>"$BIN/envoy-dispatch"
+  for command in cmd_reset cmd_seed; do
+    if ("$command") 2>"$ROOT/notes"; then fail "$command accepted a replaced binary with its old record"; fi
+    grep -qF 'stack.sh setup' "$ROOT/notes" || fail 'stale-record refusal did not name stack.sh setup'
+    expect_trace ''
+  done
+  identify_record
+  cmd_reset
+  grep -qx dispatch "$trace" || fail 'matching replacement binary and record did not start'
+  : >"$trace"
+  for answer in null '""' '"not-a-sha256"' '"0123456789abcdef"' 123; do
+    json_set "$BIN/envoy-dispatch.json" ".dispatch_binary_sha256 = $answer"
+    if (cmd_reset) 2>"$ROOT/notes"; then fail "reset accepted malformed present digest $answer"; fi
+    grep -qF 'stack.sh setup' "$ROOT/notes" || fail 'malformed-digest refusal did not name stack.sh setup'
+    expect_trace ''
+  done
+
+  rm -f -- "$BIN/envoy-dispatch.json"
+  mkdir -p -- "$ROOT/checkout/packages/envoy/internal/dispatch/store"
+  ln -s -- "$ROOT/migrations" "$ROOT/checkout/packages/envoy/internal/dispatch/store/migrations"
+  # shellcheck disable=SC2034 # stack_build_migration_versions reads DISPATCH_SRC.
+  DISPATCH_SRC=$ROOT/checkout
+  cmd_reset
+  grep -qx dispatch "$trace" || fail 'no-record reset did not use the Dispatch checkout migrations'
+)
+
+case_replay_manifest_reuse() (
+  rig replay-manifest-reuse
+  cp -- "$fixtures/build-record-migrate-step.json" "$BIN/envoy-dispatch.json"
+  identify_record
+  cp -p -- "$BIN/envoy-dispatch" "$BIN/loadgen"
+  printf '{"schema":1,"seed":{"migration":114}}\n' >"$ROOT/manifest.json"
+  export LOADTEST_REPLAY_ISSUE=INFRA-639
+  replay_get_bundle() { printf 'download\n' >>"$trace"; }
+  replay_fetch_parts() { printf 'seed-download\n' >>"$trace"; REPLAY_PARTS=(); }
+  restore_replay_seed() { printf 'restore\n' >>"$trace"; }
+  if (cmd_replay_get --manifest "$ROOT/manifest.json") 2>"$ROOT/notes"; then
+    fail 'replay-get accepted a manifest older than a held creator'
+  fi
+  expect_trace ''
+  grep -qF 20261101182501 "$ROOT/notes" || fail 'manifest refusal did not identify the missing creator'
+  printf '{"dispatch_commit":"old","newest_migration":114,"migrations":[1,114]}\n' >"$BIN/envoy-dispatch.json"
+  cmd_replay_get --manifest "$ROOT/manifest.json"
+  expect_trace $'download\nseed-download\nrestore'
 )
 
 run_case() {
@@ -374,10 +633,10 @@ run_case() {
 
 failed=0
 case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-fills) ;;
+  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-fills | seed-reuse | replay-manifest-reuse) ;;
   *) fail "unknown case: $1" ;;
 esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-fills; do
+for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-fills seed-reuse replay-manifest-reuse; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)
