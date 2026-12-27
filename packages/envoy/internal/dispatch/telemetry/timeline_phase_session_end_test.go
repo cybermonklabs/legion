@@ -8,7 +8,7 @@ import (
 )
 
 // A phase visit is the earlier visit of each session whose hand-off joined it (migration
-// 20261226083000_stage_visits_phase_session_end, row 63's class G2). In TL-51, VLX-5145's shape, the
+// 20261227063300_stage_visits_phase_session_end, row 63's class G2). In TL-51, VLX-5145's shape, the
 // architect's session ses_a51 writes at 09:05 and hands off at 09:10 inside the admitted phase's
 // visit (09:01 to 09:30), then hands off again at 09:40, after the phase visit ended: that hand-off's
 // visit has no start (no prompt after 09:30), not ses_a51's first record at 09:05, inside the phase
