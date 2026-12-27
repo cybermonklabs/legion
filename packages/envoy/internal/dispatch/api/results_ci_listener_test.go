@@ -217,14 +217,22 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	if a, b, c := read(); a != model.PassStandsYes || b != model.PassStandsYes || c != model.PassStandsYes {
 		t.Errorf("settled skipped run: results=%s settler=%s gate=%s; all must count the tester's pass", a, b, c)
 	}
+	f.set(record(nil, true), true, nil)
+	if a, b, c := read(); a != model.PassStandsYes || b != model.PassStandsYes || c != model.PassStandsYes {
+		t.Fatalf("settled absent job before snapshot disagreement: results=%s settler=%s gate=%s; want yes on all three", a, b, c)
+	}
 	pr.FailedChecks = []string{"other", "runme"}
 	if _, _, got := read(); got != model.PassStandsNo {
 		t.Errorf("a same-head failed check in the merge snapshot must beat the tester's pass: %s", got)
+	} else {
+		t.Logf("failed snapshot at %s overrides the absent-job pass: gate=%s", headCommit, got)
 	}
 	pr.FailedChecks = []string{"other"}
 	pr.RunningChecks = []string{"runme"}
 	if _, _, got := read(); got == model.PassStandsYes {
 		t.Errorf("a same-head running check in the merge snapshot must not count the tester's pass: %s", got)
+	} else {
+		t.Logf("running snapshot at %s does not count the absent-job pass: gate=%s", headCommit, got)
 	}
 	pr.RunningChecks = nil
 	check := checkOf(t, readResults(t, handler, issue.Key), "fixture")
@@ -382,7 +390,24 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 			writeHeadOf(t, database, repo, 70, issue.Key, prEventOf("opened", headCommit, 0))
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 				ciCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
+			const session = "ses-bridge-"
+			if row.conclusion == "" {
+				attester := row.role
+				if attester == "implementer" {
+					attester = "tester"
+				}
+				createIssueDocument(t, handler, issue.Key, "plan.md",
+					":::plan_task{#task steps=\"implementer "+attester+" acceptance:owner\"}\nVerify the implemented check.\n:::\n")
+				holdRole(t, handler, issue.Key, row.role, session+row.role)
+			}
 			post := func() *httptest.ResponseRecorder {
+				if row.conclusion == "" {
+					body := resultBody("fixture", "pass", headCommit, map[string]any{
+						"actor": map[string]string{"kind": "session", "id": session + row.role},
+					})
+					delete(body, "role")
+					return bearerRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results", body)
+				}
 				return recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, map[string]any{"role": row.role}))
 			}
 			if response := post(); response.Code != http.StatusCreated {
@@ -420,11 +445,16 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 				return body.Checks[0].PassStands.Answer
 			}
 			if row.conclusion == "" {
-				live := checkOf(t, readResults(t, handler, issue.Key), "fixture").PassStands.Answer
+				read := checkOf(t, readResults(t, handler, issue.Key), "fixture")
+				if len(read.Results) != 1 || read.Results[0].Role != row.role || read.Results[0].CommitSHA != headCommit {
+					t.Fatalf("read %+v; want one stored %s result at %s", read.Results, row.role, headCommit)
+				}
+				live := read.PassStands.Answer
 				gate := gateAt(gatePullRequest(issue.Key, headCommit, 70))
 				if live != row.live || gate != row.live {
 					t.Errorf("%s at the live absent job: results=%q gate=%q, want %q", row.role, live, gate, row.live)
 				}
+				t.Logf("stored %s pass at %s: result and legacy gate standing %s/%s", row.role, headCommit, live, gate)
 			}
 			if row.conclusion != "" {
 				first := settledBridgeFixture(row.conclusion)
@@ -613,10 +643,12 @@ func testCIRunLeavesTheAgentResultInCharge(t *testing.T, repo string) {
 	success.SuccessfulChecks = append(success.SuccessfulChecks, "ci")
 	success.PassedChecks = append(success.PassedChecks, "ci")
 	assertStanding(model.PassStandsNo, success)
+	t.Logf("%s: whole-job success at %s is not a check pass", repo, headCommit)
 	if response := post(); response.Code != http.StatusCreated {
 		t.Fatalf("record while the whole-suite job has a verified successful run: %d %s", response.Code, response.Body.String())
 	}
 	assertStanding(model.PassStandsYes, success)
+	t.Logf("%s: tester result at %s stands in results, state and gate", repo, headCommit)
 	run.CheckRunID++
 	run.Conclusion = "failure"
 	state = stateFor(run)

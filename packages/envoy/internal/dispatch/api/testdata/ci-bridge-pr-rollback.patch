@@ -1,0 +1,203 @@
+diff --git a/packages/envoy/internal/dispatch/api/check_states_ci.go b/packages/envoy/internal/dispatch/api/check_states_ci.go
+index cf3cd84c1a7..6e6f7e1139b 100644
+--- a/packages/envoy/internal/dispatch/api/check_states_ci.go
++++ b/packages/envoy/internal/dispatch/api/check_states_ci.go
+@@ -46,7 +46,7 @@ type checkStateCI struct {
+ 
+ func (h checkStateHead) usesBridge(check displaymodel.CheckBlock) bool {
+ 	return validCICheck(check, hasOrdinaryResult(check.Results)) &&
+-		(isLegionSuiteJob(h.repo, docs.CheckAttributesOfBlock(check).CICheck) || hasCIAbsenceAt(&check, h.repo, h.sha))
++		(isWholeCIJob(docs.CheckAttributesOfBlock(check).CICheck) || hasCIAbsenceAt(&check, h.repo, h.sha))
+ }
+ 
+ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cievents.DispatchChecks, head checkStateHead) (map[string]checkStateCI, error) {
+@@ -111,7 +111,7 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
+ 	for _, p := range proved {
+ 		selection := selected[p.name]
+ 		hasFallback := hasCIAbsenceAt(&p.check, head.repo, head.sha)
+-		if hasFallback || isLegionSuiteJob(head.repo, p.name) {
++		if hasFallback || isWholeCIJob(p.name) {
+ 			if !checkedAbsence {
+ 				verified, checkedAbsence = eventAbsenceVerified(recorded), true
+ 			}
+@@ -175,7 +175,7 @@ func checkStatesBridgeAnswer(answer checkStateCI, hasFallback bool, check displa
+ 	if hasFallback {
+ 		answer.fallback = true
+ 	} else {
+-		answer.ci = ciUnconcluded(check, name, &at, model.CIStateNoResult, ciCaseAbsent, legionSuiteJobAbsentText, words)
++		answer.ci = ciUnconcluded(check, name, &at, model.CIStateNoResult, ciCaseAbsent, wholeCIJobAbsentText, words)
+ 	}
+ 	return answer
+ }
+diff --git a/packages/envoy/internal/dispatch/api/results_ci.go b/packages/envoy/internal/dispatch/api/results_ci.go
+index 6dc5efe512f..b4419568c4e 100644
+--- a/packages/envoy/internal/dispatch/api/results_ci.go
++++ b/packages/envoy/internal/dispatch/api/results_ci.go
+@@ -162,7 +162,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader,
+ 				headIndex[key] = len(heads)
+ 				heads = append(heads, head)
+ 			}
+-			if !hasCIAbsenceAt(p.check, head.Repo, head.HeadSHA) && !isLegionSuiteJob(head.Repo, p.name) {
++			if !hasCIAbsenceAt(p.check, head.Repo, head.HeadSHA) && !isWholeCIJob(p.name) {
+ 				ordinaryHeads[key] = true
+ 			}
+ 		}
+@@ -222,14 +222,17 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader,
+ 				continue
+ 			}
+ 			fallback := hasCIAbsenceAt(p.check, head.Repo, head.HeadSHA)
+-			if !fallback && isLegionSuiteJob(head.Repo, p.name) {
++			if !fallback && isWholeCIJob(p.name) {
+ 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateNoResult, ciCaseAbsent,
+-					legionSuiteJobAbsentText, words)
++					wholeCIJobAbsentText, words)
+ 				continue
+ 			}
+ 			if !event {
+ 				at := legacy[headIndex[key]]
+-				if fallback {
++				run := at.runs[p.name]
++				blocksFallback := gate != nil && run != nil && !isWholeCIJob(p.name) &&
++					(run.status != ciRunCompleted || delivery.ProofOfCheckRun(run.conclusion).Verdict == model.CIStateFail)
++				if fallback && !blocksFallback {
+ 					subject, found := bridgeSubjects[key]
+ 					if !found {
+ 						atHead[key] = bridgeUnread(*p.check, p.name, head, "Dispatch has no verified listener record for this head in the requested read.", words).ci
+@@ -246,7 +249,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader,
+ 					continue
+ 				}
+ 				var result *displaymodel.CheckResult
+-				switch run := at.runs[p.name]; {
++				switch {
+ 				case at.err != nil:
+ 					atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,
+ 						text.HeadRunes(ciUnreadDetail(head, at.err), ciUnreadDetailRunes), words)
+diff --git a/packages/envoy/internal/dispatch/api/results_ci_absence.go b/packages/envoy/internal/dispatch/api/results_ci_absence.go
+index de417b66461..ac72bc01c4b 100644
+--- a/packages/envoy/internal/dispatch/api/results_ci_absence.go
++++ b/packages/envoy/internal/dispatch/api/results_ci_absence.go
+@@ -82,7 +82,7 @@ func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, test
+ 		head := delivery.NewestHead{Repo: tested.repo, HeadSHA: sha, Number: tested.pullRequests[0].number}
+ 		answers, runs := ciSelect(recorded, s.deps.DispatchChecks, maps[refs.RepoKey(tested.repo)], []string{name}, tested.current, head)
+ 		selected := answers[name]
+-		ignored := isLegionSuiteJob(tested.repo, name)
++		ignored := isWholeCIJob(name)
+ 		if !ignored && eventBridgeMarker(selected).id != 0 {
+ 			return refused(fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.repo))
+ 		}
+@@ -92,7 +92,7 @@ func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, test
+ 		return nil
+ 	}
+ 	bucket := readHeadCIRecords(ctx, s.deps.CIRecords, checkStateHead{repo: tested.repo, sha: sha, pullRequests: tested.pullRequests})
+-	decision := bucket.job(name, isLegionSuiteJob(tested.repo, name))
++	decision := bucket.job(name, isWholeCIJob(name))
+ 	if decision.problem != "" {
+ 		return refused(decision.problem)
+ 	}
+@@ -107,7 +107,7 @@ func resultCheckWords(check resolvedCheck) displaymodel.CheckBlock {
+ }
+ 
+ func refuseSupersededCIResult(ctx context.Context, q queryer, check resolvedCheck, repo, sha string) error {
+-	if isLegionSuiteJob(repo, check.Attributes.CICheck) {
++	if isWholeCIJob(check.Attributes.CICheck) {
+ 		return nil
+ 	}
+ 	words := resultCheckWords(check)
+@@ -175,10 +175,10 @@ func supersessionAdvances(old, seen ciSupersedingRun) bool {
+ 
+ const ciResultSuperseded = "the named CI job has authority at this repository and commit"
+ 
+-const legionSuiteJobAbsentText = "Dispatch treats runs of the whole-suite ci job in cybermonklabs/legion as absent for individual checks. "
++const wholeCIJobAbsentText = "Dispatch treats the whole-suite job named ci as absent for individual checks. "
+ 
+-func isLegionSuiteJob(repo, name string) bool {
+-	return name == "ci" && strings.EqualFold(repo, "cybermonklabs/legion")
++func isWholeCIJob(name string) bool {
++	return name == "ci"
+ }
+ 
+ func eventAbsenceVerified(recorded cievents.Head) bool {
+@@ -235,7 +235,7 @@ func eventBridgeMarker(answer cichecks.Answer) ciSupersedingRun {
+ func eventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, selected cichecks.Answer, runs map[int64]*ciRun,
+ 	check displaymodel.CheckBlock, name string, at delivery.NewestHead, rememberCI bool, words lineWords,
+ ) (checkStateCI, error) {
+-	if isLegionSuiteJob(at.Repo, name) {
++	if isWholeCIJob(name) {
+ 		if verified {
+ 			return checkStateCI{}, nil
+ 		}
+@@ -271,7 +271,7 @@ func eventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, s
+ func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords, check displaymodel.CheckBlock,
+ 	name string, at delivery.NewestHead, keepExpired, rememberCI bool, words lineWords,
+ ) (checkStateCI, error) {
+-	if isLegionSuiteJob(at.Repo, name) {
++	if isWholeCIJob(name) {
+ 		if problem := bucket.job(name, true).problem; problem != "" && !(keepExpired && bucket.expired) {
+ 			return bridgeUnread(check, name, at, problem, words), nil
+ 		}
+diff --git a/packages/envoy/internal/dispatch/api/results_pass_stands.go b/packages/envoy/internal/dispatch/api/results_pass_stands.go
+index 54e70ca86ed..ed6c289c9c7 100644
+--- a/packages/envoy/internal/dispatch/api/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/results_pass_stands.go
+@@ -220,7 +220,8 @@ func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, repo st
+ 		}
+ 	}
+ 	atCommit := func(result *displaymodel.CheckResult) bool {
+-		return result.CommitSHA == basis.Commit && (!result.CIAbsent || (allowFallback && fallbackAt(result, repo, basis.Commit)))
++		return result.CommitSHA == basis.Commit && (!result.CIAbsent ||
++			allowFallback && (result.Role == "tester" || result.Role == "reviewer") && fallbackAt(result, repo, basis.Commit))
+ 	}
+ 	if conflicted[basis.Commit] || (allowFallback && hasCIAbsenceAt(&check, repo, basis.Commit)) {
+ 		var pass, fail *displaymodel.CheckResult
+diff --git a/packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_results+get.go b/packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_results+get.go
+index d9cf7b838e6..0a24f2e24c8 100644
+--- a/packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_results+get.go
++++ b/packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_results+get.go
+@@ -67,7 +67,7 @@ var _ = declareRoute(routeDecl{
+ 		"A retracted result carries retracted {reason, actor, created_at} and does not count. " +
+ 		"With no ?at=, results also carry legacy currency (current or older) where applicable, for clients older than pi-envoy " + resultsCurrencyClientVersion + ". Use commit_stands, check_words_moved and retracted instead. " +
+ 		"A before_merge check can name a CI job in ci_check. A counted run of that job takes precedence at that head. " +
+-		legionSuiteJobAbsentText +
++		wholeCIJobAbsentText +
+ 		"A recorded result for a verified absent job counts only at the repository and commit Dispatch verified and contributes no ci member there. " +
+ 		"A counted CI run that arrives later permanently supersedes the agent's record at that head. " +
+ 		"Without ?at=, Dispatch reads that run at each subject in the pull request's own repository. " +
+diff --git a/packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_results+post.go b/packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_results+post.go
+index 817512bcda3..8751012f881 100644
+--- a/packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_results+post.go
++++ b/packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_results+post.go
+@@ -15,7 +15,7 @@ var _ = declareRoute(routeDecl{
+ 	Sight:   sightPath,
+ 	Description: fmt.Sprintf("Record one result of one check: {check, role?, verdict, commit, surface?, run?, observed?, negative_control?, failed?, skipped?, excluded?, screenshots?}. {key} is the issue the result is recorded on; check names a check block of its Verification document or of one of its ancestors', by block id or, when a block id is not unique in that set, by its canonical reference (409 CHECK_AMBIGUOUS); any other id is 400 UNKNOWN_CHECK. "+
+ 		"Dispatch accepts an agent's result only when it verifies that the named CI job had no runs or only skipped runs at the tested repository and commit. "+
+-		legionSuiteJobAbsentText+
++		wholeCIJobAbsentText+
+ 		"For a check with a named CI job, Dispatch returns 409 CHECK_PROVED_BY_CI unless it can record an absent-job result. "+
+ 		"role is optional and never stored: the stored role is the role the recording session holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-session-set), and the empty string for a session that holds none and for a person. While the project of {key} records proven sessions (PUT /api/v1/projects/<project>/proven-sessions), the caller's credential must prove the session and the daemon must have published the holder with its own proof. Otherwise Dispatch records with no role. A role the request names is at most 32 characters of a-z, 0-9 and -, verdict is pass or fail, commit is "+commitid.Words+", and each count is from 0 to 2147483647 (the largest the store holds) and defaults to 0; a field outside these bounds is 400 RESULT_INPUT, and a pass counting any failed, skipped or excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue resolves to, or by a repository in which the external links of the check's issue name a GitHub pull request (https://github.com/<owner>/<repo>/pull/<n>) that is open or merged, in a repository Dispatch's GitHub App is installed on and can read; a commit no such repository holds is 400 RESULT_COMMIT_UNKNOWN, naming the commit, each owner/repo asked, each linked pull request Dispatch could not read as owner/repo#n (repository_unreadable), at most %[1]d and a count of the rest, and every linked pull request in whose repository it could not read the commit, named the same way, since each spent one of the record's %[1]d reads, with how to mend those: grant Dispatch's GitHub App that repository, or link a readable pull request. A link names a pull request only where its owner is a login GitHub serves and its name holds only letters, digits, ., - and _ and is not . or ..; any other link spends no read, and no refusal names it. A linked pull request whose repository's name GitHub's naming rule then refuses, such as one of acme/.git, which is empty once .git is trimmed, counts for nothing and spends one of the %[1]d reads, and the refusal names that repository as one whose links Dispatch set aside, which no grant of the App mends. One record reads at most %[1]d linked pull requests, and a refusal says how many it left unread past that bound. A linked repository the App is not installed on or cannot read (GitHub's 403 that is no rate limit) does not count. A read of a linked pull request or of a linked repository that does not answer (a rate limit, a 5xx, a transport failure), where no repository is shown to hold the commit, is 502 GITHUB_UNREADABLE naming that repository, the commit and GitHub's error, and stores nothing: record the result again, after the wait a rate limit names, which Retry-After carries too. No repository at all stores the result as before. A repository the check's issue resolves to that Dispatch cannot read stores the result as before only where every linked read answered and no linked repository holds the commit: a linked read that did not answer is the 502 GITHUB_UNREADABLE above, and stores nothing. A screenshot names an image document of the recording issue or of the check's issue. The result is appended as result.recorded on the check's issue. A closed issue, recording or the check's, takes a result only for a check whose when is after_merge or default_branch; every other result there is 409 ISSUE_CLOSED. A pass of a before_merge check states the negative control that would have caught its failure: one whose negative_control is empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, naming the field and the check's block id, asked after the closed-issue refusal; a pass of an after_merge or default_branch check and any fail may leave it empty. A check reworded by a document version at each of the two attempts this write makes is 409 CHECK_CONTENDED with Retry-After: 1, the second the version that moved it needs to land, and nothing recorded: read the check and retry. The answer is {result, line, role_notice?, role_not_taken?}: role_notice where the request named a role, saying which role Dispatch recorded instead, and where a session's result is stored with no role, saying why (the caller must prove the session, the daemon must republish the holder with proof, or the daemon has not listed the session); role_not_taken is the named role where it is not the role stored. Each write that names a role is counted in envoy_dispatch_result_roles_named_total by held (yes where the named role is the role stored, else no) and logged. line is the result line Dispatch writes for the result, recorded with no role of the issue where the stored role is empty: its reading keeps only plain words, every rune a visible letter, a digit or one of %[3]s, and of those leaves out every one that holds a link (://), this Dispatch's own host, or an issue key of a project this Dispatch holds, in any case. "+resultLineMarksText+" The line judges the %[2]d-rune cut again, so it carries no link to Dispatch, no issue key and no markup.",
+ 		linkedPullRequestReads, checkResultReadingRunes, resultLinePunctuation) +
+diff --git a/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_checks+get.go b/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_checks+get.go
+index 726686c8f28..14dfaa897bc 100644
+--- a/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_checks+get.go
++++ b/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_checks+get.go
+@@ -84,7 +84,7 @@ var _ = declareRow(func(s *server) routeRow {
+ 			"that repository alone, compared without case: the head of each open one there, or with none open " +
+ 			"there the final head of the one that merged last there; those heads alone are what it is compared " +
+ 			"with and its subjects, and Dispatch reads no check run of another repository for it. " +
+-			legionSuiteJobAbsentText +
++			wholeCIJobAbsentText +
+ 			"An agent's record for a verified absent job counts only at the repository and commit Dispatch verified; " +
+ 			"it has no ci member at that head, and a later counted run takes precedence. ci is the read " +
+ 			"of the open pull request of the highest number among its heads, each subject carries " +
+diff --git a/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_results+post.go b/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_results+post.go
+index 1edb0b20e8f..9e366c2e874 100644
+--- a/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_results+post.go
++++ b/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_results+post.go
+@@ -16,7 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
+ 			"of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical " +
+ 			"reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK. " +
+ 			"Dispatch accepts an agent's result only when it verifies that the named CI job had no runs or only skipped runs at the tested repository and commit. " +
+-			legionSuiteJobAbsentText +
++			wholeCIJobAbsentText +
+ 			"For a check with a named CI job, Dispatch returns 409 CHECK_PROVED_BY_CI unless it can record an absent-job result. " +
+ 			"role is optional and never stored: the stored role is the role the recording session " +
+ 			"holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-session-set), and " +

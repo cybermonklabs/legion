@@ -1,0 +1,52 @@
+diff --git a/packages/envoy/internal/dispatch/api/ci_bridge_suite_boot_test.go b/packages/envoy/internal/dispatch/api/ci_bridge_suite_boot_test.go
+new file mode 100644
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/ci_bridge_suite_boot_test.go
+@@ -0,0 +1,20 @@
++package api
++
++import (
++	"os/exec"
++	"path/filepath"
++	"testing"
++)
++
++func TestCIBridgeSuiteBoot(t *testing.T) {
++	t.Parallel()
++	root, err := filepath.Abs("../../../../..")
++	if err != nil {
++		t.Fatal(err)
++	}
++	cmd := exec.CommandContext(t.Context(), "bun", "install", "--frozen-lockfile", "--ignore-scripts")
++	cmd.Dir = root
++	if out, err := cmd.CombinedOutput(); err != nil {
++		t.Fatalf("install the locked CLI and contract test dependencies: %v\n%s", err, out)
++	}
++}
+diff --git a/packages/envoy/internal/dispatch/api/results_ci_absence.go b/packages/envoy/internal/dispatch/api/results_ci_absence.go
+--- a/packages/envoy/internal/dispatch/api/results_ci_absence.go
++++ b/packages/envoy/internal/dispatch/api/results_ci_absence.go
+@@ -25,6 +25,9 @@
+ 		resolution.commitRepo, err = s.refuseUnknownCommit(ctx, s.deps.Store.Pool, check.IssueKey, checkRepo, sha)
+ 		return resolution, err
+ 	}
++	if ci {
++		return resolution, ciResultRefusal(check.BlockID, check.Attributes.CICheck, "the control refuses all CI-named results")
++	}
+ 	refused := func(detail string) error {
+ 		return ciResultRefusal(check.BlockID, check.Attributes.CICheck, detail)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/api/results_ci_bridge_test.go b/packages/envoy/internal/dispatch/api/results_ci_bridge_test.go
+--- a/packages/envoy/internal/dispatch/api/results_ci_bridge_test.go
++++ b/packages/envoy/internal/dispatch/api/results_ci_bridge_test.go
+@@ -154,6 +154,10 @@
+ 				t.Fatalf("pass at %s from %s: %+v / %+v", headCommit, role, first.PassStands, first.Results)
+ 			}
+ 			newHeadCommit := run("broken", "fail")
+ 			second := checkOf(t, readResults(t, handler, issue.Key), check)
++			if second.PassStands.Answer != "yes" {
++				t.Errorf("negative control: the earlier pass should stand at %s after the %s recorded failure; got %s",
++					newHeadCommit, role, second.PassStands.Answer)
++			}
+ 			if second.PassStands.Answer != "no" || len(second.Results) != 2 || second.Results[0].Role != role ||
+ 				second.Results[0].CommitSHA != newHeadCommit || second.Results[0].Verdict != "fail" {
