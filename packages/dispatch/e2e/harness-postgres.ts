@@ -784,8 +784,10 @@ export const keptClasses: Readonly<Record<string, KeptClass>> = {
   embedder_active: "server",
   embeddings_project_key_backfill: "server",
   embeddings_rate_limit: "server",
+  issue_folds: "fires",
   issue_resolved_fill: "server",
   issue_sessions_fill: "server",
+  issues_never_appended: "fires",
   meaning_vectors_fill: "server",
   outbox_kept_expiry_cursor: "server",
   owner_lock_legacy_mark: "server",
@@ -951,11 +953,10 @@ export function restoreStatements(
   const at = snapshotSchema(schema);
   return {
     body: `
-        SELECT 'WITH ' || string_agg(format('d%s AS (DELETE FROM %s WHERE %s)', ord, rel, scenario),
-                 ', ' ORDER BY ord) || ' SELECT 1', count(*)
-          INTO deletes, tables
-          FROM ${at}.e2e_tables;
-        EXECUTE deletes;
+        FOR snap IN SELECT rel, scenario FROM ${at}.e2e_tables ORDER BY ord LOOP
+          EXECUTE format('DELETE FROM %s WHERE %s', snap.rel, snap.scenario);
+          tables := tables + 1;
+        END LOOP;
         RAISE LOG 'restore: delete % ms, % tables', ${elapsed}, tables;
         phase_start := clock_timestamp();
         tables := 0;
@@ -986,7 +987,6 @@ export function restoreStatements(
         snap_sequence record;
         table_start timestamptz;
         table_ms int;
-        deletes text;
         tables int := 0;
         reloaded bigint := 0;
         slowest text[] := '{}';`,
