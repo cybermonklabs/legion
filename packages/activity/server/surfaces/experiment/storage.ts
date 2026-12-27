@@ -117,10 +117,10 @@ const toolHoursSql = (keyed: boolean) => `/* experiment:tools */
       least(s + toInt64(round(seconds * 1000)), {to:Int64}) AS e
     FROM events.tool_call_days_scoped(since = {since:String}, until = {until:String},
       hosts = {hosts:Array(String)}, days = ${keyed ? "{days:Array(Date)}" : "[]"}, starts_only = false)${
-      keyed
-        ? `\n    WHERE (host, session_id) IN (${sessionKeys}) AND (host, session_id, day) IN (${dayKeys})`
-        : ""
-    }
+        keyed
+          ? `\n    WHERE (host, session_id) IN (${sessionKeys}) AND (host, session_id, day) IN (${dayKeys})`
+          : ""
+      }
   )
   SELECT host, session_id AS sessionId, class, h AS hour,
     toInt64(sum(least(e, h + ${hourMs}) - greatest(s, h))) AS ms,
@@ -212,7 +212,14 @@ async function readPart(
 ): Promise<Part> {
   // The view reads every host when `hosts` is empty, so no host means no read.
   if (hosts.length === 0 || from >= to) return { from, to, tools: [], costs: [] };
-  const params: Params = { hosts, from, to, observed, since: viewTime(from), until: viewTime(to - 1) };
+  const params: Params = {
+    hosts,
+    from,
+    to,
+    observed,
+    since: viewTime(from),
+    until: viewTime(to - 1),
+  };
   const [tools, costs] = await Promise.all([
     collect(
       store(toolHoursSql(false), params, decoder("tool hour", toolRow), signal, executionSeconds)
@@ -248,8 +255,8 @@ async function readChanges(
               hosts,
               from,
               to,
-              since: viewTime(Math.max(from, days[0]!)),
-              until: viewTime(Math.min(to, days.at(-1)! + dayMs) - 1),
+              since: viewTime(Math.max(from, Math.min(...days))),
+              until: viewTime(Math.min(to, Math.max(...days) + dayMs) - 1),
               days: days.map(viewDay),
               keyHosts: keys.map(({ host }) => host),
               keySessions: keys.map(({ sessionId }) => sessionId),
@@ -286,7 +293,8 @@ function insertRows(db: Database, tools: readonly ToolRow[], costs: readonly Cos
   const tool = db.query(
     "INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls) VALUES (?, ?, ?, ?, ?, ?)"
   );
-  for (const row of tools) tool.run(row.host, row.sessionId, row.hour, row.class, row.ms, row.calls);
+  for (const row of tools)
+    tool.run(row.host, row.sessionId, row.hour, row.class, row.ms, row.calls);
   const cost = db.query(
     "INSERT INTO experiment_cost_hours (host, session_id, hour, usd, unpriced) VALUES (?, ?, ?, ?, ?)"
   );
@@ -387,7 +395,15 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
                 windowStart,
                 cut.to
               );
-        const read = await readChanges(store, hosts, changes, windowStart, cut.to, observed, signal);
+        const read = await readChanges(
+          store,
+          hosts,
+          changes,
+          windowStart,
+          cut.to,
+          observed,
+          signal
+        );
         return (writer) => {
           dropOld(writer);
           const tools = writer.query(

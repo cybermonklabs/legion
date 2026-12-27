@@ -120,7 +120,8 @@ function rows(db: Database) {
 
 async function prepare(db: Database, store: StoreReader, last: SurfacePreparation | null) {
   const [step] = refresh(store);
-  const result = await step!.prepare(cut, AbortSignal.timeout(5_000), {
+  if (step === undefined) throw new Error("The Experiment surface has no refresh step.");
+  const result = await step.prepare(cut, AbortSignal.timeout(5_000), {
     db,
     last,
     budgetEndsAt: Date.now() + 60_000,
@@ -138,10 +139,26 @@ describe("an Experiment refresh after a kept read", () => {
     const reads: Read[] = [];
     const store = fakeStore(
       {
-        "experiment:changes": () => [{ host: "h1", sessionId: "A", days: [String(day27)], whole: 0 }],
+        "experiment:changes": () => [
+          { host: "h1", sessionId: "A", days: [String(day27)], whole: 0 },
+        ],
         "experiment:tools": () => [
-          { host: "h1", sessionId: "A", class: "git", hour: hour("2026-12-27T10:00:00Z"), ms: 250, calls: 2 },
-          { host: "h1", sessionId: "A", class: "tool:read", hour: hour("2026-12-27T12:00:00Z"), ms: 60, calls: 1 },
+          {
+            host: "h1",
+            sessionId: "A",
+            class: "git",
+            hour: hour("2026-12-27T10:00:00Z"),
+            ms: 250,
+            calls: 2,
+          },
+          {
+            host: "h1",
+            sessionId: "A",
+            class: "tool:read",
+            hour: hour("2026-12-27T12:00:00Z"),
+            ms: 60,
+            calls: 1,
+          },
         ],
         "experiment:cost": () => [
           { host: "h1", sessionId: "A", hour: hour("2026-12-26T10:00:00Z"), usd: 1, unpriced: 0 },
@@ -162,7 +179,7 @@ describe("an Experiment refresh after a kept read", () => {
     const read = (label: string) => reads.find((r) => r.label === label)?.params;
     expect(read("experiment:changes")).toEqual({
       hosts: ["h1"],
-      since: last.observedAt!,
+      since: at("2026-12-27T12:00:00Z"),
       observed: cut.observedAt,
     });
     // Tool time: the one changed day of the one changed session.
@@ -230,10 +247,24 @@ describe("an Experiment refresh after a kept read", () => {
     );
     await prepare(db, store, last);
 
-    expect(reads.map(({ label }) => label).sort()).toEqual(["experiment:changes", "experiment:cost"]);
+    expect(reads.map(({ label }) => label).sort()).toEqual([
+      "experiment:changes",
+      "experiment:cost",
+    ]);
     const { tools, costs } = rows(db);
-    expect(tools).toContainEqual({ session: "B", hour: hour("2026-12-27T11:00:00Z"), class: "git", ms: 300, calls: 1 });
-    expect(costs).toContainEqual({ session: "B", hour: hour("2026-12-27T11:00:00Z"), usd: 4, unpriced: 0 });
+    expect(tools).toContainEqual({
+      session: "B",
+      hour: hour("2026-12-27T11:00:00Z"),
+      class: "git",
+      ms: 300,
+      calls: 1,
+    });
+    expect(costs).toContainEqual({
+      session: "B",
+      hour: hour("2026-12-27T11:00:00Z"),
+      usd: 4,
+      unpriced: 0,
+    });
   });
 
   test("a reset of a session's file reads every day of that session in the window", async () => {
@@ -275,7 +306,10 @@ describe("an Experiment refresh after a kept read", () => {
     );
     await prepare(db, store, last);
 
-    expect(reads.map(({ label }) => label).sort()).toEqual(["experiment:changes", "experiment:cost"]);
+    expect(reads.map(({ label }) => label).sort()).toEqual([
+      "experiment:changes",
+      "experiment:cost",
+    ]);
   });
 });
 
@@ -285,7 +319,14 @@ test("a first Experiment read takes the newest two days of every session and rep
   const store = fakeStore(
     {
       "experiment:tools": () => [
-        { host: "h1", sessionId: "C", class: "git", hour: hour("2026-12-26T09:00:00Z"), ms: 7, calls: 1 },
+        {
+          host: "h1",
+          sessionId: "C",
+          class: "git",
+          hour: hour("2026-12-26T09:00:00Z"),
+          ms: 7,
+          calls: 1,
+        },
       ],
       "experiment:cost": () => [],
     },
