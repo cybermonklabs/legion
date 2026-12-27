@@ -1,3 +1,4 @@
+//line testdata/full/src/embed.go:1
 package full
 
 import _ "embed"

@@ -1,6 +1,16 @@
 // Package run is the package the rewriter's behaviour test builds, runs and reads the record of.
 package run
 
+import "runtime"
+
+// SourcePath answers the path the Go runtime names for this file. A package that reads a file
+// beside its own source asks this of runtime.Caller, and the rewritten copy stands in a directory
+// of the rewrite's own, so the copy must carry the path of the file a person wrote.
+func SourcePath() string {
+	_, file, _, _ := runtime.Caller(0)
+	return file
+}
+
 // Counter counts.
 type Counter struct {
 	n int

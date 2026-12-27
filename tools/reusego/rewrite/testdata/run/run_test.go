@@ -1,6 +1,10 @@
 package run
 
-import "testing"
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestValue(t *testing.T) {
 	if got := New(2).Value(); got != 2 {
@@ -33,5 +37,15 @@ func TestTable(t *testing.T) {
 func TestRefused(t *testing.T) {
 	if got := Tight(2); got != 2 {
 		t.Fatalf("Tight = %d, want 2", got)
+	}
+}
+
+// TestARewrittenFileNamesThePathAPersonWrote drives the line directive the rewriter writes. The
+// rewritten copies of this package stand in a directory of their own, so without it the runtime
+// would name that copy and a test that reads a file beside its own source would read nothing.
+func TestARewrittenFileNamesThePathAPersonWrote(t *testing.T) {
+	got := SourcePath()
+	if !strings.HasSuffix(filepath.ToSlash(got), "testdata/run/run.go") {
+		t.Fatalf("the runtime names %s as this package's source, want the path the rewriter was given", got)
 	}
 }
