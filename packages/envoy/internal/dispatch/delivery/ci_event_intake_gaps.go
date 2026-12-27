@@ -142,8 +142,17 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, frontier ciDeliveryF
 	}
 	var lost []ciGap
 	finding.consumerChanged = createdChanged
-	if !createdChanged && reading.proveLoss {
-		finding.frontier, lost, finding.unattributed = findDeliveredLoss(stored, reading, frontier)
+	replacedFrom := stored.lastAppliedPublishedAt
+	if !stored.behindSince.IsZero() && stored.behindSince.Before(replacedFrom) {
+		replacedFrom = stored.behindSince
+	}
+	if reading.proveLoss {
+		judged := stored
+		if createdChanged {
+			judged.deliveredKnown, judged.deliveredSeq, judged.deliveredConsumerSeq = true, stored.fetchedSeq, 0
+			judged.deliveredAt, judged.deliveredEpoch, judged.deliveredCreated = replacedFrom, reading.epoch, reading.consumerCreated
+		}
+		finding.frontier, lost, finding.unattributed = findDeliveredLoss(judged, reading, frontier)
 		finding.gaps = append(finding.gaps, lost...)
 		finding.unattributedReason = ciGapUnattributedJump
 		if !reading.filterCovers {
@@ -156,10 +165,7 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, frontier ciDeliveryF
 		reason := ciGapOldestUncommitted
 		if createdChanged {
 			reason = ciGapConsumerRecreated
-			from, to = stored.lastAppliedPublishedAt, now
-			if !stored.behindSince.IsZero() && stored.behindSince.Before(from) {
-				from = stored.behindSince
-			}
+			from, to = replacedFrom, now
 		}
 		finding.gaps = append(finding.gaps, ciGap{epoch: stored.epoch, firstSeq: seq, lastSeq: seq,
 			count: 1, from: from, to: to, reason: reason})
@@ -382,11 +388,11 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 			fetched_published_at = case when $8 then $7 else fetched_published_at end,
 			oldest_open_published_at = case when $8 then null else oldest_open_published_at end,
 			last_commit_at = case when $8 or $9 then $7 else last_commit_at end,
-			delivered_seq = case when $8 or $12 then null else coalesce($10, delivered_seq) end,
-			delivered_consumer_seq = case when $8 or $12 then null else coalesce($11, delivered_consumer_seq) end,
-			delivered_at = case when $8 or $12 then null else coalesce($13, delivered_at) end,
-			delivered_epoch = case when $8 or $12 then null else coalesce($14, delivered_epoch) end,
-			delivered_consumer_created = case when $8 or $12 then null else coalesce($15, delivered_consumer_created) end
+			delivered_seq = case when $8 then null when $12 then $10 else coalesce($10, delivered_seq) end,
+			delivered_consumer_seq = case when $8 then null when $12 then $11 else coalesce($11, delivered_consumer_seq) end,
+			delivered_at = case when $8 then null when $12 then $13 else coalesce($13, delivered_at) end,
+			delivered_epoch = case when $8 then null when $12 then $14 else coalesce($14, delivered_epoch) end,
+			delivered_consumer_created = case when $8 then null when $12 then $15 else coalesce($15, delivered_consumer_created) end
 			where durable = $1 and worker = 0`,
 			positionKey, finding.position.epoch, int64(finding.position.fetchedSeq), int64(finding.position.lastAppliedSeq),
 			finding.position.consumerCreated, finding.position.behindSince, finding.position.lastAppliedPublishedAt, finding.recreated,
