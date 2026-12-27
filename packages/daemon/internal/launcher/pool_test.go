@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -381,6 +382,21 @@ func TestPoolLauncherIsReadyOnlyOnceItsAnswerIsRead(t *testing.T) {
 	}
 }
 
+// received is the next frame of frames. The test fails, naming what it waited for, where the
+// launcher's Run returned or the test's context ended first.
+func received[T any](ctx context.Context, t *testing.T, frames <-chan T, done <-chan error, what string) T {
+	t.Helper()
+	select {
+	case frame := <-frames:
+		return frame
+	case err := <-done:
+		t.Fatalf("Run returned before %s: %v", what, err)
+	case <-ctx.Done():
+		t.Fatalf("no sign of %s before the test's context ended: %v", what, context.Cause(ctx))
+	}
+	panic("unreachable")
+}
+
 // A warm pod's launcher run as `legion launcher --pool` says hello with the pod's pool token and
 // no role, and once the daemon has adopted the pod it says hello for each role with the launcher
 // token the adoption carried, after the provision ran.
@@ -397,16 +413,11 @@ func TestPoolLauncherServesRolesAfterAdoption(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, cfg) }()
-	var pool shimwire.LauncherHello
-	select {
-	case pool = <-d.hellos:
-	case err := <-done:
-		t.Fatalf("Run returned before its pool hello: %v", err)
-	}
+	pool := received(ctx, t, d.hellos, done, "the pool hello")
 	if !pool.Pool || pool.Role != "" || pool.Token != "pool-token" || pool.Sandbox != cfg.Sandbox {
 		t.Fatalf("the first hello is %+v, want the pool hello with the pod's pool token and no role", pool)
 	}
-	if answer := <-d.answers; !answer.OK {
+	if answer := received(ctx, t, d.answers, done, "the adoption's answer"); !answer.OK {
 		t.Fatalf("the adoption's answer is %+v, want OK", answer)
 	}
 	if body, err := os.ReadFile(filepath.Join(dir, "provisioned")); err != nil || string(body) != "provisioned ACME-7\n" {
@@ -414,7 +425,7 @@ func TestPoolLauncherServesRolesAfterAdoption(t *testing.T) {
 	}
 	tokens := map[string]string{}
 	for len(tokens) < len(poolRoles) {
-		hello := <-d.hellos
+		hello := received(ctx, t, d.hellos, done, fmt.Sprintf("a role's hello, after those of %v", slices.Sorted(maps.Keys(tokens))))
 		if hello.Pool {
 			continue
 		}
