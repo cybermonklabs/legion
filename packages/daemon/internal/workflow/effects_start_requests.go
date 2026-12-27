@@ -151,6 +151,9 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	}
 	start := startRequest(s, role, worker, task, entry, marks, e.cfg.TaskPluginFloor)
 	start.StartAt = startAtOf(s, role)
+	if fenced, err := e.bootLeavesToItsStop(ctx, tx, s.issue, start); err != nil || fenced {
+		return err
+	}
 	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan)
 }
 

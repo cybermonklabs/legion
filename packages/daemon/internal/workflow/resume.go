@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -20,6 +21,9 @@ import (
 )
 
 func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) (intake.Result, error) {
+	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok {
+		runs.boot = true
+	}
 	if err := e.store.InitFlowBoot(ctx, tx, e.cfg.Project, e.now()); err != nil {
 		return intake.Result{}, err
 	}
@@ -148,6 +152,37 @@ func (e *Engine) leftToItsStop(ctx context.Context, tx pgx.Tx, by, issue string,
 	}
 	e.logOnCommit(ctx, "workflow: the "+by+" starts no claim a stop released; only a start queued after the stop, or a retry, starts it",
 		"issue", issue, "role", role, "claim", token, "stoppedStartRow", held.StoppedStartRow, "lastStartRow", held.LastStartRow)
+	return true, nil
+}
+
+// bootLeavesToItsStop reports whether the boot's fact is about to queue a start for a claim that a stop released, with no
+// start handed to it since. The new row would sit above the stop's row, so its delivery would lift the stop, and a row the
+// boot writes is no authority for that: only a start queued after the stop, or a retry, starts the claim. It names the
+// claim from the start itself, as the outbox does, and a claim with no record is not stopped.
+func (e *Engine) bootLeavesToItsStop(ctx context.Context, tx pgx.Tx, issue record.Issue, start record.SuperviseRequest) (bool, error) {
+	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); !ok || !runs.boot {
+		return false, nil
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return false, err
+	}
+	token, err := start.ClaimOf(project, issue.Key)
+	if err != nil {
+		return false, err
+	}
+	var held supervise.Claim
+	err = tx.QueryRow(ctx, `select last_start_row, stopped_start_row from claims where token = $1`, string(token)).
+		Scan(&held.LastStartRow, &held.StoppedStartRow)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !held.StopFenced() {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether a stop released claim %s: %w", token, err)
+	}
+	e.logOnCommit(ctx, "workflow: the boot starts no claim a stop released; only a start queued after the stop, or a retry, starts it",
+		"issue", issue.Key, "role", start.Role, "claim", token, "task", start.PlanTask, "stoppedStartRow", held.StoppedStartRow,
+		"lastStartRow", held.LastStartRow)
 	return true, nil
 }
 

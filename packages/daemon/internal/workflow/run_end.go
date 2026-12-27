@@ -24,6 +24,7 @@ type factRuns struct {
 	handOffs            []handOff
 	after               []afterStart
 	settled             bool
+	boot                bool
 	owesSlot            bool
 	parentChanged       bool
 	endedRuns           map[string]bool
@@ -96,6 +97,8 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 		return nil
 	}
 	runs.settled = true
+	// Kept facts replayed after this settle reuse these runs; they are not the boot's own writes.
+	defer func() { runs.boot = false }()
 	settled := map[string]bool{}
 	lingered := map[string]bool{}
 	for {
