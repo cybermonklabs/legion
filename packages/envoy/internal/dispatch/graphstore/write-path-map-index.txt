@@ -7,6 +7,8 @@
 # delivery relay settle, which #10316 adds in place of the deleted senders' settles (W24, W30, W76).
 # W9's lines quote the removal of an untouched document at 5f38fc74, which this tree serves again
 # (removeArtifact, api/artifact_removal.go).
+# The Attempt entry clauses cover the active and inactive attempt inserts in W20, W24, W25, W30
+# and W31; W21 shares W20's insertion helper and W26 shares W25's message core.
 call	api/artifact_removal.go	server.removeArtifact	graphstore.QueueNodes#1	W9	`removeArtifact` (`api/artifact_removal.go:87`)
 call	api/artifact_removal.go	server.removeArtifact	graphstore.Write#1	W9	`removeArtifact` (`api/artifact_removal.go:87`)
 call	api/artifact_removal.go	server.removeArtifact	graphstore.WriteState#1	W9	`removeArtifact` (`api/artifact_removal.go:87`)
@@ -23,7 +25,8 @@ sql	api/asks.go	server.openAsk	insert into asks#1	W15	`openAsk` (`api/asks.go:14
 call	api/asks.go	server.rewordAsk	graphstore.QueueCaused#1	W12	`rewordAsk` (`api/asks.go:479-500`)
 call	api/asks.go	server.rewordAsk	graphstore.QueueNodes#1	W12	`rewordAsk` (`api/asks.go:479-500`)
 call	api/broadcasts.go	server.writeBroadcast	graphstore.QueueNodes#1	W31	`sendBroadcast` (`api/broadcasts.go:163-185`) → `writeBroadcast :468`
-sql	api/broadcasts.go	server.writeBroadcast	insert into message_deliveries#1	W31	`sendBroadcast` (`api/broadcasts.go:163-185`) → `writeBroadcast :468`
+sql	api/broadcasts.go	server.writeBroadcast	insert into message_deliveries#1	W31	`server.writeBroadcast` (`api/broadcasts.go:308-315`)
+sql	api/broadcasts.go	server.writeBroadcast	insert into message_deliveries#2	W31	`server.writeBroadcast` (`api/broadcasts.go:308-315`)
 sql	api/broadcasts.go	server.writeBroadcast	insert into messages#1	W31	`sendBroadcast` (`api/broadcasts.go:163-185`) → `writeBroadcast :468`
 call	api/comment_actions.go	server.editCommentAs	graphstore.QueueCaused#1	W21	`editCommentAs` (`api/comment_actions.go:247-267`)
 call	api/comment_actions.go	server.editCommentAs	graphstore.QueueNodes#1	W21	`editCommentAs` (`api/comment_actions.go:247-267`)
@@ -31,11 +34,11 @@ call	api/comment_create.go	queueCommentRow	graphstore.QueueNodes#1	W20	`queueCom
 sql	api/comment_create.go	queueCommentRow	insert into comments#1	W20	`queueCommentRow`, `api/comment_create.go:1331-1385`
 call	api/comment_create.go	server.queueCommentCreated	graphstore.QueueAuthored#1	W20	`queueCommentCreated` (`api/comment_create.go:1428-1481`)
 call	api/comment_create.go	server.queueCommentCreated	graphstore.QueueCaused#1	W20	`queueCommentCreated` (`api/comment_create.go:1428-1481`)
-sql	api/comment_create.go	server.writeComment	insert into comment_deliveries#1	W20	`writeComment` (`api/comment_create.go:324-326,867-881`)
 call	api/comment_delete.go	server.deleteCommentAs	graphstore.QueueCaused#1	W8	`deleteCommentAs` (`api/comment_delete.go:39,59`)
 call	api/comment_delete.go	server.deleteCommentAs	graphstore.QueueNodes#1	W8	`deleteCommentAs` (`api/comment_delete.go:39,59`)
 sql	api/comment_delivery.go	claimedCommentDelivery.standDown	update comment_deliveries#1	W24	`claimedCommentDelivery.standDown` (`api/comment_delivery.go:486-495`
-sql	api/comment_delivery.go	openCommentDeliveryAttempt	insert into comment_deliveries#1	W24	`openCommentDeliveryAttempt`, `api/comment_delivery.go:299-316`
+sql	api/comment_delivery.go	openCommentDeliveryAttempt	insert into comment_deliveries#1	W24	`openCommentDeliveryAttempt` (`api/comment_delivery.go:295-322`)
+sql	api/comment_delivery.go	openCommentDeliveryAttempt	insert into comment_deliveries#2	W24	`openCommentDeliveryAttempt` (`api/comment_delivery.go:295-322`)
 call	api/comment_delivery.go	queueAnsweredDelivery	graphstore.QueueSessionRecorded#1	W23	`queueAnsweredDelivery` (`api/comment_delivery.go:1895-1914`)
 call	api/comment_delivery.go	queueAnsweredDelivery	graphstore.QueueWrite#1	W23	`queueAnsweredDelivery` (`api/comment_delivery.go:1895-1914`)
 call	api/comment_delivery.go	server.answerCommentDelivery	graphstore.QueueAuthored#1	W23	`answerCommentDelivery` (`api/comment_delivery.go:1473-1493`)
@@ -45,6 +48,8 @@ sql	api/comment_delivery.go	server.answerCommentDelivery	insert into comments#1	
 sql	api/comment_delivery.go	server.answerCommentDelivery	update comment_deliveries#1	W23	`answerCommentDelivery` (`api/comment_delivery.go:1473-1493`)
 call	api/decisions.go	server.keepDecisionNode	graphstore.QueueCaused#1	W19	`keepDecisionNode` (`api/decisions.go:372-446`)
 call	api/decisions.go	server.keepDecisionNode	graphstore.QueueNodes#1	W19	`keepDecisionNode` (`api/decisions.go:372-446`)
+sql	api/delivery_intents.go	queueMentionAttempt	insert into comment_deliveries#1	W20	`queueMentionAttempt` (`api/delivery_intents.go:60-87`)
+sql	api/delivery_intents.go	queueMentionAttempt	insert into comment_deliveries#2	W20	`queueMentionAttempt` (`api/delivery_intents.go:60-87`)
 call	api/going.go	appendGoingEvent	graphstore.QueueFrameTuple#1	W117	`appendGoingEvent` / `endGoingRun` (`api/going.go:266,388`)
 call	api/going.go	goRunGone	graphstore.WriteState#1	W120	`goRunGone` (`api/going.go:632-633,745-758,820-863`)
 call	api/going.go	lockGoingRun	graphstore.WriteRun#1	W117	`lockGoingRun` (`api/going.go:358-375`)
@@ -66,12 +71,14 @@ call	api/message_corrections.go	server.deleteMessageAs	graphstore.QueueCaused#1	
 call	api/message_corrections.go	server.deleteMessageAs	graphstore.QueueNodes#1	W27	`deleteMessageAs` (`api/message_corrections.go:106-128`, `:213-239`)
 call	api/message_corrections.go	server.editMessageAs	graphstore.QueueCaused#1	W27	`editMessageAs` and `deleteMessage` / `deleteMessageAs` (`api/message_corrections.go:106-128`, `:213-239`)
 call	api/message_corrections.go	server.editMessageAs	graphstore.QueueNodes#1	W27	`editMessageAs` and `deleteMessage` / `deleteMessageAs` (`api/message_corrections.go:106-128`, `:213-239`)
-sql	api/message_delivery.go	server.insertMessageDeliveryAttempt	insert into message_deliveries#1	W30	`server.insertMessageDeliveryAttempt` (`api/message_delivery.go:756-776`
+sql	api/message_delivery.go	server.insertMessageDeliveryAttempt	insert into message_deliveries#1	W30	`server.insertMessageDeliveryAttempt` (`api/message_delivery.go:602-633`)
+sql	api/message_delivery.go	server.insertMessageDeliveryAttempt	insert into message_deliveries#2	W30	`server.insertMessageDeliveryAttempt` (`api/message_delivery.go:602-633`)
 call	api/message_delivery.go	server.insertSessionReply	graphstore.QueueNodes#1	W28	`answerMessageDelivery` (`api/message_delivery.go:1144-1166`) → `insertSessionReply :1486`
 sql	api/message_delivery.go	server.insertSessionReply	insert into messages#1	W28	`answerMessageDelivery` (`api/message_delivery.go:1144-1166`) → `insertSessionReply :1486`
 call	api/messages.go	server.createStoredMessage	graphstore.QueueCaused#1	W25	`postIssueMessage` (`api/messages.go:73-92`) → `createStoredMessage :418`
 call	api/messages.go	server.createStoredMessage	graphstore.QueueNodes#1	W25	`postIssueMessage` (`api/messages.go:73-92`) → `createStoredMessage :418`
-sql	api/messages.go	server.createStoredMessage	insert into message_deliveries#1	W25	`postIssueMessage` (`api/messages.go:73-92`) → `createStoredMessage :418`
+sql	api/messages.go	server.createStoredMessage	insert into message_deliveries#1	W25	`createStoredMessage` (`api/messages.go:354-364`)
+sql	api/messages.go	server.createStoredMessage	insert into message_deliveries#2	W25	`createStoredMessage` (`api/messages.go:354-364`)
 sql	api/messages.go	server.createStoredMessage	insert into messages#1	W25	`postIssueMessage` (`api/messages.go:73-92`) → `createStoredMessage :418`
 call	api/reasoning_write.go	writeNodeState	graphstore.WriteState#1	W113	`writeNodeState` (`api/reasoning_write.go:511-539`)
 call	api/reasoning_write.go	writeReasoningNodes	graphstore.Write#1	W108	`writeReasoningNodes` (`api/reasoning_write.go:181-269`)
