@@ -336,8 +336,9 @@ func (a *r3Answer) read(row pgx.CollectableRow) error {
 // versions reaches a version B, C and D hold narrowed, and a cut after its last version the whole
 // latest one. The four databases differ in their issue rows alone, and each row is ranked by
 // itself, so a version whose answers agree at one cut agrees at every cut that reads it: the cuts
-// are the fewest that read each issue version of B (r3Cuts), the log's last among them, and the
-// test requires each of those versions in an answer of A.
+// are the fewest that read each issue version of A (r3Cuts), the log's last among them, and the
+// test requires each of those versions in an answer of A. Both lists come from A, which no sweep
+// touches, so a version that B lost is still read.
 // At each cut and for each query of the list (r3Queries), the test builds the keyword statement at
 // that cut as the route builds it on each database (TextVersionsAt, then searchAsOfQuery with
 // ranksFirstAtACut as the route reads it), and runs it there. B, C and D must answer every row A
@@ -398,7 +399,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Fatalf("B's sweep did %+v; want rows narrowed and rows kept whole, and none left", swept)
 	}
 	requireR3Specials(t, w, b)
-	cuts := r3Cuts(t, b, last)
+	cuts := r3Cuts(t, a, last)
 	if stripped {
 		r3Strip(t, b)
 		r3Strip(t, w.database)
@@ -496,7 +497,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Errorf("of the (cut, query) pairs A answered, %d answered an issue version B holds narrowed and %d an issue's whole latest version; want both above zero",
 			narrowed, latest)
 	}
-	if missed := r3IssueVersionsNotIn(t, b, returned); len(missed) > 0 {
+	if missed := r3IssueVersionsNotIn(t, a, returned); len(missed) > 0 {
 		t.Errorf("no answer of A holds the issue versions %s, want each one the keyword table holds in an answer", strings.Join(missed, ", "))
 	}
 
@@ -739,15 +740,15 @@ func r3RankOnStored(statement string) (string, error) {
 	return strings.ReplaceAll(statement, ranked, searchKeywordRank("v.match_search")+fromVersions), nil
 }
 
-func r3IssueVersionsNotIn(t *testing.T, b *store.Store, returned map[string]bool) []string {
+func r3IssueVersionsNotIn(t *testing.T, database *store.Store, returned map[string]bool) []string {
 	t.Helper()
-	rows, err := b.Pool.Query(t.Context(), `select `+r3IssueVersionName+` from public.search_text_versions v where v.kind = 'issue' order by v.id, v.event_seq`)
+	rows, err := database.Pool.Query(t.Context(), `select `+r3IssueVersionName+` from public.search_text_versions v where v.kind = 'issue' order by v.id, v.event_seq`)
 	if err != nil {
-		t.Fatalf("read B's issue versions: %v", err)
+		t.Fatalf("read the issue versions: %v", err)
 	}
 	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("read B's issue versions: %v", err)
+		t.Fatalf("read the issue versions: %v", err)
 	}
 	return slices.DeleteFunc(held, func(version string) bool { return returned[version] })
 }
