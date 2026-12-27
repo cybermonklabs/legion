@@ -258,8 +258,8 @@ jobs:
           git worktree add --quiet --detach "$tree" "$TESTED_SHA"
           trap 'git worktree remove --force "$tree"' EXIT
           checker_paths() {
-            git -C "$1" ls-tree -rz --name-only HEAD -- bazel/ |
-              awk -v RS='\0' -v ORS='\0' '/^bazel\/(.*\.(py|pyc|so)|(.+\/)?__init__\.[^/]+|(.+\/)?__pycache__\/[^/]+|(check|test)-inventory\.sh|change-base(-archive)?\.sh|casecap\/[^/]+\.cjs|casecap\/census\/[^/]+\.go)$/ && !/_test\.py$/'
+            git -C "$1" ls-tree -rz --name-only HEAD -- bazel/ tools/tagged-tests/ tools/test-selectors/ |
+              awk -v RS='\0' -v ORS='\0' '/^(bazel\/(.*\.(py|pyc|so)|(.+\/)?__init__\.[^/]+|(.+\/)?__pycache__\/[^/]+|(check|test)-inventory\.sh|change-base(-archive)?\.sh|casecap\/[^/]+\.cjs|casecap\/census\/[^/]+\.go)|tools\/(tagged-tests|test-selectors)\/[^/]+\.go)$/ && !/_test\.(py|go)$/'
           }
           checker_paths "$tree" > "$scratch/head-checkers"
           checker_paths "$GITHUB_WORKSPACE" > "$scratch/trusted-checkers"

@@ -44,9 +44,9 @@ trap 'exit 143' TERM
 
 checker_paths() {
   local path
-  local checker='^bazel/(.*\.(py|pyc|so)|(.*/)?__init__\.[^/]+|(.*/)?__pycache__/[^/]+|(check|test)-inventory\.sh|change-base\.sh|casecap/[^/]+\.cjs|casecap/census/[^/]+\.go)$'
+  local checker='^(bazel/(.*\.(py|pyc|so)|(.*/)?__init__\.[^/]+|(.*/)?__pycache__/[^/]+|(check|test)-inventory\.sh|change-base\.sh|casecap/[^/]+\.cjs|casecap/census/[^/]+\.go)|tools/(tagged-tests|test-selectors)/[^/]+\.go)$'
   while IFS= read -r -d '' path; do
-    if [[ $path =~ $checker && $path != *_test.py ]]; then
+    if [[ $path =~ $checker && $path != *_test.@(py|go) ]]; then
       printf '%s\0' "$path"
     fi
   done
@@ -174,7 +174,7 @@ unknown() {
 }
 
 start=$SECONDS
-git diff --no-renames --name-only -z "$base" "$head" -- bazel/ | checker_paths > "$scratch/changed" ||
+git diff --no-renames --name-only -z "$base" "$head" -- bazel/ tools/tagged-tests/ tools/test-selectors/ | checker_paths > "$scratch/changed" ||
   unknown 'could not compare the committed checker paths'
 checker_changed=false
 if [[ $legacy_only == true || -s $scratch/changed ]]; then
@@ -203,8 +203,8 @@ if [[ $legacy_only == true || -s $scratch/changed ]]; then
   if [[ -f bazel/bazel_patterns.py ]] && cmp -s bazel/bazel_patterns.py "$scratch/base-graph-reader.py"; then
     graph_compatible=true
   fi
-  { git ls-tree -rz --name-only "$base" -- bazel/ &&
-    git ls-tree -rz --name-only "$head" -- bazel/; } |
+  { git ls-tree -rz --name-only "$base" -- bazel/ tools/tagged-tests/ tools/test-selectors/ &&
+    git ls-tree -rz --name-only "$head" -- bazel/ tools/tagged-tests/ tools/test-selectors/; } |
     checker_paths | LC_ALL=C sort -zu > "$scratch/checkers" || unknown 'could not enumerate checker paths'
   while IFS= read -r -d '' path; do
     parent=$head_tree/${path%/*}

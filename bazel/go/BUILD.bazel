@@ -54,6 +54,8 @@ tool_harness_test(
         "//bazel/casecap:graph.py",
         "//bazel/casecap:stale.py",
         "//bazel/sh:test-lib.sh",
+        "//tools/tagged-tests",
+        "//tools/test-selectors",
     ],
     tools = ["go"],
 )

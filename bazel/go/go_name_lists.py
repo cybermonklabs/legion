@@ -12,18 +12,17 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
 1. Each name of a part's `-test.run` is a test its package declares: a top-level Test, Fuzz or
    Example (TestMain apart) of a _test.go file that a linux/amd64 build compiles under some tag
    set of the listed packages' test files (go_build_tags.compiled_files), so a tagged part's names
-   (the e2e rows) count. An alternative written as a pattern (`TestTable.*`) must match one. A
-   selector is names, `.`, `.*`, `^`, `$`, `|` and parentheses, which Python's re and go test read
-   the same way; these rules refuse any other, and leave out its target (refusal). They refuse one
-   that names a subtest too (`TestTable/row`), since Go runs TestTable for it in a `-test.run` and
-   skips the row alone for it in a `-test.skip`. A target's flags are read as Go reads them
-   (read_args). So is each name a package's
+   (the e2e rows) count. An alternative written as a pattern (`TestTable.*`) must match one. Go's
+   own testing package reads each selector (read_selector). These rules refuse one that go test
+   refuses, and one that names a subtest (`TestTable/row`), since Go runs TestTable for it in a
+   `-test.run` and skips the row alone for it in a `-test.skip`; they leave out its target. A
+   target's flags are read as Go reads them (read_args). So is each name a package's
    test_groups.bzl can give a group (TEST_GROUPS, group_names): its last group, which the package's
    own `<dir>_test` runs by skipping the others, is in no target's `-test.run` or `-test.skip`, so
    the args alone never show a name of it that no test declares. A `-test.run` of `^$` names no
    test: it is a benchmark part's (docs_bench_test), which runs its package's benchmarks once and
    no test, and it must give a `-test.bench`, since without one the target runs nothing. Each
-   alternative of a target's `-test.bench`, up to its first `/` (top_levels), must match a
+   alternative of a target's `-test.bench`, up to its first `/`, must match a
    Benchmark its package declares, as one of a `-test.run` must match a test (`.` matches each): go
    test runs no benchmark for a name that matches none, and passes.
 2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part: that whole file
@@ -80,7 +79,9 @@ the claim model's or the pg_stat_statements rows') that lost its `//go:build !ra
 would then run twice, in the race target and in their part, not nowhere).
 
 Usage: go_name_lists.py [--rules FILE] [--findings FILE]   (run from the repository's root)
-BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
+BAZEL names the Bazel command to run (default: bazel), and GO_TEST_TOOLS a directory of built
+tools/tagged-tests and tools/test-selectors (default: go runs each from source). Prints each problem,
+and exits 1 on any.
 --findings FILE writes the same problems framed by their lengths (write_findings), which a reader
 takes back whole (read_findings) however a problem's own text reads.
 """
@@ -93,6 +94,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import tokenize
 import zlib
@@ -103,7 +105,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
 import bazel_patterns  # noqa: E402
 from bazel_patterns import flag_value, manifest_of  # noqa: E402
-from go_build_tags import compiled, compiled_files  # noqa: E402
+from go_build_tags import compiled, compiled_files, go_environment, toolchain_go  # noqa: E402
 
 
 
@@ -123,8 +125,6 @@ GO_TEST_FUNC = re.compile(r"^func ((?:Test|Fuzz|Example)(?:[^\Wa-z]\w*)?)\(", re
 
 GO_BENCHMARK_FUNC = re.compile(r"^func (Benchmark(?:[^\Wa-z]\w*)?)\(", re.M)
 GO_BUILD_LINE = re.compile(r"^//go:build +(.+?) *$", re.M)
-TAG_OR_PACKAGE_LINE = re.compile(r"[ \t\r\f\v]*(?://go:build(.*)|package[ \t\r\f\v])")
-TAGGED_TEST_LINE = re.compile(r"func[ \t\r\f\v]+(?=(?:Test|Fuzz|Example)(?:[^a-z][A-Za-z0-9_]*)?[ \t\r\f\v]*\()([^(]*)")
 GO_TOP_FUNC = re.compile(r"^func\b", re.M)
 GO_BRACE = re.compile(r"[{}]")
 RACE_ENABLED = re.compile(r"\braceEnabled\b")
@@ -542,26 +542,6 @@ def built_tests(builds: set) -> dict:
                 names.update(file_test_names(path)[0])
         tests[build] = frozenset(names)
     return tests
-
-
-@cache
-def tagged_filter(package: str, tag: str) -> str:
-    """The `-test.run` that tools/tagged-tests gives a tagged wrapper of `package`: a list of the tests
-    of each _test.go file that is not hidden and whose first `//go:build` line above its package
-    clause is `tag` alone. That tool reads lines and no Go, so a test's line inside a raw string or a
-    comment counts, a `// +build` line does not, and a name it reads can be a pattern."""
-    names = set()
-    for path in sorted(Path(package).glob("*_test.go")):
-        raw, _ = (None, None) if path.name.startswith(".") else file_bytes(path)
-        if raw is None:
-            continue
-        lines = [line.removesuffix("\r") for line in raw.decode(errors="replace").split("\n")]
-        header = next(filter(None, map(TAG_OR_PACKAGE_LINE.match, lines)), None)
-        if header and (header.group(1) or "").strip() == tag:
-            names.update(found.group(1).rstrip(" \t\r\f\v") for found in map(TAGGED_TEST_LINE.match, lines) if found)
-    return f"^({'|'.join(sorted(names - {'TestMain'}))})$"
-
-
 
 
 TEST_GROUPS = "**/test_groups.bzl"
@@ -1109,86 +1089,89 @@ def go_tests(saved=None, *, graph=None) -> dict:
     return tests
 
 
-def alternatives(pattern: str) -> list:
-    """The alternatives of an anchored `^(A|B)$` (bazel/go/defs.bzl's anchored), else the pattern."""
-    whole = re.fullmatch(r"\^\((.*)\)\$", pattern)
-    return whole.group(1).split("|") if whole and "(" not in whole.group(1) else [pattern]
-
-
 def matched(pattern: str, names: set) -> set:
     return {name for name in names if re.search(pattern, name)}
 
 
 def select_go_names(names: set, run: str | None, skip: str | None) -> set:
-    """Apply a Go target's run and skip patterns to the candidate top-level names."""
+    """Apply a Go target's run and skip patterns to the candidate top-level names, by Python's re. The
+    build Job's scripts (scripts/e2e/lib) call it where they hold no Go source; the rules here read a
+    selector as Go does (named)."""
     selected = matched(run, names) if run else names
     return selected - matched(skip, selected) if skip else selected
 
 
 
 
-PLAIN_NAME = re.compile(r"\w+")
-
-
 NO_TESTS = "^$"
 
 
-def top_levels(pattern: str) -> list:
-    """The patterns go test matches a top-level benchmark's name against for a `-test.bench`, as
-    testing's splitRegexp reads it: each alternative of a `|` outside brackets and parentheses, up
-    to its first `/` outside them, since a sub-benchmark's name comes after a `/`
-    (`BenchmarkKeystroke/enter`). `^(A|B)$` is one, whose `|` is inside parentheses."""
-    tops, start, cut, brackets, parens, i = [], 0, None, 0, 0, 0
-    while i < len(pattern):
-        character = pattern[i]
-        if character == "[":
-            brackets += 1
-        elif character == "]":
-            brackets = max(brackets - 1, 0)
-        elif character in "()" and brackets == 0:
-            parens += 1 if character == "(" else -1
-        elif character == "\\":
-            i += 1
-        elif character == "/" and brackets == parens == 0 and cut is None:
-            cut = i
-        elif character == "|" and brackets == parens == 0:
-            tops.append(pattern[start:i if cut is None else cut])
-            start, cut = i + 1, None
-        i += 1
-    tops.append(pattern[start:len(pattern) if cut is None else cut])
-    return tops
+GO_TOOL = dict(text=True, errors="replace", env={**go_environment(), "GOTOOLCHAIN": "local", "GOPROXY": "off"})
 
 
-SELECTOR = re.compile(r"(?:[A-Za-z0-9_^$()|/]|\.\*?)*")
+def go_tool(name: str) -> list:
+    """The command that runs tools/<name>."""
+    built = os.environ.get("GO_TEST_TOOLS")
+    return [f"{built}/{name}"] if built else [toolchain_go(Path(".")), "run", f"./tools/{name}"]
 
 
 @cache
+def tagged_filter(package: str, tag: str) -> tuple:
+    """(the `-test.run` that tools/tagged-tests gives a tagged wrapper of `package`, why it gives none)."""
+    done = subprocess.run([*go_tool("tagged-tests"), "--tag", tag, package], capture_output=True, **GO_TOOL)
+    return done.stdout.removesuffix("\n"), done.stderr.partition("\n")[0]
+
+
+class Selector(NamedTuple):
+    """How go test reads a selector (tools/test-selectors): why Go refuses it or the empty string,
+    whether it names a subtest, and {text, names} for each alternative."""
+    refused: str
+    subtest: bool
+    alternatives: list
+
+
+@cache
+def selector_reader() -> subprocess.Popen:
+    """The one tools/test-selectors that answers every question of this run."""
+    return subprocess.Popen(go_tool("test-selectors"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, **GO_TOOL)
+
+
+@cache
+def read_selector(pattern: str, names: frozenset = frozenset()) -> Selector:
+    """How go test reads `pattern`, and which of `names` each alternative takes."""
+    reader = selector_reader()
+    try:
+        print(json.dumps({"pattern": pattern, "names": sorted(names)}), file=reader.stdin, flush=True)
+        answer = reader.stdout.readline()
+    except BrokenPipeError:
+        answer = ""
+    if not answer:
+        raise SystemExit(f"go_name_lists.py: tools/test-selectors ended before it read {pattern}; its standard "
+                         "error is above")
+    return Selector(**json.loads(answer))
+
+
 def refusal(flag: str, pattern: str) -> str | None:
-    """Why these rules read no selector `pattern`, or None. They read names, `.`, `.*`, `^`, `$`, `|` and
-    parentheses, which mean the same to Python's re and to go test, and in a `-test.bench` a `/`."""
-    if not SELECTOR.fullmatch(pattern):
-        return (f"its {flag}, {pattern}, holds more than names, `.`, `.*`, `^`, `$`, `|` and parentheses, which is "
-                "all this check reads as go test does: write it as a list of names")
-    if "/" in pattern and flag != "-test.bench":
+    """Why these rules read no selector `pattern` of `flag`, or None."""
+    read = read_selector(pattern)
+    if read.refused:
+        return f"go test refuses its {flag}, {pattern}: {read.refused}"
+    if read.subtest and flag != "-test.bench":
         return (f"its {flag} names a subtest, in {pattern}: name the whole test, since Go runs the parent of a "
                 "subtest it runs and skips no parent of one it skips")
-    try:
-        re.compile(pattern)
-    except re.error as error:
-        return f"its {flag}, {pattern}, is no regular expression: {error}"
     return None
 
 
 def named(pattern: str, have: set) -> list:
-    """(alternative, the tests of `have` it names) for each alternative of a `-test.run`,
-    `-test.skip` or `-test.bench`: an anchored list names each test whole; another pattern
-    (`^TestXidWindow`) is go test's own unanchored match. A name alone (PLAIN_NAME) is looked up in
-    `have`: running its regular expression over every test of the package is slow."""
-    listed = alternatives(pattern)
-    if listed == [pattern]:
-        return [(pattern, matched(pattern, have))]
-    return [(alternative, {alternative} & have if PLAIN_NAME.fullmatch(alternative)
-             else matched(f"^(?:{alternative})$", have)) for alternative in listed]
+    """(alternative, the tests of `have` it takes) for each alternative of a `-test.run`,
+    `-test.skip` or `-test.bench`, and for each name of an anchored list, `^(A|B)$`."""
+    if not pattern:
+        return [(pattern, set(have))]
+    return [(each["text"], set(each["names"])) for each in read_selector(pattern, frozenset(have)).alternatives]
+
+
+def taken(pattern: str, have: set) -> set:
+    return set().union(*(hit for _, hit in named(pattern, have)))
 
 
 GO_TEST_BOOL_FLAGS = frozenset({"test.artifacts", "test.benchmem", "test.failfast", "test.fullpath", "test.fuzzworker",
@@ -1330,12 +1313,11 @@ def main() -> str | None:
 
     for label, (package, args, *_) in sorted(rules.items()):
         bench = flag_value(args, "-test.bench")
-        for top in top_levels(bench) if bench else ():
-            for alternative, hit in named(top, benchmarks[package]):
-                if not hit:
-                    problems.append(f"{label}: its -test.bench names {alternative}, which no _test.go file of "
-                                    f"{package} that a linux/amd64 build compiles declares as a benchmark, so it runs "
-                                    "none: follow the rename, or take the name out of the list")
+        for alternative, hit in named(bench, benchmarks[package]) if bench else ():
+            if not hit:
+                problems.append(f"{label}: its -test.bench names {alternative}, which no _test.go file of "
+                                f"{package} that a linux/amd64 build compiles declares as a benchmark, so it runs "
+                                "none: follow the rename, or take the name out of the list")
         pattern = flag_value(args, "-test.run")
         if pattern is None:
             continue
@@ -1350,7 +1332,7 @@ def main() -> str | None:
                                 "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
                                 "the name out of the list")
             skip = flag_value(args, "-test.skip")
-            names_of.setdefault(label, set()).update(hit - (matched(skip, hit) if skip else set()))
+            names_of.setdefault(label, set()).update(hit - (taken(skip, hit) if skip else set()))
 
     race = {label for label, test in rules.items() if test.race}
     plain = {label for label, test in rules.items() if not test.race and test.tag is None}
@@ -1429,7 +1411,7 @@ def main() -> str | None:
             if flag_value(rules[label].args, "-test.run") is None:
                 skip = flag_value(rules[label].args, "-test.skip")
                 own = only_plain & build_tests[builds[label]]
-                covered |= own - (matched(skip, own) if skip else set())
+                covered |= own - (taken(skip, own) if skip else set())
             else:
                 covered |= names_of.get(label, set())
         race_labels = ", ".join(sorted(label for label in race if rules[label].package == package))
@@ -1456,13 +1438,14 @@ def main() -> str | None:
                 if test.tag is not None and run is not None:
                     both = both & names_of.get(label, set())
                 elif test.tag is not None:
-                    pattern = tagged_filter(package, test.tag)
-                    if why := refusal("tag's -test.run", pattern):
+                    pattern, why = tagged_filter(package, test.tag)
+                    why = (refusal("tag's -test.run", pattern) if pattern else
+                           f"tools/tagged-tests gives it no -test.run: {why}")
+                    if why:
                         report_filter(label, why)
                         break
-                    both = set().union(*(hit for _, hit in named(pattern, both)))
-                skipped = set().union(*(hit for _, hit in named(skip, both))) if skip else set()
-                for name in sorted(both - skipped):
+                    both = taken(pattern, both)
+                for name in sorted(both - (taken(skip, both) if skip else set())):
                     report_filter(label, f"{fault} {name}, which {part} runs by its -test.run in the same build, so "
                                          "CI runs it in both: take it in the skip, or out of the part's list")
         for first, second in itertools.combinations(parts, 2):

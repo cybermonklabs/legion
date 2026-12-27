@@ -23,6 +23,17 @@ source "$script_dir/../sh/test-lib.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+export GO_TEST_TOOLS=$work/tools
+mkdir "$GO_TEST_TOOLS"
+for tool in tagged-tests test-selectors; do
+  built=$script_dir/../../tools/$tool/${tool}_/$tool
+  if [ -x "$built" ]; then
+    cp "$built" "$GO_TEST_TOOLS/"
+  else
+    go -C "$script_dir/../../tools" build -o "$GO_TEST_TOOLS/" "./$tool"
+  fi
+done
+
 root="$work/root"
 dir=packages/daemon/internal/daemon
 pkg="//$dir"
@@ -1284,6 +1295,7 @@ defaults
 extra="$(part daemon_bench_test auto '^$$' -test.bench . -test.benchtime 1x)
 $(part daemon_bench_one_test auto '^$$' -test.bench '^(BenchmarkKeystroke)$$' -test.benchtime 1x)
 $(part daemon_bench_sub_test auto '^$$' -test.bench Keystroke/enter -test.benchtime 1x)
+$(part daemon_bench_child_test auto '^$$' -test.bench '^BenchmarkKeystroke$$/size=1-2|Key[/s]troke/[a/b]' -test.benchtime 1x)
 "
 run_check bench
 check "exits 0" "$(is "$status" 0)"
@@ -1913,18 +1925,38 @@ check "exits 1 while one alternative of a -test.skip names a subtest, which woul
 check "names the wrapper and the flag" "$(contains "$out" "^$pkg:daemon_shared_test: its -test.skip names a subtest")"
 check "names it once, not once for each shard" "$(is "$(grep -c . <<<"$out")" 1)"
 both_part=$(shared_part daemon_both_test -test.run '^(TestSmokeLong|TestSmokeWide)$$')
-for form in '^TestSmoke(Long|Wide)$$' '(^TestSmokeLong$$)|(^(TestSmokeWide|TestSmokeWide.*)$$)' '^TestSmokeLon.|^TestSmokeWide'; do
+for form in '^TestSmoke(Long|Wide)$$' '(^TestSmokeLong$$)|(^(TestSmokeWide|TestSmokeWide.*)$$)' '^TestSmokeLon.|^TestSmokeWide' \
+  '^(TestSmoke[[L|M]ong|TestSmoke[]|W]ide)$$' '^TestSmoke[/L]ong$$|^TestSmokeWide$$' '^(TestSmoke\w+)$$' '^TestSmoke[[:upper:]]' \
+  '(?i)^testsmokelong$$|(?i)^testsmokewide$$' '^TestSmoke\pL{4}$$'; do
   extra="$(shared_wrapper -test.skip "$form")"$'\n'"$both_part"$'\n'
   run_check shared_skip_form
   check "exits 0 while the skip $form takes both of the part's tests" "$(is "$status" 0)"
   check "says nothing" "$(is "$out" "")"
 done
-for form in '(?i)^testsmokelong$$|^TestSmokeWide$$' '^(TestSmoke[L|M]ong|TestSmokeWide)$$' '^(TestSmoke[[]Long|TestSmokeWide)$$' \
-  '^(TestSmokeLong|TestSmoke\|Wide)$$' '^TestSmoke\w+$$' '^TestSmoke Long$$' '^TestSmoke*$$' '^TestSmokeLong$$/(?i)child' '^(TestSmokeLong$$'; do
+stale() {
+  extra="$(shared_wrapper -test.skip "$1")"$'\n'"$both_part"$'\n'
+  run_check shared_skip_stale
+  check "exits 1 while the skip $1 holds $2, which takes no test" "$(is "$status" 1)"
+  check "names $2" "$(is "$(grep -cF "$pkg:daemon_shared_test: its -test.skip names $2, which no _test.go file" <<<"$out")" 1)"
+  check "names the test of the part it leaves, or nothing else" "$(is "$(grep -c 'does not take TestSmoke' <<<"$out"):$(grep -c . <<<"$out")" "$3:$((1 + $3))")"
+}
+stale '^(TestSmoke[[L]ong|TestSmokeWide|TestGone)$$' TestGone 0
+stale '^(TestSmokeLong|TestSmokeWide|TestSmoke\|Wide)$$' 'TestSmoke\|Wide' 0
+stale '^(TestSmokeLong|TestSmokeWide|TestSmoke Wide)$$' TestSmoke_Wide 0
+stale '^TestSmokeWide$$|(?i)^testsmokelong$$|^testgone$$' '^testgone$' 0
+stale '(?i)^testsmokelong$$|^testsmokewide$$' '^testsmokewide$' 1
+for form in '^TestSmokeLong$$/(?i)child' '^TestSmokeLong$$/[a/b]|^TestSmokeWide$$'; do
+  extra="$(shared_wrapper -test.skip "$form")"$'\n'"$both_part"$'\n'
+  run_check shared_skip_child
+  check "exits 1 while the skip $form names a subtest" "$(is "$status" 1)"
+  check "names the wrapper and the flag" "$(contains "$out" "^$pkg:daemon_shared_test: its -test.skip names a subtest")"
+  check "says nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
+done
+for form in '^(TestSmokeLong$$' '^TestSmokeLong\Z' '^TestSmoke(?=Long)'; do
   extra="$(shared_wrapper -test.skip "$form")"$'\n'"$both_part"$'\n'
   run_check shared_skip_refused
-  check "exits 1 while the skip is $form, which this check does not read as Go does" "$(is "$status" 1)"
-  check "names the wrapper and the flag" "$(contains "$out" "^$pkg:daemon_shared_test: its -test.skip, ")"
+  check "exits 1 while go test refuses the skip $form" "$(is "$status" 1)"
+  check "names the wrapper and the flag" "$(contains "$out" "^$pkg:daemon_shared_test: go test refuses its -test.skip, ")"
   check "says nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
 done
 printf '//go:build smoke\n\npackage daemon\n\nconst fixture = `\nfunc TestB(t *testing.T) {}\n`\n' > "$root/$dir/smoke_fixture_test.go"
@@ -1940,18 +1972,30 @@ for line in 'func Test.(t *testing.T) {}' 'func\rTestB (t *testing.T) {}'; do
   check "names that test as run twice" \
     "$(twice daemon_shared_test "it gives no -test.skip to take" TestB daemon_other_tests)"
 done
-for name in 'Test[' 'Test B' 'Test\w'; do
-  printf '//go:build smoke\n\npackage daemon\n\nconst fixture = `\nfunc %s(t *testing.T) {}\n`\n' "$name" > "$root/$dir/smoke_fixture_test.go"
-  run_check shared_filter_refused
-  check "exits 1 while the tag's own filter holds $name, which this check does not read as Go does" "$(is "$status" 1)"
-  check "names the wrapper and the filter" "$(contains "$out" "^$pkg:daemon_shared_test: its tag's -test.run, ")"
-  check "says nothing else" "$(is "$(grep -vc "_test: its tag's -test.run, " <<<"$out")" 0)"
+printf 'package daemon\n\nimport "testing"\n\nfunc Test_B(t *testing.T) {}\n\nfunc TestÉ(t *testing.T) {}\n' > "$root/$dir/names_test.go"
+fixture() { printf '//go:build smoke\n\npackage daemon\n\nconst fixture = `\nfunc %s(t *testing.T) {}\n`\n' "$1" > "$root/$dir/smoke_fixture_test.go"; }
+for row in 'Test B|Test_B|TestB' 'Test\w|TestB|TestÉ' 'Test\W|TestÉ|TestB'; do
+  IFS='|' read -r name takes leaves <<<"$row"
+  fixture "$name"
+  extra="$(shared_wrapper)"$'\n'"$(shared_part daemon_other_tests -test.run "^($takes)\$\$")"$'\n'
+  run_check shared_filter_takes
+  check "exits 1 while the tag's own filter holds $name, which takes the part's $takes" "$(is "$status" 1)"
+  check "names that test as run twice" "$(twice daemon_shared_test "it gives no -test.skip to take" "$takes" daemon_other_tests)"
+  extra="$(shared_wrapper)"$'\n'"$(shared_part daemon_other_tests -test.run "^($leaves)\$\$")"$'\n'
+  run_check shared_filter_leaves
+  check "names no run of the part's $leaves, which that filter leaves" "$(is "$(grep -cF " $leaves, which" <<<"$out")" 0)"
 done
+extra="$(shared_wrapper)"$'\n'"$(shared_part daemon_other_tests -test.run '^(TestB)$$')"$'\n'
+fixture 'Test['
+run_check shared_filter_refused
+check "exits 1 while go test refuses the tag's own filter" "$(is "$status" 1)"
+check "names the wrapper and the filter" "$(contains "$out" "^$pkg:daemon_shared_test: go test refuses its tag's -test.run, ")"
+check "says nothing else" "$(is "$(grep -vc "_test: go test refuses its tag's -test.run, " <<<"$out")" 0)"
 mv "$root/$dir/smoke_fixture_test.go" "$root/$dir/.smoke_fixture_test.go"
 run_check shared_hidden_fixture
 check "the control: exits 0 once that file is hidden, which the wrapper does not read" "$(is "$status" 0)"
 check "the control says nothing" "$(is "$out" "")"
-rm "$root/$dir/smoke_long_test.go" "$root/$dir/legacy_line_test.go" "$root/$dir/late_line_test.go" "$root/$dir/.smoke_fixture_test.go"
+rm "$root/$dir/smoke_long_test.go" "$root/$dir/legacy_line_test.go" "$root/$dir/late_line_test.go" "$root/$dir/names_test.go" "$root/$dir/.smoke_fixture_test.go"
 extra=
 
 echo "case: rules 3 and 4 count a part's test only where the part's own build compiles it"
