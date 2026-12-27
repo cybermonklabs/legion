@@ -716,6 +716,9 @@ The existing `comment_list_mark` SQL entrypoint records exact transaction-local 
 Settlement discovers every affected owner and comment before taking the first watermark, then raises marks in one owner-kind/key/comment-ID order.
 A mark without a fact change retains its recorded owner and rediscovers the comment's current owner under a shared identity guard, even when that comment ID has no row.
 Its temporary debt and flags roll back with savepoints.
+A connection keeps the ten temporary tables of that debt for its life, and no commit empties them: the first use in a transaction does (`kept_values_begin`), so nothing may read them before it.
+Nothing may touch them between a write's begin and its owner's lock, since that gives the transaction its id and the readers of events wait for the oldest id.
+So the pool makes them ahead, in a transaction of its own, before the first transaction that `Pool.Begin` or `Pool.BeginTx` opens to write on a connection (`setUpForWrites`).
 Explicit immediate constraints settle each statement's debt; a later arbitrary SQL statement can still require a whole-transaction retry after a native conflict.
 
 The comment-source fill takes the whole source batch with `FOR SHARE NOWAIT`.

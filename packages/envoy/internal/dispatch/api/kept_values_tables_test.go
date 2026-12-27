@@ -22,9 +22,9 @@ type reusedConnection struct {
 	conn *pgx.Conn
 }
 
-// newReusedConnection holds one connection. With madeBefore it has the tables that the release
-// before the migration makes, which a commit empties, and it meets the migration afterwards, as a
-// connection that is open during a rollout does.
+// newReusedConnection holds one connection. With madeBefore it has the tables as the migrations
+// before keptValuesTablesStay make them, which a commit empties, and it meets that migration
+// afterwards, as a connection that is open between the two does.
 func newReusedConnection(t *testing.T, madeBefore bool) reusedConnection {
 	t.Helper()
 	ctx := context.Background()

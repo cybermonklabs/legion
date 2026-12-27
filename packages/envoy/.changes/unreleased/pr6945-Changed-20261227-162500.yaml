@@ -1,11 +1,14 @@
 kind: Changed
 body: |-
-  A write that changes a comment, an ask, a message or an agent's activity holds its issue's lock
-  for a shorter time. Its commit no longer empties the connection's temporary tables, and the
-  settlement of the kept list values reuses its plans. The server makes those tables and plans
-  the settlement once for each connection, before the connection's first write. Migration
-  `20261227162500` adds the functions `kept_values_begin` and `kept_values_warm`, replaces two
-  functions and sets `plan_cache_mode` on a third. It changes no table.
+  A write that changes a comment, an ask, a message, a mark on an agent or an agent's activity
+  takes longer than on the last release, since its commit also settles the values the paged lists
+  keep. In three runs on 8 CPUs, one comment at a time took 15.5 to 18.8 ms at p50 against 12.8 to
+  15.3 ms. Ten at a time on one issue took 160 to 334 ms at p95 against 133 to 165 ms, and right
+  after a restart 613 to 619 ms against 456 to 472 ms. The server readies each connection once,
+  before the first transaction it opens there to write: it makes ten temporary tables and plans the
+  settlement (`kept_values_begin` and `kept_values_warm`, migration `20261227162500`). A connection
+  that writes holds about 3 to 6 MB more memory, so a small database with many connections should
+  allow for it.
 time: 2026-12-27T16:25:00Z
 custom:
   Issue: pr6945

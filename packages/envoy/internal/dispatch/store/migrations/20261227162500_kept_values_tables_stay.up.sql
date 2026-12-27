@@ -1,8 +1,9 @@
 -- The kept values' temporary tables outlive the commit, and their settlement keeps its plans.
 --
--- A commit that empties a temporary table rebuilds its indexes. Ten tables do so inside the lock
--- that every write of one issue waits for, and each rebuild discards the session's plans of the
--- statements that read them. So each transaction empties the tables itself, before its first use.
+-- Ten temporary tables hold what a transaction owes the kept values, and no commit empties them. One
+-- that did would rebuild their indexes inside the lock that every write of one issue waits for, and
+-- each rebuild discards the session's plans of the statements that read them. So each transaction
+-- empties the tables itself, before its first use.
 --
 -- Not at a settlement: user_agent_unread_parents holds the chain that other transactions see until
 -- this one commits, and a transaction can settle more than once. A flag of the transaction, apart
@@ -19,15 +20,16 @@
 --
 -- Deleting a row, or making a table, gives the transaction its id, and no write may hold one while it
 -- waits for its owner's lock: the readers of events wait for the oldest id. So a write reaches
--- kept_values_begin only through the triggers, after its lock, and the server calls it once for each
--- new connection, in a transaction of its own, before the connection's first write
--- (store.setUpForWrites).
+-- kept_values_begin only through the triggers, after its lock. Before the first transaction that
+-- Pool.Begin or Pool.BeginTx opens to write on a connection, the server calls it once there, in a
+-- transaction of its own (store.setUpForWrites). A write that comes to a connection another way
+-- first, or from an older build, makes the tables in its own transaction.
 --
--- A new connection also plans the settlement's statements, which takes longer than its first write
--- does. The server has it plan them in the same place, with kept_values_warm, which runs the
--- settlement on a comment and a session that do not exist. The commit that makes the tables
--- discards the plans that read them, so the server calls it in the next transaction. All that it
--- does rolls back at its end, but plans do not roll back.
+-- A connection's first settlement also plans its statements, inside the lock. The server has most
+-- of them planned in the same place, with kept_values_warm, which runs three of the settlement's
+-- functions for a comment and a session that do not exist, so the statements that write a fact stay
+-- unplanned. The commit that makes the tables discards the plans that read them, so the server calls
+-- it in the next transaction. All that it does rolls back at its end, but plans do not roll back.
 create function public.kept_values_warm() returns void language plpgsql
   set plan_cache_mode = force_generic_plan as $$
 declare
