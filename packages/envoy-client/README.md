@@ -64,7 +64,8 @@ For the whole local suite, run `bun run test`.
 In Bazel, `//packages/envoy-client:bun_test_dispatch_io` covers the raw Dispatch
 API over HTTP and the command's subprocess cases outside config.
 `:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
-config subprocess file, so their combined process starts share no target deadline.
+config subprocess file under its own 60-second limit, so neither file's process starts
+count against the other's deadline or against `:bun_test_dispatch_io`'s.
 `:bun_test_dispatch_subcommands` runs focused command cases such as artifact uploads
 and historical reads.
 `:bun_test_device_login` runs the device sign-in and cross-process credential refresh tests.
