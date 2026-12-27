@@ -66,7 +66,7 @@ func TestGoingReviewGrantRestoresItsRequestTransactionAndLocks(t *testing.T) {
 	ctx := store.WithViewer(t.Context(), store.Viewer{
 		Person: commandWitnessAlice, Sees: []string{commandWitnessProject}, Session: "review-boundary", Open: true,
 	})
-	ctx = store.WithOwnerRules(ctx, "PUT /api/v2/going-runs/{id}/plan-review", []store.OwnerRule{store.OwnerReadsAccess, store.OwnerReadsGoingRunGrant})
+	ctx = store.WithOwnerRules(ctx, "PUT /api/v2/going-runs/{id}/plan-review", []store.OwnerRule{store.OwnerReadsAccess, store.OwnerReadsGoingRunGrant, store.OwnerReadsIssueInheritance})
 	tx, err := w.server.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatal(err)
