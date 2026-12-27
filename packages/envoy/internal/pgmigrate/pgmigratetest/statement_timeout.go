@@ -1,0 +1,37 @@
+package pgmigratetest
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"strings"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+const migrateCalls = 3
+
+// RepeatStatementTimeouts calls migrate, the call that applies migrations to a template or a test's
+// database as it is built, and calls it again where a statement of a migration ended at its
+// statement_timeout, at most three times in all. A migration can set itself a short bound, which a
+// stall of the server's disk outlasts, and production's migrate Job starts again after it too. A
+// file applies whole or not at all, so migrate must go on from the files the database records, or
+// apply one file alone. Any other error is migrate's answer at once, the runner's own cancel of a
+// lock wait included, which PostgreSQL reports under the same SQLSTATE, and so is every error once
+// ctx is done. Each repeat logs the error that ended the call before it, which names the file.
+func RepeatStatementTimeouts(ctx context.Context, migrate func(context.Context) error) error {
+	for call := 1; ; call++ {
+		err := migrate(ctx)
+		if call == migrateCalls || ctx.Err() != nil || !isStatementTimeout(err) {
+			return err
+		}
+		slog.WarnContext(ctx, "pgmigratetest: a migration ended at its statement_timeout, and the build calls migrate again",
+			"call", call, "calls", migrateCalls, "error", err)
+	}
+}
+
+func isStatementTimeout(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.QueryCanceled && strings.Contains(pgErr.Message, "statement timeout")
+}

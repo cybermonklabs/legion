@@ -14,5 +14,6 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/pgmigrate/pgmigratetest",
     ],
 )

@@ -109,6 +109,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -210,7 +211,7 @@ func migrateWith(databaseURL string, set fs.FS) error {
 
 func migrateThen(databaseURL string, migrate func(ctx context.Context, database *store.Store) error) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-		if err := migrate(ctx, database); err != nil {
+		if err := pgmigratetest.RepeatStatementTimeouts(ctx, func(ctx context.Context) error { return migrate(ctx, database) }); err != nil {
 			return err
 		}
 		for _, step := range templateSteps {
