@@ -250,6 +250,9 @@ func StoredOnBranch(ctx context.Context, q store.Queryer, repo, branch, sha stri
 		return OnBranchYes, EarlierRead{}, nil
 	case !read:
 		return OnBranchNone, EarlierRead{}, nil
+	case onBranch == nil && reason != nil && *reason == string(ReadRefused) && (tip == nil || comparedTip == nil || *tip != *comparedTip):
+		// A refusal holds only at the tip it was compared at: a moved branch is read again.
+		return OnBranchStale, EarlierRead{}, nil
 	case onBranch == nil:
 		return OnBranchUnread, unreadOf(reason, failedBy, failure, readAt), nil
 	case *onBranch:
@@ -399,7 +402,8 @@ func storeUnansweredFact(ctx context.Context, db refs.Execer, fact MissingFact, 
 				read_at = excluded.read_at
 			where (branch_commit_reads.on_branch is null
 				or (not branch_commit_reads.on_branch and branch_commit_reads.compared_tip is distinct from excluded.compared_tip))
-				and (branch_commit_reads.unread_reason is distinct from 'read_refused' or excluded.unread_reason = 'read_refused')`
+				and (branch_commit_reads.unread_reason is distinct from 'read_refused' or excluded.unread_reason = 'read_refused'
+					or branch_commit_reads.compared_tip is distinct from excluded.compared_tip)`
 		args = append(args, fact.Branch, fact.Commit, fact.Tip, string(reason), failure, failedBy)
 	case FactHolds:
 		statement = `
@@ -441,8 +445,12 @@ func ListUnreadResultsFacts(ctx context.Context, q store.Queryer, limit int) ([]
 			select 'commit_pulls', repo, sha, '', '', '', 0, failed_at
 			from commit_pull_coverage where unread_reason in ('read_failed', 'read_bound')
 			union all
-			select 'on_branch', repo, sha, '', branch, coalesce(compared_tip, ''), 0, read_at
-			from branch_commit_reads where unread_reason in ('read_failed', 'read_bound')
+			select 'on_branch', r.repo, r.sha, '', r.branch, coalesce(r.compared_tip, ''), 0, r.read_at
+			from branch_commit_reads r where r.unread_reason in ('read_failed', 'read_bound')
+				or (r.unread_reason = 'read_refused' and exists (
+					select from branch_tips t
+					where t.repo = r.repo and t.branch = r.branch and t.tip is distinct from r.compared_tip
+				))
 			union all
 			select 'holds', unread.repo, unread.commit_sha, unread.merge_sha, '', '', 0, unread.failed_at
 			from commit_holds_unread unread
