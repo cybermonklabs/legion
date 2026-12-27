@@ -13,7 +13,6 @@ proxy_pid=
 proxy_port=
 second_port=
 ok=
-container=
 database=
 database_created=
 scratch=${TMPDIR:-/tmp}
@@ -35,9 +34,6 @@ cleanup() {
   if [ -n "$database_created" ]; then
     database_sql "drop database if exists \"$database\" with (force)" ||
       echo "could not drop Stage 1 database $database" >&2
-  fi
-  if [ -n "$container" ]; then
-    docker rm -f -v "$container" >/dev/null 2>&1 || true
   fi
   if [ -n "${ok:-}" ]; then
     rm -rf "$work"
@@ -155,6 +151,8 @@ if [ -n "${TEST_SRCDIR:-}" ]; then
   [[ $field == contract && $contract =~ ^[1-9][0-9]*$ ]] ||
     fail "legion version --contracts did not report a positive contract number"
 else
+  [ -n "${LEGION_E2E_PG_DSN:-}" ] ||
+    fail "LEGION_E2E_PG_DSN is unset, so there is no Postgres to run stage 1 against: run bazel test //scripts:stage1_skeleton_test, whose postgres service (services = [\"postgres\"]) starts one, or set LEGION_E2E_PG_DSN to a loopback server that checks passwords, with a user and password in the URL. In a Legion pod the route is the Bazel test too: legion-testpg's server checks no password, and stage 1 holds a wrong one refused."
   host_legion
   dsn_name=LEGION_E2E_PG_DSN
   contract=$(bash "$root/scripts/daemon-contract.sh")
@@ -163,24 +161,6 @@ command -v psql >/dev/null || fail "psql is required to create and drop the Stag
 export XDG_STATE_HOME="$work/xdg"
 project="E2E$(( ($$ + $(date +%s)) % 1000000 ))"
 keep_port daemon_keeper port
-
-if [ -z "${LEGION_E2E_PG_DSN:-}" ]; then
-  container=legion-e2e-pg-$$
-  docker ps >/dev/null
-  docker run -d --name "$container" --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
-    -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion \
-    -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4 >/dev/null
-  for i in $(seq 1 40); do
-    docker exec "$container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d legion >/dev/null && break
-    [ "$i" = 40 ] && {
-      echo "postgres never became ready"
-      exit 1
-    }
-    sleep 0.5
-  done
-  pgport=$(docker port "$container" 5432/tcp | head -1 | sed 's/.*://')
-  LEGION_E2E_PG_DSN="postgres://legion:legion@127.0.0.1:$pgport/legion"
-fi
 
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 database=legion_e2e_stage1_$$_$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')

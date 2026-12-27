@@ -8,7 +8,7 @@ files its build constraints leave out among them, or the facts and export data o
 change, so a change re-vets the packages it changes and those whose imports' export data changed,
 nothing else. Every other Go package is analyzed only for the facts those packages import, as go
 vet does a package's dependencies. A code rule reports only in packages/envoy's own files
-(nogo_config).
+(nogo_config.bzl).
 
 A vet test reads nogo's findings under each requested platform and tag set.
 Its vet twins keep the test's build inputs without its runfiles, race flag or tags;
@@ -261,7 +261,7 @@ def vet_tag_sources(packages):
         if owner == module and not any([_tag_scan_skips_dir(part) for part in package[len(module):].split("/")])
     ]
 
-def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, tags = [], tag_sources = []):
+def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, tags = [], tag_sources = [], tag_set_test_tags = []):
     """Vets the given package aggregates and checks any derived tag matrix."""
     go_vet_test(
         name = name,
@@ -296,6 +296,7 @@ def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, ta
         size = "small",
         args = ["--in", package, "bazel/go/vet-tag-sets.sh", "//%s:%s" % (package, name), goos, goarch] + sets,
         test = ":%s_tag_sets_command" % name,
+        tags = tag_set_test_tags,
         tools = [
             "go",
             "source_tree",
@@ -338,28 +339,6 @@ go_vet_suite_test = rule(
     test = True,
     toolchains = ["@rules_go//go:toolchain"],
     doc = "Compares the analyzers in the built nogo tools with cmd/vet and cmd/code-rules.",
-)
-
-_ENVOY_FILES = {"^packages/envoy/": "packages/envoy, the module whose code rules these are"}
-_ENVOY_OTHER_MODULES = {"^packages/envoy/infra/": "packages/envoy/infra, a Go module of its own"}
-
-def _nogo_config_impl(ctx):
-    config = ctx.actions.declare_file(ctx.label.name + ".json")
-    ctx.actions.write(config, json.encode_indent({
-        name: {
-            "exclude_files": _ENVOY_OTHER_MODULES,
-            "only_files": _ENVOY_FILES,
-        }
-        for name in ctx.attr.envoy
-    }))
-    return [DefaultInfo(files = depset([config]))]
-
-nogo_config = rule(
-    implementation = _nogo_config_impl,
-    attrs = {
-        "envoy": attr.string_list(mandatory = True, doc = "The names of packages/envoy's code-rule analyzers."),
-    },
-    doc = "The config of //bazel/go:nogo: each code rule of packages/envoy reports in that module's files alone.",
 )
 
 nogo_test_findings = go_test_nogo_rule()
