@@ -498,8 +498,8 @@ export const REFERENCE_TARGETS_MAX = 256;
  * answers a repeat of an answer a delete so ended from what it made, that replay keeps none of the
  * first answer's other members, such as its `advice`. A post named only in a text, a citation,
  * holds no part of it and ends nothing. Stored refusals replay unchanged only where the read
- * rules above permit them. On the pre-read kept-answer branch alone, the stored
- * `Dispatch-Token-Expires` is omitted so the current caller's expiry header stands; the
+ * rules above permit them. Every replay leaves out the stored `Dispatch-Token-Expires`, so the
+ * answer names the current personal token's expiry, or none for another credential. The
  * read-check refusal path normalizes `Vary` as the stored replay does. A write without the
  * header is run as it always was, with no replay (the IETF `Idempotency-Key` draft; Google AIP-155).
  */

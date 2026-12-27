@@ -244,8 +244,9 @@ var valueMethods = map[string]string{
 		"start, and only nats.go reads it, so no value the capability route's walk holds is one",
 	"bus.severableConn.Write": "it writes to the NATS connection's socket: a severableConn is the net.Conn the bus's dialer (severableDialer.Dial, sever.go) " +
 		"makes for nats.go, at the listener's start, and only nats.go writes to it, so no value the capability route's walk holds is one",
-	"docs.processHeaderConn.Write": "it writes to a document socket's hijacked connection: processHeaderWriter.Hijack (socket_admission.go) makes it for the " +
-		"websocket upgrade of a document socket's request, and only that upgrade and ygo's room write to it, so no value the capability route's walk holds is one",
+	"docs.upgradeHeaderConn.Write": "it writes to a socket's hijacked connection: upgradeHeaderWriter.Hijack (socket_admission.go) makes it for the " +
+		"websocket upgrade of a live or document socket's request, and only that upgrade and its socket writer write to it; the capability route " +
+		"upgrades no connection, so no value its walk holds is one",
 	"docs.socketEndConn.Write": "it writes ygo's frames to a document socket's hijacked connection: awarenessLimitWriter.Hijack (awareness_limit.go) makes it " +
 		"on a document socket's upgrade, and only ygo's websocket writer writes to it, so no value the capability route's walk holds is one",
 	"docs.awarenessLimitConn.Read": "it reads the frames a document socket's peer sends: awarenessLimitWriter.Hijack (awareness_limit.go) makes it over the " +

@@ -25,7 +25,7 @@ const lowerTablePlace = "lower_tables.go of package capabilitycensus"
 
 // Read answers the census as the pass of package api reads it: Stops of the files
 // capability_census*.go of dir, package api's directory, with the tables this package compiles.
-// It leaves out Census.UnreadDeletes, which each package keeps beside the functions it names.
+// It holds package api's own Census.UnreadDeletes alone: each other package keeps its own beside its functions.
 func Read(dir string) (Census, error) {
 	files, err := filepath.Glob(filepath.Join(dir, tableFiles))
 	if err != nil {

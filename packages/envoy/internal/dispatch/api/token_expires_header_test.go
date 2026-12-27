@@ -369,7 +369,9 @@ func TestARepeatedKeyAnswersAnAskItsTokenMayNotReadAsAMissingOne(t *testing.T) {
 			}
 
 			admitted := send(t, reader, row.answered)
-			if got, want := admitted.Result().Header, replayOf(row.answered); admitted.Code != http.StatusOK || !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+			want := replayOf(row.answered)
+			want.Set(tokenExpiresHeader, reader.expires)
+			if got := admitted.Result().Header; admitted.Code != http.StatusOK || !maps.EqualFunc(got, want, slices.Equal[[]string]) {
 				t.Errorf("%s repeats the answered key of the ask it reads: %d with headers\n%q\nwant the kept 200 with\n%q", reader.name, admitted.Code, got, want)
 			}
 		})

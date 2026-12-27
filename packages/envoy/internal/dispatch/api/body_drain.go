@@ -46,7 +46,6 @@ func (s *server) uploadRefusal(err error) error {
 	return err
 }
 
-// any layer behind it answers (refuseLimitedToken).
 var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", tokenExpiresHeader}
 
 func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {

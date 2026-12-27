@@ -657,6 +657,12 @@ var depsCalls = map[SiteKey]Call{
 	{Function: "api.server.personalTokenActor", Form: "Reached", Ordinal: 1}: {
 		Followed: []string{"identity.Cache.Reached"}, Reason: identityCacheMethod,
 	},
+	{Function: "api.server.lookUpPersonalToken", Form: "Now", Ordinal: 1}: {
+		Followed: []string{"identity.Cache.Now"}, Reason: identityCacheMethod,
+	},
+	{Function: "api.server.lookUpPersonalToken", Form: "TakeTokenUse", Ordinal: 1}: {
+		Followed: []string{"identity.Cache.TakeTokenUse"}, Reason: identityCacheMethod,
+	},
 	{Function: "api.server.lookUpPersonalToken", Form: "KeepToken", Ordinal: 1}: {
 		Followed: []string{"identity.Cache.KeepToken"}, Reason: identityCacheMethod,
 	},
@@ -668,7 +674,7 @@ var depsCalls = map[SiteKey]Call{
 		Followed: []string{"ciphertoken.Verifier.Recheck"},
 		Reason:   "BrokerTokens is a *ciphertoken.Verifier, a struct, which main wires in (cmd/dispatch/startup_services.go), so the call runs its Recheck",
 	},
-	{Function: "api.server.brokerTokenRefusal", Form: "RetryAfter", Ordinal: 1}: {
+	{Function: "api.server.verifyRefusal", Form: "RetryAfter", Ordinal: 1}: {
 		Read:   true,
 		Reason: "ciphertoken.Verifier.RetryAfter answers the interval of its address limit (ratelimit.Keyed.Every), read under an in-process lock",
 	},

@@ -923,7 +923,6 @@ func (s *server) answerHeldKey(
 		s.writeKeyInFlight(w, r, route, key, held.recovery)
 		return true
 	case state == keyAnswered && held.answeredBeforeReadCheck:
-		held.headers.Del(tokenExpiresHeader)
 		s.replayAnswer(w, r, route, held)
 		return true
 	case state == keyExpired, state == keyAbandoned:
