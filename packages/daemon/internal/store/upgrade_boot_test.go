@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -277,22 +276,6 @@ func TestTheHotfixAndEarlySerialStoresBootThroughThePrecheck(t *testing.T) {
 			}
 		})
 	}
-}
-
-func withoutPoolKeys(t *testing.T, dsn string) string {
-	t.Helper()
-	parsed, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatalf("the test database's URL does not parse: %v", err)
-	}
-	query := parsed.Query()
-	for key := range query {
-		if strings.HasPrefix(key, "pool_") {
-			query.Del(key)
-		}
-	}
-	parsed.RawQuery = query.Encode()
-	return parsed.String()
 }
 
 const claimsLockWaiters = `select count(*) from pg_locks l join pg_class c on c.oid = l.relation
