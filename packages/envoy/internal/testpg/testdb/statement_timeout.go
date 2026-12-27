@@ -17,12 +17,13 @@ const migrateCalls = 3
 // stall of the server's disk outlasts, and production's migrate Job starts again after it too. A
 // file applies whole or not at all, so migrate must go on from the files the database records, or
 // apply one file alone. Any other error is migrate's answer at once, and so is every error once ctx
-// is done. The runner's own cancel of a lock wait has the same SQLSTATE and is no timeout: its error
-// is of a type with a LockTimeout method (pgmigrate.LockTimeoutError). The message does not tell the
-// two apart: where one of several statements sent together passes its limit and ends before the
-// server checks, PostgreSQL ends the next statement and says "due to user request". So is an error that joins others, whatever they are: a timeout beside a cleanup's
-// failure would hide that failure, and a cleanup that times out says nothing of the migration. Each
-// repeat logs the error that ended the call before it, which names the file.
+// is done. So is an error that joins others, whatever they are: a timeout beside a cleanup's failure
+// would hide that failure, and a cleanup that times out says nothing of the migration. So is the
+// runner's own cancel of a lock wait, which has the same SQLSTATE: its error is of a type with a
+// LockTimeout method (pgmigrate.LockTimeoutError). The message does not tell that cancel from a
+// timeout: where one of several statements sent together passes its limit and ends before the server
+// checks, PostgreSQL ends the next statement and says "due to user request". Each repeat logs the
+// error that ended the call before it, which names the file.
 func RepeatStatementTimeouts(ctx context.Context, migrate func(context.Context) error) error {
 	for call := 1; ; call++ {
 		err := migrate(ctx)
