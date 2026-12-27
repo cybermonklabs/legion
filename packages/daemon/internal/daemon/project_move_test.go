@@ -405,6 +405,16 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			if due := r.dueNow(m.silent.key, record.OutboxKindSupervise); due != 1 {
 				t.Fatalf("the outbox holds %d start rows for %s as the daemon stopped, want the one held by the release", due, m.silent.key)
 			}
+			for _, cut := range []idleRigIssue{m.unstarted, m.restarting} {
+				token := r.token(cut)
+				_, counted := rd.retried[token]
+				switch due := r.dueNow(cut.key, record.OutboxKindSupervise); {
+				case due == 1 && !counted:
+					rd.retried[token] = idleRigStart{issue: cut.key}
+				case due > 1 || due == 0 && counted:
+					t.Fatalf("the outbox holds %d start rows for %s as the daemon stopped, want the one whose launch the release cut short", due, cut.key)
+				}
+			}
 			r.letStart(m.unstarted)
 			r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{WithholdRole: true})
 			wakes := m.restartOn(t, second, rd, true)
