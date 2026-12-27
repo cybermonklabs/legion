@@ -213,6 +213,29 @@ func TestExecutorRequiresReadableNoLeaseAuthorityBeforePayload(t *testing.T) {
 	}
 }
 
+func provisionServingRoleLease(t *testing.T, uri string) {
+	t.Helper()
+	listenertest.ProvisionRoleLease(t, uri, 1)
+	conn := testnats.Connect(t, uri)
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	kv, err := bus.OpenKeyValue(ctx, conn, js, rolelease.LeaseBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := rolelease.EncodeStamp(rolelease.ServingStamp(1, "executor-serving-object", "11111111111111111111111111111111"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.PutWithin(ctx, rolelease.StampKey, body); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestExecutorRefusesUnreadableLeaseBucketWithoutPayloadOrTurn(t *testing.T) {
 	client := deniedGrantClient(t, "$JS.API.STREAM.INFO.KV_"+rolelease.LeaseBucket)
 	listenertest.ProvisionRoleLease(t, client.Connection().ConnectedUrl(), 1)
@@ -620,7 +643,7 @@ func TestExecutorHandlesPermissionRefusalGracefullyAndServesWhenGranted(t *testi
 		testnats.GrantedUser{Public: grantedPublic, Grant: asGrant(grantedPerm)},
 	)
 	bustest.ProvisionURL(t, server.AdminURL, 1)
-	listenertest.ProvisionRoleLease(t, server.AdminURL, 1)
+	provisionServingRoleLease(t, server.AdminURL)
 	owner, err := bus.ConnectOwningStream([]string{server.AdminURL}, bus.WithName("executor-grant-owner"), bus.WithEnvironment(testnats.SeedOnly("")))
 	if err != nil {
 		t.Fatal(err)

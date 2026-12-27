@@ -1,8 +1,8 @@
 package main
 
 import (
+	"errors"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/rolelease"
-	"github.com/sjawhar/envoy/roleturn"
 )
 
 func TestLeaseReadRefusesMalformedClusterLeader(t *testing.T) {
@@ -63,8 +62,8 @@ func TestLeaseReadClusterRequiresNoRetainedLeaseBeforeFirstStamp(t *testing.T) {
 	listenertest.ProvisionRoleLease(t, cluster.URL(), 3)
 	ctx := testwait.Context(t)
 	runner := listenerRoleTurns(client, "cluster-lease-read")
-	if lease, err := runner.ReadLease(ctx, "cluster-reader"); err != nil || !rolelease.DecideTurn(rolelease.FenceRead{Subject: roleturn.FenceSubject("cluster-reader")}, lease, time.Now()).Admit {
-		t.Fatalf("empty cluster lease bucket = %+v, %v; want admitted absence", lease, err)
+	if lease, err := runner.ReadLease(ctx, "cluster-reader"); !errors.Is(err, errNoGenerationStamp) {
+		t.Fatalf("an empty cluster lease bucket read as %+v, %v; want the refusal that names the missing generation stamp", lease, err)
 	}
 	kv, err := bus.OpenKeyValue(ctx, client.Connection(), client.JS(), rolelease.LeaseBucket)
 	if err != nil {
@@ -73,7 +72,7 @@ func TestLeaseReadClusterRequiresNoRetainedLeaseBeforeFirstStamp(t *testing.T) {
 	if _, err := kv.PutWithin(ctx, "lease.1.cluster-reader", []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runner.ReadLease(ctx, "cluster-reader"); err == nil {
-		t.Fatal("cluster retained lease key with no generation stamp read as no lease")
+	if _, err := runner.ReadLease(ctx, "cluster-reader"); err == nil || errors.Is(err, errNoGenerationStamp) {
+		t.Fatalf("a retained cluster lease key with no generation stamp read as %v; want a refusal that does not call the bucket empty", err)
 	}
 }

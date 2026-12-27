@@ -67,7 +67,7 @@ func TestRoleMarkedDirectSendStoresFenceAndPlainSendTakesNoTurn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d, uri := directTurnRig(t)
 			if tc.role != "" {
-				listenertest.ProvisionRoleLease(t, uri, 1)
+				provisionServingRoleLease(t, uri)
 			} else {
 				d.delivery.roleTurns.ReadLease = func(_ context.Context, role string) (rolelease.LeaseRead, error) {
 					t.Error("a plain agent send read role lease authority")

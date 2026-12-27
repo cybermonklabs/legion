@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,7 +45,7 @@ func TestExecutorAcceptedWorkEndsWithListenerConnectionLife(t *testing.T) {
 				Subscribe: testnats.GrantRules{Allow: permissions.Subscribe, Deny: permissions.SubscribeDeny},
 			}})
 			bustest.ProvisionURL(t, server.AdminURL, 1)
-			listenertest.ProvisionRoleLease(t, server.AdminURL, 1)
+			provisionServingRoleLease(t, server.AdminURL)
 			owner := setupPublishTestClientOn(t, server.AdminURL, bus.WithEnvironment(testnats.SeedOnly("")))
 			observer := testnats.Connect(t, server.AdminURL)
 			defer observer.Close()

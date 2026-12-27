@@ -157,9 +157,8 @@ func TestLeaseReadRefusesAbsentStampWithRetainedLeaseKeys(t *testing.T) {
 		t.Fatal("missing role lease bucket read as no lease; want fail closed")
 	}
 	listenertest.ProvisionRoleLease(t, uri, 1)
-	lease, err := runner.ReadLease(ctx, "lease-read-role")
-	if err != nil || !rolelease.DecideTurn(rolelease.FenceRead{Subject: roleturn.FenceSubject("lease-read-role")}, lease, time.Now()).Admit {
-		t.Fatalf("empty lease bucket read = %+v, %v; want admitted absence and no refusal", lease, err)
+	if lease, err := runner.ReadLease(ctx, "lease-read-role"); !errors.Is(err, errNoGenerationStamp) {
+		t.Fatalf("an empty lease bucket read as %+v, %v; want the refusal that names the missing generation stamp", lease, err)
 	}
 	key, err := rolelease.LeaseKey(1, "lease-read-role")
 	if err != nil {
@@ -172,8 +171,8 @@ func TestLeaseReadRefusesAbsentStampWithRetainedLeaseKeys(t *testing.T) {
 	if _, err := kv.PutWithin(ctx, key, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runner.ReadLease(ctx, "lease-read-role"); err == nil {
-		t.Fatal("a retained lease key with no generation stamp read as no lease")
+	if _, err := runner.ReadLease(ctx, "lease-read-role"); err == nil || errors.Is(err, errNoGenerationStamp) {
+		t.Fatalf("a retained lease key with no generation stamp read as %v; want a refusal that does not call the bucket empty", err)
 	}
 }
 
