@@ -99,7 +99,10 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		return relayAttemptState{}, err
 	}
 
-	state := relayAttemptState{claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried}
+	m.isConnectedOnly = m.connectedOnly || isSessionSwitch(m.message, attempt.Delivery)
+	state := relayAttemptState{
+		claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried, connectedOnly: m.isConnectedOnly,
+	}
 	if deleted {
 		state.refuseReason = deletedPostDeliveryError
 	}
@@ -139,7 +142,6 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		}, nil
 	}
 	m.message, m.pending = pending.message, pending
-	m.isConnectedOnly = pending.connectedOnly || isSessionSwitch(m.message, pending.resolved.Delivery)
 	var directSend *listenerwire.DirectSend
 	if !m.isConnectedOnly && m.message.IssueKey == nil && m.message.BroadcastID == nil &&
 		m.message.Author.Kind == "user" && m.message.Author.Act == nil &&
