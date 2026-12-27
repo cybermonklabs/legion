@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_bm25.go
++++ b/packages/envoy/internal/dispatch/api/search_bm25.go
+@@ -689,7 +689,7 @@
+ 	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
+ 	unmatched := `(select count(*) from fused_lists f
+     where f.kind <> 'comment'
+-      and not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + ` offset 0))`
++      and exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + ` offset 0))`
+ 	return `counted as (select ` + count + ` as matched),
+ totals as (
+   select least((select matched from counted), ` + strconv.Itoa(searchTotalCap) + `) + ` + unmatched + ` as total,

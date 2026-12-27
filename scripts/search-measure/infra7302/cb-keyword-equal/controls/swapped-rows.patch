@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/dispatch/api/search_bm25.go
++++ b/packages/envoy/internal/dispatch/api/search_bm25.go
+@@ -1078,6 +1078,12 @@
+ 	if err := rows.Err(); err != nil {
+ 		return searchBM25Read{}, err
+ 	}
++	if len(read.ids) > 1 {
++		read.lists[0], read.lists[1] = read.lists[1], read.lists[0]
++		read.kinds[0], read.kinds[1] = read.kinds[1], read.kinds[0]
++		read.ids[0], read.ids[1] = read.ids[1], read.ids[0]
++		read.written[0], read.written[1] = read.written[1], read.written[0]
++	}
+ 	return read, nil
+ }
+ 
