@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A custom role of an issue's plan loads the skills of the row of Legion's role of
+  its step's type, which the daemon tells it in `LEGION_ROLE_TYPE`: a planning role the planner's,
+  an implementation role the implementer's, a testing role the tester's and a review role the
+  reviewer's, community skills included. Before, such a role loaded the implementer's Legion skills
+  alone, so a skill its prompt named, such as `systematic-debugging`, was not there. The type is
+  whatever type the plan names: a role of the design type, of another type with
+  no such row, or with no type keeps the implementer's Legion skills alone. No such row holds
+  `brainstorming`.
+time: 2026-12-16T05:50:22Z
+custom:
+  Issue: INFRA-6331
