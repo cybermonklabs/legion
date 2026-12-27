@@ -105,6 +105,9 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 				}
 				return kinds, len(kinds) == 0 || len(kinds) == 1 && kinds[0] == string(record.OutboxKindGoalCheckDue)
 			})
+			testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+				return len(r.architectNotices(r.key, "pr-closed-others-open"))+len(r.architectNotices(r.key, "pr-closed-unmerged")) > 1
+			})
 			others, unmerged := r.architectNotices(r.key, "pr-closed-others-open"), r.architectNotices(r.key, "pr-closed-unmerged")
 			if tc.ownOpen {
 				if len(unmerged) != 0 || r.pullState(liveRepo, r.number) != string(record.PullRequestOpen) {
