@@ -845,7 +845,71 @@ func (st *stepping) mergeAttested(ti int) bool {
 		return true
 	}
 	return passedHeadCurrent(st.s, t) && inputsDone(st.s.Tasks, t) && joinedCurrent(st.s.Tasks, t) &&
-		taskAttested(st.s, t.ID) && attesterCovered(st.s, t, t.ID) && containsAttestationHeads(st.s, t)
+		taskAttested(st.s, t.ID) && attesterCovered(st.s, t, t.ID) && containsAttestationHeads(st.s, t) &&
+		independentlyAttested(st.s, t)
+}
+
+// mergedImplementations are the implementation tasks a merge of t carries: the implementations it
+// joined, and t's own where t implements.
+func mergedImplementations(tasks []Task, t Task) []string {
+	included := implementationInputs(tasks, t)
+	if implements(t) && !slices.Contains(included, t.ID) {
+		included = append(included, t.ID)
+	}
+	return included
+}
+
+// taskAuthors are the agents that wrote an implementation of the task: the agent of each of its
+// implementing steps. A step that only prepares a branch writes none of it and is no author, and
+// an agent a step does not name cannot be read as one.
+func taskAuthors(tasks []Task, id string) []string {
+	input, ok := taskOf(tasks, id)
+	if !ok {
+		return nil
+	}
+	var authors []string
+	for _, step := range input.Line {
+		if step.Implements && step.Agent != "" && !slices.Contains(authors, step.Agent) {
+			authors = append(authors, step.Agent)
+		}
+	}
+	return authors
+}
+
+// attestingAgent is the agent of the step an attestation was made at, which is the agent that
+// attested. It reads the plan's agent, not the role it ran as and not the session it ran in: a new
+// session of the same agent is the same agent.
+func attestingAgent(tasks []Task, a Attestation) string {
+	attester, ok := taskOf(tasks, a.Attester)
+	if !ok || a.Position < 1 || a.Position > int64(len(attester.Line)) {
+		return ""
+	}
+	return attester.Line[a.Position-1].Agent
+}
+
+// independentlyAttested reports whether every implementation this merge carries holds a current
+// pass from an agent that wrote none of it. An attestation by an author of the work covers that
+// work for everything else the gate asks, and only fails to answer this one: where another pass of
+// the same work stands from an agent that did not write it, this asks for nothing more.
+func independentlyAttested(s State, t Task) bool {
+	for _, id := range mergedImplementations(s.Tasks, t) {
+		input, ok := taskOf(s.Tasks, id)
+		if !ok {
+			return false
+		}
+		authors := taskAuthors(s.Tasks, id)
+		if len(authors) == 0 {
+			continue
+		}
+		stands := slices.ContainsFunc(s.Evidence, func(a Attestation) bool {
+			return a.Task == id && currentAttestationPass(s.Tasks, a, input.PassedHead) &&
+				!slices.Contains(authors, attestingAgent(s.Tasks, a))
+		})
+		if !stands {
+			return false
+		}
+	}
+	return true
 }
 
 func WaitsAtMergeGate(t Task) bool {

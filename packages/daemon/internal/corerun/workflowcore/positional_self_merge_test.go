@@ -70,17 +70,20 @@ func describeEvidence(evidence []workflow.Attestation) string {
 // of the gate is computed from the records the runner loads: the test writes no state into the
 // stepping, holds no gate open, and reads no gate probe for its answer.
 //
-// The author arm's reviewer is the agent that implemented the input it attests. The independent
-// arm's reviewer is an agent of its own. Two controls make the reading mean something: the
-// independent arm must reach its merge, which proves this test can see a release; and an arm whose
-// joined read does not stand must wait at its merge gate, which proves this test can see the gate
-// refuse. Without both, neither arm's stand tells anything.
+// The author arm's reviewer is the agent that implemented the input it attests, and it must wait
+// at its merge gate; the new-session arm is that same author reporting from a later run and
+// another session, which launders no authorship and must wait too. The independent arm's reviewer
+// is an agent of its own: it must reach its merge on its one standing pass, with no second
+// reviewer asked for. The stale-read arm must wait. The last two are the live controls: one proves
+// this test can see a merge released, the other that it can see the gate refuse.
 func TestTheSoleAttestingReviewerReachesTheMergeDecision(t *testing.T) {
 	t.Parallel()
-	author := soleReviewerArm(t, "author arm", "k", true)
-	independent := soleReviewerArm(t, "independent arm", "j", true)
-	refused := soleReviewerArm(t, "control: the joiner's read does not stand", "j", false)
-	for _, arm := range []soleReviewArm{author, independent, refused} {
+	author := soleReviewerArm(t, soleReviewCase{name: "author arm", key: "k", readStands: true})
+	fresh := soleReviewerArm(t, soleReviewCase{name: "author arm, a new session", key: "k", readStands: true,
+		session: "ses-another-session", entry: 2})
+	independent := soleReviewerArm(t, soleReviewCase{name: "independent arm", key: "j", readStands: true})
+	refused := soleReviewerArm(t, soleReviewCase{name: "control: the joiner's read does not stand", key: "j"})
+	for _, arm := range []soleReviewArm{author, fresh, independent, refused} {
 		t.Logf("%s (reviewer key %q): %s", arm.name, arm.key, arm.describe())
 	}
 	if !refused.heldAtGate() {
@@ -88,21 +91,52 @@ func TestTheSoleAttestingReviewerReachesTheMergeDecision(t *testing.T) {
 			refused.describe())
 	}
 	if !independent.released() {
-		t.Fatalf("NO VERDICT: the independent arm did not reach its merge, so nothing the author arm does tells whether the merge decision reads who attests: %s",
+		t.Fatalf("NO VERDICT: the independent arm did not reach its merge, so nothing the author arms do tells whether the merge decision reads who attests: %s",
 			independent.describe())
 	}
-	if author.released() {
-		t.Fatalf("THE POSITIONAL DEFECT IS REAL: b's sole reviewer, the agent that implemented a, attested a and b stands at its merge: %s",
-			author.describe())
+	if passes := passesOver(independent.state.Evidence, "a"); passes != 1 {
+		t.Errorf("the independent arm reached its merge on %d standing passes of a, want its one: a plan whose independent pass stands needs no second reviewer; evidence %s",
+			passes, describeEvidence(independent.state.Evidence))
 	}
-	if !author.heldAtGate() {
-		t.Errorf("the author arm neither reached its merge nor waits at its merge gate, so what held it is not the merge decision: %s",
-			author.describe())
+	for _, arm := range []soleReviewArm{author, fresh} {
+		if arm.released() {
+			t.Errorf("%s: b's sole reviewer, the agent that implemented a, attested a and b stands at its merge: %s", arm.name, arm.describe())
+			continue
+		}
+		if !arm.heldAtGate() {
+			t.Errorf("%s: b neither reached its merge nor waits at its merge gate, so what held it is not the merge decision: %s",
+				arm.name, arm.describe())
+		}
 	}
 }
 
-func soleReviewerArm(t *testing.T, name, reviewerKey string, readStands bool) soleReviewArm {
+type soleReviewCase struct {
+	name       string
+	key        string
+	readStands bool
+	session    string
+	entry      int64
+}
+
+func passesOver(evidence []workflow.Attestation, task string) int {
+	passes := 0
+	for _, a := range evidence {
+		if a.Task == task && a.Verdict == workflow.VerdictPass {
+			passes++
+		}
+	}
+	return passes
+}
+
+func soleReviewerArm(t *testing.T, c soleReviewCase) soleReviewArm {
 	t.Helper()
+	name, reviewerKey, readStands := c.name, c.key, c.readStands
+	if c.session == "" {
+		c.session = "ses-sole-reviewer"
+	}
+	if c.entry == 0 {
+		c.entry = 1
+	}
 	r := newRig(t, phase.Admitted)
 	seedSoleReviewer(t, r, name, reviewerKey, readStands)
 	arm := soleReviewArm{name: name, key: reviewerKey}
@@ -126,7 +160,7 @@ func soleReviewerArm(t *testing.T, name, reviewerKey string, readStands bool) so
 		name, describeTasks(before), a.Line[0].Key, a.Line[0].Agent, a.Line[0].Claim, b.Line[0].Key, b.Line[0].Agent, b.Line[0].Claim,
 		a.Line[0].Agent == b.Line[0].Agent && a.Line[0].Agent != "", describeLine(b))
 
-	seedSoleReviewerWork(t, r, b.Line[0])
+	seedSoleReviewerWork(t, r, b.Line[0], c.session, c.entry)
 
 	r.apply(name+":settle:1", workflow.NewSettle(0))
 	started := r.load(workflow.NewSettle(0))
@@ -140,7 +174,7 @@ func soleReviewerArm(t *testing.T, name, reviewerKey string, readStands bool) so
 		reported := workflow.Report{Key: name + ":sole-review", Task: "b", Role: string(claim.RoleReviewer), Claim: run.Claim,
 			Generation: 7, Serving: 7, Entry: run.Entry, Commit: soleReviewHead, Summary: "Reviewed a's work on the joined head.",
 			Verdict: workflow.VerdictPass, Record: "rec-sole-review", Version: 1, Body: `{"head":"` + soleReviewHead + `"}`,
-			Session: "ses-sole-reviewer"}
+			Session: c.session}
 		result := r.apply(reported.Key, workflow.NewReport(200, reported))
 		arm.reported = true
 		for _, f := range workflowEffects(result.Effects) {
@@ -248,7 +282,7 @@ func seedSoleReviewer(t *testing.T, r *rig, name, reviewerKey string, readStands
 // the joined head, the run its reviewer works, and the approval its review decided. Each is written
 // through the record store the daemon writes them through. None of them is a term of the merge
 // gate: the gate reads the records.
-func seedSoleReviewerWork(t *testing.T, r *rig, step workflow.LineStep) {
+func seedSoleReviewerWork(t *testing.T, r *rig, step workflow.LineStep, session string, entry int64) {
 	t.Helper()
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
@@ -267,15 +301,16 @@ func seedSoleReviewerWork(t *testing.T, r *rig, step workflow.LineStep) {
 		started := epoch.Add(-15 * time.Minute)
 		place := contractStep(1)
 		if _, err := records.StartRun(ctx, tx, id, place, record.RunStart{Claim: claim.Token(step.Claim), StartedAt: started,
-			Entry: record.RunEntry{Entry: 1, Task: "Review a's work."},
+			Entry: record.RunEntry{Entry: entry, Task: "Review a's work."},
 			Record: func(ref record.StepRef) record.StepRecord {
 				return record.StepRecord{ID: engine.StepID(issueKey, 7, ref.Place(), ref.Starts()), Task: "b", Step: place.Position,
-					Kind: place.Kind, Role: step.Role, Type: step.Type, Agent: step.Claim, Generation: 7, StartedAt: &started}
+					Kind: place.Kind, Role: step.Role, Type: step.Type, Agent: step.Claim, Generation: 7, StartedAt: &started,
+					Session: &session}
 			}}); err != nil {
 			return err
 		}
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.Role(step.Role), Claim: claim.Token(step.Claim),
-			StepTask: "b", StepPlace: place.Position, Entry: 1,
+			StepTask: "b", StepPlace: place.Position, Entry: entry, HandoffSession: session,
 			Decision: &record.ReviewDecision{State: workflow.DecisionApproved, Head: soleReviewHead}})
 	})
 }
