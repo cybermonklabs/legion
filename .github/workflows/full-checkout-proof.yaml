@@ -1,0 +1,66 @@
+name: Full-checkout round read
+
+on:
+  push:
+    branches: ['scratch/infra-8094-full-checkout-proof']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    timeout-minutes: 300
+    env:
+      SOURCE_COMMIT: 5dcdd7fd6eea070ad5f578f97fd72b2a2b7ebcdf
+      # The worker image of the source's base on main: the source changes no file the image holds.
+      LEGION_E2E_IMAGE: ghcr.io/cybermonklabs/legion-worker@sha256:ed44edbdde297fff7ffae9f8b81baf628230b20b6a1c789397a41bf30152f9af
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Bind the source and the runner
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/full-checkout"
+          mkdir -p "$out"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          git show -s --format='%H%n%T%n%P' HEAD > "$out/source.txt"
+          { uname -a; docker version; kubectl version --client; df -h; df -i; } > "$out/runner.txt"
+      - uses: ./.github/actions/setup-bun
+      - name: Install the pinned dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Run the proof
+        run: |
+          set -euo pipefail
+          status=0
+          ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR="$RUNNER_TEMP/full-checkout/proof" \
+            bash scripts/e2e/round-read-full-checkout-kind.sh > "$RUNNER_TEMP/full-checkout/output.log" 2>&1 || status=$?
+          printf '%s\n' "$status" > "$RUNNER_TEMP/full-checkout/exit"
+          tail -n 60 "$RUNNER_TEMP/full-checkout/output.log"
+          df -h > "$RUNNER_TEMP/full-checkout/disk-after.txt"
+          exit "$status"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: full-checkout-proof-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/full-checkout
+          if-no-files-found: error
+          retention-days: 14
