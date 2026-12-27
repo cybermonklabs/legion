@@ -28,21 +28,32 @@ var hiddenRowsCounted = map[string]string{
 	"GET /api/v2/priorities": ".items[].work.by_status.triage",
 }
 
-func TestReadsKeepValuesBelowAHiddenParentBeforeTheFills(t *testing.T) {
+func TestV1ReadsKeepValuesBelowAHiddenParentBeforeTheFills(t *testing.T) {
 	t.Parallel()
-	compareReadsBelowAHiddenParent(t, false)
+	compareReadsBelowAHiddenParent(t, false, false)
 }
 
-func TestReadsKeepValuesBelowAHiddenParentAfterTheFills(t *testing.T) {
+func TestV1ReadsKeepValuesBelowAHiddenParentAfterTheFills(t *testing.T) {
 	t.Parallel()
-	compareReadsBelowAHiddenParent(t, true)
+	compareReadsBelowAHiddenParent(t, true, false)
 }
 
-// compareReadsBelowAHiddenParent sends every GET row to two servers over one store, one reading as
-// the owner and one as the request role, for a caller who cannot see the parent that each visible
-// issue takes its priority and one of its priorities' advances from. The answers may differ only
-// where the owner's names the hidden project or counts its issues.
-func compareReadsBelowAHiddenParent(t *testing.T, filled bool) {
+func TestV2ReadsKeepValuesBelowAHiddenParentBeforeTheFills(t *testing.T) {
+	t.Parallel()
+	compareReadsBelowAHiddenParent(t, false, true)
+}
+
+func TestV2ReadsKeepValuesBelowAHiddenParentAfterTheFills(t *testing.T) {
+	t.Parallel()
+	compareReadsBelowAHiddenParent(t, true, true)
+}
+
+// compareReadsBelowAHiddenParent sends every GET row of /api/v2, or every other one, to two servers
+// over one store, one reading as the owner and one as the request role, for a caller who cannot see
+// the parent that each visible issue takes its priority and one of its priorities' advances from. The
+// answers may differ only where the owner's names the hidden project or counts its issues.
+func compareReadsBelowAHiddenParent(t *testing.T, filled, v2 bool) {
+	in := func(pattern string) bool { return strings.HasPrefix(pattern, "/api/v2/") == v2 }
 	world := newDriveWorld(t)
 	handler := world.rig.handler
 	createTestProject(t, handler, hiddenAncestorsProject)
@@ -80,7 +91,7 @@ func compareReadsBelowAHiddenParent(t *testing.T, filled bool) {
 		for _, route := range pair.request.served.routes() {
 			name := route.Method + " " + route.Pattern
 			drive, driven := drives[name]
-			if route.Method != http.MethodGet || !driven {
+			if route.Method != http.MethodGet || !driven || !in(route.Pattern) {
 				continue
 			}
 			for _, sender := range senders {
@@ -131,7 +142,7 @@ func compareReadsBelowAHiddenParent(t *testing.T, filled bool) {
 		"GET /api/v1/projects/{key}/architecture", "GET /api/v2/issues", "GET /api/v2/me/inbox", "GET /api/v2/me/threads",
 		"GET /api/v2/projects/{key}/issues", "GET /api/v2/projects/{key}/legion/board",
 	} {
-		if !inherited[route] {
+		if in(strings.TrimPrefix(route, "GET ")) && !inherited[route] {
 			t.Errorf("%s answers no inherited priority as the owner, so it compared none", route)
 		}
 	}
