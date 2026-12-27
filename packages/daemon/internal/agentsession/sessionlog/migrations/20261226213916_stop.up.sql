@@ -43,6 +43,10 @@ create table public.executor_fences (
 revoke insert, update, delete on public.executor_fences, public.legacy_holds,
     public.pod_final_states, public.directory_retirements from agentsession_driver, agentsession_executor;
 grant select on public.executor_fences, public.legacy_holds, public.directory_retirements to agentsession_reader;
+-- A create and a workspace change read the migrated holds to refuse an overlapping directory,
+-- so every writing role reads them too.
+grant select on public.legacy_holds, public.directory_retirements
+    to agentsession_gateway, agentsession_driver, agentsession_executor;
 grant usage on schema public to agentsession_fencer;
 
 drop index public.sessions_workspace;
@@ -560,7 +564,7 @@ declare
     cut bigint;
     head bigint;
     pending bigint[];
-    cgroup text := nullif(coalesce(event_body ->> 'cgroup_id', ''), '0');
+    cgroup text := nullif(nullif(coalesce(event_body ->> 'cgroup_id', ''), ''), '0');
     req bigint := coalesce((event_body ->> 'request_seq')::bigint, 0);
     other record;
     lost jsonb;
@@ -1030,9 +1034,9 @@ create table public.launch_tickets (
     call_id text,
     cgroup_id bigint not null default 0,
     launcher_id uuid not null,
-    -- A right the reaper does not hold itself must be drained before a kill; the log derives it
-    -- from the launch kind, never from a caller's flag.
-    outside boolean not null generated always as (launch_kind <> 'call') stored,
+    -- A right the reaper does not hold itself must be drained before a kill. The log derives it
+    -- from the launch kind and, for a call, the placement its plan recorded, never from a caller.
+    outside boolean not null,
     state text not null default 'reserved' check (state in ('reserved', 'consumed', 'closed')),
     pid bigint,
     start_ticks bigint,
@@ -1078,6 +1082,7 @@ declare
     live boolean;
     held public.launch_tickets%rowtype;
     payload jsonb;
+    placement text := '';
     holder text;
 begin
     if p_attempt is null or p_launcher is null or p_generation <= 0
@@ -1110,12 +1115,18 @@ begin
         raise sqlstate 'P1006' using message = 'a stop of the session or an ancestor is pending';
     end if;
     if p_kind = 'call' then
-        if not exists (select 1 from public.events where session_id = p_sid and kind = 'tool_planned'
-            and body ->> 'call_id' = p_call) then
+        select coalesce(body ->> 'placement', '') into placement from public.events
+        where session_id = p_sid and kind = 'tool_planned' and body ->> 'call_id' = p_call
+        order by seq limit 1;
+        if placement = '' then
             raise sqlstate 'P1002' using message = 'the call was never planned';
         end if;
         if exists (select 1 from public.events where session_id = p_sid
-            and kind in ('tool_started', 'tool_result') and body ->> 'call_id' = p_call) then
+            and kind = 'tool_result' and body ->> 'call_id' = p_call) then
+            raise sqlstate 'P1004' using message = 'the call already has a result';
+        end if;
+        if exists (select 1 from public.events where session_id = p_sid
+            and kind = 'tool_started' and body ->> 'call_id' = p_call) then
             raise sqlstate 'P1003' using message = 'the call was already started';
         end if;
     end if;
@@ -1127,9 +1138,9 @@ begin
     insert into public.events (session_id, seq, kind, author, epoch, body)
     values (p_sid, head + 1, 'launch_reserved', 'executor', p_epoch, payload);
     insert into public.launch_tickets (attempt_id, session_id, seq, executor_id, incarnation,
-        generation, launch_kind, call_id, cgroup_id, launcher_id)
+        generation, launch_kind, call_id, cgroup_id, launcher_id, outside)
     values (p_attempt, p_sid, head + 1, p_id, p_reporter, p_generation, p_kind,
-        nullif(p_call, ''), coalesce(p_cgroup, 0), p_launcher);
+        nullif(p_call, ''), coalesce(p_cgroup, 0), p_launcher, p_kind <> 'call' or placement <> 'executor');
     update public.sessions set head_seq = head + 1 where id = p_sid
     returning case when lease_expires_at > clock_timestamp() then lease_owner end into holder;
     perform pg_notify('agentsession', json_strip_nulls(json_build_object(
@@ -1162,6 +1173,22 @@ begin
             ? held.cgroup_id::text) or public.agentsession_blocked(p_sid) into retired;
     if retired then
         return false;
+    end if;
+    -- An inside right is the reaper's to take: the forker must be the process that consumed this
+    -- generation's reaper ticket, which the reaper recorded under its own credential. A tuple a
+    -- caller supplies grants nothing by itself.
+    if not held.outside then
+        if not exists (select 1 from public.launch_tickets r
+            where r.session_id = p_sid and r.incarnation = held.incarnation
+                and r.generation = held.generation and r.launch_kind = 'reaper'
+                and r.consumed_at is not null
+                and r.pid is not distinct from nullif(p_pid, 0)
+                and r.start_ticks is not distinct from nullif(p_start, 0)
+                and r.boot_id is not distinct from nullif(p_boot, '')
+                and r.pid_ns is not distinct from nullif(p_pid_ns, 0)
+                and r.cgroup_ns is not distinct from nullif(p_cgroup_ns, 0)) then
+            return false;
+        end if;
     end if;
     update public.launch_tickets set state = 'consumed', pid = nullif(p_pid, 0),
         start_ticks = nullif(p_start, 0), boot_id = nullif(p_boot, ''), pid_ns = nullif(p_pid_ns, 0),

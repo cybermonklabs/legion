@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -68,5 +69,58 @@ func TestSentBeforeStopIsKept(t *testing.T) {
 		return tx.QueryRow(ctx, pg.Read(`select kept_inputs from sessions where id=$1`, sid)).Scan(&kept)
 	}); err != nil || kept != 1 {
 		t.Fatalf("kept input count %d, %v; want 1", kept, err)
+	}
+}
+
+// TestLateChildResultSettledAtDelivery: a child's result that arrives after its own stop is kept
+// quiet and names the stop that settled it; one that commits before any stop wakes the parent.
+func TestLateChildResultSettledAtDelivery(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	parent := newSession(t, l)
+	parentEpoch := acquire(t, l, parent, "parent-driver")
+	child, err := l.CreateWithOpts(ctx, testOwner, SessionSpec{Parent: &parent, Agent: "implementer",
+		AgentDigest: "sha256:test", Depth: 1}, CreateOpts{ParentEpoch: &parentEpoch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	childEpoch := acquire(t, l, child, "child-driver")
+	mustWrite(t, l, child, childEpoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
+	request, _ := mustAppend(t, l, child, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+		event.StopRequested{DeliveryID: "stop-child", Reason: "test"}), AppendOpts{})
+
+	head, err := l.Head(ctx, parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark := head.HeadSeq
+	result, err := event.New(event.KindInput, event.AuthorDriver, event.Input{
+		DeliveryID: event.ChildResultDeliveryID(child, "call-1"), Source: event.SourceChildResult,
+		Wake: true, ReceivedAfter: &mark, SourceCall: "call-1",
+		Items: []event.Item{event.Text(event.RoleUser, "the child answered")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq, _, err := l.AppendInput(ctx, parent, event.SessionActor(child), result,
+		AppendOpts{SourceLease: &Held{Session: child, Epoch: childEpoch}})
+	if err != nil {
+		t.Fatalf("a late child result: %v; want it kept", err)
+	}
+	stored, err := l.Range(ctx, parent, seq, seq)
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("the stored result: %v, %v", stored, err)
+	}
+	var body event.Input
+	if err := json.Unmarshal(stored[0].Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Wake || body.SettledBy != request {
+		t.Fatalf("the late result is %+v; want it quiet and settled by the child's stop at %d", body, request)
+	}
+	after, err := l.Head(ctx, parent)
+	if err != nil || len(after.PendingInputs) != 0 {
+		t.Fatalf("the parent waits on %v, %v; want the settled result to wake nothing", after.PendingInputs, err)
 	}
 }
