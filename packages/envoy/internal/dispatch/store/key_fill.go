@@ -24,6 +24,7 @@ type keyFill struct {
 	statement string
 	progress  string
 	firstUses string
+	places    string
 	around    aroundBatch
 }
 
@@ -33,6 +34,7 @@ func rowSecurityKeyFills() []keyFill { return RowSecurityClasses.keyFills() }
 
 func (l RowSecurityList) keyFills() []keyFill {
 	fills := []keyFill{{table: "agent_sessions", over: "events", statement: sessionsOfEvents, firstUses: newSessionsOfEvents}}
+	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_projects", places: sessionsToPlace})
 	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_keys"})
 	fills = append(fills, keyFill{table: "session_titles", progress: "session_titles_writer", statement: sessionTitleWritersOfEvents})
 	seen := map[string]bool{"agent_sessions": true}
@@ -223,7 +225,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	}
 	var follow followerStatements
 	var followed bool
-	if fill.statement == "" {
+	if fill.statement == "" && fill.places == "" {
 		var err error
 		if follow, followed, err = classes.followers(fill.table); err != nil {
 			return err
@@ -234,6 +236,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	}
 	var changed []string
 	var passed string
+	placing := sessionPlacing{looked: map[string]bool{}}
 	if done, err := s.prepareKeyFill(ctx, fill, progress); err != nil || done {
 		return err
 	}
@@ -261,7 +264,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			return nil
 		}
 	}
-	return s.walkBlocks(ctx, blockWalk{
+	if err := s.walkBlocks(ctx, blockWalk{
 		over:    fill.over,
 		peek:    peek,
 		prepare: prepare,
@@ -272,6 +275,11 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			return place, progressRowGone(ErrKeyFillsGone, err)
 		},
 		run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
+			if fill.places != "" {
+				var candidates []string
+				err = tx.QueryRow(ctx, fill.places, first, past).Scan(&candidates)
+				return placing.take(candidates), err
+			}
 			if !followed {
 				err = tx.QueryRow(ctx, fill.statement, first, past).Scan(&stale)
 				return stale, err
@@ -288,17 +296,26 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			}
 			if now := s.clk().Now(); reached.done || now.Sub(said) >= keyFillProgressEvery {
 				said = now
-				log.Info("dispatch: key fill", "table", fill.table, "rows", reached.filled, "block", reached.next, "done", reached.done)
+				log.Info("dispatch: key fill", "table", fill.table, "step", progress, "rows", reached.filled, "block", reached.next, "done", reached.done)
 			}
 			return nil
 		},
 		after: func(ctx context.Context) error {
+			if fill.places != "" {
+				return placing.place(ctx, s, fill.around)
+			}
 			reached := changed
 			changed = nil
 			return s.fillFollowers(ctx, fill, progress, follow, reached, passed)
 		},
 		settings: "; " + keyFillTableSetting(fill.table),
-	})
+	}); err != nil {
+		return err
+	}
+	if fill.places != "" {
+		s.logSessionsWithoutProject(ctx, log)
+	}
+	return nil
 }
 
 func (s *Store) prepareKeyFill(ctx context.Context, fill keyFill, progress string) (bool, error) {
