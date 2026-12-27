@@ -2569,6 +2569,9 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		Data:    msg.Data,
 	}
 	err := m.delivery.consumers.Publish(ctx, out)
+	if err == nil {
+		err = m.delivery.consumers.Publish(ctx, out)
+	}
 	var tooLarge *bus.MessageTooLargeError
 	if !errors.As(err, &tooLarge) {
 		return err
