@@ -32,6 +32,7 @@ type comparisonReader struct {
 	words             checkWordsMemo
 	readOnly          bool
 	at                string
+	atRepo            string
 	repos             map[string]repositoryAnswer
 	defaults          map[string]defaultBranchAnswer
 	bases             map[comparisonKey]comparison
@@ -263,7 +264,7 @@ func fetchSideBySide(ctx context.Context, count int, fetch func(ctx context.Cont
 
 func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.CheckBlock) comparison {
 	if c.at != noCommitNamed {
-		return comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: c.at}}}
+		return comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: c.at, Repo: c.atRepo}}}
 	}
 	scope := ciRepoScope(check)
 	key := comparisonKeyFor(check, scope)
@@ -691,6 +692,12 @@ func (c *comparisonReader) commitStands(
 	scope, valid := checkapply.RepoScope(check.CIRepo)
 	if !valid {
 		return model.ResultCommitStands{Answer: model.CommitOtherCommit, ScopeExcluded: true}
+	}
+	if c.atRepo != "" {
+		if scope != "" && scope != c.atRepo {
+			return model.ResultCommitStands{Answer: model.CommitOtherCommit, ScopeExcluded: true}
+		}
+		scope = c.atRepo
 	}
 	if scope != "" {
 		repo := c.commitRepositoryName(ctx, check.IssueKey, result.CommitRepo)

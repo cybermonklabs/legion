@@ -19,7 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
 			"newest first by when the recording transaction began. Each check carries compared_with, the commits and " +
 			"branches listed for the check: for a before_merge check, the pull request heads Dispatch holds " +
-			"for the issue, with merged true " +
+			"for the issue. Applicability says applicable or excluded for each pull request head, independent of whether it decides standing. A head has merged true " +
 			"on a merged pull request's final head: the open and merged " +
 			"pull requests attributed to the issue, and those its external links name " +
 			"(https://github.com/<owner>/<repo>/pull/<n>) in a repository it does not resolve to, a linked one's head " +

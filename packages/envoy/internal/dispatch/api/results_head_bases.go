@@ -83,9 +83,10 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	if scope == "" || showInventory {
 		heads = slices.Clone(heads)
 	}
-	heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool {
-		return !slices.Contains(c.checksApplyingToHead(issueKey, head.Repo, head.ApplicabilityBranch()), check.BlockID)
-	})
+	applies := func(head delivery.AttributedHead) bool {
+		return slices.Contains(c.checksApplyingToHead(issueKey, head.Repo, head.ApplicabilityBranch()), check.BlockID)
+	}
+	heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool { return !applies(head) })
 	issueRepo, _ := c.repositoryOf(ctx, issueKey)
 	var compared comparison
 	switch {
@@ -102,7 +103,12 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	if showInventory && len(allHeads) > len(heads) {
 		compared.visibleHeads = make([]model.CheckBasis, 0, len(allHeads))
 		for _, head := range allHeads {
-			compared.visibleHeads = append(compared.visibleHeads, headBasis(head, issueRepo))
+			basis := headBasis(head, issueRepo)
+			basis.Applicability = model.CheckBasisExcluded
+			if applies(head) {
+				basis.Applicability = model.CheckBasisApplicable
+			}
+			compared.visibleHeads = append(compared.visibleHeads, basis)
 		}
 	}
 	return compared
@@ -158,6 +164,7 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 	var subjects []headSubject
 	for _, head := range heads {
 		basis := headBasis(head, issueRepo)
+		basis.Applicability = model.CheckBasisApplicable
 		bases = append(bases, basis)
 		if open && head.Open {
 			subjects = append(subjects, headSubject{basis: basis, repo: head.Repo})

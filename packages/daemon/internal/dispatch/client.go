@@ -273,20 +273,24 @@ var childrenReads = [...]issueRead{
 }
 
 func (c *HTTPClient) IssueResults(ctx context.Context, key string) (IssueResults, error) {
-	return c.issueResults(ctx, key, "")
+	return c.issueResults(ctx, key, "", "")
 }
 
-func (c *HTTPClient) IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error) {
+func (c *HTTPClient) IssueResultsAt(ctx context.Context, key, commit, repo string) (IssueResults, error) {
 	if commit == "" {
 		return IssueResults{}, fmt.Errorf("read the results of %s at a commit: no commit is named", key)
 	}
-	return c.issueResults(ctx, key, commit)
+	return c.issueResults(ctx, key, commit, repo)
 }
 
-func (c *HTTPClient) issueResults(ctx context.Context, key, commit string) (IssueResults, error) {
+func (c *HTTPClient) issueResults(ctx context.Context, key, commit, repo string) (IssueResults, error) {
 	path := "/api/v1/issues/" + url.PathEscape(key) + "/results"
 	if commit != "" {
-		path += "?" + url.Values{"at": {commit}}.Encode()
+		query := url.Values{"at": {commit}}
+		if repo != "" {
+			query.Set("at_repo", repo)
+		}
+		path += "?" + query.Encode()
 	}
 	var response IssueResults
 	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {

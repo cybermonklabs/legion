@@ -432,7 +432,13 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 		return CloseCheckOf(check), true
 	}
 	subject, atHead := f.subjectAtHead(check, merge)
-	useApplicableSubjects := len(check.Branches) > 0 || !atHead && !f.mergeHeadIsBasis(check, merge)
+	primary, listed := f.mergeHeadBasis(check, merge)
+	placement := primary.Applicability
+	scope := strings.TrimSpace(check.CIRepo)
+	if !atHead && len(check.Branches) == 0 && scope == "" && listed && placement != dispatch.CheckBasisApplicable && placement != dispatch.CheckBasisExcluded {
+		return CheckWait{}, false
+	}
+	useApplicableSubjects := len(check.Branches) > 0 || !atHead && placement != dispatch.CheckBasisApplicable
 	subjects := check.PassStands.Subjects
 	if useApplicableSubjects {
 		for _, subject := range subjects {
@@ -450,7 +456,8 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 				continue
 			}
 			for _, basis := range read.ComparedWith {
-				if basis.Kind == dispatch.CheckBasisNamed && sameCommit(basis.Commit, merge.Head) {
+				if basis.Kind == dispatch.CheckBasisNamed && sameCommit(basis.Commit, merge.Head) &&
+					basis.Repo != "" && f.Renames.Same(basis.Repo, f.headRepository(primary)) {
 					return CloseCheckOf(read), true
 				}
 			}
@@ -459,6 +466,9 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 	}
 	if !atHead {
 		if len(subjects) == 0 {
+			if check.PassStands.Answer == dispatch.PassStandsYes {
+				return CheckWait{}, false
+			}
 			return CloseCheckOf(check), true
 		}
 		subject = subjects[0]
@@ -471,28 +481,44 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 	return CloseCheckOf(atSubject), true
 }
 
-func (f CloseFacts) ReadAtMergeHead(check dispatch.CheckBlock) bool {
+func (f CloseFacts) ReadAtMergeHead(check dispatch.CheckBlock) string {
 	if f.Merge.Head == "" || check.When != dispatch.CheckBeforeMerge || strings.TrimSpace(check.CIRepo) != "" ||
-		len(check.Branches) > 0 {
-		return false
+		len(check.Branches) > 0 || len(check.PassStands.Subjects) == 0 {
+		return ""
 	}
 	_, atHead := f.subjectAtHead(check, f.Merge)
-	return !atHead && f.mergeHeadIsBasis(check, f.Merge)
+	basis, _ := f.mergeHeadBasis(check, f.Merge)
+	if atHead || basis.Applicability != dispatch.CheckBasisApplicable {
+		return ""
+	}
+	return f.headRepository(basis)
 }
 
-func (f CloseFacts) mergeHeadIsBasis(check dispatch.CheckBlock, merge Merge) bool {
+func (f CloseFacts) mergeHeadBasis(check dispatch.CheckBlock, merge Merge) (dispatch.CheckBasis, bool) {
 	for _, basis := range check.ComparedWith {
-		if basis.Kind == dispatch.CheckBasisPullRequest && sameCommit(basis.Commit, merge.Head) &&
-			f.Renames.Same(f.basisRepository(basis), merge.Repo) {
-			return true
+		if basis.Merged && basis.Kind == dispatch.CheckBasisPullRequest &&
+			sameCommit(basis.Commit, merge.Head) && f.Renames.Same(f.basisRepository(basis), merge.Repo) &&
+			(basis.PullRequest == nil || *basis.PullRequest == merge.Number) {
+			if basis.PullRequest == nil && basis.Applicability == dispatch.CheckBasisApplicable {
+				return dispatch.CheckBasis{}, true
+			}
+			return basis, true
 		}
 	}
-	return false
+	return dispatch.CheckBasis{}, false
+}
+
+func (f CloseFacts) headRepository(basis dispatch.CheckBasis) string {
+	if basis.HeadRepo != "" {
+		return basis.HeadRepo
+	}
+	return f.basisRepository(basis)
 }
 
 func (f CloseFacts) subjectAtHead(check dispatch.CheckBlock, merge Merge) (dispatch.PassStandsSubject, bool) {
 	for _, subject := range check.PassStands.Subjects {
-		if sameCommit(subject.Basis.Commit, merge.Head) && f.Renames.Same(f.basisRepository(subject.Basis), merge.Repo) {
+		if sameCommit(subject.Basis.Commit, merge.Head) && f.Renames.Same(f.basisRepository(subject.Basis), merge.Repo) &&
+			(subject.Basis.PullRequest == nil || *subject.Basis.PullRequest == merge.Number) {
 			return subject, true
 		}
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -616,6 +617,14 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 			"at must be a commit of "+commitid.Words)
 		return
 	}
+	if values, held := query["at_repo"]; held {
+		repo, valid := checkapply.RepoScope(query.Get("at_repo"))
+		if at == noCommitNamed || len(values) != 1 || !valid || repo == "" {
+			writeError(w, r, apicode.InvalidQuery, "at_repo requires at and one repository of the form owner/repo")
+			return
+		}
+		view.atRepo = repo
+	}
 	issueKey := r.PathValue("key")
 	if err := s.requireIssueExists(r.Context(), issueKey); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -642,6 +651,7 @@ type resultsView struct {
 	standing      bool
 	check         string
 	noComparisons bool
+	atRepo        string
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
@@ -716,6 +726,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo})
+		reader.atRepo = view.atRepo
 		if gate != nil {
 			reader.gateHeads = gate.heads
 		}

@@ -127,7 +127,7 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 		if at == "" {
 			decoded, err = client.IssueResults(context.Background(), key)
 		} else {
-			decoded, err = client.IssueResultsAt(context.Background(), key, at)
+			decoded, err = client.IssueResultsAt(context.Background(), key, at, "")
 		}
 		if len(asked) != 1 {
 			t.Fatalf("the read sent %q, want one request", asked)

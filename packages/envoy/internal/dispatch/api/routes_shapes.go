@@ -80,6 +80,7 @@ type projectPlansQuery struct {
 
 type issueResultsQuery struct {
 	At          string `query:"at"`
+	AtRepo      string `query:"at_repo"`
 	AsOf        string `query:"as_of"`
 	Results     string `query:"results" enum:"standing"`
 	Check       string `query:"check"`

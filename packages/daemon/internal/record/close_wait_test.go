@@ -90,31 +90,65 @@ func cwSubject(head string, number int, merged bool, answer, reason string, resu
 
 func TestACheckThatNamesNoBranchIsReadAtItsOwnSubjectWhereTheMergeIsOnANamedBranch(t *testing.T) {
 	t.Parallel()
-	facts := CloseFacts{Repo: cwRepo, Merge: Merge{Head: cwPartHead, Repo: cwRepo}}
+	facts := CloseFacts{Repo: cwRepo, Merge: Merge{Number: 8, Head: cwPartHead, Repo: cwRepo}}
 	for _, tc := range []struct {
-		name         string
-		merged       bool
-		foreignBasis bool
+		name                                             string
+		merged, listed, foreignBasis, missing, wrongPull bool
 	}{
 		{name: "merged", merged: true},
+		{name: "the excluded merge is visible in the same repository", merged: true, listed: true},
 		{name: "open"},
-		{name: "merged with the same commit in another repository", merged: true, foreignBasis: true},
+		{name: "merged with the same commit in another repository", merged: true, listed: true, foreignBasis: true},
+		{name: "a matching inventory item does not say whether it applies", listed: true, missing: true},
+		{name: "another pull request at this commit is applicable", listed: true, wrongPull: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			check := cwBeforeMerge("c-whole", cwSubject(cwMergeHead, 7, tc.merged, dispatch.PassStandsYes, "", "r-whole"))
-			if tc.foreignBasis {
+			check := cwBeforeMerge("c-whole", cwSubject(cwMergeHead, 7, tc.merged || tc.missing || tc.wrongPull, dispatch.PassStandsYes, "", "r-whole"))
+			if tc.listed {
+				number, repo, applies := 8, cwRepo, dispatch.CheckBasisExcluded
+				if tc.foreignBasis {
+					repo, applies = cwLinkedRepo, dispatch.CheckBasisApplicable
+				}
+				if tc.missing {
+					applies = ""
+				}
+				if tc.wrongPull {
+					number, applies = 18, dispatch.CheckBasisApplicable
+				}
 				check.ComparedWith = append(check.ComparedWith, dispatch.CheckBasis{
-					Kind: dispatch.CheckBasisPullRequest, Commit: cwPartHead, Repo: cwLinkedRepo, Merged: true,
+					Kind: dispatch.CheckBasisPullRequest, Commit: cwPartHead, Repo: repo, Merged: true, PullRequest: &number, Applicability: applies,
 				})
 			}
-			if facts.ReadAtMergeHead(check) {
+			if facts.ReadAtMergeHead(check) != "" {
 				t.Error("the close asks for a diagnostic read at a head the check does not apply to")
 			}
 			state, fresh := facts.checkAtNewestMerge(check, CheckReadAnswer{})
-			if fresh != tc.merged || fresh && state.State != CheckStatePass {
-				t.Errorf("close state = %+v, fresh = %t; want pass only when its own subject has merged", state, fresh)
+			wantFresh := tc.merged || tc.wrongPull
+			if fresh != wantFresh || fresh && state.State != CheckStatePass {
+				t.Errorf("close state = %+v, fresh = %t; want pass and fresh = %t", state, fresh, wantFresh)
 			}
 		})
+	}
+}
+
+func TestAMergeHeadSupplementMustNameThePullRequestsHeadRepository(t *testing.T) {
+	t.Parallel()
+	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge()}
+	check := cwBeforeMerge("c-whole", cwSubject(cwPartHead, 8, true, dispatch.PassStandsYes, "", "r-other"))
+	check.ComparedWith = append(check.ComparedWith, dispatch.CheckBasis{
+		Kind: dispatch.CheckBasisPullRequest, PullRequest: new(7), Commit: cwMergeHead, Repo: cwRepo,
+		HeadRepo: "contributor/widgets", Merged: true, Applicability: dispatch.CheckBasisApplicable,
+	})
+	if got := facts.ReadAtMergeHead(check); got != "contributor/widgets" {
+		t.Fatalf("the recorded commit belongs to the fork, got supplemental repository %q", got)
+	}
+	for _, repo := range []string{"", cwRepo, "contributor/widgets"} {
+		supplement := cwAtHead("c-whole", cwPass)
+		supplement.Checks[0].ComparedWith[0].Repo = repo
+		result, fresh := facts.checkAtMergeHead(check, supplement)
+		if want := repo == "contributor/widgets"; fresh != want || want && result.State != CheckStatePass {
+			t.Errorf("check with a supplement from %q = %+v, fresh %t; want fresh %t", repo, result, fresh, want)
+		}
 	}
 }
 
@@ -284,7 +318,9 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 	stackedMerge.Base = "release"
 	live := cwAfterMerge("c-live", cwStands(dispatch.PassStandsUnknown, dispatch.PassStandsReasonProgramNotNamed))
 	live.Subject = dispatch.CheckSubjectProduction
-	primaryBasis := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: cwMergeHead, Merged: true}
+	number := 7
+	primaryBasis := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: cwMergeHead, Merged: true,
+		PullRequest: &number, Applicability: dispatch.CheckBasisApplicable}
 	missingPrimary := cwBeforeMerge("c-before", cwSubject(cwOtherHead, 9, false, dispatch.PassStandsYes, "", "r-other"))
 	missingPrimary.ComparedWith = append(missingPrimary.ComparedWith, primaryBasis)
 	ancestry := func(repo, base, recordedMerge, basisMerge string) map[string]any {
@@ -297,7 +333,8 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 	afterLater := func(id string, stands dispatch.PassStands) dispatch.CheckBlock {
 		return cwCheck(id, dispatch.CheckAfterMerge, stands, cwBranch("main", cwLaterSHA))
 	}
-	atPrimaryHead := cwResults(cwCheck("c-before", dispatch.CheckBeforeMerge, cwNoResult, dispatch.CheckBasis{Kind: dispatch.CheckBasisNamed, Commit: cwMergeHead}))
+	atPrimaryHead := cwResults(cwCheck("c-before", dispatch.CheckBeforeMerge, cwNoResult,
+		dispatch.CheckBasis{Kind: dispatch.CheckBasisNamed, Commit: cwMergeHead, Repo: cwRepo}))
 	repairCheck := cwBeforeMerge("c-before", cwSubject(cwRepairHead, 12, true, dispatch.PassStandsYes, "", "r-repair"))
 	repairCheck.ComparedWith = append(repairCheck.ComparedWith, primaryBasis)
 	repaired := CheckReadAnswer{Results: cwResults(repairCheck),
@@ -858,6 +895,33 @@ func TestCloseCheckOfReadsOnlyDispatchsState(t *testing.T) {
 			if tc.atHead != "" {
 				atHead, _ := resultsOf(t, tc.atHead)
 				answer.AtMergeHead = &atHead
+				// An older results payload cannot authorize the supplement, even if
+				// the supplemental answer identifies the correct repository.
+				older := answer
+				older.Results, _ = resultsOf(t, tc.fixture)
+				var removed bool
+				for i := range older.Results.Checks {
+					for j := range older.Results.Checks[i].ComparedWith {
+						basis := &older.Results.Checks[i].ComparedWith[j]
+						if basis.Merged && basis.Commit == firstHead && basis.PullRequest != nil && *basis.PullRequest == 101 {
+							removed = basis.Applicability == dispatch.CheckBasisApplicable
+							basis.Applicability = ""
+						}
+					}
+				}
+				if !removed {
+					t.Fatal("the current fixture must identify the primary merge as applicable")
+				}
+				old, err := json.Marshal(older)
+				if err != nil {
+					t.Fatal(err)
+				}
+				at := cwEntered.Add(time.Minute)
+				facts := CloseFacts{Repo: cwRepo, Merge: tc.merge, Entered: cwEntered,
+					Read: &CheckRead{Issue: "ACME-1", ReadAt: at, Answer: old, RecordedAt: at}}
+				if got := CloseWaitOf(facts); !got.Unread || got.Done() {
+					t.Fatalf("an old results payload cannot authorize the supplement: %+v", got)
+				}
 			}
 			encoded, err := json.Marshal(answer)
 			if err != nil {

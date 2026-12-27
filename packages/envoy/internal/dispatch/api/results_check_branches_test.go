@@ -383,6 +383,20 @@ func TestAnOrdinaryCheckIntersectsItsRepositoryAndBranches(t *testing.T) {
 		whole, want, []string{eachHeadH1}, "yes", "")
 	standsAt(t, read, "whole", foreignFail, "the visible foreign result", model.CommitOtherCommit, false)
 	standsAt(t, read, "whole", localPass.ID, "the applicable repository result", model.CommitAtBasis, false)
+
+	for _, tc := range []struct{ repo, verdict, id string }{
+		{one, "yes", localPass.ID},
+		{two, "no", foreignFail},
+	} {
+		path := "/api/v1/issues/" + issue.Key + "/results?at=" + eachHeadH1 + "&at_repo=" + tc.repo
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		requireTaken(t, "read the named result from one repository", response, http.StatusOK)
+		got := checkOf(t, decodeBody[issueResults](t, response), "whole")
+		if len(got.ComparedWith) != 1 || got.ComparedWith[0].Repo != tc.repo ||
+			got.PassStands.Answer != tc.verdict || !slices.Equal(got.PassStands.Results, []string{tc.id}) {
+			t.Fatalf("the named result at %s in %s used a different repository: %+v", eachHeadH1, tc.repo, got)
+		}
+	}
 }
 
 func TestWholeIssueResultsKeepTheirHeadsAcrossBranchAndRepositoryScopes(t *testing.T) {
