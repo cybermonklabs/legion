@@ -51,11 +51,6 @@ func withReadState(t *testing.T, envelope []byte, readState *string) []byte {
 	return data
 }
 
-// A report on the role-lane exception subject of a reason this daemon does not know, a later
-// listener's, is logged once with its reason, its original message's dedupe key and its event,
-// queues nothing, ends nothing and is no error: the core subject redelivers nothing, so nothing
-// waits for an acknowledgement either. A second report of that reason, under another event id, is
-// logged once more.
 func TestTheDaemonTakesAnUnknownReasonOnTheExceptionSubject(t *testing.T) {
 	t.Parallel()
 	logs := &syncBuffer{}
@@ -79,17 +74,6 @@ func TestTheDaemonTakesAnUnknownReasonOnTheExceptionSubject(t *testing.T) {
 	}
 }
 
-// A read state in the listener's exception body changes no outcome of a reason the listener
-// reports for traffic no lease holds, nor of a reason this daemon does not know. For each, a report
-// whose body carries the read state unknown, a value this daemon does not know, or the empty
-// string, is answered as the report without it: the same error or none, the same notices queued,
-// each the original strict notice with no read state inside it, and the same lines at info and
-// above but for the read state, which each line of such a report names verbatim beside the reason.
-// A report whose original notice carries the read state inside it is no notice of this daemon's
-// strict shape: it is no error, queues nothing and writes no line at info or above.
-//
-// It fails if the strict notice takes a read state inside it: the strict-payload row then queues
-// the copy a re-held reason queues, or logs the line an unfamiliar reason logs.
 func TestALegacyExceptionsReadStateChangesNoOutcome(t *testing.T) {
 	t.Parallel()
 	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}

@@ -115,14 +115,6 @@ func (r *keptNoticeRecorder) recorded() []KeptNotice {
 	return slices.Clone(r.notices)
 }
 
-// Two projects' daemons on one hub each read their own project's stored notices and no other's:
-// every notice of the producer-written fixture is published, of the projects INFRA and PRIV it
-// names, and each daemon's kept durable, filtered as OpenConsumers configures it, counts and
-// applies exactly the notices on its own project's subjects, each under its complete id and with
-// its body as the producer wrote it. The stream keeps one copy of a notice published again under
-// the same id within its duplicate window, so each daemon is counted the distinct ids of its
-// project. The grant would let either daemon read both projects' notices (natsgrant.Daemon); the
-// filter is what keeps them apart.
 func TestEachDaemonReadsOnlyItsOwnProjectsKeptNotices(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -208,20 +200,6 @@ func TestEachDaemonReadsOnlyItsOwnProjectsKeptNotices(t *testing.T) {
 	}
 }
 
-// The kept durable runs under the grant the real NATS auth service answers a daemon with
-// (natsgrant.Daemon), on a connection natsauth.ConnectService makes with the daemon's service
-// token:
-//
-//   - OpenConsumers creates it, filtered to its project's notices and acknowledged one by one, and
-//     the stored notice published to it waits there, Lag reading it with its time.
-//   - A second OpenConsumers on a new connection, a restarted daemon, keeps it and its position: the
-//     notice still waits.
-//   - Run, with a handler that fails its first call, naks the notice, is delivered it again under
-//     the same complete id and applies it, and the durable's acknowledgement floor reaches it.
-//
-// Nothing is refused but each start's delete of the consumer its earlier releases made: no
-// "NATS refused the daemon a permission" line in the daemon's log, and no "Publish Violation" or
-// "Subscription Violation" in the hub's.
 func TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -308,10 +286,6 @@ func TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	}
 }
 
-// The failure sweep reads the kept durable as it reads the other three: a stored notice whose
-// handling fails, and whose durable is then made again at the next message, is never delivered
-// again, and the sweep gives it up at its second pass that finds it below the durable's ack floor,
-// because its consumer moved past it.
 func TestTheSweepGivesUpAFailingStoredNoticeItsDurableWasMadeAgainPast(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

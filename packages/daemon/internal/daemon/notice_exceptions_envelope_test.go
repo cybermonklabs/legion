@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// rehold reads the listener's exception envelope with encoding/json into the three members it
-// needs (event_id, source and payload), so the `role` field an envelope may carry (the role a
-// message Dispatch's API sent for a route to a role was sent for) and the holder epoch a role
-// frame carries - `holder_epoch` alone, or beside the `holder_generation` a role lease's writer
-// adds (the pair) - are ignored: each report is answered as the same report without them, and
-// rehold orders no epochs. No row reaches the outbox's database: a report from another source is
-// refused naming the event, one naming a reason this daemon does not know is logged with that
-// reason, and a report of a publish the listener refused for want of a holder is logged at debug.
 func TestReholdReadsAnExceptionEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())

@@ -160,7 +160,7 @@ func TestASessionWriteRefusedOverAnotherWritersCreateAndDeleteIsMadeAgain(t *tes
 					t.Errorf("another writer deletes %s: %v", sessionID, err)
 				}
 			}}
-			useKV(t, reg, late)
+			reg.callThrough(t, late)
 
 			err := write(testwait.Context(t), reg, sessionID)
 			if refused := testwait.Receive(t, "the first write's answer", late.answers); !errors.Is(refused, natsgo.ErrKeyExists) {

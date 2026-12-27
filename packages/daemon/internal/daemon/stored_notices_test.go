@@ -342,13 +342,6 @@ func rowOf(t *testing.T, c storedNoticeCase) int64 {
 	return row
 }
 
-// The daemon applies a stored notice by its reason: a notice that its message was lost is queued
-// again as a forward that failed is (reholdNotice): one copy of the row, counted as one re-send,
-// due at once while its architect has said it is ready and after the first re-send delay while
-// the architect has no claim, with the line of the copy at info. A notice that its message expired,
-// or that the session it reached refused it, ends as the last copy of a re-hold ends (endNotice):
-// no copy, and one warning line. Each is acknowledged once its effect commits, and none is given
-// up. Each complete id is marked processed under the stored notices' source.
 func TestTheDaemonQueuesACopyForALostNoticeAndEndsAnExpiredOne(t *testing.T) {
 	t.Parallel()
 	r := newStoredNoticeRig(t)
@@ -411,10 +404,6 @@ func TestTheDaemonQueuesACopyForALostNoticeAndEndsAnExpiredOne(t *testing.T) {
 	}
 }
 
-// A stored notice of a reason this daemon does not know, a later writer's, is logged once with its
-// reason and its original message's dedupe key, and does nothing else: no copy, no end, no give-up.
-// Its fact commits, so its message is acknowledged, and the known notice stored after it on the
-// same durable proceeds and ends as an expired notice does.
 func TestTheDaemonLogsAndAcksAnUnknownReasonOnTheStoredSubject(t *testing.T) {
 	t.Parallel()
 	r := newStoredNoticeRig(t)
@@ -455,14 +444,6 @@ type storedOutcome struct {
 	reheld   int
 }
 
-// The read state a stored notice carries never selects its outcome. Of otherwise equal notices,
-// each its own outbox row, an expired notice with the read state absent, unknown, a value this
-// daemon does not know, the empty string and a value holding a NUL, and the unknown-state notices
-// of a recovered unsettled admission and a rebuilt orphan, each ends: no copy, one warning line. A
-// lost notice of each of the same forms is queued again: one copy, due at once, and one info line.
-// The notice the copy carries is the original strict one, with no read state inside it. Each
-// outcome's line names the read state as the producer wrote it, a present empty string included
-// and a NUL kept as a NUL, and none where it wrote none.
 func TestTheDaemonReadStateDoesNotChangeNoticeOutcome(t *testing.T) {
 	t.Parallel()
 	r := newStoredNoticeRig(t)
@@ -529,19 +510,6 @@ func (h loseTheAcknowledgement) Apply(ctx context.Context, _ pgx.Tx, fact intake
 	return intake.Result{}, nil
 }
 
-// The daemon applies each stored notice once by the complete id its Nats-Msg-Id header carries.
-// For an expired notice with the read state absent, unknown, a value this daemon does not know and
-// the empty string, and the unknown state of a recovered unsettled admission and of a rebuilt
-// orphan, and for a lost notice with a value this daemon does not know, in turn: the notice's fact
-// commits its outcome and marks its id processed, and the daemon stops before its acknowledgement
-// reaches the server. A restarted daemon is delivered the same notice, under the same id, after the
-// acknowledgement window, finds the id processed and drops it as already applied, and the notice
-// is acknowledged. The outcome is the one the first delivery applied: an expired notice's one
-// warning line and no copy, a lost notice's one info line and one copy, which carries the original
-// payload whole. The line names the payload's kind and the read state as the producer wrote it, a
-// present empty string included, and none where it wrote none. Then a notice of the same
-// publication, its id differing in its nonce alone, is a notice of its own and ends again. The read
-// state neither passes the id's mark nor asks for another copy.
 func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 	t.Parallel()
 	r := newStoredNoticeRigWithin(t, time.Second)
@@ -632,12 +600,6 @@ func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 	}
 }
 
-// A stored notice of a reason this daemon does not know, about a message its outbox sent to the
-// project's controller, not to an architect, is not one the daemon settles (exceptionNotice
-// declines it at its role check), and its reason is no loss, end or refusal the daemon could warn
-// of (unsettledOwnSend). It is applied as a fact, so its complete id is marked processed and its
-// message is acknowledged at its first delivery; it writes no line, queues no copy and leaves no
-// give-up record.
 func TestTheDaemonAcknowledgesAStoredControllerNoticeWithNoLine(t *testing.T) {
 	t.Parallel()
 	r := newStoredNoticeRig(t)
@@ -686,12 +648,6 @@ func (r *storedNoticeRig) keptBack(key, interval string) {
 	}
 }
 
-// The role service ends a copy that has not landed after 73 hours, and stores its lost notice later
-// still while a store is full, so a lost notice can reach the daemon long after Envoy's 72-hour
-// stream has dropped the message. A stored lost notice whose key the outbox kept 100 hours, or 167
-// hours, before it arrives is this daemon's own, and is queued again as any lost notice is: one
-// copy of its row, due at once, and one info line. The outbox keeps another notice's key after
-// them, as it does before each publish, and that keep's sweep of old keys leaves both.
 func TestTheDaemonQueuesTheCopyOfALostNoticeWhoseKeyWasKept100HoursAgo(t *testing.T) {
 	t.Parallel()
 	r := newStoredNoticeRig(t)
@@ -731,14 +687,6 @@ func TestTheDaemonQueuesTheCopyOfALostNoticeWhoseKeyWasKept100HoursAgo(t *testin
 	}
 }
 
-// A stored notice of a loss, an end or a refusal about a send of this daemon's own that it does not
-// settle applies nothing: an architect's notice whose key is past its retention, an answer of the
-// answer loop, an update ask, and the outbox's notices to the controller. Only an architect's notice
-// within that retention is queued again. Each writes one warning line naming its dedupe key, its
-// reason and its lane, the issue and kind where its summary names them as the outbox's notices do,
-// and the read state where it carries one. A notice of a key of no send of this daemon's writes
-// nothing. Every fact commits, so each
-// notice is acknowledged at its first delivery, and the intake keeps no failure record.
 func TestAStoredNoticeOfTheDaemonsOwnSendThatItDoesNotSettleWarnsOnce(t *testing.T) {
 	t.Parallel()
 	r := newStoredNoticeRig(t)
@@ -902,10 +850,6 @@ func TestAStoredLostNoticeReadsItsArchitectInsideItsFact(t *testing.T) {
 	}
 }
 
-// A stored lost notice whose notice names a negative count of copies sent, under a key of a release
-// before, which no published-key read checks, names no delay of the re-send schedule
-// (noticeReholdDelays): it ends undelivered with one warning naming the count, queues no copy, and
-// is acknowledged at its first delivery, and the daemon goes on.
 func TestAStoredLostNoticeOfANegativeCountOfCopiesEndsWithOneWarning(t *testing.T) {
 	t.Parallel()
 	r := newStoredNoticeRig(t)
