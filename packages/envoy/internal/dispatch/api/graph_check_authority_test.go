@@ -163,11 +163,12 @@ func TestSharedCheckCoversBothSettledRequirements(t *testing.T) {
 		"text": "Count both lists", "fields": map[string]any{"negative_control": "Remove a row"},
 	}).Nodes[0]
 	coverage := readCoverage(t, r.handler, r.issue.Key)
-	if len(coverage.Requirements) != 2 || len(coverage.Gaps) != 0 {
+	if coverage.HasPlan || len(coverage.Requirements) != 2 || len(coverage.Gaps) != 2 {
 		t.Fatalf("without a plan: %+v", coverage)
 	}
 	for _, row := range coverage.Requirements {
-		if row.Checks != 1 || !slices.Contains(requirements, row.Ref) {
+		if row.Checks != 1 || !slices.Contains(requirements, row.Ref) || !slices.Equal(row.Gaps, []string{"has no plan task"}) ||
+			!slices.Contains(coverage.Gaps, row.Ref+" has no plan task") {
 			t.Fatalf("expected coverage from one shared check: %+v", row)
 		}
 	}
