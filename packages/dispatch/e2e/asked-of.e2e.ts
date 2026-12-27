@@ -225,9 +225,12 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await aliceReplies.close();
     await bobReplies.close();
 
+    const aliceTurn = aliceCard.getByTestId(`turn-${moved.id}`);
+    await expect(aliceTurn).toHaveCount(0);
     await handTo(aliceCard, "bob");
     await expect(inboxRow(bobPage, moved.id)).toBeVisible();
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
+    await expect(aliceTurn).toContainText("Waiting on bob");
     await handTo(aliceCard, "alice");
     await expect
       .poll(async () => (await getAsk(moved.id, { login: "alice" })).ask.asked_of ?? null)
@@ -235,6 +238,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(inboxRow(alicePage, moved.id)).toBeVisible();
     await expect(inboxRow(bobPage, moved.id)).toHaveCount(0);
 
+    await expect(aliceTurn).toHaveCount(0);
     await handTo(aliceCard, "bob");
     await expect(inboxRow(bobPage, moved.id)).toBeVisible();
     await selectRow(bobPage, moved.id);

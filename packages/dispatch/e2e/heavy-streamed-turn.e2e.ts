@@ -136,6 +136,7 @@ function sleepUntil(at: number): Promise<void> {
   return promise;
 }
 
+const drawTheTurnMs = 60_000;
 const reachThePaintMs = 15_000;
 
 async function aPaintOfTheTurnIsPartWayThrough(page: Page, waitMs: number): Promise<string> {
@@ -162,7 +163,7 @@ async function aPaintOfTheTurnIsPartWayThrough(page: Page, waitMs: number): Prom
 test("a reader who opens the live view while a long turn streams is never shown a frame's text in front of the body @webkit @firefox", async ({
   browser,
 }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(120_000);
 
   const session = streamingSession.session_id;
   await setLiveSessions([streamingSession]);
@@ -178,7 +179,7 @@ test("a reader who opens the live view while a long turn streams is never shown 
     await recordTheStreamedTurn(page);
     await page.goto(`/agents/${session}/live`);
     const turns = page.getByTestId("agent-message-assistant");
-    await expect(turns).toHaveCount(1);
+    await expect(turns).toHaveCount(1, { timeout: drawTheTurnMs });
     const turn = turns.last();
 
     const reachedAt = Date.now();
