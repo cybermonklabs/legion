@@ -442,7 +442,6 @@ _DISPATCH_TEST_PARTS = [
             data = [":dispatch_test_plain"] + glob(["testdata/supersede-server/*.sql"]),
             deadline = 60,
             shared = True,
-            tools = ["postgresql"],
         ),
     ),
     dict(

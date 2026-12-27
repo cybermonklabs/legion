@@ -44,6 +44,20 @@ func supersedeSet(t *testing.T, fixture, oldName, newName string) supersedeServe
 		}
 		files[entry.Name()] = &fstest.MapFile{Data: data}
 	}
+	set, err := pgmigrate.LoadBuilt(files, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, landed := range set {
+		if landed.Name != oldName {
+			continue
+		}
+		for _, migration := range set {
+			if migration.Baseline != nil && slices.ContainsFunc(migration.Baseline.Covers, func(row pgmigrate.Covered) bool { return row.Version == landed.Version }) {
+				t.Fatalf("%s covers %s; this proof requires a landed L outside the newest baseline", migration.Name, oldName)
+			}
+		}
+	}
 	entries, err = os.ReadDir(filepath.Join("testdata", fixture))
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +69,7 @@ func supersedeSet(t *testing.T, fixture, oldName, newName string) supersedeServe
 		}
 		files[entry.Name()] = &fstest.MapFile{Data: data}
 	}
-	set, err := pgmigrate.LoadBuilt(files, ".")
+	set, err = pgmigrate.LoadBuilt(files, ".")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,13 +81,7 @@ func supersedeSet(t *testing.T, fixture, oldName, newName string) supersedeServe
 		}
 		return set[at]
 	}
-	pair := supersedeServerSet{files: files, old: find(oldName), new: find(newName)}
-	for _, migration := range set {
-		if migration.Baseline != nil && slices.ContainsFunc(migration.Baseline.Covers, func(row pgmigrate.Covered) bool { return row.Version == pair.old.Version }) {
-			t.Fatalf("%s covers %s; this proof requires a landed L outside the newest baseline", migration.Name, oldName)
-		}
-	}
-	return pair
+	return supersedeServerSet{files: files, old: find(oldName), new: find(newName)}
 }
 
 func supersedeVersions(t *testing.T, db *store.Store) string {

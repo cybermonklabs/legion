@@ -245,10 +245,10 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 				return err
 			}
 			err = pair.proof.rows(ctx, probe.Pool.pool, ran)
-			supersedeDiscard(t, probe)
 			if err != nil {
 				return fmt.Errorf("rows and writes after whole set for L %s N %s %s: %w", pair.old.Name, pair.next.Name, database.history, err)
 			}
+			supersedeDiscard(t, probe)
 		}
 	}
 	return compareSupersedeSchemas(t, ctx, copies, databases, pairs, reachableResults)

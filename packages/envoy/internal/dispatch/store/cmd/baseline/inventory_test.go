@@ -153,4 +153,41 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 			t.Fatalf("record-only repair inventory: exit=%d stdout=%s stderr=%s", code, stdout, stderr)
 		}
 	})
+	t.Run("cuts keep superseding pairs together", func(t *testing.T) {
+		t.Parallel()
+		files := supersededBaselineSet()
+		set := files.load(t)
+		dir := t.TempDir()
+		for name, text := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, through := range []int{2, 3, 4} {
+			t.Run(fmt.Sprintf("recorded through %d", through), func(t *testing.T) {
+				var rows strings.Builder
+				for _, migration := range set {
+					if migration.Version <= through {
+						id := migration.RecordedIdentity()
+						fmt.Fprintf(&rows, "%d\t%s\t%s\t%s\n", migration.Version, id.Name, id.Checksum, migration.AppliedChecksum())
+					}
+				}
+				recorded := filepath.Join(t.TempDir(), "recorded.tsv")
+				if err := os.WriteFile(recorded, []byte(rows.String()), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				code, stdout, stderr := runCommand(t, "inventory", "--recorded", recorded, "--migrations", dir)
+				if code != exitDone {
+					t.Fatalf("inventory exited %d: %s%s", code, stdout, stderr)
+				}
+				want := "the highest eligible cut is version 1"
+				if through == 4 {
+					want = "every ordinary file qualifies, through version 4"
+				}
+				if !strings.Contains(stdout, want) {
+					t.Fatalf("inventory must keep L version 2 and N version 4 together; want %q:\n%s", want, stdout)
+				}
+			})
+		}
+	})
 }

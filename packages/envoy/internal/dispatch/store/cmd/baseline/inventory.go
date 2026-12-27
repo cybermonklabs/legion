@@ -199,9 +199,15 @@ func writeHighestCut(line func(string, ...any), ordinary []pgmigrate.Migration, 
 		return
 	}
 	var last, blocking *pgmigrate.Migration
+	var pairEnd int
 	for i := range ordinary {
 		if m := &ordinary[i]; versions[m.Version] && !refused[m.Version] {
-			last = m
+			if next, ok := pgmigrate.SupersededBy(ordinary, *m); ok {
+				pairEnd = max(pairEnd, next.Version)
+			}
+			if m.Version >= pairEnd {
+				last = m
+			}
 			continue
 		}
 		blocking = &ordinary[i]

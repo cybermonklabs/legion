@@ -97,6 +97,9 @@
 // The deployment records those safe releases. Do not reset a retained database or add replaces
 // lines to bypass this refusal. The Dispatch operations guide describes the separate-migrate-step
 // rollback gap.
+// A comment-only edit of a broker superseder can pin its first text through the broker's
+// earlierTexts, keeping that checksum discoverable in N's row after rollback and reapplication;
+// this pin is only for an edit that changes no statement.
 //
 // # Baselines
 //
@@ -184,12 +187,10 @@
 //   - All other rows pass unchanged. An L-only release refuses the skip because it cannot accept
 //     N's applied text.
 //
-// A refusal at preparation applies no migration and writes no fills. Dispatch skips the
-// versions preparation already judged. For each other version, it takes the key again and
-// calls [RecheckRecorded] in both apply modes. If another process has recorded that version,
-// the runner judges just that row and does not reapply it. Otherwise it judges the whole
-// table again before applying the migration. A refusal then starts with
-// "apply migration <version>: check migration: version …"; earlier migrations stay applied.
+// A refusal at preparation applies no migration and writes no fills. Dispatch calls
+// [RecheckRecorded] under its advisory key before each per-file step in both apply modes.
+// A refusal then starts with "apply migration <version>: check migration: version …";
+// earlier migrations stay applied.
 // [Labelled] distinguishes a failed read or write during initial reconciliation from a
 // refusal: "read or record what schema_migrations records, none applied: …" for Dispatch,
 // with no direction to reset the database.

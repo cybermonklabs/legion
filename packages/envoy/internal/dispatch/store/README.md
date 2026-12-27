@@ -235,7 +235,7 @@ The expanding release keeps L's objects and supports both forms; a later contrac
 Review that expand/contract policy: the comparison tests its specified histories and assertions, not the completeness of the release policy.
 
 N moves existing rows once.
-An older release can still write L's form during a roll or after an image rollback, so the release also supplies the [idempotent repair at boot and on a later path](#rolling-releases) described below.
+An older release can still write L's form during a roll or after an image rollback, so the release also supplies the [idempotent repair at boot and on a later path](#migration-guardrails) described below.
 A failed concurrent build of L can leave an INVALID index without recording L.
 Skipping L does not clean it up: N or a later migration explicitly drops that index by name.
 
@@ -278,16 +278,14 @@ A run of exactly the versions a caller lists (`Store.MigrateVersions`, `cmd/disp
 It starts from a baseline only where the list holds the baseline, every file it names and each older baseline, and that baseline covers no superseded migration.
 A cut that covers L must cover N too, and pins the same skipped record of L that a normal run writes.
 The files the baseline names stay in the set, unchanged, and the edit rule holds them and the baseline as any landed file.
-`cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove`, which `baseline_prove_test` runs in every merge group, compares a database built from each baseline with one its source commit's whole set built.
+`cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest recorded, accepted prefix that splits no superseding pair, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove`, which `baseline_prove_test` runs in every merge group, compares a database built from each baseline with one its source commit's whole set built.
 The cut builds each table's indexes in the order the files built them, since the planner reads them in that order and keeps the first of two plans of equal cost, and the history proof compares that order too.
 The cut puts the baseline's `UPDATE` statements after the indexes and the constraints that build one, and before the triggers and foreign keys, so no trigger fires on them and no index is built over a row they updated; in this baseline they also come before the `NOT VALID` check constraints.
 An index whose build meets a row a HOT update left dead, in the build's own transaction or while a running transaction may still see it, gets `indcheckxmin`, and the planner then leaves it out of a statement's plans while a transaction that holds a transaction ID older than the index's `pg_index` row runs, in any database of the server; the proof fails on an index that has `indcheckxmin` in a database a baseline built and not in one the files migrated.
 The upgrade proof first migrates database C with the newest baseline's pinned pre-baseline release, then moves C forward with this build and compares it with a fresh database of this build.
 For each superseding file that the commit of `--from` holds, `baseline cut` refuses a `--release` that holds the superseded file and not the superseding one.
 That limits the proof, not the databases that can upgrade: one that ran the superseded file still upgrades and keeps its leftovers.
-Before comparing the upgraded database with the fresh one, the proof removes the listed superseding objects from both.
-It then accepts exactly the row and sequence differences that `Baseline` states in the entry of a later superseding migration (above, "A new migration can supersede a landed one"), and refuses every other.
-It compares only which indexes each table has, since a database a release migrated builds a late lower-version file's index after the indexes of higher files.
+The upgrade proof compares only which indexes each table has, since a database a release migrated builds a late lower-version file's index after the indexes of higher files.
 The next cut covers every file through its own cut, the earlier baseline's among them; an empty database runs only the newest baseline at most its target and records the older ones.
 The next cut is due by 2026-12-31: at `f1717f69` the cold migration took 3.21 s for the baseline and 212 files ([run 50584978437](https://github.com/cybermonklabs/legion/actions/runs/50584978437)), main adds 16.21 files a day (the migration directory's 454 up files at 2026-12-06T05:15:40Z to its 681 at 2026-12-20T05:15:40Z, counted at main's heads at those times in GitHub's activity log for refs/heads/main, 14 days before that run and at it), and each added file costs 46.3 ms (the larger of 22 ms, the spec's highest measured growth, and the slope of 8 readings of `coldmigration_test` on main from 2026-12-19 to 2026-12-20, spanning 679 to 681 files), so the time reaches the 12 s target after (12 − 3.21) × 1000 / (16.21 × 46.3) days.
 
