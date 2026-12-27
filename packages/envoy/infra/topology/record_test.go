@@ -221,6 +221,13 @@ func TestTheRecordHoldsTheAgreedForm(t *testing.T) {
 	require.Equal(t, &heldJob{Hold: "reserved", RunID: runID, Generations: generations}, refused.jobHold)
 	require.False(t, liftable(refused, digest))
 
+	missing, err := readAgreedRecord(command.WrittenRecord(runID, digest, "reserved", generations, nil,
+		&reconcile.MissingBucket{Stream: "KV_" + topology.InterestBucket, Bucket: topology.InterestBucket}))
+	require.NoError(t, err)
+	require.Equal(t, "refused", missing.result)
+	require.Equal(t, []map[string]string{{"missingBucket": "envoy_interests"}}, missing.refused)
+	require.False(t, liftable(missing, digest))
+
 	written := command.WrittenRecord(runID, digest, "off", nil, nil, errors.Join(errors.New("update stream ENVOY_MEASURE: the hub went away")))
 	failed, err := readAgreedRecord(written)
 	require.NoError(t, err)

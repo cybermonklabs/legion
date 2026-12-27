@@ -765,7 +765,10 @@ once for each account of the provisioning Job that runs `envoy-infra topology ap
 holds no other entry for the user `service`, so the Job runs under an account of its own. List
 `consumer-age/-/*=<account>` for the account of the job that measures the age of the oldest message
 ClickHouse's durables have not acknowledged (`natsgrant.ConsumerAge`: those durables' infos and the
-two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). List at most
+two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). A `measure`
+entry (`natsgrant.Measure`) lists every stream and consumer and reads their infos, but not the info
+of `ENVOY_CI_EVENTS`, which its one deny refuses: asked with a subject filter, that info counts the
+stored events of each repository. List at most
 one `consumer-drill/-/*=<account>` entry for the drill job, with no machine ID or project scope.
 Its grant uses the inbox prefix `_INBOX_envoy._consumer_drill` and allows the job to create,
 update, inspect and delete `clickhouse-drill` on `ENVOY_NOTIFICATIONS`, inspect that stream and

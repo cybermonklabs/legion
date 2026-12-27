@@ -656,9 +656,13 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 }
 
 func takesTheSessionAgeFromTheEnvironment(t *testing.T, h *commandHub) {
+	digest := listingDigest(t)
+	recordInput(t, "off")
 	t.Setenv("ENVOY_SESSION_MAX_AGE", "4h")
+	record := &command.FakeRecord{}
 	var stdout, stderr bytes.Buffer
-	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
+	require.Equal(t, 0, command.CommandWithRecord(testwait.Context(t), h.args("apply"), &stdout, &stderr, record), stderr.String())
+	require.Equal(t, digest, record.Data["digest"], "the record's digest follows the session age")
 	h.settle(t)
 	inputs := topology.Inputs{SessionMaxAge: 4 * time.Hour}
 	for _, store := range topology.DeclaredFor(inputs) {

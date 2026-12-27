@@ -101,7 +101,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     the stores that have one, with a tenth more for Raft; a store without a byte limit adds
     nothing), and each store's name, kind, owner, byte and message limits, age, copies and
     durables, and an owed max_msg_size with its floor and the issues that owe it.
-  --servers is the hub's NATS URLs, comma-separated.
+  --servers is the hub's NATS URLs, comma-separated. A command connects to one of them, once: when
+    that connection ends, it exits 1.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply and deny-check also take --google-audience
     for a Google service identity token from the metadata server. Choose exactly one credential.
@@ -346,7 +347,8 @@ func withFixtures(stores []topology.Store, capacities, msgSizes map[string]int64
 
 func connect(servers, seedFile string, reader natscred.TokenReader, handler nats.Option) (*nats.Conn, error) {
 	options := []nats.Option{nats.Name("envoy-infra-topology"), nats.CustomInboxPrefix(natsgrant.TopologyInbox),
-		nats.Timeout(10 * time.Second), nats.MaxReconnects(0), handler}
+		// MaxReconnects(0) would still dial each of the other --servers.
+		nats.Timeout(10 * time.Second), nats.NoReconnect(), handler}
 	if seedFile != "" {
 		credential, err := nats.NkeyOptionFromSeed(seedFile)
 		if err != nil {

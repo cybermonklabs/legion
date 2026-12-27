@@ -709,6 +709,9 @@ func Measure() Permissions {
 			MeasureInbox + ".cutover.>",
 		},
 		Subscribe: []string{legacyMeasureInbox + ".>", MeasureInbox + ".>"},
+		// Asked with a subject filter, a stream's info counts the messages of each subject. The
+		// grant's other reads of this stream answer configurations and totals alone.
+		PublishDeny: []string{jsAPI + "STREAM.INFO." + topology.CIEventsStream},
 	})
 }
 

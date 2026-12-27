@@ -1033,6 +1033,10 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 			return withStream(measure(t), func(c *nats.StreamConfig) { c.Replicas = 1 })
 		}, func(c *nats.StreamConfig) { c.Replicas = 3 }, "num_replicas", "3", "1", true,
 			func(c nats.StreamConfig) string { return fmt.Sprint(c.Replicas) }},
+		{"retention", func(t *testing.T) topology.Store {
+			return withStream(measure(t), func(c *nats.StreamConfig) { c.Retention = nats.InterestPolicy })
+		}, func(c *nats.StreamConfig) { c.Retention = nats.LimitsPolicy }, "retention", "Limits", "Interest", true,
+			func(c nats.StreamConfig) string { return c.Retention.String() }},
 		{"control: a byte limit below", measure, func(c *nats.StreamConfig) { c.MaxBytes = 512 << 10 }, "max_bytes", "524288", "1048576", false,
 			func(c nats.StreamConfig) string { return fmt.Sprint(c.MaxBytes) }},
 		{"control: a message limit below", func(t *testing.T) topology.Store {

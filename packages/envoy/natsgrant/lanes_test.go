@@ -128,13 +128,14 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 				pair[1].Subscribe, "%s(%q) subscribe", name, id)
 		}
 	}
+	require.Equal(t, []string{"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"}, natsgrant.Measure().PublishDeny, "Measure() publish deny")
+	require.Empty(t, natsgrant.Measure().SubscribeDeny, "Measure() subscribe deny")
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
 	for name, grant := range map[string]natsgrant.Permissions{
 		"SessionPattern()":    natsgrant.SessionPattern(),
 		"Session(ses_a)":      session,
 		"Daemon()":            natsgrant.Daemon(),
-		"Measure()":           natsgrant.Measure(),
 		"IntakeReceiver()":    natsgrant.IntakeReceiver(),
 		"JSRead()":            natsgrant.JSRead(),
 		"StepDown()":          natsgrant.StepDown(),

@@ -113,6 +113,8 @@ service account as `topology/-/*=google:<service account email>`. Use the audien
 verifies for NATS. On a hub without an auth callout, use `--seed-file <path>` and give the seeded
 user a copy of `natsgrant.Topology()` as its permissions. Choose exactly one credential flag.
 `apply` and `check` use the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`).
+`apply`, `check` and `deny-check` connect once, to one of the `--servers` URLs. When that connection
+ends, the command exits 1 and does not connect again, to that server or to another.
 
 `check` reads the configuration of each declared stream and of each declared durable as nats-server returns it, and compares every key of it.
 A key the table declares differs from its declared value.

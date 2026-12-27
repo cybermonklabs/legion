@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -263,7 +264,9 @@ func recordInput(t *testing.T, hold string) {
 // the input; under the stand-up input and on a stack with no callout the run writes no job-hold,
 // no failure for it, and passes. A run whose id another run's replaced writes no result, and so
 // does an end write that meets another write: under another run's id it exits by its other rules,
-// under its own it exits 1. A run with the variable unset reads and writes no record.
+// under its own it exits 1. A first write that another run's write meets ends the run, which leaves
+// that run's record and the hub as they are. A run with the variable unset reads and writes no
+// record.
 func applyWritesItsRecord(t *testing.T, h *commandHub) {
 	digest := listingDigest(t)
 	other := strings.Repeat("e", 32)
@@ -292,6 +295,44 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 		require.Equal(t, &heldJob{Hold: "off", RunID: read.runID, Generations: map[string]int64{"envoy/envoy-broker": 7, "legion/cipherd": 3}}, read.jobHold)
 		require.Equal(t, "a key of another writer", record.Data["kept"])
 		require.True(t, liftable(read, digest))
+	})
+
+	t.Run("its first write over an earlier run's record", func(t *testing.T) {
+		recordInput(t, "off")
+		var started map[string]string
+		record := &command.FakeRecord{
+			Data: map[string]string{"run-id": other, "digest": digest, "result": "passed",
+				"job-hold": `{"hold":"reserved","runId":"` + other + `","generations":{"envoy/envoy-broker":6}}`},
+			BeforeWrite: func(f *command.FakeRecord, write int) {
+				if write == 2 {
+					started = maps.Clone(f.Data)
+				}
+			},
+		}
+		code, stderr := apply(t, record)
+		require.Equal(t, 0, code, stderr)
+		read, err := readAgreedRecord(started)
+		require.NoError(t, err)
+		require.NotEqual(t, other, read.runID)
+		require.Empty(t, read.result, "a run stopped here leaves the earlier run's result")
+		require.Equal(t, &heldJob{Hold: "off", RunID: read.runID, Generations: map[string]int64{"envoy/envoy-broker": 7, "legion/cipherd": 3}}, read.jobHold)
+	})
+
+	t.Run("another run's write at the start", func(t *testing.T) {
+		recordInput(t, "off")
+		h.delete(t, topology.MeasureStream)
+		watch := h.watchWrites(t)
+		first := map[string]string{"run-id": other, "digest": digest}
+		record := &command.FakeRecord{BeforeWrite: func(f *command.FakeRecord, write int) {
+			if write == 1 {
+				f.Data = maps.Clone(first)
+				f.Version++
+			}
+		}}
+		code, stderr := apply(t, record)
+		require.Equal(t, 1, code, stderr)
+		require.Equal(t, first, record.Data)
+		require.Empty(t, watch.take(t), "the run wrote to the hub though it holds no record")
 	})
 
 	for _, row := range []struct {
@@ -438,6 +479,25 @@ func applyGoesOnOnlyUnderTheGrantItsPodInputExpects(t *testing.T, h *commandHub)
 	}
 }
 
+// The run has a second URL, and the hub still takes connections when the run's own ends, so nothing
+// but the client's own setting keeps the run from going on over another.
+func applyConnectsOnce(t *testing.T, h *commandHub) {
+	recordInput(t, "off")
+	proxy := testnats.StartProxy(t, h.url)
+	relay := testnats.StartStallRelay(t, proxy.URL())
+	record := &command.FakeRecord{BeforeWrite: func(_ *command.FakeRecord, write int) {
+		if write == 1 {
+			proxy.Cut()
+			proxy.Restore()
+		}
+	}}
+	var stdout, stderr bytes.Buffer
+	args := []string{"apply", "--servers", relay.URL() + "," + relay.URL(), "--token-file", h.tokenFile}
+	require.Equal(t, 1, command.CommandWithRecord(testwait.Context(t), args, &stdout, &stderr, record), stderr.String())
+	require.Equal(t, 1, relay.Accepted(), "the connections the run made")
+	require.Equal(t, "failed", record.Data["result"])
+}
+
 // A probe that gets neither a JetStream answer nor the server's refusal within its wait, or any
 // other outcome, such as no responder, ends the run without acting: it exits 1, sends no request
 // after the probe and writes nothing.
@@ -507,6 +567,7 @@ func TestTopologyApplyAndDenyCheckOnOneHub(t *testing.T) {
 		{"apply names the repair of a missing copied bucket", applyNamesTheRepairOfAMissingCopiedBucket},
 		{"apply writes its record", applyWritesItsRecord},
 		{"apply goes on only under the grant its pod input expects", applyGoesOnOnlyUnderTheGrantItsPodInputExpects},
+		{"apply connects once", applyConnectsOnce},
 		{"apply leaves the control stream unmade and exits zero", applyLeavesTheControlStreamUnmadeAndExitsZero},
 		{"apply takes the session age from the environment", takesTheSessionAgeFromTheEnvironment},
 	} {
