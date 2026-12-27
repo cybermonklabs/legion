@@ -511,6 +511,92 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "release_publish_states_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "release_workflows_states_test",
+    ],
+    data = [
+        ".github/actions/setup-bazel/action.yml",
+        ".github/actions/setup-bazel/downloader.cfg",
+        ".github/actions/setup-bazel/home-rc.sh",
+        ".github/actions/worker-notice-sources/action.yml",
+        ".github/envoy-infra-targets.json",
+        ".github/private-names.toml",
+        ".github/release-version-args.json",
+        ".github/scripts/check-private-names.sh",
+        ".github/scripts/ci-tools.sh",
+        ".github/scripts/release-bump.sh",
+        ".github/scripts/release-create.sh",
+        ".github/scripts/release-current-source.sh",
+        ".github/scripts/release-plan.sh",
+        ".github/scripts/release-plan-envoy-infra.sh",
+        ".github/scripts/release-push.sh",
+        ".github/scripts/release_workflows_states_test.py",
+        ".github/scripts/release_workflows_test.py",
+        ".github/workflows/aws-provider.yaml",
+        ".github/workflows/release.yaml",
+        ".github/workflows/release-envoy-infra.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release-plan-reserve.yaml",
+        ".github/workflows/worker-image.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "jq",
+        "pyyaml",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_publish_images_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "release_workflows_images_test",
+    ],
+    data = [
+        ".github/actions/setup-bazel/action.yml",
+        ".github/actions/setup-bazel/downloader.cfg",
+        ".github/actions/setup-bazel/home-rc.sh",
+        ".github/actions/worker-notice-sources/action.yml",
+        ".github/envoy-infra-targets.json",
+        ".github/private-names.toml",
+        ".github/release-version-args.json",
+        ".github/scripts/check-private-names.sh",
+        ".github/scripts/ci-tools.sh",
+        ".github/scripts/release-bump.sh",
+        ".github/scripts/release-create.sh",
+        ".github/scripts/release-current-source.sh",
+        ".github/scripts/release-plan.sh",
+        ".github/scripts/release-plan-envoy-infra.sh",
+        ".github/scripts/release-push.sh",
+        ".github/scripts/release_workflows_images_test.py",
+        ".github/scripts/release_workflows_test.py",
+        ".github/workflows/aws-provider.yaml",
+        ".github/workflows/release.yaml",
+        ".github/workflows/release-envoy-infra.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release-plan-reserve.yaml",
+        ".github/workflows/worker-image.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "jq",
+        "pyyaml",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "release_registry_image_test",
     size = "small",
     src = ".github/scripts/release-registry-image.test.sh",
