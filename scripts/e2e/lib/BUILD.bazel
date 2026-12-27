@@ -33,8 +33,21 @@ bun_test(
     script = None,
 )
 
+_DAEMON_GO_JOB_FIXTURE_DATA = [
+    "daemon-go-job-fixtures.py",
+    "daemon-go-job-run.sh",
+    "daemon_go_job_test_selection.py",
+    "//:.github/actions/setup-bazel/downloader.cfg",
+    "//bazel:bazel_patterns.py",
+    "//bazel/go:go_build_tags.py",
+    "//bazel/go:go_name_lists.py",
+    "//packages/test-fixtures:srcs",
+]
+
+# Graph and fixture preparation stop before daemon_go_main, so they need no
+# step harness, reporting scripts or toolchain setup.
 bun_test(
-    name = "bun_test_daemon_go_job_wrappers",
+    name = "bun_test_daemon_go_job_wrappers_fixtures",
     size = "small",
     srcs = ["daemon-go-job-wrappers.test.ts"],
     bun_args = [
@@ -42,23 +55,41 @@ bun_test(
         "@legion/test-fixtures/row-deadline",
         "scripts/e2e/lib/daemon-go-job-wrappers.test.ts",
     ],
-    data = [
-        "daemon-go-ci-only-report.jq",
-        "daemon-go-events.jq",
-        "daemon-go-job-fixtures.py",
-        "daemon-go-job-run.sh",
-        "daemon_go_job_test_selection.py",
-        "pinned-toolchain.sh",
-        "report-port.sh",
-        "//:.github/actions/setup-bazel/downloader.cfg",
-        "//bazel:bazel_patterns.py",
-        "//bazel/go:go_build_tags.py",
-        "//bazel/go:go_name_lists.py",
-        "//packages/test-fixtures:srcs",
-    ],
+    data = _DAEMON_GO_JOB_FIXTURE_DATA,
     directory = "",
     script = None,
 )
+
+# These cases run the same shell Job against independent scratch directories.
+# Keep the comparison and route cases, fixture failures and executable
+# overrides in separate small targets so their subprocess time does not add up
+# against one 60-second deadline.
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = [test_file],
+        bun_args = [
+            "--preload",
+            "@legion/test-fixtures/row-deadline",
+            "scripts/e2e/lib/" + test_file,
+        ],
+        data = _DAEMON_GO_JOB_FIXTURE_DATA + [
+            "daemon-go-ci-only-report.jq",
+            "daemon-go-events.jq",
+            "daemon-go-job-steps-fixture.ts",
+            "pinned-toolchain.sh",
+            "report-port.sh",
+        ],
+        directory = "",
+        script = None,
+    )
+    for name, test_file in [
+        ("bun_test_daemon_go_job_wrappers_steps", "daemon-go-job-steps.test.ts"),
+        ("bun_test_daemon_go_job_wrappers_fixture_failures", "daemon-go-job-fixture-failures.test.ts"),
+        ("bun_test_daemon_go_job_wrappers_fixture_overrides", "daemon-go-job-fixture-overrides.test.ts"),
+    ]
+]
 
 bun_test(
     name = "bun_test_github_relay",
