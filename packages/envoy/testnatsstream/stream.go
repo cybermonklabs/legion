@@ -15,7 +15,7 @@ type Settings struct {
 }
 
 func Provision(urls []string, s Settings) (natsgo.StreamConfig, error) {
-	opts := make([]bus.ConnectOption, 0, 3)
+	opts := []bus.ConnectOption{bus.AsFixture()}
 	if s.Replicas != 0 {
 		opts = append(opts, bus.WithReplicas(s.Replicas))
 	}

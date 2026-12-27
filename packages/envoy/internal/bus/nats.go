@@ -45,6 +45,7 @@ type clientOption func(*connectOpts)
 func (o clientOption) apply(opts *connectOpts) { o(opts) }
 
 type connectOpts struct {
+	fixture                     bool
 	name                        string
 	replicas                    int
 	streamMaxBytes              int64
@@ -220,6 +221,10 @@ func WithStreamMaxBytes(n int64) ConnectOption {
 
 func WithKeptBuckets(buckets ...string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keptBuckets = buckets })
+}
+
+func AsFixture() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.fixture = true })
 }
 
 func WithEnvironment(lookup func(string) (string, bool)) ConnectOption {
@@ -548,6 +553,9 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	operatorMade, err := ParseStreamsOperatorMade(raw)
 	if err != nil {
 		return nil, err
+	}
+	if raw == "" && !opts.fixture {
+		operatorMade = true
 	}
 	settings := opts.connectionSettings(credential)
 	if opts.background {

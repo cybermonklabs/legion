@@ -108,7 +108,7 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 
 func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.ConnectOption) {
 	t.Helper()
-	client := started(t, uri, Answered(t, append([]bus.ConnectOption{bus.WithName("bustest-provision"), bus.WithEnvironment(testnats.SeedOnly(""))}, options...)...))
+	client := started(t, uri, Answered(t, append([]bus.ConnectOption{bus.AsFixture(), bus.WithName("bustest-provision"), bus.WithEnvironment(testnats.SeedOnly(""))}, options...)...))
 	defer Close(t, client)
 	testnats.AwaitJetStream(t, client.Connection())
 	if err := provision(testwait.Context(t), Fixture(client.Connection()), replicas, ensureCopied, testnats.MaxWait(t)); err != nil {
