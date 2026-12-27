@@ -6,8 +6,8 @@ body: |-
   the daemon admits no issue, launches no session and hands no task to any session but the
   controller's under its own pause. Each other session stops: an idle one at once, and one in a
   turn at its stop's first try after that turn ends; a stop tries again every ten minutes. Its
-  conversation is kept, and its pod stays. Every task, start, wake and role message that arrives
-  meanwhile waits: in the outbox, or with its claim for a task that a claim already holds. A
+  conversation is kept, and its pod stays. Every task, start and wake that arrives meanwhile
+  waits: in the outbox, or with its claim. A
   notice to an architect waits too; the pause holds no notice to the controller. The resume
   releases each held launch once for each session, subject to any configured wake rate. The
   pause holds across a restart.
