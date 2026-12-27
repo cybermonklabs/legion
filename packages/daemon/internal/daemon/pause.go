@@ -178,6 +178,11 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 		r.pauseStopEnded(row, issue, payload.Role, held.ID)
 		return nil
 	}
+	if payload.Role == claim.RoleController && !held.HoldsController() {
+		r.log.Info("outbox pause stop of the controller dropped: its pause does not hold the controller", "row", row.ID,
+			"pause", held.ID)
+		return nil
+	}
 	token := claim.ControllerToken(r.project)
 	if payload.Role != claim.RoleController {
 		if token, err = payload.ClaimOf(r.project, issue); err != nil {

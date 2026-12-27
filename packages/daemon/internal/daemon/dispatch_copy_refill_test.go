@@ -45,6 +45,9 @@ func TestTheFirstBootRefillsTheCopyFromAListingOnce(t *testing.T) {
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 
+	if _, err := st.Migrate(context.Background()); err != nil {
+		t.Fatalf("migrate the store the release before left to this release's schema: %v", err)
+	}
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
 	want := map[string]copyRow{

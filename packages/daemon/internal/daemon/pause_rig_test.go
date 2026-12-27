@@ -756,6 +756,8 @@ type pauseDaemonRig struct {
 	d       *daemon
 	waitFor func(what string, holds func() bool)
 
+	controllerSecret string
+
 	mu    sync.Mutex
 	sup   *supervisor
 	apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error)
@@ -1178,6 +1180,7 @@ func (r *pauseDaemonRig) controllerUp() *shim {
 	if err := json.Unmarshal(body, &registration); err != nil {
 		r.t.Fatalf("decode the controller's registration %s: %v", body, err)
 	}
+	r.controllerSecret = registration.Secret
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: "ses_controller", Secret: registration.Secret, Generation: launch.Generation,
 	}, false); status != http.StatusNoContent {

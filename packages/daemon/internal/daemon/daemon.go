@@ -233,6 +233,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	migrationCtx, cancelMigration := context.WithTimeout(pg.Track(ctx, pg.ClassBoot), migrationTimeout)
+	if err := st.RefuseLossyUpgrade(migrationCtx); err != nil {
+		cancelMigration()
+		return stopOrFail("legion daemon refused a store with lossy migrations pending, before any write", err)
+	}
 	applied, err := st.Migrate(migrationCtx)
 	cancelMigration()
 	if err != nil {
