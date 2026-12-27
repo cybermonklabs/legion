@@ -370,12 +370,14 @@ func (c *Consumers) Records() Records {
 const jetStreamTry = 5 * time.Second
 
 // tryOnce runs call under a context that ends at jetStreamTry, and reports whether the try ended
-// only because that limit passed while ctx lasts.
+// only because that limit passed while ctx lasts. A ctx with no deadline would never end the tries
+// after it, so under one the first try's end is the answer.
 func tryOnce[T any](ctx context.Context, call func(context.Context) (T, error)) (T, bool, error) {
+	_, ends := ctx.Deadline()
 	try, cancel := context.WithTimeout(ctx, jetStreamTry)
 	defer cancel()
 	value, err := call(try)
-	return value, err != nil && try.Err() != nil && ctx.Err() == nil, err
+	return value, ends && err != nil && try.Err() != nil && ctx.Err() == nil, err
 }
 
 // readEachTry runs a JetStream read again after each try that ended at its limit, while ctx lasts.

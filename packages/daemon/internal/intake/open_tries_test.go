@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -101,4 +102,18 @@ func TestADurablesOpenAsksAgainAfterATryThatGetsNoAnswer(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Under a context with no deadline nothing would end the tries, so an open whose first request gets
+// no answer returns at that try's limit.
+func TestADurablesOpenUnderAnEndlessContextTriesOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		config := jetstream.ConsumerConfig{Durable: keptConsumerName("P")}
+		stream := &silentStream{stored: &jetstream.ConsumerInfo{Config: config}, silentGets: 3}
+		_, err := openConsumer(context.Background(), nil, stream, nil, ConsumerSpec{}, nil, config, false)
+		if !errors.Is(err, context.DeadlineExceeded) || stream.gets != 1 {
+			t.Errorf("the open = %v after %d reads of the consumer, want the first read's limit to end it", err, stream.gets)
+		}
+	})
 }
