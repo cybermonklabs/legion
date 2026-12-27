@@ -273,11 +273,6 @@ func pinnedParentSQL(kindExpr, idExpr string, reader *placementReader) string {
 		held = ` and ` + documentBlockReadable("held_block", reader.seen, reader.viewer)
 		pinnedReadable = `
 			and ` + documentReadable("pinned_document", reader.seen, reader.viewer)
-		if reader.riskPlacement != "" {
-			riskBlock := reader.riskBlock(kindExpr, idExpr)
-			pinnedReadable += `
-			and (not ` + riskBlock + ` or ` + unhiddenKind(BlockNodeKind, idExpr, reader.seen) + `)`
-		}
 	}
 	block := `substr(` + idExpr + `, length(pinned_document.ref_key) + 2)`
 	last := `(select max(last_version.number) from artifact_versions last_version where last_version.artifact_id = pinned_document.id)`
