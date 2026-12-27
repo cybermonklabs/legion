@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -61,11 +62,11 @@ type lifecycleEvents struct {
 	status string
 }
 
-func (e *lifecycleEvents) move(id int64, actor, status string) {
+func (e *lifecycleEvents) move(id int64, actor, status, statusRole string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.latest = fmt.Sprintf(`{"id":%[1]d,"seq":%[1]d,"type":"issue.updated","issue_key":%[2]q,
-		"actor":%[3]s,"payload":{"key":%[2]q,"status":%[4]q,"changed":["status"]}}`, id, custodyTestIssue, actor, status)
+		"actor":%[3]s,"payload":{"key":%[2]q,"status":%[4]q,"status_role":%[5]q,"changed":["status"]}}`, id, custodyTestIssue, actor, status, statusRole)
 	e.status = status
 }
 
@@ -135,14 +136,14 @@ func TestAPersonsTodoReleasesTheIssuesPersonHoldsOnce(t *testing.T) {
 	}
 
 	queue := lifecycleQueue(t, st, client)
-	events.move(3, `{"kind":"user","id":"alice"}`, "backlog")
+	events.move(3, `{"kind":"user","id":"alice"}`, "backlog", "")
 	read(queue, 3)
 	if got := personHoldRows(t, st); !slices.Equal(got, untouched) {
 		t.Fatalf("person holds after a person parked the issue = %q, want %q: only a todo releases them", got, untouched)
 	}
 
 	restarted := lifecycleQueue(t, st, client)
-	events.move(4, `{"kind":"user","id":"alice"}`, "todo")
+	events.move(4, `{"kind":"user","id":"alice"}`, "todo", "")
 	read(restarted, 4)
 	released := []string{
 		"LEGION-209//person alice/dispatch-4",
@@ -155,10 +156,115 @@ func TestAPersonsTodoReleasesTheIssuesPersonHoldsOnce(t *testing.T) {
 	}
 
 	read(restarted, 4)
-	events.move(5, `{"kind":"user","id":"bob"}`, "todo")
+	events.move(5, `{"kind":"user","id":"bob"}`, "todo", "")
 	read(restarted, 5)
 	if got := personHoldRows(t, st); !slices.Equal(got, released) {
 		t.Fatalf("person holds after the todo again and a later todo = %q, want %q: the first release stays the only one", got, released)
+	}
+}
+
+func TestAControllersTodoConsumesNoPersonHoldAndLaunchesNothing(t *testing.T) {
+	t.Parallel()
+	h := newHeldLaunchRig(t, "build", "check")
+	seedPersonHold(t, h.st.Pool(), custodyTestIssue, 1, "", "")
+	seedPersonHold(t, h.st.Pool(), custodyTestIssue, 1, "build", "escalated")
+	events := &lifecycleEvents{}
+	queue := lifecycleQueue(t, h.st, lifecycleServer(t, events))
+	move := func(id int64, actor, status, statusRole string) {
+		t.Helper()
+		events.move(id, actor, status, statusRole)
+		if err := queue.reconcile(t.Context(), intake.IssueHint{Issue: custodyTestIssue, Kind: "issue.updated", Lifecycle: true, Revision: id, Event: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stopSource := func() string {
+		t.Helper()
+		source, err := h.st.IssueStopSource(t.Context(), custodyTestIssue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return source
+	}
+	const controller, alice = `{"kind":"session","id":"ctl-session"}`, `{"kind":"user","id":"alice"}`
+	standing := []string{"LEGION-209//-/-", "LEGION-209/build/-/-"}
+	w := h.runtime()
+
+	move(3, controller, "todo", "controller")
+	if got := personHoldRows(t, h.st); !slices.Equal(got, standing) {
+		t.Fatalf("person holds after the controller's todo = %q, want %q: only a person's todo releases them", got, standing)
+	}
+	h.launch(w, "build")
+	h.launch(w, "check")
+	h.wantSpawns("after the controller's todo", map[string]int{"build": 0, "check": 0})
+
+	move(4, alice, "backlog", "")
+	move(5, controller, "todo", "controller")
+	if got := stopSource(); got != custodyTestIssue {
+		t.Fatalf("stop source after a person's backlog and the controller's todo = %q, want %s", got, custodyTestIssue)
+	}
+	if got := personHoldRows(t, h.st); !slices.Equal(got, standing) {
+		t.Fatalf("person holds after the controller's todo of the stopped root = %q, want %q", got, standing)
+	}
+
+	move(6, alice, "todo", "")
+	if got := stopSource(); got != "" {
+		t.Fatalf("stop source after a person's todo = %q, want none", got)
+	}
+	released := []string{"LEGION-209//person alice/dispatch-6", "LEGION-209/build/person alice/dispatch-6"}
+	if got := personHoldRows(t, h.st); !slices.Equal(got, released) {
+		t.Fatalf("person holds after a person's todo = %q, want %q", got, released)
+	}
+	h.launch(w, "build")
+	h.launch(w, "check")
+	h.wantSpawns("after a person's todo released the holds", map[string]int{"build": 1, "check": 1})
+}
+
+func TestAControllersTodoReleasesAStoppedChildAndNoPersonHoldOfIt(t *testing.T) {
+	t.Parallel()
+	const root, child = "LEGION-896", "LEGION-897"
+	for _, tc := range []struct {
+		name, actorKind, actor, statusRole string
+		holds                              []string
+	}{
+		{name: "the controller", actorKind: "session", actor: "bound-controller", statusRole: "controller",
+			holds: []string{"LEGION-897//-/-", "LEGION-897/build/-/-"}},
+		{name: "a person", actorKind: "user", actor: "a-person",
+			holds: []string{"LEGION-897//person a-person/dispatch-301", "LEGION-897/build/person a-person/dispatch-301"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := openOutboxStore(t, isolatedOutboxPool(t))
+			if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by)
+				values ($1, $1, null, 'LEGION', 'Root', 'implementing', 1, 'in_progress', 'B', 14, ''),
+					($2, $1, $1, 'LEGION', 'Child', 'implementing', 1, 'backlog', 'B', 14, $2)`, root, child); err != nil {
+				t.Fatal(err)
+			}
+			seedPersonHold(t, st.Pool(), child, 1, "", "")
+			seedPersonHold(t, st.Pool(), child, 1, "build", "")
+			raw, err := json.Marshal(map[string]any{
+				"id": 301, "issue_key": child, "seq": 15, "type": "issue.updated", "notify": true,
+				"created_at": time.Now().UTC(), "actor": map[string]string{"kind": tc.actorKind, "id": tc.actor},
+				"payload": map[string]any{"key": child, "parent": root, "title": "Ready", "status": "todo", "rank": "B",
+					"labels": []string{"legion"}, "status_role": tc.statusRole, "changed": []string{"status"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			queue := &taskIssueQueue{work: &workflowRuntime{pool: st.Pool(), dispatch: &stoppedTaskEvent{issue: child, raw: raw},
+				dispatchProject: "LEGION", projectID: "legion", records: record.NewStore(), log: quietLogger()}}
+			snapshot := dispatch.WorkflowSnapshot{Issue: child, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: 15,
+				Parent: &dispatch.WorkflowTaskReference{Issue: root, TaskKey: "default/child"}}
+			if _, err := queue.applyLifecycle(ctx, snapshot, intake.IssueHint{Issue: child, Kind: "issue.updated", Event: 301, Revision: 15, Lifecycle: true}); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := st.IssueStopSource(ctx, child); err != nil || got != "" {
+				t.Fatalf("%s's todo left %s stopped by %q (%v), want its stop released", tc.name, child, got, err)
+			}
+			if got := personHoldRows(t, st); !slices.Equal(got, tc.holds) {
+				t.Fatalf("person holds after %s's todo = %q, want %q", tc.name, got, tc.holds)
+			}
+		})
 	}
 }
 
@@ -216,6 +322,11 @@ func TestAStartRowOfAHeldClaimOrTaskStaysPendingUntilItsHoldIsConsumed(t *testin
 			}
 			tc.hold(t, pool, tokens[heldIssue])
 			seedPersonHold(t, pool, freeIssue, 1, "sibling", "")
+			keyed, err := claim.AgentToken("legion", freeIssue, "change-a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedClaimHold(t, pool, keyed, freeIssue, claim.RoleTester)
 			runner := func(at time.Time) *outbox {
 				return &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion",
 					stateDir: t.TempDir(), log: quietLogger(), now: func() time.Time { return at }, release: &projectRelease{}}
@@ -238,7 +349,7 @@ func TestAStartRowOfAHeldClaimOrTaskStaysPendingUntilItsHoldIsConsumed(t *testin
 					t.Fatalf("sweep %d: the held claim was launched %d times, want none", n, launches)
 				}
 				if launches := len(resumesOf(rt, tokens[freeIssue])); launches != 1 {
-					t.Fatalf("sweep %d: the control claim, whose issue holds only a sibling task, was launched %d times, want once", n, launches)
+					t.Fatalf("sweep %d: the control claim, whose issue holds only a sibling task and a keyed claim of its role, was launched %d times, want once", n, launches)
 				}
 				at = at.Add(time.Hour)
 			}

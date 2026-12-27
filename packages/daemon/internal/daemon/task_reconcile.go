@@ -869,15 +869,15 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 				return errTaskRootAdmissionMoved
 			}
 		}
-		if stop {
+		switch {
+		case stop:
 			changed, err = records.MarkStopped(ctx, tx, targets, hint.Issue)
-		} else if resumeStopped {
+		case resumeStopped:
 			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
+			if err == nil && fact.DispatchUser() != "" {
+				released, err = store.ConsumePersonHoldsTx(ctx, tx, hint.Issue, "person "+fact.DispatchUser(), event)
+			}
 		}
-		if err != nil || !resume {
-			return err
-		}
-		released, err = store.ConsumePersonHoldsTx(ctx, tx, hint.Issue, personHoldReleaser(fact, event), event)
 		return err
 	})
 	// Apply the issue fact in the same transaction as its stop marker so
@@ -887,8 +887,8 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		return false, err
 	}
 	for _, hold := range released {
-		q.work.log.Info("task queue: a todo released a person hold of the issue", "issue", hold.Issue, "generation", hold.Generation,
-			"task", hold.Task, "hold_reason", hold.HoldReason, "conversion", hold.ConversionID, "by", personHoldReleaser(fact, event), "event", event)
+		q.work.log.Info("task queue: a person's todo released a person hold of the issue", "issue", hold.Issue, "generation", hold.Generation,
+			"task", hold.Task, "hold_reason", hold.HoldReason, "conversion", hold.ConversionID, "by", fact.DispatchUser(), "event", event)
 	}
 	for _, key := range changed {
 		for _, source := range stoppedSources[key] {
@@ -907,16 +907,6 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		q.wakeLifecycleIssue(ctx, key)
 	}
 	return resume, nil
-}
-
-func personHoldReleaser(fact intake.DispatchIssue, event string) string {
-	switch {
-	case fact.DispatchUser() != "":
-		return "person " + fact.DispatchUser()
-	case fact.ActorSession != "":
-		return "session " + fact.ActorSession
-	}
-	return "event " + event
 }
 
 type taskLifecycleWrite func(context.Context, pgx.Tx) error

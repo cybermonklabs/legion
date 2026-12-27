@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -239,6 +240,41 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 			}
 			refused(t, askPodUpdate(h, grant, "LEGION-209"), http.StatusNotFound, "NO_POD")
 		},
+
+		"resume": func(t *testing.T) {
+			h, released := projectReleaseHarness(t)
+			byOperator, byController := stoppedPair(t, h)
+			for _, token := range []claim.Token{byOperator, byController} {
+				holdOf(t, h, token, store.HoldByController)
+			}
+			released.Store(true)
+			calls := len(h.runtime.Calls())
+			wantReleaseRefusal(t, resumeByOperator(h, byOperator), "resume")
+			wantReleaseRefusal(t, resumeByController(t, h, byController), "resume")
+			for _, token := range []claim.Token{byOperator, byController} {
+				if !heldNow(t, h, token) {
+					t.Fatalf("a resume the release refused consumed the hold of %s", token)
+				}
+			}
+			if got := len(h.runtime.Calls()); got != calls {
+				t.Fatalf("the refused resumes reached the runtime: %v", h.runtime.Methods()[calls:])
+			}
+			released.Store(false)
+			for _, resumed := range []struct {
+				token    claim.Token
+				recorder *httptest.ResponseRecorder
+			}{
+				{byOperator, resumeByOperator(h, byOperator)},
+				{byController, resumeByController(t, h, byController)},
+			} {
+				if resumed.recorder.Code != http.StatusOK {
+					t.Fatalf("the resume of %s with the mark clear = %d, want 200; body %s", resumed.token, resumed.recorder.Code, resumed.recorder.Body)
+				}
+				if heldNow(t, h, resumed.token) {
+					t.Fatalf("the resume of %s with the mark clear left its hold standing", resumed.token)
+				}
+			}
+		},
 	}
 
 	for _, door := range freshSessionDoors() {
@@ -295,6 +331,8 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/claims/compact":                  {"compaction: the controller's compact"},
 		"POST /legion/v1/agents/retry":                    {"the controller's retry and pod update"},
 		"POST /legion/v1/issues/pod-update":               {"the controller's retry and pod update"},
+		"POST /legion/v1/agents/resume":                   {"resume"},
+		"POST /legion/v1/operator/claims/{token}/resume":  {"resume"},
 	}
 	const (
 		reads     = "it reads, and starts or prompts no role"
@@ -337,7 +375,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/issues/status":                            rolesOwn,
 		"POST /legion/v1/agents/stop":                              stops,
 		"POST /legion/v1/agents/suspend":                           removed,
-		"POST /legion/v1/agents/resume":                            removed,
 		"POST /legion/v1/gates/register":                           rolesOwn,
 		"POST /legion/v1/plans/register":                           rolesOwn,
 		"POST /legion/v1/tasks/take":                               "the task scheduler checks the project's launch permission before the take and again before a task starts",
@@ -361,7 +398,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"GET /legion/v1/issues/pod-release-records":                reads,
 		"GET /legion/v1/operator/claims":                           reads,
 		"POST /legion/v1/operator/claims/{token}/suspend":          removed,
-		"POST /legion/v1/operator/claims/{token}/resume":           removed,
 		"POST /legion/v1/operator/claims/{token}/stop":             stops,
 		"POST /legion/v1/operator/claims/{token}/forget-session":   removed,
 		"POST /legion/v1/operator/claims/{token}/release-names":    names,

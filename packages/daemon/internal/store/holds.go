@@ -175,8 +175,10 @@ type ClaimHoldConsumption struct {
 
 // ConsumeClaimHold takes the claim's standing hold in one transaction that locks the hold row,
 // then refuses an actor without authority over its class, an issue whose generation moved or that
-// has left the workflow, and an identity the claim no longer has. It writes no start: the launch
-// the hold held is let out by the machine's ConsumeHold event.
+// has left the workflow, and an identity the claim no longer has. A claim that runs a process
+// incarnation the hold did not capture has moved; one that runs none, as the conversion that
+// queued it left it, has not. It writes no start: the launch the hold held is let out by the
+// machine's ConsumeHold event.
 func ConsumeClaimHold(ctx context.Context, pool TxPool, req ConsumeClaimHoldRequest) (ClaimHoldConsumption, error) {
 	var taken ClaimHoldConsumption
 	if req.ConsumptionID == "" {
@@ -302,10 +304,10 @@ func holdIdentityStands(ctx context.Context, tx pgx.Tx, hold ClaimHold) error {
 }
 
 func heldIncarnationStands(hold ClaimHold, incarnation string) error {
-	if hold.Incarnation == "" || hold.Incarnation == incarnation {
+	if incarnation == "" || hold.Incarnation == incarnation {
 		return nil
 	}
-	return &HoldStaleError{Hold: hold, Of: "the incarnation", Held: hold.Incarnation, Now: orNoneHeld(incarnation)}
+	return &HoldStaleError{Hold: hold, Of: "the incarnation", Held: orNoneHeld(hold.Incarnation), Now: incarnation}
 }
 
 func orNoneHeld(value string) string {

@@ -1,7 +1,7 @@
 # Pausing a project
 
 A project can be paused and resumed as a whole.
-While it is paused, its daemon admits no issue, and it launches no session and hands none a task, except the controller's while the controller's own pause stands.
+While it is paused, its daemon admits no issue, and it launches no session and hands none a task, except the controller's while the pause that stands does not hold the controller.
 Every other session stops with its conversation kept, and its pod stays.
 Each task, notice, start and wake that arrives meanwhile waits for the resume.
 The daemon spreads the released work out only when a positive wake rate is configured.
@@ -30,10 +30,10 @@ Four gates hold the project's work:
 
 - admission promotes no issue and sends no owed entry, and it tells nobody of a stalled tree or of a children-first wait (`promoteHolds` and `convergeEntries`, `internal/admit/admit.go`);
 
-- no role launches, whatever asks for the launch: a phase start, a wake, a relaunch after a death, a displaced pod or a stale address, a stale-plugin refresh, the stall backstop, or the boot's relaunch of an unfinished launch (`reserveWake` and `wakeNow`, `internal/supervise/wake.go`), but the controller under its own pause;
+- no role launches, whatever asks for the launch: a phase start, a wake, a relaunch after a death, a displaced pod or a stale address, a stale-plugin refresh, the stall backstop, or the boot's relaunch of an unfinished launch (`reserveWake` and `wakeNow`, `internal/supervise/wake.go`), but the controller under a pause that does not hold it;
   The launch takes no token from the wake pacing and arms no retry;
 
-- no task leaves for a role but the controller under its own pause, so a task that a claim holds stays with that claim, the retry of a turn that a provider refused included (`sendPending`, `internal/supervise/delivery.go`);
+- no task leaves for a role but the controller under a pause that does not hold it, so a task that a claim holds stays with that claim, the retry of a turn that a provider refused included (`sendPending`, `internal/supervise/delivery.go`);
 
 - no outbox row that launches a role, hands it a task or a message, or starts or ends a production check's look is claimable (`pauseHolds`, `internal/record/outbox.go`).
   These are the `supervise` rows whose op is `start`, and the rows of the kinds `notice`, `phase_ended`, `hook_prompt`, `cap_prompt` (a kept prompt to an agent of a task), `role_message`, `update_ask`, `merge_queue_removal`, `check_wake`, `check_look` and `check_bound`.
@@ -43,7 +43,10 @@ Four gates hold the project's work:
 A person stops the controller by pausing its project: an operator's pause stops the controller as it stops every other role.
 Its stop waits for the end of the turn the controller is in, since a pause cuts no running turn, and the pause holds the controller's launches and tasks until the resume.
 Each pause stores whether it holds the controller when it begins (`project_pauses.holds_controller`, read by `store.Pause.HoldsController`), and the boot, the stops, the gates and the resume read the stored value, not who paused.
-So a pause that an earlier release opened while the controller ran keeps the controller running until its resume, and a `pause_stop` row of the controller for a pause that does not hold the controller ends without acting (`outbox.pauseStop`, `internal/daemon/pause.go`).
+An operator's new pause holds the controller, and the controller's own pause does not.
+An operator's pause that a release before `20261227053450_upgrade_repair` opened holds the controller where a stop of the controller is recorded for it, or where it began after `20261225235302_pause_stops_of_the_controller` was applied, since that release stopped the controller under every operator pause.
+One opened by a release that ran the controller under every pause, with no stop of the controller recorded for it, does not hold it, so it keeps the controller running until its resume.
+A `pause_stop` row of the controller for a pause that does not hold the controller ends without acting (`outbox.pauseStop`, `internal/daemon/pause.go`).
 The controller's own pause never stops the controller, and holds none of its tasks, notices or ticks:
 the controller is the session that resumes that pause and answers people meanwhile (`supervise.Deps.PausedController`).
 Under `controller: operator` the daemon holds no controller claim, so nothing of this changes there.
@@ -191,7 +194,7 @@ Resume the project first, and run the release again.
 The daemon reads the open pause at boot, before it restores any claim, and again at every outbox sweep, which runs every 30 seconds.
 No second daemon of the project boots beside a live one ([One daemon of a project on a database](one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)), so the sweep's read is for a pause or a resume that a daemon of an earlier release made during an upgrade: it holds or frees this daemon's launches within one sweep.
 The outbox's claim and the admission pass read the store each time they run, so they wait for no sweep.
-A boot while the project is paused launches no session but the controller's, and the controller's only while the pause that stands does not hold it: the controller's own pause, or one an earlier release opened.
+A boot while the project is paused launches no session but the controller's, and the controller's only while the pause that stands does not hold it: the controller's own pause, or a pause opened by a release that ran the controller under every pause, under which no release stopped the controller.
 It asks the stop of each live role that the pause has not asked yet.
 It also asks again, at once, each stop that the pause still waits on, because the daemon that stopped held those stops in memory alone.
 A boot that cannot read the pause does not start.

@@ -25,14 +25,15 @@ func TestEnqueueStartQueuesANewStartBehindTheStartOwedToAHeldClaim(t *testing.T)
 		return token
 	}
 	for _, tc := range []struct {
-		name     string
-		key      string
-		hold     string
-		keyed    bool
-		owed     claim.Role
-		released bool
-		next     claim.Role
-		replaced bool
+		name      string
+		key       string
+		hold      string
+		keyed     bool
+		holdKeyed bool
+		owed      claim.Role
+		released  bool
+		next      claim.Role
+		replaced  bool
 	}{
 		{name: "a wake of the held claim", key: "LEGION-401", hold: "standing", owed: claim.RoleImplementer, next: claim.RoleImplementer},
 		{name: "a start of another role of the held claim's issue", key: "LEGION-402", hold: "standing", owed: claim.RoleImplementer, next: claim.RoleTester},
@@ -41,6 +42,8 @@ func TestEnqueueStartQueuesANewStartBehindTheStartOwedToAHeldClaim(t *testing.T)
 			owed: claim.RoleTester, released: true, next: claim.RoleImplementer},
 		{name: "a wake of a claim whose hold was consumed", key: "LEGION-404", hold: "consumed", owed: claim.RoleImplementer, next: claim.RoleImplementer, replaced: true},
 		{name: "a wake of a claim with no hold", key: "LEGION-405", owed: claim.RoleImplementer, next: claim.RoleImplementer, replaced: true},
+		{name: "a wake of a role's own claim while a keyed claim of that role is held", key: "LEGION-407", hold: "standing", holdKeyed: true,
+			owed: claim.RoleImplementer, next: claim.RoleImplementer, replaced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			owed := SuperviseRequest{Op: "start", Tree: tc.key, Role: tc.owed, Generation: 1, Phase: phase.Implementing,
@@ -51,8 +54,10 @@ func TestEnqueueStartQueuesANewStartBehindTheStartOwedToAHeldClaim(t *testing.T)
 			must(t, err)
 			token, err := claim.NewToken(project, tc.key, tc.owed)
 			must(t, err)
-			if tc.keyed {
+			if tc.keyed || tc.holdKeyed {
 				token = keyed(tc.key)
+			}
+			if tc.keyed {
 				owed.Claim, next.Claim = token, token
 			}
 			inTx(t, st, func(tx pgx.Tx) {

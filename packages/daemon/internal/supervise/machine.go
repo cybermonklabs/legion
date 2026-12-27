@@ -1049,6 +1049,9 @@ func (m *Machine) startTaskProcess(ctx context.Context, matches func(Claim) bool
 	if m.claim.State == StateFailed || ClaimOver(&m.claim) || m.claim.UnfinishedLaunch() {
 		return fmt.Errorf("the task claim is %s", m.claim.State)
 	}
+	if m.claim.stopFenced() {
+		return m.stopFenceRefusal("task process start")
+	}
 	if m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
 		return nil
 	}
@@ -2327,6 +2330,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if granted != nil {
 			token, hold, granted = granted.token, granted.hold, nil
 		} else {
+			if class := m.claim.Held; class != "" {
+				return m.holdHeldTry(starting, l, class)
+			}
+			if m.claim.stopFenced() {
+				return m.refuseStopFencedTry(starting)
+			}
 			var err error
 			if token, err = m.writeTry(starting, l, false); err != nil {
 				return err
@@ -2335,9 +2344,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				if left, err := m.startLeftWhileParked(ctx, m.launchFromTop(l)); left {
 					return err
 				}
-			}
-			if class := m.claim.Held; class != "" {
-				return m.holdHeldTry(starting, l, class)
 			}
 			if pause, holds := m.pauseHolds(); holds {
 				return m.pauseHeldTry(starting, l, pause)

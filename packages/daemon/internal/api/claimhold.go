@@ -77,6 +77,9 @@ func (s *server) refusedWhileHeld(w http.ResponseWriter, r *http.Request, what s
 
 func (s *server) consumeClaimHold(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
 	by supervise.Asker, session string) (int, bool) {
+	if s.releaseRefused(w, r, "resume") {
+		return 0, false
+	}
 	if s.pool == nil {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon reads no store, so it consumes no hold of "+string(token))
 		return 0, false
@@ -114,6 +117,9 @@ func (s *server) consumeClaimHold(w http.ResponseWriter, r *http.Request, m *sup
 	if err := m.Handle(ctx, supervise.ConsumeHold{Claim: token, By: by}); err != nil {
 		s.operationFailure(w, r, by, "resume", token, err)
 		return 0, false
+	}
+	if s.holdConsumed != nil {
+		s.holdConsumed(m.View().Claim)
 	}
 	s.log.Info("api: "+callerName(by)+" consumed the hold of a claim", "claim", token, "class", taken.Hold.Class,
 		"conversion", taken.Hold.ConversionID, "consumption", taken.ConsumptionID)

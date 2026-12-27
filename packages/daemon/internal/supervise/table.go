@@ -2120,6 +2120,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		switch ev := ev.(type) {
 		case RequestAskedRetry:
 			m.clearLaunchFailures()
+			m.claim.StoppedStartRow = 0
 		case RequestRetry:
 			m.takeReadmission(ev.Readmission)
 		}

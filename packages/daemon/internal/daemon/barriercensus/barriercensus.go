@@ -80,7 +80,6 @@ var census = []string{
 	"internal/pause/pause.go Service.Resume store.TransactScoped(treelock.Exclusive())",
 	"internal/store/effects.go Store.KeepEffectPending TransactScoped(treelock.Exclusive())",
 	"internal/store/effects.go Store.SettleEffect TransactScoped(treelock.Exclusive())",
-	"internal/store/effects.go Store.SettleReleaseObligation TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go Store.ReleaseIdleIssue TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go Store.declinePodDelete TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go releaseIdleIssueTx treelock.Ensure(treelock.Ensure)",

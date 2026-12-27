@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { z } from "zod";
@@ -861,24 +862,20 @@ test("an entry row that adds one enumerated value twice is refused, naming the e
   }
 });
 
-test("the build's table serves no answer on a route an entry removed", () => {
-  const removed = ["POST /legion/v1/agents/suspend"];
-  const restored = "POST /legion/v1/agents/resume";
+test("the build's table serves the answer of a route a later entry restores, and none of a route left removed", () => {
+  const removed = "POST /legion/v1/agents/suspend";
   const build = daemonApiRecords(fixtureDir);
   const served = build.answers.find((row) => row.id === "agent-action")?.routes;
-  expect(served).toEqual(["POST /legion/v1/agents/stop", "POST /legion/v1/agents/retry"]);
-  for (const route of removed) {
-    expect(
-      build.requests
-        .filter((request) => request.contract === build.contract)
-        .map((request) => request.route)
-    ).not.toContain(route);
-  }
-  expect(
-    build.requests
-      .filter((request) => request.contract === build.contract)
-      .map((request) => request.route)
-  ).toContain(restored);
+  expect(served).toEqual([
+    "POST /legion/v1/agents/stop",
+    "POST /legion/v1/agents/retry",
+    "POST /legion/v1/agents/resume",
+  ]);
+  const routesAtBuild = build.requests
+    .filter((request) => request.contract === build.contract)
+    .map((request) => request.route);
+  expect(routesAtBuild).not.toContain(removed);
+  expect(routesAtBuild).toContain("POST /legion/v1/agents/resume");
   const base: ContractRecords = {
     contract: build.last,
     records: build.records.filter((record) => record.contract === build.last),
@@ -896,8 +893,46 @@ test("the build's table serves no answer on a route an entry removed", () => {
   const composedRow = composeEntries(base, entries)
     .at(-1)
     ?.answers.find((row) => row.id === "agent-action");
-  for (const route of removed) {
-    expect(composedRow?.routes).toContain(route);
+  expect(composedRow?.routes).toContain(removed);
+});
+
+test("a route a later entry adds back is served again, and the last entry that names it decides", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "daemon-api-records-"));
+  try {
+    const write = (name: string, value: unknown) =>
+      writeFileSync(path.join(dir, name), JSON.stringify(value));
+    write("released-contracts.json", [10]);
+    write("contract-shapes.json", [
+      { contract: 10, answer: "note", noBody: false, keyPaths: [], domains: {} },
+    ]);
+    write("request-shapes.json", [
+      { contract: 10, route: "POST /kept", fieldPaths: ["a"] },
+      { contract: 10, route: "POST /back", fieldPaths: ["a"] },
+    ]);
+    write("answers.json", [
+      { id: "note", routes: ["POST /kept", "POST /back"], since: 10, noBody: false },
+    ]);
+    write("enumerated-fields.json", []);
+    mkdirSync(path.join(dir, "contracts"));
+    const entry = (name: string, routes: unknown[]) =>
+      write(path.join("contracts", `${name}.json`), {
+        answers: [],
+        routes,
+        answerRows: [],
+        enumeratedRows: [],
+      });
+    const served = () => daemonApiRecords(dir).answers.find((row) => row.id === "note")?.routes;
+
+    entry("20261126000001_back-removed", [{ route: "POST /back", change: "remove" }]);
+    expect(served()).toEqual(["POST /kept"]);
+    entry("20261126000002_back-restored", [
+      { route: "POST /back", change: "add", addFieldPaths: ["a"] },
+    ]);
+    expect(served()).toEqual(["POST /kept", "POST /back"]);
+    entry("20261126000003_back-removed-again", [{ route: "POST /back", change: "remove" }]);
+    expect(served()).toEqual(["POST /kept"]);
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
   }
 });
 

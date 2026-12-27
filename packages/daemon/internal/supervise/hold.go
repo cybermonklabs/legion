@@ -17,15 +17,13 @@ type ConsumeHold struct {
 
 func (m *Machine) holdHeldTry(ctx context.Context, l launchTry, class string) error {
 	m.stopLetGo(ctx, "the claim's hold to be consumed")
-	return m.holdGate(ctx, m.heldTryWake(l, ""), class)
-}
-
-func (m *Machine) holdGate(ctx context.Context, waiting *wake, class string) error {
+	waiting := m.heldTryWake(l, "")
 	waiting.held = class
 	m.disarm(TimerWake)
 	m.log.Info("supervise: a hold of the upgrade repair stands on this claim; its launch waits for the hold to be consumed",
 		"class", class, "kind", waiting.kind, "state", m.claim.State)
-	return m.waitOnMachine(ctx, waiting)
+	m.wake = waiting
+	return nil
 }
 
 func consumeHold(m *Machine, ctx context.Context, ev Event) error {
@@ -40,6 +38,7 @@ func consumeHold(m *Machine, ctx context.Context, ev Event) error {
 		return m.sendPending(ctx)
 	}
 	waiting.held = ""
+	m.claim.State = StateLaunching
 	if pause, holds := m.pauseHolds(); holds {
 		m.log.Info("supervise: the claim's hold is consumed under an open pause; its launch stays owed to that pause",
 			"pause", pause, "kind", waiting.kind, "state", m.claim.State)

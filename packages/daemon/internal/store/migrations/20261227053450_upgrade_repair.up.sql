@@ -21,11 +21,11 @@
 -- each lossy statement ran, the rows a migration inserted, and the rows it archived with the
 -- reason; no daemon writes them.
 --
--- Every statement can run again, and runs on a store of any version since 20261115194357, so a
--- conversion runs this file before the pending files whose losses it captures and again at its
--- sorted place. The fence triggers wait for legion_tree_fence (20261222035058) and the admission
--- trigger for the leader table (20261222050643): on a store without them, the run at the sorted
--- place creates them.
+-- Every statement can run again, and runs on a store of any version, so a conversion can run this
+-- file ahead of the pending range whose losses it captures and again at its sorted place. The
+-- holds_controller statements wait for project_pauses (20261115194357), the fence triggers for
+-- legion_tree_fence (20261222035058) and the admission trigger for the leader table
+-- (20261222050643): on a store without them, the run at the sorted place makes them.
 --
 -- leader_admission refuses each insert of a leader row and each update of its epoch or project
 -- unless the transaction set legion.leader_admission to the standing cutover row's admission
@@ -126,13 +126,19 @@ create table if not exists person_holds (
 );
 create unique index if not exists person_holds_one_standing on person_holds (issue, generation, task) where consumed_at is null;
 
-alter table project_pauses add column if not exists holds_controller boolean;
-update project_pauses p set holds_controller =
-    exists (select 1 from project_pause_stops s where s.pause_id = p.id and s.issue = '' and s.role = 'controller')
-    or coalesce(p.by_kind = 'operator'
-        and p.began_at > (select v.applied_at from schema_version v where v.version = 20261225235302), false)
-  where holds_controller is null;
-alter table project_pauses alter column holds_controller set not null;
+do $pauses$
+begin
+    if to_regclass('project_pauses') is null then
+        return;
+    end if;
+    alter table project_pauses add column if not exists holds_controller boolean;
+    update project_pauses p set holds_controller =
+        exists (select 1 from project_pause_stops s where s.pause_id = p.id and s.issue = '' and s.role = 'controller')
+        or coalesce(p.by_kind = 'operator'
+            and p.began_at > (select v.applied_at from schema_version v where v.version = 20261225235302), false)
+      where holds_controller is null;
+    alter table project_pauses alter column holds_controller set not null;
+end $pauses$;
 
 create table if not exists release_obligations (
     id bigserial primary key,
@@ -161,6 +167,7 @@ create table if not exists effect_reconciliations (
     issue text not null default '',
     claim_token text not null default '',
     incarnation text not null default '',
+    locator jsonb,
     outbox_row bigint,
     lease_token text,
     lease_until timestamptz,

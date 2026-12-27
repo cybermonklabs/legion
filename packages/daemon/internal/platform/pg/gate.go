@@ -142,13 +142,13 @@ func (p *Pool) TakeEpoch(ctx context.Context) (Epoch, error) {
 // and takes the project's leader key exclusively, which waits out every open gated write of the
 // project. The caller publishes the epoch with PublishEpoch only after its commit succeeded.
 func TakeEpochTx(ctx context.Context, tx Querier, project string) (int64, error) {
-	if _, err := tx.Exec(ctx, takeMigrate); err != nil {
+	if err := takeLock(ctx, tx, KeyMigrate); err != nil {
 		return 0, fmt.Errorf("take the migration lock for the leader epoch of %s: %w", project, err)
 	}
 	if _, err := tx.Exec(ctx, admitEpochTake, LeaderAdmissionContract); err != nil {
 		return 0, fmt.Errorf("set the leader admission of %s: %w", project, err)
 	}
-	if _, err := tx.Exec(ctx, takeLeader, project); err != nil {
+	if err := takeLock(ctx, tx, KeyLeader, project); err != nil {
 		return 0, fmt.Errorf("take the leader gate of %s: %w", project, err)
 	}
 	var epoch int64

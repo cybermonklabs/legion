@@ -2944,6 +2944,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	switch payload.Op {
 	case "start":
+		if found && row.ID <= machine.Claim().StoppedStartRow {
+			r.log.Info("outbox start was queued before the stop that released its claim's session; finished without starting it",
+				"row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token, "stopped-start-row", machine.Claim().StoppedStartRow)
+			return r.owedRowDropped(ctx, issue.Key, payload)
+		}
 		if checkerStart(payload) && record.VerificationParked(issue) {
 			r.log.Info("outbox checker start of an issue parked in verifying; finished without acting", "row", row.ID,
 				"issue", issue.Key, "status", issue.Status, "role", payload.Role, "look", payload.CheckLook)

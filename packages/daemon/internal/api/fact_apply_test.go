@@ -121,6 +121,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 	noRequester := "the operator's bearer redeems no grant, so no requester is noted and a fact it applies waits for nothing (TestAFactNoAgentRequestedWaitsForNothing)"
 	controller := "the controller's grant notes no requester (redeem): the controller runs no step"
 	ownSecret := "the claim's own secret authenticates it, never a grant, so no requester is noted (redeem) and its fact waits for no stream"
+	consumesHold := "it applies no fact: it consumes the claim's hold of the upgrade repair (store.ConsumeClaimHold) and hands the claim's machine supervise.ConsumeHold"
 	table := map[string]agentRoute{
 		"GET /legion/v1/state":                         {none: "a read of the daemon's state; " + noFact},
 		"GET /legion/v1/issues/{key}/record":           {none: "a read of one issue's record; " + noFact},
@@ -148,7 +149,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/claims/fresh-session":         {none: controller},
 		"POST /legion/v1/agents/stop":                  {none: controller},
 		"POST /legion/v1/agents/suspend":               {none: "a removed route's refusal; " + noFact},
-		"POST /legion/v1/agents/resume":                {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/agents/resume":                {none: consumesHold + "; " + controller},
 		"POST /legion/v1/agents/retry":                 {none: controller},
 		"POST /legion/v1/project/pause":                {none: controller},
 		"POST /legion/v1/project/resume":               {none: controller},
@@ -256,7 +257,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"GET /legion/v1/operator/claims":                         {none: noRequester},
 		"POST /legion/v1/operator/claims/{token}/deliver":        {none: noRequester},
 		"POST /legion/v1/operator/claims/{token}/suspend":        {none: "a removed route's refusal; " + noFact},
-		"POST /legion/v1/operator/claims/{token}/resume":         {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/operator/claims/{token}/resume":         {none: consumesHold + "; " + noRequester},
 		"POST /legion/v1/operator/claims/{token}/stop":           {none: noRequester},
 		"POST /legion/v1/operator/claims/{token}/retry":          {none: noRequester},
 		"POST /legion/v1/operator/claims/{token}/compact":        {none: noRequester},

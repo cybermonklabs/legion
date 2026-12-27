@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -118,6 +119,45 @@ func TestTheUpgradeRepairRunsAheadOnAStoreBeforeTheTreeFenceAndFencesItsTablesAt
 		"release_obligations_tree_fence", "release_obligations_truncate_fence"}
 	if got := rowsAsText(t, st, repairTriggers); !slices.Equal(got, want) {
 		t.Fatalf("triggers after the repair ran at its place = %q, want %q", got, want)
+	}
+}
+
+func TestTheUpgradeRepairRunsAheadOnAStoreBeforeProjectPausesAndScopesEachPauseAtItsPlace(t *testing.T) {
+	t.Parallel()
+	for _, through := range []int{1, 20261109191928} {
+		t.Run(strconv.Itoa(through), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := emptyStore(t)
+			migrateThrough(t, st, through)
+			if _, err := st.Pool().Exec(ctx, upgradeRepairMigration(t).SQL); err != nil {
+				t.Fatalf("run the repair migration ahead on a store through %d, before project_pauses: %v", through, err)
+			}
+			if got := rowsAsText(t, st, `select coalesce(to_regclass('project_pauses')::text, '')`); !slices.Equal(got, []string{""}) {
+				t.Fatalf("project_pauses after the run ahead = %q, want no table: 20261115194357 creates it", got)
+			}
+			if _, err := st.migrate(ctx, everyMigrationBut(t, migrations.UpgradeRepair)); err != nil {
+				t.Fatalf("migrate the rest but the repair: %v", err)
+			}
+			execAll(t, st,
+				`update schema_version set applied_at = now() - interval '2 days' where version = 20261225235302`,
+				`insert into project_pauses (id, project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
+				values (1, 'TEST', now() - interval '3 days', 'operator', 'before the controller could be stopped', now() - interval '70 hours', 'operator', ''),
+				       (2, 'TEST', now() - interval '30 hours', 'operator', 'after', now() - interval '29 hours', 'operator', '')`,
+				`insert into project_pauses (id, project, began_at, by_kind, by_session, reason)
+				values (3, 'TEST', now() - interval '1 hour', 'controller', 'ses_controller', 'the controller paused')`)
+			if _, err := st.pool.pg.Migrate(ctx, []migrations.Migration{upgradeRepairMigration(t)}); err != nil {
+				t.Fatalf("run the repair migration at its place: %v", err)
+			}
+			want := []string{"1 false", "2 true", "3 false"}
+			if got := rowsAsText(t, st, `select id || ' ' || coalesce(holds_controller::text, 'null') from project_pauses order by id`); !slices.Equal(got, want) {
+				t.Fatalf("controller scope of each pause after the repair at its place = %q, want %q", got, want)
+			}
+			if got := rowsAsText(t, st, `select is_nullable::text from information_schema.columns
+				where table_schema = current_schema() and table_name = 'project_pauses' and column_name = 'holds_controller'`); !slices.Equal(got, []string{"NO"}) {
+				t.Fatalf("holds_controller nullable = %q, want NO: every insert names it", got)
+			}
+		})
 	}
 }
 
