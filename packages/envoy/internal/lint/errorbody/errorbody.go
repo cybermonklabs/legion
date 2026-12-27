@@ -7,7 +7,8 @@
 // an HTML page and no JSON refusal; and a map literal with code and error keys passed to a JSON
 // write.
 //
-// A status computed at run time is not followed.
+// A status that is not a constant at the call, such as one computed at run time or held in a
+// variable, is not followed.
 package errorbody
 
 import (
