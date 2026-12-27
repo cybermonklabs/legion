@@ -1,0 +1,301 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rerank"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+type namedTestReranker struct {
+	rerankForTest
+	name string
+}
+
+func (r namedTestReranker) Identity() string { return r.name }
+
+func reverseRerank(_ context.Context, _ string, inputs []rerank.Input) ([]int, error) {
+	order := make([]int, len(inputs))
+	for i := range order {
+		order[i] = len(order) - 1 - i
+	}
+	return order, nil
+}
+
+func TestEachRerankerInputChangesThePipelineVersion(t *testing.T) {
+	versions := make(map[string]string)
+	for _, tc := range []struct {
+		name, model string
+		bound       time.Duration
+	}{
+		{"off", "", 0},
+		{"on", "first", time.Second},
+		{"identity", "second", time.Second},
+		{"timeout", "first", 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var step SearchReranking
+			if tc.model != "" {
+				step = SearchReranking{Client: namedTestReranker{reverseRerank, tc.model}, Timeout: tc.bound}
+			}
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{reranking: step})
+			createInteractionIssue(t, handler, "STAMP", "Harbour charts", "Navigation")
+			answer := searchResponse(t, handler, "q=harbour&kind=issue")
+			served.detached.Wait()
+			record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
+			if len(answer.Results) != 1 || record.PipelineVersion == "" ||
+				slices.Contains(searchStepNames(record.Steps), "rerank") != (tc.model != "") {
+				t.Fatalf("setting did not reach the search: %+v", record)
+			}
+			if prior, found := versions[record.PipelineVersion]; found {
+				t.Errorf("%s and %s stored the same version %s", prior, tc.name, record.PipelineVersion)
+			}
+			versions[record.PipelineVersion] = tc.name
+		})
+	}
+}
+
+func TestSearchRerankerFailureKeepsFusedOrderAndRecordsItsTime(t *testing.T) {
+	const target = "/api/v1/search/results?q=mariner&kind=issue"
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
+	createInteractionIssue(t, handler, "SAIL", "Mariner charts", "Tide tables")
+	createSearchIssue(t, handler, "SAIL", "Mariner compass", "Magnetic north")
+	read := func() *httptest.ResponseRecorder {
+		return serveSearch(handler, searchAs(target, "alice", "rerank-bound"))
+	}
+	_, original := answeredResults(t, target, read())
+	if len(original) != 2 {
+		t.Fatalf("expected two fused hits; got %v", original)
+	}
+	const bound = 50 * time.Millisecond
+	for _, outcome := range []string{"failed", "timed_out"} {
+		var entered time.Time
+		served.deps.SearchReranking = SearchReranking{Timeout: bound, Client: rerankForTest(func(ctx context.Context, _ string, _ []rerank.Input) ([]int, error) {
+			entered = time.Now()
+			if outcome == "timed_out" {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return nil, errors.New("unavailable")
+		})}
+		response := read()
+		elapsed := time.Since(entered)
+		id := searchIDOf(t, target, response)
+		if elapsed > bound+100*time.Millisecond {
+			t.Errorf("%s: response took %s from entry to the reranker", outcome, elapsed)
+		}
+		var previous struct {
+			Results   []displaymodel.SearchResult `json:"results"`
+			Reachable int                         `json:"reachable"`
+			Total     int                         `json:"total"`
+			TookMS    int64                       `json:"took_ms"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &previous); err != nil {
+			t.Fatal(err)
+		}
+		answer := decodeBody[displaymodel.SearchResponse](t, response)
+		served.detached.Wait()
+		record := oneSearchRecord(t, database, "id = $1::uuid", id)
+		if answer.RerankFallback != outcome || previous.Reachable != 2 || previous.Total != 2 ||
+			len(previous.Results) != 2 || previous.Results[0].ID != original[0] || previous.Results[1].ID != original[1] ||
+			!slices.Equal(record.ResultIDs, original) {
+			t.Fatalf("%s: old client decoded %+v; record %+v", outcome, previous, record)
+		}
+		requireStepsWithinTotal(t, outcome, record)
+		i := slices.Index(searchStepNames(record.Steps), "rerank")
+		if i < 0 || record.Steps[i].Outcome != outcome || record.Steps[i].US <= 0 ||
+			outcome == "timed_out" && (record.Steps[i].US < bound.Microseconds() || previous.TookMS < bound.Milliseconds()) {
+			t.Errorf("%s: the timed step is missing from the search: %+v, took_ms=%d", outcome, record, previous.TookMS)
+		}
+	}
+}
+
+func TestSearchReranksEveryCallerAndPage(t *testing.T) {
+	const words = "kestrel"
+	world := newSearchAtCutWorld(t, "WING", "Kestrel table", "First specimen.")
+	for n := 1; n < 55; n++ {
+		createSearchIssue(t, world.handler, "WING", fmt.Sprintf("Kestrel specimen %d", n), "Bird survey.")
+	}
+	cut := world.cut(t)
+	world.fill(t, cut)
+	const path = "/api/v1/search/results"
+	const query = "?q=kestrel&project=WING"
+	read := func(target string) ([]string, storedSearchRecord) {
+		t.Helper()
+		response := serveSearch(world.handler, searchAs(target, "alice", "rerank-every-caller"))
+		id := searchIDOf(t, target, response)
+		_, ids := answeredResults(t, target, response)
+		world.served.detached.Wait()
+		return ids, oneSearchRecord(t, world.database, "id = $1::uuid", id)
+	}
+	related := func() []string {
+		result := world.served.relatedCheck(withHeldViewer(t.Context(), everyProjectViewer), relatedInput{
+			project: "WING", text: words, viewer: fixedRelatedViewer(everyProjectViewer),
+		})
+		if result == nil || result.Outcome != "found" {
+			t.Fatalf("no related-item control: %+v", result)
+		}
+		return relatedOwnerKeys(result.Related)
+	}
+	original, off := read(path + query + "&limit=50")
+	tail, past := read(path + query + "&offset=50&limit=20")
+	original = append(original, tail...)
+	if len(original) != 55 || slices.Contains(searchStepNames(off.Steps), "rerank") || slices.Contains(searchStepNames(past.Steps), "rerank") {
+		t.Fatalf("disabled control returned %d hits, steps %v and %v", len(original), off.Steps, past.Steps)
+	}
+	want := slices.Clone(original)
+	slices.Reverse(want[:50])
+	historical := withAsOf(t, path+query+"&limit=20", cut)
+	keywords := path + query + "&keywords_only=true&limit=20"
+	atCut, _ := read(historical)
+	typed, _ := read(keywords)
+	duplicates := related()
+	calls := 0
+	world.served.deps.SearchReranking = SearchReranking{Timeout: time.Second, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
+		calls++
+		if q == words && len(inputs) != 50 {
+			t.Errorf("sent %d candidates, want the fused first 50", len(inputs))
+		}
+		return reverseRerank(ctx, q, inputs)
+	})}
+	for _, route := range []string{"/api/v1/search", path, "/api/v2/search-results"} {
+		for _, offset := range []int{0, 20, 50} {
+			before := calls
+			got, record := read(fmt.Sprintf("%s%s&limit=20&offset=%d", route, query, offset))
+			expected := want[offset:min(offset+20, len(want))]
+			if !slices.Equal(got, expected) || !slices.Equal(got, record.ResultIDs) ||
+				(calls == before+1) != (offset < 50) || offset == 50 && calls != before {
+				t.Fatalf("%s at %d: %v, want %v; provider calls %d", route, offset, got, expected, calls-before)
+			}
+		}
+	}
+	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
+	find := world.served.goingSearch(searchorigin.ForAnswerRun(asking), "WING", model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))
+	hits, err := find(t.Context(), words)
+	if err != nil || len(hits) != searchDefaultLimit || calls != 7 {
+		t.Fatalf("answerer returned %d hits (%v), calls %d", len(hits), err, calls)
+	}
+	for i, hit := range hits {
+		if hit.ID != want[i] {
+			t.Errorf("answerer hit %d: %s, want %s", i+1, hit.ID, want[i])
+		}
+	}
+	for target, expected := range map[string][]string{historical: atCut, keywords: typed} {
+		got, record := read(target)
+		if len(expected) == 0 || !slices.Equal(got, expected) || slices.Contains(searchStepNames(record.Steps), "rerank") {
+			t.Errorf("%s: got %v, want unmodified %v", target, got, expected)
+		}
+	}
+	if got := related(); !slices.Equal(got, duplicates) || calls != 7 {
+		t.Errorf("related hits %v, want %v; unexpected reranking calls %d", got, duplicates, calls-7)
+	}
+	for n := range 4 {
+		createSearchIssue(t, world.handler, "WING", fmt.Sprintf("Reference %d to %s", n, world.issue), "Bird census.")
+	}
+	named, _ := read(path + "?q=" + world.issue)
+	if len(named) < 4 || calls != 8 || !slices.Contains(named[:3], world.issue) {
+		t.Errorf("named issue missing from first three: %v", named)
+	}
+	pair := createInteractionIssue(t, world.handler, "TAIL", "Osprey", "Osprey: the bankside passage.")
+	answer := searchResponse(t, world.handler, "q=osprey&project=TAIL")
+	if calls != 9 || len(answer.Results) != 2 || answer.Results[0].ID != pair.Key || answer.Results[1].ID != pair.PrimaryArtifactID ||
+		answer.Results[0].Snippet != answer.Results[1].Snippet || !strings.Contains(answer.Results[0].Snippet, "bankside") {
+		t.Fatalf("expected the issue immediately above its passage: %+v", answer.Results)
+	}
+}
+
+func TestSearchRerankerReadsOnlyTheFusedPayload(t *testing.T) {
+	trace := &statementTrace{}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, tracer: trace})
+	const target = "q=harrier&limit=50"
+	for n := range 25 {
+		title := fmt.Sprintf("Harrier territory %d", n)
+		body := "Harrier survey  " + strings.Repeat("öcean   ", 100) + "past the limit"
+		if n == 0 {
+			createInteractionIssue(t, handler, "BIRD", title, body)
+		} else {
+			createSearchIssue(t, handler, "BIRD", title, body)
+		}
+	}
+	awaitBackgroundWrites(t, served)
+	drainSearchItems(t, t.Context(), database)
+	read := func() (displaymodel.SearchResponse, int) {
+		start := len(trace.recorded())
+		page := searchResponse(t, handler, target)
+		served.detached.Wait()
+		calls := 0
+		for _, event := range trace.recorded()[start:] {
+			if !event.ended {
+				calls++
+			}
+		}
+		if page.Degraded != "" || page.RerankFallback != "" || len(page.Results) != 50 || calls == 0 {
+			t.Fatalf("found %d hits with %d statements, degraded=%q fallback=%q", len(page.Results), calls, page.Degraded, page.RerankFallback)
+		}
+		return page, calls
+	}
+	plain, without := read()
+	space := regexp.MustCompile(`\s+`)
+	expected := make([]rerank.Input, len(plain.Results))
+	for i, hit := range plain.Results {
+		var text, name, slug string
+		err := database.Pool.QueryRow(t.Context(), `select si.text, coalesce(a.name, ''), coalesce(a.slug, '')
+			from search_items si left join artifacts a on si.kind = 'document' and si.id = a.id::text
+			where si.kind = $1 and si.id = $2`, hit.Kind, hit.ID).Scan(&text, &name, &slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chars := []rune(text)
+		if len(chars) <= 600 || hit.Kind == "issue" && strings.HasPrefix(text, hit.Owner.Title) ||
+			hit.Kind == "document" && (name == "" || slug == "" || !strings.HasPrefix(text, name+" "+slug)) {
+			t.Fatalf("fixture did not distinguish indexed text from a title or body: %s %q", hit.Kind, text)
+		}
+		expected[i] = rerank.Input{Kind: hit.Kind, OwnerKey: hit.Owner.Key, OwnerTitle: hit.Owner.Title,
+			DocumentName: name, Text: space.ReplaceAllString(string(chars[:600]), " ")}
+	}
+	denied := storetest.SecondProcess(t, database)
+	denied.Pool.Close()
+	if _, err := denied.Pool.Exec(t.Context(), "select 1"); err == nil {
+		t.Fatal("the control pool did not refuse a statement")
+	}
+	for _, blockReads := range []bool{false, true} {
+		if blockReads {
+			served.searchScanned = func(displaymodel.SearchResponse) { served.deps.Store = denied }
+		}
+		calls := 0
+		served.deps.SearchReranking = SearchReranking{Timeout: time.Second, Client: rerankForTest(func(ctx context.Context, query string, inputs []rerank.Input) ([]int, error) {
+			calls++
+			if (served.deps.Store == denied) != blockReads {
+				t.Fatal("the reranker did not run with the selected pool")
+			}
+			served.deps.Store = database
+			if len(inputs) != len(expected) {
+				t.Fatalf("provider got %d inputs, want %d", len(inputs), len(expected))
+			}
+			for i, input := range inputs {
+				if input != expected[i] {
+					t.Fatalf("input %d (%s): got %+v, want %+v", i, input.Kind, input, expected[i])
+				}
+			}
+			return reverseRerank(ctx, query, inputs)
+		})}
+		_, with := read()
+		if with > without || calls != 1 {
+			t.Fatalf("without reranking %d statements, with %d; reranker calls %d", without, with, calls)
+		}
+		t.Logf("provider inputs: %d, statements: %d without, %d with, read denial: %t", len(expected), without, with, blockReads)
+	}
+}

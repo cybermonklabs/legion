@@ -400,9 +400,9 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
 		lookup = fmt.Sprintf(`  -- search_items holds the text the worker last indexed. A write of an item queues it
     -- (20261201082432's triggers) and the worker deletes that row in the same transaction that
     -- rewrites the item's text (store.DrainSearchItemsQueue), so a queued item's indexed text can
-    -- be older than the item and must not reach the reranker: an issue then takes its own title,
-    -- and every other kind takes the text the answer's snippet is cut from, whatever the queue
-    -- holds. search_items.written_at answers nothing here: for an issue it is the issue's creation
+    -- be older than the item and must not reach the reranker: an issue then takes its own title.
+    -- Rebuild a document's index text from the current name, slug and body already in the page.
+    -- Posts use the caller-visible text. search_items.written_at is the issue's creation
     -- time, which no write of the issue moves. The queue is asked about this row alone, through
     -- search_items_queue_item (20261225185500), so a long queue does not reach this read.
   left join lateral (
@@ -412,6 +412,8 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
                                      and not exists (select from search_items_queue sq
                                                       where sq.kind = 'issue' and sq.item_id = r.id)
                                    limit 1), search_text(txt.text))
+      when 'document' then search_text(ar.name) || ' ' || search_text(ar.slug) || E'\n' ||
+                           search_document_text(coalesce(txt.text, ''))
       else search_text(txt.text)
     end, %d), '\s+', ' ', 'g') as rerank_text
     where r.position <= %d
