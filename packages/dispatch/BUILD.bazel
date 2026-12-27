@@ -141,6 +141,22 @@ web_test_shard(
     files = [_SIGN_OUT_TEST],
 )
 
+tool_harness_test(
+    name = "preview_wrapper_test",
+    size = "small",
+    src = "e2e/preview/preview_wrapper_test.py",
+    data = [
+        "e2e/preview/build-job.yaml",
+        "e2e/preview/serve.sh",
+        "e2e/preview/serve-job.yaml",
+        "e2e/preview/tailnet-join.sh",
+    ],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
+)
+
 bun_test(
     name = "stub_recordings_test",
     size = "small",
@@ -507,12 +523,32 @@ _E2E_UNREAD = [
     "e2e/multiprocess-shard-weights.json",
     "e2e/playwright.merge.config.cjs",
     "e2e/planted-faults/**",
+    "e2e/preview/**",
     "e2e/tools/browser-cover/**",
     "e2e/tools/reference/**",
     "e2e/tools/replay/**",
     "e2e/verified-github-shard-weights.json",
     "legacy-web-dist.tgz",
 ]
+
+tool_harness_test(
+    name = "browser_cover_operator_test",
+    size = "small",
+    src = "e2e/tools/browser-cover/run.test.sh",
+    data = [
+        "e2e/tools/browser-cover/all.sh",
+        "e2e/tools/browser-cover/job.template.yaml",
+        "e2e/tools/browser-cover/plant/assemble.py",
+        "e2e/tools/browser-cover/pod.sh",
+        "e2e/tools/browser-cover/render.sh",
+        "e2e/tools/browser-cover/run.sh",
+    ] + glob(["e2e/tools/browser-cover/plant/*.plant"]),
+    tools = [
+        "jq",
+        "tar",
+        "yq",
+    ],
+)
 
 filegroup(
     name = "e2e_shared_inputs",
@@ -556,6 +592,7 @@ filegroup(
             "e2e/**/*.spec.ts",
             "e2e/playwright.merge.config.cjs",
             "e2e/playwright-report/**",
+            "e2e/preview/**",
             "e2e/shard-weights.json",
             "e2e/verified-github-shard-weights.json",
             "e2e/test-results/**",
@@ -1741,7 +1778,7 @@ filegroup(
             "**/*.test.ts",
             "**/*.test.tsx",
         ],
-    ),
+    ) + ["//packages/design:contrast_inputs"],
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 

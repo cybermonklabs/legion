@@ -47,21 +47,3 @@ export function TooltipPopup({
     </BaseTooltip.Portal>
   );
 }
-
-interface AnchoredTooltipProps extends TooltipPopupProps {
-  readonly open: boolean;
-  readonly onDismiss: () => void;
-}
-
-export function AnchoredTooltip({ open, onDismiss, ...props }: AnchoredTooltipProps) {
-  return (
-    <BaseTooltip.Root
-      onOpenChange={(next) => {
-        if (!next) onDismiss();
-      }}
-      open={open}
-    >
-      <TooltipPopup {...props} />
-    </BaseTooltip.Root>
-  );
-}

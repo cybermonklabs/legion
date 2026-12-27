@@ -1,4 +1,6 @@
+import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
 import type {
+  AgentInterruptNoAnswerCause,
   AskThreadPage,
   AskThreadRow,
   CommentThreadPage,
@@ -6,8 +8,7 @@ import type {
   IdempotencyLandedCode,
   InboxThreadKind,
   MessageThreadPage,
-} from "@legion/contracts";
-import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
+} from "@legion/contracts/dispatch-api";
 import {
   AUTH_NO_IDENTITY,
   answerNotKept,
@@ -23,6 +24,7 @@ import {
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   REFERENCE_TARGETS_MAX,
+  readAgentInterruptNoAnswerCause,
   retryNoRoute,
   type Sleep,
   sleep,
@@ -42,10 +44,6 @@ import {
   WEB_CAPABILITY_DOCUMENT_DELETE,
   WEB_CAPABILITY_SEND_AT_COMMIT,
 } from "@legion/contracts/dispatch-api-limits";
-import {
-  type AgentInterruptNoAnswerCause,
-  AgentInterruptNoAnswerResponseSchema,
-} from "@legion/contracts/dispatch-api-sessions";
 import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 
 import {
@@ -194,8 +192,7 @@ export class ApiError extends Error {
     this.deletedAt = payload.deleted_at;
     this.deletedBy = payload.deleted_by;
     this.limit = payload.limit;
-    const noAnswer = AgentInterruptNoAnswerResponseSchema.safeParse(payload);
-    this.stopNoAnswerCause = noAnswer.success ? noAnswer.data.cause : undefined;
+    this.stopNoAnswerCause = readAgentInterruptNoAnswerCause(payload);
   }
 }
 

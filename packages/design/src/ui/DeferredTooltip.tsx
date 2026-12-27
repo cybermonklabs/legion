@@ -1,3 +1,4 @@
+import { Tooltip as BaseTooltip } from "@base-ui/react/tooltip";
 import {
   type ComponentPropsWithRef,
   cloneElement,
@@ -12,7 +13,7 @@ import {
 import { useTooltipsOn } from "./TooltipsOff";
 
 const Popup = lazy(() =>
-  import("./TooltipPopup").then(({ AnchoredTooltip }) => ({ default: AnchoredTooltip }))
+  import("./TooltipPopup").then(({ TooltipPopup }) => ({ default: TooltipPopup }))
 );
 const OPEN_DELAY_MS = 300;
 const CLOSE_DELAY_MS = 150;
@@ -81,17 +82,22 @@ export function DeferredTooltip({
         onPointerLeave: leave,
       })}
       {anchor === undefined ? null : (
-        <Suspense fallback={null}>
-          <Popup
-            anchor={anchor}
-            id={id}
-            label={label}
-            onDismiss={dismiss}
-            onPointerEnter={() => window.clearTimeout(timer.current)}
-            onPointerLeave={leave}
-            open={open}
-          />
-        </Suspense>
+        <BaseTooltip.Root
+          onOpenChange={(next) => {
+            if (!next) dismiss();
+          }}
+          open={open}
+        >
+          <Suspense fallback={null}>
+            <Popup
+              anchor={anchor}
+              id={id}
+              label={label}
+              onPointerEnter={() => window.clearTimeout(timer.current)}
+              onPointerLeave={leave}
+            />
+          </Suspense>
+        </BaseTooltip.Root>
       )}
     </>
   );

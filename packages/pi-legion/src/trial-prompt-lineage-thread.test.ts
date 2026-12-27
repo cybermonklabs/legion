@@ -42,7 +42,7 @@ if (parentPort) {
       plugin({
         name: "trial-prompt-test-host",
         setup(build) {
-          build.module("@oh-my-pi/pi-coding-agent", () => ({
+          build.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => ({
             exports: { AgentRegistry: { global: () => roster } },
             loader: "object",
           }));
