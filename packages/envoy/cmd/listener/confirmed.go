@@ -110,6 +110,7 @@ type roleSend struct {
 	sender         requestSender
 	unanswered     bool
 	unacknowledged error
+	missUnread     error
 }
 
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
@@ -248,6 +249,10 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	refuseNoSourceSession := tellsNobody && !s.d.keepRoleWithoutSourceSession
 	keeps := keepable && !refuseNoSourceSession
+	if s.missUnread != nil && !keeps {
+		s.unresolved(s.missUnread)
+		return
+	}
 	if keeps {
 		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, s.retention.For); refusal != nil {
 			s.keepNotSent(refusal)
@@ -273,7 +278,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			s.refused(err)
 			return
 		}
-		if notSent(err) || keepUnanswered(err) {
+		if notSent(err) || keepUnanswered(err) || errors.Is(err, errStoredCopyUnread) {
 			s.record.charge.keepFailed(err)
 			s.keepNotSent(err)
 			return
@@ -320,6 +325,10 @@ func (s *roleSend) missConfirmed() bool {
 			slog.String("role", s.role),
 			slog.String("event_id", s.item.EventID),
 			slog.String("error", err.Error()))
+		s.missUnread = err
+		if s.unanswered {
+			s.missUnread = mayBeOwnUnread{err}
+		}
 		return false
 	}
 	return confirmed.State != roles.Live
