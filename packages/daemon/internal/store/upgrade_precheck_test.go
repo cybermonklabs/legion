@@ -171,3 +171,88 @@ func TestThePrecheckErrorCodeNamesOnlyTheClassOfAFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestThePrecheckReadsTheHistoryAConversionCaptured(t *testing.T) {
+	t.Parallel()
+	st := storeBefore(t, claimSuspensionRemovedVersion)
+	recordBoot(t, st, precheckProject)
+	histories := func() []string {
+		t.Helper()
+		read := []string{}
+		for _, version := range precheckRead(t, st, precheckProject).SuspensionVersions {
+			read = append(read, fmt.Sprintf("%d %t %s", version.Migration, version.Applied, version.History))
+		}
+		return read
+	}
+	unavailable := []string{
+		"20261225235258 true unavailable_history", "20261225235259 true unavailable_history",
+		"20261225235300 true unavailable_history", "20261225235301 true unavailable_history",
+	}
+	if got := histories(); !slices.Equal(got, unavailable) {
+		t.Fatalf("control: with no cutover row the store applied those versions as %q; want %q", got, unavailable)
+	}
+
+	execAll(t, st, upgradeCutoverInterim,
+		`insert into upgrade_cutover (state, recorded_versions, admission_contract, capture)
+			values ('converted', '{}'::bigint[], 'legion-upgrade-repair-1',
+				'{"20261225235258":"captured","20261225235300":"captured"}'::jsonb)`)
+	captured := []string{
+		"20261225235258 true captured", "20261225235259 true unavailable_history",
+		"20261225235300 true captured", "20261225235301 true unavailable_history",
+	}
+	if got := histories(); !slices.Equal(got, captured) {
+		t.Fatalf("with the conversion's capture the versions read %q; want %q", got, captured)
+	}
+
+	execAll(t, st, `update upgrade_cutover set state = 'reversed'`)
+	if got := histories(); !slices.Equal(got, unavailable) {
+		t.Fatalf("once the conversion is reversed the versions read %q; want %q", got, unavailable)
+	}
+}
+
+func TestThePrecheckDoesNotRefuseTheSuspendedWorkTheConversionCarries(t *testing.T) {
+	t.Parallel()
+	st := storeBefore(t, idleReleaseRemovedVersion-1)
+	recordBoot(t, st, precheckProject)
+	execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, state, suspended_by,
+		session, session_file, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ('stopped', 'legion', 'LEGION-1', 'LEGION-1', 'architect', 1, 'suspended', 'operator',
+			'ses_stopped', 'ses_stopped.jsonl', 0, 0, 0, 0)`)
+	carried := func(where string) {
+		t.Helper()
+		precheck := precheckRead(t, st, precheckProject)
+		check := checkStatus(t, precheck, CheckSuspensionPreservation)
+		if check.Status != UpgradeClean || precheck.Status != UpgradeClean || len(precheck.Findings) != 0 {
+			t.Fatalf("%s the check is %q and the precheck %q with %d findings; want both clean and none",
+				where, check.Status, precheck.Status, len(precheck.Findings))
+		}
+	}
+	lost := func(where string) {
+		t.Helper()
+		precheck := precheckRead(t, st, precheckProject)
+		check := checkStatus(t, precheck, CheckSuspensionPreservation)
+		found := []string{}
+		for _, finding := range precheck.Findings {
+			found = append(found, fmt.Sprintf("%d %d %v", finding.Migration, finding.Rows, finding.Issues))
+		}
+		slices.Sort(found)
+		want := []string{"20261225235259 1 [LEGION-1]", "20261225235301 1 [LEGION-1]", "20261225235301 1 [LEGION-1]"}
+		if check.Status != UpgradeRefused || precheck.Status != UpgradeRefused || !slices.Equal(found, want) {
+			t.Fatalf("%s the check is %q and the precheck %q with the findings %q; want both refused and %q",
+				where, check.Status, precheck.Status, found, want)
+		}
+	}
+	carried("over a store this build converts")
+
+	execAll(t, st, `insert into schema_version (version) values (20991231235959)`)
+	lost("control: over a store that records a version this build does not embed")
+	execAll(t, st, `delete from schema_version where version = 20991231235959`)
+	carried("once that version is gone again")
+
+	execAll(t, st, upgradeCutoverInterim,
+		`insert into upgrade_cutover (state, recorded_versions, admission_contract)
+			values ('native', '{}'::bigint[], 'legion-upgrade-repair-1')`)
+	lost("control: over a store that reached this schema with no conversion")
+	execAll(t, st, `update upgrade_cutover set state = 'reversed'`)
+	carried("once no cutover row stands")
+}

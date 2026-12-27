@@ -53,7 +53,7 @@ The object's keys, in this order:
 
 - `error`: `null`, or why the store could not be checked: `dsn_file` (the file is missing, unreadable, empty, too large or no regular file), `dsn_invalid` (the DSN does not parse, names several hosts, lacks a user, a database or, without the proxy, a host, names a service, a password file or a host address, or `PGSERVICE` selects a service that cannot be read), `connect`, `permission`, `timeout`, `schema`, `query` or `writer_unknown`.
 
-- `suspension_versions`: the four migrations that remove a claim's suspension, `20261225235258` to `20261225235301`, each with whether the store records it (`applied`) and its `history`: `not_applied`, or `unavailable_history` where it was applied and nothing kept what it rewrote.
+- `suspension_versions`: the four migrations that remove a claim's suspension, `20261225235258` to `20261225235301`, each with whether the store records it (`applied`) and its `history`: `not_applied`, `unavailable_history` where it was applied and nothing kept what it rewrote, or `captured` where the conversion of this release applied it and kept what it rewrote.
   The list is empty where the command could not read which migrations the store records.
 
 The first check that refuses makes the status `refused`; otherwise the first that is `unknown` or `uninitialized` makes it `unknown`, with that check's error.
@@ -62,12 +62,14 @@ Every check runs whatever another answers, so a refusal lists every finding the 
 The checks:
 
 - `writer_census` refuses where another project's daemon writes this database, by its live hold or writer lock, and is `unknown` with `writer_unknown` where the store names another project and nothing shows whether its daemon still runs.
+  A project whose writer `legion store retire-writer` retired, at the epoch the store still holds for it, is no finding; a later epoch of that project makes it `unknown` again.
 
 - `legacy_agent_waits` refuses on each running retro wait that `20261218200127_legacy_agent_waits` stops at.
 
 - `obsolete_holds` runs `packages/daemon/internal/store/obsolete_holds_precheck.sql` and refuses on each of its rows whose `rows` is not 0; [the rollback page of that migration](../rollbacks/20261223231252_obsolete_holds.md#when-the-upgrade-stops-at-this-migration) says how to end each hold.
 
 - `suspension_preservation` refuses on each row a migration of `suspension_versions` that the store does not record would rewrite or delete, and with it why a claim was stopped.
+  It does not refuse where this release converts the store, which keeps every such row: a store whose recorded versions this release all embeds, with a migration the conversion carries still pending, and no cutover row that reads `converted` or `native`.
 
 ## What to do with the answer
 
@@ -78,3 +80,36 @@ The checks:
 
 - Exit 3: do not upgrade; the store was not checked.
   `error` says what stopped the command: fix the file or the connection for `dsn_file`, `dsn_invalid`, `connect`, `permission` and `timeout`, and run again.
+  For `writer_unknown`, "Retiring the writer of a project that has stopped" below says what to do.
+
+## Retiring the writer of a project that has stopped
+
+Where the census answers `unknown` with `writer_unknown` because this database records another project and nothing shows whether that project's daemon still runs, retire its writer with the `legion` of the release you upgrade to:
+
+```sh
+legion store retire-writer --postgres-dsn-file <file> --project <OTHER_PROJECT>
+```
+
+Run it only after that project's daemon is stopped for good.
+It writes, so the DSN must name a login that may write this database, and it needs the `writer_retirements` table this release's repair migration adds; without that table it answers `unknown` with `schema`.
+It takes the same flags as `precheck`, `--through-local-proxy` included.
+
+In one transaction the command takes that project's hold key and its writer gate, each without waiting:
+
+- Either one held is the evidence that the project still serves: the command refuses, writes nothing and exits 2.
+  `condition` names which of the two it found. Stop that daemon and run the command again.
+- Otherwise it takes the project's next leader epoch and records the retirement at that epoch, and exits 0.
+  A project with no `leader` row is retired at its first epoch.
+
+After it commits, a pool of that project that outlived its daemon fails its next write, and the census reads that project as gone.
+A daemon of that project started afterwards takes a newer epoch, and the census reads it as unknown again.
+
+Standard output is one JSON object and a line feed, and standard error is empty:
+
+- `status`: `retired`, `refused` or `unknown`.
+- `project`: the project named on the command line.
+- `fenced_epoch`: the epoch the retirement fences, and 0 where it retired nothing.
+- `condition`: for a refusal, the evidence that the project is live; empty otherwise.
+- `error`: `null`, or the same codes `precheck` prints for a store it could not read.
+
+A malformed invocation exits 1 with one fixed usage text on standard error, as `precheck` does.

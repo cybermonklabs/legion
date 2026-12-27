@@ -2150,9 +2150,13 @@ Closing the terminal leaves the project without one, and the daemon logs
    the start. Exit 2 (`refused`) means the store holds work this release's migrations would lose,
    and each finding names the migration, the condition and its issues; end those with the old
    daemon and check again. Exit 3 (`unknown`) means the store was not checked, and `error` says
-   why. A daemon of this release runs the same checks at its boot and migrates no store they
-   stop. The repository's `docs/kubernetes/checking-a-store-before-an-upgrade.md` ("Checking a
-   store before an upgrade") has the file the command takes, each key it prints and each code.
+   why. Where `error` is `writer_unknown` because this database records another project whose
+   daemon is stopped for good, retire that project's writer with `legion store retire-writer
+   --postgres-dsn-file <file> --project <OTHER_PROJECT>`, which fences that project's epoch and
+   records the retirement, and check again. A daemon of this release runs the same checks at its
+   boot and migrates no store they stop. The repository's
+   `docs/kubernetes/checking-a-store-before-an-upgrade.md` ("Checking a store before an upgrade")
+   has the file the commands take, each key they print and each code.
 
    **After the first upgrade to a release that counts the moves back by kind,** every issue starts
    at no counts: the migration fills none in from the past. An issue's counts add up to no more

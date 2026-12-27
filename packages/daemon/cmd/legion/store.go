@@ -24,36 +24,38 @@ import (
 )
 
 const (
-	precheckProxy          = "127.0.0.1:5432"
-	precheckConnectBound   = 5 * time.Second
-	precheckRunBound       = time.Minute
-	precheckLockBound      = 5 * time.Second
-	precheckStatementBound = 30 * time.Second
-	precheckIdleBound      = time.Minute
-	precheckDSNFileLimit   = 16 << 10
+	storeProxy          = "127.0.0.1:5432"
+	storeConnectBound   = 5 * time.Second
+	storeRunBound       = time.Minute
+	storeLockBound      = 5 * time.Second
+	storeStatementBound = 30 * time.Second
+	storeIdleBound      = time.Minute
+	storeDSNFileLimit   = 16 << 10
 )
 
 const storePrecheckUsage = "usage: legion store precheck --postgres-dsn-file <file> --project <KEY> [--through-local-proxy]\n" +
 	"Run 'legion store precheck --help' for what each flag means.\n"
 
-type precheckSettings struct {
+const storeRetireUsage = "usage: legion store retire-writer --postgres-dsn-file <file> --project <KEY> [--through-local-proxy]\n" +
+	"Run 'legion store retire-writer --help' for what each flag means.\n"
+
+type storeSettings struct {
 	proxy   string
 	connect time.Duration
 	run     time.Duration
+	write   bool
 }
 
 func newStoreCommand(stdout io.Writer) *cobra.Command {
-	return storeCommand(stdout, precheckSettings{proxy: precheckProxy, connect: precheckConnectBound, run: precheckRunBound})
+	return storeCommand(stdout, storeSettings{proxy: storeProxy, connect: storeConnectBound, run: storeRunBound})
 }
 
-func storeCommand(stdout io.Writer, settings precheckSettings) *cobra.Command {
-	return clicmd.Group(&cobra.Command{Use: "store", Short: "read the daemon's store directly, with no daemon, no legion.yaml and no operator token"},
-		newStorePrecheckCommand(stdout, settings))
+func storeCommand(stdout io.Writer, settings storeSettings) *cobra.Command {
+	return clicmd.Group(&cobra.Command{Use: "store", Short: "work on the daemon's store directly, with no daemon, no legion.yaml and no operator token"},
+		newStorePrecheckCommand(stdout, settings), newStoreRetireWriterCommand(stdout, settings))
 }
 
-func newStorePrecheckCommand(stdout io.Writer, settings precheckSettings) *cobra.Command {
-	var dsnFile, project string
-	var throughProxy bool
+func newStorePrecheckCommand(stdout io.Writer, settings storeSettings) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "precheck --postgres-dsn-file <file> --project <KEY> [--through-local-proxy]",
 		Short: "check, reading only, that an upgrade of a project's store loses nothing: one JSON line, exit 0 clean, 2 refused, 3 not checked",
@@ -62,29 +64,69 @@ func newStorePrecheckCommand(stdout io.Writer, settings precheckSettings) *cobra
 			"No PG* environment variable, service file or password file changes where or how the command connects, and the session cannot write. " +
 			"The command opens no state directory, takes no hold, migrates nothing and reaches no other service.\n\n" +
 			"Without --through-local-proxy it connects to the file's host and port with the file's TLS settings; " +
-			"with it, to " + precheckProxy + " without TLS (the Cloud SQL Auth Proxy beside it), with the file's database, user and password.\n\n" +
-			fmt.Sprintf("It connects within %s and ends within %s.\n\n", precheckConnectBound, precheckRunBound) +
+			"with it, to " + storeProxy + " without TLS (the Cloud SQL Auth Proxy beside it), with the file's database, user and password.\n\n" +
+			fmt.Sprintf("It connects within %s and ends within %s.\n\n", storeConnectBound, storeRunBound) +
 			"Standard output is one JSON object and a line feed, and standard error is empty: exit 0 when the status is clean, 2 when it is refused, 3 when it is unknown. " +
 			"A malformed invocation exits 1 with a fixed usage text on standard error.",
-		DisableFlagsInUseLine: true,
-		DisableFlagParsing:    true,
-		Args:                  cobra.ArbitraryArgs,
 	}
+	return storeDSNCommand(stdout, cmd, storePrecheckUsage,
+		func(ctx context.Context, dsnFile, project string, throughProxy bool) (any, string) {
+			result := precheckStore(ctx, dsnFile, project, throughProxy, settings)
+			return result, result.Status
+		})
+}
+
+func newStoreRetireWriterCommand(stdout io.Writer, settings storeSettings) *cobra.Command {
+	settings.write = true
+	cmd := &cobra.Command{
+		Use:   "retire-writer --postgres-dsn-file <file> --project <KEY> [--through-local-proxy]",
+		Short: "retire the stopped writer of a project on this store, so the upgrade's census can tell it from a live one: one JSON line, exit 0 retired, 2 the project is live, 3 not written",
+		Long: "Fence the writer of a project whose daemon has stopped on the store it shares, and record the retirement.\n\n" +
+			"In one transaction the command takes the project's hold key and its writer gate, each without waiting. " +
+			"Either one held is the evidence that the project still serves: the command refuses and writes nothing. " +
+			"Otherwise it takes the project's next leader epoch, so a pool of that project that outlived its daemon fails its next write, " +
+			"and records the retirement at that epoch. A project with no leader row is retired at its first epoch.\n\n" +
+			"The writer census of 'legion store precheck' and of a daemon's boot trusts no other evidence that a writer is gone, " +
+			"so a store a stopped daemon of another project leaves unknown reads clean once this command has run for that project.\n\n" +
+			"The DSN comes only from the file --postgres-dsn-file names, a postgres:// URL or keyword=value pairs that name one host, a user and a database. " +
+			"No PG* environment variable, service file or password file changes where or how the command connects. " +
+			"The command opens no state directory, migrates nothing and reaches no other service.\n\n" +
+			"Without --through-local-proxy it connects to the file's host and port with the file's TLS settings; " +
+			"with it, to " + storeProxy + " without TLS (the Cloud SQL Auth Proxy beside it), with the file's database, user and password.\n\n" +
+			fmt.Sprintf("It connects within %s and ends within %s.\n\n", storeConnectBound, storeRunBound) +
+			"Standard output is one JSON object and a line feed, and standard error is empty: exit 0 when the writer is retired, 2 when the project is live, 3 when the store was not written. " +
+			"A malformed invocation exits 1 with a fixed usage text on standard error.",
+	}
+	return storeDSNCommand(stdout, cmd, storeRetireUsage,
+		func(ctx context.Context, dsnFile, project string, throughProxy bool) (any, string) {
+			result := retireStoreWriter(ctx, dsnFile, project, throughProxy, settings)
+			return result, result.Status
+		})
+}
+
+func storeDSNCommand(stdout io.Writer, cmd *cobra.Command, usage string,
+	run func(ctx context.Context, dsnFile, project string, throughProxy bool) (any, string)) *cobra.Command {
+	var dsnFile, project string
+	var throughProxy bool
+	cmd.DisableFlagsInUseLine = true
+	cmd.DisableFlagParsing = true
+	cmd.Args = cobra.ArbitraryArgs
 	cmd.Flags().StringVar(&dsnFile, "postgres-dsn-file", "", "the file holding the store's DSN (required); the command reads the DSN from nowhere else")
 	cmd.Flags().StringVar(&project, "project", "", "the project whose daemon serves the store, by its Dispatch key (required)")
-	cmd.Flags().BoolVar(&throughProxy, "through-local-proxy", false, "connect to "+precheckProxy+" without TLS, keeping only the file's database, user and password")
+	cmd.Flags().BoolVar(&throughProxy, "through-local-proxy", false, "connect to "+storeProxy+" without TLS, keeping only the file's database, user and password")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		flags := cmd.Flags()
 		if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
-			return refuseStorePrecheck(cmd)
+			return refuseStoreCommand(cmd, usage)
 		}
 		if help, err := flags.GetBool("help"); err == nil && help {
 			return cmd.Help()
 		}
 		if dsnFile == "" || !legionclaim.IsProjectKey(project) {
-			return refuseStorePrecheck(cmd)
+			return refuseStoreCommand(cmd, usage)
 		}
-		if code := printPrecheck(stdout, precheckStore(cmd.Context(), dsnFile, project, throughProxy, settings)); code != 0 {
+		result, status := run(cmd.Context(), dsnFile, project, throughProxy)
+		if code := printStoreResult(stdout, result, status); code != 0 {
 			return clicmd.ExitCode(code)
 		}
 		return nil
@@ -92,12 +134,12 @@ func newStorePrecheckCommand(stdout io.Writer, settings precheckSettings) *cobra
 	return cmd
 }
 
-func refuseStorePrecheck(cmd *cobra.Command) error {
-	_, _ = io.WriteString(cmd.ErrOrStderr(), storePrecheckUsage)
+func refuseStoreCommand(cmd *cobra.Command, usage string) error {
+	_, _ = io.WriteString(cmd.ErrOrStderr(), usage)
 	return clicmd.ExitCode(1)
 }
 
-func printPrecheck(stdout io.Writer, result store.UpgradePrecheck) int {
+func printStoreResult(stdout io.Writer, result any, status string) int {
 	out, err := json.Marshal(result)
 	if err != nil {
 		return 3
@@ -105,8 +147,8 @@ func printPrecheck(stdout io.Writer, result store.UpgradePrecheck) int {
 	if _, err := stdout.Write(append(out, '\n')); err != nil {
 		return 3
 	}
-	switch result.Status {
-	case store.UpgradeClean:
+	switch status {
+	case store.UpgradeClean, store.WriterRetired:
 		return 0
 	case store.UpgradeRefused:
 		return 2
@@ -114,14 +156,14 @@ func printPrecheck(stdout io.Writer, result store.UpgradePrecheck) int {
 	return 3
 }
 
-func precheckStore(ctx context.Context, dsnFile, project string, throughProxy bool, settings precheckSettings) store.UpgradePrecheck {
+func precheckStore(ctx context.Context, dsnFile, project string, throughProxy bool, settings storeSettings) store.UpgradePrecheck {
 	ctx, cancel := context.WithTimeout(ctx, settings.run)
 	defer cancel()
 	dsn, ok := readDSNFile(dsnFile)
 	if !ok {
 		return store.UpgradePrecheckFailure(store.PrecheckErrorDSNFile)
 	}
-	config, ok := precheckConfig(dsn, throughProxy, settings)
+	config, ok := storeConfig(dsn, throughProxy, settings)
 	if !ok {
 		return store.UpgradePrecheckFailure(store.PrecheckErrorDSNInvalid)
 	}
@@ -133,6 +175,25 @@ func precheckStore(ctx context.Context, dsnFile, project string, throughProxy bo
 	return store.PrecheckUpgrade(ctx, tx, project)
 }
 
+func retireStoreWriter(ctx context.Context, dsnFile, project string, throughProxy bool, settings storeSettings) store.UpgradeRetirement {
+	ctx, cancel := context.WithTimeout(ctx, settings.run)
+	defer cancel()
+	dsn, ok := readDSNFile(dsnFile)
+	if !ok {
+		return store.UpgradeRetirementFailure(project, store.PrecheckErrorDSNFile)
+	}
+	config, ok := storeConfig(dsn, throughProxy, settings)
+	if !ok {
+		return store.UpgradeRetirementFailure(project, store.PrecheckErrorDSNInvalid)
+	}
+	tx, end, code := openRetirement(ctx, config)
+	if code != "" {
+		return store.UpgradeRetirementFailure(project, code)
+	}
+	defer end()
+	return store.RetireWriter(ctx, tx, project)
+}
+
 func readDSNFile(path string) (string, bool) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -142,15 +203,15 @@ func readDSNFile(path string) (string, bool) {
 	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
 		return "", false
 	}
-	contents, err := io.ReadAll(io.LimitReader(file, precheckDSNFileLimit+1))
-	if err != nil || len(contents) > precheckDSNFileLimit {
+	contents, err := io.ReadAll(io.LimitReader(file, storeDSNFileLimit+1))
+	if err != nil || len(contents) > storeDSNFileLimit {
 		return "", false
 	}
 	dsn := strings.TrimSpace(string(contents))
 	return dsn, dsn != ""
 }
 
-func precheckConfig(dsn string, throughProxy bool, settings precheckSettings) (*pgx.ConnConfig, bool) {
+func storeConfig(dsn string, throughProxy bool, settings storeSettings) (*pgx.ConnConfig, bool) {
 	file, ok := dsnSettings(dsn)
 	if !ok || file["user"] == "" || file["database"] == "" {
 		return nil, false
@@ -211,12 +272,16 @@ func precheckConfig(dsn string, throughProxy bool, settings precheckSettings) (*
 	config.Tracer = nil
 	config.StatementCacheCapacity, config.DescriptionCacheCapacity = 512, 512
 	config.DefaultQueryExecMode = pgx.QueryExecModeCacheStatement
+	readOnly, name := "on", "legion store precheck"
+	if settings.write {
+		readOnly, name = "off", "legion store retire-writer"
+	}
 	config.RuntimeParams = map[string]string{
-		"default_transaction_read_only":       "on",
-		"lock_timeout":                        strconv.FormatInt(precheckLockBound.Milliseconds(), 10),
-		"statement_timeout":                   strconv.FormatInt(precheckStatementBound.Milliseconds(), 10),
-		"idle_in_transaction_session_timeout": strconv.FormatInt(precheckIdleBound.Milliseconds(), 10),
-		"application_name":                    "legion store precheck",
+		"default_transaction_read_only":       readOnly,
+		"lock_timeout":                        strconv.FormatInt(storeLockBound.Milliseconds(), 10),
+		"statement_timeout":                   strconv.FormatInt(storeStatementBound.Milliseconds(), 10),
+		"idle_in_transaction_session_timeout": strconv.FormatInt(storeIdleBound.Milliseconds(), 10),
+		"application_name":                    name,
 	}
 	return config, true
 }
@@ -227,6 +292,22 @@ func openPrecheck(ctx context.Context, config *pgx.ConnConfig) (pgx.Tx, func(), 
 		return nil, nil, store.UpgradePrecheckErrorCode(err, store.PrecheckErrorConnect)
 	}
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		_ = conn.Close(ctx)
+		return nil, nil, store.UpgradePrecheckErrorCode(err, store.PrecheckErrorQuery)
+	}
+	return tx, func() {
+		_ = tx.Rollback(ctx)
+		_ = conn.Close(ctx)
+	}, ""
+}
+
+func openRetirement(ctx context.Context, config *pgx.ConnConfig) (pgx.Tx, func(), string) {
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		return nil, nil, store.UpgradePrecheckErrorCode(err, store.PrecheckErrorConnect)
+	}
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		_ = conn.Close(ctx)
 		return nil, nil, store.UpgradePrecheckErrorCode(err, store.PrecheckErrorQuery)

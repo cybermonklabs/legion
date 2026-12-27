@@ -34,11 +34,12 @@ const (
 	PrecheckErrorWriterUnknown = "writer_unknown"
 )
 
-// The history of a lossy suspension migration: not yet applied, or applied with no capture of
-// what it lost.
+// The history of a lossy suspension migration: not yet applied, applied with no capture of what
+// it lost, or applied by a conversion that captured what it lost.
 const (
 	HistoryNotApplied  = "not_applied"
 	HistoryUnavailable = "unavailable_history"
+	HistoryCaptured    = "captured"
 )
 
 // UpgradePrecheck is what `legion store precheck` prints and what the daemon's boot reads before
