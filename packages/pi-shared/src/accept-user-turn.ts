@@ -1,4 +1,4 @@
-import { NO_ROUTE_RETRY_LONGEST_MS } from "@legion/contracts";
+import { NO_ROUTE_RETRY_DELAYS_MS } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery";
@@ -17,7 +17,8 @@ const ACCEPT_TIMEOUT_MS = 10_000;
  *  reach a process of a build without its route, so it alone has time for the waits between sends. */
 export const USER_TURN_ACCEPT_TIMEOUT_MS: Readonly<Record<DispatchDelivery["resource"], number>> = {
   message: ACCEPT_TIMEOUT_MS,
-  comment: ACCEPT_TIMEOUT_MS + NO_ROUTE_RETRY_LONGEST_MS,
+  comment:
+    ACCEPT_TIMEOUT_MS + NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay * 1.25, 0),
 };
 
 /** Dispatch's refusal of a take of an attempt that a Stop of this session withdrew first. */
