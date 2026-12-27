@@ -51,8 +51,8 @@ func TestCampaignRunsAFixThatIsALaterVersionOfTheCheck(t *testing.T) {
 		t.Errorf("the fix's check ran %q beside %q at server %q, want the fix's version kept under %s at %s", argAfter(args, "--command-file"),
 			checkArgs(args, "--check-input"), argAfter(args, "--check-commit"), kept, testFullServerCommit)
 	}
-	if argAfter(args, "--deadline") != "5700s" || again.Deadline != campaignDuration(95*time.Minute) {
-		t.Errorf("the fix's check is bounded at %s (--deadline %q), want its version's hour, 30 minutes and 5-minute session bound", time.Duration(again.Deadline), argAfter(args, "--deadline"))
+	if argAfter(args, "--deadline") != "5760s" || again.Deadline != campaignDuration(96*time.Minute) {
+		t.Errorf("the fix's check is bounded at %s (--deadline %q), want its version's hour, 30 minutes, 60-second stop and 5-minute session bound", time.Duration(again.Deadline), argAfter(args, "--deadline"))
 	}
 	rec := testRecallRecord(t, rc.File)
 	var binary string

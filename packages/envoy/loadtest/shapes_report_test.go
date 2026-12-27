@@ -735,7 +735,7 @@ func TestShapesReportPassesOverADumpWhoseRecallCheckCountsTowardNoStop(t *testin
 	b := on(shared("b", 3500, passingLines()), testDump1, "copy-b", "first", 1)
 	waitsOn2 := withRecall(on(shared("a", 3000, passingLines()), testDump2, "copy-2", "first", 1), recallNone)
 	for _, c := range []struct{ fault, outcome, pending string }{
-		{"campaign_input", "no_result", "held:"}, {"awaiting_dry_run", "no_result", "pending:"}, {"awaiting_dry_run", "invalid", "pending:"},
+		{"campaign_input", "no_result", "held:"}, {"awaiting_dry_run", "no_result", "pending:"}, {"awaiting_dry_run", "invalid", "pending:"}, {"", "incomplete_at_limit", ""},
 	} {
 		root := t.TempDir()
 		record := filepath.Join(root, "dump-2.json")
@@ -753,6 +753,80 @@ func TestShapesReportPassesOverADumpWhoseRecallCheckCountsTowardNoStop(t *testin
 		if i < 0 || a.Runs[i].NextDump || !strings.HasPrefix(a.Runs[i].Pending, c.pending) || held != (c.fault == "campaign_input") {
 			t.Fatalf("%s %s: a's dump-2 run %+v, copy-2 in copies_held_check %v, want it %s and not moved, and the copy held only for an input refusal: a fix waiting for its dry run holds nothing", c.fault, c.outcome, a.Runs, held, c.pending)
 		}
+	}
+}
+
+func TestShapesReportCountsTheRunsOfACheckStoppedAtItsLimitUnlessOneAtItsServerCommitMissed(t *testing.T) {
+	t.Parallel()
+	const otherCommit = "0ddba11"
+	beside := func(name, dump, copyID, recall, commit string) testRun {
+		r := withRecall(on(shared(name, 3500, passingLines()), dump, copyID, "first", 1), recall)
+		r.serverCommit = commit
+		return r
+	}
+	for _, tc := range []struct {
+		name          string
+		before, after []testRun
+		flags         []string
+		void          bool
+		provisional   bool
+	}{
+		{name: "no other check", provisional: true},
+		{name: "another copy's pass", before: []testRun{beside("b", testDump1, "copy-b", "", testCommit)}, provisional: true},
+		{name: "another copy's miss", before: []testRun{beside("b", testDump1, "copy-b", recallMissed, testCommit)}, void: true},
+		{name: "another copy's miss on a later dump", after: []testRun{beside("b", testDump2, "copy-b", recallMissed, testCommit)}, void: true},
+		{name: "a miss at another server commit", before: []testRun{beside("b", testDump1, "copy-b", recallMissed, otherCommit)}, provisional: true},
+		{name: "no check gating", flags: []string{"-recall-not-gating"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			limited := filepath.Join(root, "limited.json")
+			if err := writeIndentedJSON(limited, map[string]any{"instance": fmt.Sprintf("scratch-a-%d", len(tc.before)), "server_commit": testCommit, "ended_at": "2026-12-01T20:30:00Z",
+				"exit_status": 5, "outcome": "incomplete_at_limit", "reason": "the check reached its limit of 7200 s", "limit": map[string]any{"seconds": 7200}}); err != nil {
+				t.Fatal(err)
+			}
+			runs := slices.Clone(tc.before)
+			for i, kind := range []string{"first", "second"} {
+				runs = append(runs, withRecall(on(shared("a", 3000, passingLines()), testDump1, "copy-a", kind, i+1), recallNone))
+			}
+			passes := beside("c", testDump1, "copy-c", "", testCommit)
+			runs = append(append(runs, passes), tc.after...)
+			sum, _ := runShapesReportIn(t, root, append([]string{"-recall", "copy-a=" + limited}, tc.flags...), runs...)
+			a := shapeNamed(t, sum, "a")
+			if len(sum.CopiesHeldCheck) != 0 || slices.ContainsFunc(sum.CopiesStopped, func(s shapeCopyStop) bool { return s.Copy == "copy-a" }) {
+				t.Errorf("the check stopped at its limit held %+v and stopped %+v, want neither for its copy", sum.CopiesHeldCheck, sum.CopiesStopped)
+			}
+			if c := shapeNamed(t, sum, "c"); c.CountedPasses != 1 {
+				t.Errorf("c's run, whose own copy's check passed, counted passes %d, want its pass counted whatever another copy's check did", c.CountedPasses)
+			}
+			for _, r := range a.Runs {
+				if r.Void != tc.void || r.Counted == tc.void || r.Pending != "" || (tc.void && r.VoidClass != voidRecall) {
+					t.Errorf("a's run %s is void %t (%q), counted %t, pending %q, want it void for the miss %t, else counted", r.Dir, r.Void, r.VoidClass, r.Counted, r.Pending, tc.void)
+				}
+			}
+			if tc.void {
+				if sum.Named != nil && *sum.Named == "a" || !slices.Contains(owedNextDump(sum), "a:first") {
+					t.Errorf("named %v and next_dump %v, want a not named and its runs owed", sum.Named, owedNextDump(sum))
+				}
+				return
+			}
+			if sum.Named == nil || *sum.Named != "a" || (sum.Provisional != nil) != tc.provisional {
+				t.Fatalf("named %v, provisional %v, want a named, provisional %t", sum.Named, sum.Provisional, tc.provisional)
+			}
+			md, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(string(md), "\n")
+			decision := lines[slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "**Decision: ") })]
+			row := lines[slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "| copy-a | "+testDump1+" |") })]
+			if strings.Contains(decision, "provisional") != tc.provisional || !strings.Contains(row, "incomplete_at_limit") || !strings.Contains(row, "no pass") || !strings.Contains(row, "limit of 7200 s") {
+				t.Errorf("%s decides %q and posts the check %q, want the decision provisional %t and the check no pass at its limit", shapesReportMarkdownFile, decision, row, tc.provisional)
+			}
+			if tc.provisional && (!strings.Contains(*sum.Provisional, "the recall at ten times is not shown") || !strings.Contains(*sum.Provisional, "copy-a")) {
+				t.Errorf("provisional is %q, want it to name copy-a and say that the recall at ten times is not shown", *sum.Provisional)
+			}
+		})
 	}
 }
 

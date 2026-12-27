@@ -456,7 +456,7 @@ func (f *fakeCampaignCluster) Status(_ context.Context, name string) (campaignJo
 	default:
 		j.ended, j.endedAt = true, f.clock.now()
 	}
-	if j.outcome == "job-fails" || j.outcome == "ends-paused" || j.outcome == "late-at-start" || strings.HasSuffix(j.outcome, "ends-after-measured") {
+	if j.outcome == "job-fails" || j.outcome == "ends-paused" || j.outcome == "late-at-start" || strings.HasSuffix(j.outcome, "ends-after-measured") || strings.HasPrefix(j.outcome, "recall-limit") {
 		return campaignJobStatus{State: jobFailed, Reason: "BackoffLimitExceeded: Job has reached the specified backoff limit"}, nil
 	}
 	return campaignJobStatus{State: jobSucceeded}, nil
@@ -897,6 +897,13 @@ func fakeRecallRecord(outcome string, args []string) map[string]any {
 	case "recall-not-ready":
 		exit, verdict, reason = 124, "", "not ready after "+cmp.Or(argAfter(args, "--ready-max"), "30m")
 		lines, readings = []string{}, []any{}
+	case "recall-limit", "recall-limit-below":
+		exit, verdict, reason = 5, "", "the check reached its limit of "+argAfter(args, "--check-limit")
+		lines, readings = []string{lines[0], "P|issue|none|every|40|0.9950|0.9700|0"}, []any{}
+		if outcome == "recall-limit-below" {
+			lines = append(lines, "P|ask|project|one|40|0.9612|0.8800|1")
+		}
+		lines = append(lines, "E|wall_seconds|1212|exit|5", "LIMIT|seconds|1200|elapsed|1212|stop_seconds|60|stop_elapsed|12|stopped|1|units|9")
 	}
 	for i, line := range lines {
 		if strings.HasPrefix(line, "E|") {
@@ -929,6 +936,15 @@ func fakeRecallRecord(outcome string, args []string) map[string]any {
 	}
 	if reason != "" {
 		rec["outcome"], rec["reason"] = shapeRecallNoResult, reason
+	}
+	if strings.HasPrefix(outcome, "recall-limit") {
+		rec["outcome"], rec["limit"] = "incomplete_at_limit", map[string]any{"seconds": 1200, "elapsed": 1212, "stop_seconds": 60, "stop_elapsed": 12, "stopped": true, "units": 9}
+		forms := []any{map[string]any{"kind": "issue", "case": "none", "form": "every", "queries": 40, "mean": 0.995, "lowest": 0.97, "below_floor": false}}
+		if outcome == "recall-limit-below" {
+			forms = append(forms, map[string]any{"kind": "ask", "case": "project", "form": "one", "queries": 40, "mean": 0.9612, "lowest": 0.88, "below_floor": true})
+			rec["outcome"], rec["reason"] = shapeRecallMiss, reason+"; below its floor: ask project one"
+		}
+		rec["read_forms"] = forms
 	}
 	return rec
 }

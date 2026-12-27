@@ -862,6 +862,7 @@ type campaignCopyRecall struct {
 	Attempts     []*campaignRecallAttempt `json:"attempts,omitempty"`
 	File         string                   `json:"file,omitempty"`
 	Passed       *bool                    `json:"passed,omitempty"`
+	AtLimit      bool                     `json:"at_limit,omitempty"`
 	Held         string                   `json:"held,omitempty"`
 	NotRun       string                   `json:"not_run,omitempty"`
 	HostLost     string                   `json:"host_lost,omitempty"`
@@ -1033,9 +1034,10 @@ type campaignStop struct {
 }
 
 type campaignOutcome struct {
-	At      time.Time `json:"at"`
-	Named   string    `json:"named,omitempty"`
-	Stopped string    `json:"stopped,omitempty"`
+	At          time.Time `json:"at"`
+	Named       string    `json:"named,omitempty"`
+	Provisional string    `json:"provisional,omitempty"`
+	Stopped     string    `json:"stopped,omitempty"`
 }
 
 type campaignDecision struct {
@@ -1248,7 +1250,11 @@ func (c *campaign) run(ctx context.Context) error {
 		return errors.New(c.st.CheckFault)
 	}
 	if c.st.Outcome.Named != "" {
-		c.say("the named shape is %s; %s, %s and %s are in %s", c.st.Outcome.Named, campaignResultFile, campaignPostDatabase, campaignPostStorage, c.dir)
+		provisional := ""
+		if why := c.st.Outcome.Provisional; why != "" {
+			provisional = ", provisional, since " + why
+		}
+		c.say("the named shape is %s%s; %s, %s and %s are in %s", c.st.Outcome.Named, provisional, campaignResultFile, campaignPostDatabase, campaignPostStorage, c.dir)
 		return nil
 	}
 	c.say("STOPPED, tell the architect: %s", c.st.Outcome.Stopped)
@@ -3010,10 +3016,7 @@ func (c *campaign) readyMax() time.Duration {
 }
 
 func (c *campaign) recallStop() time.Duration {
-	if c.st.Config.DryRun {
-		return campaignRecallKill + campaignRecallSessions
-	}
-	return campaignRecallSessions
+	return campaignRecallKill + campaignRecallSessions
 }
 
 func (c *campaign) recallCollection() time.Duration {
@@ -3431,9 +3434,13 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 			}
 		}
 	}
+	var reason string
+	_ = json.Unmarshal(rec["reason"], &reason)
 	held := (shapeRecall{Outcome: outcome}).held()
+	ended := held || slices.Contains([]string{shapeRecallPass, shapeRecallMiss, shapeRecallIncompleteAtLimit}, outcome)
 	setup := c.st.Config.DryRun && outcome == shapeRecallSetupStop
-	incomplete := c.st.Config.DryRun && outcome == campaignRecallIncompleteAtLimit
+	stopped := outcome == shapeRecallIncompleteAtLimit || (outcome == shapeRecallMiss && rec["limit"] != nil)
+	incomplete := c.st.Config.DryRun && stopped
 	record := ""
 	v := c.versionOf(a.Version)
 	if found {
@@ -3447,7 +3454,10 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 		if a.Fix != "" {
 			fields["fix"] = a.Fix
 		}
-		if outcome != shapeRecallPass && outcome != shapeRecallMiss && !held && !setup && !incomplete {
+		switch {
+		case incomplete:
+			fields["outcome"] = shapeRecallIncompleteAtLimit
+		case !ended && !setup:
 			fields["outcome"] = shapeRecallNoResult
 		}
 		for field, v := range fields {
@@ -3479,8 +3489,6 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 			proof.SetupStop = cmp.Or(notReady, "a setup stop with no not_ready")
 		}
 		if incomplete {
-			var reason string
-			_ = json.Unmarshal(rec["reason"], &reason)
 			proof.IncompleteAtLimit = cmp.Or(reason, "incomplete at its limit with no reason")
 		}
 		if why == "" || c.st.Config.RecallOnly {
@@ -3508,15 +3516,20 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 		c.say("dump %d: the dry run's recall check of the copy %s ended %s with the inputs %s (the source of each value in %s); %s records the check's version for the campaigns that start with it",
 			j.Dump, cp.Key, outcome, strings.Join(proof.Inputs, ", "), record, c.path(campaignDryRunCheckFile))
 	}
-	if a.Fix != "" && (outcome == shapeRecallPass || outcome == shapeRecallMiss || held) {
+	if a.Fix != "" && ended {
 		c.redecide(d, cp)
 	}
 	switch {
 	case outcome == shapeRecallPass || outcome == shapeRecallMiss:
 		passed := outcome == shapeRecallPass
 		rc.File, rc.Passed, rc.Held = record, &passed, ""
-		c.say("dump %d: the copy %s's recall check on %s %s on server commit %s", j.Dump, cp.Key, a.Instance,
-			map[bool]string{true: "passed", false: "MISSED"}[passed], rc.ServerCommit)
+		c.say("dump %d: the copy %s's recall check on %s %s on server commit %s%s", j.Dump, cp.Key, a.Instance,
+			map[bool]string{true: "passed", false: "MISSED"}[passed], rc.ServerCommit, map[bool]string{true: ": " + reason}[stopped])
+		return nil, c.save()
+	case outcome == shapeRecallIncompleteAtLimit:
+		rc.File, rc.Passed, rc.Held, rc.AtLimit = record, nil, "", true
+		c.say("dump %d: the copy %s's recall check on %s was stopped at its limit on server commit %s with no form that it had read to the end below its floor: no pass and no miss, so the copy's runs count unless a check at that commit missed, the recall at ten times is not shown, and the check runs no more (%s)",
+			j.Dump, cp.Key, a.Instance, rc.ServerCommit, reason)
 		return nil, c.save()
 	case outcome == shapeRecallInvalid:
 		rc.File, rc.Passed, rc.Held = record, nil, outcome
@@ -3835,10 +3848,7 @@ func (c *campaign) cutForFixes(ctx context.Context) error {
 	return nil
 }
 
-const (
-	campaignRecallInputFault        = "campaign_input"
-	campaignRecallIncompleteAtLimit = "incomplete_at_limit"
-)
+const campaignRecallInputFault = "campaign_input"
 
 func waitsForFix(rc *campaignCopyRecall) bool {
 	return slices.Contains([]string{shapeRecallInvalid, shapeRecallNoResult, shapeRecallControlNeverFalls, campaignRecallInputFault}, rc.Held)
@@ -5064,6 +5074,7 @@ type campaignOwedEntry struct {
 
 type campaignReport struct {
 	Named           *string  `json:"named"`
+	Provisional     *string  `json:"provisional"`
 	CampaignStopped *string  `json:"campaign_stopped"`
 	TakeAgain       *string  `json:"take_again"`
 	Rerun           []string `json:"rerun"`
@@ -5787,7 +5798,11 @@ func (c *campaign) decide(rep *campaignReport, d *campaignDump, dumpStart bool) 
 	case len(owes) > 0:
 		return nil, nil, "the next dump owes " + strings.Join(owes, ", ")
 	case named != "":
-		return nil, &campaignOutcome{Named: named}, ""
+		o := campaignOutcome{Named: named}
+		if rep.Provisional != nil {
+			o.Provisional = *rep.Provisional
+		}
+		return nil, &o, ""
 	}
 	if rep != nil && len(rep.Cases) > 0 {
 		var none, stopped, blocked, decided []string
@@ -6221,7 +6236,13 @@ func (c *campaign) writeResults() error {
 	outcome := "No shape is named yet."
 	switch o := c.st.Outcome; {
 	case o != nil && o.Named != "":
-		outcome = "The named shape is **" + o.Named + "**: the cheapest by monthly list price whose two counted runs both pass, every cheaper shape out."
+		outcome = "The named shape is **" + o.Named + "**"
+		if o.Provisional != "" {
+			outcome += ", **provisional**, since " + o.Provisional + ". It is"
+		} else {
+			outcome += ":"
+		}
+		outcome += " the cheapest by monthly list price whose two counted runs both pass, every cheaper shape out."
 	case o != nil:
 		outcome = "No shape is named: the campaign stopped: " + o.Stopped + "."
 	}
@@ -6342,6 +6363,8 @@ func (c *campaign) writeResults() error {
 					recall = fmt.Sprintf("%s on server commit %s, depths %v (%s)", map[bool]string{true: "passed", false: "missed"}[*rc.Passed], rc.ServerCommit, rc.Depths, rc.File)
 				case rc.Held != "":
 					recall = fmt.Sprintf("%s on server commit %s, depths %v, held for the architect (%s)", rc.Held, rc.ServerCommit, rc.Depths, rc.File)
+				case rc.AtLimit:
+					recall = fmt.Sprintf("provisional: stopped at its limit on server commit %s, depths %v, no pass and no miss, so the recall at ten times is not shown (%s)", rc.ServerCommit, rc.Depths, rc.File)
 				case rc.File != "":
 					recall = fmt.Sprintf("no result on server commit %s, no host left (%s)", rc.ServerCommit, rc.File)
 				}
@@ -6865,8 +6888,9 @@ carry. In order:
      /work/steps/paused each poll, and deletes each kept instance with a Job of cluster.sh
      instance delete once its run ended and no fix of its copy's check can run on it.
   4. The first such run of a copy on a dump to pause hosts the copy's check, bounded at the check
-     version's time, 30 minutes and the 5-minute session bound (--deadline), plus a dry run's
-     60-second stop bound, and /work/steps/resume once the check ends; every
+     version's time, which is also the check's own limit (--check-limit), 30 minutes, the 60-second
+     stop after that limit (--check-stop) and the 5-minute session bound (--deadline), and
+     /work/steps/resume once the check ends; every
      other paused run is resumed at once. Every attempt runs the check's last version: the start's
      (-recall-command and its -recall-input files from -recall-commit, kept under
      inputs/recall/<hash>/), then each a fix or a new head brings; its record names its
@@ -6886,7 +6910,11 @@ carry. In order:
      gone, the next run of the copy to pause hosts it; where none is left, the copy's last record
      with no result is its -recall, else -host-lost COPY@SNAPSHOT, and its runs on the dump go to
      the next dump, counting toward no stop and no hold. A check's recall.json, with the dump's
-     server commit and depths, is the copy's -recall; one that ended control_never_falls or invalid
+     server commit and depths, is the copy's -recall. A check stopped at its limit is the copy's
+     result and runs no more: a miss where a form that it had read to the end is below its floor,
+     else incomplete_at_limit, no pass, with which the copy's runs count unless a check of any copy
+     at the same server commit missed, and the shape then named is provisional, the recall at ten
+     times not shown. One that ended control_never_falls or invalid
      holds the copy's runs with no rerun, an invalid one posted for the check's owner, its host
      going on at once, and runs again only for the owner's fix, -recall-fix on -resume: once the
      host's Job ended, on the instance it kept, with a full bound while the instance's life holds
@@ -6918,7 +6946,8 @@ carry. In order:
      dry-run-check.json, which a campaign starts with (-recall-dry-run, refused for any other
      version, a missing input or a check that did not pass; a time other than the dry run's is held
      to the fit rule alone),
-     and fails on a check with no result, a K line with walked_without_graph or
+     and fails on a check with no result, one stopped at its limit, whatever it had read (it proves
+     no version), a K line with walked_without_graph or
      graphs_not_as_specified above 0, a check that found no host, or a copy whose prepare.json does
      not show guard_before refused and guard_after passed. With -recall-only it is the recall part
      alone: no catalog, no estimate, the prepared copy only, which hosts its own check, no run, and
@@ -6950,7 +6979,7 @@ carry. In order:
      came to nothing, a Job that failed before its measured step among them, stops. A held shape the
      database owner sends to the window's ruling (-held-ruling SHAPE=window:REFERENCE) is posted
      for that ruling with the same basis, and runs on no dump until -window-ruling SHAPE=first or
-     stop brings it. A recall check that missed ends
+     stop brings it. A recall check that missed, at its limit too, ends
      the dump: the next dump runs at a new head, which -resume takes with that dump's flags as
      -server-commit, -base-commit and -dispatch-image, refused unless each -depth-constant there is
      at least the missed commit's and one is higher, with the check version its commit carries. Its
@@ -7097,7 +7126,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 	recallGOARCH := fs.String("recall-goarch", "", "the architecture of the recall check's pod's node, GOARCH of the prepared launcher's static Linux build (required with -recall-launcher)")
 	recallBuildLock := fs.String("recall-build-lock", "", "the lock file every build in the issue pod takes, so the prepared launcher's build runs alone (required with -recall-launcher)")
 	recallDryRun := fs.String("recall-dry-run", "", "the dry run's dry-run-check.json: the check version it ran (the hash of the check's files, never the server commit) and every input it passed, which must be this campaign's version, hold every input it passes and record no failure; a -recall-time other than the dry run's is held to the fit rule alone (required with a check but in the dry run)")
-	recallTime := fs.Duration("recall-time", 0, "the recall check's given time, its posted time from a cold start: each attempt's Job is bounded at it and 30 minutes until a later version brings its own (-recall-version-time), a run that may host its copy's check pauses for all its instance's life leaves the check, and a time whose attempt and rerun do not fit an instance's life is refused before the first restore (required with a check); a dry run's prepared check (-recall-launcher) is cancelled at it, and its schedule, Job and fit hold a 10 minute stop reserve after it")
+	recallTime := fs.Duration("recall-time", 0, "the recall check's given time, its posted time from a cold start and the limit each prepared check is stopped at, fixed before the runs: each attempt's Job is bounded at it, 30 minutes, the check's 60-second stop and the 5-minute session bound until a later version brings its own (-recall-version-time), a run that may host its copy's check pauses for all its instance's life leaves the check, and a time whose attempt and rerun, each with that stop and its private collection, do not fit an instance's life is refused before the first restore (required with a check)")
 	readyMax := fs.Duration("ready-max", 30*time.Minute, "how long a counted copy's recall Job waits for the copy's search_items fill and pass indexes before its check (cluster.sh recall --ready-max): each attempt's Job and the host's pause for it hold it beside the attempt's bound, and the instance's life is read for the sum; a dry run's check waits for none (--dry-run)")
 	afterHourBound := fs.Duration("after-hour-bound", 20*time.Minute, "item 2's bound after a run's measured step at INFRA-7302's head's build: how long the two queue counts may run from the first restarted Dispatch pod's readiness, which each such run takes as cluster.sh shape --after-hour-bound and the state records (INFRA-7302's architect may lower it from the dry run's drain and pass times; a higher one needs INFRA-7170's architect)")
 	afterHourCollection := fs.Duration("after-hour-collection", 0, "the dry run's time of a measured step's collection, from its servers' stop to item 2's start, which campaign-plan adds before each such run's step 3 beside -after-hour-bound and -after-hour-restart (required but with -dry-run)")

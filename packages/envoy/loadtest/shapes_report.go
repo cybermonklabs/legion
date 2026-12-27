@@ -162,6 +162,9 @@ type shapeRecall struct {
 	TookS         float64         `json:"took_s"`
 	ExitStatus    *int            `json:"exit_status"`
 	Outcome       string          `json:"outcome"`
+	Reason        string          `json:"reason,omitempty"`
+	Limit         json.RawMessage `json:"limit,omitempty"`
+	ReadForms     json.RawMessage `json:"read_forms,omitempty"`
 	Verdict       string          `json:"verdict,omitempty"`
 	DecidedBy     string          `json:"decided_by,omitempty"`
 	Fault         string          `json:"fault,omitempty"`
@@ -174,13 +177,14 @@ type shapeRecall struct {
 const (
 	shapeRecallPass              = "pass"
 	shapeRecallMiss              = "miss"
+	shapeRecallIncompleteAtLimit = "incomplete_at_limit"
 	shapeRecallNoResult          = "no_result"
 	shapeRecallControlNeverFalls = "control_never_falls"
 	shapeRecallInvalid           = "invalid"
 	shapeRecallSetupStop         = "setup_stop"
 )
 
-var shapeRecallOutcomes = []string{shapeRecallPass, shapeRecallMiss, shapeRecallNoResult, shapeRecallControlNeverFalls, shapeRecallInvalid}
+var shapeRecallOutcomes = []string{shapeRecallPass, shapeRecallMiss, shapeRecallIncompleteAtLimit, shapeRecallNoResult, shapeRecallControlNeverFalls, shapeRecallInvalid}
 
 const (
 	shapeRecallFaultInput          = "campaign_input"
@@ -269,7 +273,7 @@ func readRecalls(args shapeRecallArgs, judged []judgedRun, dryRun bool) ([]shape
 		case r.Outcome == shapeRecallSetupStop && !dryRun:
 			return nil, fmt.Errorf("-recall %s=%s: its outcome %s comes only from a recall-part dry run (-recall-not-gating); a counted copy's check that stops at its setup ends no_result", a.copy, a.file, r.Outcome)
 		case r.Outcome != shapeRecallSetupStop && !slices.Contains(shapeRecallOutcomes, r.Outcome):
-			return nil, fmt.Errorf("-recall %s=%s: its outcome %q is not pass, miss, no_result, control_never_falls, invalid or, on a dry run, setup_stop, recall.json's outcome", a.copy, a.file, r.Outcome)
+			return nil, fmt.Errorf("-recall %s=%s: its outcome %q is not pass, miss, incomplete_at_limit, no_result, control_never_falls, invalid or, on a dry run, setup_stop, recall.json's outcome", a.copy, a.file, r.Outcome)
 		case r.Fault != "" && r.Fault != shapeRecallFaultInput && r.Fault != shapeRecallFaultAwaitingDryRun:
 			return nil, fmt.Errorf("-recall %s=%s: its fault %q is not %s or %s, the campaign's", a.copy, a.file, r.Fault, shapeRecallFaultInput, shapeRecallFaultAwaitingDryRun)
 		case r.Outcome == shapeRecallPass && r.Verdict == shapeRecallVerdictNoProof && strings.TrimSpace(r.DecidedBy) == "":
@@ -291,6 +295,12 @@ func readRecalls(args shapeRecallArgs, judged []judgedRun, dryRun bool) ([]shape
 
 func ruleRecalls(runs []judgedRun, recalls []shapeRecall) (voided []int) {
 	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	void := func(i int, why string) {
+		r := &runs[i].run
+		r.Void, r.Passes, r.VoidClass = true, false, voidRecall
+		r.VoidReasons = append([]string{why}, r.VoidReasons...)
+		voided = append(voided, i)
+	}
 	for i := range runs {
 		r := &runs[i].run
 		rec := r.Record
@@ -312,14 +322,31 @@ func ruleRecalls(runs []judgedRun, recalls []shapeRecall) (voided []int) {
 			}
 			r.Pending = cmp.Or(r.Pending, fmt.Sprintf("held: its copy %s's recall check on dump %s %s, so the copy's runs are held", rec.checkedCopy(), stamp(rec.DumpSnapshot), why))
 		case recalls[m].Outcome == shapeRecallMiss:
+			void(i, fmt.Sprintf("its copy %s's recall check on dump %s missed its floor (server commit %s)",
+				recalls[m].Copy, stamp(recalls[m].DumpSnapshot), recalls[m].ServerCommit))
+		case recalls[m].Outcome == shapeRecallIncompleteAtLimit:
 			c := recalls[m]
-			r.Void, r.Passes, r.VoidClass = true, false, voidRecall
-			r.VoidReasons = append([]string{fmt.Sprintf("its copy %s's recall check on dump %s missed its floor (server commit %s)",
-				c.Copy, stamp(c.DumpSnapshot), c.ServerCommit)}, r.VoidReasons...)
-			voided = append(voided, i)
+			if k := slices.IndexFunc(recalls, func(o shapeRecall) bool { return o.Outcome == shapeRecallMiss && o.ServerCommit == c.ServerCommit }); k >= 0 {
+				void(i, fmt.Sprintf("its copy %s's recall check on dump %s was stopped at its limit, and copy %s's on dump %s missed its floor at the same server commit %s",
+					c.Copy, stamp(c.DumpSnapshot), recalls[k].Copy, stamp(recalls[k].DumpSnapshot), c.ServerCommit))
+			}
 		}
 	}
 	return voided
+}
+
+func provisionalRecall(recalls []shapeRecall, commit string) *string {
+	var at []string
+	for _, c := range recalls {
+		if c.Outcome == shapeRecallIncompleteAtLimit && c.ServerCommit == commit {
+			at = append(at, fmt.Sprintf("copy %s's on dump %s", c.Copy, c.DumpSnapshot.UTC().Format(time.RFC3339)))
+		}
+	}
+	if len(at) == 0 {
+		return nil
+	}
+	why := fmt.Sprintf("the recall at ten times is not shown: the recall check was stopped at its limit, no pass and no miss (%s, server commit %s)", strings.Join(at, ", "), commit)
+	return &why
 }
 
 func heldChecks(runs []judgedRun, recalls []shapeRecall) []shapeCopyStop {
@@ -369,7 +396,7 @@ func ruleCopyStops(runs []judgedRun, recalls []shapeRecall, dumps []time.Time, p
 		switch {
 		case rec.Kind.control():
 			continue
-		case waited && recalls[record].Fault != "":
+		case waited && (recalls[record].Fault != "" || recalls[record].Outcome == shapeRecallIncompleteAtLimit):
 			skip[d][j.arg.Name] = true
 			continue
 		case j.hostLost:
@@ -766,6 +793,7 @@ type shapesSummary struct {
 	Controls        []shapeControl       `json:"controls,omitempty"`
 	Cases           []shapeCaseResult    `json:"cases"`
 	Named           *string              `json:"named"`
+	Provisional     *string              `json:"provisional"`
 	NamedLayout     *string              `json:"named_layout"`
 	Taken           *string              `json:"taken"`
 	TakeAgain       *string              `json:"take_again"`
@@ -803,7 +831,9 @@ const shapesRule = "a run is void when it started more than 24 hours after its c
 	"route lines of search routes) and its case holds (a shared shape's run recorded its neighbour load, a shape alone's recorded " +
 	"none); a shape's runs count together only on the campaign's server commit; a run of the head's build stands only once its " +
 	"copy's recall check on its dump passed, and is pending until then, and a check that missed voids every run of its copy on " +
-	"that dump, each going to the next dump and counting toward no shape's stop; a check with no result and no run left to host " +
+	"that dump, each going to the next dump and counting toward no shape's stop; a check stopped at its limit with no form below its " +
+	"floor is no pass, but its copy's runs count, and the named shape is provisional, the recall at ten times not shown, unless a check " +
+	"at the same server commit missed, which voids those runs as it does its own copy's; a check with no result and no run left to host " +
 	"it moves its copy's runs on that dump to the next dump, late for want of a place, counting toward no stop and no hold; no " +
 	"pass on two dumps in a row, whatever its end (a miss, no result, an invalid check or a control that never fell) in any mix, stops that copy's runs for the architect, no shape stop and no " +
 	"hold, and of the prepared copy stops the campaign; a check whose control never fell below the floor, or that was invalid, holds " +
@@ -1804,6 +1834,9 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 			}
 		}
 	}
+	if sum.Named != nil {
+		sum.Provisional = provisionalRecall(gating, commit)
+	}
 	taken := in.taken
 	if taken == "" && sum.Named != nil {
 		taken = *sum.Named
@@ -2421,6 +2454,8 @@ func shapesDecision(sum shapesSummary) string {
 	switch {
 	case sum.CampaignStopped != nil:
 		return "the campaign stopped: " + *sum.CampaignStopped
+	case sum.Named != nil && sum.Provisional != nil:
+		return fmt.Sprintf("the named shape is %s, layout %s, provisional, since %s", *sum.Named, *sum.NamedLayout, *sum.Provisional)
 	case sum.Named != nil:
 		return fmt.Sprintf("the named shape is %s, layout %s", *sum.Named, *sum.NamedLayout)
 	}
@@ -2589,7 +2624,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	if sum.CampaignStopped != nil {
 		fmt.Fprintf(&b, "\n**Campaign stopped:** %s.\n", *sum.CampaignStopped)
 	}
-	b.WriteString("\n## Recall checks\n\nA run of the head's build stands once its copy's recall check on its dump passed; a check with no result and no run left to host it moves its copy's runs on that dump to the next dump.\n\n")
+	b.WriteString("\n## Recall checks\n\nA run of the head's build stands once its copy's recall check on its dump passed; a check stopped at its limit with no form below its floor is no pass, and its copy's runs count, provisionally, where no check at its server commit missed; a check with no result and no run left to host it moves its copy's runs on that dump to the next dump.\n\n")
 	b.WriteString("| Copy | Dump | Host run | Server commit | Depths | Took, s | Exit status | Outcome |\n| --- | --- | --- | --- | --- | ---: | ---: | --- |\n")
 	for _, c := range sum.Recalls {
 		exit := "-"
@@ -2605,6 +2640,12 @@ func renderShapesMarkdown(sum shapesSummary) string {
 		}
 		if c.NotReady != "" {
 			outcome += " (not ready: " + c.NotReady + ")"
+		}
+		if c.Outcome == shapeRecallIncompleteAtLimit {
+			outcome += " (provisional, no pass: the recall at ten times is not shown)"
+		}
+		if c.Limit != nil && c.Reason != "" {
+			outcome += " (" + c.Reason + ")"
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %.0f | %s | %s |\n", c.Copy, stamp(c.DumpSnapshot), c.Host, c.ServerCommit,
 			cmp.Or(string(c.Depths), "-"), c.TookS, exit, outcome)
@@ -2861,14 +2902,18 @@ run's directory as a -run. A copy restored on a later dump builds its own graphs
 its own; a clone of a copy (-clone-of) has none, and that copy's check decides its runs. A run of the head's build (any kind but control) that replayed on its dump, neither late
 nor moved to the next dump, stands only once its copy's check on its dump passed; until then it
 is pending, counted neither way, and its shape (pending) runs nothing more. A check's outcome is
-recall.json's own (outcome): pass, miss, no_result (a non-zero exit with no readings among them),
+recall.json's own (outcome): pass, miss, incomplete_at_limit, no_result (a non-zero exit with no readings among them),
 control_never_falls or invalid, and on a recall-part dry run setup_stop (a check that stopped at
 its setup, not_ready naming what was not ready), refused on a counted copy's record, where that
 stop ends no_result; its readings, controls and output_tail are posted as written. A
 copy's latest record on a dump, by its ended_at, is its check there, so a check run again replaces
 the one before. A check
 that missed voids every run of its copy on its dump (void class recall): each goes to the next dump
-and counts toward no shape's stop. A check with no result, given once no run is left to host it (or
+and counts toward no shape's stop. A check stopped at its limit with no form below its floor
+(incomplete_at_limit) is no pass: its copy's runs count, unless the check of any copy at the same
+server commit missed, on that dump or another, which voids them as that miss voids its own copy's;
+the named shape is then provisional, the recall at ten times not shown, and the two-dumps stop
+passes over the check's dump, which neither counts nor breaks the row. A check with no result, given once no run is left to host it (or
 -host-lost where it left no record), moves its copy's runs on that dump at the head's build, with
 the second run and controls of their wave, to the next dump as late runs for want of a place,
 counting toward no stop and no hold. A shape whose copy's check had no pass, whatever its end (a
@@ -2982,7 +3027,9 @@ shape of a case with no posted resolution (stopped_out) makes it name nothing an
 (blocked), so no dearer shape is named past it: the case waits for the architect while the other
 case goes on, and its second run still goes to its cheapest first-run pass not out. The named
 shape (named) is the cheaper of the cases' named shapes
-once every case has named one or none, with the layout its runs ran (named_layout); every case
+once every case has named one or none, with the layout its runs ran (named_layout), and
+provisional says why it is so where a check at the campaign's server commit was stopped at its
+limit, else null; every case
 naming none stops the campaign (campaign_stopped). A shape's runs of two layouts are refused as a
 changed setting. The layout and search-load runs are those of the shape the database owner takes
 (taken, and that shape's taken): -taken, or else the named shape; where that shape has a counted
@@ -3051,7 +3098,7 @@ none is.`)
 	var plans repeatedValues
 	fs.Var(&plans, "plan", "campaign-plan's output for one dump, whose runs with clone_fits false and no run directory were late, from their copy where copy_fits is false and else for want of a place, repeated for each")
 	var recalls shapeRecallArgs
-	fs.Var(&recalls, "recall", "one copy's recall check on one dump as COPY=FILE: recall.json with its outcome (pass, miss, no_result, control_never_falls, invalid, or setup_stop, taken only with -recall-not-gating), readings, controls, output_tail and ended_at, and the server_commit it ran on, its host a -run of that copy at the head's build (any kind but control) whose instance it names, given once no run is left to host the check again; a copy's latest record on a dump is its check there; repeated for each (default: none, so every run of the head's build is pending)")
+	fs.Var(&recalls, "recall", "one copy's recall check on one dump as COPY=FILE: recall.json with its outcome (pass, miss, incomplete_at_limit, no_result, control_never_falls, invalid, or setup_stop, taken only with -recall-not-gating), readings, controls, output_tail and ended_at, and the server_commit it ran on, its host a -run of that copy at the head's build (any kind but control) whose instance it names, given once no run is left to host the check again; a copy's latest record on a dump is its check there; repeated for each (default: none, so every run of the head's build is pending)")
 	var hostLost shapeHostLosts
 	fs.Var(&hostLost, "host-lost", "a copy's recall check on one dump that left no record and no run of the copy at the head's build to host it, as COPY@SNAPSHOT, the copy as run.json names it and the dump's RFC 3339 snapshot: a check with no result, whose copy's runs on that dump go to the next dump; repeated for each")
 	cloneOf := shapeTexts{flag: "clone-of", key: "CLONE", text: "COPY", by: map[string]string{}}
@@ -3118,7 +3165,7 @@ none is.`)
 		}
 		return exitStatusError{status: 1, err: fmt.Errorf("%s%s (see %s)", why, again, filepath.Join(*out, shapesReportMarkdownFile))}
 	}
-	newLogger("shapes-report").Printf("the named shape is %s%s; wrote %s", *sum.Named, again, filepath.Join(*out, shapesReportFile))
+	newLogger("shapes-report").Printf("%s%s; wrote %s", shapesDecision(sum), again, filepath.Join(*out, shapesReportFile))
 	return nil
 }
 

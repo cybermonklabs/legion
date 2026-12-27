@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -102,20 +103,21 @@ if [ "$SCENARIO" = cancel ] || [ "$SCENARIO" = deadline ]; then
   sleep 2
   exit 99
 fi
-if [ "$SCENARIO" = limit ] || [ "$SCENARIO" = limit-not-stopped ]; then
+case "$SCENARIO" in limit*)
   printf '%s\n' "$$" >"$CB_RECALL_OUT/pid"
   date +%s.%N >"$CB_RECALL_OUT/check-started"
   printf 'M|head|%s|main|%s|multiple|1|version|%s\n' "$CB_RECALL_HEAD_SHA" "$CB_RECALL_MAIN_SHA" "$VERSION"
   for unit in 1 2 3; do printf 'U|issue|case_%s|every|1.0|0.5|0.0\n' "$unit"; done
-  if [ "$SCENARIO" = limit ]; then
-    trap 'date +%s.%N >"$CB_RECALL_OUT/interrupted"; sleep 1; printf "U|issue|case_4|every|1.0|0.5|0.0\n"; for unit in connections setup issue_none_every_1; do printf "O|unit|%s|setup|rank|0|state|completed|seconds|1.000000|reason|\n" "$unit"; done; printf "O|unit|issue_none_every_2|search|rank|0|state|incomplete|seconds|1.000000|reason|canceled\nO|unit|report|report|rank|0|state|unstarted|seconds|0.000000|reason|\nO|summary|incomplete|measurement_only|version|%s\nE|wall_seconds|3|exit|5|version|%s\n" "$VERSION" "$VERSION"; echo PRIVATE_CANARY_CLEANUP >&2; exit 5' TERM
+  if [ "$SCENARIO" != limit-not-stopped ]; then
+    trap 'date +%s.%N >"$CB_RECALL_OUT/interrupted"; sleep 1; printf "U|issue|case_4|every|1.0|0.5|0.0\n"; for unit in connections setup issue_none_every_1; do printf "O|unit|%s|setup|rank|0|state|completed|seconds|1.000000|reason|\n" "$unit"; done; printf "O|unit|issue_none_every_2|search|rank|0|state|incomplete|seconds|1.000000|reason|canceled\nO|unit|report|report|rank|0|state|unstarted|seconds|0.000000|reason|\nO|summary|incomplete|measurement_only|version|%s\n" "$VERSION"; echo "P|issue|none|every|40|0.9950|0.9700|0"; [ "$SCENARIO" != limit-below ] || echo "P|ask|project|one|40|0.9612|0.8800|1"; printf "E|wall_seconds|3|exit|5|version|%s\n" "$VERSION"; echo PRIVATE_CANARY_CLEANUP >&2; exit 5' TERM
   else
     trap 'date +%s.%N >"$CB_RECALL_OUT/interrupted"' TERM
   fi
   while [ "$SECONDS" -lt 15 ]; do sleep 0.1; done
   printf 'V|pass\nE|wall_seconds|15|exit|0|version|%s\n' "$VERSION"
   exit 0
-fi
+  ;;
+esac
 for kind in snapshot queries counted exact form; do printf '{"kind":"%s","value":"PRIVATE_CANARY_ROW_VECTOR"}\n' "$kind" >>"$CB_RECALL_OUT/evidence.jsonl"; done
 printf 'M|head|%s|main|%s|multiple|1|version|%s\n' "$CB_RECALL_HEAD_SHA" "$CB_RECALL_MAIN_SHA" "$VERSION"
 verdict=pass
@@ -297,23 +299,95 @@ type testRecallLimit struct {
 	Units       int  `json:"units"`
 }
 
-func testRecallOutcome(t *testing.T, log string, code int, env, version string) (outcome, reason string, limit *testRecallLimit) {
+type testRecallReadForm struct {
+	Kind       string  `json:"kind"`
+	Case       string  `json:"case"`
+	Form       string  `json:"form"`
+	Queries    int     `json:"queries"`
+	Mean       float64 `json:"mean"`
+	Lowest     float64 `json:"lowest"`
+	BelowFloor bool    `json:"below_floor"`
+}
+
+type testRecallOutcomeRecord struct {
+	Outcome   string               `json:"outcome"`
+	Reason    string               `json:"reason"`
+	Verdict   *string              `json:"verdict"`
+	Limit     *testRecallLimit     `json:"limit"`
+	ReadForms []testRecallReadForm `json:"read_forms"`
+	Unparsed  []string             `json:"unparsed"`
+}
+
+func testRecallOutcome(t *testing.T, log string, code int, dry, env, version string) testRecallOutcomeRecord {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "recall.log")
 	testRecallWrite(t, path, []byte(log), 0o600)
-	out, err := exec.Command("bash", "-c", `source cluster/scratch.sh; recall_outcome "$1" "$2" "" "$3" yes "" "$4"`, "recall-outcome", path, strconv.Itoa(code), env, version).Output()
+	out, err := exec.Command("bash", "-c", `source cluster/scratch.sh; recall_outcome "$1" "$2" "" "$3" "$5" "" "$4"`, "recall-outcome", path, strconv.Itoa(code), env, version, dry).Output()
 	if err != nil {
 		t.Fatalf("recall_outcome: %v", err)
 	}
-	var rec struct {
-		Outcome string           `json:"outcome"`
-		Reason  string           `json:"reason"`
-		Limit   *testRecallLimit `json:"limit"`
-	}
+	var rec testRecallOutcomeRecord
 	if err := json.Unmarshal(out, &rec); err != nil {
 		t.Fatalf("recall_outcome wrote %s: %v", out, err)
 	}
-	return rec.Outcome, rec.Reason, rec.Limit
+	return rec
+}
+
+func TestRecallOutcomeOfACountedCheckStoppedAtItsLimit(t *testing.T) {
+	t.Parallel()
+	head, main, version := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 64)
+	env := "CB_RECALL_HEAD_SHA=" + head + "\nCB_RECALL_MAIN_SHA=" + main + "\nCB_RECALL_COPY_MULTIPLE=10\nCB_RECALL_FILES=/synthetic/source\n"
+	const (
+		limit = "LIMIT|seconds|7200|elapsed|7212|stop_seconds|60|stop_elapsed|12|stopped|1|units|9"
+		above = "P|issue|none|every|40|0.9950|0.9700|0"
+		below = "P|ask|project|one|40|0.9612|0.8800|1"
+	)
+	identity := "M|head|" + head + "|main|" + main + "|multiple|10|version|" + version
+	otherHead := "M|head|" + strings.Repeat("f", 40) + "|main|" + main + "|multiple|10|version|" + version
+	end := "E|wall_seconds|7212|exit|5|version|" + version
+	aboveForm := testRecallReadForm{Kind: "issue", Case: "none", Form: "every", Queries: 40, Mean: 0.995, Lowest: 0.97}
+	belowForm := testRecallReadForm{Kind: "ask", Case: "project", Form: "one", Queries: 40, Mean: 0.9612, Lowest: 0.88, BelowFloor: true}
+	for _, tc := range []struct {
+		name    string
+		lines   []string
+		exit    int
+		counted string
+		dry     string
+		forms   []testRecallReadForm
+		bad     []string
+	}{
+		{name: "none below", lines: []string{identity, above, end, limit}, exit: 5, counted: "incomplete_at_limit", dry: "incomplete_at_limit", forms: []testRecallReadForm{aboveForm}},
+		{name: "nothing read to the end", lines: []string{identity, end, limit}, exit: 5, counted: "incomplete_at_limit", dry: "incomplete_at_limit"},
+		{name: "one below", lines: []string{identity, above, below, end, limit}, exit: 5, counted: "miss", dry: "miss", forms: []testRecallReadForm{aboveForm, belowForm}},
+		{name: "one below, then killed", lines: []string{identity, below, limit}, exit: 137, counted: "miss", dry: "miss", forms: []testRecallReadForm{belowForm}},
+		{name: "killed before its stop ended", lines: []string{identity, above, limit}, exit: 137, counted: "no_result", dry: "incomplete_at_limit", forms: []testRecallReadForm{aboveForm}},
+		{name: "no completion line", lines: []string{identity, above, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", forms: []testRecallReadForm{aboveForm}},
+		{name: "another head", lines: []string{otherHead, below, end, limit}, exit: 5, counted: "no_result", dry: "miss", forms: []testRecallReadForm{belowForm}},
+		{name: "a verdict of its own", lines: []string{identity, "V|pass", "E|wall_seconds|7200|exit|0|version|" + version, limit}, exit: 0, counted: "no_result", dry: "incomplete_at_limit"},
+		{name: "stopped by no limit", lines: []string{identity, below, end}, exit: 5, counted: "no_result", dry: "no_result", forms: []testRecallReadForm{belowForm}},
+		{name: "too few fields", lines: []string{identity, "P|issue|none|every|40|0.9950|0", end, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", bad: []string{"P|issue|none|every|40|0.9950|0"}},
+		{name: "too many fields", lines: []string{identity, above + "|1", end, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", bad: []string{above + "|1"}},
+		{name: "no kind", lines: []string{identity, "P||none|every|40|0.9950|0.9700|1", end, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", bad: []string{"P||none|every|40|0.9950|0.9700|1"}},
+		{name: "a mean that is no number", lines: []string{identity, "P|issue|none|every|40|NaN|0.9700|0", end, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", bad: []string{"P|issue|none|every|40|NaN|0.9700|0"}},
+		{name: "a part of a query", lines: []string{identity, "P|issue|none|every|4.5|0.9950|0.9700|0", end, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", bad: []string{"P|issue|none|every|4.5|0.9950|0.9700|0"}},
+		{name: "a floor flag of 2", lines: []string{identity, "P|issue|none|every|40|0.9950|0.9700|2", end, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", bad: []string{"P|issue|none|every|40|0.9950|0.9700|2"}},
+		{name: "malformed beside one below", lines: []string{identity, "P|issue|none|every|40|0.9950|0.9700|2", below, end, limit}, exit: 5, counted: "miss", dry: "miss", forms: []testRecallReadForm{belowForm}, bad: []string{"P|issue|none|every|40|0.9950|0.9700|2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for dry, want := range map[string]string{"": tc.counted, "yes": tc.dry} {
+				rec := testRecallOutcome(t, strings.Join(tc.lines, "\n")+"\n", tc.exit, dry, env, version)
+				if rec.Outcome != want || rec.Verdict != nil && *rec.Verdict != "pass" {
+					t.Errorf("dry %q: recall_outcome recorded %s (%s), want %s", dry, rec.Outcome, rec.Reason, want)
+				}
+				if !slices.Equal(rec.ReadForms, tc.forms) || !slices.Equal(rec.Unparsed, tc.bad) {
+					t.Errorf("dry %q: recall_outcome recorded the forms read to the end %+v and unparsed %q, want %+v and %q", dry, rec.ReadForms, rec.Unparsed, tc.forms, tc.bad)
+				}
+				if want == "miss" && (!strings.Contains(rec.Reason, "ask project one") || strings.Contains(rec.Reason, "issue none every") || !strings.Contains(rec.Reason, "limit of 7200 s")) {
+					t.Errorf("dry %q: the miss's reason %q does not name the limit and the form below its floor alone", dry, rec.Reason)
+				}
+			}
+		})
+	}
 }
 
 func testRecallSeconds(t *testing.T, path string) float64 {
@@ -334,9 +408,12 @@ func TestRecallPreparedCheckLimit(t *testing.T) {
 		scenario, limit string
 		exit            int
 		want            testRecallLimit
+		below           bool
+		counted         string
 	}{
-		{scenario: "limit", limit: "2 5", exit: 5, want: testRecallLimit{Seconds: 2, StopSeconds: 5, Stopped: true, Units: 3}},
-		{scenario: "limit-not-stopped", limit: "2 2", exit: 137, want: testRecallLimit{Seconds: 2, StopSeconds: 2, Units: 0}},
+		{scenario: "limit", limit: "2 5", exit: 5, want: testRecallLimit{Seconds: 2, StopSeconds: 5, Stopped: true, Units: 3}, counted: "incomplete_at_limit"},
+		{scenario: "limit-below", limit: "2 5", exit: 5, want: testRecallLimit{Seconds: 2, StopSeconds: 5, Stopped: true, Units: 3}, below: true, counted: "miss"},
+		{scenario: "limit-not-stopped", limit: "2 2", exit: 137, want: testRecallLimit{Seconds: 2, StopSeconds: 2, Units: 0}, counted: "no_result"},
 		{scenario: "success", limit: "30 5"},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
@@ -380,7 +457,8 @@ func TestRecallPreparedCheckLimit(t *testing.T) {
 					limits = append(limits, line)
 				}
 			}
-			outcome, reason, limit := testRecallOutcome(t, public, code, pod.env, pod.version)
+			rec := testRecallOutcome(t, public, code, "yes", pod.env, pod.version)
+			outcome, reason, limit := rec.Outcome, rec.Reason, rec.Limit
 			if tc.scenario == "success" {
 				if len(limits) != 0 || outcome != "pass" || limit != nil {
 					t.Errorf("a check that ended before its limit printed %q and was recorded %s (%s), limit %+v; want no LIMIT line and its pass", limits, outcome, reason, limit)
@@ -430,7 +508,10 @@ func TestRecallPreparedCheckLimit(t *testing.T) {
 				t.Errorf("the private limit record is %q, want the TERM it sent and the LIMIT line, listed in the inventory", signal)
 			}
 			if tc.want.Stopped {
-				cleanup := []string{"U|issue|case_4|every|1.0|0.5|0.0", "E|wall_seconds|3|exit|5|version|" + pod.version}
+				cleanup := []string{"U|issue|case_4|every|1.0|0.5|0.0", "P|issue|none|every|40|0.9950|0.9700|0", "E|wall_seconds|3|exit|5|version|" + pod.version}
+				if tc.below {
+					cleanup = append(cleanup, "P|ask|project|one|40|0.9612|0.8800|1")
+				}
 				for _, line := range cleanup {
 					if !strings.Contains(public, line+"\n") || !strings.Contains(read("outcome/stdout"), line+"\n") {
 						t.Errorf("the record %q that the check printed while it stopped was lost: the writer did not wait for the check", line)
@@ -448,8 +529,12 @@ func TestRecallPreparedCheckLimit(t *testing.T) {
 			if strings.Contains(public, "V|") {
 				t.Error("a check cancelled at its limit printed a verdict")
 			}
-			if outcome != "incomplete_at_limit" || limit == nil || *limit != got {
-				t.Fatalf("recall_outcome recorded %s (%s) with limit %+v, want incomplete_at_limit with the LIMIT line's %+v", outcome, reason, limit, got)
+			want := map[bool]string{false: "incomplete_at_limit", true: "miss"}[tc.below]
+			if outcome != want || limit == nil || *limit != got {
+				t.Fatalf("recall_outcome recorded %s (%s) with limit %+v, want %s with the LIMIT line's %+v", outcome, reason, limit, want, got)
+			}
+			if counted := testRecallOutcome(t, public, code, "", pod.env, pod.version); counted.Outcome != tc.counted {
+				t.Errorf("a counted check stopped so is recorded %s (%s), want %s", counted.Outcome, counted.Reason, tc.counted)
 			}
 			for _, part := range []string{fmt.Sprintf("limit of %d s", got.Seconds), fmt.Sprintf("%d s from its start", got.Elapsed), fmt.Sprintf("%d completed units", got.Units)} {
 				if !strings.Contains(reason, part) {

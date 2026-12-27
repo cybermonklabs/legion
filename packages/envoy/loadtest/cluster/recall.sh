@@ -9,7 +9,7 @@ control=${RECALL_CONTROL:-/etc/recall}
 check=${RECALL_CHECK:-/work/check}
 stage=${RECALL_STAGE:?} source=${RECALL_SOURCE:?}
 stamp() { date -u +%Y-%m-%dT%H:%M:%SZ; }
-show() { LC_ALL=C awk 'length($0) <= 4096 && /^([MNHFBRCDKALQZUSTVE]\||WAIT\||LIMIT\||REFUSED\|input\||STOPPED\|not_ready\||ERROR\|)[A-Za-z0-9_|:. ,()=-]*$/' "$@"; }
+show() { LC_ALL=C awk 'length($0) <= 4096 && /^([MNHFBRCDKALPQZUSTVE]\||WAIT\||LIMIT\||REFUSED\|input\||STOPPED\|not_ready\||ERROR\|)[A-Za-z0-9_|:. ,()=-]*$/' "$@"; }
 inventory() {
   local file
   for file in source/meaning-recall-check.md source/meaning-recall-check.sh source/api__meaning_recall_check_test.go source/meaning_recall_contract_test.go.txt executable/meaning-recall.test executable/recall-head.txt executable/recall-main.txt executable/recall-version.txt executable/recall-binary.sha256 outcome/stdout outcome/stderr outcome/exit outcome/started outcome/ended outcome/ready.log outcome/signal outcome/free_bytes output/evidence.jsonl outcome/monitor.json; do
@@ -186,7 +186,7 @@ recall_prepared_job_end() {
 }
 
 recall_prepared_protocol() {
-  LC_ALL=C awk 'length($0) <= 4096 && /^([MNHFBRCDKALQZUSTVE]\||WAIT\||LIMIT\||REFUSED\|input\||STOPPED\|not_ready\||ERROR\|)[A-Za-z0-9_|:. ,()=-]*$/' "$@"
+  LC_ALL=C awk 'length($0) <= 4096 && /^([MNHFBRCDKALPQZUSTVE]\||WAIT\||LIMIT\||REFUSED\|input\||STOPPED\|not_ready\||ERROR\|)[A-Za-z0-9_|:. ,()=-]*$/' "$@"
 }
 
 recall_prepared_claim() {
@@ -233,7 +233,7 @@ recall_prepared_publish() {
         claim: $claim, stage: $stage, source_directory: $source, content_version: $version, file_version: $fv, binary_sha256: $binary,
         job_condition: $terminal.condition, logs: $terminal.logs, terminal: $terminal, collection_pending: ($pending == "yes")}
       + (if $pending == "yes" then {outcome: "no_result", reason: "private collection and local protocol reconstruction are pending"}
-         elif ($terminal.condition != "Complete" and (.outcome == "pass" or .outcome == "miss" or .outcome == "invalid" or .outcome == "control_never_falls")) or $terminal.logs != "ok" or $terminal.exit_status == null or $terminal.started_at == "" or $terminal.ended_at == "" or $terminal.job_uid == "" or $terminal.pod_uid == ""
+         elif ($terminal.condition != "Complete" and .limit == null and (.outcome == "pass" or .outcome == "miss" or .outcome == "invalid" or .outcome == "control_never_falls")) or $terminal.logs != "ok" or $terminal.exit_status == null or $terminal.started_at == "" or $terminal.ended_at == "" or $terminal.job_uid == "" or $terminal.pod_uid == ""
          then {outcome: "no_result", reason: "the retained terminal Job/container and logs receipt is incomplete or not Complete"} else {} end)' >"$dir/recall.json.tmp" &&
     mv "$dir/recall.json.tmp" "$dir/recall.json" || die "recall: cannot reconstruct the attempt's actual outcome"
 }

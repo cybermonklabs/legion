@@ -204,8 +204,8 @@ func TestCampaignBoundsEachRecallAttemptAtTheGivenTimeAndHalfAnHour(t *testing.T
 	for _, cp := range st.Dumps[0].Copies {
 		a := cp.Recall.Attempts[0]
 		args := tc.cluster.jobs[a.Job].args
-		if argAfter(args, "--deadline") != "14700s" || a.Deadline != campaignDuration(4*time.Hour+5*time.Minute) || argAfter(args, "--check-commit") != testFullServerCommit {
-			t.Errorf("the copy %s's check took --deadline %q (%s) and --check-commit %q, want 14700s, the given 3h30m, 30 minutes and 5-minute session bound, and %s",
+		if argAfter(args, "--deadline") != "14760s" || a.Deadline != campaignDuration(4*time.Hour+6*time.Minute) || argAfter(args, "--check-commit") != testFullServerCommit {
+			t.Errorf("the copy %s's check took --deadline %q (%s) and --check-commit %q, want 14760s, the given 3h30m, 30 minutes, 60-second stop and 5-minute session bound, and %s",
 				cp.Key, argAfter(args, "--deadline"), time.Duration(a.Deadline), argAfter(args, "--check-commit"), testFullServerCommit)
 		}
 		if argAfter(args, "--ready-max") != "1800s" || slices.Contains(args, "--dry-run") {
@@ -422,8 +422,8 @@ func TestCampaignRunsAFixedCheckOnItsHostsKeptInstanceAfterItsLastStep(t *testin
 				t.Fatalf("the copy %s's check is %+v, want it run once more for the fix on its host's instance %s; the campaign ended with %v and printed:\n%s", c.copy, rc, first.Instance, err, &tc.out)
 			}
 			ran := tc.cluster.jobs[again.Job]
-			if ran.createdAt.Before(host.endedAt) || again.Deadline != campaignDuration(55*time.Minute) || argAfter(ran.args, "--deadline") != "3300s" {
-				t.Errorf("the fix's check was made at %s bounded at %s, its host in its later steps until %s, want it after them with the full bound of 55 minutes",
+			if ran.createdAt.Before(host.endedAt) || again.Deadline != campaignDuration(56*time.Minute) || argAfter(ran.args, "--deadline") != "3360s" {
+				t.Errorf("the fix's check was made at %s bounded at %s, its host in its later steps until %s, want it after them with the full bound of 56 minutes",
 					ran.createdAt, time.Duration(again.Deadline), host.endedAt)
 			}
 			if rc.Passed == nil || !*rc.Passed || rc.Held != "" {

@@ -130,7 +130,7 @@ EOF
     --check-env "CB_RECALL_MAIN_SHA=$main" --check-env "CB_RECALL_HEAD_SHA=$head" --check-env CB_RECALL_COPY_MULTIPLE=1
     --check-env CB_RECALL_OUT=/work/recall-private/output --check-env "CB_RECALL_FILES=$source_dir" --check-env "CB_RECALL_BINARY_SHA256=$binary_sha"
     --check-env CB_RECALL_PROD_ADDRESS=192.0.2.9 --check-env CB_RECALL_INSTANCE_PREFIX=prepared- --check-env CB_RECALL_NEIGHBOUR_PREFIX=nbr_ --check-sessions 5m)
-  for scenario in success nonzero no-exit logs-failed annotation-failed m-version e-version e-exit large-protocol limit; do
+  for scenario in success nonzero no-exit logs-failed annotation-failed m-version e-version e-exit large-protocol limit limit-below; do
     export RECALL_FAKE_ROOT=$root/$scenario LOADTEST_CLUSTER_ROOT=$tmp/prepared-local-$scenario
     export RECALL_FAKE_EXIT=0 RECALL_FAKE_NO_EXIT= RECALL_FAKE_LOG_FAIL=
     limit_args=()
@@ -154,10 +154,14 @@ EOF
         } >"$RECALL_FAKE_ROOT/protocol"
         (($(wc -c <"$RECALL_FAKE_ROOT/protocol") > 65536)) || fail 'large protocol fixture did not exceed the former annotation limit'
         ;;
-      limit)
+      limit | limit-below)
         export RECALL_FAKE_EXIT=5
         limit_args=(--check-limit 4h --check-stop 60s)
-        printf 'M|head|%s|main|%s|multiple|1|version|%s\nU|issue|case_1|every|1.0|0.5|0.0\nU|issue|case_2|every|1.0|0.5|0.0\nLIMIT|seconds|14400|elapsed|14412|stop_seconds|60|stop_elapsed|12|stopped|1|units|2\n' "$head" "$main" "$version" >"$RECALL_FAKE_ROOT/protocol"
+        {
+          printf 'M|head|%s|main|%s|multiple|1|version|%s\nU|issue|case_1|every|1.0|0.5|0.0\nU|issue|case_2|every|1.0|0.5|0.0\nP|issue|none|every|40|0.9950|0.9700|0\n' "$head" "$main" "$version"
+          [ "$scenario" = limit ] || printf 'P|ask|project|one|40|0.9612|0.8800|1\n'
+          printf 'E|wall_seconds|14412|exit|5|version|%s\nLIMIT|seconds|14400|elapsed|14412|stop_seconds|60|stop_elapsed|12|stopped|1|units|2\n' "$version"
+        } >"$RECALL_FAKE_ROOT/protocol"
         ;;
     esac
     run_cluster "${args[@]}" ${limit_args[@]+"${limit_args[@]}"}
@@ -165,7 +169,7 @@ EOF
       fail "the prepared writer's pod gives the check $(jq -r '.spec.template.spec.terminationGracePeriodSeconds' "$RECALL_FAKE_ROOT/writer.json") s after its SIGTERM, under the 90 s it needs before SIGKILL"
     jq -e --arg s "$session_id" '.spec.template.metadata.labels["theorem.dev/omp-session"] == $s' "$RECALL_FAKE_ROOT/writer.json" >/dev/null ||
       fail "the prepared writer's pod does not carry the caller's session: $(jq -c .spec.template.metadata.labels "$RECALL_FAKE_ROOT/writer.json")"
-    if [ "$scenario" = limit ]; then
+    if [[ $scenario == limit* ]]; then
       jq -e '.data["recall.limit"] == "14400 60\n"' "$RECALL_FAKE_ROOT/ConfigMap.$run-recall-command" >/dev/null ||
         fail 'prepared recall did not carry --check-limit and --check-stop to the writer in seconds'
       jq -e '.data["recall.env"] | contains("14400") | not' "$RECALL_FAKE_ROOT/ConfigMap.$run-recall-command" >/dev/null ||
@@ -202,7 +206,7 @@ EOF
     printf 'PRIVATE_CANARY_STDOUT\n' >>"$private_dir/outcome/stdout"
     printf 'PRIVATE_CANARY_STDERR\n' >"$private_dir/outcome/stderr"
     chmod 600 "$private_dir/outcome/stdout" "$private_dir/outcome/stderr"
-    if [ "$scenario" = limit ]; then
+    if [[ $scenario == limit* ]]; then
       {
         printf 'TERM\n'
         grep '^LIMIT|' "$RECALL_FAKE_ROOT/protocol"
@@ -216,10 +220,12 @@ EOF
     cmp -s "$got/recall.log" "$RECALL_FAKE_ROOT/protocol" || fail "prepared $scenario dropped collected public protocol lines"
     if [ "$scenario" = success ] || [ "$scenario" = annotation-failed ] || [ "$scenario" = large-protocol ]; then
       jq -e '.outcome == "pass" and .verdict == "pass" and .exit_status == 0 and .took_s == 7 and .terminal.job_uid == "writer-uid" and .terminal.pod_uid == "pod-uid"' "$got/recall.json" >/dev/null || fail "prepared $scenario lost actual terminal identity or protocol"
-    elif [ "$scenario" = limit ]; then
-      jq -e '.outcome == "incomplete_at_limit" and .verdict == null and .exit_status == 5
+    elif [[ $scenario == limit* ]]; then
+      jq -e --arg outcome "$([ "$scenario" = limit ] && echo incomplete_at_limit || echo miss)" --argjson below "$([ "$scenario" = limit ] && echo '[]' || echo '[{"kind":"ask","case":"project","form":"one","queries":40,"mean":0.9612,"lowest":0.88,"below_floor":true}]')" '
+        .outcome == $outcome and .verdict == null and .exit_status == 5 and .job_condition == "Failed" and .unparsed == []
+        and .read_forms == [{kind: "issue", case: "none", form: "every", queries: 40, mean: 0.995, lowest: 0.97, below_floor: false}] + $below
         and .limit == {seconds: 14400, elapsed: 14412, stop_seconds: 60, stop_elapsed: 12, stopped: true, units: 2}' "$got/recall.json" >/dev/null ||
-        fail "prepared recall did not record the check cancelled at its limit from the collected limit record: $(jq -c '{outcome, reason, limit}' "$got/recall.json")"
+        fail "prepared recall did not record the $scenario check stopped at its limit from the collected limit record and forms: $(jq -c '{outcome, reason, limit, read_forms, unparsed}' "$got/recall.json")"
     else
       jq -e '.outcome == "no_result"' "$got/recall.json" >/dev/null || fail "prepared $scenario fabricated a qualifying result"
     fi

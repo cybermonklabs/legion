@@ -128,7 +128,7 @@ func TestCampaignEndsAHostsStepFourWhereANamedFixWouldNoLongerFit(t *testing.T) 
 	t.Parallel()
 	clock := &fakeCampaignClock{at: testCampaignSnapshot}
 	deleteAfter := testCampaignSnapshot.Add(campaignDeleteAfter)
-	threshold := deleteAfter.Add(-campaignLifeMargin - 55*time.Minute - campaignRecallStart)
+	threshold := deleteAfter.Add(-campaignLifeMargin - 56*time.Minute - campaignRecallStart)
 	cluster := &fakeCampaignCluster{t: t, clock: clock, yields: map[string]string{}, fixRooms: map[string]string{}, steps: map[string]string{}, jobs: map[string]*fakeCampaignJob{
 		"c1a2c-d1-w1-r1": {args: []string{"--prewarm", "restart:DISPATCH_MEANING_PREWARM_SESSIONS=3"}, reads: 1, outcome: "pass"}}}
 	dir := t.TempDir()

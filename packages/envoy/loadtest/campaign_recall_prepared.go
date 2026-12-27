@@ -292,11 +292,9 @@ func (c *campaign) preparedRecallArgs(ctx context.Context, args []string, d *cam
 	cfg := c.st.Config
 	args = append(args, "--check-commit", d.ServerCommit, "--command-file", v.Command, "--check-stage", stage, "--check-dsn-env", "CB_RECALL_COPY_DSN",
 		"--check-claim", name+"-evidence", "--check-claim-bytes", strconv.FormatInt(c.recallClaimBytes(), 10), "--check-version", v.ContentVersion,
-		"--check-file-version", v.Hash, "--check-binary-sha", binary, "--check-evidence-bytes", strconv.FormatInt(cfg.RecallEvidenceGiB<<30, 10))
-	if c.st.Config.DryRun {
-		args = append(args, "--check-limit", clusterSeconds(v.Time), "--check-stop", clusterSeconds(campaignDuration(campaignRecallKill)))
-	}
-	args = append(args, "--check-sessions", clusterSeconds(campaignDuration(campaignRecallSessions)))
+		"--check-file-version", v.Hash, "--check-binary-sha", binary, "--check-evidence-bytes", strconv.FormatInt(cfg.RecallEvidenceGiB<<30, 10),
+		"--check-limit", clusterSeconds(v.Time), "--check-stop", clusterSeconds(campaignDuration(campaignRecallKill)),
+		"--check-sessions", clusterSeconds(campaignDuration(campaignRecallSessions)))
 	for _, in := range v.Inputs {
 		args = append(args, "--check-input", in)
 	}

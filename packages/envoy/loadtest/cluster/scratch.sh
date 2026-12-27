@@ -329,6 +329,13 @@ recall_outcome() {
           if (($f | length) == 4 or (($f | length) == 6 and $f[4] == "version")) and $f[0] == "wall_seconds" and $f[2] == "exit" then
             {wrapper: ({wall_seconds: ($f[1] | num), exit: ($f[3] | num)} + (if ($f | length) == 6 then {version: $f[5]} else {} end))}
           else {unparsed: $l} end
+        # A hand-run check names no version, and its own P| lines have another form.
+        elif startswith("P|") and $version != "" then
+          if ($f | length) == 7 and ($f[:3] | all(. != "")) and ($f[3] | test("^[0-9]+$"))
+            and ($f[4:6] | all(test("^[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$"))) and ($f[6] | IN("0", "1")) then
+            {read_form: {kind: $f[0], case: $f[1], form: $f[2], queries: ($f[3] | tonumber), mean: ($f[4] | tonumber), lowest: ($f[5] | tonumber),
+              below_floor: ($f[6] == "1")}}
+          else {unparsed: $l} end
         elif startswith("REFUSED|") then
           if ($f | length) == 2 and $f[0] == "input" and $f[1] != "" then empty else {unparsed: $l} end
         elif startswith("STOPPED|") then
@@ -361,43 +368,59 @@ recall_outcome() {
     | ([$all[] | select(test("^REFUSED\\|input\\|[^|]+$")) | split("|")[2]] | first) as $refused
     | [$all[] | select(test("^STOPPED\\|not_ready\\|[^|]+$")) | split("|")[2]] as $stops
     | ([$lines[] | .m // empty] | last) as $m | [$lines[] | .readings // empty] as $readings | ([$lines[] | .limit // empty] | first) as $limit
+    | [$lines[] | .wrapper // empty] as $ends | [$lines[] | .unparsed // empty] as $unparsed
+    | [$lines[] | .read_form // empty] as $read_forms | [$read_forms[] | select(.below_floor)] as $below
     | ({head: ($e.CB_RECALL_HEAD_SHA // $e.HEAD_SHA), main: ($e.CB_RECALL_MAIN_SHA // $e.MAIN_SHA), multiple: (($e.CB_RECALL_COPY_MULTIPLE // $e.COPY_MULTIPLE) | if . == null then null else num end)} | with_entries(select(.value != null))) as $want
     | (if ($want | length) == 0 then null
        elif $m == null then "no M line names the head, main and multiple the check ran with"
        else [$want | to_entries[] | select(.value != $m[.key]) | "\(.key) \($m[.key]) where \(.value) was given"]
          | if length == 0 then null else "its M line is not the run the check was given: " + join(", ") end end) as $m_off
     | [$readings[] | select(differs($depths)) | "\(.kind) \(.case) \(.form) at L \(.l), D \(.d)"] as $d_off
+    | (if $version != "" and $m.version != $version then "its M line names a different source version"
+       elif $version != "" and ($ends | any(.version != $version)) then "its E line names a different source version"
+       elif $e.CB_RECALL_FILES != null and ($ends | any(.exit != $x)) then "its E completion exit differs from the actual container exit"
+       else null end) as $source_off
+    # A dry run takes the limit whatever the record holds: it proves no version either way.
+    | (if $limit == null or $dry != "" then null
+       elif $source_off != null then $source_off
+       elif $m_off != null then $m_off
+       elif ($below | length) > 0 then null
+       elif $x != 5 then "the check exited \($x), where its own stop exits 5, so what it had read to the end is not known"
+       elif ($ends | length) != 1 then "\($ends | length) E lines, where its own stop ends with one, so what it had read to the end is not known"
+       elif ($unparsed | length) != 0 then "malformed lines, so what it had read to the end is not known"
+       else null end) as $limit_off
     | (if $limit != null then "the check reached its limit of \($limit.seconds) s and was sent SIGTERM: "
          + (if $limit.stopped then "it stopped \($limit.stop_elapsed) s later"
             else "it had not stopped \($limit.stop_elapsed) s later, past its \($limit.stop_seconds) s bound, and was sent SIGKILL" end)
          + ", \($limit.elapsed) s from its start, with \($limit.units) completed units"
+         + (if ($below | length) > 0 then "; read to the end below its floor: " + ([$below[] | "\(.kind) \(.case) \(.form) (mean \(.mean), lowest \(.lowest) of \(.queries) queries)"] | join(", ")) else "" end)
+         + (if $limit_off != null then "; no result: \($limit_off)" else "" end)
        elif $unready != null then "not ready after \($ready_max)"
        elif $x == null then "the Job was cut at its deadline"
        elif $x == 4 and ($stops | length) != 1 then "the check exited 4 with \($stops | length) STOPPED|not_ready lines, where its setup stop prints one"
        elif $x == 4 then (if $dry == "" then "the check stopped at setup on a copy the readiness wait found ready: STOPPED|not_ready|\($stops[0])" else null end)
-       elif $version != "" and $m.version != $version then "its M line names a different source version"
-       elif $version != "" and ([$lines[] | .wrapper // empty] | any(.version != $version)) then "its E line names a different source version"
-       elif $e.CB_RECALL_FILES != null and ([$lines[] | .wrapper // empty] | any(.exit != $x)) then "its E completion exit differs from the actual container exit"
+       elif $source_off != null then $source_off
        elif $x != 0 then "the check exited \($x)"
        elif $m_off != null then $m_off
        elif ($d_off | length) > 0 then "readings at depths other than those passed: " + ($d_off | join(", "))
        elif ($v | length) != 1 then "\($v | length) verdict lines, where the check prints one"
        elif ($v[0] | IN("pass", "miss", "no_proof", "invalid") | not) then "the verdict \($v[0] | tojson) is none of pass, miss, no_proof and invalid"
        elif $e.CB_RECALL_FILES != null and ([$lines[] | .m // empty] | length) != 1 then "prepared recall needs one identity M line"
-       elif $e.CB_RECALL_FILES != null and ([$lines[] | .wrapper // empty] | length) != 1 then "prepared recall needs one completion E line"
-       elif $e.CB_RECALL_FILES != null and ([$lines[] | .unparsed // empty] | length) != 0 then "prepared recall has malformed identity, verdict or reading lines"
+       elif $e.CB_RECALL_FILES != null and ($ends | length) != 1 then "prepared recall needs one completion E line"
+       elif $e.CB_RECALL_FILES != null and ($unparsed | length) != 0 then "prepared recall has malformed identity, verdict or reading lines"
        else null end) as $reason
     | {depths_passed: $depths,
-      outcome: (if $limit != null then "incomplete_at_limit" elif $reason != null then "no_result" elif $x == 4 then "setup_stop"
+      outcome: (if $limit != null and $limit_off == null then (if ($below | length) > 0 then "miss" else "incomplete_at_limit" end)
+        elif $reason != null then "no_result" elif $x == 4 then "setup_stop"
         else {pass: "pass", miss: "miss", no_proof: "control_never_falls", invalid: "invalid"}[$v[0]] end),
       reason: $reason, verdict: (if ($v | length) == 1 then $v[0] else null end), m: $m, readings: $readings,
-      controls: [$lines[] | .controls // empty], wrapper: ([$lines[] | .wrapper // empty] | last),
-      errors: [$lines[] | .errors // empty], unparsed: [$lines[] | .unparsed // empty],
+      controls: [$lines[] | .controls // empty], read_forms: $read_forms, wrapper: ($ends | last),
+      errors: [$lines[] | .errors // empty], unparsed: $unparsed,
       refused_input: $refused,
       not_ready: (if $unready != null then $unready[2] elif $x == 4 and ($stops | length) == 1 then $stops[0] else null end),
       ready_at: (if $ready == null then null else $ready[2] end),
       ready_waited_s: (if $ready != null then ($ready[3] | tonumber) elif $unready != null then ($unready[3] | tonumber) else null end),
-      post: (if $x == 0 then $all else [$all[] | select(startswith("E|") or startswith("LIMIT|") or error_line)] end)}
+      post: (if $x == 0 then $all else [$all[] | select(startswith("E|") or (startswith("P|") and $version != "") or startswith("LIMIT|") or error_line)] end)}
     + (if $limit == null then {} else {limit: $limit} end)' <"$1"
 }
 

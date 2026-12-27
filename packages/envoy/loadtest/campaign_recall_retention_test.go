@@ -633,14 +633,13 @@ func recallLimitStage(t *testing.T, f *recallRetentionFixture) {
 	c.st.Jobs = []*campaignJob{f.host}
 }
 
-func TestCampaignGivesOnlyADryRunsPreparedAttemptItsCheckLimit(t *testing.T) {
+func TestCampaignGivesEachPreparedAttemptItsCheckLimitAndStop(t *testing.T) {
 	for _, tc := range []struct {
-		name                            string
-		dryRun                          bool
-		limit, stop, sessions, deadline string
+		name   string
+		dryRun bool
 	}{
-		{name: "dry-run", dryRun: true, limit: "60s", stop: "60s", sessions: "300s", deadline: "2220s"},
-		{name: "counted", sessions: "300s", deadline: "2160s"},
+		{name: "dry-run", dryRun: true},
+		{name: "counted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRecallRetentionFixture(t)
@@ -653,12 +652,9 @@ func TestCampaignGivesOnlyADryRunsPreparedAttemptItsCheckLimit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if slices.Contains(j.Args, "--check-limit") != tc.dryRun || slices.Contains(j.Args, "--check-stop") != tc.dryRun {
-				t.Fatalf("the attempt's arguments %q give a limit %t, want one only for a dry run (%t)", j.Args, slices.Contains(j.Args, "--check-limit"), tc.dryRun)
-			}
-			if limit, stop, sessions, deadline := argAfterFlag(j.Args, "--check-limit"), argAfterFlag(j.Args, "--check-stop"), argAfterFlag(j.Args, "--check-sessions"), argAfterFlag(j.Args, "--deadline"); limit != tc.limit || stop != tc.stop || sessions != tc.sessions || deadline != tc.deadline {
-				t.Errorf("the attempt takes the limit %q, SIGKILL bound %q, session bound %q and Job deadline %q; want %q (the 1 minute recall time), %q, %q and %q (the recall time, its 30 minute margin for the copy wait and the end, the 5 minute session bound, and on a dry run the 60 s before SIGKILL)",
-					limit, stop, sessions, deadline, tc.limit, tc.stop, tc.sessions, tc.deadline)
+			if limit, stop, sessions, deadline := argAfterFlag(j.Args, "--check-limit"), argAfterFlag(j.Args, "--check-stop"), argAfterFlag(j.Args, "--check-sessions"), argAfterFlag(j.Args, "--deadline"); limit != "60s" || stop != "60s" || sessions != "300s" || deadline != "2220s" {
+				t.Errorf("the attempt takes the limit %q, SIGKILL bound %q, session bound %q and Job deadline %q; want 60s (the 1 minute recall time), 60s, 300s and 2220s (the recall time, its 30 minute margin for the copy wait and the end, the 60 s before SIGKILL and the 5 minute session bound)",
+					limit, stop, sessions, deadline)
 			}
 		})
 	}
@@ -676,12 +672,11 @@ func (r *recallPlanTools) Loadgen(_ context.Context, args []string) (int, error)
 
 func TestCampaignReservesEachLauncherAttemptsStopAndCollectionInItsScheduleAndFit(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		dryRun     bool
-		recallTime string
+		name   string
+		dryRun bool
 	}{
-		{name: "dry-run", dryRun: true, recallTime: "1h21m30s"},
-		{name: "counted", recallTime: "1h20m30s"},
+		{name: "dry-run", dryRun: true},
+		{name: "counted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRecallRetentionFixture(t)
@@ -693,27 +688,25 @@ func TestCampaignReservesEachLauncherAttemptsStopAndCollectionInItsScheduleAndFi
 			defer cancel()
 			_, _ = c.plan(ctx, filepath.Join(f.root, "plan", "plan.json"), testCampaignSnapshot, testCampaignSnapshot.Add(time.Hour),
 				[]campaignPlannedRun{{Shape: "alone-32", Kind: shapeKindFirst}}, false, func(string) string { return tableCopyPrepared }, nil)
-			if len(tools.plans) != 1 || argAfterFlag(tools.plans[0], "-recall-time") != tc.recallTime {
-				t.Fatalf("campaign-plan was given %q, want -recall-time %s for a 1 hour recall time", tools.plans, tc.recallTime)
+			if len(tools.plans) != 1 || argAfterFlag(tools.plans[0], "-recall-time") != "1h21m30s" {
+				t.Fatalf("campaign-plan was given %q, want -recall-time 1h21m30s for a 1 hour recall time: the hour, the 60 s stop, the 5 minute session bound and the 15m30s collection", tools.plans)
 			}
 			life := time.Duration(math.MaxInt64)
 			for _, s := range c.table.Shapes {
 				life = min(life, c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}))
 			}
-			edge := (life-15*time.Minute)/2 - 30*time.Minute - 7*time.Minute
-			err := c.refuseUnfitTime("-recall-time", campaignDuration(edge))
-			if err == nil || !strings.Contains(err.Error(), "session") || !strings.Contains(err.Error(), "collection") {
-				t.Errorf("a recall time of %s, whose attempt and rerun fit the instance's %s with 14 minutes to spare but not with the 5 minute session bound and the 15m30s collection each, was refused with %v; want it refused naming the session bound and the collection",
-					edge, life, err)
+			edge := (life-15*time.Minute)/2 - 30*time.Minute - 60*time.Second - 5*time.Minute - 15*time.Minute - 30*time.Second
+			if err := c.refuseUnfitTime("-recall-time", campaignDuration(edge)); err != nil {
+				t.Errorf("a recall time of %s, whose attempt and rerun fill the instance's %s with their stops, session bounds and collections, was refused: %v", edge, life, err)
+			}
+			if err := c.refuseUnfitTime("-recall-time", campaignDuration(edge+time.Second)); err == nil || !strings.Contains(err.Error(), "session") || !strings.Contains(err.Error(), "collection") {
+				t.Errorf("a recall time of %s, a second past what the instance's %s holds with each attempt's 60 s stop, was refused with %v; want it refused naming the session bound and the collection", edge+time.Second, life, err)
 			}
 		})
 	}
 }
 
-func TestCampaignRecordsADryRunCheckIncompleteAtItsLimitWithoutARerun(t *testing.T) {
-	f := newRecallRetentionFixture(t)
-	c := f.campaign
-	c.st.Config.DryRun = true
+func recallStoppedAtItsLimit(f *recallRetentionFixture, below bool) {
 	limit := "LIMIT|seconds|60|elapsed|75|stop_seconds|60|stop_elapsed|15|stopped|1|units|3"
 	f.files["outcome/stdout"] = []byte(recallRetentionStdout + "\nU|issue|none|every|1.0|0.5|0.0\n")
 	f.files["outcome/exit"] = []byte("5\n")
@@ -723,6 +716,23 @@ func TestCampaignRecordsADryRunCheckIncompleteAtItsLimitWithoutARerun(t *testing
 	f.record["reason"] = "the check reached its limit of 60 s"
 	f.record["limit"] = map[string]any{"seconds": 60, "elapsed": 75, "stop_seconds": 60, "stop_elapsed": 15, "stopped": true, "units": 3}
 	f.record["post"] = []string{"E|wall_seconds|75|exit|5", limit}
+	if below {
+		f.record["outcome"], f.record["reason"] = "miss", "the check reached its limit of 60 s; below its floor: ask project one"
+		f.record["read_forms"] = []any{map[string]any{"kind": "ask", "case": "project", "form": "one", "queries": 40, "mean": 0.9612, "lowest": 0.88, "below_floor": true}}
+	}
+}
+
+func TestCampaignRecordsADryRunCheckIncompleteAtItsLimitWithoutARerun(t *testing.T) {
+	for _, below := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a form below its floor %t", below), func(t *testing.T) { testDryRunCheckStoppedAtItsLimit(t, below) })
+	}
+}
+
+func testDryRunCheckStoppedAtItsLimit(t *testing.T, below bool) {
+	f := newRecallRetentionFixture(t)
+	c := f.campaign
+	c.st.Config.DryRun = true
+	recallStoppedAtItsLimit(f, below)
 	f.writeClaim(t)
 	f.installKubectl(t, "success")
 	for pass := range 2 {
@@ -776,8 +786,49 @@ func TestCampaignRecordsADryRunCheckIncompleteAtItsLimitWithoutARerun(t *testing
 	if err := checkProof(proof, c.version()); err == nil || !strings.Contains(err.Error(), "limit") {
 		t.Errorf("a campaign could start from the dry run incomplete at its limit: %v", err)
 	}
+	if below && !strings.Contains(proof.IncompleteAtLimit, "ask project one") {
+		t.Errorf("dry-run-check.json's %q does not name the form below its floor for the check's owner", proof.IncompleteAtLimit)
+	}
 	if post := filepath.Join(f.attempt.Dir, "recall-record.json"); !strings.Contains(f.log.String(), "post in "+post) {
 		t.Errorf("the campaign did not post the incomplete check's record %s for the check's owner; it printed:\n%s", post, f.log)
+	}
+}
+
+func TestCampaignTakesACountedCheckStoppedAtItsLimitAsTheCopysResult(t *testing.T) {
+	for _, tc := range []struct {
+		name, outcome string
+		below         bool
+	}{
+		{name: "no form below its floor", outcome: "incomplete_at_limit"},
+		{name: "a form below its floor", outcome: "miss", below: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRecallRetentionFixture(t)
+			c := f.campaign
+			recallStoppedAtItsLimit(f, tc.below)
+			f.writeClaim(t)
+			f.installKubectl(t, "success")
+			for range 2 {
+				if err := finishRecallRetention(t, c); err != nil {
+					t.Fatalf("the counted check stopped at its limit ended the campaign's step with %v; it printed:\n%s", err, f.log)
+				}
+			}
+			cp := c.st.Dumps[0].Copies[0]
+			rc := cp.Recall
+			record := filepath.Join(f.attempt.Dir, "recall-record.json")
+			if rc.File != record || rc.Held != "" || rc.HostLost != "" || len(rc.Attempts) != 1 || rc.Attempts[0].Failure != "" || (rc.Passed == nil) == tc.below || (rc.Passed != nil && *rc.Passed) || !slices.Equal(f.cluster.creates, []string{f.attempt.Name}) {
+				t.Fatalf("the counted check stopped at its limit left %+v (passed %v) and creates %v, want its record as the copy's result, never a pass, a miss %t, holding nothing, and no rerun", rc, rc.Passed, f.cluster.creates, tc.below)
+			}
+			if rec := testRecallRecord(t, rc.File); string(rec["outcome"]) != `"`+tc.outcome+`"` {
+				t.Errorf("the copy's record holds the outcome %s, want %s", rec["outcome"], tc.outcome)
+			}
+			if c.waitsForHost(c.st.Dumps[0], cp) || c.pausesForCheck(c.st.Dumps[0], cp, shapeKindFirst) {
+				t.Error("a run of the copy would host its check again")
+			}
+			if strings.Contains(f.log.String(), "passed") {
+				t.Errorf("the campaign called the check stopped at its limit passed:\n%s", f.log)
+			}
+		})
 	}
 }
 

@@ -1410,13 +1410,14 @@
 #       head, main or multiple is not the HEAD_SHA, MAIN_SHA or COPY_MULTIPLE --check-env gives, a
 #       K line at depths other than those passed, or a copy not ready within --ready-max ("not ready
 #       after" that --ready-max, and no check run); verdict, m, readings (each K line by its fields'
-#       names), controls (each D line), wrapper
+#       names), controls (each D line), read_forms (each P line of a prepared check by its fields'
+#       names, always empty for another check, whose P lines are not read), wrapper
 #       (the E line), errors (psql's error lines), unparsed (a line of these forms that does not
 #       parse), refused_input (the name of a REFUSED|input|<name> line, as printed, wherever it is
 #       in the output, else null), not_ready (what the wait found missing, search_items_fill or
 #       pass_index:<table>(<columns>), or a setup stop's <what>, else null), ready_at and
 #       ready_waited_s (when the wait found the copy ready and how long it waited, else null),
-#       post (the whole output after exit 0, else the E and error lines alone) and
+#       post (the whole output after exit 0, else the E, P, LIMIT and error lines alone) and
 #       output_tail (the log's last 200 lines). loadgen job-files frames recall.json and recall.log
 #       into its own log under RUN (default LOADTEST_RUN_NAME, the name of run-job's Job), and both
 #       stay in CLUSTER_ROOT/recall/<the Job>. It exits 0 for any recorded outcome. A Job that did
@@ -1434,7 +1435,13 @@
 #       --check-limit L --check-stop S, given together, S at least 60s: L after the check's start
 #       the writer sends SIGTERM to the launched meaning-recall-check.sh run process, which execs
 #       the check, and sends its process group SIGKILL once more than S have passed with it running;
-#       it appends LIMIT|... to outcome/signal and recall.json's outcome is incomplete_at_limit.
+#       it appends LIMIT|... to outcome/signal, and recall.json keeps its numbers in limit. The
+#       check answers with a P|kind|case|form|queries|mean|lowest|below_floor line for each form it
+#       had read to the end, below_floor 1 or 0. recall.json's outcome is then miss where one is 1,
+#       its reason naming each such form, also where that form's control had not run, else
+#       incomplete_at_limit, which is no pass. Without --dry-run either needs M and E lines of the
+#       run the check was given, and incomplete_at_limit also exit 5, one E line and no unparsed
+#       line; else the outcome is no_result, as what the check had read to the end is not known.
 #       The writer passes the pod's own SIGTERM to that process; the pod's grace period is 90 s.
 #       --check-sessions B, required for a prepared writer: the check connects with the
 #       application_name a56-run:<the first 16 hex digits of RUN's SHA-256>, and once it has ended
