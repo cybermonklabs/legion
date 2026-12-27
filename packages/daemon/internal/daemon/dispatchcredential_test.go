@@ -341,9 +341,7 @@ func TestTheDaemonDeclaresItsContractAgainEachPeriod(t *testing.T) {
 	if _, err := settleCredentials(t.Context(), brokerConfig(dispatchServer.URL), "", "", period, getenvOf(podIdentity(t, broker.url)), quietLogger()); err != nil {
 		t.Fatalf("settle the daemon's credentials: %v", err)
 	}
-	for wait := time.Now().Add(50 * period); len(dispatchServer.received()) < 3 && time.Now().Before(wait); {
-		time.Sleep(period / 10)
-	}
+	testwait.Holds(50*period, period/10, func() bool { return len(dispatchServer.received()) >= 3 })
 	requests := dispatchServer.received()
 	if len(requests) < 3 {
 		t.Fatalf("Dispatch received %d requests in %s, want two boot reads and a repeated whoami", len(requests), 50*period)

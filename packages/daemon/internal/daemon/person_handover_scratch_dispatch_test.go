@@ -405,24 +405,6 @@ func scratchProject(t *testing.T, baseURL, project, repository string) {
 		map[string]any{"repo": repository}, nil)
 }
 
-func (r *personHandoverRig) awaitStored(subjects ...string) {
-	r.t.Helper()
-	js, err := jetstream.New(testnats.Connect(r.t, r.cfg.NatsURLs[0]))
-	if err != nil {
-		r.t.Fatalf("open JetStream: %v", err)
-	}
-	testwait.Eventually(r.t, "the stream to hold a message on each of "+strings.Join(subjects, " and "), func() bool {
-		stream, err := js.Stream(r.t.Context(), "ENVOY_NOTIFICATIONS")
-		if err != nil {
-			return false
-		}
-		return !slices.ContainsFunc(subjects, func(subject string) bool {
-			_, err := stream.GetLastMsgForSubject(r.t.Context(), subject)
-			return err != nil
-		})
-	})
-}
-
 func (r *personHandoverRig) boot() {
 	r.t.Helper()
 	r.bootFor(r.t)
@@ -939,6 +921,28 @@ func (r *personHandoverRig) applied(event scratchEvent) {
 	})
 }
 
+func (r *personHandoverRig) onTheBus(key string, event scratchEvent) {
+	r.t.Helper()
+	js, err := jetstream.New(testnats.Connect(r.t, r.cfg.NatsURLs[0]))
+	if err != nil {
+		r.t.Fatalf("open JetStream: %v", err)
+	}
+	ctx := testwait.Context(r.t)
+	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		r.t.Fatalf("open the notification stream: %v", err)
+	}
+	for _, subject := range []string{dispatchSubject(key, event.Type), dispatchSubject(r.cfg.Project+"."+key, event.Type)} {
+		testwait.Eventually(r.t, fmt.Sprintf("Dispatch event %s to be the newest on %s", event.factID(), subject), func() bool {
+			message, err := stream.GetLastMsgForSubject(ctx, subject)
+			var envelope struct {
+				EventID string `json:"event_id"`
+			}
+			return err == nil && json.Unmarshal(message.Data, &envelope) == nil && envelope.EventID == event.factID()
+		})
+	}
+}
+
 func (r *personHandoverRig) mirrored(key string, seq int64) string {
 	r.t.Helper()
 	var status string
@@ -1363,9 +1367,8 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 
 	booted := r.create(asPerson, "Nightly rotation configured offline", nil)
 	labelled := r.addLabel(booted.Key, asPerson, "legion")
-	r.awaitStored("notifications.dispatch.issue."+booted.Key+".issue.updated",
-		"notifications.dispatch.issue."+r.cfg.Project+"."+booted.Key+".issue.updated")
-	t.Logf("the person labelled %s at Dispatch's sequence %d, and the stream holds its event under both names, before the daemon's first boot", booted.Key, labelled.LastSeq)
+	r.onTheBus(booted.Key, r.newestEvent(booted.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == labelled.LastSeq }))
+	t.Logf("the person labelled %s at Dispatch's sequence %d, and its event was on the bus, before the daemon's first boot", booted.Key, labelled.LastSeq)
 
 	r.boot()
 	if lines := r.personHandoverLogLines(booted.Key, "listing"); lines != 1 {
