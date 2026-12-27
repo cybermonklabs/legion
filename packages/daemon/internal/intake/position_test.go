@@ -289,7 +289,7 @@ func TestChangingRepositoriesDoesNotRecheckAnExistingConsumerForAStartupGap(t *t
 				t.Fatal(err)
 			}
 			t.Cleanup(consumers.Close)
-			before := consumers.github.CachedInfo().Created
+			before := laneConsumer(t, consumers, githubConsumerName(spec.Project)).CachedInfo().Created
 			stop := runConsumers(t, consumers, factMarks())
 			defer stop()
 
@@ -309,7 +309,7 @@ func TestChangingRepositoriesDoesNotRecheckAnExistingConsumerForAStartupGap(t *t
 			if err := consumers.SetRepositories(ctx, repositories); err != nil {
 				t.Fatal(err)
 			}
-			if got := consumers.github.CachedInfo().Created; !got.Equal(before) {
+			if got := laneConsumer(t, consumers, githubConsumerName(spec.Project)).CachedInfo().Created; !got.Equal(before) {
 				t.Fatal("SetRepositories replaced the durable; this test must update it in place")
 			}
 			if got := recoveries.Load() - initial; got != 0 {
@@ -317,6 +317,19 @@ func TestChangingRepositoriesDoesNotRecheckAnExistingConsumerForAStartupGap(t *t
 			}
 		})
 	}
+}
+
+func laneConsumer(t *testing.T, consumers *Consumers, name string) jetstream.Consumer {
+	t.Helper()
+	consumers.mu.Lock()
+	defer consumers.mu.Unlock()
+	for _, lane := range consumers.lanes {
+		if lane.progress.name == name {
+			return lane.consumer
+		}
+	}
+	t.Fatalf("no intake lane named %s", name)
+	return nil
 }
 
 func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *testing.T) {

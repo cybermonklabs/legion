@@ -254,6 +254,66 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 	}
 }
 
+func TestDaemonDashGrantUsesTheVerifiedAccountsExchangeProjects(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	deps := Deps{
+		ServiceToken: serviceTokens(map[string]platformToken{
+			"daemon-token": {account: daemonAccount, issued: now, expiry: now.Add(30 * time.Minute)},
+		}),
+		DaemonProjects: func(account string) ([]string, bool) {
+			require.Equal(t, daemonAccount, account)
+			return []string{"ACME"}, true
+		},
+	}
+	for _, marker := range []string{"-", "*"} {
+		services, err := config.ParseNATSServices("daemon/-/"+marker+"="+daemonAccount, boot.Settings{})
+		require.NoError(t, err)
+		got, err := Decide(t.Context(), deps, services, serviceRequest("daemon-token"))
+		require.NoError(t, err)
+		if marker == "*" {
+			require.Equal(t, natsgrant.Daemon(), got.Grant)
+		} else {
+			require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake-project.private.ACME.notifications.legion.acme.wake")
+			require.NotContains(t, got.Grant.Publish, "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS")
+			require.Contains(t, got.Grant.Subscribe, natsgrant.InboxPrefix(daemonAccount)+".>")
+		}
+	}
+	services, err := config.ParseNATSServices("daemon/-/-="+daemonAccount, boot.Settings{})
+	require.NoError(t, err)
+	request := serviceRequest("daemon-token")
+	const generation = "0123456789abcdefghijkl"
+	request.ClientName = "legion-go-ACME-github/" + generation
+	got, err := Decide(t.Context(), deps, services, request)
+	require.NoError(t, err)
+	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-github~"+generation+".notifications.github.>")
+	require.NotContains(t, got.Grant.Publish, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-github")
+	request.ClientName = "legion-go-PEER-github/" + generation
+	_, err = Decide(t.Context(), deps, services, request)
+	require.Error(t, err)
+	request.ClientName = "legion-go-ACME-github/*"
+	_, err = Decide(t.Context(), deps, services, request)
+	require.Error(t, err)
+	request.ClientName = ""
+	for _, test := range []struct {
+		name    string
+		resolve func(string) ([]string, bool)
+		want    string
+	}{
+		{"empty exchange list", func(string) ([]string, bool) { return nil, true }, "daemon account has no exchange projects"},
+		{"no resolver", nil, "held to exchange projects"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			against := deps
+			against.DaemonProjects = test.resolve
+			denied, err := Decide(t.Context(), against, services, request)
+			require.ErrorContains(t, err, test.want)
+			require.Empty(t, denied.Grant.Publish)
+			require.Empty(t, denied.Grant.Subscribe)
+		})
+	}
+}
+
 func TestProofFrontierRequiresItsConfiguredServiceAccount(t *testing.T) {
 	t.Parallel()
 	now := time.Now()

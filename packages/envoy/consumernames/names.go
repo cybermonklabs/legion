@@ -134,6 +134,9 @@ type CreateRequest struct {
 	Create CreateFunc
 	First  func(ctx context.Context) (Start, error)
 	Lower  uint64
+	// ExactFirst keeps a split consumer's starting sequence instead of lowering
+	// it to the enrollment boundary.
+	ExactFirst bool
 }
 
 const MaxConflicts = 16
@@ -380,7 +383,7 @@ func (n *Names) startFor(ctx context.Context, sel Selection, req CreateRequest) 
 	if err != nil {
 		return Start{}, err
 	}
-	if n.cfg.NativeFirstCreate && start.Native != "" {
+	if req.ExactFirst || n.cfg.NativeFirstCreate && start.Native != "" {
 		return start, nil
 	}
 	if b := sel.State.Boundary; b > 0 {
