@@ -14,6 +14,7 @@
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+self=$here/timing-job-launch.sh
 repo=$(cd "$here/../../../.." && pwd)
 label_key=theorem.dev/timing-set
 label=$(<"$here/timing-label") || exit 2
