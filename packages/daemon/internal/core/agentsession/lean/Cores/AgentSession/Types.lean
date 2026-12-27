@@ -132,7 +132,7 @@ inductive Event where
   | leaseLost
   | recovered (live exited missing : List String)
   | contextFull (method : String)
-  | compactFailed (historyRefused stopping : Bool)
+  | compactFailed (historyRefused stopping interrupted : Bool)
   | limitReached (turn : Int64)
   | stopRequested (seq : Int64) (origins : List String)
   | childrenStopping (seq request : Int64) (children : List ChildAsk)
@@ -147,6 +147,7 @@ inductive Event where
   | evidenceAsked (seq request : Int64) (unresolved : List Incarnation)
   | completeRefused (request : Int64)
   | retryStops
+  | launchReserved (seq : Int64) (incarnation : Incarnation)
 deriving DecidableEq, Repr, Inhabited
 
 inductive Effect where

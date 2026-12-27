@@ -157,13 +157,13 @@ def LimitKillsRunning (st : State → Event → State × List Effect) : Prop :=
     (st s (.limitReached s.turn)).1 = s) ∧
   (∀ (s : State) (r : Bool), s.lost = false → (s.phase = .starting ∨ s.phase = .running) →
     s.cancel = .none →
-    (∃ ks, .applyCancel s.turn ks (failedCompactionCode r) ∈ (st s (.compactFailed r false)).2) ∧
-    (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s (.compactFailed r false)).2) ∧
-    (∀ id, .runTool id ∉ (st s (.compactFailed r false)).2) ∧
-    (st s (.compactFailed r false)).1.cancel ≠ .none ∧
-    (st s (.compactFailed r false)).1.code = failedCompactionCode r ∧
+    (∃ ks, .applyCancel s.turn ks (failedCompactionCode r) ∈ (st s (.compactFailed r false false)).2) ∧
+    (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s (.compactFailed r false false)).2) ∧
+    (∀ id, .runTool id ∉ (st s (.compactFailed r false false)).2) ∧
+    (st s (.compactFailed r false false)).1.cancel ≠ .none ∧
+    (st s (.compactFailed r false false)).1.code = failedCompactionCode r ∧
     (s.phase = .running → (∀ c ∈ s.calls, c.status = .done) →
-      ∃ ins, .endTurn (failedCompactionCode r) ins "" ∈ (st s (.compactFailed r false)).2)) ∧
+      ∃ ins, .endTurn (failedCompactionCode r) ins "" ∈ (st s (.compactFailed r false false)).2)) ∧
   (∀ (s : State) (q : Int64) (code : TurnCode), s.lost = false → s.seq < q → s.phase ≠ .idle →
     s.cancel ≠ .cancelled →
     (st s (.cancelApplied q s.turn code)).1.cancel = .cancelled ∧

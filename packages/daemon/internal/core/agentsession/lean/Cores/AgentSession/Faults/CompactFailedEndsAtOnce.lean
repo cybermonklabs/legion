@@ -7,7 +7,7 @@ open AgentSession
 
 def stepOldCompactFailed (s : State) (e : Event) : State × List Effect :=
   match e with
-  | .compactFailed r stopping =>
+  | .compactFailed r stopping _ =>
     if stopping then step s e
     else if s.lost then (s, [])
     else if s.phase == .running then
@@ -29,10 +29,10 @@ theorem breaks_limitKillsRunning : ¬ LimitKillsRunning stepOldCompactFailed := 
   decide
 
 theorem valid :
-    (step running (.compactFailed false false)).2 = [.applyCancel 1 ["a"] .contextOverflow, .killTool "a"] ∧
-      (step running (.compactFailed true false)).2 = [.applyCancel 1 ["a"] .historyRefused, .killTool "a"] ∧
-      (stepOldCompactFailed running (.compactFailed false false)).2 = [.endTurn .contextOverflow [1] ""] ∧
-      (stepOldCompactFailed running (.compactFailed true false)).2 = [.endTurn .historyRefused [1] ""] := by
+    (step running (.compactFailed false false false)).2 = [.applyCancel 1 ["a"] .contextOverflow, .killTool "a"] ∧
+      (step running (.compactFailed true false false)).2 = [.applyCancel 1 ["a"] .historyRefused, .killTool "a"] ∧
+      (stepOldCompactFailed running (.compactFailed false false false)).2 = [.endTurn .contextOverflow [1] ""] ∧
+      (stepOldCompactFailed running (.compactFailed true false false)).2 = [.endTurn .historyRefused [1] ""] := by
   decide
 
 /--

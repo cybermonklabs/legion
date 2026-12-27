@@ -21,7 +21,7 @@ instance : Wire Event where
     | .leaseLost => tag 13 rest
     | .recovered l x m => tag 14 <| Wire.put l <| Wire.put x <| Wire.put m rest
     | .contextFull m => tag 15 <| Wire.put m rest
-    | .compactFailed r s => tag 16 <| Wire.put r <| Wire.put s rest
+    | .compactFailed r s i => tag 16 <| Wire.put r <| Wire.put s <| Wire.put i rest
     | .limitReached t => tag 18 <| Wire.put t rest
     | .stopRequested q o => tag 19 <| Wire.put q <| Wire.put o rest
     | .childrenStopping q r c => tag 20 <| Wire.put q <| Wire.put r <| Wire.put c rest
@@ -36,6 +36,7 @@ instance : Wire Event where
     | .evidenceAsked q r u => tag 28 <| Wire.put q <| Wire.put r <| Wire.put u rest
     | .completeRefused r => tag 29 <| Wire.put r rest
     | .retryStops => tag 30 rest
+    | .launchReserved q i => tag 31 <| Wire.put q <| Wire.put i rest
   get bs := match Wire.get (α := Int64) bs with
     | some (i, bs) =>
       if i = 0 then do
@@ -102,7 +103,8 @@ instance : Wire Event where
       else if i = 16 then do
         let (r, bs) ← Wire.get bs
         let (s, bs) ← Wire.get bs
-        pure (.compactFailed r s, bs)
+        let (interrupted, bs) ← Wire.get bs
+        pure (.compactFailed r s interrupted, bs)
       else if i = 18 then do
         let (t, bs) ← Wire.get bs
         pure (.limitReached t, bs)
@@ -156,6 +158,10 @@ instance : Wire Event where
         let (r, bs) ← Wire.get bs
         pure (.completeRefused r, bs)
       else if i = 30 then pure (.retryStops, bs)
+      else if i = 31 then do
+        let (q, bs) ← Wire.get bs
+        let (n, bs) ← Wire.get bs
+        pure (.launchReserved q n, bs)
       else none
     | none => none
   get_put x rest := by cases x <;> simp [tag, bind, Option.bind]
@@ -179,7 +185,7 @@ instance : Mark Event where
     | .leaseLost => .leaseLost
     | .recovered l x m => .recovered (Mark.mark (p + 1) l) (Mark.mark (p + 2) x) (Mark.mark (p + 3) m)
     | .contextFull m => .contextFull (Mark.mark (p + 1) m)
-    | .compactFailed r s => .compactFailed (Mark.mark (p + 1) r) (Mark.mark (p + 2) s)
+    | .compactFailed r s i => .compactFailed (Mark.mark (p + 1) r) (Mark.mark (p + 2) s) (Mark.mark (p + 3) i)
     | .limitReached t => .limitReached (Mark.mark (p + 1) t)
     | .stopRequested q o => .stopRequested (Mark.mark (p + 1) q) (Mark.mark (p + 2) o)
     | .childrenStopping q r c =>
@@ -197,4 +203,5 @@ instance : Mark Event where
       .evidenceAsked (Mark.mark (p + 1) q) (Mark.mark (p + 2) r) (Mark.mark (p + 3) u)
     | .completeRefused r => .completeRefused (Mark.mark (p + 1) r)
     | .retryStops => .retryStops
+    | .launchReserved q i => .launchReserved (Mark.mark (p + 1) q) (Mark.mark (p + 2) i)
 end AgentSession

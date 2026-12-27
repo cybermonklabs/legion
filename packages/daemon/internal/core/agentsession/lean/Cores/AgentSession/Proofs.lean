@@ -405,8 +405,8 @@ private theorem limitReached_mem (s : State) (t : Int64) :
     · exact Or.inr ⟨k, rfl⟩
   · simp
 
-private theorem compactFailed_mem (s : State) (r stopping : Bool) :
-    ∀ x ∈ (compactFailed s r stopping).2, x.benign = true ∨ ∃ k, x = .killTool k := by
+private theorem compactFailed_mem (s : State) (r stopping interrupted : Bool) :
+    ∀ x ∈ (compactFailed s r stopping interrupted).2, x.benign = true ∨ ∃ k, x = .killTool k := by
   unfold compactFailed
   split
   · intro x hx; exact Or.inl (tryComplete_benign _ x hx)
@@ -577,7 +577,7 @@ private theorem step_mem (s : State) (e : Event) (x : Effect) (hx : x ∈ (step 
     | turnEnded q t c => exact bk (fresh q _ (fun s' y hy => Or.inl (turnEnded_benign s' q t c y hy)) hx)
     | checkpoint q c => exact bk (tc q (checkpoint · c) hx)
     | leaseLost => simp at hx
-    | compactFailed r stopping => exact bk (compactFailed_mem _ r stopping x hx)
+    | compactFailed r stopping interrupted => exact bk (compactFailed_mem _ r stopping interrupted x hx)
     | recovered live exited missing =>
       rcases recovered_mem _ _ _ x hx with h | h | ⟨id, h1, h2, h3⟩ | ⟨h1, h2, h3, h4, h5⟩
       · exact Or.inl h
@@ -936,7 +936,7 @@ private theorem step_keeps (s : State) (e : Event) (hc : e.isCheckpoint = false)
     | checkpoint q c => simp [Event.isCheckpoint] at hc
     | opened p => exact keeps_refl _
     | leaseLost => exact keeps_refl _
-    | compactFailed r stopping =>
+    | compactFailed r stopping interrupted =>
       simp only [compactFailed]
       split <;> simp [thenComplete_fst, stopTurn_calls, keeps_refl]
     | contextFull m =>
@@ -1324,9 +1324,9 @@ theorem cancelKillsRunning : CancelKillsRunning step := by
         split <;> exact Or.inl hc
       | opened p => exact Or.inl hc
       | leaseLost => exact Or.inl hc
-      | compactFailed r =>
+      | compactFailed r stopping interrupted =>
         simp only [compactFailed]
-        exact Or.inl (stopTurn_cancel_ne _ _ hc)
+        split <;> exact Or.inl (stopTurn_cancel_ne _ _ hc) <;> exact Or.inl (tryComplete_cancel_ne _ hc)
       | recovered live exited missing => exact Or.inl hc
       | contextFull m =>
         simp only [contextFull]
@@ -1453,7 +1453,7 @@ theorem limitKillsRunning : LimitKillsRunning step := by
     simp only [List.mem_cons, List.mem_map]
     exact Or.inr ⟨c.id, hkill c hc' hm, rfl⟩
   · intro s r hl hp hcan
-    have hs : step s (.compactFailed r) =
+    have hs : step s (.compactFailed r false false) =
         stopTurn { s with compacting := false, method := "", coversTo := 0 }
           (failedCompactionCode r) := by
       cases r <;> simp [step, hl, compactFailed, failedCompactionCode]
@@ -1792,11 +1792,12 @@ theorem noLostInput : NoLostInput step := by
     | childEndPublished q =>
       simpa [admits, listsAt] using
         (pending_seqOfFresh s q _ fun s' => by simpa using pending_childEndPublished s').symm
-    | compactFailed r =>
-      have hc : pending (compactFailed s r).1 = pending s := by
+    | compactFailed r stopping interrupted =>
+      have hc : pending (compactFailed s r stopping interrupted).1 = pending s := by
         unfold compactFailed
-        rw [pending_stopTurn]
-        simp [pending]
+        split
+        · rw [pending_tryComplete]; simp [pending]
+        · rw [pending_thenComplete, pending_stopTurn]; simp [pending]
       simpa [admits, listsAt] using hc.symm
     | contextFull m => simpa [admits, listsAt] using (pending_contextFull s m).symm
 

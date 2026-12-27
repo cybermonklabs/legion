@@ -105,6 +105,12 @@ def toolPlanned (s : State) (id : String) (endsTurn : Bool) : State × List Effe
 def tombstone (s : State) (id : String) (q : Int64) : Call :=
   ⟨id, .executor, s.turn, .done, q, q, false⟩
 
+def noteIncarnation (s : State) (q : Int64) (incarnation : Incarnation) : State :=
+  { s with
+    awaitingEvidence := withWait s.awaitingEvidence incarnation fun w =>
+      { w with lastStarted := if w.lastStarted < q then q else w.lastStarted },
+    evidenceRound := 0 }
+
 def toolStarted (s : State) (id : String) (q : Int64) (incarnation : Incarnation) : State :=
   let next :=
     if known s.calls id then
@@ -114,10 +120,7 @@ def toolStarted (s : State) (id : String) (q : Int64) (incarnation : Incarnation
           else c }
     else { s with calls := s.calls ++ [tombstone s id q] }
   if incarnation.id != "" && !placedOn s.calls id .driver then
-    { next with
-      awaitingEvidence := withWait s.awaitingEvidence incarnation fun w =>
-        { w with lastStarted := if w.lastStarted < q then q else w.lastStarted },
-      evidenceRound := 0 }
+    noteIncarnation next q incarnation
   else next
 
 def toolResult (s : State) (id : String) (q : Int64) (r : ResultStatus) : State × List Effect :=
@@ -230,9 +233,9 @@ def turnEnded (s : State) (q t : Int64) (code : TurnCode) : State × List Effect
   else (s, [])
 
 
-def compactFailed (s : State) (historyRefused stopping : Bool) : State × List Effect :=
+def compactFailed (s : State) (historyRefused stopping interrupted : Bool) : State × List Effect :=
   let cleared := { s with compacting := false, method := "", coversTo := 0 }
-  if stopping then tryComplete cleared
+  if stopping || interrupted then tryComplete cleared
   else thenComplete (stopTurn cleared (if historyRefused then .historyRefused else .contextOverflow))
 
 def recoverCall (s : State) (found : List String) (c : Call) : Call × List Effect :=
@@ -298,7 +301,7 @@ def step (s : State) (e : Event) : State × List Effect :=
     | .leaseLost => ({ s with lost := true }, [])
     | .recovered live exited _ => recovered s live exited
     | .contextFull m => contextFull s m
-    | .compactFailed r stopping => compactFailed s r stopping
+    | .compactFailed r stopping interrupted => compactFailed s r stopping interrupted
     | .stopRequested q origins => seqOfFresh s q (stopRequested · q origins)
     | .childrenStopping q request children => seqOfFresh s q (childrenStopping · request children)
     | .childStopped q child request => seqOfFresh s q (childStopped · child request)
@@ -312,6 +315,7 @@ def step (s : State) (e : Event) : State × List Effect :=
     | .evidenceAsked q request _ => seqOfFresh s q fun s => (evidenceAsked s request, [])
     | .completeRefused request => completeRefused s request
     | .retryStops => tryComplete s
+    | .launchReserved q i => seqOfFresh s q fun s' => (noteIncarnation s' q i, [])
 
 def runWith (step : State → Event → State × List Effect) : State → List Event → State × List Effect
   | s, [] => (s, [])

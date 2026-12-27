@@ -328,8 +328,8 @@ theorem stopInv : StopInv step := by
     | leaseLost => exact h
     | recovered live exited missing => exact recovered_inv s live exited h
     | contextFull method => exact contextFull_inv s method h
-    | compactFailed history stopping =>
-      change StopInvariant (compactFailed s history stopping).1
+    | compactFailed history stopping interrupted =>
+      change StopInvariant (compactFailed s history stopping interrupted).1
       unfold compactFailed
       dsimp only
       split
