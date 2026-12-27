@@ -14,6 +14,8 @@ var ErrInTurn = wait.New("the claim's agent is in a turn, and the daemon's end c
 
 var ErrPauseEnded = errors.New("the pause this end names has ended, so nothing was ended")
 
+var ErrNotThatIncarnation = errors.New("the claim does not run the incarnation this end names, so nothing was ended")
+
 func endSession(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestEnd)
 	reason := request.Reason
@@ -21,9 +23,17 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		m.log.Info("supervise: the pause this end names has ended; nothing is ended", "pause", request.Pause, "reason", reason)
 		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, ErrPauseEnded)
 	}
+	if request.Incarnation != "" && (m.claim.Locator == nil || m.claim.Locator.Incarnation != request.Incarnation) {
+		m.log.Info("supervise: the end names an incarnation the claim does not run; nothing is ended",
+			"incarnation", request.Incarnation, "runs", m.claim.Locator != nil, "reason", reason)
+		return fmt.Errorf("end %s at incarnation %s: %w", m.claim.Token, request.Incarnation, ErrNotThatIncarnation)
+	}
 	kind, cut := daemonEnd, "the daemon ended the session in its turn: "+reason
-	if request.ProjectRelease {
+	switch {
+	case request.ProjectRelease:
 		kind, cut = releaseEnd, "the daemon ended the session in its turn: the project release's bound passed"
+	case request.Suspend:
+		kind = suspendEnd
 	}
 	release := request.Release && !request.ProjectRelease
 	if m.claim.State == StateWorking {
@@ -128,7 +138,7 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	m.claim.State = StateQueued
 	m.claim.EndKeptTask = m.endKeepsTask(kind)
 	m.claim.ProjectReleaseStopped = kind == releaseEnd
-	if p := m.claim.Pending; p != nil && p.Phase != "" && !m.claim.EndKeptTask {
+	if p := m.claim.Pending; p != nil && p.Phase != "" && !m.claim.EndKeptTask && m.claim.Held == "" {
 		m.endRetires = p.ID
 	}
 	m.awaitRecord(after)
@@ -161,6 +171,7 @@ const (
 	daemonEnd endKind = iota
 	deadEnd
 	releaseEnd
+	suspendEnd
 	stopEnd
 	closeEnd
 	exitEnd
@@ -178,7 +189,7 @@ func (k endKind) cause() string {
 
 func (m *Machine) endKeepsTask(kind endKind) bool {
 	switch kind {
-	case closeEnd, deadEnd, releaseEnd:
+	case closeEnd, deadEnd, releaseEnd, suspendEnd:
 		return true
 	case stopEnd, exitEnd:
 		return !m.claim.treeRoot()

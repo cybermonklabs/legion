@@ -249,7 +249,9 @@ func (r effectReconciler) suspended(ctx context.Context, row store.EffectReconci
 		return effectSettles(effectGone, evidence)
 	}
 	if p.machine != nil {
-		if err := p.machine.Handle(ctx, supervise.RequestStop{Claim: row.Claim, By: supervise.AskedByDaemon}); err != nil {
+		err := p.machine.Handle(ctx, supervise.RequestEnd{Claim: row.Claim, Incarnation: row.Incarnation, Suspend: true,
+			CutsTurn: true, Reason: "the reconciler completes a suspend whose lease ended before it finished"})
+		if err != nil {
 			return effectPends("the claim's machine could not stop the incarnation: " + err.Error())
 		}
 		evidence["stoppedBy"] = "machine"
@@ -275,8 +277,8 @@ func (r effectReconciler) launched(ctx context.Context, row store.EffectReconcil
 		}
 		return effectPends(fmt.Sprintf("the runtime runs incarnation %s, which claim %s does not hold; %s",
 			row.Incarnation, row.Claim, effectNoSecondSpawn))
-	case runtime.Gone:
-		return effectSettles(effectAbsent, map[string]string{"incarnation": row.Incarnation, "probe": string(runtime.Gone)})
+	case runtime.Gone, runtime.NotRecordedProcess:
+		return effectSettles(effectAbsent, map[string]string{"incarnation": row.Incarnation, "probe": string(p.observed.Kind)})
 	}
 	return effectPends(fmt.Sprintf("the runtime reads incarnation %s as %s (%s); %s",
 		row.Incarnation, p.observed.Kind, p.observed.Detail, effectNoSecondSpawn))
@@ -297,14 +299,6 @@ func (r effectReconciler) tornDown(ctx context.Context, row store.EffectReconcil
 	if target == "" && owes && owed.Stage == "recorded" {
 		target = owed.PodUID
 	}
-	if target == "" {
-		return effectBlocks(fmt.Sprintf("release %d recorded no pod, and the issue runs in %s",
-			row.ReleaseID, effectPodWord(now, read)))
-	}
-	if !read {
-		return effectBlocks(fmt.Sprintf("the pod of %s could not be read, so the delete of %s has no verified target",
-			row.Issue, target))
-	}
 	settles := func(outcome string, evidence map[string]string) effectReading {
 		read := effectSettles(outcome, evidence)
 		if owes {
@@ -312,8 +306,16 @@ func (r effectReconciler) tornDown(ctx context.Context, row store.EffectReconcil
 		}
 		return read
 	}
-	if now == "" {
-		return settles(effectAbsent, map[string]string{"target": target, "pod": "none"})
+	if read && now == "" {
+		return settles(effectAbsent, map[string]string{"target": cmp.Or(target, "none recorded"), "pod": "none"})
+	}
+	if target == "" {
+		return effectBlocks(fmt.Sprintf("release %d recorded no pod, and the issue runs in %s",
+			row.ReleaseID, effectPodWord(now, read)))
+	}
+	if !read {
+		return effectBlocks(fmt.Sprintf("the pod of %s could not be read, so the delete of %s has no verified target",
+			row.Issue, target))
 	}
 	if now != target {
 		return settles(effectReplacement, map[string]string{"target": target, "pod": now})
@@ -427,9 +429,11 @@ func (r effectReconciler) keepPending(ctx context.Context, row store.EffectRecon
 	if reason == "" {
 		reason = "this sweep read no evidence that settles the call"
 	}
-	if err := r.store.KeepEffectPending(ctx, row.ID, row.LeaseToken, reason); err != nil && ctx.Err() == nil {
-		r.log.Error(effectLane+": record why a call stays unsettled", "row", row.ID,
-			"operation", row.Operation, "reason", reason, "error", err)
+	if reason != row.Reason {
+		if err := r.store.KeepEffectPending(ctx, row.ID, row.LeaseToken, reason); err != nil && ctx.Err() == nil {
+			r.log.Error(effectLane+": record why a call stays unsettled", "row", row.ID,
+				"operation", row.Operation, "reason", reason, "error", err)
+		}
 	}
 	r.log.Info(effectLane+": outstanding work", "row", row.ID, "operation", row.Operation,
 		"issue", row.Issue, "claim", row.Claim, "reason", reason)

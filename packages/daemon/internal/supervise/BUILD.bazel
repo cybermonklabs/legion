@@ -226,6 +226,7 @@ go_test(
         "start_work_test.go",
         "stop_fence_test.go",
         "stream_rig_test.go",
+        "suspend_end_test.go",
         "table_test.go",
         "takeback_restart_test.go",
         "task_confirmed_test.go",

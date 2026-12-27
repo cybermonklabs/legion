@@ -120,8 +120,8 @@ func (s *Store) PendingEffects(ctx context.Context, project string) ([]EffectRec
 
 // PendingProcessEffectOf reads the oldest pending call on a process of the claim that the runtime
 // can still be asked about: a supervise start, an uncertain launch or a leased suspend whose
-// incarnation has a captured locator or is the incarnation the claim holds now. While one stands,
-// that incarnation of the claim may still run.
+// incarnation has a captured locator, is the incarnation held names, or is the incarnation the
+// stored claim holds now. While one stands, that incarnation of the claim may still run.
 func (s *Store) PendingProcessEffectOf(ctx context.Context, token claim.Token, held string) (EffectReconciliation, bool, error) {
 	var effect EffectReconciliation
 	found := false
@@ -129,7 +129,8 @@ func (s *Store) PendingProcessEffectOf(ctx context.Context, token claim.Token, h
 		var err error
 		effect, err = scanEffect(tx.QueryRow(ctx, `select `+effectColumns+` from effect_reconciliations
 			where claim_token = $1 and state = 'pending' and operation in ('supervise_start', 'launch_uncertain', 'suspend')
-				and incarnation <> '' and (locator is not null or incarnation = $2)
+				and incarnation <> '' and (locator is not null or incarnation = $2
+					or incarnation = (select c.locator->>'incarnation' from claims c where c.token = $1))
 			order by id limit 1`, string(token), held))
 		found = err == nil
 		if errors.Is(err, pgx.ErrNoRows) {

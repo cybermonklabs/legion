@@ -185,7 +185,9 @@ create table if not exists effect_reconciliations (
     constraint effect_reconciliations_settled check (
         (state = 'settled') = (settled_at is not null) and (settled_at is null) = (outcome is null))
 );
+alter table effect_reconciliations add column if not exists locator jsonb;
 create index if not exists effect_reconciliations_pending on effect_reconciliations (project, id) where state = 'pending';
+create index if not exists effect_reconciliations_pending_claim on effect_reconciliations (claim_token) where state = 'pending';
 
 create table if not exists writer_retirements (
     project text not null,
