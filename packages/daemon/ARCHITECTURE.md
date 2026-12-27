@@ -214,7 +214,7 @@ A fact passes through one pipeline:
   A held refresh produces no dedicated notice, issue message, alert or telling log, and has no telling timer or stored told state.
   Held re-registration keeps the normal 200 body, and readiness and accepted activity keep exactly empty 204 responses.
   A stale native Codex launch may also report its existing secret-authenticated turn outcome without a previously marked hold.
-  The serialized recorder checks the current capability, exact session, generation, recorded backend and live launch before ordinary recording and its existing 200 response.
+  The serialized recorder checks the current capability, exact session, generation, recorded backend and recorded process before ordinary recording and its existing 200 response.
   That outcome supplies no activity evidence, so it cannot settle the background hold.
   Boot-token callers and other backends retain their outcome admission rules.
   Authentication, session, body and authenticated-generation checks still apply, and unrelated routes keep their stale-contract refusals.

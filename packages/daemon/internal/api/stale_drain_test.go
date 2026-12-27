@@ -706,3 +706,117 @@ func TestStaleCodexBootOutcomeKeepsItsExistingAdmission(t *testing.T) {
 		t.Fatalf("boot outcome = %d %s (%+v), want ordinary 200", response.Code, response.Body, answer)
 	}
 }
+
+func TestAlreadyServedStaleCodexClaimsEnforceExactIdentityOnTurnOutcome(t *testing.T) {
+	t.Parallel()
+	stale := DaemonAPIVersion() - 1
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T) (*harness, liveClaim)
+	}{
+		{
+			name: "in a turn",
+			setup: func(t *testing.T) (*harness, liveClaim) {
+				h := newDrainHarness(t)
+				seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+				worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+				h.makeStale(t, worker.token, worker.session, worker.secret, stale)
+				seedCompactionBackend(t, h, worker.token, runtime.BackendCodex, h.stored(worker.token).SessionFile)
+				if c := h.stored(worker.token); c.State != supervise.StateWorking || c.UpdateRound != "" || c.PluginContract != stale {
+					t.Fatalf("in-turn Codex claim = %s round %q contract %d, want working in no round on %d",
+						c.State, c.UpdateRound, c.PluginContract, stale)
+				}
+				return h, worker
+			},
+		},
+		{
+			name: "in an update round",
+			setup: func(t *testing.T) (*harness, liveClaim) {
+				h := newDrainHarness(t)
+				worker := staleIdleWorker(t, h)
+				seedCompactionBackend(t, h, worker.token, runtime.BackendCodex, h.stored(worker.token).SessionFile)
+				m, ok := h.supervisor.Machine(worker.token)
+				if !ok {
+					t.Fatalf("no machine for %s", worker.token)
+				}
+				if err := m.Handle(h.ctx, supervise.PodUpdateOpen{Claim: worker.token, Round: testUpdateRound, Reasons: "image"}); err != nil {
+					t.Fatalf("open the update round: %v", err)
+				}
+				if c := h.stored(worker.token); c.State != supervise.StateIdle || c.UpdateRound != testUpdateRound || c.PluginContract != stale {
+					t.Fatalf("update-round Codex claim = %s round %q contract %d, want idle in %q on %d",
+						c.State, c.UpdateRound, c.PluginContract, testUpdateRound, stale)
+				}
+				return h, worker
+			},
+		},
+		{
+			name: "no plugin install",
+			setup: func(t *testing.T) (*harness, liveClaim) {
+				h := newNoInstallHarness(t, func(c supervise.Claim) bool { return c.Role == claim.RoleImplementer })
+				worker := staleIdleWorker(t, h)
+				seedCompactionBackend(t, h, worker.token, runtime.BackendCodex, h.stored(worker.token).SessionFile)
+				if c := h.stored(worker.token); c.State != supervise.StateIdle || c.UpdateRound != "" || c.PluginContract != stale {
+					t.Fatalf("no-install Codex claim = %s round %q contract %d, want idle in no round on %d",
+						c.State, c.UpdateRound, c.PluginContract, stale)
+				}
+				return h, worker
+			},
+		},
+		{
+			name: "non-relaunchable daemon",
+			setup: func(t *testing.T) (*harness, liveClaim) {
+				h := newHarnessUnrelaunchable(t)
+				worker := staleIdleWorker(t, h)
+				seedCompactionBackend(t, h, worker.token, runtime.BackendCodex, h.stored(worker.token).SessionFile)
+				if c := h.stored(worker.token); c.State != supervise.StateIdle || c.UpdateRound != "" || c.PluginContract != stale {
+					t.Fatalf("non-relaunchable Codex claim = %s round %q contract %d, want idle in no round on %d",
+						c.State, c.UpdateRound, c.PluginContract, stale)
+				}
+				return h, worker
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, worker := tc.setup(t)
+			before := h.stored(worker.token)
+			if before.RecordedSessionBackend() != runtime.BackendCodex {
+				t.Fatalf("recorded backend = %q, want %q", before.RecordedSessionBackend(), runtime.BackendCodex)
+			}
+			good := claim.TurnOutcomeRequest{
+				AgentCaller: claim.AgentCaller{ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret},
+				Generation:  before.Generation, Sequence: 1, Outcome: claim.TurnRefused,
+				HTTPStatus: 429, Unprompted: true, Message: "rate limited",
+			}
+
+			wrongSession := good
+			wrongSession.SessionID = "ses_another"
+			response, _ := h.turnOutcome(wrongSession)
+			wantRefusal(t, response, claim.InvalidSecret.Status, claim.InvalidSecret.Message)
+			if after := h.stored(worker.token); len(after.TurnOutcomes) != 0 || after.ProviderErrorRun != before.ProviderErrorRun ||
+				after.State != before.State || after.Generation != before.Generation {
+				t.Fatalf("wrong session mutated claim: %+v", after)
+			}
+
+			wrongGen := good
+			wrongGen.Generation = before.Generation + 1
+			response, _ = h.turnOutcome(wrongGen)
+			wantRefusal(t, response, claim.StaleGeneration.Status, claim.StaleGeneration.Message)
+			if after := h.stored(worker.token); len(after.TurnOutcomes) != 0 || after.ProviderErrorRun != before.ProviderErrorRun ||
+				after.State != before.State || after.Generation != before.Generation {
+				t.Fatalf("another generation mutated claim: %+v", after)
+			}
+
+			response, answer := h.turnOutcome(good)
+			if response.Code != http.StatusOK || answer != (claim.TurnOutcomeResponse{RefusedRun: 1}) {
+				t.Fatalf("valid outcome = %d %s (%+v), want 200 with one refusal", response.Code, response.Body, answer)
+			}
+			if after := h.stored(worker.token); len(after.TurnOutcomes) != 1 ||
+				after.TurnOutcomes[0].Generation != before.Generation ||
+				after.TurnOutcomes[0].Sequence != 1 || !after.TurnOutcomes[0].Refused ||
+				after.ProviderErrorRun != 1 || after.Generation != before.Generation || after.State != before.State {
+				t.Fatalf("after valid outcome: %+v", after)
+			}
+		})
+	}
+}

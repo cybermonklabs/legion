@@ -289,7 +289,7 @@ func TestStaleNativeOutcomeRechecksIdentityBeforeRecoveringCarriedTask(t *testin
 		{"generation", func(c *Claim) { c.Generation++ }},
 		{"capability", func(c *Claim) { c.CapabilityHash = []byte("next-capability") }},
 		{"backend", func(c *Claim) { c.SessionRun.Backend = runtime.BackendOmp }},
-		{"no live launch", func(c *Claim) { c.Locator = nil }},
+		{"no recorded process", func(c *Claim) { c.Locator = nil }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			h := carriedTaskEnded(t, runtime.BackendCodex)

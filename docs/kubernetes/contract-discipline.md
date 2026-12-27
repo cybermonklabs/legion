@@ -168,7 +168,7 @@ Held re-registration returns the existing 200 registration body and secret, with
 Readiness and accepted activity return exactly empty 204 responses, without JSON.
 The normal deployed plugin readers need no bundle update, and this drain changes no request shape or `DaemonAPIFloor`.
 A native Codex launch may also submit its existing secret-authenticated `claims/turn-outcome` despite a contract mismatch, without a previously marked hold.
-The machine checks the current capability, exact session, launch generation, recorded Codex backend and live launch before recording.
+The machine checks the current capability, exact session, launch generation, recorded Codex backend and recorded process before recording.
 An accepted report uses ordinary outcome history, duplicate handling, carried-task recovery and provider-error policy, and returns the existing 200 body with `refusedRun` and `failed`.
 Malformed native report bodies remain decoder failures answered 400.
 An outcome establishes no background settlement: a launch with no activity evidence remains held as `unreported`.

@@ -2,7 +2,7 @@ kind: Changed
 body: >-
   Adds the fixture for daemon API entry 20261227065450 (native-codex-outcome-drain).
   A native Codex launch's secret-authenticated turn outcome can be recorded during a plugin-contract
-  mismatch after serialized live-identity checks, without a previously marked refresh hold.
+  mismatch after serialized identity and recorded-process checks, without a previously marked refresh hold.
   The existing request and 200 response shapes, including refusedRun and failed, remain unchanged.
 time: 2026-12-27T06:54:50Z
 custom:

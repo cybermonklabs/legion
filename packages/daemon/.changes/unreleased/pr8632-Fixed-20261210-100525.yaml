@@ -8,7 +8,7 @@ body: |-
     authenticated-generation checks remain in place. The project controller keeps its immediate refresh.
     Native Codex launches may also send their existing secret-authenticated turn outcomes despite
     a contract mismatch, without a marked hold. Serialized recording rechecks the capability,
-    exact session, generation, recorded backend and live launch. The ordinary 200 outcome and
+    exact session, generation, recorded backend and recorded process. The ordinary 200 outcome and
     provider policy remain unchanged; an outcome does not establish background settlement.
     Contract entry 20261227065450 (native-codex-outcome-drain) changes no wire shape or API floor.
     A fresh matching zero-work report removes the background hold when no turn runs. It posts no

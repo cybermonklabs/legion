@@ -10,8 +10,8 @@ package api
 // entry preserves.
 //
 // The claim's machine compares the report with the claim before it records the outcome: it
-// refuses another secret, another session, a backend that is no longer Codex or a launch with no
-// live process with `403` claim.InvalidSecret, and another generation with `409`
+// refuses another secret, another session, a backend that is no longer Codex or a launch that
+// records no process with `403` claim.InvalidSecret, and another generation with `409`
 // claim.StaleGeneration, and records nothing. An admitted report is recorded as any other: the
 // same `200` with `refusedRun` and `failed`, the same outcome window, the same reading of a
 // repeated report, and the same rules for a carried task and a provider error. A body the route
