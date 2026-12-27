@@ -243,6 +243,15 @@ func (r *pacingLive) makeDue(row int64) {
 	}
 }
 
+func (r *pacingLive) makeStartsDue(issue string) {
+	r.t.Helper()
+	if _, err := r.st.Pool().Exec(context.Background(), `update outbox set next_at = now()
+		where issue = $1 and kind = $2 and payload->>'op' = 'start' and next_at > now() and next_at <= $3`,
+		issue, string(record.OutboxKindSupervise), r.clock.Now()); err != nil {
+		r.t.Fatalf("make the start rows of %s due: %v", issue, err)
+	}
+}
+
 func (r *pacingLive) waitingNow() map[pacingKey]api.WakeWaiting {
 	r.t.Helper()
 	waiting := map[pacingKey]api.WakeWaiting{}

@@ -361,6 +361,9 @@ func (r *pacingLive) controllerAction(controller *p0StartLive, path string, w *p
 	if status != http.StatusOK && status != http.StatusAccepted {
 		r.t.Fatalf("the controller's %s of %s = %d %s, want 200 or 202", path, w.name, status, body)
 	}
+	if path == "/legion/v1/agents/retry" {
+		r.makeStartsDue(w.issue)
+	}
 }
 
 func (r *pacingLive) awaitClaimState(token claim.Token, state supervise.ClaimState) {
@@ -405,6 +408,9 @@ func (r *pacingLive) operatorAction(w *pacingWake, action string) {
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(w.key.claim)+"/"+action, nil, true)
 	if status != http.StatusOK && status != http.StatusAccepted {
 		r.t.Fatalf("the operator's %s of %s = %d %s, want 200 or 202", action, w.name, status, body)
+	}
+	if action == "retry" {
+		r.makeStartsDue(w.issue)
 	}
 }
 
