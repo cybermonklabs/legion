@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/refs/block_scope.go b/packages/envoy/internal/dispatch/refs/block_scope.go
+index e58544b315..ec9a07c112 100644
+--- a/packages/envoy/internal/dispatch/refs/block_scope.go
++++ b/packages/envoy/internal/dispatch/refs/block_scope.go
+@@ -34,7 +34,7 @@ func countedLookups(query Query, rows []edgeRow) lookupCounted {
+ 		texts := []string{}
+ 		for _, row := range rows {
+ 			if row.otherKind == BlockNodeKind && (row.kind == "mentions" || slices.Contains(pmdoc.LinkKinds(), row.kind)) {
+-				texts = append(texts, row.otherID)
++				_ = row.otherID
+ 			}
+ 		}
+ 		return func(id, seen string, viewer func() string, bind func(any) string) string {

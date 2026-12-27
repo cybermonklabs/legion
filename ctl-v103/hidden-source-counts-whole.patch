@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/refs/graph.go b/packages/envoy/internal/dispatch/refs/graph.go
+index 85ab55e383..8f1b8b6250 100644
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -495,7 +495,7 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
+ 		}
+ 	}
+ 	registry := query.list.scope.registry()
+-	if query.list.scope == nil {
++	if query.list.scope == nil && query.Direction == "out" {
+ 		registry = (&listScope{counts: countedLookups(query, rows)}).registry()
+ 	}
+ 	scopes := allScopes

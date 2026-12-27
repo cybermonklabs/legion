@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/refs/graph.go b/packages/envoy/internal/dispatch/refs/graph.go
+index 85ab55e383..82c7e77abb 100644
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1759,7 +1759,7 @@ func blockNodesAddressed(ids []string, scope blockScope, who model.Actor) (held,
+ 	if byDocument {
+ 		named = `select named.id from artifacts named where named.ref_key = any(` + documentsExpr + `)`
+ 	}
+-	owned = `a.ref_key = any(` + documentsExpr + `)`
++	owned = documentsExpr + ` is not null`
+ 	return held, named, owned, []any{ids, VisibilityArg(who), documents}, !kept
+ }
+ 

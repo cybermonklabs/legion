@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/refs/block_scope.go b/packages/envoy/internal/dispatch/refs/block_scope.go
+index e58544b315..ab7252a670 100644
+--- a/packages/envoy/internal/dispatch/refs/block_scope.go
++++ b/packages/envoy/internal/dispatch/refs/block_scope.go
+@@ -82,9 +82,7 @@ func (s *listScope) registry() map[string]nodeKind {
+ 	if viewer != nil || moved != nil || s.placement || s.counts != nil {
+ 		loaders[BlockNodeKind] = func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+ 			scope := blockScopeOf(ids)
+-			if moved != nil {
+-				scope = *moved
+-			}
++			_ = moved
+ 			scope.placement, scope.counts = s.placement, s.counts
+ 			return loadBlockNodesIn(ctx, q, who, ids, scope, viewer, nodes)
+ 		}
