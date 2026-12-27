@@ -313,7 +313,7 @@ func (s *microsoftStand) answers(t *testing.T, clientID, assertion string) bool 
 
 func azureIdentities() map[string]federatedCredential {
 	return map[string]federatedCredential{
-		"client-read":  {azureClusterIssuer, secretstest.Subject("azure.theorem.read"), secretstest.ExchangeAudience},
+		"client-read":  {azureClusterIssuer, secretstest.Subject("azure.example.read"), secretstest.ExchangeAudience},
 		"client-probe": {azureClusterIssuer, secretstest.Subject("azure.example.probe"), secretstest.ExchangeAudience},
 	}
 }
@@ -328,7 +328,7 @@ func TestEachAzureSecretMintsItsOwnSubject(t *testing.T) {
 		human               bool
 		client, otherClient string
 	}{
-		{"azure.theorem.read", "azure.theorem.read", true, "client-read", "client-probe"},
+		{"azure.example.read", "azure.example.read", true, "client-read", "client-probe"},
 		{"azure.example.probe", "azure.example.probe", false, "client-probe", "client-read"},
 		{"azure.example.probe.proxied", "azure.example.probe", false, "client-probe", "client-read"},
 	} {
@@ -436,11 +436,11 @@ func TestAServiceAccountIsMadeAtTheFirstMint(t *testing.T) {
 	mint("azure.example.probe",
 		secretstest.GetAccount("azure.example.probe", http.StatusOK),
 		secretstest.RequestToken("azure.example.probe"))
-	cluster.ConflictOnCreate("azure.theorem.read")
-	mint("azure.theorem.read",
-		secretstest.GetAccount("azure.theorem.read", http.StatusNotFound),
-		secretstest.CreateAccount("azure.theorem.read", http.StatusConflict),
-		secretstest.RequestToken("azure.theorem.read"))
+	cluster.ConflictOnCreate("azure.example.read")
+	mint("azure.example.read",
+		secretstest.GetAccount("azure.example.read", http.StatusNotFound),
+		secretstest.CreateAccount("azure.example.read", http.StatusConflict),
+		secretstest.RequestToken("azure.example.read"))
 	if calls := cluster.Recorded(); len(calls) != 8 {
 		t.Fatalf("the cluster got %d calls, %+v; want the 8 of the three mints alone", len(calls), calls)
 	}
