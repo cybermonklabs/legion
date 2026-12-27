@@ -1,5 +1,4 @@
-import Lake.Build.Usage.Decide
-import Lean.Elab.Term
+import LeanPlug.Index
 import LeanPlug.Text
 
 /-!
@@ -24,10 +23,6 @@ open Lean Lean.ModuleUsage Lake.Usage
 
 namespace LeanPlug
 
-/-- A declaration that a module of Lake keeps to itself. -/
-elab "private% " m:ident n:ident : term =>
-  Elab.Term.mkConst (mkPrivateNameCore m.getId n.getId)
-
 /-- The question whose holders are the declarers of `n`, as Lake asks it for `closureLoads`. -/
 def declarerQuestion (n : Name) : Question := {kind := .const, names := #[n], selector := .loaded, field := .exact}
 
@@ -36,10 +31,19 @@ structure Held where
   loaded : LoadedContrib
   hex : String
 
+/-- A module as some closure has it: its record, and what that closure says of it as one number (`seenAs`). -/
+structure Indexed where
+  contrib : String
+  as : UInt32
+  /-- Its names in Lake's index. -/
+  keys : ModuleKeys
+
 /-- The records of the project as they are now, with Lake's index over them. The index also holds the items of records
 that were replaced, so what is read from it counts only where `held` names the same record. -/
 structure Records where
   memo : Memo
+  /-- What closures had of each module so far. All of it is in the index. -/
+  indexed : IO.Ref (Std.HashMap Name (Array Indexed))
   held : IO.Ref (Std.HashMap Name Held)
   /-- Another number after each change of `held`. -/
   state : IO.Ref Nat
@@ -59,8 +63,8 @@ structure Records where
 
 def Records.new (memo : Memo) (toolchain : IO.Ref (Std.HashSet String)) : BaseIO Records :=
   return {
-    memo, toolchain, held := ← IO.mkRef {}, state := ← IO.mkRef 0, known := ← IO.mkRef none, twice := ← IO.mkRef {}
-    starts := ← IO.mkRef {}, waiting := ← IO.mkRef #[], lock := ← Std.Mutex.new () }
+    memo, toolchain, indexed := ← IO.mkRef {}, held := ← IO.mkRef {}, state := ← IO.mkRef 0, known := ← IO.mkRef none
+    twice := ← IO.mkRef {}, starts := ← IO.mkRef {}, waiting := ← IO.mkRef #[], lock := ← Std.Mutex.new () }
 
 /-- The slot under which the index holds view `v` of a project record for `free`: the one that Lake takes for a module
 whose importer is no `module` file, so that such a project is put into the index once. The flag in it changes no item but
@@ -75,10 +79,11 @@ def Records.project (r : Records) (key : Question) : BaseIO (Array Contributor) 
 
 def isKernel (c : Contributor) : Bool := c.kinds &&& 1 != 0
 
-def Records.declaredTwice (r : Records) (n : Name) : BaseIO Bool := do
-  let some cs := (← r.memo.index.get).find? (declarerQuestion n).itemKey | return false
-  let held ← r.held.get
-  let toolchain ← r.toolchain.get
+/-- Whether a project module declares `n` for the kernel and another module does too, by the index `index` over the
+project's records `held` and the toolchain's. -/
+def declaredTwice (index : PersistentHashMap Question (Array Contributor)) (held : Std.HashMap Name Held)
+    (toolchain : Std.HashSet String) (n : Name) : Bool := Id.run do
+  let some cs := index.find? (declarerQuestion n).itemKey | return false
   let mut first? : Option Name := none
   let mut ours := false
   let mut two := false
@@ -91,41 +96,19 @@ def Records.declaredTwice (r : Records) (n : Name) : BaseIO Bool := do
     | some m => two := two || m != c.module
   return ours && two
 
-/-- Looks again at whether each name that `c` declares for the kernel is declared twice. -/
-def Records.lookAtNames (r : Records) (c : Contrib) : BaseIO Unit := do
-  for row in c.consts do
-    if row.kinds &&& 1 != 0 then
-      let two ← r.declaredTwice row.name
-      r.twice.modify fun s => if two then s.insert row.name else s.erase row.name
+/-- Looks again at whether each name that these declare for the kernel is declared twice. -/
+def Records.lookAtNames (r : Records) (cs : Array Contrib) : BaseIO Unit := do
+  let (index, held, toolchain) := (← r.memo.index.get, ← r.held.get, ← r.toolchain.get)
+  let look (c : Contrib) : Array (Name × Bool) := c.consts.filterMap fun row =>
+    if row.kinds &&& 1 != 0 then some (row.name, declaredTwice index held toolchain row.name) else none
+  let looked ← mapSideBySide (runsOf cs 64) fun cs => return cs.flatMap look
+  r.twice.modify fun s => looked.foldl (init := s) fun s names =>
+    names.foldl (init := s) fun s (n, two) => if two then s.insert n else s.erase n
 
-/-- Puts the records that wait into the index. All that asks it calls this first. -/
-def Records.index (r : Records) : BaseIO Unit := do
-  if (← r.waiting.get).isEmpty then return
-  r.lock.atomically (m := BaseIO) do
-    let waiting ← r.waiting.get
-    for (m, _, new?) in waiting do
-      let some loaded := new? | continue
-      let cm : ClosureModule := {
-        name := m, importAll := false, isExported := false, isMeta := false, irPhases := .all, hasData := true
-        hasIR := false, arts := .ofArrays #[], origin := .workspace, loaded }
-      -- every view counts as a declarer, though Lake counts one of each module: `answerer` takes out what is too much
-      for (v, _) in loaded.contrib.moduleDigest do
-        (private% Lake.Build.Usage.Answer Lake.Usage.Memo.indexItems) r.memo cm loaded.sha256.hex (slot v)
-          (fun _ => loaded.contrib.items v false) true (some v)
-    for (_, old?, new?) in waiting do
-      for h? in [old?, new?] do
-        if let some h := h? then r.lookAtNames h.contrib
-    -- only now, since another thread that finds nothing waiting goes on without the lock
-    r.waiting.set #[]
-
-/-- Lake's answerer for `c`. For `closureLoads` Lake looks at every name in `memo.duplicated`. While it runs, it puts a
-name there also when it indexed one module twice, which is so for each module that is imported in two ways. Only names
-that two modules declare can matter, and only those are in the index that Lake keeps for the toolchain (`declarersOf`).
-So the others are taken out again. -/
-def Records.answerer (r : Records) (c : Closure) (githash : String) (exact? : String → Option String) :
-    BaseIO Answerer := do
-  r.index
-  let a ← Answerer.ofClosure c githash r.memo exact?
+/-- For `closureLoads` Lake looks at every name in `memo.duplicated`. It puts a name there also when it indexed one module
+twice, which is so for each module that is imported in two ways. Only names that two modules declare can matter, and only
+those are in the index that Lake keeps for the toolchain (`declarersOf`). So this takes the others out again. -/
+def Records.forgetSingle (r : Records) : BaseIO Unit :=
   -- Lake adds to both under this lock
   r.memo.indexLock.atomically (m := BaseIO) do
     let index ← r.memo.index.get
@@ -135,7 +118,48 @@ def Records.answerer (r : Records) (c : Closure) (githash : String) (exact? : St
     let names ← r.memo.duplicated.get
     let others := names.fold (init := #[]) fun others n => if two n then others else others.push n
     unless others.isEmpty do r.memo.duplicated.modify fun names => others.foldl (·.erase ·) names
-  return a
+
+/-- Puts the records that wait into the index. All that asks it calls this first. -/
+def Records.index (r : Records) : BaseIO Unit := do
+  if (← r.waiting.get).isEmpty then return
+  r.lock.atomically (m := BaseIO) do
+    let waiting ← r.waiting.get
+    if waiting.isEmpty then return
+    r.memo.addViews (waiting.filterMap fun (m, _, new?) => new?.map (m, ·)) slot
+    r.forgetSingle
+    r.lookAtNames <| waiting.flatMap fun (_, old?, new?) => old?.toArray ++ new?.toArray |>.map (·.contrib)
+    -- only now, since another thread that finds nothing waiting goes on without the lock
+    r.waiting.set #[]
+
+/-- All that a closure says of `cm`, from which its names in the index follow (`ModuleKeys.of`). -/
+def seenAs (cm : ClosureModule) (inServer : Bool) : UInt32 :=
+  let phases : UInt32 := match cm.irPhases with | .runtime => 0 | .comptime => 1 | .all => 2
+  [cm.importAll, cm.isExported, cm.isMeta, cm.hasData, cm.hasIR, inServer].foldl (init := phases) fun n b =>
+    2 * n + if b then 1 else 0
+
+/-- The names of each module of `c` in Lake's index, which then holds all that they give to `c`. Lake makes these names
+anew for each closure and looks for each of them in the index, though nearly all are of modules that other closures have
+in the same way. Where threads do that side by side, they wait for each other. -/
+def Records.keysOf (r : Records) (c : Closure) : BaseIO (Array ModuleKeys) := do
+  let named (cm : ClosureModule) : ModuleKeys := (private% Lake.Build.Usage.Answer Lake.Usage.ModuleKeys.of) cm c.inServer
+  let find (known : Std.HashMap Name (Array Indexed)) (cm : ClosureModule) : Option ModuleKeys := do
+    let as := seenAs cm c.inServer
+    (← (← known[cm.name]?).find? fun one => one.as == as && one.contrib == cm.loaded.sha256.hex).keys
+  let known ← r.indexed.get
+  let new := c.modules.filter fun cm => (find known cm).isNone
+  unless new.isEmpty do
+    let keys := new.map named
+    (private% Lake.Build.Usage.Answer Lake.Usage.Memo.indexClosure) r.memo {c with modules := new} keys
+    r.forgetSingle
+    r.indexed.modify fun all => (new.zip keys).foldl (init := all) fun all (cm, keys) =>
+      all.alter cm.name fun old => some <| (old.getD #[]).push {contrib := cm.loaded.sha256.hex, as := seenAs cm c.inServer, keys}
+  let known ← r.indexed.get
+  return c.modules.map fun cm => (find known cm).getD (named cm)
+
+/-- Lake's answerer for `c`, whose `Closure.outside?` this is. -/
+def Records.answerer (r : Records) (c : Closure) (githash : String) (outside? : Option Digest) : BaseIO Answerer := do
+  r.index
+  return {closure := c, githash, memo := r.memo, answers := ← IO.mkRef {}, outside?, keys := ← r.keysOf c}
 
 /-- `a` for one thread that asks much at once: with its own references to the index, for which threads would otherwise
 wait for each other at every question. The index of now holds all that the closure of `a` can give. -/
@@ -153,11 +177,11 @@ def Records.own (r : Records) : BaseIO Records := do
 
 /-- Puts the toolchain modules of `c` into the index, and looks again at the names that the project declares. -/
 def Records.addToolchain (r : Records) (c : Closure) : BaseIO Unit := do
-  discard <| r.answerer c "" fun _ => none
+  discard <| r.answerer c "" none
   r.lock.atomically (m := BaseIO) do
     for cm in c.modules do
       if cm.origin == .toolchain then r.toolchain.modify (·.insert cm.loaded.sha256.hex)
-    for (_, h) in ← r.held.get do r.lookAtNames h.loaded.contrib
+    r.lookAtNames <| (← r.held.get).toArray.map fun (_, h) => h.loaded.contrib
 
 /-- Module `m` has the record `loaded?` from now on, or none. -/
 def Records.put (r : Records) (m : Name) (loaded? : Option LoadedContrib) : BaseIO Unit := r.lock.atomically (m := BaseIO) do
@@ -205,8 +229,10 @@ def Records.free (r : Records) (githash : String) (q : Question) : BaseIO Digest
     for m in ← r.starts.get do
       let some h := held[m]? | continue
       for (v, _) in h.loaded.contrib.moduleDigest do
+        -- each by itself: one digest over several would hide a change of one behind another that has no digest
         let own := h.loaded.contrib.inits.filter (·.1 == v) |>.map (·.2)
-        unless own.isEmpty do rows := rows.push (m, slot v, Lean.ModuleUsage.Answer.initsItem own, 0)
+        for i in [0:own.size] do
+          rows := rows.push (m, s!"{slot v} {i}", Lean.ModuleUsage.Answer.initsItem (own.extract i (i + 1)), 0)
     return if rows.isEmpty then .absent else ofRows "inits" rows
   | .closureLoads =>
     let mut rows := #[]

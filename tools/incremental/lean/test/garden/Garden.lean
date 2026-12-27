@@ -25,6 +25,11 @@ import Garden.Shed
 import Garden.SimpUsed
 import Garden.Size
 import Garden.SizeList
+import Garden.Soil.Clay
+import Garden.Soil.Kind
+import Garden.Soil.Mix
+import Garden.Soil.Sand
+import Garden.SoilUsed
 import Garden.Start
 import Garden.StartUsed
 import Garden.Syntax

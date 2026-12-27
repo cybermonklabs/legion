@@ -1,4 +1,5 @@
 import LeanPlug.Text
+import LeanPlug.Index
 import LeanPlug.Sees
 import LeanPlug.Toolchain
 import LeanPlug.Below

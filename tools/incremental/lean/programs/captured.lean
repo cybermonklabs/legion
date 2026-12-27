@@ -61,7 +61,9 @@ def main (args : List String) : IO UInt32 := do
     sources := fun _ => return #[]
     sees := fun m => do let c ← closure m; return .ok (c, c.outside? tool.exact?)
     answerer := fun m => do
-      return .ok (← answerers.get m (← w.below m).deep do w.records.answerer (← closure m) githash tool.exact?)
+      return .ok <| ← answerers.get m (← w.below m).deep do
+        let c ← closure m
+        w.records.answerer c githash (c.outside? tool.exact?)
     run := fun m => do
       if let some (wall, cpu) := times[m]? then compileFor wall cpu
       let t ← ofExcept s!"the trace of {m}" (Trace.decode? (← IO.FS.readBinFile (file m)))

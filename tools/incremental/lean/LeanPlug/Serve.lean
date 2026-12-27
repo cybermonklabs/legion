@@ -53,10 +53,23 @@ def Ask.ofJson (q : Json) : Except String Ask := do
     | "own", .arr #[.str kind, .str key] => (ofText? kind key).elim .unknown .lake
     | _, _ => .unknown
 
-/-- The numbers of this plug-in's questions and facts, each said once since it started. -/
+/-- A question that this plug-in has said, with its number, and the number of each fact that it is part of. -/
+structure Said where
+  name : Nat
+  facts : Array (Digest × Nat) := #[]
+
+/-- The numbers of this plug-in's questions and facts, each said once since it started. Every compile looks up tens of
+thousands, so they are in many tables, and threads seldom need the same one. -/
 structure Numbers where
-  names : Std.HashMap Question Nat := {}
-  facts : Std.HashMap (Nat × Digest) Nat := {}
+  tables : Array (Std.Mutex (Std.HashMap Question Said))
+  /-- How many questions and facts were said. Held while more are said: a number is in the tables only after its line. -/
+  count : Std.Mutex (Nat × Nat)
+
+def Numbers.new : BaseIO Numbers :=
+  return {tables := ← (Array.range 256).mapM fun _ => Std.Mutex.new {}, count := ← Std.Mutex.new (0, 0)}
+
+/-- The table that has `q`. -/
+def Numbers.place (n : Numbers) (q : Question) : Nat := (hash q).toNat % n.tables.size
 
 /-- What the engine asked, for a person who wants to know what a build cost (`LEANPLUG_COUNTS`). -/
 structure Counts where
@@ -110,7 +123,7 @@ structure Server where
   digest : BaseIO Digest
   out : IO.FS.Stream
   lock : Std.Mutex Unit
-  numbers : Std.Mutex Numbers
+  numbers : Numbers
   counts : IO.Ref Counts
   /-- The questions that the engine gave numbers. -/
   asked : IO.Ref (Array Ask)
@@ -230,32 +243,52 @@ def Server.answers (s : Server) (asker? : Option Name) (asks : Array Ask) : IO S
   unless lake.isEmpty do parts := parts.push (s.lakeAnswers asker? lake)
   sideBySide parts
 
-/-- The numbers of these facts. What has none yet is said first, in the order of the numbers. -/
-def Server.facts (s : Server) (questions : Array (Question × Digest)) : IO (Array Nat) :=
-  s.numbers.atomically (m := IO) do
-    let mut known ← get
-    let mut names := #[]
-    let mut facts := #[]
-    let mut out := Array.emptyWithCapacity questions.size
-    for (q, d) in questions do
-      let name ← match known.names[q]? with
-        | some n => pure n
+/-- The numbers of these facts. What has none yet is said first. -/
+def Server.facts (s : Server) (questions : Array (Question × Digest)) : IO (Array Nat) := do
+  let n := s.numbers
+  let mut places : Array (Array Nat) := Array.replicate n.tables.size #[]
+  for h : i in [0:questions.size] do places := places.modify (n.place questions[i].1) (·.push i)
+  let mut out : Array (Option Nat) := Array.replicate questions.size none
+  let mut new := #[]
+  for h : p in [0:n.tables.size] do
+    let some mine := places[p]? | continue
+    if mine.isEmpty then continue
+    let found ← n.tables[p].atomically (m := BaseIO) do
+      let table ← get
+      return mine.map fun i => questions[i]?.bind fun (q, d) =>
+        table[q]?.bind fun said => said.facts.find? (·.1 == d) |>.map (·.2)
+    for i in mine, number? in found do
+      if number?.isSome then out := out.set! i number? else new := new.push i
+  unless new.isEmpty do
+    let numbers ← n.count.atomically (m := IO) do
+      let (names, facts) ← get
+      -- what another thread said meanwhile, and what is said now
+      let mut mine : Std.HashMap Question Said := {}
+      let mut saidNames := #[]
+      let mut saidFacts := #[]
+      let mut numbers := #[]
+      for i in new do
+        let some (q, d) := questions[i]? | continue
+        let said? ← match mine[q]? with
+          | some one => pure (some one)
+          | none => if h : n.place q < n.tables.size then n.tables[n.place q].atomically (m := BaseIO) (return (← get)[q]?) else pure none
+        let said := said?.getD {name := names + saidNames.size}
+        if said?.isNone then saidNames := saidNames.push (own q.kind.label (keyText q))
+        match said.facts.find? (·.1 == d) with
+        | some (_, number) => numbers := numbers.push (i, number)
         | none =>
-          let n := known.names.size
-          known := {known with names := known.names.insert q n}
-          names := names.push (own q.kind.label (keyText q))
-          pure n
-      match known.facts[(name, d)]? with
-      | some n => out := out.push n
-      | none =>
-        let n := known.facts.size
-        known := {known with facts := known.facts.insert (name, d) n}
-        facts := facts.push (.arr #[toJson name, if d == unvouchedDigest then .null else digestJson d])
-        out := out.push n
-    unless names.isEmpty do s.say <| Json.mkObj [("names", .arr names)]
-    unless facts.isEmpty do s.say <| Json.mkObj [("facts", .arr facts)]
-    set known
-    return out
+          let number := facts + saidFacts.size
+          saidFacts := saidFacts.push (.arr #[toJson said.name, if d == unvouchedDigest then .null else digestJson d])
+          mine := mine.insert q {said with facts := said.facts.push (d, number)}
+          numbers := numbers.push (i, number)
+      unless saidNames.isEmpty do s.say <| Json.mkObj [("names", .arr saidNames)]
+      unless saidFacts.isEmpty do s.say <| Json.mkObj [("facts", .arr saidFacts)]
+      set (names + saidNames.size, facts + saidFacts.size)
+      for (q, said) in mine do
+        if h : n.place q < n.tables.size then n.tables[n.place q].atomically (m := BaseIO) (modify (·.insert q said))
+      return numbers
+    for (i, number) in numbers do out := out.set! i (some number)
+  return out.map (·.getD 0)
 
 def Server.ran (s : Server) (m : Name) (c : Compiled) : IO Unit := do
   let base := [("unit", Json.str m.toString), ("took_ms", toJson c.ms)]
@@ -271,21 +304,24 @@ def Server.ran (s : Server) (m : Name) (c : Compiled) : IO Unit := do
     | .dir d => Json.mkObj [("dir", .str d)]
   -- another closure changes the list of its modules, and the engine asks in this order until an answer differs
   let (first, others) := c.questions.partition fun (q, _) => q.kind.ofClosure && q.kind != .module
-  let facts := (← s.facts (first ++ others)).map toJson
+  let facts ← s.facts (first ++ others)
+  let numbers := facts.foldl (init := "") fun line n => (if line.isEmpty then line else line.push ',') ++ toString n
   -- the files of its imports that it opened: all of its questions together stand for all of them, since a question that
   -- found nothing speaks of each
-  let parts := if c.inParts.isEmpty then #[] else
-    #[Json.mkObj [("files", toJson c.inParts), ("asked", .arr facts)]]
-  let asked := if c.inParts.isEmpty then used ++ facts else used
+  let list (before : Array Json) (numbers : String) : String :=
+    let before := ",".intercalate (before.toList.map (·.compress))
+    s!"[{before}{if before.isEmpty || numbers.isEmpty then "" else ","}{numbers}]"
+  let lists := if c.inParts.isEmpty then s!"\"asked\":{list used numbers}" else
+    s!"\"asked\":{list used ""},\"parts\":[\{\"files\":{(toJson c.inParts).compress},\"asked\":[{numbers}]}]"
   let outputs := c.outputs.map (fun (n, f) => (n, Json.mkObj [("path", .str f.toString)])) ++
     c.texts.map fun (n, t) => (n, Json.mkObj [("text", .str t)])
-  let done := Json.compress <| Json.mkObj [("ran", Json.mkObj <| base ++ [("ended", .str "done"),
-    ("asked", .arr asked), ("parts", .arr parts),
+  let others := Json.compress <| Json.mkObj <| base ++ [("ended", .str "done"),
     ("complete", if c.missing.isEmpty then .bool true else .str ("; ".intercalate c.missing.toList)),
     -- `lean --reads` lists what the process read, started and connected to, `readsOf` puts what no question stands for
     -- in `missing`, and `unsupported?` refuses native code, which could do more than Lean can list
     ("observed_by", .str "plug-in"),
-    ("outputs", Json.mkObj outputs.toList)])]
+    ("outputs", Json.mkObj outputs.toList)]
+  let done := s!"\{\"ran\":\{{lists},{others.drop 1}}"
   s.still.atomically (m := IO) do
     s.sayLine (← try c.settle; pure done catch e => pure (failed (toString e)).compress)
 
@@ -310,7 +346,7 @@ def Project.backend (p : Project) : Backend := {
     return names.map fun m => (m, ((sources[m]?).elim #[] (·.imports)).map (·.module) |>.filter sources.contains)
   asks := fun m => do
     return #[Json.mkObj [("file", .str (p.name (← p.current m).module.leanFile))], own "compile" m.toString]
-  identity := fun m => return some (compileIdentity (p.inputs (← p.current m))).hex
+  identity := fun m => return some (p.identity (← p.current m))
   sources := fun m => return #[p.name (← p.current m).module.leanFile]
   graph := fun m => return (← p.mayKeep (← p.current m)).map (·.graph) |>.mapError (·.render)
   sees := fun m => return (← p.seen (← p.current m)).map (fun s => (s.closure, s.outside?)) |>.mapError (·.render)
@@ -321,10 +357,10 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
     (forAll : BaseIO (Question → BaseIO Digest) := return (← backend.records.own).free backend.githash)
     (digest : BaseIO Digest := backend.records.digest backend.githash) : IO UInt32 := do
   let s : Server := {
-    backend, view, forAll, digest, out := ← IO.getStdout, lock := ← Std.Mutex.new (), numbers := ← Std.Mutex.new {}
+    backend, view, forAll, digest, out := ← IO.getStdout, lock := ← Std.Mutex.new (), numbers := ← Numbers.new
     counts := ← IO.mkRef {}, asked := ← IO.mkRef #[], running := ← IO.mkRef 0, still := ← Std.Mutex.new () }
   s.say <| Json.mkObj [("plugin", Json.mkObj [("speaks", 3), ("name", .str "lean"),
-    ("version", .str s!"6, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
+    ("version", .str s!"7, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
     ("askers", .bool true)])]
   -- the questions in `a`, for the asker in it or for all
   let asksOf (a : Json) : IO (Option Name × Array Ask) := do
@@ -369,13 +405,13 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
   if (← s.running.get) != 0 then IO.Process.exit 1
   if let some file ← IO.getEnv "LEANPLUG_COUNTS" then
     let n ← s.counts.get
-    let known ← s.numbers.atomically (m := BaseIO) get
+    let (names, facts) ← s.numbers.count.atomically (m := BaseIO) get
     let line := Json.mkObj [("requests", toJson n.requests), ("for_all", toJson n.forAll), ("for_one", toJson n.forOne),
       ("reading_ms", toJson (n.reading / 1000000)), ("units_ms", toJson (n.units / 1000000)),
       ("before_ms", toJson (n.before / 1000000)), ("seeing_ms", toJson (n.seeing / 1000000)), ("answering_all_ms", toJson (n.answeringAll / 1000000)),
       ("answering_one_ms", toJson (n.answeringOne / 1000000)), ("writing_ms", toJson (n.writing / 1000000)),
       ("compiling_ms", toJson (n.compiling / 1000000)), ("telling_ms", toJson (n.telling / 1000000)),
-      ("asks_of_runs", toJson n.asks), ("questions", toJson known.names.size), ("facts", toJson known.facts.size)]
+      ("asks_of_runs", toJson n.asks), ("questions", toJson names), ("facts", toJson facts)]
     let h ← IO.FS.Handle.mk file .append
     h.putStrLn line.compress
   s.backend.finish

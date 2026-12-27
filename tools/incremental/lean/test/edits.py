@@ -26,6 +26,15 @@ def remove(path):
     return lambda root: (root / path).unlink()
 
 
+TARGETS = 'defaultTargets = ["Garden"]\n'
+other_directory = replace("lakefile.toml", TARGETS, TARGETS + 'buildDir = ".lake/out"\n')
+
+
+def comment_everywhere(root):
+    for file in [root / "Garden.lean", *(root / "Garden").rglob("*.lean")]:
+        file.write_text(file.read_text() + "\n-- by the garden's authors\n")
+
+
 # name: what changes, and what it does
 EDITS = {
     "proof": (
@@ -43,6 +52,10 @@ EDITS = {
     "simp": (
         "one more simp rule",
         [replace("Garden/Rules.lean", "end Garden\n", "@[simp] theorem zero_double : 0 + double 0 = 0 := rfl\n\nend Garden\n")],
+    ),
+    "simp-before": (
+        "a simp rule that is tried before the one in use",
+        [replace("Garden/Rules.lean", "end Garden\n", "@[simp high] theorem triple_none : triple 0 = 0 := rfl\n\nend Garden\n")],
     ),
     "instance": (
         "an instance that comes before the one in use, in a file that names no user",
@@ -86,6 +99,25 @@ EDITS = {
         "a module passes an import on no longer, which another one imports by itself too",
         [replace("Garden/Box/B.lean", "public import Garden.Box.A", "import Garden.Box.A")],
     ),
+    "leave-modules": (
+        "a file of the module system becomes a plain one",
+        [
+            write(
+                "Garden/Box/Use.lean",
+                "import Garden.Box.A\nimport Garden.Box.B\n\nnamespace Garden.Box\n\n"
+                "theorem lid_nothing : lid 0 = 0 := lid_zero\n\nend Garden.Box\n",
+            )
+        ],
+    ),
+    "build-dir": ("the build goes into another directory", [other_directory]),
+    "c-dir": (
+        "the C files go into another directory",
+        [replace("lakefile.toml", TARGETS, TARGETS + 'irDir = "ir2"\n')],
+    ),
+    "import-order": (
+        "a module imports the same two in the other order",
+        [replace("Garden/Soil/Mix.lean", "import Garden.Soil.Clay\nimport Garden.Soil.Sand\n", "import Garden.Soil.Sand\nimport Garden.Soil.Clay\n")],
+    ),
     "third-declarer": (
         "a third module that makes the same lemma as two others do",
         [
@@ -97,6 +129,10 @@ EDITS = {
             replace("Garden/UnfoldToo.lean", "import Garden.Num\n", "import Garden.Num\nimport Garden.UnfoldThird\n"),
         ],
     ),
+    "clash": (
+        "a module declares a name that another one has too, and a third imports both",
+        [replace("Garden/Soil/Clay.lean", "import Garden.Soil.Kind\n", "import Garden.Soil.Kind\n\ndef Garden.grains : Nat := 0\n")],
+    ),
     "broken": (
         "a theorem that no longer holds",
         [replace("Garden/Num.lean", "def triple (n : Nat) : Nat := n + double n", "def triple (n : Nat) : Nat := n + double n + 1")],
@@ -104,13 +140,19 @@ EDITS = {
 }
 
 
-# what is built first and then taken back, so that the engine puts older results in their places again
+# What is built first, and what is changed after that in the sources as they were before it. So the engine has older results
+# to put back in their places.
 THERE_AND_BACK = {
-    "back": ("another body of a definition, built, and then the old one again", "body"),
-    "back-and-on": ("the same, and with the old body another proof", "body"),
+    "back": ("another body of a definition, built, and then the old one again", EDITS["body"][1], []),
+    "back-and-on": ("the same, and with the old body another proof", EDITS["body"][1], EDITS["proof"][1]),
+    "back-dir": (
+        "another directory with another body and a comment in every file, built, and then the old directory again",
+        [other_directory, *EDITS["body"][1], comment_everywhere],
+        [*EDITS["body"][1], comment_everywhere],
+    ),
 }
 
 
-def apply(name, root):
-    for step in EDITS[name][1]:
+def apply(steps, root):
+    for step in steps:
         step(pathlib.Path(root))

@@ -56,7 +56,7 @@ def main (args : List String) : IO UInt32 := do
       | some held => return held.loaded
       | none => w.tool.record arts n) h.imports isModule
     let t2 ← IO.monoNanosNow
-    let a ← w.records.answerer c githash w.tool.exact?
+    let a ← w.records.answerer c githash (c.outside? w.tool.exact?)
     let t3 ← IO.monoNanosNow
     let point := (standpoint c a.outside?).hex
     let t4 ← IO.monoNanosNow

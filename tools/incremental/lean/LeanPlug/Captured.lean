@@ -83,7 +83,8 @@ def World.closure (w : World) (m : Name) : IO Closure := do
   Closure.ofSetup setup source h.imports isModule
 
 def World.answerer (w : World) (m : Name) (githash : String) : IO Answerer := do
-  w.records.answerer (← w.closure m) githash w.tool.exact?
+  let c ← w.closure m
+  w.records.answerer c githash (c.outside? w.tool.exact?)
 
 /-- The toolchain at `root` with its index from `cache`, its githash, and what keeps the index for the next run. -/
 def openTool (root cache : FilePath) : IO (Tool × String × IO Unit) := do

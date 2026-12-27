@@ -55,8 +55,9 @@ def readsOf (p : Project) (file : FilePath) (setup : ModuleSetup) (stage setupFi
   for r in rows do
     let #[path, op, phases, state, _, _, _, _] := r | return bad "its list of read files is damaged"
     if op == "getenv" then
-      -- the compile's environment is fixed (`compileLeanModule`), and its identity holds each variable but these two
-      if state != "unset" && (path == "LEAN_PATH" || path == "LD_LIBRARY_PATH") then missing := missing.push s!"it read the variable {path}"
+      -- the compile's environment is fixed (`compileLeanModule`), and its identity holds each variable but these three,
+      -- which name the places of the toolchain and the project
+      if state != "unset" && ["LEAN_PATH", "LD_LIBRARY_PATH", "PATH"].contains path then missing := missing.push s!"it read the variable {path}"
       continue
     if path == setupFile.toString || path.startsWith (stage.toString ++ "/") || path == stage.toString then continue
     if handed.contains path && phases == "h" then
@@ -88,9 +89,10 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
   let args := mod.weakLeanArgs ++ mod.leanArgs ++ #[s!"--reads={reads}", s!"--qtrace={staged mod.qtraceFile}",
     s!"--qcontrib={staged mod.qcontribFile}", s!"--qtimes={staged mod.qtimesFile}",
     s!"--qtrace-identity={(compileIdentity spec).hex}"]
+  let ofModules : Array (String × FilePath) := #[("olean.server", mod.oleanServerFile), ("olean.private", mod.oleanPrivateFile),
+    ("ir.sig", mod.irSigFile), ("ir", mod.irFile)]
   let parts : Array (String × FilePath) := #[("olean", mod.oleanFile), ("ilean", mod.ileanFile), ("c", mod.cFile)] ++
-    if s.isModule then #[("olean.server", mod.oleanServerFile), ("olean.private", mod.oleanPrivateFile),
-      ("ir.sig", mod.irSigFile), ("ir", mod.irFile)] else #[]
+    if s.isModule then ofModules else #[]
   let out (part : String) : Option FilePath := (parts.find? (·.1 == part)).map (staged ·.2)
   let arts : ModuleArtifacts := {
     lean? := mod.leanFile, olean? := out "olean", oleanServer? := out "olean.server", oleanPrivate? := out "olean.private"
@@ -129,6 +131,9 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
     for (_, file) in outputs do
       if let some dir := file.parent then IO.FS.createDirAll dir
       IO.FS.rename (staged file) file
+    -- the parts that it left when it was still a file of the module system
+    unless s.isModule do
+      for (_, file) in ofModules do if ← file.pathExists then IO.FS.removeFile file
     IO.FS.removeDirAll stage
     p.readRecord m
   return {

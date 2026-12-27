@@ -51,24 +51,28 @@ class PlugIn:
         given = self.answer(question, asker=asker)[0]
         return given["answer"] if isinstance(given, dict) and "answer" in given else given
 
-    def run(self, *units):
-        """What each unit asked, by its name; fails if one fails."""
-        self.say({"run": {"id": self.runs, "units": [{"unit": u, "why": "no_record"} for u in units]}})
+    def ran(self, unit):
+        """What the plug-in says of `unit` after it ran."""
+        self.say({"run": {"id": self.runs, "units": [{"unit": unit, "why": "no_record"}]}})
         self.runs += 1
-        asked = {}
+        ran = None
         while "done" not in (message := self.read()):
             self.names += message.get("names", [])
             self.facts += message.get("facts", [])
-            if ran := message.get("ran"):
-                if ran["ended"] != "done" or ran["complete"] is not True:
-                    sys.exit(f"{ran['unit']}: {ran.get('word')} {ran.get('complete')}")
-                stated = ran["asked"] + [n for part in ran["parts"] for n in part["asked"]]
-                facts = [self.facts[n] for n in stated if isinstance(n, int)]
-                if not facts:
-                    sys.exit(f"{ran['unit']} asked nothing of the plug-in's own")
-                asked[ran["unit"]] = {json.dumps(self.names[q]): a for q, a in facts}
-                self.asked[ran["unit"]] = ran["asked"]
-        return asked
+            ran = message.get("ran", ran)
+        return ran
+
+    def run(self, unit):
+        """What `unit` asked, by its name; fails if it fails."""
+        ran = self.ran(unit)
+        if ran["ended"] != "done" or ran["complete"] is not True:
+            sys.exit(f"{unit}: {ran.get('word')} {ran.get('complete')}")
+        stated = ran["asked"] + [n for part in ran["parts"] for n in part["asked"]]
+        facts = [self.facts[n] for n in stated if isinstance(n, int)]
+        if not facts:
+            sys.exit(f"{unit} asked nothing of the plug-in's own")
+        self.asked[unit] = ran["asked"]
+        return {unit: {json.dumps(self.names[q]): a for q, a in facts}}
 
     def run_asking(self, unit, question):
         """Runs `unit` and asks `question` over and over meanwhile. Gives each answer, and whether the unit had ended by then,
@@ -138,6 +142,16 @@ def main():
             own_answer += sum(g["answer"] == asked[unit][q] for q, g in zip(questions, given, strict=True))
     seen = f"{two} questions differ in {len(pairs)} pairs of modules"
     check("an answer for one module is not given to another (test 5)", two and own_answer == 2 * two, seen)
+
+    # Several askers in one request: lists of other lengths, and for two modules the same questions with other answers
+    a, b = next((a, b) for a, b in pairs if any(asked[a][q] != asked[b][q] for q in asked[a].keys() & asked[b].keys()))
+    both = [q for q in asked[a].keys() & asked[b].keys() if asked[a][q] != asked[b][q]]
+    lists = [(a, both), (b, []), (b, both), *((unit, list(facts)[: 100 * place + 1]) for place, (unit, facts) in enumerate(asked.items()))]
+    lean.say({"answer_many": [{"asker": unit, "questions": [json.loads(q) for q in questions]} for unit, questions in lists]})
+    given = [g["answer"] for g in lean.read()["answers"]]
+    right = [asked[unit][q] for unit, questions in lists for q in questions]
+    mixed = [asked[unit][q] for unit, questions in ((b, both), (a, both), *lists[3:]) for q in questions]
+    check("each of several askers gets its own answers, in their order", given == right and right != mixed, [len(q) for _, q in lists])
 
     # The order of the imports: `Garden.SeedsUsed` imports `Garden.Seeds`, then `Garden.Shed`
     listed = own("modules", "")
@@ -212,6 +226,11 @@ def main():
     lean.answer({"units": None})
     lean.run("Garden.Look")
     check("a file that was not there is said to be absent", [{"file": "nowhere.txt"}, False] in lean.asked["Garden.Look"])
+    (project / "Garden/Path.lean").write_text('import Lean.Elab.Command\n\nrun_cmd do\n  discard <| IO.getEnv "PATH"\n')
+    root.write_text(root.read_text() + "import Garden.Path\n")
+    lean.answer({"units": None})
+    ran = lean.ran("Garden.Path")
+    check("a module that reads PATH is not called complete", ran["ended"] == "done" and "PATH" in str(ran["complete"]), ran["complete"])
 
     # The input ends while a module compiles: the next engine works in the same directory
     stages, olean = project / ".lake/build/leanplug", project / ".lake/build/lib/lean/Garden/Slow.olean"
@@ -237,6 +256,39 @@ def main():
     lean.process.wait()
     left = [p.name for p in (*index.glob("*.json"), *(index / "blobs").iterdir())]
     check("one index of the toolchain stays in the cache", len(left) == 2 and not any(name.startswith("0" * 64) for name in left), left)
+
+    # Projects that this plug-in would not build as Lake does, and one beside them that it does
+    library = 'name = "Garden"\n'
+    projects = [
+        ("needs-library", library + 'needs = ["Other"]\n\n[[lean_lib]]\nname = "Other"\nglobs = []\n', "Garden.Basic", "needs targets"),
+        ("package-beside", library + '\n[[require]]\nname = "tools"\npath = "../tools"\n', "Tools", "its package is at"),
+        ("needs-file", library + 'needs = ["notes"]\n\n[[input_file]]\nname = "notes"\npath = "notes.txt"\ntext = true\n', "Garden.Basic", None),
+    ]
+    beside = pathlib.Path(options.work) / "tools"
+    beside.mkdir(exist_ok=True)
+    (beside / "lakefile.toml").write_text('name = "tools"\n\n[[lean_lib]]\nname = "Tools"\n')
+    (beside / "Tools.lean").write_text("def hammer : Nat := 1\n")
+    for name, config, unit, refused in projects:
+        project = pathlib.Path(options.work) / name
+        if project.exists():
+            shutil.rmtree(project)
+        shutil.copytree(HERE / "garden", project)
+        if unit == "Tools":
+            basic = project / "Garden/Basic.lean"
+            basic.write_text("import Tools\n" + basic.read_text())
+        lakefile = project / "lakefile.toml"
+        # the library's own name comes last in the file
+        head, _, _ = lakefile.read_text().rpartition(library)
+        lakefile.write_text(head + config)
+        lean = PlugIn(options, project)
+        lean.answer({"units": None})
+        ran = lean.ran(unit)
+        if refused:
+            check(f"{name}: is refused, with why", ran["ended"] == "failed" and refused in ran["word"], ran.get("word"))
+        else:
+            check(f"{name}: is compiled", ran["ended"] == "done" and ran["complete"] is True, ran.get("word") or "")
+        lean.process.stdin.close()
+        lean.process.wait()
     print(f"{len(failures)} failed")
     return 1 if failures else 0
 

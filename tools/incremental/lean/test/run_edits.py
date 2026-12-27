@@ -6,7 +6,8 @@ of the same Lean, and by `lake build` from nothing.
 
 For each edit it says which modules each of the first two compiled, and whether what they end with is what the build from
 nothing gives: every file that Lean writes for a module, and every message. A comparison of nothing counts as unknown.
-What the builds from nothing gave stays in DIR/nothing.json, for `faulty_edits.py`.
+What the builds from nothing gave stays in DIR/nothing.json, for `faulty_edits.py`. It fails if the engine's result is
+another one for any edit.
 """
 
 import argparse
@@ -19,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 
 import edits
 
@@ -76,24 +78,30 @@ class Builds:
         return ran, done, took
 
 
+def places(tree):
+    """Where a build puts the files that importers load, and the C files, as the lakefile says."""
+    config = tomllib.loads((tree / "lakefile.toml").read_text())
+    build = tree / config.get("buildDir", ".lake/build")
+    return build / "lib/lean", build / config.get("irDir", "ir")
+
+
 def files(tree):
     """Each file that Lean wrote for a module of the sources that are there now, by its path."""
     found = {}
     modules = {p.relative_to(tree).with_suffix("") for p in tree.rglob("*.lean") if ".lake" not in p.parts}
-    for place in ("lib/lean", "ir"):
-        root = tree / ".lake/build" / place
+    for root in places(tree):
         for file in root.rglob("*") if root.exists() else []:
             name = str(file.relative_to(root))
             part = next((p for p in sorted(PARTS, key=len, reverse=True) if name.endswith(p)), None)
             if part and pathlib.Path(name[: -len(part)]) in modules:
-                found[f"{place}/{name}"] = hashlib.sha256(file.read_bytes()).hexdigest()
+                found[str(file.relative_to(tree))] = hashlib.sha256(file.read_bytes()).hexdigest()
     return found
 
 
 def messages(tree):
     """The messages of each module, as Lake's trace or the plug-in's file holds them."""
     found = {}
-    root = tree / ".lake/build/lib/lean"
+    root = places(tree)[0]
     for source in tree.rglob("*.lean"):
         if ".lake" in source.parts:
             continue
@@ -134,11 +142,12 @@ INDEX = pathlib.Path("usage/v1/tci")
 
 
 def errors(done):
-    """The first line of each error of a build that failed, as Lake and the engine each say it."""
+    """The first line of each error of a build that failed, as Lake and the engine each say it. The engine also says why the
+    module ran."""
     if not done.returncode:
         return []
     lines = [line for line in (done.stdout + done.stderr).splitlines() if line.startswith(("error: ", "failed "))]
-    return sorted({found[1].strip() for line in lines if (found := ERROR.search(line))})
+    return sorted({found[1].partition("; it ran, because ")[0].strip() for line in lines if (found := ERROR.search(line))})
 
 
 def replace_tree(source, target):
@@ -198,28 +207,26 @@ def main():
             replace_tree(base / part, work / part)
         replace_tree(HERE / "garden", trees["nothing"])
         replace_tree(None, work / "nothing-cache")
+        what, steps = edits.EDITS.get(name, ("nothing changed", []))
         if name in edits.THERE_AND_BACK:
+            what, first, steps = edits.THERE_AND_BACK[name]
             for who in ("engine", "lake"):
-                originals = {p: p.read_text() for p in trees[who].rglob("*.lean") if ".lake" not in p.parts}
-                edits.apply(edits.THERE_AND_BACK[name][1], trees[who])
+                originals = {p: p.read_text() for p in trees[who].rglob("*") if p.is_file() and ".lake" not in p.parts}
+                edits.apply(first, trees[who])
                 done = builds.with_engine(trees[who])[1] if who == "engine" else builds.with_lake(trees[who], work / "lake-cache")[1]
                 if done.returncode:
                     sys.exit(done.stdout[-2000:] + done.stderr[-2000:])
                 for path, text in originals.items():
                     if path.read_text() != text:
                         path.write_text(text)
-            if name == "back-and-on":
-                for tree in trees.values():
-                    edits.apply("proof", tree)
-        elif name != "none":
-            for tree in trees.values():
-                edits.apply(name, tree)
+        for tree in trees.values():
+            edits.apply(steps, tree)
         engine, engine_done, engine_took = builds.with_engine(trees["engine"])
         lake, lake_done, lake_took = builds.with_lake(trees["lake"], work / "lake-cache")
         fresh, fresh_done, fresh_took = builds.with_lake(trees["nothing"], work / "nothing-cache")
         row = {
             "edit": name,
-            "what": (edits.EDITS | edits.THERE_AND_BACK).get(name, ("nothing changed",))[0],
+            "what": what,
             "restored": sum(line.startswith("restored") for line in engine_done.stdout.splitlines()),
             "engine": engine,
             "lake": lake,
@@ -243,7 +250,10 @@ def main():
                 print(f"    only {who}: {module}: {only[module][:300]}", flush=True)
         if engine_done.returncode == 2:
             print(engine_done.stderr[-1000:], flush=True)
+    wrong = [row["edit"] for row in rows if row["engine_is"] not in ("equal", "fails the same")]
+    print(f"{len(rows)} edits, the engine's result is another one for: {wrong}")
+    return 1 if wrong else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
