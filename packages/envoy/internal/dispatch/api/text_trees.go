@@ -249,10 +249,19 @@ func (r *displayTreeReader) storedTrees(keys []texttrees.Key) map[texttrees.Key]
 	if r.primed {
 		return r.read
 	}
-	if r.server == nil || len(keys) == 0 || poolguard.HoldsPooledConnection(r.ctx) {
+	if r.server == nil || len(keys) == 0 {
 		return nil
 	}
-	stored, err := texttrees.For(r.server.deps.Store).ReadKeys(r.ctx, keys)
+	var stored map[texttrees.Key]json.RawMessage
+	var err error
+	if r.ctx.Value(scopeCacheSnapshotKey{}) != nil {
+		stored, err = texttrees.ReadKeysOn(r.ctx, r.server.scopeCacheQueryer(r.ctx), keys)
+	} else {
+		if poolguard.HoldsPooledConnection(r.ctx) {
+			return nil
+		}
+		stored, err = texttrees.For(r.server.deps.Store).ReadKeys(r.ctx, keys)
+	}
 	if err != nil {
 		slog.Warn("dispatch: read display trees failed", "texts", len(keys), "error", err)
 		return nil
