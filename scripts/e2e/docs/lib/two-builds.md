@@ -1,11 +1,11 @@
 # lib/two-builds.sh
 
 The harness the live two-builds proofs share:
-`dispatch-two-builds.sh`, `dispatch-search-two-builds.sh`, `dispatch-historical-search-two-builds.sh` and `dispatch-cosine-retirement-two-releases.sh`, each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against one PostgreSQL, the way a rolling release serves both at once.
+`dispatch-two-builds.sh`, `dispatch-historical-search-two-builds.sh` and `dispatch-cosine-retirement-two-releases.sh`, each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against one PostgreSQL, the way a rolling release serves both at once.
 Everything the proofs do before their own cases is here, so a fix to the loopback guard or to the schema reset lands in one place:
 the `--base-commit` argument, the sweep of what a pane exports, the teardown, the HTTP call, the prerequisites, the build of both binaries, the reset of the database's `public` schema, the fake Envoy and the start of a server.
 `dispatch-historical-search-two-builds.sh` and `dispatch-cosine-retirement-two-releases.sh` ask the shared build to stamp each binary with its commit, since they read each build's commit back from `/healthz` and from its registry row;
-the other two proofs build both binaries unstamped, as they always have.
+`dispatch-two-builds.sh` builds both binaries unstamped.
 The retirement proof also builds a third binary, the reader release between its base and its head, stamped the same way, starts it through `start_server` too, and stops it, with its maintenance session, through `cleanup_hook` before the harness stops the rest.
 Each proof keeps its own header, its own ports, its own seed and its own cases.
 
@@ -60,7 +60,7 @@ Each item below names a function, then what it does.
   signs the person LOGIN, an email, in at the dev sign-in route of the build on `target_url` (`GET /auth/_dev/signin`, which `start_server`'s `DISPATCH_DEV_SIGNIN=1` mounts), which records them in `people` as a real sign-in does, and keeps their session cookie in the work directory;
   then `call` as that person, with the cookie and the build's own origin as `Origin`, which every cookie write needs, and no bearer, so Dispatch takes the write as the person's and the body names no actor.
   Every project names a person (its `default_assignee`), and the agent bearer acts for nobody, so each proof's seed creates its projects through these:
-  `dispatch-two-builds.sh` creates CORE on the base build as the person, whose `project.created` event is what this build's migration fills CORE's default assignee from, since nobody holds its issues, and `dispatch-search-two-builds.sh` and `dispatch-historical-search-two-builds.sh` sign their person in and name them as `default_assignee` in the agent's create of SRCH and ALFA, or of HIST
+  `dispatch-two-builds.sh` creates CORE on the base build as the person, whose `project.created` event is what this build's migration fills CORE's default assignee from, since nobody holds its issues, and `dispatch-historical-search-two-builds.sh` signs its person in and names them as `default_assignee` in the agent's create of HIST
 
 Running the proofs at once takes a database each: each resets its own `DATABASE_URL`'s `public` schema, so one database given to two of them leaves each build migrating a schema the other emptied.
 Their ports differ, so nothing else collides.
