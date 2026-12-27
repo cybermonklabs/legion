@@ -141,6 +141,8 @@ export const ROLE_DROP_REASONS = [
   // A claim answer that grants nothing: a refusal, one of an outcome the contracts do not know
   // among them, or `unavailable`.
   "not_granted",
+  // A grant to another session, or to another client instance of this one, than the context's.
+  "other_holder",
   // A catch-up frame of no ordered role read under way.
   "stale_read",
   // The catch-up frame whose predecessor broke its ordered role read's chain.
@@ -299,27 +301,29 @@ export class RoleMailboxes {
     return out;
   }
 
-  /** What `claimed`'s answer grants, or undefined, counted, for one that grants nothing. It throws
-   *  for a body the contracts' `decodeRoleClaimAnswer` refuses. */
+  /** What `claimed`'s answer grants this session at its client instance, or undefined, counted, for
+   *  one that grants it nothing. It throws for a body the contracts' `decodeRoleClaimAnswer`
+   *  refuses. */
   granted({ role, claimAnswer }: ClaimedRole): HeldRole | undefined {
     const claim = decodeRoleClaimAnswer(claimAnswer);
-    if (claim.outcome === "granted") return { role, claim };
-    this.drop("not_granted");
-    return undefined;
+    if (claim.outcome !== "granted") {
+      this.drop("not_granted");
+      return undefined;
+    }
+    const { session, client_instance_id } = claim.holder;
+    if (session !== this.session || client_instance_id !== this.clientInstanceId) {
+      this.drop("other_holder");
+      return undefined;
+    }
+    return { role, claim };
   }
 
   /**
-   * The context holds `held.role` as its claim granted it. It throws for a claim whose holder is not
-   * this session at its client instance, and for a role or project that names no role mailbox.
+   * The context holds `held.role` as `granted` answered it. It throws for a role or project that names
+   * no role mailbox.
    */
   hold(held: HeldRole): RoleDecision[] {
     const { role, claim } = held;
-    const { holder } = claim;
-    if (holder.session !== this.session || holder.client_instance_id !== this.clientInstanceId) {
-      throw new TypeError(
-        `role ${JSON.stringify(role)} is held by session ${JSON.stringify(holder.session)} at client instance ${JSON.stringify(holder.client_instance_id)}, not this one`
-      );
-    }
     const pair: RoleEpochPair = {
       holder_generation: BigInt(claim.holder_generation),
       holder_epoch: BigInt(claim.holder_epoch),

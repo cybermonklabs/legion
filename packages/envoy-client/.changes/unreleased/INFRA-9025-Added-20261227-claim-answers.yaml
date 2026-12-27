@@ -1,8 +1,9 @@
 kind: Added
 body: |-
   A native session takes any answer to a role claim, at its start (`roles`) and through `holdRole`,
-  as the body the role service sent. Only a grant holds the role. A refusal, `unavailable` or an
-  unknown outcome changes no hold, does not fail the start, and is counted as `roles.not_granted`.
+  as the body the role service sent. Only a grant to the session itself, at its client instance,
+  holds the role. A refusal, `unavailable`, an unknown outcome and a grant to another holder change no
+  hold, do not fail the start, and are counted as `roles.not_granted` and `roles.other_holder`.
   A grant at epoch 0 of a lease, the holder that the role's first lease took over, holds the role.
 time: 2026-12-27T10:05:00Z
 custom:

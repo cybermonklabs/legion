@@ -271,6 +271,8 @@ const NO_GRANTS = CLAIM_ANSWERS.filter(
 );
 /** The session that holds every grant of the shared vectors. */
 const FOURTEEN = sessionUser("ses_infra_holder");
+/** A session that no grant of the shared vectors names. */
+const FOURTEEN_OTHER = sessionUser("sess-roles-fourteen-other");
 /** The shared vectors' grant at PAIR, of PROJECT's mailbox alone to a holder with no client
  *  instance. */
 const ONE_PROJECT = "a grant of a lease that names one project";
@@ -279,6 +281,13 @@ function oneProjectGrant(): { readonly json: string; readonly grant: RoleClaimGr
   if (found === undefined) throw new Error(`the shared vectors hold no answer ${ONE_PROJECT}`);
   return found;
 }
+/** The answers that hold nothing for the session of the shared vectors' grants at client instance "":
+ *  those that grant nothing, and the grants to another client instance of it. */
+const NOT_HELD: readonly ClaimVector[] = [
+  ...NO_GRANTS,
+  ...GRANTS.filter(({ grant }) => grant.holder.client_instance_id !== ""),
+];
+const OTHER_INSTANCES = NOT_HELD.length - NO_GRANTS.length;
 /** The presence of a session at client instance `instance`, "" for one that names none. */
 function presenceAt(instance: string): NativePresenceMetadata {
   const { clientInstanceId: _, ...unnamed } = PRESENCE;
@@ -399,6 +408,7 @@ function receiptLog(standIn: RoleStandIn) {
         THIRTEEN_FAILED_OLD,
         THIRTEEN_FAILED_NEW,
         FOURTEEN,
+        FOURTEEN_OTHER,
         ...ACCESSES.flatMap(({ o, n, m }) => [o, n, m]),
         ...Object.values(LANE),
         ...Object.values(UNAVAILABLE),
@@ -802,10 +812,9 @@ function receiptLog(standIn: RoleStandIn) {
         { session: "another-session", client_instance_id: PRESENCE.clientInstanceId },
         { session: CLAIMS.sid, client_instance_id: "another-process" },
       ]) {
-        expect(() =>
-          run.session.holdRole(standIn.role, JSON.stringify({ ...claim, holder }))
-        ).toThrow(TypeError);
+        run.session.holdRole(standIn.role, JSON.stringify({ ...claim, holder }));
       }
+      expect(run.session.counters().roles.other_holder).toBe(2);
       expect(() => run.session.holdRole(standIn.role, new Uint8Array([0xff]))).toThrow(TypeError);
       expect(() =>
         run.session.holdRole(standIn.role, JSON.stringify({ error: "refused" }))
@@ -2533,7 +2542,7 @@ function receiptLog(standIn: RoleStandIn) {
       });
     }
 
-    test("(14, held) no answer of the shared vectors but a grant changes a held role: while one of its copies is with the host and another's receipt is owed, each leaves the mailbox, its pair and its receipts as they are, reads nothing and sends no receipt, and both receipts then commit", async () => {
+    test("(14, held) no answer of the shared vectors but a grant to the holder itself changes a held role: while one of its copies is with the host and another's receipt is owed, each leaves the mailbox, its pair and its receipts as they are, reads nothing and sends no receipt, and both receipts then commit", async () => {
       const { json, grant } = oneProjectGrant();
       const position = BigInt(grant.projects[PROJECT]?.handled_position ?? 0);
       const standIn = await standInFor(FOURTEEN, "case-fourteen-held");
@@ -2563,7 +2572,7 @@ function receiptLog(standIn: RoleStandIn) {
       for (const vector of CLAIM_ANSWERS) {
         const { name, decoded } = vector;
         const body = claimBody(vector);
-        if (decoded?.outcome === "granted") continue;
+        if (decoded?.outcome === "granted" && decoded.holder.client_instance_id === "") continue;
         if (decoded === undefined) {
           expect(() => session.holdRole(standIn.role, body), name).toThrow();
         } else {
@@ -2571,7 +2580,10 @@ function receiptLog(standIn: RoleStandIn) {
         }
         expect([name, session.roleReceiptQueue(PROJECT, standIn.role)]).toEqual([name, queue]);
       }
-      expect(session.counters().roles.not_granted).toBe(NO_GRANTS.length);
+      expect(session.counters().roles).toMatchObject({
+        not_granted: NO_GRANTS.length,
+        other_holder: OTHER_INSTANCES,
+      });
       // A role granted now is read next, so no answer before it asked for a read.
       session.holdRole("case-fourteen-next", json);
       await until("the next role's read", () => run.reads.requests.length > asked);
@@ -2594,7 +2606,7 @@ function receiptLog(standIn: RoleStandIn) {
       ]);
     });
 
-    test("(14, start) a start whose roles include every answer of the shared vectors that grants nothing starts, holds the granted role and nothing of the others", async () => {
+    test("(14, start) a start whose roles include every answer of the shared vectors that grants this holder nothing starts, holds the granted role and nothing of the others", async () => {
       const { json, grant } = oneProjectGrant();
       const position = BigInt(grant.projects[PROJECT]?.handled_position ?? 0);
       const standIn = await standInFor(FOURTEEN, "case-fourteen-start");
@@ -2603,7 +2615,7 @@ function receiptLog(standIn: RoleStandIn) {
       }
       standIn.setPosition(position);
       const copy = await roleCopy(standIn, "the granted role's");
-      const others = NO_GRANTS.map(({ json: claimAnswer }, index) => ({
+      const others = NOT_HELD.map(({ json: claimAnswer }, index) => ({
         role: `case-fourteen-start-${index}`,
         claimAnswer,
       }));
@@ -2629,7 +2641,43 @@ function receiptLog(standIn: RoleStandIn) {
       for (const { role } of others) {
         expect(run.session.roleReceiptQueue(PROJECT, role)).toBeUndefined();
       }
-      expect(run.session.counters().roles.not_granted).toBe(others.length);
+      expect(run.session.counters().roles).toMatchObject({
+        not_granted: NO_GRANTS.length,
+        other_holder: OTHER_INSTANCES,
+      });
+    });
+
+    test("(14, other session) a grant of the shared vectors holds nothing for a session it does not name, at the start or later, and keeps the session's own role from neither", async () => {
+      const standIn = await standInFor(FOURTEEN_OTHER, "case-fourteen-other");
+      const run = await begin(FOURTEEN_OTHER, standIn, {
+        presence: presenceAt(""),
+        startRoles: [
+          ...GRANTS.map(({ json: claimAnswer }, index) => ({
+            role: `case-fourteen-other-${index}`,
+            claimAnswer,
+          })),
+          {
+            role: standIn.role,
+            claimAnswer: JSON.stringify(grantedRoleClaim(standIn, FOURTEEN_OTHER.sid, "")),
+          },
+        ],
+      });
+      await until("the own role's read", () => run.reads.pages.length === 1);
+      const queue = run.session.roleReceiptQueue(PROJECT, standIn.role);
+      expect(queue?.pair).toEqual(PAIR);
+      for (const [index, { json }] of GRANTS.entries()) {
+        run.session.holdRole(standIn.role, json);
+        run.session.holdRole(`case-fourteen-other-${index}`, json);
+        expect(run.session.roleReceiptQueue(PROJECT, standIn.role)).toEqual(queue);
+        expect(
+          run.session.roleReceiptQueue(PROJECT, `case-fourteen-other-${index}`)
+        ).toBeUndefined();
+      }
+      await taken(run.session, "the session took the own role's read's answer");
+      expect(new Set(run.reads.requests.map(({ request }) => request.role))).toEqual(
+        new Set([standIn.role])
+      );
+      expect(run.session.counters().roles.other_holder).toBe(3 * GRANTS.length);
     });
 
     test("(13) a change of scope while the old context holds the role mailbox with copy 30 with its host and receipt 20 owed: the new context takes the claim of its start options at once and reads its own mailbox and the claim's other project, but sends no read and writes no receipt of the held mailbox, its clock past any retry, until receipts 20 and 30 are durable from the old context; it then reads that mailbox from the claim's handled position 10, and the old context retires only once it has handed the mailbox over", async () => {

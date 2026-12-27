@@ -1285,10 +1285,6 @@ const OWN_SITES: readonly string[] = [
   "context-change.ts <module> new TextEncoder",
   // JetStream's acknowledgement of a publish, which no contract declares.
   "kv-record.ts readPubAck JSON.parse",
-  // Names quoted in an error's text.
-  "roles.ts RoleMailboxes.hold JSON.stringify",
-  "roles.ts RoleMailboxes.hold JSON.stringify",
-  "roles.ts RoleMailboxes.hold JSON.stringify",
   // An agent-stream control, which the contracts' parseAgentStreamHistoryRequest and
   // parseAgentStreamInterrupt read from the JSON.
   "session.ts Session.receiveControl JSON.parse",
@@ -1336,7 +1332,7 @@ const NAMED_CASES: Readonly<Record<NamedCodecSwap, NamedCase>> = {
   "role-claim.json#answers": {
     file: "native-roles-retention.test.ts",
     row: "role retention cases (14, ",
-    rows: 4,
+    rows: 5,
     label: "case 14 of native-roles-retention.test.ts, through holdRole and the start's roles,",
     timeoutMs: 20_000,
     failure: /"outcome"/,

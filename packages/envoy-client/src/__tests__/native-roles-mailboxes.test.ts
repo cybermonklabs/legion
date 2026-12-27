@@ -180,14 +180,16 @@ describe("the canonical held role", () => {
     expect(said(receive(roleFrame(roleCopyHeaders(10n), 11n)))).toEqual(["deliver 11"]);
   });
 
-  test("a claim of another holder session or process, a body the contracts refuse and bytes that are no UTF-8 are refused", () => {
+  test("a grant to another session or process gives no hold and is counted, and a body the contracts refuse and bytes that are no UTF-8 are refused", () => {
     const { roles } = holding();
     for (const holder of [
       { session: "another-session", client_instance_id: "instance" },
       { session: SID, client_instance_id: "another-process" },
     ]) {
-      expect(() => roles.hold({ role: ROLE, claim: { ...claim(), holder } })).toThrow(TypeError);
+      const claimAnswer = JSON.stringify({ ...claim(), holder });
+      expect(roles.granted({ role: ROLE, claimAnswer })).toBeUndefined();
     }
+    expect(roles.counters().other_holder).toBe(2);
     for (const claimAnswer of [
       JSON.stringify({ error: "refused" }),
       JSON.stringify({ ...claim(), extra: true }),

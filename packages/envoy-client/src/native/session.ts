@@ -401,7 +401,7 @@ export interface NativeSessionOptions {
   readonly onAgentStreamControl: (control: AgentStreamControl) => void;
   /** The roles the host claimed before the start, each with the answer it got, which the start
    *  takes as `holdRole` does: the context holds each role that was granted from its start, and a
-   *  role whose answer grants nothing keeps neither the context nor another role from starting. */
+   *  role whose answer grants it nothing keeps neither the context nor another role from starting. */
   readonly roles?: readonly ClaimedRole[];
 }
 
@@ -427,11 +427,11 @@ export interface NativeSession {
    * body as it came (`RoleClaimAnswerSchema`), and `role` the role the claim request named, since
    * the answer names none. Where it is a grant the context holds the role: the grant's projects are
    * the role's mailboxes from then on, each read from its handled position; a grant at a newer pair
-   * ends the earlier pair's receipts, and one at an older pair changes nothing. Every other answer
-   * grants nothing and changes nothing the context holds, a hold of the same role included; it is
-   * counted (`counters().roles.not_granted`), and asking again is the host's. It throws for a body
-   * that does not decode and for a grant whose holder is not this session at its presence's client
-   * instance.
+   * ends the earlier pair's receipts, and one at an older pair changes nothing. A grant to another
+   * holder than this session at its presence's client instance, and every other answer, changes
+   * nothing the context holds, a hold of the same role included; each is counted
+   * (`counters().roles.other_holder`, `not_granted`), and asking again is the host's. It throws for a
+   * body that does not decode.
    */
   holdRole(role: string, claimAnswer: string | Uint8Array): void;
   /** The context no longer holds `role`: its mailboxes' frames and receipts end. */

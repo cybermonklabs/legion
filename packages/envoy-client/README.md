@@ -588,10 +588,11 @@ watermark field. A sibling copy excluded after activation still reports its rete
 later delivery or completed-read accounting, and waits for the host to apply it without exposing
 the sibling payload. The start's `roles` and the live `holdRole(role, claimAnswer)` take the role
 name a claim asked for and the body of its answer as it came, which the contracts'
-`decodeRoleClaimAnswer` reads. A grant, whose holder must match this session and its presence's
-client instance, holds the role; `releaseRole(role)` ends it. A refusal, `unavailable` or an
-outcome the contracts do not know grants nothing: it leaves every hold as it is, that role's own
-included, keeps no context from starting, and is counted (`counters().roles.not_granted`). The host
+`decodeRoleClaimAnswer` reads. A grant to this session at its presence's client instance holds the
+role; `releaseRole(role)` ends it. A refusal, `unavailable`, an outcome the contracts do not know and
+a grant to another holder grant it nothing: each leaves every hold as it is, that role's own
+included, keeps no context from starting, and is counted (`counters().roles.not_granted`,
+`other_holder`). The host
 reads the answer itself to ask again under the same `control_id` or to tell its agent. Each project's
 handled position, traversal position and expiry floor stay separate. The ordered role read uses
 the declared role catch-up endpoint on NATS; each copy's receipt goes to the role service
