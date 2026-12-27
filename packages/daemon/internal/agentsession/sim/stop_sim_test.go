@@ -592,11 +592,14 @@ func drainedCutoff(evs []event.Event) (int64, bool) {
 // rewrites an earlier one, and nothing is taken from where a call last ran or from an
 // incarnation-wide watermark: a generation that starts nothing reports 0 even after an earlier
 // generation of the same incarnation started at a high sequence. Main's companion rule is checked
-// in the same pass: a call whose tool_started committed never commits a second one. It returns the
-// number of reaper reports read and every violation.
+// in the same pass: a call whose tool_started committed never commits a second one. Main's D32
+// rule for the other scope is checked too: a session_cgroup report echoes exactly the head H its
+// cgroup_retired row persisted, which is earlier than that row and no earlier than any start of
+// the incarnation. It returns the number of reaper reports read and every violation.
 func reaperCutoffs(evs []event.Event) (int, []string) {
-	lastStart := map[string]int64{} // incarnation/generation -> seq of its last committed tool_started
-	startedAt := map[string]int64{} // call id -> seq of its committed tool_started
+	lastStart := map[string]int64{}   // incarnation/generation -> seq of its last committed tool_started
+	startedAt := map[string]int64{}   // call id -> seq of its committed tool_started
+	retiredHead := map[string]int64{} // incarnation/cgroup/request -> head its retirement persisted
 	reports := 0
 	var bad []string
 	for _, ev := range evs {
@@ -613,9 +616,41 @@ func reaperCutoffs(evs []event.Event) (int, []string) {
 				startedAt[b.CallID] = ev.Seq
 			}
 			lastStart[fmt.Sprintf("%s/%d", b.ExecutorIncarnation, b.Generation)] = ev.Seq
+		case event.KindCgroupRetired:
+			var b event.CgroupRetired
+			if json.Unmarshal(ev.Body, &b) != nil {
+				continue
+			}
+			// D32: the retirement persists H, the log head captured under its lock. H is earlier
+			// than the retirement row itself and no earlier than any start of the incarnation.
+			key := fmt.Sprintf("%s/%d/%d", b.Incarnation.Incarnation, b.CgroupID, b.RequestSeq)
+			retiredHead[key] = b.Cutoff
+			if b.Cutoff >= ev.Seq {
+				bad = append(bad, fmt.Sprintf("the retirement at seq %d records head %d, not a head captured before it", ev.Seq, b.Cutoff))
+			}
+			for k, s := range lastStart {
+				if strings.HasPrefix(k, b.Incarnation.Incarnation.String()+"/") && s > b.Cutoff {
+					bad = append(bad, fmt.Sprintf("the retirement at seq %d records head %d, below generation %s's start at seq %d",
+						ev.Seq, b.Cutoff, k, s))
+				}
+			}
 		case event.KindProcessesEnded:
 			var b event.ProcessesEnded
-			if json.Unmarshal(ev.Body, &b) != nil || b.Scope == "session_cgroup" {
+			if json.Unmarshal(ev.Body, &b) != nil {
+				continue
+			}
+			if b.Scope == "session_cgroup" {
+				// D32: a group report echoes exactly the head its retirement persisted - not a
+				// generation's start, not a head read later at the challenge.
+				key := fmt.Sprintf("%s/%d/%d", b.Incarnation.Incarnation, b.CgroupID, b.RequestSeq)
+				h, ok := retiredHead[key]
+				switch {
+				case !ok:
+					bad = append(bad, fmt.Sprintf("the group report at seq %d answers no retirement of instance %s", ev.Seq, key))
+				case b.Cutoff != h:
+					bad = append(bad, fmt.Sprintf("the group report at seq %d for instance %s has cutoff %d; its retirement recorded head %d",
+						ev.Seq, key, b.Cutoff, h))
+				}
 				continue
 			}
 			reports++
