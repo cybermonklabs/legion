@@ -1,5 +1,5 @@
 // Package window reads, from a head's files alone, the nats-server that Envoy links and whether
-// the merge group runs the fault cases of nats-server's LoadLastSeq fault (nats-io/nats-server#9072)
+// CI runs the fault cases of nats-server's LoadLastSeq fault (nats-io/nats-server#9072)
 // on two hooked builds: build (1), the release that go.mod names, judged as a fixed build, and
 // build (2), the same server without the fix, on which the declarations of harm apply. Both
 // packages/envoy/scripts/forced-order.sh, through cmd/plan, and the head judge (Head.Judge) read
@@ -18,13 +18,13 @@
 // version the build runs, and build (2)'s identity, by its kind (WithoutFix), in EnvPatchSHA256,
 // EnvModuleSum and EnvReverted.
 //
-// The merge group runs each fault case one trial a target, on each build, and the census of each
-// build (Census) holds those targets and the outside script's list to every trial of each case
-// once, and each case's planted controls to the harm the case names for them. A target of build (2)
-// asks no trial where the head's files put it outside the window, and otherwise fails where its
-// runfiles lack an input of build (2) (Head.SecondBuildInputs), where its build directory is not the
-// build the head's plan decides (CheckWithoutFixBuild), and where its report shows a trial on
-// another build or source tree, or a planted control without the harm it states (CheckReport).
+// CI runs each fault case one trial a target, on each build, and the census of each build (Census)
+// holds those targets to every trial of each case once, and each case's planted controls to the
+// harm the case names for them. A target of build (2) asks no trial where the head's files put it
+// outside the window, and otherwise fails where its runfiles lack an input of build (2)
+// (Head.SecondBuildInputs), where its build directory is not the build the head's plan decides
+// (CheckWithoutFixBuild), and where its report shows a trial on another build or source tree,
+// or a planted control without the harm it states (CheckReport).
 package window
 
 import (
@@ -42,7 +42,7 @@ import (
 
 // The files a head's window and its judge read, from the repository's root: nats-server's module
 // path, Envoy's module, the directory of cut records (package cuts), and the declaration of the
-// packages whose fault cases the merge group runs on build (1) and on build (2) (Placement).
+// packages whose fault cases CI runs on build (1) and on build (2) (Placement).
 const (
 	NATSServer  = "github.com/nats-io/nats-server/v2"
 	EnvoyModule = "packages/envoy"

@@ -22,6 +22,7 @@ go_library(
         "gate.go",
         "grant.go",
         "handshake_hold.go",
+        "header_block.go",
         "hooks.go",
         "image.go",
         "leader_reads.go",
@@ -171,6 +172,7 @@ go_test(
     srcs = [
         "bazel_server_test.go",
         "duplicate_window_test.go",
+        "header_block_test.go",
         "images_announce_test.go",
         "release_test.go",
         "stamp_test.go",
@@ -193,6 +195,7 @@ go_test(
     race = "on",  # keep
     deps = [
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",

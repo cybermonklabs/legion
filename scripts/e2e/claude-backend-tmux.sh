@@ -161,8 +161,6 @@ repo="sjawhar/legion-smoke"
 deployment_tag="legion-e2ecc"
 deployment_label="the Claude Code test deployment (scripts/e2e/claude-backend-tmux.sh)"
 claude_model=claude-sonnet-5
-pg_container="legion-e2ecc-pg-$$"
-nats_container="legion-e2ecc-nats-$$"
 pg_url=
 testpg_dir=
 nats_pid=
@@ -183,7 +181,6 @@ port_listener=
 
 listener_host=127.0.0.1
 port_dispatch=
-port_pg=
 port_nats=
 dispatch_base=
 dispatch_actor=
@@ -498,7 +495,7 @@ transcript_since() { tail -c "+$(($1 + 1))" -- "$transcript"; }
 
 background_pair_started() {
   transcript_since "$1" | jq -R -s -e --arg bash "$2" --arg agent "$3" '
-    [split("\n")[] | fromjson? | select(.message.content | type == "array") | .message.content[]] as $blocks
+    [split("\n")[] | fromjson? | objects | select(.message.content | type == "array") | .message.content[]] as $blocks
     | any($blocks[]; .type == "tool_use" and .name == "Bash" and .input.run_in_background == true
         and ((.input.command // "") | contains($bash)))
       and any($blocks[]; .type == "tool_use" and (.name == "Agent" or .name == "Task")
@@ -508,7 +505,7 @@ background_pair_started() {
 
 
 
-unprompted_turn() { implementer_claim | jq -e '.state == "working" and .pending == null' >/dev/null; }
+unprompted_turn() { implementer_claim | jq -e '.inTurn == true and .pending == null' >/dev/null; }
 
 
 
@@ -522,7 +519,7 @@ phase_task_reached() {
 
 
 
-implementer_at_rest() { implementer_claim | jq -e '.state == "idle" and .pending == null' >/dev/null; }
+implementer_at_rest() { implementer_claim | jq -e '.state == "running" and .inTurn == false and .pending == null' >/dev/null; }
 
 
 
@@ -668,11 +665,7 @@ refuse_leftovers legion-e2ecc
 for tool in go jq curl python3 tmux bun mise gh jj; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 
 
-if ! command -v docker >/dev/null; then
-  command -v legion-testpg >/dev/null ||
-    fail "neither docker nor legion-testpg is on PATH: the rig's Postgres and NATS are docker containers, or, with no docker, a cluster of legion-testpg's and the nats-server packages/envoy pins, built for the run"
-  command -v psql >/dev/null || fail "psql is required with no docker: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
-fi
+require_postgres
 command -v claude >/dev/null || command -v npm >/dev/null ||
   fail "neither claude nor npm is on PATH: with no claude the run installs the Claude Code $claude_code_pin pins with npm ci"
 command -v agent-secrets >/dev/null || fail "agent-secrets, the secrets broker's client every role's token_command runs, is required"
@@ -757,9 +750,8 @@ begin rig
   head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/dispatch-token" &&
   printf 'Authorization: Bearer %s\n' "$(cat "$work/dispatch-token")" >"$work/dispatch-auth-header" &&
   printf 'X-Dispatch-User: %s\n' "$proof_human_user" >"$work/dispatch-human-header" &&
-  head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/operator-token" &&
-  head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
-chmod 0600 "$work"/*token "$work"/*-header "$work/postgres-password"
+  head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/operator-token")
+chmod 0600 "$work"/*token "$work"/*-header
 (cd "$root/packages/daemon" && go build -o "$work/legion" ./cmd/legion && go build -o "$work/legiond" ./cmd/legiond)
 (cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatch &&
   go build $(scripts/nats-server-stamp.sh) -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
@@ -767,12 +759,12 @@ built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work
 while IFS= read -r line; do note "$line"; done <<<"$built"
 start_postgres
 start_nats
-note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on $nats_host:$port_nats"
+note "Postgres: $rig_postgres; NATS: $rig_nats, on $nats_host:$port_nats"
 
 
 provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
 
-(cd "$root" && "$bun_bin" install --frozen-lockfile --ignore-scripts >/dev/null)
+(cd "$root" && "$realbin/bun" install --frozen-lockfile --ignore-scripts >/dev/null)
 dispatch_identity_start
 dispatch_broker_start
 start_listener
@@ -782,7 +774,7 @@ dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Claude b
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
 
 
-"$bun_bin" "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
+"$realbin/bun" "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
 
 
 
@@ -898,7 +890,8 @@ begin stop-hook-reminds-the-open-phase
 
 
 
-until_true 300 "the implementer's start turn to end" issue_worker_state "$issue" implementer idle
+until_true 120 "the first step's task to reach the implementer's Claude Code session" phase_task_reached 0
+until_true 300 "the implementer's start turn to end" implementer_at_rest
 stall_offset=$(stat -c %s "$transcript")
 send_agent "$issue" implementer "Claude backend proof stall operation: reply with one line of plain prose saying you are standing by for your implementation instruction, and end your turn there. Change nothing, do not call the legion tool in this turn, and call no other tool either. Legion will then remind you that your phase is not complete: answer that reminder with one more line of plain prose saying the proof will instruct you next, under these same rules — no legion tool and no other tool."
 timeout_hook=report_stall_entries
@@ -908,7 +901,7 @@ stop_hook_reminded "$stall_offset" ||
   fail "the implementer completed its phase (handoff $(implementer_handoff)) before the proof's stall instruction left it a turn ending with the phase open: it did the work of the task that started its phase, against the proof's instructions, so there was no open phase for the Stop hook to remind"
 until_true 300 "the blocked turn to be continued in the same session" reminded_turn_continued "$stall_offset"
 timeout_hook=
-until_true 300 "the reminded implementer's turn to end" issue_worker_state "$issue" implementer idle
+until_true 300 "the reminded implementer's turn to end" issue_worker_at_rest "$issue" implementer
 note "the implementer ended a turn with implementing still open: Claude Code carried its Stop hook's block back as Stop hook feedback naming \"$stall_reminder_needle\", and took one more turn on it"
 pass
 
@@ -916,7 +909,7 @@ begin claude-implementer-handoff
 marker="claude-proof-marker-$ptoken-$RANDOM$RANDOM"
 send_agent "$issue" implementer "Claude backend proof implementation operation ($marker): make the smallest one-file change this issue's spec describes in your $repo workspace, commit it on legion/$issue, push the branch to origin, open a pull request from legion/$issue to the repository's default branch, then call the legion tool's handoff_complete with a concise summary and, as its report, the required implementation handoff. Do not merge."
 assert_implementer_handoff 900
-until_true 300 "the implementer's turn to end" issue_worker_state "$issue" implementer idle
+until_true 300 "the implementer's turn to end" issue_worker_at_rest "$issue" implementer
 note "handoff_complete through mcp__legion__legion carried the implementer's report, which the daemon wrote as its Dispatch handoff record under its Claude Code session $session, and its pushed commit $commit on $repo, which changes nothing under .legion/, with one pull request open on legion/$issue"
 pass
 
@@ -950,7 +943,7 @@ background_offset=$(stat -c %s "$transcript")
 send_agent "$issue" implementer "Claude backend proof background operation: start two pieces of work that outlive this turn and then end the turn at once. (1) With the Bash tool and run_in_background true, run exactly: /usr/bin/sleep 90 && printf '%s\\n' $bash_marker > $background_file && echo $bash_marker. (2) With your subagent tool, whichever of Task and Agent this build gives you, and run_in_background true, dispatch a subagent whose whole instruction is: sleep 90 seconds, then answer with the single word $agent_marker. Then end your turn with one line of plain prose saying both are running. Do not wait for either result in this turn, change no file of the repository, and call the legion tool in no turn of this operation. When the bash job's result reaches you, reply with one line BASH-RESULT $bash_marker and nothing else; when the subagent's result reaches you, reply with one line AGENT-RESULT $agent_marker and nothing else. Write neither of those two lines before the result it names has reached you."
 until_true 600 "the implementer to start the background bash job and the background subagent" \
   background_pair_started "$background_offset" "$bash_marker" "$agent_marker"
-until_true 300 "the implementer's turn to end while that work runs on" issue_worker_state "$issue" implementer idle
+until_true 300 "the implementer's turn to end while that work runs on" issue_worker_at_rest "$issue" implementer
 [ ! -e "$background_file" ] ||
   fail "$background_file exists while the turn that started the job has only just ended: the job must still be sleeping, or it proves nothing of a result that outlives its turn"
 turn_ended_offset=$(stat -c %s "$transcript")
@@ -966,14 +959,14 @@ until_true 900 "the subagent's result to reach the implementer in a turn of its 
 [ -s "$background_file" ] || fail "the background bash job never wrote $background_file"
 grep -Fq -- "$bash_marker" "$background_file" ||
   fail "$background_file does not carry $bash_marker: $(head -c 200 -- "$background_file")"
-until_true 300 "the implementer's last background turn to end" issue_worker_state "$issue" implementer idle
+until_true 300 "the implementer's last background turn to end" issue_worker_at_rest "$issue" implementer
 note "both results reached the implementer in turns of their own, after the turn that started them had ended, and the bash job wrote $background_file"
 pass
 
 begin kill-resumes-the-same-claude-session
 size=$(stat -c %s "$transcript")
 prefix=$(head -c "$size" "$transcript" | sha256sum)
-turns=$(jq -R -s '[split("\n")[] | fromjson? | select(.type == "user" or .type == "assistant")] | length' "$transcript")
+turns=$(jq -R -s '[split("\n")[] | fromjson? | objects | select(.type == "user" or .type == "assistant")] | length' "$transcript")
 tmux -L "legion-$ptoken" kill-pane -t "$pane"
 until_true 300 "the implementer to relaunch after its pane was killed" sh -c \
   "'$work/legion' claims list --json --config '$work/legion.yaml' --operator-token-file '$work/operator-token' |
@@ -1049,7 +1042,7 @@ last_line=$(timeout 60 gh api "repos/$repo/contents/$smoke_file?ref=$tip" --jq .
   fail "could not read $smoke_file at $tip on $repo"
 [ "$last_line" = "$correction" ] ||
   fail "$smoke_file at $tip, the tip of $repo branch legion/$issue, ends with the line '$last_line', want the tester's correction $correction"
-until_true 300 "the implementer's turn to end" issue_worker_state "$issue" implementer idle
+until_true 300 "the implementer's turn to end" issue_worker_at_rest "$issue" implementer
 note "the tester's verdict $verdict sent $issue back to implementing at review round 0; the daemon's start read of the implementer's second step: $start_read; the implementer pushed the correction to $repo#$pr_number as $second_commit, the tip of legion/$issue, whose $smoke_file now ends with $correction"
 pass
 

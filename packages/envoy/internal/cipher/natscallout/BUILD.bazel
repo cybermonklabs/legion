@@ -1,6 +1,23 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
+
+# keep
+POSTGRES = [
+    "TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget",
+    "TestAMissingHoldRowFailsClosed",
+    "TestAPostgresOutageRefusesOnlyWhileItLasts",
+    "TestAnUnsignedOrReplayedHoldRowReadsUnknown",
+]
+
+# keep
+CLUSTER = [
+    "TestTheBarrierIsAStream",
+    "TestTheHeldOperatorGetsTheFullList",
+    "TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort",
+    "TestThePrepareOperatorReadsEveryProtectedStream",
+    "TestTheReleasedOperatorReadsAndBacksUp",
+]
 
 go_library(
     name = "natscallout",
@@ -82,15 +99,25 @@ go_test(
         "stream_owners_test.go",
         "tokens_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(POSTGRES + CLUSTER),
+        "-test.parallel=4",
+    ],  # keep
     embed = [":natscallout"],
     race = "on",  # keep
-    services = ["postgres"],  # keep
     tags = ["resources:memory:1800"],  # keep
     deps = [
+        "//packages/envoy/internal/testbridge",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_docker_docker//api/types/container",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//wait",
+        "@com_github_testcontainers_testcontainers_go_modules_nats//:nats",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/clock/clocktest",
@@ -121,7 +148,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testpool",
@@ -161,7 +187,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testpool",
@@ -201,7 +226,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testpool",
@@ -241,7 +265,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testpool",
@@ -281,7 +304,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testpool",
@@ -321,7 +343,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testpool",
@@ -361,7 +382,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testpool",
@@ -401,7 +421,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testpool",
@@ -441,7 +460,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testpool",
@@ -481,7 +499,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testpool",
@@ -521,7 +538,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testpool",
@@ -537,11 +553,37 @@ go_test(
 )
 
 # keep
+go_test_part(
+    name = "natscallout_postgres_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(POSTGRES),
+    ],
+    race = "on",
+    services = ["postgres"],
+)
+
+# keep
+go_test_part(
+    name = "natscallout_cluster_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(CLUSTER),
+        "-test.parallel=5",
+    ],
+    race = "on",
+)
+
+# keep
 go_tagged_test(
     name = "natscallout_natslive_test",
     of = "natscallout_test",
     deadline = 60,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    env = {"TESTCONTAINERS_RYUK_DISABLED": "true"},
     services = [],
     tag = "natslive",
     tags = [

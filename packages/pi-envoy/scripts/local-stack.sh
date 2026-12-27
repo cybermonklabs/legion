@@ -55,7 +55,7 @@ natsd_address() {
 
 listener_addr() {
   local addr
-  addr=$(jq -Rnr '[inputs | fromjson? | select(.msg == "envoy-listener listening") | .addr][0] // empty' "$1" 2>/dev/null)
+  addr=$(jq -Rnr '[inputs | fromjson? | objects | select(.msg == "envoy-listener listening") | .addr][0] // empty' "$1" 2>/dev/null)
   [[ "$addr" =~ ^127\.0\.0\.1:[1-9][0-9]*$ ]] || return 1
   printf '%s\n' "$addr"
 }

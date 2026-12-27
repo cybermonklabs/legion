@@ -31,7 +31,6 @@ guard_pid=
 port_daemon=
 port_listener=
 port_dispatch=
-port_pg=
 port_nats=
 dispatch_base=
 dispatch_actor=
@@ -159,7 +158,7 @@ write_legion_config() {
   cat >"$work/legion.yaml" <<EOF
 project: $project
 port: $port_daemon
-postgres_dsn: $pg_url/legion?sslmode=disable
+postgres_dsn: $(pg_dsn legion)
 state_dir: $state
 operator_token_file: $work/operator-token
 omp_invocation: mise x $pin -- omp
@@ -436,7 +435,7 @@ task_pull() {
 
 plan_refusal() {
   claim_session_text "$1" architect 2>/dev/null |
-    jq -R -c 'fromjson? | select(.type == "message" and .message.role == "toolResult") | .message.content[]? | .text? // empty | select(test("PLAN_REFUSED"))' 2>/dev/null |
+    jq -R -c 'fromjson? | objects | select(.type == "message" and .message.role == "toolResult") | .message.content[]? | .text? // empty | select(test("PLAN_REFUSED"))' 2>/dev/null |
     sort -u || true
 }
 
@@ -546,7 +545,7 @@ issue_done() { dispatch_get "issues/$1" | jq -e '.status == "done"' >/dev/null |
 
 
 every_launch_endpoint_checked() {
-  [ -n "$(jq -R -r 'fromjson? | select(.msg == "supervise: launched") | .incarnation' "$evidence/logs/daemon.log")" ] ||
+  [ -n "$(jq -R -r 'fromjson? | objects | select(.msg == "supervise: launched") | .incarnation' "$evidence/logs/daemon.log")" ] ||
     fail "the daemon's log names no launch, so the watcher's record proves nothing"
   timeout_hook=report_unchecked_launches
   until_true 60 "every launched pane to be endpoint-checked" no_unchecked_launches
@@ -593,11 +592,7 @@ proof_prerequisites() {
   note "the release under test: $release at $release_commit${release_tags:+ (tags ${release_tags% })}; the harness: $root at $(git -C "$root" rev-parse HEAD)"
   refuse_leftovers "$deployment_tag"
   for tool in go jq curl python3 tmux bun mise gh jj git; do command -v "$tool" >/dev/null || fail "$tool is required"; done
-  if ! command -v docker >/dev/null; then
-    command -v legion-testpg >/dev/null ||
-      fail "neither docker nor legion-testpg is on PATH: the rig's Postgres and NATS are docker containers, or, with no docker, a cluster of legion-testpg's and the nats-server packages/envoy pins, built for the run"
-    command -v psql >/dev/null || fail "psql is required with no docker: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
-  fi
+  require_postgres
   command -v agent-secrets >/dev/null || fail "agent-secrets, the secrets broker's client every role's token_command runs, is required"
   [ "$model_route" != gateway ] || command -v hawk-token >/dev/null || fail "hawk-token is required under LEGION_E2E_MODEL_ROUTE=gateway"
   if [ "$model_route" = key-file ]; then
@@ -652,9 +647,8 @@ proof_rig() {
     head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/dispatch-token" &&
     printf 'Authorization: Bearer %s\n' "$(cat "$work/dispatch-token")" >"$work/dispatch-auth-header" &&
     printf 'X-Dispatch-User: %s\n' "$proof_human_user" >"$work/dispatch-human-header" &&
-    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/operator-token" &&
-    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
-  chmod 0600 "$work"/*token "$work"/*-header "$work/postgres-password"
+    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/operator-token")
+  chmod 0600 "$work"/*token "$work"/*-header
 
 
 
@@ -678,7 +672,7 @@ proof_rig() {
   printf '%s\n' "release tree: $release" "release commit: $release_commit" "release tags: ${release_tags% }" "$built" >"$evidence/release.txt"
   start_postgres
   start_nats
-  note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on $nats_host:$port_nats"
+  note "Postgres: $rig_postgres; NATS: $rig_nats, on $nats_host:$port_nats"
   provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
 
 
