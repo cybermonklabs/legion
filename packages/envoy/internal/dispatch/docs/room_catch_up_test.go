@@ -429,19 +429,7 @@ func TestARebuildOnTheOtherProcessClosesAResidentRoom(t *testing.T) {
 			if low, head := lowestStoredVersion(t, pair.database, pair.artifactID), storedHead(t, pair.database, pair.artifactID); low != through+1 || head != through+1 {
 				t.Fatalf("the rebuilt history runs from version %d to %d, want the one version %d, just past the room's %d", low, head, through+1, through)
 			}
-			select {
-			case <-browser.Ended:
-			case <-testwait.Context(t).Done():
-				t.Fatalf("the browser's socket was still open after the rebuild at the test's give-up; its copy holds %q", peerMarkdown(browser))
-			}
-			waitForNoLiveDocument(t, pair.taskA, pair.artifactID)
-			again := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
-			if err := again.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), 10*time.Second); err != nil {
-				t.Fatal(err)
-			}
-			if markdown := peerMarkdown(again); !strings.Contains(markdown, "Rebuilt elsewhere.") || strings.Contains(markdown, "First.") {
-				t.Fatalf("the reloaded room serves %q, want the rebuilt document alone", markdown)
-			}
+			requireSocketEndedAndReloadsNewHistory(t, pair, browser, build.name, "Rebuilt elsewhere.\n", "First.")
 		})
 	}
 }

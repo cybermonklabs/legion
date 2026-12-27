@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -386,17 +387,22 @@ func failDocumentCommits(t *testing.T, database *store.Store, artifactID string)
 
 func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(t *testing.T) {
 	t.Parallel()
+	behindHead := func(err error) bool { return errors.Is(err, ErrRoomBehindHead) }
 	cases := []struct {
-		name string
-		fail func(t *testing.T, database *store.Store, artifactID string)
+		name    string
+		fail    func(t *testing.T, database *store.Store, artifactID string)
+		refusal func(err error) bool
 	}{
-		{name: "the gate refuses the batch", fail: func(t *testing.T, database *store.Store, artifactID string) {
+		{name: "the gate refuses the batch", refusal: behindHead, fail: func(t *testing.T, database *store.Store, artifactID string) {
 			replaceStoredHistory(t, database, artifactID, "Rebuilt.\n")
 		}},
-		{name: "the gate refuses the batch after the build before's rebuild", fail: func(t *testing.T, database *store.Store, artifactID string) {
+		{name: "the gate refuses the batch after the build before's rebuild", refusal: behindHead, fail: func(t *testing.T, database *store.Store, artifactID string) {
 			rebuildAsTheBuildBefore(t, database, artifactID, "Rebuilt.\n")
 		}},
-		{name: "the batch's commit fails", fail: failDocumentCommits},
+		{name: "the batch's commit fails", refusal: func(err error) bool {
+			var raised *pgconn.PgError
+			return errors.As(err, &raised) && raised.Code == "P0001"
+		}, fail: failDocumentCommits},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -446,11 +452,11 @@ func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(
 			failed := service.room(artifactID)
 			adapter := &servicePersistenceAdapter{store: service.persistence, service: service}
 
-			if err := adapter.StoreUpdateContext(ctx, artifactID, updates[0]); err == nil {
-				t.Error("the first queued update's call returned no error, want the store's refusal")
+			if err := adapter.StoreUpdateContext(ctx, artifactID, updates[0]); !test.refusal(err) {
+				t.Errorf("the first queued update's call returned %v, want the store's refusal", err)
 			}
-			if failed.failure() == nil {
-				t.Error("the room did not fail on the refused updates")
+			if err := failed.failure(); !test.refusal(err) {
+				t.Errorf("the room's failure on the refused updates is %v, want the store's refusal", err)
 			}
 			if err := adapter.StoreUpdateContext(ctx, artifactID, updates[1]); err != nil {
 				t.Errorf("the second queued update's call on the failed room = %v, want it dropped", err)

@@ -53,8 +53,11 @@ const (
 // this test holds would queue it on before it ever reached the room. So the row needs a page
 // each build admits writable, and skips where the fleet admits none (a release that raises the
 // document schema manifest, admittedScope in twobuild_documents_test.go).
+//
+//nolint:paralleltest // it holds the first build's save open while it observes the second, within the server's roomCommitTimeout, a wall-clock bound parallel tests' load could push it past.
 func TestTwoBuildsRoomWritersExcludeEachOther(t *testing.T) {
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
 	sides := builds.documentSides(t)
@@ -80,7 +83,7 @@ func TestTwoBuildsRoomWritersExcludeEachOther(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer holder.Rollback(ctx)
+	defer func() { _ = holder.Rollback(ctx) }()
 	var held string
 	if err := holder.QueryRow(ctx, `select id from artifacts where id = $1 for update`, artifactID).Scan(&held); err != nil {
 		t.Fatalf("hold the document's artifact row: %v", err)
