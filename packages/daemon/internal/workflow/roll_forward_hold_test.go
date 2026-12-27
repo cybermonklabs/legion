@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -98,6 +99,14 @@ func TestARunOnNoStepOfItsWalkEndsAtTheNextSettle(t *testing.T) {
 			}
 			if !reflect.DeepEqual(ends, wantEnds) {
 				t.Fatalf("the ends of task a's step 1 = %v, want %v", ends, wantEnds)
+			}
+			var endedAt *time.Time
+			if err := pool.QueryRow(t.Context(), `select ended_at from step_starts where issue = $1 and task = 'a' and kind = 'step' and place = 1 and starts = 1`,
+				root.Key).Scan(&endedAt); err != nil {
+				t.Fatalf("read the end of task a's step 1: %v", err)
+			}
+			if endedAt == nil || !endedAt.Equal(stepClock) {
+				t.Fatalf("the run of task a's step 1 stores its end at %v, want %s", endedAt, stepClock)
 			}
 			if said := strings.Contains(logged.String(), offWalkEndedLine); said != dropped ||
 				dropped && !strings.Contains(logged.String(), "the plan rows that named its step are gone") {
