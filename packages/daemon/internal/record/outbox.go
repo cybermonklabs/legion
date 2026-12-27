@@ -135,7 +135,7 @@ func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
 }
 
 var roleWaitKinds = []OutboxKind{
-	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindMergeQueueRemoval,
+	OutboxKindNotice, OutboxKindMergeQueueRemoval,
 	OutboxKindHookPrompt, OutboxKindPhaseEnded, OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
 }
 
@@ -224,7 +224,7 @@ var validNoticeKinds = []NoticeKind{
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace", "worker-restarts-stopped",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
-	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice,
+	CloseWaitStandingNotice, PostMergeCheckOverdueNotice, "checks-unapproved", GoalCheckNotice,
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice,

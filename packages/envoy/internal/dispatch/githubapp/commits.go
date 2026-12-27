@@ -264,6 +264,7 @@ func responseMessage(body []byte) string {
 type RepositoryAnswer struct {
 	DefaultBranch string `json:"default_branch"`
 	FullName      string `json:"full_name"`
+	ID            int64  `json:"id"`
 	Fork          bool   `json:"fork"`
 }
 

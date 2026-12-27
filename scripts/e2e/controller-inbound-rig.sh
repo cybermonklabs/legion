@@ -47,9 +47,9 @@ if [ -n "$control" ]; then
   kit=$(mktemp -d "${TMPDIR:-/tmp}/controller-inbound-control.XXXXXXXX")
   say "scratch sources: $kit/source"
   controller_rig_scratch_copy "$kit/source"
-  patch="$root/scripts/e2e/controls/controller-inbound-s7/$control.patch"
-  cp "$patch" "$evidence_dir/mutation.diff"
-  GIT_CEILING_DIRECTORIES="$kit" git -C "$kit/source" apply "$patch"
+  control_dir="$root/scripts/e2e/controls/controller-inbound-s7"
+  cat "$control_dir/publisher.patch" "$control_dir/$control.patch" >"$evidence_dir/mutation.diff"
+  GIT_CEILING_DIRECTORIES="$kit" git -C "$kit/source" apply "$evidence_dir/mutation.diff"
   (cd "$kit/source" && bun install --frozen-lockfile) >"$evidence_dir/install.log" 2>&1
 
   status=0

@@ -609,6 +609,9 @@ func (r *statusRecorder) IssueResults(_ context.Context, key string) (dispatch.I
 func (r *statusRecorder) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
 }
+func (r *statusRecorder) ApprovedIssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
+	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
 
 func (r *statusRecorder) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
 	return nil, nil

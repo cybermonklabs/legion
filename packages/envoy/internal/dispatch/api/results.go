@@ -592,6 +592,14 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
+	verification := query.Get("verification")
+	if verification != "" && verification != "approved" {
+		writeError(w, r, apicode.InvalidQuery, "verification must be approved")
+		return
+	}
+	if refuseParameterAtCut(w, r, "verification", "a read at a cut cannot select today's standing approved Verification") {
+		return
+	}
 	at := query.Get("at")
 	standing, check := query["results"], query["check"]
 	if len(standing) > 1 || (len(standing) == 1 && standing[0] != "standing") ||
@@ -609,6 +617,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		standing:      len(standing) == 1,
 		noComparisons: len(comparisons) == 1,
 		check:         query.Get("check"),
+		approvedOnly:  verification == "approved",
 	}
 	if at != noCommitNamed && !commitid.Valid(at) {
 		writeError(w, r, apicode.InvalidQuery,
@@ -641,6 +650,7 @@ type resultsView struct {
 	standing      bool
 	check         string
 	noComparisons bool
+	approvedOnly  bool
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, claims *gateOpenHeads, view resultsView) (issueCheckResults, *comparisonReader, error) {
@@ -668,10 +678,13 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, g
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {
-		checks, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
+		checks, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees, view.approvedOnly)
 	}
 	if err != nil {
 		return issueCheckResults{}, nil, err
+	}
+	if view.approvedOnly && len(checks) == 0 {
+		return body, nil, nil
 	}
 	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
@@ -735,6 +748,8 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, g
 		if view.noComparisons {
 			check.ComparedWith = check.ComparedWith[:0]
 			check.PassStands.Subjects = nil
+		} else if reader != nil {
+			reader.addScopedRepositoryID(ctx, check)
 		}
 		for i := range check.Results {
 			trees.text(&check.Results[i].ObservedTree, check.Results[i].Observed)

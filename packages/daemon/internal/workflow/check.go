@@ -258,8 +258,8 @@ func (e *Engine) lookChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return nil, "", "", err
 		}
 		if readCounted(read, stored, issue.Generation) {
-			facts, err := record.CloseCheckFacts(ctx, e.store, tx, issue, e.cfg.RepositoryRenames, answer.Results.Checks)
-			if err != nil {
+			facts := record.CloseFacts{Repo: issue.Repo, Merge: issue.Merge}
+			if err := facts.ReadCheckRepositories(ctx, e.store, tx, issue.Key, answer.Results.Checks); err != nil {
 				return nil, "", "", err
 			}
 			target = facts.LookTarget(answer)

@@ -65,7 +65,7 @@ func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := githubapp.RepositoryAnswer{DefaultBranch: "main", FullName: "acme/widgets", Fork: true}
+	want := githubapp.RepositoryAnswer{DefaultBranch: "main", FullName: "acme/widgets", ID: 7, Fork: true}
 	if repository, err := client.Repository(ctx, token, "acme", "widgets"); err != nil || repository != want {
 		t.Fatalf("Repository(acme/widgets) = %+v, %v; want %+v", repository, err, want)
 	}

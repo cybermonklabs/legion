@@ -71,6 +71,10 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 	settler.pass(ctx)
 	published(1, "no", "no_result")
 	repairOwed(false, false)
+	got := checkOf(t, readResults(t, handler, child.Key), "read")
+	if got.Version != 1 || got.ApprovedVerificationVersion != 1 {
+		t.Fatalf("the parent-only approval of %s was not present in the results: %+v", child.Key, got)
+	}
 
 	eachHeadResult(t, handler, child.Key, "read", "tester", "pass", eachHeadH1)
 	settler.pass(ctx)
@@ -91,4 +95,8 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 	settler.pass(ctx)
 	published(2, "no", "no_result")
 	repairOwed(false, false)
+	got = checkOf(t, readResults(t, handler, child.Key), "read")
+	if got.Version != 2 || got.ApprovedVerificationVersion != 0 {
+		t.Fatalf("the former parent's approval still covered the results of %s: %+v", child.Key, got)
+	}
 }

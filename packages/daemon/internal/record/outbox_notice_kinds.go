@@ -118,7 +118,8 @@ func RetiredControllerNoticeKind(kind NoticeKind) bool {
 		kind == PodWaitHeldNotice || kind == UpdateStalledNotice || kind == WorkspaceKeptNotice ||
 		kind == WorkspaceTakenNotice || kind == WorkspaceNoReaderNotice || kind == ClosedCheckFailedNotice ||
 		kind == MergeUnreadNotice || kind == ProductionCheckHeldNotice || kind == "session-store-fault" ||
-		kind == "worker-stalled" || kind == CoreObligationAlertNotice
+		kind == "worker-stalled" || kind == CoreObligationAlertNotice || kind == "held" ||
+		kind == AgentQuestionNotice || kind == AgentDecisionNotice
 }
 
 func RetiredBoardWakeKind(kind NoticeKind) bool {
@@ -160,6 +161,8 @@ const OwnerStepNotice NoticeKind = "owner-step"
 const CloseWaitStandingNotice NoticeKind = "close-wait-standing"
 
 const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
+
+const PostMergeCheckOverdueNotice NoticeKind = "post-merge-check-overdue"
 
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
 

@@ -173,9 +173,15 @@ A fact passes through one pipeline:
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to.
   A failed event addressed to one claim goes to that claim, and a failed issue-wide event to its issue's architect.
-  A late check failure, an unread merge and a held production check (`closed-check-failed`, `merge-unread`, `production-check-held`) go to the issue's own architect, not to the controller.
+  A late check failure notice goes to the nearest open ancestor reached through stored parent links whose architect holds the role.
+  If there is no such ancestor, the notice stays with the issue's own architect.
+  The closed issue does not reopen.
+  An unread merge or held production check goes to the issue's own architect.
+  None of these notices goes to the controller.
   If the responsible architect will not hold its role again, Envoy can keep the fault for its next holder for one hour.
-  The outbox finishes each queued controller notice of a retired kind without publishing it.
+  The outbox finishes each queued controller notice of a retired kind without decoding its payload or publishing it.
+  It still delivers explicitly addressed messages.
+  The reconciliation pass removes this project's historical controller notices after the read-back retention window.
 
 - When a root architect fails while the daemon runs its tree, the daemon queues a start in the transaction that records the failure.
   The outbox runs that start as any start of a failed claim, and retries it on its backoff until a launch takes.
