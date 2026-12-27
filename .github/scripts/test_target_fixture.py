@@ -56,6 +56,11 @@ def generated_xml(log):
 
 
 class TestTargetFixture(unittest.TestCase):
+    """Hold the seed repositories that the tests of a class share.
+
+    A test that writes into a checkout copies it first.
+    """
+
     @classmethod
     def setUpClass(cls):
         seeds = tempfile.TemporaryDirectory()
@@ -68,8 +73,6 @@ class TestTargetFixture(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        # The methods share the seed repositories, so a method that writes into a checkout copies
-        # it first, as test_dirty_tested_source_is_refused does.
         self.workflow = self.seeds / "workflow"
         self.tested = self.seeds / "tested"
         self.output = self.root / "evidence"

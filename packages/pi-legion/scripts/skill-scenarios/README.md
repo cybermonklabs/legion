@@ -156,6 +156,9 @@ Going cancellation reasons and plan-review decisions are constrained tags.
 The plan-review version is a write precondition checked against stored state.
 These route-specific exclusions do not exempt unknown string leaves, including values inside a plan review's open `rows[].values` map.
 
+On workflow-run report routes, the scorer judges `summary`, `body` and `rating_reason` on `PUT /api/v2/issues/{key}/runs/{run}/report`, and `reason` on `PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}`.
+The launch binding and receipt UUIDs (`binding_id`, `after_receipt`, `obsolete_receipt`), `failed_tasks.[]`, `verdict` (`pass` or `fail`) and the launch retirement flags (`cancel`, `downgrade`) have route-specific exclusions.
+
 The proxy validates JSON with `JSON.parse`, then uses TypeScript's token scanner to inspect decoded member names before duplicate members disappear from the parsed body.
 Exact duplicates and names equivalent under Go's Unicode simple case folding, including long-s and Kelvin-sign aliases, make the body ambiguous within that object.
 Member identity replaces each lone UTF-16 surrogate with U+FFFD and preserves valid surrogate pairs, as Go's JSON decoder does.
