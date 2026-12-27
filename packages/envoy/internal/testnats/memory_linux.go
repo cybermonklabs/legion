@@ -21,13 +21,13 @@ func memoryFilesystem(path string) error {
 	}
 }
 
-// memoryRoom answers nil when the filesystem at path has at least need bytes free for an
-// unprivileged writer, as statfs reads them, and otherwise what it found: that statfs could not
-// read path, or the bytes free.
 func memoryRoom(path string, need uint64) error {
 	var stat unix.Statfs_t
 	if err := unix.Statfs(path, &stat); err != nil {
 		return fmt.Errorf("cannot be read (statfs): %w", err)
+	}
+	if uint32(stat.Type) == unix.RAMFS_MAGIC {
+		return nil
 	}
 	if free := stat.Bavail * uint64(stat.Bsize); free < need {
 		return fmt.Errorf("has %d bytes free", free)

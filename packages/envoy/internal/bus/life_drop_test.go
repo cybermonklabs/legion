@@ -96,7 +96,7 @@ func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTh
 			}
 			t.Cleanup(client.Close)
 			conn := client.Connection()
-			js, err := conn.JetStream(testnats.MaxWait(t))
+			js, err := conn.JetStream()
 			if err != nil {
 				t.Fatalf("open a JetStream context of nats.go's own on the client's connection: %v", err)
 			}

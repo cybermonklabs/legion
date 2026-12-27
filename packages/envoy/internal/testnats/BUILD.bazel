@@ -17,6 +17,7 @@ go_library(
         "consumerstate.go",
         "fill.go",
         "fixture_write.go",
+        "frozen_replicating_write.go",
         "gate.go",
         "grant.go",
         "handshake_hold.go",

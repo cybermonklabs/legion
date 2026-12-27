@@ -39,9 +39,7 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(client.Close)
-			// A start whose stream request draws no answer in time logs a WARN as it sends it again,
-			// and a late answer is no fault of the drain: the row reads what is logged from here on.
-			logs = logs.fromHere()
+			constructorEnd := logs.written.Len()
 			kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: "drain_kv_watcher"})
 			if err != nil {
 				t.Fatalf("create bucket: %v", err)
@@ -72,7 +70,7 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 				t.Logf("nats.go replaced the held consumer: the row reads the replacement's end")
 				want = ""
 			}
-			if got := strings.Join(warnOrErrorRecords(t, logs), ", "); got != want {
+			if got := strings.Join(warnOrErrorRecords(t, logs, constructorEnd), ", "); got != want {
 				t.Fatalf("the drain logged %q, want %q", got, want)
 			}
 			if got := logs.count("", "drain-test watcher ended"); got != 1 {
@@ -160,22 +158,36 @@ func consumerNames(t *testing.T, admin *natsgo.Conn, stream string) []string {
 	return names
 }
 
-func warnOrErrorRecords(t *testing.T, logs *busLogs) []string {
+func warnOrErrorRecords(t *testing.T, logs *busLogs, constructorEnds ...int) []string {
 	t.Helper()
+	var constructorEnd int
+	if len(constructorEnds) > 0 {
+		constructorEnd = constructorEnds[0]
+	}
 	var records []string
+	offset := logs.from
 	for _, line := range logs.lines() {
+		offset += len(line) + 1
 		if line == "" {
 			continue
 		}
 		var record struct {
-			Level string `json:"level"`
-			Msg   string `json:"msg"`
-			Error string `json:"error"`
+			Level   string `json:"level"`
+			Msg     string `json:"msg"`
+			Error   string `json:"error"`
+			Request string `json:"request"`
+			Sent    int    `json:"sent"`
 		}
 		if err := json.Unmarshal([]byte(line), &record); err != nil {
 			t.Fatalf("decode the log record %q: %v", line, err)
 		}
 		if record.Level != "WARN" && record.Level != "ERROR" {
+			continue
+		}
+		if offset <= constructorEnd && record.Level == "WARN" &&
+			record.Msg == "envoy nats stream request unanswered; sending it again" &&
+			(record.Request == bus.Stream+" STREAM.INFO" || record.Request == bus.Stream+" STREAM.CREATE") &&
+			record.Sent > 0 && record.Error != "" {
 			continue
 		}
 		if record.Msg == "envoy nats async error" {

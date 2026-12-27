@@ -58,7 +58,6 @@ func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *test
 				wait = client.jetStreamWait
 			}
 			bucket := "jetstream_default_" + strings.NewReplacer(" ", "_").Replace(row.name)
-			// answered's request wait ends at the give-up, so the handle takes what is left as it opens.
 			before := wait()
 			kv, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 			after := wait()
@@ -68,8 +67,8 @@ func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *test
 			if before == natsGosDefaultTimeout {
 				t.Fatalf("control: the row's expected bound is nats.go's own %s, which the bus no longer leaves on a handle", natsGosDefaultTimeout)
 			}
-			if got := kv.Streams().Options().DefaultTimeout; got > before || got < after {
-				t.Fatalf("the handle's jetstream default timeout = %s, want the client's request wait as the handle opened: %s read before the open, %s after it", got, before, after)
+			if got := kv.Streams().Options().DefaultTimeout; got == natsGosDefaultTimeout || got > before || got < after {
+				t.Fatalf("the handle's jetstream default timeout = %s, want the client's request wait as the handle opened: %s read before the open, %s after it, not nats.go's own %s", got, before, after, natsGosDefaultTimeout)
 			}
 		})
 	}
