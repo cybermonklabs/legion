@@ -764,3 +764,144 @@ func TestMachineInheritedGapItemIsReportedOnceAcrossARetriedRead(t *testing.T) {
 		})
 	}
 }
+
+func inheritedAfterGap(r *rig, id, mailbox string, seq, last uint64, stored map[string][]string, data []byte) message {
+	r.t.Helper()
+	h, err := native.BuildServiceFrame(native.ServiceFrame{
+		Kind:         native.FrameKindCatchup,
+		Stored:       native.StoredCopy{Subject: mailbox, Sequence: seq, StoredAt: storedAt(seq), Headers: stored},
+		ReadStreamID: streamA,
+		RequestID:    id,
+		LastSequence: last,
+		RetentionGap: true,
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return message{header: h.Map(), data: data}
+}
+
+func inheritedGapAt(mailbox string, seq uint64) nativeclient.Gap {
+	return nativeclient.Gap{Kind: native.GapKindRetention, MailboxStreamID: streamA, MailboxSubject: mailbox, MailboxSeq: seq}
+}
+
+// Each retention gap before a predecessor's copy reaches the host as its own report before that
+// copy, several in one page, and the predecessor's progress passes the copy only once the host
+// answered both. After wait the same report goes again, with the copy still behind it. Catches: a
+// library that gives the copy alone, one that tells one gap for a page, and one that passes the
+// copy on the gap's answer.
+func TestMachineInheritedGapBeforeACopyIsToldBeforeIt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(10))
+	req := inheritedOffer(r)
+	p := inheritedMailbox(t, r, "predecessor")
+	for _, at := range [][2]uint64{{20, 0}, {30, 20}} {
+		r.live(inheritedAfterGap(r, req.Request.Request, p, at[0], at[1], copyHeader(t, p, streamA, at[0]), envelopeBody(t, at[0])))
+	}
+	effects := inheritedResult(r, req.Request.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 30}}, "predecessor0")
+	heartbeat := r.now.Add(nativeclient.DefaultHeartbeat)
+	progress := func(want native.ProgressReport) {
+		t.Helper()
+		effects := r.fire(nativeclient.TimerHeartbeat, heartbeat)
+		heartbeat = r.armedAt(effects, nativeclient.TimerHeartbeat)
+		tail := one[nativeclient.SendTail](t, effects)
+		if got := inheritedTailProgress(tail.Request); !slices.Equal(got, want) {
+			t.Fatalf("the tail check carries progress %+v, want %+v", got, want)
+		}
+		r.tailOK(tail.Request.RequestID, streamA, 10)
+	}
+	var passed native.ProgressReport
+	for _, seq := range []uint64{20, 30} {
+		none[nativeclient.Deliver](t, effects)
+		report := one[nativeclient.ReportGap](t, effects)
+		if want := inheritedGapAt(p, seq); !reflect.DeepEqual(report.Gap, want) {
+			t.Fatalf("the gap before the predecessor's copy %d was reported as %+v, want %+v", seq, report.Gap, want)
+		}
+		effects = r.host(report.Ticket, nativeclient.HostWait)
+		none[nativeclient.Deliver](t, effects)
+		again := one[nativeclient.ReportGap](t, r.fire(nativeclient.TimerHost, r.armedAt(effects, nativeclient.TimerHost)))
+		if !reflect.DeepEqual(again.Gap, report.Gap) {
+			t.Fatalf("the report given again after wait is %+v, want %+v", again.Gap, report.Gap)
+		}
+		effects = r.host(again.Ticket, nativeclient.HostApplied)
+		none[nativeclient.ReportGap](t, effects)
+		none[nativeclient.WritePosition](t, effects)
+		d := one[nativeclient.Deliver](t, effects)
+		if d.Copy.MailboxSeq != seq {
+			t.Fatalf("the host was given copy %d after the gap before copy %d", d.Copy.MailboxSeq, seq)
+		}
+		progress(passed)
+		effects = r.host(d.Ticket, nativeclient.HostApplied)
+		none[nativeclient.WritePosition](t, effects)
+		passed = native.ProgressReport{{Session: "predecessor", LastSeq: seq}}
+	}
+	next := one[nativeclient.SendInherited](t, effects)
+	if next.Request.From != "predecessor0" || !slices.Equal(next.Request.Progress, passed) {
+		t.Fatalf("after both copies the next inherited read is %+v, want progress %+v and predecessor0 to go on from", next.Request, passed)
+	}
+	if v := r.view(); v.ReadSeq != 10 || v.MailboxSeq != 10 || v.SourceSeq != 10 {
+		t.Fatalf("the predecessor's gaps moved the context's own position: %+v", v)
+	}
+}
+
+// The gap before a predecessor's copy that the host never gets is told all the same, before the
+// copy's dead letter and before the wait for a newer reader. Catches: a library that tells the gap
+// only with a copy it can give the host.
+func TestMachineInheritedGapBeforeACopyTheHostNeverGetsIsTold(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"refused", "newer format"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, activatedAt(10))
+			req := inheritedOffer(r)
+			p := inheritedMailbox(t, r, "predecessor")
+			header, data := copyHeader(t, p, streamA, 20), []byte(`{"format":2}`)
+			if name == "refused" {
+				header, data = copyHeaderOf(t, p, streamA, 20, familySubject(t, "predecessor", native.AgentInputInstruction), "INFRA"), envelopeBody(t, 20)
+			}
+			r.live(inheritedAfterGap(r, req.Request.Request, p, 20, 0, header, data))
+			effects := inheritedResult(r, req.Request.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 20}}, "")
+			none[nativeclient.SendDeadLetter](t, effects)
+			none[nativeclient.WaitsForNewerReader](t, effects)
+			report := one[nativeclient.ReportGap](t, effects)
+			if want := inheritedGapAt(p, 20); !reflect.DeepEqual(report.Gap, want) {
+				t.Fatalf("the gap was reported as %+v, want %+v", report.Gap, want)
+			}
+			effects = r.host(report.Ticket, nativeclient.HostApplied)
+			none[nativeclient.ReportGap](t, effects)
+			none[nativeclient.Deliver](t, effects)
+			if name == "refused" {
+				namesCopy(t, one[nativeclient.SendDeadLetter](t, effects), streamA, 20)
+				return
+			}
+			one[nativeclient.WaitsForNewerReader](t, effects)
+		})
+	}
+}
+
+// A connection lost while the host has the gap takes the copy behind it. The next connection's read
+// sends both again, and the host gets the copy alone: within a run it is told the gap once. Catches:
+// a library that tells a gap for each read that carries it.
+func TestMachineInheritedGapBeforeACopyIsToldOnceAcrossAReconnect(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(10))
+	req := inheritedOffer(r)
+	p := inheritedMailbox(t, r, "predecessor")
+	serve := func(id string) []nativeclient.Effect {
+		t.Helper()
+		r.live(inheritedAfterGap(r, id, p, 20, 0, copyHeader(t, p, streamA, 20), envelopeBody(t, 20)))
+		return inheritedResult(r, id, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 20}}, "")
+	}
+	report := one[nativeclient.ReportGap](t, serve(req.Request.Request))
+	r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+	none[nativeclient.Deliver](t, r.host(report.Ticket, nativeclient.HostApplied))
+	again := inheritedOffer(r)
+	if len(again.Request.Progress) != 0 {
+		t.Fatalf("the read after the reconnect carries progress %+v past a copy the host never got", again.Request.Progress)
+	}
+	effects := serve(again.Request.Request)
+	none[nativeclient.ReportGap](t, effects)
+	if d := one[nativeclient.Deliver](t, effects); d.Copy.MailboxSeq != 20 {
+		t.Fatalf("the host was given copy %d, want 20", d.Copy.MailboxSeq)
+	}
+}
