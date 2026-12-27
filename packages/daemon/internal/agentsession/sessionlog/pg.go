@@ -694,20 +694,8 @@ func missingOr(ctx context.Context, tx pg.Tx, sid uuid.UUID, refused error) erro
 	return refused
 }
 
-func (l *PG) admitWake(ctx context.Context, tx pg.Tx, root, sid uuid.UUID, actor event.Actor, source event.Source, delivery string) (bool, error) {
-	if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionDescendants, root.String())); err != nil {
-		return false, err
-	}
-	var working int
-	if err := tx.QueryRow(ctx, pg.Read(`select count(*) from sessions where root_id = $1 and parent_id is not null and unfinished`, root)).Scan(&working); err != nil {
-		return false, err
-	}
-	if working < l.maxActiveDescendants {
-		return false, nil
-	}
-	return false, l.descendantLimit(working)
-}
-
+// descendantLimit refuses a creation that would pass the tree's budget. A wake never meets it:
+// the budget is spent when a subagent is created (spec v120 R5).
 func (l *PG) descendantLimit(working int) error {
 	return fmt.Errorf("the session tree has reached its active descendant limit %d: %d descendants have work. A slot frees when a descendant has no work: %w",
 		l.maxActiveDescendants, working, ErrForbidden)

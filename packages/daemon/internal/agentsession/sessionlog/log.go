@@ -78,7 +78,6 @@ type AppendOpts struct {
 	RequireRunnable    bool
 	ObservedQuarantine *string
 	ValidateInput      func() error
-	admitWake          func(ctx context.Context, tx pg.Tx, root, sid uuid.UUID, actor event.Actor, source event.Source, delivery string) (quiet bool, err error)
 }
 
 type CreateOpts struct {

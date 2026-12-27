@@ -45,7 +45,6 @@ const (
 func (l *PG) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts AppendOpts) (int64, bool, error) {
 	var seq int64
 	var dup bool
-	opts.admitWake = l.admitWake
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		seqs, dups, err := appendEvents(ctx, tx, sid, nil, gatewayDoor, actor, l.operators, opts, []event.Event{in})
 		if err != nil {
@@ -711,24 +710,8 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 			return 0, false, err
 		}
 	}
-	if ev.Kind == event.KindInput && wake && opts.admitWake != nil && len(h.ancestors) > 0 {
-		if h.changed {
-			if err := h.save(ctx, tx); err != nil {
-				return 0, false, err
-			}
-		}
-		var unfinished bool
-		if err := tx.QueryRow(ctx, pg.Read(`select unfinished from sessions where id = $1`, h.sid)).Scan(&unfinished); err != nil {
-			return 0, false, err
-		}
-		if !unfinished {
-			quiet, err := opts.admitWake(ctx, tx, h.root, h.sid, actor, b.Source, b.DeliveryID)
-			if err != nil {
-				return 0, false, err
-			}
-			wake = !quiet
-		}
-	}
+	// The tree's budget is spent when a subagent is created, not when an idle one is woken
+	// (spec v120 R5), so an input wakes its session whatever the tree holds.
 	if ev.Kind == event.KindInput {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(ev.Body, &fields); err != nil {

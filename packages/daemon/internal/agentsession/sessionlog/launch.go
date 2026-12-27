@@ -150,40 +150,40 @@ func (l *PG) ConfirmDrained(ctx context.Context, sid uuid.UUID, reporter Executo
 // through its watermark is discharged: no start above the cutoff, no lost generation, and no
 // launch ticket that can still fork. It writes nothing when one is still owed, and nothing twice.
 func settleEvidence(ctx context.Context, tx pg.Tx, sid uuid.UUID, executorID string, incarnation uuid.UUID) error {
-	var covered, settled int64
-	var owed, lost, cgroupEvidence bool
+	// The database decides what the session's obligations cover; this call is the only way to
+	// raise the watermark, so nothing a caller passes can clear an obligation.
+	var covered int64
 	key := executorID + "/" + incarnation.String()
-	err := tx.QueryRow(ctx, pg.Write(`with entry as (
-			select s.reapers -> $2 as e from public.sessions s where s.id = $1
-		), tickets as (
-			select coalesce(max(t.seq), 0) as top, count(*) filter (where t.state <> 'closed') as open
-			from public.launch_tickets t where t.session_id = $1 and t.incarnation = $3
-		), settled as (
+	if err := tx.QueryRow(ctx, pg.Write(`select public.agentsession_settle_reaper($1, $2, $3)`,
+		sid, key, incarnation)).Scan(&covered); err != nil {
+		return err
+	}
+	if covered == 0 {
+		return nil
+	}
+	var settled int64
+	var cgroupEvidence bool
+	if err := tx.QueryRow(ctx, pg.Read(`with settled as (
 			select coalesce(max(e.seq), 0) as seq,
 				coalesce(max((e.body ->> 'covered_through')::bigint), 0) as covered
 			from public.events e where e.session_id = $1 and e.kind = 'evidence_settled'
-				and e.body ->> 'incarnation' = $3::text
+				and e.body ->> 'incarnation' = $2::text
 		)
-		select greatest(coalesce((entry.e ->> 'cutoff')::bigint, 0), tickets.top),
-			coalesce((entry.e ->> 'last_started')::bigint, 0) > coalesce((entry.e ->> 'cutoff')::bigint, 0)
-				or tickets.open > 0,
-			jsonb_array_length(coalesce(entry.e -> 'lost', '[]'::jsonb)) > 0,
+		select settled.covered,
 			exists (select 1 from public.events e where e.session_id = $1 and e.kind = 'processes_ended'
-				and e.body ->> 'scope' = 'session_cgroup' and e.body ->> 'incarnation' = $3::text
-				and e.seq > settled.seq),
-			settled.covered
-		from entry, tickets, settled`, sid, key, incarnation)).Scan(&covered, &owed, &lost, &cgroupEvidence, &settled)
-	if err != nil {
+				and e.body ->> 'scope' = 'session_cgroup' and e.body ->> 'incarnation' = $2::text
+				and e.seq > settled.seq)
+		from settled`, sid, incarnation)).Scan(&settled, &cgroupEvidence); err != nil {
 		return err
 	}
-	if owed || lost || covered == 0 || covered <= settled {
+	if covered <= settled {
 		return nil
 	}
 	basis := event.BasisGenerations
 	if cgroupEvidence {
 		basis = event.BasisSessionCgroup
 	}
-	ev, err := event.New(event.KindEvidenceSettled, event.AuthorDriver, event.EvidenceSettled{
+	ev, err := event.New(event.KindEvidenceSettled, event.AuthorExecutor, event.EvidenceSettled{
 		Incarnation:    event.Incarnation{ExecutorID: executorID, Incarnation: incarnation},
 		CoveredThrough: covered, Basis: basis})
 	if err != nil {
@@ -196,17 +196,13 @@ func settleEvidence(ctx context.Context, tx pg.Tx, sid uuid.UUID, executorID str
 	if _, err := h.insert(ctx, tx, ev); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, pg.Write(`select public.agentsession_settle_reaper($1, $2, $3)`,
-		sid, key, covered)); err != nil {
-		return err
-	}
 	return commitSession(ctx, tx, h)
 }
 
 // revokeLaunchTickets closes every right of the session that was never taken, which a stop or a
 // seal does before anything observes emptiness.
-func revokeLaunchTickets(ctx context.Context, tx pg.Tx, sid uuid.UUID) error {
-	_, err := tx.Exec(ctx, pg.Write(`select public.agentsession_revoke_launch_tickets($1)`, sid))
+func revokeLaunchTickets(ctx context.Context, tx pg.Tx, sid uuid.UUID, requestSeq int64) error {
+	_, err := tx.Exec(ctx, pg.Write(`select public.agentsession_revoke_launch_tickets($1, $2)`, sid, requestSeq))
 	return err
 }
 
