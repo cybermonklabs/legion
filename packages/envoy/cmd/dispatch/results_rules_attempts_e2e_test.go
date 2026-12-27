@@ -228,10 +228,7 @@ func (s *rulesServer) attemptsSettled(t *testing.T, records natsgo.KeyValue, iss
 		state, found := attemptsRecord(t, records, number, head)
 		return fmt.Sprintf("found %t, settled_emitted %t, emitted_count %d", found, state.SettledEmitted, state.EmittedCount), found && state.SettledEmitted
 	})
-	testwait.Eventually(t, "Dispatch's delivery intake to take every envelope", func() bool {
-		info, err := s.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-		return err == nil && info.NumPending == 0 && info.NumAckPending == 0
-	})
+	testnats.AwaitConsumed(t, s.publisher.JS(), bus.Stream, bus.DispatchDeliveryDurable, "Dispatch's delivery intake to take every envelope")
 	testwait.Eventually(t, "no check states mark of "+issue+" to be due", func() bool {
 		var due int
 		err := s.database.Pool.QueryRow(t.Context(), `select count(*) from check_states_owed where issue_key = $1 and due_at <= now()`, issue).Scan(&due)

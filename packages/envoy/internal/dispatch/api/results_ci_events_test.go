@@ -143,14 +143,7 @@ func postSignedDelivery(t *testing.T, route http.Handler, secret, event, id stri
 
 func (r *ciLaneFedRig) settle(what string) {
 	r.t.Helper()
-	testwait.Until(r.t, "the CI intake to apply "+what, func() (string, bool) {
-		info, err := r.publisher.JS().ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
-		if err != nil {
-			return err.Error(), false
-		}
-		return fmt.Sprintf("%d copies not delivered, %d not acknowledged", info.NumPending, info.NumAckPending),
-			info.NumPending == 0 && info.NumAckPending == 0
-	})
+	testnats.AwaitConsumed(r.t, r.publisher.JS(), cievidence.CopiesStream, bus.DispatchCIDurable, "the CI intake to apply "+what)
 	var parked int
 	var kinds string
 	if err := r.pool.QueryRow(r.t.Context(),
