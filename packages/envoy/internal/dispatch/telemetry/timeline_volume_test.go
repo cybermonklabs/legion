@@ -170,6 +170,7 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 		return result
 	}
 	prunedTL1 := map[string]read{}
+	timelineReads := map[string]read{}
 	for _, issue := range []string{"TL-1", "TL-2", "TL-9000"} {
 		for _, view := range views {
 			// Only TL-1's ratios and the stored timeline latency use measurements.
@@ -178,8 +179,11 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 				continue
 			}
 			pruned := readIssue(view, issue)
-			if view == "issue_timeline" && pruned.median >= 1000 {
-				t.Errorf("events.issue_timeline of %s: median %d ms, want under 1,000 ms", issue, pruned.median)
+			if view == "issue_timeline" {
+				timelineReads[issue] = pruned
+				if pruned.median >= 1000 {
+					t.Errorf("events.issue_timeline of %s: median %d ms, want under 1,000 ms", issue, pruned.median)
+				}
 			}
 			if issue == "TL-1" {
 				prunedTL1[view] = pruned
@@ -189,9 +193,17 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 	for _, view := range views {
 		pruned := prunedTL1[view]
 		whole := timedRead(t, store, telemetrytest.Admin, "SELECT * FROM events."+view+" WHERE concat(project, '/', issue_key) = 'TL/TL-1'")
-		t.Logf("control: events.%s of TL-1 by an expression the key cannot use: median %d ms, %d rows read", view, whole.median, whole.rows)
+		t.Logf("control: events.%s of TL-1 by an expression the key cannot use: median %d ms, %d rows and %d bytes read", view, whole.median, whole.rows, whole.bytes)
 		if pruned.rows*10 >= whole.rows {
 			t.Errorf("control: events.%s's read the key cannot prune read %d rows, the pruned read %d: want over 10 times as many", view, whole.rows, pruned.rows)
+		}
+		if view != "issue_timeline" {
+			continue
+		}
+		for issue, one := range timelineReads {
+			if one.rows*10 >= whole.rows || one.bytes*3 >= whole.bytes {
+				t.Errorf("events.issue_timeline of %s read %d rows and %d bytes, the read the key cannot prune %d and %d: want under a tenth of the rows and a third of the bytes", issue, one.rows, one.bytes, whole.rows, whole.bytes)
+			}
 		}
 	}
 
