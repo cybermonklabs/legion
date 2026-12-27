@@ -218,6 +218,7 @@ go_binary(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
+        "//packages/envoy/cmd/envoy-probe:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -232,7 +233,7 @@ _PROMPT_DEFS = [
 _IDENTITY_ARMED_DEFS = [("main.identityGiveUpBuild", "none")]
 
 _LISTENER_DEFS = {
-    "default": [],
+    "plain": [],
     "prompt": _PROMPT_DEFS,
     "silent_cut": _PROMPT_DEFS + [("main.silentCutPingIntervalBuild", "250ms")],
     "held_interest_scan": _PROMPT_DEFS + [("main.interestScanIdleBuild", "1000h")],
@@ -265,7 +266,7 @@ _LISTENER_DEFS = {
 }
 
 _NATSLIVE_DEFS = {
-    "default": [],
+    "plain": [],
     "absence_census": [("main.absenceCensusTickBuild", "500ms")],
     "relay_check": [("main.relaySocketCheckBuild", "1s")],
 }
@@ -284,14 +285,6 @@ go_binary(
     embed = [":listener_lib"],
     race = "off",
     x_defs = dict(_NATSLIVE_DEFS["relay_check"]),
-)
-
-# keep
-go_binary(
-    name = "listener_test_default",
-    embed = [":listener_lib"],
-    race = "off",
-    visibility = ["//packages/envoy/cmd/envoy-probe:__pkg__"],
 )
 
 _MULTIPROCESS_CUTOFF_DEF = ("main.durableTakeoverAlarmAfterBuild", "12s")
@@ -320,7 +313,7 @@ _MULTIPROCESS_BINARIES = json.encode([
         "binaries": [
             {
                 "flags": [],
-                "path": "$(rlocationpath :listener_test_default)",
+                "path": "$(rlocationpath :listener_test_plain)",
             },
             {
                 "flags": [
@@ -501,6 +494,11 @@ _OBSERVATION_DEFS = {
         ("main.sessionAckWaitBuild", "12s"),
         ("main.sessionPullExpiresBuild", "6s"),
     ],
+    "observation_paced_pulls": [
+        ("main.storeRequestWaitBuild", "150s"),
+        ("main.sessionAckWaitBuild", "1h"),
+        ("main.sessionPullExpiresBuild", "6s"),
+    ],
 }
 
 # keep
@@ -529,6 +527,15 @@ go_binary(
     gotags = ["envoy_observation_test"],
     race = "off",
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_paced_moves"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_observation_paced_pulls",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_paced_pulls"]},
 )
 
 # keep
@@ -572,7 +579,6 @@ _LISTENER_TEST_DATA = glob(
     ["testdata/**"],
     exclude = ["testdata/README.md"],
 ) + [
-    ":listener_test_default",
     ":listener_test_alone",
     ":listener_test_armed",
     ":listener_test_fast_health_held_windows",
@@ -583,7 +589,9 @@ _LISTENER_TEST_DATA = glob(
     ":listener_test_observation",
     ":listener_test_observation_fast_health",
     ":listener_test_observation_paced_moves",
+    ":listener_test_observation_paced_pulls",
     ":listener_test_observation_role_keep",
+    ":listener_test_plain",
     ":listener_test_prompt",
     ":listener_test_short_budget",
     ":listener_test_short_grant",
@@ -1325,7 +1333,7 @@ go_test_part(
         ]),
     ],
     data = [
-        ":listener_test_default",
+        ":listener_test_plain",
         ":listener_test_short_durable_cutoff",
         ":listener_test_twobuild",
     ],
