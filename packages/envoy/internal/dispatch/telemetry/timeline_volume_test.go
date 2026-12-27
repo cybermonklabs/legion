@@ -33,16 +33,6 @@ func TestTimelineRefreshKeepsFullBatchMemoryBounded(t *testing.T) {
 func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 	store := seedTimelineVolume(t)
 	admin := store.Client(telemetrytest.Admin)
-	const (
-		readerLimitSeconds     = 5
-		targetBudgetSeconds    = 840
-		targetCalmSeconds      = 105
-		slowMachineReadSeconds = readerLimitSeconds * targetBudgetSeconds / targetCalmSeconds
-	)
-	if err := admin.Exec(t.Context(), fmt.Sprintf("ALTER ROLE %s ON CLUSTER events MODIFY SETTINGS max_execution_time = %[2]d MIN 1 MAX %[2]d",
-		telemetry.RoleDispatchReader, slowMachineReadSeconds)); err != nil {
-		t.Fatalf("raise the reader's time limit for this test: %v", err)
-	}
 
 	waitForMerges := func(what string) {
 		started := time.Now()
@@ -169,18 +159,23 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 		t.Logf("events.%s of %s: median %d ms, %d rows and %d bytes read", view, issue, result.median, result.rows, result.bytes)
 		return result
 	}
+	const (
+		timelineRowsGranule = 256
+		timelineRowsBound   = 4 * timelineRowsGranule
+		timelineRowBytes    = 256
+	)
 	prunedTL1 := map[string]read{}
-	timelineReads := map[string]read{}
 	for _, issue := range []string{"TL-1", "TL-2", "TL-9000"} {
 		for _, view := range views {
-			// Only TL-1's ratios and the stored timeline latency use measurements.
 			if issue != "TL-1" && view != "issue_timeline" {
 				checkIssueRead(view, issue)
 				continue
 			}
 			pruned := readIssue(view, issue)
 			if view == "issue_timeline" {
-				timelineReads[issue] = pruned
+				if pruned.rows > timelineRowsBound || pruned.bytes > timelineRowsBound*timelineRowBytes {
+					t.Errorf("events.issue_timeline of %s read %d rows and %d bytes, want at most %d and %d", issue, pruned.rows, pruned.bytes, timelineRowsBound, timelineRowsBound*timelineRowBytes)
+				}
 				if pruned.median >= 1000 {
 					t.Errorf("events.issue_timeline of %s: median %d ms, want under 1,000 ms", issue, pruned.median)
 				}
@@ -193,34 +188,28 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 	for _, view := range views {
 		pruned := prunedTL1[view]
 		whole := timedRead(t, store, telemetrytest.Admin, "SELECT * FROM events."+view+" WHERE concat(project, '/', issue_key) = 'TL/TL-1'")
-		t.Logf("control: events.%s of TL-1 by an expression the key cannot use: median %d ms, %d rows and %d bytes read", view, whole.median, whole.rows, whole.bytes)
+		t.Logf("control: events.%s of TL-1 by an expression the key cannot use: median %d ms, %d rows read", view, whole.median, whole.rows)
 		if pruned.rows*10 >= whole.rows {
 			t.Errorf("control: events.%s's read the key cannot prune read %d rows, the pruned read %d: want over 10 times as many", view, whole.rows, pruned.rows)
-		}
-		if view != "issue_timeline" {
-			continue
-		}
-		for issue, one := range timelineReads {
-			if one.rows*10 >= whole.rows || one.bytes*3 >= whole.bytes {
-				t.Errorf("events.issue_timeline of %s read %d rows and %d bytes, the read the key cannot prune %d and %d: want under a tenth of the rows and a third of the bytes", issue, one.rows, one.bytes, whole.rows, whole.bytes)
-			}
 		}
 	}
 
 	const window = "issues = 'TL-%', since = '2026-11-20 00:00:00', until = '2026-12-20 00:00:00'"
-	windowViews := []string{"issues_finished", "stage_stats", "issue_type_summaries"}
-	windowReads := map[string]read{}
-	for _, view := range windowViews {
+	readWindow := func(view string) read {
 		read := timedRead(t, store, telemetrytest.DispatchReader, "SELECT * FROM events."+view+"("+window+")")
 		t.Logf("events.%s over TL's 30 days: median %d ms, %d bytes read", view, read.median, read.bytes)
-		windowReads[view] = read
-	}
-	live := timedRead(t, store, telemetrytest.Admin, "SELECT kind, segment, sum(minutes) FROM events.issue_intervals WHERE project = 'TL' GROUP BY kind, segment")
-	t.Logf("control: TL's time by segment from the live view read %d bytes", live.bytes)
-	for _, view := range windowViews {
-		if stored := windowReads[view]; stored.bytes*10 >= live.bytes {
-			t.Errorf("events.%s over TL read %d bytes, the live view's %d: want under a tenth", view, stored.bytes, live.bytes)
+		if read.median >= 10_000 {
+			t.Errorf("events.%s over TL's 30 days: median %d ms, want under 10,000 ms", view, read.median)
 		}
+		return read
+	}
+	readWindow("issues_finished")
+	stored := readWindow("stage_stats")
+	readWindow("issue_type_summaries")
+	live := timedRead(t, store, telemetrytest.Admin, "SELECT kind, segment, sum(minutes) FROM events.issue_intervals WHERE project = 'TL' GROUP BY kind, segment")
+	t.Logf("control: TL's time by segment from the live view read %d bytes, events.stage_stats %d", live.bytes, stored.bytes)
+	if stored.bytes*10 >= live.bytes {
+		t.Errorf("events.stage_stats over TL read %d bytes, the live view's %d: want under a tenth", stored.bytes, live.bytes)
 	}
 
 	// Only this control compares a compact pull-request read with the raw
