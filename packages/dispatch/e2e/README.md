@@ -603,8 +603,6 @@ The patterns match the spec filename before its title, after Playwright's projec
 For collection without running the scenarios, add `--test_arg=--list` to the Bazel suite command.
 With `--list` or `--list-all`, `--test_arg=--reporter=json` also writes `playwright-list.json` in the target's undeclared outputs.
 On any one part target, `--test_arg=--list-all --test_arg=--reporter=json` drops that part's selection and lists the full file, with the same declared builds and no scenario execution.
-Each returning-tab, reload, rollback and delete-and-restore scenario keeps its page and context
-for its whole lifetime.
 Each part takes the earlier server and web app from
 `//packages/envoy/scripts:dispatch_previous_release` and checks its `COMMIT` before starting Playwright.
 Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless

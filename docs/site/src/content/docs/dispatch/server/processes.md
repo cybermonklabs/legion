@@ -841,7 +841,6 @@ For the owner lock refusal rows (`twobuild_owner_lock_test.go`) `build-dispatch-
 The test ages the build's departure time, and its publish before it, past the hour after that release stops, then starts this build and requires a new boot of the protocol-0 release to be refused at publication.
 That tag is lightweight and can move, so the commit is the pin: the test fails a first-rollout build of another commit (`firstRolloutRelease` in `twobuild_harness_test.go`), and `packages/envoy/scripts/dispatch-build-prepare.sh` fails when the tag names another commit (`FIRST_ROLLOUT_COMMIT` of `dispatch-build-pins.txt`).
 The browser suite `//packages/dispatch:e2e_cross_build_previous` selects all 34 scenarios of `cross-build.multiprocess` once across seven semantic small-test targets beside the previous release.
-Each scenario keeps its page and context for its whole lifetime.
 The suite runs each build's page against the other build's server and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 
 Every healthy Dispatch-server launch records that instance's `/healthz` commit with the SHA-256 of its executable, read through `/proc/<pid>/exe` on Linux and checked against the launch input's file identity.
