@@ -39,9 +39,9 @@ func startSlowHub(t *testing.T, durable string) *slowHub {
 	return hub
 }
 
-func (hub *slowHub) slowDown(t *testing.T, fake *clocktest.Fake, delay time.Duration) {
+func (hub *slowHub) slowDown(t *testing.T, fake *clocktest.Fake, delay time.Duration, requests ...*slowRequest) {
 	t.Helper()
-	for _, request := range []*slowRequest{&hub.reads, &hub.creates} {
+	for _, request := range requests {
 		slow := "slow." + request.subject
 		if _, err := hub.conn.Subscribe(slow, func(asked *nats.Msg) {
 			answered := fake.NewTimer(delay)
@@ -70,10 +70,9 @@ func (hub *slowHub) slowDown(t *testing.T, fake *clocktest.Fake, delay time.Dura
 
 func (request *slowRequest) drive(t *testing.T, fake *clocktest.Fake, start time.Time, limit, delay time.Duration, ended func() bool) (answered time.Time, sends int) {
 	t.Helper()
-	before := int(request.asked.Load())
 	return driveOpenReads(t, fake, start, limit, delay, func(send int, at time.Time, limit time.Duration) {
 		testwait.Until(t, request.subject+" to reach the slow hub", func() (int, bool) {
-			asked := int(request.asked.Load()) - before
+			asked := int(request.asked.Load())
 			return asked, asked >= send || ended()
 		})
 		requireArmed(t, fake, start.Add(delay), "the hub's answer to the first send")
@@ -106,7 +105,7 @@ func TestAStartOnASlowHubKeepsAndMakesClickHousesDurable(t *testing.T) {
 						t.Fatalf("make the durable that stands: %v", err)
 					}
 				}
-				hub.slowDown(t, fake, row.delay)
+				hub.slowDown(t, fake, row.delay, &hub.reads, &hub.creates)
 
 				ensured := runCall(func() (struct{}, error) { return struct{}{}, client.EnsureClickHouseDurable(t.Context()) })
 				answered, sends := hub.reads.drive(t, fake, start, firstReadLimit, row.delay, ensured.ended)
@@ -134,6 +133,32 @@ func TestAStartOnASlowHubKeepsAndMakesClickHousesDurable(t *testing.T) {
 	}
 }
 
+func TestAStartTakesALateAnswerToItsCreateOfClickHousesDurable(t *testing.T) {
+	t.Parallel()
+	for _, row := range slowHubDelays {
+		t.Run(row.delay.String(), func(t *testing.T) {
+			t.Parallel()
+			start := time.Now()
+			fake := clocktest.New(start)
+			hub := startSlowHub(t, ClickHouseDurable)
+			client, logs := ownerBeforeItsRetention(t, hub.url, fake)
+			hub.slowDown(t, fake, row.delay, &hub.creates)
+
+			ensured := runCall(func() (struct{}, error) { return struct{}{}, client.EnsureClickHouseDurable(t.Context()) })
+			hub.creates.drive(t, fake, start, firstReadLimit, row.delay, ensured.ended)
+			if _, err := ensured.await(t, "the start to go on with the first answer to its create"); err != nil {
+				t.Fatalf("a start whose create is answered after %s = %v, want the durable", row.delay, err)
+			}
+			if asked := int(hub.creates.asked.Load()); asked != row.sends {
+				t.Fatalf("the create was sent %d times before its answer, want %d", asked, row.sends)
+			}
+			if made := logs.recordsWithMsg(t, "created ClickHouse's durable"); len(made) != 1 {
+				t.Fatalf("the start logged %d durables made, want 1", len(made))
+			}
+		})
+	}
+}
+
 func TestAStartOnASlowHubMakesItsRetentionDurable(t *testing.T) {
 	t.Parallel()
 	for _, row := range slowHubDelays {
@@ -143,7 +168,7 @@ func TestAStartOnASlowHubMakesItsRetentionDurable(t *testing.T) {
 			fake := clocktest.New(start)
 			hub := startSlowHub(t, RetentionDurable)
 			client, logs := ownerBeforeItsRetention(t, hub.url, fake)
-			hub.slowDown(t, fake, row.delay)
+			hub.slowDown(t, fake, row.delay, &hub.reads, &hub.creates)
 
 			held := holdRetention(client)
 			answered, creates := hub.creates.drive(t, fake, start, firstReadLimit, row.delay, held.ended)
@@ -156,6 +181,21 @@ func TestAStartOnASlowHubMakesItsRetentionDurable(t *testing.T) {
 	}
 }
 
+func (request *slowRequest) answerPass(t *testing.T, fake *clocktest.Fake, send int, at time.Time, delay time.Duration, ended func() bool) (answered time.Time) {
+	t.Helper()
+	testwait.Until(t, request.subject+" of the pass to reach the slow hub", func() (int, bool) {
+		asked := int(request.asked.Load())
+		return asked, asked >= send || ended()
+	})
+	requireArmed(t, fake, at.Add(RequestTimeout), "the time for the pass to ask again")
+	if slices.ContainsFunc(fake.Armed(), at.Add(firstReadLimit).Equal) {
+		t.Fatalf("request %d of the pass is sent again after %s, as a start does", send, firstReadLimit)
+	}
+	answered = at.Add(delay)
+	moveToUnlessEnded(t, fake, answered, "the hub's answer", ended)
+	return answered
+}
+
 func TestAKeeperPassAsksASlowHubOnceForEachRead(t *testing.T) {
 	t.Parallel()
 	const delay = 8 * time.Second
@@ -164,27 +204,45 @@ func TestAKeeperPassAsksASlowHubOnceForEachRead(t *testing.T) {
 	hub := startSlowHub(t, RetentionDurable)
 	client, logs := ownerBeforeItsRetention(t, hub.url, fake)
 	requireRetentionHeld(t, holdRetention(client), logs)
-	hub.slowDown(t, fake, delay)
+	hub.slowDown(t, fake, delay, &hub.reads)
 
 	cfg := *client.streamConfig
 	passed := runCall(func() (struct{}, error) { client.keepPass(&cfg, nil); return struct{}{}, nil })
 	at := start
 	for read := 1; read <= 2; read++ {
-		testwait.Until(t, "the pass's read of the retention durable to reach the slow hub", func() (int, bool) {
-			asked := int(hub.reads.asked.Load())
-			return asked, asked >= read || passed.ended()
-		})
-		requireArmed(t, fake, at.Add(RequestTimeout), "the time for the pass to ask again")
-		if slices.ContainsFunc(fake.Armed(), at.Add(firstReadLimit).Equal) {
-			t.Fatalf("read %d of the pass asks again after %s, as a start does", read, firstReadLimit)
-		}
-		at = at.Add(delay)
-		moveToUnlessEnded(t, fake, at, "the hub's answer", passed.ended)
+		at = hub.reads.answerPass(t, fake, read, at, delay, passed.ended)
 	}
 	if _, err := passed.await(t, "the pass to end with the slow hub's answers"); err != nil {
 		t.Fatal(err)
 	}
 	if asked := hub.reads.asked.Load(); asked != 2 {
 		t.Fatalf("the pass asked for the retention durable %d times, want 2: once in each of its two steps", asked)
+	}
+}
+
+func TestAKeeperPassMakesItsDurableOnASlowHubWithOneCreate(t *testing.T) {
+	t.Parallel()
+	const delay = 8 * time.Second
+	start := time.Now()
+	fake := clocktest.New(start)
+	hub := startSlowHub(t, RetentionDurable)
+	client, logs := ownerBeforeItsRetention(t, hub.url, fake)
+	requireRetentionHeld(t, holdRetention(client), logs)
+	if err := hub.js.DeleteConsumer(Stream, RetentionDurable); err != nil {
+		t.Fatalf("delete the durable that the pass makes again: %v", err)
+	}
+	hub.slowDown(t, fake, delay, &hub.creates)
+
+	cfg := *client.streamConfig
+	passed := runCall(func() (struct{}, error) { client.keepPass(&cfg, nil); return struct{}{}, nil })
+	hub.creates.answerPass(t, fake, 1, start, delay, passed.ended)
+	if _, err := passed.await(t, "the pass to end with the slow hub's answer"); err != nil {
+		t.Fatal(err)
+	}
+	if asked := hub.creates.asked.Load(); asked != 1 {
+		t.Fatalf("the pass sent its create %d times, want once", asked)
+	}
+	if _, err := hub.js.ConsumerInfo(Stream, RetentionDurable); err != nil {
+		t.Fatalf("read the durable after the pass: %v", err)
 	}
 }
