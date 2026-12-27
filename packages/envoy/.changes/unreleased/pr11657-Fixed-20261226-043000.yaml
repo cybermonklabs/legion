@@ -45,6 +45,8 @@ body: |-
   classifies the build-only Job helpers and fixtures that the base adds.
   The held-reconnect drain proof observes socket admission's first connection read before
   testing the bounded stop, preserving the held-lock, hand-back and unsubscribe checks.
+  The API shards accept the skip of the search buffer-read comparison, which needs a restored
+  corpus and runs through search-reads-compare.sh. Every other unlisted skip still fails a shard.
 time: 2026-12-26T04:30:00Z
 custom:
   Issue: pr11657
