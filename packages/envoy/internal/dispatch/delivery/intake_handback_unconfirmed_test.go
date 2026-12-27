@@ -11,11 +11,10 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -41,10 +40,10 @@ func TestTakingTheDurableAgainUnderOneHoldLeavesNoLossWatcherPerAttempt(t *testi
 			var creates atomic.Int32
 			tuning := tuningFor(t)
 			create := tuning.createDurable
-			tuning.createDurable = func(ctx context.Context, durable *bus.DispatchDurable, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
+			tuning.createDurable = func(ctx context.Context, durable *envoybus.PushConsumer, config *envoybus.ConsumerConfig) (*envoybus.ConsumerInfo, error) {
 				creates.Add(1)
 				if tc.refuse {
-					return nil, fmt.Errorf("the test's grant refuses the create: %w", bus.ErrPublishDenied)
+					return nil, fmt.Errorf("the test's grant refuses the create: %w", envoybus.ErrPublishDenied)
 				}
 				return create(ctx, durable, config)
 			}
@@ -97,13 +96,13 @@ type unconfirmedHandBack struct {
 	relay     *testnats.StallRelay
 	recorded  *durableEvents
 	from      int
-	publisher *bus.Client
+	publisher *envoybus.Publisher
 	sequences []uint64
 	stopped   <-chan struct{}
 	logs      func() []map[string]any
 }
 
-func stopWithAnUnconfirmedHandBack(t *testing.T, options ...bus.ConnectOption) unconfirmedHandBack {
+func stopWithAnUnconfirmedHandBack(t *testing.T, options ...publishertest.ConnectOption) unconfirmedHandBack {
 	t.Helper()
 	var row unconfirmedHandBack
 	row.logs = captureIntakeLogs(t)
@@ -120,7 +119,7 @@ func stopWithAnUnconfirmedHandBack(t *testing.T, options ...bus.ConnectOption) u
 	const inFlight = 100
 	row.holderAndStandby = startHolderAndStandby(t, pool, row.publisher, row.relay.URL(), natsURL, inFlight, options...)
 	holder := row.holder
-	holderConn := holder.client.Connection()
+	holderConn := publishertest.ConnectionOf(holder.client)
 	row.sequences = append(row.sequences, publishMergedPullRequest(t, row.publisher, inFlight))
 	waitFor(t, func() bool { return holder.fetches(inFlight) == 1 }, func() string {
 		return "the holder never started on the first message: " + consumerState(row.publisher)
@@ -194,23 +193,23 @@ func holdReleased(t *testing.T, pool *store.Pool) bool {
 	t.Helper()
 	var gone bool
 	if err := pool.QueryRow(t.Context(), "select not exists (select 1 from duty_holds where name = $1)",
-		intakeHoldName(bus.DispatchDeliveryDurable)).Scan(&gone); err != nil {
+		intakeHoldName(envoybus.DispatchDeliveryDurable)).Scan(&gone); err != nil {
 		t.Fatalf("read the delivery durable's hold: %v", err)
 	}
 	return gone
 }
 
-func writeFiller(conn *natsgo.Conn) error {
+func writeFiller(conn *publishertest.Connection) error {
 	if err := conn.Publish("testdelivery.stall.filler", make([]byte, 64<<10)); err != nil {
 		return err
 	}
 	return writtenIntoTheSocket(conn)
 }
 
-func writtenIntoTheSocket(conn *natsgo.Conn) error {
+func writtenIntoTheSocket(conn *publishertest.Connection) error {
 	var readErr error
 	waited := testwait.InHelper("writtenIntoTheSocket", "nats.go to write what it had buffered into its socket", func() bool {
-		buffered, err := conn.Buffered()
+		buffered, err := conn.Unwritten()
 		if err != nil {
 			readErr = err
 			return true
@@ -268,7 +267,7 @@ func TestAHandBackUnconfirmedInTheSocketAtShutdownNeverReachesTheStandbysDurable
 
 func TestAHandBackOnAConnectionGivenUpAsStaleNeverReachesTheStandbysDurable(t *testing.T) {
 	t.Parallel()
-	row := stopWithAnUnconfirmedHandBack(t, bus.WithSilentCutDetection())
+	row := stopWithAnUnconfirmedHandBack(t, publishertest.WithSilentCutDetection())
 	row.passStop(t)
 	requireHandBackStillOnTheHolder(t, row.relay)
 	row.finalize(t, func() bool { return row.relay.Accepted() >= 2 && holdReleased(t, row.pool) }, func() string {
@@ -287,13 +286,13 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	relay := testnats.StartStallRelay(t, natsURL)
 	publisher := intakeTestClient(t)
 	recorded := watchDurableEvents(t, natsURL)
-	client, err := bus.Connect([]string{relay.URL()}, bus.WithName(intakeConnectionName))
+	client, err := publishertest.Dial([]string{relay.URL()}, publishertest.WithName(intakeConnectionName))
 	if err != nil {
 		t.Fatalf("connect the holder through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	handed := make(chan *natsgo.Msg, 1)
-	durable := newHeldDurable(tuningFor(t), client, dayLongHoldRows{deliveryTestLeases(t, pool)}, deliveryConsumerConfig, intakeKeyWithoutWindow,
+	handed := make(chan *envoybus.DurableMessage, 1)
+	durable := newHeldDurable(tuningFor(t), client, client.DeliveryConsumer(), dayLongHoldRows{deliveryTestLeases(t, pool)}, deliveryConsumerConfig, intakeKeyWithoutWindow,
 		func(_ *intakeDelivery, message intakeMessage) {
 			select {
 			case handed <- message.msg:
@@ -306,10 +305,11 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
 	first := durable.config(durable.tuning)
+	first.DeliverSubject = durable.consumer.NewInbox()
 	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
-	if _, err := publisher.JS().AddConsumer(bus.Stream, &first); err != nil {
+	if _, err := publishertest.AddConsumer(publisher, first); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: first.DeliverSubject}
@@ -341,7 +341,7 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	msg := testwait.Receive(t, "the holder's first delivery to be handed the message (control)", handed)
 
 	relay.Freeze()
-	holderConn := client.Connection()
+	holderConn := publishertest.ConnectionOf(client)
 	if err := writeFiller(holderConn); err != nil {
 		t.Fatalf("control: the holder's connection did not write the filler into its socket: %v", err)
 	}
@@ -358,6 +358,7 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 
 	durable.StopDelivering(cancelled())
 	second := durable.config(durable.tuning)
+	second.DeliverSubject = durable.consumer.NewInbox()
 	if _, err := durable.subscribe(second.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's second delivery at %s: %v", second.DeliverSubject, err)
 	}
@@ -405,8 +406,8 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 	releaseKeying := sync.OnceFunc(func() { close(letKeyingGo) })
 	t.Cleanup(releaseKeying)
 	tuning := tuningFor(t)
-	durable := newHeldDurable(tuning, client, dayLongHoldRows{deliveryTestLeases(t, pool)}, deliveryConsumerConfig,
-		func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+	durable := newHeldDurable(tuning, client, client.DeliveryConsumer(), dayLongHoldRows{deliveryTestLeases(t, pool)}, deliveryConsumerConfig,
+		func(msg *envoybus.DurableMessage) (string, *contracts.Envelope, bool) {
 			entered.Do(func() { close(keying) })
 			<-letKeyingGo
 			return intakeKeyWithoutWindow(msg)
@@ -417,10 +418,11 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
 	first := durable.config(durable.tuning)
+	first.DeliverSubject = durable.consumer.NewInbox()
 	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
-	if _, err := client.JS().AddConsumer(bus.Stream, &first); err != nil {
+	if _, err := publishertest.AddConsumer(client, first); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: first.DeliverSubject}
@@ -480,6 +482,7 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 	}
 
 	second := durable.config(durable.tuning)
+	second.DeliverSubject = durable.consumer.NewInbox()
 	if _, err := durable.subscribe(second.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's second delivery at %s: %v", second.DeliverSubject, err)
 	}
@@ -517,13 +520,13 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	natsURL := testnats.URL(t)
 	relay := testnats.StartStallRelay(t, natsURL)
 	publisher := intakeTestClient(t)
-	client, err := bus.Connect([]string{relay.URL()}, bus.WithName(intakeConnectionName))
+	client, err := publishertest.Dial([]string{relay.URL()}, publishertest.WithName(intakeConnectionName))
 	if err != nil {
 		t.Fatalf("connect the holder through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	handed := make(chan *natsgo.Msg, 1)
-	durable := newHeldDurable(tuningFor(t), client, deliveryTestLeases(t, pool), deliveryConsumerConfig, intakeKeyWithoutWindow,
+	handed := make(chan *envoybus.DurableMessage, 1)
+	durable := newHeldDurable(tuningFor(t), client, client.DeliveryConsumer(), deliveryTestLeases(t, pool), deliveryConsumerConfig, intakeKeyWithoutWindow,
 		func(_ *intakeDelivery, message intakeMessage) {
 			select {
 			case handed <- message.msg:
@@ -535,10 +538,11 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
 	first := durable.config(durable.tuning)
+	first.DeliverSubject = durable.consumer.NewInbox()
 	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
-	if _, err := publisher.JS().AddConsumer(bus.Stream, &first); err != nil {
+	if _, err := publishertest.AddConsumer(publisher, first); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: first.DeliverSubject}
@@ -576,18 +580,19 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	waitFor(t, durable.handBacksSettled, func() string {
 		return "control: no flush on the moving link confirmed the first delivery's hand-back once nats.go took it"
 	})
-	if !earlier.sealed || earlier.publishing != 1 || client.CarriesUnconfirmed() {
+	if !earlier.sealed || earlier.publishing != 1 || publishertest.CarriesUnconfirmed(client) {
 		t.Fatalf("control: the first delivery is not sealed with its hand-back still counted as landing (sealed %v, publishing %d), or the connection carries a mark no flush confirmed (%v)",
-			earlier.sealed, earlier.publishing, client.CarriesUnconfirmed())
+			earlier.sealed, earlier.publishing, publishertest.CarriesUnconfirmed(client))
 	}
 
 	relay.Freeze()
-	holderConn := client.Connection()
+	holderConn := publishertest.ConnectionOf(client)
 	if err := writeFiller(holderConn); err != nil {
 		t.Fatalf("control: the holder's connection did not write the filler into its socket: %v", err)
 	}
 	relay.AwaitParked(t)
 	second := durable.config(durable.tuning)
+	second.DeliverSubject = durable.consumer.NewInbox()
 	if _, err := durable.subscribe(second.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's second delivery at %s: %v", second.DeliverSubject, err)
 	}
@@ -623,7 +628,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	waitFor(t, func() bool { return watchers() == 0 }, func() string {
 		return fmt.Sprintf("%d loss watchers still run after the first delivery's hand-back landed", watchers())
 	})
-	if loggedMessage(logs(), intakeHandBacksSevered) || holderConn.IsClosed() {
+	if loggedMessage(logs(), intakeHandBacksSevered) || holderConn.Closed() {
 		t.Fatalf("the stop released its hold with every hand-back confirmed, and the earlier delivery's loss watcher read the release as a loss and severed the connection (status %v); logged %q",
 			holderConn.Status(), loggedMessages(logs()))
 	}

@@ -55,6 +55,9 @@ func WithWriteDeadline(deadline time.Duration) ConnectOption {
 	return ConnectOption{bus.WithWriteDeadline(deadline)}
 }
 
+// WithSilentCutDetection gives up a connection whose server stops answering pings, and dials again.
+func WithSilentCutDetection() ConnectOption { return ConnectOption{bus.WithSilentCutDetection()} }
+
 // Answered lets the connection's start and each of its requests wait until the test gives up.
 func Answered(t testing.TB) []ConnectOption {
 	t.Helper()
@@ -209,6 +212,12 @@ func (c *Connection) Reconnects() uint64 { return c.conn.Stats().Reconnects }
 // Flush waits until the server has read everything the connection sent before it.
 func (c *Connection) Flush(ctx context.Context) error { return c.conn.FlushWithContext(ctx) }
 
+// Publish sends data on subject over core NATS, into the connection's own write buffer.
+func (c *Connection) Publish(subject string, data []byte) error { return c.conn.Publish(subject, data) }
+
+// Unwritten counts the bytes the connection has buffered and not yet written into its socket.
+func (c *Connection) Unwritten() (int, error) { return c.conn.Buffered() }
+
 // Reconnect drops the connection's socket and has nats.go dial again in place.
 func (c *Connection) Reconnect() error { return c.conn.ForceReconnect() }
 
@@ -309,6 +318,16 @@ func (c *Connection) AwaitLockFree(t testing.TB) {
 func ResendRefusedCore(publisher *envoybus.Publisher) error {
 	return clientOf(publisher).ResendRefusedCore()
 }
+
+// CarriesUnconfirmed reports whether publisher's connection still carries a hand-back that no flush
+// has confirmed.
+func CarriesUnconfirmed(publisher *envoybus.Publisher) bool {
+	return clientOf(publisher).CarriesUnconfirmed()
+}
+
+// AfterSeverReset runs reset each time a sever in this process has reset its connection's sockets.
+// The returned function ends that.
+func AfterSeverReset(reset func()) (restore func()) { return bus.AfterSeverResetForTest(reset) }
 
 // ReconnectHooks answers a channel that receives once for each run of publisher's reconnect hooks
 // from now on, and drops a run that finds eight unread. The hooks run once the publisher has

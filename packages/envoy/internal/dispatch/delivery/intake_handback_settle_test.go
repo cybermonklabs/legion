@@ -9,10 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -43,9 +42,9 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 	t.Cleanup(releaseKeying)
 	tuning := tuningFor(t)
 	wanted := deliveryConsumerConfig(tuning)
-	wanted.DeliverSubject = client.Connection().NewInbox()
-	durable := newHeldDurable(tuning, client, dayLongHoldRows{deliveryTestLeases(t, pool)}, func(*intakeTuning) natsgo.ConsumerConfig { return wanted },
-		func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+	wanted.DeliverSubject = client.DeliveryConsumer().NewInbox()
+	durable := newHeldDurable(tuning, client, client.DeliveryConsumer(), dayLongHoldRows{deliveryTestLeases(t, pool)}, func(*intakeTuning) envoybus.ConsumerConfig { return wanted },
+		func(msg *envoybus.DurableMessage) (string, *contracts.Envelope, bool) {
 			entered.Do(func() { close(keying) })
 			<-letKeyingGo
 			return intakeKeyWithoutWindow(msg)
@@ -58,7 +57,7 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 	if _, err := durable.subscribe(wanted.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder at %s: %v", wanted.DeliverSubject, err)
 	}
-	if _, err := client.JS().AddConsumer(bus.Stream, &wanted); err != nil {
+	if _, err := publishertest.AddConsumer(client, wanted); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: wanted.DeliverSubject}
@@ -135,7 +134,7 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 		if handBackAfterCreation(recorded.since(from)) {
 			delivered := uint64(0)
 			waitFor(t, func() bool {
-				if info, err := client.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable); err == nil {
+				if info, err := publishertest.ConsumerInfo(client, envoybus.DispatchDeliveryDurable); err == nil {
 					delivered = info.Delivered.Consumer
 				}
 				return delivered >= 2
@@ -164,7 +163,7 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // the second subtest reads the process's sever hook (bus.AfterSeverResetForTest), which every Sever in the test binary calls, so the row runs in the serial phase, where no other test runs to sever while it reads the hook. Its two subtests run beside each other: the first severs nothing, its hold being released with its hand-back confirmed.
+//nolint:paralleltest // the second subtest reads the process's sever hook (publishertest.AfterSeverReset), which every Sever in the test binary calls, so the row runs in the serial phase, where no other test runs to sever while it reads the hook. Its two subtests run beside each other: the first severs nothing, its hold being released with its hand-back confirmed.
 func TestAHandBackPendingWhenTheHoldIsLostNeverReachesTheStandbysDurable(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -193,7 +192,7 @@ func TestAHandBackPendingWhenTheHoldIsLostNeverReachesTheStandbysDurable(t *test
 			}
 			reset := make(chan struct{})
 			var resetOnce sync.Once
-			t.Cleanup(bus.AfterSeverResetForTest(func() { resetOnce.Do(func() { close(reset) }) }))
+			t.Cleanup(publishertest.AfterSeverReset(func() { resetOnce.Do(func() { close(reset) }) }))
 			row.holder.leases.cut.Store(true)
 			loseHoldUntilSevered(t, row.holdClock, row.holder.intake,
 				"the lost hold's sever to reset the sockets of the connection that carries the pending hand-back (a finalizer that returns at the loss severs nothing)",
@@ -215,7 +214,7 @@ func TestAHandBackPendingWhenTheHoldIsLostNeverReachesTheStandbysDurable(t *test
 			})
 			row.thaw()
 			testwait.Receive(t, "the hand-back's publish to return once the link moved", row.delivery.handBacksLanded())
-			if err := row.conn.FlushWithContext(testnats.Context(t)); err != nil && !errors.Is(err, natsgo.ErrConnectionClosed) {
+			if err := row.conn.Flush(testnats.Context(t)); err != nil && !errors.Is(err, envoybus.ErrConnectionClosed) {
 				t.Fatalf("flush the holder's connection once its link moved: %v", err)
 			}
 			row.recorded.barrier(t)
@@ -269,7 +268,7 @@ func TestAStopUnderAnEndedContextHoldsTheMessageWaitingBehindItsKey(t *testing.T
 		t.Fatalf("%d handlers started: the message waiting behind its key started its handler under the stop's ended context, rather than being held by the stop", n)
 	}
 	testwait.Receive(t, "every hand-back publish to have reached NATS once the stop returned", delivery.handBacksLanded())
-	if err := row.conn.FlushWithContext(testnats.Context(t)); err != nil {
+	if err := row.conn.Flush(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the intake's client: %v", err)
 	}
 	if n := naks(); n != 1 {
