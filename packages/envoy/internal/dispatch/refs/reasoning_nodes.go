@@ -556,10 +556,6 @@ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 	var parents map[[2]string]resolvedNode
 	if len(lookups) > 0 {
 		scope := &listScope{viewer: reader, placement: true}
-		if placement != nil {
-			blocks := placement.blocks()
-			scope.moved = &blocks
-		}
 		var err error
 		if parents, err = loadNodes(ctx, q, who, true, noScopes, lookups, scope.registry()); err != nil {
 			return err
