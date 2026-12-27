@@ -546,10 +546,9 @@ func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, im
 		claims := rig.claimsByToken()
 		return claims[implementer].LastTurnEnd != nil && !claims[implementer].InTurn && !claims[planner].InTurn
 	})
-	if !rig.kube.madeByAnOlderDaemon(held.pod, moveOlderImage) {
-		t.Fatalf("the pod of %s is not in the cluster to stand for an older daemon's", held.key)
-	}
-	idleRigEventually(t, "the update round open over both claims of the older daemon's pod", func() bool {
+	controller := rig.startController("ses-idle-rig-controller", true)
+	rig.controllerAsksForPodUpdate(controller.session, controller.registerWithDaemon(), held)
+	idleRigEventually(t, "the update round the controller asked for open over both claims of the pod", func() bool {
 		claims := rig.claimsByToken()
 		return claims[implementer].UpdateRound != "" && claims[planner].UpdateRound != ""
 	})
