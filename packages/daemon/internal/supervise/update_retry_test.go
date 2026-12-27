@@ -914,6 +914,63 @@ func TestACodexCarriedRetryIsNotMarkedWhenAnotherInvalidationCameFirst(t *testin
 	}
 }
 
+// TestACodexCarriedRetryStandsThroughASecondRoundsAnswer keeps a carry eligible while every
+// invalidation its work stands behind is an answer of a round of its own turn. It stands for the
+// route a replacement takes: a worker replaced with its work intact moves no revision, so the new
+// pod's round is another round whose answer meets the carry with the first answer's record. That
+// route needs a replacement this fixture cannot make, so the two rounds here are a plugin round,
+// which replaces no pod, and then the pod round.
+func TestACodexCarriedRetryStandsThroughASecondRoundsAnswer(t *testing.T) {
+	delivery := askedDelivery
+	delivery.PhaseAssignment, delivery.PhaseAssignmentEntry = true, delivery.Entry
+	delivery.PlanTask = "repair"
+	h := startCarriedTask(t, runtime.BackendCodex, delivery)
+	assigned := h.store.load(h.token)
+	plugin := PluginRoundPrefix + "24"
+	h.openUpdate(plugin, testReasons)
+	h.signalUpdate("c0ffee")
+	if first := h.store.load(h.token); first.WorkRevision != assigned.WorkRevision+1 {
+		t.Fatalf("control: the first round's answer left revision %d; want %d", first.WorkRevision, assigned.WorkRevision+1)
+	}
+	h.must(PodUpdateEnded{Claim: h.token, Round: plugin})
+	h.openUpdate(testRound, testReasons)
+	h.signalUpdate("deadbee")
+	answered := h.store.load(h.token)
+	if answered.WorkRevision != assigned.WorkRevision+2 || answered.Pending == nil ||
+		answered.Pending.PhaseAssignmentRevision != assigned.WorkRevision {
+		t.Fatalf("control: the second round's answer left revision %d and delivery %+v; want two invalidations over assignment revision %d",
+			answered.WorkRevision, answered.Pending, assigned.WorkRevision)
+	}
+	refusal := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 2,
+		Unprompted: true, Carried: delivery.ID, Refused: true, HTTPStatus: 429}
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(refusal)
+	p := h.store.load(h.token).Pending
+	if p == nil || p.UpdateRetryRevision == nil || *p.UpdateRetryRevision != answered.WorkRevision ||
+		p.UpdateRetryAfter != (RetryAfterTurn{Generation: h.generation(), Sequence: refusal.Sequence}) {
+		t.Fatalf("after the two answers the carried 429 left %+v; want its retry marked at revision %d, standing after turn %d",
+			p, answered.WorkRevision, refusal.Sequence)
+	}
+	h.advance(30 * time.Second)
+	h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
+	h.observe(runtime.Alive)
+	h.m.Wait()
+	sent := h.prompts()
+	retry := sent[len(sent)-1]
+	if len(sent) != 2 || retry.DeliveryID != delivery.ID {
+		t.Fatalf("the retry went out as %+v; want one send of %s", sent, delivery.ID)
+	}
+	h.must(StreamTurnStart{Claim: h.token, DeliveryID: delivery.ID})
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamPromptResult{Claim: h.token, Generation: h.generation(), DeliveryID: delivery.ID,
+		SendID: retry.SendID, TurnSequence: 3, AgentInvoked: true, Status: "completed"})
+	c := h.store.load(h.token)
+	if c.Pending != nil || !c.CompletedPhase.Matches(c.Session, delivery.Generation, phase.Implementing, "repair", 2, answered.WorkRevision) {
+		t.Fatalf("the retry's own turn left delivery %+v and completion %+v; want completion at revision %d",
+			c.Pending, c.CompletedPhase, answered.WorkRevision)
+	}
+}
+
 // TestACodexCarriedRetryStandsThroughARepeatedAnswerOfItsRound keeps the retry of a carry whose
 // round is answered again while it is open. A round is its pod's, so a second answer of the same
 // worker names the same round and the same work invalidation, which the claim has already taken.
