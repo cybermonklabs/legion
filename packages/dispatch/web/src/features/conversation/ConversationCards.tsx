@@ -275,12 +275,12 @@ function CommentDeliveryList({
             )}
             {!actionable || surface === "mention" ? null : (
               <OtherModes
-                buttonClass={`min-h-8 font-medium disabled:cursor-not-allowed disabled:opacity-50 refused:cursor-not-allowed refused:opacity-50 ${linkText}`}
                 capabilities={capabilities}
                 onRetry={(mode) => onRetry({ ...delivery, delivery: mode }, recipient)}
                 retrying={retrying}
                 targetName={recipient}
                 used={delivery.delivery}
+                variant="link"
               />
             )}
             {canRetry ? null : (

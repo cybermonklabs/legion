@@ -2912,9 +2912,9 @@ test("a role mention's attempt on the row of the session it reached is retried b
     );
     await expand(user, reviewerCard, "New reviewer");
     const sendNormally = await within(reviewerCard).findByRole("button", { name: "Retry" });
-    expect(sendNormally.hasAttribute("disabled")).toBe(true);
+    expect(sendNormally).toHaveAttribute("aria-disabled", "true");
     const useBtw = within(reviewerCard).getByRole("button", { name: "Use BTW instead" });
-    expect(useBtw).not.toHaveAttribute("disabled");
+    expect(useBtw).not.toHaveAttribute("aria-disabled");
     await user.click(useBtw);
     await waitFor(() =>
       expect(page.createCommentDelivery).toHaveBeenCalledWith(
@@ -2998,10 +2998,10 @@ test("a reply's role mention attempt on the row of the session it reached offers
     );
     await expand(user, reviewerCard, "New reviewer");
     const sendNormally = await within(reviewerCard).findByRole("button", { name: "Retry" });
-    expect(sendNormally.hasAttribute("disabled")).toBe(true);
+    expect(sendNormally).toHaveAttribute("aria-disabled", "true");
     expect(
       within(reviewerCard).getByRole("button", { name: "Use BTW instead" })
-    ).not.toHaveAttribute("disabled");
+    ).not.toHaveAttribute("aria-disabled");
   } finally {
     page.view.unmount();
     page.restore();

@@ -3088,7 +3088,7 @@ test("a change of the delivery targets' rows draws no text of a comment or its r
     expect(
       screen
         .getAllByRole("button", { name: "Use BTW instead" })
-        .map((b) => b.hasAttribute("disabled"))
+        .map((b) => b.hasAttribute("aria-disabled"))
     ).toEqual([false, false]);
     expect(bodies, "the message's text and its reply's are not drawn again").not.toHaveBeenCalled();
   } finally {
@@ -3255,7 +3255,7 @@ test("a root targeted-message retry checks the role's current holder after a han
 
   try {
     const useBtw = await screen.findByRole("button", { name: "Use BTW instead" });
-    expect(useBtw).not.toHaveAttribute("disabled");
+    expect(useBtw).not.toHaveAttribute("aria-disabled");
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   } finally {
     view.unmount();
@@ -3307,7 +3307,7 @@ test("a reply's targeted-message retry checks the thread's current role holder a
     await within(reply).findByText(/role:reviewer no longer supports Send\./);
     expect(within(reply).queryByRole("button", { name: "Retry" })).toBeNull();
     expect(within(reply).getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute(
-      "disabled"
+      "aria-disabled"
     );
   } finally {
     view.unmount();

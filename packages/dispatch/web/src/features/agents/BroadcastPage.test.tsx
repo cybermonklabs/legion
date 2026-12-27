@@ -389,10 +389,13 @@ test("a failed attempt's retry row holds a mode the recipient does not take, and
   try {
     const row = await screen.findByRole("article", { name: "Planner" });
     await waitFor(() =>
-      expect(within(row).getByRole("button", { name: "Use BTW instead" })).toBeDisabled()
+      expect(within(row).getByRole("button", { name: "Use BTW instead" })).toHaveAttribute(
+        "aria-disabled",
+        "true"
+      )
     );
     expect(within(row).getByText(wholeText("Planner does not support BTW."))).toBeTruthy();
-    expect(within(row).getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(within(row).getByRole("button", { name: "Retry" })).not.toHaveAttribute("aria-disabled");
   } finally {
     page.view.unmount();
     page.restore();

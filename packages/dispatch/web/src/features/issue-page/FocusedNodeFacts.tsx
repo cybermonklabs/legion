@@ -476,12 +476,12 @@ function ItemControls({
                 ) : null}
                 {delivery.offered && surface === "card" ? (
                   <OtherModes
-                    buttonClass={control}
                     capabilities={undefined}
                     onRetry={(mode) => retry.mutate({ delivery, mode })}
                     retrying={retry.isPending}
                     targetName={delivery.recipient}
                     used={delivery.mode}
+                    variant="link"
                   />
                 ) : null}
               </li>

@@ -2,17 +2,14 @@ import {
   DELETED_POST_DELIVERY_ERROR,
   type DeliveryAttemptState,
 } from "@legion/contracts/dispatch-api-constants";
+import { Button, type ButtonVariant } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { Actor, AgentStateRow, MessageDeliveryMode } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
-import {
-  secondaryButtonBorder,
-  secondaryButtonText,
-  textMutedOnSurface,
-} from "../../theme/shell-classes";
+import { textMutedOnSurface } from "../../theme/shell-classes";
 import { type AgentPart, AgentParts } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import type { DwellRef } from "../shell/useDwell";
@@ -162,32 +159,34 @@ function takes(capabilities: readonly string[] | undefined, mode: MessageDeliver
 }
 
 export function OtherModes({
-  buttonClass,
   capabilities,
   onRetry,
   retrying,
   targetName,
   used,
+  variant,
 }: {
-  buttonClass: string;
   capabilities: readonly string[] | undefined;
   onRetry: (delivery: MessageDeliveryMode) => void;
   retrying: boolean;
   targetName: AgentPart;
   used: MessageDeliveryMode;
+  variant: ButtonVariant;
 }): ReactNode {
   return (["btw", "steer"] as const)
     .filter((mode) => mode !== used)
     .map((mode) => (
       <div key={mode}>
-        <button
-          className={buttonClass}
-          disabled={!takes(capabilities, mode)}
+        <Button
           {...heldPress(retrying, () => onRetry(mode))}
-          type="button"
+          pending={retrying}
+          refused={
+            takes(capabilities, mode) ? undefined : `${MODE_LABELS[mode]} is not supported here`
+          }
+          variant={variant}
         >
-          Use {MODE_LABELS[mode]} instead
-        </button>
+          {`Use ${MODE_LABELS[mode]} instead`}
+        </Button>
         {takes(capabilities, mode) ? null : (
           <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
             <AgentParts
@@ -202,8 +201,6 @@ export function OtherModes({
       </div>
     ));
 }
-
-const retryButton = `min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`;
 
 export function DeliveryRetry({
   capabilities,
@@ -232,14 +229,15 @@ export function DeliveryRetry({
     <div className="mt-3 flex flex-wrap gap-3">
       {!sameModeRetry ? null : (
         <div>
-          <button
-            className={retryButton}
-            disabled={!takes(taken, mode)}
+          <Button
             {...heldPress(retrying, () => onRetry(mode))}
-            type="button"
+            pending={retrying}
+            refused={
+              takes(taken, mode) ? undefined : `${MODE_LABELS[mode]} is not supported here`
+            }
           >
             Retry
-          </button>
+          </Button>
           {takes(taken, mode) ? null : (
             <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
               <AgentParts parts={[targetName, ` does not support ${MODE_LABELS[mode]}.`]} />
@@ -249,12 +247,12 @@ export function DeliveryRetry({
       )}
       {surface === "mention" ? null : (
         <OtherModes
-          buttonClass={retryButton}
           capabilities={taken}
           onRetry={onRetry}
           retrying={retrying}
           targetName={targetName}
           used={mode}
+          variant="secondary"
         />
       )}
     </div>
