@@ -786,7 +786,7 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 	cutOne := model.GraphExcerpt{BlockID: "b1", Text: "cut one"}
 	served := func(t *testing.T, document string) (model.GraphExcerpt, bool) {
 		t.Helper()
-		stored, err := StoredExcerpts(ctx, database.Pool, model.Actor{}, core1.Kind, core1.ID)
+		stored, err := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, core1.Kind, core1.ID, []string{document})
 		if err != nil {
 			t.Fatalf("read the stored excerpts of CORE-1: %v", err)
 		}

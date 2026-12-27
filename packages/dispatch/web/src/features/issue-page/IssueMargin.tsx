@@ -26,8 +26,9 @@ import { RepoControl, type RepoControlFailure } from "../issue/RepoControl";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
-import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
-import { EVENT_FRESH, referencesQuery, standsFailed } from "../refs/reference-target";
+import { ReferencedBy } from "../refs/ReferencedBy";
+import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { referencedByCountQuery, useListedCount } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -221,8 +222,8 @@ export function IssueMarginPanel({
   const waiting = (blocking.data?.edges ?? []).flatMap((edge) =>
     edge.kind !== "blocked_by" || edge.node.issue_key === undefined ? [] : [edge.node.issue_key]
   );
-  const referencesRead = useQuery({ ...referencesQuery(issueReference), enabled: false });
-  const referencesListed = listedEdges(referencesRead.data?.edges, issueReference, true)?.length;
+  useQuery({ ...referencedByCountQuery(issueReference, "details"), enabled: false });
+  const referencesListed = useListedCount(issueReference);
   const waitingRead = referenceTargetsQuery(
     waiting.map((key) => buildDispatchReference({ key, kind: "issue" }))
   );
@@ -587,10 +588,9 @@ export function IssueMarginPanel({
           <div className="contents" data-node-words="">
             <IssueComponentsLine inRow issue={issue} limit={componentPages.drawn} />
           </div>
-          {componentPages.more(
-            componentChips,
-            (index) => componentPages.list.current?.querySelectorAll(COMPONENT_CHIP)[index]
-          )}
+          {componentPages.more(componentChips, {
+            entry: (index) => componentPages.list.current?.querySelectorAll(COMPONENT_CHIP)[index],
+          })}
         </Row>
         {issue.progress?.tasks === null || issue.progress?.tasks === undefined ? null : (
           <Row glyph={TICKED_BOX} label={PROPERTY_LABELS.tasks}>

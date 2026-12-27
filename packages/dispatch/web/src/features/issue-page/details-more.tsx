@@ -175,10 +175,9 @@ const PeopleRows = memo(function PeopleRows({
               ownerLabel={issue.key}
               subscribers={subscribers.rows.slice(0, subscriberPages.drawn)}
             />
-            {subscriberPages.more(
-              subscribers.rows.length,
-              (index) => subscribersRow.current?.querySelectorAll("li")[index]
-            )}
+            {subscriberPages.more(subscribers.rows.length, {
+              entry: (index) => subscribersRow.current?.querySelectorAll("li")[index],
+            })}
           </>
         ) : null}
         {}

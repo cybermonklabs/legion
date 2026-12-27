@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  An issue's references read (`GET /api/v1/issues/{key}/references`, and its `/api/v2` form) costs
+  what the links into the issue cost, not what its blocks number. Its in statement no longer holds
+  every block of the issue's documents and items: it checks the block a link ends at by that
+  block's own row, and leaves the issue's own nodes out of the answer by one hashed read of them.
+  The loaders that name the nodes of the graph's reads - an issue's, a document's, a comment's, an
+  ask's and a message's - read the store's rows of their whole list at once, only the rows that are
+  not live or not project-visible, through a new partial index, `graph_nodes_unlike_absent`
+  (migration 20261221080856, built concurrently), rather than probing the store for every node.
+  The index leaves blocks out, which would hold 3.5 million gone blocks on production; it holds
+  about 800 rows, and the block loader keeps its probe of each block's row. A comment's and an
+  ask's document is joined by its uuid, so it is read once for the list; and a read of a block or
+  two of each of many documents reads them by node id rather than every block of those documents.
+  The answer does not change. On production, the in statement held 36,339 own
+  rows, 33,098 of them blocks, for the issue with the 3rd most 503s, and the comment loader's
+  probes of the store were 125,190 of its 194,759 buffers for the issue with the 2nd most. The
+  read's transaction now runs its statements under PostgreSQL's generic plan, which it plans once
+  a session rather than once a call: planning the in statement took 12.7 to 14.5 ms against 2.1 to
+  2.8 ms to run it on a sparse issue of a database ten times production's size.
+time: 2026-12-18T06:35:08Z
+custom:
+    Issue: references-read-in-statement

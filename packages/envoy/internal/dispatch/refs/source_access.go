@@ -13,12 +13,33 @@ import (
 )
 
 func sourceReadable(kindExpr, idExpr, seen string, byRefKey bool, viewer func() string) string {
+	return sourceCase(kindExpr, func(_ string, rule sourceAccessRule) string { return rule(idExpr, seen, byRefKey, viewer) })
+}
+
+func nodeReadable(kindExpr, idExpr, seen string, viewer func() string) string {
+	return `(` + sourceReadable(graphstore.AddressKindSQL(kindExpr, idExpr), idExpr, seen, true, viewer) + ` and ` +
+		VisibleEnd(AnyKind, kindExpr, idExpr, false, seen) + `)`
+}
+
+func edgeSourceReadable(row, block, seen string, viewer func() string) string {
+	return sourceCase(row+`.other_kind`, func(kind string, rule sourceAccessRule) string {
+		if kind == BlockNodeKind {
+			return block
+		}
+		if viewer == nil {
+			return everyRowTrue
+		}
+		return rule(row+`.other_id`, seen, false, viewer)
+	})
+}
+
+func sourceCase(kindExpr string, readable func(kind string, rule sourceAccessRule) string) string {
 	var sql strings.Builder
 	sql.WriteString(`(case ` + kindExpr)
 	for _, kind := range VisibilityKinds() {
 		if rule := nodeRegistry[kind].access; rule != nil {
 			sql.WriteString(`
-			when '` + kind + `' then ` + rule(idExpr, seen, byRefKey, viewer))
+			when '` + kind + `' then ` + readable(kind, rule))
 		}
 	}
 	sql.WriteString(`
@@ -169,6 +190,20 @@ func itemBlockSourceReadable(kind ItemKind) sourceAccessRule {
 	}
 }
 
+func itemRule(kind ItemKind, item, seen string, viewer func() string) (owners, rule string) {
+	rule = itemVisible(kind, item, seen)
+	if viewer != nil {
+		var readable string
+		owners, readable = itemReadable(kind, item, viewer())
+		rule = readable + ` and ` + rule
+	}
+	return owners, rule
+}
+
+func itemVisible(kind ItemKind, item, seen string) string {
+	return VisibleKind(string(kind), item+`.id::text`, seen)
+}
+
 func itemReadable(kind ItemKind, alias, viewer string) (owners, rule string) {
 	if kind == ItemMessage {
 		return "", access.MessageClause(alias, viewer)
@@ -179,9 +214,116 @@ func itemReadable(kind ItemKind, alias, viewer string) (owners, rule string) {
 }
 
 func storeSourceReadable(kind string) sourceAccessRule {
-	return func(id, _ string, _ bool, viewer func() string) string {
+	return readerRule(func(id, viewer string) string {
 		return `exists (select 1 from graph_nodes source_node
 			where source_node.kind = '` + StoredKindOf(kind) + `' and source_node.id = ` + id + `
-			and ` + access.StoreNodeClause("source_node.project_key", "source_node.parties", viewer()) + ` offset 0)`
+			and (source_node.project_key is null or ` + access.ProjectClause("source_node.project_key", viewer) + `) offset 0)`
+	})
+}
+
+type sourceNodeTest func(own func() string, seen string, viewer func() string) string
+
+func referencedByIssueTest(_ func() string, seen string, viewer func() string) string {
+	return `exists (select 1 from issues x where x.key = e.other_id` + loaderVisible(graphstore.KindIssue, "x.key", seen) + `)` +
+		accessOf(graphstore.KindIssue, seen, viewer)
+}
+
+func referencedByArtifactTest(_ func() string, seen string, viewer func() string) string {
+	return `exists (select 1 from artifacts x where x.id::text = e.other_id` + loaderVisible(graphstore.KindArtifact, "x.ref_key", seen) +
+		documentAccess("x", viewer) + `)`
+}
+
+func referencedByComponentTest(_ func() string, seen string, viewer func() string) string {
+	return `exists (select 1 from components x where x.project_key || '/' || x.id = e.other_id` +
+		loaderVisible("component", "x.project_key || '/' || x.id", seen) + `)` + accessOf("component", seen, viewer)
+}
+
+func referencedByBlockTest(_ func() string, seen string, viewer func() string) string {
+	shown := func(block, document string) string {
+		return block + `.node_id = e.other_id and ` + loaderAdmits(block, document, `e.other_id`, `(select blocks from block_scope) = 1`,
+			`(select documents from block_scope)::text[]`) + ` and ` + documentBlockReadable(block, seen, viewer)
+	}
+	written := `exists (select 1 from document_blocks written_block
+			join artifacts written_document on written_document.id = written_block.artifact_id
+			where written_block.artifact_id = row_writer.artifact_id and written_block.block_id = row_writer.block_id
+			and ` + shown("written_block", "written_document") + `)`
+	resolved := `exists (select 1 from document_blocks x join artifacts source_document on source_document.id = x.artifact_id
+			where ` + shown("x", "source_document") + ` offset 0)`
+	readable := writtenBlockReadable(`row_writer.artifact_id`, `row_writer.block_id`, seen, viewer)
+	return linkWritten("e", `(`+written+` or (`+resolved+` and `+readable+`))`)
+}
+
+func referencedByResultTest(func() string, string, func() string) string { return `false` }
+
+func accessOf(kind, seen string, viewer func() string) string {
+	return ` and ` + nodeRegistry[kind].access("e.other_id", seen, viewer)
+}
+
+func documentAccess(alias string, viewer func() string) string {
+	if viewer == nil {
+		return ""
+	}
+	return ` and ` + access.DocumentClause(alias, viewer()) + ` offset 0`
+}
+
+func loaderVisible(kind, address, seen string) string {
+	if endGateKeeps(kind) {
+		return ""
+	}
+	return ` and ` + unhiddenKind(kind, address, seen)
+}
+
+func endGateKeeps(kind string) bool {
+	if !rowAloneRefuses(kind) {
+		return true
+	}
+	admitted, _ := storeAdmitsAuthor()
+	return slices.Contains(admitted, kind)
+}
+
+func referencedByItemTest(kind ItemKind) sourceNodeTest {
+	tables, _ := kind.tables()
+	return func(own func() string, seen string, viewer func() string) string {
+		owners, rule := "", ""
+		if viewer != nil {
+			owners, rule = itemReadable(kind, "x", viewer())
+			rule = ` and ` + rule + ` offset 0`
+		}
+		test := `exists (select 1 from ` + tables.items + ` x` + owners + ` where x.id::text = e.other_id` + loaderVisible(string(kind), "x.id::text", seen)
+		if issue := own(); issue != "" {
+			test += ` and x.issue_key is distinct from ` + issue
+		}
+		return test + rule + `)`
+	}
+}
+
+func referencedByItemBlockTest(kind ItemKind) sourceNodeTest {
+	tables, _ := kind.tables()
+	return func(own func() string, seen string, viewer func() string) string {
+		where := ""
+		if kind == ItemMessage {
+			where = ` and t.issue_key is not null`
+		}
+		if issue := own(); issue != "" {
+			where += ` and t.issue_key is distinct from ` + issue
+		}
+		owners, rule := itemRule(kind, "t", seen, viewer)
+		return `exists (select 1 from ` + tables.blocks + ` x join ` + tables.items + ` t on t.id = x.` + tables.item + owners +
+			` where x.node_id = e.other_id and x.position is not null` + where + loaderVisible(kind.BlockKind(), "x.node_id", seen) +
+			` and ` + rule + ` offset 0)`
+	}
+}
+
+func referencedByStoreNodeTest(kind string) sourceNodeTest {
+	return func(_ func() string, seen string, viewer func() string) string {
+		test := `exists (select 1 from graph_nodes x where x.kind = '` + StoredKindOf(kind) + `' and x.id = e.other_id and x.state <> '` +
+			graphstore.StateGone + `'`
+		if kind == graphstore.KindLensBlock {
+			test += ` and ` + graphstore.FindingIDSQL(`x.id`)
+		}
+		if !gateKeeps(kind) {
+			test += ` and ` + VisibleKindRow(kind, "x", seen)
+		}
+		return test + `)` + accessOf(kind, seen, viewer)
 	}
 }
