@@ -8,47 +8,51 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func TestMeasuredBodiesKeepSubmittedDecisionChecks(t *testing.T) {
+func TestDecisionBlocksAreReadAsCheckReadsThem(t *testing.T) {
 	t.Parallel()
 	const ask = ":::ask{urgency=\"med\"}\nWhich transport?\n\n- A: first\n- B: second\n:::"
-	for _, body := range []string{ask, "\ufeff" + ask, strings.ReplaceAll(ask, "\n", "\r")} {
+	const headings = pmdoc.MaxDocumentElements/4 + 1
+	for _, row := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"plain ask", ask, true},
+		{"lone carriage return ask", strings.ReplaceAll(ask, "\n", "\r"), true},
+		{"source BOM before fence", "\ufeff~~~\n\n" + ask + "\n\n~~~", true},
+		{"reader BOM before ask", "\ufeff" + ask, true},
+		{"lone carriage return", "prose\r\r" + strings.ReplaceAll(ask, "\n", "\r"), true},
+		{"fenced example", "~~~\n\n" + ask + "\n\n~~~", false},
+		{"element fallback", strings.Repeat("# a\n\n", headings) + ask, true},
+		{"marked element fallback", "\ufeff" + strings.Repeat("# a\n\n", headings) + ask, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var ordinary, decision *DecisionBlock
+			ordinaryErr := Check("body", row.body)
+			decisionErr := CheckDecisionBlocks("body", row.body)
+			if got := errors.As(ordinaryErr, &ordinary); got != row.want {
+				t.Fatalf("ordinary decision = %v (%v), want %v", got, ordinaryErr, row.want)
+			}
+			if got := errors.As(decisionErr, &decision); got != row.want {
+				t.Fatalf("decision-only = %v (%v), want %v", got, decisionErr, row.want)
+			}
+			if !row.want {
+				return
+			}
+			if *ordinary != *decision {
+				t.Fatalf("decision-only = %#v, ordinary = %#v", decision, ordinary)
+			}
+			pastUnits := row.body + "\n\n" + strings.Repeat("x", 32001)
+			if err := CheckDecisionBlocks("body", pastUnits); !errors.As(err, &decision) {
+				t.Fatalf("decision past the unit bound = %v, want DecisionBlock", err)
+			}
+		})
+	}
+	t.Run("lone carriage return element fallback", func(t *testing.T) {
+		body := strings.ReplaceAll(strings.Repeat("# a\n\n", headings)+ask, "\n", "\r")
 		var decision *DecisionBlock
-		if err := CheckDecisionBlocks("body", body); !errors.As(err, &decision) {
-			t.Errorf("decision-only check = %v, want DecisionBlock", err)
-		}
-		if err := CheckMeasured("body", "measured prose", body); !errors.As(err, &decision) {
-			t.Errorf("measured check = %v, want submitted DecisionBlock", err)
-		}
-	}
-	if err := CheckMeasured("body", "ordinary", strings.Repeat("x", 32001)); err != nil {
-		t.Fatalf("generated source growth = %v, want measured bounds", err)
-	}
-	if err := CheckMeasured("body", ask, "ordinary"); err != nil {
-		t.Fatalf("measured decision syntax = %v, want submitted semantics only", err)
-	}
-	var cap *CapExceeded
-	if err := CheckMeasured("body", strings.Repeat("x", 32001), "ordinary"); !errors.As(err, &cap) {
-		t.Fatalf("measured growth = %v, want CapExceeded", err)
-	}
-	var count *CountExceeded
-	if err := CheckMeasured("body", strings.Repeat("x\n\n", 32769), ask); !errors.As(err, &count) {
-		t.Fatalf("count precedence = %v, want CountExceeded", err)
-	}
-	t.Run("submitted decision past the element budget", func(t *testing.T) {
-		const headings = pmdoc.MaxDocumentElements/4 + 1
-		body := strings.Repeat("# a\n\n", headings) + ask
-		if _, err := pmdoc.Parse(body); !errors.Is(err, pmdoc.ErrTooManyElements) {
-			t.Fatalf("submitted parse = %v, want the element-budget refusal", err)
-		}
-		for _, submitted := range []string{body, "\ufeff" + body, strings.ReplaceAll(body, "\n", "\r")} {
-			var decision *DecisionBlock
-			err := CheckMeasured("body", "ordinary", submitted)
-			if !errors.As(err, &decision) || decision.Field != "body" || decision.Position != headings+1 || decision.Type != "ask" {
-				t.Errorf("measured check = %v, want submitted ask at block %d", err, headings+1)
-			}
-			if err := CheckDecisionBlocks("body", submitted); !errors.As(err, &decision) || decision.Position != headings+1 || decision.Type != "ask" {
-				t.Errorf("decision-only check = %v, want submitted ask at block %d", err, headings+1)
-			}
+		if err := CheckDecisionBlocks("body", body); !errors.As(err, &decision) || decision.Field != "body" || decision.Position != headings+1 || decision.Type != "ask" {
+			t.Fatalf("decision-only check = %v, want ask at block %d", err, headings+1)
 		}
 	})
 }

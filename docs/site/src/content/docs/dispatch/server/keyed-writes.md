@@ -202,14 +202,16 @@ The layer reads a keyed body before its handler runs, spooling at most the route
 - 1,399,128 bytes for the file round trip (`POST /api/v1/markdown/file-round-trip`): the 1 MiB document cap encoded as base64 plus 1 KiB.
 
 - 1,048,748 bytes for `POST /api/v2/issues/{key}/notice-comments`: a canonical base of at most 1,048,576 bytes plus at most 172 bytes of bounded artifact-refusal metadata.
+  The canonical base holds only the normalized `body` and the actor's `kind` and `id`, encoded with Go's default HTML escaping.
   Additive members and alternate JSON spellings buy no canonical base room.
 
 - 1,419,928 bytes on the existing comment edit routes only when the header credential proves a daemon session and its project: `PATCH /api/v1/comments/{id}`, `PATCH /api/v2/comments/{id}` and `PUT /api/v2/comments/{id}/body`.
   Every other credential keeps the ordinary 1,048,576-byte ceiling.
   The same selected ceiling applies to the decoder, keyed initial and repeat reads, and early-answer drain.
   Within it an outer policy refusal stands rather than becoming a drain's `413`.
-  It grants no permission by itself: only that daemon author's own unanchored root issue comment in its project gets generated-growth accounting, with ordinary accounted request, block-count and block-unit bounds.
-  Every other edit keeps the ordinary bound refusal, and every request above the physical ceiling is still `413 REQUEST_TOO_LARGE`.
+  It grants no permission by itself: only that daemon author's own unanchored root issue comment in its project uses that 1,419,928-byte limit as sent, with no block count or unit count and with decision-block checks intact.
+  Every other edit keeps the ordinary bound refusal.
+  A body that is itself beyond the physical ceiling answers `413 REQUEST_TOO_LARGE`; on v1, bytes after the JSON value past that ceiling answer `400 INVALID_JSON`.
 
 - 1 MiB for every other keyed route.
 

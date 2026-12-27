@@ -117,6 +117,56 @@ func TestANoticeRouteRequiresAProvenDaemon(t *testing.T) {
 	if after := rig.fingerprint(); before != after {
 		t.Fatalf("unproven actor changed content fingerprint: %s -> %s", before, after)
 	}
+
+	t.Run("private project", func(t *testing.T) {
+		const person = "notice-writer@example.com"
+		seedMember(t, rig.database, rig.deps, person, "full", "")
+		seedExec(t, rig.database, "make the notice project private",
+			`update projects set owner='alice',visibility='private' where key='TEST'`)
+		ordinary := liveNamedToken(rig.caller.jkt)
+		ordinary.Person, ordinary.Projects = person, []string{"TEST"}
+		rig.broker.Says("notice-unlisted-session", ordinary)
+		daemon := liveDaemonTokenOf(rig.caller.jkt, "TEST")
+		daemon.Person, daemon.Scope = person, ""
+		rig.broker.Says("notice-unlisted-daemon", daemon)
+		const missing = "TEST-999999999"
+		for _, row := range []struct{ name, token, actor string }{
+			{"ordinary session", "notice-unlisted-session", brokerTestSession},
+			{"proven daemon", "notice-unlisted-daemon", "legion-daemon:TEST"},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				input := rig.input(body)
+				input["actor"] = model.Actor{Kind: "session", ID: row.actor}
+				send := func(issue string) *httptest.ResponseRecorder {
+					return rig.serve(rig.caller.presenting(t, http.MethodPost,
+						"/api/v2/issues/"+issue+"/notice-comments", row.token, input))
+				}
+				before := rig.fingerprint()
+				hidden := send(rig.issue)
+				if after := rig.fingerprint(); after != before {
+					t.Errorf("private issue refusal changed content fingerprint: %s -> %s", before, after)
+				}
+				absent := send(missing)
+				if after := rig.fingerprint(); after != before {
+					t.Errorf("missing issue refusal changed content fingerprint: %s -> %s", before, after)
+				}
+				requireNoticeAnswer(t, absent, http.StatusForbidden, "PROJECT_SCOPE")
+				want := strings.ReplaceAll(absent.Body.String(), missing, rig.issue)
+				if hidden.Code != absent.Code || hidden.Body.String() != want {
+					t.Errorf("private issue answered %d %s; missing issue answered %d %s, want the same refusal apart from the issue key",
+						hidden.Code, hidden.Body.String(), absent.Code, absent.Body.String())
+				}
+			})
+		}
+		granted := rig.asPerson(t, http.MethodPut, "/api/v2/projects/TEST/access/persons/"+person, nil)
+		requireNoticeAnswer(t, granted, http.StatusOK, "")
+		posted := rig.send("notice-unlisted-daemon", "", rig.input(body))
+		requireNoticeAnswer(t, posted, http.StatusCreated, "")
+		comment := decodeBody[model.Comment](t, posted)
+		if comment.Body != body || comment.Author.ID != "legion-daemon:TEST" || comment.IssueKey == nil || *comment.IssueKey != rig.issue {
+			t.Fatalf("notice after granting its person read access = %#v", comment)
+		}
+	})
 }
 
 func noticeCanonicalBoundary(t *testing.T, rig *noticeReceiverRig, bytes int) string {

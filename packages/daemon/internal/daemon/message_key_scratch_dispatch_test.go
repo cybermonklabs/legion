@@ -345,10 +345,11 @@ func (r *noticeRestart) restart(t *testing.T, id int64, log *slog.Logger) {
 }
 
 type requestLog struct {
-	base     http.RoundTripper
-	mu       sync.Mutex
-	requests []string
-	keys     []string
+	base         http.RoundTripper
+	mu           sync.Mutex
+	requests     []string
+	keys         []string
+	ordinaryKeys []string
 }
 
 func (l *requestLog) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -356,6 +357,9 @@ func (l *requestLog) RoundTrip(req *http.Request) (*http.Response, error) {
 	l.requests = append(l.requests, req.Method+" "+req.URL.Path)
 	if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/notice-comments") {
 		l.keys = append(l.keys, req.Header.Get("Idempotency-Key"))
+	}
+	if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/comments") {
+		l.ordinaryKeys = append(l.ordinaryKeys, req.Header.Get("Idempotency-Key"))
 	}
 	l.mu.Unlock()
 	return l.base.RoundTrip(req)
@@ -371,6 +375,12 @@ func (l *requestLog) noticeKeys() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.keys)
+}
+
+func (l *requestLog) commentKeys() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.ordinaryKeys)
 }
 
 func TestANoticePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing.T) {

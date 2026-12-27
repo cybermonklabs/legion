@@ -72,29 +72,21 @@ func TestNoticeInputPreservesValidationOrder(t *testing.T) {
 	}
 }
 
-func TestNoticeRefusalAndMeasuredBodyShareOneBoundedSentence(t *testing.T) {
+func TestAppendNoticeRefusalUsesOneBoundedSentence(t *testing.T) {
 	t.Parallel()
 	const suffix = "\n\n<!-- legion-outbox:7 -->"
 	const sentence = "\n\nDispatch refused the full list that this comment links, with status 403 and code PROJECT_SCOPE."
 	const raw = "Asked [@O'Connor](dispatch://person/o'connor@example.co.uk)."
-	const escaped = "Asked [@O'Connor](dispatch\\://person/o'connor@example.co.uk)."
 	appended, err := AppendNoticeRefusal(raw+suffix, ArtifactRefusal{Status: 403, Code: "PROJECT_SCOPE"})
 	if err != nil || appended != raw+sentence+suffix {
 		t.Fatalf("AppendNoticeRefusal = %q, %v", appended, err)
 	}
-	for _, row := range []struct{ body, want string }{
-		{escaped + sentence + suffix, raw + suffix},
-		{escaped, raw},
-		{"first" + sentence + "second" + sentence, "first" + sentence + "second"},
-		{"first\r\nsecond" + sentence, "first\r\nsecond"},
-		{`dispatch\://agent/ses_a/artifact/notes-md`, `dispatch\://agent/ses_a/artifact/notes-md`},
-		{`dispatch\\://agent/ses_a`, `dispatch\\://agent/ses_a`},
-		{"first\n\nDispatch refused the full list that this comment links, with status 399 and code PROJECT_SCOPE.", "first\n\nDispatch refused the full list that this comment links, with status 399 and code PROJECT_SCOPE."},
-		{"first\n\nDispatch refused the full list that this comment links, with status 403 and code bad.", "first\n\nDispatch refused the full list that this comment links, with status 403 and code bad."},
-	} {
-		if got := NoticeMeasuredBody(row.body); got != row.want {
-			t.Errorf("measured %q = %q, want %q", row.body, got, row.want)
-		}
+	longest, err := AppendNoticeRefusal(raw+suffix, ArtifactRefusal{Status: 599, Code: strings.Repeat("Z", 128)})
+	if err != nil {
+		t.Fatalf("AppendNoticeRefusal longest = %v", err)
+	}
+	if added := len(longest) - len(raw+suffix); added != NoticeRefusalBytes {
+		t.Fatalf("longest refusal sentence added %d bytes, want NoticeRefusalBytes=%d", added, NoticeRefusalBytes)
 	}
 	for _, refusal := range []ArtifactRefusal{{400, "A"}, {599, strings.Repeat("Z", 128)}} {
 		if err := refusal.Validate(); err != nil {

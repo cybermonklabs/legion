@@ -91,7 +91,7 @@ func (m MessagePost) Posted(id int64) string {
 }
 
 func (m MessagePost) RawPost(id int64) string {
-	return m.Body + messageSeparator + MessageMarker(id)
+	return dispatchbody.LineFeeds(m.Body + messageSeparator + MessageMarker(id))
 }
 
 func LongestPost(body string) string {

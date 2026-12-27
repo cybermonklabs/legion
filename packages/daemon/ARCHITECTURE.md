@@ -85,6 +85,7 @@ A fact passes through one pipeline:
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 
 - Durable notice and status-reason rows keep raw intent, their original row marker and their existing HTTP key.
+  One function normalizes the complete marker-bearing text for both canonical measurement and transport; the durable payload keeps its raw line endings.
   Dispatch's notice receiver owns escaping party addresses and appending bounded artifact-refusal data before the ordinary comment transaction.
   The public `dispatchbody` package exposes that same interpretation for new-reason acceptance; queued rows are not re-admitted by a newer daemon.
   A receiver that does not serve the notice route leaves the row pending, and a pending status reason holds only that issue's later status rows.

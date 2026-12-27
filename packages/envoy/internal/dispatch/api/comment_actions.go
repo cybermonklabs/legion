@@ -1,11 +1,9 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -63,10 +61,6 @@ func (s *server) lockedCommentForCorrection(
 		s.writeHandlerError(w, r, err)
 		return model.Comment{}, false
 	}
-	return s.commentForCorrection(w, r, comment, actor, verb)
-}
-
-func (s *server) commentForCorrection(w http.ResponseWriter, r *http.Request, comment model.Comment, actor model.Actor, verb string) (model.Comment, bool) {
 	if !comment.Author.SameAs(actor) {
 		refuseNotTheAuthor(w, r, "comment", verb, comment.Author, actor)
 		return model.Comment{}, false
@@ -198,13 +192,8 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 	}
 	var input editCommentInput
 	limit := commentEditReadLimit(r, jsonBodyLimit)
-	raw, err := readBounded(r, limit)
+	raw, err := readJSONBody(r, &input, limit.Bytes, limit.TooLarge)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	r.Body = io.NopCloser(bytes.NewReader(raw))
-	if _, err := readJSONBody(r, &input, limit.Bytes, limit.TooLarge); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -217,7 +206,6 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch, raw []byte) {
-	wireBody := input.Body
 	input.Body = pmdoc.LineFeeds(input.Body)
 	var bound error
 	if int64(len(raw)) > maxJSONRequestBytes {
@@ -247,9 +235,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 	}
 	var parties commentParties
-	if !needsAllowance {
-		readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(input.Body, s.deps.Origins))
-	}
+	readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(input.Body, s.deps.Origins))
 	if !needsAllowance && input.Blocks != nil && input.BaseRevision == nil && match == nil {
 		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
 		return
@@ -273,15 +259,12 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			s.writeHandlerError(w, r, bound)
 			return
 		}
-		if err := checkNoticeEdit(raw, wireBody, input.Body, ordinary); err != nil {
-			s.writeHandlerError(w, r, err)
+		if refusal := blockBoundError(itemblocks.CheckDecisionBlocks("body", input.Body)); refusal != nil {
+			s.writeHandlerError(w, r, refusal)
 			return
 		}
 		if input.Blocks != nil && input.BaseRevision == nil && match == nil {
 			writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
-			return
-		}
-		if _, ok := s.commentForCorrection(w, r, comment, actor, "edit"); !ok {
 			return
 		}
 	} else {
@@ -290,9 +273,6 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		if !ok {
 			return
 		}
-	}
-	if needsAllowance {
-		readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(input.Body, s.deps.Origins))
 	}
 	if match != nil {
 		present, err := commentBodyPrecondition(r.Context(), tx, comment, *match)

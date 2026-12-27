@@ -5,21 +5,24 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/dispatchbody"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const noticeEditBytes = 1419928
+const (
+	noticeShortestParty = len("dispatch://role/a")
+	noticeEditBytes     = maxJSONRequestBytes +
+		6*(maxJSONRequestBytes/int64(noticeShortestParty)) + 6*int64(dispatchbody.NoticeRefusalBytes)
+)
 
-const noticeEditDescription = " Only a header credential proving legion-daemon:<PROJECT> and its project selects a 1419928-byte physical request ceiling on this edit route; all other callers keep 1048576 bytes. " +
-	"Within that ceiling, only the daemon's own unanchored root comment on its own project's issue receives generated-source accounting, whether or not it has a notice marker. " +
-	"Only recognized generated party backslashes and at most the last valid fixed artifact-refusal sentence are discounted against ordinary request, block-count and block-unit bounds. " +
-	"Request accounting replaces only the effective body string token with its shortest JSON spelling; every other raw byte remains charged. " +
-	"Submitted source is stored unchanged after ordinary line-ending normalization, with its own decision checks, block offsets, author/deletion rules and preconditions. " +
-	"An outer policy refusal within the selected ceiling stands; ineligible placement or authorship keeps its ordinary bound refusal, and a request beyond the physical ceiling is 413 REQUEST_TOO_LARGE."
+var noticeEditDescription = fmt.Sprintf(
+	" Only a header credential proving legion-daemon:<PROJECT> and its project selects a %d-byte request ceiling on this edit route; all other callers keep %d bytes. "+
+		"Within that ceiling, only the daemon's own unanchored root comment on its own project's issue may edit past ordinary bounds under that single sent-request byte limit, with no discount, no block count and no unit count, whether or not it has a notice marker. "+
+		"Submitted source is stored unchanged after ordinary line-ending normalization, with its own decision checks, references, block offsets, author/deletion rules and preconditions. "+
+		"An outer policy refusal within the selected ceiling stands; ineligible placement or authorship keeps its ordinary bound refusal, and a request beyond the selected ceiling is 413 REQUEST_TOO_LARGE.",
+	noticeEditBytes, maxJSONRequestBytes,
+)
 
 type commentEditLimitKey struct{}
 type noticeEditCredential struct {
@@ -66,50 +69,4 @@ func commentEditReadLimit(r *http.Request, ordinary routeBodyLimit) routeBodyLim
 		return identity.limit
 	}
 	return ordinary
-}
-
-func measuredCommentEditBytes(raw []byte, measuredBody string) (int64, error) {
-	start, end, found, err := effectiveJSONStringMember(raw, "body")
-	if err != nil {
-		return 0, err
-	}
-	if !found {
-		return 0, fmt.Errorf("comment edit has no effective body string")
-	}
-	width := int64(2)
-	for _, char := range measuredBody {
-		switch char {
-		case '"', '\\', '\b', '\f', '\n', '\r', '\t':
-			width += 2
-		default:
-			if char < 0x20 {
-				width += 6
-			} else {
-				width += int64(utf8.RuneLen(char))
-			}
-		}
-	}
-	return int64(len(raw)-(end-start)) + width, nil
-}
-
-func checkNoticeEdit(raw []byte, wireBody, normalizedBody string, ordinary *apiError) error {
-	wireMeasured := dispatchbody.NoticeMeasuredBody(wireBody)
-	bytes, err := measuredCommentEditBytes(raw, wireMeasured)
-	if err != nil {
-		return err
-	}
-	if bytes > maxJSONRequestBytes {
-		return errJSONTooLarge
-	}
-	normalizedMeasured := wireMeasured
-	if wireBody != normalizedBody {
-		normalizedMeasured = dispatchbody.NoticeMeasuredBody(normalizedBody)
-	}
-	if normalizedMeasured == normalizedBody && ordinary != nil {
-		return ordinary
-	}
-	if refusal := blockBoundError(itemblocks.CheckMeasured("body", normalizedMeasured, normalizedBody)); refusal != nil {
-		return refusal
-	}
-	return nil
 }

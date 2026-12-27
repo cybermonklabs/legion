@@ -104,9 +104,12 @@ func CheckNoticeRequest(body, session string) error {
 	return nil
 }
 
-const noticeRefusalPrefix = "\n\nDispatch refused the full list that this comment links, with status "
-
-var noticeRefusalSentence = regexp.MustCompile(`\n\nDispatch refused the full list that this comment links, with status [45][0-9]{2} and code [A-Z][A-Z0-9_]{0,127}\.`)
+const (
+	noticeRefusalPrefix = "\n\nDispatch refused the full list that this comment links, with status "
+	noticeRefusalCode   = " and code "
+	// NoticeRefusalBytes is the byte length of the longest refusal sentence with its separator.
+	NoticeRefusalBytes = len(noticeRefusalPrefix) + len("599") + len(noticeRefusalCode) + 128 + len(".")
+)
 
 // AppendNoticeRefusal inserts the fixed supplementary sentence before the final row marker.
 func AppendNoticeRefusal(body string, refusal ArtifactRefusal) (string, error) {
@@ -117,27 +120,5 @@ func AppendNoticeRefusal(body string, refusal ArtifactRefusal) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return body[:marker] + fmt.Sprintf("%s%d and code %s.", noticeRefusalPrefix, refusal.Status, refusal.Code) + body[marker:], nil
-}
-
-// NoticeMeasuredBody removes only generated party escapes and the last valid refusal sentence.
-func NoticeMeasuredBody(body string) string {
-	offsets := text.NoticePartyEscapeOffsets(body)
-	if len(offsets) != 0 {
-		var measured strings.Builder
-		measured.Grow(len(body) - len(offsets))
-		last := 0
-		for _, offset := range offsets {
-			measured.WriteString(body[last:offset])
-			last = offset + 1
-		}
-		measured.WriteString(body[last:])
-		body = measured.String()
-	}
-	matches := noticeRefusalSentence.FindAllStringIndex(body, -1)
-	if len(matches) == 0 {
-		return body
-	}
-	last := matches[len(matches)-1]
-	return body[:last[0]] + body[last[1]:]
+	return body[:marker] + fmt.Sprintf("%s%d%s%s.", noticeRefusalPrefix, refusal.Status, noticeRefusalCode, refusal.Code) + body[marker:], nil
 }
