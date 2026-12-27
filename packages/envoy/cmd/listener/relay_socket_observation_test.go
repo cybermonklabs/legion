@@ -484,8 +484,10 @@ func TestObservationUnselectedSocketsKeepTheRealWatchAndNoInstanceState(t *testi
 		t.Fatal(err)
 	}
 	broker := ciphertokentest.NewStubBroker(t)
+	verifierNow := time.Now()
 	tokens := listenerBrokerTokensOver(t, broker.Server.URL, &spentProofsInMemory{}, func(options *ciphertoken.Options) {
 		options.HTTP = listenerFixtureHTTP(t)
+		options.Now = func() time.Time { return verifierNow }
 	})
 	sockets := newRelaySockets(nil, tokens, logging.NewWithWriter("unselected-socket", io.Discard))
 	sockets.upgrader.HandshakeTimeout = untilGiveUp(t)

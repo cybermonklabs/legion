@@ -10,7 +10,8 @@ body: |-
   silence window when a fixture extends its I/O budget. Selected observation, mixed and live-child
   fixtures use owned HTTP transports without independent connection-phase deadlines, while their
   request contexts retain cancellation. Observation handshakes and close reads use the shared
-  give-up, and the default check-context deadline is verified under controlled time. Production
+  give-up, and the default check-context deadline is verified under controlled time. The unselected
+  observation witness holds verifier answer age while keeping its socket watch real. Production
   builds select no test clock and keep their existing HTTP client and timing defaults.
 time: 2026-12-26T07:50:00Z
 custom:
