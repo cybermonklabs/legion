@@ -192,14 +192,11 @@ The daemon starts each task's phase workers itself and runs the steps of the iss
 [plan](#the-plan-of-an-issue) in the order the plan names for that task. Independent tasks can run
 at the same time; a step that shares an agent with another task waits for that agent to be free.
 The table below lists the default steps. A role keeps its session between its assignments, and also
-after its issue leaves the workflow, so its next task reaches
+after its issue leaves the workflow, so its next task can reach
 the same session.
-Under Kubernetes a role can outlive its pod.
-No idle time ends the pod of an issue still in the workflow, whether or not a claim of it is live.
-When a child leaves the workflow while its tree runs on, the daemon closes the child's pod once no turn, delivery or background work of it is left.
-The next role start makes a pod and resumes the session.
-A replacement or workflow close can also end a pod.
-Each role pushes its own work because local files go with an ephemeral volume.
+Under the Kubernetes runtime, the pod and the role's session have separate lifetimes, and an admitted issue's pod is not released for idle time.
+A later launch can resume the recorded session in a new pod, or start a fresh session when the recorded session is unavailable or the launch requires a new one.
+Pod deletion does not save the working copy, so durable work belongs in pushed commits or Dispatch.
 
 | Phase | Worker | What it does | GitHub identity |
 | --- | --- | --- | --- |
