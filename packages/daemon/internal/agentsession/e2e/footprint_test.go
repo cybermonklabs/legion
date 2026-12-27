@@ -499,12 +499,22 @@ func TestStepClocksChargeTheRightIntervals(t *testing.T) {
 			r := newRig(t, m)
 			r.startAll()
 			c := r.dial()
-			stats := r.steps(c, r.session(c), "e2e-clock-delayed", "clock-delayed", 2)
+			sid := r.session(c)
+			stats := r.steps(c, sid, "e2e-clock-delayed", "clock-delayed", 2)
 			slow := stats.first
 			modelDelay, toolDelay := stats.firstModelDelay, slow.ToolRun
 			if modelDelay < 50*time.Millisecond || modelDelay > slow.Answered.Sub(slow.Received) || toolDelay < 80*time.Millisecond {
 				t.Fatalf("did not observe both injected waits: model %s (request %s), tool %s",
 					modelDelay, slow.Answered.Sub(slow.Received), toolDelay)
+			}
+			events := r.events(sid)
+			started, results := ofKind(events, event.KindToolStarted), ofKind(events, event.KindToolResult)
+			if len(started) != 1 || len(results) != 1 {
+				t.Fatalf("the clock fixture holds %d starts and %d results, want one of each", len(started), len(results))
+			}
+			wantExecutor := results[0].At.Sub(started[0].At) - toolDelay
+			if got := stats.executorCosts()[1].p50; got != wantExecutor {
+				t.Errorf("executor overhead includes tool time: got %s; want %s after excluding %s of tool runtime", got, wantExecutor, toolDelay)
 			}
 
 			noModel := slow
@@ -699,6 +709,10 @@ type stepStats struct {
 	driverFirst, driverLast                     time.Duration
 	bytesPerStep                                int64
 	harnessSamples, totalSamples, driverSamples []time.Duration
+}
+
+func (s stepStats) executorCosts() [2]stage {
+	return [2]stage{s.stages[2], s.stages[3]}
 }
 
 func (s stepStats) String() string {
