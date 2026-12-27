@@ -13,6 +13,9 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/issue-branch-after-merge.sh     # → "issue branch after merge e2e: PASS in <n>s", exit 0
 ```
 
+`bazel test //scripts:issue_branch_after_merge_test` runs the script whole on inputs that its target declares ([`lib/proofs.bzl`](./lib/proofs.md#libproofsbzl)), so it builds nothing and uses no network.
+The prerequisites below are those of a run by hand.
+
 It runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without it, and the workspaces are jj's), `awk`, `bun` (after `bun install` at the checkout's root) and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster, no GitHub, no deployed Dispatch.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
 the driver also creates Dispatch's own database on the same server and drops it on exit, so the DSN's role must be allowed to create and drop databases, and the server must offer the `pgvector` extension Dispatch's migrations create.
@@ -29,7 +32,7 @@ before them the script refuses a host with no `bun`, no `node_modules`, no `git`
 | `driver` | a test binary of `TestIssueBranchAfterMergeLive` (`internal/daemon/issue_branch_after_merge_live_test.go`, `-tags e2e`) |
 | `proof` | the arms below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>` |
 
-The driver boots the whole daemon on the owner's rig (`seededOwnerStepsRig`, of [`owner-steps.sh`](./owner-steps.md#owner-stepssh)) over four issues of one project of the run's own, each at admitted with no design gate.
+The driver boots the whole daemon on the owner's rig (`seededOwnerStepsRig`, in `internal/daemon/owner_steps_rig_test.go`) over four issues of one project of the run's own, each at admitted with no design gate.
 Before the boot it builds each arm's history, on origin with git in the bare repository (`githubtest.GitRepo`) and in the daemon's store:
 the first issue's pull request squash-merged into main as GitHub squashes, a new commit of the same tree on main whose parent is main's head before it, its branch deleted and `refs/pull/<n>/head` kept at the pull request's head, and the record of that pull request merged into main;
 the second issue's own pull request merged into the fourth issue's branch with a merge commit, its head branch kept at the pull request's head, and the record of that pull request merged;

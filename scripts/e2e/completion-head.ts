@@ -27,8 +27,9 @@ if (tokenFile === undefined || tokenFile === "") {
 }
 const operator = { claimToken: "", secret: readFileSync(tokenFile, "utf8").trim() };
 
+const root = process.env.LEGION_E2E_CHECKOUT_ROOT || resolve(import.meta.dir, "../..");
 const daemon = createLegionDaemonClient(base, {
-  pluginContract: daemonContract(manifest, resolve(import.meta.dir, "../../packages/pi-legion")),
+  pluginContract: daemonContract(manifest, resolve(root, "packages/pi-legion")),
 });
 const report = paneHandoffReport(process.env);
 

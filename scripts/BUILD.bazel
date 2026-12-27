@@ -346,6 +346,27 @@ bun_build(
     out_dir = "bundle",
 )
 
+# keep
+bun_build(
+    name = "daemon_proof_programs",
+    srcs = [
+        "e2e/completion-head.ts",
+        "e2e/issue-branch-after-merge.ts",
+        "//packages/pi-legion:package.json",
+        "//packages/pi-shared:srcs",
+    ],
+    command = [
+        "bun",
+        "build",
+        "e2e/completion-head.ts",
+        "e2e/issue-branch-after-merge.ts",
+        "--target=bun",
+        "--format=esm",
+        "--outdir=bundle",
+    ],
+    out_dir = "bundle",
+)
+
 _BROKER_PROOFS = {
     "daemon": "TestTheDaemonWritesAsItselfOnlyInItsProject",
     "controller": "TestBrokerDaemonPublishesProjectController",

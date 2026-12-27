@@ -50,8 +50,8 @@ function readRequest(raw: string | undefined): Request {
 
 const request = readRequest(process.env.ISSUE_BRANCH_AFTER_MERGE_REQUEST);
 
-const piLegion = resolve(import.meta.dir, "../../packages/pi-legion");
-const build = pluginBuildOf(manifest, piLegion);
+const root = process.env.LEGION_E2E_CHECKOUT_ROOT || resolve(import.meta.dir, "../..");
+const build = pluginBuildOf(manifest, resolve(root, "packages/pi-legion"));
 const daemon = createLegionDaemonClient(request.daemon, { pluginContract: build.pluginContract });
 
 const observed: { report: HandoffReport | null; error: string | null } = {

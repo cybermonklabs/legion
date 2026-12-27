@@ -31,6 +31,15 @@ import (
 
 const tasksControlEnv = "TASKS_CONTROL"
 
+const tasksCaseEnv = "TASKS_CASE"
+
+var joinedRestartCases = map[string]string{
+	"joined-while-running":   "while a and b both run",
+	"joined-after-failure":   "after c's failure",
+	"joined-after-test-pass": "after the corrected test pass",
+	"joined-after-approval":  "after review approval",
+}
+
 const joinedControlPrefix = "joined-"
 
 var tasksControls = map[string]string{
@@ -75,13 +84,20 @@ type tasksLive struct {
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newTasksLive).
 func TestTasksLive(t *testing.T) {
 	l := newTasksLive(t)
-	if strings.HasPrefix(l.runsControl, joinedControlPrefix) {
+	switch only := os.Getenv(tasksCaseEnv); {
+	case only == "four-issues":
+		l.fourIssues()
+	case only == "joined" || joinedRestartCases[only] != "":
+		l.joinedCase()
+	case only != "":
+		t.Fatalf("%s=%q names no case; the cases are four-issues, joined and %v", tasksCaseEnv, only, slices.Sorted(maps.Keys(joinedRestartCases)))
+	case strings.HasPrefix(l.runsControl, joinedControlPrefix):
 		l.joinedCase()
 		l.fourIssues()
-		return
+	default:
+		l.fourIssues()
+		l.joinedCase()
 	}
-	l.fourIssues()
-	l.joinedCase()
 }
 
 func (l *tasksLive) fourIssues() {

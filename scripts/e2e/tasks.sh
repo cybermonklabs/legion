@@ -17,6 +17,20 @@ case "${TASKS_CONTROL:-}" in
     ;;
 esac
 
+export TASKS_CASE=${1:-}
+case "$#:$TASKS_CASE" in
+  0: | 1:four-issues | 1:joined | 1:joined-while-running | 1:joined-after-failure | \
+    1:joined-after-test-pass | 1:joined-after-approval) ;;
+  *)
+    echo "FAIL prerequisites: the arguments are \"$*\"; the one argument is a case (four-issues, joined, or joined with one restart: joined-while-running, joined-after-failure, joined-after-test-pass or joined-after-approval), and no argument runs four-issues and joined" >&2
+    exit 2
+    ;;
+esac
+if [ -n "$TASKS_CASE" ] && [ -n "${TASKS_CONTROL:-}" ]; then
+  echo "FAIL prerequisites: TASKS_CONTROL=$TASKS_CONTROL runs four-issues and joined, and the argument names $TASKS_CASE alone" >&2
+  exit 2
+fi
+
 control_edit() {
   edit_file='' edit_function='' edit_old='' edit_new=''
   case "$1" in

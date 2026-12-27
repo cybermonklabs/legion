@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -433,7 +434,9 @@ func (j *joinedRun) reviewSequence() {
 	j.reviewed, j.reviewedAt, j.reviewPlace = head, len(j.rt.Calls()), step.place
 	j.note("c's reviewer %s started once, after the corrected test passed, and approved the corrected joined head %s; its row records %q",
 		c.token, head, j.reviewerCommit())
-	j.restartAt("after review approval")
+	if !j.restartAt("after review approval") {
+		j.settle("once c's review was approved")
+	}
 }
 
 func (j *joinedRun) staleRejected() {
@@ -628,8 +631,12 @@ func (j *joinedRun) restartReplay() {
 		at = append(at, point.at)
 		j.note("restart %s: %s held %s before it and the same once the boot replayed", point.at, j.joined, point.after)
 	}
-	if len(j.points) != 4 {
-		j.t.Fatalf("the walk restarted the daemon %v, want at four points: while a and b both run, after c's failure, after the corrected test pass and after review approval", at)
+	want := []string{"while a and b both run", "after c's failure", "after the corrected test pass", "after review approval"}
+	if only := joinedRestartCases[os.Getenv(tasksCaseEnv)]; only != "" {
+		want = []string{only}
+	}
+	if !slices.Equal(at, want) {
+		j.t.Fatalf("the walk restarted the daemon %q, want at %q", at, want)
 	}
 }
 
@@ -716,8 +723,11 @@ func (j *joinedRun) onTheOldIssuesCopy() {
 	}
 }
 
-func (j *joinedRun) restartAt(at string) {
+func (j *joinedRun) restartAt(at string) bool {
 	j.t.Helper()
+	if only := joinedRestartCases[os.Getenv(tasksCaseEnv)]; only != "" && only != at {
+		return false
+	}
 	before := j.settle("before the restart " + at)
 	launched := j.launches()
 	j.restartAttestation()
@@ -730,6 +740,7 @@ func (j *joinedRun) restartAt(at string) {
 	if after != before || len(again) > 0 {
 		j.failAs("joined-restart-replay", "the restart %s changed what %s holds: before %s; after %s; launched again %v", at, j.key, before, after, again)
 	}
+	return true
 }
 
 func (j *joinedRun) settle(when string) string {

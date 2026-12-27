@@ -752,6 +752,7 @@ exports_files(
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
@@ -771,7 +772,10 @@ exports_files(
 # keep
 exports_files(
     ["process-tree.sh"],
-    visibility = ["//packages/dispatch:__pkg__"],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 filegroup(

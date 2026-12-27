@@ -18,6 +18,7 @@ require_dispatch_cli() {
     echo "FAIL prerequisites: bun is not on PATH; the dispatch CLI the proof drives runs under it" >&2
     exit 1
   }
+  [ -z "${LEGION_E2E_DISPATCH_CLI:-}" ] || return 0
   [ -d "$root/node_modules" ] || {
     echo "FAIL prerequisites: $root/node_modules is missing; run \`bun install\` at the checkout's root first" >&2
     exit 1

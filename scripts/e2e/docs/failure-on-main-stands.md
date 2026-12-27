@@ -12,13 +12,16 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/failure-on-main-stands.sh     # → "failure on main stands e2e: PASS in <n>s", exit 0
 ```
 
+`bazel test //scripts:failure_on_main_stands_test` runs the script whole on inputs that its target declares ([`lib/proofs.bzl`](./lib/proofs.md#libproofsbzl)), so it builds nothing and uses no network.
+The prerequisites below are those of a run by hand.
+
 The live proof exercises daemon API contract entry `20261219222820`, named `failed-inputs-on-main-stand`.
 A current failing completion of a step whose own task has its own pull request merged is taken: no return can take merged work back, so the failure stands.
 For the failed task the issue records a defect of kind `defect` at the completing role, at the head the completion names or, where it names none (the contract lets a tester's completion name none), at the head of the merged pull request, the work on main the record holds.
 The defect's text names the task and the completion's record and summary.
 The tester's phase keeps the failed verdict and report, the architect is told (`defect-reported`), and the task goes on as after a pass.
 Runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy))
-— no Docker, no cluster, no agent — so a Legion pod, CI and a devbox all run it.
+— no Docker, no cluster, no agent — so a Legion pod and a devbox both run it.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on; the script starts none.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
 The broker is the run's own: the `nats-server` `LEGION_E2E_NATS_BIN` names, or the `v2.15.4` that `packages/envoy` pins, which the script builds into a directory of its own, started with JetStream on a port the kernel picks for it and stopped on any exit.

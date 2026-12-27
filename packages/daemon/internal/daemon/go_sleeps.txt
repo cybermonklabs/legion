@@ -33,7 +33,6 @@ issue_branch_after_merge_live_test.go 1 pending
 issue_reads_test.go 1 timing-as-subject TestTheReadStampIsWhenGitHubAnsweredNotWhenTheHeadFollowEnded: The GitHub stand-in holds the activity read 300 ms so the head follow takes real time; readIssuePullRequest stamps answeredAt with time.Now (issue_reads.go, no clock.Clock) and the test compares that wall-clock stamp with the handler's time.Now, over Postgres and HTTP, so neither a fake clock nor synctest reaches it.
 issue_reconcile_test.go 1 pending
 left_issue_reads_live_test.go 7 convertible INFRA-7828: the front's reads and outbox rows: six sleeps of leftReadsPoll in hand loops poll the front's held reads, the daemon's leave lines, and the outbox's close_read rows and their attempts, and one sleeps until leftReadsQuietFor after the row is gone to see no read of the left issue's results; poll each read with testwait.Until within its bound, and check the quiet window with testwait.Holds.
-left_session_claims_live_test.go 1 pending
 listener_credential_test.go 1 pending
 live_agent_proof_test.go 1 pending
 merge_state_batches_test.go 2 timing-as-subject TestTheInstallationsQueriesArePaced: The handler's 40 ms is the GraphQL stand-in's own query time, which queryGate.settle paces by, and the test's subject is the real gap between real HTTP queries (start - previous end ≥ took); queryGate reads time.Now and time.Since itself with no clock.Clock, and the Postgres pool rules out synctest.; TestAFollowerIsReadNoSoonerThanItIsDue: TestAFollowerIsReadNoSoonerThanItIsDue spaces two real-clock handovers by unit while workflowRuntime stamps due times with time.Now() over real HTTP and Postgres (real time-span subject).
@@ -42,8 +41,6 @@ message_refused_live_test.go 1 pending
 omphome_linux_test.go 2 pending
 outbox_stop_cut_backoff_test.go 1 convertible INFRA-7828: launch backoff entry: Wait for the launch to enter its backoff instead of assuming two seconds after OnSpawn failed; the stop must cut that backoff before another spawn.
 owner_steps_client_live_test.go 1 convertible INFRA-7828: unsettled CI decision pass: Signal the daemon decision pass before checking settlementTold, standingWait and holdsNoSlot instead of using liveSettle as the time for an incorrect wake to appear.
-owner_steps_live_test.go 1 convertible INFRA-7828: unsettled CI decision pass: Signal the daemon decision pass before checking settlementTold, standingWait and holdsNoSlot instead of using liveSettle as the time for an incorrect wake to appear.
-owner_steps_live_test.go 1 pending
 parent_waits_live_test.go 2 pending
 plan_roles_live_test.go 1 pending
 production_check_look_id_live_test.go 6 pending

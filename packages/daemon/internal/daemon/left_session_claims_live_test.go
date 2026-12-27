@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,20 +21,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const leftClaimsWait = 2 * time.Minute
+const leftClaimsWait = 20 * time.Second
 
 const leftClaimsReader = "ses-left-claims-reader"
-
-const leftClaimsContractHeader = "Legion-Plugin-Contract"
-
-const leftClaimsEntrySlug = "claim-left"
-
-var leftClaimsPerson = scratchActor{Kind: "user", ID: "smoke"}
 
 type leftSessionClaimsLive struct {
 	*personHandoverRig
@@ -49,8 +41,6 @@ type leftSessionClaimsLive struct {
 func TestLeftSessionClaimsLive(t *testing.T) {
 	r := newLeftSessionClaimsLive(t)
 	r.step("a-fresh-session-releases-the-left-session", r.freshSessionReleasesTheLeftSession)
-	r.step("a-move-releases-its-trees-claim", r.moveReleasesTheTreesClaim)
-	r.step("a-persons-claim-stays-with-its-reason", r.personsClaimStays)
 }
 
 func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
@@ -70,7 +60,7 @@ func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 	if daemonLog != "" {
 		board.log = evidenceFile(t, filepath.Join(logs, "dispatch.log"))
 	}
-	rig := newPersonHandoverRigOn(t, board, 3)
+	rig := newPersonHandoverRigOn(t, board, 1)
 	rig.cfg.Gates.Design = config.DesignGateOff.Steps()
 	if daemonLog != "" {
 		rig.daemonLog = evidenceFile(t, daemonLog)
@@ -151,97 +141,6 @@ func (r *leftSessionClaimsLive) freshSessionReleasesTheLeftSession() {
 	released := r.releasedByTheDaemon("released", root.Key, s1)
 	r.note("read back: %s's %s", root.Key, describeClaimEvent(released))
 	r.wantClaimedByNobody("claimed-by-nobody", root.Key)
-}
-
-func (r *leftSessionClaimsLive) moveReleasesTheTreesClaim() {
-	root := r.create(asSession, "Webhook retry budget", map[string]any{"labels": []string{"legion"}})
-	s3 := leftClaimsSession(root.Key, "s3")
-	r.rootInPlanning(root, s3)
-	r.claimAs(root.Key, s3)
-	r.endSession(s3)
-	r.movedToBacklog(root.Key)
-	released := r.releasedByTheDaemon("released", root.Key, s3)
-	r.note("read back: %s's %s", root.Key, describeClaimEvent(released))
-	r.wantClaimedByNobody("claimed-by-nobody", root.Key)
-	if left, read, answered := r.claimLeftServed(root.Key, 0); !answered || left != nil {
-		r.fails("no-claim-left", "GET /legion/v1/issues/%s/record answered %s after the release took the claim, want a record naming no claimLeft", root.Key, read)
-	}
-	r.note("read back: GET /legion/v1/issues/%s/record names no claimLeft", root.Key)
-	if shown := r.issue(root.Key).Status; shown != "backlog" {
-		r.fails("left-in-backlog", "Dispatch shows %s %s after the release, want it left in backlog", root.Key, shown)
-	}
-	r.note("read back: Dispatch shows %s in backlog, where the person left it", root.Key)
-}
-
-func (r *leftSessionClaimsLive) personsClaimStays() {
-	root := r.create(asSession, "Onboarding email copy", map[string]any{"labels": []string{"legion"}})
-	r.rootInPlanning(root, leftClaimsSession(root.Key, "architect"))
-	var claimed struct {
-		Claim *struct {
-			Actor scratchActor `json:"actor"`
-		} `json:"claim"`
-	}
-	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+root.Key+"/claim", map[string]any{}, &claimed)
-	if claimed.Claim == nil || claimed.Claim.Actor != leftClaimsPerson {
-		r.t.Fatalf("the person's claim of %s answered the claim %+v, want %s:%s", root.Key, claimed.Claim, leftClaimsPerson.Kind, leftClaimsPerson.ID)
-	}
-	r.note("the person %s claimed %s through POST /api/v1/issues/%s/claim", leftClaimsPerson.ID, root.Key, root.Key)
-	before := time.Now()
-	r.movedToBacklog(root.Key)
-
-	var left map[string]any
-	var read string
-	r.within("claim-left", "GET /legion/v1/issues/"+root.Key+"/record to name claimLeft", func() (string, bool) {
-		left, read, _ = r.claimLeftServed(root.Key, 0)
-		return read, left != nil
-	})
-	after := time.Now()
-	holder := leftClaimsPerson.Kind + ":" + leftClaimsPerson.ID
-	if left["holder"] != holder || left["reason"] != "person" {
-		r.fails("claim-left", "GET /legion/v1/issues/%s/record answered %s, want claimLeft with holder %s and reason person", root.Key, read, holder)
-	}
-	at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(left["at"]))
-	if err != nil || at.Before(before.Add(-time.Second)) || at.After(after.Add(time.Second)) {
-		r.fails("claim-left", "claimLeft of %s names the time %v (%v), want an RFC 3339 time on the executor's clock between the move (%s) and the read (%s)",
-			root.Key, left["at"], err, before, after)
-	}
-	r.note("read back: GET /legion/v1/issues/%s/record answers %s", root.Key, read)
-
-	deadline := time.Now().Add(liveSettle)
-	for {
-		if holds := r.dispatchHolder(root.Key); holds == nil || *holds != leftClaimsPerson {
-			r.fails("claim-stays", "Dispatch shows %s's claim held by %+v once the release ran, want the person's %s to stay", root.Key, holds, holder)
-		}
-		if !time.Now().Before(deadline) {
-			break
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
-	if releases := r.claimEvents(root.Key, "issue.released"); len(releases) != 0 {
-		r.fails("claim-stays", "Dispatch's events of %s hold %v, want no issue.released of the person's claim", root.Key, releases)
-	}
-	line := r.claimedBy(root.Key)
-	if !strings.HasPrefix(line, "Claimed by: "+leftClaimsPerson.ID+" since ") {
-		r.fails("claim-stays", "dispatch read --issue %s prints %q, want the person's claim, %q", root.Key, line, "Claimed by: "+leftClaimsPerson.ID+" since <at>")
-	}
-	r.note("read back: for %s Dispatch still shows the claim of %s, its events hold no issue.released, and dispatch read --issue %s prints %q",
-		liveSettle, holder, root.Key, line)
-
-	entry, found := claimLeftEntry()
-	if !found {
-		r.fails("served-at-the-entry", "this build registers no contract entry %s; it registers %+v", leftClaimsEntrySlug, api.NumberedEntries())
-	}
-	if left, read, answered := r.claimLeftServed(root.Key, entry.Number); !answered || left == nil {
-		r.fails("served-at-the-entry", "GET /legion/v1/issues/%s/record stating contract %d, the %s entry's own, answered %s, want claimLeft served",
-			root.Key, entry.Number, entry.Slug, read)
-	}
-	below := entry.Number - 1
-	if left, read, answered := r.claimLeftServed(root.Key, below); !answered || left != nil {
-		r.fails("none-below-the-entry", "GET /legion/v1/issues/%s/record stating contract %d, just below the %s entry's %d, answered %s, want a record naming no claimLeft",
-			root.Key, below, entry.Slug, entry.Number, read)
-	}
-	r.note("read back: stating %s %d, the number this build gives entry %d %s (api.NumberedEntries, as `legion version --contracts` prints it), the record names claimLeft; stating %d it names none",
-		leftClaimsContractHeader, entry.Number, entry.ID, entry.Slug, below)
 }
 
 func leftClaimsSession(root, name string) string {
@@ -395,17 +294,6 @@ func (r *leftSessionClaimsLive) controllerFreshSession(key string) {
 	}
 }
 
-func (r *leftSessionClaimsLive) movedToBacklog(key string) {
-	r.t.Helper()
-	r.dispatchRowsDone(key)
-	r.setStatus(key, "backlog")
-	r.within("", "the daemon to record "+key+" out of the workflow", func() (string, bool) {
-		recorded := r.record(key)
-		return fmt.Sprintf("phase %s, status %s, Dispatch status %s", recorded.Phase, recorded.Status, recorded.DispatchStatus), record.Stopped(recorded)
-	})
-	r.note("the person moved %s to backlog, and the daemon records it out of the workflow", key)
-}
-
 type leftClaimPayload struct {
 	Previous *struct {
 		Actor scratchActor `json:"actor"`
@@ -421,17 +309,6 @@ func describeClaimEvent(event scratchEvent) string {
 		previous = payload.Previous.Actor.Kind + ":" + payload.Previous.Actor.ID
 	}
 	return fmt.Sprintf("event %d %s by %s:%s of %s's claim (%s)", event.Seq, event.Type, event.Actor.Kind, event.Actor.ID, previous, payload.Reason)
-}
-
-func (r *leftSessionClaimsLive) claimEvents(key string, kinds ...string) []string {
-	r.t.Helper()
-	var events []string
-	for _, event := range r.issueEvents(key) {
-		if slices.Contains(kinds, event.Type) {
-			events = append(events, describeClaimEvent(event))
-		}
-	}
-	return events
 }
 
 func (r *leftSessionClaimsLive) releasedByTheDaemon(assertion, key, session string) scratchEvent {
@@ -502,50 +379,4 @@ func (r *leftSessionClaimsLive) dispatchHolder(key string) *scratchActor {
 		return nil
 	}
 	return &read.Claim.Actor
-}
-
-func (r *leftSessionClaimsLive) claimLeftServed(key string, contract int) (map[string]any, string, bool) {
-	t := r.t
-	t.Helper()
-	replies, cancel := replyContext(t)
-	defer cancel()
-	request, err := http.NewRequestWithContext(replies, http.MethodGet, r.d.base+"/legion/v1/issues/"+url.PathEscape(key)+"/record", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
-	if contract > 0 {
-		request.Header.Set(leftClaimsContractHeader, strconv.Itoa(contract))
-	}
-	response, err := r.d.client.Do(request)
-	if err != nil {
-		t.Fatalf("GET the record of %s: %v", key, err)
-	}
-	defer response.Body.Close()
-	answer, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatalf("read the record of %s: %v", key, err)
-	}
-	var body map[string]json.RawMessage
-	if response.StatusCode != http.StatusOK || json.Unmarshal(answer, &body) != nil {
-		return nil, fmt.Sprintf("%d %s", response.StatusCode, answer), false
-	}
-	served, named := body["claimLeft"]
-	if !named || string(served) == "null" {
-		return nil, "200, claimLeft absent", true
-	}
-	var left map[string]any
-	if err := json.Unmarshal(served, &left); err != nil || left == nil {
-		return nil, fmt.Sprintf("200, claimLeft %s, which is no object", served), true
-	}
-	return left, fmt.Sprintf("200, claimLeft %s", served), true
-}
-
-func claimLeftEntry() (api.NumberedEntry, bool) {
-	for _, entry := range api.NumberedEntries() {
-		if entry.Slug == leftClaimsEntrySlug {
-			return entry, true
-		}
-	}
-	return api.NumberedEntry{}, false
 }

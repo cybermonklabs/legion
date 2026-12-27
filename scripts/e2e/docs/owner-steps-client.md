@@ -2,7 +2,7 @@
 
 - `owner-steps-client.sh`
 
-  the calls the `legion` tool makes for an owner's plan, made by the plugin's own daemon client (`createLegionDaemonClient` under bun, each grant from `mintClaimGrant`, each completion through the phase op `executePhaseOp`) against the whole daemon booted as [`owner-steps.sh`](./owner-steps.md#owner-stepssh) boots it, over six issues of one project:
+  the calls the `legion` tool makes for an owner's plan, made by the plugin's own daemon client (`createLegionDaemonClient` under bun, each grant from `mintClaimGrant`, each completion through the phase op `executePhaseOp`) against the whole daemon booted with `dispatch_url` at the real Dispatch server, over six issues of one project:
   `register_plan` with the architect's grant is taken, and `register_plan` and `stop_task` with an implementer's are refused `403 ARCHITECT_REQUIRED`;
   a tester's `handoff_complete` with `return_to 1` returns task `a` to its step 1, and `return_to 2` is refused `409 RETURN_REFUSED`;
   `stop_task` holds the issue `task-stopped`, and the stopped task's report is refused `409 HANDOFF_NOT_CURRENT_PHASE`, as a report of the phase `held`;
@@ -16,7 +16,7 @@ bazel test //scripts:owner_steps_client_test
 
 Running `bash scripts/e2e/owner-steps-client.sh` also invokes this Bazel target.
 Bazel provides PostgreSQL, NATS, Dispatch and both client trees; the test does not fetch source or dependencies.
-The driver is `TestOwnerStepsClientLive` (`internal/daemon/owner_steps_client_live_test.go`, `-tags e2e`), on the rig of [`owner-steps.sh`](./owner-steps.md#owner-stepssh) (`ownerStepsRig`) over six issues of one project of the run's own, with the project's `default_steps` named so the state the client reads carries the key.
+The driver is `TestOwnerStepsClientLive` (`internal/daemon/owner_steps_client_live_test.go`, `-tags e2e`), on the owner's rig (`ownerStepsRig`, in `internal/daemon/owner_steps_rig_test.go`) over six issues of one project of the run's own, with the project's `default_steps` named so the state the client reads carries the key.
 Each call is one run of `scripts/e2e/owner-steps-client.ts` under bun:
 it imports `packages/pi-shared` from the tree it is given, makes the call as `packages/pi-legion/src/tools.ts` and `packages/pi-shared/src/legion-phase-ops.ts` make it, and prints what the client answered or threw as one JSON line.
 Its call `tool` runs a host's own `legion` tool with the call's arguments:

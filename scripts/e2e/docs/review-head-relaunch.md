@@ -14,6 +14,9 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/review-head-relaunch.sh     # → "review head relaunch e2e: PASS in <n>s (evidence: <dir>)", exit 0
 ```
 
+`bazel test //scripts:review_head_relaunch_test` runs the script whole on inputs that its target declares ([`lib/proofs.bzl`](./lib/proofs.md#libproofsbzl)), so it builds nothing and uses no network.
+The prerequisites below are those of a run by hand.
+
 The daemon arm of check `c53-review-workspace`: when the head the daemon records for an issue's pull request moves between two review rounds, the whole daemon starts the reviewer again on its session at the new head before it sends the reviewer its task, and that task names the new head.
 [`shared-review-kind.sh`](./shared-review-kind.md#shared-review-kindsh) exercises ordinary writable reviewer workspaces and normal development tools in real tmux and issue-pod launches.
 It advances the fixture head through the runtime and resumes the reviewer at the new recorded commit.

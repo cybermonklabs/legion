@@ -18,6 +18,20 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   TASKS_CONTROL=<control> bash scripts/e2e/tasks.sh     # never passes: ends at the check the control names
 ```
 
+One argument runs one case alone:
+
+| argument | runs | Bazel target in `//scripts` |
+| :--- | :--- | :--- |
+| `four-issues` | the four issues | `tasks_four_issues_test` |
+| `joined` | the joined case with its four restarts | none |
+| `joined-while-running` | the joined case, restarted while `a` and `b` both run | `tasks_joined_while_running_test` |
+| `joined-after-failure` | the joined case, restarted after `c`'s failure | `tasks_joined_after_failure_test` |
+| `joined-after-test-pass` | the joined case, restarted after the corrected test pass | `tasks_joined_after_test_pass_test` |
+| `joined-after-approval` | the joined case, restarted after the review's approval | `tasks_joined_after_approval_test` |
+
+Each target runs on inputs that it declares ([`lib/proofs.bzl`](./lib/proofs.md#libproofsbzl)), so it builds nothing and uses no network.
+The prerequisites below are those of a run by hand, and a control runs by hand alone.
+
 The drivers are `packages/daemon/internal/daemon/tasks_live_test.go` and `tasks_joined_live_test.go`.
 The [controls](#controls) are in `scripts/e2e/tasks.sh` and those drivers.
 
@@ -44,6 +58,7 @@ Before that run, the script refuses these faults:
 | fault | result |
 | :--- | :--- |
 | `TASKS_CONTROL` names no control | `FAIL prerequisites`, exit 2 |
+| an argument that is no case, or a case beside `TASKS_CONTROL` | `FAIL prerequisites`, exit 2 |
 | no `bun` on `PATH`, or no `node_modules` at the checkout's root | `FAIL prerequisites`, exit 1 |
 | a source edit that cannot be made ([Controls](#controls)) | `FAIL prerequisites` naming the control, exit 2 |
 
@@ -111,7 +126,7 @@ Beside the joined issue, an issue of one task from the release before walks to d
 | `joined-merge-ready` | after the approval, `c`'s merge gate admits the merge at the corrected head, where `c`'s tester and reviewer attested both inputs, making at most one start of `c`'s merge, one merger launch and one merger claim |
 | `joined-retro-start` | `c`'s retro goes to the architect's pane at the approved head |
 | `joined-merger-start` | a merger launched after the approval merges `c`, the gate's opening having made exactly one start of `c`'s merge, one merger launch and one merger claim, and the issue is done |
-| `joined-restart-replay` | each of the four restarts keeps every task's state and place, every count of starts and every launch |
+| `joined-restart-replay` | each restart keeps every task's state and place, every count of starts and every launch |
 | `joined-old-one-task` | the old issue walks to done under the rules before task attestations, with its branch, working copy, claims and sessions unchanged |
 
 ## Own-step pass and attestation

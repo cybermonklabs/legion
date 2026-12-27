@@ -382,8 +382,8 @@ func (l *issueBranchAfterMergeLive) completeAsPlugin(c *stepClaimant, workspace,
 		t.Fatal(err)
 	}
 	shell := cliShell{t: t, dir: l.shell, session: c.session, base: l.dispatch.base, token: l.dispatch.token}
-	out, code := shell.bun([]string{"LEGION_ISSUE=" + c.issue, "LEGION_WORKSPACE=" + workspace, afterMergeRequestEnv + "=" + string(request)},
-		filepath.Join(l.root, "scripts", "e2e", "issue-branch-after-merge.ts"))
+	out, code := shell.bun([]string{"LEGION_ISSUE=" + c.issue, "LEGION_WORKSPACE=" + workspace, afterMergeRequestEnv + "=" + string(request), proofCheckoutEnv + "=" + l.root},
+		proofProgram(l.root, "issue-branch-after-merge"))
 	var line string
 	for _, printed := range strings.Split(string(out.stdout), "\n") {
 		if printed = strings.TrimSpace(printed); strings.HasPrefix(printed, "{") {
@@ -428,8 +428,4 @@ func (l *issueBranchAfterMergeLive) holdsIn(key string, want phase.Phase) phase.
 		}
 	}
 	return want
-}
-
-func (l *issueBranchAfterMergeLive) check(name string, body func()) {
-	(&ownerStepsLive{ownerStepsRig: l.ownerStepsRig}).check(name, body)
 }

@@ -16,6 +16,10 @@ LEGION_TEST_PG_DSN names. The target hands it each of those instead:
 
 So the run builds nothing and reaches no network, and Bazel reuses a pass until an input changes.
 The script still makes its own checks and prints its own PASS or FAIL line, as it does by hand.
+With built_cli = True its driver runs this checkout's Dispatch CLI, bundled by a build action, under
+bun. With cli = True it runs the CLI's source on the whole Bun install, whose copy alone can take a
+minute on a busy machine. With in_place = True, or a part, the script runs from the runfiles
+themselves, which spares the copy of the driver and the servers it starts.
 
 fixture_proof_test makes one entry script that judges committed fixtures a test: it runs a judge
 (consumer-lag-judge.sh, trees-in-flight-judge.sh) over scripts/e2e/testdata and needs jq alone.
@@ -34,6 +38,7 @@ load(":composed-readers.bzl", "composed_readers")
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
 _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
 _LOOPBACKHOST = "//packages/envoy/internal/testnats/cmd/loopbackhost"
+_DISPATCH_CLI = "//packages/envoy-client:dispatch_cli_bundle"
 _LEGION = "//packages/daemon/cmd/legion"
 _LEGIOND = "//packages/daemon/cmd/legiond"
 
@@ -52,7 +57,7 @@ _DAEMON_PROOF_ENVOY = {
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, driver = _DRIVER, part = None, **kwargs):
+def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, built_cli = False, in_place = False, driver = _DRIVER, part = None, **kwargs):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
 
     Args:
@@ -65,8 +70,10 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       data: files the script reads beyond lib/live-daemon-proof.sh's.
       env: variables beyond those that hand the run its inputs.
       cli: run the checkout's Dispatch CLI with the declared Bun install.
+      built_cli: run the checkout's Dispatch CLI from its bundle, which needs no install.
       driver: the Go test binary that drives the proof.
-      part: one part of a script that can run directly from the read-only runfiles.
+      in_place: run the script from the read-only runfiles, not from a copy of them.
+      part: one part of a script that can run in place, which it takes as its argument.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
@@ -76,6 +83,10 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         "LEGION_E2E_NATS_BIN": _runfile(_NATS_SERVER),
         "LEGION_TEST_BUILD_BAZEL": "1",
     })
+    if built_cli:
+        given["LEGION_E2E_DISPATCH_CLI"] = "$(rootpath %s)/dispatch.js" % _DISPATCH_CLI
+        data = data + [_DISPATCH_CLI]
+        tools = ["bun"] + tools
     given.update(env)
     declared = [
         driver,
@@ -84,7 +95,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         "//:go.work",
         "//scripts/e2e/lib:reads_live_daemon_proof",
     ] + [_ENVOY_COMMANDS[variable] for variable in envoy] + data
-    name = script[:-len(".sh")] + ("_" + part if part else "")
+    name = script[:-len(".sh")] + ("_" + part.lstrip("-") if part else "")
     name = name.replace("-", "_") + "_test"
     tools = ["jj", "loopback_libpq"] + tools
     if cli:
@@ -112,7 +123,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
     tool_harness_test(
         name = name,
         args = [part] if part else [],
-        src = "//scripts:e2e/" + script if part else "e2e/" + script,
+        src = "//scripts:e2e/" + script if part or in_place else "e2e/" + script,
         size = size,
         deadline = deadline,
         data = declared,
@@ -138,6 +149,66 @@ DAEMON_PROOFS = {
 }
 
 _DEADLINES = {"large": 840, "medium": 280, "small": 60}
+
+_CLI = {
+    "built_cli": True,
+    "envoy": ["LEGION_TEST_BUILD_DISPATCH"],
+}
+
+_PROOF_PROGRAMS = {
+    "data": [
+        ":daemon_proof_programs",
+        "//packages/contracts:daemon_api_fixtures",
+    ],
+    "env": {"LEGION_E2E_PROOF_PROGRAMS": "$(rootpath :daemon_proof_programs)"},
+}
+
+IN_PLACE_PROOFS = {
+    "failure-on-main-stands.sh": {},
+    "handoff-records.sh": _CLI | _PROOF_PROGRAMS,
+    "issue-branch-after-merge.sh": _CLI | _PROOF_PROGRAMS,
+    "left-session-claims.sh": {
+        "built_cli": True,
+        "envoy": [
+            "LEGION_TEST_BUILD_DISPATCH",
+            "LEGION_TEST_BUILD_FIXTUREBUCKETS",
+            "LEGION_TEST_BUILD_LISTENER",
+        ],
+    },
+    "plan-guidance.sh": {
+        "data": [
+            _LEGION,
+            _LEGIOND,
+            "//scripts/e2e/lib:process-tree.sh",
+        ],
+        "env": {
+            "LEGION_TEST_BUILD_LEGION": _runfile(_LEGION),
+            "LEGION_TEST_BUILD_LEGIOND": _runfile(_LEGIOND),
+        },
+        "envoy": ["LEGION_TEST_BUILD_DISPATCH"],
+        "parts": ["--control", "--guided"],
+        "tools": ["omp"],
+    },
+    "plan-ratings.sh": _CLI | {
+        "data": [
+            "e2e/plan-ratings-read.sh",
+            "//scripts/e2e/lib:dispatch-read.sh",
+        ],
+    },
+    "plan-roles.sh": _CLI,
+    "review-head-relaunch.sh": _CLI,
+    "review-range.sh": _CLI,
+    "step-records.sh": _CLI,
+    "tasks.sh": _CLI | {
+        "parts": [
+            "four-issues",
+            "joined-while-running",
+            "joined-after-failure",
+            "joined-after-test-pass",
+            "joined-after-approval",
+        ],
+    },
+}
 
 PARENT_WAITS_PARTS = [
     "released-and-closed",
@@ -183,6 +254,19 @@ def live_proofs():
             envoy = _DAEMON_PROOF_ENVOY.get(script, []),
             tools = ["gh", "git", "tmux"],
         )
+    for script, proof in IN_PLACE_PROOFS.items():
+        inputs = {key: value for key, value in proof.items() if key not in ("parts", "tools")}
+        for part in proof.get("parts", [None]):
+            daemon_proof_test(
+                script = script,
+                size = "small",
+                deadline = _DEADLINES["small"],
+                in_place = True,
+                part = part,
+                tags = ["cpu:2"],
+                tools = ["gh", "git", "tmux"] + proof.get("tools", []),
+                **inputs
+            )
     for part in PARENT_WAITS_PARTS:
         daemon_proof_test(
             script = "parent-waits.sh",

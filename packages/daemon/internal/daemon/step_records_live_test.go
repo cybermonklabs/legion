@@ -386,3 +386,45 @@ func (l *stepRecordsLive) holdsID(read stepRecordsRead, id string) bool {
 	}
 	return false
 }
+
+func (p *liveProof) check(name string, body func()) {
+	p.t.Helper()
+	started := time.Now()
+	fmt.Printf("== %s\n", name)
+	defer func() {
+		if p.t.Failed() {
+			fmt.Printf("FAIL %s (%ds)\n", name, int(time.Since(started).Seconds()))
+		}
+	}()
+	body()
+	fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
+}
+
+func taskLinesHold(issue, out, task string, want []stepWant) error {
+	printed, err := parseSteps(issue, out)
+	if err != nil {
+		return err
+	}
+	for _, w := range want {
+		got := findLine(printed.lines, w)
+		switch {
+		case got.text == "":
+			return fmt.Errorf("no line of %s", lineName(w))
+		case got.task != task || got.role != w.role || got.typ != printedType(w) || got.agent == "-":
+			return fmt.Errorf("%s prints %q: want task %s, role %s, type %s and an agent", lineName(w), got.text, task, w.role, printedType(w))
+		case !printedMoment(got.ended) || got.result != w.result:
+			return fmt.Errorf("%s prints %q: want an end and result %s", lineName(w), got.text, w.result)
+		}
+	}
+	if len(printed.lines) != len(want) || printed.tasks != 1 {
+		return fmt.Errorf("the header says %d steps in %d tasks and %d lines follow it, want %d steps in 1 tasks", printed.steps, printed.tasks, len(printed.lines), len(want))
+	}
+	return nil
+}
+
+func decodeInto(t *testing.T, what, body string, into any) {
+	t.Helper()
+	if err := json.Unmarshal([]byte(body), into); err != nil {
+		t.Fatalf("decode %s %q: %v", what, body, err)
+	}
+}

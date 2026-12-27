@@ -416,8 +416,8 @@ func (r *handoffRecordsLive) completionHead() {
 		}
 	}
 	c := none[claim.RoleTester]
-	out, code := r.bun(c.Session, []string{"LEGION_ISSUE=" + r.headNamed, "LEGION_E2E_DAEMON_TOKEN_FILE=" + r.cfg.OperatorTokenFile},
-		filepath.Join(r.root, "scripts", "e2e", "completion-head.ts"), r.d.base, string(c.Token), string(c.Role),
+	out, code := r.bun(c.Session, []string{"LEGION_ISSUE=" + r.headNamed, "LEGION_E2E_DAEMON_TOKEN_FILE=" + r.cfg.OperatorTokenFile, proofCheckoutEnv + "=" + r.root},
+		proofProgram(r.root, "completion-head"), r.d.base, string(c.Token), string(c.Role),
 		r.bodyFile("cross-issue-report", r.smallBody(r.headNamed, "test", "a report of another issue's claim")))
 	if code != 1 || len(out.stdout) != 0 || !strings.Contains(string(out.stderr), "names no completionPhase for this claim") {
 		t.Fatalf("completion-head.ts on %s naming %s's claim exited %d: %s%s, want no report and the missing completionPhase refusal",
@@ -643,7 +643,7 @@ func liveCheckout(t *testing.T) string {
 	t.Helper()
 	root := os.Getenv(testbuild.RootEnv)
 	if root == "" {
-		root = filepath.Join("..", "..", "..", "..")
+		root = proofCheckoutRoot(t)
 	}
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -661,11 +661,26 @@ func liveCLICheckout(t *testing.T) string {
 	return root
 }
 
+const (
+	builtDispatchCLIEnv   = "LEGION_E2E_DISPATCH_CLI"
+	builtProofProgramsEnv = "LEGION_E2E_PROOF_PROGRAMS"
+)
+
 func dispatchCLI(root string) string {
 	if plugins := proofPluginsDir(); plugins != "" {
 		return filepath.Join(plugins, "claude-envoy", "dist", "dispatch.js")
 	}
+	if built := os.Getenv(builtDispatchCLIEnv); built != "" {
+		return filepath.Join(root, filepath.FromSlash(built))
+	}
 	return filepath.Join(root, "packages", "envoy-client", "bin", "dispatch.ts")
+}
+
+func proofProgram(root, name string) string {
+	if built := os.Getenv(builtProofProgramsEnv); built != "" {
+		return filepath.Join(root, filepath.FromSlash(built), name+".js")
+	}
+	return filepath.Join(root, "scripts", "e2e", name+".ts")
 }
 
 type cliShell struct {
@@ -740,8 +755,8 @@ func (r *handoffRecordsLive) completionReport(c supervise.Claim, want phase.Phas
 			path, status, body, err, c.Issue, c.ServingGeneration, want)
 	}
 	r.note("GET %s: issue %s generation %d stands in %s; this claim completes %s", path, current.Key, current.Generation, current.Phase, current.CompletionPhase)
-	out, code := r.bun(c.Session, []string{"LEGION_ISSUE=" + c.Issue, "LEGION_E2E_DAEMON_TOKEN_FILE=" + r.cfg.OperatorTokenFile},
-		filepath.Join(r.root, "scripts", "e2e", "completion-head.ts"), r.d.base, string(c.Token), string(c.Role),
+	out, code := r.bun(c.Session, []string{"LEGION_ISSUE=" + c.Issue, "LEGION_E2E_DAEMON_TOKEN_FILE=" + r.cfg.OperatorTokenFile, proofCheckoutEnv + "=" + r.root},
+		proofProgram(r.root, "completion-head"), r.d.base, string(c.Token), string(c.Role),
 		r.bodyFile(c.Session+"-report", given))
 	line := strings.TrimSpace(string(out.stdout))
 	if code != 0 || line == "" {
