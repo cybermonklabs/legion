@@ -5,8 +5,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -44,11 +49,18 @@ type gateRig struct {
 	served     *server
 	gate       *GateReader
 	github     *ciEachHeadGitHub
+	legacy     *legacyEachHeadGitHub
 	issue      string
 	repo, base string
+	requests   *gateGitHubRequests
 }
 
 func (r gateRig) gitHubRequests() []string {
+	if r.requests != nil {
+		r.requests.mu.Lock()
+		defer r.requests.mu.Unlock()
+		return slices.Clone(r.requests.all)
+	}
 	var all []string
 	for _, request := range r.github.counter.Requests() {
 		all = append(all, request.Method+" "+request.Path)
@@ -358,112 +370,6 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 	t.Run("owner acceptance by another project's daemon", testOtherProjectsDaemonAcceptanceAtAHead)
 }
 
-func testGateServingSwitch(t *testing.T) {
-	t.Parallel()
-	r := newGateRig(t, gateCIJobCheck)
-	acceptancePlan(t, r, []string{"implementer"}, 1)
-	recordGateDaemonRun(t, r, 70, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, headCommit, at(15))
-
-	deps := r.served.deps
-	deps.StagedCI = true
-	gate := NewGateReader(deps, nil)
-	ctx, pool := t.Context(), deps.Store.Pool
-	var results mergebot.IssueResults
-	var gateErr error
-	view := mergebot.View{Bot: &mergebot.Bot{
-		Modes: mergebot.Modes{r.repo: mergebot.ModePrint},
-		Results: func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
-			results, gateErr = gate.ResultsAt(ctx, issue, head, repo, base, number)
-			return results, gateErr
-		},
-	}}
-	snapshot := mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", RequiredChecks: []string{mergebot.CIOKCheck}}
-	pr := gatePullRequest(r.issue, headCommit, 70)
-	pr.SuccessfulChecks = []string{mergebot.CIOKCheck, "go-checks"}
-	require := func(when string, ready bool, failing ...string) {
-		t.Helper()
-		results, gateErr = mergebot.IssueResults{}, nil
-		if take, unread := view.WouldTake(ctx, snapshot, pr); take != ready || unread != "" || gateErr != nil ||
-			!results.Read || !slices.Equal(results.Failing, failing) || len(results.NoBranchNoResult) != 0 {
-			t.Fatalf("%s: would take=%t, unread=%q, results=%+v (%v); want ready=%t and failing %v without a waiver", when, take, unread, results, gateErr, ready, failing)
-		}
-	}
-	requireWrongMode := func(when string) {
-		t.Helper()
-		gateErr = nil
-		if take, unread := view.WouldTake(ctx, snapshot, pr); take || unread == "" || gateErr == nil {
-			t.Fatalf("%s: would take=%t, unread=%q, error=%v; want a refused read", when, take, unread, gateErr)
-		}
-	}
-	require("before the switch, a legacy snapshot pass", true)
-	pr.StatusContexts = []string{"go-checks"}
-	require("before the switch, a commit status with the check's name", false, "k1")
-	pr.StatusContexts = nil
-
-	cieventstest.ServeForTest(t, pool)
-	requireWrongMode("after the switch, an old legacy snapshot")
-	pr.EventCIEvidence = true
-	require("after the switch, a snapshot pass but no stored proof", false, "k1")
-	run := completedRun(81, "go-checks", "success")
-	run["started_at"] = ciTime(t, ciRunCompletedAt).Add(-time.Minute).Format(time.RFC3339)
-	r.github.deliver(t, r.repo, headCommit, run)
-	pr.SuccessfulChecks = []string{mergebot.CIOKCheck}
-	require("after the switch, a stored pass without a snapshot pass", true)
-
-	if _, err := pool.Exec(ctx, `insert into ci_lane_controls
-		(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-		values (2, 'suspend', 'gate-suspend', 'gate-suspend', $1, 0, 1, 'gate-suspend', '{}'),
-		       (3, 'activate', 'gate-activate', 'gate-activate', $1, 0, 2, 'gate-activate', '{}')`,
-		ciTime(t, ciRunCompletedAt)); err != nil {
-		t.Fatal(err)
-	}
-	cieventstest.ServeForTest(t, pool)
-	pr.SuccessfulChecks = []string{mergebot.CIOKCheck, "go-checks"}
-	require("after reactivation, an older activation's stored pass", false, "k1")
-
-	if err := cievents.SetServing(ctx, pool, 3, false); err != nil {
-		t.Fatal(err)
-	}
-	requireWrongMode("after rollback, an old event snapshot")
-	pr.EventCIEvidence = false
-	require("after rollback, the legacy snapshot pass", true)
-	r.github.requireNoCIRead(t, "gate reads before and after changing the serving source")
-}
-
-func TestTheLegacyGateDoesNotPassACheckFromCIOK(t *testing.T) {
-	t.Parallel()
-	r := newGateRig(t, gateCIJobCheck)
-	acceptancePlan(t, r, []string{"implementer"}, 1)
-	recordGateDaemonRun(t, r, 70, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, headCommit, at(15))
-
-	deps := r.served.deps
-	deps.StagedCI = true
-	gate := NewGateReader(deps, nil)
-	var results mergebot.IssueResults
-	view := mergebot.View{Bot: &mergebot.Bot{
-		Modes: mergebot.Modes{r.repo: mergebot.ModePrint},
-		Results: func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
-			var err error
-			results, err = gate.ResultsAt(ctx, issue, head, repo, base, number)
-			return results, err
-		},
-	}}
-	snapshot := mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", RequiredChecks: []string{mergebot.CIOKCheck}}
-	pr := gatePullRequest(r.issue, headCommit, 70)
-	pr.SuccessfulChecks = []string{mergebot.CIOKCheck, "go-checks"}
-	if take, unread := view.WouldTake(t.Context(), snapshot, pr); !take || unread != "" || !results.Read || len(results.Failing) != 0 {
-		t.Fatalf("go-checks succeeds in the legacy snapshot: would take=%t, unread=%q, results=%+v; want k1 to pass", take, unread, results)
-	}
-
-	r.holdCIOKCheck(t)
-	pr.SuccessfulChecks = []string{mergebot.CIOKCheck}
-	results = mergebot.IssueResults{}
-	if take, unread := view.WouldTake(t.Context(), snapshot, pr); !take || unread != "" || !results.Read ||
-		!slices.Equal(results.Failing, []string{"k1"}) || !slices.Equal(results.NoBranchNoResult, []string{"k1"}) {
-		t.Fatalf("only ci-ok succeeds in the legacy snapshot: would take=%t, unread=%q, results=%+v; want k1 failing but waived", take, unread, results)
-	}
-}
-
 func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(t *testing.T) {
 	t.Parallel()
 	check := displaymodel.CheckBlock{
@@ -637,8 +543,7 @@ func TestTheGateAsksGitHubNothingToPlaceItsChecks(t *testing.T) {
 	// Not parallel: it compares the request log across consecutive reads.
 	r := newPartCIGateRig(t)
 	before := len(r.gitHubRequests())
-	claims := &gateOpenHeads{repo: r.repo, number: 70}
-	body, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, &ciGate{}, nil, claims)
+	body, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, newCIGate(r.repo, 70), nil)
 	if err != nil {
 		t.Fatalf("read at head: %v", err)
 	}
@@ -1028,4 +933,217 @@ func TestTheGateFailsClosedForAnUnknownPullRequestHead(t *testing.T) {
 			t.Errorf("#70 at a stale head: got %+v, error %v; want no failures", got, err)
 		}
 	})
+}
+
+type gateGitHubRequests struct {
+	mu  sync.Mutex
+	all []string
+}
+
+func newLegacyGateRig(t *testing.T, verification string, more ...string) gateRig {
+	t.Helper()
+	return newLegacyGateRigServing(t, verification, nil, more...)
+}
+
+func newLegacyGateRigServing(t *testing.T, verification string, routes []gitHubRoute, more ...string) gateRig {
+	t.Helper()
+	legacy := newLegacyEachHeadGitHub()
+	repos := map[string]bool{"acme/widgets": true}
+	for _, repo := range more {
+		repos[repo] = true
+	}
+	options := resultsGitHubOfHeadsOptions(t, repos, legacy, routes...)
+	upstream, err := url.Parse(options.githubAPIBase)
+	if err != nil {
+		t.Fatalf("parse GitHub stand-in URL: %v", err)
+	}
+	requests := &gateGitHubRequests{}
+	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	transport := &http.Transport{}
+	testcleanup.Add(t, transport.CloseIdleConnections)
+	proxy.Transport = transport
+	options.githubAPIBase = githubtest.Server(t, githubtest.Spec{
+		Record: func(req *http.Request) {
+			requests.mu.Lock()
+			defer requests.mu.Unlock()
+			requests.all = append(requests.all, req.Method+" "+req.URL.Path)
+		},
+		Handle: proxy.ServeHTTP,
+	})
+	options.browserPeers = true
+	handler, _, _, served := newRegisteredTestServer(t, options)
+	issue := issueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
+	r := gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil), legacy: legacy, issue: issue.Key, repo: "acme/widgets", requests: requests}
+	r.head(t, 70, "legion/work", headCommit, nil)
+	return r
+}
+
+func TestTheGateAnswerAtAHeadInLegacyMode(t *testing.T) {
+	t.Parallel()
+	ready, resultsNotPassed := mergebot.Readiness{Ready: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
+	for _, row := range []struct {
+		name, verification, head string
+		arrange                  func(t *testing.T, r gateRig)
+		want                     mergebot.Readiness
+		failing                  []string
+		stale                    *mergebot.StaleHead
+	}{
+		{name: "a check CI proves, whose run passed at the head", verification: gateBranchCICheck, head: headCommit, want: ready,
+			arrange: func(t *testing.T, r gateRig) {
+				r.head(t, 70, gateBranch, headCommit, nil)
+				r.legacy.set("acme/widgets", headCommit, completedRun(81, "go-checks", "success"))
+				r.legacy.deliver(t, "acme/widgets", 70, headCommit)
+			}},
+		{name: "a check CI proves that names no branch, whose run at the head has not finished", verification: ciEachHeadVerification, head: headCommit,
+			want: resultsNotPassed, failing: []string{"c1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.legacy.set("acme/widgets", headCommit, pendingRun(81, "go-checks", "in_progress"))
+				r.legacy.deliver(t, "acme/widgets", 70, headCommit)
+			}},
+		{name: "a check CI proves that names no branch, whose record at the head holds no run of it", verification: ciEachHeadVerification, head: headCommit,
+			want: resultsNotPassed, failing: []string{"c1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.legacy.set("acme/widgets", headCommit, completedRun(81, "lint", "success"))
+				r.legacy.deliver(t, "acme/widgets", 70, headCommit)
+			}},
+		{name: "a check CI proves that names no branch, whose record at the head holds another App's run of it alone", verification: ciEachHeadVerification, head: headCommit,
+			want: resultsNotPassed, failing: []string{"c1"},
+			arrange: func(t *testing.T, r gateRig) {
+				run := completedRun(81, "go-checks", "success")
+				run["app"] = map[string]any{"id": 57789, "slug": "another-app"}
+				r.legacy.set("acme/widgets", headCommit, run)
+				r.legacy.deliver(t, "acme/widgets", 70, headCommit)
+			}},
+		{name: "a check CI proves that names no branch, at a head with no record", verification: ciEachHeadVerification, head: headCommit,
+			want: resultsNotPassed, failing: []string{"c1"}, arrange: func(*testing.T, gateRig) {}},
+		{name: "a check CI proves that names no branch, at a head the gate reads no run at, after a push past the asked head", verification: ciEachHeadVerification, head: headCommit,
+			want: resultsNotPassed, failing: []string{"c1"}, stale: &mergebot.StaleHead{Stored: newHeadCommit, Asked: headCommit},
+			arrange: func(t *testing.T, r gateRig) {
+				writeHead(t, r.served.deps.Store, "acme/widgets", 70, newHeadCommit, "open", r.issue)
+			}},
+		{name: "a check naming ci-ok that names no branch, whose passing ci-ok run at the head proves no check", verification: gateCIJobCheck, head: headCommit,
+			want: ready, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.holdCIOKCheck(t)
+				r.legacy.set("acme/widgets", headCommit, ciOKRunStarted(101, "ci-ok", "success", contracts.CIOKEvidenceEnd.Add(time.Hour)))
+				r.legacy.deliver(t, "acme/widgets", 70, headCommit)
+			}},
+		{name: "a check naming ci-ok that names no branch, whose record at the head holds no run of ci-ok", verification: gateCIJobCheck, head: headCommit,
+			want: resultsNotPassed, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.holdCIOKCheck(t)
+				r.legacy.set("acme/widgets", headCommit, ciOKRunStarted(102, "go-checks", "success", contracts.CIOKEvidenceEnd.Add(time.Hour)))
+				r.legacy.deliver(t, "acme/widgets", 70, headCommit)
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLegacyGateRig(t, row.verification)
+			row.arrange(t, r)
+			acceptancePlan(t, r, []string{"implementer"}, 1)
+			recordGateDaemonRun(t, r, 70, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, row.head, at(15))
+			results, readiness := r.readinessAt(t, row.head, 70)
+			if readiness != row.want || !results.Read || !slices.Equal(results.Failing, row.failing) {
+				t.Fatalf("at #70's head %s the gate answers %+v and the bot reads %+v; want the results read, failing %v, and %+v",
+					row.head, results, readiness, row.failing, row.want)
+			}
+			if (results.StaleHead == nil) != (row.stale == nil) || results.StaleHead != nil && *results.StaleHead != *row.stale {
+				t.Errorf("at #70's head %s the gate names the stale head %+v; want %+v", row.head, results.StaleHead, row.stale)
+			}
+			read := readResultsAt(t, r.handler, r.issue, row.head)
+			for _, check := range row.failing {
+				if stands := checkOf(t, read, check).PassStands; stands.Answer == model.PassStandsYes {
+					t.Errorf("the results route at %s answers %s %+v; want no pass of it, as the gate fails it", row.head, check, stands)
+				}
+			}
+		})
+	}
+}
+
+func testGateServingSwitch(t *testing.T) {
+	t.Parallel()
+	r := newLegacyGateRig(t, gateCIJobCheck)
+	acceptancePlan(t, r, []string{"implementer"}, 1)
+	recordGateDaemonRun(t, r, 70, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, headCommit, at(15))
+	ctx, pool := t.Context(), r.served.deps.Store.Pool
+	event := newCIRecordRig(t)
+	event.attach(pool)
+	var results mergebot.IssueResults
+	var gateErr error
+	view := mergebot.View{Bot: &mergebot.Bot{
+		Modes: mergebot.Modes{r.repo: mergebot.ModePrint},
+		Results: func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+			results, gateErr = r.gate.ResultsAt(ctx, issue, head, repo, base, number)
+			return results, gateErr
+		},
+	}}
+	snapshot := mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", RequiredChecks: []string{mergebot.CIOKCheck}}
+	pr := gatePullRequest(r.issue, headCommit, 70)
+	require := func(when string, ready bool, failing ...string) {
+		t.Helper()
+		results, gateErr = mergebot.IssueResults{}, nil
+		if take, unread := view.WouldTake(ctx, snapshot, pr); take != ready || unread != "" || gateErr != nil ||
+			!results.Read || !slices.Equal(results.Failing, failing) || len(results.NoBranchNoResult) != 0 {
+			t.Fatalf("%s: would take=%t, unread=%q, results=%+v (%v); want ready=%t and failing %v without a waiver", when, take, unread, results, gateErr, ready, failing)
+		}
+	}
+	requireWrongMode := func(when string) {
+		t.Helper()
+		gateErr = nil
+		if take, unread := view.WouldTake(ctx, snapshot, pr); take || unread == "" || gateErr == nil {
+			t.Fatalf("%s: would take=%t, unread=%q, error=%v; want a refused read", when, take, unread, gateErr)
+		}
+	}
+	r.legacy.set(r.repo, headCommit, completedRun(80, "go-checks", "success"))
+	r.legacy.deliver(t, r.repo, 70, headCommit)
+	require("before the switch, a pass in the listener's record", true)
+
+	cieventstest.ServeForTest(t, pool)
+	requireWrongMode("after the switch, a head the window read in legacy mode")
+	snapshot.EventCIEvidence = true
+	require("after the switch, a pass in the listener's record but no stored proof", false, "k1")
+	run := completedRun(81, "go-checks", "success")
+	run["started_at"] = ciTime(t, ciRunCompletedAt).Add(-time.Minute).Format(time.RFC3339)
+	deliverCIRuns(t, event, r.repo, headCommit, []map[string]any{run})
+	require("after the switch, a stored pass", true)
+
+	if _, err := pool.Exec(ctx, `insert into ci_lane_controls
+		(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+		values (2, 'suspend', 'gate-suspend', 'gate-suspend', $1, 0, 1, 'gate-suspend', '{}'),
+		       (3, 'activate', 'gate-activate', 'gate-activate', $1, 0, 2, 'gate-activate', '{}')`,
+		ciTime(t, ciRunCompletedAt)); err != nil {
+		t.Fatal(err)
+	}
+	cieventstest.ServeForTest(t, pool)
+	require("after reactivation, an older activation's stored pass", false, "k1")
+
+	if err := cievents.SetServing(ctx, pool, 3, false); err != nil {
+		t.Fatal(err)
+	}
+	requireWrongMode("after rollback, a head the window read in event mode")
+	snapshot.EventCIEvidence = false
+	require("after rollback, the pass in the listener's record", true)
+}
+
+func TestTheGateTakesACIOKAbsentOnlyWhereEachAbsentAnswerIsOne(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		answers []bool
+		want    bool
+	}{
+		{answers: []bool{true}, want: true},
+		{answers: []bool{false}, want: false},
+		{answers: []bool{true, true}, want: true},
+		{answers: []bool{true, false}, want: false},
+		{answers: []bool{false, true}, want: false},
+	} {
+		var gate ciGate
+		for _, ciOK := range row.answers {
+			gate.noteAbsent("c1", ciOK)
+		}
+		if got, noted := gate.ciOKAbsent["c1"]; !noted || got != row.want {
+			t.Errorf("after absent answers whose ci-ok cause is %v the gate notes c1 %t (noted %t); want %t", row.answers, got, noted, row.want)
+		}
+	}
 }
