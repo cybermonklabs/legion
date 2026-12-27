@@ -748,3 +748,32 @@ func TestAShortIDSkipsAnOwnerlessComment(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockTextsLeavesOutAnOwnerlessCommentsBlock(t *testing.T) {
+	t.Parallel()
+	thread := newOwnerlessThread(t)
+	text := func(comment, block string) (string, bool) {
+		t.Helper()
+		var node string
+		if err := thread.database.Pool.QueryRow(context.Background(), `
+			select node_id from comment_blocks where comment_id = $1 and block_id = $2
+		`, comment, block).Scan(&node); err != nil {
+			t.Fatalf("read the node of block %s of comment %s: %v", block, comment, err)
+		}
+		target := refs.Target{Kind: refs.ItemComment.BlockKind(), ID: node}
+		texts, _, err := refs.BlockTexts(context.Background(), thread.database.Pool, model.Actor{Kind: "user", ID: "alice"}, []refs.Target{target})
+		if err != nil {
+			t.Fatalf("read the text of block %s of comment %s: %v", block, comment, err)
+		}
+		read, answered := texts[target]
+		return read, answered
+	}
+	if read, answered := text(thread.post, thread.tailBlock); answered {
+		t.Errorf("the ownerless comment's block answers %q, want no text", read)
+	}
+	for _, control := range thread.controls {
+		if read, answered := text(control.id, control.tailBlock); !answered || !strings.Contains(read, control.marker) {
+			t.Errorf("the block of %s answers %q (answered %t), want its text", control.name, read, answered)
+		}
+	}
+}

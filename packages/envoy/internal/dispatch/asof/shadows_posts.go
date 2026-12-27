@@ -304,7 +304,7 @@ func messagesShadow(cut string) string {
 // the creating event of the reply that answered it at the cut (state sent, as the callback
 // writes it, api/comment_delivery.go), and the columns its send wrote with that state
 // (envelope_id, resolve_error) are the row's, which nothing writes again once the attempt is
-// settled, as is requested_by, which the Retry that opened or resumed it wrote. An attempt no
+// settled, as is requested_by, which the Retry that opened it wrote. An attempt no
 // event at the cut dates holds a state the records cannot give (reason E): its state is the empty
 // string and every column a send or a Retry writes is its default (delivery the empty string;
 // session_id, envelope_id, error, resolve_error, reply_id and requested_by null; duplicate false).

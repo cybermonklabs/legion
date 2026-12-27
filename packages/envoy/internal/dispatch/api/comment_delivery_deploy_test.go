@@ -124,7 +124,7 @@ func TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy(t *te
 				t.Fatalf("s1 was handed %d frames of the comment, want the previous build's alone: this "+
 					"build's resend repeats its key and the host drops it", handedOver)
 			}
-			wantKey := model.CommentMentionIdempotencyKey(deployed.comment, "session:s1", "steer")
+			wantKey := model.CommentMentionIdempotencyKey(deployed.comment, "session:s1", "steer", 1)
 			if sends != 2 || !slices.Equal(keys, []string{wantKey}) {
 				t.Fatalf("the listener took %d sends of the comment under keys %v, want the previous "+
 					"build's and this build's resend, both under the mention's key %q", sends, keys, wantKey)

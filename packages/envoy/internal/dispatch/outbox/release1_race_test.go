@@ -286,7 +286,8 @@ const laterAdoptionRead = "order by 11"
 // mirror of attempt 2, its claim lapsed on both sides, and commits a comment intent over it under the
 // message's own key, between the relay pass's due read and the message relay's locked read, the
 // relay reaches the message intent once and neither claims nor sends it: the intent keeps its claim,
-// with no try, no back-off and no error, and the post's rows read as they did. With no comment Retry
+// with no try, no back-off and no error, and the post's rows read as they did. So does it where that
+// release has settled the attempt sent on both sides by then. With no comment Retry
 // the message intent is sent once, under its own key.
 func TestTheMessageRelayLeavesAnAttemptALaterReleasesCommentIntentCameToName(t *testing.T) {
 	t.Parallel()
@@ -295,6 +296,7 @@ func TestTheMessageRelayLeavesAnAttemptALaterReleasesCommentIntentCameToName(t *
 		race laterRace
 	}{
 		{"a comment Retry of the later release commits its comment intent between the due read and the relay", laterCommentRetryCommits},
+		{"a comment Retry of the later release commits its comment intent and settles the attempt before the relay", laterCommentRetrySettles},
 		{"no comment intent names the attempt", laterNoRace},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -462,6 +464,19 @@ func laterCommentRetryCommits(_ context.Context, t *testing.T, run *laterRaceRun
 	requireLaterInStep(t, db, "the attempt 2 the comment Retry took", run.post, target, 2, intent)
 	run.before = run.rows(t)
 	return func() { laterNeitherClaimedNorSent(t, run) }
+}
+
+func laterCommentRetrySettles(ctx context.Context, t *testing.T, run *laterRaceRun) func() {
+	verdict := laterCommentRetryCommits(ctx, t, run)
+	db := run.rig.database
+	laterExec(t, db, "the later release's settle of attempt 2 on the message side", `
+		update message_deliveries set state = 'sent', envelope_id = 'later-envelope' where message_id = $1 and attempt = 2
+	`, run.post)
+	laterExec(t, db, "the later release's settle of attempt 2 on the comment side", `
+		update comment_deliveries set state = 'sent', envelope_id = 'later-envelope' where comment_id = $1 and attempt = 2
+	`, run.post)
+	run.before = run.rows(t)
+	return verdict
 }
 
 func laterCommentIntentOfTheOwedCopy(t *testing.T, rig *relayRig, post string) {

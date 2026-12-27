@@ -140,7 +140,7 @@ func TestACopyKeptPastAnUnpinnedRoleMentionsLeaseIsKeyedByThatMention(t *testing
 		}
 		copies := staged.claimant.receivedNow(t, staged.rig.client)
 		want := contracts.AgentSendDedupeKey(
-			staged.holder, model.CommentMentionIdempotencyKey(staged.commentID, staged.target, "steer"))
+			staged.holder, model.CommentMentionIdempotencyKey(staged.commentID, staged.target, "steer", 1))
 		if len(copies) != 1 || copies[0].DedupeKey != want {
 			t.Fatalf("%s was sent %+v, want one copy under %q, the key its mention's send went under: a send that landed before its attempt failed gave that host the comment already, and the event's own key %s is one it never claimed",
 				staged.holder, copies, want, fmt.Sprintf("dispatch-%d", staged.comment.ID))
