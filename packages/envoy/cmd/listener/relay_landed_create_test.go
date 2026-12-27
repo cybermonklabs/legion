@@ -192,6 +192,8 @@ func (r *landedCreateRig) createThrough(t *testing.T, consumers *bus.SessionCons
 
 func answerLost() error { return errors.New("the create's answer was lost") }
 
+var errCreateRefused = &jetstream.APIError{Code: http.StatusBadRequest, ErrorCode: 10026, Description: "maximum consumers limit reached"}
+
 func (r *landedCreateRig) leaveStartBelowFirst(t *testing.T) contracts.Envelope {
 	t.Helper()
 	consumers := r.deps.consumers.consumers
@@ -671,28 +673,40 @@ func TestARegistrationsUnansweredCreateCountsOnce(t *testing.T) {
 // remembers the messages missing below the new consumer. Control: keep no uncounted create.
 func TestTheGapOfAReplacementFinishedForAnotherProcessWaitsForAStart(t *testing.T) {
 	t.Parallel()
-	r, replaced := newLandedCreateRig(t, consumernames.ModeFresh)
-	other := r.otherProcess(t, consumernames.ModeFresh)
-	other.SetCreateFault(func(string) error { return errors.New("the create was not sent") })
-	if start, err := other.RestartAtFloor(testwait.Context(t), landedCreateSession, replaced.Config.FilterSubjects); err == nil {
-		t.Fatalf("the plant did not take: the other process finished its replacement: %+v", start)
+	for _, answered := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the create is answered: %t", answered), func(t *testing.T) {
+			t.Parallel()
+			r, replaced := newLandedCreateRig(t, consumernames.ModeFresh)
+			other := r.otherProcess(t, consumernames.ModeFresh)
+			other.SetCreateFault(func(string) error { return errors.New("the create was not sent") })
+			if start, err := other.RestartAtFloor(testwait.Context(t), landedCreateSession, replaced.Config.FilterSubjects); err == nil {
+				t.Fatalf("the plant did not take: the other process finished its replacement: %+v", start)
+			}
+			_, last := storeAs(t, r.relayRig, landedCreateSession, "later-")
+			if err := r.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: last}); err != nil {
+				t.Fatalf("purge the stream below %d: %v", last, err)
+			}
+			r.relays.looks.forget(landedCreateSession)
+			var first landedRestart
+			if answered {
+				first = r.restartUnread(t, []byte("{"))
+			} else {
+				r.createThen(t, replaced.Config, replaced.AckFloor.Stream+1, replaced.Config.FilterSubjects, answerLost)
+				first = r.restart(t)
+			}
+			if first.pull != nil || r.info(t).Created.Equal(replaced.Created) {
+				t.Fatalf("the plant did not take: the restart = %+v, want a new consumer and no pull", first)
+			}
+			next := r.restart(t)
+			if next.pull == nil || next.start.Created {
+				t.Fatalf("the plant did not take: the next start = %+v, want the new consumer kept and a pull", next)
+			}
+			if !next.start.Gap {
+				t.Errorf("the next start = %+v, want the gap below message %d that the create found", next.start, last)
+			}
+			r.requireRestarts(t, "after the next start", nil, 0)
+		})
 	}
-	_, last := storeAs(t, r.relayRig, landedCreateSession, "later-")
-	if err := r.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: last}); err != nil {
-		t.Fatalf("purge the stream below %d: %v", last, err)
-	}
-	r.relays.looks.forget(landedCreateSession)
-	if unread := r.restartUnread(t, []byte("{")); unread.pull != nil || r.info(t).Created.Equal(replaced.Created) {
-		t.Fatalf("the plant did not take: the restart = %+v, want a new consumer and no pull", unread)
-	}
-	next := r.restart(t)
-	if next.pull == nil || next.start.Created {
-		t.Fatalf("the plant did not take: the next start = %+v, want the new consumer kept and a pull", next)
-	}
-	if !next.start.Gap {
-		t.Errorf("the next start = %+v, want the gap below message %d that the create found", next.start, last)
-	}
-	r.requireRestarts(t, "after the next start", nil, 0)
 }
 
 func (r *landedCreateRig) requireRestarts(t *testing.T, what string, want map[string]float64, records int) []map[string]any {

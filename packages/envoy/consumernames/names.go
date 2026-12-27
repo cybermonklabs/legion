@@ -57,6 +57,7 @@ type Config struct {
 	NativeMissingCurrent bool
 	NoDelete             bool
 	Reserved             func(ctx context.Context, logical string, op Op) error
+	FoundNone            func(ctx context.Context)
 }
 
 type StepError struct {
@@ -394,6 +395,9 @@ func (n *Names) startFor(ctx context.Context, sel Selection, req CreateRequest) 
 }
 
 func (n *Names) reserve(ctx context.Context, sel Selection, start Start, create CreateFunc, operation Operation) (Selection, error) {
+	if n.cfg.FoundNone != nil {
+		n.cfg.FoundNone(ctx)
+	}
 	record := sel.Record.clone()
 	record.Op = &Op{Kind: OpCreate, Owner: n.cfg.Owner, Candidate: FreshName(n.cfg.Prefix(sel.Logical)), Native: start.Native, CreateWithin: n.cfg.CreateBound, ReservedAt: n.cfg.Now()}
 	record.Start = start.Seq

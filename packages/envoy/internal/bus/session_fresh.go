@@ -83,6 +83,7 @@ func newFreshSessions(s *SessionConsumers) *freshSessions {
 		Metadata:    naming.Metadata,
 		CheckKey:    naming.CheckKey,
 		CreateBound: storedMessageWait,
+		FoundNone:   func(ctx context.Context) { takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing}) },
 		Adopt: func(ctx context.Context, sessionID string, info *jetstream.ConsumerInfo) error {
 			return s.client.ConsumerAdoptable(ctx, info.Name, s.freshConfig(info.Name, sessionID, info.Config.OptStartSeq, nil))
 		},

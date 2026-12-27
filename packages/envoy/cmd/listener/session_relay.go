@@ -1749,7 +1749,6 @@ func (m *sessionRelays) looked(ctx context.Context, run *relayRun, at uint64, st
 	switch {
 	case errors.As(err, &unconfirmed):
 		look.start = unconfirmed.Start
-		look.start.Steps = start.Steps
 	case err != nil:
 		look.start = bus.SessionConsumerStart{}
 	}
@@ -1762,9 +1761,6 @@ func (m *sessionRelays) looked(ctx context.Context, run *relayRun, at uint64, st
 		m.looks.foundNone(run.sessionID, at)
 	case !look.start.CreatedAt.IsZero():
 		m.consumerCounts().clear(run.sessionID)
-		if look.start.Created && look.start.MadeHere() && !slices.ContainsFunc(creates, func(create landedCreate) bool { return create.start.CreatedAt.Equal(look.start.CreatedAt) }) {
-			creates = append(creates, landedCreate{start: look.start, own: true, uncounted: true})
-		}
 	}
 	m.createsLanded(run, creates...)
 }

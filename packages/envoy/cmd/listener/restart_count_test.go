@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -12,11 +13,13 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -56,6 +59,7 @@ const (
 	byStart restartStep = iota
 	byRegistration
 	byRepair
+	byEarlierStart
 	beforeRow
 )
 
@@ -152,17 +156,32 @@ func (r *restartRig) starts(t *testing.T) landedRestart {
 	if next.pull == nil {
 		t.Fatalf("the relay's start = %+v, want a pull", next)
 	}
+	taking, stop := context.WithCancel(testwait.Context(t))
+	defer stop()
+	ended := make(chan error, 1)
+	go func() {
+		for {
+			msg, err := next.pull.Next(taking)
+			if err == nil {
+				err = msg.Ack()
+			}
+			if err != nil {
+				ended <- err
+				return
+			}
+		}
+	}()
 	testwait.Until(t, "the relay to have each message acknowledged", func() (string, bool) {
-		info := r.info(t)
-		if info.NumPending == 0 && info.NumAckPending == 0 {
-			return "none left", true
-		}
-		msg, err := next.pull.Next(testwait.Context(t))
-		if err != nil || msg.Ack() != nil {
+		select {
+		case err := <-ended:
 			t.Fatalf("acknowledge a message of the start: %v", err)
+		default:
 		}
-		return fmt.Sprintf("%d pending, %d awaiting", info.NumPending, info.NumAckPending), false
+		info := r.info(t)
+		return fmt.Sprintf("%d pending, %d awaiting", info.NumPending, info.NumAckPending), info.NumPending == 0 && info.NumAckPending == 0
 	})
+	stop()
+	testwait.Receive(t, "the start's messages to be taken no longer", ended)
 	next.pull.Stop()
 	testwait.Until(t, "the start's pull request to end", func() (int, bool) { waiting := r.info(t).NumWaiting; return waiting, waiting == 0 })
 	return next
@@ -194,10 +213,10 @@ func (r *restartRig) replacedElsewhere(t *testing.T) {
 	r.replaceElsewhere(t, r.mode)
 }
 
-func (r *restartRig) stopsElsewhere(t *testing.T, landed bool) {
+func (r *restartRig) stopsElsewhere(t *testing.T, landed bool) (before *jetstream.ConsumerInfo) {
 	t.Helper()
 	r.holdsMessage(t)
-	before := r.info(t)
+	before = r.info(t)
 	other := r.otherProcess(t, r.mode)
 	if landed {
 		r.createThrough(t, other, before.Config, before.AckFloor.Stream+1, before.Config.FilterSubjects, answerLost)
@@ -213,6 +232,7 @@ func (r *restartRig) stopsElsewhere(t *testing.T, landed bool) {
 	if start, err := other.RestartAtFloor(testwait.Context(t), landedCreateSession, before.Config.FilterSubjects); err == nil {
 		t.Fatalf("the plant did not take: the other process finished its replacement: %+v", start)
 	}
+	return before
 }
 
 func (r *restartRig) vanishes(t *testing.T) {
@@ -390,13 +410,61 @@ func restartRows() []restartRow {
 			})
 			r.starts(t)
 		}},
+		{name: "the relay's restart gets no answer to its create, and that create lands before a later one is refused", only: consumernames.ModeFixed, want: []countedRestart{{reason: redeliver, from: byEarlierStart, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			r.holdsMessage(t)
+			before := r.info(t)
+			r.reads(t, byEarlierStart)
+			consumers := r.deps.consumers.consumers
+			consumers.SetCreateFault(func(string) error { consumers.SetCreateFault(nil); return answerLost() })
+			if first := r.restart(t); first.pull != nil {
+				t.Fatalf("the plant did not take: the restart whose create got no answer = %+v", first)
+			}
+			if _, err := r.harness.registry.Upsert(store.Interest{SessionID: landedCreateSession}, []string{heldAdded}); err != nil {
+				t.Fatalf("store another topic for the session: %v", err)
+			}
+			r.reads(t, byStart)
+			r.createThen(t, before.Config, before.AckFloor.Stream+1, before.Config.FilterSubjects, func() error { return nil })
+			if second := r.restart(t); second.pull != nil {
+				t.Fatalf("the plant did not take: the restart whose create was refused = %+v", second)
+			}
+		}},
+		{name: "the relay's first look finds its own create after another process read that consumer", only: consumernames.ModeFresh, play: func(t *testing.T, r *restartRig) {
+			before := r.stopsElsewhere(t, false)
+			r.takesOver()
+			r.createThen(t, before.Config, before.AckFloor.Stream+1, before.Config.FilterSubjects, func() error {
+				r.info(t)
+				storeAs(t, r.relayRig, landedCreateSession, "unsent-")
+				return answerLost()
+			})
+			r.starts(t)
+			if view, _ := r.relayOf(landedCreateSession); view.boundary != r.read[byStart] {
+				t.Errorf("the relay's boundary is %d, want %d, read for the create", view.boundary, r.read[byStart])
+			}
+		}},
+		{name: "a registration finds none and fails, the relay starts on an older list, and another process makes the consumer", want: []countedRestart{{reason: lost}}, play: func(t *testing.T, r *restartRig) {
+			listed := *r.info(t)
+			listed.NumAckPending = 0
+			r.run.listedAt = r.deps.consumers.mark()
+			r.vanishes(t)
+			consumers := r.deps.consumers.consumers
+			consumers.SetCreateFault(func(string) error { return errCreateRefused })
+			if code := serveReconnectRoute(t, r.sessionConsumerRig, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(landedCreateSession, "epoch-1")).Code; code == http.StatusOK {
+				t.Fatal("the plant did not take: the registration whose create was refused was answered 200")
+			}
+			consumers.SetCreateFault(nil)
+			r.run.listed = &listed
+			r.restart(t)
+			if start, err := r.otherProcess(t, r.mode).Ensure(testwait.Context(t), landedCreateSession, listed.Config.FilterSubjects, 0); err != nil || !start.Created {
+				t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
+			}
+		}},
 		{name: "the session ends during a restart whose create gets no answer, the relay is told, and a delete finds the consumer", want: []countedRestart{{reason: redeliver}}, play: func(t *testing.T, r *restartRig) {
 			r.endsDuringARestart(t, true)
 		}},
 		{name: "the session ends during a restart whose create gets no answer, the relay is not told, and a delete finds the consumer", want: []countedRestart{{reason: redeliver}}, play: func(t *testing.T, r *restartRig) {
 			r.endsDuringARestart(t, false)
 		}},
-		{name: "the session ends during a restart whose create is answered, another process replaces that consumer, and a delete finds it", want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
+		{name: "the session ends during a restart whose create is answered, another process replaces that consumer, and a delete finds it", want: []countedRestart{{reason: other, raises: true}}, play: func(t *testing.T, r *restartRig) {
 			r.holdsMessage(t)
 			r.run = r.nextRun(t, true)
 			r.reads(t, byStart)
@@ -408,8 +476,6 @@ func restartRows() []restartRow {
 			if _, pull, _ := r.relays.restart(testwait.Context(t), r.run); pull != nil {
 				pull.Stop()
 			}
-			view, _ := r.relayOf(landedCreateSession)
-			r.boundary = view.boundary
 			r.relays.runExited(r.run, relayCancelSessionGone)
 			r.replacedElsewhere(t)
 			r.deletes(t)
@@ -446,6 +512,23 @@ func restartRows() []restartRow {
 		}},
 		{name: "another process replaces the consumer, and the relay finds it", want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) { r.replacedElsewhere(t); r.starts(t) }},
 		{name: "another process replaces the consumer, and a registration finds it", want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) { r.replacedElsewhere(t); r.registers(t) }},
+		{name: "a registration finds none, and another process makes the consumer before the registration can", only: consumernames.ModeFresh, want: []countedRestart{{reason: lost}}, play: func(t *testing.T, r *restartRig) {
+			gone := r.info(t)
+			r.vanishes(t)
+			other := r.otherProcess(t, r.mode)
+			consumers := r.deps.consumers.consumers
+			consumers.SetInfoFault(func(name string) error {
+				if name != gone.Name {
+					return nil
+				}
+				consumers.SetInfoFault(nil)
+				if start, err := other.Ensure(testwait.Context(t), landedCreateSession, gone.Config.FilterSubjects, 0); err != nil || !start.Created {
+					t.Errorf("the plant did not take: the other process's create = %+v, %v", start, err)
+				}
+				return nil
+			})
+			r.registers(t)
+		}},
 		{name: "another process stops before its replacement's create, and a registration makes that consumer", only: consumernames.ModeFresh, want: []countedRestart{{reason: other, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
 			r.stopsElsewhere(t, false)
 			r.registers(t)

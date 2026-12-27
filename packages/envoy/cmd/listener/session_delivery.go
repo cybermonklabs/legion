@@ -945,6 +945,7 @@ const consumerCreateInfoShare = time.Second
 type consumerCreate struct {
 	start       bus.SessionConsumerStart
 	steps       []bus.SessionConsumerStep
+	told        int
 	ends        time.Time
 	done        chan struct{}
 	landed      bus.SessionConsumerStart
@@ -1008,7 +1009,7 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 		cancelShown()
 		cancelBound()
 	}
-	creating := &consumerCreate{start: create.Start, steps: steps, ends: ends, done: make(chan struct{})}
+	creating := &consumerCreate{start: create.Start, steps: steps, told: len(steps) + 1, ends: ends, done: make(chan struct{})}
 	m.createsMu.Lock()
 	if m.creates == nil {
 		m.creates = make(map[string]*consumerCreate)
@@ -1057,6 +1058,13 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 
 func (c *consumerCreate) look() *consumerLook {
 	return &consumerLook{by: lookRegistration, at: c.landedAt, steps: c.steps, start: c.landed}
+}
+
+func (c *consumerCreate) landing() consumerLook {
+	look := *c.look()
+	look.steps = look.steps[min(c.told, len(look.steps)):]
+	look.findsNothing = c.err != nil
+	return look
 }
 
 func (m *sessionDelivery) unregistered(sessionID string, look *consumerLook) {
@@ -1152,12 +1160,15 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 	if creating.err != nil {
 		m.logger.Warn("session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered",
 			slog.String("session_id", sessionID), slog.Uint64("consumer_start", creating.start.StartSeq), slog.String("error", creating.err.Error()))
+		unlock := m.locks.lock(sessionID)
+		defer unlock()
+		m.looks.look(sessionID, creating.landing())
 		return
 	}
 	m.granted()
 	unlock := m.locks.lock(sessionID)
 	m.consumerCounts.clear(sessionID)
-	m.looks.look(sessionID, *creating.look())
+	m.looks.look(sessionID, creating.landing())
 	ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), m.createBound())
 	defer cancel()
 	locked := bus.WithLockHeld(ctx)

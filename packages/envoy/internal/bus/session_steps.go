@@ -40,9 +40,10 @@ func (c *SessionConsumerCreate) SentStep() SessionConsumerStep {
 	return SessionConsumerStep{Kind: ConsumerCreateSent, Plan: c.Start}
 }
 
-// MadeHere reports whether the call's own create made the consumer that start names. It is true
-// also where the call then read that consumer again and kept it, so Created is false and LastSeq was
-// read after the create. It is false for a consumer that another call's create made.
+// MadeHere reports whether the call created the consumer that start names with a create of its own.
+// It is false where the call found that consumer again and kept it, since LastSeq was then read
+// after the create. Where the create got no answer it is a guess: a consumer that another call made
+// under the same name is taken for this call's.
 func (start SessionConsumerStart) MadeHere() bool {
 	made := false
 	for _, step := range start.Steps {
@@ -55,7 +56,7 @@ func (start SessionConsumerStart) MadeHere() bool {
 			made = step.CreatedAt.Equal(start.CreatedAt)
 		}
 	}
-	return made
+	return start.Created && made
 }
 
 type consumerSteps struct{ steps []SessionConsumerStep }

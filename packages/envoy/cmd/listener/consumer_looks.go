@@ -41,6 +41,7 @@ type consumerAttempt struct {
 	made           time.Time
 	restart        string
 	relayID, runID string
+	unanswered     *consumerAttempt
 }
 
 type relayRan struct {
@@ -84,13 +85,18 @@ func (s *consumerSeen) step(look consumerLook, step bus.SessionConsumerStep) {
 				next.relayID, next.runID = last.relayID, last.runID
 			}
 		}
+		if last != nil && last.sent {
+			next.unanswered, last.unanswered = last, nil
+		}
 		s.attempt = next
 	case bus.ConsumerMade:
 		if last != nil {
 			last.sent, last.made = false, step.CreatedAt
 		}
 	case bus.ConsumerCreateRefused:
-		if last != nil {
+		if last != nil && last.unanswered != nil {
+			s.attempt = last.unanswered
+		} else if last != nil {
 			last.sent = false
 		}
 	}
@@ -146,6 +152,9 @@ func (l *consumerLooks) seenLocked(sessionID string, look consumerLook) (seen *c
 	ended := seen != nil && !seen.ended.IsZero()
 	switch {
 	case look.findsNothing:
+		if seen != nil {
+			seen.at = look.at
+		}
 		return seen, false
 	case look.by == lookDelete:
 		if seen != nil && (ended || why == relayCancelSessionGone) {
@@ -180,7 +189,7 @@ func (l *consumerLooks) look(sessionID string, look consumerLook) []landedCreate
 	if seen == nil {
 		return nil
 	}
-	var counted []landedCreate
+	var creates []landedCreate
 	finds := func(created time.Time) {
 		if !looks || created.IsZero() {
 			return
@@ -188,7 +197,10 @@ func (l *consumerLooks) look(sessionID string, look consumerLook) []landedCreate
 		if !seen.created.Equal(created) && (seen.none || !seen.created.IsZero()) {
 			create, reason := seen.recreated(created)
 			l.restarted(reason)
-			counted = append(counted, create)
+			creates = append(creates, create)
+		} else if create, _ := seen.recreated(created); create.own && !seen.created.Equal(created) {
+			create.uncounted = true
+			creates = append(creates, create)
 		}
 		seen.settle(created)
 	}
@@ -201,9 +213,9 @@ func (l *consumerLooks) look(sessionID string, look consumerLook) []landedCreate
 	}
 	finds(look.start.CreatedAt)
 	if look.by == lookRestart {
-		return counted
+		return creates
 	}
-	seen.owed = append(seen.owed, counted...)
+	seen.owed = append(seen.owed, creates...)
 	return nil
 }
 
@@ -270,7 +282,9 @@ func (l *consumerLooks) owedLocked(sessionID string) []relayRecreation {
 	}
 	owed := make([]relayRecreation, 0, len(seen.owed))
 	for _, create := range seen.owed {
-		owed = append(owed, l.ran[sessionID].recreation(sessionID, create))
+		if !create.uncounted {
+			owed = append(owed, l.ran[sessionID].recreation(sessionID, create))
+		}
 	}
 	seen.owed = nil
 	return owed

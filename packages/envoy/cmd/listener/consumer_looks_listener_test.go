@@ -446,43 +446,44 @@ func TestABacklogBehindAConsumerARegistrationMadeIsNoHandOver(t *testing.T) {
 	}
 }
 
-func TestARegistrationsSlowCreateIsKnownBeforeItLands(t *testing.T) {
-	t.Parallel()
-	r := newRestartRig(t, consumernames.ModeFixed)
-	want := []countedRestart{{reason: consumerRestartLost, from: byRegistration}}
-	info := r.info(t)
+func (r *restartRig) registersSlowly(t *testing.T, plant func(hold func())) (let func(), landed <-chan struct{}) {
+	t.Helper()
 	held := clocktest.New(time.Now())
 	r.deps.clock, r.deps.consumers.clock = held, held
 	start := held.Now()
-	made, release, landed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	reached, release, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	let := func() { once.Do(func() { close(release) }) }
+	let = func() { once.Do(func() { close(release) }) }
 	t.Cleanup(let)
-	r.deps.consumers.afterLand = func(string) { close(landed) }
-	r.createThen(t, info.Config, info.AckFloor.Stream+1, info.Config.FilterSubjects, func() error {
-		close(made)
-		<-release
-		return answerLost()
-	})
+	r.deps.consumers.afterLand = func(string) { close(ended) }
+	plant(func() { close(reached); <-release })
 	r.vanishes(t)
 	r.reads(t, byRegistration)
 	answered := make(chan int, 1)
 	go func() {
 		answered <- serveReconnectRoute(t, r.sessionConsumerRig, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(landedCreateSession, "epoch-1")).Code
 	}()
-	testwait.Receive(t, "the registration's create to make the consumer", made)
+	testwait.Receive(t, "the registration's create to reach the server", reached)
 	held.AwaitArmedAt(t, "the registration's grace for its create", start.Add(consumerCreateGrace))
 	held.Advance(consumerCreateGrace)
 	if code := testwait.Receive(t, "the registration to answer before its create does", answered); code != http.StatusOK {
 		t.Fatalf("the registration was answered %d", code)
 	}
+	return let, ended
+}
+
+func TestARegistrationsSlowCreateIsKnownBeforeItLands(t *testing.T) {
+	t.Parallel()
+	r := newRestartRig(t, consumernames.ModeFixed)
+	want := []countedRestart{{reason: consumerRestartLost, from: byRegistration}}
+	info := r.info(t)
+	let, landed := r.registersSlowly(t, func(hold func()) {
+		r.createThen(t, info.Config, info.AckFloor.Stream+1, info.Config.FilterSubjects, func() error { hold(); return answerLost() })
+	})
 	free := r.deps.consumers.locks.lock(landedCreateSession)
 	restarted := make(chan landedRestart, 1)
 	go func() { restarted <- r.restart(t) }()
-	testwait.Until(t, "the relay's restart to wait for the session's lock", func() (int, bool) {
-		users := lockUsers(&r.deps.consumers.locks, landedCreateSession)
-		return users, users == 2
-	})
+	awaitLockUsers(t, &r.deps.consumers.locks, landedCreateSession, 2)
 	let()
 	testwait.Until(t, "the create to end", func() (bool, bool) {
 		ended := r.deps.consumers.inFlight(landedCreateSession) == nil
@@ -496,6 +497,26 @@ func TestARegistrationsSlowCreateIsKnownBeforeItLands(t *testing.T) {
 	found.pull.Stop()
 	testwait.Receive(t, "the create to land", landed)
 	r.requireCounted(t, "after the relay found the consumer and the create landed", want, r.readings(want))
+}
+
+// The record of a consumer that another process made carries no reading of a create that the server
+// refused. Control: keep the refusal of a create that ends after its registration's answer.
+func TestARefusedSlowCreateLeavesNoReadingBehind(t *testing.T) {
+	t.Parallel()
+	r := newRestartRig(t, consumernames.ModeFixed)
+	filters := r.info(t).Config.FilterSubjects
+	let, landed := r.registersSlowly(t, func(hold func()) {
+		consumers := r.deps.consumers.consumers
+		consumers.SetCreateFault(func(string) error { consumers.SetCreateFault(nil); hold(); return errCreateRefused })
+	})
+	let()
+	testwait.Receive(t, "the refused create to end", landed)
+	if start, err := r.otherProcess(t, consumernames.ModeFixed).Ensure(testwait.Context(t), landedCreateSession, filters, 0); err != nil || !start.Created {
+		t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
+	}
+	r.starts(t)
+	want := []countedRestart{{reason: consumerRestartLost}}
+	r.requireCounted(t, "after the relay found the consumer that another process made", want, r.readings(want))
 }
 
 // Between two calls of one registration the session's lock is free, so the relay can look there.
@@ -527,21 +548,17 @@ func TestARegistrationReplaysNoReadFromBeforeItLetTheLockGo(t *testing.T) {
 			held := r.hold.Hold("$JS.API.CONSUMER.CREATE.")
 			answered, taken, restarted := make(chan int, 1), make(chan func(), 1), make(chan landedRestart, 1)
 			locks := &r.deps.consumers.locks
-			queued := func(what string, users int) {
-				t.Helper()
-				testwait.Until(t, what, func() (int, bool) { got := lockUsers(locks, landedCreateSession); return got, got == users })
-			}
 			go func() {
 				answered <- serveReconnectRoute(t, r.sessionConsumerRig, http.MethodPost, "/v1/interests/subscribe", body).Code
 			}()
 			testwait.Receive(t, "the registration's write of the consumer to go unanswered", held.Withheld())
 			go func() { taken <- locks.lock(landedCreateSession) }()
-			queued("the test to wait for the session's lock", 2)
+			awaitLockUsers(t, locks, landedCreateSession, 2)
 			go func() {
 				start, pull, outcome := r.relays.restart(testwait.Context(t), r.run)
 				restarted <- landedRestart{start: start, pull: pull, outcome: outcome}
 			}()
-			queued("the relay's restart to wait for the session's lock", 3)
+			awaitLockUsers(t, locks, landedCreateSession, 3)
 			r.hold.Cut()
 			free := testwait.Receive(t, "the registration to let the lock go", taken)
 			r.hold.Restore()
@@ -550,10 +567,12 @@ func TestARegistrationReplaysNoReadFromBeforeItLetTheLockGo(t *testing.T) {
 				return err, err == nil
 			})
 			free()
-			if restart := testwait.Receive(t, "the relay's restart to end", restarted); restart.pull != nil {
+			restart := testwait.Receive(t, "the relay's restart to end", restarted)
+			if (restart.pull == nil) != row.gone || restart.outcome != relayRetry {
+				t.Fatalf("the plant did not take: the relay's restart = %+v, want relayRetry, and no pull only where it took the consumer that the registration made", restart)
+			}
+			if restart.pull != nil {
 				restart.pull.Stop()
-			} else if !row.gone {
-				t.Fatalf("the plant did not take: the relay's restart = %+v, want a pull", restart)
 			}
 			if code := testwait.Receive(t, "the registration to answer", answered); code != http.StatusOK {
 				t.Fatalf("the registration was answered %d", code)
