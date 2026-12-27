@@ -1143,6 +1143,33 @@
     },
     {
       "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).filteredStreamInfo",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestRead",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "(*Client).keepBuckets",
       "call": "github.com/sjawhar/envoy/internal/bus.raiseStream",
       "store": "KV_envoy_ci_state",
@@ -1977,33 +2004,6 @@
       "ordinal": 0,
       "verbs": [
         "NAMES"
-      ],
-      "reached": [
-        {
-          "process": "dispatch",
-          "settings": {},
-          "use": "read"
-        },
-        {
-          "process": "dispatch-listener",
-          "settings": {},
-          "use": "read"
-        },
-        {
-          "process": "webhook-listener",
-          "settings": {},
-          "use": "read"
-        }
-      ]
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/bus",
-      "function": "(*Client).storedEndOnce",
-      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestRead",
-      "store": "ENVOY_NOTIFICATIONS",
-      "ordinal": 0,
-      "verbs": [
-        "INFO"
       ],
       "reached": [
         {

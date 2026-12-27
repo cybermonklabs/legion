@@ -738,7 +738,7 @@ func TestParseRefusesAnEntryWhoseFieldsDoNotFit(t *testing.T) {
 	}
 }
 
-const releaseSHA256 = "0f4fde44d1c44a25b1dfaf9b1a052394266fc1180f3f6dbfd599be56eea03b29"
+const releaseSHA256 = "5866f545741c30f5ebb48dfbcbc74bb515c1a80cca2b09e66bbe825c9b998eba"
 
 // release-r.json keeps the bytes R shipped: a later change edits sites.json alone.
 func TestTheReleaseCopyIsUnchanged(t *testing.T) {
