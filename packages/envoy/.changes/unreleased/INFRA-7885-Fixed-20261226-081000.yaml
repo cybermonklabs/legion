@@ -1,10 +1,8 @@
 kind: Fixed
 body: |-
-  API regression tests bind the streaming successor route's path and wake pending block-index
-  reconciliation, so repeated ask-block lifecycle checks do not wait for the production timer.
-  Their response-header, reference, lifecycle and time-cap assertions are unchanged. The kept-list
-  read test removes only the sight gate's one viewer read before it compares the basis statement,
-  and the main-answer shape check reads embedded JSON fields by their own names.
+  API regression tests wake pending block-index reconciliation, so repeated ask-block lifecycle
+  checks do not wait for the production timer.
+  The main-answer shape check reads embedded JSON fields by their own names.
   Delivery test cleanup reports an intake or readiness-census join that gives up as that test's
   failure, without a secondary nil panic, and closes the intake client when that join fails.
 time: 2026-12-26T08:10:00Z

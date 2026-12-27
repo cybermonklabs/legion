@@ -1708,30 +1708,51 @@ func TestCIRequestedAStalledExitRowDelaysNeitherTheConfirmedExitNorTheReplacemen
 	dir := t.TempDir()
 	rows, entered, release := crStalledWriter(t, filepath.Join(dir, crFileRecord), `"exit":"signal: killed"`)
 	t.Cleanup(func() { _ = rows.close() })
-	t.Cleanup(release)
 	supervisor, err := newCrSupervisor(dir, rows)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { supervisor.stop() })
+	t.Cleanup(release)
 	survivor, err := supervisor.start(crDispatchB, "/bin/sleep", nil, false, "60")
 	if err != nil {
 		t.Fatal(err)
 	}
 	stalled := make(chan struct{})
-	go func() {
-		<-entered
-		close(stalled)
-		time.Sleep(crStartBound + time.Second)
-		release()
-	}()
 	var record crRunRecord
 	save := func() {
 		snapshot := record
 		rows.write(func(at time.Time) any { return crRecordRow{T: at, Record: &snapshot} })
 	}
 	if err := crColdSignal(context.Background(), crLeaseSample{T: time.Now().UTC()}, survivor, &record, func(time.Time) {}, save, func() (*crChild, error) {
-		return supervisor.start(crDispatchC, "/bin/sleep", nil, false, "60")
+		testwait.Receive(t, "the survivor's exit row to stall", entered)
+		close(stalled)
+		clock := &crTestClock{}
+		stamped := make(chan time.Time, 1)
+		rows.now = func() time.Time {
+			if at := clock.now(); !at.IsZero() {
+				return at
+			}
+			at := time.Now().UTC()
+			stamped <- at
+			return at
+		}
+		var replacement *crChild
+		var startErr error
+		started := make(chan struct{})
+		go func() {
+			defer close(started)
+			replacement, startErr = supervisor.start(crDispatchC, "/bin/sleep", nil, false, "60")
+		}()
+		t.Cleanup(func() {
+			release()
+			testwait.ReceiveInCleanup(t, "the replacement's start to finish", started)
+		})
+		at := testwait.Receive(t, "the replacement's start event to be stamped while the exit row is stalled", stamped)
+		clock.set(at.Add(crStartBound + time.Second))
+		release()
+		testwait.Receive(t, "the replacement's start row to finish", started)
+		return replacement, startErr
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1898,16 +1919,16 @@ func TestCIRequestedAnExitRowWhoseWriteFailsAfterOIsTimedAtTheExit(t *testing.T)
 	case <-time.After(10 * time.Second):
 		t.Fatal("the replacement's exit row never reached its write, so the run tests nothing")
 	}
-	time.Sleep(1500 * time.Millisecond)
+	replacement.mu.Lock()
+	exited := replacement.record.Exited
+	replacement.mu.Unlock()
+	rows.now = func() time.Time { return exited.Add(1500 * time.Millisecond) }
 	free()
 	select {
 	case <-supervisor.failed:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the supervisor reported no fault for the replacement's early exit")
 	}
-	replacement.mu.Lock()
-	exited := replacement.record.Exited
-	replacement.mu.Unlock()
 	failed := rows.fault().At
 	if rows.failure() == nil || !failed.Equal(exited) {
 		t.Errorf("the writer's failure %v is timed %s, %s after the exit at %s; a write that fails while its row is open fails at that row's stamp", rows.failure(), failed, failed.Sub(exited), exited)

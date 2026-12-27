@@ -342,7 +342,9 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   So heads whose reads hang hold at most two of the 8 places while other requests wait, and are still retried on their backoff, however late that makes them, and never given up for it.
   A request of a head whose answer is still running, a read request's included, is passed over and keeps its place, so one head's reads never run beside each other and no other request waits for that answer; where every request left waits on such an answer, the pass takes the next up once one ends, and nothing waits for a retry to come due: a request whose retry is not due is left to a later pass.
   A request written while a pass runs waits for the next pass's listing, which places it by its write.
-  So a request waits past the listener's ten minutes only where more than ten minutes of older work stands ahead of it: about 830 heads at three requests a head, at one request each 200 milliseconds (below) with the pauses between passes, and fewer where reads that hang hold places; past that, requests are still answered in the same order.
+  So a request waits past the listener's ten minutes only where more than ten minutes of older work stands ahead of it; past that, requests are still answered in the same order.
+  As an estimate, that is about 830 heads at three requests a head: two simulated bursts give it, with one page in each list, 50 milliseconds for each storage call and one GitHub request started each 200 milliseconds (below).
+  No number is promised at other timings, and fewer heads fit where reads that hang hold places.
 
 - To learn the holds, the pass refreshes each current verify request's record from the stream leader under its exclusive lease, with one `cistore.RecordWait` for the entire batch.
   After the under-lease verify re-list, this batch runs beside the fenced read listing; the pass joins both before it builds the queue or starts the admission timer, even if one preparation fails or its context ends.

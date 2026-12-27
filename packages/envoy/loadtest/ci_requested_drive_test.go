@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestCIRequestedAStalledCallsWriteDoesNotHoldTheSameConnection(t *testing.T) {
@@ -203,7 +205,7 @@ type crDriveRig struct {
 	webhooks *crJSONL
 }
 
-func newCrDriveRig(t *testing.T, stalledFile, stalledRow string, stall time.Duration) *crDriveRig {
+func newCrDriveRig(t *testing.T, stalledFile, stalledRow string, stall time.Duration, why string) *crDriveRig {
 	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
 	t.Cleanup(listener.Close)
@@ -226,8 +228,8 @@ func newCrDriveRig(t *testing.T, stalledFile, stalledRow string, stall time.Dura
 			go func() {
 				<-entered
 				close(stalled)
-				time.Sleep(stall)
-				release()
+				defer release()
+				testwait.Span(t, stall, why)
 			}()
 		} else if *w.into, err = crCreateJSONL(path); err != nil {
 			t.Fatal(err)
@@ -264,7 +266,8 @@ func TestCIRequestedAStalledWebhookWriteDoesNotDelayAWithheldCompletion(t *testi
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := newCrDriveRig(t, crFileWebhooks, crHeadSHA(row.stalled), row.stall)
+			r := newCrDriveRig(t, crFileWebhooks, crHeadSHA(row.stalled), row.stall,
+				"the real HTTP answer starts a wall-clock completion delay; the flush must last the specified span on either side of that delay and the judge's tolerance, so releasing on completion would change the timing being tested and synctest cannot advance the HTTP exchange")
 			in := crInputs{CheckRuns: 1, CheckSuites: 1, WithheldCompleteAfter: row.after}
 			start := time.Now().Add(50 * time.Millisecond)
 			plan := []crPlannedHead{{at: start, kind: crKindSettled, number: ahead}, {at: start.Add(100 * time.Millisecond), kind: crKindPrepared, number: withheld}}
@@ -313,7 +316,8 @@ func TestCIRequestedAStalledHistoryWriteDoesNotDelayAWithheldCompletion(t *testi
 	t.Parallel()
 	const withheld, later = crColdPreparationBase, 901
 	const stall = crMaxArrivalLateness + 2*time.Second
-	r := newCrDriveRig(t, "history.jsonl", crHeadSHA(later), stall)
+	r := newCrDriveRig(t, "history.jsonl", crHeadSHA(later), stall,
+		"the real driver must complete the earlier head while a later registration flush stays blocked past the judge's wall-clock tolerance; releasing on completion would not preserve that boundary and synctest cannot advance the HTTP exchange")
 	in := crInputs{CheckRuns: 1, CheckSuites: 1, WithheldCompleteAfter: 3 * time.Second}
 	start := time.Now().Add(50 * time.Millisecond)
 	plan := []crPlannedHead{{at: start, kind: crKindPrepared, number: withheld}, {at: start.Add(time.Second), kind: crKindSettled, number: later}}
@@ -329,7 +333,8 @@ func TestCIRequestedAStalledHistoryWriteDoesNotDelayAWithheldCompletion(t *testi
 func TestCIRequestedARegistrationStallMakesTheArrivalLateAtItsFirstWebhook(t *testing.T) {
 	t.Parallel()
 	const head, maxLate = crColdPreparationBase + 8, 250 * time.Millisecond
-	r := newCrDriveRig(t, "history.jsonl", crHeadSHA(head), time.Second)
+	r := newCrDriveRig(t, "history.jsonl", crHeadSHA(head), time.Second,
+		"the driver's first-webhook lateness check reads the real clock only after registration returns; no later action can establish that its 250 ms bound passed while registration was blocked, and synctest cannot advance the HTTP exchange")
 	in := crInputs{CheckRuns: 1, CheckSuites: 1, WithheldCompleteAfter: 100 * time.Millisecond}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
