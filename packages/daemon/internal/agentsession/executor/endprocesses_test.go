@@ -1,55 +1,79 @@
 package executor
 
 import (
-	"context"
 	"errors"
-	"net/http/httptest"
 	"testing"
 
-	"github.com/google/uuid"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// evidenceless is a Commander whose EndProcesses has no lifecycle behind it: the shape a stub
-// takes. It stands in for an executor that cannot collect evidence.
-type evidenceless struct{ Commander }
-
-func (evidenceless) EndProcesses(context.Context, EndProcesses) ([]IncarnationOutcome, error) {
-	return nil, ErrNoEvidence
-}
-
-// An executor that cannot collect evidence for a stop request must say so. A nil result with a
-// nil error reads to the driver as "no incarnation owes evidence", which would settle a stop
-// whose processes were never examined.
-func TestEndProcessesRefusesWithoutEvidence(t *testing.T) {
+// A request that does not name a pending stop is refused. Evidence written against the wrong
+// request would settle a stop nobody asked for, so the refusal comes before anything is read or
+// killed.
+func TestEndProcessesRefusesARequestThatIsNotPending(t *testing.T) {
 	t.Parallel()
-	e := &Executor{cfg: Config{Logf: t.Logf}}
-	e.ctx, e.cancel = context.WithCancel(context.Background())
-	t.Cleanup(e.cancel)
-	out, err := e.EndProcesses(context.Background(), EndProcesses{Session: uuid.New(), RequestSeq: 7})
-	if !errors.Is(err, ErrNoEvidence) {
-		t.Fatalf("EndProcesses answered %+v, %v; want ErrNoEvidence", out, err)
-	}
-	if out != nil {
-		t.Fatalf("EndProcesses answered outcomes %+v with its refusal; want none", out)
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	if _, err := r.e.EndProcesses(ctx, EndProcesses{Session: r.sid, RequestSeq: 9999}); !errors.Is(err, ErrStaleStop) {
+		t.Fatalf("EndProcesses for a request that is not pending answered %v; want ErrStaleStop", err)
 	}
 }
 
-// The same refusal must cross the executor protocol: a client must not read a transport's empty
-// body as an answer that no incarnation owes evidence.
-func TestEndProcessesRefusalCrossesTheWire(t *testing.T) {
+// An executor with no delegated cgroup subtree cannot give group evidence. It refuses rather than
+// reporting the incarnation as ended: the cgroup it sits in is not this session's to kill, and
+// claiming the processes are gone without looking would settle the stop falsely.
+func TestEndProcessesRefusesWithoutGroupEvidence(t *testing.T) {
 	t.Parallel()
-	handler, err := Handler(evidenceless{}, "the-executor's-token")
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	r.run("one", `true`)
+	if res := r.result("one"); res.Status != "ok" {
+		t.Fatalf("the tool did not run: %+v", res)
+	}
+	request := r.requestStop(t)
+	_, err := r.e.EndProcesses(ctx, EndProcesses{Session: r.sid, RequestSeq: request})
+	switch {
+	case err == nil:
+		t.Fatal("an executor with no delegated cgroup reported evidence it cannot collect")
+	case errors.Is(err, ErrNoEvidence) && errors.Is(err, ErrSharedCgroup):
+	default:
+		t.Fatalf("EndProcesses answered %v; want ErrNoEvidence wrapping ErrSharedCgroup", err)
+	}
+}
+
+// An outcome is never evidence. Whatever EndProcesses answers, a stop settles only on the durable
+// evidence appended for each owed incarnation, so an executor that cannot append it must not
+// answer an empty list, which would read as "no incarnation owes evidence".
+func TestEndProcessesNeverAnswersAnEmptyListForOwedEvidence(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	r.run("one", `true`)
+	if res := r.result("one"); res.Status != "ok" {
+		t.Fatalf("the tool did not run: %+v", res)
+	}
+	request := r.requestStop(t)
+	outcomes, err := r.e.EndProcesses(ctx, EndProcesses{Session: r.sid, RequestSeq: request})
+	if err == nil && len(outcomes) == 0 {
+		t.Fatal("EndProcesses answered an empty list while an incarnation owes evidence")
+	}
+}
+
+// requestStop asks the log for a stop of this rig's session and answers its sequence, which is
+// what EndProcesses must name.
+func (r *rig) requestStop(t *testing.T) int64 {
+	t.Helper()
+	ev, err := event.New(event.KindStopRequested, event.AuthorGateway, event.StopRequested{
+		DeliveryID: "stop:" + r.sid.String(), Reason: "test",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
-	client := NewClient(server.URL, "the-executor's-token", server.Client())
-	out, err := client.EndProcesses(context.Background(), EndProcesses{Session: uuid.New(), RequestSeq: 7})
-	if !errors.Is(err, ErrNoEvidence) {
-		t.Fatalf("the client answered %+v, %v; want ErrNoEvidence", out, err)
+	seq, _, err := r.log.AppendInput(testwait.Context(t), r.sid, event.Person("test-owner@example.com"), ev, sessionlog.AppendOpts{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(out) != 0 {
-		t.Fatalf("the client answered outcomes %+v with its refusal; want none", out)
-	}
+	return seq
 }

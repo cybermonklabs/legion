@@ -1,0 +1,168 @@
+package executor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+)
+
+// endProcesses ends every process of a session's incarnation(s) for one stop request, and
+// appends the authenticated evidence that each owed incarnation's processes are gone.
+//
+// Three rules shape it, and each is a refusal rather than a weaker answer:
+//
+//   - The request must name an exact pending stop. A request the log does not hold as pending is
+//     refused: evidence written against the wrong request settles a stop nobody asked for.
+//   - Emptiness is read only under the drain challenge the log issues, through the pinned
+//     descriptor, and the report echoes that challenge. A reading taken before the challenge, or
+//     for another instance, generation or request, can never be relabelled as this one.
+//   - An incarnation whose evidence this executor cannot collect is reported as owing it, never
+//     as settled. The outcomes are a progress report; only the durable evidence settles a stop.
+func (e *Executor) endProcesses(ctx context.Context, r EndProcesses) ([]IncarnationOutcome, error) {
+	reporter, err := e.credential()
+	if err != nil {
+		return nil, err
+	}
+	status, err := e.cfg.Log.StopStatus(ctx, r.Session)
+	if err != nil {
+		return nil, fmt.Errorf("executor: read the session's stop: %w", err)
+	}
+	if !pendingAt(status, r.RequestSeq) {
+		return nil, fmt.Errorf("%w: request %d is not a pending stop of session %s", ErrStaleStop, r.RequestSeq, r.Session)
+	}
+	owed := owedHere(status, e.cfg.ID)
+	if len(owed) == 0 {
+		// No incarnation of this executor owes evidence for this stop. That is an answer, not an
+		// empty one: the caller asked about incarnations and there are none to report on.
+		return nil, nil
+	}
+
+	gen := e.openGenerationOf(r.Session)
+	outcomes := make([]IncarnationOutcome, 0, len(owed))
+	for _, wait := range owed {
+		outcome, err := e.endOne(ctx, reporter, r, gen, wait)
+		if err != nil {
+			return nil, err
+		}
+		outcomes = append(outcomes, outcome)
+	}
+	return outcomes, nil
+}
+
+// endOne ends and reports one incarnation's processes.
+func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCredential, r EndProcesses, gen *generation, wait sessionlog.EvidenceWait) (IncarnationOutcome, error) {
+	out := IncarnationOutcome{Incarnation: wait.Incarnation.Incarnation, Status: OutcomeUnknown}
+
+	// An incarnation that is not this process's own, or whose generation this executor no longer
+	// holds, cannot be examined here. Reporting it as ended would be a claim about processes this
+	// executor never looked at.
+	if gen == nil || wait.Incarnation.Incarnation.String() != e.incarnation {
+		out.Status = OutcomeLost
+		return out, nil
+	}
+	if gen.scope != scopeDelegated {
+		// Without a delegated subtree there is no group to kill or to read empty, and the cgroup
+		// this executor sits in is not this session's. The incarnation still owes evidence.
+		return out, fmt.Errorf("%w: %w", ErrNoEvidence, ErrSharedCgroup)
+	}
+
+	// The challenge binds this reading to this instance, generation and request. It is taken
+	// before anything is read, and it is refused while an outside right can still fork.
+	drain, err := e.cfg.Log.ConfirmDrained(ctx, r.Session, reporter, sessionlog.DrainRequest{
+		RequestSeq:  r.RequestSeq,
+		Incarnation: wait.Incarnation.Incarnation,
+		Generation:  gen.number,
+		CgroupID:    gen.cgroupID,
+	})
+	if err != nil {
+		return out, fmt.Errorf("executor: the drain for request %d: %w", r.RequestSeq, err)
+	}
+
+	if err := gen.killGroup(); err != nil {
+		return out, err
+	}
+	seen, err := gen.report(reaper.Challenge{
+		DrainID:    drain.DrainID.String(),
+		Cutoff:     drain.Cutoff,
+		Generation: drain.Generation,
+		RequestSeq: drain.RequestSeq,
+		InstanceID: drain.CgroupID,
+	}, gen.number, r.RequestSeq)
+	if err != nil {
+		return out, fmt.Errorf("%w: observe the drained instance: %w", ErrNoEvidence, err)
+	}
+	if !seen.Empty {
+		// The kernel still reports the cgroup populated. That is not evidence that the processes
+		// are gone, so none is written and the incarnation still owes it.
+		return out, nil
+	}
+
+	ended, err := event.New(event.KindProcessesEnded, event.AuthorExecutor, event.ProcessesEnded{
+		Incarnation: wait.Incarnation,
+		Generation:  gen.number,
+		Cutoff:      drain.Cutoff,
+		Scope:       string(gen.scope),
+		CgroupID:    gen.cgroupID,
+		RequestSeq:  r.RequestSeq,
+		DrainID:     &drain.DrainID,
+	})
+	if err != nil {
+		return out, fmt.Errorf("executor: %w", err)
+	}
+	if _, err := e.cfg.Log.AppendEvidence(ctx, r.Session, reporter, ended); err != nil {
+		return out, fmt.Errorf("executor: append the evidence that %s's processes ended: %w", wait.Incarnation.Incarnation, err)
+	}
+	out.Status = OutcomeEnded
+	return out, nil
+}
+
+// report asks this generation's reaper for the challenged observation, so the reading comes from
+// the process that owns the instance and is answered the same way on every retry.
+func (g *generation) report(c reaper.Challenge, generation, requestSeq int64) (reaper.Observation, error) {
+	if g.instance == nil {
+		return reaper.Observation{}, ErrNoEvidence
+	}
+	return g.instance.Observe(c, generation, requestSeq)
+}
+
+// openGenerationOf is the generation this executor currently holds for a session, or nil.
+func (e *Executor) openGenerationOf(session uuid.UUID) *generation {
+	e.generationsMu.Lock()
+	state, held := e.generations[session]
+	e.generationsMu.Unlock()
+	if !held {
+		return nil
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.gen
+}
+
+func pendingAt(status sessionlog.StopStatus, seq int64) bool {
+	for _, stop := range status.Pending {
+		if stop.Seq == seq {
+			return true
+		}
+	}
+	return false
+}
+
+// owedHere is the incarnations of this executor that still owe evidence for the stop.
+func owedHere(status sessionlog.StopStatus, executorID string) []sessionlog.EvidenceWait {
+	var owed []sessionlog.EvidenceWait
+	for _, wait := range status.AwaitingEvidence {
+		if wait.Incarnation.ExecutorID == executorID {
+			owed = append(owed, wait)
+		}
+	}
+	return owed
+}
+
+// ErrStaleStop is a request that does not name a pending stop of the session.
+var ErrStaleStop = errors.New("executor: that request is not a pending stop of this session")
