@@ -511,7 +511,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				}
 			}
 		case labelledTriageRoot:
-			fact.LabelSetter, err = w.labelSetter(ctx, summary.Key)
+			fact.LabelSetter, fact.DaemonTodoSinceLabel, err = w.labelSetter(ctx, summary.Key)
 			if w.leftOutOfListing(summary.Key, err) {
 				continue
 			}

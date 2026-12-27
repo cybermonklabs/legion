@@ -9,11 +9,12 @@ import (
 )
 
 type issueEvent struct {
-	Seq       int64
-	Type      string
-	ActorKind string
-	Status    string
-	Labels    []string
+	Seq         int64
+	Type        string
+	ActorKind   string
+	DaemonActor bool
+	Status      string
+	Labels      []string
 }
 
 func walkIssueEvents(events []json.RawMessage) iter.Seq2[issueEvent, error] {
@@ -41,7 +42,7 @@ func walkIssueEvents(events []json.RawMessage) iter.Seq2[issueEvent, error] {
 					Err: fmt.Errorf("decode Dispatch issue payload of event %d of %d: %w", i+1, len(events), err)})
 				return
 			}
-			if !yield(issueEvent{Seq: event.Seq, Type: event.Type, ActorKind: event.Actor.Kind, Status: issue.Status, Labels: issue.Labels}, nil) {
+			if !yield(issueEvent{Seq: event.Seq, Type: event.Type, ActorKind: event.Actor.Kind, DaemonActor: event.daemonActor(), Status: issue.Status, Labels: issue.Labels}, nil) {
 				return
 			}
 		}

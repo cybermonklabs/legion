@@ -459,7 +459,10 @@ Check, in order:
 2. **The status.** A root runs from `todo`. In `triage`, a person's `legion` label is queued by the
    daemon, and the root moves to `todo` itself; a label a session set waits for the controller. A
    root the daemon recorded that a person moved back to `triage` is never queued again: it runs
-   again only from `todo`. In `backlog` or `icebox` it does not run.
+   again only from `todo`. One it has not recorded yet is queued once for each setting of the label:
+   moved back to `triage` after the daemon's `todo`, it stays there until the label is taken off and
+   set again, or until it comes to `triage` from another status, such as `backlog`. In `backlog` or
+   `icebox` it does not run.
 3. **The project and its repository.** The issue's project must be the daemon's, under `projects`
    in `legion.yaml`. The issue may name any `owner/name`. An issue
    whose repository resolves to none, or to one a role App is not installed on, is not admitted: the

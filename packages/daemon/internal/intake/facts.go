@@ -94,6 +94,8 @@ type DispatchIssue struct {
 
 	LabelSetter string
 
+	DaemonTodoSinceLabel bool
+
 	OutdatedBy int64
 }
 

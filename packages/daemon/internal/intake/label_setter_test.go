@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 func logEvent(seq int, typ, kind string, payload string) json.RawMessage {
@@ -116,12 +118,89 @@ func TestLabelSetterIsTheActorOfTheEventThatAddedTheLabel(t *testing.T) {
 		{name: "an empty log", events: nil, want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := LabelSetter(tc.events)
+			got, _, err := LabelSetter(tc.events)
 			if err != nil {
 				t.Fatalf("LabelSetter: %v", err)
 			}
 			if got != tc.want {
 				t.Fatalf("LabelSetter = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLabelSetterSaysWhetherTheDaemonWroteTodoSinceTheLabelWasSet(t *testing.T) {
+	t.Parallel()
+	person := dispatch.Actor{Kind: "user", ID: "user-1"}
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession("LEGION-755")}
+	event := func(seq int, actor dispatch.Actor, status string, labels ...string) json.RawMessage {
+		payload, err := json.Marshal(map[string]any{"key": "LEGION-755", "status": status, "labels": labels})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"LEGION-755","seq":%d,"type":"issue.updated","actor":{"kind":%q,"id":%q},"payload":%s}`,
+			seq, seq, actor.Kind, actor.ID, payload))
+	}
+	for _, tc := range []struct {
+		name   string
+		events []json.RawMessage
+		want   bool
+	}{
+		{
+			name:   "labelled in triage and never moved",
+			events: []json.RawMessage{event(2, person, "triage", "legion")},
+		},
+		{
+			name:   "the daemon's todo after the label",
+			events: []json.RawMessage{event(2, person, "triage", "legion"), event(3, daemon, "todo", "legion")},
+			want:   true,
+		},
+		{
+			name:   "the daemon's todo, then the person's triage and their edit that keeps the label",
+			events: []json.RawMessage{event(2, person, "triage", "legion"), event(3, daemon, "todo", "legion"), event(4, person, "triage", "legion"), event(5, person, "triage", "legion", "docs")},
+			want:   true,
+		},
+		{
+			name:   "the daemon's todo, then the label taken off and set again",
+			events: []json.RawMessage{event(2, person, "triage", "legion"), event(3, daemon, "todo", "legion"), event(4, person, "triage", "legion"), event(5, person, "triage"), event(6, person, "triage", "legion")},
+		},
+		{
+			name:   "labelled in backlog, then moved to triage by the person",
+			events: []json.RawMessage{event(2, person, "backlog", "legion"), event(3, person, "triage", "legion")},
+		},
+		{
+			name:   "the person's own todo after the label",
+			events: []json.RawMessage{event(2, person, "triage", "legion"), event(3, person, "todo", "legion"), event(4, person, "triage", "legion")},
+		},
+		{
+			name:   "another project's daemon's todo after the label",
+			events: []json.RawMessage{event(2, person, "triage", "legion"), event(3, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession("OTHER-1")}, "todo", "legion")},
+		},
+		{
+			name:   "another session's todo after the label",
+			events: []json.RawMessage{event(2, person, "triage", "legion"), event(3, dispatch.Actor{Kind: "session", ID: "ses-1"}, "todo", "legion"), event(4, person, "triage", "legion")},
+		},
+		{
+			name:   "the daemon's move to another status after the label",
+			events: []json.RawMessage{event(2, person, "triage", "legion"), event(3, daemon, "backlog", "legion")},
+		},
+		{
+			name:   "the daemon's todo, then the person's backlog and their triage",
+			events: []json.RawMessage{event(2, person, "triage", "legion"), event(3, daemon, "todo", "legion"), event(4, person, "backlog", "legion"), event(5, person, "triage", "legion")},
+		},
+		{
+			name: "the daemon's todo, then the person's done and the issue reopened in triage",
+			events: []json.RawMessage{event(2, person, "triage", "legion"), event(3, daemon, "todo", "legion"),
+				logEvent(4, "issue.closed", "user", `{"key":"LEGION-755","status":"done","labels":["legion"]}`), event(5, person, "triage", "legion")},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setter, got, err := LabelSetter(tc.events)
+			if err != nil {
+				t.Fatalf("LabelSetter: %v", err)
+			}
+			if setter != "user" || got != tc.want {
+				t.Fatalf("LabelSetter = %q, %v; want the person who set the label and %v", setter, got, tc.want)
 			}
 		})
 	}
@@ -143,12 +222,12 @@ func TestLabelSetterPassesOverDeletedPostsAndCorrections(t *testing.T) {
 	created := issueLogEvent(1, "issue.created", "user")
 	labelled := issueLogEvent(8, "issue.updated", "session", "legion")
 	kept := issueLogEvent(15, "issue.updated", "user", "legion", "docs")
-	bare, err := LabelSetter([]json.RawMessage{created, labelled, kept})
+	bare, _, err := LabelSetter([]json.RawMessage{created, labelled, kept})
 	if err != nil || bare != "session" {
 		t.Fatalf("LabelSetter of the issue's own events = %q, %v; want the session that labelled it", bare, err)
 	}
 	withPosts := slices.Concat([]json.RawMessage{created}, posts(2), []json.RawMessage{labelled}, posts(9), []json.RawMessage{kept})
-	got, err := LabelSetter(withPosts)
+	got, _, err := LabelSetter(withPosts)
 	if err != nil {
 		t.Fatalf("LabelSetter of the log with the deleted posts and corrections: %v", err)
 	}
@@ -183,7 +262,7 @@ func TestWalkIssueEventsPassesOverADeletedPostsEventsWithNoError(t *testing.T) {
 func TestLabelSetterRefusesAnEventItCannotDecode(t *testing.T) {
 	t.Parallel()
 	const want = "decode Dispatch issue payload of event 2 of 2"
-	_, err := LabelSetter([]json.RawMessage{issueLogEvent(1, "issue.created", "user", "legion"), payloadlessLogEvent(2, "issue.updated")})
+	_, _, err := LabelSetter([]json.RawMessage{issueLogEvent(1, "issue.created", "user", "legion"), payloadlessLogEvent(2, "issue.updated")})
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("LabelSetter error = %v, want one containing %q", err, want)
 	}

@@ -77,6 +77,18 @@ func TestAPersonsLabelOnAnUnrecordedRootInTriageIsQueuedByTheDaemon(t *testing.T
 	}
 }
 
+func TestAPersonsLabelTheDaemonHasWrittenTodoSinceQueuesNothing(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	apply(t, pool, admission, "back-in-triage", intake.DispatchIssue{Key: "LEGION-308", ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "triage",
+		Title: "Taken back by the person", Rank: "A", HandedOver: handed, LabelSetter: "user", DaemonTodoSinceLabel: true}, engineStub{})
+
+	assertEffects(t, pool, nil)
+	assertWaiting(t, pool, nil)
+}
+
 func personHandoverLines(t *testing.T, logged *bytes.Buffer, issue, source string) int {
 	t.Helper()
 	lines := 0

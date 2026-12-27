@@ -1768,7 +1768,7 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 	}
 	if !issue.AdmissionBound() {
 		if issue.LabelledTriageRoot() {
-			if issue.LabelSetter, err = w.labelSetter(ctx, issue.Key); err != nil {
+			if issue.LabelSetter, issue.DaemonTodoSinceLabel, err = w.labelSetter(ctx, issue.Key); err != nil {
 				return issue, err
 			}
 		}
@@ -1791,7 +1791,7 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		}
 		issue.Seq, issue.Delivered = max(delivered, issue.Seq), &event
 		if issue.LabelledTriageRoot() {
-			if issue.LabelSetter, err = w.labelSetter(ctx, issue.Key); err != nil {
+			if issue.LabelSetter, issue.DaemonTodoSinceLabel, err = w.labelSetter(ctx, issue.Key); err != nil {
 				return issue, err
 			}
 		}
@@ -1803,16 +1803,16 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 	return w.withAncestry(ctx, prepared, nil, observe)
 }
 
-func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, error) {
+func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (setter string, daemonTodoSince bool, err error) {
 	events, err := w.dispatch.EventsAfter(ctx, key, 0)
 	if err != nil {
-		return "", fmt.Errorf("read the event log of %s from Dispatch for who set its label: %w", key, err)
+		return "", false, fmt.Errorf("read the event log of %s from Dispatch for who set its label: %w", key, err)
 	}
-	setter, err := intake.LabelSetter(events)
+	setter, daemonTodoSince, err = intake.LabelSetter(events)
 	if err != nil {
-		return "", fmt.Errorf("read who set the label of %s from its event log: %w", key, err)
+		return "", false, fmt.Errorf("read who set the label of %s from its event log: %w", key, err)
 	}
-	return setter, nil
+	return setter, daemonTodoSince, nil
 }
 
 func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.DispatchArtifact) (intake.DispatchArtifact, error) {
