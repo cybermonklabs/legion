@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -13,6 +14,16 @@ type StartedWait struct {
 
 func (w StartedWait) Waits() bool {
 	return len(w.Issues) > 0 || w.WaitingOn != ""
+}
+
+func stepWorksBeside(issue Issue, waiting []Run) bool {
+	return slices.ContainsFunc(issue.Running, func(step RunningStep) bool {
+		if !issue.TakesWork(step) {
+			return false
+		}
+		_, waits := RunOfStep(waiting, issue.Key, step)
+		return !waits
+	})
 }
 
 func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue,
@@ -40,13 +51,10 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 			byKey[issue.Key] = issue
 		}
 	}
-	standing := make(map[string]RunWait)
+	waiting := make(map[string][]Run)
 	for _, run := range open {
 		issue, ours := byKey[run.Ref.Issue()]
 		if !ours || run.Wait == nil {
-			continue
-		}
-		if _, kept := standing[issue.Key]; kept {
 			continue
 		}
 		cause, err := WaitEndCause(ctx, store, tx, issue, run)
@@ -54,7 +62,13 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 			return nil, nil, err
 		}
 		if cause == "" {
-			standing[issue.Key] = *run.Wait
+			waiting[issue.Key] = append(waiting[issue.Key], run)
+		}
+	}
+	standing := make(map[string]RunWait)
+	for key, runs := range waiting {
+		if !stepWorksBeside(byKey[key], runs) {
+			standing[key] = *runs[0].Wait
 		}
 	}
 	var released []string
@@ -63,19 +77,9 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 			released = append(released, issue.Key)
 		}
 	}
-	latest, err := store.Runs(ctx, tx, released)
+	returns, err := store.DeclaredWaitReleases(ctx, tx, released)
 	if err != nil {
 		return nil, nil, err
-	}
-	returns := make(map[string]struct{})
-	for _, run := range latest {
-		issue := byKey[run.Ref.Issue()]
-		if run.Wait == nil || run.Ref.Generation() != issue.Generation {
-			continue
-		}
-		if run.Wait.EndedAt == nil || !run.Wait.EndedAt.Before(*issue.ReleasedForWaitAt) {
-			returns[issue.Key] = struct{}{}
-		}
 	}
 	return standing, returns, nil
 }
