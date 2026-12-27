@@ -1573,6 +1573,14 @@ func TestOutsideRetakeRespectsLiveCustodyAndUsesTheNewDependencyResult(t *testin
 			len(replacement.Launches) != 1 || replacement.Report == nil || replacement.Report.ID != receipt.ID {
 			t.Fatalf("replacement did not retain a single authored launch receipt: %+v, %+v", receipt, replacement)
 		}
+		if old.task == "retired" {
+			endedAt := time.Now()
+			wantStatus(t, "record the successor's exact execution end", source.call(t, http.MethodPut,
+				launch+"/execution", taker.daemon, report.LaunchExecution{TeamRun: team, BindingID: binding, EndedAt: &endedAt}), http.StatusOK)
+			wantStatus(t, "retire the successor after its exact end", source.call(t,
+				http.MethodDelete, launch+"?cancel=true", taker.daemon, nil), http.StatusOK)
+			requireOutsidePredecessorEnd(t, source.taskWorkflowRig, taker.daemon, team, path, next.Attempt, old.attempt, old.binding)
+		}
 	}
 	if got := readDependencyWorkflow(t, source.taskWorkflowRig); len(got.Attempts) != 6 {
 		t.Fatalf("expected exactly one replacement per original task, got %+v", got.Attempts)

@@ -46,6 +46,7 @@ type TaskAuthority struct {
 type storedTaskDefinition struct {
 	PlanTask
 	TaskAuthority
+	CustodyPrevious *string         `json:"custody_previous,omitempty"`
 	LaunchRoleTypes map[int64]string `json:"launch_role_types,omitempty"`
 }
 
@@ -176,6 +177,15 @@ func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *T
 			version = w.Plan.Document.Version
 		}
 	}
+	stored := storedTaskDefinition{PlanTask: task, TaskAuthority: authority}
+	if authority.TeamIssue != "" && authority.TeamIssue != w.Issue {
+		if slot.Attempt == "" {
+			stored.CustodyPrevious = new("")
+		} else if held := w.Attempt(slot.Attempt); held != nil && held.TaskKey == slot.Key &&
+			held.TeamRun == team && held.TeamProject == project && held.Authority.matches(authority) {
+			stored.CustodyPrevious = new(held.ID)
+		}
+	}
 	previous := slot.Attempt
 	if previous == "" {
 		for i := len(w.Attempts) - 1; i >= 0; i-- {
@@ -194,7 +204,7 @@ func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *T
 				where issue_key = $1 and nullif($9::text, '')::uuid = any(failed) and finished_at is not null and merged_into is null
 				order by finished_at desc, id limit 1
 			) end) returning id::text`,
-		w.Issue, slot.Key, task.ID, team, project, planID, version, storedTaskDefinition{PlanTask: task, TaskAuthority: authority}, previous, fix,
+		w.Issue, slot.Key, task.ID, team, project, planID, version, stored, previous, fix,
 		slot.Attempt == "" && slot.ReleaseID != "" && previous != "").Scan(&id); err != nil {
 		return "", err
 	}
@@ -402,17 +412,24 @@ func (w *TaskWorkflow) retiredOutsideLaunchesWithoutEnd(slot *TaskSlot, personAt
 		return nil
 	}
 	var pending []LaunchEnd
-	for attempt := held; attempt != nil && attempt.TaskKey == held.TaskKey && attempt.TeamRun == held.TeamRun &&
-		attempt.TeamProject == held.TeamProject && attempt.TeamIssue == held.TeamIssue && attempt.Authority.matches(held.Authority); attempt = w.Attempt(attempt.Previous) {
+	for attempt := held; attempt != nil; {
 		for _, launch := range attempt.Launches {
 			if launch.Retired && launch.EndResult == "" && launch.EndedAt == nil && (!personAttested || launch.Session == "") {
 				pending = append(pending, LaunchEnd{Attempt: attempt.ID, Number: launch.Number})
 			}
 		}
-		// Previous also crosses completed releases. A fresh take starts without a CI repair.
-		if attempt.FixCheck == "" {
+		// Old attempts used Previous for both replacements and fresh grants. An exact
+		// same-authority predecessor may still owe an end until a release is known.
+		previous := attempt.Previous
+		if attempt.custodyPrevious != nil {
+			previous = *attempt.custodyPrevious
+		}
+		prior := w.Attempt(previous)
+		if prior == nil || prior.custodyReleased || prior.TaskKey != held.TaskKey || prior.TeamRun != held.TeamRun ||
+			prior.TeamProject != held.TeamProject || !prior.Authority.matches(held.Authority) {
 			break
 		}
+		attempt = prior
 	}
 	return pending
 }

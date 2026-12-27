@@ -493,7 +493,76 @@ func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterCIRepair(t *testing.T)
 	}
 }
 
+func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterFailedReview(t *testing.T) {
+	source := newTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer"},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+	setDefaultRepository(t, source.handler, legionProjectOf(source.issue.Key), settlementRepo)
+	taker, team := activeTaskTeam(t, source.routeTour)
+	take := func(task, role string) string {
+		t.Helper()
+		return decodeBody[taskTakeResult](t, wantStatus(t, "take the outside "+task, source.call(t, http.MethodPost, "/tasks/"+task+"/take",
+			taker.daemon, outsideTaskTakeBody(taker.issue.Key, team, source.revision(t, task), settlementRepo, role)), http.StatusOK)).Attempt
+	}
+	confirm := func(attempt string, worker tourCaller) string {
+		t.Helper()
+		binding := uuid.NewString()
+		wantStatus(t, "confirm the outside attempt", source.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", taker.daemon, map[string]any{
+			"team_run": team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
+			"readiness_revision": source.launchRevision(t, attempt),
+		}), http.StatusOK)
+		return binding
+	}
+	work := take("work", "implementer")
+	worker := taker.worker(t, "session-outside-failed-review-producer")
+	binding := confirm(work, worker)
+	source.reportFor(t, work, binding, worker, report.Facts{Summary: "Produced the input", Commit: taskWorkflowHead, Body: "{}"})
+	review := take("review", "reviewer")
+	reviewer := taker.worker(t, "session-outside-failed-review-reviewer")
+	source.reportFor(t, review, confirm(review, reviewer), reviewer,
+		report.Facts{Summary: "The input needs a correction", Verdict: "fail", Commit: taskWorkflowHead, Body: "{}"})
+	workflow := source.workflow(t)
+	slot := taskSlotIn(t, workflow, "work")
+	next := taskAttemptIn(t, workflow, slot.Attempt)
+	if next.ID == work || next.Previous != work || next.TeamRun != team || next.TeamIssue != taker.issue.Key || next.FixCheck != "" {
+		t.Fatalf("failed review did not create a same-grant replacement without a CI fix: %+v", next)
+	}
+	wantStatus(t, "retire the original outside worker while keeping the report", source.call(t, http.MethodDelete,
+		"/runs/"+work+"/launches/1?cancel=true", taker.daemon, nil), http.StatusOK)
+	requireOutsidePredecessorEnd(t, source.taskWorkflowRig, taker.daemon, team, "/tasks/work", next.ID, work, binding)
+}
+
+func requireOutsidePredecessorEnd(t *testing.T, source taskWorkflowRig, daemon tourCaller, team, path, current, predecessor, binding string) {
+	t.Helper()
+	closed := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close the replacement grant", source.call(t, http.MethodPost,
+		path+"/release/close", daemon, map[string]any{"team_run": team, "attempt": current}), http.StatusOK))
+	if closed.ClosedAt == nil || len(closed.Launches) != 0 {
+		t.Fatalf("the replacement did not close with an empty active census: %+v", closed)
+	}
+	open := map[string]any{"team_run": team, "release_id": closed.ReleaseID, "ended": []workflowstore.LaunchEnd{}}
+	wantStatus(t, "the held replacement cannot Open without the retired predecessor's end",
+		source.call(t, http.MethodPost, path+"/release/open", daemon, open), http.StatusConflict)
+	if len(closed.RetiredWithoutEnd) != 1 || closed.RetiredWithoutEnd[0] != (workflowstore.LaunchEnd{Attempt: predecessor, Number: 1}) {
+		t.Fatalf("the Close census did not identify the retired predecessor: %+v", closed)
+	}
+	endedAt := closed.ClosedAt.Add(time.Second)
+	wantStatus(t, "record the predecessor's exact execution end", source.call(t, http.MethodPut,
+		"/runs/"+predecessor+"/launches/1/execution", daemon,
+		report.LaunchExecution{TeamRun: team, BindingID: binding, EndedAt: &endedAt}), http.StatusOK)
+	wantStatus(t, "the same release Opens after the predecessor's end",
+		source.call(t, http.MethodPost, path+"/release/open", daemon, open), http.StatusOK)
+}
+
 func TestOutsideRetiredEndObligationStopsAtCompletedRelease(t *testing.T) {
+	checkOutsideRetiredEndObligationAtCompletedRelease(t, false)
+}
+
+func TestLegacyOutsideRetiredEndObligationNeedsExactProofOrVerifiedStop(t *testing.T) {
+	checkOutsideRetiredEndObligationAtCompletedRelease(t, true)
+}
+
+func checkOutsideRetiredEndObligationAtCompletedRelease(t *testing.T, legacy bool) {
+	t.Helper()
 	source, taker, team, take := manualOutsideTask(t)
 	attempt := take()
 	worker := taker.worker(t, "session-retired-prior-grant")
@@ -517,8 +586,25 @@ func TestOutsideRetiredEndObligationStopsAtCompletedRelease(t *testing.T) {
 	if next == attempt || later.Previous != attempt || later.FixCheck != "" || later.TeamRun != team {
 		t.Fatalf("the later grant does not retain historical ancestry and a fresh custody boundary: %+v", later)
 	}
+	if legacy {
+		seedExec(t, source.database, "recreate a previously stored attempt without the custody marker",
+			`update workflow_task_attempts set task = task - 'custody_previous' where issue_key = $1 and id = $2::uuid`, source.issue.Key, next)
+	}
 	again := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close the later same-team grant", source.call(t, http.MethodPost,
 		path+"close", taker.daemon, map[string]any{"team_run": team, "attempt": next}), http.StatusOK))
+	if legacy {
+		open := map[string]any{"team_run": team, "release_id": again.ReleaseID, "ended": []workflowstore.LaunchEnd{}}
+		wantStatus(t, "a daemon cannot infer a fresh grant from unknown legacy ancestry",
+			source.call(t, http.MethodPost, path+"open", taker.daemon, open), http.StatusConflict)
+		if len(again.Launches) != 0 || len(again.RetiredWithoutEnd) != 1 ||
+			again.RetiredWithoutEnd[0] != (workflowstore.LaunchEnd{Attempt: attempt, Number: 1}) {
+			t.Fatalf("unknown legacy ancestry lost the possible retired predecessor: %+v", again)
+		}
+		open["verified_team_stop"] = true
+		wantStatus(t, "an independent verification still settles the registered legacy scope",
+			source.call(t, http.MethodPost, path+"open", tourPerson("alice"), open), http.StatusOK)
+		return
+	}
 	if len(again.Launches) != 0 || len(again.RetiredWithoutEnd) != 0 {
 		t.Fatalf("a completed grant's retired launch leaked into the later grant: %+v", again)
 	}

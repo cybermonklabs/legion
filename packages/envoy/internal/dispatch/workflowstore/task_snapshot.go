@@ -106,6 +106,8 @@ type TaskAttempt struct {
 	storedDecision        string
 	protectedTestEvidence *protectedTestEvidence
 	failureRound          string
+	custodyPrevious       *string
+	custodyReleased       bool
 	launchRoleTypes       map[int64]string
 }
 
@@ -406,6 +408,9 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		          select r.id::text from workflow_run_reports r
 		          where r.issue_key = a.issue_key and r.run_id = a.previous_attempt and r.state = 'historical'
 		          order by r.seq
+		       ), exists (
+		          select 1 from workflow_task_failure_rounds released
+		          where released.issue_key = a.issue_key and a.id = any(released.released)
 		       )
 		from workflow_task_attempts a left join workflow_task_failure_rounds round
 		  on round.issue_key = a.issue_key and round.id = a.failure_round
@@ -413,10 +418,11 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		var a TaskAttempt
 		var stored storedTaskDefinition
 		if err := row.Scan(&a.ID, &a.Task, &a.TaskKey, &a.TeamRun, &a.TeamProject, &a.PlanID, &a.PlanVersion, &stored, &a.Previous,
-			&a.StartedAt, &a.FixCheck, &a.failureRound, &a.Findings); err != nil {
+			&a.StartedAt, &a.FixCheck, &a.failureRound, &a.Findings, &a.custodyReleased); err != nil {
 			return err
 		}
 		a.Definition, a.Authority, a.TeamIssue = stored.PlanTask, stored.TaskAuthority, stored.TeamIssue
+		a.custodyPrevious = stored.CustodyPrevious
 		a.launchRoleTypes = stored.LaunchRoleTypes
 		w.addAttempt(a)
 		return nil
