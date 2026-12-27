@@ -743,7 +743,7 @@ func supersedeRollback(t *testing.T, ctx context.Context, copy *Store, set []pgm
 	if err != nil {
 		return err
 	}
-	err = applySupersedeRollback(ctx, pooled.Conn(), pair.next.Down)
+	err = runDownFile(ctx, pooled.Conn(), pair.next.DownName, pair.next.Down)
 	pooled.Release()
 	if err != nil {
 		return fmt.Errorf("rollback %s of %s after %s: %w", pair.next.DownName, pair.next.Name, pair.old.Name, err)

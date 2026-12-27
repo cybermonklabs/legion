@@ -1,5 +1,5 @@
-// Package dbcompare compares Dispatch database schemas, catalogs and rows in migration
-// proofs, and audits the removal of declared superseded leftovers before comparison.
+// Package dbcompare supplies schema and catalog comparisons, table lists for row
+// comparisons, and audited removal of declared superseded leftovers in migration proofs.
 package dbcompare
 
 import (

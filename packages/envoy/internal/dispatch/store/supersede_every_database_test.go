@@ -269,7 +269,6 @@ func supersedeCraftedCases() []supersedeCraftedCase {
 	cases = append(cases, supersedeAssertionCases()...)
 	cases = append(cases, supersedeNeedCases()...)
 	cases = append(cases, supersedeOwnershipCases()...)
-	cases = append(cases, supersedeRollbackModeCases()...)
 	cases = append(cases, supersedeSequenceDefinitionCases()...)
 	return append(cases, supersedeSchemaCases()...)
 }
