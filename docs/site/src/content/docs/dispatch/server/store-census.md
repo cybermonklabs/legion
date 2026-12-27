@@ -2,6 +2,15 @@
 title: Node and tuple store census
 ---
 
+Run `envoy-dispatch census --requirements` to list the requirement and check blocks that still need conversion or redraw.
+It reads the current and approved document versions of open issues in one read-only snapshot of `DATABASE_URL`.
+It reports the issue, its parent if any, document, version, block ID, type and path.
+`links_exchange` records a citation on the issue. `source` names the first cited exchange that still qualifies.
+A citation alone does not authorize a write. The writer checks the source again.
+`approved` means this block belongs to the latest approved version or matches its stored ID and bytes there.
+Exit 1 means blocks remain. Exit 0 means the scan found open issues and no remaining blocks.
+Exit 2 means the scan could not complete or found no open issues.
+
 Run `envoy-dispatch census --store` to compare the node and tuple store with the tables that project it.
 This checks stored data, not pending migrations.
 It reads `DATABASE_URL`, applies no migrations and writes nothing.

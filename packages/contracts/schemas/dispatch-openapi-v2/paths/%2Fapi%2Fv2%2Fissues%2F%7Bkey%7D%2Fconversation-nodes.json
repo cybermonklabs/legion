@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read the requirement and check nodes authored on this issue with their states, sources, served requirements and revisions. Select one kind with kind. For requirements only, ancestors includes eligible ancestor issues the caller may read. Follow next as after for the next page.",
+    "description": "Read this issue's requirements, checks and criteria with their states, sources, served requirements and revisions. Use kind to select only requirements or only checks. With kind=requirement, ancestors includes eligible ancestor issues the caller can read. Follow next as after for the next page.",
     "operationId": "getApiV2IssuesByKeyConversationNodes",
     "parameters": [
       {

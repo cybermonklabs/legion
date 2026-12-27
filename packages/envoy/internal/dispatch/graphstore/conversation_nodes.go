@@ -233,6 +233,13 @@ func exchangeSourceCasesSQL(id string) string {
 		when 'message' then (` + postSourceOwner(`messages`, KindMessage, `in_reply_to`, uuidID) + `)`
 }
 
+func ExchangeOnIssue(ctx context.Context, q store.Queryer, issue, kind, id string) (bool, error) {
+	var eligible bool
+	err := q.QueryRow(ctx, `select coalesce($1::text = (case $2::text `+
+		exchangeSourceCasesSQL(`$3::text`)+` end),false)`, issue, kind, id).Scan(&eligible)
+	return eligible, err
+}
+
 func criterionSourceOwner(id string) string {
 	return `select i.key from graph_nodes c
 		cross join lateral (

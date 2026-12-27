@@ -89,6 +89,7 @@ go_library(
         "removed_by.go",
         "render_stamp.go",
         "replica.go",
+        "requirement_inventory.go",
         "resident_read.go",
         "resume.go",
         "retire.go",
