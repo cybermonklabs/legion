@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -303,7 +304,7 @@ func rcPassedCopy(impl rcImpl) error {
 			if err := errors.Join(w.receive(ctx, m), change(w.mailbox, left.Sequence)); err != nil {
 				return err
 			}
-			if _, err := w.acceptUnleased(ctx, "a"); err != nil {
+			if _, err := w.keep(ctx, rcKeptLane, rolelease.OccurrenceOriginal, "key-a", "a"); err != nil {
 				return err
 			}
 			if err := errors.Join(w.recover(ctx, true), w.deliveredOnce(ctx, "imported again")); err != nil {
@@ -334,7 +335,7 @@ func rcTwoOpenCopies(impl rcImpl) error {
 			return err
 		}
 		synctest.Sleep(rolelease.CopyWindow - time.Hour)
-		again, err := w.acceptUnleased(ctx, "a")
+		again, err := w.keep(ctx, rcKeptLane, rolelease.OccurrenceOriginal, "key-a", "a")
 		if err != nil {
 			return err
 		}
@@ -810,7 +811,89 @@ func rcLateRows() []recRow[rcImpl] {
 		{"late-copy-after-the-sweep", rcAfterTheSweep},
 		{"older-listing", rcOlderListing},
 		{"owed-decision-writes-the-lease", rcOwedWritesLease},
+		{"late-copy-over-a-role-with-no-lease", rcLateCopy},
+		{"copy-planned-before-its-pin", rcOldPlan},
 	}
+}
+
+func (w *rcWorld) stopAtCopy(ctx context.Context) (rolelease.CopyPlan, rolelease.RecoveryPin, error) {
+	var plan rolelease.CopyPlan
+	var pin rolelease.RecoveryPin
+	take := w.rc.take
+	w.rc.take = func(due rolelease.CopyPlan, _ int, at rolelease.RecoveryPin) (rolelease.Batch, error) {
+		plan, pin = due, at
+		return rolelease.Batch{}, errS3Crash
+	}
+	_, err := w.startMove(ctx, true)
+	w.rc.take = take
+	if !errors.Is(err, errS3Crash) {
+		return plan, pin, fmt.Errorf("the move that stops before its copy answers %v", err)
+	}
+	return plan, pin, nil
+}
+
+func rcLateCopy(impl rcImpl) error {
+	return rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
+		if _, err := w.frame(ctx, rolelease.RoleTurn{Kind: rolelease.TurnFence, ActivationID: rcMover}); err != nil {
+			return err
+		}
+		plan, pin, err := w.stopAtCopy(ctx)
+		if err != nil {
+			return err
+		}
+		w.leases.Recreate()
+		if err := errors.Join(w.recover(ctx, true), w.unleased(), s2Expect(len(w.actions(rolelease.RecoverUnleased)) == 1, "the second helper decided nothing about the role")); err != nil {
+			return err
+		}
+		if _, err := w.oldSend(ctx, "key-a", "a"); err != nil {
+			return err
+		}
+		before, err := w.leases.List(ctx)
+		if err != nil {
+			return err
+		}
+		var errs []error
+		for n := range plan.Batches {
+			batch, err := impl.take(plan, n, pin)
+			if err != nil {
+				return err
+			}
+			_, late := w.leases.Apply(ctx, batch)
+			errs = append(errs, s2Expect(errors.Is(late, rolelease.ErrConditionFailed), "the late copy batch %d answers %v, want a failed condition", n, late))
+		}
+		after, err := w.leases.List(ctx)
+		return errors.Join(errors.Join(errs...), err, w.unleased(), rcOnce(ctx, w, "a"),
+			s2Expect(len(plan.Batches) > 0 && reflect.DeepEqual(before.Entries, after.Entries), "%d late batches changed the served bucket of %d keys, which holds %d", len(plan.Batches), len(before.Entries), len(after.Entries)))
+	})
+}
+
+func rcOldPlan(impl rcImpl) error {
+	return rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
+		plan, own, err := w.stopAtCopy(ctx)
+		if err != nil {
+			return err
+		}
+		rewritten, err := rolelease.ReconcileCopy(plan, w.basis, w.roleCopies())
+		if err != nil {
+			return err
+		}
+		if _, err := impl.take(rewritten, 0, own); err != nil {
+			return fmt.Errorf("the reconciled plan at the pin of its own listing answers %w", err)
+		}
+		w.leases.Recreate()
+		h, err := w.startMove(ctx, true)
+		if err != nil {
+			return err
+		}
+		batch, late := impl.take(plan, 0, w.pin)
+		if late == nil {
+			if _, err := w.leases.Apply(ctx, batch); err != nil {
+				return err
+			}
+		}
+		return errors.Join(w.finishMove(ctx, h), w.unleased(),
+			s2Expect(errors.Is(late, rolelease.ErrPinLost), "a plan from before the loss of the bucket, at a pin from after it, answers %v, want ErrPinLost", late))
+	})
 }
 
 func rcLateFaults() []recFault[rcImpl] {
@@ -967,6 +1050,16 @@ func rcLateFaults() []recFault[rcImpl] {
 		{"make-a-decision-owed-beside-the-lease", "owed-decision-writes-the-lease", rcWithoutOp(func(step rolelease.RecoveryStep, op rolelease.KeyOp) bool {
 			info, err := rolelease.ParseKey(op.Key)
 			return err == nil && info.Kind == rolelease.KindLease && rcMakesOwed(step)
+		})},
+		{"write-the-copy-with-no-stamp", "late-copy-over-a-role-with-no-lease", rcReal().with(func(i *rcImpl) { i.take = rcUnheldBatch })},
+		{"take-a-plan-whatever-its-listing", "copy-planned-before-its-pin", rcReal().with(func(i *rcImpl) {
+			i.take = func(plan rolelease.CopyPlan, n int, pin rolelease.RecoveryPin) (rolelease.Batch, error) {
+				for plan.Stamp = 1; ; plan.Stamp++ {
+					if batch, err := plan.Take(n, pin); !errors.Is(err, rolelease.ErrPinLost) {
+						return batch, err
+					}
+				}
+			}
 		})},
 	}
 }

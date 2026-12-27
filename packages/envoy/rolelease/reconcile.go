@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -107,6 +106,9 @@ func (r *recovery) order() ([]func() (*RecoveryStep, error), error) {
 	ordinary := []func() (*RecoveryStep, error){
 		r.growProjects, r.rebaseDescriptors, r.createForward, r.rebuildOrphans, r.decideRetained, r.evidencePending, r.decideRefusals, r.decideRest, r.expireImports,
 	}
+	if r.serving != nil {
+		return r.servingOrder(ordinary)
+	}
 	switch r.lease.State {
 	case RecordAbsent:
 		return []func() (*RecoveryStep, error){r.guardRole}, nil
@@ -118,21 +120,26 @@ func (r *recovery) order() ([]func() (*RecoveryStep, error), error) {
 			return nil, nil
 		}
 		return []func() (*RecoveryStep, error){
-			r.checkActivation, r.fenceRole, r.readLanes, r.checkWrappers, r.keepNoLease, r.disposeStages, r.importOriginals,
+			r.checkActivation, r.fenceRole, r.renewCopyRecords, r.closeOverBadCopies, r.readLanes, r.closeOverBadLanes, r.keepNoLease, r.disposeStages, r.importOriginals,
 		}, nil
+	case RecordUndecided:
+		return []func() (*RecoveryStep, error){r.checkActivation, r.readFence, r.renewCopyRecords, r.closeOverBadCopies, r.lookAtLanes, r.guardAgain}, nil
 	case RecordActive:
+		first := []func() (*RecoveryStep, error){r.readFence, r.renewCopyRecords, r.restoreHolder, r.closeOverBadCopies}
+		last := []func() (*RecoveryStep, error){r.markLast, r.openRole}
 		switch pending := r.pendingImport(); {
 		case r.ownImport():
-			return []func() (*RecoveryStep, error){r.checkActivation, r.fenceRole, r.readLanes, r.markCommit, r.decideActions, r.completeImport}, nil
+			return append(first, r.checkActivation, r.fenceRole, r.readLanes, r.markCommit, r.decideActions, r.completeImport), nil
 		case pending != "" && r.in.Basis.Lossy:
-			return []func() (*RecoveryStep, error){r.checkActivation, r.fenceRole, r.markCommit, r.completeImport}, nil
-		case !r.in.Basis.Lossy || r.imported():
-			return ordinary, nil
+			return append(first, r.checkActivation, r.fenceRole, r.markCommit, r.completeImport), nil
+		case !r.in.Basis.Lossy && r.lease.Lease.Undecided == nil || r.imported():
+			return slices.Concat(first, ordinary, last), nil
 		}
-		return slices.Concat(
-			[]func() (*RecoveryStep, error){r.checkActivation, r.fenceRole, r.readLanes, r.checkWrappers, r.disposeStages},
+		return slices.Concat(first,
+			[]func() (*RecoveryStep, error){r.checkActivation, r.fenceRole, r.readLanes, r.closeOverBadLanes, r.disposeStages},
 			ordinary,
 			[]func() (*RecoveryStep, error){r.importOriginals, r.decideActions},
+			last,
 		), nil
 	}
 	return nil, fmt.Errorf("%w: the role's lease in the recovery generation is %s", ErrRecordState, r.lease.State)
@@ -160,19 +167,33 @@ func (r *recovery) guardRole() (*RecoveryStep, error) {
 	if step, err := r.readFence(); err != nil || step != nil {
 		return step, err
 	}
-	unleased := !r.in.Basis.Lossy && len(r.recoveredProjects()) == 0
-	if !r.marked() && (unleased || r.completed) {
+	last := r.in.Fence.Last().Message
+	switch {
+	case r.marked():
+	case r.completed:
 		return nil, nil
+	case !r.in.Basis.Lossy && len(r.recoveredProjects()) == 0 && len(r.bad) == 0 && (last == nil || last.Kind != TurnUnknown):
+		named, read := (SuspendEvidence{Records: r.in.Suspended}).names(r.in.Role)
+		switch {
+		case !read:
+			return &RecoveryStep{Action: RecoverSuspendRead}, nil
+		case !named:
+			return nil, nil
+		}
 	}
 	if _, err := r.checkActivation(); err != nil {
 		return nil, err
 	}
-	guard := Activating{ActivationID: newNonce(), Phase: PhaseGuard, GuardedAt: RecordTime(r.in.Now), Recovery: r.ref()}
+	return r.writeGuard(CreateOp, r.ref())
+}
+
+func (r *recovery) writeGuard(op func(key string, value []byte) KeyOp, by *RecoveryRef) (*RecoveryStep, error) {
+	guard := Activating{ActivationID: newNonce(), Phase: PhaseGuard, GuardedAt: RecordTime(r.in.Now), Recovery: by}
 	value, err := EncodeLease(Lease{Generation: r.in.Basis.Generation, Role: r.in.Role, Activating: &guard})
 	if err != nil {
 		return nil, err
 	}
-	batch := NewBatch(LeaseBucket, []WriteKind{WriteRecoveryGuard}, CreateOp(r.lease.Key, value))
+	batch := NewBatch(LeaseBucket, []WriteKind{WriteRecoveryGuard}, op(r.lease.Key, value))
 	return &RecoveryStep{Action: RecoverGuard, Write: &batch}, nil
 }
 
@@ -184,11 +205,10 @@ func (r *recovery) fenceRole() (*RecoveryStep, error) {
 	if log.Find(TurnFence, activation) != nil {
 		return nil, nil
 	}
-	decision := DecideFence(log.Last(), &r.lease.Lease, activation, FenceRecovery)
-	if !decision.Admit {
+	if r.lease.State != RecordUndecided && !DecideFence(log.Last(), &r.lease.Lease, activation, FenceRecovery).Admit {
 		return nil, ErrActivationMismatch
 	}
-	publish, err := RoleTurnWrite(log.Subject, RoleTurn{Kind: TurnFence, ActivationID: activation}, decision.ExpectLastSequence)
+	publish, err := RoleTurnWrite(log.Subject, RoleTurn{Kind: TurnFence, ActivationID: activation}, log.Last().Sequence)
 	return &RecoveryStep{Action: RecoverFence, Publish: &publish}, err
 }
 
@@ -212,40 +232,38 @@ func (r *recovery) readLanes() (*RecoveryStep, error) {
 	return nil, nil
 }
 
-func (r *recovery) checkWrappers() (*RecoveryStep, error) {
-	for _, c := range r.copies {
-		project, ok := copyProjectOf(r.in.Role, c)
-		if !ok {
-			continue
-		}
-		if _, _, err := readRoleCopy(r.in.Basis.Generation, r.in.Role, project, c); err != nil {
-			return nil, &RecoveryRefusal{Sequence: c.Sequence, Err: err}
-		}
-	}
-	return nil, nil
-}
-
-func (r *recovery) stageRead() ImportStageRead {
+func (r *recovery) stageRead(copies []MailboxCopy) ImportStageRead {
 	return ImportStageRead{
 		Read: r.in.Read, Proved: r.proved, Lanes: r.in.Lanes.Candidates, Fence: r.in.Fence,
-		Listing: r.in.Keys, Mailbox: r.in.Mailbox, Copies: r.in.Copies, Sequences: r.in.Sequences,
+		Listing: r.in.Keys, Mailbox: r.in.Mailbox, Copies: copies, Sequences: r.in.Sequences,
 	}
 }
 
 func (r *recovery) keepNoLease() (*RecoveryStep, error) {
-	proved, err := r.provesLease()
-	if err != nil {
-		return nil, err
+	evidence := LeaseProofInput{
+		Generation: r.in.Basis.Generation, Role: r.in.Role, Lease: r.in.Lease, Fence: r.in.Fence, Mailbox: r.in.Mailbox, CopiesRead: r.in.Read, Copies: r.in.Copies,
+		Records: r.own, Lanes: r.in.Lanes, Suspended: SuspendEvidence{Records: r.in.Suspended}, Now: r.in.Now,
 	}
-	if r.proved = proved; proved {
+	if _, read := evidence.Suspended.names(r.in.Role); !read {
+		return &RecoveryStep{Action: RecoverSuspendRead}, nil
+	}
+	switch proof, err := ProveLease(evidence); {
+	case err != nil:
+		return nil, err
+	case proof == LeaseProved:
+		r.proved = true
 		return nil, nil
+	case proof != LeaseUnproved:
+		return nil, fmt.Errorf("%w: the proof of the role's lease is %s", ErrIncompleteEvidence, proof)
 	}
-	debt, err := DecideStageDebt(r.lease, r.activation(), r.stageRead(), r.in.Lanes.LostNothingSince, r.in.Now)
-	if err != nil {
-		return nil, err
+	if step, err := r.expireDueCopies(); err != nil || step != nil {
+		return step, err
 	}
-	if debt != nil {
-		return &RecoveryStep{Action: RecoverStageDebt, Write: debt}, nil
+	if step, err := r.keepStageDebt(); err != nil || step != nil {
+		return step, err
+	}
+	if r.serving != nil {
+		return r.releaseRole()
 	}
 	decided := *r.lease.Lease.Activating
 	decided.Phase = PhaseUnleased
@@ -257,76 +275,6 @@ func (r *recovery) keepNoLease() (*RecoveryStep, error) {
 	return &RecoveryStep{Action: RecoverUnleased, Write: &batch}, nil
 }
 
-func (r *recovery) provesLease() (bool, error) {
-	if r.marked() || slices.ContainsFunc(r.records, func(held recoveredRecord) bool { return !held.deleted && leasedRecord(held.send) }) {
-		return true, nil
-	}
-	snapshot, err := readImportStages(r.lease, r.stageRead())
-	if err != nil {
-		return false, err
-	}
-	if snapshot.staged(r.activation()) {
-		return true, nil
-	}
-	for _, c := range r.in.DeadLetters {
-		letter, err := decodeDeadLetter(c.Body)
-		if err == nil && letter.DeadLetterHolder != nil && r.ownMailbox(letter.Identity.MailboxSubject) {
-			return true, nil
-		}
-	}
-	for _, c := range r.copies {
-		project, ok := copyProjectOf(r.in.Role, c)
-		if !ok {
-			if leasedMarker(c) {
-				return true, nil
-			}
-			continue
-		}
-		_, record, err := readRoleCopy(r.in.Basis.Generation, r.in.Role, project, c)
-		if err != nil {
-			return false, &RecoveryRefusal{Sequence: c.Sequence, Err: err}
-		}
-		if record.Anchor == nil || r.originalGone(*record.Anchor) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func leasedRecord(s SendRecord) bool {
-	switch {
-	case s.Anchor != nil:
-		return s.StagedBy == "" && !s.StageDebt
-	case s.Answer != nil && s.Answer.Holder != nil && s.Answer.Holder.Pair != (Pair{}):
-		return true
-	}
-	return s.Converted || s.Path == PathCanonical && s.State != SendRefused
-}
-
-func leasedMarker(c MailboxCopy) bool {
-	digest := headerValue(c.Headers, native.HeaderPublicationDigest)
-	if digest == "" {
-		return strings.HasPrefix(c.MsgID, "role-gap:") && headerValue(c.Headers, native.HeaderGapKind) == native.GapKindLost
-	}
-	marker, ok := gapOf(c, digest)
-	return ok && marker.id == NoticeExpired
-}
-
-func (r *recovery) ownMailbox(subject string) bool {
-	project, ok := CopyProject(MailboxCopy{Subject: subject})
-	if !ok {
-		return false
-	}
-	own, err := roleMailbox(r.in.Role, project)
-	return err == nil && own == subject
-}
-
-func (r *recovery) originalGone(anchor ImportAnchor) bool {
-	return r.in.Lanes.Scan.CapturedAt.Before(anchor.StoredAt.Add(CopyWindow)) && !slices.ContainsFunc(r.in.Lanes.Candidates, func(c ImportCandidate) bool {
-		return candidateAnchor(c.Evidence, &anchor)
-	})
-}
-
 func (s importSnapshot) staged(activation string) bool {
 	return slices.ContainsFunc(s.groups, func(g importGroupEntry) bool { return g.group.StagedBy == activation }) ||
 		slices.ContainsFunc(s.sends, func(e importSendEntry) bool { return e.send.StagedBy == activation }) ||
@@ -334,7 +282,7 @@ func (s importSnapshot) staged(activation string) bool {
 }
 
 func (r *recovery) disposeStages() (*RecoveryStep, error) {
-	disposal, err := DecideDisposal(r.lease, r.activation(), r.stageRead())
+	disposal, err := DecideDisposal(r.lease, r.activation(), r.stageRead(r.copies))
 	switch {
 	case err != nil:
 		return nil, err
@@ -349,17 +297,24 @@ func (r *recovery) disposeStages() (*RecoveryStep, error) {
 func (r *recovery) importOriginals() (*RecoveryStep, error) {
 	plans, err := PlanImports(ImportPlanInput{
 		Generation: r.in.Basis.Generation, ActivationID: r.activation(), Lease: r.lease, Restored: r.lease.State == RecordActive,
-		Candidates: r.in.Lanes.Candidates, Records: r.in.Keys, Copies: r.in.Copies,
+		Candidates: r.in.Lanes.Candidates, Records: r.in.Keys, Copies: r.copies,
 	})
 	if err != nil {
 		return nil, err
+	}
+	for n, plan := range plans {
+		for _, c := range r.in.Copies {
+			if subject, err := roleMailbox(r.in.Role, plan.Candidate.Send.Project); err == nil && subject == c.Subject {
+				plans[n].Predecessor = max(plans[n].Predecessor, c.Sequence)
+			}
+		}
 	}
 	for _, plan := range plans {
 		if step, err := r.stageImport(plan); err != nil || step != nil {
 			return step, err
 		}
 	}
-	snapshot, err := readImportStages(r.lease, r.stageRead())
+	snapshot, err := readImportStages(r.lease, r.stageRead(r.copies))
 	if err != nil {
 		return nil, err
 	}
@@ -396,7 +351,7 @@ func (r *recovery) stageImport(plan PlannedImport) (*RecoveryStep, error) {
 		return nil, err
 	}
 	batch, err := decision.Batch(ImportBatchInput{
-		Lease: r.lease, ActivationID: plan.ActivationID, Key: plan.Key, Record: record, Join: plan.Join, Rebuild: rebuild, Reads: r.stageRead(),
+		Lease: r.lease, ActivationID: plan.ActivationID, Key: plan.Key, Record: record, Join: plan.Join, Rebuild: rebuild, Reads: r.stageRead(r.copies),
 	})
 	if err != nil || len(batch.Ops) == 0 {
 		return nil, err
@@ -430,11 +385,11 @@ func (r *recovery) stageCoverage(snapshot importSnapshot) (*RecoveryStep, error)
 }
 
 func (r *recovery) commitImport() (*RecoveryStep, error) {
-	read := r.stageRead()
+	read := r.stageRead(r.in.Copies)
 	if unread := unreadPredecessor(read); unread != 0 {
 		return &RecoveryStep{Action: RecoverSequence, Sequence: unread}, nil
 	}
-	stages, err := ImportCommitOps(r.lease, r.activation(), read)
+	stages, err := ImportCommitOps(r.lease, r.activation(), r.stageRead(r.copies))
 	if err != nil {
 		return nil, err
 	}
@@ -448,7 +403,7 @@ func (r *recovery) commitImport() (*RecoveryStep, error) {
 	if held := r.lease.Authority(); held != nil {
 		action, active = RecoverCommit, held.clone()
 	}
-	for _, c := range r.copies {
+	for _, c := range r.in.Copies {
 		if project, ok := copyProjectOf(r.in.Role, c); ok {
 			if _, held := active.Projects[project]; !held {
 				active.Projects[project] = ProjectState{StreamID: b.StreamID}
@@ -491,6 +446,17 @@ func (r *recovery) markCommit() (*RecoveryStep, error) {
 		return nil, ErrLeaseLost
 	}
 	mark, err := RoleTurnWrite(log.Subject, RoleTurn{Kind: TurnCommit, ActivationID: activation}, log.Last().Sequence)
+	return &RecoveryStep{Action: RecoverMark, Publish: &mark}, err
+}
+
+// markLast stores the recovery's own commit mark where none is the last message on the role's fence subject,
+// so that the old path stays closed also after a later loss of the lease.
+func (r *recovery) markLast() (*RecoveryStep, error) {
+	last := r.in.Fence.Last()
+	if last.Message != nil && last.Message.Kind == TurnCommit {
+		return nil, nil
+	}
+	mark, err := RoleTurnWrite(r.in.Fence.Subject, RoleTurn{Kind: TurnCommit, Generation: r.in.Basis.Generation}, last.Sequence)
 	return &RecoveryStep{Action: RecoverMark, Publish: &mark}, err
 }
 
@@ -551,8 +517,8 @@ func (r *recovery) actionRead(key string) *RecoveryActionRead {
 }
 
 func (r *recovery) completeImport() (*RecoveryStep, error) {
-	activation := r.pendingImport()
-	completion, err := DecideImportCompletion(r.lease, activation, r.stageRead(), r.in.Now)
+	activation, reads := r.pendingImport(), r.stageRead(r.in.Copies)
+	completion, err := DecideImportCompletion(r.lease, activation, reads, r.in.Now)
 	switch {
 	case err != nil:
 		return nil, err
@@ -564,7 +530,7 @@ func (r *recovery) completeImport() (*RecoveryStep, error) {
 	original := completion.Retire
 	write, err := DecideRetirement(RetirementRequest{
 		Key: original.Entry.Key, Record: AdmissionRecord{Send: &original.Record}, Revision: original.Entry.Revision, Lease: r.lease,
-		Group: original.Group, Target: original.Group.Target, ActivationID: activation, Reads: r.stageRead(),
+		Group: original.Group, Target: original.Group.Target, ActivationID: activation, Reads: reads,
 	})
 	return &RecoveryStep{Action: RecoverRetire, Project: original.Record.Project, Key: original.Entry.Key, Write: write}, err
 }
@@ -573,7 +539,7 @@ func (r *recovery) expireImports() (*RecoveryStep, error) {
 	for _, record := range r.latest() {
 		s := record.send
 		if s.Anchor == nil || s.StagedBy != "" || s.State != SendStored || s.Decision != nil || r.in.Now.Before(s.Anchor.StoredAt.Add(CopyWindow)) ||
-			CopyDecided(r.active().Projects[s.Project], s.Copy.Sequence) {
+			r.setApart(s.Copy) || CopyDecided(r.active().Projects[s.Project], s.Copy.Sequence) {
 			continue
 		}
 		s.Decision = &SendDecision{Reason: NoticeExpired, Nonce: newNonce(), ReadState: ReadUnknown, Owed: true}

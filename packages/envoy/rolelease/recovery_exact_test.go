@@ -23,7 +23,41 @@ func rcExactRows() []recRow[rcImpl] {
 		{"clear-keeps-the-checked-marker", rcClearKeepsChecked},
 		{"owed-copy-is-decided", rcOwedIsDecided},
 		{"notice-of-the-exact-copy", rcNoticeOfTheCopy},
+		{"purged-record-of-an-expired-copy", rcPurgedRecord},
 	}
+}
+
+func rcPurgedRecord(impl rcImpl) error {
+	var errs []error
+	for _, collected := range []bool{false, true} {
+		if err := rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
+			m, before, err := toldExpiry(ctx, w)
+			if err != nil {
+				return err
+			}
+			synctest.Sleep(rolelease.AnswerWindow)
+			if err := errors.Join(w.purgedAlone(ctx), w.looksUp(ctx, "after the purge", m.pub, rolelease.LookupNew)); err != nil {
+				return err
+			}
+			w.mailbox.Restore(before, rcNewStream)
+			w.blind = func(in *rolelease.RecoveryInput) {
+				if collected {
+					in.Keys.Entries = slices.DeleteFunc(in.Keys.Entries, func(e rolelease.Entry) bool { return e.Deleted })
+				}
+			}
+			if err := errors.Join(w.recover(ctx, true), w.finish(ctx)); err != nil {
+				return err
+			}
+			markers := slices.DeleteFunc(w.mailbox.Stored(), func(c rolelease.MailboxCopy) bool {
+				return s2Header(c, native.HeaderGapKind) != native.GapKindExpired || s2Header(c, native.HeaderGapSeq) != fmt.Sprint(m.seq)
+			})
+			return errors.Join(s2Expect(len(markers) == 1, "the restored mailbox holds %d expired markers of the copy at %d, want the lost one again", len(markers), m.seq),
+				s2Expect(w.noticeCount(m.pub) == 1 && !w.delivers(m), "the expired copy's sender has %d notices and the copy is delivered %t, want the one that stood and no delivery", w.noticeCount(m.pub), w.delivers(m)))
+		}); err != nil {
+			errs = append(errs, fmt.Errorf("the delete marker is collected %t: %w", collected, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func rcAdmitCopied(ctx context.Context, w *rcWorld, pub string) (s2Msg, error) {
@@ -156,9 +190,7 @@ func rcHandledOrphan(impl rcImpl) error {
 				}
 				return w.rc.decide(in)
 			}, rolelease.RecoverReady)
-			var refusal *rolelease.RecoveryRefusal
-			return s2Expect(errors.As(err, &refusal) && refusal.Sequence == m.seq && len(w.actions(rolelease.RecoverReady)) == 0,
-				"with an undecodable handled copy at %d the recovery answers %v after %d steps, want a refusal at it", m.seq, err, len(w.steps))
+			return errors.Join(err, w.markAt(w.inMailbox(m.copy), true))
 		}))
 }
 
@@ -466,6 +498,13 @@ func rcExactFaults() []recFault[rcImpl] {
 					n.Original = nil
 				}
 			}
+		})},
+		{"take-a-purged-records-delete-marker-for-a-record", "purged-record-of-an-expired-copy", seen(func(in *rolelease.RecoveryInput) {
+			in.Copies = slices.DeleteFunc(slices.Clone(in.Copies), func(c rolelease.MailboxCopy) bool {
+				return slices.ContainsFunc(in.Keys.Entries, func(e rolelease.Entry) bool {
+					return e.Deleted && strings.HasPrefix(e.Key, "adm.") && strings.HasSuffix(e.Key, rolelease.SendKeyHash(rcSending(rcSender()), c.PublicationID))
+				})
+			})
 		})},
 	}
 }

@@ -229,8 +229,10 @@ func (w *rcWorld) publishStep(ctx context.Context, step rolelease.RecoveryStep) 
 	p, stream := *step.Publish, w.mailbox
 	var err error
 	switch step.Action {
-	case rolelease.RecoverFence, rolelease.RecoverMark:
+	case rolelease.RecoverFence, rolelease.RecoverMark, rolelease.RecoverRelease:
 		stream = w.old
+	case rolelease.RecoverCopyNotice:
+		stream = w.notes
 	case rolelease.RecoverImportCopy:
 	default:
 		if p, err = w.impl.bindGap(p, w.lastOn(ctx, w.mailbox, p.Subject)); err != nil {
@@ -318,7 +320,7 @@ func rcCommitted(ctx context.Context, w *rcWorld, imports int) error {
 	}
 	var stored []string
 	for _, m := range log.Messages {
-		if m.Kind == rolelease.TurnCommit && m.ActivationID != rcMover && m.ActivationID != recOtherMove {
+		if m.Kind == rolelease.TurnCommit && m.ActivationID != "" && m.ActivationID != rcMover && m.ActivationID != recOtherMove {
 			stored = append(stored, m.ActivationID)
 		}
 	}
@@ -326,8 +328,10 @@ func rcCommitted(ctx context.Context, w *rcWorld, imports int) error {
 	if active == nil || active.PendingImport != nil {
 		return fmt.Errorf("the recovery left the lease %+v, want an Active one with no pending import", w.lease())
 	}
+	last := log.Last().Message
 	return errors.Join(
-		s2Expect(len(stored) == imports, "the fence subject holds the recoveries' marks %v, want %d", stored, imports),
+		s2Expect(len(stored) == imports, "the fence subject holds the marks %v of the recoveries' imports, want %d", stored, imports),
+		s2Expect(last != nil && last.Kind == rolelease.TurnCommit, "the last message of the fence subject is %+v, want a commit mark", last),
 		s2Expect(imports == 0 || w.recovered(), "the lease names the recovery %+v as complete, want %s into generation %d", active.Recovered, w.basis.RecoveryID, w.basis.Generation),
 	)
 }
@@ -1443,6 +1447,65 @@ func rcRepairsFirst(impl rcImpl) error {
 	})
 }
 
+func rcBackupSkew(impl rcImpl) error {
+	return rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
+		if _, err := w.acceptUnleased(ctx, "a"); err != nil {
+			return err
+		}
+		if err := errors.Join(w.recover(ctx, true), rcOnce(ctx, w, "a")); err != nil {
+			return err
+		}
+		if err := errors.Join(w.mailbox.Lose(w.eventCopies("a")[0].Sequence), w.recover(ctx, true), w.finish(ctx)); err != nil {
+			return err
+		}
+		lanes, err := w.scanOld(ctx)
+		if err != nil {
+			return err
+		}
+		told := func(when string) error {
+			n, err := w.deliveries(ctx, "a")
+			notice, body, _ := w.noticeOf("key-a")
+			return errors.Join(err, s2Expect(n == 0 && len(w.eventCopies("a")) == 0, "%s the message of the lost copy has %d deliveries from %d copies, want none", when, n, len(w.eventCopies("a"))),
+				s2Expect(w.noticeCount("key-a") == 1 && s2Header(notice, s2ReasonHeader) == string(rolelease.NoticeLost) && body["read_state"] == string(rolelease.ReadUnknown),
+					"%s its sender has %d notices, the first %q with read_state %q; want one lost with an unknown one", when, w.noticeCount("key-a"), s2Header(notice, s2ReasonHeader), body["read_state"]))
+		}
+		if err := errors.Join(s2Expect(rcStands(lanes, "a"), "the original does not stand on its lane"), told("after the recovery")); err != nil {
+			return err
+		}
+		return errors.Join(w.recover(ctx, true), w.finish(ctx), told("after the next recovery"))
+	})
+}
+
+func rcMarkLast(impl rcImpl) error {
+	var errs []error
+	for _, lossy := range []bool{false, true} {
+		if err := rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
+			if _, err := w.post(ctx, recProject); err != nil {
+				return err
+			}
+			var marks []int
+			for range 2 {
+				if err := errors.Join(w.recover(ctx, lossy), rcCommitted(ctx, w, 0)); err != nil {
+					return err
+				}
+				log, err := w.fenceLog(ctx)
+				if err != nil {
+					return err
+				}
+				last := log.Last().Message
+				if _, err := w.takeTurn(ctx); last.Generation == 0 || !errors.Is(err, errOldRefused) {
+					return fmt.Errorf("the last message of the fence subject is %+v and a turn answers %w, want a recovery's mark and a refusal", last, errors.Join(err, errors.New("no refusal")))
+				}
+				marks = append(marks, len(log.Messages))
+			}
+			return s2Expect(lossy || marks[0] == marks[1], "a recovery over a mark that is last stored %d more messages, want none", marks[1]-marks[0])
+		}); err != nil {
+			errs = append(errs, fmt.Errorf("a recovery that can lose writes %t: %w", lossy, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func rcOldPathRows() []recRow[rcImpl] {
 	return []recRow[rcImpl]{
 		{"mark-with-no-data-copy", rcMarkAlone},
@@ -1471,6 +1534,8 @@ func rcOldPathRows() []recRow[rcImpl] {
 		{"lease-lost-before-its-mark", rcLostBeforeMark},
 		{"unread-old-path", rcUnreadRefuses},
 		{"repairs-before-imports", rcRepairsFirst},
+		{"lost-copy-of-a-record-that-a-backup-kept", rcBackupSkew},
+		{"commit-mark-last-for-each-leased-role", rcMarkLast},
 	}
 }
 
@@ -1819,6 +1884,7 @@ func rcOldPathFaults() []recFault[rcImpl] {
 		})},
 		{"scan-with-no-fence-of-its-own", "old-writers-after-the-scan", noFence()},
 		{"scan-with-no-fence-of-its-own", "role-with-an-old-fence-alone", noFence()},
+		{"take-the-roles-from-the-bucket-and-the-mailbox-alone", "role-with-an-old-fence-alone", rcReal().with(func(i *rcImpl) { i.census = rcStoredRoles })},
 		{"write-the-mark-with-no-condition", "lease-lost-before-its-mark", rcStepWith(func(_ rolelease.RecoveryInput, step rolelease.RecoveryStep) (rolelease.RecoveryStep, error) {
 			if step.Action == rolelease.RecoverMark {
 				p := *step.Publish
@@ -1831,5 +1897,17 @@ func rcOldPathFaults() []recFault[rcImpl] {
 			in.Read, in.Fence.Read, in.Lanes.Scan.Complete = true, true, in.Lanes.ScanID != ""
 		})},
 		{"import-before-the-roles-own-repairs", "repairs-before-imports", importsFirst},
+		{"drop-the-record-in-silence", "lost-copy-of-a-record-that-a-backup-kept", rcInputWith(func(in *rolelease.RecoveryInput) {
+			listed := len(in.Keys.Entries)
+			in.Keys.Entries = slices.DeleteFunc(slices.Clone(in.Keys.Entries), func(e rolelease.Entry) bool {
+				record, err := rolelease.DecodeAdmissionRecord(e.Key, e.Value)
+				return !e.Deleted && err == nil && record.Send != nil && record.Send.Anchor != nil && record.Send.Copy != nil &&
+					!slices.ContainsFunc(in.Copies, func(c rolelease.MailboxCopy) bool { return c.Sequence == record.Send.Copy.Sequence })
+			})
+			if len(in.Keys.Entries) < listed {
+				in.Lanes.Candidates = nil
+			}
+		})},
+		{"leave-the-fence-last", "commit-mark-last-for-each-leased-role", noMark()},
 	}
 }
