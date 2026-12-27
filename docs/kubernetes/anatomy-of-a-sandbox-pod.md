@@ -117,9 +117,10 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
    Role-init exits 0 when it has seen that, and 1 (`launcher.RoleLeftExit`) when it could not look or could not end what it found.
    After any exit the launcher looks for itself, by the role's user namespace (`sweepUserNamespace`).
    Where that look fails too and role-init did not exit 0, the launcher reports the generation's exit and keeps the generation as its running child:
-   it answers a stop with an error that says it cannot yet tell, starts no other generation of the role, and looks again every second until a look finds nothing left (`awaitRoleEnd`, `internal/launcher/launcher.go`).
+   it answers a stop with an error that says it cannot yet tell, starts no other generation of the role, and looks again every second until a look finds nothing left (`sweepUntilEnded`, `internal/launcher/launcher.go`).
+   The launcher does the same with a role-init whose user namespace it could not open and whose processes it could not end: it refuses the start, leaves that role-init stopped with SIGSTOP, because its processes are found through it, and keeps the generation.
    The daemon takes that answer as a stop that is not confirmed. A launch that needs the stop fails, counts against `launch_failure_limit`, and is tried again; at the limit the claim fails with the launcher's words as its reason.
-   A release of the claim, which an issue's close makes, does not wait for that proof once the launcher has reported the generation's exit: the launcher still starts no other generation of the role, and the end of the pod ends what is left (`Release`, `internal/runtime/sandbox/sandbox.go`).
+   A release of the claim (an operator's stop, the agent's own exit, a tree's close, the close of an issue as done) does not wait for that proof once the launcher has reported the generation's exit: the launcher still starts no other generation of the role, and the end of the pod ends what is left (`Release`, `internal/runtime/sandbox/sandbox.go`).
 
 3. As well as the roles, the launcher, as the container's PID 1 alone (item 2), sweeps the issue clone's stale git lock files (`<file>.lock`) for the life of the pod (`internal/launcher/gitlocks.go`).
    The clone it sweeps is derived from the workspace's own path, through the layout provisioning laid that workspace out in (`workspace.WorkspaceOf`), and is never read from the workspace's `.jj/repo` or the repository's `store/git_target`, which every role of the pod can write:

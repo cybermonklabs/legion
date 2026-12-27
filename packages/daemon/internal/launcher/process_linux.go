@@ -28,9 +28,18 @@ func roleDescendants(self int) ([]descendant, error) {
 	}
 	read := make(map[int]descendant, len(pids))
 	for _, pid := range pids {
-		if state, ppid, _, ok := statStateParentAndGroup("/proc", pid); ok {
-			read[pid] = descendant{pid: pid, parent: ppid, live: liveTask("/proc", pid, state) != 0}
+		state, ppid, _, ok, err := readStat("/proc", pid)
+		if err != nil {
+			return nil, err
 		}
+		if !ok {
+			continue
+		}
+		task, err := readLiveTask("/proc", pid, state)
+		if err != nil {
+			return nil, err
+		}
+		read[pid] = descendant{pid: pid, parent: ppid, live: task != 0}
 	}
 	return descendantsIn(read, self), nil
 }
@@ -155,12 +164,20 @@ func endUnheldRoleInit(roleInit int) error {
 	var ended error
 	if err := syscall.Kill(roleInit, syscall.SIGSTOP); err != nil {
 		ended = fmt.Errorf("stop role-init %d: %w", roleInit, err)
+	} else {
+		ended = endStoppedRole(roleInit)
 	}
-	for ended == nil {
+	if err := syscall.Kill(roleInit, syscall.SIGKILL); err != nil {
+		return errors.Join(ended, fmt.Errorf("kill role-init %d: %w", roleInit, err))
+	}
+	return ended
+}
+
+func endStoppedRole(roleInit int) error {
+	for {
 		listed, err := roleDescendants(roleInit)
 		if err != nil {
-			ended = err
-			break
+			return err
 		}
 		live := false
 		for _, process := range listed {
@@ -169,19 +186,14 @@ func endUnheldRoleInit(roleInit int) error {
 			}
 			live = true
 			if err := signalDescendant(roleInit, process.pid, len(listed)+1, syscall.SIGKILL); err != nil {
-				ended = err
-				break
+				return err
 			}
 		}
 		if !live {
-			break
+			return nil
 		}
 		time.Sleep(namespaceReapPoll)
 	}
-	if err := syscall.Kill(roleInit, syscall.SIGKILL); err != nil {
-		return errors.Join(ended, fmt.Errorf("kill role-init %d: %w", roleInit, err))
-	}
-	return ended
 }
 
 func namespaceParent(file *os.File) (*os.File, error) {
@@ -225,13 +237,13 @@ func walkUserNamespaces(file *os.File, what string, each func(unix.Stat_t) bool)
 }
 
 func inUserNamespace(pid int, role unix.Stat_t) (bool, error) {
-	state, _, _, ok := statStateParentAndGroup("/proc", pid)
-	if !ok {
-		return false, nil
+	state, _, _, ok, err := readStat("/proc", pid)
+	if err != nil || !ok {
+		return false, err
 	}
-	task := liveTask("/proc", pid, state)
-	if task == 0 {
-		return false, nil
+	task, err := readLiveTask("/proc", pid, state)
+	if err != nil || task == 0 {
+		return false, err
 	}
 	link := "/proc/" + strconv.Itoa(pid) + "/ns/user"
 	if task != pid {

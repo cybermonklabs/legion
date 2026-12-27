@@ -35,6 +35,7 @@ type microVMRow struct {
 	Launcher   bool
 	Grace      time.Duration
 	HoldFails  bool
+	LookFails  bool
 	Unreadable bool
 }
 
@@ -161,6 +162,26 @@ func TestAMicroVMRoleInitKilledByARoleProcessLeavesNothingOfTheRole(t *testing.T
 	})
 }
 
+func TestAMicroVMRoleInitTheLauncherCanNeitherHoldNorLookUnderIsKeptUntilItCan(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "hang", IgnoreTerm: true, Launcher: true, HoldFails: true, LookFails: true, Grace: time.Second}})
+	if refusal := report["stage start-a"]; !strings.Contains(refusal, "end role-init and the processes it started") {
+		t.Errorf("the launcher answered role A's start %q, want a refusal saying it could not end what role-init started\n%s", refusal, output)
+	}
+	if gone := report["stage early-gone"]; gone == "yes" || gone == "" {
+		t.Errorf("role A's processes are gone: %q, want them still running: the case needs them\n%s", gone, output)
+	}
+	if answer := report["stage stop"]; !strings.Contains(answer, "cannot yet tell") {
+		t.Errorf("the stop was answered %q while role A's processes run, want a refusal\n%s", answer, output)
+	}
+	if answer := report["stage early-start"]; !strings.Contains(answer, "still running") {
+		t.Errorf("role A's next start was answered %q while its earlier processes run, want a refusal\n%s", answer, output)
+	}
+	requireRoleEnded(t, report, output)
+	requireReadings(t, report, output, []reading{{"stage next-start", "admitted", "the role's next generation starts once a look has worked"}})
+}
+
 func TestAMicroVMRoleThatMayStillRunIsNotStoppedAndStartsNoOtherGeneration(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -174,7 +195,10 @@ func TestAMicroVMRoleThatMayStillRunIsNotStoppedAndStartsNoOtherGeneration(t *te
 	if answer := report["stage next-start"]; !strings.Contains(answer, "still running") {
 		t.Errorf("role A's next start was answered %q while its earlier processes run, want a refusal\n%s", answer, output)
 	}
-	requireReadings(t, report, output, []reading{{"stage exit-signal", "killed", "the daemon still learns that the generation exited"}})
+	requireReadings(t, report, output, []reading{
+		{"stage exit-signal", "killed", "the daemon still learns that the generation exited"},
+		{"stage exit-told-first", "true", "the daemon learns it before the stop's answer, which its release of the claim reads it after"},
+	})
 }
 
 func TestAMicroVMRoleThatItsRoleInitEndedIsStoppedWhereTheLauncherCannotLook(t *testing.T) {
@@ -610,9 +634,9 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 	}
 	listener := listenForLauncher(s.t, tokens...)
 	var held <-chan heldRoleA
-	armHold := func() {}
+	armHold, lookAgain := func() {}, func() error { return nil }
 	if row.HoldFails {
-		held, armHold = s.failRoleAHold()
+		held, armHold, lookAgain = s.failRoleAHold(row.LookFails)
 	}
 	if row.Unreadable {
 		armHold = breakNextHold()
@@ -717,14 +741,26 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 		case !ok:
 			fmt.Printf("stage stop=answered %#v\n", answer)
 		case !stopped.OK:
-			fmt.Printf("stage stop=%s\n", stopped.Error)
+			fmt.Printf("stage stop=%s\n", oneLine(stopped.Error))
+			last := conns["a"].latest.LastExit
+			fmt.Printf("stage exit-told-first=%t\n", last != nil && last.Generation == 1)
+		case row.LookFails:
+			return errors.New("the launcher answered role A's stop OK while it could not look for role A's processes")
 		default:
 			fmt.Println("stage stop=ok")
 		}
 		fmt.Printf("stage stop-took=%s\n", took)
 		fmt.Printf("stage stop-bound=%s\n", row.Grace+roleNamespaceDrain)
 	}
-	if !row.HoldFails {
+	if row.LookFails {
+		fmt.Printf("stage early-gone=%s\n", watch.gone())
+		early := conns["a"].start(shimwire.LauncherStart{ID: "start-a-early", Generation: 2, Argv: []string{"/bin/sh", "-c", "exec /bin/sleep 600"}})
+		fmt.Printf("stage early-start=%s\n", early.Error)
+		if err := lookAgain(); err != nil {
+			return err
+		}
+	}
+	if !row.HoldFails || row.LookFails {
 		exit := conns["a"].awaitExit(1)
 		fmt.Printf("stage exit-code=%d\n", exit.Code)
 		fmt.Printf("stage exit-signal=%s\n", exit.Signal)
@@ -750,7 +786,8 @@ type heldRoleA struct {
 
 var failRoleAHoldError = errors.New("the stand-in open refuses role A's user namespace")
 
-func (s *microVMStage) failRoleAHold() (<-chan heldRoleA, func()) {
+func (s *microVMStage) failRoleAHold(lookFails bool) (<-chan heldRoleA, func(), func() error) {
+	var files syscall.Rlimit
 	open := holdRoleNamespace
 	var armed atomic.Bool
 	held := make(chan heldRoleA, 1)
@@ -758,10 +795,15 @@ func (s *microVMStage) failRoleAHold() (<-chan heldRoleA, func()) {
 		if !armed.CompareAndSwap(true, false) {
 			return open(roleInit)
 		}
-		held <- s.takeRoleA(roleInit)
+		taken := s.takeRoleA(roleInit)
+		if lookFails && taken.err == nil {
+			taken.err = errors.Join(syscall.Getrlimit(syscall.RLIMIT_NOFILE, &files),
+				syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: 0, Max: files.Max}))
+		}
+		held <- taken
 		return nil, failRoleAHoldError
 	}
-	return held, func() { armed.Store(true) }
+	return held, func() { armed.Store(true) }, func() error { return syscall.Setrlimit(syscall.RLIMIT_NOFILE, &files) }
 }
 
 func breakNextHold() func() {
@@ -1088,6 +1130,9 @@ func TestRoleEndHelper(t *testing.T) {
 	defer func() { _ = left.Process.Kill(); _ = left.Wait() }()
 	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: 0, Max: 0}); err != nil {
 		t.Fatal(err)
+	}
+	if in, err := inUserNamespace(left.Process.Pid, unix.Stat_t{}); err == nil {
+		t.Fatalf("a process whose stat cannot be read is in the role's user namespace: %t with no error, want the error: it may be the role's", in)
 	}
 	if err := endRoleProcesses(RoleInitConfig{MicroVM: true, Stderr: os.Stderr}, true); errors.Is(err, ErrRoleLeft) {
 		fmt.Println("role end: not known")

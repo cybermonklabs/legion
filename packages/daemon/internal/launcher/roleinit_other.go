@@ -24,6 +24,8 @@ func sweepUserNamespace(*os.File) error { return errRoleNamespacesNeedLinux }
 
 func endUnheldRoleInit(int) error { return errRoleNamespacesNeedLinux }
 
+func endStoppedRole(int) error { return errRoleNamespacesNeedLinux }
+
 func containDeletions(RoleCover, bool) error { return errRoleNamespacesNeedLinux }
 
 func containEveryRoleCover(RoleCover, string, bool) error { return errRoleNamespacesNeedLinux }

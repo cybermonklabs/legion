@@ -673,7 +673,7 @@ type child struct {
 	stopBy     time.Time
 	user       *os.File
 	userMu     sync.Mutex
-	stopping   <-chan struct{}
+	unheld     bool
 	unproven   chan struct{}
 	done       chan struct{}
 }
@@ -681,10 +681,30 @@ type child struct {
 func (c *child) sweep() error {
 	c.userMu.Lock()
 	defer c.userMu.Unlock()
+	if c.unheld {
+		if err := c.endUnheld(); err != nil {
+			return fmt.Errorf("%w: %w", errRoleMayRun, err)
+		}
+		c.unheld = false
+		return nil
+	}
 	if c.user == nil {
 		return nil
 	}
 	return sweepUserNamespace(c.user)
+}
+
+func (c *child) endUnheld() error {
+	if err := c.process.Signal(syscall.SIGSTOP); err != nil {
+		return fmt.Errorf("stop role-init %d: %w", c.pid, err)
+	}
+	if err := endStoppedRole(c.pid); err != nil {
+		return err
+	}
+	if err := c.process.Kill(); err != nil {
+		return fmt.Errorf("kill role-init %d: %w", c.pid, err)
+	}
+	return nil
 }
 
 func (c *child) release() {
@@ -926,13 +946,20 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
 	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper,
-		stopping: ctx.Done(), unproven: make(chan struct{}), done: make(chan struct{})}
+		unproven: make(chan struct{}), done: make(chan struct{})}
 	if m.namespaced && m.cfg.MicroVM {
 		user, err := holdRoleNamespace(active.pid)
 		if err != nil {
 			refusal := fmt.Errorf("hold role-init's user namespace, which the launcher ends the role's processes by: %w", err)
-			if ended := endUnheldRoleInit(active.pid); ended != nil {
-				refusal = fmt.Errorf("%w; end role-init and the processes it started: %w", refusal, ended)
+			active.unheld = true
+			if ended := active.sweep(); ended != nil {
+				m.child = active
+				m.mu.Unlock()
+				go keeper.run()
+				go m.wait(process.cmd, active)
+				go m.sweepUntilEnded(active)
+				_ = m.state()
+				return refuse(fmt.Errorf("%w; end role-init and the processes it started: %w", refusal, ended))
 			}
 			_ = process.cmd.Wait()
 			_ = process.status.Close()
@@ -1128,8 +1155,14 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if active.proxy != nil {
 		_ = active.proxy.Close()
 	}
-	if left != nil && !roleInitEndedItsRole(cmd.ProcessState) && !m.awaitRoleEnd(active, exit) {
-		return
+	if left != nil && !roleInitEndedItsRole(cmd.ProcessState) {
+		_ = rolefile.RemoveTree(active.dir)
+		m.mu.Lock()
+		m.lastExit = &exit
+		m.mu.Unlock()
+		_ = m.state()
+		close(active.unproven)
+		m.sweepUntilEnded(active)
 	}
 	active.release()
 	m.mu.Lock()
@@ -1206,23 +1239,12 @@ const roleEndRetry = time.Second
 
 func roleInitEndedItsRole(state *os.ProcessState) bool { return state != nil && state.ExitCode() == 0 }
 
-func (m *manager) awaitRoleEnd(active *child, exit shimwire.LauncherExit) bool {
-	m.mu.Lock()
-	m.lastExit = &exit
-	m.mu.Unlock()
-	_ = m.state()
-	close(active.unproven)
-	look := time.NewTicker(roleEndRetry)
-	defer look.Stop()
+func (m *manager) sweepUntilEnded(active *child) {
 	for {
-		select {
-		case <-active.stopping:
-			return false
-		case <-look.C:
-		}
+		time.Sleep(roleEndRetry)
 		if active.sweep() == nil {
 			m.logf("launcher: generation %d of role %s: nothing is left of the role", active.generation, m.role)
-			return true
+			return
 		}
 	}
 }
