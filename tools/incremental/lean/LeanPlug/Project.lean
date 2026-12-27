@@ -51,6 +51,9 @@ structure Project where
 
 def Project.lean (p : Project) : LeanInstall := p.ws.lakeEnv.lean
 
+/-- Where the compiles of a package write, each in a directory of its own, before their files are put in place. -/
+def stages (pkg : Package) : FilePath := pkg.buildDir / "leanplug"
+
 /-- `path` as the engine names it: below the root, or whole. -/
 def Project.name (p : Project) (path : FilePath) : String :=
   let root := p.ws.root.dir.toString ++ "/"
@@ -250,6 +253,9 @@ def Project.load (cache : FilePath) : IO Project := do
   let (ws?, log) ← (loadWorkspace {lakeEnv, wsDir := dir}).captureLog
   let some ws := ws?
     | throw <| IO.userError s!"Lake cannot load the project: {"; ".intercalate (log.entries.map (·.message)).toList}"
+  -- what the compiles of a plug-in that was killed left there
+  for pkg in ws.packages do
+    if ← (stages pkg).pathExists then IO.FS.removeDirAll (stages pkg)
   let store ← Store.ofDir (cache / "usage" / "v1") dir
   let env := (← compileEnvOf lakeEnv.leanEnv lean.sysroot).push ("PATH", leanCompilePath lean.lean)
   let runtime ← BaseIO.asTask (prio := .dedicated) (measureRuntime lean.lean env)

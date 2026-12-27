@@ -37,6 +37,13 @@ It makes the whole list only for a module that it compiles, or that the engine h
 After each compile the plug-in works out every answer again from the records of the imports, and compares it with what the compile saw.
 Where they differ, the record is called incomplete and is never used.
 
+## Where a compile writes
+
+Each compile writes into a directory of its own below `.lake/build/leanplug`.
+The plug-in puts the files in their places when the compile has ended.
+When its input ends, the plug-in ends at once.
+A `lean` that still runs then writes into its own directory only, and the next plug-in removes it.
+
 ## What makes it slow
 
 `LEANPLUG_COUNTS=FILE` appends one line of JSON for each run: how many questions the engine asked, and the time in each step.

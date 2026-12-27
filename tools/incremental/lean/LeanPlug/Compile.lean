@@ -14,6 +14,8 @@ namespace LeanPlug
 /-- What a compile asked of the machine, for the engine to answer. -/
 inductive Used where
   | file (path : String)
+  /-- A path at which it looked for a file and found nothing. -/
+  | absent (path : String)
   | dir (path : String)
   deriving BEq, Hashable
 
@@ -57,8 +59,12 @@ def readsOf (p : Project) (file : FilePath) (setup : ModuleSetup) (stage setupFi
     if handed.contains path && phases == "h" then
       parts := parts.insert (p.name path)
       continue
+    if state == "varied" then
+      missing := missing.push s!"{path} changed while it compiled"
+      continue
     match op with
-    | "open" | "digest" | "exists" | "mmap" => used := used.insert (.file (p.name path))
+    | "open" | "digest" | "exists" | "mmap" =>
+      used := used.insert (if state == "absent" then .absent (p.name path) else .file (p.name path))
     | "readdir" => used := used.insert (.dir (p.name path))
     | _ => missing := missing.push s!"no question stands for `{op}` of {path}"
   return (used.toArray, parts.toArray, missing)
@@ -71,8 +77,8 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
   let (spec, answerer) ← match ← p.answerer s with
     | .ok r => pure r
     | .error r => return {failed? := some r.render}
-  let stage := mod.pkg.buildDir / "leanplug" / m.toString
-  if ← stage.pathExists then IO.FS.removeDirAll stage
+  -- each process has its own, since a compile can outlive an engine that is killed, and the next one compiles here too
+  let stage := stages mod.pkg / s!"{m}.{← IO.Process.getPID}"
   IO.FS.createDirAll stage
   let staged (file : FilePath) : FilePath := stage / (file.fileName.getD "out")
   let reads := stage / "reads.lean.json"
@@ -91,6 +97,7 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
     (takeSlot := false) (cwd? := some mod.pkg.dir) (leanEnv := p.env.filter (·.1 != "PATH"))
   let (ok?, log) ← act.run?
   if ok?.isNone then
+    IO.FS.removeDirAll stage
     let errors := log.entries.filter (·.level == .error) |>.map (·.message.trimAscii.toString)
     return {failed? := some ("; ".intercalate errors.toList), ms := (← IO.monoMsNow) - start}
   let mut missing := #[]

@@ -13,6 +13,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -26,7 +27,7 @@ class PlugIn:
         env = {"HOME": options.work, "PATH": f"{options.toolchain}/bin:/usr/bin:/bin", "LEAN_SYSROOT": options.toolchain}
         command = [*options.wrap.split(), *options.plugin.split(), options.cache]
         self.process = subprocess.Popen(command, cwd=project, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        self.names, self.facts, self.runs = [], [], 0
+        self.names, self.facts, self.runs, self.asked = [], [], 0, {}
         assert "plugin" in self.read()
 
     def say(self, message):
@@ -66,6 +67,7 @@ class PlugIn:
                 if not facts:
                     sys.exit(f"{ran['unit']} asked nothing of the plug-in's own")
                 asked[ran["unit"]] = {json.dumps(self.names[q]): a for q, a in facts}
+                self.asked[ran["unit"]] = ran["asked"]
         return asked
 
 
@@ -162,6 +164,31 @@ def main():
     check("so what the module sees must show it (test 1)", before[1] != after[1])
     check("and so must the graph, four modules above the new one", before[2] != after[2])
 
+    # A file that a compile looks for and does not find
+    look = 'import Lean.Elab.Command\n\nrun_cmd do\n  Lean.logInfo m!"{← System.FilePath.pathExists "nowhere.txt"}"\n'
+    (project / "Garden/Look.lean").write_text(look)
+    # and a compile that takes long
+    (project / "Garden/Slow.lean").write_text("import Lean.Elab.Command\n\nrun_cmd IO.sleep 8000\n")
+    root = project / "Garden.lean"
+    root.write_text(root.read_text() + "import Garden.Look\nimport Garden.Slow\n")
+    lean.answer({"units": None})
+    lean.run("Garden.Look")
+    check("a file that was not there is said to be absent", [{"file": "nowhere.txt"}, False] in lean.asked["Garden.Look"])
+
+    # The input ends while a module compiles: the next engine works in the same directory
+    stages, olean = project / ".lake/build/leanplug", project / ".lake/build/lib/lean/Garden/Slow.olean"
+    lean.say({"run": {"id": lean.runs, "units": [{"unit": "Garden.Slow", "why": "no_record"}]}})
+    while not list(stages.glob("Garden.Slow*/*")):
+        time.sleep(0.05)
+    lean.process.stdin.close()
+    began = time.monotonic()
+    lean.process.wait()
+    took = time.monotonic() - began
+    check("the plug-in ends at once when its input does", took < 4, f"{took:.1f} s")
+    time.sleep(max(0, 12 - took))
+    check("and puts nothing in place afterwards", not olean.exists())
+    lean = PlugIn(options, project)
+    check("the next one removes what was left", not stages.exists())
     lean.process.stdin.close()
     lean.process.wait()
     print(f"{len(failures)} failed")

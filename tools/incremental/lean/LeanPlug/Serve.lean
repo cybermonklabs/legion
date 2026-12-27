@@ -107,6 +107,8 @@ structure Server where
   counts : IO.Ref Counts
   /-- The questions that the engine gave numbers. -/
   asked : IO.Ref (Array Ask)
+  /-- How many requests to run are not done. -/
+  running : IO.Ref Nat
 
 def Server.sayLine (s : Server) (line : String) : IO Unit :=
   s.lock.atomically (m := IO) do s.out.putStr (line.push '\n'); s.out.flush
@@ -246,6 +248,7 @@ def Server.ran (s : Server) (m : Name) (c : Compiled) : IO Unit := do
   let file (f : String) : Json := Json.mkObj [("file", .str f)]
   let used := c.used.map fun
     | .file f => file f
+    | .absent f => .arr #[file f, .bool false]
     | .dir d => Json.mkObj [("dir", .str d)]
   let facts := (← s.facts c.questions).map toJson
   -- the files of its imports that it opened: all of its questions together stand for all of them, since a question that
@@ -267,6 +270,7 @@ def Server.ran (s : Server) (m : Name) (c : Compiled) : IO Unit := do
 def Server.run (s : Server) (id : Nat) (units : Array Name) : IO Unit := do
   for m in units do
     s.ran m (← try s.backend.run m catch e => pure {failed? := some (toString e)})
+  s.running.modify (· - 1)
   s.say <| Json.mkObj [("done", toJson id)]
 
 def Project.backend (p : Project) : Backend := {
@@ -292,11 +296,10 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
     (forAll : BaseIO (Question → BaseIO Digest) := return (← backend.records.own).free backend.githash) : IO UInt32 := do
   let s : Server := {
     backend, view, forAll, out := ← IO.getStdout, lock := ← Std.Mutex.new (), numbers := ← Std.Mutex.new {}
-    counts := ← IO.mkRef {}, asked := ← IO.mkRef #[] }
+    counts := ← IO.mkRef {}, asked := ← IO.mkRef #[], running := ← IO.mkRef 0 }
   s.say <| Json.mkObj [("plugin", Json.mkObj [("speaks", 3), ("name", .str "lean"),
     ("version", .str s!"4, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true)])]
   let stdin ← IO.getStdin
-  let mut running : Array (Task (Except IO.Error Unit)) := #[]
   repeat
     let line ← stdin.getLine
     if line.isEmpty then break
@@ -331,9 +334,11 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
         let id ← ofExcept "a request" (r.getObjValAs? Nat "id")
         let units ← ofExcept "a request" (r.getObjValAs? (Array Json) "units")
         let units ← units.mapM fun u => ofExcept "a request" (u.getObjValAs? String "unit")
-        running := running.push (← IO.asTask (prio := .dedicated) (s.run id (units.map (·.toName))))
+        s.running.modify (· + 1)
+        discard <| IO.asTask (prio := .dedicated) (s.run id (units.map (·.toName)))
     catch e => s.say <| Json.mkObj [("failed", .str (toString e))]
-  for t in running do IO.ofExcept (← IO.wait t)
+  -- the engine is gone, and the next one works in the same directory: a compile that still runs may put nothing there
+  if (← s.running.get) != 0 then IO.Process.exit 1
   if let some file ← IO.getEnv "LEANPLUG_COUNTS" then
     let n ← s.counts.get
     let known ← s.numbers.atomically (m := BaseIO) get
