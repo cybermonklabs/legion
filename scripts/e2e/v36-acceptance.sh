@@ -19,13 +19,15 @@ pinned_contracts=(
 usage() {
   cat <<'EOF'
 usage: scripts/e2e/v36-acceptance.sh --repair-commit REV --compat-commit REV
-         [--old-commit REV] [--release-commit REV] [--fixtures DIR] [--shared-verdict CASE=FILE]...
+         [--old-commit REV] [--release-commit REV] [--fixtures DIR] [--cite NAME=FILE]... [--lineage NAME=REV]...
          [--pg-bin DIR] [--gh PATH] [--evidence DIR] [--cases CASE,...]
 
 Each value can come from the environment instead, as a daemon-go-job.sh script step passes no argument:
 V36_ACCEPTANCE_REPAIR, V36_ACCEPTANCE_COMPAT, V36_ACCEPTANCE_OLD, V36_ACCEPTANCE_RELEASE,
-V36_ACCEPTANCE_FIXTURES, V36_ACCEPTANCE_SHARED (CASE=FILE entries separated by ;), V36_ACCEPTANCE_PG_BIN,
-V36_ACCEPTANCE_GH, V36_ACCEPTANCE_EVIDENCE and V36_ACCEPTANCE_CASES.
+V36_ACCEPTANCE_FIXTURES, V36_ACCEPTANCE_CITE and V36_ACCEPTANCE_LINEAGE (entries separated by ;),
+V36_ACCEPTANCE_PG_BIN, V36_ACCEPTANCE_GH, V36_ACCEPTANCE_EVIDENCE and V36_ACCEPTANCE_CASES.
+
+cited legs: v34-physical-inverse, v35-compat-boot, v35-downgrade-refused
 
 cases: contracts, normal-start, released-control, preserve, stopped-claim, census, precheck,
   precheck-late-old-write, already-applied, old-writer, interrupt, downgrade-refused, rollback-compat,
@@ -49,7 +51,7 @@ case_table() {
     def go($pkg; $t; $o): {kind: "go", target: "\($pkg) \($t)", package: $pkg, test: $t, owner: $o};
     def store($t): go("./internal/store"; $t; "slice 5");
     def none($why; $o): {kind: "none", target: "not run", owner: $o, why: $why};
-    def shared($c): {kind: "shared", target: $c, owner: "slice 6 (cited from the shared real-writer run)"};
+    def cited($name; $what): {kind: "cited", target: $name, owner: "the shared real-writer run", what: $what};
     [
       {case: "contracts", owner: "slice 3", legs: [driver("contracts")]},
       {case: "normal-start", owner: "slice 3", legs: [driver("normal-start")]},
@@ -84,30 +86,31 @@ case_table() {
         store("TestALostDowngradeCommitReplyReversesOnce"),
         none("no real-binary case kills the repair binary at each point and then boots the old binary for a real report"; "slice 3")]},
       {case: "downgrade-refused", owner: "slice 5", legs: [
+        cited("v35-downgrade-refused"; "a store the real v35.2.2 produced, converted by the repair: legion store downgrade --to 6ca8f1c4 exits 2 naming the three uncaptured lossy versions, with a logical dump, the leader epochs and the version rows unchanged"),
         store("TestTheDowngradeTo6ca8f1c4RefusesAnOpenPauseThatHoldsTheControllerAndWritesNothing"),
         store("TestEachConditionThe6ca8f1c4DaemonCannotKeepRefusesTheDowngrade"),
         store("TestAWayBackWhoseGuardRaisesRefusesTheDowngradeAndWritesNothing"),
         store("TestTheDowngradeToCompatRefusesAVersionTheImageDoesNotEmbedAndWritesNothing"),
         go("./cmd/legion"; "TestStoreDowngradeRefusesWhereAWayBackGuardRaises"; "slice 5"),
-        none("no real-binary case runs legion store downgrade on a daemon-produced store with an open operator pause and compares a logical dump, the epochs and the version rows"; "slice 6")]},
+        none("no real-binary case runs legion store downgrade on a daemon-produced store with an open operator pause and compares a logical dump, the epochs and the version rows"; "slice 3")]},
       {case: "rollback-compat", owner: "slice 6", legs: [
-        shared("rollback-compat"),
+        cited("v35-compat-boot"; "after legion store downgrade --to compat exits 0 and writes nothing, the compatibility image boots on the converted v35.2.2 store and the live worker resumes once"),
         store("TestTheCompatibilityImageEmbedsTheVersionsThisBuildEmbeds"),
         store("TestARollbackFromAConversionKilledAfterItsCommitReachesEachTarget")]},
       {case: "rollback-old", owner: "slice 6", legs: [
-        shared("rollback-old"),
+        cited("v34-physical-inverse"; "a store the real 6ca8f1c4 daemon wrote with a worker mid-turn, converted at boot, taken back by legion store downgrade --to 6ca8f1c4; the same old daemon boots and the original worker resumes once, with no duplicate report"),
         store("TestTheDowngradeTo6ca8f1c4RestoresEachFactForTheOldReader"),
         store("TestTheDowngradeTo6ca8f1c4LeavesTheSchemaThe6ca8f1c4DaemonReads"),
         store("TestTheDowngradePutsBackEachStandingHoldAtItsScopeAndNoConsumedOne"),
         store("TestAnUpgradeAgainAfterTheDowngradeCapturesAgain"),
         go("./internal/store"; "TestAConsumptionReplayedAfterAnUpgradeAgainConsumesNoLaterHold"; "slice 4"),
         go("./cmd/legion"; "TestStoreDowngradeTakesAConvertedStoreBack"; "slice 5")]},
-      {case: "reports", owner: "slice 6", legs: [
-        none("no case and no producer: a report needs a worker that calls handoff_complete, which the stand-in worker does not, and the GitHub fixture serves no pulls route"; "slice 6")]},
-      {case: "old-clients", owner: "slice 6", legs: [
-        none("no case: the unchanged old daemon reporting to the rollout'"'"'s Dispatch, and the old workers'"'"' Envoy client against the rollout'"'"'s Envoy"; "slice 6")]},
-      {case: "plans", owner: "slice 6", legs: [
-        none("no case: a returned attempt, an active plan that current intake refuses, unstarted work with no implementer and a one-task plan with unmarked sections, each produced by the old daemon"; "slice 6")]},
+      {case: "reports", owner: "slice 3", legs: [
+        none("no case and no producer: a report needs a worker that calls handoff_complete, which the stand-in worker does not, and the GitHub fixture serves no pulls route"; "slice 3")]},
+      {case: "old-clients", owner: "slice 3", legs: [
+        none("no case: the unchanged old daemon reporting to the rollout'"'"'s Dispatch, and the old workers'"'"' Envoy client against the rollout'"'"'s Envoy; the workflow rig builds both services from the old commit"; "slice 3")]},
+      {case: "plans", owner: "slice 3", legs: [
+        none("no case: a returned attempt, an active plan that current intake refuses, unstarted work with no implementer and a one-task plan with unmarked sections, each produced by the old daemon"; "slice 3")]},
       {case: "snapshot-recovery", owner: "slice 2", legs: [
         none("slice 2 is a private snapshot recovery job that this entry cannot reach"; "slice 2")]}
     ] | .[]'
@@ -206,18 +209,32 @@ go_leg() {
     jq -cn --argjson leg "$leg" --arg log "$log" '$leg + {verdict: "UNKNOWN", reason: "the go test events do not read as JSON lines", firstFailingLine: null, evidence: [$log]}'
 }
 
-shared_leg() {
-  local leg=$1 file=$2
+cited_leg() {
+  local leg=$1 file=$2 same_tree=${3:-unknown}
   if [ -z "$file" ]; then
-    jq -cn --argjson leg "$leg" '$leg + {verdict: "UNKNOWN", reason: "run once by another session for every slice; no --shared-verdict cites its artifacts in this run", firstFailingLine: null, evidence: []}'
+    jq -cn --argjson leg "$leg" '$leg + {verdict: "UNKNOWN", reason: "no --cite \($leg.target) names the run that executes it", firstFailingLine: "not cited: \($leg.what)", evidence: []} | del(.what)'
     return 0
   fi
-  jq -c --argjson leg "$leg" --arg file "$file" '
-    (if .verdict == "PASS" or .verdict == "FAIL" then .verdict else "UNKNOWN" end) as $v |
-    $leg + {verdict: $v, reason: "cited: \(.reason // "no reason given")",
-      firstFailingLine: (if $v == "PASS" then null else (.firstFailingLine // .reason // null) end),
-      evidence: ([$file] + ((.evidence // []) | map(tostring)))}' "$file" 2>/dev/null ||
-    jq -cn --argjson leg "$leg" --arg file "$file" '$leg + {verdict: "UNKNOWN", reason: "the cited verdict file does not read as JSON", firstFailingLine: null, evidence: [$file]}'
+  jq -c --argjson leg "$leg" --arg file "$file" --arg same "$same_tree" '
+    (if .verdict == "PASS" or .verdict == "FAIL" then .verdict else "UNKNOWN" end) as $said |
+    ((.evidence // []) | map(tostring) | map(select(. != ""))) as $ev |
+    (if ($ev | length) == 0 then "the cited verdict names no evidence path"
+     elif (.commit // "") == "" then "the cited verdict names no commit it ran on"
+     elif $same == "false" then "it ran on \(.commit), whose packages/daemon tree is not the repair commit'"'"'s (there it read \($said))"
+     elif $same != "true" then "the packages/daemon tree of \(.commit) could not be compared with the repair commit'"'"'s"
+     else null end) as $why |
+    ($leg | del(.what)) + {verdict: (if $why == null then $said else "UNKNOWN" end), ranOn: (.commit // null),
+      reason: (if $why == null then "cited: \(.reason // "no reason given")" else "cited, not counted: \($why)" end),
+      firstFailingLine: (if $why == null and $said == "PASS" then null elif $why != null then $why else (.firstFailingLine // .reason // null) end),
+      evidence: ([$file] + $ev)}' "$file" 2>/dev/null ||
+    jq -cn --argjson leg "$leg" --arg file "$file" '($leg | del(.what)) + {verdict: "UNKNOWN", reason: "the cited verdict file does not read as JSON", firstFailingLine: "the cited verdict file does not read as JSON", evidence: [$file]}'
+}
+
+same_daemon_tree() {
+  local a b
+  a=$(git -C "$root" rev-parse --verify --quiet "$1^{commit}:packages/daemon" 2>/dev/null) || { [ -z "$1" ] || commit_of "$1" >/dev/null 2>&1; a=$(git -C "$root" rev-parse --verify --quiet "$1^{commit}:packages/daemon" 2>/dev/null) || { echo unknown; return 0; }; }
+  b=$(git -C "$root" rev-parse --verify --quiet "$2^{commit}:packages/daemon" 2>/dev/null) || { echo unknown; return 0; }
+  [ "$a" = "$b" ] && echo true || echo false
 }
 
 none_leg() {
@@ -249,14 +266,14 @@ fold_case() {
 }
 
 repair_ref='' compat_ref='' old_ref='' release_ref='' fixtures='' pg_bin='' gh_bin='' evidence='' cases_arg=''
-shared_args=() selected=()
+cite_args=() lineage_args=() selected=()
 parse_args() {
   local name each known entry
   local -a asked
   while [ "$#" -gt 0 ]; do
     case $1 in
       -h | --help) usage; exit 0 ;;
-      --repair-commit | --compat-commit | --old-commit | --release-commit | --fixtures | --shared-verdict | --pg-bin | --gh | --evidence | --cases)
+      --repair-commit | --compat-commit | --old-commit | --release-commit | --fixtures | --cite | --lineage | --pg-bin | --gh | --evidence | --cases)
         [ "$#" -ge 2 ] && [ -n "$2" ] || usage_error "$1 needs a value" ;;
       -*) usage_error "unknown argument: $1" ;;
       *) usage_error 'the entry takes no positional argument (the value is not shown)' ;;
@@ -267,7 +284,8 @@ parse_args() {
       --old-commit) old_ref=$2 ;;
       --release-commit) release_ref=$2 ;;
       --fixtures) fixtures=$2 ;;
-      --shared-verdict) shared_args+=("$2") ;;
+      --cite) cite_args+=("$2") ;;
+      --lineage) lineage_args+=("$2") ;;
       --pg-bin) pg_bin=$2 ;;
       --gh) gh_bin=$2 ;;
       --evidence) evidence=$2 ;;
@@ -280,16 +298,23 @@ parse_args() {
   : "${fixtures:=${V36_ACCEPTANCE_FIXTURES:-}}" "${pg_bin:=${V36_ACCEPTANCE_PG_BIN:-/usr/lib/postgresql/18/bin}}"
   : "${gh_bin:=${V36_ACCEPTANCE_GH:-}}" "${evidence:=${V36_ACCEPTANCE_EVIDENCE:-${TMPDIR:-/tmp}/v36-acceptance-evidence}}"
   : "${cases_arg:=${V36_ACCEPTANCE_CASES:-}}"
-  if [ "${#shared_args[@]}" = 0 ] && [ -n "${V36_ACCEPTANCE_SHARED:-}" ]; then
-    IFS=';' read -r -a shared_args <<<"$V36_ACCEPTANCE_SHARED"
+  if [ "${#cite_args[@]}" = 0 ] && [ -n "${V36_ACCEPTANCE_CITE:-}" ]; then
+    IFS=';' read -r -a cite_args <<<"$V36_ACCEPTANCE_CITE"
+  fi
+  if [ "${#lineage_args[@]}" = 0 ] && [ -n "${V36_ACCEPTANCE_LINEAGE:-}" ]; then
+    IFS=';' read -r -a lineage_args <<<"$V36_ACCEPTANCE_LINEAGE"
   fi
   [ -n "$repair_ref" ] || usage_error '--repair-commit (or V36_ACCEPTANCE_REPAIR) is required'
   [ -n "$compat_ref" ] || usage_error '--compat-commit (or V36_ACCEPTANCE_COMPAT) is required'
   [ -z "$fixtures" ] || [ -d "$fixtures" ] || usage_error '--fixtures names no directory (the value is not shown)'
   [ -z "$fixtures" ] || fixtures=$(cd "$fixtures" && pwd)
-  for entry in ${shared_args[@]+"${shared_args[@]}"}; do
-    [[ $entry =~ ^(rollback-compat|rollback-old)=.+ ]] || usage_error '--shared-verdict takes rollback-compat=FILE or rollback-old=FILE'
-    [ -f "${entry#*=}" ] || usage_error "--shared-verdict ${entry%%=*} names no file (the value is not shown)"
+  for entry in ${cite_args[@]+"${cite_args[@]}"}; do
+    [[ $entry =~ ^(v34-physical-inverse|v35-compat-boot|v35-downgrade-refused)=.+ ]] ||
+      usage_error '--cite takes v34-physical-inverse=FILE, v35-compat-boot=FILE or v35-downgrade-refused=FILE'
+    [ -f "${entry#*=}" ] || usage_error "--cite ${entry%%=*} names no file (the value is not shown)"
+  done
+  for entry in ${lineage_args[@]+"${lineage_args[@]}"}; do
+    [[ $entry =~ ^[a-z0-9-]+=[^=]+$ ]] || usage_error '--lineage takes NAME=REV, NAME in lower-case letters, digits and -'
   done
   if [ -z "$gh_bin" ]; then
     if [ -x /usr/local/libexec/gh-real ]; then gh_bin=/usr/local/libexec/gh-real; else gh_bin=$(command -v gh || true); fi
@@ -465,26 +490,31 @@ run_driver() {
 }
 
 pins_json() {
-  local fx='[]' sh='[]' entry dump
+  local fx='[]' ct lin entry dump commit
   if [ -n "$fixtures" ]; then
     fx=$(for dump in "$fixtures"/*.dump; do [ -f "$dump" ] && jq -cn --arg n "$(basename "$dump")" --arg s "$(sha "$dump")" '{name: $n, sha256: $s}'; done | jq -sc .)
   fi
-  for entry in ${shared_args[@]+"${shared_args[@]}"}; do
-    jq -cn --arg c "${entry%%=*}" --arg f "$evidence/shared/${entry%%=*}.json" --arg s "$(sha "${entry#*=}")" '{case: $c, file: $f, sha256: $s}'
-  done | jq -sc . >"$work/shared.json"
-  sh=$(cat "$work/shared.json")
+  ct=$(for entry in ${cite_args[@]+"${cite_args[@]}"}; do
+    jq -cn --arg c "${entry%%=*}" --arg f "cited/${entry%%=*}.json" --arg s "$(sha "${entry#*=}")" '{leg: $c, file: $f, sha256: $s}'
+  done | jq -sc .)
+  lin=$(for entry in ${lineage_args[@]+"${lineage_args[@]}"}; do
+    commit=$(git -C "$root" rev-parse --verify --quiet --end-of-options "${entry#*=}^{commit}" 2>/dev/null || true)
+    jq -cn --arg n "${entry%%=*}" --arg r "${entry#*=}" --arg c "$commit" \
+      --arg a "$([ -n "$commit" ] && git -C "$root" merge-base --is-ancestor "$commit" "$repair_commit" 2>/dev/null && echo true || echo false)" \
+      '{name: $n, ref: $r, commit: (if $c == "" then null else $c end), ancestorOfRepair: ($a == "true")}'
+  done | jq -sc .)
   jq -cn --arg old "$old_commit" --arg repair "$repair_commit" --arg compat "$compat_commit" --arg release "$release_commit" \
     --arg bare "$pinned_bare" --argjson contracts "$(printf '%s\n' "${pinned_contracts[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')" \
     --arg entryTree "$(git -C "$root" rev-parse HEAD 2>/dev/null || true)" \
     --arg entryChanged "$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null | wc -l)" \
     --arg compatInRepair "$(git -C "$root" merge-base --is-ancestor "$compat_commit" "$repair_commit" 2>/dev/null && echo true || echo false)" \
     --arg entry "$(sha "$root/scripts/e2e/v36-acceptance.sh")" --arg driver "$(sha "$root/scripts/e2e/v36-forward-repair.sh")" \
-    --arg rig "$(sha "$root/scripts/e2e/store-precheck.sh")" --argjson fixtures "$fx" --argjson shared "$sh" '
+    --arg rig "$(sha "$root/scripts/e2e/store-precheck.sh")" --argjson fixtures "$fx" --argjson cited "$ct" --argjson lineage "$lin" '
     {oldCommit: $old, repairCommit: $repair, compatCommit: $compat, releaseCommit: $release, bareCandidate: $bare,
      contracts: $contracts, compatIsAncestorOfRepair: ($compatInRepair == "true"),
      entryTree: {commit: $entryTree, trackedFilesChanged: ($entryChanged | tonumber)},
      scripts: {"v36-acceptance.sh": $entry, "v36-forward-repair.sh": $driver, "store-precheck.sh": $rig},
-     fixtures: $fixtures, sharedVerdicts: $shared}'
+     fixtures: $fixtures, citedVerdicts: $cited, lineage: $lineage}'
 }
 
 judge_all() {
@@ -518,12 +548,16 @@ judge_all() {
                   '. + {verdict: "UNKNOWN", reason: $why, firstFailingLine: $why, evidence: []}' <<<"$leg"
               fi
               ;;
-            shared)
+            cited)
               file=''
-              for entry in ${shared_args[@]+"${shared_args[@]}"}; do
-                [ "${entry%%=*}" != "$target" ] || file=$evidence/shared/$target.json
+              for entry in ${cite_args[@]+"${cite_args[@]}"}; do
+                [ "${entry%%=*}" != "$target" ] || file=$evidence/cited/$target.json
               done
-              shared_leg "$leg" "$file"
+              if [ -n "$file" ]; then
+                cited_leg "$leg" "$file" "$(same_daemon_tree "$(jq -r '.commit // ""' "$file" 2>/dev/null)" "$repair_commit")"
+              else
+                cited_leg "$leg" ''
+              fi
               ;;
             *) none_leg "$leg" ;;
           esac
@@ -589,8 +623,9 @@ main() {
     commit_of "$entry" >/dev/null || setup_failure+="the pinned commit $entry does not resolve, also after a fetch from origin; "
   done
   [ -z "$setup_failure" ] || exit 1
-  mkdir -p "$evidence/shared"
-  for entry in ${shared_args[@]+"${shared_args[@]}"}; do cp -- "${entry#*=}" "$evidence/shared/${entry%%=*}.json"; done
+  mkdir -p "$evidence/cited"
+  for entry in ${cite_args[@]+"${cite_args[@]}"}; do cp -- "${entry#*=}" "$evidence/cited/${entry%%=*}.json"; done
+  for entry in ${lineage_args[@]+"${lineage_args[@]}"}; do commit_of "${entry#*=}" >/dev/null 2>&1 || true; done
   run_go_legs
   run_rig
   run_driver
