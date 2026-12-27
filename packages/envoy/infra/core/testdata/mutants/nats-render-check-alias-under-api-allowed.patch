@@ -1,0 +1,14 @@
+# nats-render-check-alias-under-api-allowed: the render's check passes an alias under $JS.API., which the account's own JetStream also answers.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/alias-under-api
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -491,8 +491,6 @@
+ 		switch {
+ 		case alias == "":
+ 			refuse(clauseSameName, "a JetStream API request crosses into a JetStream-enabled account under its own name, which the account's own JetStream also answers")
+-		case strings.HasPrefix(alias, jsAPIPrefix):
+-			refuse(clauseAliasUnderAPI, "its alias %s lies under %s", alias, jsAPIPrefix)
+ 		case len(tokens) < 4 || tokens[0] != "$JS" || tokens[2] != "API":
+ 			refuse(clauseAliasPrefix, "its alias %s lies under no $JS.<alias>.API. prefix", alias)
+ 		case slices.Contains(reservedAliasTokens, tokens[1]):
