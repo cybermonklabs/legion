@@ -702,8 +702,8 @@ It applies two checks and refuses the first failure with its file and changed li
 - The first check reads each added or removed line.
   It refuses a folded module's path in any file.
   It refuses a carried label (`//x`, `//:x`, `:x`, or their `@`, `@@` and `@legion` forms, but not `"//conditions:default"`) in a BUILD, `.bzl` or `MODULE.bazel` file.
-  In Go source, where a bare `:x` is no label, it reads each line of a decoded string literal, ignoring `//conditions:default` there for labels but not for folded paths, and each comment body.
-  A comment marker followed directly by a label path (`//pkg/x` or `//:x`) counts as the label's own `//`; only a `//go:`, `//nolint`, `//lint:` or `//line` marker word is skipped, and a comment that starts with a one-segment package, such as `//ci:reads` or `//tools:go`, is not read as a label.
+  In Go source it reads each line of a decoded string literal and of each comment, where a bare `:x` is no label; for labels, not folded paths, it ignores `//conditions:default` in a string and `"//conditions:default"` in a comment.
+  A comment whose text after its `//` starts with a label path (`//pkg/x` or `//:x`) is read with that `//`; otherwise the leading `//` is dropped, with a `go:`, `nolint`, `lint:` or `line` marker word after it, so a comment that starts with a one-segment package, such as `//ci:reads` or `//tools:go`, is not read as a label.
   It refuses `name =`, `visibility =` or `default_visibility =` in a BUILD or `.bzl` file.
 
 - The second check parses both sides, takes out only the permitted dependency-edit forms, formats the rest, and refuses the first difference.

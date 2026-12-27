@@ -397,11 +397,11 @@ func nativeClockForbiddenGoTokens(data []byte, changed []nativeClockChangedLine)
 			if nativeClockFoldedPath.MatchString(segment) {
 				return line, "a folded module's path"
 			}
-			clean := nativeClockCleanSelectDefault(segment)
+			clean := segment
 			if tok == token.STRING {
 				clean = strings.ReplaceAll(clean, "//conditions:default", "")
 			}
-			if nativeClockGoCarriedLabel.MatchString(clean) {
+			if nativeClockGoCarriedLabel.MatchString(nativeClockCleanSelectDefault(clean)) {
 				return line, "a carried label"
 			}
 		}
@@ -840,40 +840,41 @@ func nativeClockChangedLineIn(expr build.Expr, changed []nativeClockChangedLine)
 	return start.Line, false
 }
 
-func nativeClockRemainderLine(item nativeClockRemainder, changed []nativeClockChangedLine) int {
-	line, found := item.line, slices.ContainsFunc(changed, func(ch nativeClockChangedLine) bool { return ch.line == item.line })
+func nativeClockItemLine(item nativeClockRemainder, changed []nativeClockChangedLine) (int, bool) {
 	if item.expr != nil {
-		line, found = nativeClockChangedLineIn(item.expr, changed)
+		return nativeClockChangedLineIn(item.expr, changed)
 	}
-	if !found && len(changed) > 0 {
-		return changed[0].line
-	}
-	return max(1, line)
+	return item.line, slices.ContainsFunc(changed, func(ch nativeClockChangedLine) bool { return ch.line == item.line })
 }
 
 func nativeClockCompareRemainder(file string, before, after []nativeClockRemainder, changed [2][]nativeClockChangedLine) string {
 	kind, i := nativeClockFirstMismatch(before, after, func(item nativeClockRemainder) string { return item.text })
+	var line int
+	var found bool
+	var detail string
 	switch kind {
 	case nativeClockMismatchNone:
 		return ""
 	case nativeClockMismatchRemoved:
-		line := nativeClockRemainderLine(before[i], changed[0])
-		return fmt.Sprintf("%s:%d: changes more than a dependency change needs: removed %q", file, line, nativeClockFirstLine(before[i].text))
+		line, found = nativeClockItemLine(before[i], changed[0])
+		detail = fmt.Sprintf("removed %q", nativeClockFirstLine(before[i].text))
 	case nativeClockMismatchAdded:
-		line := nativeClockRemainderLine(after[i], changed[1])
-		return fmt.Sprintf("%s:%d: changes more than a dependency change needs: added %q", file, line, nativeClockFirstLine(after[i].text))
+		line, found = nativeClockItemLine(after[i], changed[1])
+		detail = fmt.Sprintf("added %q", nativeClockFirstLine(after[i].text))
 	default:
 		if before[i].expr != nil && after[i].expr != nil {
-			line, found, detail := nativeClockFirstDiff(before[i].expr, after[i].expr, changed)
-			if !found && len(changed[1]) > 0 {
-				line = changed[1][0].line
-			} else if !found && len(changed[0]) > 0 {
-				line = changed[0][0].line
-			}
-			return fmt.Sprintf("%s:%d: changes more than a dependency change needs: %s", file, max(1, line), detail)
+			line, found, detail = nativeClockFirstDiff(before[i].expr, after[i].expr, changed)
+		} else {
+			line, found = nativeClockItemLine(after[i], changed[1])
+			detail = fmt.Sprintf("%q became %q", nativeClockFirstLine(before[i].text), nativeClockFirstLine(after[i].text))
 		}
-		return fmt.Sprintf("%s:%d: changes more than a dependency change needs: %q became %q", file, nativeClockRemainderLine(after[i], changed[1]), nativeClockFirstLine(before[i].text), nativeClockFirstLine(after[i].text))
 	}
+	if !found && len(changed[1]) > 0 {
+		line = changed[1][0].line
+	} else if !found && len(changed[0]) > 0 {
+		line = changed[0][0].line
+	}
+	return fmt.Sprintf("%s:%d: changes more than a dependency change needs: %s", file, max(1, line), detail)
 }
 
 func nativeClockFirstLine(text string) string {
