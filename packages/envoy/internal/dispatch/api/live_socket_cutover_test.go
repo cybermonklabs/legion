@@ -97,14 +97,15 @@ func TestLiveSocketCallersWithoutBuildRemainServed(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		arrange func(*testing.T) (*liveSocketRig, http.Header)
+		refused bool
 	}{
 		{"shared bearer", func(t *testing.T) (*liveSocketRig, http.Header) {
 			return newLiveSocketRig(t, testServerOptions{}, nil), withBearer("agent-token")
-		}},
+		}, false},
 		{"personal token", func(t *testing.T) (*liveSocketRig, http.Header) {
 			rig := newLiveSocketRig(t, testServerOptions{}, nil)
 			return rig, withBearer(personalTokenHolding(t, rig.database, model.ScopePerson))
-		}},
+		}, false},
 		{"broker session", func(t *testing.T) (*liveSocketRig, http.Header) {
 			broker := ciphertokentest.NewStubBroker(t)
 			caller := newBrokerCaller(t)
@@ -112,17 +113,28 @@ func TestLiveSocketCallersWithoutBuildRemainServed(t *testing.T) {
 			broker.Says(token, liveNamedToken(caller.jkt))
 			rig := newLiveSocketRig(t, testServerOptions{brokerTokens: stubBrokerTokens(t, broker)}, nil)
 			return rig, caller.presenting(t, http.MethodGet, "/ws/live", token, nil).Header
-		}},
+		}, false},
 		{"service token", func(t *testing.T) (*liveSocketRig, http.Header) {
 			issuer := newServiceTokenIssuer(t)
 			rig := newLiveSocketRig(t, testServerOptions{oidc: issuer.verifier(t)}, nil)
 			return rig, withBearer(issuer.mint(t, serviceTokenAudience))
-		}},
+		}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig, header := row.arrange(t)
 			oneSettledBuild(t, rig.database)
+			if row.refused {
+				conn, response, err := gws.DefaultDialer.Dial(rig.url, header)
+				if conn != nil {
+					_ = conn.Close()
+				}
+				if err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
+					t.Fatalf("service-account WebSocket upgrade: response %v, error %v, want HTTP 401", response, err)
+				}
+				_ = response.Body.Close()
+				return
+			}
 			client := rig.open(t, gws.DefaultDialer, header).read()
 			client.sendText(t, []byte(`{"type":"unsubscribe"}`))
 			client.refusal(t, "", "INVALID_FRAME")

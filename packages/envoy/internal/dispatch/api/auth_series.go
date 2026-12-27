@@ -23,7 +23,6 @@ type authCredential string
 
 const (
 	authCookie        authCredential = "cookie"
-	authIAP           authCredential = "iap"
 	authHeader        authCredential = "header"
 	authPersonalToken authCredential = "personal_token"
 	authBrokerToken   authCredential = "broker_token"
@@ -37,7 +36,7 @@ func registerAuthSeconds(registry *metrics.Registry) *metrics.Histogram {
 		return nil
 	}
 	return registry.NewHistogram(authSecondsMetric,
-		"Time each request, and each socket upgrade, spent resolving its credential and in the limited-token and scope gates, summed over every place it did so and never counting its handler's work between them, by the credential it presented: cookie, iap, header, personal_token, broker_token, shared_token, service_token or none.",
+		"Time each request, and each socket upgrade, spent resolving its credential and in the limited-token and scope gates, summed over every place it did so and never counting its handler's work between them, by the credential it presented: cookie, header, personal_token, broker_token, shared_token, service_token or none.",
 		authSecondsBuckets)
 }
 
@@ -140,8 +139,6 @@ func signInCredential(signIn identity.Identity, r *http.Request) authCredential 
 	switch signIn.(type) {
 	case nil, identity.NoBrowserIdentity:
 		return authNone
-	case identity.IAPIdentity:
-		return presentedAs(identity.HasIAPAssertion(r), authIAP)
 	case identity.HeaderIdentity:
 		return presentedAs(strings.TrimSpace(r.Header.Get(identity.UserHeader)) != "", authHeader)
 	}

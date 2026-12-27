@@ -35,6 +35,7 @@ const (
 type legionCredential struct {
 	name    string
 	verdict legionVerdict
+	status  int
 	code    string
 	send    func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
 }
@@ -79,16 +80,17 @@ func newLegionStatusRigOn(t *testing.T, serving testServerOptions) *legionStatus
 		{name: "a project's broker token", send: broker("a-project-token", liveNamedToken(caller.jkt))},
 		{name: "a job's named broker token", send: broker("a-job-named-token", liveJobNamedToken(caller.jkt))},
 		{name: "a job's public broker token", send: broker("a-job-public-token", liveJobPublicToken(caller.jkt))},
-		{name: "a pod's Kubernetes token", send: bearer(issuer.mint(t, serviceTokenAudience), sessionActor())},
+		{name: "a pod's Kubernetes token", verdict: legionRefusedFirst, status: http.StatusUnauthorized, code: "UNAUTHORIZED",
+			send: bearer(issuer.mint(t, serviceTokenAudience), sessionActor())},
 		{name: legionBrowserSignIn, send: func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
 			return dispatchRequest(t, rig.handler, method, path, body, brokerTestPerson)
 		}},
 		{name: "a personal token holding person", send: bearer(personalTokenHolding(t, rig.database, model.ScopePerson), sessionActor())},
 		{name: legionPersonScopedToken, send: broker("a-person-scoped-token", personScoped)},
 		{name: legionDaemonToken, send: broker("the-daemon-token", liveDaemonToken(caller.jkt))},
-		{name: "a read-only broker token", verdict: legionRefusedFirst, code: contracts.DispatchReadOnlyToken,
+		{name: "a read-only broker token", verdict: legionRefusedFirst, status: http.StatusForbidden, code: contracts.DispatchReadOnlyToken,
 			send: broker("a-read-only-token", readOnlyToken(caller.jkt))},
-		{name: "the broker token of a machine nobody signed in on", verdict: legionRefusedFirst, code: contracts.DispatchSignInRequired,
+		{name: "the broker token of a machine nobody signed in on", verdict: legionRefusedFirst, status: http.StatusForbidden, code: contracts.DispatchSignInRequired,
 			send: broker("a-service-token", serviceOnlyToken(caller.jkt))},
 	}
 	return rig

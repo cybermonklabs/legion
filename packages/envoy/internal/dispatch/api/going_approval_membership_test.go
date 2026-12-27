@@ -47,7 +47,7 @@ func newRenewableCommandWitness(t *testing.T) (commandWitness, *oidctest.Issuer)
 	person := w.server.deps.Identity.(identity.CookieIdentity)
 	rule := identity.DomainRule{Domain: domain}
 	person.Membership.SignIn, person.Membership.Rule = flow, rule
-	if err := rule.WriteSignIn(ctx, person.Membership.People, commandWitnessAlice, signedIn.Claims.Subject, signedIn.RefreshToken, signedIn.Claims.Name); err != nil {
+	if err := rule.WriteSignIn(ctx, person.Membership.People, commandWitnessAlice, signedIn.Claims.Subject, signedIn.RefreshToken, signedIn.Claims.Name, signedIn.Claims.HostedDomain, nil); err != nil {
 		t.Fatalf("fixture: record issuer sign-in: %v", err)
 	}
 	generation, found, err := person.Sessions.CurrentSessionGeneration(ctx, commandWitnessAlice)

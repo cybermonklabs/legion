@@ -21,52 +21,64 @@ var errUncheckable = errors.New("hold: whether Dispatch holds this person cannot
 
 var errDeadlinePassed = errors.New("hold: the answer that the person is not held has passed its deadline")
 
-var (
-	errNoDeadline = errors.New("hold: the answer that the person is not held names no deadline, which this broker requires")
-	errNoAnswer   = errors.New("hold: no answer is kept for the person, which this broker requires while Dispatch cannot be asked")
-)
-
 const askTimeout = 3 * time.Second
 
 const readReserve = 500 * time.Millisecond
 
+const DecisionBudget = askTimeout + readReserve
+
 var errNoTimeToAsk = errors.New("hold: the caller had no time left to ask Dispatch")
+
+var errAdmissionAskBudget = errors.New("hold: the request ran out of time to check the person's hold")
+
+type checkMode uint8
+
+const (
+	waitingCheck checkMode = iota
+	admissionCheck
+	natsCheck
+)
 
 const logEvery = time.Minute
 
 const maxRemembered = 4096
 
 type Config struct {
-	Access          *projectaccess.Client
-	Log             *slog.Logger
-	Metrics         *metrics.Registry
-	Now             func() time.Time
-	Clock           clock.Clock
-	RequireDeadline bool
-	// AskTimeout replaces askTimeout when positive, for a test of a bound behind the ask that must
-	// not wait the ask out; no deployment sets it.
+	Access      *projectaccess.Client
+	Log         *slog.Logger
+	Metrics     *metrics.Registry
+	Now         func() time.Time
+	Clock       clock.Clock
+	TimingScale clock.DurationScale
+	// AskTimeout overrides the default wait for a test that exercises a later deadline.
 	AskTimeout time.Duration
 }
 
 type Gate struct {
-	access          *projectaccess.Client
-	log             *slog.Logger
-	unchecked       *metrics.Counter
-	now             func() time.Time
-	clock           clock.Clock
-	requireDeadline bool
-	askTimeout      time.Duration
+	access      *projectaccess.Client
+	log         *slog.Logger
+	unchecked   *metrics.Counter
+	now         func() time.Time
+	clock       clock.Clock
+	askTimeout  time.Duration
+	readReserve time.Duration
 
-	mu            sync.Mutex
-	warned        map[string]time.Time
-	refusalLogged time.Time
-	noHeldLogged  time.Time
+	mu               sync.Mutex
+	warned           map[string]time.Time
+	refusalLogged    time.Time
+	noKindTimeLogged time.Time
+	noHeldLogged     time.Time
 }
 
 func New(cfg Config) *Gate {
 	g := &Gate{
-		access: cfg.Access, log: cfg.Log, now: cfg.Now, clock: cfg.Clock, requireDeadline: cfg.RequireDeadline, askTimeout: cfg.AskTimeout,
-		warned: map[string]time.Time{},
+		access:      cfg.Access,
+		log:         cfg.Log,
+		now:         cfg.Now,
+		clock:       cfg.Clock,
+		askTimeout:  cfg.AskTimeout,
+		readReserve: cfg.TimingScale.Duration(readReserve),
+		warned:      map[string]time.Time{},
 	}
 	if g.log == nil {
 		g.log = slog.Default()
@@ -78,7 +90,7 @@ func New(cfg Config) *Gate {
 		g.clock = clock.Real()
 	}
 	if g.askTimeout <= 0 {
-		g.askTimeout = askTimeout
+		g.askTimeout = cfg.TimingScale.Duration(askTimeout)
 	}
 	if cfg.Metrics != nil {
 		g.unchecked = cfg.Metrics.NewCounter("broker_hold_unchecked_total",
@@ -87,7 +99,7 @@ func New(cfg Config) *Gate {
 	return g
 }
 
-func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error) {
+func (g *Gate) checkUntil(ctx context.Context, person string, mode checkMode, pendingUntil *time.Time) (time.Time, error) {
 	if g == nil {
 		return time.Time{}, nil
 	}
@@ -97,24 +109,26 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 	}
 	bound := g.askTimeout
 	if deadline, ok := ctx.Deadline(); ok {
-		if left := deadline.Sub(g.clock.Now()) - readReserve; left < bound {
+		if left := deadline.Sub(g.clock.Now()) - g.readReserve; left < bound {
 			bound = left
 		}
 	}
+	var answer projectaccess.PersonAnswer
+	var err error
 	if bound <= 0 {
-		answer, err := g.access.Person(projectaccess.CachedOnly(ctx), person)
-		switch {
-		case err == nil:
-			return g.answered(person, answer)
-		case errors.Is(err, projectaccess.ErrNoHeldField):
-			g.logNoHeld(person, err)
-			return g.unasked(ctx, person, err)
+		if mode == natsCheck {
+			answer, err = g.access.PersonStartingAsk(ctx, person, g.clock, g.askTimeout)
+		} else {
+			answer, err = g.access.PersonWaitingForAsk(projectaccess.CachedOnly(ctx), person, g.clock, g.askTimeout)
 		}
-		return g.unasked(ctx, person, errNoTimeToAsk)
+		if _, pending := err.(*projectaccess.PendingPersonAsk); !pending && errors.Is(err, projectaccess.ErrNotCached) {
+			err = errNoTimeToAsk
+		}
+	} else {
+		askCtx, cancel := g.clock.WithTimeout(ctx, bound)
+		answer, err = g.access.PersonWaitingForAsk(askCtx, person, g.clock, g.askTimeout)
+		cancel()
 	}
-	askCtx, cancel := g.clock.WithTimeout(ctx, bound)
-	answer, err := g.access.Person(askCtx, person)
-	cancel()
 	switch {
 	case err == nil:
 		return g.answered(person, answer)
@@ -124,14 +138,11 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 	case errors.Is(err, projectaccess.ErrNoHeldField):
 		g.logNoHeld(person, err)
 	}
-	return g.unasked(ctx, person, err)
+	return g.unasked(ctx, person, err, mode, pendingUntil)
 }
 
 func (g *Gate) notHeld(person string, until, asOf time.Time) (time.Time, error) {
-	switch {
-	case until.IsZero() && g.requireDeadline:
-		return time.Time{}, fmt.Errorf("%w: %s: %w", errUncheckable, person, errNoDeadline)
-	case !until.IsZero() && (until.Equal(asOf) || !until.After(g.now())):
+	if !until.IsZero() && (until.Equal(asOf) || !until.After(g.now())) {
 		return time.Time{}, fmt.Errorf("%w: %s: %w, %s", errUncheckable, person, errDeadlinePassed, until.UTC().Format(time.RFC3339Nano))
 	}
 	return until, nil
@@ -147,7 +158,7 @@ func (g *Gate) answered(person string, answer projectaccess.PersonAnswer) (time.
 	return time.Time{}, fmt.Errorf("%w: %s", errHeld, person)
 }
 
-func (g *Gate) unasked(ctx context.Context, person string, cause error) (time.Time, error) {
+func (g *Gate) unasked(ctx context.Context, person string, cause error, mode checkMode, pendingUntil *time.Time) (time.Time, error) {
 	kept, found, readErr := g.access.KeptHold(ctx, person)
 	switch {
 	case kept.Unkept != nil:
@@ -156,8 +167,6 @@ func (g *Gate) unasked(ctx context.Context, person string, cause error) (time.Ti
 		return time.Time{}, fmt.Errorf("%w: %s: Dispatch could not be asked (%w), and its last answer could not be read: %w", errUncheckable, person, cause, readErr)
 	case found && kept.Held:
 		return time.Time{}, fmt.Errorf("%w: %s, by Dispatch's last answer, as of %s", errHeld, person, kept.AsOf.UTC().Format(time.RFC3339Nano))
-	case !found && g.requireDeadline:
-		return time.Time{}, fmt.Errorf("%w: %s: Dispatch could not be asked (%w): %w", errUncheckable, person, cause, errNoAnswer)
 	}
 	var until time.Time
 	if found && kept.NotHeldUntil != nil {
@@ -168,6 +177,13 @@ func (g *Gate) unasked(ctx context.Context, person string, cause error) (time.Ti
 		if until, err = g.notHeld(person, until, kept.AsOf); err != nil {
 			return time.Time{}, fmt.Errorf("%w, by Dispatch's last answer while it could not be asked (%w)", err, cause)
 		}
+	}
+	pending, asking := cause.(*projectaccess.PendingPersonAsk)
+	if mode == admissionCheck && (cause == errNoTimeToAsk || asking) {
+		return time.Time{}, errAdmissionAskBudget
+	}
+	if pendingUntil != nil && asking {
+		*pendingUntil = pending.Until
 	}
 	if errors.Is(cause, projectaccess.ErrNoHeldField) {
 		return until, nil
@@ -206,12 +222,17 @@ func (g *Gate) logRefusal(person string, err error) {
 
 func (g *Gate) logNoHeld(person string, err error) {
 	now := g.now()
+	message := "broker: Dispatch answered a person's member kind but could not read whether it holds their credentials; answering each person from the last hold answer kept for them"
+	stamp := &g.noHeldLogged
+	if errors.Is(err, projectaccess.ErrNoMemberKindTime) {
+		message = "broker: Dispatch's person answer carries no member_kind_as_of, as a Dispatch older than this broker sends; answering each person from the last hold answer kept for them"
+		stamp = &g.noKindTimeLogged
+	}
 	g.mu.Lock()
-	due := g.due(&g.noHeldLogged, now)
+	due := g.due(stamp, now)
 	g.mu.Unlock()
 	if due {
-		g.log.Warn("broker: Dispatch answers no held, as a Dispatch older than the hold does; serving each person on the last answer Dispatch gave for them",
-			"person", person, "error", err)
+		g.log.Warn(message, "person", person, "error", err)
 	}
 }
 

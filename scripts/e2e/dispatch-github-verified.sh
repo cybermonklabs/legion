@@ -438,7 +438,6 @@ verified_binaries() {
   mkdir -p "$dgv_verified_dir"
   static_dispatch "$dgv_verified_dir/"
   static_build "$dgv_verified_dir/" ./cmd/dev-oidc-issuer ./internal/testnats/cmd/natsd
-  CGO_ENABLED=0 go test -c -tags testhooks -ldflags='-s -w' -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatch
   if [ -d ./internal/testnats/cmd/fixturebuckets ]; then
     static_build "$dgv_verified_dir/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
   else
@@ -561,7 +560,6 @@ profile_env() {
       echo DISPATCH_E2E_SIGNIN=oidc
       echo "DISPATCH_E2E_BROKER_BIN_DIR=$dgv_verified_dir"
       echo "DISPATCH_E2E_SERVER_BIN=$dgv_verified_dir/dispatch"
-      echo "DISPATCH_E2E_IAP_SERVER_BIN=$dgv_verified_dir/dispatch-iap-e2e"
       echo "DISPATCH_E2E_ISSUER_BIN=$dgv_verified_dir/dev-oidc-issuer"
       echo "DISPATCH_E2E_LISTENER_BIN=$dgv_listener_bin"
       if [ "$1" = cache ]; then echo DISPATCH_E2E_GITHUB_EVENTS=1; fi

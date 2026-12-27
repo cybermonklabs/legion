@@ -584,18 +584,19 @@ type PrivateProjectChannels struct {
 }
 
 // PersonAnswer is one person's member kind as the membership answer spells it (access.PersonAnswer,
-// served by GET /api/v1/access/person), with Holder as AccessAnswer carries it. AsOf is the
-// database time of the read the answer rests on. Held is whether Dispatch holds the person's
-// personal tokens and broker credentials until they sign in again: the route answers false, since
-// this Dispatch holds no person's. NotHeldUntil, when an answer that is not held stops being
-// served under IAP identity, is left absent.
+// served by GET /api/v1/access/person), with Holder as AccessAnswer carries it. MemberKindAsOf is
+// the database time of the read the member kind rests on, and AsOf that of the read Held rests
+// on. Held is whether Dispatch holds the person's personal tokens and broker credentials until
+// they sign in again; the route leaves Held and AsOf absent where it cannot read that.
+// NotHeldUntil is left absent.
 type PersonAnswer struct {
-	Person       string     `json:"person"`
-	MemberKind   string     `json:"member_kind" enum:"full,restricted,none"`
-	Holder       *bool      `json:"holder,omitempty"`
-	Held         *bool      `json:"held,omitempty"`
-	AsOf         time.Time  `json:"as_of"`
-	NotHeldUntil *time.Time `json:"not_held_until,omitempty"`
+	Person         string     `json:"person"`
+	MemberKind     string     `json:"member_kind" enum:"full,restricted,none"`
+	MemberKindAsOf time.Time  `json:"member_kind_as_of"`
+	Holder         *bool      `json:"holder,omitempty"`
+	Held           *bool      `json:"held,omitempty"`
+	AsOf           time.Time  `json:"as_of,omitzero"`
+	NotHeldUntil   *time.Time `json:"not_held_until,omitempty"`
 }
 
 // The member kinds the membership answer spells: MemberKind's two, and MemberAnswerNone for a
