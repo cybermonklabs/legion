@@ -72,6 +72,12 @@ The three share one module, which pins their dependency versions, and one image;
 - The listener and Dispatch share `internal/mergestate`, the merge-state reads owed to pull requests with a subscribed session, kept in the `envoy_merge_state` bucket, which has no expiry.
   A push to such a pull request's head or base, a new subscription and the listener's store becoming ready owe a read; Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own consumer.
 
+- `publish` is a public package, because the daemon's module calls it: it stores the daemon's state lane and agent-input family in the notification stream over the daemon's own connection and grant.
+  A publication id ends in a nonce that the daemon stores in its outbox row before the first publish, so a duplicate answer is always the row's own earlier publish, and a row that is sent again is stored once.
+  A `Refused` answer never clears and an `Outage` can: a caller drops a row only on a refusal, so an answer that could be either, such as a lost acknowledgement, is an outage.
+  The first publisher on a connection owns its error handler, because the server refuses a subject outside the grant only through that handler, and the error names a subject, not a publish.
+  Publishes to one subject therefore go one at a time, and a flush separates a call from the errors of an earlier uncertain one, so every publish to a subject that the package manages goes through it.
+
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
