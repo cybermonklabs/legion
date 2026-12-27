@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type agentStreamHistoryQuery struct {
@@ -40,20 +41,12 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.StreamUnavailable, "this deployment has no agent conversation relay (it needs NATS)")
 		return
 	}
-	reader := s.requestReader(r)
-	viewer, err := s.requestViewer(r.Context())
+	allowed, err := s.mayRelaySession(r.Context(), r, sessionID, s.requestViewer)
 	if err != nil {
-		writeError(w, r, apicode.InternalError, "the history request could not verify access to the session")
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader.Viewer = &viewer
-	readerCtx := socketReaderContext(r.Context(), reader)
-	allowed, err := s.socketReadsSession(readerCtx, sessionID)
-	if err != nil {
-		writeError(w, r, apicode.InternalError, "the history request could not verify access to the session")
-		return
-	}
-	ctx, cancel := s.clock().WithTimeout(readerCtx, agentStreamReplayTimeout)
+	ctx, cancel := s.clock().WithTimeout(r.Context(), agentStreamReplayTimeout)
 	defer cancel()
 	var frame agentstream.Frame
 	if allowed {
@@ -62,16 +55,11 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		err = agentstream.ErrNoResponder
 	}
 	if err == nil {
-		viewer, resolveErr := s.resolveSocketViewer(r.Context(), s.requestReader(r))
-		if resolveErr != nil {
-			writeError(w, r, apicode.InternalError, "the history request could not verify access to the session")
-			return
-		}
-		rechecked := s.requestReader(r)
-		rechecked.Viewer = &viewer
-		allowed, resolveErr = s.socketReadsSession(socketReaderContext(r.Context(), rechecked), sessionID)
-		if resolveErr != nil {
-			writeError(w, r, apicode.InternalError, "the history request could not verify access to the session")
+		allowed, err = s.mayRelaySession(r.Context(), r, sessionID, func(ctx context.Context) (model.Viewer, error) {
+			return s.resolveSocketViewer(ctx, s.requestReader(r))
+		})
+		if err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		if !allowed {

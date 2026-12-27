@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"slices"
 
 	gws "github.com/gorilla/websocket"
 
@@ -20,9 +22,10 @@ func socketViewerKey(viewer model.Viewer) string {
 	return string(encoded)
 }
 
-func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
+func (h *deliveryHub) refreshSocketReaders(g *hubGeneration, kept map[*deliverySub]struct{}) {
 	epoch := h.server.socketAccess.Epoch()
 	h.mu.Lock()
+	maps.DeleteFunc(kept, func(sub *deliverySub, _ struct{}) bool { return g.conns[sub.conn][sub.id] != sub })
 	var pending []*deliverySub
 	for _, subs := range g.conns {
 		for _, sub := range subs {
@@ -34,16 +37,24 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
 	h.mu.Unlock()
 	for _, sub := range pending {
 		check, cancel := h.server.socketReadContext(g.readContext())
-		viewer, err := h.server.socketViewer(check, sub.caller, epoch)
+		viewer, unread, err := h.server.socketViewer(check, sub.caller, epoch)
 		cancel()
 		if err != nil || epochEnded(epoch) {
 			return
+		}
+		if unread {
+			kept[sub] = struct{}{}
+			continue
 		}
 		h.mu.Lock()
 		if g.conns[sub.conn][sub.id] != sub {
 			h.mu.Unlock()
 			continue
 		}
+		_, wasKept := kept[sub]
+		delete(kept, sub)
+		// Row security hides the rows of a project that the list lacks, so a body made from the older list is short.
+		relisted := wasKept && !slices.Equal(sub.caller.Viewer.Sees, viewer.Sees)
 		reader := sub.caller
 		reader.Viewer = &viewer
 		spec := sub.view.spec
@@ -66,7 +77,7 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
 		sub.caller, sub.readerEpoch = reader, epoch
 		if spec.key == sub.view.spec.key {
 			sub.view.spec.reader, sub.view.spec.readerEpoch = &reader, epoch
-			if spec.isScopedDelivery() && sub.view.bodyEpoch != epoch {
+			if relisted || spec.isScopedDelivery() && sub.view.bodyEpoch != epoch {
 				h.markDirtyLocked(g, sub.view, h.clock.Now(), deliveryCauseSubscribe)
 			}
 			h.mu.Unlock()
@@ -149,13 +160,15 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 		return socket.writeFrame(ctx, frame.wire)
 	}
 	server := frame.hub.server
+	if server.nothingRestricted() {
+		return socket.writeOpenDeliveryFrame(ctx, frame)
+	}
 	check, cancel := server.socketReadContext(poolguard.ForConcurrentWorker(ctx))
 	defer cancel()
 	for {
 		reader, epoch, err := server.liveSocketReader(check, socket)
 		if err != nil || reader.Viewer == nil {
-			socket.close(gws.CloseTryAgainLater, "")
-			return false
+			return socket.writeUnreadDeliveryFrame(ctx, frame)
 		}
 		if freshness && reader.Viewer.Restricted {
 			return true
@@ -174,13 +187,11 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 		}
 		projected, err := server.projectDeliveryFrame(server.requestContext(socketReaderContext(check, reader)), frame)
 		if err != nil {
-			socket.close(gws.CloseTryAgainLater, "")
-			return false
+			return socket.writeUnreadDeliveryFrame(ctx, frame)
 		}
 		if epochEnded(epoch) {
 			if check.Err() != nil {
-				socket.close(gws.CloseTryAgainLater, "")
-				return false
+				return socket.writeUnreadDeliveryFrame(ctx, frame)
 			}
 			continue
 		}
@@ -207,6 +218,26 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 		}
 		return socket.writeFrame(ctx, projected)
 	}
+}
+
+func (socket *liveSocket) writeUnreadDeliveryFrame(ctx context.Context, frame queuedDeliveryFrame) bool {
+	if frame.hub.server.nothingRestricted() {
+		return socket.writeOpenDeliveryFrame(ctx, frame)
+	}
+	socket.close(gws.CloseTryAgainLater, "")
+	return false
+}
+
+func (socket *liveSocket) writeOpenDeliveryFrame(ctx context.Context, frame queuedDeliveryFrame) bool {
+	if _, freshness := frame.wire.(DeliveryLiveFreshness); !freshness && socket.deliveryDiscard[frame.sub] {
+		if !frame.snapshot {
+			return true
+		}
+		delete(socket.deliveryDiscard, frame.sub)
+	}
+	// The page now holds this frame's freshness, so the next one projected for it differs from what was last sent.
+	socket.deliveryFreshnessSent = nil
+	return socket.writeFrame(ctx, frame.wire)
 }
 
 func (socket *liveSocket) noteSnapshotFreshness(frame queuedDeliveryFrame) {

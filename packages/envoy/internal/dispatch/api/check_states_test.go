@@ -189,7 +189,7 @@ func (r *checkStatesRig) settlerOf(t *testing.T, deps Deps, caller string, hooks
 	if err != nil {
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
 	}
-	return newCheckStatesSettler(deps, leases, checkStatesTestSchedule, hooks)
+	return newCheckStatesSettler(deps.systemWork(), leases, checkStatesTestSchedule, hooks)
 }
 
 func (r *checkStatesRig) countedSettler(t *testing.T, caller string) (*checkStatesSettler, *statementCounter) {

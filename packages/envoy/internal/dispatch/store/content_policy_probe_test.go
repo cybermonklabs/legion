@@ -309,6 +309,7 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		row["settled_at"] = "'2026-01-02'"
 	case "outbox_role_undelivered_notes":
 		row["event_id"] = "(select id from events where issue_key = " + QuoteLiteral(issue) + " order by id limit 1)"
+		row["posted_at"], row["message_id"] = "null", "null"
 	case "document_edit_notices":
 		row["editors"], row["last_editor"], row["due_at"] = "'[]'", "null", "null"
 	case "embeddings", "meaning_vectors", "meaning_vectors_default":

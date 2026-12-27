@@ -86,13 +86,12 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.SessionIDInput, problem)
 		return
 	}
-	viewer, err := s.requestViewer(ctx)
+	allowed, err := s.mayRelaySession(ctx, r, sessionID, s.requestViewer)
 	if err != nil {
-		writeAgentInterruptNoResponder(w, r)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	allowed, err := s.interruptSessionReadable(ctx, r, viewer, sessionID)
-	if err != nil || !allowed {
+	if !allowed {
 		writeAgentInterruptNoResponder(w, r)
 		return
 	}
@@ -149,18 +148,22 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 			recordError = err != nil
 			response.Withdrawn = &withdrawn
 		}
+	} else {
+		cause = "unreadable"
 	}
-	viewer, checkErr := s.resolveSocketViewer(ctx, s.requestReader(r))
-	if checkErr == nil {
-		allowed, checkErr = s.interruptSessionReadable(ctx, r, viewer, sessionID)
+	allowed, checkErr := s.mayRelaySession(ctx, r, sessionID, func(ctx context.Context) (model.Viewer, error) {
+		return s.resolveSocketViewer(ctx, s.requestReader(r))
+	})
+	if checkErr != nil {
+		s.writeHandlerError(w, r, checkErr)
+		return
 	}
-	if checkErr != nil || !allowed {
+	if !allowed {
 		outcome, cause = "no_answer", "no_responder"
 		writeAgentInterruptNoResponder(w, r)
 		return
 	}
 	if !valid {
-		cause = "unreadable"
 		writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
 		return
 	}
@@ -177,6 +180,22 @@ func interruptSessionID(raw string) (sessionID, problem string) {
 		problem = "session_id must be a session uuid"
 	}
 	return sessionID, problem
+}
+
+// mayRelaySession reports whether the caller may read what the session answers. While nothing is restricted it reads no
+// access, so that a failed read cannot take the place of an answer that the session gave. A route asks again after its
+// wait for the session, since a first restriction can come during it.
+func (s *server) mayRelaySession(
+	ctx context.Context, r *http.Request, sessionID string, viewerOf func(context.Context) (model.Viewer, error),
+) (bool, error) {
+	if s.nothingRestricted() {
+		return true, nil
+	}
+	viewer, err := viewerOf(ctx)
+	if err != nil {
+		return false, err
+	}
+	return s.interruptSessionReadable(ctx, r, viewer, sessionID)
 }
 
 func (s *server) interruptSessionReadable(ctx context.Context, r *http.Request, viewer model.Viewer, sessionID string) (bool, error) {

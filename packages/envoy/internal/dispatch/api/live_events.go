@@ -277,11 +277,24 @@ func (d *socketEventDelivery) visiblePage(page []relayedEvent) ([]relayedEvent, 
 }
 
 func (d *socketEventDelivery) refresh(ctx context.Context) bool {
+	asked := false
 	for {
 		select {
 		case <-d.epoch:
 		default:
-			return true
+			if asked || !d.keepsOlderViewer() {
+				return true
+			}
+			current, epoch, err := d.server.socketViewContext(ctx, d.stream)
+			if err != nil {
+				endEventsBehind(ctx, d.stream, d.sub, -1, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
+				return false
+			}
+			// Another epoch means that d.epoch has ended, so the frames dropped for it are still to be read again.
+			if epoch == d.epoch {
+				d.ctx, asked = current, true
+			}
+			continue
 		}
 		progress, ok := flushEventWrites(ctx, d.stream)
 		if !ok {
@@ -300,6 +313,7 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
 			return false
 		}
+		asked = true
 		if len(progress.dropped) == 0 {
 			continue
 		}
@@ -314,6 +328,11 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 			}
 		}
 	}
+}
+
+func (d *socketEventDelivery) keepsOlderViewer() bool {
+	stream, ok := d.stream.(*liveSubscriptionStream)
+	return ok && !stream.socket.viewerReadIn(d.epoch)
 }
 
 func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEvent) ([]queuedLiveEvent, error) {

@@ -25,9 +25,10 @@ func (h *deliveryHub) work(g *hubGeneration) {
 			timer.Stop()
 		}
 	}()
+	kept := map[*deliverySub]struct{}{}
 	for {
 		accessEpoch := h.server.socketAccess.Epoch()
-		h.refreshSocketReaders(g)
+		h.refreshSocketReaders(g, kept)
 		for h.runDue(g) {
 		}
 		now := h.clock.Now()
@@ -35,6 +36,9 @@ func (h *deliveryHub) work(g *hubGeneration) {
 		h.judgeLocked(g, now)
 		next, ok := h.nextWakeLocked(g, now)
 		h.mu.Unlock()
+		if retry := now.Add(deliveryLiveRetry); len(kept) > 0 && (!ok || retry.Before(next)) {
+			next, ok = retry, true
+		}
 		if timer != nil {
 			timer.Stop()
 			timer = nil

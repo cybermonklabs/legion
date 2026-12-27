@@ -32,6 +32,14 @@ func (s *server) documentRoomReads(ctx context.Context, reader documentSocketRea
 	check, cancel := s.socketReadContext(poolguard.ForConcurrentWorker(ctx))
 	defer cancel()
 	for {
+		epoch := s.socketAccess.Epoch()
+		if ctx.Err() == nil && s.nothingRestricted() {
+			// The epoch ends with the first restriction, and the write after it reads the viewer and the room.
+			privacy.mu.Lock()
+			privacy.epoch, privacy.allowed, privacy.read, privacy.allPublic = epoch, true, true, true
+			privacy.mu.Unlock()
+			return true, nil
+		}
 		if check.Err() != nil {
 			return false, check.Err()
 		}
@@ -42,7 +50,6 @@ func (s *server) documentRoomReads(ctx context.Context, reader documentSocketRea
 		if read && allPublic && !epochEnded(previous) {
 			return allowed, nil
 		}
-		epoch := s.socketAccess.Epoch()
 		if !read {
 			if viewer, held := socketContextViewer(ctx); held {
 				allPublic = viewerSeesEveryRow(viewer)
@@ -50,12 +57,18 @@ func (s *server) documentRoomReads(ctx context.Context, reader documentSocketRea
 		} else if previous != epoch {
 			viewer, err := s.resolveSocketViewer(check, reader.actor)
 			if err != nil {
+				if s.nothingRestricted() {
+					continue
+				}
 				return false, err
 			}
 			allPublic = viewerSeesEveryRow(viewer)
 		}
 		allowed, err := reader.credential.canReadRoom(check, s.deps.System.Pool, room)
 		if err != nil {
+			if s.nothingRestricted() {
+				continue
+			}
 			return false, err
 		}
 		if epochEnded(epoch) {

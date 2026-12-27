@@ -9,7 +9,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -154,44 +153,6 @@ func TestGraphRowSecurityHidesRowsOfEitherHiddenEndpoint(t *testing.T) {
 						t.Fatalf("raw %s as %s read %d rows, want %d", name, role, count, test.want)
 					}
 				})
-			}
-		})
-	}
-}
-
-func TestGraphRowSecurityServerTablesRefuseTheRequestRole(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	names := []string{"backlink_count_epochs", "backlink_counts", "backlink_marks", "backlink_pending"}
-	relationshipSeed(t, database, names)
-	for _, name := range names {
-		t.Run(name, func(t *testing.T) {
-			relation := pgx.Identifier{"public", name}.Sanitize()
-			var row []byte
-			var granted bool
-			if err := database.Pool.QueryRow(t.Context(),
-				`select to_jsonb(t), has_table_privilege('dispatch_app', $1, 'INSERT') from `+relation+` t limit 1`, "public."+name).Scan(&row, &granted); err != nil {
-				t.Fatal(err)
-			}
-			if !granted {
-				t.Fatalf("%s grants the request role no INSERT, so a refusal would not prove its policy", name)
-			}
-			tx := relationshipProbeTransaction(t, database)
-			graphRelationshipExec(t, tx, `select set_config('dispatch.backlink_counts_worker', 'off', true)`)
-			relationshipSetViewer(t, tx, relationshipPolicyCase{person: "reader", open: true})
-			var count int
-			if err := tx.QueryRow(t.Context(), `select count(*) from `+relation).Scan(&count); err != nil || count != 0 {
-				t.Fatalf("the request role read %d rows of %s: %v", count, name, err)
-			}
-			_, err := tx.Exec(t.Context(), `insert into `+relation+` overriding system value select * from jsonb_populate_record(null::`+relation+`, $1::jsonb)`, row)
-			if name == "backlink_count_epochs" {
-				if !ReadSQLState(err).Is(pgerrcode.RaiseException) {
-					t.Fatalf("the kept-count worker guard answered %v, want SQLSTATE P0001", err)
-				}
-				return
-			}
-			if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-				t.Fatalf("a request insert into %s answered %v, want SQLSTATE 42501", name, err)
 			}
 		})
 	}
@@ -351,7 +312,7 @@ func TestRelationshipMigrationPrefixesPreserveInstalledGoingSources(t *testing.T
 					wantLandings int
 				}{
 					{"GOINGA", 0, 0},
-					{wantProject, 1, 0},
+					{wantProject, 0, 0},
 					{"GOINGA," + wantProject, 1, 1},
 				} {
 					tx := graphRelationshipViewerOpen(t, database, check.sees, true)

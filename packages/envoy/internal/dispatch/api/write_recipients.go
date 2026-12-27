@@ -376,6 +376,10 @@ func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (
 	if len(ids) == 0 {
 		return ctx, answer
 	}
+	if s.nothingRestricted() {
+		answer.EventIDs, answer.Known = slices.Sorted(slices.Values(ids)), true
+		return ctx, answer
+	}
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return ctx, answer

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -211,6 +214,231 @@ func TestAnOpenSocketReadsNothingOfItsOwnWhileNothingIsPrivate(t *testing.T) {
 		})
 	})
 	t.Run("document", testAnOpenDocumentSocketReadsItsRoomAtTheOpenPace)
+	for _, notice := range []struct {
+		name string
+		send func(*testing.T, *noticeHub)
+	}{
+		{"a change of access", func(t *testing.T, notices *noticeHub) {
+			notifyChannel(t, notices.database, store.AccessChangedChannel, "")
+		}},
+		{"the first use of a session", func(t *testing.T, notices *noticeHub) {
+			notifyChannel(t, notices.database, events.SessionAccessChannel, "")
+		}},
+		{"a new connection of the notice hub", func(t *testing.T, notices *noticeHub) { notices.drop(t)() }},
+	} {
+		t.Run("live and document, after "+notice.name, func(t *testing.T) {
+			t.Parallel()
+			testOpenSocketsKeepTheirViewer(t, notice.send)
+		})
+	}
+	t.Run("live, until something is restricted while a read is held", testARestrictionDuringAHeldReadEndsTheKeptViewer)
+}
+
+type heldAccessReads struct {
+	armed          atomic.Bool
+	viewers, rooms atomic.Int32
+	reached        chan struct{}
+	released       chan struct{}
+	let            func()
+}
+
+func newHeldAccessReads() *heldAccessReads {
+	released := make(chan struct{})
+	return &heldAccessReads{
+		reached: make(chan struct{}, 1), released: released, let: sync.OnceFunc(func() { close(released) }),
+	}
+}
+
+func (h *heldAccessReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if !h.armed.Load() {
+		return ctx
+	}
+	switch query.SQL {
+	case access.VisibleProjectsSQL:
+		if person, ok := query.Args[0].(*string); !ok || person == nil || *person != "bob" {
+			return ctx
+		}
+		h.viewers.Add(1)
+	case socketProjectAccessSQL:
+		if credential, ok := query.Args[1].([]byte); !ok || !strings.Contains(string(credential), `"bob"`) {
+			return ctx
+		}
+		h.rooms.Add(1)
+	default:
+		return ctx
+	}
+	signalOnce(h.reached)
+	select {
+	case <-h.released:
+	case <-ctx.Done():
+	}
+	return ctx
+}
+
+func (*heldAccessReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func awaitTimelinePR(t *testing.T, client *socketClient, pr string) {
+	t.Helper()
+	for {
+		switch frame := client.next(t, "the timeline with "+pr).(type) {
+		case DeliveryLiveFreshness:
+		case DeliveryLiveDelta:
+			if slices.Contains(liveUpsertIDs(t, frame, "prs"), pr) {
+				return
+			}
+		case DeliveryLiveSnapshot:
+			if _, ok := frame.Revs.Items["prs"][pr]; ok {
+				return
+			}
+		default:
+			t.Fatalf("frame = %+v, want the timeline with %s", frame, pr)
+		}
+	}
+}
+
+func testOpenSocketsKeepTheirViewer(t *testing.T, notice func(*testing.T, *noticeHub)) {
+	t.Helper()
+	const (
+		turn   = `{"v":1,"kind":"turn","text":"after the notice"}`
+		marker = "A paragraph after the notice."
+	)
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice", "bob")
+	reads := newHeldAccessReads()
+	defer reads.let()
+	notices := newNoticeHub(database)
+	now := time.Now().UTC()
+	fake := clocktest.New(now)
+	answer := newPrivacyAnswer(t, fake)
+	source := agentstream.NewMemory()
+	source.SetReplay(plannerSessionID, agentstream.Frame(`{"v":1,"kind":"replay"}`))
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: tracePublicSocketStore(t, database, reads), notices: notices.hub, clock: fake, privacyAnswer: answer,
+		agentStream: source, documentSocket: true, credentialCheck: time.Hour,
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	rig.served.socketCheckBound = 50 * time.Millisecond
+	hub := rig.hubOnClock(fake)
+	issue := createPlainIssue(t, rig.handler, "OPEN")
+	document := createIssueDocument(t, rig.handler, issue, "notes", "# Notes\n")
+	seedHubSettings(t, database)
+	listening := make(chan struct{}, 1)
+	notices.hub.OnConnected(func() { signalOnce(listening) })
+	notices.run(t)
+	testwait.Receive(t, "the server to hear the first connection of the notice hub", listening)
+	requireHeldOpen(t, answer, database)
+
+	feed := rig.dialBuild(t, "dev", asUser("bob"))
+	subscribeEvents(t, feed, "events", nil)
+	chart := rig.dialBuild(t, "dev", asUser("bob"))
+	chart.send(t, deliverySubscribe("timeline", timelineRange(now.Add(-48*time.Hour), now, "")))
+	chart.snapshot(t, "timeline")
+	talk := rig.dialBuild(t, "dev", asUser("bob"))
+	talk.subscribeAgent(t, "agent", plannerSessionID)
+	talk.agentFrame(t, "agent", "responder")
+	talk.agentFrame(t, "agent", "replay")
+	server := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, server.Close)
+	writer := openRigRoom(t, server, document.ID, asUser("alice"), "the room's writer")
+	reader := openRigRoom(t, server, document.ID, asUser("bob"), "the room's reader")
+	testwait.Receive(t, "the writer's initial room state", writer.Answers)
+	testwait.Receive(t, "the reader's initial room state", reader.Answers)
+	hub.settle(t)
+
+	reads.armed.Store(true)
+	epoch := rig.served.socketAccess.Epoch()
+	notice(t, notices)
+	testwait.Receive(t, "the notice to end the kept access of every socket", epoch)
+
+	last := seedEvents(t, database, issue, 1, 0)
+	if got := nextEventID(t, feed, "events"); got != last {
+		t.Fatalf("event after the notice = %d, want %d", got, last)
+	}
+	source.Publish(plannerSessionID, agentstream.Frame(turn))
+	if got := talk.agentFrame(t, "agent", "frame"); got != turn {
+		t.Fatalf("agent frame after the notice = %s, want %s", got, turn)
+	}
+	first := hubPR(1, now.Add(-3*time.Hour))
+	first.IssueKey = &issue
+	upsertPR(t, database, first)
+	hub.passQuiet(t)
+	awaitTimelinePR(t, chart, "acme/widgets#1")
+	(&syncedPeer{conn: writer, doc: writer.Doc}).appendParagraph(t, marker)
+	if err := reader.AwaitText(t, func(peer *docstest.Peer) string {
+		if strings.Contains(renderDocument(t, peer.Doc), marker) {
+			return marker
+		}
+		return ""
+	}, marker); err != nil {
+		t.Fatalf("the document update after the notice: %v", err)
+	}
+
+	epoch = rig.served.socketAccess.Epoch()
+	later := createPlainIssue(t, rig.handler, "LATER")
+	testwait.Receive(t, "the new project's notice", epoch)
+	talk.send(t, deliverySubscribe("board", legionView("LATER")))
+	talk.refusal(t, "board", "INTERNAL")
+	second := hubPR(2, now.Add(-2*time.Hour))
+	second.IssueKey = &later
+	upsertPR(t, database, second)
+	hub.settlePastQuiet(t)
+	for name, client := range map[string]*socketClient{"events": feed, "timeline": chart, "agent": talk} {
+		if !client.open() {
+			t.Errorf("the %s socket closed while the read of its viewer was held: %v", name, client.err)
+		}
+	}
+	requireRoomOpen(t, "the document socket behind the held reads", reader)
+	if reads.viewers.Load() == 0 {
+		t.Error("no read of bob's viewer was held, so the sockets had nothing to go on without")
+	}
+	if n := reads.rooms.Load(); n != 0 {
+		t.Errorf("the document socket read its room %d times after the notices, want none", n)
+	}
+
+	retry := fake.Now().Add(deliveryLiveRetry)
+	hub.clock.AwaitArmedAt(t, "the hub's next read of the older viewers", retry)
+	reads.let()
+	socket := rig.sockets(t, 3)[0]
+	testwait.Eventually(t, "bob's viewer to list LATER once its read answers", func() bool {
+		current, _, err := rig.served.liveSocketReader(t.Context(), socket)
+		return err == nil && slices.Contains(current.Viewer.Sees, "LATER")
+	})
+	hub.clock.Set(retry)
+	awaitTimelinePR(t, chart, "acme/widgets#2")
+	talk.send(t, deliverySubscribe("board", legionView("LATER")))
+	talk.refusal(t, "board", "LEGION_NOT_CONFIGURED")
+}
+
+func testARestrictionDuringAHeldReadEndsTheKeptViewer(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice", "bob")
+	reads := newHeldAccessReads()
+	defer reads.let()
+	fake := clocktest.New(time.Now())
+	answer := newPrivacyAnswer(t, fake)
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: tracePublicSocketStore(t, database, reads), clock: fake, privacyAnswer: answer,
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	rig.served.socketCheckBound = 200 * time.Millisecond
+	hidden := createPlainIssue(t, rig.handler, "VAULT")
+	requireHeldOpen(t, answer, database)
+	client := rig.dialBuild(t, "dev", asUser("bob"))
+	subscribeEvents(t, client, "events", nil)
+	reads.armed.Store(true)
+	rig.served.socketAccess.Invalidate()
+	testwait.Receive(t, "the read of bob's viewer after the notice", reads.reached)
+	seedExec(t, database, "make VAULT private with no event and no notice", `update projects set visibility = 'private' where key = 'VAULT'`)
+	if err := answer.Check(t.Context(), database); err != nil || answer.HeldOpen() {
+		t.Fatalf("the check with VAULT private: held open=%t, %v", answer.HeldOpen(), err)
+	}
+	revoked := seedEvents(t, database, hidden, 1, 0)
+	frame := eventFeedFrame(t, client, "the end of the events subscription once something is restricted")
+	if live, ok := frame.(LiveEventFrame); ok {
+		t.Fatalf("the socket sent event %s under the viewer it kept; the hidden one is %d", live.ID, revoked)
+	}
+	endedReasonOf(t, frame, "events")
 }
 
 func testAnOpenDocumentSocketReadsItsRoomAtTheOpenPace(t *testing.T) {

@@ -22,7 +22,7 @@ func (s *server) startSocketAccessRefresh(ctx context.Context) {
 				return
 			case <-ticker.C():
 				ticker.Took()
-				if answer := s.deps.PrivacyAnswer; answer == nil || !answer.HeldOpen() {
+				if !s.nothingRestricted() {
 					s.socketAccess.Invalidate()
 				}
 				ticker.Next()

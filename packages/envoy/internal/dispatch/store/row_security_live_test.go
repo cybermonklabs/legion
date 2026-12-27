@@ -489,9 +489,11 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// The file and the comment have changed since they were queued, so nothing says what their queued words were part of.
+	unchanged := []string{"ask", "issue", "message"}
 	var changed int64
-	if err := database.Pool.QueryRow(ctx, searchTermQueueFillStatementSQL(), "(0,0)", "(4294967295,0)").Scan(&changed); err != nil || changed != 0 {
-		t.Fatalf("changed-xmin legacy fill changed=%d (%v), want 0", changed, err)
+	if err := database.Pool.QueryRow(ctx, searchTermQueueFillStatementSQL(), "(0,0)", "(4294967295,0)").Scan(&changed); err != nil || int(changed) != len(unchanged) {
+		t.Fatalf("the fill of the legacy rows changed %d (%v), want the %d whose source is unchanged", changed, err, len(unchanged))
 	}
 	checkLegacy := func(t *testing.T) {
 		t.Helper()
@@ -499,15 +501,22 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var sources, complete int
-		if err := database.Pool.QueryRow(ctx, `select
-			(select count(*) from search_term_queue_sources where id = any($1::bigint[])),
-			(select count(*) from search_term_queue t where id = any($1::bigint[]) and (`+metadata.Complete+`) is true)`,
-			legacy).Scan(&sources, &complete); err != nil {
-			t.Fatal(err)
-		}
-		if sources != 0 || complete != 0 {
-			t.Errorf("unknown legacy rows have sources=%d complete=%d, want 0/0", sources, complete)
+		for _, known := range []bool{true, false} {
+			var sources, complete int
+			if err := database.Pool.QueryRow(ctx, `select
+				count(*) filter (where exists (select from search_term_queue_sources s where s.id = t.id)),
+				count(*) filter (where (`+metadata.Complete+`) is true)
+				from search_term_queue t where id = any($1::bigint[]) and (kind = any($2::text[])) = $3`,
+				legacy, unchanged, known).Scan(&sources, &complete); err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if known {
+				want = len(unchanged)
+			}
+			if sources != want || complete != want {
+				t.Errorf("legacy rows with an unchanged source (%t) have sources=%d complete=%d, want %d/%d", known, sources, complete, want, want)
+			}
 		}
 	}
 	checkLegacy(t)

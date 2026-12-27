@@ -321,8 +321,9 @@ type Deps struct {
 	// registered before the hub runs. Nil is a server that hears none.
 	Notices *pglisten.Hub
 	// PrivacyAnswer is the process's check of whether anything is restricted. While it holds open, an
-	// open socket keeps its access until a notice of a change (startSocketAccessRefresh). Nil, in a
-	// process with no NATS client, is a server that ends every socket's kept access at each refresh.
+	// open socket keeps its access until a notice of a change (startSocketAccessRefresh), and goes on
+	// with it where the read after that notice fails (server.keptViewer). Nil, in a process with no
+	// NATS client, is a server that ends every socket's kept access at each refresh.
 	PrivacyAnswer *privacyanswer.Guard
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing at the first check that refuses the caller. The check
@@ -2073,11 +2074,11 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // credential's project (readsRoom), which is statements, runs on a timer of its own, once each
 // roomReadInterval from the admission's hand-off (seenDocumentSocket, roomReadsFrom), after the
 // upgrade's own read of the project, and as soon as access changes from then on
-// (server.socketAccess), on a goroutine of its own and at most one at a time. The
-// checks go on each second while it runs, and the wake at a broker token's kept answer's end too,
-// and a check that is held delays neither its start nor its answer, which closes the socket as a
-// check's refusal would. One check runs at a time: while a check's answer is pending the loop takes
-// no check tick.
+// (server.socketAccess) unless nothing is restricted, on a goroutine of its own and at most one at
+// a time. The checks go on each second while it runs, and the wake at a broker token's kept answer's
+// end too, and a check that is held delays neither its start nor its answer, which closes the socket
+// as a check's refusal would. One check runs at a time: while a check's answer is pending the loop
+// takes no check tick.
 //
 // A check, and a project read, that has not answered within socketCheckBound on the real clock
 // closes the socket for a reopen (errCheckPastBound), whatever it waits on: a joined identity
@@ -2247,8 +2248,11 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			// check is, so either of them during a read starts the next read as soon as that one
 			// has answered.
 			var roomRead <-chan error
+			// onChange is whether a change of access started that read. Its failure does not close the
+			// socket while nothing is restricted, and the read's timer starts the next one.
+			var onChange bool
 			readIsDue := func() {
-				judged = s.socketAccess.Epoch()
+				judged, onChange = s.socketAccess.Epoch(), false
 				readAt = s.clock().Now().Add(s.roomReadEvery())
 				reads.ResetAt(readAt)
 				s.roomReadsStarted.Add(1)
@@ -2275,11 +2279,16 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				case <-due:
 					readIsDue()
 				case <-accessChanged:
-					readIsDue()
+					judged = s.socketAccess.Epoch()
+					if !s.nothingRestricted() {
+						readIsDue()
+						onChange = true
+					}
 				case err := <-roomRead:
 					roomRead = nil
 					s.roomReadsAnswered.Add(1)
-					if err != nil {
+					var refusal *apiError
+					if err != nil && (!onChange || errors.As(err, &refusal) || !s.nothingRestricted()) {
 						closeFor(err)
 						return
 					}
@@ -2442,7 +2451,7 @@ const openRoomReadInterval = 15 * time.Second
 // roomReadEvery is how long after one read of its credential's project a document socket starts the next. The
 // first restriction ends the held answer and starts a read at once (server.socketAccess), so the open pace delays none.
 func (s *server) roomReadEvery() time.Duration {
-	if answer := s.deps.PrivacyAnswer; answer != nil && answer.HeldOpen() {
+	if s.nothingRestricted() {
 		return openRoomReadInterval
 	}
 	return roomReadInterval

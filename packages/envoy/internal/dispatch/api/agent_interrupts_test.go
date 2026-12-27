@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -1892,5 +1893,187 @@ func TestARepeatedStopIsNotAnsweredWhileItsSessionsRuleIsUnreadable(t *testing.T
 	}
 	if got := stream.Interrupts(interruptTestSession); len(got) != 1 {
 		t.Fatalf("the session was asked to stop %d times, want once", len(got))
+	}
+}
+
+// accessReadFault fails each read of the projects that a caller sees while it is armed.
+type accessReadFault struct{ armed atomic.Bool }
+
+func (f *accessReadFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !f.armed.Load() || data.SQL != access.VisibleProjectsSQL {
+		return ctx
+	}
+	expired, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	cancel()
+	return expired
+}
+
+func (f *accessReadFault) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// relayCalling answers from stream and calls during while the request waits for that answer.
+func relayCalling(stream *agentstream.Memory, during func()) agentstream.Source {
+	return interruptSource{
+		Source: &historyTestSource{Memory: stream, history: func(ctx context.Context, session, before string) (agentstream.Frame, error) {
+			during()
+			return stream.History(ctx, session, before)
+		}},
+		answer: func(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
+			during()
+			return stream.Interrupt(send, reply, session, turn)
+		},
+	}
+}
+
+func seedRelayedSession(t *testing.T, handler http.Handler, database *store.Store, session, project string) {
+	t.Helper()
+	createPlainIssue(t, handler, project)
+	if settled, err := store.RecordSessionUse(t.Context(), database.Pool, store.SessionUse{
+		Session: session, Person: "alice", Project: project, Projects: []string{project}, Broker: true,
+	}); err != nil || !settled {
+		t.Fatalf("record the use of %s in %s: settled=%t error=%v", session, project, settled, err)
+	}
+}
+
+func makeVaultPrivateAndCheck(t *testing.T, answer *privacyanswer.Guard, deps Deps) {
+	t.Helper()
+	makeMessageProjectPrivate(t, deps)
+	if err := answer.Check(t.Context(), deps.Store); err != nil || answer.HeldOpen() {
+		t.Fatalf("the check with VAULT private: held open=%t, %v", answer.HeldOpen(), err)
+	}
+}
+
+func TestAStopAndAHistoryPageAnswerAsOnMainWhileNothingIsPrivate(t *testing.T) {
+	t.Parallel()
+	const reader = "bob@example.com"
+	const visible, hidden, missing = otherInterruptTestSession, interruptTestSession, "00000000-0000-4000-8000-000000000830"
+	const page = `{"v":1,"kind":"history","session_id":"` + visible + `","frames":[{"text":"an earlier turn"}]}`
+	versions := []string{"v1", "v2"}
+	stream := agentstream.NewMemory()
+	stream.SetHistory(visible, "cursor", agentstream.Frame(page))
+	fault := &accessReadFault{}
+	answer := newPrivacyAnswer(t, clocktest.New(time.Now()))
+	handler, database, deps := newTestServer(t, testServerOptions{
+		// The sight gate reads the caller before either handler runs, so a fault that is armed from the
+		// start of the request never reaches them.
+		agentStream: relayCalling(stream, func() { fault.armed.Store(true) }),
+		envoyURL:    withdrawalListenerURL(t), tracer: fault, privacyAnswer: answer,
+	})
+	seedRelayedSession(t, handler, database, visible, "OPEN")
+	seedRelayedSession(t, handler, database, hidden, "VAULT")
+	seedMember(t, database, deps, reader, "full", "")
+	type request func(version, session string) *httptest.ResponseRecorder
+	stop := func(version, session string) *httptest.ResponseRecorder {
+		defer fault.armed.Store(false)
+		return dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/agents/"+session+"/interrupts", agentInterruptInput{TurnID: "turn"}, reader)
+	}
+	history := func(version, session string) *httptest.ResponseRecorder {
+		defer fault.armed.Store(false)
+		return dispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/agents/"+session+"/stream/history?before=cursor", nil, reader)
+	}
+	asked := func() int {
+		return len(stream.Interrupts(visible)) + len(stream.Interrupts(hidden)) + len(stream.Interrupts(missing))
+	}
+
+	withdrawn := sendWithdrawalMessage(t, handler, "", visible).ID
+	unshown := map[string]string{}
+	for _, version := range versions {
+		unshown[version] = sendWithdrawalMessage(t, handler, "", visible).ID
+	}
+	requireHeldOpen(t, answer, database)
+	setStopped(t, stream, visible, withdrawn)
+	for _, version := range versions {
+		before := asked()
+		expectInterrupt(t, stop(version, visible), "turn", agentstream.Stopped, []string{withdrawn}, "")
+		if got := asked() - before; got != 1 {
+			t.Errorf("%s: the stop asked %d sessions, want one", version, got)
+		}
+		requireHistoryPage(t, history(version, visible), page)
+	}
+
+	makeVaultPrivateAndCheck(t, answer, deps)
+	for _, version := range versions {
+		setStopped(t, stream, visible, unshown[version])
+		before := asked()
+		requireHistoryRefusal(t, stop(version, visible), apicode.InternalError)
+		if got := asked() - before; got != 1 {
+			t.Errorf("%s: the stop whose answer could not be judged asked %d sessions, want one", version, got)
+		}
+		if got := readWithdrawnMessage(t, handler, unshown[version]).Deliveries; len(got) != 1 || got[0].WithdrawnAt == nil {
+			t.Errorf("%s: the stop whose answer could not be judged lost its withdrawal: %+v", version, got)
+		}
+		requireHistoryRefusal(t, history(version, visible), apicode.InternalError)
+	}
+	requireAlike := func(unread string, gateFails bool) {
+		t.Helper()
+		before := asked()
+		for _, version := range versions {
+			for route, ask := range map[string]request{"stop": stop, "history": history} {
+				answered := func(session string) *httptest.ResponseRecorder {
+					fault.armed.Store(gateFails)
+					return ask(version, session)
+				}
+				absent := answered(missing)
+				requireHistoryRefusal(t, absent, apicode.InternalError)
+				for sight, session := range map[string]string{"visible": visible, "hidden": hidden} {
+					if differences := answerDifferences(answered(session), absent, strings.NewReplacer(missing, session)); len(differences) != 0 {
+						t.Errorf("%s %s with %s unread: a %s session and a missing one differ: %s", version, route, unread, sight, strings.Join(differences, "; "))
+					}
+				}
+			}
+		}
+		if got := asked() - before; got != 0 {
+			t.Errorf("with %s unread, the stops asked %d sessions, want none", unread, got)
+		}
+	}
+	requireAlike("the caller's projects", true)
+	seedExec(t, database, "make the rule of a session unreadable",
+		`alter function public.session_content_visible(text, jsonb) rename to session_content_unreadable`)
+	requireAlike("the session's rule", false)
+}
+
+func TestAFirstRestrictionDuringAStopOrAHistoryPageIsJudgedBeforeTheAnswer(t *testing.T) {
+	t.Parallel()
+	const reader = "bob@example.com"
+	const reason = "stop diagnostic of a session that is hidden during the wait"
+	stream := agentstream.NewMemory()
+	stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"`+reason+`"}`))
+	stream.SetHistory(interruptTestSession, "cursor", agentstream.Frame(`{"v":1,"kind":"history","session_id":"`+interruptTestSession+`","frames":[{"text":"an earlier turn"}]}`))
+	versions := []string{"v1", "v2"}
+	asked, release := make(chan struct{}, 2*len(versions)), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	fake := clocktest.New(time.Now())
+	answer := newPrivacyAnswer(t, fake)
+	handler, database, deps := newTestServer(t, testServerOptions{
+		agentStream: relayCalling(stream, func() {
+			asked <- struct{}{}
+			<-release
+		}),
+		clock: fake, privacyAnswer: answer,
+	})
+	seedRelayedSession(t, handler, database, interruptTestSession, "VAULT")
+	seedMember(t, database, deps, reader, "full", "")
+	requireHeldOpen(t, answer, database)
+	stops, pages := make(chan *httptest.ResponseRecorder, len(versions)), make(chan *httptest.ResponseRecorder, len(versions))
+	serve := func(request *http.Request, answers chan<- *httptest.ResponseRecorder) {
+		go func() {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			answers <- response
+		}()
+	}
+	for _, version := range versions {
+		path := "/api/" + version + "/agents/" + interruptTestSession
+		serve(newDispatchRequest(t, http.MethodPost, path+"/interrupts", agentInterruptInput{TurnID: "turn"}, reader), stops)
+		serve(newDispatchRequest(t, http.MethodGet, path+"/stream/history?before=cursor", nil, reader), pages)
+	}
+	for range cap(asked) {
+		testwait.Receive(t, "the session to be asked while nothing is private", asked)
+	}
+	makeVaultPrivateAndCheck(t, answer, deps)
+	resume()
+	for range versions {
+		expectHiddenInterrupt(t, testwait.Receive(t, "the answer of a stop that was waiting", stops), reason)
+		requireHistoryRefusal(t, testwait.Receive(t, "the answer of a history page that was waiting", pages), apicode.AgentHistoryNoAnswer)
 	}
 }

@@ -736,6 +736,7 @@ func waitBackgroundOf(t testing.TB, served *server) {
 }
 
 func directServer(deps Deps) *server {
+	deps.System = cmp.Or(deps.System, deps.Store)
 	served := &server{deps: deps, lifetime: context.Background(), telemetry: deps.Telemetry}
 	served.brokerTokenCheck = served.brokerTokenStillLive
 	return served

@@ -30,7 +30,7 @@ func (reader *socketAgentReader) refresh(ctx context.Context) (bool, error) {
 			}
 			return allowed, err
 		}
-		if check.Err() != nil {
+		if check.Err() != nil && !reader.server.nothingRestricted() {
 			return false, check.Err()
 		}
 	}
@@ -70,23 +70,23 @@ type queuedAgentFrame struct {
 }
 
 func (socket *liveSocket) writeAgentFrame(ctx context.Context, from *liveSubscriptionStream, frame queuedAgentFrame) bool {
+	if frame.server.nothingRestricted() {
+		return socket.writeFrame(ctx, frame.wire)
+	}
 	check, cancel := frame.server.socketReadContext(poolguard.ForConcurrentWorker(ctx))
 	defer cancel()
 	for {
 		reader, epoch, err := frame.server.liveSocketReader(check, socket)
 		if err != nil {
-			socket.closeForCaller(ctx)
-			return false
+			return socket.writeUnreadAgentFrame(ctx, frame)
 		}
 		allowed, err := frame.server.socketReadsSession(socketReaderContext(check, reader), frame.session)
 		if err != nil {
-			socket.closeForCaller(ctx)
-			return false
+			return socket.writeUnreadAgentFrame(ctx, frame)
 		}
 		if epochEnded(epoch) {
 			if check.Err() != nil {
-				socket.closeForCaller(ctx)
-				return false
+				return socket.writeUnreadAgentFrame(ctx, frame)
 			}
 			continue
 		}
@@ -96,4 +96,12 @@ func (socket *liveSocket) writeAgentFrame(ctx context.Context, from *liveSubscri
 		}
 		return socket.writeFrame(ctx, frame.wire)
 	}
+}
+
+func (socket *liveSocket) writeUnreadAgentFrame(ctx context.Context, frame queuedAgentFrame) bool {
+	if frame.server.nothingRestricted() {
+		return socket.writeFrame(ctx, frame.wire)
+	}
+	socket.closeForCaller(ctx)
+	return false
 }
