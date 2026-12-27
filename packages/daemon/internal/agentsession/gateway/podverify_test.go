@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
@@ -192,6 +193,96 @@ func (p *podRig) observe(t *testing.T, pod *corev1.Pod) {
 	}
 	if err := p.fencer.RecordFinalState(p.rig.ctx, string(pod.UID), body); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// register adds a second incarnation of the same executor, in a pod of its own.
+func (p *podRig) register(t *testing.T, uid string) uuid.UUID {
+	t.Helper()
+	inc := uuid.New()
+	p.fencer.mu.Lock()
+	defer p.fencer.mu.Unlock()
+	p.fencer.placements[podExecutorID+"/"+inc.String()] = podPlacement{
+		hostRef: "pod:" + uid,
+		pod:     &sessionlog.PodPlacement{Namespace: podNamespace, Name: podName, Container: podContainer},
+	}
+	return inc
+}
+
+func (p *podRig) verifyIncarnation(t *testing.T, inc uuid.UUID) legionacp.VerifyPodDeletedResult {
+	t.Helper()
+	raw, err := p.client.conn.CallExtension(p.client.ctx, legionacp.MethodVerifyPodDeleted,
+		legionacp.VerifyPodDeletedParams{ExecutorID: podExecutorID, Incarnation: inc.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result legionacp.VerifyPodDeletedResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+// A pod of the same name with another UID is another pod. The old pod's recorded object says
+// nothing about the replacement's incarnation, and the replacement being alive says nothing
+// about the old one.
+func TestAReplacementPodNeitherFencesNorIsFencedByTheOld(t *testing.T) {
+	t.Parallel()
+	const replacementUID = "9b3c1f44-6d21-4f6a-8f3c-9a1f4d0b7e22"
+	p := newPodRig(t)
+	replacement := p.register(t, replacementUID)
+	// The old pod is gone and carries its own incarnation's message; the replacement runs now.
+	p.observe(t, podWith(podUIDValue, "ended: "+p.inc.String()))
+	p.cluster.pods[podNamespace+"/"+podName] = podWith(replacementUID, "")
+	if result := p.verifyIncarnation(t, replacement); result.Outcome != podOutcomeUnknown ||
+		!strings.Contains(result.Reason, "pod still present") {
+		t.Fatalf("the live replacement = %+v; want unknown", result)
+	}
+	if result := p.verifyIncarnation(t, p.inc); result.Outcome != podOutcomeDeleted {
+		t.Fatalf("the replaced pod's own incarnation = %+v; want deleted", result)
+	}
+	fences := p.fencer.fenced()
+	if len(fences) != 1 || fences[0].Incarnation != p.inc || fences[0].HostRef != "pod:"+podUIDValue {
+		t.Fatalf("the fences written were %+v; want only the old incarnation's", fences)
+	}
+	// With the replacement deleted too, its own incarnation still needs its own evidence: the old
+	// pod's recorded object never stands for it.
+	delete(p.cluster.pods, podNamespace+"/"+podName)
+	if result := p.verifyIncarnation(t, replacement); result.Outcome != podOutcomeUnknown ||
+		!strings.Contains(result.Reason, "no final state recorded") {
+		t.Fatalf("the deleted replacement = %+v; want unknown for want of its own evidence", result)
+	}
+	if fences := p.fencer.fenced(); len(fences) != 1 {
+		t.Fatalf("the replacement was fenced on another pod's evidence: %+v", fences)
+	}
+}
+
+// A watch that drops and relists sees objects again. The first final object of a UID is the one
+// kept, so a later reading never replaces the evidence a fence rests on.
+func TestARelistNeverReplacesRecordedEvidence(t *testing.T) {
+	t.Parallel()
+	p := newPodRig(t)
+	deleted := podWith(podUIDValue, "ended: "+p.inc.String())
+	events := make(chan watch.Event, 3)
+	events <- watch.Event{Type: watch.Deleted, Object: deleted}
+	later := podWith(podUIDValue, "a later reading with no message")
+	later.ResourceVersion = "99"
+	events <- watch.Event{Type: watch.Deleted, Object: later}
+	events <- watch.Event{Type: watch.Modified, Object: podWith(podUIDValue, "still running")}
+	close(events)
+	for ev := range events {
+		if err := recordPodEvent(p.rig.ctx, p.fencer, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.fencer.mu.Lock()
+	kept := p.fencer.finals[podUIDValue]
+	p.fencer.mu.Unlock()
+	if kept == nil || kept.ResourceVersion != "7" {
+		t.Fatalf("the kept object is %+v; want the first one recorded", kept)
+	}
+	if result := p.verifyIncarnation(t, p.inc); result.Outcome != podOutcomeDeleted {
+		t.Fatalf("after the relist = %+v; want deleted on the first object", result)
 	}
 }
 

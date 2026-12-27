@@ -50,16 +50,17 @@ func newHarnessRoot(stdout, stderr io.Writer) *cobra.Command {
 }
 
 type harnessFlags struct {
-	dsnFile     string
-	stdio       bool
-	stdioActor  string
-	listen      string
-	callerFlags []string
-	callers     []harnessCaller
-	operators   []string
-	agent       string
-	executorID  string
-	configPath  string
+	dsnFile      string
+	stdio        bool
+	stdioActor   string
+	listen       string
+	callerFlags  []string
+	callers      []harnessCaller
+	operators    []string
+	agent        string
+	executorID   string
+	configPath   string
+	podNamespace string
 }
 
 func (f *harnessFlags) register(cmd *cobra.Command) {
@@ -71,6 +72,7 @@ func (f *harnessFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringArrayVar(&f.operators, "operator", nil, "a lowercase email address allowed to act on any session; repeat for each operator")
 	cmd.Flags().StringVar(&f.agent, "agent", "", "the agent definition of a session whose session/new names none")
 	cmd.Flags().StringVar(&f.executorID, "executor-id", "", "the executor whose directory a session/new's cwd is, when it names no workspace")
+	cmd.Flags().StringVar(&f.podNamespace, "pod-namespace", "", "the Kubernetes namespace whose pod deletions this service records, when it holds cluster credentials and a fencer login")
 }
 
 type gatewayEndpoint struct {

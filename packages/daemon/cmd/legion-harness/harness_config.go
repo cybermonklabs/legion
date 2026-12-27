@@ -52,10 +52,11 @@ type harnessConfig struct {
 		TokenFile string `yaml:"token_file"`
 	} `yaml:"executor"`
 	Gateway struct {
-		Agent      string                   `yaml:"agent"`
-		Listen     string                   `yaml:"listen"`
-		Callers    map[string]harnessCaller `yaml:"callers"`
-		ExecutorID string                   `yaml:"executor_id"`
+		Agent        string                   `yaml:"agent"`
+		Listen       string                   `yaml:"listen"`
+		Callers      map[string]harnessCaller `yaml:"callers"`
+		ExecutorID   string                   `yaml:"executor_id"`
+		PodNamespace string                   `yaml:"pod_namespace"`
 	} `yaml:"gateway"`
 	Extensions yaml.Node `yaml:"extensions"`
 }
@@ -155,6 +156,7 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessF
 		{"executor-token-file", cfgString(cfg.Executor.TokenFile)},
 		{"agent", cfgString(cfg.Gateway.Agent)},
 		{"listen", cfgString(cfg.Gateway.Listen)},
+		{"pod-namespace", cfgString(cfg.Gateway.PodNamespace)},
 		{"operator", cfg.Operators},
 		{"stdio-actor", cfgString(cfg.StdioActor)},
 		{"executor-id", cfgExecutorID(cmd.Name(), cfg)},

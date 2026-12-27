@@ -440,10 +440,15 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 		return err
 	}
 	var host hostGateway
+	var pods *podEvidence
 	if endpoint.socket != "" {
 		if host, err = loadHostGateway(ctx); err != nil {
 			return err
 		}
+		if pods, err = loadPodEvidence(ctx, hf.podNamespace); err != nil {
+			return err
+		}
+		defer pods.Close()
 	}
 	stopTracing, err := startTracing(ctx, "run")
 	if err != nil {
@@ -517,6 +522,7 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	if endpoint.socket != "" {
 		opts.RequireToolUser, opts.ToolUsers, opts.PeerUsers, opts.PeerCgroupRoot = true, host.toolUsers, host.peers, host.cgroupRoot
 		opts.PeerSessions = hostSessions{ex}
+		opts.Pods = pods.pods()
 	}
 	g, err := gateway.New(ctx, log, opts)
 	if err != nil {
@@ -525,6 +531,13 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	d, err := driver.New(cfg, driver.WithLiveSink(g))
 	if err != nil {
 		return err
+	}
+	if pods != nil {
+		go func() {
+			if err := pods.watch(ctx); err != nil && ctx.Err() == nil {
+				logger.Error("legion-harness: the pod watch stopped; a later stop may need a reboot to settle", "error", err)
+			}
+		}()
 	}
 	err = runBeside(ctx, d.Run, func(ctx context.Context) error {
 		return serveGateway(ctx, g, endpoint, stdin, stdout, logger)

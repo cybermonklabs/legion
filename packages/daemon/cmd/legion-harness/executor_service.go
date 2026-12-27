@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
@@ -82,7 +81,7 @@ func serveExecutor(ctx context.Context, log *sessionlog.PG, ex *executor.Executo
 		tick := time.NewTicker(sessionlog.ExecutorLease / 6)
 		defer tick.Stop()
 		for lifetime.Err() == nil {
-			stopExecutorCalls(lifetime, log, client, id, incarnation, logger)
+			stopExecutorCalls(lifetime, log, client, sessionlog.ExecutorCredential{ExecutorID: id, Incarnation: incarnation, Token: token}, logger)
 			select {
 			case <-lifetime.Done():
 				return
@@ -101,7 +100,11 @@ func serveExecutor(ctx context.Context, log *sessionlog.PG, ex *executor.Executo
 		}
 	}}, nil
 }
-func stopExecutorCalls(ctx context.Context, log *sessionlog.PG, client executor.Commander, id string, incarnation uuid.UUID, logger *slog.Logger) {
+
+// stopExecutorCalls ends each call this incarnation still owes a stop for, and acknowledges it
+// with the registration credential the log now authenticates every report by.
+func stopExecutorCalls(ctx context.Context, log *sessionlog.PG, client executor.Commander, credential sessionlog.ExecutorCredential, logger *slog.Logger) {
+	id, incarnation := credential.ExecutorID, credential.Incarnation
 	lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	stops, err := log.ExecutorStops(lookup, id, incarnation)
 	cancel()
@@ -118,7 +121,7 @@ func stopExecutorCalls(ctx context.Context, log *sessionlog.PG, client executor.
 		attempt, cancel := context.WithTimeout(ctx, driver.DefaultExecutorCallTimeout)
 		err := client.Kill(attempt, executor.Kill{Session: stop.Session, Call: stop.Call, Epoch: stop.Epoch})
 		if err == nil {
-			err = log.FinishExecutorStop(attempt, id, incarnation, stop)
+			err = log.FinishExecutorStop(attempt, credential, stop)
 		}
 		cancel()
 		if err != nil && ctx.Err() == nil {
