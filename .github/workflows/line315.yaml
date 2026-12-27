@@ -1,0 +1,35 @@
+name: line 315 control
+on:
+  push:
+    branches: [control/infra-8094-line315-batches]
+permissions:
+  contents: read
+jobs:
+  control:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - run: sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tools
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 8f5b910c571688752531a84a3456dcd23576a50f
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 734b7cc460ed88264b79211a51bc7c2d66c32efa
+          path: head
+          persist-credentials: false
+      - run: sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - run: bash tools/control.sh
+        env:
+          LEAD: 60
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: line315
+          path: out
