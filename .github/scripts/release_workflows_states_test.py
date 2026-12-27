@@ -21,7 +21,7 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
             ("legion-deferred", dict(deferred=["legion"]), (*PLUGIN_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("mixed-deferred", dict(deferred=["legion_envoy", "envoy_infra"]), (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, "nats")),
             ("all-deferred", dict(deferred=list(FAMILIES)), ("nats",)),
-            ("pi-envoy-skipped", dict(skipped=["pi_envoy"]), ("pi_legion", *CLAUDE_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("pi-envoy-skipped", dict(skipped=["pi_envoy"], unnoted=["envoy_infra"]), ("pi_legion", *CLAUDE_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("all-skipped", dict(skipped=list(FAMILIES)), ("worker", "listener", "nats")),
             ("pi-envoy-superseded", dict(superseded=["pi_envoy"]), ("pi_legion", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("pi-legion-superseded", dict(superseded=["pi_legion"]), ("pi_envoy", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
@@ -38,9 +38,10 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
                     self.assertEqual(plan[family]["state"], state)
                     self.assertEqual(run.results["plan_and_reserve"]["outputs"][family + "_state"], state)
                 if name == "pi-envoy-skipped":
-                    self.assertIn(("consume", "legion", "11.2.3", "32.3.4", "44.5.6"), run.ledger("consume"))
+                    self.assertIn(("consume", "legion", "linux/amd64", "11.2.3", "32.3.4", "44.5.6"), run.ledger("consume"))
                     [worker] = run.ledger("worker-input")
                     self.assertIn("PI_ENVOY_VERSION=32.3.4", worker)
+                    self.assert_infra_notes(run, "")
                 if options.get("superseded") and name != "all-superseded":
                     self.assertEqual(run.job_results["legion_build"]["result"], "skipped")
                     self.assertEqual(run.job_results["worker_image"]["result"], "skipped")
@@ -54,16 +55,19 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
             ("pi-envoy-build", dict(failures=["pi_envoy_build"]), ("pi_legion", *CLAUDE_GROUPS, *rest)),
             ("claude-build", dict(failures=["claude_envoy_build"]), ("pi_envoy", "pi_legion", *rest)),
             ("worker-and-archives", dict(failures=["worker_image", "envoy_archive_build"]), (*PLUGIN_GROUPS, "infra", "nats")),
-            ("legion-and-receiver", dict(failures=["legion_build", "intake_receiver_docker"]), (*PLUGIN_GROUPS, "worker", "infra", "nats")),
+            ("legion-and-receiver", dict(failures=["legion_build.1:Build legion", "intake_receiver_docker"]), (*PLUGIN_GROUPS, "worker", "infra", "nats")),
             ("infra-build", dict(failures=["infra_build"]), (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "nats")),
             ("nats-build", dict(failures=["nats_hub_build"]), (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra")),
             ("claude-npm", dict(failures=["publish:claude"]), ("pi_envoy", "pi_legion", "codex_npm", "worker", *LEGION_GROUPS, *rest)),
             ("pi-legion-names", dict(failures=["publish:pi_legion_names"]), ("pi_envoy", *CLAUDE_GROUPS, *rest)),
             ("worker-attest", dict(failures=["publish:worker_attest"]), (*PLUGIN_GROUPS, *rest)),
             ("worker-digest", dict(plant={"worker-oci": lambda _: {"worker.oci.tar": oci_bytes("sha256:" + "0" * 64)}}), (*PLUGIN_GROUPS, *rest)),
+            ("legion-archive", dict(plant={"legion-assets-1": lambda _: {}}), (*PLUGIN_GROUPS, "worker", *rest)),
             ("legion-attest", dict(failures=["publish:legion_attest"]), (*PLUGIN_GROUPS, "worker", "worker_version", *rest)),
             ("nats-digest", dict(plant={"nats-hub-oci": lambda _: {"nats-hub.oci.tar": oci_bytes("sha256:" + "0" * 64)}}), (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "nats")),
             ("infra-notes", dict(plant={"envoy-infra-notes": lambda _: {"other.md": b"unplanned"}}), (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "nats")),
         ):
             with self.subTest(name=name):
-                WorkflowRun(name, self.world(name), **options).assert_published(*groups)
+                run = WorkflowRun(name, self.world(name), **options)
+                run.assert_published(*groups)
+                self.assertEqual(("attest", "assets/*.tar.gz") in run.ledger("attest"), "legion_release" in groups)
