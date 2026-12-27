@@ -20,6 +20,5 @@ owner_steps_live_test.go 1 pending
 plan_roles_live_test.go 1 pending
 role_profile_live_test.go 10 pending
 round_read_full_checkout_live_test.go 1 convertible INFRA-7828: two sweeps of the restarted daemon: the live test sleeps two fullCheckoutSweep periods to see no adoption, refused adoption or relaunch of the pod in the daemon's log; check that the log holds none of those lines over the same span with testwait.Holds.
-shared_review_live_test.go 1 pending
 tasks_joined_live_test.go 2 pending
 tasks_live_test.go 2 pending
