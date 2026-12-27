@@ -102,7 +102,7 @@ Before accepting a prepared resume or saving changes to the session store, the
 launcher checks that the restored transcript is still in place and that its user
 and assistant messages belong to the recorded session.
 If a rejected generation changed the verified transcript in place, recovery
-keeps that file under `.legion-rejected-*/transcript` beside the journal and
+keeps that file as `.legion-rejected-<id>` beside the journal and
 restores the original from the session store. If the stored session changed,
 the local file changed again or the original cannot be verified, the launcher
 refuses recovery rather than overwriting an unknown conversation.

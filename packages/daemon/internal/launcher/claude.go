@@ -371,7 +371,12 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 			return err
 		}
 	}
-	info, err := os.Lstat(f.path)
+	file, err := openJournalFile(f.path, unix.O_RDONLY)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
 	if err != nil {
 		return err
 	}
@@ -472,7 +477,7 @@ func (k *claudeKeeper) stoppedTranscript() *rejectedTranscript {
 	if r == nil {
 		return nil
 	}
-	file, err := rolefile.OpenRegular(unix.AT_FDCWD, k.transcript.path, k.transcript.path, unix.O_RDONLY, 0)
+	file, err := openJournalFile(k.transcript.path, unix.O_RDONLY)
 	if err != nil {
 		return r
 	}
@@ -495,7 +500,12 @@ func (r *rejectedTranscript) restore(path string, row []byte, original [sha256.S
 	if original != r.original {
 		return errors.New("the recorded Claude Code session changed since the failed start")
 	}
-	file, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_RDONLY, 0)
+	parent, name, err := rolefile.OpenParent(path, 0)
+	if err != nil {
+		return err
+	}
+	defer rolefile.CloseWalked(parent)
+	file, err := rolefile.OpenRegular(parent, name, path, unix.O_RDONLY, 0)
 	if err != nil {
 		return err
 	}
@@ -508,23 +518,24 @@ func (r *rejectedTranscript) restore(path string, row []byte, original [sha256.S
 	if err != nil || sum != r.written {
 		return errors.New("the rejected transcript was changed")
 	}
-	dir, err := os.MkdirTemp(filepath.Dir(path), ".legion-rejected-*")
+	archive := ".legion-rejected-" + randomID()
+	if err := rolefile.RenameNoReplace(parent, name, archive); err != nil {
+		return err
+	}
+	moved, err := rolefile.OpenRegular(parent, archive, archive, unix.O_RDONLY, 0)
 	if err != nil {
 		return err
 	}
-	archive := filepath.Join(dir, "transcript")
-	if err := os.Rename(path, archive); err != nil {
-		return err
-	}
-	if moved, err := os.Lstat(archive); err != nil || !os.SameFile(info, moved) {
+	defer moved.Close()
+	if held, err := moved.Stat(); err != nil || !os.SameFile(info, held) {
 		return fmt.Errorf("the transcript changed during recovery; preserved at %s", archive)
 	}
-	return installRestored(path, row, true)
+	return installRestored(parent, name, row, true)
 }
 
 func (k *claudeKeeper) confirmResume(ctx context.Context) error {
 	f := k.transcript
-	file, err := rolefile.OpenRegular(unix.AT_FDCWD, f.path, f.path, unix.O_RDONLY, 0)
+	file, err := openJournalFile(f.path, unix.O_RDONLY)
 	if err != nil {
 		return err
 	}
@@ -637,7 +648,7 @@ func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile) error {
 }
 
 func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile) error {
-	file, err := rolefile.OpenRegular(unix.AT_FDCWD, f.path, f.path, unix.O_RDONLY, 0)
+	file, err := openJournalFile(f.path, unix.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -753,9 +764,18 @@ func (k *claudeKeeper) logf(format string, args ...any) {
 	}
 }
 
+func openJournalFile(path string, flags int) (*os.File, error) {
+	parent, name, err := rolefile.OpenParent(path, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer rolefile.CloseWalked(parent)
+	return rolefile.OpenRegular(parent, name, path, flags, 0o600)
+}
+
 func writeMarker(transcript string) error {
 	path := transcript + SavedMarkerSuffix
-	marker, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_WRONLY|unix.O_CREAT, 0o600)
+	marker, err := openJournalFile(path, unix.O_WRONLY|unix.O_CREAT)
 	if err != nil {
 		return err
 	}
@@ -763,14 +783,50 @@ func writeMarker(transcript string) error {
 }
 
 func writeRestored(path string, content []byte) error {
-	return installRestored(path, content, false)
-}
-
-func installRestored(path string, content []byte, exclusive bool) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	parent, name, err := restoreParent(path)
+	if err != nil {
 		return err
 	}
-	staged, err := os.CreateTemp(filepath.Dir(path), ".legion-restore-*")
+	defer rolefile.CloseWalked(parent)
+	existing, err := rolefile.OpenRegular(parent, name, path, unix.O_RDONLY, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return installRestored(parent, name, content, true)
+	}
+	if err != nil {
+		return err
+	}
+	defer existing.Close()
+	partial, err := io.ReadAll(io.LimitReader(existing, int64(len(content))))
+	if err != nil {
+		return err
+	}
+	if len(partial) >= len(content) || !bytes.HasPrefix(content, partial) {
+		return errors.New("the transcript changed before restore")
+	}
+	return installRestored(parent, name, content, false)
+}
+
+func restoreParent(path string) (int, string, error) {
+	parent, name, err := rolefile.OpenParent(path, 0)
+	if !errors.Is(err, os.ErrNotExist) {
+		return parent, name, err
+	}
+	dir := filepath.Dir(path)
+	ancestor, base, err := restoreParent(dir)
+	if err != nil {
+		return -1, "", err
+	}
+	defer rolefile.CloseWalked(ancestor)
+	if err := rolefile.Mkdirat(ancestor, base, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return -1, "", err
+	}
+	parent, err = rolefile.OpenAncestor(ancestor, base, dir, 0)
+	return parent, filepath.Base(path), err
+}
+
+func installRestored(parent int, name string, content []byte, exclusive bool) error {
+	temp := ".legion-restore-" + randomID()
+	staged, err := rolefile.OpenRegular(parent, temp, temp, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -779,18 +835,18 @@ func installRestored(path string, content []byte, exclusive bool) error {
 		err = closeErr
 	}
 	if err == nil && exclusive {
-		err = os.Link(staged.Name(), path)
+		err = unix.Linkat(parent, temp, parent, name, 0)
 	} else if err == nil {
-		err = os.Rename(staged.Name(), path)
+		err = unix.Renameat(parent, temp, parent, name)
 	}
 	if err != nil || exclusive {
-		_ = os.Remove(staged.Name())
+		_ = rolefile.Unlinkat(parent, temp, 0)
 	}
 	return err
 }
 
 func readHead(path string, limit int) ([]byte, error) {
-	file, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_RDONLY, 0)
+	file, err := openJournalFile(path, unix.O_RDONLY)
 	if err != nil {
 		return nil, err
 	}

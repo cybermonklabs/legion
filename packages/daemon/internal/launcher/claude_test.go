@@ -654,13 +654,90 @@ func TestClaudeInitializeCannotApproveAnotherSessionsTranscript(t *testing.T) {
 				if err := retry.k.confirmResume(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				preserved, err := filepath.Glob(filepath.Join(filepath.Dir(c.transcript), ".legion-rejected-*", "transcript"))
+				preserved, err := filepath.Glob(filepath.Join(filepath.Dir(c.transcript), ".legion-rejected-*"))
 				if err != nil || len(preserved) != 1 || local(t, preserved[0]) != tc.local+finalWrite || local(t, c.transcript) != saved {
 					t.Fatalf("the two transcripts were not preserved independently: %v, %v", preserved, err)
 				}
 			}
 		})
 	}
+}
+
+func TestClaudeRestoreNeverReplacesAnOccupiedRecoveryPath(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	name := "session.jsonl"
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("occupied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := installRestored(int(file.Fd()), name, []byte("restored"), true); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("occupied path returned %v", err)
+	}
+	if got := local(t, filepath.Join(dir, name)); got != "occupied" {
+		t.Fatal("restore overwrote the existing file")
+	}
+	target := filepath.Join(t.TempDir(), "external")
+	if err := os.WriteFile(target, []byte("unchanged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "redirected")); err != nil {
+		t.Fatal(err)
+	}
+	if err := installRestored(int(file.Fd()), "redirected", []byte("restored"), true); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("occupied link returned %v", err)
+	}
+	if link, err := os.Readlink(filepath.Join(dir, "redirected")); err != nil || link != target || local(t, target) != "unchanged" {
+		t.Fatal("restore changed the link or its target")
+	}
+}
+
+func TestClaudeRecoveryRefusesARedirectedProjectDirectory(t *testing.T) {
+	t.Parallel()
+	_, dsn := testdb.DSNFile(t, "legion_claude_redirect")
+	c := newKeeperRig(t, dsn)
+	c.k.transcript.path = c.transcript
+	c.k.confirming.Store(true)
+	const original = `{"type":"user","sessionId":"` + claudeSession + `"}` + "\n"
+	if err := ompsessions.Replace(t.Context(), c.conn, c.transcript, ompsessions.Absent, []byte(original), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.k.restoreForStart(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rejected := strings.Replace(original, claudeSession, claudelaunch.NewSessionID(), 1)
+	if err := os.WriteFile(c.transcript, []byte(rejected), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.k.confirmResume(t.Context()); err == nil || c.k.stoppedTranscript() == nil {
+		t.Fatal("control: the candidate's wrong conversation was not detected")
+	}
+	project := filepath.Dir(c.transcript)
+	outside := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.Rename(project, outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, project); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.k.restoreForStart(t.Context()); err == nil {
+		t.Error("recovery followed a symlink to the rejected file")
+	}
+	other := filepath.Join(project, "new.jsonl")
+	if err := writeRestored(other, []byte(original)); err == nil {
+		t.Error("restore wrote through a symlinked parent")
+	}
+	if err := writeMarker(other); err == nil {
+		t.Error("marker followed a symlinked parent")
+	}
+	if files, err := os.ReadDir(outside); err != nil || len(files) != 2 || local(t, filepath.Join(outside, filepath.Base(c.transcript))) != rejected {
+		t.Fatalf("recovery changed the external directory: %v, %v", files, err)
+	}
+	c.wantRow(c.transcript, original, "after refusing a redirected directory")
 }
 
 func TestClaudeRecoveryLeavesUnprovenDivergenceAlone(t *testing.T) {
