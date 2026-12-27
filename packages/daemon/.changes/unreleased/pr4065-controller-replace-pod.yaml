@@ -2,16 +2,12 @@ kind: Added
 body: |-
   The daemon serves the project's controller `POST /legion/v1/issues/pod-update` (`grantId`,
   `issue`), which opens the daemon's update round over that issue's pod as a drift opens one, with
-  reasons that say the controller asked for the replacement. Each role of the pod is asked to push
-  its work and answer `ready_for_update`, and the round reaches its end once each has answered, no
-  turn runs and each role's report since its last turn names no running background work, or at
-  the round's bound, whether or not the pod has drifted. At its end the daemon reads the pod's
-  workspace, and the sweep replaces the pod only where that read finds nothing that no branch or
-  tag on origin holds. Where the read finds such work, or fails, the round keeps the pod and ends
-  with no replacement, and the open phase's worker or the issue's architect is told. The request
-  opens its round over a pod an earlier round kept as well, over which the sweep opens none. The
-  opening is held to `pod_update_max_open_rounds` and `pod_update_rounds_per_minute` as a drift's
-  opening is, and a request they hold back is refused `409 POD_UPDATE_LIMITED`, naming the limit.
+  reasons that say the controller asked for the replacement. The daemon asks eligible roles to
+  push and answer `ready_for_update`. The round normally waits for those answers, for turns to
+  end, and for reports that no background work remains, up to its deadline. When replacement
+  proceeds, the daemon does not inspect the workspace. The same `pod_update_max_open_rounds` and
+  `pod_update_rounds_per_minute`
+  limits apply as for drift. A request they hold back returns `409 POD_UPDATE_LIMITED` and names the limit.
   A round already open over the pod is answered as it stands, with `opened` false. The route takes
   a controller grant alone, and refuses an issue of another project or with no claim
   (`404 NO_CLAIM`), an issue whose claims run no worker in a pod (`404 NO_POD`), and an issue whose

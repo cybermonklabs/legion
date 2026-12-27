@@ -3,7 +3,7 @@ body: |-
   `legion project release` drains a Kubernetes project before a cluster move.
   It waits for each pod's role turns and background work to end or for the bound,
   and deletes the eligible Sandboxes without saving a workspace.
-  The report lists deleted and held Sandboxes, work lost or unread, and stopped claims.
+  The report lists which Sandboxes were deleted or left and which claims stopped.
   `--dry-run` reports what would happen without stopping anything.
   The daemon starts nothing of the project while its release is active. At the release's
   completion each eligible claim starts again on its existing session, except when the

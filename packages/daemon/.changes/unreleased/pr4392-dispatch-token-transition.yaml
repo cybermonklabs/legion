@@ -16,27 +16,11 @@ body: |-
   update round that replaces it. The claim is charged nothing, and the launch is tried again every
   minute. The update round opens over that pod even when no process of the issue runs in it, and
   it waits on no answer of the refused claim.
-  Which roles each end of an update round names is a rule of every Kubernetes deployment, the
-  setting on or off, which this release's Changed entry on the update round states. By that
-  rule, a role that never ran an agent and is refused for the pod with no session is named at no
-  end: not the daemon's replacement, not a refused claim's own next try that replaces the pod
-  first, and not the message that the pod went, also where the pod is recreated without the
-  identity and refuses the retry again. Where such a role has since started in a new pod and its
-  agent registered there, it is named only at an end of a round over a pod whose disk holds work
-  from before the pod on a kept volume, which names every role that had not answered and has a
-  session or a pod in its set, or after a daemon restart, which leaves the set of a stored claim
-  that shows a session unknown.
-  The replacement's log line (`waitingOnThePodNotWaitedFor`) names a refused claim that had not
-  answered by the same rule, whether or not it records the round.
-  Where no claim runs a process in the pod, the daemon replaces the pod through the refused claim,
-  and the next try starts in the new pod. That replacement reads no workspace. Its message on the
-  issue says that no role process ran in the pod.
-  Where the process of another claim runs in the pod, the claim's next try cannot replace the
-  pod, and the daemon replaces it through that process.
-  Before that replacement, the daemon reads the issue workspace for a refused claim that records
-  the round and had not answered, by the same rule, as it does for a claim that the round passed
-  over.
-  The message on the issue names that claim if the read found work or failed.
+  The replacement's log line (`waitingOnThePodNotWaitedFor`) names unanswered claims that waited
+  on the replaced pod and had a session registered there, including claims that did not record the
+  round. After a daemon restart, a stored session can count when the daemon has no registration
+  history. If no claim runs a process in the pod, the daemon can replace it through the refused
+  claim. Otherwise the daemon replaces it through the running process.
   Each launch that carries the transition token is logged at Warn. `legion state --json`
   gains `dispatchCredential` under the setting: the daemon's session, the launches since the boot
   that carried the transition token with the time of the last one, and

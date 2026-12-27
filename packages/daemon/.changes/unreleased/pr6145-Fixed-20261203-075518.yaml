@@ -1,13 +1,12 @@
 kind: Fixed
 body: |-
     A lost-session notice tells the issue and its architect which keyed agent lost its session.
-    Workspace decline notices track the claim, not just its role. Pod close, task stop, and
-    production check retirement target the claims they affect. An empty claim in a workspace
-    decline means the role's own claim. A read of the same work for the role's own claim after
-    the upgrade does not repeat a standing decline's notice. Stop every daemon that uses the
-    database before running either migration's rollback block. The historical backstop rollback
-    keeps only the newest open backstop per role.
-    The decline rollback retains workspace work and removes the recorded recipient.
+    Pod close, task stop, and production check retirement target the claims they affect.
+    Stop every daemon that uses the database before running the backstop migration's rollback.
+    The rollback keeps only the newest open backstop per role.
+    If the rollback crosses migration `20261128145838`, stop every daemon that uses the database
+    before running that rollback. It retains the stored workspace work and hold and removes the
+    recipient claim.
 time: 2026-12-03T07:55:18Z
 custom:
     Issue: pr6145
