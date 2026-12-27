@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -259,6 +260,9 @@ func Watchman(cfg WatchmanConfig) error {
 		return fmt.Errorf("watchman: %w", err)
 	}
 	defer release()
+	if err := coverWatchmanProjection(); err != nil {
+		return fmt.Errorf("watchman: cover the model gateway projection: %w", err)
+	}
 	config := filepath.Join(home, watchmanConfigName)
 	if err := os.WriteFile(config, []byte(watchmanConfig), 0o644); err != nil {
 		return fmt.Errorf("watchman: write watchman's configuration: %w", err)
@@ -331,6 +335,21 @@ func Watchman(cfg WatchmanConfig) error {
 	}
 	cfg.say("watchman: watchman ended (%s)", server.ProcessState)
 	return nil
+}
+
+func coverWatchmanProjection() error {
+	dir := filepath.Dir(runtime.CodexPodTokenFile)
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("the gateway projection is not a directory")
+	}
+	return mountEmptyReadOnlyDir(dir)
 }
 
 func publishWatchman(dir string) error {
