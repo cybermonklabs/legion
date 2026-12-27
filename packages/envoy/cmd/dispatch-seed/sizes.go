@@ -147,9 +147,6 @@ func newSizes(scale float64) sizes {
 	if s.WindowSessions < 2 {
 		s.WindowSessions = 2
 	}
-	if s.Sessions < 3 {
-		s.Sessions = 3
-	}
 	s.fitLegionHistory()
 	return s
 }
