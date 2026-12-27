@@ -340,8 +340,8 @@ func TestEveryWebhookProjectionWriteIsTimed(t *testing.T) {
 	intake.windowRepos = []string{"acme/widgets"}
 	t.Run("a CODEOWNERS-only window change", func(t *testing.T) {
 		if _, err := pool.Exec(ctx, `
-			insert into merge_window_repositories (repo, default_branch, base_sha, code_owners_owed, read_at)
-			values ('acme/widgets', 'main', 'base-after', false, now())
+			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, code_owners_owed, read_at)
+			values ('acme/widgets', 'main', 'base-after', '{}', false, now())
 			on conflict (repo) do update set base_sha = excluded.base_sha, code_owners_owed = false`); err != nil {
 			t.Fatal(err)
 		}
