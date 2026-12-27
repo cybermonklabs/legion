@@ -163,7 +163,8 @@ type Store interface {
 	Put(ctx context.Context, subject string, meta map[string]string, body []byte) error
 	// Read reads the message of one subject.
 	Read(ctx context.Context, subject string) (Copy, error)
-	// Subjects lists the subjects one word below a name, or every subject for an empty name.
+	// Subjects lists the subjects one word below a name, or every subject for an empty name, in the
+	// order of the text.
 	Subjects(ctx context.Context, of Name) ([]string, error)
 	// End deletes the message of one subject, unless the message there now has a higher
 	// sequence. It returns ErrGone if there was nothing to delete, and ErrInvalid for a subject
@@ -188,15 +189,13 @@ type Box struct {
 	// memory. An error counts the copy as unreadable.
 	Note func(c Copy) (string, error)
 
-	mu   sync.Mutex
-	seen map[Name]map[ID]seen
+	mu    sync.Mutex
+	known map[Name]map[ID]memo
 }
 
-// seen is what the box remembers of a copy. A copy never changes. One that ended and was stored again has
-// a new sequence, which the box learns when a page reads it.
-type seen struct {
+type memo struct {
 	sequence uint64
-	first    time.Time
+	first    int64
 	note     unique.Handle[string]
 }
 
@@ -233,35 +232,51 @@ func (b *Box) Find(ctx context.Context, of Name, id ID) (Copy, error) {
 }
 
 // Page reads the copies after a sequence, in stored order. It looks at no more than 100 and hands
-// out those that the reader may see, so it can be empty with More set. The order comes from memory, and
-// each copy is read again before it is handed out.
+// out those that the reader may see, so it can be empty with More set. The order comes from what the
+// box remembers, and only those 100 are read. A copy that ended and was stored again keeps its old
+// place until a page reads it, so a page that starts after that place leaves it out.
 func (b *Box) Page(ctx context.Context, of Name, r Reader, after uint64) (Page, error) {
 	if err := r.MayAct(ctx); err != nil {
 		return Page{}, err
 	}
-	page := Page{Next: after}
+	boxes, err := b.look(ctx, of, false)
+	if err != nil {
+		return Page{}, err
+	}
+	var rest, chosen []Waits
+	for _, box := range boxes {
+		rest = box.Copies
+	}
 	var copies []Copy
-	var next []Waits
-	for changed := true; changed; {
-		boxes, err := b.Waiting(ctx, of)
-		if err != nil {
-			return Page{}, err
+	for moved := true; moved; {
+		rest = slices.DeleteFunc(rest, func(w Waits) bool { return w.Sequence <= after })
+		slices.SortFunc(rest, inStoredOrder)
+		chosen = rest[:min(len(rest), pageCopies)]
+		subjects := make([]string, len(chosen))
+		for i, w := range chosen {
+			subjects[i] = string(of) + "." + string(w.ID)
 		}
-		next = nil
-		for _, box := range boxes {
-			at, _ := slices.BinarySearchFunc(box.Copies, after+1, func(w Waits, sequence uint64) int { return cmp.Compare(w.Sequence, sequence) })
-			next = box.Copies[at:]
-		}
-		page.More = len(next) > pageCopies
-		next = next[:min(len(next), pageCopies)]
-		copies, changed, err = b.readPage(ctx, of, next)
+		moved, copies = false, make([]Copy, len(chosen))
+		err := b.read(ctx, subjects, func(i int, c Copy, _ memo, err error) {
+			if err != nil {
+				return
+			}
+			copies[i] = c
+			if c.Sequence != chosen[i].Sequence {
+				chosen[i].Sequence, moved = c.Sequence, true
+			}
+		})
 		if err != nil {
 			return Page{}, err
 		}
 	}
-	bytes := 0
-	for _, c := range copies {
-		switch r.MaySee(ctx, c) {
+	page, bytes := Page{Next: after, More: len(rest) > len(chosen)}, 0
+	for i, c := range copies {
+		answer := No
+		if c.Sequence > 0 {
+			answer = r.MaySee(ctx, c)
+		}
+		switch answer {
 		case Yes:
 			bytes += b.Fits(c)
 			if bytes > b.PageBytes && len(page.Copies) > 0 {
@@ -274,30 +289,81 @@ func (b *Box) Page(ctx context.Context, of Name, r Reader, after uint64) (Page, 
 			page.More = false
 			return page, nil
 		}
-		page.Next = c.Sequence
-	}
-	if len(next) > 0 {
-		page.Next = next[len(next)-1].Sequence
+		page.Next = chosen[i].Sequence
 	}
 	return page, nil
 }
 
-// readPage reads these copies, in their order. It says whether one of them is another one than the box
-// remembered, which it corrects.
-func (b *Box) readPage(ctx context.Context, of Name, waits []Waits) (copies []Copy, changed bool, err error) {
-	remembered := make(map[ID]uint64, len(waits))
-	subjects := make([]string, len(waits))
-	for i, w := range waits {
-		remembered[w.ID], subjects[i] = w.Sequence, string(of)+"."+string(w.ID)
+func inStoredOrder(a, b Waits) int { return cmp.Compare(a.Sequence, b.Sequence) }
+
+// Waiting lists the mailbox of a name if it holds a copy, and every such mailbox for an empty name. A
+// copy never changes, so each one is read once and then remembered: a call reads only what is new,
+// what it could not read before, and what looks due. Nothing may be ended by what Waiting says. No
+// call takes from another one a copy that it listed: the memory saves reads, and each call answers
+// from what it listed itself.
+func (b *Box) Waiting(ctx context.Context, of Name) ([]Mailbox, error) { return b.look(ctx, of, true) }
+
+func (b *Box) look(ctx context.Context, of Name, dueAgain bool) ([]Mailbox, error) {
+	subjects, err := b.list(ctx, of)
+	if err != nil {
+		return nil, err
 	}
-	err = b.readEach(ctx, subjects, func(_ string, c Copy, unreadable error) {
-		if unreadable == nil {
-			copies = append(copies, c)
-			changed = changed || c.Sequence != remembered[c.ID]
+	now := b.Now()
+	sights := make([]memo, len(subjects))
+	var unknown []string
+	var places []int
+	b.mu.Lock()
+	for name, box := range b.known {
+		if of != "" && of != name {
+			continue
 		}
+		maps.DeleteFunc(box, func(id ID, _ memo) bool {
+			_, stays := slices.BinarySearch(subjects, string(name)+"."+string(id))
+			return !stays
+		})
+		if len(box) == 0 {
+			delete(b.known, name)
+		}
+	}
+	for i, subject := range subjects {
+		name, id, _ := Parse(subject)
+		sights[i] = b.known[name][id]
+		if sights[i].sequence == 0 || dueAgain && b.due(time.Unix(0, sights[i].first), now) {
+			unknown, places = append(unknown, subject), append(places, i)
+		}
+	}
+	b.mu.Unlock()
+	unreadable := map[int]bool{}
+	err = b.read(ctx, unknown, func(i int, _ Copy, m memo, err error) {
+		sights[places[i]] = m
+		unreadable[places[i]] = errors.Is(err, ErrUnreadable)
 	})
-	slices.SortFunc(copies, func(a, b Copy) int { return cmp.Compare(a.Sequence, b.Sequence) })
-	return copies, changed, err
+	if err != nil {
+		return nil, err
+	}
+	var boxes []Mailbox
+	for i, subject := range subjects {
+		m := sights[i]
+		if m.sequence == 0 && !unreadable[i] {
+			continue
+		}
+		name, id, _ := Parse(subject)
+		if len(boxes) == 0 || boxes[len(boxes)-1].Name != name {
+			boxes = append(boxes, Mailbox{Name: name})
+		}
+		box := &boxes[len(boxes)-1]
+		if m.sequence == 0 {
+			box.Unreadable++
+			continue
+		}
+		first := time.Unix(0, m.first).UTC()
+		box.Copies = append(box.Copies, Waits{Ref{id, m.sequence}, first, m.note.Value()})
+		box.Due = box.Due || b.due(first, now)
+	}
+	for _, box := range boxes {
+		slices.SortFunc(box.Copies, inStoredOrder)
+	}
+	return boxes, nil
 }
 
 func (b *Box) list(ctx context.Context, of Name) ([]string, error) {
@@ -308,30 +374,27 @@ func (b *Box) list(ctx context.Context, of Name) ([]string, error) {
 	}), err
 }
 
-// readEach reads these copies, and remembers each one that it can read. It calls take for one copy at a
-// time, with the error of one that cannot be read, and not for one that is gone. After an error, take may
-// have missed copies.
-func (b *Box) readEach(ctx context.Context, subjects []string, take func(subject string, c Copy, unreadable error)) error {
-	var mu sync.Mutex
+func (b *Box) read(ctx context.Context, subjects []string, take func(i int, c Copy, m memo, err error)) error {
 	group, reading := errgroup.WithContext(ctx)
 	group.SetLimit(readsAtOnce)
-	for _, subject := range subjects {
+	for i, subject := range subjects {
 		if reading.Err() != nil {
 			break
 		}
 		group.Go(func() error {
 			c, err := b.Store.Read(reading, subject)
-			switch {
-			case errors.Is(err, ErrGone):
-				return nil
-			case err == nil:
-				err = b.remember(subject, c)
-			case !errors.Is(err, ErrUnreadable):
+			var note string
+			if err == nil {
+				if note, err = b.Note(c); err != nil {
+					err = fmt.Errorf("%w: %w", ErrUnreadable, err)
+				}
+			}
+			if err != nil && !errors.Is(err, ErrGone) && !errors.Is(err, ErrUnreadable) {
 				return err
 			}
-			mu.Lock()
-			defer mu.Unlock()
-			take(subject, c, err)
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			take(i, c, b.remember(subject, c, note, err), err)
 			return nil
 		})
 	}
@@ -344,22 +407,21 @@ func (b *Box) readEach(ctx context.Context, subjects []string, take func(subject
 	return nil
 }
 
-func (b *Box) remember(subject string, c Copy) error {
-	note, err := b.Note(c)
-	if err != nil {
-		return err
-	}
+func (b *Box) remember(subject string, c Copy, note string, unread error) memo {
 	of, id, _ := Parse(subject)
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.seen[of] == nil {
-		if b.seen == nil {
-			b.seen = map[Name]map[ID]seen{}
-		}
-		b.seen[Name(strings.Clone(string(of)))] = map[ID]seen{}
+	if unread != nil {
+		delete(b.known[of], id)
+		return memo{}
 	}
-	b.seen[of][ID(strings.Clone(string(id)))] = seen{c.Sequence, c.First, unique.Make(note)}
-	return nil
+	if b.known == nil {
+		b.known = map[Name]map[ID]memo{}
+	}
+	if b.known[of] == nil {
+		b.known[Name(strings.Clone(string(of)))] = map[ID]memo{}
+	}
+	m := memo{c.Sequence, c.First.UnixNano(), unique.Make(note)}
+	b.known[of][ID(strings.Clone(string(id)))] = m
+	return m
 }
 
 // Confirm ends a copy by its receipt. It is false without an error for a copy that is gone, and for
@@ -444,78 +506,3 @@ func (b *Box) Expire(ctx context.Context, of Name, e Ender) (ended, unreadable i
 }
 
 func (b *Box) due(first, now time.Time) bool { return !now.Before(first.Add(b.MaxAge)) }
-
-// Waiting lists the mailboxes that hold a copy, in the order of their names, or the one of this name. A
-// copy never changes, so each one is read once and then remembered: a call reads only what is new, what it
-// could not read before, and what looks due. Nothing may be ended by what Waiting says. A copy that ended
-// and was stored again between two calls is given as it was.
-func (b *Box) Waiting(ctx context.Context, of Name) ([]Mailbox, error) {
-	subjects, err := b.list(ctx, of)
-	if err != nil {
-		return nil, err
-	}
-	now := b.Now()
-	unknown := b.unknown(subjects, now)
-	missing := make(map[string]bool, len(unknown))
-	for _, subject := range unknown {
-		missing[subject] = true
-	}
-	unreadable := map[Name]int{}
-	err = b.readEach(ctx, unknown, func(subject string, _ Copy, err error) {
-		if err == nil {
-			delete(missing, subject)
-			return
-		}
-		name, _, _ := Parse(subject)
-		unreadable[name]++
-	})
-	if err != nil {
-		return nil, err
-	}
-	boxes := map[Name]Mailbox{}
-	for name, n := range unreadable {
-		boxes[name] = Mailbox{Name: name, Unreadable: n}
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	listed := map[Name]map[ID]bool{}
-	for _, subject := range subjects {
-		name, id, _ := Parse(subject)
-		s, known := b.seen[name][id]
-		if !known || missing[subject] {
-			continue
-		}
-		if listed[name] == nil {
-			listed[name] = map[ID]bool{}
-		}
-		listed[name][id] = true
-		box := boxes[name]
-		box.Name, box.Due = name, box.Due || b.due(s.first, now)
-		box.Copies = append(box.Copies, Waits{Ref{id, s.sequence}, s.first, s.note.Value()})
-		boxes[name] = box
-	}
-	for name, copies := range b.seen {
-		if of == "" || of == name {
-			maps.DeleteFunc(copies, func(id ID, _ seen) bool { return !listed[name][id] })
-			if len(copies) == 0 {
-				delete(b.seen, name)
-			}
-		}
-	}
-	waiting := slices.SortedFunc(maps.Values(boxes), func(a, b Mailbox) int { return cmp.Compare(a.Name, b.Name) })
-	for _, box := range waiting {
-		slices.SortFunc(box.Copies, func(a, b Waits) int { return cmp.Compare(a.Sequence, b.Sequence) })
-	}
-	return waiting, nil
-}
-
-// unknown are the subjects that the box has to read: it does not remember them, or they look due.
-func (b *Box) unknown(subjects []string, now time.Time) []string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
-		name, id, _ := Parse(subject)
-		s, known := b.seen[name][id]
-		return known && !b.due(s.first, now)
-	})
-}
