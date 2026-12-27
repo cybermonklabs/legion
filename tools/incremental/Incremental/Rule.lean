@@ -27,7 +27,7 @@ structure Tool (Entry Note Question Answer Reason : Type) where
   value for it. -/
   answer : Note → Option Answer
 
-/-- Why an entry cannot be used: its own reason, or the first note that finds something else today. -/
+/-- Why an entry cannot be used: its own reason, or the first note that is not found the same today. -/
 inductive Failure (Note Reason : Type) where
   | excluded (reason : Reason)
   | changed (note : Note)
@@ -85,10 +85,10 @@ def Tool.decide [DecidableEq Answer] (tool : Tool Entry Note Question Answer Rea
 
 /-! ## A caller that lists what it finds
 
-A list can say two things of one question, and then it has no meaning. The rule refuses it, so that no caller gets a
-reuse from a list that no world fits. -/
+A list can say two things of one question, and then it has no meaning. `Tool.check` refuses it. -/
 
-/-- The list has one answer to each question. -/
+/-- Where a question is in the list more than once, it has the same answer each time. "Not known" counts as an answer
+here. -/
 def OneAnswer (found : List (Question × Option Answer)) : Prop :=
   ∀ p ∈ found, ∀ q ∈ found, p.1 = q.1 → p.2 = q.2
 
@@ -96,7 +96,7 @@ instance [DecidableEq Question] [DecidableEq Answer] (found : List (Question × 
     Decidable (OneAnswer found) :=
   inferInstanceAs (Decidable (∀ p ∈ found, ∀ q ∈ found, p.1 = q.1 → p.2 = q.2))
 
-/-- What the list says of a question. What it does not list is not known. -/
+/-- The first answer that the list has to a question. What it does not list is not known. -/
 def listed [DecidableEq Question] (found : List (Question × Option Answer)) (question : Question) : Option Answer :=
   (found.find? (·.1 = question)).bind (·.2)
 
@@ -105,10 +105,14 @@ def Tool.check [DecidableEq Question] [DecidableEq Answer] (tool : Tool Entry No
     (found : List (Question × Option Answer)) (entries : List Entry) : Option (Verdict Note Reason) :=
   if OneAnswer found then some (tool.decide (listed found) entries) else none
 
-/-! ## What the rule relies on -/
+/-! ## What the rule relies on
 
-/-- Work that looks at the world only by asking questions: it is done, or it asks one and goes on with the answer. The
-same answers always lead it to the same result. -/
+The rule checks none of this. The tool has to bring it about by how it works, and to test that it does. -/
+
+/-- **The first duty: the work can be written like this.** It looks at the world only by asking questions, it ends, and
+the same answers always lead it to the same result. What else can change the result (a clock, a random number, the
+version of the work itself) has to be a question too, or stay as it is. What the work does beside its result is not
+covered. -/
 inductive Task (Question Answer Result : Type) where
   | done (result : Result)
   | ask (question : Question) (next : Answer → Task Question Answer Result)
@@ -118,45 +122,50 @@ def Task.run (world : Question → Answer) : Task Question Answer Result → Res
   | .done result => result
   | .ask question next => (next (world question)).run world
 
-/-- A run of the work asked these questions, got these answers and gave this result. The world may have changed while
-it ran. -/
+/-- The work can ask these questions, get these answers and give this result. The world may change while it runs. -/
 inductive Task.Ran : Task Question Answer Result → List (Question × Answer) → Result → Prop where
   | done (result : Result) : Ran (.done result) [] result
   | ask (question : Question) (next : Answer → Task Question Answer Result) (answer : Answer)
       (asked : List (Question × Answer)) (result : Result) :
       Ran (next answer) asked result → Ran (.ask question next) ((question, answer) :: asked) result
 
-/-- **The caller's duty today.** Whatever it says it finds is what the world holds. It may always say that it does not
-know. -/
-def FoundIn (world : Question → Answer) (today : Question → Option Answer) : Prop :=
-  ∀ question answer, today question = some answer → world question = answer
-
-/-- **The recorder's duty.** The entry's result came from a run of this task, and each question that the run asked is in
-the notes with the answer it got. More notes do no harm. -/
+/-- **The second duty, for what is noted.** Some run of the work gives the entry's result, and each question that it asks
+is in the notes with the answer it gets. A tool does this if it notes all that the run asked whose result it keeps. A
+note too many cannot make the rule wrong, but it can make it run work that need not run. -/
 def Tool.CameFrom (tool : Tool Entry Note Question Answer Reason) (result : Entry → Result) (entry : Entry)
     (task : Task Question Answer Result) : Prop :=
   ∃ asked, task.Ran asked (result entry) ∧ ∀ one ∈ asked, ∃ i h,
     tool.question (tool.note entry i h) = one.1 ∧ tool.answer (tool.note entry i h) = some one.2
 
+/-- **The third duty, for what is found today.** What the tool says it finds for the notes of an entry is so in this one
+world. Answers that were found one after the other while things changed may fit no world in which a run could be. The tool
+may always say that it does not know. -/
+def Tool.FoundIn (tool : Tool Entry Note Question Answer Reason) (world : Question → Answer)
+    (today : Question → Option Answer) (entry : Entry) : Prop :=
+  ∀ i h answer, today (tool.question (tool.note entry i h)) = some answer →
+    world (tool.question (tool.note entry i h)) = answer
+
 /-! ## What is proved -/
 
-/-- **A result that is used again is the one a run today would give.** -/
+/-- **A result that is used again is the one a run today would give**, in the world in which today's answers were found.
+The duties are asked only of the entry that is used. -/
 def Sound : Prop :=
   ∀ {Entry Note Question Answer Reason Result : Type} [DecidableEq Answer]
-    (tool : Tool Entry Note Question Answer Reason) (result : Entry → Result) (task : Task Question Answer Result)
-    (entries : List Entry) (today : Question → Option Answer) (world : Question → Answer),
-    FoundIn world today → (∀ entry ∈ entries, tool.excluded entry = none → tool.CameFrom result entry task) →
-    ∀ i, tool.decide today entries = .reuse i → ∃ entry, entries[i]? = some entry ∧ task.run world = result entry
+    (tool : Tool Entry Note Question Answer Reason) (result : Entry → Result) (entries : List Entry)
+    (today : Question → Option Answer) (i : Nat), tool.decide today entries = .reuse i →
+    ∃ entry, entries[i]? = some entry ∧ ∀ (task : Task Question Answer Result) (world : Question → Answer),
+      tool.CameFrom result entry task → tool.FoundIn world today entry → task.run world = result entry
 
-/-- **The same for a list.** The caller's duty is now about the list, and nothing is assumed of two answers to one
-question. -/
+/-- **The same for a list.** That the list has one answer to each question is not assumed, since `check` sees to it. -/
 def ListSound : Prop :=
   ∀ {Entry Note Question Answer Reason Result : Type} [DecidableEq Question] [DecidableEq Answer]
-    (tool : Tool Entry Note Question Answer Reason) (result : Entry → Result) (task : Task Question Answer Result)
-    (entries : List Entry) (found : List (Question × Option Answer)) (world : Question → Answer),
-    (∀ question answer, (question, some answer) ∈ found → world question = answer) →
-    (∀ entry ∈ entries, tool.excluded entry = none → tool.CameFrom result entry task) →
-    ∀ i, tool.check found entries = some (.reuse i) → ∃ entry, entries[i]? = some entry ∧ task.run world = result entry
+    (tool : Tool Entry Note Question Answer Reason) (result : Entry → Result) (entries : List Entry)
+    (found : List (Question × Option Answer)) (i : Nat), tool.check found entries = some (.reuse i) →
+    ∃ entry, entries[i]? = some entry ∧ ∀ (task : Task Question Answer Result) (world : Question → Answer),
+      tool.CameFrom result entry task →
+      (∀ k h answer, (tool.question (tool.note entry k h), some answer) ∈ found →
+        world (tool.question (tool.note entry k h)) = answer) →
+      task.run world = result entry
 
 /-- A list is refused exactly when it has two different answers to one question. -/
 def RefusedExact : Prop :=
@@ -164,9 +173,9 @@ def RefusedExact : Prop :=
     (tool : Tool Entry Note Question Answer Reason) (found : List (Question × Option Answer)) (entries : List Entry),
     tool.check found entries = none ↔ ∃ question a b, (question, a) ∈ found ∧ (question, b) ∈ found ∧ a ≠ b
 
-/-- For each list that is not refused there is a world in which the caller does its duty. So `ListSound` says something
-of every list that the rule takes. -/
-def DutyCanBeDone : Prop :=
+/-- Where a list is not refused, there is a world in which all that it says is so. So no list that `ListSound` speaks of
+contradicts itself. -/
+def ListCanBeTrue : Prop :=
   ∀ {Entry Note Question Answer Reason : Type} [DecidableEq Question] [DecidableEq Answer] [Nonempty Answer]
     (tool : Tool Entry Note Question Answer Reason) (found : List (Question × Option Answer)) (entries : List Entry),
     tool.check found entries ≠ none →
@@ -177,7 +186,7 @@ def Tool.Usable [DecidableEq Answer] (tool : Tool Entry Note Question Answer Rea
     (entry : Entry) : Prop :=
   tool.excluded entry = none ∧ ∀ i h, tool.holds today (tool.note entry i h) = true
 
-/-- The rule uses an entry exactly when it is usable and none before it is. So it runs nothing that it need not. -/
+/-- The rule uses an entry exactly when it is usable and none before it is. -/
 def ReuseExact : Prop :=
   ∀ {Entry Note Question Answer Reason : Type} [DecidableEq Answer] (tool : Tool Entry Note Question Answer Reason)
     (today : Question → Option Answer) (entries : List Entry) (i : Nat),
@@ -200,10 +209,11 @@ def ChangedExact : Prop :=
       tool.excluded entry = none ∧ ∃ i h, tool.note entry i h = note ∧ tool.holds today note = false ∧
         ∀ j hj, j < i → tool.holds today (tool.note entry j hj) = true
 
-/-- Without the recorder's duty the rule is wrong. Here is work that looks at something its entry has no note of: the
-rule uses the entry, and a run today gives another result. No proof covers this, so a tool has to test its recorder. -/
-def RecorderNeeded : Prop :=
-  ∃ (tool : Tool Unit Unit Unit Bool Unit) (work : (Unit → Bool) → Bool) (before world : Unit → Bool)
-    (today : Unit → Option Bool), FoundIn world today ∧ tool.decide today [()] = .reuse 0 ∧ work world ≠ work before
+/-- Without the second duty the rule is wrong. Here is work that asks a question, and its entry has no note at all: the
+rule uses the entry, and a run today gives another result. -/
+def NotesNeeded : Prop :=
+  ∃ (tool : Tool Unit Unit Unit Bool Unit) (result : Unit → Bool) (task : Task Unit Bool Bool)
+    (before world : Unit → Bool) (today : Unit → Option Bool), tool.count () = 0 ∧ task.run before = result () ∧
+      tool.FoundIn world today () ∧ tool.decide today [()] = .reuse 0 ∧ task.run world ≠ result ()
 
 end Incremental

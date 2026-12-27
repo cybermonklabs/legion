@@ -1,11 +1,11 @@
 # Incremental
 
 A tool that builds, tests or compiles can keep each result and use it again later.
-This package says when that gives the right result, and proves it: a result that is used again is the one that a run today would give.
+This package says when that gives the right result, and proves it: a result that is used again is the one that a run today would give, if the tool does its duties below.
 
 While work runs, its tool notes each thing that the work looks at and what it finds: a file and its content, a setting, a file that is not there.
 The tool uses an earlier result again only when everything in its notes is found the same today.
-If something could not be noted, the work runs again.
+If something could not be noted, that result is not used again.
 
 The field is incremental computation, and the method is called dynamic, fine-grained dependencies.
 [Caching Function Calls Using Precise Dependencies](https://vesta.sourceforge.net/doc/pubs/pldi-00-04-20.pdf) (Heydon, Levin and Yu, PLDI 2000) states this rule in words in its section 3, for the Vesta build system.
@@ -21,12 +21,17 @@ Nothing here records, looks anything up, stores or runs.
 
 ## What a tool must do
 
-The proof relies on two things that no proof covers, so a tool must test them:
+The rule cannot check the following.
+A tool has to bring it about by how it works, and to test that it does.
 
-- **Its notes are complete.**
-  Each thing that a run looked at is in the notes, with what that run found, or the tool says why the entry may not be used.
+- **The same answers always give the same result, and the work ends.**
+  What else can change the result has to be noted too, or stay as it is: the version of the work itself, a clock, a random number, the order in which threads run.
+  Only the result that is kept is covered, not what the work does beside it.
 
-- **What it says it finds today is true.**
+- **The notes are complete.**
+  Each thing that the run looked at is in the notes, with what that run found, or the tool says why the entry may not be used.
+
+- **What the tool says it finds today is true, all at one moment.**
   Where it cannot tell, it says that it does not know.
   "Nothing is there" is an answer, and it is not the same as "not known".
 

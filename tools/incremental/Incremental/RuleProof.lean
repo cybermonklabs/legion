@@ -163,23 +163,24 @@ theorem changed_exact : ChangedExact := by
   cases tool.excluded entry <;> simp [Tool.firstChanged_some]
 
 theorem sound : Sound := by
-  intro _ _ _ _ _ _ _ tool result task entries today world found came i reuse
+  intro _ _ _ _ _ _ _ tool result entries today i reuse
   obtain ⟨⟨entry, at_i, usable⟩, _⟩ := (reuse_exact tool today entries i).mp reuse
-  obtain ⟨asked, ran, noted⟩ := came entry (List.mem_of_getElem? at_i) usable.1
-  refine ⟨entry, at_i, ran.rerun world fun one hone => ?_⟩
+  refine ⟨entry, at_i, fun task world came found => ?_⟩
+  obtain ⟨asked, ran, noted⟩ := came
+  refine ran.rerun world fun one hone => ?_
   obtain ⟨k, hk, question, answer⟩ := noted one hone
   obtain ⟨a, ha, ht⟩ := (tool.holds_iff today _).mp (usable.2 k hk)
-  rw [question] at ht
+  have so := found k hk a ht
   rw [answer] at ha
   cases ha
-  exact found _ _ ht
+  rw [← question, so]
 
 theorem list_sound : ListSound := by
-  intro _ _ _ _ _ _ _ _ tool result task entries found world true_today came i reuse
+  intro _ _ _ _ _ _ _ _ tool result entries found i reuse
   unfold Tool.check at reuse
   split at reuse
-  · exact sound tool result task entries (listed found) world (fun q a h => true_today q a (listed_some h)) came i
-      (Option.some.inj reuse)
+  · obtain ⟨entry, at_i, rest⟩ := sound tool result entries (listed found) i (Option.some.inj reuse)
+    exact ⟨entry, at_i, fun task world came so => rest task world came fun k h a ha => so k h a (listed_some ha)⟩
   · cases reuse
 
 theorem refused_exact : RefusedExact := by
@@ -198,7 +199,7 @@ theorem refused_exact : RefusedExact := by
     cases same
     exact ⟨question, a, b, hp, hq, ne⟩
 
-theorem duty_can_be_done : DutyCanBeDone := by
+theorem list_can_be_true : ListCanBeTrue := by
   intro _ _ _ _ _ _ _ some_answer tool found entries taken
   obtain ⟨other⟩ := some_answer
   refine ⟨fun question => (listed found question).getD other, fun question answer h => ?_⟩
@@ -207,9 +208,9 @@ theorem duty_can_be_done : DutyCanBeDone := by
   · next one => simp [listed_mem one h]
   · exact absurd rfl taken
 
-theorem recorder_needed : RecorderNeeded :=
+theorem notes_needed : NotesNeeded :=
   ⟨{ excluded := fun _ => none, count := fun _ => 0, note := fun _ _ _ => (), question := id, answer := fun _ => none },
-    fun world => world (), fun _ => false, fun _ => true, fun _ => none, by simp [FoundIn],
+    fun _ => false, .ask () .done, fun _ => false, fun _ => true, fun _ => none, rfl, rfl, by simp [Tool.FoundIn],
     by simp [Tool.decide, Tool.decideFrom, Tool.failure, Tool.firstChanged], by decide⟩
 
 end Incremental
