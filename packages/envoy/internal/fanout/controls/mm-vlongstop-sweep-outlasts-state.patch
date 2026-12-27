@@ -1,0 +1,17 @@
+Control mm-vlongstop-sweep-outlasts-state of marks-v-long-stop (beyond the Verification's): a sweep of
+the ended records that goes on through a mark store that does not answer, so the ends step reads no
+state meanwhile and the lag on ends reads 0 until the last record's read has failed.
+It must fail TestASweepLeavesOffWhenTheStateHoldsTheEnds:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestASweepLeavesOffWhenTheStateHoldsTheEnds$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_endstate.go
++++ b/packages/envoy/internal/fanout/scan/marks_endstate.go
+@@ -84,7 +84,7 @@ func (l *marksLoop) endsStateDue(ctx context.Context) endsRow {
+ // longer lets an end apply: the sweep then leaves off, since the ends step reads that state, and so
+ // counts its hold in the lag, only between two passes, and each read of a store that does not answer
+ // waits for its bound.
+-func (l *marksLoop) stateLost(ctx context.Context) bool { return l.endsStateDue(ctx) != endsApply }
++func (l *marksLoop) stateLost(context.Context) bool { return false }
+ 
+ // lastEndsRow is the row of the partition's last reading of its state, from any goroutine.
+ func (l *marksLoop) lastEndsRow() endsRow {

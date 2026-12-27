@@ -95,9 +95,10 @@ func (c *Client) ListSubjects(ctx context.Context, stream, filter string) (Subje
 
 // ListOwnKeys lists stream's subjects under filter from the stream's leader as ListSubjects pages
 // them, with no pair fence and no closing read, for a stream every writer commits to all the time,
-// envoy_fanout, where the caller reads only the keys it alone writes: each page is accepted where
-// its last sequence is at least minSeq, the caller's own last write to the stream, so no page comes
-// from before it, and everySubject's overlap loses no subject the stream held throughout. A page
+// envoy_fanout: each page is accepted where its last sequence is at least minSeq, the caller's own
+// last write to the stream, so no page comes from before it, and everySubject's overlap loses no
+// subject the stream held throughout. So the listing is whole for the keys that the caller alone
+// writes; another writer's key, put or deleted while it pages, may be in it or not. A page
 // below minSeq, or from a copy that is not the stream's leader, lists again, as ListSubjects lists
 // again, and so do its errors. The listing names the pair of its first page.
 func (c *Client) ListOwnKeys(ctx context.Context, stream, filter string, minSeq uint64) (SubjectListing, error) {

@@ -80,6 +80,12 @@ func (l *marksLoop) endsStateDue(ctx context.Context) endsRow {
 	return last.row
 }
 
+// stateLost reports, after a read of a sweep over many keys failed, whether the partition's state no
+// longer lets an end apply: the sweep then leaves off, since the ends step reads that state, and so
+// counts its hold in the lag, only between two passes, and each read of a store that does not answer
+// waits for its bound.
+func (l *marksLoop) stateLost(ctx context.Context) bool { return l.endsStateDue(ctx) != endsApply }
+
 // lastEndsRow is the row of the partition's last reading of its state, from any goroutine.
 func (l *marksLoop) lastEndsRow() endsRow {
 	if last := l.frontier.state.Load(); last != nil {
@@ -89,12 +95,13 @@ func (l *marksLoop) lastEndsRow() endsRow {
 }
 
 // keepEndsReading keeps r as the partition's last reading, and logs a state that begins to hold every
-// end, with what it waits on, and one that no longer does.
+// end, with what it waits on, and one that no longer does, but at a stop, whose reads fail with it.
 func (l *marksLoop) keepEndsReading(r endsReading) endsRow {
 	r.at = time.Now()
 	last := l.frontier.state.Swap(&r)
 	held := last != nil && last.row.holds()
 	switch {
+	case l.p.running.Err() != nil:
 	case r.row.holds() && (!held || last.waitsOn != r.waitsOn):
 		l.p.log.Warn("the partition's state holds every end", "waits_on", r.waitsOn)
 	case held && !r.row.holds():
@@ -224,7 +231,8 @@ func (l *marksLoop) markKeys(ctx context.Context) (bool, error) {
 
 // listFanout lists envoy_fanout's keys under prefix at its leader. Every partition commits to that
 // stream about once a second, so the listing takes no fence on the stream's last sequence, which
-// would refuse it on a busy stack.
+// would refuse it on a busy stack. It misses no key that stood throughout; one put during it may be
+// missed, as one put just after a fenced listing is, and each caller lists again.
 func (l *marksLoop) listFanout(ctx context.Context, prefix string) (bus.SubjectListing, error) {
 	return l.p.client.ListOwnKeys(ctx, fanoutStateStream, fanoutSubject(prefix+">"), l.p.owner.Revision())
 }

@@ -931,3 +931,70 @@ func activatedPastTheKeep(t *testing.T, takeover bool) {
 		t.Errorf("after the walk the end is answered %d times, want %d: nothing answered again", n, answers)
 	}
 }
+
+// slowOutage is a marks store that stops answering once lost: each read of a record then fails after a
+// second, as a bounded read of a stream that does not answer does, and the ends-identity record does
+// not read. reads counts the failed reads of records.
+type slowOutage struct {
+	scan.MarkStore
+	lost  *atomic.Bool
+	reads *atomic.Int64
+}
+
+func (s slowOutage) Record(ctx context.Context, sid string) (store.Record, error) {
+	if !s.lost.Load() {
+		return s.MarkStore.Record(ctx, sid)
+	}
+	s.reads.Add(1)
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+	}
+	return store.Record{}, fmt.Errorf("the test loses the record of %s", sid)
+}
+
+func (s slowOutage) ReadMarksKey(ctx context.Context, key string) (store.FanoutKey, error) {
+	if s.lost.Load() {
+		return store.FanoutKey{}, fmt.Errorf("the test loses %s", key)
+	}
+	return s.MarkStore.ReadMarksKey(ctx, key)
+}
+
+// A sweep of many ended records leaves off once the mark store that it reads no longer lets an end
+// apply, so the partition counts that hold in its lag on ends within seconds and not after the last
+// record's read has failed.
+func TestASweepLeavesOffWhenTheStateHoldsTheEnds(t *testing.T) {
+	t.Parallel()
+	const ended = 40
+	w := startMarksWorld(t, fanouttest.Options{})
+	for n := range ended {
+		rec := standingRecord(w.notifications, 1, 1)
+		rec.Ended = &native.MarkEnded{Case: native.MarkEndCaseC, N: 1, Applied: rec.Source, At: time.Now().UTC(), Snapshot: native.MarkPosition{StreamID: "RECORDS1", Seq: 1}}
+		sid := w.sessionIn(t, fmt.Sprintf("ses_sweep_%d", n), 0)
+		w.putMarkRecord(t, sid, rec)
+		w.putCopy(t, sid, native.MarkCopy{Record: &rec})
+	}
+	var lost atomic.Bool
+	var reads atomic.Int64
+	cfg := w.marksConfig("fanout-a", marksOn())
+	cfg.MarksHooks.MarkStore = func(_ uint32, s scan.MarkStore) scan.MarkStore {
+		return slowOutage{MarkStore: s, lost: &lost, reads: &reads}
+	}
+	walk := newSeamHold(t)
+	cfg.MarksHooks.BeforeAnsweredWalk = func(uint32, bool) { walk.wait() }
+	p := w.startPartition(t, 0, cfg, 0)
+	walk.await(t, "the ends step to reach its first walk, the sweep after it")
+	testwait.Until(t, "the activation's own hold to clear", func() (float64, bool) {
+		stats := p.MarkStats()
+		return stats.EndsLagSeconds, stats.EndsLagExported && stats.EndsLagSeconds == 0
+	})
+	lost.Store(true)
+	walk.Release()
+	testwait.Until(t, "the lag on ends to count the lost mark store", func() (float64, bool) {
+		stats := p.MarkStats()
+		return stats.EndsLagSeconds, stats.EndsLagExported && stats.EndsLagSeconds > 0
+	})
+	if n := reads.Load(); n == 0 || n >= ended/2 {
+		t.Errorf("the lag on ends counted the lost store after %d of the sweep's %d record reads failed, want some and well short of them all", n, ended)
+	}
+}

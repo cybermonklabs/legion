@@ -120,7 +120,8 @@ func endKeyOf(akey string) string {
 	return native.EndKeyPrefix + strings.TrimPrefix(akey, native.AnsweredKeyPrefix)
 }
 
-// walkAnswered walks the partition's answered keys and reports whether the listing answered: a key
+// walkAnswered walks the partition's answered keys and reports whether it walked them all, which it
+// does not where the listing does not answer or the partition's state is lost meanwhile: a key
 // of an identity of envoy_session_ends other than the current one is purged at once once both
 // ends-identity records name the current one; for a key of the current identity, where no message
 // of its end key stands at end_seq it is purged at once, where EndKeyKeep has passed since
@@ -144,6 +145,9 @@ func (l *marksLoop) walkAnswered(ctx context.Context) bool {
 	for subject := range listing.Subjects {
 		akey := strings.TrimPrefix(subject, prefix)
 		read, err := s.ReadFanoutKey(ctx, akey)
+		if err != nil && l.stateLost(ctx) {
+			return false
+		}
 		if err != nil || !read.Found {
 			continue
 		}
@@ -159,6 +163,8 @@ func (l *marksLoop) walkAnswered(ctx context.Context) bool {
 		}
 		at, err := s.ReadEndKeyAt(ctx, endKeyOf(akey), a.EndSeq, a.EndsStreamID)
 		switch {
+		case err != nil && l.stateLost(ctx):
+			return false
 		case err != nil:
 			continue
 		case !at.Present:
@@ -304,6 +310,9 @@ func (l *marksLoop) sweepRecords(ctx context.Context, s MarkStore, now time.Time
 	}
 	for _, sid := range ended {
 		read, err := l.readMark(ctx, s, sid)
+		if err != nil && l.stateLost(ctx) {
+			return
+		}
 		if err != nil || !read.record.Found {
 			continue
 		}
@@ -312,6 +321,9 @@ func (l *marksLoop) sweepRecords(ctx context.Context, s MarkStore, now time.Time
 			continue
 		}
 		storedAt, err := s.RecordStoredAt(ctx, read.record.Revision)
+		if err != nil && l.stateLost(ctx) {
+			return
+		}
 		if err != nil {
 			continue
 		}
@@ -379,6 +391,9 @@ func (l *marksLoop) sweepTombstones(ctx context.Context, s MarkStore, now time.T
 			continue
 		}
 		read, err := s.ReadFanoutKey(ctx, native.MarkCopyKeyPrefix+sid)
+		if err != nil && l.stateLost(ctx) {
+			return
+		}
 		if err != nil || !read.Found {
 			continue
 		}
