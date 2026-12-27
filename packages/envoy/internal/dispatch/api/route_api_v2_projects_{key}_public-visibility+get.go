@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: projectPublicVisibilityPattern, Auth: authBearer, Versions: onlyV2,
-		Sight: sightPath, PublicVisibilityReadersReach: true, NoSession: true,
+		Sight: sightPath, PublicVisibilityReadersReach: true, NoSession: true, NoQuery: true,
 		Description: "Read only whether the exact requested project is currently public. " +
 			"Only an exact issuer and principal listed in DISPATCH_PROJECT_VISIBILITY_READERS may call this route. " +
 			"Explicit STS issuers match the verified stable role, not the JWT subject. Missing, preparing and private projects all answer private. " +

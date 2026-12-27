@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Operator role sends without a source session record their no-live-holder
+  refusal, so retries after a holder change or service restart preserve the
+  first answer without publishing another message.
+time: 2026-12-27T08:01:00Z
+custom:
+    Issue: INFRA-9913

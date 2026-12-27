@@ -123,6 +123,33 @@ func TestTheV2DecoderRefusesAnUndeclaredKey(t *testing.T) {
 	if !errors.As(err, &unknown) || unknown.key != "limit" || !slices.Equal(unknown.declared, []string{"session"}) {
 		t.Fatalf("a route with no query read limit: %#v, want it refused, naming session alone", err)
 	}
+
+	t.Run("query-free-route", func(t *testing.T) {
+		var route apiRoute
+		for _, candidate := range (&server{}).routes() {
+			if candidate.Method+" "+candidate.Pattern == projectPublicVisibilityRoute {
+				route = candidate
+				break
+			}
+		}
+		if route.Pattern == "" {
+			t.Fatal("the public-visibility route is not mounted")
+		}
+		for _, tc := range []struct {
+			query string
+			want  string
+		}{
+			{"", ""},
+			{"?", "INVALID_QUERY"},
+			{"?&", "INVALID_QUERY"},
+		} {
+			target := route.Pattern + tc.query
+			_, err := decodeV2Request(httptest.NewRequest(http.MethodGet, target, nil), route)
+			if got := refusalCodeOf(err); got != tc.want {
+				t.Errorf("%s: decoded with %v, want refusal %q", target, err, tc.want)
+			}
+		}
+	})
 }
 
 func TestTheV2DecoderReadsWhatTheRowDeclares(t *testing.T) {

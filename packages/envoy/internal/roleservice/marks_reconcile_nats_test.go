@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roleservice/generation"
 	"github.com/sjawhar/envoy/internal/roleservice/jsstore"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolegeneration"
 	"github.com/sjawhar/envoy/rolelease"
@@ -283,6 +285,19 @@ func (r *ownerMarksNATSRig) hideMarkAtLeader(t *testing.T) (*atomic.Bool, *atomi
 	return hidden, intercepted
 }
 
+func (r *ownerMarksNATSRig) proxyNotifications(t *testing.T) *testnats.Proxy {
+	t.Helper()
+	proxy := testnats.StartProxy(t, r.conn.ConnectedUrl())
+	conn := testnats.Connect(t, proxy.URL(), nats.NoReconnect(), nats.ReconnectBufSize(-1))
+	t.Cleanup(conn.Close)
+	notes, err := jsstore.NewMailbox(r.ctx, conn, bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.engine.cfg.Notifications = notes
+	return proxy
+}
+
 func (r *ownerMarksNATSRig) marksInfo(t *testing.T) *jetstream.StreamInfo {
 	t.Helper()
 	info, err := r.marksStream.Info(r.ctx)
@@ -414,6 +429,22 @@ func (r *ownerMarksNATSRig) requireNoneWaits(t *testing.T, n uint64, want int) {
 		if message.NoneWaits == nil || message.NoneWaits.Session != ownerMarkTestSession || message.NoneWaits.N != n || message.NoneWaits.Order == 0 {
 			t.Fatalf("owner message = %+v, want none waits for %s at N=%d", message, ownerMarkTestSession, n)
 		}
+	}
+}
+
+func (r *ownerMarksNATSRig) requireAnswered(t *testing.T, marks ...uint64) {
+	t.Helper()
+	var answered []uint64
+	var order uint64
+	for _, message := range r.ownerLaneMessages(t) {
+		answer := message.NoneWaits
+		if answer == nil || answer.Session != ownerMarkTestSession || answer.Order <= order {
+			t.Fatalf("owner message = %+v, want none waits for %s behind a fence after %d", answer, ownerMarkTestSession, order)
+		}
+		answered, order = append(answered, answer.N), answer.Order
+	}
+	if !slices.Equal(answered, marks) {
+		t.Fatalf("none waits stored for the marks at N=%v, want N=%v", answered, marks)
 	}
 }
 
@@ -864,6 +895,73 @@ func TestOwnerMarkReconcileRealProviderHistoryReplacementStopsOldPublication(t *
 				r.requireNoneWaits(t, 8, 1)
 			} else {
 				r.requireWake(t)
+			}
+		})
+	}
+}
+
+func TestOwnerMarkReconcileRealProviderPublicationSettlesOnlyItsOwnHistory(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		replaced bool
+		owed     int64
+		answered []uint64
+	}{
+		{name: "replaced history", replaced: true, owed: 1, answered: []uint64{7, 8}},
+		{name: "same history", answered: []uint64{7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOwnerMarksNATSRig(t, true, nil)
+			proxy := r.proxyNotifications(t)
+			history := r.adoptMarksHistory(t)
+			r.putMark(t, ownerMarkTestOwner, 7, false)
+			r.putReconcileGen(t, false)
+			if err := r.learn(history, true, r.marksInfo(t).State.LastSeq); !errors.Is(err, jsstore.ErrMarksUnavailable) {
+				t.Fatalf("read before the reconcile ended = %v, want unavailable", err)
+			}
+			r.putReconcileGen(t, true)
+			notes, err := r.notesStream.Info(r.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held := proxy.WithholdPublishAck(bus.Stream, notes.State.LastSeq+1)
+			defer held.Release()
+			passed := make(chan error, 1)
+			go func() { passed <- r.engine.Pass(r.ctx) }()
+			select {
+			case <-held.Held():
+			case err := <-passed:
+				t.Fatalf("pass ended before the acknowledgement of its answer was held: %v", err)
+			case <-r.ctx.Done():
+				t.Fatal(r.ctx.Err())
+			}
+			r.requireAnswered(t, 7)
+			if owed := r.engine.MarkDecisionsOwed(); owed != 1 {
+				t.Fatalf("owed while the answer for N=7 is unacknowledged = %d, want 1", owed)
+			}
+			if tc.replaced {
+				r.replaceMarks(t, func() {
+					r.putReconcileGen(t, true)
+					r.putMark(t, ownerMarkTestOwner, 8, false)
+				})
+			} else {
+				r.adoptMarksHistory(t)
+			}
+			held.Release()
+			if err := testwait.Receive(t, "the pass whose answer for N=7 was acknowledged", passed); err != nil {
+				t.Fatalf("pass after the acknowledgement of its answer for N=7 = %v", err)
+			}
+			if owed := r.engine.MarkDecisionsOwed(); owed != tc.owed {
+				t.Errorf("owed after the acknowledged answer for N=7 = %d, want %d", owed, tc.owed)
+			}
+			if err := r.engine.Pass(r.ctx); err != nil {
+				t.Fatalf("pass after the acknowledged answer for N=7 = %v", err)
+			}
+			r.requireAnswered(t, tc.answered...)
+			if owed := r.engine.MarkDecisionsOwed(); owed != 0 {
+				t.Fatalf("owed after the current history's pass = %d, want 0", owed)
 			}
 		})
 	}

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Public project classification rejects all query syntax through the shared
+  request decoder, including empty query markers, without bypassing the
+  route's authentication or granting access to other project APIs.
+time: 2026-12-27T08:12:00Z
+custom:
+    Issue: INFRA-9913

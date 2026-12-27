@@ -240,6 +240,7 @@ type routeRow struct {
 	RefusesClosedOwner     bool
 	NoRequestKey           bool
 	NoSession              bool
+	NoQuery                bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 	ProjectScopedCallers   bool

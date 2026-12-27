@@ -177,8 +177,10 @@ module lease_marks {
     val visible = if (v.kind == "leader") indexedMail(marks, lease, marks.log.owner.projects) else v.indexed.filter(pub => marks.log.owner.projects.contains(marks.mail.get(pub).project))
     val answer = e.state == "standing" and accepted and visible == Set()
     val pending = work("answer", 0, marks.log.owner)
-    val recorded = if (answer) { ...read, settled: read.settled.union(Set(pending)) }
-      else { ...read, withheld: read.withheld.union(Set(pending)) }
+    val waiting = if (e.state == "standing" and accepted) waitingMail(marks, lease, e.record.projects) else Set()
+    val woken = if (waiting != Set()) wakeWaiting(read, lease, e.record) else read
+    val recorded = if (answer or waiting != Set()) { ...woken, settled: woken.settled.union(Set(pending)) }
+      else { ...woken, withheld: woken.withheld.union(Set(pending)) }
     val before = waitingMail(marks, lease, marks.log.owner.projects)
     markCommit({ ...recorded, last: { ...markEvent("noneWaits", if (answer) "none" else "withheld", 0, e), fence: fence, upTo: upTo, fresh: fence > bucket.seq, preMark: before.filter(pub => marks.mail.get(pub).storedAt < marks.log.owner.applied) } }, {
       ...now, bucket: { ...bucket, seq: fence }, outcome: outcomeOf("noneWaits", if (answer) "none" else "withheld", lease),

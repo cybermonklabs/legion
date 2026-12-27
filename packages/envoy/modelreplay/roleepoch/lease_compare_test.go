@@ -163,6 +163,26 @@ func (w *lrWorld) codeRecord(pub int64, m record, code rolelease.SendRecord) (ro
 		Path: rolelease.PathCanonical, Message: lrEnvelope, Copy: &at, Answer: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored},
 		AnsweredAt: w.facts.answered[pub], CreatedAt: original.StoredAt, ReadUnknown: m.Uncertain,
 	}
+	if mail, staged := w.state().Replicas.Marks.Mail[pub]; staged {
+		admitted := false
+		for k, state := range w.states[:w.k+1] {
+			if e := state.Replicas.Marks.Last; e.Kind == "markAdmit" && e.Pub == pub {
+				want.CreatedAt, admitted = w.times.at[k], true
+				break
+			}
+		}
+		if !admitted {
+			return want, fmt.Errorf("the model's message %d has no admission step", pub)
+		}
+		switch mail.Stage {
+		case "admitted", "copied", "indexed":
+			want.State, want.Copy = rolelease.SendAccepting, nil
+			return want, nil
+		case "stored":
+		default:
+			return want, fmt.Errorf("the model's message %d has unknown stage %q", pub, mail.Stage)
+		}
+	}
 	if m.State == "accepting" {
 		want.State, want.Copy = rolelease.SendAccepting, nil
 		return want, nil

@@ -14,6 +14,7 @@ The address's scheme picks the store that holds the copy:
 
 - `gs://<bucket>/<name>`, a Cloud Storage object, with a bucket and an object name, which may hold more slashes.
   Production keeps the authority there.
+
 - `postgres://` or `postgresql://`, a Postgres database that holds the authority's tables.
   The one-machine setup and the AWS components keep the authority there.
   The address holds no password: a password file that its `passfile=<path>` names gives it, or, where the address names an Aurora or RDS host (`*.rds.amazonaws.com`) with a user, an RDS IAM token minted for each connection, which needs `sslmode=verify-full` and an `sslrootcert` file.
@@ -116,6 +117,12 @@ The command prints no envelope, payload or token, and neither an admission nor a
 Exit `1` prints no record when the stamp is missing or moving, the record or a generation link is missing or undecodable, an imported record would require the session's project authority, the stored message does not match the record's copy, or the record changes during the read.
 A failed connection, read or print also exits `1`.
 Exit `2` is a usage error.
+
+## Operator sends without a source session
+
+An operator send without a source session can reach a live legacy holder.
+Without one, the service records `refused/no_source_session` and stores no message.
+Retrying the same publication after a holder change or service restart returns that first answer throughout its 72-hour retention window.
 
 ## Marks storage boundary
 

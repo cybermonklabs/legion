@@ -56,10 +56,6 @@ func (s *server) getProjectPublicVisibility(w http.ResponseWriter, r *http.Reque
 		writeError(w, r, apicode.ProjectVisibilityReaderRequired, "only a listed project visibility reader may classify a project")
 		return
 	}
-	if r.URL.RawQuery != "" || r.URL.ForceQuery {
-		writeError(w, r, apicode.InvalidQuery, "this route accepts no query")
-		return
-	}
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)

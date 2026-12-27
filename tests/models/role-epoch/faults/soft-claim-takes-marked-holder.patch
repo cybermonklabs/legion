@@ -1,6 +1,6 @@
 --- a/tests/models/role-epoch/lease_marks.qnt
 +++ b/tests/models/role-epoch/lease_marks.qnt
-@@ -196,3 +196,3 @@
+@@ -198,3 +198,3 @@
      else if (presenceLive(age)) "held"
 -    else if (roleMark(e) == "standing") "held"
 +    else if (roleMark(e) == "standing") "granted"

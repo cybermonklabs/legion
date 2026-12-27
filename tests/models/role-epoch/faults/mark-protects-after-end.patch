@@ -1,6 +1,6 @@
 --- a/tests/models/role-epoch/lease_marks.qnt
 +++ b/tests/models/role-epoch/lease_marks.qnt
-@@ -190,3 +190,3 @@
+@@ -192,3 +192,3 @@
    pure def reapDue(l: Lease, age: str): bool = Set("missing", "gone").contains(age) or (l.marked and not(presenceFresh(age)))
 -  pure def roleMark(e: MarkRead): str = e.state
 +  pure def roleMark(e: MarkRead): str = if (e.state == "ended") "standing" else e.state

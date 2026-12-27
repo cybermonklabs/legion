@@ -1,6 +1,6 @@
 --- a/tests/models/role-epoch/lease_marks.qnt
 +++ b/tests/models/role-epoch/lease_marks.qnt
-@@ -292,3 +292,3 @@
+@@ -294,3 +294,3 @@
      val read = afterMarkRead(marks, r, e)
 -    val answer = softAnswer(lease, "s2", "p1", "soft", marks.presence, e)
 +    val answer = if (marks.failedSoft) "unavailable" else softAnswer(lease, "s2", "p1", "soft", marks.presence, e)

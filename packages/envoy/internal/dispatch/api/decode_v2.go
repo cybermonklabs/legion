@@ -530,6 +530,9 @@ func (d *v2Decoder) readQuery(r *http.Request) (*http.Request, error) {
 			return r, &queryKeyUnknownError{key: key, declared: keys}
 		}
 	}
+	if d.route.NoQuery && (r.URL.RawQuery != "" || r.URL.ForceQuery) {
+		return r, errorf(apicode.InvalidQuery, "this route accepts no query")
+	}
 	decoded := &v2Request{values: map[string][]string{}}
 	if sessions := given["session"]; len(sessions) > 0 {
 		if len(sessions) > 1 {

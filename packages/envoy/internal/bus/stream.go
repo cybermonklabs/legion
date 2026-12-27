@@ -1146,7 +1146,15 @@ func migrateRoleLanesOffStream(ctx context.Context, js nats.JetStreamContext, pa
 }
 
 func subjectsOverlap(a, b string) bool {
-	return tokensOverlap(strings.Split(a, "."), strings.Split(b, "."))
+	var aTokens, bTokens [16]string
+	return tokensOverlap(appendTokens(aTokens[:0], a), appendTokens(bTokens[:0], b))
+}
+
+func appendTokens(tokens []string, subject string) []string {
+	for token := range strings.SplitSeq(subject, ".") {
+		tokens = append(tokens, token)
+	}
+	return tokens
 }
 
 // SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for

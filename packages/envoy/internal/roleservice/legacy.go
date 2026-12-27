@@ -22,6 +22,9 @@ func (e *Engine) admitAction(ctx context.Context, started generation.Result, key
 		return rolelease.SendRecord{}, rolelease.Batch{}, err
 	}
 	if mode == rolelease.ModeOrdinary && (send.SenderKind == rolelease.CallerSession || send.SenderKind == rolelease.CallerOperator) && (holder == nil || holder.State != rolelease.HolderLive) && bus.ClassifyKeptCopy(item) == bus.KeptCopyUnanswered {
+		if send.SenderKind == rolelease.CallerOperator {
+			return rolelease.AdmitRefusal(key, send, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonNoSourceSession})
+		}
 		return rolelease.SendRecord{}, rolelease.Batch{}, errNoSourceSession
 	}
 	action := rolelease.LegacySend{Send: send, Mode: mode, Kind: rolelease.ActionKeep, Target: bus.KeptRoleSubject(send.Role), Holder: holder, MessageID: bus.KeptMsgID(bus.MsgIDKey(item).String(), send.Role)}

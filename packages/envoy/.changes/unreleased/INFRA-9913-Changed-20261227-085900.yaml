@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The layout verifier reuses account-family calculations during each check and
+  avoids heap allocations for ordinary subject-overlap checks. Role-mark model
+  replay exercises the runtime's owner reconciliation and checks stored wakes,
+  including their interval-based re-stores.
+time: 2026-12-27T08:59:00Z
+custom:
+    Issue: INFRA-9913

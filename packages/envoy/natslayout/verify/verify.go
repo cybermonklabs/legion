@@ -264,18 +264,17 @@ func Check(in Input) []Refusal {
 	return j.refusals
 }
 
-// judge is one Check's state: its input, the walk of what arrives in each account, and the
-// refusals found so far.
 type judge struct {
 	in       Input
 	l        natslayout.Layout
 	rows     *reviewedRows
 	arrivals []arrival
+	captured map[string][]reviewed.Family
 	refusals []Refusal
 }
 
 func newJudge(in Input) *judge {
-	j := &judge{in: in, l: in.Layout, rows: in.rows}
+	j := &judge{in: in, l: in.Layout, rows: in.rows, captured: map[string][]reviewed.Family{}}
 	j.arrivals = j.incoming()
 	return j
 }

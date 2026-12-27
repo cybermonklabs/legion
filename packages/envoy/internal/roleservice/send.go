@@ -190,11 +190,11 @@ func (e *Engine) HandleSend(ctx context.Context, caller Caller, request native.R
 			decision.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonSenderMismatch}
 		}
 		var batch rolelease.Batch
+		var admitted rolelease.SendRecord
 		switch decision.Choice {
 		case rolelease.ChooseRefusal:
 			_, batch, err = rolelease.AdmitRefusal(lookup.Key, send, *decision.Answer)
 		case rolelease.ChooseCanonical:
-			var admitted rolelease.SendRecord
 			if admitted, batch, err = rolelease.AdmitSend(lookup.Key, send, *decision.Answer); err != nil {
 				return pending(), nil
 			}
@@ -208,7 +208,7 @@ func (e *Engine) HandleSend(ctx context.Context, caller Caller, request native.R
 				_, batch, err = rolelease.AdmitRefusal(lookup.Key, send, *decision.Answer)
 			}
 		case rolelease.ChooseAction:
-			_, batch, err = e.admitAction(ctx, started, lookup.Key, send, rolelease.SendMode(request.DeliveryMode), item)
+			admitted, batch, err = e.admitAction(ctx, started, lookup.Key, send, rolelease.SendMode(request.DeliveryMode), item)
 		default:
 			return pending(), nil
 		}
@@ -226,7 +226,7 @@ func (e *Engine) HandleSend(ctx context.Context, caller Caller, request native.R
 			return pending(), nil
 		}
 		ctx = e.retryAdmission(ctx, started, lookup.Key, true)
-		if decision.Choice == rolelease.ChooseAction {
+		if openAction(admitted) {
 			_ = e.execute(ctx, started, lookup.Key, rolelease.CauseCreation)
 		}
 		return e.answer(ctx, started, caller, lookup.Key, request.PublicationID)
