@@ -18,34 +18,53 @@ import (
 // the one that tells each other project's daemon which of its issues a stop reached.
 //
 // The walk below is the subtree walk of issueMapWalkStatement — recursive, capped at
-// parentDepthCapSQL, guarded against cycles by its path — filtered to open issues. It carries, for
-// each issue, the project of the nearest issue above it that its own daemon would walk from, and a
-// notification goes to every issue whose project differs from that one. So in P1 -> P2 -> P1 the P2
-// child is notified, and so is the P1 grandchild beneath it, which P1's daemon cannot reach: its
-// walk does not cross the P2 link.
+// parentDepthCapSQL, guarded against cycles by its path. It passes through every row, closed ones
+// included, because R36 names open descendants at every depth and the local traversal does the
+// same: `rootsBeneathSQL` follows parent links through closed rows (measured,
+// TestTheLocalStopPassesAClosedIntermediate). A closed row is passed through and never notified.
+//
+// For each row it carries the project whose daemon's own walk already reaches that row — `walk` —
+// or NULL where none does. The stopped issue's project walks from the stopped issue; each notified
+// recipient's project walks from that recipient. A daemon's walk reaches a row only along an
+// unbroken path of its own project's rows (`rootsBeneathSQL` joins `under.project = $1` at every
+// step), so:
+//
+//   - a row whose project is the carried walk's is covered, and passes that walk on unchanged,
+//     whether it is open or closed;
+//   - an open row that is not covered is notified, and its own project's walk starts from it;
+//   - a closed row that is not covered starts no walk — nobody notifies it — so it carries NULL,
+//     and an open row beneath it is notified whatever its project.
+//
+// So in P1 -> P2 -> P1 the P2 child is notified, and so is the P1 grandchild beneath it, which
+// P1's walk cannot reach across the P2 link; and in P1 -> P2(closed) -> P2 the open P2 grandchild is
+// notified, because no P2 walk ever starts from a closed row that was not notified.
+//
 // "Open" here is the reading the rest of this package already uses for a descendant of another
 // project, `refuseOpenForeignChildren`'s `status not in ('done', 'icebox')`, and not merely
 // `closed_at is null`. A fixture whose only excluded descendant is closed cannot tell the two
 // apart, which is how an icebox descendant would have been notified with no case noticing; the
-// fixture now carries one of each.
+// fixture carries one of each.
 const stopFanoutOpenSQL = `i.closed_at is null and i.status not in ('done', 'icebox')`
 
 var stopFanoutWalkStatement = `
 	with recursive reached as (
-		select i.key, i.project_key, $2::text as walked_from, 1 as depth, array[$1::text, i.key] as path
-		from issues i where i.parent_key = $1 and i.key <> $1 and ` + stopFanoutOpenSQL + `
+		select i.key, i.is_open, i.project_key = $2 as covered,
+		       case when i.project_key = $2 then $2::text when i.is_open then i.project_key end as walk,
+		       1 as depth, array[$1::text, i.key] as path
+		from (select i.key, i.project_key, (` + stopFanoutOpenSQL + `) as is_open
+		      from issues i where i.parent_key = $1 and i.key <> $1) i
 		union all
-		select i.key, i.project_key,
-		       case when r.project_key <> r.walked_from then r.project_key else r.walked_from end,
+		select i.key, i.is_open, coalesce(i.project_key = r.walk, false),
+		       case when i.project_key = r.walk then r.walk when i.is_open then i.project_key end,
 		       r.depth + 1, r.path || i.key
 		from reached r
 		join lateral (
-			select i.key, i.project_key from issues i where i.parent_key = r.key and ` + stopFanoutOpenSQL + `
+			select i.key, i.project_key, (` + stopFanoutOpenSQL + `) as is_open from issues i where i.parent_key = r.key
 			offset 0
 		) i on true
 		where r.depth < ` + parentDepthCapSQL + ` and not (i.key = any(r.path))
 	)
-	select key from reached where project_key <> walked_from order by key`
+	select key from reached where is_open and not covered order by key`
 
 // stopNotice is the payload of a stop notification. BySeq is not set here: the event insert fills
 // it from the stopped issue's row inside the same statement batch, after the stopping event has

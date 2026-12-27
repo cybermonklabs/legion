@@ -148,6 +148,11 @@ func TestAnOrdinaryCloseIsNotACancellation(t *testing.T) {
 	f := newFoldRig(t)
 	plain := f.rig.issue(t, []string{"legion"}, "", "in_progress")
 	beneath := f.rig.issueIn(t, legionOtherProject, plain, "in_progress", "legion")
+	// The tree the pass-through walk reaches into: a closed child with an open issue beneath it.
+	// A pass-through that leaked into non-cancellations would notify the issue beneath it here.
+	closedChild := f.rig.issueIn(t, legionOtherProject, plain, "in_progress", "legion")
+	underClosed := f.rig.issueIn(t, legionOtherProject, closedChild, "in_progress", "legion")
+	f.rig.moveAsPerson(t, closedChild, "done")
 	if closed := f.rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+plain, map[string]any{"status": "done"}); closed.Code != http.StatusOK {
 		t.Fatalf("a person's ordinary close of %s: status=%d body=%s", plain, closed.Code, closed.Body.String())
 	}
@@ -155,11 +160,13 @@ func TestAnOrdinaryCloseIsNotACancellation(t *testing.T) {
 	if mark, ok := payload["close"].(map[string]any); !ok || mark["disposition"] == "cancelled" {
 		t.Fatalf("premise: the person's close of %s recorded close %v, want a disposition other than cancelled", plain, payload["close"])
 	}
-	// The premise that makes this a discriminating negative: an open cross-project recipient
-	// exists at the moment of the close. Without one, a predicate that fanned out on EVERY
-	// issue.closed would also notify nobody, and this case would prove nothing.
-	if open := f.rig.issueStatus(t, beneath); open == "done" || open == "icebox" {
-		t.Fatalf("premise: %s stands %s at the close, want it open so a wrong predicate has someone to notify", beneath, open)
+	// The premise that makes this a discriminating negative: open cross-project recipients exist
+	// at the moment of the close, one directly beneath and one beneath a closed child. Without
+	// them, a predicate that fanned out on EVERY issue.closed would also notify nobody.
+	for _, key := range []string{beneath, underClosed} {
+		if open := f.rig.issueStatus(t, key); open == "done" || open == "icebox" {
+			t.Fatalf("premise: %s stands %s at the close, want it open so a wrong predicate has someone to notify", key, open)
+		}
 	}
 	if notices := stopNotices(t, f.rig); len(notices) != 0 {
 		t.Fatalf("an ordinary close notified %+v, want nobody", notices)
@@ -183,39 +190,35 @@ func (f foldRig) reasonedClose(t *testing.T) *httptest.ResponseRecorder {
 	})
 }
 
-// TestAReasonedCancelledCloseHasNoReachableRecipient is the OTHER authoritative cancelled-close
-// writer, driven through the close route — no test did that before. It records, as measurements,
-// the two reasons its fan-out is empty on this base, and keeps them apart because only one of them
-// is a deliberate product rule:
-//
-//  1. PRODUCT RULE. The route refuses a reasoned cancellation while any child is open, 409
-//     CLOSE_CHILD_OPEN — the route's own documentation says it "permits cancellation when
-//     verification finds unfinished work and no child is open".
-//  2. THIS WALK'S DESIGN. Once every child is closed, the only open descendants left hang beneath a
-//     closed child, and the walk does not pass a closed issue.
-//
-// The positive half: the same route DOES record a cancellation once its children are closed, so
-// the emptiness is about recipients, not about the writer failing to cancel.
-func TestAReasonedCancelledCloseHasNoReachableRecipient(t *testing.T) {
+// TestARefusedReasonedCloseNotifiesNobody is the owner's accepted empty case: no write, because the
+// close was refused. The route refuses a reasoned cancellation while any child is open, 409
+// CLOSE_CHILD_OPEN — its own documentation says it "permits cancellation when verification finds
+// unfinished work and no child is open".
+func TestARefusedReasonedCloseNotifiesNobody(t *testing.T) {
 	t.Parallel()
 	f := newFoldRig(t)
 	refused := f.reasonedClose(t)
 	if refused.Code == http.StatusOK || !strings.Contains(refused.Body.String(), "CLOSE_CHILD_OPEN") {
-		t.Fatalf("reason 1: the reasoned close of %s with %s open beneath it answered %d %s; want 409 CLOSE_CHILD_OPEN",
+		t.Fatalf("the reasoned close of %s with %s open beneath it answered %d %s; want 409 CLOSE_CHILD_OPEN",
 			f.child, f.grandchild, refused.Code, refused.Body.String())
 	}
 	if notices := stopNotices(t, f.rig); len(notices) != 0 {
 		t.Fatalf("a refused reasoned close notified %+v, want nobody", notices)
 	}
-	t.Logf("MEASURED reason 1: the reasoned close of %s with an open child answered %d %s", f.child, refused.Code, refused.Body.String())
+}
 
-	// Close the open child, and leave an open issue beneath a closed one instead.
+// TestAReasonedCancelledCloseReachesTheOpenGrandchildBeneathAClosedChild is the owner's required
+// case, through the close route: a successful reasoned cancellation, its child Y closed, and Y's
+// child Z open in another project. Z receives the stop; the closed Y is passed through and is not
+// notified itself.
+func TestAReasonedCancelledCloseReachesTheOpenGrandchildBeneathAClosedChild(t *testing.T) {
+	t.Parallel()
+	f := newFoldRig(t)
 	closedChild := f.rig.issueIn(t, legionOtherProject, f.child, "in_progress", "legion")
 	openUnderClosed := f.rig.issueIn(t, legionOtherProject, closedChild, "in_progress", "legion")
+	// Every direct child closed, or the route refuses the cancellation (the case above).
 	for _, key := range []string{f.grandchild, closedChild} {
-		if closed := f.rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}); closed.Code != http.StatusOK {
-			t.Fatalf("premise: a person closes %s: status=%d body=%s", key, closed.Code, closed.Body.String())
-		}
+		f.rig.moveAsPerson(t, key, "done")
 	}
 	cancelled := f.reasonedClose(t)
 	if cancelled.Code != http.StatusOK {
@@ -225,25 +228,38 @@ func TestAReasonedCancelledCloseHasNoReachableRecipient(t *testing.T) {
 	if mark, ok := payload["close"].(map[string]any); !ok || mark["disposition"] != "cancelled" {
 		t.Fatalf("premise: the reasoned close of %s recorded close %v, want disposition cancelled", f.child, payload["close"])
 	}
-	reached := reachedBy(stopNotices(t, f.rig))
-	t.Logf("MEASURED reason 2: the reasoned cancellation of %s, with %s closed and %s open beneath it, notified %v",
-		f.child, closedChild, openUnderClosed, reached)
-	if slices.Contains(reached, openUnderClosed) {
-		t.Fatalf("the walk reached %s through the closed %s: reason 2 no longer holds", openUnderClosed, closedChild)
+	notices := stopNotices(t, f.rig)
+	if got, want := reachedBy(notices), []string{openUnderClosed}; !slices.Equal(got, want) {
+		t.Fatalf("the reasoned cancellation of %s notified %v, want exactly %v: %s beneath the closed %s, and not the closed %s itself",
+			f.child, got, want, openUnderClosed, closedChild, closedChild)
+	}
+	source := f.rig.lastSeqOf(t, f.child)
+	if got := notices[0]; got.by != f.child || got.cause != contracts.DispatchStopCauseCancelled || got.bySeq != source || got.seq == got.bySeq {
+		t.Fatalf("the notification on %s = by %q, cause %q, by_seq %d at its own sequence %d; want %s, %s, %d, and two different sequences",
+			got.issue, got.by, got.cause, got.bySeq, got.seq, f.child, contracts.DispatchStopCauseCancelled, source)
 	}
 }
 
-// TestAVerifiedCloseIsNotACancellation is the verified-close negative. A verified close of an issue
-// with an open cross-project descendant would be the discriminating case, but a verified close
-// refuses while a child is open — so this case reads what actually happens and says which.
+// TestAVerifiedCloseIsNotACancellation is the verified-close negative, on the tree the pass-through
+// reaches into: the verified issue's child closed and an open issue beneath that child in another
+// project. A verified close refuses while a direct child is open, so the child is closed first; the
+// open issue beneath it is the recipient a leaking pass-through would notify.
 func TestAVerifiedCloseIsNotACancellation(t *testing.T) {
 	t.Parallel()
 	rig := newCloseRig(t, "VCLX")
 	rig.protectedMerge(t, 70)
 	child := issueInRepository(t, rig.handler, "VCLY", closeRepo, "A cross-project child of the verified issue")
-	if moved := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+child.Key,
-		map[string]any{"parent": rig.issue, "status": "in_progress"}, "alice"); moved.Code != http.StatusOK {
-		t.Fatalf("put %s under %s: status=%d body=%s", child.Key, rig.issue, moved.Code, moved.Body.String())
+	grandchild := issueInRepository(t, rig.handler, "VCLZ", closeRepo, "An open issue beneath the closed child")
+	for _, edge := range []struct{ key, parent, status string }{
+		{child.Key, rig.issue, "in_progress"}, {grandchild.Key, child.Key, "in_progress"}, {child.Key, "", "done"},
+	} {
+		body := map[string]any{"status": edge.status}
+		if edge.parent != "" {
+			body["parent"] = edge.parent
+		}
+		if moved := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+edge.key, body, "alice"); moved.Code != http.StatusOK {
+			t.Fatalf("premise: move %s to %v: status=%d body=%s", edge.key, body, moved.Code, moved.Body.String())
+		}
 	}
 	answer := rig.close(t, tourPerson("alice"), uuid.NewString(), rig.revision(t))
 	var count int
@@ -251,38 +267,26 @@ func TestAVerifiedCloseIsNotACancellation(t *testing.T) {
 		t.Fatalf("count the stop notifications: %v", err)
 	}
 	if answer.Code != http.StatusOK {
-		t.Logf("the verified close of %s with %s open beneath it answered %d %s: a verified close cannot carry an open "+
-			"descendant, so this negative has no recipient to discriminate on", rig.issue, child.Key, answer.Code, answer.Body.String())
-		if count != 0 {
-			t.Fatalf("a REFUSED verified close notified %d issues, want none", count)
-		}
-		return
+		t.Fatalf("the verified close of %s, its child %s closed and %s open beneath it, answered %d %s; want 200 so the negative has a recipient",
+			rig.issue, child.Key, grandchild.Key, answer.Code, answer.Body.String())
 	}
 	if mark := rig.closedMark(t); mark == nil || mark.Disposition == model.IssueCloseCancelled {
 		t.Fatalf("premise: the verified close recorded %+v, want a disposition other than cancelled", mark)
 	}
 	if count != 0 {
-		t.Fatalf("a verified close with %s open beneath it notified %d issues, want none", child.Key, count)
+		t.Fatalf("a verified close with %s open beneath its closed child notified %d issues, want none", grandchild.Key, count)
 	}
 }
 
-// TestTheWalkDoesNotPassAClosedChildToReachAnOpenGrandchild decides whether an empty cancelled-close
-// fan-out is the product's design or the walk's. The tree: the cancelled issue X, its child Y
-// already closed, and Y's own child Z still open in another project. Without the parent-status
-// rule that tree can exist. The walk stops at any issue that is not open, so it does not reach Z.
-//
-// This case MEASURES that and records it either way; it does not decide whether Z ought to be
-// reached. That is the owner's question: the route's refusal while a child is open is a deliberate
-// product rule, while not passing a closed child is this walk's own design choice.
-func TestTheWalkDoesNotPassAClosedChildToReachAnOpenGrandchild(t *testing.T) {
+// TestAFoldReachesTheOpenGrandchildBeneathAClosedChild is the fold counterpart of the reasoned
+// case: the folded child's own child closed, and an open issue beneath that in another project. It
+// is reached, and so is the open grandchild directly beneath the folded child.
+func TestAFoldReachesTheOpenGrandchildBeneathAClosedChild(t *testing.T) {
 	t.Parallel()
 	f := newFoldRig(t)
 	closedChild := f.rig.issueIn(t, brokerTestProject, f.child, "in_progress", "legion")
 	openUnderClosed := f.rig.issueIn(t, legionOtherProject, closedChild, "in_progress", "legion")
-	if closed := f.rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+closedChild, map[string]any{"status": "done"}); closed.Code != http.StatusOK {
-		t.Fatalf("premise: a person closes %s while %s is open beneath it: status=%d body=%s — the tree cannot exist here",
-			closedChild, openUnderClosed, closed.Code, closed.Body.String())
-	}
+	f.rig.moveAsPerson(t, closedChild, "done")
 	if got := f.rig.issueStatus(t, openUnderClosed); got == "done" || got == "icebox" {
 		t.Fatalf("premise: %s stands %s, want it open beneath the closed %s", openUnderClosed, got, closedChild)
 	}
@@ -290,15 +294,42 @@ func TestTheWalkDoesNotPassAClosedChildToReachAnOpenGrandchild(t *testing.T) {
 	// stale: the fold must carry the current one, or it is refused 409 ISSUE_CHANGED.
 	f.fold["expected_sequence"] = issueLastSeq(t, f.rig.database, f.child)
 	f.foldChild(t)
-	reached := reachedBy(stopNotices(t, f.rig))
-	t.Logf("MEASURED: the fold of %s, with %s closed beneath it and %s open beneath that, notified %v",
-		f.child, closedChild, openUnderClosed, reached)
-	if slices.Contains(reached, openUnderClosed) {
-		t.Fatalf("the walk reached %s through the closed %s: this case's record of the walk no longer holds", openUnderClosed, closedChild)
+	want := []string{f.grandchild, openUnderClosed}
+	slices.Sort(want)
+	if got := reachedBy(stopNotices(t, f.rig)); !slices.Equal(got, want) {
+		t.Fatalf("the fold of %s notified %v, want exactly %v: %s beneath the closed %s, %s directly beneath, and not the closed %s itself",
+			f.child, got, want, openUnderClosed, closedChild, f.grandchild, closedChild)
 	}
-	// The acceptance beside it, in the same fold: the open grandchild that hangs directly from the
-	// cancelled issue IS reached, so the silence about the other is the closed child's, not the rig's.
-	if !slices.Contains(reached, f.grandchild) {
-		t.Fatalf("the same fold did not reach %s, the open grandchild directly beneath %s: the case above proves nothing", f.grandchild, f.child)
+}
+
+// TestTheCrossProjectWalkReachesWhatTheLocalStopReaches is the cross-project twin of
+// TestTheLocalStopPassesAClosedIntermediate (daemon/internal/workflow): the same shape, root X
+// stopped, a closed child, an open issue beneath it. The two halves live in two Go modules, so they
+// are two test files; together they show one answer for one tree.
+//
+//   - beneath a closed child of X's own project, an open issue of X's project is NOT notified: X's
+//     own daemon reaches it, through the closed child, which the local twin measures;
+//   - beneath the same closed child, an open issue of another project IS notified;
+//   - beneath a closed child of ANOTHER project, an open issue of that project IS notified, because
+//     no daemon's walk starts from a closed row that was not notified.
+func TestTheCrossProjectWalkReachesWhatTheLocalStopReaches(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	seedProject(t, rig.brokerTokenRig, legionOtherProject, "Other")
+	root := rig.issueIn(t, brokerTestProject, "", "in_progress", "legion")
+	closedLocal := rig.issueIn(t, brokerTestProject, root, "in_progress", "legion")
+	localUnder := rig.issueIn(t, brokerTestProject, closedLocal, "in_progress", "legion")
+	foreignUnder := rig.issueIn(t, legionOtherProject, closedLocal, "in_progress", "legion")
+	closedForeign := rig.issueIn(t, legionOtherProject, root, "in_progress", "legion")
+	foreignUnderForeign := rig.issueIn(t, legionOtherProject, closedForeign, "in_progress", "legion")
+	for _, key := range []string{closedLocal, closedForeign} {
+		rig.moveAsPerson(t, key, "done")
+	}
+	rig.moveAsPerson(t, root, "backlog")
+	want := []string{foreignUnder, foreignUnderForeign}
+	slices.Sort(want)
+	if got := reachedBy(stopNotices(t, rig)); !slices.Equal(got, want) {
+		t.Fatalf("the backlog of %s notified %v, want exactly %v: %s is reached by %s's own walk, and the closed %s and %s are passed through, not notified",
+			root, got, want, localUnder, brokerTestProject, closedLocal, closedForeign)
 	}
 }
