@@ -215,12 +215,8 @@ def manual_uri_cases(work, environment, binaries):
         ("encoded-override-keys", "postgres://synthetic:plain@127.0.0.1:15432/base?%64bname=first&dbname=last&%61pplication_name=first&application_name=last"),
     )
     captured = []
-    selected = set(filter(None, os.environ.get("DCC_URI_CASES", "").split(",")))
     names = {name for name, _ in cases}
-    planned = {"2.12.2": selected or {"encoded-spaces", "encoded-bytes"}, "2.40.3": selected or names}
-    rows_path = os.environ.get("DCC_URI_ROWS")
-    if rows_path:
-        Path(rows_path).write_text("")
+    planned = {"2.12.2": {"encoded-spaces", "encoded-bytes"}, "2.40.3": names}
     for version, binary in binaries:
         (clients / "compose-path").write_text(binary)
         for name, original in cases:
@@ -263,9 +259,6 @@ def manual_uri_cases(work, environment, binaries):
             emitted = capture.read_text()
             database = created.read_text()
             captured.append((label, original, emitted, database))
-            if rows_path:
-                with Path(rows_path).open("a") as output:
-                    output.write(json.dumps({"Label": label, "Original": original, "Emitted": emitted}) + "\n")
     check(bool(captured), "manual entry: at least one URI was captured from actual Compose")
     if not captured:
         return
@@ -350,9 +343,6 @@ with tempfile.TemporaryDirectory(
         check(valid, f"Compose {version}: pinned version")
         if valid:
             binaries.append((version, binary))
-    if os.environ.get("DCC_URI_CASES"):
-        manual_uri_cases(work, environment, binaries)
-        sys.exit(1 if failures else 0)
 
     for row, database_url in rows:
         result = invoke(

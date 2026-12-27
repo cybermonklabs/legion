@@ -1376,7 +1376,8 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
   test("refuses a URL the runs cannot use before psql runs or the URL is written", () => {
     const password = fixtureSecret("pw");
     const passphrase = fixtureSecret("phrase");
-    const notLoopback = "must name 127.0.0.1, localhost or ::1";
+    const notLoopback =
+      "must name 127.0.0.1, localhost or ::1: libpq reads a different host, and each run creates a database there";
     const holdsPassphrase = "holds an sslpassword parameter";
     for (const [url, refusal] of [
       [`postgres://u:${password}@db.example:5432/postgres`, notLoopback],

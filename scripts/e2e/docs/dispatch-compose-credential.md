@@ -15,7 +15,7 @@ This small, short test uses declared binaries and loaded images; it builds or pu
 Bazel starts the PostgreSQL server that the target declares ([Optional servers for a target](../../../docs/testing/bazel-test-services.md)) before the test runs, and stops it when the target ends.
 The test refuses a server URL whose host is no loopback address or whose port is outside the machine's local port range, then creates the broker's and Dispatch's databases there with the declared `psql`, passing the password in `PGPASSWORD`.
 It starts its own real identity issuer, real broker and NATS auth-callout hub, then starts the production Compose Dispatch twice against that same hub.
-The issuer, broker, NATS hub and production Compose Dispatch use the daemon's host network, where they reach that PostgreSQL server on the loopback.
+The issuer, broker, NATS hub and production Compose Dispatch use the daemon's host network, where the broker and Dispatch reach that PostgreSQL server on the loopback.
 The test uses the production entrypoint, image user and read-only token-directory bind.
 A staging helper copies the token onto the Docker daemon's host, since the sandbox's file paths are not paths on that host.
 The token directory holds only `token`, mode 0644, with mode 0755 on the directory and mode 0700 on its parent.
@@ -34,6 +34,11 @@ Containers are removed by ID; volumes require fresh ownership validation because
 The confirmed staging helper attempts marker-checked path removal before helper removal, including when its running state is unknown.
 The staging parent is created exclusively; path removal refuses a symbolic link or a mismatched ownership marker.
 Inspection and cleanup errors remain failures even when other owned resources are removed.
+An interrupted run, such as Ctrl-C, can leave its containers and volumes behind: the service wrapper kills the driver before it can clean up.
+Bazel's own timeout does not cause this, because the driver ends its work and cleans up before that limit.
+The containers and volumes carry the label `dev.legion.dispatch-credential-proof`.
+The staging directory, `/tmp/dcc-<16 hex digits>` on the Docker host, can stay too, and it holds copies of both identity tokens.
+Remove them only while no other proof runs on that Docker host.
 
 The label runs in the normal affected pull-request CI placement, which provides the isolated Docker daemon described in [Tests that start containers](../../../docs/testing/bazel-test-containers.md).
 A Legion issue pod has no Docker and cannot run this live case.
@@ -65,7 +70,7 @@ Before clients, builds or directory creation, the proof clears `PGHOSTADDR`, `PG
 A `service` key is refused even when empty, and these psql-backed paths also refuse any `sslpassword` key.
 Refusals identify the input and reason without printing connection-string values.
 
-`psql_env` moves password forms recognized by the unchanged `pg-url.sh` splitter into `PGPASSWORD`.
+`psql_env` moves the password forms that `pg-url.sh`'s splitter recognizes into `PGPASSWORD`.
 A libpq-accepted spelling such as the raw query key `password ` is not recognized by that splitter and remains in psql's URL argument.
 Python receives the DSN in its environment for the database URL rewrite.
 The manual proof serializes libpq's validated settings back into a PostgreSQL URI, replacing only the database and application-name marker, and checks the result with libpq.
@@ -76,7 +81,7 @@ The proof-only override caps Dispatch at 2 CPUs and 2 GiB; production `dispatch.
 Every proof Compose operation, cleanup included, uses that override.
 
 `DISPATCH_COMPOSE_CREDENTIAL_EVIDENCE_DIR` selects the manual evidence directory; when unset the proof creates one and prints its path.
-The manual run retains its four credential checks:
+The manual run makes four credential checks:
 
 | Check | Required observation |
 | :--- | :--- |
@@ -85,6 +90,7 @@ The manual run retains its four credential checks:
 | `admitted` | Dispatch serves HTTP, reports `"nats": true`, has the token-file path in its process environment, and adds an authenticated `dispatch/` connection. |
 | `refused` | Dispatch remains running and HTTP-serving, reports `"nats": false`, has no token-file setting, and causes a new broker `no_credential` refusal. |
 
+A start adds a failed check, `runtime-admitted` or `runtime-refused`, when Docker did not apply the proof's limits or Dispatch did not receive its database URL unchanged.
 A failed check exits 1.
 A missing prerequisite, failed image build, stack readiness failure or Dispatch startup failure exits 2.
 The evidence directory retains the stack and image-build logs, renders, Compose startup and teardown logs, each start's health and process-setting records, and the connection and refusal evidence.
@@ -104,8 +110,7 @@ The preflight label executes the three entries and checks that unsafe effective 
 The compose rows replace the delegated dev-stack with a recording stand-in; the dev-stack rows execute the real script.
 The no-daemon render label uses the shared writer and both pinned Compose versions to check dollar preservation and proof limits.
 It also executes the manual entry through URI construction to check that unrelated libpq settings survive: every case on Compose 2.40.3, and the encoded-space and encoded-byte cases again on 2.12.2, since URI construction does not depend on the Compose version.
-Independent verification removes dollar escaping or either limit in temporary copies and requires the render check to fail; the label does not run those mutations itself.
-`compose_nats_token_test` checks the unchanged production directory bind, `/dev/null` fallback and executed entrypoint on both Compose versions.
+`compose_nats_token_test` checks the production directory bind, `/dev/null` fallback and executed entrypoint on both Compose versions.
 The ownership label exercises the live driver's acquisition and cleanup methods through a controlled Docker transport, with actual staging-directory operations on private scratch storage.
 It checks collisions, partial starts, post-acquisition inspection failures, staging-helper state, marker and symlink refusal, name replacement, the `psql` call that creates the databases, and the refusal of a remote database host.
 It does not prove live credential admission or real Docker collision behavior.

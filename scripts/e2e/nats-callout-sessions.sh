@@ -91,7 +91,7 @@ source "$root/scripts/e2e/lib/codex-host.sh"
 source "$root/packages/envoy/scripts/lib/rig-banner.sh"
 # shellcheck source=scripts/e2e/lib/host-tools.sh
 source "$root/scripts/e2e/lib/host-tools.sh"
-[ -n "$pg_dsn" ] || refuse "name a Postgres server it may create databases on: LEGION_TEST_PG_DSN or DATABASE_URL"
+[ -n "$pg_dsn" ] || refuse "name a Postgres server it may create databases on: --database-url, LEGION_TEST_PG_DSN or DATABASE_URL"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 # shellcheck source=scripts/e2e/lib/loopback-dsn.sh
 source "$root/scripts/e2e/lib/loopback-dsn.sh"

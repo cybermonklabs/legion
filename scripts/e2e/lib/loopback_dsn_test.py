@@ -204,7 +204,7 @@ class LoopbackDsnTest(unittest.TestCase):
         helper = DIRECTORY / "delivery-intents-db.py"
         for dsn, status, reason in (
             (f"host=127.0.0.1password={marker} dbname=x", 1, b"connection input refused"),
-            (f"host=127.0.0.1 sslmode=disablepassword={marker} dbname=x", 2, b""),
+            (f"host=127.0.0.1 sslmode=disablepassword={marker} dbname=x", 2, b"connection failed before SQL execution"),
         ):
             with self.subTest(status=status):
                 result = subprocess.run(

@@ -158,7 +158,6 @@ listen_host=127.0.0.1
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 
 ran=0 passed=0
-runtime_checks_hold=true
 pass() {
   ran=$((ran + 1)) passed=$((passed + 1))
   echo "PASS $1"
@@ -228,19 +227,19 @@ served() {
     refuse "Dispatch's /healthz answered nothing within 300 s ($1); see $evidence/dispatch-container-$1.log"
   }
   running || refuse "Dispatch's container stopped ($1)"
-  if ! runtime_holds "$1"; then
-    runtime_checks_hold=false
-  fi
+  check_runtime "$1"
 }
-runtime_holds() {
-  local name=$1 container status=0
-  container=$(compose ps -q dispatch) || return 1
+check_runtime() {
+  local name=$1 container
+  container=$(compose ps -q dispatch) || {
+    failed "runtime-$name" "docker compose could not name Dispatch's container"
+    return 0
+  }
   if ! docker inspect --format '{"nano_cpus":{{.HostConfig.NanoCpus}},"cpu_quota":{{.HostConfig.CpuQuota}},"cpu_period":{{.HostConfig.CpuPeriod}},"memory":{{.HostConfig.Memory}}}' \
     "$container" >"$evidence/resources-$name.json" ||
     ! jq -e '.memory == 2147483648 and (.nano_cpus == 2000000000 or (.cpu_period > 0 and .cpu_quota / .cpu_period == 2))' \
       "$evidence/resources-$name.json" >/dev/null; then
-    echo "FAIL runtime-$name: Docker did not apply 2 CPUs and 2147483648 memory bytes"
-    status=1
+    failed "runtime-$name" "Docker did not apply 2 CPUs and 2147483648 memory bytes"
   fi
   if ! docker exec "$container" cat /proc/1/environ |
     EXPECTED_DSN=$database_url EXPECTED_APPLICATION_NAME=$application_name LOOPBACK_DSN_HELPER=$root/scripts/e2e/lib/loopback-dsn.py python3 -B -c '
@@ -259,10 +258,8 @@ print("DATABASE_URL bytes: " + ("match" if matches else "mismatch"))
 print("dollar marker: " + ("match" if marker_matches else "mismatch"))
 sys.exit(0 if matches and marker_matches else 1)
 ' >"$evidence/dsn-$name.txt"; then
-    echo "FAIL runtime-$name: Dispatch did not receive the original dollar-bearing DATABASE_URL"
-    status=1
+    failed "runtime-$name" "Dispatch did not receive the original dollar-bearing DATABASE_URL"
   fi
-  return "$status"
 }
 process_token_file() {
   docker exec "$(compose ps -q dispatch)" sh -c "tr '\\0' '\\n' </proc/1/environ | grep '^NATS_SERVICE_TOKEN_FILE=' || echo 'no NATS_SERVICE_TOKEN_FILE'"
@@ -314,4 +311,4 @@ dispatch_down refused
 
 stamp "done"
 echo "dispatch-compose-credential: $passed of $ran checks passed"
-[ "$passed" = "$ran" ] && [ "$runtime_checks_hold" = true ]
+[ "$passed" = "$ran" ]

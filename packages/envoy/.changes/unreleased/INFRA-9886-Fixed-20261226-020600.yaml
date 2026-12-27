@@ -2,7 +2,7 @@ kind: Fixed
 body: |-
   Credential proof scripts now validate their effective PostgreSQL URL before starting work,
   reject service overrides and psql SSL-key passphrases without printing connection values,
-  name the option and variables a caller can set in each refusal,
+  name the option and variables a caller can set when the loopback check refuses a URL,
   preserve literal dollars through Compose, and cap the proof's Dispatch container.
   A sealed Compose proof verifies real issuer/broker/NATS admission and credential-less refusal.
   Its two Dispatch starts retain their generated signing key until final cleanup.

@@ -450,7 +450,7 @@ k47 sends its refused calls first for that: the broker logs a refusal before it 
 
 ## dev-stack.sh
 
-`dev-stack.sh --callout` starts a development issuer, broker, NATS hub, listener and Dispatch on one machine.
+`dev-stack.sh --callout` starts a development issuer, two brokers, a NATS hub, a listener and Dispatch on one machine.
 Its database input is the last `--database-url VALUE` or `--database-url=VALUE` option when nonempty, then `LEGION_TEST_PG_DSN`, then `DATABASE_URL`.
 Prefer an environment variable when the URL holds a password; a caller's CLI arguments are visible in the process list.
 Before creating a work directory or starting a client or build, the script clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and checks the effective URL with the shared libpq loopback guard.
