@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { placeArming } from "@legion/test-fixtures/timer-record";
 
-export const NATS_CORE_ROOT = dirname(
+const NATS_CORE_ROOT = dirname(
   Bun.resolveSync("@nats-io/nats-core/package.json", import.meta.dir)
 );
 
