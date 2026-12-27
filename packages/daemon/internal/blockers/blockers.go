@@ -240,6 +240,7 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	for _, issue := range waiting {
 		keys = append(keys, issue.Key)
 	}
+	keys = append(keys, slices.Sorted(maps.Keys(facts.ChildWaits))...)
 	rows, err = loadMissing(ctx, tx, store, project, keys, rows)
 	if err != nil {
 		return rows, facts, nil, nil, err
