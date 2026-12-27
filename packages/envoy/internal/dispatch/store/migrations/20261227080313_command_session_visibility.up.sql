@@ -43,7 +43,10 @@ end $$;
 create function command_privacy_change() returns trigger language plpgsql as $$
 begin
     lock table session_projects_filled in row exclusive mode;
-    return null;
+    if tg_op = 'DELETE' then
+        return old;
+    end if;
+    return new;
 end $$;
 
 create trigger command_private_project_created after insert on projects
