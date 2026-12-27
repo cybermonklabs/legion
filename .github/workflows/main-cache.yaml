@@ -1,6 +1,9 @@
-# Test what each push to main merged and save the Bazel repository cache that CI's runs restore.
+# Test what each push to main merged, and save the Bazel repository cache that each setup-bazel run
+# restores unless it sets restore-repository-cache to 'false', as ci.yaml's ci job does.
 # The job's steps are ci.yaml's ci steps but for "Find the comparison base" and the cache save:
-# //:check_ci_workflow_steps holds them equal, since a YAML anchor cannot reach another file.
+# //:check_ci_workflow_steps holds them equal, since a YAML anchor cannot reach another file. It
+# permits two differences that are ci's alone: the writable-mount block that ends "Start isolated
+# test Docker", and restore-repository-cache: 'false' on the setup-bazel step.
 # ci.yaml cannot hold this job: GitHub lists a skipped job in a run, and the merge bot judges a
 # staging push's run of ci.yaml by its one job, ci.
 name: Main cache
