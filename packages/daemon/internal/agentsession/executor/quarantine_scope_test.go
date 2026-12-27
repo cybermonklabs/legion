@@ -115,7 +115,10 @@ func TestQuarantineReconciliationEndsARetainedNamespace(t *testing.T) {
 		t.Fatalf("session was not set aside: %+v, %v", h, err)
 	}
 	stops, err := r.log.ExecutorStops(ctx, r.e.cfg.ID, uuid.MustParse(r.e.incarnation))
-	if err != nil || len(stops) != 1 || stops[0] != (sessionlog.ExecutorStop{Session: r.sid, Call: call, Epoch: h.Epoch}) {
+	// The stop carries Namespace now that the log records it, and this call is a namespaced one,
+	// so the expectation names it rather than comparing against a zero value the log never writes.
+	want := sessionlog.ExecutorStop{Session: r.sid, Call: call, Epoch: h.Epoch, Namespace: true}
+	if err != nil || len(stops) != 1 || stops[0] != want {
 		t.Fatalf("quarantine did not persist the stop of a completed call: %+v, %v", stops, err)
 	}
 	if _, err := r.e.Reconcile(ctx, Reconcile{Session: r.sid, Epoch: h.Epoch}); err != nil {
