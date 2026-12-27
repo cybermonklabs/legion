@@ -40,6 +40,7 @@ type GitHubAuthorityEvent struct {
 	RepositoryIDs   []int64
 	EveryRepository bool
 	InstallationID  int64
+	Account         string
 	GitHubUserID    int64
 }
 
@@ -186,6 +187,9 @@ func DecodeGitHubAuthorityEvent(item Envelope) (GitHubAuthorityEvent, bool, erro
 		}
 		event.RepositoryIDs = []int64{repository}
 	case GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories:
+		if event.Account, err = read("account"); err != nil {
+			return GitHubAuthorityEvent{}, false, err
+		}
 		truncated, err := read("repositories_truncated")
 		if err != nil {
 			return GitHubAuthorityEvent{}, false, err

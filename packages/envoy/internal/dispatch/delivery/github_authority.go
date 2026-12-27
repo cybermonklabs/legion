@@ -27,6 +27,13 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 	if event.Grants() {
 		in.tuning.log.Info("dispatch delivery: a GitHub authority event grants access; it ends nothing",
 			"delivery_guid", event.Delivery, "kind", event.Kind, "action", event.Action, "installation_id", event.InstallationID)
+		if in.pushes == nil {
+			return nil
+		}
+		if err := in.pushes.Granted(ctx, event.InstallationID, event.Account); err != nil {
+			return fmt.Errorf("%w: delivery %s (%s %s) was not handed to the architecture importer: %w",
+				errGitHubAuthorityNotApplied, event.Delivery, event.Kind, event.Action, err)
+		}
 		return nil
 	}
 	if deliveryIDOf(ctx) == "" {

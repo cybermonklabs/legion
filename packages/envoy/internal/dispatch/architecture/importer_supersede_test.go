@@ -25,8 +25,8 @@ import (
 
 // reSaveSource runs the settings PUT's own upsert (api/architecture_source.go's
 // putArchitectureSource) for CORE's legion/arch source on its unchanged branch: the person saves
-// the same repository and branch again, which clears last_sync_at, last_commit, last_tree_sha and
-// last_error.
+// the same repository and branch again, which clears last_sync_at, last_commit, last_tree_sha,
+// last_error, succeeded_at and the recorded failure.
 func reSaveSource(t *testing.T, process *Importer) {
 	t.Helper()
 	if _, err := process.store.Pool.Exec(context.Background(), reSave, reSaveArgs...); err != nil {
@@ -63,7 +63,12 @@ const reSave = `
 		last_sync_at = null,
 		last_commit = null,
 		last_tree_sha = null,
-		last_error = null
+		last_error = null,
+		succeeded_at = null,
+		failed_tree_sha = null,
+		failed_tree_kind = null,
+		failed_tree_build = null,
+		failed_tree_at = null
 `
 
 var reSaveArgs = []any{"CORE", archRepo, "main", int64(11), `{"kind":"user","id":"alice"}`}

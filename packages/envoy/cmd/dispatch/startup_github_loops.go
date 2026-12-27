@@ -188,9 +188,8 @@ func (startup *startupState) startGitHubLoops() func() {
 	startup.waitCancel = func() { <-cancelStopped }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
-	appCtx.Architecture().ScheduledLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	appCtx.Architecture().PushIntakeHold = delivery.PushIntakeHold()
-	go architecture.Run(ctx, appCtx.Architecture(), architectureImportLeases, boot.ArchitectureImportAtStart)
+	appCtx.Architecture().PassLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	go architecture.Run(ctx, appCtx.Architecture(), architectureImportLeases)
 
 	if gitHub := appCtx.GitHub(); gitHub != nil {
 		slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)

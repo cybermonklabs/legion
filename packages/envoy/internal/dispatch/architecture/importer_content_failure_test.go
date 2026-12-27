@@ -40,7 +40,6 @@ func syncFailedEvents(events []string) int {
 func restartedImporter(t *testing.T, importer *Importer) *Importer {
 	t.Helper()
 	next := NewImporter(importer.store, importer.github, events.NewBroker()).ServesBuild(importer.build)
-	next.PushIntakeHold = importer.PushIntakeHold
 	t.Cleanup(next.Close)
 	return next
 }
@@ -324,7 +323,6 @@ func handOverToAStoppedImporter(t *testing.T, database *store.Store) {
 	t.Helper()
 	stalled := &fakeSource{t: t, files: validFiles(), commit: commitOne, installationID: 11, holdInstallations: true}
 	stopped := NewImporter(database, newGitHubClient(t, stalled.handler()), events.NewBroker())
-	stopped.PushIntakeHold = delivery.PushIntakeHold()
 	t.Cleanup(stopped.Close)
 	if err := stopped.Pushed(context.Background(), archRepo, "main"); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
@@ -440,7 +438,8 @@ func TestThePassReadsASourceWhoseRefusalTheReleaseBeforeReplaced(t *testing.T) {
 
 // A push whose import records a refusal of the notes is covered by that import, also when the
 // importer begins to close as the import ends: the process names no push as uncovered, and the
-// source is not due, since that import's record of the refusal clears the push's mark.
+// source is not one a start pass reads, since that import's record of the refusal clears the push's
+// mark.
 //
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
 func TestAPushWhoseImportRefusesTheNotesAsTheImporterClosesIsCovered(t *testing.T) {
@@ -454,11 +453,10 @@ func TestAPushWhoseImportRefusesTheNotesAsTheImporterClosesIsCovered(t *testing.
 	if recorded := recordedImport(t, database); !strings.Contains(recorded, "duplicate component id") {
 		t.Fatalf("after the push the source records %s; want the parse failure", recorded)
 	}
-	if uncovered := logged.Lines(pushesUncoveredMessage); uncovered != "" {
+	if uncovered := logged.Lines(eventsUncoveredMessage); uncovered != "" {
 		t.Fatalf("the log names pushes no import covered; want none, since the import that refused the notes covered the push:\n%s", uncovered)
 	}
-	sources, err := importer.scheduledSources(context.Background())
-	if err != nil || len(sources) != 1 || sources[0].due {
-		t.Fatalf("after the push the schedule is %+v (err %v); want the source not due, since its import covered the push", sources, err)
+	if sources, err := importer.unreadSources(context.Background()); err != nil || len(sources) != 0 {
+		t.Fatalf("after the push a start pass would read %+v (err %v); want none, since the push's import covered the push", sources, err)
 	}
 }

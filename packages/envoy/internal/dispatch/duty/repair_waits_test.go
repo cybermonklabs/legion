@@ -6,7 +6,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
@@ -17,7 +16,6 @@ func TestTheFiveMinuteReadsWaitAtMostFiveMinutesBetweenPasses(t *testing.T) {
 		name     string
 		interval time.Duration
 	}{
-		{"architecture_import", architecture.SyncInterval},
 		{"delivery_reconcile", delivery.ReconcileInterval},
 	} {
 		t.Run(loop.name, func(t *testing.T) {

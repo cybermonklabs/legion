@@ -269,10 +269,16 @@ func (i *Importer) failed(ctx, parent context.Context, source loadedSource, impo
 }
 
 const (
-	failedParse    = "parse"
-	failedFileSize = "file_too_large"
-	failedSetSize  = "set_too_large"
+	failedParse     = "parse"
+	failedFileSize  = "file_too_large"
+	failedSetSize   = "set_too_large"
+	failedAuthority = "authority"
 )
+
+func isAuthorityFailure(err error) bool {
+	return errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrInstallationSuspended) ||
+		errors.Is(err, githubapp.ErrNoContentsRead) || errors.Is(err, githubapp.ErrRepositoryUnreadable)
+}
 
 type contentFailure struct {
 	kind string
