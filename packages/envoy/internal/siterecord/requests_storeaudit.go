@@ -4,6 +4,7 @@ package siterecord
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -363,7 +364,7 @@ func (c callee) start(ctx context.Context, wait time.Duration) (*scope, func(err
 	before := requests.scopes[id]
 	requests.scopes[id] = s
 	requests.Unlock()
-	return s, func(error) {
+	return s, func(err error) {
 		requests.Lock()
 		if before == nil {
 			delete(requests.scopes, id)
@@ -372,6 +373,21 @@ func (c callee) start(ctx context.Context, wait time.Duration) (*scope, func(err
 		}
 		requests.Unlock()
 		release()
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			requests.Lock()
+			var pending []*candidate
+			for _, r := range requests.open {
+				if r.scope == s && r.receipt.Load() == nil {
+					pending = append(pending, r)
+				}
+			}
+			requests.Unlock()
+			for _, r := range pending {
+				if socket, ok := r.connection.source().Socket.(net.Conn); ok {
+					r.receipt.CompareAndSwap(nil, &socket)
+				}
+			}
+		}
 		endScope(s)
 	}
 }
