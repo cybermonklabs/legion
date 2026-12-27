@@ -311,7 +311,7 @@ const (
 	leanPlaceholder
 	leanPrefix
 	leanForm
-	leanOpenName
+	leanUncertain
 )
 
 var leanNameKinds = map[string]leanKind{
@@ -348,7 +348,7 @@ func leanPlaceholders(text []byte) (count uint32, certain bool) {
 		switch token.kind {
 		case leanEnd:
 			return count, true
-		case leanOpenName:
+		case leanUncertain:
 			return 0, false
 		case leanPlaceholder:
 			count++
@@ -372,8 +372,9 @@ type leanToken struct {
 type leanLexer struct {
 	rest       []byte
 	line       int
-	lineBegun  bool
-	fieldNext  bool
+	termEnded  bool
+	afterField bool
+	afterLoose bool
 	openBraces []int
 }
 
@@ -383,16 +384,11 @@ func (l *leanLexer) next(interpolated bool) leanToken {
 	}
 	token := l.read(interpolated)
 	l.rest = l.rest[len(token.text):]
-	lines := bytes.Count(token.text, []byte("\n"))
-	l.line += lines
-	l.fieldNext = token.kind == leanDot && len(token.text) == 1 && l.lineBegun
-	switch token.kind {
-	case leanBlank:
-		l.lineBegun = l.lineBegun && lines == 0
-	case leanDot:
-	default:
-		l.lineBegun = true
-	}
+	l.line += bytes.Count(token.text, []byte("\n"))
+	isDot := token.kind == leanDot && len(token.text) == 1
+	l.afterField, l.afterLoose = isDot && l.termEnded, isDot && !l.termEnded
+	last, _ := utf8.DecodeLastRune(token.text)
+	l.termEnded = leanNameRest(last) || strings.ContainsRune(`)]}⟩"`, last)
 	return token
 }
 
@@ -428,7 +424,7 @@ func (l *leanLexer) read(interpolated bool) leanToken {
 		ticks := len(text) - len(bytes.TrimLeft(text, "`"))
 		width, closed := leanNameWidth(text[ticks:])
 		if !closed {
-			return of(leanOpenName, ticks+width)
+			return of(leanUncertain, ticks+width)
 		}
 		return of(leanOther, ticks+width)
 	}
@@ -449,21 +445,26 @@ func (l *leanLexer) read(interpolated bool) leanToken {
 		_, width = utf8.DecodeRune(text)
 		return of(leanOther, width)
 	}
-	if !closed {
-		return of(leanOpenName, width)
-	}
-	if l.fieldNext {
+	kind, width := leanNameKind(text, width)
+	switch {
+	case !closed || l.afterLoose && kind != leanName:
+		return of(leanUncertain, width)
+	case l.afterField:
 		return of(leanOther, width)
 	}
+	return of(kind, width)
+}
+
+func leanNameKind(text []byte, width int) (leanKind, int) {
 	if kind, special := leanNameKinds[string(text[:width])]; special {
-		return of(kind, width)
+		return kind, width
 	}
 	for _, end := range []int{width, min(width+1, len(text))} {
 		if _, form := leanFormArguments[string(text[:end])]; form {
-			return of(leanForm, end)
+			return leanForm, end
 		}
 	}
-	return of(leanName, width)
+	return leanName, width
 }
 
 func (l *leanLexer) readString(kind leanKind, from int, interpolated bool) leanToken {
