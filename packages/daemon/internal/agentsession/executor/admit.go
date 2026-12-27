@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,6 +83,12 @@ type generation struct {
 	cgroupID uint64
 	instance *reaper.Instance
 	scope    cgroupScope
+
+	// launcher is the running reaper this generation's tools are forked by. While it is nil no
+	// call may fork: the executor refuses rather than forking a tool itself under a right that
+	// says the reaper took it.
+	launcher *reaper.Client
+	reaper   *exec.Cmd
 }
 
 // killGroup ends every process of this generation's cgroup. It refuses outright for a shared
@@ -171,6 +178,11 @@ func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session 
 		}
 		return nil, err
 	}
+	// The reaper this generation will fork through is started by startReaper, which is built and
+	// tested as a separate binary. It is deliberately not attached here yet: startToolwrap still
+	// forks the helper in this process, so attaching a launcher would let a call fork under a
+	// right that says the reaper took it. Until the handover is wired the launcher stays nil and
+	// Run refuses with ErrNoReaperLaunch rather than forking under an inside ticket.
 	s.gen = &generation{number: first, cgroupID: cgroupID, instance: instance, scope: scope}
 	return s.gen, nil
 }

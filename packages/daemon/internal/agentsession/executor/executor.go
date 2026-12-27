@@ -93,13 +93,18 @@ type Config struct {
 	// Token is this executor's bearer, which the log authenticates on every admission. It is the
 	// same token the registration carries.
 	Token string
+	// URL is where the driver reaches this executor, as the registration records it.
+	URL string
 	// CgroupRoot is the delegated cgroup v2 subtree this executor places a session's processes
-	// in. Empty means this executor runs where it has none, and a generation then names no
-	// cgroup instance.
-	CgroupRoot           string
-	Dir                  string
-	OutputDir            string
-	Toolwrap             string
+	// in. Empty means this executor runs where it has none, and a generation then names the
+	// cgroup this executor is itself in, as a scope it may never kill as a group.
+	CgroupRoot string
+	Dir        string
+	OutputDir  string
+	Toolwrap   string
+	// Reaper is the supervisor binary that forks this executor's tools. Empty takes it from
+	// beside this executable, as the helper is taken.
+	Reaper               string
 	User                 *toolwrap.Identity
 	EnableToolNamespaces bool
 	Resolve              Resolver
@@ -294,6 +299,20 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 	if err := supervisorPresent(cfg.Toolwrap); err != nil {
 		return nil, err
 	}
+	settled, err := settleDirs(cfg)
+	if err != nil {
+		return nil, err
+	}
+	locks, err := lockDirs(settled...)
+	if err != nil {
+		return nil, err
+	}
+	return newWithLocks(cfg, locks)
+}
+
+// settleDirs makes the record and output directories absolute and present, and answers the paths
+// whose locks this executor must hold.
+func settleDirs(cfg *Config) ([]string, error) {
 	if cfg.OutputDir == "" {
 		cfg.OutputDir = cfg.Dir
 	}
@@ -309,10 +328,12 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 			return nil, fmt.Errorf("executor: %w", err)
 		}
 	}
-	locks, err := lockDirs(cfg.Dir, cfg.OutputDir)
-	if err != nil {
-		return nil, err
-	}
+	return []string{cfg.Dir, cfg.OutputDir}, nil
+}
+
+// newWithLocks builds the executor over directory locks the caller already holds, which is how
+// Prepared hands over the directories it took before registration.
+func newWithLocks(cfg *Config, locks []lockedDirectory) (*Executor, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Executor{
 		cfg: *cfg, locks: locks, ctx: ctx, cancel: cancel, lost: make(chan struct{}),
@@ -643,6 +664,14 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 	if err != nil {
 		e.removeCall(r.Session, r.Call, spec.Output)
 		return err
+	}
+	// A call's fork right is inside the reaper's generation, so the reaper must be the process
+	// that takes it. Until this executor hands the tool to its reaper, it refuses rather than
+	// forking the tool itself: a record that says a process came from the reaper when the
+	// executor forked it is worse than a call that did not run.
+	if gen.launcher == nil {
+		e.removeCall(r.Session, r.Call, spec.Output)
+		return fmt.Errorf("%w: %w", ErrNotStarted, ErrNoReaperLaunch)
 	}
 	attempt, _, err := e.admitLaunch(ctx, r.Session, r.Epoch, r.Call, gen)
 	if err != nil {

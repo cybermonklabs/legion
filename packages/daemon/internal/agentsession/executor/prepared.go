@@ -1,0 +1,161 @@
+package executor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+)
+
+// recordDirIDName is the file in the record directory that names it. It is written once and kept,
+// so the same directory is the same directory across restarts, and a different one is a different
+// record directory however it is mounted or named.
+const recordDirIDName = "id"
+
+// Prepared is an executor that has taken its directories and read what only it can read, but has
+// not yet registered. It exists because registration needs facts that only the executor process
+// can establish — the record directory's identity, the host it runs on, and the evidence it can
+// actually produce — and the caller must not invent any of them.
+//
+// Prepared holds the directory locks from preparation until New transfers them, or Close releases
+// them, so no second executor can take the same directories in between.
+type Prepared struct {
+	cfg         Config
+	locks       []lockedDirectory
+	recordDirID uuid.UUID
+	hostRef     string
+	evidence    string
+	reasons     []string
+	done        bool
+}
+
+// PrepareRegistration opens the executor's directories, takes their locks, and reads the facts a
+// registration needs. It does not register and does not serve: the caller registers with
+// Registration() and then calls New with the credential the log gave back.
+func PrepareRegistration(ctx context.Context, cfg Config) (*Prepared, error) {
+	settled, err := settleDirs(&cfg)
+	if err != nil {
+		return nil, err
+	}
+	locks, err := lockDirs(settled...)
+	if err != nil {
+		return nil, err
+	}
+	prepared := &Prepared{cfg: cfg, locks: locks}
+	release := func(err error) (*Prepared, error) {
+		return nil, errors.Join(err, prepared.Close())
+	}
+	if prepared.recordDirID, err = recordDirectoryID(cfg.Dir); err != nil {
+		return release(err)
+	}
+	if prepared.hostRef, err = hostReference(); err != nil {
+		return release(err)
+	}
+	prepared.evidence, prepared.reasons = evidenceKind(&cfg)
+	return prepared, nil
+}
+
+// Registration is what the log must be told, every field read by this process. The caller passes
+// it to RegisterExecutor unchanged.
+func (p *Prepared) Registration() sessionlog.Registration {
+	return sessionlog.Registration{
+		Executor: sessionlog.Executor{
+			ID: p.cfg.ID, URL: p.cfg.URL, Token: p.cfg.Token, Incarnation: uuid.New(),
+		},
+		HostRef:         p.hostRef,
+		Evidence:        p.evidence,
+		EvidenceReasons: p.reasons,
+		RecordDirID:     p.recordDirID,
+	}
+}
+
+// New starts the executor under the credential the log issued, taking over the prepared
+// directories. The Prepared must not be used afterwards.
+func (p *Prepared) New(credential sessionlog.ExecutorCredential) (*Executor, error) {
+	if p.done {
+		return nil, errors.New("executor: this preparation has already been used or released")
+	}
+	if credential.Incarnation == uuid.Nil {
+		return nil, errors.New("executor: the credential names no incarnation")
+	}
+	if credential.ExecutorID != p.cfg.ID {
+		return nil, fmt.Errorf("executor: the credential names executor %q, this one is %q", credential.ExecutorID, p.cfg.ID)
+	}
+	cfg := p.cfg
+	cfg.Token = credential.Token
+	e, err := newWithLocks(&cfg, p.locks)
+	if err != nil {
+		return nil, err
+	}
+	p.done = true
+	e.BindRegistration(credential.Incarnation)
+	return e, nil
+}
+
+// Close releases the prepared directories. It is safe after New, which has taken them over.
+func (p *Prepared) Close() error {
+	if p.done {
+		return nil
+	}
+	p.done = true
+	return closePreparedDirs(p.locks)
+}
+
+// recordDirectoryID reads the record directory's own identity, writing one the first time. It is
+// what proves a restart found the same directory rather than a new one.
+func recordDirectoryID(dir string) (uuid.UUID, error) {
+	path := filepath.Join(dir, recordDirIDName)
+	body, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		id, err := uuid.Parse(strings.TrimSpace(string(body)))
+		if err != nil {
+			return uuid.Nil, fmt.Errorf("executor: the record directory's id file names no identity: %w", err)
+		}
+		return id, nil
+	case !errors.Is(err, os.ErrNotExist):
+		return uuid.Nil, fmt.Errorf("executor: read the record directory's id: %w", err)
+	}
+	id := uuid.New()
+	if err := os.WriteFile(path, []byte(id.String()+"\n"), 0o600); err != nil {
+		return uuid.Nil, fmt.Errorf("executor: write the record directory's id: %w", err)
+	}
+	return id, nil
+}
+
+// hostReference names the machine this executor runs on. In a pod it is the pod's own UID; on a
+// host it is the machine id with the kernel's boot id, so a reboot is a different host reference
+// and a record from before it cannot be taken for one from after.
+func hostReference() (string, error) {
+	if uid := strings.TrimSpace(os.Getenv("LEGION_POD_UID")); uid != "" {
+		return "pod:" + uid, nil
+	}
+	machine, err := os.ReadFile("/etc/machine-id")
+	if err != nil {
+		return "", fmt.Errorf("executor: read this machine's id: %w", err)
+	}
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return "", fmt.Errorf("executor: read this boot's id: %w", err)
+	}
+	return "host:" + strings.TrimSpace(string(machine)) + ":" + strings.TrimSpace(string(boot)), nil
+}
+
+// evidenceKind is the evidence this executor can actually produce, which is a fact about this
+// process and never something a caller may assert. A delegated cgroup v2 subtree lets it offer
+// group evidence; without one it can only speak for the processes it tracks.
+func evidenceKind(cfg *Config) (string, []string) {
+	if cfg.CgroupRoot == "" {
+		return "processes", []string{"this executor has no delegated cgroup v2 subtree, so it can give no group evidence"}
+	}
+	if err := cgroupWritable(cfg.CgroupRoot); err != nil {
+		return "processes", []string{err.Error()}
+	}
+	return "reaper", nil
+}
