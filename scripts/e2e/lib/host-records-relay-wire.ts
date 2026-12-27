@@ -4,6 +4,7 @@ import { connect, headers as natsHeaders, StringCodec, type NatsConnection } fro
 import { record, until, type Json } from "./host-records-runtime";
 import type { Rig } from "./host-records-host";
 
+const HELD_TURN_MS = 1_000;
 const codec = StringCodec();
 export type ReceiptObserver = { delivery(frame: Json): void; reply(answer: Json): void; turn(row: Json): void };
 export class Relay {
@@ -52,13 +53,15 @@ export class Relay {
     this.receiptObserver = observer;
     return () => { this.receiptObserver = undefined; };
   }
-  /** The turn that runs a held prompt. A start or a restart can run turns of its own before that prompt's turn. */
-  heldTurn(session: string, prompt: string): Promise<Json> {
-    return until(`the turn that runs ${prompt}`, () => {
-      const rows = this.turns.filter((row) => row.session === session);
-      const shown = rows.some(({ frame }) => frame.kind === "message" && JSON.stringify(frame.message).includes(prompt));
-      const latest = rows.findLast(({ frame }) => frame.kind === "turn");
-      return shown && latest?.frame.running === true && latest.frame.stoppable === true ? latest : undefined;
+  /**
+   * The turn whose request the model holds. A start can run turns of its own before it, which have ended once the
+   * model has that request, but their frames can still be on the way.
+   */
+  heldTurn(session: string): Promise<Json> {
+    return until("the held turn", () => {
+      const latest = this.turns.findLast((row) => row.session === session && row.frame.kind === "turn");
+      const settled = latest !== undefined && Date.now() - latest.at >= HELD_TURN_MS;
+      return settled && latest.frame.running === true && latest.frame.stoppable === true ? latest : undefined;
     });
   }
   async post(base: string, path: string, body: Json, person = false): Promise<Json> {
