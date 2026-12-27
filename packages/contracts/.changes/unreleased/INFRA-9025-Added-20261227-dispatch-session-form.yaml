@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch's copy for one session, `notifications.dispatch.agent.<project>.<sid>`:
+  `dispatchAgentSubject` builds it, under `DISPATCH_AGENT_PREFIX`, and `subjectProject` answers its
+  project token, `_` for none. Nothing publishes on it yet.
+time: 2026-12-27T10:40:00Z
+custom:
+  Issue: INFRA-9025

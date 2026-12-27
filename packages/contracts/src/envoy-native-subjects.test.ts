@@ -20,6 +20,7 @@ import {
   daemonReadSubject,
   daemonReplyPrefix,
   deadLetterSubject,
+  dispatchAgentSubject,
   ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_CATCHUP_VISIBILITY_SUBJECT,
@@ -164,6 +165,7 @@ const builders: Record<string, (args: Args) => string> = {
   catchupWitnessSubject: () => ENVOY_CATCHUP_WITNESS_SUBJECT,
   brokerWakeSubject: (a) => brokerWakeSubject(text(a, 0)),
   noticeSubject: (a) => noticeSubject(text(a, 0), text(a, 1)),
+  dispatchAgentSubject: (a) => dispatchAgentSubject(text(a, 0), text(a, 1)),
   presenceKeySubject: (a) => presenceKeySubject(text(a, 0), text(a, 1)),
   legacyPositionKeySubject: (a) => legacyPositionKeySubject(text(a, 0)),
   nativePositionKeySubject: (a) => nativePositionKeySubject(text(a, 0), text(a, 1)),
@@ -210,7 +212,7 @@ test("each native family has a row of subjectProject, and each native subject na
   }
   for (const { fn, args, want } of subjects.builders) {
     const read = subjectProject(want);
-    if (fn === "noticeSubject") {
+    if (fn === "noticeSubject" || fn === "dispatchAgentSubject") {
       expect({ want, project: read.project, ok: read.ok }).toEqual({
         want,
         project: text(args, 0),
@@ -386,6 +388,7 @@ const SESSION_ID_BUILDERS = [
   "legacyPositionKeySubject",
   "brokerWakeSubject",
   "noticeSubject",
+  "dispatchAgentSubject",
 ];
 
 const bound = subjects.session_id_bound;

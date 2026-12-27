@@ -1,6 +1,7 @@
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import {
   AGENT_INPUT_CUT_SUBJECT,
+  DISPATCH_AGENT_PREFIX,
   ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_AUTHORITY_RECORD_PREFIX,
@@ -114,6 +115,10 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   },
   {
     family: "notifications.dispatch.record.>",
+    read: (rest) => ({ project: projectOfToken(rest[0]) }),
+  },
+  {
+    family: `${DISPATCH_AGENT_PREFIX}>`,
     read: (rest) => ({ project: projectOfToken(rest[0]) }),
   },
   { family: "notifications.dispatch.server.>", read: none },

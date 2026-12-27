@@ -155,6 +155,7 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"catchupWitnessSubject":          func([]any) (string, error) { return native.CatchupWitnessSubject, nil },
 	"brokerWakeSubject":              oneText(native.BrokerWakeSubject),
 	"noticeSubject":                  twoTexts(native.NoticeSubject),
+	"dispatchAgentSubject":           twoTexts(native.DispatchAgentSubject),
 }
 
 var sessionIDBuilders = []string{
@@ -163,6 +164,7 @@ var sessionIDBuilders = []string{
 	"brokerWakeSubject",
 	"contextSubject",
 	"deadLetterSubject",
+	"dispatchAgentSubject",
 	"legacyPositionKeySubject",
 	"mergeStateSubject",
 	"nativePositionDirectGetSubject",
@@ -333,6 +335,50 @@ func TestNativeSubjectVectors(t *testing.T) {
 
 func buildersOf(vectors []builderVector, fn string) []builderVector {
 	return slices.DeleteFunc(slices.Clone(vectors), func(row builderVector) bool { return row.Fn != fn })
+}
+
+// A subject under the form's prefix that the parser takes for a session's when it is not one, or
+// that names another session than its token, hands one session's copy to another.
+func TestTheDispatchAgentParserReadsTheSharedVectors(t *testing.T) {
+	t.Parallel()
+	type parserVector struct {
+		Fn      string   `json:"fn"`
+		Subject string   `json:"subject"`
+		Want    []string `json:"want"`
+	}
+	var vectors struct {
+		Parsers []parserVector `json:"parsers"`
+		Bound   struct {
+			Fill    string         `json:"fill"`
+			Parsers []parserVector `json:"parsers"`
+		} `json:"session_id_bound"`
+	}
+	readVectors(t, "subjects", &vectors)
+	atLeast(t, "parser rows", len(vectors.Parsers), 13)
+	atLeast(t, "session-id bound parser rows", len(vectors.Bound.Parsers), 1)
+	check := func(row parserVector) {
+		t.Helper()
+		if row.Fn != "parseDispatchAgentSubject" {
+			t.Fatalf("the shared vectors name a parser, %s, with no Go twin here", row.Fn)
+		}
+		project, sid, ok := native.ParseDispatchAgentSubject(row.Subject)
+		if ok != (row.Want != nil) || (ok && !slices.Equal([]string{project, sid}, row.Want)) {
+			t.Errorf("ParseDispatchAgentSubject(%q) = %q, %q, %t; want %q", row.Subject, project, sid, ok, row.Want)
+		}
+	}
+	for _, row := range vectors.Parsers {
+		check(row)
+	}
+	for _, row := range vectors.Bound.Parsers {
+		for _, bytes := range []int{native.NativeSessionIDMaxBytes, native.NativeSessionIDMaxBytes + 1} {
+			sid := strings.Repeat(vectors.Bound.Fill, bytes)
+			at := parserVector{Fn: row.Fn, Subject: strings.ReplaceAll(row.Subject, "{sid}", sid)}
+			if bytes <= native.NativeSessionIDMaxBytes {
+				at.Want = []string{row.Want[0], sid}
+			}
+			check(at)
+		}
+	}
 }
 
 func TestRoleDeadLetterSubjectsAreDisjointFromSessionSubjects(t *testing.T) {

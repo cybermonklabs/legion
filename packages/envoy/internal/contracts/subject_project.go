@@ -82,6 +82,7 @@ func init() {
 		{family: "notifications.dispatch.document.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		{family: "notifications.dispatch.project.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		{family: "notifications.dispatch.record.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
+		{family: native.DispatchAgentPrefix + ">", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		{family: "notifications.dispatch.server.>", read: noProject},
 		{family: "notifications.agent.>", read: func(rest []string) (string, string) {
 			if len(rest) >= 2 {

@@ -299,6 +299,16 @@
       "want": "notifications.envoy.notice._.ses_a"
     },
     {
+      "fn": "dispatchAgentSubject",
+      "args": ["PRIV", "ses_a"],
+      "want": "notifications.dispatch.agent.PRIV.ses_a"
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["_", "ses_a"],
+      "want": "notifications.dispatch.agent._.ses_a"
+    },
+    {
       "fn": "roleChainSubject",
       "args": ["catchup", "worker-1"],
       "want": "envoy.roles.v1.successors.catchup.worker-1"
@@ -571,6 +581,34 @@
       "args": ["INFRA", "ses.a"]
     },
     {
+      "fn": "dispatchAgentSubject",
+      "args": ["priv", "ses_a"]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["*", "ses_a"]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["", "ses_a"]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["PRIV", "ses.a"]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["PRIV", ""]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["PRIV", "*"]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["PRIV", ">"]
+    },
+    {
       "fn": "roleChainSubject",
       "args": ["catchup", "worker.1"]
     },
@@ -725,6 +763,73 @@
         "fanout",
         "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€iii"
       ]
+    }
+  ],
+  "parsers": [
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV.ses_a",
+      "want": ["PRIV", "ses_a"]
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent._.ses_a",
+      "want": ["_", "ses_a"]
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.priv.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.*.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV.ses_a.x",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV.ses*a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV.*",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV.",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agents.PRIV.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.agent.PRIV.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.envoy.notice.PRIV.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.issue.PRIV.PRIV-1.comment.created",
+      "want": null
     }
   ],
   "sessionIds": [
@@ -1023,6 +1128,18 @@
         "fn": "noticeSubject",
         "args": ["INFRA", "{sid}"],
         "want": "notifications.envoy.notice.INFRA.{sid}"
+      },
+      {
+        "fn": "dispatchAgentSubject",
+        "args": ["INFRA", "{sid}"],
+        "want": "notifications.dispatch.agent.INFRA.{sid}"
+      }
+    ],
+    "parsers": [
+      {
+        "fn": "parseDispatchAgentSubject",
+        "subject": "notifications.dispatch.agent.INFRA.{sid}",
+        "want": ["INFRA", "{sid}"]
       }
     ],
     "legacy": [

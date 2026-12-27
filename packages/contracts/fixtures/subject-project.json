@@ -5,6 +5,7 @@
     "notifications.dispatch.document.>",
     "notifications.dispatch.project.>",
     "notifications.dispatch.record.>",
+    "notifications.dispatch.agent.>",
     "notifications.dispatch.server.>",
     "notifications.agent.>",
     "notifications.role.>",
@@ -155,6 +156,30 @@
       "ok": true
     },
     { "subject": "notifications.dispatch.server.started", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "notifications.dispatch.agent.PRIV.ses_a",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.dispatch.agent._.ses_a",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.dispatch.agent.priv.ses_a",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.dispatch.agent.PRIV",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
     { "subject": "notifications.dispatch.unknown.PRIV.x", "project": "_", "repo": "", "ok": true },
     { "subject": "notifications.agent.PRIV.ses_a", "project": "PRIV", "repo": "", "ok": true },
     { "subject": "notifications.agent._.ses_a", "project": "_", "repo": "", "ok": true },

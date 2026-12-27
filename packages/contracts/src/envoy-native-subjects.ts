@@ -46,6 +46,8 @@ export const ENVOY_CATCHUP_VISIBILITY_SUBJECT =
 export const ENVOY_CATCHUP_WITNESS_SUBJECT = "notifications.envoy.control.catchup.witness" as const;
 export const ENVOY_BROKER_WAKE_PREFIX = "notifications.envoy.brokerwake." as const;
 export const ENVOY_NOTICE_PREFIX = "notifications.envoy.notice." as const;
+/** Dispatch's copy for one session. */
+export const DISPATCH_AGENT_PREFIX = "notifications.dispatch.agent." as const;
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
 export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
 export const ENVOY_TRANSFERS_BUCKET = "envoy_transfers" as const;
@@ -360,11 +362,19 @@ export function brokerWakeSubject(sid: string): string {
   return `${ENVOY_BROKER_WAKE_PREFIX}${nativeSessionId(sid)}`;
 }
 
-export function noticeSubject(project: string, sid: string): string {
+function underProjectSession(prefix: string, project: string, sid: string): string {
   if (project !== NO_PROJECT && !PROJECT_KEY_PATTERN.test(project)) {
     refuse("not a project key", project);
   }
-  return `${ENVOY_NOTICE_PREFIX}${project}.${nativeSessionId(sid)}`;
+  return `${prefix}${project}.${nativeSessionId(sid)}`;
+}
+
+export function noticeSubject(project: string, sid: string): string {
+  return underProjectSession(ENVOY_NOTICE_PREFIX, project, sid);
+}
+
+export function dispatchAgentSubject(project: string, sid: string): string {
+  return underProjectSession(DISPATCH_AGENT_PREFIX, project, sid);
 }
 
 export function daemonReadSubject(token: string): string {
