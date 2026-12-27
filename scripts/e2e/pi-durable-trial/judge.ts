@@ -154,7 +154,7 @@ function decide(rows: readonly Row[], late: Record<string, LateSummary>) {
   else outcome = failedToday.length > 0 ? "advantage" : "noAdvantage";
   const rule = fixedPlan().decisionRule;
   return {
-    use: outcome === "advantage",
+    laterProposalJustified: outcome === "advantage",
     outcome,
     because: rule[outcome],
     failedRuns: { pi: failed, control: failedToday },
@@ -257,7 +257,7 @@ const report = {
   limits: [
     "Four small workloads, one run for each cell and one model. The runs show what each program does at one fault, not how often, and no difference in quality or cost.",
     "The Rivet server is one process with its storage on a local directory. Rivet's production shape is several instances and a bucket.",
-    "Each fault falls at one chosen point. A fault at another point can end in another way.",
+    "Each fault on a tool call falls after its effect has arrived and before its answer. A program whose model does not send again comes out clean at that point. If the fault fell before the arrival, that program would lose the effect.",
     "The daemon of today does not send a task again while it can read that the first turn ended. The second send shows what Oh My Pi itself does with one.",
     "In a move of today's program, the driver starts the new copy, and the daemon's note tells it that the old process ended, which is not so.",
     "Oh My Pi ran as on its first launch, without the lock that a relaunched session holds. An old copy that holds it was not tested.",
@@ -266,6 +266,7 @@ const report = {
     "Where the model replies and calls another tool in one round, the answer loop ends, and Pi Durable makes one more model call. An effect of that call would count.",
     "Pi Durable's reply tool looks at the destination for an earlier reply, and the answer loop looks in its own store. So a second reply that the model asks for in another call, also one of an old copy after a move, does not show as a repeat for Pi Durable.",
     "GitHub, Dispatch, Envoy and Legion's own operations are stand-ins behind the real tools' names and schemas. The leak check that the daemon makes before a public write was not tested.",
+    "The stand-in for Legion records every hand-off. The real daemon refuses a second one for the same claim, so a repeated hand-off counts here and would not there. The stand-in also refuses read_record, which a model can use to check its own hand-off.",
     ...failedMoves,
   ],
   totals: Object.fromEntries(ARMS.map((arm) => [arm, totalsOf(rows, arm)])),
@@ -286,6 +287,6 @@ const report = {
 writeFileSync(argument("report"), `${JSON.stringify(report, null, 2)}\n`);
 for (const problem of problems) console.error(problem);
 console.error(
-  `${problems.length} problems; ${recommendation.outcome}; use Pi Durable: ${recommendation.use}`
+  `${problems.length} problems; ${recommendation.outcome}; a later proposal is justified: ${recommendation.laterProposalJustified}`
 );
 process.exit(problems.length === 0 ? 0 : 1);
