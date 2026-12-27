@@ -736,11 +736,11 @@ func TestAModuleIsKeyedByItsVersionAndChecksumOrByItsFilesWhenADirectoryReplaces
 		{"a function of it that no test reaches", func() { c.edit("third/third.go", "Unused() int { return 1", "Unused() int { return 3") }, nil},
 		{"the language version of its module", func() { c.edit("third/go.mod", "go 1.21", "go 1.22") }, []string{"TestN"}},
 		{"the required version of a replaced module, which the binary records", func() { c.edit("go.mod", "v1.0.0", "v1.1.0") }, all},
-		{"a directory of another name with the same files, which is a place and no input", func() {
+		{"a directory of another name with the same files, which the binary records too", func() {
 			c.write("third2/third.go", strings.NewReplacer("N() int { return 1", "N() int { return 3", "Unused() int { return 1", "Unused() int { return 3").Replace(third))
 			c.edit("third2/go.mod", "go 1.21", "go 1.22")
 			c.edit("go.mod", "=> ./third", "=> ./third2")
-		}, nil},
+		}, all},
 		{"a function of the directory it now names", func() { c.edit("third2/third.go", "N() int { return 3", "N() int { return 4") }, []string{"TestN"}},
 	})
 	c.write("go.mod", strings.Replace(gomod, "v1.0.0", "v1.4.0", 1))

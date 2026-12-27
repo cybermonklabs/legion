@@ -33,14 +33,10 @@ import (
 // checksum fix. A workspace module, a vendored one and one that a replace takes from a directory
 // are Own.
 //
-// Module is the path, version and checksum of the package's module, with those of a replacement
-// that has a version: all of them are in the binary, where runtime/debug.ReadBuildInfo finds
-// them. A replacement that is a directory of this machine is named by neither version nor
-// checksum, which it has not, nor by its path, which is a place as GOPATH and the module cache
-// are: where it gives an Own package, every file of it the build compiles is in the key by its
-// bytes, and a scratch directory that a build makes afresh on each run would otherwise leave
-// every key of that build new. Root is that module's directory, and CPPFlags, CFlags and CXXFlags
-// are those that the package's #cgo lines add.
+// Module is the path, version and checksum of the package's module, with those of its replacement:
+// all of them are in the binary, where runtime/debug.ReadBuildInfo finds them. Root is that
+// module's directory, and CPPFlags, CFlags and CXXFlags are those that the package's #cgo lines
+// add.
 //
 // Unknown says why the package cannot be analysed as the binary compiles it: it is Own and
 // compiles code that is not Go, or its C code is built with a flag that can bring in a file or a
@@ -139,17 +135,6 @@ type module struct{ Path, Version, Sum string }
 
 func (m module) String() string {
 	return m.Path + "@" + m.Version + " " + m.Sum
-}
-
-// replacement names what a replace directive puts in a module's place: a module by its version
-// and checksum, and a directory of this machine by neither, where the package it gives is own and
-// so is in the key by the bytes of each of its files. A directory that gives a package of the
-// module cache keeps its path: nothing else there says what it holds.
-func replacement(m module, own bool) string {
-	if m.Version == "" && own {
-		return "a directory"
-	}
-	return m.String()
 }
 
 func fields() string {
@@ -283,7 +268,7 @@ func convert(p *listed, modcache string, env map[string]string) *Package {
 	if m := p.Module; m != nil {
 		pkg.GoVersion, pkg.Module, pkg.Root = m.GoVersion, m.String(), m.Dir
 		if m.Replace != nil {
-			pkg.Module += " => " + replacement(*m.Replace, pkg.Own)
+			pkg.Module += " => " + m.Replace.String()
 		}
 	}
 	pkg.CPPFlags, pkg.CFlags, pkg.CXXFlags = p.CgoCPPFLAGS, p.CgoCFLAGS, p.CgoCXXFLAGS
