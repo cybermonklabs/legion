@@ -251,7 +251,7 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // the waiting boot runs on a pool at the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push one of its statements past.
+//nolint:paralleltest // the waiting boot's wait for the step's lock starts at the 200 ms storetest.LockWaitRoleDefault (subjectAtDefault), a wall-clock bound parallel tests' load could push the statement that lifts it past.
 func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -286,9 +286,11 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	defer cancelOwed()
 	owedDeadline, _ := owedCtx.Deadline()
 	bounds := &waitBounds{}
-	traced := storetest.TracedStore(t, atRoleDefault(t, database, storetest.LockWaitRoleDefault), bounds)
-	requireSessionTimeouts(t, traced.Pool, "a session of the step's pool", storetest.LockWaitRoleDefault)
+	wait := &subjectAtDefault{bound: storetest.LockWaitRoleDefault, opens: func(sql string) bool { return sql == `select pg_advisory_lock($1)` }, also: bounds}
+	traced := wait.reopen(t, database)
+	requireSessionStartsAt(t, traced.Pool, "a session of the step's pool", storetest.LockWaitRoleDefault)
 	since := bounds.mark()
+	wait.armed.Store(true)
 	booted := make(chan error, 1)
 	go func() { booted <- NewDecisionStep(traced, catchUpCommit, nil).Boot(owedCtx) }()
 	var waiting int
@@ -313,7 +315,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	storetest.HoldPastTheDefault(t)
 	select {
 	case err := <-booted:
-		t.Fatalf("a boot with phase 1 owed answered %v while another session held the step's lock %s past the role's default of %s, want it to wait for the lock: the wait lifts that default",
+		t.Fatalf("a boot with phase 1 owed answered %v while another session held the step's lock %s past its connection's default of %s, want it to wait for the lock: the wait lifts that default",
 			err, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
 	default:
 	}
@@ -324,11 +326,26 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	if err := testwait.Receive(t, "the boot to answer once the step's lock was let go", booted); err != nil {
 		t.Fatalf("the boot answered %v once the step's lock was let go, want nil", err)
 	}
+	wait.require(t, 0)
 	if !askMarked(t, database, ask) {
 		t.Fatalf("the ask of %s names no node after the boot, want its phase 1 to have marked it", issue)
 	}
 	if owed, err := graphcensus.AsksOwed(ctx, database); err != nil || owed {
 		t.Fatalf("phase 1 owes a row %t (%v) after the boot, want nothing owed", owed, err)
+	}
+}
+
+func requireSessionStartsAt(t *testing.T, pool interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, what string, statement time.Duration) {
+	t.Helper()
+	var lock string
+	var milliseconds int64
+	if err := pool.QueryRow(context.Background(), `select current_setting('lock_timeout'), (select reset_val::bigint from pg_settings where name = 'statement_timeout')`).Scan(&lock, &milliseconds); err != nil {
+		t.Fatalf("read the lock_timeout and starting statement_timeout of %s: %v", what, err)
+	}
+	if started := time.Duration(milliseconds) * time.Millisecond; lock != "0" || started != statement {
+		t.Fatalf("%s starts with lock_timeout %s and statement_timeout %s, want lock_timeout off and statement_timeout %s", what, lock, started, statement)
 	}
 }
 
