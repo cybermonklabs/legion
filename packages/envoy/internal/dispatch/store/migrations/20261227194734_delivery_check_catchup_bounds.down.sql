@@ -16,4 +16,5 @@ alter table delivery_check_catchups
     drop column listing_until,
     drop column pending_until,
     drop column deleted,
+    drop column in_progress,
     drop column stop_reason;

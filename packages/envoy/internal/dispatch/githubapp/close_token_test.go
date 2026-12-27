@@ -263,6 +263,10 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			_, err := c.ListWorkflowRuns(ctx, "acme", "web", "ci.yaml", "", time.Time{}, time.Time{}, -1, nil, nil, noActionsItems)
 			return err
 		}},
+		{"ListWorkflowRunsWhole", "", "", func(ctx context.Context, c *Client) error {
+			_, err := c.ListWorkflowRunsWhole(ctx, "acme", "web", "ci.yaml", time.Time{}, time.Time{}, -1, nil, noActionsItems)
+			return err
+		}},
 		{"ListWorkflowRunsAtHead", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListWorkflowRunsAtHead(ctx, "acme", "web", "ci.yaml", "merge_group", "c0ffee", nil, noActionsItems)
 		}},
@@ -274,6 +278,10 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		}},
 		{"ListWorkflowRunAttemptJobs", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListWorkflowRunAttemptJobs(ctx, "acme", "web", 5, 1, 100, nil, noActionsItems)
+		}},
+		{"ReadWorkflowRunAttemptJobsPage", "", "", func(ctx context.Context, c *Client) error {
+			_, err := c.ReadWorkflowRunAttemptJobsPage(ctx, "acme", "web", 5, 1, 100, 1, nil)
+			return err
 		}},
 		{"ListWorkflowRunArtifacts", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListWorkflowRunArtifacts(ctx, "acme", "web", 5, "", 100, nil, noActionsItems)

@@ -7,6 +7,12 @@
         "integer"
       ]
     },
+    "deleted": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "enumerated_at": {
       "format": "date-time",
       "type": [
@@ -18,6 +24,26 @@
       "type": [
         "null",
         "integer"
+      ]
+    },
+    "in_progress": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "listing_since": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "listing_until": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
       ]
     },
     "open": {
@@ -32,6 +58,12 @@
     },
     "reread_proved": {
       "type": "boolean"
+    },
+    "stop_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
     },
     "unavailable": {
       "type": [
@@ -50,10 +82,15 @@
     "requested_at",
     "workflow_path",
     "reread_proved",
+    "listing_since",
+    "listing_until",
     "enumerated_at",
+    "stop_reason",
     "gaps",
     "open",
+    "in_progress",
     "closed",
+    "deleted",
     "unavailable"
   ],
   "type": "object"

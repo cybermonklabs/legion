@@ -5,8 +5,12 @@ body: |-
   `schemas/dispatch-openapi-v2.json`, gains the required member `check_catchup`: null, or the
   newest PR-checks catch-up request of the deploy repository made under the settings in force, as
   the new type `DeliveryCheckCatchup`: `requested_at`, `workflow_path`, `reread_proved` (whether
-  the request rereads runs Dispatch already holds proved), and `enumerated_at`, `gaps`, and the
-  gaps `open`, `closed` and `unavailable`, each null until a reconcile pass enumerates the request.
+  the request rereads runs Dispatch already holds proved), `listing_since` and `listing_until` (the
+  listing window pinned when the request was made), `enumerated_at`, `stop_reason` (why a pass
+  stopped the enumeration for good, else null), and `gaps`, and the gaps `open`, `in_progress`
+  (open, with a numbered jobs listing partway), `closed`, `deleted` (proved deleted: the run's read
+  answered 404 and the repository's read 200 in one pass) and `unavailable`, each count null until
+  a reconcile pass enumerates the request.
   A `PUT` answers it null, since a save retires every request. The `delivery` setting of
   `DISPATCH_SETTINGS` lists it among its read-only fields.
 time: 2026-12-25T04:49:32Z
