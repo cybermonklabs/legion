@@ -17,8 +17,9 @@ import (
 )
 
 const (
-	priorityMembersTableVersion = 20261203101732
-	priorityMembersFillVersion  = 20261203101734
+	priorityMembersTableVersion     = 20261203101732
+	priorityMembersFillVersion      = 20261203101734
+	priorityMembersRecomputeVersion = 20261214010117
 )
 
 type migrationLockSpec struct {
@@ -33,9 +34,14 @@ var priorityMembersMigrationFiles = []migrationLockSpec{
 	{"20261203101734_priority_members_fill.up.sql", map[string][]string{}, []string{"priority_members_fill"}},
 }
 
+var priorityMembersRecomputeMigrationFiles = []migrationLockSpec{
+	{"20261214010117_priority_members_recompute_ancestors.up.sql", map[string][]string{}, nil},
+}
+
 func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testing.T) {
 	t.Parallel()
 	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersTableVersion, priorityMembersMigrationFiles, nil)
+	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersRecomputeVersion, priorityMembersRecomputeMigrationFiles, nil)
 }
 
 func requireMigrationsTakeNoAccessExclusiveLock(t *testing.T, first int, specs []migrationLockSpec, readerHolds []string) {
@@ -242,14 +248,6 @@ type migrationLockOrder struct {
 	tables      [2]string
 	setup       []lockOrderStatement
 	held, other lockOrderWrite
-	pairs       []lockOrderPair
-	between     func(step int) []lockOrderStatement
-	settled     func(t *testing.T, db *Store)
-}
-
-type lockOrderPair struct {
-	tables      [2]string
-	held, other lockOrderWrite
 }
 
 type lockOrderWrite struct {
@@ -280,6 +278,8 @@ func theRunnersPause(fake *clocktest.Fake, move bool) time.Duration {
 
 func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migrationLockOrder) {
 	t.Helper()
+	ctx := context.Background()
+
 	migrations := shippedMigrations(t)
 	var set []pgmigrate.Migration
 	for _, migration := range migrations {
@@ -291,42 +291,19 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 		t.Fatalf("the shipped set holds %d migrations from %d through %d, want the %d of %s",
 			len(set), race.first, race.last, race.count, race.projection)
 	}
-	pairs := race.pairs
-	if len(pairs) == 0 {
-		pairs = []lockOrderPair{{race.tables, race.held, race.other}}
-	}
 	for _, migration := range set {
 		tables := pgmigrate.TouchedTables(migration.SQL)
 		t.Logf("%s touches %v", migration.Name, tables)
-		for _, pair := range pairs {
-			var both []string
-			for _, table := range tables {
-				if slices.Contains(pair.tables[:], table) {
-					both = append(both, table)
-				}
-			}
-			if len(both) > 1 {
-				t.Errorf("%s locks %v: a migration that holds the lock of one of %s and %s while it waits for the other waits on a writer that waits on it", migration.Name, both, pair.tables[0], pair.tables[1])
+		var both []string
+		for _, table := range tables {
+			if slices.Contains(race.tables[:], table) {
+				both = append(both, table)
 			}
 		}
+		if len(both) > 1 {
+			t.Errorf("%s locks %v: a migration that holds the lock of one of %s and %s while it waits for the other waits on a writer that waits on it", migration.Name, both, race.tables[0], race.tables[1])
+		}
 	}
-	if len(race.pairs) == 0 {
-		requireMigrationsApplyBesideTwoWrites(t, race, migrations, set)
-		return
-	}
-	for _, pair := range race.pairs {
-		pairRace := race
-		pairRace.tables, pairRace.held, pairRace.other = pair.tables, pair.held, pair.other
-		t.Run(pair.tables[0]+"-"+pair.tables[1], func(t *testing.T) {
-			t.Parallel()
-			requireMigrationsApplyBesideTwoWrites(t, pairRace, migrations, set)
-		})
-	}
-}
-
-func requireMigrationsApplyBesideTwoWrites(t *testing.T, race migrationLockOrder, migrations, set []pgmigrate.Migration) {
-	t.Helper()
-	ctx := context.Background()
 
 	db := openMigratedTestStore(t, migrationBefore(t, race.first))
 	for _, statement := range race.setup {
@@ -387,11 +364,10 @@ func requireMigrationsApplyBesideTwoWrites(t *testing.T, race migrationLockOrder
 		name string
 		err  error
 	}
-	var betweenErr error
 	migrated := make(chan []applied, 1)
 	go func() {
 		var results []applied
-		for index, migration := range set {
+		for _, migration := range set {
 			number := 0
 			err := db.locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 				number++
@@ -402,12 +378,6 @@ func requireMigrationsApplyBesideTwoWrites(t *testing.T, race migrationLockOrder
 			results = append(results, applied{migration.Name, err})
 			if err != nil {
 				break
-			}
-			if race.between != nil && index < len(set)-1 {
-				if err := commitLockOrderStatements(ctx, db, race.between(index+1)); err != nil {
-					betweenErr = fmt.Errorf("the write after %s: %w", migration.Name, err)
-					break
-				}
 			}
 		}
 		migrated <- results
@@ -436,11 +406,7 @@ func requireMigrationsApplyBesideTwoWrites(t *testing.T, race migrationLockOrder
 	})
 	t.Logf("while the test holds the %s: %s", race.other.name, behind)
 	if migrationsEnded {
-		ended := <-migrated
-		if betweenErr != nil {
-			t.Fatalf("the migrations ended before any waited behind the %s: %v", race.other.name, betweenErr)
-		}
-		t.Fatalf("the migrations ended before any waited behind the %s, so the writes no longer overlap them: %+v", race.other.name, ended)
+		t.Fatalf("the migrations ended before any waited behind the %s, so the writes no longer overlap them: %+v", race.other.name, <-migrated)
 	}
 
 	heldStep := "the " + race.held.name + "'s " + race.held.second.what + " and commit"
@@ -545,9 +511,6 @@ func requireMigrationsApplyBesideTwoWrites(t *testing.T, race migrationLockOrder
 	if applies != race.count {
 		t.Errorf("%d of the %d %s migrations applied", applies, race.count, race.projection)
 	}
-	if betweenErr != nil {
-		t.Errorf("%v", betweenErr)
-	}
 	for _, w := range []struct {
 		name string
 		err  error
@@ -580,10 +543,6 @@ func requireMigrationsApplyBesideTwoWrites(t *testing.T, race migrationLockOrder
 			t.Errorf("the rows the %s commits are not there (%s): its transaction did not commit", w.name, w.committed)
 		}
 	}
-	if race.settled != nil && !t.Failed() {
-		migrateAbove(t, db, race.last, latestVersion)
-		race.settled(t, db)
-	}
 }
 
 func openWriteTx(t *testing.T, ctx context.Context, db *Store, name string) (*pgx.Conn, pgx.Tx) {
@@ -598,20 +557,6 @@ func openWriteTx(t *testing.T, ctx context.Context, db *Store, name string) (*pg
 		t.Fatalf("begin the %s: %v", name, err)
 	}
 	return conn, tx
-}
-
-func commitLockOrderStatements(ctx context.Context, db *Store, statements []lockOrderStatement) error {
-	tx, err := db.Pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for _, statement := range statements {
-		if _, err := tx.Exec(ctx, statement.sql, statement.arguments...); err != nil {
-			return fmt.Errorf("%s: %w", statement.what, err)
-		}
-	}
-	return tx.Commit(ctx)
 }
 
 type migrationAttempt struct {

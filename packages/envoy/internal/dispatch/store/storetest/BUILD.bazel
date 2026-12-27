@@ -22,7 +22,6 @@ go_library(
         "machine_login_revocations.go",
         "migration_deadline.go",
         "plans.go",
-        "postgres_command.go",
         "question_map_revisions.go",
         "rollback.go",
         "runs.go",
@@ -48,7 +47,6 @@ go_library(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
-        "//packages/envoy/pgdsn",
         "//packages/envoy/testservicetiming",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -68,13 +66,12 @@ go_test(
         "fixture_timeout_test.go",
         "jit_test.go",
         "pool_hold_test.go",
-        "postgres_command_test.go",
         "sent_test.go",
         "sent_wire_test.go",
         "storetest_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/storetest/storetest_test.tsv",
-    data = glob(["testdata/**"]) + ["//packages/envoy/scripts:fixtures/pg-url.json"],  # keep
+    data = glob(["testdata/**"]),
     deadline = 1800,  # keep
     embed = [":storetest"],
     race = "on",  # keep

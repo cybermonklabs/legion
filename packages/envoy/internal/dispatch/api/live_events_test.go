@@ -633,19 +633,11 @@ func (stream *gatedStream) SendWait(ctx context.Context, frame any) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	var written chan<- bool
-	switch queued := frame.(type) {
-	case queuedLiveEvent:
-		frame = queued.wire
-	case queuedBacklinkCount:
-		written = queued.written
+	if queued, ok := frame.(queuedLiveEvent); ok {
 		frame = queued.wire
 	}
 	select {
 	case stream.frames <- frame:
-		if written != nil {
-			written <- true
-		}
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -653,8 +645,6 @@ func (stream *gatedStream) SendWait(ctx context.Context, frame any) error {
 }
 
 func (stream *gatedStream) Holds(string) bool { return false }
-
-func (stream *gatedStream) Caller() model.Actor { return model.Actor{} }
 
 func (stream *gatedStream) next(t *testing.T, what string) any {
 	t.Helper()

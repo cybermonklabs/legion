@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,10 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -291,61 +287,9 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		t.Fatalf("analyze seeded shapes: %v", err)
 	}
 
-	identity := refs.NewBacklinkIdentity(database.Pool, "issue-read-cost", slog.New(slog.DiscardHandler))
-	if err := identity.Refresh(ctx); err != nil {
-		t.Fatalf("register the count definition: %v", err)
-	}
-	definition, registered := identity.Current()
-	if !registered {
-		t.Fatal("the process registered no count definition over a database its own build migrated")
-	}
-	worker := &refs.BacklinkWorker{Pool: database.Pool, Definition: definition.ID, Process: "issue-read-cost", Logger: slog.New(slog.DiscardHandler)}
-	everyIssue := append([]seededCostIssue{raceIssue}, seeded...)
-	requireCounted := func(counted bool) {
-		t.Helper()
-		for _, issue := range everyIssue {
-			stored, err := refs.ReadStoredBacklinkCount(ctx, database.Pool, issue.key, definition, model.Actor{})
-			if err != nil {
-				t.Fatalf("the stored read of %s: %v", issue.key, err)
-			}
-			if stored.Stored != counted {
-				t.Fatalf("%s (%s) has a stored count %v, want %v", issue.key, issue.shape.name, stored.Stored, counted)
-			}
-		}
-	}
-	countEveryIssue := func() {
-		t.Helper()
-		if err := refs.MarkEveryIssue(ctx, database.Pool, "issue read cost"); err != nil {
-			t.Fatal(err)
-		}
-		for {
-			pass, err := worker.Pass(ctx)
-			if err != nil {
-				t.Fatalf("a backlink pass failed: %v", err)
-			}
-			untaken, issueMarks := refstest.BacklinkOwed(t, database.Pool, definition.ID)
-			if untaken+issueMarks == 0 {
-				break
-			}
-			if pass.Taken == 0 && pass.Counted == 0 {
-				t.Fatalf("a backlink pass took and counted nothing (%+v) while definition %s owes %d raw marks and %d issue marks", pass, definition.ID, untaken, issueMarks)
-			}
-		}
-		requireCounted(true)
-	}
-	uncountEveryIssue := func() {
-		t.Helper()
-		if _, err := database.Pool.Exec(ctx, `delete from issue_backlink_counts where definition_id = $1`, definition.ID); err != nil {
-			t.Fatalf("take the stored counts out: %v", err)
-		}
-		requireCounted(false)
-	}
-	requireCounted(false)
-
 	singleHandler, _, _ := newTestServer(t, testServerOptions{
-		store:          single,
-		documentClock:  clocktest.Held(),
-		backlinkCounts: identity,
+		store:         single,
+		documentClock: clocktest.Held(),
 	})
 	_ = readArtifactVersionStats(t, single.Pool)
 
@@ -600,6 +544,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		header http.Header
 		body   []byte
 	}
+	measuredStats := map[string]map[string]singleMeasure{}
 	resolveIssues := func(names []string) []seededCostIssue {
 		if len(names) == 0 {
 			return seeded
@@ -611,25 +556,21 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		return out
 	}
 
-	measureRows := func() map[string]map[string]singleMeasure {
-		measuredStats := map[string]map[string]singleMeasure{}
-		for _, row := range rows {
-			measuredStats[row.name] = map[string]singleMeasure{}
-			for _, issue := range resolveIssues(row.sizes) {
-				before := readArtifactVersionStats(t, single.Pool)
-				resp := dispatchRequest(t, singleHandler, http.MethodGet, row.path(issue), nil, "alice")
-				delta := readArtifactVersionStats(t, single.Pool).sub(before)
-				if resp.Code != http.StatusOK {
-					t.Fatalf("%s on %s (SingleConnection): status=%d body=%s", row.name, issue.shape.name, resp.Code, resp.Body.String())
-				}
-				measuredStats[row.name][issue.shape.name] = singleMeasure{
-					stats:  delta,
-					header: resp.Header().Clone(),
-					body:   append([]byte(nil), resp.Body.Bytes()...),
-				}
+	for _, row := range rows {
+		measuredStats[row.name] = map[string]singleMeasure{}
+		for _, issue := range resolveIssues(row.sizes) {
+			before := readArtifactVersionStats(t, single.Pool)
+			resp := dispatchRequest(t, singleHandler, http.MethodGet, row.path(issue), nil, "alice")
+			delta := readArtifactVersionStats(t, single.Pool).sub(before)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("%s on %s (SingleConnection): status=%d body=%s", row.name, issue.shape.name, resp.Code, resp.Body.String())
+			}
+			measuredStats[row.name][issue.shape.name] = singleMeasure{
+				stats:  delta,
+				header: resp.Header().Clone(),
+				body:   append([]byte(nil), resp.Body.Bytes()...),
 			}
 		}
-		return measuredStats
 	}
 
 	type cutCase struct {
@@ -695,149 +636,95 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		}
 		return fmt.Sprintf("/api/v1/artifacts/%s/versions/%d?%s", c.issue.deepestID, c.version, q.Encode())
 	}
-	measureCuts := func() []singleMeasure {
-		cutMeasures := make([]singleMeasure, len(cutCases))
-		for index, tc := range cutCases {
-			before := readArtifactVersionStats(t, single.Pool)
-			resp := dispatchRequest(t, singleHandler, http.MethodGet, cutPath(tc), nil, "alice")
-			delta := readArtifactVersionStats(t, single.Pool).sub(before)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("%s (SingleConnection): status=%d body=%s", tc.name, resp.Code, resp.Body.String())
-			}
-			cutMeasures[index] = singleMeasure{
-				stats:  delta,
-				header: resp.Header().Clone(),
-				body:   append([]byte(nil), resp.Body.Bytes()...),
-			}
+	cutMeasures := make([]singleMeasure, len(cutCases))
+	for index, tc := range cutCases {
+		before := readArtifactVersionStats(t, single.Pool)
+		resp := dispatchRequest(t, singleHandler, http.MethodGet, cutPath(tc), nil, "alice")
+		delta := readArtifactVersionStats(t, single.Pool).sub(before)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("%s (SingleConnection): status=%d body=%s", tc.name, resp.Code, resp.Body.String())
 		}
-		return cutMeasures
+		cutMeasures[index] = singleMeasure{
+			stats:  delta,
+			header: resp.Header().Clone(),
+			body:   append([]byte(nil), resp.Body.Bytes()...),
+		}
 	}
-
-	type costState struct {
-		name     string
-		measured map[string]map[string]singleMeasure
-		cuts     []singleMeasure
-	}
-	uncounted := &costState{name: "uncounted", measured: measureRows(), cuts: measureCuts()}
-	countEveryIssue()
-	counted := &costState{name: "counted", measured: measureRows(), cuts: measureCuts()}
 
 	sent := &storetest.SentStatements{}
 	sentStore := storetest.SentStore(t, database, sent)
 	sentHandler, _, _ := newTestServer(t, testServerOptions{
-		store:          sentStore,
-		documentClock:  clocktest.Held(),
-		backlinkCounts: identity,
+		store:         sentStore,
+		documentClock: clocktest.Held(),
 	})
-	liveCount := strings.TrimSpace(backlinkCountText(t, "issue", nil))
-	for _, state := range []*costState{counted, uncounted} {
-		if state == uncounted {
-			uncountEveryIssue()
-		}
-		for _, warm := range []string{"/api/v1/issues/" + byName["small"].key, "/api/v2/issues/" + byName["small"].key + "?include=referenced_by_count"} {
-			if read := dispatchRequest(t, sentHandler, http.MethodGet, warm, nil, "alice"); read.Code != http.StatusOK {
-				t.Fatalf("warm-up read %s on SentStore: status=%d body=%s", warm, read.Code, read.Body.String())
-			}
-		}
-		t.Run(state.name, func(t *testing.T) {
-			for _, row := range rows {
-				t.Run(row.name, func(t *testing.T) {
-					issues := resolveIssues(row.sizes)
-					var baselineCount int
-					var baselineSize string
-					for index, issue := range issues {
-						mark := len(sent.Statements())
-						resp := dispatchRequest(t, sentHandler, http.MethodGet, row.path(issue), nil, "alice")
-						stmts := sentStatementsSince(t, sent, mark)
-						if resp.Code != http.StatusOK {
-							t.Fatalf("%s on %s: status=%d body=%s", row.name, issue.shape.name, resp.Code, resp.Body.String())
-						}
-						m := state.measured[row.name][issue.shape.name]
-						t.Logf("%-36s size=%-6s stmts=%-2d idx_tup_read=%-5d table_rows=%-5d",
-							row.name, issue.shape.name, len(stmts), m.stats.indexEntries, m.stats.tableRows)
+	if warm := dispatchRequest(t, sentHandler, http.MethodGet, "/api/v1/issues/"+byName["small"].key, nil, "alice"); warm.Code != http.StatusOK {
+		t.Fatalf("warm-up read on SentStore: status=%d body=%s", warm.Code, warm.Body.String())
+	}
 
-						if index == 0 {
-							baselineCount = len(stmts)
-							baselineSize = issue.shape.name
-						} else if len(stmts) != baselineCount {
-							t.Errorf("%s: statement count grew across sizes: %s=%d, %s=%d",
-								row.name, baselineSize, baselineCount, issue.shape.name, len(stmts))
-						}
-
-						if row.maxVersionStats != nil {
-							maxIdx, maxRows := row.maxVersionStats(issue, m.body)
-							if m.stats.indexEntries > maxIdx || m.stats.tableRows > maxRows {
-								t.Errorf("%s on %s: artifact_versions idx_tup_read=%d (max %d), table_rows=%d (max %d)",
-									row.name, issue.shape.name, m.stats.indexEntries, maxIdx, m.stats.tableRows, maxRows)
-							}
-						}
-
-						if row.checkResponse != nil {
-							row.checkResponse(t, issue, m.header, m.body)
-						}
-					}
-				})
-			}
-
-			for index, tc := range cutCases {
-				t.Run(tc.name, func(t *testing.T) {
-					mark := len(sent.Statements())
-					resp := dispatchRequest(t, sentHandler, http.MethodGet, cutPath(tc), nil, "alice")
-					stmts := sentStatementsSince(t, sent, mark)
-					if resp.Code != http.StatusOK {
-						t.Fatalf("%s: status=%d body=%s", tc.name, resp.Code, resp.Body.String())
-					}
-					m := state.cuts[index]
-					t.Logf("%-62s stmts=%-2d idx_tup_read=%-5d table_rows=%-5d",
-						tc.name, len(stmts), m.stats.indexEntries, m.stats.tableRows)
-					if m.stats.indexEntries > tc.maxIdx || m.stats.tableRows > tc.maxRows {
-						t.Errorf("%s: artifact_versions idx_tup_read=%d (max %d), table_rows=%d (max %d)",
-							tc.name, m.stats.indexEntries, tc.maxIdx, m.stats.tableRows, tc.maxRows)
-					}
-					if tc.download {
-						want := attachmentDisposition(tc.wantFilename)
-						if got := m.header.Get("Content-Disposition"); got != want {
-							t.Errorf("%s: Content-Disposition = %q, want %q", tc.name, got, want)
-						}
-					} else {
-						checkVersionJSON(tc.version)(t, tc.issue, m.header, m.body)
-					}
-				})
-			}
-
-			t.Run("control the v1 read's count statements", func(t *testing.T) {
-				sentBy := func(path string) []storetest.SentStatement {
-					t.Helper()
-					mark := len(sent.Statements())
-					if resp := dispatchRequest(t, sentHandler, http.MethodGet, path, nil, "alice"); resp.Code != http.StatusOK {
-						t.Fatalf("GET %s: status=%d body=%s", path, resp.Code, resp.Body.String())
-					}
-					return sentStatementsSince(t, sent, mark)
+	for _, row := range rows {
+		row := row
+		t.Run(row.name, func(t *testing.T) {
+			issues := resolveIssues(row.sizes)
+			var baselineCount int
+			var baselineSize string
+			for index, issue := range issues {
+				mark := len(sent.Statements())
+				resp := dispatchRequest(t, sentHandler, http.MethodGet, row.path(issue), nil, "alice")
+				stmts := sentStatementsSince(t, sent, mark)
+				if resp.Code != http.StatusOK {
+					t.Fatalf("%s on %s: status=%d body=%s", row.name, issue.shape.name, resp.Code, resp.Body.String())
 				}
-				for _, issue := range seeded {
-					none := sentBy("/api/v1/issues/" + issue.key + "?referenced_by_count=none")
-					read := sentBy("/api/v1/issues/" + issue.key)
-					var stored, live int
-					for _, stmt := range read {
-						switch {
-						case storedReadStatement.MatchString(stmt.SQL):
-							stored++
-						case strings.TrimSpace(stmt.SQL) == liveCount:
-							live++
-						}
-					}
-					if wantLive := map[bool]int{true: 1}[state == uncounted]; stored != 1 || live != wantLive {
-						t.Errorf("the v1 read of %s (%s) sent the stored read %d times and the issue's live count %d times, want once and %d times",
-							issue.key, issue.shape.name, stored, live, wantLive)
-					}
-					if more := map[bool]int{true: 6}[state == uncounted]; len(read) != len(none)+more {
-						t.Errorf("the v1 read of %s (%s) sent %d statements and its read in the form none %d, want %d more: "+
-							"an uncounted issue's live count sends six, its plan_cache_mode and work_mem settings, the save of the "+
-							"statement_timeout, its bound, the count and the restore",
-							issue.key, issue.shape.name, len(read), len(none), more)
+				m := measuredStats[row.name][issue.shape.name]
+				t.Logf("%-36s size=%-6s stmts=%-2d idx_tup_read=%-5d table_rows=%-5d",
+					row.name, issue.shape.name, len(stmts), m.stats.indexEntries, m.stats.tableRows)
+
+				if index == 0 {
+					baselineCount = len(stmts)
+					baselineSize = issue.shape.name
+				} else if len(stmts) != baselineCount {
+					t.Errorf("%s: statement count grew across sizes: %s=%d, %s=%d",
+						row.name, baselineSize, baselineCount, issue.shape.name, len(stmts))
+				}
+
+				if row.maxVersionStats != nil {
+					maxIdx, maxRows := row.maxVersionStats(issue, m.body)
+					if m.stats.indexEntries > maxIdx || m.stats.tableRows > maxRows {
+						t.Errorf("%s on %s: artifact_versions idx_tup_read=%d (max %d), table_rows=%d (max %d)",
+							row.name, issue.shape.name, m.stats.indexEntries, maxIdx, m.stats.tableRows, maxRows)
 					}
 				}
-			})
+
+				if row.checkResponse != nil {
+					row.checkResponse(t, issue, m.header, m.body)
+				}
+			}
+		})
+	}
+
+	for index, tc := range cutCases {
+		index, tc := index, tc
+		t.Run(tc.name, func(t *testing.T) {
+			mark := len(sent.Statements())
+			resp := dispatchRequest(t, sentHandler, http.MethodGet, cutPath(tc), nil, "alice")
+			stmts := sentStatementsSince(t, sent, mark)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("%s: status=%d body=%s", tc.name, resp.Code, resp.Body.String())
+			}
+			m := cutMeasures[index]
+			t.Logf("%-62s stmts=%-2d idx_tup_read=%-5d table_rows=%-5d",
+				tc.name, len(stmts), m.stats.indexEntries, m.stats.tableRows)
+			if m.stats.indexEntries > tc.maxIdx || m.stats.tableRows > tc.maxRows {
+				t.Errorf("%s: artifact_versions idx_tup_read=%d (max %d), table_rows=%d (max %d)",
+					tc.name, m.stats.indexEntries, tc.maxIdx, m.stats.tableRows, tc.maxRows)
+			}
+			if tc.download {
+				want := attachmentDisposition(tc.wantFilename)
+				if got := m.header.Get("Content-Disposition"); got != want {
+					t.Errorf("%s: Content-Disposition = %q, want %q", tc.name, got, want)
+				}
+			} else {
+				checkVersionJSON(tc.version)(t, tc.issue, m.header, m.body)
+			}
 		})
 	}
 }

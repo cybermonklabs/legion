@@ -85,6 +85,8 @@ const tables = [
   "artifacts",
   "issue_external_links",
   "issues",
+  "issue_folds",
+  "issues_never_appended",
   "projects",
   "project_rank_orders",
   "core_outage_items",
@@ -98,12 +100,6 @@ const tables = [
   "search_text_versions",
   "search_text_versions_spec",
   "search_text_versions_fill",
-  "issue_backlink_mark_queue",
-  "issue_backlink_issue_marks",
-  "issue_backlink_count_claims",
-  "issue_backlink_counts",
-  "issue_backlink_count_reports",
-  "issue_backlink_marks",
   "user_sessions",
   "priority_members",
   "search_items",
@@ -202,8 +198,6 @@ const tables = [
   "event_horizon",
   "graph_backfill_horizon",
 ];
-
-const backlinkMarks = "issue_backlink_marks";
 
 const tablesIfPresent = [
   "writing_check_events",
@@ -317,8 +311,6 @@ const kept: Readonly<Record<string, string>> = {
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_process_version_forms:
     "each live server process's registration that it reads delta rows (migration 20261222010750), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, which reads a delta row as a file version (internal/dispatch/processes)",
-  issue_backlink_count_definitions:
-    "each live server process's backlink count definition, registered at boot before it serves and kept as the build's identity, as server_processes keeps the process (internal/dispatch/refs/backlink_definition.go): the reset deletes every issue together with every count, mark, queue row and claim of the count, so no stored count outlives its issue, a fill that has ended owes no issue, and each issue a later row writes is marked by its own write; emptied, it would be registered again only at its process's next report, up to a minute later, and no issue would be counted until then",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
@@ -339,6 +331,8 @@ const kept: Readonly<Record<string, string>> = {
   embeddings_project_key_backfill: keptFillRecord,
   search_items_fill: keptFillRecord,
   search_items_bm25_terms_fill: keptFillRecord,
+  search_builtin_ranking:
+    "the record of a boot that ranked with Postgres's built-in text search, written at boot and keyed by no row a scenario writes (internal/dispatch/store/search_ranking.go)",
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,
@@ -512,15 +506,13 @@ async function resetDatabaseOnce(): Promise<void> {
         targets := targets || ${recordedTables(rowLocked)};
         RAISE LOG 'reset: lock % ms, % tries', ${elapsedMs}, tries;
         phase_start := clock_timestamp();
-        -- Unlike TRUNCATE, a DELETE fires the delete triggers, row and statement alike, and some
-        -- write another table: the delivery tables log their own deletions into delivery_changes,
-        -- a delete of a text's references or blocks owes refs_forms_owed its source, a delete of
-        -- an issue, a text or a document queues search_items_queue and search_term_queue, and
-        -- each relation the backlink count reads marks its deletions into issue_backlink_marks,
-        -- through a statement trigger (the backlink_counts migration). So a pass that emptied a
-        -- table whose deletion fires one (pg_trigger's tgtype bit 8, which a statement trigger sets
-        -- too) probes again. refs_forms_owed is such a table too (refs_forms_owed_decisions_relay,
-        -- migration 20261126040100, refs_forms_owed_store_relay, migration 20261206140100, and
+        -- Unlike TRUNCATE, a DELETE fires the row triggers, and some write another table: the
+        -- delivery tables log their own deletions into delivery_changes, a delete of a text's
+        -- references or blocks owes refs_forms_owed its source, and a delete of an issue, a
+        -- text or a document queues search_items_queue and search_term_queue. So a pass that
+        -- emptied a table whose deletion fires one (pg_trigger's tgtype bit 8) probes again.
+        -- refs_forms_owed is such a table too (refs_forms_owed_decisions_relay, migration
+        -- 20261126040100, refs_forms_owed_store_relay, migration 20261206140100, and
         -- refs_forms_owed_result_relay, migration 20261211023100): each relay writes its queue
         -- only for a source that still exists, so once the sources are gone a later pass empties
         -- what it wrote.
@@ -582,12 +574,6 @@ ${storeDeletes
       `        DELETE FROM ${entry.rows};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
   )
   .join("\n")}
-        -- The marks the store's deletes left (backlinkMarks): this block holds every table it
-        -- empties, so nothing else writes one meanwhile.
-        DELETE FROM ${backlinkMarks};
-        emptied := emptied || ${sqlLiteral(backlinkMarks)}::regclass;
-        RAISE LOG 'reset: ${backlinkMarks} % ms', ${elapsedMs};
-        phase_start := clock_timestamp();
 ${rewrites
   .map(
     (entry) => `        IF to_regclass(${sqlLiteral(entry.table)}) = ANY (locked) THEN

@@ -5,6 +5,7 @@ import { api } from "../../api/client";
 import {
   issueCoverageQuery,
   issueOpenAsksQuery,
+  issueQuery,
   myRepliesKey,
   whoAmIQuery,
 } from "../../api/queries";
@@ -24,7 +25,6 @@ import { decisionBlockId } from "../decision-card/change-anchor";
 import { approvalDocuments } from "../doc/form-refusals";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
-import { useIssueRead } from "../issue/issue-page-read";
 import {
   type ChangeComment,
   changeDocumentIds,
@@ -229,10 +229,10 @@ export interface WaitingView {
   readonly loaded: boolean;
 }
 
-export function useWaitingItems(issueKey: string, trees: boolean): WaitingView {
+export function useWaitingItems(issueKey: string, fullIssue = false): WaitingView {
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const viewer = whoAmI?.login;
-  const issue = useIssueRead(issueKey, EVENT_FRESH).data;
+  const issue = useQuery({ ...issueQuery(issueKey, fullIssue), ...EVENT_FRESH }).data;
   const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH }).data;
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
   const changeDocuments = useMemo(
@@ -246,7 +246,7 @@ export function useWaitingItems(issueKey: string, trees: boolean): WaitingView {
       ...EVENT_FRESH,
     })),
   });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey, trees), ...EVENT_FRESH }).data;
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey, false), ...EVENT_FRESH }).data;
   const replies = useQuery({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH }).data;
   const loaded =
     whoAmI !== undefined &&

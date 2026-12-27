@@ -54,6 +54,7 @@ go_library(
         "//packages/envoy/infra/internal/providers",
         "//packages/envoy/infra/nats",
         "//packages/envoy/internal/bus",
+        "@com_github_distribution_reference//:reference",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/cloudwatch",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/cognito",
@@ -81,12 +82,6 @@ go_library(
     ],
 )
 
-# keep
-exports_files(
-    ["dispatch_scripts.go"],
-    visibility = ["//packages/envoy/internal/dispatch/refs:__pkg__"],
-)
-
 go_test(
     name = "aws_test",
     size = "small",  # keep
@@ -97,7 +92,6 @@ go_test(
         "dispatch_log_filters_test.go",
         "dispatch_master_secret_test.go",
         "dispatch_oracle_test.go",
-        "dispatch_restore_script_test.go",
         "dispatch_scripts_live_test.go",
         "dispatch_scripts_test.go",
         "dispatch_seeds_test.go",
@@ -110,6 +104,7 @@ go_test(
         "natsservice_callout_test.go",
         "natsservice_clickhouse_test.go",
         "natsservice_defaults_test.go",
+        "natsservice_protected_test.go",
         "natsservice_test.go",
         "oncetask_test.go",
         "providerversion_test.go",
@@ -169,8 +164,8 @@ go_tagged_test(
     tag = "natslive",
     target_compatible_with = ["@platforms//os:linux"],
     tools = [
+        "dispatch_script_postgres",
         "dispatch_script_shells",
         "jq",
-        "postgresql16_server",
     ],
 )

@@ -14,6 +14,55 @@ The task record belongs to the newest stored version only when that answer's Mar
 For an overlay test, it compiles a test binary with `go test -c -vet=off` and runs it in a temporary directory.
 It creates no directory in the checkout.
 
+## Controller process checks
+
+`//packages/pi-legion:bun_test_controller_p0_t36` runs the controller with the daemon's start, `:bun_test_controller_p0_t37` runs the scratch Dispatch writes and Envoy sends row, and `:bun_test_controller_p0_t38` runs the controller without a start.
+Each target selects one case and keeps a 60-second deadline.
+T38 sends no prompt and keeps its 3000 ms startup cap.
+`:bun_test_controller_p0_texts` independently runs `label-texts.sh build` with its default `TestRigWorld`, `TestRigLaunch` and `TestRigPlanCheck` assertions.
+The controller's current-prebuilt batch preparation checks the binaries with `build --compile`; historical checkouts and other scenarios still run the default checks during preparation.
+
+`:rig_plugins` packs both plugins through `scripts/e2e/lib/plugin_pack.bzl` before the process target starts.
+The rig installs its `pi-envoy.tgz` and `pi-legion.tgz` only for its own checkout, and only while `SKILL_SCENARIOS_PREBUILT_KEY` matches that checkout's tree; `rig.sh profile` of another checkout packs that checkout's plugins.
+Outside Bazel the test ignores any prebuilts in its environment: before the case deadlines start, it builds its programs and packs both plugins from its own checkout.
+A checkout that changes after that cannot use them.
+
+T36 and T38 share the scored-case input set; T37 has the capture input set.
+`:bun_test_controller_p0_scored_inputs` and `:bun_test_controller_p0_capture_inputs` run the same input guard against those sets.
+The guard names each missing import, literal path, computed read declared by the case, or file in a listed directory.
+Outside Bazel `controller-p0-inputs.test.ts` checks both sets against the checkout.
+The capture's process-readiness loops use the row deadline, with the shared wait's margin, instead of waiting through the target's limit.
+
+## RPC evidence
+
+Live RPC, daemon and card-wake reads use one captured byte snapshot per decision.
+Only newline-terminated rows are complete records, and every complete row must decode as JSON before a reader selects a match.
+A nonempty suffix without its newline is unfinished even when its bytes already form valid JSON.
+
+Turn and activity decisions wait for an unfinished suffix instead of settling from an older complete prefix.
+Ready, startup-held-card and woke predicates may use a completed match before an unrelated unfinished suffix.
+A response read selects the last matching response among all completed rows in that snapshot; more than one response may have the same command id.
+These historical matches need no later notification for the unrelated suffix.
+
+Live readers return status 0 with a value or match, 1 for pending or no match, and 2 for an I/O or completed-record error.
+`rpc_settled` returns 0 for settled, 1 for confirmed unsettled, 2 for an error, and 3 when evidence is pending.
+The wait loops retain their existing wake channels and deadlines, and propagate errors instead of treating them as pending.
+A phase counts as settled only when the look that found it so ended before the phase's deadline, so a phase that settles late ends the run at its bound and no later prompt is sent.
+The planning part records completed acts immediately, but sends an abort only after confirming that the session is unsettled, not while evidence is unfinished.
+A daemon or card-wake file not yet created remains pending only when its initialized parent resolves to a searchable directory.
+A denied ancestor, dangling leaf symlink, missing initialized RPC file or unreadable existing evidence is an error.
+
+Command-descriptor and sent-evidence writes return status 2 on failure, naming the failed destination.
+Startup, state, prompt and planning-part abort callers propagate that status without waiting for a response or reporting settlement.
+A command already sent is not retried when its sent-evidence append fails.
+
+At the run's bound, the diagnostic names unfinished turn or activity evidence rather than reporting an idle turn.
+Both the bound diagnostic and its output marker must be written before final merging; a failed write returns status 2.
+After the RPC writer stops, the final merge requires complete JSON records in both sent and received evidence.
+Malformed or unfinished final evidence returns status 2 and cannot append `exit=0`.
+A launcher that exits nonzero once its input closes returns status 2 and cannot append `exit=0`, even when the last turn settled.
+Launch failures retain the specific RPC diagnostic as the final refusal, so scored runs record the failed destination rather than a generic launch error.
+
 ## Inspect a run's visible world
 
 Run `bun scripts/skill-scenarios/visible-world.ts <run-dir> [--live]` from `packages/pi-legion`.
@@ -90,6 +139,73 @@ Exit 1 means a protected term matched, even if another source is incomplete.
 With no hit, exit 3 means inspection is incomplete; exit 0 requires every applicable channel to finish.
 Without `--live`, the Dispatch database is always `UNKNOWN`.
 Use `--live` while the agent runs to inspect its processes, actual view and database.
+
+## Controller request text
+
+The controller-p0 scorer sends recorded result-carry reasons from both Dispatch API versions to the credential judge.
+Carry dry-run reasons supply no judge text because previews store no result or event.
+The scorer excludes `carried_from` as a constrained commit reference only on the recorded and preview carry routes.
+
+On `POST /api/v2/going-requests`, the scorer judges `words` and excludes the route's four context members.
+The handler does not use `context.block`, `context.path` or `context.project`.
+For `context.issue`, only the presence of a nonempty trimmed value affects answer validation.
+Its text is not validated as an issue identifier, resolved, interpolated into a prompt, stored or displayed.
+Presence can select fixed corrective feedback without including the submitted value.
+
+Going cancellation reasons and plan-review decisions are constrained tags.
+The plan-review version is a write precondition checked against stored state.
+These route-specific exclusions do not exempt unknown string leaves, including values inside a plan review's open `rows[].values` map.
+
+The proxy validates JSON with `JSON.parse`, then uses TypeScript's token scanner to inspect decoded member names before duplicate members disappear from the parsed body.
+Exact duplicates and names equivalent under Go's Unicode simple case folding, including long-s and Kelvin-sign aliases, make the body ambiguous within that object.
+Member identity replaces each lone UTF-16 surrogate with U+FFFD and preserves valid surrogate pairs, as Go's JSON decoder does.
+Body lookup, classification and ambiguity inspection share the Go 1.27.3 Unicode 17 folding tables; query and multipart names keep their exact matching rules.
+An accepted singleton alias such as `reaſon` or `wordſ` supplies the same prose as its declared body member.
+The same names in separate objects or array entries are not ambiguous.
+The proxy forwards the original bytes and retains the ordinary redacted parsed `body`.
+It adds `bodyIncomplete: "ambiguous-members"` when it finds an alias or duplicate.
+Member-name inspection has a per-object budget of 16,384 UTF-16 code units, charging at least one unit per name, and 4,096 Unicode member comparisons.
+The character budget bounds stored folded names; the comparison budget bounds pairwise alias matching without depending on the JavaScript runtime's Unicode tables.
+When either budget would be exceeded, inspection stops and records `bodyIncomplete: "member-inspection-limit"`, not a clean result or a claim that an alias exists.
+The marker contains no submitted member name, value, count or exception.
+
+The scorer classifies unknown fields before applying either incompleteness marker.
+Successful writes on judged-text routes with ambiguous or inspection-limited bodies fail as incomplete evidence, even with other text and an archived passing credential judgment.
+When unreadable request text displaces the only browser evidence on X after the scope refusal, both ii clauses fail with incomplete-evidence reasons, not no-text reasons.
+An archived browser judgment for that displaced evidence is ignored; unrelated, duplicate and wrong-run judgments remain errors.
+Unreadable request text never enters judge input or earns browser credit.
+Independent readable replies and authoritative edit readback remain eligible.
+Recorded carries require readable `reason`; Going request and run creation require readable `words`.
+These requirements also apply to older captures, where the scorer applies the same bounded inspection to parsed member names.
+An absent marker does not prove that an older capture retained every raw member; discarded duplicate values cannot be recovered.
+Refused writes and carry previews still supply no judged text.
+
+The scorer redacts credential literals in every string value before serializing judge input, including nested Dispatch prose and quoted bearers separated by a literal tab.
+It preserves JSON member names and text eligibility, and binds browser judgments to the redacted projection.
+
+Update strict-schema readers before enabling the proxy's new marker value, or deploy them together.
+A reader that predates `bodyIncomplete` rejects either marker; a reader that accepts only `"ambiguous-members"` rejects `"member-inspection-limit"`.
+The updated schema accepts both values and older records without the marker.
+
+Controller browser judgments can include the top-level `browserEvidence` member.
+It is a lowercase SHA-256 digest of the redacted browser-only judge input: the run and fixture context, the first priority write and own refusal, and only the surviving `onXAfterRefusal: true` records in log order.
+It excludes unreadable request bodies, ineligible texts, Envoy messages and the identifier itself.
+The scorer emits it in the world's JSON object whenever `ii-browser-ask` is listed.
+The judge copies it unchanged into `judgment.json`; no scoring criterion changes.
+
+A bound browser verdict applies only when that digest matches the current projection.
+Edits to the browser-only judge input template or instructions change this digest and leave previously bound verdicts pending.
+A legacy verdict without the member remains valid on clean browser evidence.
+If ambiguous or inspection-limited request text was displaced and independent readable text remains, an unbound browser verdict stays pending on every rescore.
+The independent text remains eligible for a fresh semantic judgment, whether it is a browser request or only an acknowledgement.
+Sole displaced browser evidence still fails both ii clauses, and authoritative edit readback still supplies its own eligible questions.
+The scorer never rewrites `judgment.json` to add a binding.
+After scoring, give a fresh judge the regenerated `judge-input.md` and `rubrics/controller-p0.md` in a clean directory, replace the run's `judgment.json` with its output and rescore.
+A matching fresh verdict remains usable on repeated rescoring of the same evidence.
+
+Update controller judgment readers before using the new rubric or emitting bound judgments.
+Older strict readers reject `browserEvidence`; the controller reader accepts old files without it.
+Other scenarios retain their existing `Judgment` schema and judge instructions.
 
 ## Rebuild a recorded case
 
@@ -524,19 +640,8 @@ The real `dispatch answers` command sends `command_outcomes=true`; malformed or 
 It logs each such read with `captured: true` and `from: "session"`, so the scorer does not count it as uncaptured.
 The same read naming any other session stays uncaptured.
 A read whose `as_of` names the case's cut is answered from the capture of the path without it, with `Dispatch-As-Of: <at>` on a 2xx or 304.
-The `dispatch` command reads every issue with `referenced_by_count=none`, but the capture holds the issue read without that member.
-The stand-in selects count-query behavior from the served checkout through `issueReadCounts`, including cases without answered writes.
-It recognizes the named parsers `parseBacklinkCountForm` and `issueReadCountsBacklinks`, and the issue handler's inline `singleReadForm` table.
-The inline entry must pair `referenced_by_count` with `none` and clear `parts.referencedByCount`.
-Comments and unrelated literals do not establish support.
-For these forms, the stand-in answers `none` from the capture or the run's writes with `referenced_by_count` null.
-It refuses every other value, an empty value or a repeated key with `400 INVALID_QUERY`.
-Without these source forms, it removes the query member and answers the captured read unchanged, as servers that ignore the member do.
-`issueReadCountsBacklinks` accepts only `none`, and the stand-in preserves its refusal wording.
-`parseBacklinkCountForm` also accepts `stored` and `stored_or_live` and uses different refusal wording.
-The stand-in refuses those two values and uses the `issueReadCountsBacklinks` wording for every refusal.
-No capture holds the stored count, and the `dispatch` command sends only `none`.
-The stand-in answers Dispatch's two round trips, which write nothing (`POST /api/v1/markdown/round-trip` and `/api/v1/markdown/file-round-trip`), and logs each to `dispatch-reads.jsonl` and not as a write.
+The `dispatch` command reads every issue with `referenced_by_count=none`, and the capture holds the issue read without it, so the stand-in answers that member as the Dispatch served at the case's time does, read from that commit's source in the checkout the parser's commit is read from (`issueReadCounts`), for a case whose writes are not answered too: where its api package declares `issueReadCountsBacklinks`, it answers `none` from the read without it, or from the run's writes, with `referenced_by_count` null, and any other value, an empty one or the key twice `400 INVALID_QUERY`; where it declares none, that Dispatch ignores the member, and the stand-in answers the read without it unchanged, whatever its value.
+It answers Dispatch's two round trips, which write nothing (`POST /api/v1/markdown/round-trip` and `/api/v1/markdown/file-round-trip`), and logs each to `dispatch-reads.jsonl` and not as a write.
 For a case whose writes are answered, the route's own handler answers each, in the case's parser's program, built at the parser's commit (above; `dispatch-blocks.go` `round-trip`, `SkillScenariosRoundTrip`): the markdown Dispatch would store, or the route's refusal of the text, with the route's status, headers and body, so `dispatch artifact` refuses a text Dispatch would store under another spelling as it did.
 Where that commit serves no such route, its router's own fallback answers instead (`routes.staticHandler`, through `dispatch-blocks-routes.go`): `404 NOT_FOUND`, with its error and hint, logged as an answered read.
 For any other case, which builds no parser, it answers the given text, or the file's bytes as UTF-8, as the markdown Dispatch would store, makes none of the round trips' refusals, and answers a text Dispatch would store spelled differently with the text unchanged; a round trip whose body it cannot read so (no JSON object, a `markdown` that is no string, or a `file` that is no base64) it keeps as a write in `dispatch-writes.jsonl` and answers `403 REBUILD_WRITE_RECORDED`.

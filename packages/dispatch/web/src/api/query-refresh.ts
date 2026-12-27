@@ -4,7 +4,6 @@ import {
   type Query,
   type QueryClient,
   type QueryKey,
-  skipToken,
 } from "@tanstack/react-query";
 
 import { queryScreenState } from "../features/shell/useQueriesOnScreen";
@@ -34,10 +33,9 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
 }
 
 /**
- * The event and query-owner refresh scheduler: what happens to the queries an event batch names
- * (`api/event-feed.ts` asks, `api/event-refresh.ts` decides which), and to the reads an owner of a
- * query asks for (`ownQuery`). It never cancels a request, and it fetches one query at most once a
- * second:
+ * The one refresh scheduler: what happens to the queries an event batch names (`api/event-feed.ts`
+ * asks, `api/event-refresh.ts` decides which), and to the reads an owner of a query asks for
+ * (`ownQuery`). It never cancels a request, and it fetches one query at most once a second:
  *
  * - an inactive query is marked stale only, and fetches when something mounts it; a query an
  *   owner holds, which no enabled observer renders, fetches only when its owner reads it; a
@@ -285,15 +283,6 @@ function owe(state: SchedulerState, query: Query, requestedAt: number): void {
   state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
 }
 
-function refreshOptions(query: Query) {
-  const enabled = query.observers.filter((observer) => {
-    const { enabled: on, queryFn } = observer.options;
-    return queryFn !== skipToken && (typeof on === "function" ? on(query) : on) !== false;
-  });
-  const alone = enabled.find((observer) => observer.options.meta?.referenceReadGathered !== true);
-  return (alone ?? enabled[0])?.options;
-}
-
 /** Starts the fetch a query owes, now or once the in-flight, interval and hidden-page rules allow
  *  it. */
 function drive(state: SchedulerState, queryClient: QueryClient, hash: string): void {
@@ -342,7 +331,7 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     return;
   }
   forgive(state, hash);
-  void query.fetch(refreshOptions(query), { cancelRefetch: false }).catch(() => undefined);
+  void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
 }
 
 /** Subscribes, once, to the page's visibility while the hidden page holds a fetch back; the page

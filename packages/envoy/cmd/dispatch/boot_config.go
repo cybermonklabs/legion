@@ -130,9 +130,6 @@ type bootConfig struct {
 	ArchitectureImportAtStart bool
 	DeliveryCommit            string
 	MergeBotFast              bool
-	BacklinkWorkerOff         bool
-	BacklinkHoldIssues        []string
-	BacklinkCountPasses       int
 	OIDCIssuers               []oidc.NamedIssuer
 	OIDCAudience              string
 	ProjectRepositoryReaders  []api.ServiceSubject
@@ -173,6 +170,7 @@ type bootConfig struct {
 	SearchFillOff             bool
 	TextTreeFillOff           bool
 	SearchHedgeAfter          time.Duration
+	IssueStreamBound          time.Duration
 	SearchAddedIssues         bool
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
 	Embedder                  embedderConfig

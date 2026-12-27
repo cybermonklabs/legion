@@ -30,7 +30,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -50,8 +49,7 @@ var shotWriteChannels = map[string]map[string]string{
 		"text_trees": "the display-tree cache a read with Dispatch-Trees: 1 fills, built from what Dispatch holds",
 	},
 	shotLiveChannel: {
-		"event_horizon":         "the event log's shared safe horizon the event feed reads up to, persisted at most once an interval: a cursor, which no page draws",
-		"delivery_run_warnings": "the once-a-run record that a deploy run held no production job, which decides which process logs it: no page draws it",
+		"event_horizon": "the event log's shared safe horizon the event feed reads up to, persisted at most once an interval: a cursor, which no page draws",
 	},
 	shotAuthChannel: {},
 	shotRoomChannel: {},
@@ -377,12 +375,11 @@ func shotLiveViews(issue string) map[string]LiveView {
 	from, to := pipelineFixtureTime(26, 0, 0), pipelineFixtureTime(33, 0, 0)
 	at := pipelineFixtureTime(32, 12, 0)
 	return map[string]LiveView{
-		deliveryLiveTimeline:  {DeliveryLiveView: timelineRange(from, to, "")},
-		deliveryLiveMeasures:  {DeliveryLiveView: measuresRange(from, to, "")},
-		deliveryLivePipeline:  {DeliveryLiveView: livePipelineView(&at)},
-		legionIssueView:       {DeliveryLiveView: live.DeliveryLiveView{Kind: legionIssueView, Issue: issueMember(issue)}},
-		liveBacklinkCountView: {DeliveryLiveView: live.DeliveryLiveView{Kind: liveBacklinkCountView, Issue: issueMember(issue)}},
-		liveEventsView:        eventsView(),
+		deliveryLiveTimeline: {DeliveryLiveView: timelineRange(from, to, "")},
+		deliveryLiveMeasures: {DeliveryLiveView: measuresRange(from, to, "")},
+		deliveryLivePipeline: {DeliveryLiveView: livePipelineView(&at)},
+		legionIssueView:      {DeliveryLiveView: DeliveryLiveView{Kind: legionIssueView, Issue: issueMember(issue)}},
+		liveEventsView:       eventsView(),
 	}
 }
 
@@ -409,10 +406,6 @@ func liveAnswer(t *testing.T, client *socketClient, sub string) {
 				return
 			}
 		case LiveEventsStart:
-			if frame.Sub == sub {
-				return
-			}
-		case LiveBacklinkCount:
 			if frame.Sub == sub {
 				return
 			}

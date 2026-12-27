@@ -1,47 +1,6 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 
-import type { Query } from "./paths";
 import type { Artifact, ArtifactWithTrees, DocumentRole, Issue, IssueDetails } from "./types";
-
-export type IssuePageCountForm = Extract<
-  Query<"/api/v1/issues/{key}", "get">["referenced_by_count"],
-  "stored" | "stored_or_live"
->;
-
-const ISSUE_PAGE_COUNT_FORM_SET: Readonly<Record<IssuePageCountForm, true>> = {
-  stored: true,
-  stored_or_live: true,
-};
-const ISSUE_PAGE_COUNT_FORMS = Object.keys(
-  ISSUE_PAGE_COUNT_FORM_SET
-) as readonly IssuePageCountForm[];
-
-export function issuePageCountForm(newPage: boolean): IssuePageCountForm {
-  return newPage ? "stored" : "stored_or_live";
-}
-
-export function issuePageQueryKey(
-  key: string | undefined,
-  form: IssuePageCountForm
-): readonly ["issue", string | undefined, "page", IssuePageCountForm] {
-  return ["issue", key, "page", form] as const;
-}
-
-export function issueDetailKeys(key: string): readonly QueryKey[] {
-  return [["issue", key], ...ISSUE_PAGE_COUNT_FORMS.map((form) => issuePageQueryKey(key, form))];
-}
-
-export function isIssueDetailKey(queryKey: QueryKey): boolean {
-  const [head, second, third, fourth] = queryKey;
-  return (
-    head === "issue" &&
-    typeof second === "string" &&
-    (queryKey.length === 2 ||
-      (queryKey.length === 4 &&
-        third === "page" &&
-        ISSUE_PAGE_COUNT_FORMS.some((form) => form === fourth)))
-  );
-}
 
 export function primarySpec(
   issue: Pick<IssueDetails, "artifacts" | "primary_artifact_id"> | undefined
@@ -73,21 +32,17 @@ export function artifactAtAddress<T extends Pick<Artifact, "kind" | "name" | "sl
 }
 
 export function mergeIssue(queryClient: QueryClient, next: Issue): void {
-  for (const queryKey of issueDetailKeys(next.key)) {
-    queryClient.setQueryData<IssueDetails>(queryKey, (current) => {
-      if (current === undefined) {
-        return undefined;
-      }
+  for (const key of [
+    ["issue", next.key],
+    ["issue", next.key, "full"],
+  ]) {
+    queryClient.setQueryData<IssueDetails>(key, (current) => {
+      if (current === undefined) return undefined;
       const reach =
         current.route === next.route
           ? {}
           : { route_status: null, route_holder: null, route_status_reason: null };
-      return {
-        ...current,
-        ...next,
-        ...reach,
-        referenced_by_count: current.referenced_by_count,
-      };
+      return { ...current, ...next, ...reach };
     });
   }
 }

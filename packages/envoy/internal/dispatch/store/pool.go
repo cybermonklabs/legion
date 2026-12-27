@@ -474,13 +474,13 @@ func rawHealthConn(conn net.Conn) net.Conn {
 	return nil
 }
 
-// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Six
-// connections dial through it - the delivery hub's, the event stream relay's and the backlink count
-// relay's listeners, each held only while something subscribes to them, the events outbox's
-// listener, the process's shared listener hub (pglisten.Hub, on which the document rooms' room
-// sync and cmd/dispatch's woken background loops are registered, one connection for all of their
-// channels) and the document rooms' NOTIFY sender - and a seventh, the test hooks'
-// (api/test_hooks_fanout.go), under DISPATCH_TEST_HOOKS alone, which production never
+// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Five
+// connections dial through it - the delivery hub's and the event stream relay's listeners, each
+// held only while something subscribes to them, the events outbox's listener, the process's shared
+// listener hub (pglisten.Hub, on which the document rooms' room sync and cmd/dispatch's woken
+// background loops are registered, one connection for all of their channels) and the document
+// rooms' NOTIFY sender - and a sixth, the
+// test hooks' (api/test_hooks_fanout.go), under DISPATCH_TEST_HOOKS alone, which production never
 // sets. Each connection is hijacked as soon as it is opened, so it leaves with its caller and the
 // pool holds none between dials: what one bounds is dials in flight, not connections held. A
 // caller redialling while another dials waits that dial out, which is what a loop that dials and
@@ -515,12 +515,10 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 // applicationName. The caller closes it. It is outside the nested-acquire guard
 // (poolguard.ErrNestedAcquire) for the reason the other separate pools are: a connection that belongs to no
 // shared-pool caller cannot close the cycle the guard prevents, so a request holding one of the
-// shared pool's transactions may use one. Three such connections are held per process: the shared
+// shared pool's transactions may use one. Two such connections are held per process: the shared
 // listener hub that cmd/dispatch dials, whose name is how every Dispatch process reads which
-// processes are listening (docs.ListenerApplicationPrefix); the document rooms' NOTIFY sender
-// (docs/room_sync.go), which a request inside a transaction sends through; and the backlink count
-// relay's listener (api/backlink_count_relay.go), held while something subscribes to it and named
-// for its process, so a reader of pg_stat_activity tells which process's relay a backend is.
+// processes are listening (docs.ListenerApplicationPrefix), and the document rooms' NOTIFY sender
+// (docs/room_sync.go), which a request inside a transaction sends through.
 func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn, error) {
 	if err := refuseAtCut(ctx, "Dedicated"); err != nil {
 		return nil, err
@@ -548,7 +546,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-three names are leased. The fifteen timer loops also record each pass in duty_passes
+// Thirty names are leased. The fourteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -569,10 +567,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - server-processes: the server process registry's prune (processes.RunPrune).
 //   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
 //   - hnsw-freeze: the HNSW freeze (hnswfreeze.Lease).
-//   - backlink-count-sweep: the backlink count's daily sweep (refs.BacklinkSweepLease), which
-//     holds its connection for the whole of a sweep.
 //
-// The three leased woken loops bring those loops' names to eighteen:
+// The three leased woken loops bring those loops' names to seventeen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
@@ -647,12 +643,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the search items fill one more, the meaning vector fill one more, the check states settler
 // one more, the HNSW freeze one more, the four sequential boot repairs one more, the three CI
-// intake holds and renewals six more, the push sender's hold and renewal two more, and the
-// backlink count's sweep one more.
+// intake holds and renewals six more, and the push sender's hold and renewal two more.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A serving process opens at most 140 connections (ConnectionsPerProcess, including
+// A serving process opens at most 138 connections (ConnectionsPerProcess, including
 // healthRetirementAllowance). Count serving, surge and terminating pods and other clients
 // together, and read SHOW max_connections before changing replica or roll limits.
 //
@@ -668,7 +663,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 47
+const LeasePoolSize = 46
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -857,16 +852,16 @@ func RegistryPoolSize() int32 { return registryPoolSize }
 // dispatch_duty_holds (outbox/lease.go) and the document rooms' two (Dedicated) - the shared
 // listener hub that room sync and cmd/dispatch's woken background loops are registered on, and the
 // NOTIFY sender, which opens at the first send and then stays open - each held for the life of the
-// process, and the delivery hub's, the event stream relay's and the backlink count relay's, each
-// held only while something subscribes to them. A process nobody streams from and no Delivery page
-// is open on holds three of the six; the count is what it may hold at once, which is why it is no
-// longer named for permanence. The outbox's LISTEN is its own rather than a registration on the
-// hub, as the delivery hub's and the relays' are: the LISTEN starts and stops inside
-// outbox.Outbox.Run, while the hub takes no registration once it runs. cmd/dispatch builds and runs
-// the outbox with or without NATS (with none it only relays delivery intents). The test hooks'
-// fan-out (api/test_hooks_fanout.go) holds a seventh under DISPATCH_TEST_HOOKS alone, which
-// production never sets, so it is not counted here.
-const ListenerConnections = 6
+// process, and the delivery hub's and the event stream relay's, each held only while something
+// subscribes to them. A process nobody streams from and no live view is open on holds three of
+// the five; the count is what it may hold at once, which is why it is no longer named for
+// permanence. The outbox's LISTEN is its own rather than a registration on the hub, as the delivery
+// hub's and the event stream relay's are: the LISTEN starts and stops inside outbox.Outbox.Run,
+// while the hub takes no registration once it runs. cmd/dispatch builds and runs the outbox with or
+// without NATS (with none it only relays delivery intents). The test hooks' fan-out
+// (api/test_hooks_fanout.go) holds a sixth under DISPATCH_TEST_HOOKS alone, which production never
+// sets, so it is not counted here.
+const ListenerConnections = 5
 
 // HNSWFreezeConnections counts the one direct per-pass connection on which hnswfreeze
 // reads the catalog and vacuums heaps. It is separate from both the lease and request pools,

@@ -2,13 +2,10 @@ package refs
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -102,6 +99,8 @@ var nodeRegistry map[string]nodeKind
 // these.
 var nodeKinds []string
 
+var registeredKinds []string
+
 // credentialComparedKinds is every node kind of nodeRegistry whose predicate compares the whole
 // credential (comparesCredential), sorted: what a predicate over a node whose kind is a column
 // reads to pick the comparison of each node's own kind (authorIsOfRow).
@@ -144,10 +143,16 @@ func init() {
 	graphstore.AdmitAuthorOnly(authorOnlyKinds()...)
 }
 
-// deriveRegistryLists sets what is read off nodeRegistry once it is built: the kinds it resolves
-// (nodeKinds), the kinds whose predicate compares the whole credential (credentialComparedKinds),
-// and the SQL rendered from them (registrySQL).
+func registeredKind(kind string) string {
+	index := slices.Index(registeredKinds, kind)
+	if index < 0 {
+		return ""
+	}
+	return registeredKinds[index]
+}
+
 func deriveRegistryLists() {
+	registeredKinds = VisibilityKinds()
 	nodeKinds = registryKinds(func(entry nodeKind) bool { return entry.load != nil })
 	credentialComparedKinds = registryKinds(func(entry nodeKind) bool { return entry.visibility.compares == comparesCredential })
 	var rewrites strings.Builder
@@ -202,18 +207,10 @@ func (c comparison) authorIs(alias, param string) string {
 	if c != comparesCredential {
 		return proved
 	}
-	return `(case when ` + personScopedAuthorSQL(alias) + ` then ` +
-		proved + ` and ` + personScopeSQL(param) + ` else ` +
+	return `(case when ` + alias + `.kind = '` + graphstore.KindInteraction + `' and ` +
+		alias + `.attributes->>'` + graphstore.AttributeSource + `' = '` + graphstore.InteractionSourceAgentRun + `' then ` +
+		proved + ` and coalesce(` + param + `::jsonb @> '{"person_scope":true}'::jsonb, false) else ` +
 		graphstore.AuthorCredentialIsSQL(column, param) + ` end)`
-}
-
-func personScopedAuthorSQL(alias string) string {
-	return alias + `.kind = '` + graphstore.KindInteraction + `' and ` +
-		alias + `.attributes->>'` + graphstore.AttributeSource + `' = '` + graphstore.InteractionSourceAgentRun + `'`
-}
-
-func personScopeSQL(param string) string {
-	return `coalesce(` + param + `::jsonb @> '{"person_scope":true}'::jsonb, false)`
 }
 
 // nodeVisibility is one node kind's visibility rule, the half of its registry entry that says
@@ -299,74 +296,6 @@ func ResolvableKinds() []string { return slices.Clone(nodeKinds) }
 // its placeholder in each predicate it renders, whatever kinds those are.
 func VisibilityArg(who model.Actor) any {
 	return graphstore.ActingCredential(who)
-}
-
-var backlinkCredentialActors = map[string]model.Actor{
-	"canonical-person":       {Kind: "user", ID: " Ada@Example.com "},
-	"owned-session":          {Kind: "session", ID: "session-owned", Owner: new(" Ada@Example.COM")},
-	"proved-unowned-session": {Kind: "session", ID: "session-proved", Proven: true},
-	"workload":               {Kind: "session", ID: "session-named", Service: new("system:serviceaccount:acme:worker")},
-	"proves-nobody":          {Kind: "session", ID: "session-named"},
-	"no-credential":          {},
-}
-
-func backlinkCredentials() map[string]any {
-	credentials := make(map[string]any, len(backlinkCredentialActors))
-	for name, actor := range backlinkCredentialActors {
-		switch credential := VisibilityArg(actor).(type) {
-		case nil:
-			credentials[name] = nil
-		case []byte:
-			credentials[name] = string(credential)
-		default:
-			credentials[name] = fmt.Sprint(credential)
-		}
-	}
-	return credentials
-}
-
-// QueueStoredBacklinkCountRow queues row in b for issue key, bound with the arguments of the stored
-// read of key's count under definition, a definition of this build, for who: $1 the key and $3
-// who's credential as every visibility predicate binds it (VisibilityArg), and then rowArgs, the
-// row's own, from StoredBacklinkCountRowParam on. scan reads the row and its last column into
-// count, and into is the stored count that column answers: none where it is null, or where scan
-// reads no row. It wakes no loop: the caller passes the error its batch's Close returns to
-// definition.ReadFailed, since a batch whose prepare fails runs no scan.
-func QueueStoredBacklinkCountRow(b *pgx.Batch, row StoredBacklinkCountRow, key string, definition BacklinkDefinition, who model.Actor, into *StoredBacklinkCount, scan func(row pgx.Row, count **int) error, rowArgs ...any) {
-	_, args := storedBacklinkCountStatement(key, definition.ID, thisBacklinkBuild(), VisibilityArg(who))
-	b.Queue(row.statement, append(args, rowArgs...)...).QueryRow(func(answered pgx.Row) error {
-		var count *int
-		if err := scan(answered, &count); err != nil {
-			return err
-		}
-		if count != nil {
-			*into = StoredBacklinkCount{Count: *count, Stored: true}
-		}
-		return nil
-	})
-}
-
-// ReadStoredBacklinkCount sends the stored read of issue key's count under definition, a
-// definition of this build, for who, alone. A read that fails because a function it calls is gone
-// wakes the identity loop of the process that holds definition (RunBacklinkIdentity).
-func ReadStoredBacklinkCount(ctx context.Context, q store.Queryer, key string, definition BacklinkDefinition, who model.Actor) (StoredBacklinkCount, error) {
-	stored, err := readStoredBacklinkCount(ctx, q, key, definition.ID, who)
-	definition.ReadFailed(err)
-	return stored, err
-}
-
-func readStoredBacklinkCount(ctx context.Context, q store.Queryer, key, definition string, who model.Actor) (StoredBacklinkCount, error) {
-	statement, args := storedBacklinkCountStatement(key, definition, thisBacklinkBuild(), VisibilityArg(who))
-	rows, err := q.Query(ctx, statement, args...)
-	if err != nil {
-		return StoredBacklinkCount{}, fmt.Errorf("read the stored backlink count of %s: %w", key, err)
-	}
-	defer rows.Close()
-	var stored StoredBacklinkCount
-	if err := ScanStoredBacklinkCount(rows, &stored); err != nil {
-		return StoredBacklinkCount{}, err
-	}
-	return stored, nil
 }
 
 // VisibleKind is the predicate of one node kind: the SQL that is true of a node of that kind

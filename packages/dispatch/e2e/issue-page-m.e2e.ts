@@ -76,7 +76,6 @@ import {
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
-import { readStoredCounts } from "./corpus-test";
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -190,7 +189,6 @@ import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
-import { untilCountSettled } from "./live-socket-watch";
 import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -4043,10 +4041,10 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
       blockedAt.y + blockedAt.height <= view.top,
       `Blocked by still reached into Details' view (its foot at ${Math.round(blockedAt.y + blockedAt.height)} px, the view from ${Math.round(view.top)}), so its growth is not above the view`
     ).toBe(true);
-    const onEntry = await page.evaluate(({ x, y }) => {
-      const element = document.elementFromPoint(x, y);
-      return element !== null && element.closest("[data-history-entry]") !== null;
-    }, pointer);
+    const onEntry = await page.evaluate(
+      ({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-history-entry]") !== null,
+      pointer
+    );
     expect(onEntry, "the pointer no longer rests on an entry of the history").toBe(true);
     const before = await boxOf(collaboratorsControl(page), "the Collaborators control");
     expect(
@@ -5491,7 +5489,6 @@ async function showEveryEntry(
 test("each list of Details shows 20 entries and a control for the next 20", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedLongLists, async (page, seeded) => {
-    await untilCountSettled(seeded.key);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await openDetails(page);
 
@@ -6912,9 +6909,9 @@ async function readTheLeftIds(page: Page, large: BandIssue, every: boolean): Pro
     left.filter((id) => places[id]?.edge === true),
     "a left handoff stands at an edge of the band, where the row cannot tell which side"
   ).toEqual([]);
-  if (every) {
-    expect(near, "the viewport does not hold the six handoffs within one screen").toEqual(left);
-  }
+  expect(near, "the viewport does not hold the six handoffs within one screen").toEqual(
+    every ? left : near
+  );
   expect(
     later === undefined ? [] : [later.ids],
     "the reads after the first do not ask for the left handoffs within one screen alone"
@@ -7454,13 +7451,6 @@ test("the new page's margin draws Referenced by as a button for a nonzero count 
     browser,
     async () => ({ key: await seedCitedIssue() }),
     async (page, seeded) => {
-      await untilCountSettled(seeded.key);
-      const stored = (await readStoredCounts([seeded.key]))[seeded.key];
-      expect(
-        stored?.count,
-        `${seeded.key}'s stored count holds its spec and the comment that cites it`
-      ).toBeGreaterThan(0);
-      const cited = referencedByControlName(stored?.count as number);
       const read = (url: URL) => url.pathname === `/api/v1/issues/${seeded.key}`;
       const desktopProject = test.info().project.name !== "iphone";
       for (const width of desktopProject ? [1440, 390] : [390]) {
@@ -7469,6 +7459,7 @@ test("the new page's margin draws Referenced by as a button for a nonzero count 
         const control = references.getByRole("button", {
           name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
         });
+        const zero = references.getByText(referencedByControlName(0), { exact: true });
 
         await gotoIssue(page, `/issues/${seeded.key}`);
         await openDetails(page);
@@ -7476,11 +7467,7 @@ test("the new page's margin draws Referenced by as a button for a nonzero count 
           control,
           `at ${width} px a cited issue draws no Referenced by button`
         ).toBeVisible();
-        await expect(
-          control,
-          `at ${width} px a cited issue's button does not name its stored count`
-        ).toHaveAccessibleName(cited);
-        await expect(control, `at ${width} px a cited issue's button is disabled`).toBeEnabled();
+        await expect(zero, `at ${width} px a cited issue draws the zero count`).toHaveCount(0);
 
         await page.route(read, async (route) => {
           const response = await route.fetch();
@@ -7493,9 +7480,9 @@ test("the new page's margin draws Referenced by as a button for a nonzero count 
           await gotoIssue(page, `/issues/${seeded.key}`);
           await openDetails(page);
           await expect(
-            references.locator('[data-referenced-by-control="margin"]'),
+            zero,
             `at ${width} px a count of 0 draws no Referenced by (0)`
-          ).toHaveText(referencedByControlName(0));
+          ).toBeVisible();
           await expect(
             control,
             `at ${width} px a count of 0 draws a Referenced by button`
@@ -7734,7 +7721,7 @@ for (const address of ["collaborators", "activity"] as const) {
         const readPath = `/api/v1/issues/${issue.key}`;
         const { held: outlineIssueRead } = await holdFirstRequest(
           page,
-          new RegExp(`${readPath}\\?referenced_by_count=stored$`),
+          new RegExp(`${readPath}$`),
           { method: "GET" }
         );
         await page.goto(`/issues/${issue.key}/${address}`);

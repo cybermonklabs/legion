@@ -35,12 +35,10 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
-import { issuePageQueryKey } from "../../api/issue-cache";
 import { issueCoverageQuery } from "../../api/queries";
 import type {
   Agent,
   ApprovalGateLine,
-  ArtifactText,
   Ask,
   IssueAskRow,
   IssueCoverage,
@@ -2112,176 +2110,6 @@ test("a coverage read that finds no requirement says so once under the spec", as
   }
 });
 
-test("a coverage read that finds no requirement says so under the spec only once the spec has drawn", async () => {
-  const restore = stubIssuePage(issue);
-  const text = Promise.withResolvers<ArtifactText>();
-  const getArtifactText = spyOn(api, "getArtifactText").mockReturnValue(text.promise);
-  const reads = answerCoverageReads(coverageAnswer([]));
-  const queryClient = createQueryClient();
-  const view = renderIssuePage(
-    "/issues/CORE-1",
-    undefined,
-    "A spec with no requirement",
-    queryClient
-  );
-  const answered = {
-    markdown: "A spec with no requirement",
-    token: "sha256:spec-with-no-requirement",
-    unsettled: false,
-    version: 1,
-  };
-
-  try {
-    const panel = await waitFor(() => specPanel(view.container));
-    await waitFor(() => expect(getArtifactText).toHaveBeenCalledWith("artifact-1"));
-    await waitFor(() => expect(reads()).toBe(1));
-    await waitFor(() => {
-      const state = queryClient.getQueryState(COVERAGE_KEY);
-      expect(state?.status).toBe("success");
-      expect(state?.fetchStatus).toBe("idle");
-    });
-    await act(async () => {
-      const turn = Promise.withResolvers<void>();
-      setTimeout(turn.resolve, 0);
-      await turn.promise;
-    });
-    expect(coverageDrawn(panel)).toEqual(NOTHING_DRAWN);
-
-    text.resolve(answered);
-    await liveSpecEditor(view);
-    await within(panel).findByText("This spec marks no requirements.");
-
-    expect(liveSpec(panel)).toHaveTextContent("A spec with no requirement");
-    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, empty: 1 });
-  } finally {
-    view.unmount();
-    text.resolve(answered);
-    getArtifactText.mockRestore();
-    restore();
-  }
-});
-
-test("a spec whose document read fails still says under it that it marks no requirement", async () => {
-  const restore = stubIssuePage(issue);
-  const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
-    new ApiError(500, { code: "INTERNAL", error: "text unavailable" })
-  );
-  answerCoverageReads(coverageAnswer([]));
-  const view = renderIssuePage("/issues/CORE-1");
-
-  try {
-    const panel = await waitFor(() => specPanel(view.container));
-    await within(panel).findByText("This document could not load: text unavailable");
-    await within(panel).findByText("This spec marks no requirements.");
-
-    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, empty: 1 });
-  } finally {
-    view.unmount();
-    getArtifactText.mockRestore();
-    restore();
-  }
-});
-
-test("a spec whose editor never draws after its text read answers still says under it that it marks no requirement", async () => {
-  const restore = stubIssuePage(issue);
-  const text = Promise.withResolvers<ArtifactText>();
-  const getArtifactText = spyOn(api, "getArtifactText").mockReturnValue(text.promise);
-  answerCoverageReads(coverageAnswer([]));
-  const view = renderIssuePage("/issues/CORE-1", undefined, "A spec with no requirement");
-  expect(view.container.querySelector("#issue-spec-panel")).toBeNull();
-  const failure = Promise.reject(new Error("editor unavailable"));
-  failure.catch(() => undefined);
-  view.runtime.runtime.createEditor = () => failure;
-
-  try {
-    const panel = await waitFor(() => specPanel(view.container));
-    await waitFor(() => expect(getArtifactText).toHaveBeenCalledWith("artifact-1"));
-    expect(view.runtime.connections).toHaveLength(0);
-    await act(async () => {
-      text.resolve({
-        markdown: "A spec with no requirement",
-        token: "sha256:spec-with-no-requirement",
-        unsettled: false,
-        version: 1,
-      });
-    });
-    await waitFor(() => expect(view.runtime.connections).toHaveLength(1));
-    await act(async () => {
-      view.syncOpenedDocuments();
-    });
-    await act(async () => {
-      await failure.catch(() => undefined);
-    });
-    await within(panel).findByText("This document could not load: editor unavailable");
-    await within(panel).findByText("This spec marks no requirements.");
-
-    expect(view.runtime.editors).toEqual([]);
-    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, empty: 1 });
-  } finally {
-    view.unmount();
-    getArtifactText.mockRestore();
-    restore();
-  }
-});
-
-test("an issue with no spec document draws no Spec panel and no no-requirement line", async () => {
-  const restore = stubIssuePage({ ...issue, artifacts: [], primary_artifact_id: "" });
-  const reads = answerCoverageReads(coverageAnswer([]));
-  const view = renderIssuePage("/issues/CORE-1");
-
-  try {
-    await screen.findByText("Could not load this issue's primary document.");
-
-    expect(view.container.querySelector("#issue-spec-panel")).toBeNull();
-    expect(screen.queryByText("This spec marks no requirements.")).toBeNull();
-    expect(reads()).toBe(0);
-  } finally {
-    view.unmount();
-    restore();
-  }
-});
-
-test("a coverage read that finds requirements draws no no-requirement line, before or after the spec has drawn", async () => {
-  const restore = stubIssuePage(issue);
-  const text = Promise.withResolvers<ArtifactText>();
-  const getArtifactText = spyOn(api, "getArtifactText").mockReturnValue(text.promise);
-  answerCoverageReads(ANSWERED);
-  const queryClient = createQueryClient();
-  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
-  const answered = {
-    markdown: "",
-    token: "sha256:spec-with-requirements",
-    unsettled: false,
-    version: 1,
-  };
-
-  try {
-    const panel = await waitFor(() => specPanel(view.container));
-    await waitFor(() => {
-      const state = queryClient.getQueryState(COVERAGE_KEY);
-      expect(state?.status).toBe("success");
-      expect(state?.fetchStatus).toBe("idle");
-    });
-    await act(async () => {
-      const turn = Promise.withResolvers<void>();
-      setTimeout(turn.resolve, 0);
-      await turn.promise;
-    });
-    expect(coverageDrawn(panel)).toEqual(NOTHING_DRAWN);
-
-    text.resolve(answered);
-    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
-    await waitFor(() => expect(gapsOf(panel, "r2")).toEqual(["has no check", "has no plan task"]));
-
-    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, gaps: 2, toggles: 2 });
-  } finally {
-    view.unmount();
-    text.resolve(answered);
-    getArtifactText.mockRestore();
-    restore();
-  }
-});
-
 const FIRST_VERSION_WORDS = "The spec as its first version held it.";
 
 async function expectNothingDrawnAtTheFirstVersion(answer: CoverageAnswer): Promise<void> {
@@ -2385,7 +2213,7 @@ test("a new answer of the issue read draws the header again and none of the Conv
     await screen.findByText("Anchored note.");
     const drawn = lists.mock.calls.length;
     act(() => {
-      queryClient.setQueryData(issuePageQueryKey("CORE-1", "stored_or_live"), {
+      queryClient.setQueryData(["issue", "CORE-1"], {
         ...issue,
         last_seq: issue.last_seq + 1,
         updated_at: "2026-09-09T00:01:00Z",
@@ -2394,7 +2222,7 @@ test("a new answer of the issue read draws the header again and none of the Conv
     expect(lists, "the Conversation's list is not drawn again").toHaveBeenCalledTimes(drawn);
 
     act(() => {
-      queryClient.setQueryData(issuePageQueryKey("CORE-1", "stored_or_live"), {
+      queryClient.setQueryData(["issue", "CORE-1"], {
         ...issue,
         title: "Review the spec again",
         updated_at: "2026-09-09T00:02:00Z",
@@ -2436,7 +2264,7 @@ test("a document's new version draws no card of the Conversation, and its new ad
     expect(documentLink().getAttribute("href")).toContain("/notes");
     const drawn = cards.mock.calls.length;
     act(() => {
-      queryClient.setQueryData(issuePageQueryKey("CORE-1", "stored_or_live"), {
+      queryClient.setQueryData(["issue", "CORE-1"], {
         ...withNotes,
         artifacts: [spec, { ...notes, versions: [documentVersion(1, null)] }],
         last_seq: issue.last_seq + 1,
@@ -2446,7 +2274,7 @@ test("a document's new version draws no card of the Conversation, and its new ad
     expect(cards, "no card is drawn again").toHaveBeenCalledTimes(drawn);
 
     act(() => {
-      queryClient.setQueryData(issuePageQueryKey("CORE-1", "stored_or_live"), {
+      queryClient.setQueryData(["issue", "CORE-1"], {
         ...withNotes,
         artifacts: [
           spec,
@@ -2502,7 +2330,7 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(issuePageQueryKey("CORE-2", "stored_or_live"), secondIssue);
+  queryClient.setQueryData(["issue", "CORE-2"], secondIssue);
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
 
   try {
@@ -3374,7 +3202,7 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
   try {
     expect(await screen.findByText("Waiting on you (1)")).not.toBeNull();
     act(() => {
-      queryClient.setQueryData<IssueDetails>(issuePageQueryKey("CORE-1", "stored_or_live"), {
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
         ...waitingIssue,
         open_asks: [
           {

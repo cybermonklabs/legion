@@ -34,7 +34,6 @@ import {
   seedAskWithQuestion,
   userHeaders,
 } from "./api";
-import { printFocusLog } from "./focus-log";
 import { withIssuePage } from "./issue-page-option";
 import { threadsView } from "./issue-page-threads";
 import type { Box } from "./layout";
@@ -46,7 +45,7 @@ export const PHONE = { height: 844, width: 390 } as const;
 
 export const READER = "alice";
 
-export const SELECTORS = {
+const SELECTORS = {
   answerAuthor: "[data-answer-author]",
   answerLine: "[data-node-answer]",
   answerText: "[data-answer-text]",
@@ -201,7 +200,6 @@ export async function focusThePage(page: Page): Promise<void> {
       .slice(0, 60);
     return `${active.tagName.toLowerCase()}${role === null ? "" : ` role="${role}"`} "${words}"`;
   });
-  if (holder !== null) await printFocusLog(page, holder);
   expect(holder, `the focus left for the page itself, and ${holder} took it back`).toBeNull();
 }
 

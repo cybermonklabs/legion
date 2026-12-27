@@ -33,6 +33,10 @@ type renderedContainer struct {
 		Name  string `json:"name"`
 		Value string `json:"value"`
 	} `json:"environment"`
+	Secrets []struct {
+		Name      string `json:"name"`
+		ValueFrom string `json:"valueFrom"`
+	} `json:"secrets"`
 }
 
 func (c renderedContainer) env() map[string]string {
@@ -74,6 +78,15 @@ case "$1 $2" in
   if [ -e "$dir/describe-fails" ]; then echo "An error occurred (ClusterNotFoundException)" >&2; exit 254; fi
   cat "$dir/desired" ;;
 "ecs update-service") echo 1 ;;
+"ecs run-task") echo arn:aws:ecs:us-west-2:000000000000:task/example/one ;;
+"ecs wait")
+  rounds=$(cat "$dir/rounds-still-running")
+  if [ "$rounds" -gt 0 ]; then
+    echo $((rounds - 1)) > "$dir/rounds-still-running"
+    echo "Waiter TasksStopped failed: Max attempts exceeded" >&2
+    exit 255
+  fi ;;
+"ecs describe-tasks") echo 0 ;;
 *) echo "fake aws: no answer for $*" >&2; exit 2 ;;
 esac
 `
@@ -109,6 +122,42 @@ func callsTo(calls []string, service, operation string) []string {
 		}
 	}
 	return out
+}
+
+func TestATaskOverTheWholeDatabaseHasThirtyMinutes(t *testing.T) {
+	children := renderedDispatch(t)
+	for _, command := range []string{"dispatch-database-bootstrap", "dispatch-backup-first-run"} {
+		registered, ok := children[command]
+		require.True(t, ok, "aws:Dispatch registers %s", command)
+		timeouts := registered.RPC.GetCustomTimeouts()
+		require.Equal(t, "40m", timeouts.GetCreate(), command)
+		require.Equal(t, "40m", timeouts.GetUpdate(), command)
+		for _, row := range []struct {
+			name, rounds string
+			code         int
+			said         string
+		}{
+			{"a task that ends in its third ten minutes", "2", 0, "the task is still running after 20 minutes; waiting again"},
+			{"a task that outlasts thirty minutes", "3", 1, "Max attempts exceeded"},
+		} {
+			t.Run(command+", "+row.name, func(t *testing.T) {
+				t.Parallel()
+				code, out, calls := operatorRun(t, registered.Inputs["create"].StringValue(), map[string]string{"rounds-still-running": row.rounds})
+				require.Equal(t, row.code, code, out)
+				require.Contains(t, out, row.said)
+				require.Len(t, callsTo(calls, "ecs", "run-task"), 1)
+				require.Len(t, callsTo(calls, "ecs", "wait"), 3)
+			})
+		}
+	}
+}
+
+func TestTheDatabaseClientTasksWaitForTheCredentialsTheyRead(t *testing.T) {
+	t.Parallel()
+	children := renderedDispatch(t)
+	for _, task := range []string{"dispatch-backup-task", "dispatch-restore-task"} {
+		requireWaitsFor(t, children, task, "dispatch-database-credentials-value")
+	}
 }
 
 func TestTheStartCommandStartsOnlyAStoppedDispatchWithNothingHoldingIt(t *testing.T) {

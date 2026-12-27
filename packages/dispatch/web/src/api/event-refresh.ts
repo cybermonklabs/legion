@@ -8,7 +8,6 @@ import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
-import { issueDetailKeys } from "./issue-cache";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
@@ -173,20 +172,10 @@ function contentTargets(
   ];
 }
 
-function issueDetailTargets(key: string): RefreshTarget[] {
-  return [{ exact: true, queryKey: ["issue", key] }, { queryKey: ["issue", key, "page"] }];
-}
-
 function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined): string[] {
-  const detailArtifacts =
-    client === undefined
-      ? []
-      : issueDetailKeys(issue).flatMap(
-          (queryKey) => client.getQueryData<IssueDetails>(queryKey)?.artifacts ?? []
-        );
   return [
     ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
-    ...detailArtifacts,
+    ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
     ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
   ].map((document) => document.id);
 }
@@ -803,7 +792,8 @@ function issueWriteTargets(
     targets.push(...(moved("parent") ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key)));
   } else {
     for (const ancestor of ancestors) {
-      targets.push(...issueDetailTargets(ancestor));
+      targets.push({ exact: true, queryKey: ["issue", ancestor] });
+      targets.push({ exact: true, queryKey: ["issue", ancestor, "full"] });
     }
     targets.push(...issueMapTargets(ancestors, key));
   }
@@ -1025,6 +1015,7 @@ export const QUESTION_MAP_RULES: Record<
   "user_agent_state.updated": "none",
   "user_state.updated": "none",
   "user_thread_state.updated": "none",
+  "workflow.report.accepted": "none",
 };
 
 const QUESTION_MAPS = ["references", "questions"] as const;
@@ -1364,7 +1355,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   const project = event.project;
   const issueReference = buildDispatchReference({ key, kind: "issue" });
   const targets: RefreshTarget[] = [
-    ...issueDetailTargets(key),
+    { exact: true, queryKey: ["issue", key] },
+    { exact: true, queryKey: ["issue", key, "full"] },
     { queryKey: ["events", key] },
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
   ];
@@ -1589,7 +1581,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(referencePanel(issueReference));
     return targets;
   }
-  if (event.type === "child.status") {
+  if (event.type === "child.status" || event.type === "workflow.report.accepted") {
     return targets;
   }
   targets.push({ queryKey: ["issue"] }, { queryKey: projectsKey }, ...INBOX_AND_ASK_COUNTS);
@@ -1649,7 +1641,8 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
   for (const target of changedReferences(event)) {
     if (target.kind === "issue") {
       targets.push(
-        ...issueDetailTargets(target.id),
+        { exact: true, queryKey: ["issue", target.id] },
+        { exact: true, queryKey: ["issue", target.id, "full"] },
         { queryKey: ["issue", target.id, "references"] },
         referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
       );

@@ -64,19 +64,7 @@ export interface AgentLiveView {
   readonly kind: "agent";
   readonly session_id: string;
 }
-/** One issue's count of what references it, as Dispatch keeps it in the background. Dispatch
- *  registers the subscription first and then sends its first `backlink_count` frame, which carries
- *  the reader's stored count of the issue (`count`), as
- *  `GET /api/v1/issues/{key}?referenced_by_count=stored` answers it for that reader, or `null`
- *  where none is stored; then one frame each time a count of the issue is stored, which carries no
- *  count, so the page reads the issue again for the number. It names its issue and nothing else,
- *  and takes no resume. Dispatch refuses an issue that does not exist and one the socket's caller
- *  may not read alike, `NOT_FOUND`; a build that predates the view refuses it `INVALID_FRAME`. */
-export interface BacklinkCountLiveView {
-  readonly kind: "backlink_count";
-  readonly issue: string;
-}
-export type LiveView = DeliveryLiveView | EventsLiveView | AgentLiveView | BacklinkCountLiveView;
+export type LiveView = DeliveryLiveView | EventsLiveView | AgentLiveView;
 
 export interface EventsLiveResume {
   readonly since: string;
@@ -91,8 +79,7 @@ interface LiveSubscribeTo<V extends LiveView, R> {
 export type LiveSubscribe =
   | LiveSubscribeTo<DeliveryLiveView, DeliveryLiveResume>
   | LiveSubscribeTo<EventsLiveView, EventsLiveResume>
-  | LiveSubscribeTo<AgentLiveView, never>
-  | LiveSubscribeTo<BacklinkCountLiveView, never>;
+  | LiveSubscribeTo<AgentLiveView, never>;
 export interface LiveUnsubscribe {
   readonly type: "unsubscribe";
   readonly sub: string;
@@ -164,12 +151,6 @@ export type LiveAgentFrame =
   | LiveAgentEvent<"responder", AgentStreamResponder>
   | LiveAgentEvent<"replay", unknown>
   | LiveAgentEvent<"frame", unknown>;
-export interface LiveBacklinkCount {
-  readonly type: "backlink_count";
-  readonly sub: string;
-  readonly issue: string;
-  readonly count?: number | null;
-}
 export interface LiveEnded {
   readonly type: "ended";
   readonly sub: string;
@@ -192,7 +173,6 @@ export type LiveServerFrame =
   | LiveEventsStart
   | LiveEventFrame
   | LiveAgentFrame
-  | LiveBacklinkCount
   | LiveEnded
   | LiveError
   | LiveHeartbeat;

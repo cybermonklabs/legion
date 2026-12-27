@@ -133,7 +133,7 @@ import {
   threadsView,
   waitingPages,
 } from "./issue-page-threads";
-import { isLiveSocket, untilCountSettled } from "./live-socket-watch";
+import { isLiveSocket } from "./live-socket-watch";
 import { refPicker } from "./ref-picker";
 import { expect, test } from "./test";
 import {
@@ -2038,7 +2038,6 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
   test.setTimeout(240_000);
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
-    await untilCountSettled(key);
 
     const plan = await page.context().newPage();
     const planReads = await watchLoad(plan);
@@ -2240,7 +2239,6 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
   test.setTimeout(180_000);
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
-    await untilCountSettled(key);
     const held = await allFirstPages(key);
     expect(
       held.has(seed.comments.oldestFiller) || held.has(seed.comments.post),

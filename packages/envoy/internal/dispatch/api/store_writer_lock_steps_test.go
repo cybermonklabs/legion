@@ -73,11 +73,7 @@ const storeStepWait = 20 * time.Second
 //     of a project document (editArtifact, through commitArtifactVersionEvent), and an issue's
 //     create with its spec (createIssue). The upload and the create also write the node of what
 //     they create - the document's, and the issue's and its spec's - before the row that names
-//     it, and so before the version whose insert writes the fence row, which names that row;
-//   - the test hook that restates a node's visibility (setNodeVisibility), which writes that one
-//     node, stored already, through graphstore.Write with no event, and then appends the
-//     visibility it states, in the same batch: no owner lock, no projection row and no event. It is
-//     driven on a constraint, a kind the store takes at either visibility.
+//     it, and so before the version whose insert writes the fence row, which names that row.
 //
 // The order is written on api/inbox_read.go's markInboxReadThreads: the owner's lock comes first; a
 // node's graph_nodes row is written before any projection row whose foreign key names it; the
@@ -118,7 +114,7 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 		rig.issuePatchForRun(), rig.askEditForRun(), rig.commentEditForRun(),
 		rig.messageEditForRun(), rig.commentDeleteForRun(), rig.messageDeleteForRun(),
 		rig.askFollow(), rig.askCreate(), rig.approvalRetry(), rig.approvalFollowerRetry(), rig.approvalHandBack(),
-		rig.documentUpload(), rig.documentEdit(), rig.issueCreate(), rig.nodeVisibility(),
+		rig.documentUpload(), rig.documentEdit(), rig.issueCreate(),
 	} {
 		t.Run(writer.name, func(t *testing.T) {
 			requireTheWrittenOrderAdmits(t, writer)
@@ -1047,42 +1043,6 @@ func (r *storeWriterRig) issueCreate() storeWriter {
 	}
 }
 
-func (r *storeWriterRig) nodeVisibility() storeWriter {
-	return storeWriter{
-		name: "setNodeVisibility",
-		steps: []storeStep{
-			{
-				name: "the node's row", order: nodeStep,
-				hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
-					holdRow(t, ctx, holder, `select 1 from graph_nodes where kind = 'constraint' and id = $1 for update`, r.constraint)
-				},
-				at:    graphstore.NodeRowLockSQL,
-				takes: []tableLock{{"graph_nodes", rowShareMode}, {"graph_nodes", rowExclusiveMode}},
-			},
-			{
-				name: "the visibility's append", order: tupleStep,
-				hold: holdTableWrites("graph_tuples"), at: tupleAppendStatement,
-				takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
-			},
-		},
-		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
-			var visibility string
-			if err := r.database.Pool.QueryRow(ctx, `select visibility from graph_nodes where kind = 'constraint' and id = $1`, r.constraint).Scan(&visibility); err != nil {
-				t.Fatalf("read the visibility of the constraint's node: %v", err)
-			}
-			next := graphstore.VisibilityAuthor
-			if visibility == graphstore.VisibilityAuthor {
-				next = graphstore.VisibilityProject
-			}
-			return storeWriterRun{write: func() error {
-				return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/_test/node-visibility", map[string]any{
-					"kind": graphstore.KindConstraint, "id": r.constraint, "visibility": next,
-				}, "alice"), http.StatusNoContent)
-			}}
-		},
-	}
-}
-
 func (r *storeWriterRig) settleSteps() []storeStep {
 	return []storeStep{
 		ownerLockStep(store.IssueOwner(r.issue)),
@@ -1341,22 +1301,21 @@ func firstTakers(steps []storeStep) map[tableLock]int {
 }
 
 type storeWriterRig struct {
-	handler    http.Handler
-	database   *store.Store
-	served     *server
-	broker     *ciphertokentest.StubBroker
-	call       http.Handler
-	direct     *server
-	callStore  *store.Store
-	project    string
-	issue      string
-	spec       string
-	document   string
-	mentioned  string
-	message    model.Message
-	ask        string
-	constraint string
-	named      int
+	handler   http.Handler
+	database  *store.Store
+	served    *server
+	broker    *ciphertokentest.StubBroker
+	call      http.Handler
+	direct    *server
+	callStore *store.Store
+	project   string
+	issue     string
+	spec      string
+	document  string
+	mentioned string
+	message   model.Message
+	ask       string
+	named     int
 }
 
 func newStoreWriterRig(t *testing.T) *storeWriterRig {
@@ -1389,7 +1348,6 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	rig.callStore = storetest.SingleConnection(t, database)
 	callDeps := deps
 	callDeps.Store = rig.callStore
-	callDeps.TestHooksEnabled = true
 	call := http.NewServeMux()
 	testcleanup.Add(t, Register(call, t.Context(), callDeps).Wait)
 	rig.call = call
@@ -1406,8 +1364,6 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	settledCommentDeliveries(t, database, mentioned.ID)
 	rig.ask = decodeBody[model.Ask](t, created(t, "open the ask the follows follow", dispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues/"+rig.issue+"/asks", map[string]any{"question": "Who follows the lock steps?"}, "alice"))).ID
-	rig.constraint = decodeBody[constraintRead](t, created(t, "write the constraint whose visibility the hook restates", dispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/issues/"+rig.issue+"/constraints", map[string]any{"standard": "Every writer takes the store's lock order", "reference": "markInboxReadThreads"}, "alice"))).ID
 	created(t, "request the approval of the spec the renewals renew", sessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+rig.spec+"/approval-requests", map[string]any{"actor": sessionActor()}))
 	return rig

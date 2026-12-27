@@ -69,7 +69,6 @@ type SentStatement struct {
 	Rows            int
 	MaxColumnBytes  int
 	ResultBytes     int
-	ParameterTypes  []uint32
 	oids            []uint32
 	formats         []int16
 	values          [][]byte
@@ -173,9 +172,19 @@ func (s SentStatement) format(index int) int16 {
 }
 
 func (r *SentStatements) Statements() []SentStatement {
+	return r.StatementsSince(0)
+}
+
+func (r *SentStatements) StatementCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]SentStatement(nil), r.sent...)
+	return len(r.sent)
+}
+
+func (r *SentStatements) StatementsSince(from int) []SentStatement {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]SentStatement(nil), r.sent[from:]...)
 }
 
 func (r *SentStatements) RoundTrips() []RoundTrip {
@@ -278,10 +287,9 @@ type sent struct {
 }
 
 type sentPrepared struct {
-	query          string
-	oids           []uint32
-	parameterTypes []uint32
-	id             uint64
+	query string
+	oids  []uint32
+	id    uint64
 }
 
 type sentPortal struct {
@@ -456,7 +464,7 @@ func (c *sendingConn) sentMessage(kind byte, body []byte) {
 			c.lose(fmt.Sprintf("a Parse that does not decode: %v", err))
 			return
 		}
-		c.waiting = append(c.waiting, sent{kind: kind, name: parse.Name, query: parse.Query, oids: slices.Clone(parse.ParameterOIDs)})
+		c.waiting = append(c.waiting, sent{kind: kind, name: parse.Name, query: parse.Query, oids: parse.ParameterOIDs})
 	case 'B':
 		var bind pgproto3.Bind
 		if err := bind.Decode(body); err != nil {
@@ -547,7 +555,7 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 		c.readyForQuery(body)
 	case kind == '1' && head.kind == 'P':
 		c.nextPreparedID++
-		c.prepared[head.name] = sentPrepared{query: head.query, oids: head.oids, parameterTypes: head.oids, id: c.nextPreparedID}
+		c.prepared[head.name] = sentPrepared{query: head.query, oids: head.oids, id: c.nextPreparedID}
 		c.listPrepared(head.query, c.nextPreparedID)
 		c.done()
 	case kind == '2' && head.kind == 'B':
@@ -557,11 +565,8 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 			return
 		}
 		c.portals[head.name] = sentPortal{
-			SentStatement: SentStatement{
-				SQL: statement.query, ParameterTypes: statement.parameterTypes,
-				oids: statement.oids, formats: head.formats, values: head.values,
-			},
-			preparedID: statement.id,
+			SentStatement: SentStatement{SQL: statement.query, oids: statement.oids, formats: head.formats, values: head.values},
+			preparedID:    statement.id,
 		}
 		c.done()
 	case kind == '3' && head.kind == 'C':

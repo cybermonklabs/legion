@@ -14,7 +14,6 @@ import { setLiveSessions } from "./agents";
 import { createIssue, createMessage, createProject } from "./api";
 import { askCard } from "./inbox-pane";
 import { stubbed } from "./stub/stub-test";
-import { expectQueriesSettled, watchApiRequests } from "./traffic";
 
 const test = stubbed(seed);
 
@@ -80,20 +79,15 @@ test("a claimed List row and Board card open their issue by keyboard, and the cl
   scene,
 }) => {
   await page.setViewportSize({ height: 900, width: 1920 });
-  const traffic = watchApiRequests(page);
   await page.goto("/projects/AGT");
   await page.getByRole("button", { name: "Board" }).click();
   const card = page.locator(`[data-board-card="${scene.runIssue}"]`);
   const cardAgent = agentIn(card, runId);
-  await expectQueriesSettled(page, traffic, () =>
-    expect(cardAgent).toHaveAttribute("data-agent-state", "running")
-  );
+  await expect(cardAgent).toHaveAttribute("data-agent-state", "running");
   const cardLink = cardAgent.locator(`a[href="${livePath(runId)}"]`);
   await card.focus();
   await page.keyboard.press("o");
-  await expectQueriesSettled(page, traffic, () =>
-    expect(page).toHaveURL(new RegExp(`/issues/${scene.runIssue}$`))
-  );
+  await expect(page).toHaveURL(new RegExp(`/issues/${scene.runIssue}$`));
   await page.goBack();
   await card.focus();
   await page.keyboard.press("Enter");

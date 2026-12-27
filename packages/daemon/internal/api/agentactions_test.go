@@ -4,12 +4,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -20,8 +20,6 @@ var agentActionRoutes = []struct {
 }{
 	{"stop", "/legion/v1/agents/stop", stopOp.invalidRole},
 	{"retry", "/legion/v1/agents/retry", retryOp.invalidRole},
-	{"suspend", "/legion/v1/agents/suspend", suspendOp.invalidRole},
-	{"resume", "/legion/v1/agents/resume", resumeOp.invalidRole},
 }
 
 func askAgentAction(t *testing.T, h *harness, route, issue string, role claim.Role) *httptest.ResponseRecorder {
@@ -58,27 +56,6 @@ func wantAgentActionAnswer(t *testing.T, recorder *httptest.ResponseRecorder, st
 	if got != want {
 		t.Fatalf("answer = %+v, want %+v", got, want)
 	}
-}
-
-func operatorSuspendedImplementer(t *testing.T, h *harness) claim.Token {
-	t.Helper()
-	token := readyImplementer(t, h)
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil); recorder.Code != http.StatusOK {
-		t.Fatalf("the operator's suspend = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
-	return token
-}
-
-func controllerSuspendedImplementer(t *testing.T, h *harness) claim.Token {
-	t.Helper()
-	token := readyImplementer(t, h)
-	if recorder := askAgentAction(t, h, "/legion/v1/agents/suspend", "LEGION-209", claim.RoleImplementer); recorder.Code != http.StatusOK {
-		t.Fatalf("the controller's suspend = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
-	if got := h.stored(token); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByController {
-		t.Fatalf("the worker is %s suspended by %q, want it suspended by the controller", got.State, got.SuspendedBy)
-	}
-	return token
 }
 
 func workingImplementer(t *testing.T, h *harness) claim.Token {
@@ -133,46 +110,6 @@ func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsP
 	}
 }
 
-func TestTheControllerSuspendsAnAgentAsItsOwnAndResumesIt(t *testing.T) {
-	t.Parallel()
-	h := freshSessionHarness(t, &phaseRestarter{})
-	token := readyImplementer(t, h)
-
-	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/suspend", "LEGION-209", claim.RoleImplementer),
-		http.StatusOK, AgentActionResponse{State: "suspended", SuspendedBy: "controller"})
-	stored := h.stored(token)
-	if stored.State != supervise.StateSuspended || stored.SuspendedBy != supervise.SuspendedByController || stored.Session != "ses_implementer" {
-		t.Fatalf("the claim is stored %s suspended by %q on session %q, want it suspended by the controller on ses_implementer",
-			stored.State, stored.SuspendedBy, stored.Session)
-	}
-	if !stored.RuleHolds() {
-		t.Fatal("the controller's suspension does not hold against the daemon's rules")
-	}
-
-	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/resume", "LEGION-209", claim.RoleImplementer),
-		http.StatusAccepted, AgentActionResponse{State: "launching"})
-	startEnded(h, token)
-	if resume := h.runtime.CallsOf("Resume"); len(resume) != 1 {
-		t.Fatalf("the resume made %d resumes of the session, want 1", len(resume))
-	}
-}
-
-func TestTheControllersSuspensionOfAnAgentInATurnIsHeldForTheTurn(t *testing.T) {
-	t.Parallel()
-	h := freshSessionHarness(t, &phaseRestarter{})
-	token := workingImplementer(t, h)
-
-	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/suspend", "LEGION-209", claim.RoleImplementer),
-		http.StatusAccepted, AgentActionResponse{State: "working", SuspensionHeld: true, SuspensionHeldBy: "controller"})
-	m, _ := h.supervisor.Machine(token)
-	if err := m.Handle(h.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
-		t.Fatalf("end the turn: %v", err)
-	}
-	if got := h.stored(token); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByController {
-		t.Fatalf("after the turn the claim is %s suspended by %q, want it suspended by the controller", got.State, got.SuspendedBy)
-	}
-}
-
 func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 	t.Parallel()
 	facts := &phaseRestarter{}
@@ -180,13 +117,13 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 	token := readyImplementer(t, h)
 
 	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-209", claim.RoleImplementer),
-		http.StatusOK, AgentActionResponse{State: "retired", Claim: string(token)})
-	if got := h.stored(token); got.State != supervise.StateRetired || got.Session != "ses_implementer" {
-		t.Fatalf("the stopped agent's claim is %s on session %q, want it retired with its session kept", got.State, got.Session)
+		http.StatusOK, AgentActionResponse{State: "queued", Claim: string(token)})
+	if got := h.stored(token); got.State != supervise.StateQueued || got.Session != "ses_implementer" {
+		t.Fatalf("the stopped agent's claim is %s on session %q, want it queued with its session kept", got.State, got.Session)
 	}
 
 	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleImplementer),
-		http.StatusAccepted, AgentActionResponse{State: "retired", PhaseNotRestarted: string(token) + " stays retired, and the start of its phase implementing " +
+		http.StatusAccepted, AgentActionResponse{State: "queued", PhaseNotRestarted: string(token) + " stays queued, and the start of its phase implementing " +
 			"waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state"})
 	applied := facts.recorded()
 	if len(applied) != 1 {
@@ -201,181 +138,56 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 	}
 }
 
-func TestTheControllersRetryAndResumeRefuseAnAgentInATurn(t *testing.T) {
-	t.Parallel()
-	for _, op := range []struct {
-		route string
-		op    agentAction
+func TestTheControllerStopsTheArchitectOfABacklogOrDoneRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		at     phase.Phase
+		status string
 	}{
-		{"/legion/v1/agents/retry", retryOp},
-		{"/legion/v1/agents/resume", resumeOp},
+		{"parked in backlog", phase.Implementing, "backlog"},
+		{"done", phase.Done, "done"},
 	} {
-		t.Run(op.op.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
-			token := workingImplementer(t, h)
+			token, _ := h.launchIn("LEGION-208", "LEGION-208", claim.RoleArchitect)
+			h.ready(token, "ses_architect", 1)
+			h.recordIssue(record.Issue{
+				Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
+				Project: testProject, Title: "LEGION-208", Phase: tc.at, Generation: 1, Status: tc.status,
+			})
+			loc := h.stored(token).Locator
+			if loc == nil {
+				t.Fatalf("the root's architect records no process before the stop")
+			}
+			releases := len(h.runtime.CallsOf("Release"))
 
-			refusedSaying(t, askAgentAction(t, h, op.route, "LEGION-209", claim.RoleImplementer),
-				http.StatusConflict, claimInATurn,
-				string(token)+" is stored working, and "+op.op.name+" reaches no agent in a turn. "+op.op.reaches+". "+wantAskAgainLater)
-			m, _ := h.supervisor.Machine(token)
-			if view := m.View(); view.State != supervise.StateWorking || view.SuspensionHeld {
-				t.Fatalf("after the refusal the claim is %s with a suspension held %t, want it working with none", view.State, view.SuspensionHeld)
+			wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-208", claim.RoleArchitect),
+				http.StatusOK, AgentActionResponse{State: string(supervise.StateQueued), Claim: string(token)})
+
+			if got := h.stored(token); got.State != supervise.StateQueued || got.Locator != nil || got.Session != "ses_architect" {
+				t.Fatalf("the stopped root architect's claim is %s with process %+v on session %q, want it queued with no process and its session kept",
+					got.State, got.Locator, got.Session)
+			}
+			calls := h.runtime.CallsOf("Release")
+			if len(calls) != releases+1 || calls[len(calls)-1].Released.Claim != token || calls[len(calls)-1].Released.Locator == nil ||
+				!reflect.DeepEqual(*calls[len(calls)-1].Released.Locator, *loc) {
+				t.Fatalf("the runtime's releases after the stop are %+v, want one more, of %s's process %+v", calls[releases:], token, *loc)
 			}
 		})
 	}
 }
 
-var controllerHoldActions = slices.DeleteFunc(slices.Clone(agentDoorActions), func(op agentDoorAction) bool {
-	return op.as.controllerPassesHold
-})
-
-func operatorHoldRefusal(token claim.Token, operation, caller string) string {
-	return string(token) + " is held by the operator's own suspension, which only the operator lifts, so " + operation +
-		" by " + caller + " is refused and nothing of the claim changed. Ask the operator: `legion claims resume --claim " +
-		string(token) + "` is theirs to run"
-}
-
-func operatorLifts(token claim.Token) string {
-	return "it is held by the operator's own suspension, which only the operator lifts. Ask the operator: `legion claims resume --claim " +
-		string(token) + "` is theirs to run"
-}
-
-func operatorHeldCompactionRefusal(token claim.Token) string {
-	return string(token) + " has a suspension held over it, and a compaction reaches no agent a suspension waits over, whatever state it is in; " +
-		operatorLifts(token)
-}
-
-func TestTheControllerCannotGetPastTheOperatorsSuspension(t *testing.T) {
-	t.Parallel()
-	for _, op := range controllerHoldActions {
-		t.Run(op.name, func(t *testing.T) {
-			h := freshSessionHarness(t, &phaseRestarter{})
-			token := operatorSuspendedImplementer(t, h)
-			before := h.stored(token)
-
-			refusedSaying(t, askAgentAction(t, h, op.route, "LEGION-209", claim.RoleImplementer),
-				http.StatusConflict, suspendedByOperator, operatorHoldRefusal(token, op.as.name, "the controller"))
-			after := h.stored(token)
-			if after.State != supervise.StateSuspended || after.SuspendedBy != supervise.SuspendedByOperator || after.Session != before.Session {
-				t.Fatalf("after the refusal the claim is %s suspended by %q on session %q, want it suspended by the operator on %q",
-					after.State, after.SuspendedBy, after.Session, before.Session)
-			}
-			if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 0 {
-				t.Fatalf("the refused request resumed the session %d times, want none", len(resumes))
-			}
-
-			if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/resume", nil); recorder.Code != http.StatusAccepted {
-				t.Fatalf("the operator's resume = %d, want 202, its start under way (dispatch://INFRA-5649 R4); body %s", recorder.Code, recorder.Body)
-			}
-			if got := h.stored(token).State; got != supervise.StateLaunching {
-				t.Fatalf("after the operator's resume the claim is %s, want launching", got)
-			}
-		})
-	}
-}
-
-func TestTheControllerCannotGetPastTheOperatorsHeldSuspension(t *testing.T) {
-	t.Parallel()
-	for _, op := range controllerHoldActions {
-		t.Run(op.name, func(t *testing.T) {
-			h := freshSessionHarness(t, &phaseRestarter{})
-			token := workingImplementer(t, h)
-			if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil); recorder.Code != http.StatusAccepted {
-				t.Fatalf("the operator's suspend of an agent in a turn = %d, want 202; body %s", recorder.Code, recorder.Body)
-			}
-			calls := len(h.runtime.Calls())
-
-			refusedSaying(t, askAgentAction(t, h, op.route, "LEGION-209", claim.RoleImplementer),
-				http.StatusConflict, suspendedByOperator, operatorHoldRefusal(token, op.as.name, "the controller"))
-			m, _ := h.supervisor.Machine(token)
-			if view := m.View(); view.State != supervise.StateWorking || !view.SuspensionHeld ||
-				view.SuspensionHeldBy != supervise.SuspendedByOperator || view.Session != "ses_implementer" {
-				t.Fatalf("the claim is %s on session %q holding a suspension %t by %q, want it working on ses_implementer under the operator's",
-					view.State, view.Session, view.SuspensionHeld, view.SuspensionHeldBy)
-			}
-			if asked := h.runtime.Calls()[calls:]; len(asked) != 0 {
-				t.Fatalf("the refused request asked the runtime %+v, want nothing", asked)
-			}
-		})
-	}
-}
-
-func TestTheControllersCompactionIsNotRefusedTheOperatorsSuspension(t *testing.T) {
-	t.Parallel()
-	t.Run("landed", func(t *testing.T) {
-		h := freshSessionHarness(t, &phaseRestarter{})
-		token := operatorSuspendedImplementer(t, h)
-
-		recorder := askAgentAction(t, h, "/legion/v1/claims/compact", "LEGION-209", claim.RoleImplementer)
-
-		refusedSaying(t, recorder, http.StatusConflict, claimNotRunning,
-			string(token)+" is suspended, so it runs no Oh My Pi session to compact; "+operatorLifts(token))
-		if strings.Contains(recorder.Body.String(), "fresh_session") {
-			t.Errorf("the refusal is %s, want it to name no fresh session: the door refuses the controller's", recorder.Body)
-		}
-		if got := h.stored(token); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByOperator {
-			t.Fatalf("the claim is %s suspended by %q, want it suspended by the operator as it was", got.State, got.SuspendedBy)
-		}
-	})
-
-	t.Run("held for the turn's end", func(t *testing.T) {
-		h := freshSessionHarness(t, &phaseRestarter{})
-		token := workingImplementer(t, h)
-		if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil); recorder.Code != http.StatusAccepted {
-			t.Fatalf("the operator's suspend of an agent in a turn = %d, want 202; body %s", recorder.Code, recorder.Body)
-		}
-
-		recorder := askAgentAction(t, h, "/legion/v1/claims/compact", "LEGION-209", claim.RoleImplementer)
-
-		refusedSaying(t, recorder, http.StatusConflict, claimInATurn, operatorHeldCompactionRefusal(token))
-		if strings.Contains(recorder.Body.String(), "fresh_session") {
-			t.Errorf("the refusal is %s, want it to name no fresh session: the door refuses the controller's", recorder.Body)
-		}
-		m, _ := h.supervisor.Machine(token)
-		if view := m.View(); view.State != supervise.StateWorking || !view.SuspensionHeld || view.SuspensionHeldBy != supervise.SuspendedByOperator {
-			t.Fatalf("the claim is %s holding a suspension %t by %q, want it working under the operator's", view.State, view.SuspensionHeld, view.SuspensionHeldBy)
-		}
-	})
-}
-
-func TestTheOperatorLiftsItsOwnSuspensionAndTheControllers(t *testing.T) {
-	t.Parallel()
-	t.Run("the operator's fresh session of its own suspension", func(t *testing.T) {
-		h := freshSessionHarness(t, &phaseRestarter{})
-		token := operatorSuspendedImplementer(t, h)
-		recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", RetryRequest{FreshSession: true})
-		if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
-			t.Fatalf("the operator's fresh session = %d, want it run; body %s", recorder.Code, recorder.Body)
-		}
-		if got := h.stored(token); got.State != supervise.StateLaunching || got.Session != "" {
-			t.Fatalf("the claim is %s on session %q, want it launching in a new session", got.State, got.Session)
-		}
-	})
-
-	t.Run("the operator's resume of the controller's suspension", func(t *testing.T) {
-		h := freshSessionHarness(t, &phaseRestarter{})
-		token := controllerSuspendedImplementer(t, h)
-		if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/resume", nil); recorder.Code != http.StatusAccepted {
-			t.Fatalf("the operator's resume = %d, want 202, its start under way (dispatch://INFRA-5649 R4); body %s", recorder.Code, recorder.Body)
-		}
-		if got := h.stored(token).State; got != supervise.StateLaunching {
-			t.Fatalf("after the operator's resume the claim is %s, want launching", got)
-		}
-	})
-}
-
-func TestTheControllersFreshSessionLiftsItsOwnSuspension(t *testing.T) {
+func TestTheControllersRetryRefusesAnAgentInATurn(t *testing.T) {
 	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
-	token := controllerSuspendedImplementer(t, h)
+	token := workingImplementer(t, h)
 
-	recorder := askAgentAction(t, h, "/legion/v1/claims/fresh-session", "LEGION-209", claim.RoleImplementer)
-
-	if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
-		t.Fatalf("the controller's fresh session = %d, want it run; body %s", recorder.Code, recorder.Body)
-	}
-	if got := h.stored(token); got.State != supervise.StateLaunching || got.Session != "" {
-		t.Fatalf("the claim is %s on session %q, want it launching in a new session", got.State, got.Session)
+	refusedSaying(t, askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleImplementer),
+		http.StatusConflict, claimInATurn,
+		string(token)+" is stored working, and a retry reaches no agent in a turn. A retry reaches an agent that is queued or failed. "+wantAskAgainLater)
+	m, _ := h.supervisor.Machine(token)
+	if view := m.View(); view.State != supervise.StateWorking {
+		t.Fatalf("after the refusal the claim is %s, want it working", view.State)
 	}
 }
 
@@ -388,8 +200,6 @@ type agentDoorAction struct {
 var agentDoorActions = []agentDoorAction{
 	{"stop", "/legion/v1/agents/stop", stopOp},
 	{"retry", "/legion/v1/agents/retry", retryOp},
-	{"suspend", "/legion/v1/agents/suspend", suspendOp},
-	{"resume", "/legion/v1/agents/resume", resumeOp},
 	{"compact", "/legion/v1/claims/compact", compactOp},
 	{"fresh_session", "/legion/v1/claims/fresh-session", freshSessionOp},
 }
@@ -419,8 +229,6 @@ func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
 	agents := map[string]func(t *testing.T, h *harness) claim.Token{
 		"stop":          readyImplementer,
 		"retry":         stopped,
-		"suspend":       readyImplementer,
-		"resume":        controllerSuspendedImplementer,
 		"compact":       readyImplementer,
 		"fresh_session": readyImplementer,
 	}
@@ -446,9 +254,9 @@ func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
 				t.Fatalf("the refused request changed the claim:\nbefore %+v\nafter  %+v", before, after)
 			}
 			m, _ := h.supervisor.Machine(token)
-			if view := m.View(); view.State != before.State || view.SuspensionHeld {
-				t.Fatalf("the refused request left the claim %s with a suspension held %t, want it %s with none",
-					view.State, view.SuspensionHeld, before.State)
+			if view := m.View(); view.State != before.State {
+				t.Fatalf("the refused request left the claim %s, want it %s",
+					view.State, before.State)
 			}
 			if got := len(h.runtime.Calls()); got != calls {
 				t.Fatalf("the refused request reached the runtime: %v", h.runtime.Methods()[calls:])

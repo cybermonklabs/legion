@@ -87,7 +87,6 @@ go_test(
         "dangling_citations_test.go",
         "delegation_test.go",
         "imported_ask_drives_test.go",
-        "imported_drives_counted_test.go",
         "imported_drives_test.go",
         "issue_resolved_test.go",
         "lock_waits_test.go",

@@ -2,16 +2,9 @@ import { randomBytes } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 
-import {
-  type WebSocket as BrowserWebSocket,
-  expect,
-  type Page,
-  type WebSocketRoute,
-} from "@playwright/test";
+import type { WebSocket as BrowserWebSocket, Page, WebSocketRoute } from "@playwright/test";
 
 import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
-import { COUNT_WORK_SQL, readStoredCounts } from "./corpus-test";
-import { sql } from "./psql";
 
 export function isLiveSocketUrl(url: URL): boolean {
   return url.pathname === "/ws/live";
@@ -32,27 +25,15 @@ export function connect(route: WebSocketRoute, closed?: (code: number | undefine
   });
 }
 
-interface BacklinkCountFrame {
-  readonly at: number;
-  readonly count: number | null | undefined;
-}
-
 export interface LiveSockets {
   readonly open: Set<BrowserWebSocket>;
   readonly opened: BrowserWebSocket[];
   readonly sent: LiveClientFrame[];
   readonly received: LiveServerFrame["type"][];
-  readonly backlinkCounts: BacklinkCountFrame[];
 }
 
 export function watchLiveSockets(page: Page): LiveSockets {
-  const sockets: LiveSockets = {
-    backlinkCounts: [],
-    open: new Set(),
-    opened: [],
-    received: [],
-    sent: [],
-  };
+  const sockets: LiveSockets = { open: new Set(), opened: [], received: [], sent: [] };
   page.on("websocket", (socket) => {
     if (!isLiveSocket(socket)) return;
     sockets.open.add(socket);
@@ -62,30 +43,10 @@ export function watchLiveSockets(page: Page): LiveSockets {
       sockets.sent.push(JSON.parse(String(payload)) as LiveClientFrame);
     });
     socket.on("framereceived", ({ payload }) => {
-      const frame = JSON.parse(String(payload)) as LiveServerFrame;
-      if (frame.type === "backlink_count") {
-        sockets.backlinkCounts.push({ at: sockets.received.length, count: frame.count });
-      }
-      sockets.received.push(frame.type);
+      sockets.received.push((JSON.parse(String(payload)) as LiveServerFrame).type);
     });
   });
   return sockets;
-}
-
-export async function untilCountSettled(issue: string): Promise<void> {
-  await expect
-    .poll(
-      async () => ({
-        stored: (await readStoredCounts([issue]))[issue]?.stored,
-        work: await sql(COUNT_WORK_SQL),
-      }),
-      {
-        intervals: [100],
-        message: `${issue}'s count was not stored with the backlink count work quiet`,
-        timeout: 15_000,
-      }
-    )
-    .toEqual({ stored: true, work: "0" });
 }
 
 export function watchFrameTexts(page: Page): string[] {

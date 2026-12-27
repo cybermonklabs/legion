@@ -1,6 +1,4 @@
 /** @stack real coverage flags are the server's computation, cleared by a write */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import type { Locator, Page } from "@playwright/test";
 
 import {
@@ -274,93 +272,6 @@ test("a coverage read that fails is said once on the Spec tab, and each requirem
       await expect(page.getByText(words, { exact: true }), words).toHaveCount(1);
     }
     await expect(page.getByText("has no check")).toHaveCount(0);
-  } finally {
-    await alice.close();
-  }
-});
-
-const SPEC_WITHOUT_REQUIREMENTS = Array.from(
-  { length: 12 },
-  (_, index) => `Paragraph ${index + 1} of a spec that marks no requirement, drawn at phone width.`
-).join("\n\n");
-
-interface LoadShift {
-  readonly at: number;
-  readonly sources: readonly { readonly inSpecPanel: boolean; readonly node: string }[];
-  readonly value: number;
-}
-
-interface LoadShiftWindow extends Window {
-  __loadShifts?: LoadShift[];
-}
-
-test("on a phone, the Spec panel's no-requirement line does not move when the spec draws after the coverage read @phone-only", async ({
-  browser,
-}) => {
-  await createProject({ key: "COV", name: "Coverage" });
-  const issue = await createIssue({
-    project: "COV",
-    spec: SPEC_WITHOUT_REQUIREMENTS,
-    title: "A spec without requirements",
-  });
-  const coverage = await getIssueCoverage(issue.key);
-  expect(coverage.requirements ?? []).toEqual([]);
-  const alice = await asUser(browser, "alice", { viewport: { height: 844, width: 390 } });
-  try {
-    const page = await alice.newPage();
-    await page.addInitScript(() => {
-      const shifts: LoadShift[] = [];
-      (window as LoadShiftWindow).__loadShifts = shifts;
-      new PerformanceObserver((list) => {
-        for (const entry of list.getEntries()) {
-          const shift = entry as PerformanceEntry & {
-            hadRecentInput?: boolean;
-            sources?: readonly { node?: Node | null }[];
-            value?: number;
-          };
-          if (shift.hadRecentInput || typeof shift.value !== "number") continue;
-          shifts.push({
-            at: Math.round(shift.startTime),
-            sources: (shift.sources ?? []).map(({ node }) => {
-              const element = node instanceof Element ? node : (node?.parentElement ?? null);
-              return {
-                inSpecPanel: element?.closest("#issue-spec-panel") != null,
-                node: `${element?.tagName.toLowerCase() ?? "none"}${element?.id ? `#${element.id}` : ""} "${(node?.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 60)}"`,
-              };
-            }),
-            value: shift.value,
-          });
-        }
-      }).observe({ buffered: true, type: "layout-shift" });
-    });
-    let heldTextReads = 0;
-    await page.route(
-      (url) => url.pathname === `/api/v1/artifacts/${coverage.spec_artifact_id}/text`,
-      async (route) => {
-        heldTextReads += 1;
-        await sleep(300);
-        await route.continue();
-      }
-    );
-    await page.goto(`/issues/${issue.key}`);
-    await expect(liveSpec(page)).toHaveAttribute(DOCUMENT_DRAWN, "true");
-    await expect(page.getByText("This spec marks no requirements.", { exact: true })).toHaveCount(
-      1
-    );
-    expect(heldTextReads).toBeGreaterThan(0);
-    await page.evaluate(async () => {
-      const frames = Promise.withResolvers<void>();
-      requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
-      await frames.promise;
-    });
-
-    const shifts = await page.evaluate(() => (window as LoadShiftWindow).__loadShifts ?? []);
-    const cls = shifts.reduce((sum, shift) => sum + shift.value, 0);
-    console.log(JSON.stringify({ check: "spec-panel-shift", cls, shifts, width: 390 }));
-    expect(shifts.filter((shift) => shift.sources.some((source) => source.inSpecPanel))).toEqual(
-      []
-    );
-    expect(cls).toBeLessThanOrEqual(0.1);
   } finally {
     await alice.close();
   }

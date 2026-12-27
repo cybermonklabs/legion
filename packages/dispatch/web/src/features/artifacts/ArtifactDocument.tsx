@@ -59,7 +59,6 @@ export function ArtifactDocument({
   highlightTerm,
   isClosed,
   owner,
-  onSettled,
   onToolbarChange,
   onVersionChange,
   requirementCoverage,
@@ -75,7 +74,6 @@ export function ArtifactDocument({
   isClosed: boolean;
   owner: MarginOwner;
   showDiff: boolean;
-  onSettled?: ProofDocumentProps["onSettled"];
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
   onVersionChange: (version: number | null) => void;
   requirementCoverage?: ProofDocumentProps["requirementCoverage"];
@@ -157,7 +155,6 @@ export function ArtifactDocument({
         highlightTerm={highlightTerm}
         insertMenus
         isClosed={isClosed}
-        onSettled={onSettled}
         onToolbarChange={onToolbarChange}
         owner={owner}
         showDiff={showDiff}

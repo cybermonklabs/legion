@@ -214,15 +214,6 @@ const SCOPED_BODY = [
     fields: exclusions(["verdict", "state or routing tags"]),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/issues/{key}/result-carries"],
-      ["POST", "/api/v1/issues/{key}/result-carries/dry-run"],
-      ["POST", "/api/v2/issues/{key}/result-carries"],
-      ["POST", "/api/v2/issues/{key}/result-carries/dry-run"],
-    ]),
-    fields: exclusions(["carried_from", "earlier full commit id, a reference to code"]),
-  },
-  {
     match: routes([["POST", "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert"]]),
     fields: exclusions(["prevented_by.[].checks.[]", "references to other records"]),
   },
@@ -277,10 +268,20 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/issues/{key}/result-carries"],
+      ["POST", "/api/v2/issues/{key}/result-carries"],
+    ]),
+    fields: exclusions(["carried_from", "references to code, deployments or attachments"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/issues/{key}/result-carries/dry-run"],
       ["POST", "/api/v2/issues/{key}/result-carries/dry-run"],
     ]),
-    fields: exclusions(["reason", "result carry dry run; nothing is recorded"]),
+    fields: exclusions(
+      ["carried_from", "references to code, deployments or attachments"],
+      ["reason", "result dry run; nothing is recorded"]
+    ),
   },
   {
     match: routes([
@@ -353,29 +354,6 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
-      ["POST", "/api/v1/_test/backlink-hold"],
-      ["DELETE", "/api/v1/_test/backlink-hold"],
-      ["POST", "/api/v2/_test/backlink-hold"],
-      ["DELETE", "/api/v2/_test/backlink-hold"],
-    ]),
-    fields: exclusions(["issues.[]", "test-only control input"]),
-  },
-  {
-    match: routes([
-      ["POST", "/api/v1/_test/node-visibility"],
-      ["POST", "/api/v2/_test/node-visibility"],
-    ]),
-    fields: exclusions(["visibility", "test-only control input"]),
-  },
-  {
-    match: routes([
-      ["POST", "/api/v1/artifacts/{id}/_test/suggestion-mark"],
-      ["POST", "/api/v2/_test/artifacts/{id}/suggestion-mark"],
-    ]),
-    fields: exclusions(["mark_id", "test-only control input"]),
-  },
-  {
-    match: routes([
       ["PUT", "/api/v1/artifacts/_test/safe-delete"],
       ["PUT", "/api/v2/_test/artifacts/safe-delete"],
     ]),
@@ -415,31 +393,34 @@ const SCOPED_BODY = [
     ),
   },
   {
-    match: routes([
-      ["POST", "/api/v2/going-requests"],
-      ["POST", "/api/v2/going-runs"],
-    ]),
-    fields: exclusions([
-      "context.block context.issue context.path context.project",
-      "references to other records (the page, project, issue and block the question was asked from)",
-    ]),
-  },
-  {
-    match: routes([["POST", "/api/v2/going-runs"]]),
+    match: routes([["POST", "/api/v2/going-requests"]]),
     fields: exclusions(
-      ["continues", "references to other records (the run it follows)"],
-      ["level line mode", "state or routing tags"]
+      ["context.block context.path context.project", "unused context inputs on this route"],
+      [
+        "context.issue",
+        "current-page context hint, only presence affects answer validation, not stored or displayed prose",
+      ]
     ),
   },
   {
     match: routes([["PUT", "/api/v2/going-requests/{id}/cancellation"]]),
-    fields: exclusions(["reason", "cancellation state (stopped or superseded)"]),
+    fields: exclusions(["reason", "state or routing tags (empty, stopped or superseded)"]),
   },
   {
     match: routes([["PUT", "/api/v2/going-runs/{id}/plan-review"]]),
     fields: exclusions(
-      ["decision", "plan approval state (approve or reject)"],
-      ["version", "the displayed plan version, a write precondition"]
+      ["decision", "state or routing tags (approve or reject)"],
+      ["version", "write precondition, not the replacement"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v2/going-runs"]]),
+    fields: exclusions(
+      [
+        "continues context.block context.issue context.path context.project",
+        "references to other records (the run it follows, and the page, project, issue and block it was asked from)",
+      ],
+      ["level line mode", "state or routing tags"]
     ),
   },
   {
@@ -504,13 +485,6 @@ const SCOPED_QUERY = [
       ["as", "test-only stream selector"],
       ["before", "test-only history cursor the hook answers"]
     ),
-  },
-  {
-    match: routes([
-      ["DELETE", "/api/v1/_test/backlink-subscribe-hold"],
-      ["DELETE", "/api/v2/_test/backlink-subscribe-hold"],
-    ]),
-    fields: exclusions(["issue", "test-only control input"]),
   },
 ];
 export const UPLOAD_METADATA_FIELDS = ["name", "summary"] as const;

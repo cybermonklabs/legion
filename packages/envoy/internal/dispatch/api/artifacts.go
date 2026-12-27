@@ -1241,15 +1241,21 @@ func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts
 		return nil, nil
 	}
 	type textRead struct {
-		blockDescription
-		version   *int
-		unsettled bool
+		references map[string]model.BlockReferences
+		embedding  map[string]string
+		version    *int
+		unsettled  bool
 	}
 	reads := make([]textRead, len(texts))
 	batch := &pgx.Batch{}
 	for index, artifactID := range artifactIDs {
 		if withBlocks {
-			reads[index].queue(batch, artifactID)
+			batch.Queue(blockReferencesStatement, artifactID).Query(func(rows pgx.Rows) error {
+				var err error
+				reads[index].references, err = scanBlockReferences(rows)
+				return err
+			})
+			refs.QueueBlockEmbeddingStates(batch, refs.DocumentWindowKind, artifactID, &reads[index].embedding)
 		}
 		// kept for one release: stored-ask-state
 		batch.Queue(versionOfTextStatement, artifactID, texts[index].Kept).QueryRow(func(row pgx.Row) error {
@@ -1258,7 +1264,12 @@ func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts
 			return err
 		})
 	}
-	if err := s.sendReadBatch(ctx, batch); err != nil {
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}
 	answers := make([]artifactText, len(texts))
@@ -1272,15 +1283,6 @@ func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts
 		answers[index] = answeredText(text, blocks, read.version, read.unsettled)
 	}
 	return answers, nil
-}
-
-func (s *server) sendReadBatch(ctx context.Context, batch *pgx.Batch) error {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	return tx.SendBatch(ctx, batch).Close()
 }
 
 func (s *server) documentDeleteCount(ctx context.Context, artifactID string) (*int64, error) {
@@ -1334,34 +1336,6 @@ func (s *server) documentBlocks(ctx context.Context, artifactID string) ([]model
 	return blocks, nil
 }
 
-func (s *server) documentBlockLists(ctx context.Context, artifactIDs []string) ([][]model.ArtifactBlock, error) {
-	if len(artifactIDs) == 1 {
-		blocks, err := s.documentBlocks(ctx, artifactIDs[0])
-		if err != nil {
-			return nil, err
-		}
-		return [][]model.ArtifactBlock{blocks}, nil
-	}
-	lists, readErr := s.deps.Docs.BlocksOfEach(ctx, artifactIDs)
-	if len(lists) > 0 {
-		descriptions := make([]blockDescription, len(lists))
-		batch := &pgx.Batch{}
-		for index := range lists {
-			descriptions[index].queue(batch, artifactIDs[index])
-		}
-		if err := s.sendReadBatch(ctx, batch); err != nil {
-			return nil, err
-		}
-		for index, blocks := range lists {
-			describeBlocksFrom(blocks, descriptions[index].references, descriptions[index].embedding)
-		}
-	}
-	if readErr != nil {
-		return nil, readErr
-	}
-	return lists, nil
-}
-
 func (s *server) describeBlocks(ctx context.Context, artifactID string, blocks []model.ArtifactBlock) error {
 	references, err := s.blockReferences(ctx, artifactID)
 	if err != nil {
@@ -1386,20 +1360,6 @@ func describeBlocksFrom(blocks []model.ArtifactBlock, references map[string]mode
 		blocks[index].References = counts
 		blocks[index].Embedding = blockEmbedding(embedding, blocks[index].ID)
 	}
-}
-
-type blockDescription struct {
-	references map[string]model.BlockReferences
-	embedding  map[string]string
-}
-
-func (description *blockDescription) queue(batch *pgx.Batch, artifactID string) {
-	batch.Queue(blockReferencesStatement, artifactID).Query(func(rows pgx.Rows) error {
-		var err error
-		description.references, err = scanBlockReferences(rows)
-		return err
-	})
-	refs.QueueBlockEmbeddingStates(batch, refs.DocumentWindowKind, artifactID, &description.embedding)
 }
 
 func (s *server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
@@ -2400,7 +2360,7 @@ const (
 		from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 	projectDocumentReferencesSQL = `
 			select ` + docs.ArtifactColumns + `
-			from artifacts` + docs.ArtifactDeletionJoin + ` where project_key = $1 and issue_key is null and session_id is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
+			from artifacts` + docs.ArtifactDeletionJoin + ` where project_key = $1 and issue_key is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 )
 
 func (s *server) loadDocumentReferences(ctx context.Context, q queryer, target artifactTarget) ([]model.Artifact, error) {

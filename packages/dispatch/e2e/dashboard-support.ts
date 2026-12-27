@@ -1,5 +1,4 @@
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
-import { getIssueStoredCount } from "./api";
 import {
   type DashboardSeed,
   type HandoffPhase,
@@ -47,16 +46,23 @@ export const LINKED_STEPS: readonly Step[] = STEPS.filter((step) => roundsOf(ste
 
 export const ROLE_WORDS: Readonly<Record<string, string>> = {
   failed: "failed",
+  "failed to start": "failed",
   idle: "idle",
   launch_uncertain: "starting",
   launching: "starting",
   queued: "starting",
   ready: "idle",
   registered: "idle",
+  running: "idle",
   shim_connected: "starting",
+  starting: "starting",
   suspended: "paused",
   working: "in a turn",
 };
+
+export function roleWordsOf(role: { readonly state: string; readonly in_turn?: boolean }): string {
+  return role.in_turn === true ? "in a turn" : (ROLE_WORDS[role.state] ?? "in another state");
+}
 
 export const TILES = {
   children: "Children done",
@@ -116,12 +122,7 @@ export async function drawEveryItem(waiting: Locator, seed: DashboardSeed): Prom
   await expect(itemsOf(waiting)).toHaveCount(seed.items.length);
 }
 
-export function namedByR8(
-  seed: DashboardSeed,
-  method: string,
-  sent: URL,
-  countForm: "stored" | "stored_or_live"
-): boolean {
+export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boolean {
   if (method !== "GET") return false;
   const issue = `/api/v1/issues/${seed.key}`;
   const query = [...sent.searchParams]
@@ -131,12 +132,6 @@ export function namedByR8(
   const threads = seed.items.filter((item) => item.kind === "thread").map((item) => item.id);
   switch (sent.pathname) {
     case issue:
-      return (
-        query ===
-        (countForm === "stored_or_live"
-          ? "artifacts=documents&referenced_by_count=stored_or_live&versions=latest"
-          : "referenced_by_count=stored")
-      );
     case `${issue}/handoffs`:
     case `${issue}/legion`:
     case `${issue}/decisions`:
@@ -207,17 +202,6 @@ export function newestOf(rounds: RoundIds, step: Step): string {
 
 export function olderOf(rounds: RoundIds, step: Step): readonly string[] {
   return idsOf(rounds, step).slice(0, -1);
-}
-
-const COUNT_STORED_TIMEOUT_MS = 15_000;
-
-export async function untilCountStored(key: string): Promise<void> {
-  await expect
-    .poll(async () => (await getIssueStoredCount(key)).referenced_by_count ?? null, {
-      message: `${test.info().title}: the worker did not store ${key}'s backlink count within ${COUNT_STORED_TIMEOUT_MS} ms`,
-      timeout: COUNT_STORED_TIMEOUT_MS,
-    })
-    .not.toBeNull();
 }
 
 function expectIssueReadsOnce(reads: ApiRequests, key: string): void {

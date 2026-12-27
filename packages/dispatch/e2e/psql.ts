@@ -155,11 +155,6 @@ export function spawnPsql(
   return spawn("psql", command.args, { env: command.env });
 }
 
-export function resetSession(): void {
-  session?.child.kill();
-  session = null;
-}
-
 async function send(
   open: Session,
   statement: string
@@ -237,24 +232,6 @@ export async function sqlAt(
   ]);
   const { stdout } = await execFileAsync("psql", command.args, { env: command.env, signal });
   return stdout.trim();
-}
-
-export async function sqlScriptAt(url: string, script: string): Promise<string> {
-  const command = psqlCommand(url, ["-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1", "-f", "-"]);
-  const child = spawn("psql", command.args, { env: command.env });
-  const out: Buffer[] = [];
-  const err: Buffer[] = [];
-  child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
-  child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
-  const exited = Promise.withResolvers<number | null>();
-  child.on("error", exited.reject);
-  child.on("close", exited.resolve);
-  child.stdin.end(script);
-  const code = await exited.promise;
-  if (code !== 0) {
-    throw new Error(`psql exited ${code}: ${Buffer.concat(err).toString().trim()}`);
-  }
-  return Buffer.concat(out).toString().trim();
 }
 
 export async function dropDatabase(server: string, name: string): Promise<void> {

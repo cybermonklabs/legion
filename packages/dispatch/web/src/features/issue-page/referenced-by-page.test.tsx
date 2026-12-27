@@ -314,46 +314,6 @@ function stubDetailsReads(details: IssueDetails): () => void {
   };
 }
 
-test("Details' Referenced by draws the issue's count without reading the list, and keeps the list's row count apart", async () => {
-  const user = userEvent.setup();
-  const restore = stubDetailsReads({ ...issue, referenced_by_count: 5 });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(READ);
-  const listReads = () =>
-    getReferences.mock.calls.filter(([to, options]) => to === REFERENCE && options === undefined)
-      .length;
-  const drawer: MarginDrawer = {
-    closedByReader: () => false,
-    open: true,
-    setOpen: () => undefined,
-    setPage: () => undefined,
-  };
-  const { unmount } = renderDetails(drawer);
-
-  try {
-    const toggle = await screen.findByRole("button", { name: referencedByControlName(5) });
-    await waitFor(() =>
-      expect(getReferences).toHaveBeenCalledWith(REFERENCE, { kind: "blocked_by" })
-    );
-    expect(toggle).toHaveAccessibleName(referencedByControlName(5));
-    expect(listReads(), "Details read the list before the reader opened it").toBe(0);
-
-    await user.click(toggle);
-    const list = await screen.findByRole("region", { name: "Referenced by" });
-    expect(await within(list).findByRole("link", { name: "Comment · CORE-2" })).toBeInTheDocument();
-    expect(listReads()).toBe(1);
-    expect(
-      toggle,
-      "opening the list overwrote the issue's count on Referenced by's control"
-    ).toHaveAccessibleName(referencedByControlName(5));
-    expect(within(list).getByTestId("referenced-by-list-count")).toHaveTextContent(
-      "1 reference listed"
-    );
-  } finally {
-    unmount();
-    getReferences.mockRestore();
-    restore();
-  }
-});
 test("with page each excerpt is drawn whole, with no clamp and no Show more, and without page it is clamped as before", async () => {
   const lines = Array.from({ length: 6 }, (_, index) => `Line ${index + 1} of the citing comment.`);
   const excerpt = lines.join("\n");
@@ -431,7 +391,7 @@ function notesBlock(block: string): GraphEdge {
   };
 }
 
-test("Details' Referenced by draws 20 rows at a time as one list across its sources, and its list counts them all", async () => {
+test("Details' Referenced by draws 20 rows at a time as one list across its sources, and its control counts them all", async () => {
   const user = userEvent.setup();
   const restore = stubDetailsReads({ ...issue, referenced_by_count: 45 });
   const comments = Array.from({ length: 42 }, (_, index) => otherIssueComment(index + 1));
@@ -454,11 +414,14 @@ test("Details' Referenced by draws 20 rows at a time as one list across its sour
   const { unmount } = renderDetails(drawer);
 
   try {
-    await user.click(await screen.findByRole("button", { name: referencedByControlName(45) }));
-    const list = await screen.findByRole("region", { name: "Referenced by" });
-    expect(await within(list).findByTestId("referenced-by-list-count")).toHaveTextContent(
-      "45 references listed"
+    await user.click(
+      await screen.findByRole("button", { name: referencedByControlName(undefined) })
     );
+    expect(
+      await screen.findByRole("button", { name: referencedByControlName(45) }),
+      "Referenced by's control does not count every row of the list"
+    ).toBeInTheDocument();
+    const list = screen.getByRole("region", { name: "Referenced by" });
     const rows = () => [...list.querySelectorAll<HTMLElement>(":scope > ul > li > ul > li")];
     expect(rows(), "the list does not draw its first 20 rows").toHaveLength(20);
     const notes = rows()[19]?.parentElement;

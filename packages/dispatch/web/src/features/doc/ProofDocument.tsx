@@ -230,7 +230,6 @@ export interface ProofDocumentProps {
   onAskAnswered?: AskAnswered;
   onEditorConstructed?(editor: Pick<EditorHandle, "view">): void;
   onEditorHandle?(handle: EditorHandle | undefined): void;
-  onSettled?(): void;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
   onUnavailable?(reason: string): void;
   onVersionChange(version: number | null): void;
@@ -322,7 +321,6 @@ export function ProofDocument({
   onAskAnswered,
   onEditorConstructed,
   onEditorHandle,
-  onSettled,
   onToolbarChange,
   onUnavailable,
   onVersionChange,
@@ -358,8 +356,6 @@ export function ProofDocument({
   onEditorConstructedRef.current = onEditorConstructed;
   const onEditorHandleRef = useRef(onEditorHandle);
   onEditorHandleRef.current = onEditorHandle;
-  const onSettledRef = useRef(onSettled);
-  onSettledRef.current = onSettled;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [pending, setPending] = useState<PendingState | undefined>(undefined);
   const [refusedEdits, setRefusedEdits] = useState<
@@ -481,14 +477,6 @@ export function ProofDocument({
     newerContent ||
     removedAdmission !== undefined;
   const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
-  const settled =
-    editorHandle !== undefined ||
-    shownLoadError !== undefined ||
-    admissionHidesEditor ||
-    syncGivenUp;
-  useEffect(() => {
-    if (settled) onSettledRef.current?.();
-  }, [settled]);
   const blockReferencesQuery = useQuery({
     ...artifactBlocksQuery(artifact.id),
     enabled: version === undefined,

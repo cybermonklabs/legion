@@ -8,7 +8,6 @@
  *  recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
  *  layer"). What stayed in `keyboard-palette.e2e.ts`, and why, is written there.
  */
-import type { PageOfIssueSummary } from "@legion/contracts/dispatch-api-v2";
 import { expect } from "@playwright/test";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
@@ -25,7 +24,6 @@ import { selectedRow } from "./inbox-pane";
 import { modKey, openIssue } from "./keyboard-palette";
 import { searchPath } from "./search";
 import { stubbed } from "./stub/stub-test";
-import { expectQueriesSettled, watchApiRequests } from "./traffic";
 
 const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -235,30 +233,10 @@ boardTest(
   "a board card's row runs on the card that opened the palette",
   async ({ page, scene }) => {
     await page.setViewportSize({ height: 900, width: 1280 });
-    const traffic = watchApiRequests(page);
-    const boardRead = page.waitForResponse((response) => {
-      const url = new URL(response.url());
-      return (
-        response.request().method() === "GET" &&
-        url.pathname === `/api/v2/projects/${scene.project}/issues` &&
-        url.searchParams.get("status") === "triage" &&
-        url.searchParams.get("limit") === "50" &&
-        url.searchParams.get("offset") === "0"
-      );
-    });
     await page.goto(`/projects/${scene.project}/issues`);
     await page.getByRole("button", { name: "Board" }).click();
-    const response = await boardRead;
-    expect(response.status()).toBe(200);
-    const column = (await response.json()) as PageOfIssueSummary;
-    expect(column).toMatchObject({
-      items: [{ key: scene.issue, status: "triage", title: "Board palette" }],
-      limit: 50,
-      offset: 0,
-      total: 1,
-    });
     const card = page.getByRole("article", { name: `${scene.issue} Board palette` });
-    await expectQueriesSettled(page, traffic, () => expect(card).toBeVisible());
+    await expect(card).toBeVisible();
     await page.locator("body").focus();
     await page.keyboard.press("j");
     await expect(card).toBeFocused();
@@ -278,9 +256,7 @@ boardTest(
       await expect.soft(actions.getByRole("option", { name: absent })).toHaveCount(0);
     }
     await actions.getByRole("option", { name: "Open issue" }).click();
-    await expectQueriesSettled(page, traffic, () =>
-      expect(page).toHaveURL(new RegExp(`/issues/${scene.issue}`))
-    );
+    await expect(page).toHaveURL(new RegExp(`/issues/${scene.issue}`));
   }
 );
 

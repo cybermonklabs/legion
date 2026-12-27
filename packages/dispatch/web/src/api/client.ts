@@ -1,14 +1,13 @@
 import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
-import {
-  type AgentInterruptNoAnswerCause,
-  AgentInterruptNoAnswerResponseSchema,
-  type AskThreadPage,
-  type AskThreadRow,
-  type CommentThreadPage,
-  type GitHubSnippetRead,
-  type IdempotencyLandedCode,
-  type InboxThreadKind,
-  type MessageThreadPage,
+import type {
+  AgentInterruptNoAnswerCause,
+  AskThreadPage,
+  AskThreadRow,
+  CommentThreadPage,
+  GitHubSnippetRead,
+  IdempotencyLandedCode,
+  InboxThreadKind,
+  MessageThreadPage,
 } from "@legion/contracts/dispatch-api";
 import {
   AUTH_NO_IDENTITY,
@@ -25,6 +24,7 @@ import {
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   REFERENCE_TARGETS_MAX,
+  readAgentInterruptNoAnswerCause,
   retryNoRoute,
   type Sleep,
   sleep,
@@ -192,8 +192,7 @@ export class ApiError extends Error {
     this.deletedAt = payload.deleted_at;
     this.deletedBy = payload.deleted_by;
     this.limit = payload.limit;
-    const noAnswer = AgentInterruptNoAnswerResponseSchema.safeParse(payload);
-    this.stopNoAnswerCause = noAnswer.success ? noAnswer.data.cause : undefined;
+    this.stopNoAnswerCause = readAgentInterruptNoAnswerCause(payload);
   }
 }
 
@@ -376,12 +375,6 @@ export function isCredentialFeatureOff(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "FEATURE_OFF";
 }
 
-export function isDeliveryNotConfigured(error: unknown): boolean {
-  return (
-    error instanceof ApiError && error.status === 404 && error.code === "DELIVERY_NOT_CONFIGURED"
-  );
-}
-
 export function isDocumentSchemaError(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.code === "DOC_SCHEMA";
 }
@@ -479,7 +472,6 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isUnauthorized(error) &&
     !isSourceNotFound(error) &&
     !isCredentialFeatureOff(error) &&
-    !isDeliveryNotConfigured(error) &&
     !isArtifactDeleted(error) &&
     !isDocumentSchemaError(error) &&
     !isDocumentUnloadable(error) &&
@@ -1532,26 +1524,8 @@ export class DispatchApiClient {
     return this.post("/api/v1/issues", {}, input, bounds);
   }
 
-  async getIssue(
-    key: string,
-    query?: Query<"/api/v1/issues/{key}", "get">,
-    options?: { signal?: AbortSignal }
-  ) {
-    const form = query?.referenced_by_count;
-    const init = options?.signal === undefined ? {} : { signal: options.signal };
-    const read = (sent?: Query<"/api/v1/issues/{key}", "get">) =>
-      this.read("/api/v1/issues/{key}", { key }, sent, init);
-    if (form !== "stored" && form !== "stored_or_live") {
-      return read(query);
-    }
-    try {
-      return await read(query);
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 400 && error.code === "INVALID_QUERY") {
-        return read({ ...query, referenced_by_count: form === "stored" ? "none" : undefined });
-      }
-      throw error;
-    }
+  getIssue(key: string, query?: Query<"/api/v1/issues/{key}", "get">) {
+    return this.read("/api/v1/issues/{key}", { key }, query);
   }
 
   getIssueMap(key: string) {
@@ -1611,18 +1585,6 @@ export class DispatchApiClient {
 
   getProjectLabels(key: string) {
     return this.read("/api/v2/projects/{key}/labels", { key });
-  }
-
-  getProjectDelivery(key: string, window?: { readonly from: string; readonly to: string }) {
-    return this.read(
-      "/api/v2/projects/{key}/delivery",
-      { key },
-      window === undefined ? {} : { from: window.from, to: window.to }
-    );
-  }
-
-  getProjectPipeline(key: string, at?: string) {
-    return this.read("/api/v2/projects/{key}/pipeline", { key }, at === undefined ? {} : { at });
   }
 
   getSessionAskCounts() {
@@ -2319,10 +2281,6 @@ export class DispatchApiClient {
     return this.read("/api/v1/references/questions", {}, { id, kind });
   }
 
-  getDeliveryRun(id: number) {
-    return this.read("/api/v1/delivery/runs/{id}", { id: String(id) });
-  }
-
   getDeliverySettings() {
     return this.read("/api/v1/settings/delivery", {});
   }
@@ -2346,25 +2304,6 @@ export class DispatchApiClient {
 
   async deleteLegionDaemon(project: string, bounds: WriteBounds): Promise<void> {
     await this.remove("/api/v1/projects/{key}/legion/daemon", { key: project }, bounds);
-  }
-
-  createDeliverySessionGroup(
-    input: Body<"/api/v1/delivery/session-groups", "post">,
-    bounds: WriteBounds
-  ) {
-    return this.post("/api/v1/delivery/session-groups", {}, input, bounds);
-  }
-
-  updateDeliverySessionGroup(
-    id: string,
-    input: Body<"/api/v1/delivery/session-groups/{id}", "patch">,
-    bounds: WriteBounds
-  ) {
-    return this.patch("/api/v1/delivery/session-groups/{id}", { id }, input, bounds);
-  }
-
-  async deleteDeliverySessionGroup(id: string, bounds: WriteBounds): Promise<void> {
-    await this.remove("/api/v1/delivery/session-groups/{id}", { id }, bounds);
   }
 
   getIssueSubscribers(key: string) {

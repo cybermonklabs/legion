@@ -25,7 +25,6 @@ type API interface {
 	TextWithToken(ctx context.Context, artifactID string) (string, string, error)
 	TextWithSchemaVersion(ctx context.Context, artifactID string) (versions.Stored, error)
 	Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error)
-	BlocksOfEach(ctx context.Context, artifactIDs []string) ([][]model.ArtifactBlock, error)
 	TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error)
 	TextWithTokenAndBlocks(ctx context.Context, artifactID string) (string, string, []model.ArtifactBlock, error)
 	BlockPath(ctx context.Context, artifactID, blockID string) (model.BlockPath, error)
@@ -70,10 +69,6 @@ type API interface {
 	Evict(ctx context.Context, artifactID string) error
 	CloseDeletedRoom(ctx context.Context, artifactID string) error
 	Quiesce(ctx context.Context) error
-	// ProcessID is this process's id among the envoy-dispatch processes on its database
-	// (Service.ProcessID), which the API's background work that names its process in a line or a
-	// connection's application_name names it by: the backlink count relay among them.
-	ProcessID() string
 }
 
 type Stored struct {

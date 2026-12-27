@@ -86,38 +86,6 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	requireEachAuthorKindAnswersItsAuthorAlone(t, ctx, database)
 }
 
-var readsOfStoredCounts = map[string]string{
-	"QueueStoredBacklinkCountRow": storedBacklinkCountReason,
-	"ReadStoredBacklinkCount":     storedBacklinkCountReason,
-}
-
-const storedBacklinkCountReason = "it reads the issue's stored backlink count, counted by the worker with the issue read's own statement, " +
-	"and picks the viewer's author, whole-credential and applicable person-scoped author parts by the keys function"
-
-func requireAReadOfStoredCounts(t *testing.T, read graphRead, marks, tests int) {
-	t.Helper()
-	if len(read.statements) == 0 {
-		t.Errorf("the %s read issued no statement, so nothing of it was checked", read.call)
-	}
-	keys := "c.part = any(" + backlinkKeysFunction.call("$3::jsonb") + ")"
-	for index, statement := range read.statements {
-		if !strings.Contains(statement, "public.issue_backlink_counts") || !strings.Contains(statement, keys) {
-			t.Errorf("statement %d of the %s read does not read issue_backlink_counts by the keys function over $3 (%s), which readsOfStoredCounts says it does (%s)\n%s",
-				index+1, read.call, keys, readsOfStoredCounts[read.function], statement)
-		}
-	}
-	for _, bound := range []string{graphstore.BoundAuthorKeySQL("p_credential"), graphstore.BoundCredentialKeySQL("p_credential")} {
-		if !strings.Contains(backlinkKeysFunction.text, bound) {
-			t.Errorf("the keys function %s the %s read calls does not hold %s over its parameter:\n%s",
-				backlinkKeysFunction.name, read.call, bound, backlinkKeysFunction.text)
-		}
-	}
-	if marks != 0 || tests != 0 {
-		t.Errorf("the %s read binds %d predicate of the registry's and makes %d test of `visibility`: it reads the graph, so the registry's rule holds it rather than readsOfStoredCounts",
-			read.call, marks, tests)
-	}
-}
-
 const (
 	serverWork = "the server's own work: a pass or a write calls it, and its answer reaches no reader"
 	noNode     = "it answers no node: a fact about one row the caller names, never a node's id or text"
@@ -129,8 +97,6 @@ var readsWithoutAViewer = map[string]string{
 	"AskBlockHeld": serverWork + " - a writer of an ask's own edges reads whether the block index of the document " +
 		"the ask names still holds that block as an ask block; it is a fact of that index, it answers no reader, and the " +
 		"caller then writes edges with their own predicates, which every read of the graph binds",
-	"BacklinkCountOwed": noNode + " - whether the issue backlink count's tables still owe the issue its caller names a count, " +
-		"which GET /api/v1/_test/backlink-owed answers under the test hooks alone",
 	"BlockChanges":         nodeDetail,
 	"BlockEmbeddingStates": nodeDetail,
 	"BlockIndexing.Cited":  serverWork + " - a version write reads the blocks that cite the blocks its index changes, to count what it moves",
@@ -220,12 +186,10 @@ var readsWithoutAViewer = map[string]string{
 	"RecordedBlockTextAt": nodeDetail + " - the results read and the check-states settler read the texts of one check block " +
 		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
 	"RemovedBlockNode": nodeDetail,
-	"RemovedDocumentBlocks": serverWork + " - the test hook's removal reads the store's statement of the document's blocks " +
-		"to state each block gone and retract each link out of it",
-	"ScopeSources": serverWork,
-	"SourceText":   serverWork,
-	"StaleLensesOn": serverWork + " - a document's removal and the test hook's removal read the stale lenses on the removed " +
-		"document to take each gone with all that stands beneath it, those its caller may not see included",
+	"ScopeSources":     serverWork,
+	"SourceText":       serverWork,
+	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
+		"gone with all that stands beneath it, those its caller may not see included",
 	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
 	"Unstamped": serverWork + " - a late index pass reads, inside the transaction that then stamps, whether its stamp has rows of the " +
 		"source to fill; it answers a yes or no and no node",
@@ -306,10 +270,6 @@ func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 	}
 	t.Logf("the %s read binds %d predicate of the registry's and makes %d test of `visibility` over %d statements",
 		read.call, marks, tests, len(read.statements))
-	if _, storedCounts := readsOfStoredCounts[read.function]; storedCounts {
-		requireAReadOfStoredCounts(t, read, marks, tests)
-		return
-	}
 	if marks == 0 || tests == 0 {
 		t.Errorf("the %s read binds %d predicate of the registry's and makes %d test of `visibility` in all of its %d statements: a read of the graph that binds no visibility rule answers every node to everyone\n%s",
 			read.call, marks, tests, len(read.statements), strings.Join(read.statements, "\n----\n"))
@@ -595,25 +555,6 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 		record("IssueDescendants", "IssueDescendants of CORE-1", func() error {
 			_, err := IssueDescendants(ctx, recorder, who, "CORE-1")
 			return err
-		})
-	})
-	family("StoredBacklinkCount", func(recorder *recordingQueryer, record recordCall) {
-		record("ReadStoredBacklinkCount", "ReadStoredBacklinkCount of CORE-1", func() error {
-			_, err := ReadStoredBacklinkCount(ctx, recorder, "CORE-1", BacklinkDefinition{ID: "no-such-definition"}, who)
-			return err
-		})
-		record("QueueStoredBacklinkCountRow", "QueueStoredBacklinkCountRow of CORE-1", func() error {
-			batch := &pgx.Batch{}
-			row := WithStoredBacklinkCount(func(column string) string { return `select $1::text` + column })
-			var stored StoredBacklinkCount
-			QueueStoredBacklinkCountRow(batch, row, "CORE-1", BacklinkDefinition{ID: "no-such-definition"}, who, &stored, func(answered pgx.Row, count **int) error {
-				var key string
-				return answered.Scan(&key, count)
-			})
-			for _, queued := range batch.QueuedQueries {
-				recorder.statements = append(recorder.statements, queued.SQL)
-			}
-			return database.Pool.SendBatch(ctx, batch).Close()
 		})
 	})
 	family("DeletedDocumentBlockNames", func(recorder *recordingQueryer, record recordCall) {

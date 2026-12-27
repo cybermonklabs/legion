@@ -1265,48 +1265,6 @@ func (s *Service) Blocks(ctx context.Context, artifactID string) ([]model.Artifa
 	return blocks, err
 }
 
-func (s *Service) BlocksOfEach(ctx context.Context, artifactIDs []string) ([][]model.ArtifactBlock, error) {
-	type heldRead struct {
-		read *documentRead
-		tree *pmdoc.Node
-		cold bool
-	}
-	held := make([]heldRead, 0, len(artifactIDs))
-	var cold []string
-	var heldErr error
-	for _, artifactID := range artifactIDs {
-		read, tree, isHeld, err := s.heldDocument(ctx, artifactID, readRendered)
-		if err != nil {
-			heldErr = err
-			break
-		}
-		held = append(held, heldRead{read: read, tree: tree, cold: !isHeld})
-		if !isHeld {
-			cold = append(cold, artifactID)
-		}
-	}
-	stamps, stampErr := s.persistence.DocumentStamps(ctx, cold)
-	lists := make([][]model.ArtifactBlock, 0, len(held))
-	for index, document := range held {
-		if document.cold {
-			var stamp DocumentStamp
-			err := stampErr
-			if len(stamps) > 0 {
-				stamp, err, stamps = stamps[0], nil, stamps[1:]
-			}
-			if document.read, document.tree, err = s.coldReadAt(ctx, artifactIDs[index], stamp, err); err != nil {
-				return lists, err
-			}
-		}
-		_, blocks, _, err := renderedWithBlocks(document.read, document.tree)
-		if err != nil {
-			return lists, err
-		}
-		lists = append(lists, blocks)
-	}
-	return lists, heldErr
-}
-
 func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error) {
 	markdown, blocks, _, err := s.textWithBlocksAndState(ctx, artifactID)
 	return markdown, blocks, err
@@ -1314,14 +1272,9 @@ func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string
 
 func (s *Service) textWithBlocksAndState(ctx context.Context, artifactID string) (markdown string, blocks []model.ArtifactBlock, hasState bool, err error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
-	if err != nil {
-		return "", nil, false, err
-	}
-	return renderedWithBlocks(read, tree)
-}
-
-func renderedWithBlocks(read *documentRead, tree *pmdoc.Node) (markdown string, blocks []model.ArtifactBlock, hasState bool, err error) {
 	switch {
+	case err != nil:
+		return "", nil, false, err
 	case read != nil:
 		return read.markdown, slices.Clone(read.blocks), true, nil
 	case tree == nil:

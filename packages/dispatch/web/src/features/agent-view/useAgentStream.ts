@@ -16,8 +16,7 @@ import {
 } from "react";
 
 import { api, isAgentHistoryNoAnswer } from "../../api/client";
-import { liveSocketFor } from "../../api/live-socket";
-import type { LiveSocketConnection } from "../../api/live-socket-types";
+import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket";
 import { trackLiveDisplay } from "../../lib/browser-timings";
 import {
   type AgentHistory,

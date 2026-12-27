@@ -18,7 +18,6 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
-import { untilCountSettled } from "./live-socket-watch";
 import { issueReferenceName } from "./reference-surfaces";
 import { type APIResponse, expect, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
@@ -302,7 +301,6 @@ test("budget: a document in another project citing 25 documents reads no issue d
     )
   );
   const index = cited.map((doc) => `dispatch://OTHER/artifact/${doc.artifact.slug}`).join(" ");
-  await untilCountSettled(issue.key);
 
   const alice = await asUser(browser, "alice");
   try {

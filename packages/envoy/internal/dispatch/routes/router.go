@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -141,12 +140,11 @@ type AppContextOptions struct {
 	ResultsGitHubTokenSource     githubapp.RepositoryTokenSource
 	OIDC                         api.ServiceTokenVerifier
 	GitHubRate                   *githubrate.Counter
+	GitHubConditional            *githubapp.ConditionalReads
 	BrokerTokens                 *ciphertoken.Verifier
 	AgentStream                  agentstream.Source
 	AgentPublisher               api.AgentPublisher
 	Lifetime                     context.Context
-	BacklinkCounts               *api.BacklinkIdentity
-	BacklinkSweepLeases          duty.Leases
 	MergeWindowRepos             []string
 	MergeWindowQueueCaps         mergewindow.QueueCaps
 	ConflictWorker               *api.ForwardMergeWorker
@@ -159,6 +157,7 @@ type AppContextOptions struct {
 	SessionMoveConsumers         []api.ServiceSubject
 	ExclusionRosterReaders       map[string]string
 	SearchHedgeAfter             time.Duration
+	IssueStreamBound             time.Duration
 	SearchAddedIssues            bool
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
@@ -272,8 +271,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Events:                       opts.Events,
 		Notices:                      opts.Notices,
 		ResolveWriteDestinations:     opts.ResolveWriteDestinations,
-		BacklinkCounts:               opts.BacklinkCounts,
-		BacklinkSweepLeases:          opts.BacklinkSweepLeases,
 		MergeWindowRepos:             opts.MergeWindowRepos,
 		MergeWindowQueueCaps:         opts.MergeWindowQueueCaps,
 		ConflictWorker:               opts.ConflictWorker,
@@ -283,6 +280,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		GitHubTokenKeys:              opts.SigningKey,
 		GitHubOAuth:                  githubOAuth,
 		GitHubRate:                   opts.GitHubRate,
+		GitHubConditional:            opts.GitHubConditional,
 		OIDC:                         opts.OIDC,
 		BrokerTokens:                 opts.BrokerTokens,
 		AgentStream:                  opts.AgentStream,
@@ -296,6 +294,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SessionMoveConsumers:         opts.SessionMoveConsumers,
 		ExclusionRosterReaders:       opts.ExclusionRosterReaders,
 		SearchHedgeAfter:             opts.SearchHedgeAfter,
+		IssueStreamBound:             opts.IssueStreamBound,
 		SearchAddedIssues:            opts.SearchAddedIssues,
 		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
 		Files:                        opts.Files,

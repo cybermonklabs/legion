@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -32,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
@@ -99,10 +99,11 @@ type startupState struct {
 	met                    *metrics.Registry
 	shares                 *accesslog.Shares
 
+	gitHubConditional *githubapp.ConditionalReads
+
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases
 	appCtx       *routes.AppContext
-	backlinks    *refs.BacklinkIdentity
 
 	outboxPublisher *outbox.Outbox
 	outboxStopped   chan struct{}
@@ -126,7 +127,6 @@ type startupState struct {
 	waitIntakes      func()
 	waitFill         func()
 	waitCounts       func()
-	waitBacklinks    func()
 	waitPush         func()
 	waitShares       func()
 	waitCancel       func()
@@ -165,7 +165,6 @@ type startupLeases struct {
 	searchItemsFill         duty.Leases
 	textTreeFill            duty.Leases
 	checkStates             duty.Leases
-	backlinkSweep           duty.Leases
 	bootRepairs             duty.Leases
 	legionFacts             duty.Leases
 	intake                  delivery.IntakeLeases
@@ -194,7 +193,5 @@ type startupWakes struct {
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}
-	backlinkIdentity                                  <-chan struct{}
-	backlinkMarks, backlinkMarksMembers               <-chan struct{}
 	keptCounts                                        <-chan struct{}
 }

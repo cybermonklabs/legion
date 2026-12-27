@@ -4,11 +4,11 @@ import { useLocation } from "react-router-dom";
 
 import { ApiError, api, isArtifactDeleted } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
-import { userStateQuery } from "../../api/queries";
+import { issueQuery, userStateQuery } from "../../api/queries";
 import { type IssueRoute, isPrimaryDocumentArtifactRoute } from "../refs/page-routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { issueDocuments } from "./issue-documents";
-import { useIssueRead } from "./issue-page-read";
+
 export function useIssueDetail(route: IssueRoute) {
   const { search } = useLocation();
   const artifactRoute = route.kind === "artifact" ? route : undefined;
@@ -18,7 +18,7 @@ export function useIssueDetail(route: IssueRoute) {
   const askId = queryItem?.kind === "ask" ? queryItem.id : undefined;
   const highlightTerm =
     route.kind === "artifacts" ? undefined : firstHighlightTerm(query.get("q") ?? "");
-  const issue = useIssueRead(route.key);
+  const issue = useQuery(issueQuery(route.key));
   const state = useQuery(userStateQuery());
   const slug = artifactRoute?.slug;
   const listed = slug === undefined ? undefined : artifactAtAddress(issue.data?.artifacts, slug);

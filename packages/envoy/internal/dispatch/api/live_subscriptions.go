@@ -25,10 +25,6 @@ type liveSubscription interface{ stop() }
 type liveStreamer interface {
 	SendWait(ctx context.Context, frame any) error
 	Holds(scope string) bool
-	// Caller is the caller the socket's upgrade resolved, with its credential: what a view that
-	// checks its reader's right to what it shows resolves, at its subscribe and again later
-	// (access.Resolve), since no frame carries a credential.
-	Caller() model.Actor
 }
 
 type runningSubscription struct {
@@ -150,8 +146,6 @@ func (stream *liveSubscriptionStream) ended(ctx context.Context) error {
 }
 
 func (stream *liveSubscriptionStream) Holds(scope string) bool { return stream.socket.holds(scope) }
-
-func (stream *liveSubscriptionStream) Caller() model.Actor { return stream.socket.caller }
 
 func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	sub := frame.Sub

@@ -104,6 +104,73 @@ func (read scopedRead) wantStatus() int { return cmp.Or(read.status, http.Status
 
 func (read scopedRead) conditional() bool { return (read.kept || read.etag) && !read.asOf }
 
+type scopedReadGroup string
+
+const (
+	scopedReadGroupInboxAndPersonal  scopedReadGroup = "inbox and personal"
+	scopedReadGroupSearchAndRefs     scopedReadGroup = "search and references"
+	scopedReadGroupAsksAndMessages   scopedReadGroup = "asks and messages"
+	scopedReadGroupCommentsAndEvents scopedReadGroup = "comments and events"
+)
+
+var scopedReadGroups = []scopedReadGroup{
+	scopedReadGroupInboxAndPersonal,
+	scopedReadGroupSearchAndRefs,
+	scopedReadGroupAsksAndMessages,
+	scopedReadGroupCommentsAndEvents,
+}
+
+var scopedDocumentInventoryParts = [][]scopedReadGroup{
+	{scopedReadGroupInboxAndPersonal, scopedReadGroupSearchAndRefs},
+	{scopedReadGroupAsksAndMessages, scopedReadGroupCommentsAndEvents},
+}
+
+func scopedReadGroupOf(read scopedRead) (scopedReadGroup, bool) {
+	rel := strings.TrimPrefix(read.route, "/api/v1/")
+	if rel == read.route {
+		rel = strings.TrimPrefix(read.route, "/api/v2/")
+	}
+	if rel == read.route {
+		return "", false
+	}
+	switch rel {
+	case "me/inbox", "inbox", "me/replies", "me/threads", "me/answers",
+		"agents/{session_id}/messages", "broadcasts/{id}",
+		"people/{login}/nodes", "nodes",
+		"issues/{key}", "issues/{key}/decisions":
+		return scopedReadGroupInboxAndPersonal, true
+	case "search", "search/results", "search-results",
+		"references", "issues/{key}/references", "reference-targets":
+		return scopedReadGroupSearchAndRefs, true
+	case "asks", "asks/{id}", "issues/{key}/asks", "artifacts/{id}/asks",
+		"messages/{id}", "issues/{key}/messages", "issues/{key}/messages/{id}":
+		return scopedReadGroupAsksAndMessages, true
+	case "comments/{id}", "issues/{key}/comments", "artifacts/{id}/comments",
+		"issues/{key}/events", "artifacts/{id}/events":
+		return scopedReadGroupCommentsAndEvents, true
+	default:
+		return "", false
+	}
+}
+
+func scopedReadsInGroups(t *testing.T, reads []scopedRead, groups ...scopedReadGroup) []scopedRead {
+	t.Helper()
+	var selected []scopedRead
+	for _, read := range reads {
+		group, ok := scopedReadGroupOf(read)
+		if !ok {
+			t.Fatalf("inventory read %s belongs to no route group (scopedReadGroupOf)", read.name())
+		}
+		if slices.Contains(groups, group) {
+			selected = append(selected, read)
+		}
+	}
+	if len(selected) == 0 {
+		t.Fatalf("route groups %v select no reads", groups)
+	}
+	return selected
+}
+
 var (
 	scopedArrayOfComments = []scopedTextAt{{path: "[]", kind: "comment"}, {path: "[].reply_block", id: scopedReadHolder}}
 	scopedArrayOfAsks     = []scopedTextAt{{path: "[]", kind: "ask"}}
@@ -568,7 +635,7 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v1/issues/{key}/references", kinds: every(),
 			target: func(f *scopedReadFixture) string { return "/api/v1/issues/" + f.target + "/references" },
 			texts:  []scopedTextAt{{path: "links[].node"}, {path: "linked_from[].node"}}, expect: mentioning, etag: true},
-		{route: "/api/v1/issues/{key}/references", form: "referenced by disclosure", kinds: every(),
+		{route: "/api/v1/issues/{key}/references", form: "paged incoming links", kinds: every(),
 			target: func(f *scopedReadFixture) string {
 				return "/api/v1/issues/" + f.target + "/references?direction=in&limit=200"
 			},
@@ -668,7 +735,7 @@ var scopedReadForms = map[string][]string{
 	"GET /api/v1/search":                  {"", "at a cut"},
 	"GET /api/v1/search/results":          {"", "one kind", "at a cut"},
 	"GET /api/v2/search-results":          {"", "one kind"},
-	"GET /api/v1/issues/{key}/references": {"", "referenced by disclosure"},
+	"GET /api/v1/issues/{key}/references": {"", "paged incoming links"},
 	"GET /api/v2/issues/{key}/references": {"linked from"},
 	"GET /api/v1/people/{login}/nodes":    {""},
 	"GET /api/v2/nodes":                   {"a person"},

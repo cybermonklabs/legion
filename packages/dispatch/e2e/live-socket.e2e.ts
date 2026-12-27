@@ -29,7 +29,7 @@ import {
   rotateLiveSockets,
   setAgentStreamResponder,
 } from "./api";
-import { seedDeliveryFixture } from "./delivery-seed";
+import { waitingOf } from "./dashboard-support";
 import { listTrigger, pickFromList } from "./filters";
 import { entryChunkOf, webDistOf } from "./harness-processes";
 import { keptEntry, outage, pendingWrites, watchAnswers, watchWrites } from "./keyed-writes";
@@ -45,7 +45,6 @@ import {
   type LiveSocketHandshakes,
   type LiveSockets,
   probeLiveSocketUpgrade,
-  untilCountSettled,
   watchLiveSocketHandshakes,
   watchLiveSockets,
 } from "./live-socket-watch";
@@ -196,39 +195,6 @@ function trackIssueReads(page: Page, key: string): string[] {
   return reads;
 }
 
-async function firstShownCount(page: Page, key: string): Promise<number> {
-  const response = await page.waitForResponse((answer) => {
-    const url = new URL(answer.url());
-    return (
-      url.pathname === `/api/v1/issues/${key}` &&
-      url.searchParams.get("referenced_by_count") === "stored_or_live"
-    );
-  });
-  const { referenced_by_count: count } = (await response.json()) as {
-    referenced_by_count: unknown;
-  };
-  if (typeof count !== "number") {
-    throw new Error(
-      `the page's first read of ${key} answered referenced_by_count ${String(count)}`
-    );
-  }
-  return count;
-}
-
-function countReadFrames(sockets: LiveSockets, from: number, shown: number): number {
-  return sockets.backlinkCounts.filter(({ at, count }) => at >= from && count !== shown).length;
-}
-
-function withoutCountReads(reads: readonly string[], frames: number): string[] {
-  const left = [...reads];
-  for (let frame = 1; frame <= frames; frame++) {
-    const at = left.indexOf(ISSUE_PATH);
-    expect(at, `the page read the issue again on its count view's frame ${frame}`).not.toBe(-1);
-    left.splice(at, 1);
-  }
-  return left;
-}
-
 async function untilIssueReadsSettle(reads: readonly string[], traffic: ApiTraffic): Promise<void> {
   for (const read of FIRST_ISSUE_READS) await expect.poll(() => reads).toContain(read);
   await waitForReads(traffic);
@@ -247,8 +213,7 @@ function trackDocumentLoads(page: Page): string[] {
 // SLOW(>=2s): one socket for every live view is read over three live views, so the row loads and
 test("a tab holds one live socket for every live view @webkit @firefox", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
-  await createIssue({ project: "CORE", title: "Board issue" });
-  await seedDeliveryFixture();
+  const issue = await createIssue({ project: "CORE", title: "Board issue" });
   await setLiveSessions([agent]);
   await setAgentStreamResponder(agent.session_id, true);
 
@@ -266,15 +231,15 @@ test("a tab holds one live socket for every live view @webkit @firefox", async (
     await expect(page.getByTestId("agent-thread")).toBeVisible();
     await expect.poll(() => sockets.open.size).toBe(1);
 
-    await navigateInApp(page, "/delivery?mode=list");
-    await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+    await navigateInApp(page, `/issues/${issue.key}/dashboard`);
+    await expect(waitingOf(page.locator("#issue-dashboard-panel"))).toBeVisible();
     await expect.poll(() => sockets.open.size).toBe(1);
 
     const views = () =>
       sockets.sent.flatMap((frame) => (frame.type === "subscribe" ? [frame.view] : []));
     await expect.poll(views).toContainEqual({ kind: "events" });
     await expect.poll(views).toContainEqual({ kind: "agent", session_id: agent.session_id });
-    await expect.poll(views).toContainEqual(expect.objectContaining({ kind: "timeline" }));
+    await expect.poll(views).toContainEqual({ issue: issue.key, kind: "legion_issue" });
     expect(sockets.opened).toHaveLength(1);
   } finally {
     await alice.close();
@@ -288,8 +253,7 @@ const SILENCE_CHECK_MS = 15_000;
 test("no request to Dispatch stays open while the page idles", async ({ browser }) => {
   test.setTimeout(40_000);
   await createProject({ key: "CORE", name: "Core" });
-  await createIssue({ project: "CORE", title: "Board issue" });
-  await seedDeliveryFixture();
+  const issue = await createIssue({ project: "CORE", title: "Board issue" });
   await setLiveSessions([agent]);
   await setAgentStreamResponder(agent.session_id, true);
 
@@ -297,8 +261,8 @@ test("no request to Dispatch stays open while the page idles", async ({ browser 
   try {
     const board = await alice.newPage();
     const live = await alice.newPage();
-    const delivery = await alice.newPage();
-    const pages = [board, live, delivery] as const;
+    const dashboard = await alice.newPage();
+    const pages = [board, live, dashboard] as const;
     await alice.clock.install();
     const traffic = trackApiRequests(...pages);
     const sockets = pages.map(watchLiveSockets);
@@ -308,8 +272,8 @@ test("no request to Dispatch stays open while the page idles", async ({ browser 
     await expect(board.getByRole("region", { name: "Todo" })).toBeVisible();
     await live.goto(`/agents/${agent.session_id}/live`);
     await expect(live.getByTestId("agent-thread")).toBeVisible();
-    await delivery.goto("/delivery?mode=list");
-    await expect(delivery.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+    await dashboard.goto(`/issues/${issue.key}/dashboard`);
+    await expect(waitingOf(dashboard.locator("#issue-dashboard-panel"))).toBeVisible();
     for (const pageSockets of sockets) await untilFeedStarts(pageSockets);
     await waitForReads(traffic);
 
@@ -326,7 +290,6 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const baselineIssue = await createIssue({ project: "CORE", title: "Comment request control" });
-  await untilCountSettled(baselineIssue.key);
 
   const alice = await asUser(browser, "alice");
   try {
@@ -334,16 +297,13 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     const control = await alice.newPage();
     const controlTraffic = trackApiRequests(control);
     const controlReads = trackIssueReads(control, baselineIssue.key);
-    const controlSockets = watchLiveSockets(control);
     const controlSocket = control.waitForEvent("websocket", isLiveSocket);
-    const controlShown = firstShownCount(control, baselineIssue.key);
     await control.goto(`/issues/${baselineIssue.key}/activity`);
     await expect(control.getByText("Comment request control", { exact: true })).toBeVisible();
     await controlSocket;
     await untilIssueReadsSettle(controlReads, controlTraffic);
 
     const controlWindow = controlReads.length;
-    const controlFramesAt = controlSockets.received.length;
     const controlComment = await createComment(
       baselineIssue.key,
       { body: "Control comment request count" },
@@ -353,14 +313,10 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
       control.locator(`a[href="/issues/${baselineIssue.key}/comments/${controlComment.id}"]`)
     ).toBeVisible();
     await untilReadsSettle([control], controlTraffic);
-    const expectedReads = withoutCountReads(
-      controlReads.slice(controlWindow),
-      countReadFrames(controlSockets, controlFramesAt, await controlShown)
-    ).sort();
+    const expectedReads = controlReads.slice(controlWindow).sort();
     await control.close();
 
     const issue = await createIssue({ project: "CORE", title: "Rotation target" });
-    await untilCountSettled(issue.key);
     const page = await alice.newPage();
     const traffic = trackApiRequests(page);
     const reads = trackIssueReads(page, issue.key);
@@ -378,7 +334,6 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
       connect(route);
     });
     const first = page.waitForEvent("websocket", isLiveSocket);
-    const shown = firstShownCount(page, issue.key);
     await page.goto(`/issues/${issue.key}/activity`);
     await expect(page.getByText("Rotation target", { exact: true })).toBeVisible();
     await expect(page.getByRole("tab", { name: "Activity" })).toHaveAttribute(
@@ -398,7 +353,6 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
 
     if (held === undefined) throw new Error("the reopened live socket was not held");
     const rotationWindow = reads.length;
-    const rotationFramesAt = sockets.received.length;
     reconnectReleased.resolve();
     await expect.poll(() => sockets.received).toContain("event");
     await expect(
@@ -406,12 +360,7 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     ).toBeVisible();
     await expect(page.getByTestId("connection-pill")).toHaveCount(0);
     await untilReadsSettle([page], traffic);
-    expect(
-      withoutCountReads(
-        reads.slice(rotationWindow),
-        countReadFrames(sockets, rotationFramesAt, await shown)
-      ).sort()
-    ).toEqual(expectedReads);
+    expect(reads.slice(rotationWindow).sort()).toEqual(expectedReads);
   } finally {
     await alice.close();
   }
@@ -599,12 +548,9 @@ test("a change committed while the page loads is shown without a reload", async 
   }
 });
 
-test("a first live socket opening without a change makes no API request but its count frames' issue reads", async ({
-  browser,
-}) => {
+test("a first live socket opening without a change makes no API request", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Quiet page load" });
-  await untilCountSettled(issue.key);
 
   const alice = await asUser(browser, "alice");
   try {
@@ -627,31 +573,16 @@ test("a first live socket opening without a change makes no API request but its 
       }
     });
 
-    const shownAtLoad = firstShownCount(page, issue.key);
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(page.getByText("Quiet page load", { exact: true })).toBeVisible();
     await expect.poll(() => held !== undefined).toBe(true);
     await waitForReads(traffic);
     if (held === undefined) throw new Error("the first live socket was not held");
-    const framesAtOpen = sockets.received.length;
     countRequests = true;
     firstSocketReleased.resolve();
     await untilFeedStarts(sockets);
     await untilReadsSettle([page], traffic);
-    const shown = await shownAtLoad;
-    const [firstFrame] = sockets.backlinkCounts.filter(({ at }) => at >= framesAtOpen);
-    expect(firstFrame?.count, "the count view's first frame carries the count the page shows").toBe(
-      shown
-    );
-    expect(
-      requestsAfterOpen.map((url) => new URL(url)).map((url) => url.pathname + url.search)
-    ).toEqual(
-      Array.from(
-        { length: countReadFrames(sockets, framesAtOpen, shown) },
-        () =>
-          `/api/v1/issues/${issue.key}?referenced_by_count=stored_or_live&artifacts=documents&versions=latest`
-      )
-    );
+    expect(requestsAfterOpen).toEqual([]);
   } finally {
     await alice.close();
   }

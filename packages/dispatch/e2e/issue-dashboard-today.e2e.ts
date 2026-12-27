@@ -62,7 +62,7 @@ import {
   nextFive,
   olderOf,
   phaseLink,
-  ROLE_WORDS,
+  roleWordsOf,
   STEP_ROWS,
   STEPS,
   type Step,
@@ -71,7 +71,6 @@ import {
   TILES,
   testIdOf,
   trackBeforePress,
-  untilCountStored,
   waitingOf,
 } from "./dashboard-support";
 import { focusThePage } from "./issue-page-g";
@@ -80,6 +79,18 @@ import { withIssuePage } from "./issue-page-option";
 import { verificationCard } from "./issue-page-v";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
+
+const TODAYS_TABS: readonly (string | RegExp)[] = [
+  "Spec",
+  "Verification",
+  "Plan",
+  "Conversation",
+  "Children",
+  /^Artifacts( \d+)?$/,
+  "Activity",
+  "Decisions",
+  "Collaborators",
+];
 
 const PHASE_LINES = [
   "Waiting on a person",
@@ -104,7 +115,7 @@ async function openDashboard(page: Page, key: string): Promise<Locator> {
   return panel;
 }
 
-test("Dashboard is today's first tab, loads only when opened, and legacy Steps links open Plan", async ({
+test("Dashboard is today's first tab, opens at /dashboard and loads its chunk only when opened", async ({
   page,
 }) => {
   const key = await seedPhaseIssue(SEEDED_LEGION);
@@ -117,17 +128,15 @@ test("Dashboard is today's first tab, loads only when opened, and legacy Steps l
   });
   const reads = await watchLoad(page);
 
-  await page.goto(`/issues/${key}/steps`);
+  await page.goto(`/issues/${key}`);
   const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
-  await expect(tabs.first()).toHaveAccessibleName("Dashboard");
+  await expect(tabs).toHaveText(["Dashboard", ...TODAYS_TABS]);
   await expectNothingLater(page, reads, () =>
-    expect(page.getByRole("tab", { exact: true, name: "Plan" })).toHaveAttribute(
+    expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
       "aria-selected",
       "true"
     )
   );
-  await expect(page.locator("#issue-plan-panel")).toBeVisible();
-  await expect(page.getByRole("region", { name: "Other task runs empty state" })).toBeVisible();
   expect(chunks, "today's page fetched Dashboard's chunk before the tab opened").toEqual([]);
 
   await page.getByRole("tab", { exact: true, name: "Dashboard" }).click();
@@ -139,14 +148,19 @@ test("Dashboard is today's first tab, loads only when opened, and legacy Steps l
 
   await openDashboard(page, key);
 
+  await page.goto(`/issues/${key}`);
+  await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
+    "aria-selected",
+    "true"
+  );
   await focusThePage(page);
   await page.keyboard.press("t");
   const chord = page.getByTestId("chord-indicator");
   await expect(chord).toHaveText(/t/);
-  await page.keyboard.press("p");
+  await page.keyboard.press("w");
   await expect(chord).toHaveCount(0);
-  await expect(page).toHaveURL(new RegExp(`/issues/${key}/plan$`));
-  await expect(page.getByRole("tab", { exact: true, name: "Plan" })).toHaveAttribute(
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}$`));
+  await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
     "aria-selected",
     "true"
   );
@@ -292,7 +306,6 @@ async function expectCardOpened(
 test("pressing a counted phase opens its newest handoff in Conversation", async ({ page }) => {
   const key = await seedPhaseIssue(SEEDED_LEGION);
   const rounds = await writeRounds(key);
-  await untilCountStored(key);
   const reads = await watchLoad(page);
   const panel = await openDashboard(page, key);
   const track = await trackBeforePress(panel, reads, key, rounds);
@@ -668,6 +681,16 @@ test("the agents at work are the roles that hold a claim, in the role words", as
   expect(roles.map((role) => role.state).sort()).toEqual(
     EVERY_CLAIM_STATE.map((role) => role.state).sort()
   );
+  expect(
+    roles
+      .filter((role) => role.in_turn)
+      .map((role) => role.role)
+      .sort()
+  ).toEqual(
+    EVERY_CLAIM_STATE.filter((role) => role.inTurn === true || role.state === "working")
+      .map((role) => role.role)
+      .sort()
+  );
   const listed = roles.filter((role) => role.state !== "retired");
 
   const panel = await openDashboard(page, key);
@@ -675,11 +698,7 @@ test("the agents at work are the roles that hold a claim, in the role words", as
   await expect(agents, "Dashboard draws no agents at work").toBeVisible();
   await expect(agents.getByRole("listitem")).toHaveText(
     listed.map(
-      (role) =>
-        new RegExp(
-          `^${literal(role.role)}\\b[\\s\\S]*\\b${ROLE_WORDS[role.state] ?? "in another state"}$`,
-          "i"
-        )
+      (role) => new RegExp(`^${literal(role.role)}\\b[\\s\\S]*\\b${roleWordsOf(role)}$`, "i")
     )
   );
 });
@@ -709,12 +728,14 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
   await expectNothingLater(page, reads, () => expect(itemsOf(waiting)).toHaveCount(5));
   const shellRoutes = shellRoutesOf(shell);
   const dashboards = beyondShell(reads.requests, shellRoutes, shellPolls);
+  const openAsks = `/api/v1/issues/${seed.key}/asks?state=open`;
+  expect(
+    dashboards.filter(({ method, path }) => method === "GET" && path === openAsks),
+    "Dashboard reads its open asks once"
+  ).toHaveLength(1);
   expect(
     dashboards
-      .filter(
-        (sent) =>
-          !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard"), "stored_or_live")
-      )
+      .filter((sent) => !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard")))
       .map((sent) => `${sent.method} ${sent.path}`),
     "Dashboard's first load sent reads R8 does not name"
   ).toEqual([]);
@@ -744,7 +765,7 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
         const url = new URL(sent.path, "http://dashboard");
         return (
           !(sent.method === "GET" && url.pathname === "/api/v1/agents/states") &&
-          !namedByR8(seed, sent.method, url, "stored_or_live")
+          !namedByR8(seed, sent.method, url)
         );
       })
       .map((sent) => `${sent.method} ${sent.path}`),

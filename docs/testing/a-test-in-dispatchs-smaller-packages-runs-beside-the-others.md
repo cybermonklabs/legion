@@ -25,13 +25,8 @@ Only tests that ask for a filled template build one.
 Each of these `storetest` harnesses has found or made the template the tests clone (`storetest.Open`) in `TestMain`, before any test runs, so no test waits in that build.
 
 `internal/dispatch/refs` follows the same rule and runs 4 at once through the same `storetest.SetDefaultParallel`.
-Eighteen of its tests stay serial, each with its comment:
-the grammar re-index's xid window (`Measure` needs the process to itself), the statement timings, the excerpt statement plans, three resolver tests that replace the default logger, `TestAKindComparesTheAuthorOrTheCredentialItsEntryStates` (`visibility_comparison_test.go`), which adds two kinds to the process's node registry, three lock-wait tests (`lock_waits_test.go`), and eight tests of the backlink count.
-The lock-wait tests and `TestTheFillsAloneCountWaitsAtItsGateUnderTheCountsBound` (`backlink_statement_bound_test.go`) use a 200 ms role default that parallel work could exhaust.
-Three count tests change process-wide holds: `TestHeldIssuesAreNotCountedUntilReleased` (`backlink_fill_test.go`), `TestAWriteTheFillHoldsIsCountedOnceItsRoundEnds` (`backlink_worker_test.go`), and `TestReleasingTheIssueHoldWakesTheFillAndTheMarkLoop` (`backlink_wakes_test.go`).
-The other four hold loops or marks to wall-clock spans: `TestANewDefinitionWakesTheMarkLoopAndTheFill` (`backlink_worker_test.go`), and `TestTheMarkLoopProbeWakesItForAnOverdueMarkAlone`, `TestTheFillIsWokenByACountsCommitAndAfterItsEndByRegistrationAlone`, and `TestAFillIsWokenByAChangeOfMembershipAfterAClaimItSkippedEndsWithNoNotice` (`backlink_wakes_test.go`).
-Postgres does not share a `synctest` clock.
-The mark-delay tests substitute that clock only for the owed-issues read's current-time value, so real counts and the loop's timers run without a wall-clock race.
+Seven of its tests stay serial, each with its comment:
+the grammar re-index's xid window (`Measure` needs the process to itself), the statement timings, the excerpt statement plans, three resolver tests that replace the default logger, and `TestAKindComparesTheAuthorOrTheCredentialItsEntryStates` (`visibility_comparison_test.go`), which adds two kinds to the process's node registry.
 
 `internal/dispatch/cireconcile` also runs 4 at once through `storetest.SetDefaultParallel`.
 Each harness has its own database, GitHub stand-in and NATS account on the package's shared server.

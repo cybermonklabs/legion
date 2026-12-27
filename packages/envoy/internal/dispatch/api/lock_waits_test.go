@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -93,10 +92,14 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		})
 	}
 	sessionMoves := func(ctx context.Context, tx pgx.Tx) error { return lockSessionMoves(ctx, tx, "ses_lock_waits") }
+	githubLink := func(ctx context.Context, tx pgx.Tx) error {
+		return lockGitHubIssueLinks(ctx, tx, []string{"acme/widgets#1"})
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a conversation's artifacts (lockAgentArtifacts)", Hold: agentArtifacts, Wait: agentArtifacts},
 		{Name: "a project's issue dependencies (lockProjectIssueDependencies)", Hold: projectDependencies, Wait: projectDependencies},
 		{Name: "the deployment's issue dependencies (lockDeploymentIssueDependencies)", Hold: lockDeploymentIssueDependencies, Wait: lockDeploymentIssueDependencies},
+		{Name: "a GitHub issue link (lockGitHubIssueLinks)", Hold: githubLink, Wait: githubLink},
 		{Name: "a root's spec terms (lockSpecTerms)", Hold: specTerms, Wait: specTerms},
 		{Name: "a person's marks, exclusive (lockPersonMarks)", Hold: marks(marksAlone), Wait: marks(marksAlone)},
 		{Name: "a person's marks, shared beside the Inbox (lockPersonMarks)", Hold: marks(marksAlone), Wait: marks(marksBesideTheInbox)},
@@ -120,32 +123,6 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 				return err
 			},
 		},
-	})
-}
-
-// The test hook's lock of the node whose visibility it restates waits for its holder past the
-// role's default statement_timeout and gives its transaction back the bound in force before
-// (store.ExecLockWaitTag): a write of the node ahead holds its row through its whole transaction
-// (storetest.RequireLockWaitsPastTheRolesDefault).
-//
-//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
-func TestTheNodeVisibilityHooksLockWaitsPastTheRolesDefault(t *testing.T) {
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ($1, 'WAIT-1', 'issue', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
-	`, graphstore.KindIssue); err != nil {
-		t.Fatalf("write the node whose row the hook's lock waits on: %v", err)
-	}
-	node := func(ctx context.Context, tx pgx.Tx) error {
-		found, err := lockVisibilityNode(ctx, tx, graphstore.KindIssue, "WAIT-1")
-		if err == nil && !found {
-			return errors.New("the lock found no node issue/WAIT-1")
-		}
-		return err
-	}
-	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
-		{Name: "the node whose visibility the hook restates (lockVisibilityNode)", Hold: node, Wait: node},
 	})
 }
 

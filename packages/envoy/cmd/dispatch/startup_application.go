@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -38,9 +37,6 @@ func (startup *startupState) buildAppContext() bool {
 		built.CheckStatesCurrentHeadExpiry = !ciPollingAvailable
 	}
 	built.ParentStatusRule = parentStatusRule
-	backlinks := refs.NewBacklinkIdentity(database.Pool, startup.documentService.ProcessID(), nil)
-	built.BacklinkCounts = backlinks
-	built.BacklinkSweepLeases = startup.leases.backlinkSweep
 	built.StagedCI = true
 	recipientDeps := startup.roleHolderDeps(database)
 	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
@@ -79,7 +75,6 @@ func (startup *startupState) buildAppContext() bool {
 		}
 	}
 	startup.appCtx = appCtx
-	startup.backlinks = backlinks
 	startup.ciReconcileInterval = ciReconcileInterval
 	startup.ciInstance = &registeredInstance{}
 	startup.ciPollingAvailable = ciPollingAvailable

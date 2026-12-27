@@ -6,13 +6,13 @@ import {
   handoffsQuery,
   issueCoverageQuery,
   issueOpenAsksQuery,
+  issueQuery,
   standingResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { decisionHeading } from "../issue/decision-heading";
-import { useIssueRead } from "../issue/issue-page-read";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { useWaitingWalk } from "../issue-page/waiting";
 import { CachedNaming } from "../refs/agent-registry";
@@ -45,15 +45,14 @@ function threadReads(
 }
 
 export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
-  const issue = useIssueRead(issueKey, EVENT_FRESH);
+  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH });
   const results = useQuery({ ...standingResultsQuery(issueKey, false), ...EVENT_FRESH });
-  const coverageTrees = page === "new";
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey, coverageTrees), ...EVENT_FRESH });
-  const { items, loaded } = useWaitingItems(issueKey, coverageTrees);
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey, false), ...EVENT_FRESH });
+  const { items, loaded } = useWaitingItems(issueKey);
   const [drawn, setDrawn] = useState(WAITING_STEP);
   const walkRoot = useWaitingWalk({
     active: page === "new",

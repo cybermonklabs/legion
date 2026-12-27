@@ -189,9 +189,7 @@ func StoreWriteCallSites() map[string]string {
 		// (appendCausingEvent). Its driver removes a document no lens stands on, and a document a lens
 		// with a finding stands on too, holding each step that run takes in turn, the lens's and the
 		// finding's node rows and their state tuples among them.
-		"api/artifact_removal.go#removeArtifact":                           "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-		"api/artifact_removal_hook.go#removeTestArtifact":                  "api#TestTheRemovalHookTakesTheStoreLockOrder",
-		"api/route_api_v1_~test_node-visibility+post.go#setNodeVisibility": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+		"api/artifact_removal.go#removeArtifact": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 		// A document's retirement, in the same order under the document's
 		// owner row: its artifact node stated gone, then the artifact_retirements row that retires it, then
 		// document.retired and the node's facts under it.

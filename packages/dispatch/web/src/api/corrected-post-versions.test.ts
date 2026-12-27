@@ -1,9 +1,6 @@
 import { expect, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 
 import { correction, readAroundAFailedRefetch } from "../__tests__/correction-feed";
-import { markCorrectedPost } from "./corrected-post";
-import { issuePageQueryKey } from "./issue-cache";
 import type { Artifact, ArtifactVersionText, DispatchEvent, IssueDetails } from "./types";
 
 const COMMENT = "6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c";
@@ -71,70 +68,6 @@ test("a version a comment's delete renamed takes its new name in the issue's det
     before: [null, NAMED_AFTER_THE_BODY],
   });
   expect(read.kept).not.toContain(WORDS);
-});
-
-function issuePageRead(): IssueDetails {
-  return {
-    artifacts: [documentRead()],
-    key: "CORE-1",
-    referenced_by_count: 7,
-    updated_at: "2026-11-19T01:00:00Z",
-  } as unknown as IssueDetails;
-}
-
-const PAGE_FORMS = ["stored", "stored_or_live"] as const;
-
-const pageShown = (issue: IssueDetails | undefined) => ({
-  count: issue?.referenced_by_count,
-  names: versionNames(issue?.artifacts?.[0]),
-});
-
-test("a version a comment's delete renamed takes its new name in each issue page's entry, keeping its count, whose refetch fails", async () => {
-  for (const form of PAGE_FORMS) {
-    const read = await readAroundAFailedRefetch(
-      issuePageQueryKey("CORE-1", form),
-      issuePageRead(),
-      deleteEvent(),
-      pageShown
-    );
-    expect({ after: read.after, before: read.before, form }).toEqual({
-      after: { count: 7, names: [null, RENAMED] },
-      before: { count: 7, names: [null, NAMED_AFTER_THE_BODY] },
-      form,
-    });
-    expect(read.kept).not.toContain(WORDS);
-  }
-});
-
-test("a read of an issue page's entry out at a comment's delete that answers late with the version's old name leaves its new name", async () => {
-  for (const form of PAGE_FORMS) {
-    for (const cached of [false, true]) {
-      const queryKey = issuePageQueryKey("CORE-1", form);
-      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-      if (cached) client.setQueryData(queryKey, issuePageRead());
-      const late = Promise.withResolvers<IssueDetails>();
-      const out = client
-        .fetchQuery({ queryFn: () => late.promise, queryKey })
-        .catch(() => undefined);
-      markCorrectedPost(client, deleteEvent());
-      const shown = () => pageShown(client.getQueryData<IssueDetails>(queryKey));
-      expect({ cached, form, shown: shown() }).toEqual({
-        cached,
-        form,
-        shown: cached
-          ? { count: 7, names: [null, RENAMED] }
-          : { count: undefined, names: undefined },
-      });
-      late.resolve(issuePageRead());
-      await out;
-      expect({ cached, form, shown: shown() }).toEqual({
-        cached,
-        form,
-        shown: { count: 7, names: [null, RENAMED] },
-      });
-      client.clear();
-    }
-  }
 });
 
 test("a version a comment's delete renamed takes its new name in the document's own read, whose refetch fails", async () => {

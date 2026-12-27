@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
@@ -863,11 +862,10 @@ func TestAListWithARepeatedIDIsRefused(t *testing.T) {
 // snapshot, the delta of one deploy, a merge and a pull request leaving the window, the snapshot
 // a page subscribing afterwards gets (applying the delta to the first gives its body, but for the
 // freshness a delta never carries), a freshness verdict, an error, the event feed's start, one of
-// its events and its end, an agent view's responder verdict, the one agent frame whose data
-// Dispatch writes itself, and a backlink_count view's first frame, which carries the reader's
-// count, and a notice after it, which carries none. It writes a `legion` view's snapshot and delta
-// as well (liveLegionBoard): the delta sends the columns, the header and the event store's numbers
-// that moved, each whole. `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
+// its events and its end, and an agent view's responder verdict, the one agent frame whose data
+// Dispatch writes itself. It writes a `legion` view's snapshot and delta as well
+// (liveLegionBoard): the delta sends the columns, the header and the event store's numbers that
+// moved, each whole. `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
 // rewrites them.
 //
 // If this test fails because it is brittle, delete it.
@@ -932,12 +930,10 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 			Type: "error", Sub: "timeline-1", Code: "DELIVERY_NOT_CONFIGURED",
 			Message: "delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery",
 		},
-		"events_start.json":         liveEventsStart("events-1", 41, true),
-		"event.json":                event,
-		"ended.json":                liveEnded("events-1", liveEndedBehind),
-		"agent.json":                liveAgentFrame("agent-1", agentEventResponder, responderEvent(true)),
-		"backlink-count.json":       liveBacklinkCount("backlink-count-1", "ACME-1", nil),
-		"backlink-count-first.json": liveBacklinkCount("backlink-count-1", "ACME-1", &refs.StoredBacklinkCount{Count: 3, Stored: true}),
+		"events_start.json": liveEventsStart("events-1", 41, true),
+		"event.json":        event,
+		"ended.json":        liveEnded("events-1", liveEndedBehind),
+		"agent.json":        liveAgentFrame("agent-1", agentEventResponder, responderEvent(true)),
 	}
 	for name, frame := range frames {
 		got, err := json.MarshalIndent(frame, "", "  ")
@@ -972,7 +968,7 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 // refuses a member the struct does not declare, where the socket ignores one
 // (decodeSocketClientFrame, so a newer build's page is served): a key the contract gains that the
 // server does not read fails here, rather than reaching every page as a member the server quietly
-// drops. A backlink_count subscribe is also held to the view its kind starts: its issue a string.
+// drops.
 func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 	t.Parallel()
 	read := func(name string) []byte {
@@ -984,10 +980,9 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 		return data
 	}
 	for name, kind := range map[string]string{
-		"subscribe_timeline.json":       deliveryLiveTimeline,
-		"subscribe_events.json":         liveEventsView,
-		"subscribe_agent.json":          liveAgentView,
-		"backlink-count-subscribe.json": liveBacklinkCountView,
+		"subscribe_timeline.json": deliveryLiveTimeline,
+		"subscribe_events.json":   liveEventsView,
+		"subscribe_agent.json":    liveAgentView,
 	} {
 		frame := decodeSocketFrameAs[LiveSubscribe](t, read(name))
 		if frame.Type != "subscribe" || frame.Sub == "" || frame.View.Kind != kind {
@@ -1007,10 +1002,6 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 			complete = resume != nil
 		case liveAgentView:
 			complete = !hasLiveResume(frame.Resume) && frame.View.SessionID != nil
-		case liveBacklinkCountView:
-			var issue string
-			err = json.Unmarshal(frame.View.Issue, &issue)
-			complete = !hasLiveResume(frame.Resume) && issue != ""
 		}
 		if err != nil || !complete {
 			t.Errorf("%s = %+v with resume %s, want every member its view's kind takes, as that kind's (%v)", name, frame, frame.Resume, err)

@@ -195,7 +195,6 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
   return {
     ...options,
     ...freshness,
-    meta: { ...options.meta, referenceReadGathered: true },
     queryFn: (context: QueryFunctionContext) => {
       const own = context.client.getQueryState(context.queryKey);
       const refresh = own?.data !== undefined;

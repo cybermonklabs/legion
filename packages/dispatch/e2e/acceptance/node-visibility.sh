@@ -9,15 +9,15 @@ usage() {
 Usage: DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
          DEV_SIGNIN_LOGIN=alice node-visibility.sh
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; the server must
-       mount its dev sign-in route for DEV_SIGNIN_LOGIN, for bob and for a third login of the run's
-       own, and its test hooks, DISPATCH_TEST_HOOKS=1, as `bun run dispatch:local` does)
+       mount its dev sign-in route, as `bun run dispatch:local` does, for DEV_SIGNIN_LOGIN, for bob
+       and for a third login of the run's own)
 USAGE
 }
 
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 require_env DISPATCH_URL PROJECT DEV_SIGNIN_LOGIN
-require_commands cmp curl jq sed sleep tr
+require_commands cmp curl jq sed tr
 read_bearer
 
 readonly driver=node-visibility.sh
@@ -220,34 +220,6 @@ same_answer() {
   cmp -s "$work/substituted.json" "$work/$1.json"
 }
 
-readonly owed_deadline=60
-owed_wait() {
-  local section="$1" owed_key answer started=$SECONDS
-  local -a owed
-  shift
-  while true; do
-    owed=()
-    for owed_key in "$@"; do
-      request agent GET "/api/v1/_test/backlink-owed?issue=$(q "$owed_key")"
-      want_status 200 "$section" "read whether the server's backlink count owes $owed_key a count (GET /api/v1/_test/backlink-owed, a test hook a server mounts under DISPATCH_TEST_HOOKS=1)"
-      answer="$(jq -r '.owed' "$work/body")" || fail "$section" "read whether the server's backlink count owes $owed_key a count" "unreadable: $(body)"
-      case "$answer" in
-        false) ;;
-        true) owed+=("$owed_key") ;;
-        *) fail "$section" "read whether the server's backlink count owes $owed_key a count" "owed is $answer: $(body)" ;;
-      esac
-    done
-    if [[ "${#owed[@]}" -eq 0 ]]; then
-      pass "$section" "the server's backlink count owes none of $* a count, after $((SECONDS - started)) s"
-      return
-    fi
-    ((SECONDS - started < owed_deadline)) ||
-      fail "$section" "the server's backlink count owes none of $* a count within $owed_deadline s" \
-        "after $((SECONDS - started)) s it still owes ${owed[*]} a count"
-    sleep 0.5
-  done
-}
-
 
 seeded_catalogue
 
@@ -391,7 +363,6 @@ for name in premortem risk interaction; do
 done
 
 
-owed_wait C4 "$key" "$twin_key"
 for name in issue spec tradeoff inversion check comment; do
   case "$name" in
     issue) address="dispatch://$key" twin_address="dispatch://$twin_key" ;;

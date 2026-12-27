@@ -499,17 +499,6 @@ COMMIT;
 SQL
 }
 
-mark_every_issue() {
-  psql_copy >/dev/null <<'SQL'
-DO $$
-BEGIN
-  IF to_regprocedure('public.issue_backlink_mark_every_issue(text)') IS NOT NULL THEN
-    PERFORM public.issue_backlink_mark_every_issue('restore');
-  END IF;
-END $$;
-SQL
-}
-
 reset_backfill() {
   psql_copy >/dev/null <<'SQL'
 BEGIN;
@@ -580,7 +569,6 @@ run_stage prepare prepare_tables
 run_stage load load_rows
 run_stage sequences reset_sequences
 run_stage keys prune_and_validate
-run_stage mark mark_every_issue
 run_stage state reset_backfill
 run_stage rewrite rewrite_vectors
 run_stage indexes rebuild_indexes

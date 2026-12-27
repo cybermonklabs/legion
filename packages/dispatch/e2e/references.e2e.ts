@@ -16,7 +16,6 @@ import {
 import { documentEditor } from "./editor";
 import { askCard, inboxList } from "./inbox-pane";
 import { openIssueDetails } from "./issue-details";
-import { untilCountSettled } from "./live-socket-watch";
 import { sql } from "./psql";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
@@ -325,7 +324,6 @@ test("an issue header's count follows an ask whose question cites it @phone", as
   await createProject({ key: "OPS", name: "Operations" });
   const target = await createIssue({ project: "CORE", title: "Cited by a question" });
   const source = await createIssue({ project: "OPS", title: "Asking issue" });
-  await untilCountSettled(target.key);
 
   await page.clock.install();
   await page.goto(`/issues/${target.key}`);
@@ -359,7 +357,6 @@ test("an issue's backlinks skip an edge of a node kind this build does not know"
   await sql(
     `insert into refs (from_kind, from_id, to_kind, to_id) values ('future', 'x#y', 'issue', '${target.key}')`
   );
-  await untilCountSettled(target.key);
 
   await page.goto(`/issues/${target.key}`);
   await openIssueDetails(page);

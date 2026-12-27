@@ -6,8 +6,8 @@ export function blockedByControlName(issueKey: string, blockerCount: number): st
   return `${verb} issues ${issueKey} waits on`;
 }
 
-export function referencedByControlName(count: number | null): string {
-  return count === null
+export function referencedByControlName(count: number | undefined): string {
+  return count === undefined
     ? PROPERTY_LABELS.referenced_by
     : `${PROPERTY_LABELS.referenced_by} (${count})`;
 }

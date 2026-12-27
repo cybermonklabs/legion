@@ -26,9 +26,8 @@ import { RepoControl, type RepoControlFailure } from "../issue/RepoControl";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
-import { ReferencedBy } from "../refs/ReferencedBy";
-import { ReferencedByCountControl } from "../refs/ReferencedByCountControl";
-import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
+import { EVENT_FRESH, referencesQuery, standsFailed } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -62,7 +61,7 @@ import {
   useListPages,
 } from "./details-leaves";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
-import { blockedByControlName } from "./details-names";
+import { blockedByControlName, referencedByControlName } from "./details-names";
 import { detailsEditor, detailsOpener } from "./details-rows";
 import { IssueAddMenu } from "./IssueAddMenu";
 import { IssueClaimControl } from "./IssueClaimControl";
@@ -222,6 +221,8 @@ export function IssueMarginPanel({
   const waiting = (blocking.data?.edges ?? []).flatMap((edge) =>
     edge.kind !== "blocked_by" || edge.node.issue_key === undefined ? [] : [edge.node.issue_key]
   );
+  const referencesRead = useQuery({ ...referencesQuery(issueReference), enabled: false });
+  const referencesListed = listedEdges(referencesRead.data?.edges, issueReference, true)?.length;
   const waitingRead = referenceTargetsQuery(
     waiting.map((key) => buildDispatchReference({ key, kind: "issue" }))
   );
@@ -650,16 +651,26 @@ export function IssueMarginPanel({
           </div>
         </Row>
         <Row valueRef={referencesValue} wide>
-          <ReferencedByCountControl
-            buttonRef={referencesControl}
-            controls={referencesPanelId}
-            count={issue.referenced_by_count}
-            expanded={referencesOpen}
-            label={PROPERTY_LABELS.referenced_by}
-            onToggle={() => setReferencesOpen((open) => !open)}
-            rowLink={ROW_LINK}
-            variant="margin"
-          />
+          {}
+          {issue.referenced_by_count === 0 ? (
+            <span
+              className={`inline-flex min-h-11 items-center text-sm md:min-h-0 ${pageQuietText}`}
+            >
+              {referencedByControlName(0)}
+            </span>
+          ) : (
+            <button
+              aria-controls={referencesPanelId}
+              aria-expanded={referencesOpen}
+              className={`inline-flex min-h-11 items-center text-left text-sm font-medium md:min-h-0 ${ROW_LINK} ${pageInkText}`}
+              onClick={() => setReferencesOpen((open) => !open)}
+              ref={referencesControl}
+              type="button"
+            >
+              {referencedByControlName(referencesListed)}
+            </button>
+          )}
+          {}
           {referencesOpen && readingReferences ? (
             <ReferencedBy
               className="w-full"

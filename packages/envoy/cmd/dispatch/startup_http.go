@@ -177,7 +177,6 @@ func (state *startupState) prepareServer() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
 	waitCounts := func() { <-countsStopped }
-	waitBacklinks := state.startBacklinkCount()
 	waitPush := state.startPush()
 	sharesStopped := make(chan struct{})
 	go func() {
@@ -190,7 +189,6 @@ func (state *startupState) prepareServer() {
 		waitIntakes()
 		waitFill()
 		waitCounts()
-		waitBacklinks()
 		waitShares()
 		waitCancel()
 		waitPush()
@@ -202,7 +200,6 @@ func (state *startupState) prepareServer() {
 	state.routesHandler = routesHandler
 	state.waitFill = waitFill
 	state.waitCounts = waitCounts
-	state.waitBacklinks = waitBacklinks
 	state.waitPush = waitPush
 	state.waitShares = waitShares
 	state.exitAfterIntakes = exitAfterIntakes
@@ -219,7 +216,6 @@ func (state *startupState) serve() {
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
 	waitShares, waitCancel := state.waitShares, state.waitCancel
-	waitBacklinks := state.waitBacklinks
 	outboxStopped := state.outboxStopped
 	appCfg, sweeper := state.appCfg, state.sweeper
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
@@ -255,7 +251,6 @@ func (state *startupState) serve() {
 				waitIntakes()
 				waitFill()
 				waitCounts()
-				waitBacklinks()
 				waitShares()
 				waitCancel()
 				state.waitPush()
@@ -321,7 +316,6 @@ func (state *startupState) serve() {
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
-		waitBacklinks()
 		waitShares()
 		waitCancel()
 		state.waitPush()

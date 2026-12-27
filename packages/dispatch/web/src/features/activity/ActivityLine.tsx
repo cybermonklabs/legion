@@ -2,10 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { issueArtifactsQuery } from "../../api/queries";
+import { issueArtifactsQuery, issueQuery } from "../../api/queries";
 import type { DispatchEvent } from "../../api/types";
 import { linkText } from "../../theme/shell-classes";
-import { useIssueRead } from "../issue/issue-page-read";
 import { buildIssuePath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { type SentencePart, SentenceParts } from "./SentenceParts";
@@ -60,7 +59,7 @@ function SavedVersionLine({
   issueKey: string;
   oneLine: boolean;
 }): ReactNode {
-  const issue = useIssueRead(issueKey);
+  const issue = useQuery(issueQuery(issueKey));
   const id = event.payload.artifact_id;
   const document = issue.data?.artifacts?.find((artifact) => artifact.id === id);
   const attachments = useQuery({

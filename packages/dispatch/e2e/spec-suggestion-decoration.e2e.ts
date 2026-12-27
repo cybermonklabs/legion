@@ -7,6 +7,7 @@ import {
   createIssueArtifact,
   createProject,
   editArtifact,
+  getIssueEvents,
 } from "./api";
 import { documentEditor, markSpan } from "./editor";
 import { expect, test } from "./test";
@@ -134,6 +135,12 @@ Should we ship now?
     { ops: [{ op: "replace", find: "Use HTTP.", with: "Use gRPC." }] },
     { as: "agent" }
   );
+  await expect
+    .poll(
+      async () => (await getIssueEvents(key)).filter((event) => event.type === "ask.opened").length,
+      { message: "each ask is open, so no later event makes the page read both lists again" }
+    )
+    .toBe(3);
 
   const alice = await asUser(browser, "alice");
   try {

@@ -18,7 +18,7 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
-import { issueCoverageQuery } from "../../api/queries";
+import { issueCoverageQuery, issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
@@ -60,7 +60,6 @@ import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
-import { IssuePageReadProvider, useIssueRead } from "./issue-page-read";
 import { issuePriority } from "./issue-priority";
 import { stateForIssue } from "./pins";
 import { SpecToolbar } from "./SpecToolbar";
@@ -87,9 +86,7 @@ export function IssuePage(): ReactNode {
   }
   return (
     <FollowingReaderActsProvider>
-      <IssuePageReadProvider form="stored_or_live" issueKey={route.key} key={route.key}>
-        <IssueDetail route={route} />
-      </IssuePageReadProvider>
+      <IssueDetail key={route.key} route={route} />
     </FollowingReaderActsProvider>
   );
 }
@@ -229,11 +226,10 @@ function RoleDocumentPanel({
 function SpecDocument({
   issueKey,
   ...documentProps
-}: Omit<ComponentProps<typeof ArtifactDocument>, "onSettled" | "requirementCoverage"> & {
+}: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
   issueKey: string;
 }): ReactNode {
   const coverage = useQuery(issueCoverageQuery(issueKey, false));
-  const [documentSettled, setDocumentSettled] = useState(false);
   const requirements =
     coverage.isError || coverage.data === undefined
       ? undefined
@@ -246,13 +242,12 @@ function SpecDocument({
         {...documentProps}
         firstTextTiming={PANEL_CONTENT}
         onFirstText={setDocumentHasWords}
-        onSettled={() => setDocumentSettled(true)}
         requirementCoverage={{ requirements }}
       />
       {live && coverage.isError ? (
         <p className={dangerText}>Could not load the requirement coverage.</p>
       ) : null}
-      {live && documentSettled && requirements?.length === 0 ? (
+      {live && requirements?.length === 0 ? (
         <EmptyState
           elementTiming={documentHasWords === false ? "issue-panel-empty" : undefined}
           key={documentHasWords === false ? "marked" : "unmarked"}
@@ -455,7 +450,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   if (!activatedTabs[activeTab]) {
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
-  const documentAddresses = useIssueRead(route.key, { select: documentAddressesOf }).data;
+  const documentAddresses = useQuery({
+    ...issueQuery(route.key),
+    select: documentAddressesOf,
+  }).data;
   const issueArtifacts = useMemo(
     () => new Map((documentAddresses ?? []).map((address) => [address.id, address])),
     [documentAddresses]

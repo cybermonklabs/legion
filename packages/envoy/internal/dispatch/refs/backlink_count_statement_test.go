@@ -310,14 +310,3 @@ func planBuffers(
 	root := explaintest.Nodes(t, plan)[0]
 	return root.SharedHitBlocks + root.SharedReadBlocks, plan
 }
-
-func TestTheOracleIsTheBaseStatement(t *testing.T) {
-	t.Parallel()
-	statement, ok := backlinkCountSQL("issue", nil, true)
-	if !ok {
-		t.Fatal("backlinkCountSQL answers no statement for an issue's own count")
-	}
-	if oracle := refstest.Base5b70d2adBacklinkCountSQL(); statement != oracle {
-		t.Errorf("the issue's count is not the base's statement:\nthis build's: %s\nthe base's: %s", statement, oracle)
-	}
-}

@@ -104,7 +104,7 @@ export function drawsEdge(edge: GraphEdge): boolean {
   );
 }
 
-function listedEdges<E extends GraphEdge>(
+export function listedEdges<E extends GraphEdge>(
   edges: readonly E[] | null | undefined,
   reference: string,
   page: boolean
@@ -418,10 +418,6 @@ export function ReferencedBy({
         <h3 className={`text-sm font-semibold ${tokens.heading}`}>
           Referenced by{edges === undefined ? "" : ` (${edges.length})`}
         </h3>
-      ) : page && edges !== undefined && edges.length > 0 ? (
-        <p className={`text-xs tabular-nums ${tokens.line}`} data-testid="referenced-by-list-count">
-          {edges.length === 1 ? "1 reference listed" : `${edges.length} references listed`}
-        </p>
       ) : null}
       {query.isPending && !failed ? (
         <p className={`text-sm ${tokens.line}`}>Loading references…</p>

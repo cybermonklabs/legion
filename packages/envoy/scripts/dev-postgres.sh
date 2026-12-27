@@ -70,7 +70,7 @@ else
       fi
       reason="$container runs the pinned $image, but its server runs with pg_textsearch.compress_segments '$compression', not off, and pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end. The server takes the setting from the arguments passed at container creation, so $container must be created again."
     else
-      reason="$container runs the pinned $image, but its server does not preload both pg_stat_statements and pg_textsearch (shared_preload_libraries is '$preload'). The priorities read's bound test needs pg_stat_statements, and Dispatch needs pg_textsearch. The server loads these libraries at startup from the arguments passed at container creation, so $container must be created again."
+      reason="$container runs the pinned $image, but its server does not preload both pg_stat_statements and pg_textsearch (shared_preload_libraries is '$preload'). The priorities read's bound test needs pg_stat_statements, and Dispatch's BM25 search tests need pg_textsearch. The server loads these libraries at startup from the arguments passed at container creation, so $container must be created again."
     fi
   fi
 fi
@@ -87,10 +87,6 @@ if [ "$running" != "true" ]; then
 fi
 list_databases=(docker exec "$container" psql -U postgres -Atc 'select datname from pg_database where not datistemplate and datallowconn and datconnlimit <> -2 order by 1')
 count_dispatch=(docker exec "$container" psql -U postgres -d dispatch -Atc "select count(*), coalesce(sum((xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', schemaname, tablename), false, true, '')))[1]::text::bigint), 0) from pg_tables where schemaname = 'public'")
-mark_every_issue="do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$"
-sql_quote="'"
-mark_each_database=(docker exec "$container" psql -U postgres -Atc "select format('\\connect %I', datname) || chr(10) || '${mark_every_issue//$sql_quote/$sql_quote$sql_quote};' from pg_database where not datistemplate order by 1")
-run_marks=(docker exec -i "$container" psql -U postgres -q --set=ON_ERROR_STOP=1)
 steps+=(
   "Keep the output of this: the databases the old container holds that the dump carries, every one of which the new container must list after the restore. It leaves out each database that refuses connections or that a cut-off drop left invalid, which pg_dumpall does not dump: the templates the Go tests keep are such databases, and the next test run makes them again."
   "  $(quote "${list_databases[@]}")"
@@ -112,8 +108,6 @@ steps+=(
   "  $(quote "${list_databases[@]}")"
   "This counts the tables in the new container's dispatch database and the rows they hold, the dispatch database alone. It must print the same two numbers as the old container did; if either differs (a dump that failed or stopped partway, or a write to the old container's dispatch database after its count), stop here and keep the old container and the dump:"
   "  $(quote "${count_dispatch[@]}")"
-  "Then mark every issue's backlink count in each restored database for counting again: the restore wrote every table's rows before it made the triggers, so no row it wrote left the mark Dispatch counts each issue's backlinks again by. In a database Dispatch's migrations have not reached it does nothing:"
-  "  (set -o pipefail && $(quote "${mark_each_database[@]}") | $(quote "${run_marks[@]}"))"
   "These print 1 and 18xxxx once the new container serves the restored data:"
   "  $(quote docker exec "$container" psql -U postgres -Atc "select 1 from pg_available_extensions where name = 'vector'")"
   "  $(quote docker exec "$container" psql -U postgres -Atc 'show server_version_num')"

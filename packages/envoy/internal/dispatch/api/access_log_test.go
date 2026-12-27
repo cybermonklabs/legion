@@ -1279,16 +1279,23 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 	if unrouted.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/issues?project=ACCESS = %d: %s", unrouted.Code, unrouted.Body.String())
 	}
+	paged := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACCESS&limit=50", nil, "alice")
+	if paged.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/issues?project=ACCESS&limit=50 = %d: %s", paged.Code, paged.Body.String())
+	}
 
 	lines := accessLines(t, logged)[before:]
-	if len(lines) != 2 {
-		t.Fatalf("two requests wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
+	if len(lines) != 3 {
+		t.Fatalf("three requests wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
 	if read := accesslogtest.Timings(t, lines[0]); read[3] < late.Milliseconds() || read[1] == 0 {
 		t.Errorf("the routed list's db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want a roster_wait_ms of at least the listener's %d ms and statements counted", read, late.Milliseconds())
 	}
-	if read := accesslogtest.Timings(t, lines[1]); read[3] != 0 || read[1] == 0 {
-		t.Errorf("the unrouted list's db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want a roster_wait_ms of 0 and statements counted", read)
+	if read := accesslogtest.Timings(t, lines[1]); read[3] < late.Milliseconds() || read[1] == 0 {
+		t.Errorf("the streamed list of a project with no routed issue: db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want a roster_wait_ms of at least the listener's %d ms (a stream reads the roster before it holds its connection) and statements counted", read, late.Milliseconds())
+	}
+	if read := accesslogtest.Timings(t, lines[2]); read[3] != 0 || read[1] == 0 {
+		t.Errorf("the unrouted page's db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want a roster_wait_ms of 0 and statements counted", read)
 	}
 }
 
@@ -1687,98 +1694,6 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	}
 	if strings.Contains(lines[0], "search_") {
 		t.Fatalf("the going request's line names a search: %s", lines[0])
-	}
-}
-
-func issueReadLine(t *testing.T, handler http.Handler, logged *logBuffer, target string) (*httptest.ResponseRecorder, string) {
-	t.Helper()
-	before := len(accessLines(t, logged))
-	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-	lines := accessLines(t, logged)[before:]
-	if len(lines) != 1 {
-		t.Fatalf("GET %s wrote %d request lines, want one:\n%s", target, len(lines), strings.Join(lines, "\n"))
-	}
-	return response, lines[0]
-}
-
-func requireCountSource(t *testing.T, what, line, source string) {
-	t.Helper()
-	accesslogtest.Timings(t, line)
-	got, found := horizontest.Field(line, "count_source")
-	if !found || got != source || strings.Count(line, "count_source=") != 1 {
-		t.Errorf("%s wrote the line %s, want count_source=%s once", what, line, source)
-		return
-	}
-	if strings.Contains(line[strings.Index(line, "count_source="):], "elapsed_ms=") {
-		t.Errorf("%s wrote the line %s, want count_source after the run of timings", what, line)
-	}
-}
-
-func requireCountFormShape(t *testing.T, what, target, line string) {
-	t.Helper()
-	parsed, err := url.Parse(target)
-	if err != nil {
-		t.Fatalf("parse %s: %v", target, err)
-	}
-	var want []string
-	if form := parsed.Query().Get("referenced_by_count"); form != "" {
-		want = []string{form}
-	}
-	shape, _ := horizontest.Field(line, "read_shape")
-	var named []string
-	for member := range strings.SplitSeq(shape, ";") {
-		if form, found := strings.CutPrefix(member, "referenced_by_count="); found {
-			named = append(named, form)
-		}
-	}
-	if !slices.Equal(named, want) {
-		t.Errorf("%s wrote the line %s, whose read_shape names the count's forms %v, want %v", what, line, named, want)
-	}
-}
-
-//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
-func TestIssueAccessLogNamesItsCountSource(t *testing.T) {
-	rig := newBacklinkFormRig(t, true)
-	rig.settle(t)
-	late := rig.issue(t, map[string]any{"title": "Made after the worker settled"})
-	var now time.Time
-	if err := rig.raw.Pool.QueryRow(context.Background(), `select now()`).Scan(&now); err != nil {
-		t.Fatalf("read the database's time: %v", err)
-	}
-	cut := asof.CutAt(now)
-	logged := captureLog(t)
-	issue := "/api/v1/issues/" + rig.cited
-	for _, row := range []struct {
-		name    string
-		targets []string
-		source  string
-	}{
-		{"v1-no-form-stored", []string{issue}, "stored"},
-		{"v1-no-form-live", []string{"/api/v1/issues/" + late}, "live"},
-		{"v1-none-none", []string{withCountForm(issue, "none"), withCountForm("/api/v1/issues/"+late, "none")}, "none"},
-		{"v1-stored", []string{withCountForm(issue, "stored"), withCountForm(issue, "stored_or_live")}, "stored"},
-		{"v1-miss-live", []string{withCountForm("/api/v1/issues/"+late, "stored_or_live")}, "live"},
-		{"v1-miss-none", []string{withCountForm("/api/v1/issues/"+late, "stored")}, "none"},
-		{"cut-none", []string{
-			withAsOf(t, issue, cut), withCountForm(withAsOf(t, issue, cut), "stored"), withCountForm(withAsOf(t, issue, cut), "stored_or_live"),
-		}, "none"},
-		{"v2-count-stored", []string{"/api/v2/issues/" + rig.cited + "?include=referenced_by_count"}, "stored"},
-		{"v2-count-live", []string{"/api/v2/issues/" + late + "?include=referenced_by_count"}, "live"},
-		{"v2-none", []string{"/api/v2/issues/" + rig.cited + "?include=blocks,open_asks"}, "none"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			for _, target := range row.targets {
-				response, line := issueReadLine(t, rig.handler, logged, target)
-				if response.Code != http.StatusOK {
-					t.Fatalf("GET %s: status=%d body=%s", target, response.Code, cutBody(response.Body.String()))
-				}
-				requireCountSource(t, "GET "+target, line, row.source)
-				requireCountFormShape(t, "GET "+target, target, line)
-			}
-		})
-	}
-	if _, line := issueReadLine(t, rig.handler, logged, "/api/v1/issues?project=ACME"); strings.Contains(line, "count_source") {
-		t.Errorf("the issue list's line names a count source: %s", line)
 	}
 }
 

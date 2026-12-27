@@ -5,7 +5,6 @@
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { createIssue, createProject } from "./api";
 import { phase } from "./issue-page";
-import { untilCountSettled } from "./live-socket-watch";
 import { LOAD_SETTLED_EXPECTED } from "./load-settled-expected";
 import { expect, type Page, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
@@ -24,7 +23,6 @@ async function expectLoadCounted(
   row: keyof typeof LOAD_SETTLED_EXPECTED
 ): Promise<void> {
   const expected = LOAD_SETTLED_EXPECTED[row];
-  await untilCountSettled(key);
   const traffic = watchApiRequests(page);
   await page.goto(presetPath(key, "spec"));
   expect(

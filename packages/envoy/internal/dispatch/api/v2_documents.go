@@ -201,40 +201,40 @@ func newArtifactV2(artifact model.Artifact, head artifactHead) artifactV2 {
 
 func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]artifactHead, include artifactV2Include) ([]artifactV2, error) {
 	rows := make([]artifactV2, len(artifacts))
-	var documentRows []int
+	var textRows []int
 	var ids []string
-	reads := include.text || include.blocks
-	if reads {
-		documentRows = make([]int, 0, len(artifacts))
+	if include.text {
+		textRows = make([]int, 0, len(artifacts))
 		ids = make([]string, 0, len(artifacts))
 	}
 	for index := range artifacts {
 		row := &rows[index]
 		*row = newArtifactV2(artifacts[index], heads[artifacts[index].ID])
-		if reads && row.Kind == "doc" && row.DeletedAt == nil {
-			documentRows = append(documentRows, index)
+		if row.Kind != "doc" || row.DeletedAt != nil {
+			continue
+		}
+		switch {
+		case include.text:
+			textRows = append(textRows, index)
 			ids = append(ids, row.ID)
+		case include.blocks:
+			blocks, err := s.documentBlocks(ctx, row.ID)
+			if err != nil {
+				return nil, err
+			}
+			row.Blocks = textBlocks(blocks)
 		}
 	}
-	switch {
-	case len(documentRows) > 0 && include.text:
+	if len(textRows) > 0 {
 		// kept for one release: stored-ask-state
 		texts, err := s.documentTexts(ctx, ids, include.blocks, !readsAsks(r))
 		if err != nil {
 			return nil, err
 		}
-		for position, index := range documentRows {
+		for position, index := range textRows {
 			row, text := &rows[index], &texts[position]
 			row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, text.Blocks
 			row.Asks = text.Asks
-		}
-	case len(documentRows) > 0:
-		lists, err := s.documentBlockLists(ctx, ids)
-		if err != nil {
-			return nil, err
-		}
-		for position, index := range documentRows {
-			rows[index].Blocks = textBlocks(lists[position])
 		}
 	}
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
@@ -266,6 +266,7 @@ type projectArtifactsV2Query struct {
 	pageQuery
 	Issue          queryFilter[string] `query:"issue"`
 	Slug           string              `query:"slug"`
+	Reference      *string             `query:"reference"`
 	IncludeDeleted bool                `query:"include_deleted"`
 	Include        []string            `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
 }
@@ -289,9 +290,13 @@ func (list *artifactList) where(condition string) {
 	list.conditions = append(list.conditions, condition)
 }
 
+func (list *artifactList) standing() {
+	list.where("not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)")
+}
+
 func (list *artifactList) bySlugOrStanding(slug string) {
 	if slug == "" {
-		list.where("not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)")
+		list.standing()
 		return
 	}
 	placeholder := list.argument(slug)
@@ -408,6 +413,7 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	shape.list("include", query.Include)
 	shape.flag("include_deleted", query.IncludeDeleted)
 	shape.given("issue", query.Issue.Set)
+	shape.given("reference", query.Reference != nil)
 	shape.given("slug", query.Slug != "")
 	shape.page(query.pageQuery)
 	noteReadShape(r.Context(), shape)
@@ -422,10 +428,22 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	switch {
 	case query.Issue.None:
 		list.where("issue_key is null")
+		if query.Reference != nil {
+			list.where("session_id is null")
+		}
 	case query.Issue.Set:
 		list.where("issue_key = " + list.argument(query.Issue.Value))
 	}
-	list.bySlugOrStanding(query.Slug)
+	if query.Reference == nil {
+		list.bySlugOrStanding(query.Slug)
+	} else {
+		list.standing()
+		placeholder := list.argument(*query.Reference)
+		list.where("(id::text = " + placeholder + " or slug = " + placeholder + " or name = " + placeholder + ")")
+		if query.Slug != "" {
+			list.bySlugOrStanding(query.Slug)
+		}
+	}
 	if !query.IncludeDeleted {
 		list.live()
 	}

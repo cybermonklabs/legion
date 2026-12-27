@@ -21,7 +21,6 @@ import {
 import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
-import { untilCountSettled } from "./live-socket-watch";
 import { COMPONENT_MODEL, COMPONENT_REFERENCE, COMPONENT_REPO } from "./reference-surfaces";
 import { type Browser, expect, type Page, type Request, type TestInfo, test } from "./test";
 import { isLiveSocket, loadsDocument } from "./traffic";
@@ -241,7 +240,6 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     `dispatch://${source.key}/spec#b-${await blockId(source.primary_artifact_id, anchor)}`,
   ].join("\n");
   await createMessage(source.key, { body: [links, extras].join("\n") }, bob);
-  await untilCountSettled(source.key);
 
   const alice = await asUser(browser, "alice");
   try {
@@ -341,7 +339,6 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
 }, testInfo) => {
   test.setTimeout(120_000);
   const { source, targets } = await seedCitations();
-  await untilCountSettled(source.key);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -383,7 +380,6 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
   const cited = targets[0];
   if (cited === undefined) throw new Error("setup: no cited issue");
   const uncited = await createIssue({ project: "CORE", title: "Uncited issue" });
-  await untilCountSettled(source.key);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -682,7 +678,6 @@ test("assignee write: an assignee moved between two other people sends no read f
   const hers = await createIssue({ project: "CORE", title: "Alice's own" });
   await createAsk(hers.key, { question: "Alice's decision" }, bob);
   const theirs = await createIssue({ project: "CORE", title: "Bob's issue" }, { login: "bob" });
-  await untilCountSettled(open.key);
 
   const alice = await asUser(browser, "alice");
   try {
@@ -741,7 +736,6 @@ test("project default: a project's default moved to this reader reads her Inbox 
     await patchIssue(unheld.key, { assignee: null }, bob);
     await createAsk(unheld.key, { question: `Anyone's decision in ${project}` }, bob);
   }
-  await untilCountSettled(open.key);
 
   const alice = await asUser(browser, "alice");
   try {

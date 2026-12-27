@@ -171,25 +171,14 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
   corrected(carryingBox());
   limit = window.setTimeout(stop, LIMIT_MS);
   if (drawn !== undefined) {
-    const box = carryingBox();
-    const scrollHeight = () =>
-      box === null ? document.documentElement.scrollHeight : box.scrollHeight;
-    const viewHeight = () =>
-      box === null ? document.documentElement.clientHeight : box.clientHeight;
     let height = drawn.getBoundingClientRect().height;
-    let boxHeight = scrollHeight();
     sizes = new ResizeObserver(() => {
       const drawnHeight = drawn.getBoundingClientRect().height;
-      const boxScrollHeight = scrollHeight();
-      const lengthenedAtItsEnd =
-        boxScrollHeight > boxHeight && whereTheReaderIs(box) + viewHeight() >= boxHeight - STILL_PX;
-      boxHeight = boxScrollHeight;
-      if (drawnHeight === height && !lengthenedAtItsEnd) return;
+      if (drawnHeight === height) return;
       height = drawnHeight;
       moving();
     });
     sizes.observe(drawn);
-    for (const content of box === null ? [document.body] : box.children) sizes.observe(content);
   }
   if (diagrams) void mermaidDrawsSettled().then(moving);
   return stop;

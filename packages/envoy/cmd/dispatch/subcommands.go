@@ -77,9 +77,6 @@ var subcommands = []subcommand{
 		}
 		return rebuildRefs(ctx, env.get("DATABASE_URL"), serverURL, origins, stdout)
 	}},
-	{"mark-backlink-counts", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return markBacklinkCounts(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
-	}},
 	{"redeliver-webhooks", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return redeliverWebhooks(ctx, args, env, stdout)
 	}},
@@ -766,31 +763,6 @@ func rebuildRefs(ctx context.Context, databaseURL, serverURL string, origins tex
 func writeRebuildRefsReport(out io.Writer, report refs.Rebuild) {
 	fmt.Fprintf(out, "rebuild-refs: documents=%d asks=%d comments=%d messages=%d orphans=%d edges=%d blocks_owed=%d items_owed=%d\n",
 		report.Documents, report.Asks, report.Comments, report.Messages, report.Orphans, report.Edges, report.BlocksOwed, report.ItemsOwed)
-}
-
-const markBacklinkCountsReason = "mark-backlink-counts"
-
-func markBacklinkCounts(ctx context.Context, args []string, databaseURL string, stdout, stderr io.Writer) int {
-	if len(args) > 0 {
-		_, _ = fmt.Fprintf(stderr, "mark-backlink-counts: takes no argument, and was given %q\n", args)
-		return 2
-	}
-	if strings.TrimSpace(databaseURL) == "" {
-		_, _ = fmt.Fprintln(stderr, "mark-backlink-counts: DATABASE_URL is required")
-		return 1
-	}
-	database, err := store.Open(ctx, databaseURL)
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "mark-backlink-counts: open database: %v\n", err)
-		return 1
-	}
-	defer database.Pool.Close()
-	if err := refs.MarkEveryIssue(ctx, database.Pool, markBacklinkCountsReason); err != nil {
-		_, _ = fmt.Fprintf(stderr, "mark-backlink-counts: %v\n", err)
-		return 1
-	}
-	_, _ = fmt.Fprintln(stdout, "mark-backlink-counts: marked every issue's backlink count for counting again; each server's mark loop counts them")
-	return 0
 }
 
 func writeAnchorBlockBackfillReport(out io.Writer, result docs.AnchorBlockBackfill) {

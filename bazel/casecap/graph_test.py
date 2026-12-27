@@ -1,6 +1,7 @@
 """Millisecond graph-control fixtures; no Bazel process or real test runs."""
 
 import json
+import re
 import subprocess
 import unittest
 from pathlib import Path
@@ -8,6 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 from bazel_patterns import RuleGraph
+from casecap.go_census import go_request
 from casecap import stale
 from casecap.graph import (
     cap_inputs_changed,
@@ -389,6 +391,60 @@ class CaseGraphTests(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "comparison UNKNOWN"),
         ):
             trusted_rows("0" * 40, Path(temp))
+
+    def test_go_census_request_reads_quoted_selectors_and_reports_bad_quotes(self):
+        def wrapped(run_arg, skip_arg=None):
+            args = ["-test.run", run_arg]
+            if skip_arg is not None:
+                args.extend(["-test.skip", skip_arg])
+            inner = json.dumps({
+                "type": "RULE",
+                "rule": {
+                    "name": "//a:test_inner",
+                    "ruleClass": "go_test",
+                    "ruleInput": ["//a:a_test.go"],
+                    "attribute": [
+                        {"name": "srcs", "stringListValue": ["//a:a_test.go"]},
+                        {"name": "tags", "stringListValue": ["ci-inner", "manual"]},
+                        {"name": "args", "stringListValue": []},
+                    ],
+                },
+            })
+            outer = json.dumps({
+                "type": "RULE",
+                "rule": {
+                    "name": A,
+                    "ruleClass": "sh_test",
+                    "ruleInput": ["//bazel/go:wrapper.sh", "//a:test_inner"],
+                    "attribute": [
+                        {"name": "srcs", "stringListValue": ["//bazel/go:wrapper.sh"]},
+                        {"name": "data", "stringListValue": ["//a:test_inner"]},
+                        {"name": "tags", "stringListValue": []},
+                        {"name": "args", "stringListValue": ["$(rootpath :test_inner)", *args]},
+                    ],
+                },
+            })
+            return RuleGraph([outer, inner])
+
+        graph = wrapped(
+            r"'^TestA$$/^a_rerun'\''s_STEP\.INFO$$'",
+            r"'^TestB$$/^#note$$'",
+        )
+        req = go_request(graph, A, [A, "//a:test_inner"], "amd64")
+        self.assertEqual(req["Run"], r"^TestA$/^a_rerun's_STEP\.INFO$")
+        self.assertEqual(req["Skip"], r"^TestB$/^#note$")
+
+        bad_graph = wrapped("'^TestA")
+        with self.assertRaisesRegex(ValueError, rf"{re.escape(A)}: Bazel cannot tokenize its args:"):
+            go_request(bad_graph, A, [A, "//a:test_inner"], "amd64")
+
+        problems, warnings = [], []
+        stale.check_go(
+            bad_graph, Path("."), rows(row()), {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
+        )
+        self.assertEqual(warnings, [])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"{A}: Bazel cannot tokenize its args:", problems[0])
 
 
 if __name__ == "__main__":

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/build"
 	"io"
 	"io/fs"
 	"log"
@@ -45,10 +44,6 @@ func (golangciTool) Configs() []string  { return []string{golangciConfig} }
 
 func (golangciTool) Plan(ctx context.Context, env run.Env, base, head []string, _ bool) (run.Plan, error) {
 	units := map[string]bool{}
-	var variants []run.GoVariant
-	if len(env.GoBuildTags) > 0 {
-		variants = []run.GoVariant{{Tags: slices.Clone(env.GoBuildTags)}}
-	}
 	for _, side := range []struct {
 		name, rev string
 		files     []string
@@ -69,55 +64,8 @@ func (golangciTool) Plan(ctx context.Context, env run.Env, base, head []string, 
 				return run.Plan{}, err
 			}
 		}
-		if len(variants) > 0 {
-			selected, err := golangciTaggedUnits(ctx, env, side.rev, side.files, variants[0].Tags)
-			if err != nil {
-				return run.Plan{}, err
-			}
-			variants[0].Units = append(variants[0].Units, selected...)
-		}
 	}
-	if len(variants) > 0 {
-		slices.Sort(variants[0].Units)
-		variants[0].Units = slices.Compact(variants[0].Units)
-	}
-	return run.Plan{Pin: strings.TrimPrefix(GolangciVersion, "v"), Units: slices.Sorted(maps.Keys(units)), GoVariants: variants}, nil
-}
-
-func golangciTaggedUnits(ctx context.Context, env run.Env, rev string, files, tags []string) ([]string, error) {
-	goFiles := slices.DeleteFunc(slices.Clone(files), func(file string) bool { return !strings.HasSuffix(file, ".go") })
-	blobs, err := gitx.Blobs(ctx, env.Repo, rev, goFiles)
-	if err != nil {
-		return nil, err
-	}
-	var units []string
-	for _, file := range goFiles {
-		content, ok := blobs[file]
-		if !ok {
-			return nil, &run.Unreadable{Reason: fmt.Sprintf("the commit %s holds no file %s", rev, file)}
-		}
-		buildContext := build.Default
-		buildContext.OpenFile = func(string) (io.ReadCloser, error) {
-			return io.NopCloser(bytes.NewReader(content)), nil
-		}
-		buildContext.BuildTags = nil
-		plain, err := buildContext.MatchFile(".", path.Base(file))
-		if err != nil {
-			return nil, fmt.Errorf("%s at %s: %w", file, rev, err)
-		}
-		if plain {
-			continue
-		}
-		buildContext.BuildTags = tags
-		tagged, err := buildContext.MatchFile(".", path.Base(file))
-		if err != nil {
-			return nil, fmt.Errorf("%s at %s: %w", file, rev, err)
-		}
-		if tagged {
-			units = append(units, path.Dir(file))
-		}
-	}
-	return units, nil
+	return run.Plan{Pin: strings.TrimPrefix(GolangciVersion, "v"), Units: slices.Sorted(maps.Keys(units))}, nil
 }
 
 func golangciModules(ctx context.Context, env run.Env, side, rev string) (map[string]bool, error) {
@@ -248,9 +196,6 @@ type golangciCall struct {
 	Module   string
 	Patterns []string
 	GoWork   string
-	Tags     []string
-	Covered  []string
-	Packages []string
 }
 
 func (call golangciCall) run(ctx context.Context, root, name string, args ...string) (output, error) {
@@ -362,120 +307,43 @@ func golangciGoWork(ctx context.Context, root, module string) (string, error) {
 }
 
 func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
-	variants := slices.Concat([]run.GoVariant{{Units: plan.Units}}, plan.GoVariants)
-	result := run.Result{Version: plan.Pin}
-	var passes [][]golangciCall
-	if len(plan.GoVariants) > 0 {
-		for _, variant := range variants {
-			result.Coverage = append(result.Coverage, run.Coverage{Side: side.Name, Tags: variant.Tags, Selected: variant.Units})
-		}
+	calls, err := golangciCalls(ctx, env, side, plan.Units)
+	if err != nil {
+		return run.Result{}, err
 	}
-	for i, variant := range variants {
-		calls, err := golangciCalls(ctx, env, side, variant.Units)
-		if err != nil {
-			return result, err
-		}
-		for j := range calls {
-			calls[j].Tags = variant.Tags
-		}
-		calls, unread, err := golangciInventory(ctx, side.Root, side.Files, calls)
-		if err != nil {
-			return result, golangciVariantError(variant.Tags, err)
-		}
-		result.Unread = append(result.Unread, unread...)
-		if len(result.Coverage) > 0 {
-			for _, call := range calls {
-				result.Coverage[i].Packages = append(result.Coverage[i].Packages, call.Packages...)
-			}
-		}
-		passes = append(passes, calls)
+	calls, unread, err := golangciInventory(ctx, side.Root, side.Files, calls)
+	if err != nil {
+		return run.Result{}, err
 	}
-	hasCalls := slices.ContainsFunc(passes, func(calls []golangciCall) bool { return len(calls) > 0 })
-	var bin, config string
-	if hasCalls {
-		var err error
-		bin, err = golangciInstall(ctx, env)
-		if err != nil {
-			return result, err
-		}
-		result.Version, err = golangciVersionOf(ctx, bin)
-		if err != nil {
-			return result, err
-		}
-		configPath, err := env.Config(golangciConfig)
-		if err != nil {
-			return result, err
-		}
-		config, err = filepath.Abs(configPath)
-		if err != nil {
-			return result, err
-		}
+	if len(calls) == 0 {
+		return run.Result{Version: plan.Pin, Unread: unread}, nil
 	}
-	covered := map[string]bool{}
-	var merged []golangciFinding
-	for i, calls := range passes {
-		var coveredFiles []string
-		var findings []golangciFinding
-		for _, call := range calls {
-			found, err := golangciRunCall(ctx, env, bin, config, side.Root, call)
-			if err != nil {
-				return result, golangciVariantError(variants[i].Tags, err)
-			}
-			result.Inputs += len(call.Patterns)
-			findings = append(findings, found...)
-			coveredFiles = append(coveredFiles, call.Covered...)
-		}
-		merged = golangciMerge(merged, findings)
-		slices.Sort(coveredFiles)
-		coveredFiles = slices.Compact(coveredFiles)
-		for _, file := range coveredFiles {
-			covered[file] = true
-		}
-		if len(result.Coverage) > 0 {
-			result.Coverage[i].Covered = coveredFiles
-			result.Coverage[i].Complete = true
-		}
+	bin, err := golangciInstall(ctx, env)
+	if err != nil {
+		return run.Result{}, err
 	}
-	for _, finding := range merged {
-		result.Findings = append(result.Findings, finding.Finding)
+	version, err := golangciVersionOf(ctx, bin)
+	if err != nil {
+		return run.Result{}, err
 	}
-	if len(plan.GoVariants) > 0 {
-		result.Unread = nil
-		for _, file := range side.Files {
-			if strings.HasSuffix(file, ".go") && !covered[file] {
-				result.Unread = append(result.Unread, file)
-			}
+	configPath, err := env.Config(golangciConfig)
+	if err != nil {
+		return run.Result{}, err
+	}
+	config, err := filepath.Abs(configPath)
+	if err != nil {
+		return run.Result{}, err
+	}
+	result := run.Result{Version: version, Unread: unread}
+	for _, call := range calls {
+		findings, err := golangciRunCall(ctx, env, bin, config, side.Root, call)
+		if err != nil {
+			return run.Result{}, err
 		}
-		slices.Sort(result.Unread)
+		result.Inputs += len(call.Patterns)
+		result.Findings = append(result.Findings, findings...)
 	}
 	return result, nil
-}
-
-func golangciVariantError(tags []string, err error) error {
-	if len(tags) == 0 || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return err
-	}
-	return &run.Unreadable{Reason: fmt.Sprintf("Go build tags %v: %v", tags, err)}
-}
-
-type golangciFinding struct {
-	diag.Finding
-	Column int
-}
-
-func golangciMerge(merged, findings []golangciFinding) []golangciFinding {
-	maximum := make(map[golangciFinding]int, len(merged))
-	for _, finding := range merged {
-		maximum[finding]++
-	}
-	seen := make(map[golangciFinding]int, len(findings))
-	for _, finding := range findings {
-		seen[finding]++
-		if seen[finding] > maximum[finding] {
-			merged = append(merged, finding)
-		}
-	}
-	return merged
 }
 
 const golangciListFields = "Dir,ImportPath,Match,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,InvalidGoFiles,Error,DepsErrors"
@@ -512,11 +380,7 @@ func golangciInventory(ctx context.Context, root string, files []string, calls [
 	probes := golangciProbes(files, calls)
 	lists := make([][]byte, len(calls))
 	for i, call := range calls {
-		args := []string{"list", "-e", "-json=" + golangciListFields}
-		if len(call.Tags) > 0 {
-			args = append(args, "-tags="+strings.Join(call.Tags, ","))
-		}
-		args = slices.Concat(args, call.Patterns, probes[call.Module])
+		args := slices.Concat([]string{"list", "-e", "-json=" + golangciListFields}, call.Patterns, probes[call.Module])
 		out, err := call.run(ctx, real, "go", args...)
 		if err != nil {
 			return nil, nil, err
@@ -533,27 +397,12 @@ func golangciInventoryOf(real string, files []string, calls []golangciCall, list
 	ignored := map[string]bool{}
 	var loadable []golangciCall
 	for i, call := range calls {
-		loaded := map[string]bool{}
-		patterns, err := golangciLoadable(call, lists[i], ignored, loaded)
+		patterns, err := golangciLoadable(call, lists[i], ignored)
 		if err != nil {
 			return nil, nil, err
 		}
 		if len(patterns) > 0 {
 			call.Patterns = patterns
-			for _, file := range files {
-				if loaded[filepath.Join(real, filepath.FromSlash(file))] {
-					call.Covered = append(call.Covered, file)
-				}
-			}
-			packages := map[string]bool{}
-			for name := range loaded {
-				dir, err := filepath.Rel(real, filepath.Dir(name))
-				if err != nil {
-					return nil, nil, err
-				}
-				packages[filepath.ToSlash(dir)] = true
-			}
-			call.Packages = slices.Sorted(maps.Keys(packages))
 			loadable = append(loadable, call)
 		}
 	}
@@ -600,7 +449,7 @@ func golangciProbes(files []string, calls []golangciCall) map[string][]string {
 	return probes
 }
 
-func golangciLoadable(call golangciCall, list []byte, ignored, loaded map[string]bool) ([]string, error) {
+func golangciLoadable(call golangciCall, list []byte, ignored map[string]bool) ([]string, error) {
 	listed, loadable := map[string]bool{}, map[string]bool{}
 	dec := json.NewDecoder(bytes.NewReader(list))
 	for {
@@ -624,13 +473,6 @@ func golangciLoadable(call golangciCall, list []byte, ignored, loaded map[string
 		if len(p.DepsErrors) > 0 {
 			return nil, &run.Unreadable{Reason: fmt.Sprintf("go list could not load a dependency of %s in %s: %s", p.ImportPath, call.Module, p.DepsErrors[0])}
 		}
-		if !excluded {
-			for _, names := range [][]string{p.GoFiles, p.CgoFiles, p.TestGoFiles, p.XTestGoFiles} {
-				for _, name := range names {
-					loaded[filepath.Join(p.Dir, name)] = true
-				}
-			}
-		}
 		for _, m := range patterns {
 			listed[m] = true
 			loadable[m] = loadable[m] || !excluded
@@ -648,7 +490,7 @@ func golangciLoadable(call golangciCall, list []byte, ignored, loaded map[string
 	return keep, nil
 }
 
-func golangciRunCall(ctx context.Context, env run.Env, bin, config, root string, call golangciCall) ([]golangciFinding, error) {
+func golangciRunCall(ctx context.Context, env run.Env, bin, config, root string, call golangciCall) ([]diag.Finding, error) {
 	report, err := os.CreateTemp(env.Temp, "golangci-lint-*.json")
 	if err != nil {
 		return nil, err
@@ -665,11 +507,7 @@ func golangciRunCall(ctx context.Context, env run.Env, bin, config, root string,
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"run", "--config", config, "--output.json.path", reportPath, "--output.text.path", "stderr"}
-	if len(call.Tags) > 0 {
-		args = append(args, "--build-tags", strings.Join(call.Tags, ","))
-	}
-	args = append(args, call.Patterns...)
+	args := append([]string{"run", "--config", config, "--output.json.path", reportPath, "--output.text.path", "stderr"}, call.Patterns...)
 	out, err := call.run(ctx, root, bin, args...)
 	if err != nil {
 		return nil, err
@@ -683,7 +521,7 @@ func golangciRunCall(ctx context.Context, env run.Env, bin, config, root string,
 	return golangciParse(call.Module, out.Exit, data, out.Stderr)
 }
 
-func golangciParse(module string, exit int, report, stderr []byte) ([]golangciFinding, error) {
+func golangciParse(module string, exit int, report, stderr []byte) ([]diag.Finding, error) {
 	if exit != 0 && exit != 1 {
 		return nil, &run.Unreadable{Reason: fmt.Sprintf("golangci-lint exited %d in %s: %s", exit, module, lastLines(stderr, 20))}
 	}
@@ -694,7 +532,6 @@ func golangciParse(module string, exit int, report, stderr []byte) ([]golangciFi
 			Pos        struct {
 				Filename string
 				Line     int
-				Column   int
 			}
 		}
 	}
@@ -704,7 +541,7 @@ func golangciParse(module string, exit int, report, stderr []byte) ([]golangciFi
 	if parsed.Issues == nil {
 		return nil, &run.Unreadable{Reason: fmt.Sprintf("golangci-lint's JSON report in %s holds no Issues list", module)}
 	}
-	var findings []golangciFinding
+	var findings []diag.Finding
 	var typecheck []string
 	for _, issue := range *parsed.Issues {
 		name := path.Clean(filepath.ToSlash(issue.Pos.Filename))
@@ -716,10 +553,7 @@ func golangciParse(module string, exit int, report, stderr []byte) ([]golangciFi
 			typecheck = append(typecheck, fmt.Sprintf("%s:%d: %s", file, issue.Pos.Line, strings.TrimSpace(issue.Text)))
 			continue
 		}
-		findings = append(findings, golangciFinding{
-			Finding: diag.Finding{Tool: census.Golangci, Rule: issue.FromLinter, Path: file, Line: issue.Pos.Line, Message: issue.Text},
-			Column:  issue.Pos.Column,
-		})
+		findings = append(findings, diag.Finding{Tool: census.Golangci, Rule: issue.FromLinter, Path: file, Line: issue.Pos.Line, Message: issue.Text})
 	}
 	if len(typecheck) > 0 {
 		return nil, &run.Unreadable{Reason: "golangci-lint could not type-check its input: " + strings.Join(typecheck, "; ")}

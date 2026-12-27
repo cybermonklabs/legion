@@ -28,7 +28,6 @@ import {
 import { ApiError, api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
-import { issuePageCountForm } from "./api/issue-cache";
 import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
@@ -58,7 +57,6 @@ import {
   useInboxCountReads,
 } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
-import { type IssuePageRead, IssuePageReadContext } from "./features/issue/issue-page-read";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
@@ -658,19 +656,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   if (agentSheetOpen && (!workspace.shown || !isCompactViewport)) setAgentSheetOpen(false);
   const location = useLocation();
   const [issuePageChoice] = useIssuePageChoice();
-  const newIssuePage = issuePageChoice === "outline";
-  const issueRoute = parseIssuePath(location.pathname, location.search);
-  const marginIssueKey = unknownToShell(location.pathname, newIssuePage)
-    ? undefined
-    : issueRoute?.key;
-  const marginIssuePageRead = useMemo<IssuePageRead | undefined>(
-    () =>
-      marginIssueKey === undefined
-        ? undefined
-        : { form: issuePageCountForm(newIssuePage), key: marginIssueKey },
-    [marginIssueKey, newIssuePage]
-  );
-  const issueFrame = newIssuePage && issueRoute !== undefined;
+  const issueFrame =
+    issuePageChoice === "outline" &&
+    parseIssuePath(location.pathname, location.search) !== undefined;
   const railFits = useMediaQuery(MD_VIEWPORT_QUERY);
   const iconRailShown = issueFrame && railFits;
   const detailsIssue = parseIssuePath(location.pathname)?.key;
@@ -1149,10 +1137,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           >
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
             <ErrorBoundary region="this page" resetKey={location.pathname}>
-              <Suspense
-                fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}
-                key={routeAt(location.pathname)?.id}
-              >
+              <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
                 <ShellRoutes />
               </Suspense>
             </ErrorBoundary>
@@ -1170,14 +1155,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             />
           </main>
           <ErrorBoundary region="the margin" resetKey={location.pathname}>
-            <IssuePageReadContext.Provider value={marginIssuePageRead}>
-              <MarginColumn
-                collapsed={marginHidden}
-                onCollapsedChange={setMarginHidden}
-                onWidthChange={setMarginWidth}
-                width={marginWidth}
-              />
-            </IssuePageReadContext.Provider>
+            <MarginColumn
+              collapsed={marginHidden}
+              onCollapsedChange={setMarginHidden}
+              onWidthChange={setMarginWidth}
+              width={marginWidth}
+            />
           </ErrorBoundary>
         </PageReadTogether>
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />

@@ -47,8 +47,7 @@ type DeliveryLiveRevChanges struct {
 }
 
 // LiveView is one view a subscription follows: a delivery view, by DeliveryLiveView's fields; the
-// events view, by its kind alone; an agent view, which names the session it watches; or a
-// backlink_count view, which names its issue (DeliveryLiveView.Issue).
+// events view, by its kind alone; or an agent view, which names the session it watches.
 type LiveView struct {
 	DeliveryLiveView
 	SessionID *string `json:"session_id,omitempty"`
@@ -57,8 +56,8 @@ type LiveView struct {
 // LiveSubscribe starts the subscription Sub names, following View, in place of any the socket
 // already holds under Sub, of whatever kind. Resume, from a reconnecting page, is its view's kind's:
 // a DeliveryLiveResume for a delivery view, an EventsLiveResume for the events view, and none for
-// an agent view or a backlink_count view. It stays raw until the socket has read the view's kind,
-// and is then decoded as that kind's alone, so a resume of another kind's shape is refused.
+// an agent view. It stays raw until the socket has read the view's kind, and is then decoded as
+// that kind's alone, so a resume of another kind's shape is refused.
 type LiveSubscribe struct {
 	Type   string          `json:"type"`
 	Sub    string          `json:"sub"`
@@ -153,10 +152,10 @@ type LiveEnded struct {
 
 // LiveError refuses a frame or a subscription, by the code the matching GET route would answer
 // (INVALID_QUERY, DELIVERY_NOT_CONFIGURED, the board's INVALID_PROJECT, PROJECT_NOT_FOUND and
-// LEGION_NOT_CONFIGURED, and one issue's NOT_FOUND, a legion_issue view's and a backlink_count
-// view's), the socket's own (INVALID_FRAME, TOO_MANY_SUBSCRIPTIONS) or an agent view's
-// (OAUTH_SCOPE_REQUIRED, SESSION_ID_INPUT, STREAM_UNAVAILABLE). Sub names the subscription it
-// refuses, and is empty for a frame Dispatch could not read a sub from.
+// LEGION_NOT_CONFIGURED, and one issue's NOT_FOUND), the socket's own (INVALID_FRAME,
+// TOO_MANY_SUBSCRIPTIONS) or an agent view's (OAUTH_SCOPE_REQUIRED, SESSION_ID_INPUT,
+// STREAM_UNAVAILABLE). Sub names the subscription it refuses, and is empty for a frame Dispatch
+// could not read a sub from.
 type LiveError struct {
 	Type    string `json:"type"`
 	Sub     string `json:"sub,omitempty"`

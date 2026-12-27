@@ -74,10 +74,6 @@ func periodBoundary(due time.Time, period time.Duration) time.Time {
 	return time.Unix(0, start)
 }
 
-func PeriodEnd(due time.Time, period time.Duration) time.Time {
-	return periodBoundary(due, period).Add(period)
-}
-
 const leaseCallTimeout = 5 * time.Second
 
 func LeaseCall() (context.Context, context.CancelFunc) {
@@ -95,80 +91,10 @@ func Exclusive(ctx context.Context, logger *slog.Logger, leases Leases, name str
 }
 
 func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
-	outcome := attemptOn(ctx, c, logger, leases, name, due, period, func(ctx context.Context) bool {
-		pass(ctx)
-		return true
-	})
-	return outcome == Ran || outcome == RecordFailed
-}
-
-// Outcome reports whether an attempt ran work and durably recorded its period.
-type Outcome int
-
-const (
-	// NotRun is an attempt that ran no pass and did not find the period served: another session
-	// holds the lease, the lease or the record of the period could not be taken or read, or a
-	// shutdown ended the attempt before the pass or while it ran. The period may still be owed.
-	NotRun Outcome = iota
-	// AlreadyServed is an attempt that took the lease and found that a pass of some process had
-	// served the period, so it ran none.
-	AlreadyServed
-	// Incomplete is an attempt whose pass ran and answered false: it did not do the work of its
-	// period. The period is left unserved, so the next attempt inside it runs the pass again.
-	Incomplete
-	// Ran is an attempt whose pass ran to its end and recorded the period as served.
-	Ran
-	// RecordFailed is a completed pass whose period write failed. Callers retain their completed
-	// work and retry under the lease without repeating that work.
-	RecordFailed
-)
-
-// String is the constant's name, so a line or a failed check that prints an outcome reads it.
-func (o Outcome) String() string {
-	switch o {
-	case NotRun:
-		return "NotRun"
-	case AlreadyServed:
-		return "AlreadyServed"
-	case Incomplete:
-		return "Incomplete"
-	case Ran:
-		return "Ran"
-	case RecordFailed:
-		return "RecordFailed"
-	}
-	return "Outcome(" + strconv.Itoa(int(o)) + ")"
-}
-
-// ExclusiveAttempt is Exclusive for a pass that can end without having done the work of its
-// period: pass answers whether it completed, and an answer of false leaves the period unserved,
-// where Exclusive records the period of every pass that returns while ctx lives. Every other rule
-// of Exclusive's comment holds as it is written: the lease, the period's record read under it and
-// written before it is given back, the lines to logger, the bounds of the lease's statements on
-// clock.Real(), and a pass cut short by shutdown, which serves no period either.
-//
-// Ran and AlreadyServed allow the caller to wait until its next period.
-// NotRun, Incomplete and RecordFailed require another attempt. After RecordFailed, pass must
-// retain its completed work so the next attempt records completion without repeating it.
-func ExclusiveAttempt(ctx context.Context, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context) (completed bool)) Outcome {
-	return attemptOn(ctx, clock.Real(), logger, leases, name, due, period, pass)
-}
-
-// ExclusiveAttemptForPeriod uses ExclusiveAttempt's outcomes with exclusion under name and
-// completion recorded under periodKey. Callers sharing name cannot overlap when period keys differ.
-func ExclusiveAttemptForPeriod(ctx context.Context, logger *slog.Logger, leases Leases, name, periodKey string, due time.Time, period time.Duration, pass func(context.Context) bool) Outcome {
-	return attemptForPeriodOn(ctx, clock.Real(), logger, leases, name, periodKey, due, period, pass)
-}
-
-func attemptOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context) bool) Outcome {
-	return attemptForPeriodOn(ctx, c, logger, leases, name, name, due, period, pass)
-}
-
-func attemptForPeriodOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name, periodKey string, due time.Time, period time.Duration, pass func(context.Context) bool) Outcome {
 	conn, err := leases.Acquire(ctx)
 	if err != nil {
 		reportFailure(logger, name, "dispatch duty: take the lease", err)
-		return NotRun
+		return false
 	}
 	var held bool
 	takeCtx, cancelTake := LeaseCallOn(c)
@@ -177,12 +103,12 @@ func attemptForPeriodOn(ctx context.Context, c clock.Clock, logger *slog.Logger,
 	if err != nil {
 		conn.Release()
 		reportFailure(logger, name, "dispatch duty: take the lease", err)
-		return NotRun
+		return false
 	}
 	if !held {
 		conn.Release()
 		logTo(logger).Info("dispatch duty: leased pass skipped", "lease", name)
-		return NotRun
+		return false
 	}
 	var detached *pgx.Conn
 	defer func() {
@@ -197,47 +123,40 @@ func attemptForPeriodOn(ctx context.Context, c clock.Clock, logger *slog.Logger,
 		}
 	}()
 	if ctx.Err() != nil {
-		return NotRun
+		return false
 	}
 	readCtx, cancelRead := LeaseCallOn(c)
-	boundary, served, err := periodServed(readCtx, conn, periodKey, due, period)
+	boundary, served, err := periodServed(readCtx, conn, name, due, period)
 	cancelRead()
 	if err != nil {
 		reportFailure(logger, name, "dispatch duty: read the loop's last pass", err)
-		return NotRun
+		return false
 	}
 	if ctx.Err() != nil {
-		return NotRun
+		return false
 	}
 	if served {
 		logTo(logger).Info("dispatch duty: leased pass skipped", "lease", name, tickDue(due, boundary), servedPeriod(boundary))
-		return AlreadyServed
+		return false
 	}
-	var completed bool
 	if tracked, ok := leases.(trackedLeases); ok && ctx.Done() != nil {
 		if !tracked.StartLeasePass(ctx, conn) {
-			return NotRun
+			return false
 		}
 		func() {
 			defer func() { detached = tracked.FinishLeasePass(conn) }()
-			completed = pass(ctx)
+			pass(ctx)
 		}()
 	} else {
-		completed = pass(ctx)
+		pass(ctx)
 	}
 	if detached != nil || ctx.Err() != nil {
 		logTo(logger).Info("dispatch duty: leased pass cut short by shutdown; its period is left unserved", "lease", name)
-		return NotRun
+		return false
 	}
-	if !completed {
-		logTo(logger).Info("dispatch duty: leased pass incomplete; its period is left unserved", "lease", name, tickDue(due, boundary), servedPeriod(boundary))
-		return Incomplete
-	}
-	if err := recordPassOn(c, logger, conn, periodKey, boundary, period); err != nil {
-		return RecordFailed
-	}
+	recordPassOn(c, logger, conn, name, boundary, period)
 	logTo(logger).Info("dispatch duty: leased pass ran", "lease", name, tickDue(due, boundary), servedPeriod(boundary))
-	return Ran
+	return true
 }
 
 func logTo(logger *slog.Logger) *slog.Logger {
@@ -281,17 +200,15 @@ func PeriodServed(ctx context.Context, db LeaseReader, name string, due time.Tim
 	return served, err
 }
 
-func recordPassOn(c clock.Clock, logger *slog.Logger, conn *pgxpool.Conn, name string, boundary time.Time, period time.Duration) error {
+func recordPassOn(c clock.Clock, logger *slog.Logger, conn *pgxpool.Conn, name string, boundary time.Time, period time.Duration) {
 	if period <= 0 {
-		return nil
+		return
 	}
 	ctx, cancel := LeaseCallOn(c)
 	defer cancel()
 	if _, err := conn.Exec(ctx, recordPass, passKey(name, period), boundary, period.Nanoseconds(), name); err != nil {
 		logTo(logger).Error("dispatch duty: record the pass", "lease", name, "error", err)
-		return err
 	}
-	return nil
 }
 
 func reportFailure(logger *slog.Logger, name, message string, err error) {

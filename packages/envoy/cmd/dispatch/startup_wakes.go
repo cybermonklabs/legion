@@ -28,7 +28,6 @@ const (
 func (state *startupState) configureWakes() {
 	embedder, natsClient, appCtx := state.embedder, state.natsClient, state.appCtx
 	appCfg, mergeWindow := state.appCfg, state.mergeWindow
-	boot, backlinks := state.boot, state.backlinks
 	listenerHub := state.listenerHub
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
 	var gitHubAuthorityWake, privateProjectsWake, eventStoreWake <-chan struct{}
@@ -80,15 +79,6 @@ func (state *startupState) configureWakes() {
 	deployFanOutWake := listenerHub.Wake(delivery.DeployFanOutChannel)
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
-	backlinkIdentityMembershipWake := listenerHub.Wake(processes.MembershipChannel)
-	var backlinkMarksWake, backlinkMarksMembershipWake <-chan struct{}
-	if !boot.BacklinkWorkerOff {
-		backlinkMarksWake = listenerHub.Wake(refs.BacklinkMarksChannel)
-		backlinkMarksMembershipWake = listenerHub.Wake(processes.MembershipChannel)
-		listenerHub.Handle(refs.BacklinkCountsChannel, func(string) { backlinks.CountCommitted() })
-		listenerHub.Handle(refs.BacklinkClaimsChannel, func(string) { backlinks.CountCommitted() })
-		listenerHub.OnConnected(backlinks.CountCommitted)
-	}
 	var pushEvents, pushReleased <-chan struct{}
 	if state.boot.Push.key != nil {
 		pushEvents = listenerHub.Wake(api.EventsChannel)
@@ -131,9 +121,6 @@ func (state *startupState) configureWakes() {
 		announcerMembership:    announcerMembershipWake,
 		announcerAnnounced:     announcerAnnouncedWake,
 		privateProjects:        privateProjectsWake,
-		backlinkIdentity:       backlinkIdentityMembershipWake,
-		backlinkMarks:          backlinkMarksWake,
-		backlinkMarksMembers:   backlinkMarksMembershipWake,
 		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,
 	}

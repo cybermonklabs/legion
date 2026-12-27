@@ -35,62 +35,19 @@ const clientSecret = randomBytes(32).toString("base64url");
 
 export const harnessSigningKey = randomBytes(32).toString("base64url");
 
-const TEST_ENV_ENTRY = /^(DISPATCH_TEST_[A-Z0-9_]+)=(.*)$/;
-
-/** Parses `DISPATCH_E2E_B_ENV`, a whitespace- or comma-separated list of `DISPATCH_TEST_*`
- *  settings passed to Dispatch B alone in two-process mode. Refuses any setting outside
- *  `DISPATCH_TEST_*` and refuses overriding `DISPATCH_TEST_HOOKS`, which `run-server.sh` pins to
- *  `1`. Comma values inside a setting (such as `DISPATCH_TEST_BACKLINK_HOLD_ISSUES=A-1,B-1`) are
- *  kept intact. */
-export function parseProcessBEnv(raw: string | undefined): readonly string[] {
-  const trimmed = raw?.trim() ?? "";
-  if (trimmed === "") return [];
-  const tokens = trimmed.split(/(?:\s+|,(?=[A-Z_][A-Z0-9_]*=))/u).filter((t) => t.length > 0);
-  const entries: string[] = [];
-  for (const token of tokens) {
-    const match = TEST_ENV_ENTRY.exec(token);
-    if (match === null) {
-      throw new Error(
-        `DISPATCH_E2E_B_ENV accepts only DISPATCH_TEST_*=value settings, got ${JSON.stringify(token)}`
-      );
-    }
-    if (match[1] === "DISPATCH_TEST_HOOKS") {
-      throw new Error(
-        `DISPATCH_E2E_B_ENV may not override DISPATCH_TEST_HOOKS (run-server.sh sets DISPATCH_TEST_HOOKS=1): ${JSON.stringify(token)}`
-      );
-    }
-    entries.push(token);
-  }
-  return entries;
-}
-
-export interface DispatchListenersOptions {
-  readonly bEnv?: string | undefined;
-  readonly binaryB?: string | undefined;
-  readonly processCount: 1 | 2;
-  readonly signIn?: "dev" | "oidc";
-  readonly webDistB?: string | undefined;
-}
-
-export function dispatchListenersFor({
-  bEnv,
-  binaryB: binaryForB,
-  processCount,
-  signIn = harnessSignIn,
-  webDistB,
-}: DispatchListenersOptions): HarnessListener[] {
-  if (processCount === 1) {
+function dispatchListeners(): HarnessListener[] {
+  if (harnessProcessCount === 1) {
     return [{ ...dispatchServer, id: "dispatch", key: "dispatch", name: "the Dispatch server" }];
   }
   const sharedKey = harnessSigningKey;
-  const bTestEnv = parseProcessBEnv(bEnv);
-  const rumInputs = { DISPATCH_E2E_RUM_FIXTURE: signIn === "dev" && !binaryForB ? "1" : "0" };
+  const webDistB = process.env.DISPATCH_E2E_WEB_DIST_B;
+  const rumInputs = { DISPATCH_E2E_RUM_FIXTURE: harnessSignIn === "dev" && !binaryB ? "1" : "0" };
   const heldAhead = {
     keeperEnv: "DISPATCH_E2E_LISTEN_FROM",
     portEnv: "DISPATCH_E2E_SERVER_PORT",
   } as const;
   const signInInputs: Record<string, string> =
-    signIn === "oidc"
+    harnessSignIn === "oidc"
       ? {
           DISPATCH_E2E_SIGNIN_CLIENT_ID: oidcSignIn.clientId,
           DISPATCH_E2E_SIGNIN_CLIENT_SECRET: clientSecret,
@@ -98,26 +55,20 @@ export function dispatchListenersFor({
           DISPATCH_E2E_SIGNING_KEY: sharedKey,
         }
       : { DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: sharedKey };
-  const inputs = (
-    name: string,
-    webDist: string | undefined,
-    binary: string | undefined,
-    serverTestEnv: readonly string[]
-  ) => ({
+  const inputs = (name: string, webDist: string | undefined, binary: string | undefined) => ({
     ...signInInputs,
     ...rumInputs,
     DISPATCH_E2E_PROCESS_NAME: name,
-    DISPATCH_E2E_SERVER_TEST_ENV: serverTestEnv.join("\n"),
     ...(webDist ? { DISPATCH_E2E_SERVER_WEB_DIST: webDist } : {}),
     ...(binary ? { DISPATCH_E2E_SERVER_BIN: binary } : {}),
   });
   const dispatchA = {
     ...dispatchServer,
     env: {
-      ...inputs("a", undefined, undefined, []),
-      DISPATCH_E2E_MIGRATE_STEP: binaryForB === undefined ? "0" : "1",
+      ...inputs("a", undefined, undefined),
+      DISPATCH_E2E_MIGRATE_STEP: binaryB === undefined ? "0" : "1",
     },
-    health: binaryForB === undefined ? "/healthz" : "/readyz",
+    health: binaryB === undefined ? "/healthz" : "/readyz",
     heldAhead,
     id: "dispatch-a",
     key: "dispatchA",
@@ -125,12 +76,12 @@ export function dispatchListenersFor({
   } as const;
   const dispatchB = {
     ...dispatchServer,
-    env: { ...inputs("b", webDistB, binaryForB, bTestEnv), DISPATCH_E2E_MIGRATE_STEP: "0" },
+    env: { ...inputs("b", webDistB, binaryB), DISPATCH_E2E_MIGRATE_STEP: "0" },
     heldAhead,
     id: "dispatch-b",
     key: "dispatchB",
     name: "Dispatch B",
-    startsWithPrevious: binaryForB === undefined,
+    startsWithPrevious: binaryB === undefined,
   } as const;
   return [
     {
@@ -142,18 +93,8 @@ export function dispatchListenersFor({
       name: "the round-robin proxy",
       report: /^round-robin proxy on http:\/\/127\.0\.0\.1:(\d+) for /,
     },
-    ...(binaryForB === undefined ? [dispatchA, dispatchB] : [dispatchB, dispatchA]),
+    ...(binaryB === undefined ? [dispatchA, dispatchB] : [dispatchB, dispatchA]),
   ];
-}
-
-function dispatchListeners(): HarnessListener[] {
-  return dispatchListenersFor({
-    bEnv: process.env.DISPATCH_E2E_B_ENV,
-    binaryB,
-    processCount: harnessProcessCount,
-    signIn: harnessSignIn,
-    webDistB: process.env.DISPATCH_E2E_WEB_DIST_B,
-  });
 }
 
 function signInIssuerListeners(): HarnessListener[] {

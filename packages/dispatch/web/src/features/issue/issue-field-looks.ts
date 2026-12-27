@@ -1,7 +1,6 @@
-import type { PageOfIssueSummary } from "@legion/contracts/dispatch-api-v2";
+import type { IssueListPageV2 } from "@legion/contracts/dispatch-api-v2";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { isPages } from "../../api/corrected-post";
-import { isIssueDetailKey, issueDetailKeys } from "../../api/issue-cache";
 import { inboxQuery, projectDefaultAssigneesQuery } from "../../api/queries";
 import type {
   InboxRow,
@@ -151,7 +150,7 @@ function lookOf(
 }
 
 function listRows(data: unknown): readonly IssueSummary[] {
-  if (isPages<IssueSummaryPage | PageOfIssueSummary>(data)) {
+  if (isPages<IssueSummaryPage | IssueListPageV2>(data)) {
     return data.pages.flatMap((page) => ("items" in page ? page.items : page.issues) ?? []);
   }
   return Array.isArray(data) ? (data as IssueSummary[]) : [];
@@ -166,19 +165,12 @@ function listedIssue(client: QueryClient, issueKey: string): IssueSummary | unde
   return undefined;
 }
 
-function cachedIssueDetail(client: QueryClient, issueKey: string): IssueDetails | undefined {
-  for (const queryKey of issueDetailKeys(issueKey)) {
-    const detail = client.getQueryData<IssueDetails>(queryKey);
-    if (detail !== undefined) return detail;
-  }
-  return undefined;
-}
-
 export function cachedLook(
   client: QueryClient,
   { field, issueKey }: IssueFieldPick
 ): Look | undefined {
-  const issue = cachedIssueDetail(client, issueKey) ?? listedIssue(client, issueKey);
+  const issue =
+    client.getQueryData<IssueDetails>(["issue", issueKey]) ?? listedIssue(client, issueKey);
   return lookOf(
     field,
     issue,
@@ -267,8 +259,8 @@ function defaultAssignee(client: QueryClient, issueKey: string): string | undefi
 }
 
 export function cacheOf(queryKey: QueryKey): "detail" | "inbox" | "list" | undefined {
-  if (isIssueDetailKey(queryKey)) return "detail";
   const [head, second] = queryKey;
+  if (head === "issue" && queryKey.length === 2) return "detail";
   if (head === "issues" && issueLists.includes(second)) return "list";
   return head === inboxKey[0] ? "inbox" : undefined;
 }
@@ -289,7 +281,7 @@ export function shownOn(
     );
   }
   if (cache === "list") {
-    const shown = (rows: readonly IssueSummary[]) =>
+    const shown = <R extends IssueSummary>(rows: readonly R[]) =>
       mapRows(rows, (row) =>
         showings.reduce(
           (issue, showing) =>
@@ -297,7 +289,7 @@ export function shownOn(
           row
         )
       );
-    if (isPages<IssueSummaryPage | PageOfIssueSummary>(data)) {
+    if (isPages<IssueSummaryPage | IssueListPageV2>(data)) {
       const pages = mapRows(data.pages, (page) => {
         if ("items" in page) {
           const rows = page.items ?? [];

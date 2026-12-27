@@ -76,8 +76,8 @@ export function documentTexts(nodes: Locator): Promise<string[]> {
   );
 }
 
-export function authorship(block: Locator): Promise<[string, string | null][]> {
-  return block.evaluate((root) => {
+function authorshipIn(target: Element | Element[]): [string, string | null][][] {
+  return (Array.isArray(target) ? target : [target]).map((root) => {
     const runs: [string, string | null][] = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
@@ -91,6 +91,15 @@ export function authorship(block: Locator): Promise<[string, string | null][]> {
     }
     return runs;
   });
+}
+
+export async function authorship(block: Locator): Promise<[string, string | null][]> {
+  const [runs] = await block.evaluate(authorshipIn);
+  return runs;
+}
+
+export function authorships(blocks: Locator): Promise<[string, string | null][][]> {
+  return blocks.evaluateAll(authorshipIn);
 }
 
 export function connectedDot(scope: Page | Locator): Locator {
@@ -122,20 +131,12 @@ export async function openSpecAndAwaitHeadingIds(
   return after;
 }
 
-export const VERSIONS_TRIGGER = /^Version(?: |$)/;
-
-export const VERSIONS_LIST = "Version options";
-
-export function versionsList(page: Page): Locator {
-  return page.getByRole("listbox", { name: VERSIONS_LIST });
-}
-
 export async function openVersions(page: Page): Promise<Locator> {
   await clickWithRendererDiagnosis(
     "the document's Version control",
-    page.getByRole("button", { name: VERSIONS_TRIGGER })
+    page.getByRole("button", { name: /^Version(?: |$)/ })
   );
-  return versionsList(page);
+  return page.getByRole("listbox", { name: "Version options" });
 }
 
 export async function pickVersion(page: Page, version: number | null): Promise<void> {

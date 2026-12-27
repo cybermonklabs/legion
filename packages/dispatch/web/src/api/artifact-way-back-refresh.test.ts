@@ -539,29 +539,3 @@ test("a remote document removal refreshes closed reference counts and opened pag
     JSON.stringify(page),
   ]);
 });
-
-test("a citation refreshes the cited issue's detail forms, reference counts and opened pages without refreshing unrelated references", () => {
-  const shared = ["issue", "CORE-2"];
-  const stored = ["issue", "CORE-2", "page", "stored"];
-  const storedOrLive = ["issue", "CORE-2", "page", "stored_or_live"];
-  const counts = ["issue", "CORE-2", "references"];
-  const outgoing = ["issue", "CORE-2", "references", "out"];
-  const incoming = ["issue", "CORE-2", "references", "in"];
-  const unrelated = ["issue", "CORE-3", "references", "in"];
-  const summary = ["issue", "CORE-2", "summary"];
-  const reads = [shared, stored, storedOrLive, counts, outgoing, incoming, unrelated, summary].map(
-    (queryKey) => [queryKey, {}] as const
-  );
-  const event = {
-    ...wayBackEvent("artifact.restored"),
-    payload: {
-      id: "message-1",
-      references_changed: [{ id: "CORE-2", kind: "issue" }],
-    },
-    type: "message.created",
-  } as unknown as DispatchEvent;
-
-  expect(staleAfter(event, reads)).toEqual(
-    [shared, stored, storedOrLive, counts, outgoing, incoming].map((key) => JSON.stringify(key))
-  );
-});

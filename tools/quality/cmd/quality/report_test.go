@@ -960,13 +960,3 @@ func TestReportGivesAbsoluteRootsUnderARelativeTMPDIR(t *testing.T) {
 		t.Fatalf("the tool read the sides %q, want the base and the head each at an absolute root", roots)
 	}
 }
-
-func TestReportRejectsBuildTagExpressions(t *testing.T) {
-	t.Parallel()
-	for _, tag := range []string{"", "!twobuild", "twobuild && other", "twobuild,,other"} {
-		code, _, stderr := runQuality(t, "report", "--go-build-tags", tag)
-		if code != 2 || !strings.Contains(stderr, "--go-build-tags") {
-			t.Errorf("tag %q: exit %d, stderr %q; want usage failure", tag, code, stderr)
-		}
-	}
-}

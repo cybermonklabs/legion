@@ -18,8 +18,7 @@ import {
 } from "../api/event-feed";
 import { askThreadsIssue, eventRefreshTargets } from "../api/event-refresh";
 import { issueMapQuery } from "../api/issue-map";
-import { liveSocketFor } from "../api/live-socket";
-import type { EventsHandlers } from "../api/live-socket-types";
+import { type EventsHandlers, liveSocketFor } from "../api/live-socket";
 import {
   advancesIssuesQuery,
   agentMessagesQuery,
@@ -27,7 +26,6 @@ import {
   askThreadQuery,
   inboxQuery,
   inboxThreadsQuery,
-  issuePageQuery,
   issueQuery,
   issueResultsQuery,
   issueStepsQuery,
@@ -102,8 +100,6 @@ const READS = {
   conversationMessages: { key: ["issue-messages", "CORE-1"] },
   decisions: { key: ["decisions", "CORE-1"] },
   detail: { key: issueQuery("CORE-1").queryKey },
-  detailPageStored: { key: issuePageQuery("CORE-1", "stored").queryKey },
-  detailPageStoredOrLive: { key: issuePageQuery("CORE-1", "stored_or_live").queryKey },
   docAskPanel: {
     data: { edges: [], node: { id: "ask-7", kind: "ask" } },
     key: ["references", "to", "dispatch://CORE/artifact/plan-md/ask/ask-7"],
@@ -171,8 +167,6 @@ const READS = {
   },
   otherSteps: { key: issueStepsQuery("CORE-9").queryKey },
   parent: { key: issueQuery("CORE-0").queryKey },
-  parentPageStored: { key: issuePageQuery("CORE-0", "stored").queryKey },
-  parentPageStoredOrLive: { key: issuePageQuery("CORE-0", "stored_or_live").queryKey },
   parentMap: { key: issueMapQuery("CORE-0").queryKey },
   parentPanel: {
     data: {
@@ -278,8 +272,6 @@ const READS = {
     key: askThreadQuery("ask-6").queryKey,
   },
   unrelatedDetail: { key: issueQuery("CORE-9").queryKey },
-  unrelatedDetailPageStored: { key: issuePageQuery("CORE-9", "stored").queryKey },
-  unrelatedDetailPageStoredOrLive: { key: issuePageQuery("CORE-9", "stored_or_live").queryKey },
   unrelatedMap: { key: issueMapQuery("CORE-9").queryKey },
   unrelatedPanel: {
     data: { edges: [], node: { id: "CORE-9", kind: "issue" } },
@@ -300,18 +292,7 @@ interface PageOptions {
   readonly advances?: Readonly<Partial<Record<ReadName, readonly string[]>>>;
 }
 
-const ISSUE_READS: readonly ReadName[] = [
-  "detail",
-  "detailPageStored",
-  "detailPageStoredOrLive",
-  "parent",
-  "parentPageStored",
-  "parentPageStoredOrLive",
-  "grandparent",
-  "unrelatedDetail",
-  "unrelatedDetailPageStored",
-  "unrelatedDetailPageStoredOrLive",
-];
+const ISSUE_READS: readonly ReadName[] = ["detail", "parent", "grandparent", "unrelatedDetail"];
 
 function dataFor(name: ReadName, page: PageOptions): unknown {
   const advanced = page.advances?.[name];
@@ -1704,59 +1685,6 @@ const rules: Record<string, Rule> = {
     refreshes: ["comment", "comments"],
     spares: ["answers", "asks", "inbox"],
   },
-  "an issue event refreshes the issue's shared detail and both issue-page entries, sparing unrelated page entries":
-    {
-      event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["title"] })),
-      refreshes: [
-        "detail",
-        "detailPageStored",
-        "detailPageStoredOrLive",
-        "parent",
-        "parentPageStored",
-        "parentPageStoredOrLive",
-      ],
-      spares: [
-        "unrelatedDetail",
-        "unrelatedDetailPageStored",
-        "unrelatedDetailPageStoredOrLive",
-        "collaborators",
-      ],
-    },
-  "a references_changed entry naming another issue refreshes that issue's shared detail and both issue-page entries":
-    {
-      event: event("comment.created", {
-        anchor: null,
-        ask_id: null,
-        id: "comment-9",
-        references_changed: [{ id: "CORE-9", kind: "issue" }],
-      }),
-      refreshes: [
-        "detail",
-        "detailPageStored",
-        "detailPageStoredOrLive",
-        "unrelatedDetail",
-        "unrelatedDetailPageStored",
-        "unrelatedDetailPageStoredOrLive",
-      ],
-      spares: ["parent", "parentPageStored", "parentPageStoredOrLive"],
-    },
-  "a project update refreshes both issue-page entries alongside the shared detail": {
-    event: event(
-      "project.updated",
-      { changes: { name: { from: "Core", to: "Core 2" } } },
-      { issue_key: null }
-    ),
-    refreshes: [
-      "detail",
-      "detailPageStored",
-      "detailPageStoredOrLive",
-      "unrelatedDetail",
-      "unrelatedDetailPageStored",
-      "unrelatedDetailPageStoredOrLive",
-      "inbox",
-    ],
-    spares: ["projectDefaultAssignees"],
-  },
 };
 
 test.each(Object.entries(rules))("%s", (_name, rule) => {
@@ -1961,7 +1889,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
   });
   expect(eventRefreshTargets(own, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
-    ["issue", "CORE-1", "page"],
+    ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
@@ -1977,7 +1905,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
   });
   expect(eventRefreshTargets(child, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
-    ["issue", "CORE-1", "page"],
+    ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
@@ -1996,7 +1924,7 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
   });
   expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
-    ["issue", "CORE-1", "page"],
+    ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
@@ -2008,7 +1936,7 @@ test("closing a pull request does not refresh verification results", () => {
   const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
   expect(targets).toEqual([
     { exact: true, queryKey: ["issue", "CORE-1"] },
-    { queryKey: ["issue", "CORE-1", "page"] },
+    { exact: true, queryKey: ["issue", "CORE-1", "full"] },
     { queryKey: ["events", "CORE-1"] },
     { queryKey: ["issues", "project", "CORE"] },
     { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
@@ -2025,7 +1953,7 @@ test("a retracted result refreshes the results of the check's issue and of the r
   });
   expect(eventRefreshTargets(retracted, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
-    ["issue", "CORE-1", "page"],
+    ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
@@ -2039,7 +1967,7 @@ test("a result without a visible recording issue refreshes only the check's resu
     const incoming = event(kind, { check_block_id: "k1", check_issue: "CORE-1" });
     expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
       ["issue", "CORE-1"],
-      ["issue", "CORE-1", "page"],
+      ["issue", "CORE-1", "full"],
       ["events", "CORE-1"],
       ["issues", "project", "CORE"],
       ["issue", "CORE-1", "results"],
@@ -2251,6 +2179,12 @@ test("a controller feed copy refreshes no reads and requests no reload", () => {
   const incoming = eventsByType["controller.feed"];
   expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
   expect(reloadsOnLive(incoming)).toEqual([]);
+});
+
+test("a live accepted run report refreshes its issue without a reload", () => {
+  const incoming = eventsByType["workflow.report.accepted"];
+  expect(reloadsOnLive(incoming)).toEqual([]);
+  expect(refreshedReads(incoming)).not.toContain("unrelatedDetail");
 });
 
 test.each(["step.recorded", "plan.recorded"] as const)(
@@ -2530,18 +2464,14 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { login: "alice", thread_id: "c1" },
     { issue_key: null }
   ),
+  "workflow.report.accepted": event("workflow.report.accepted", {
+    run: "run-1",
+    receipt: "receipt-1",
+  }),
 };
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
-  "check.state_changed": [
-    "detail",
-    "detailPageStored",
-    "detailPageStoredOrLive",
-    "labelledProjectList",
-    "log",
-    "projectList",
-    "results",
-  ],
+  "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
 };
 
 test.each(

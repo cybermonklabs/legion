@@ -18,7 +18,6 @@ import { scrollElementToTop } from "./scroll-block";
 
 let sizes: ResizeControl;
 let restoreScroll: (() => void) | undefined;
-let restorePageHeight: (() => void) | undefined;
 
 holdThePagePortForEachRow();
 
@@ -31,8 +30,6 @@ afterEach(() => {
   sizes.restore();
   restoreScroll?.();
   restoreScroll = undefined;
-  restorePageHeight?.();
-  restorePageHeight = undefined;
   document.getSelection()?.removeAllRanges();
   realClock();
 });
@@ -201,102 +198,6 @@ test("a caller with no drawn root and no diagram waiting arms nothing", async ()
     expect(focused).toBe(0);
   } finally {
     stop();
-  }
-});
-
-function pageHeight(): { lengthen(by: number): void } {
-  let height = 2_000;
-  const root = document.documentElement;
-  Object.defineProperty(root, "scrollHeight", { configurable: true, get: () => height });
-  Object.defineProperty(root, "clientHeight", { configurable: true, get: () => 720 });
-  restorePageHeight = () => {
-    Reflect.deleteProperty(root, "scrollHeight");
-    Reflect.deleteProperty(root, "clientHeight");
-  };
-  return {
-    lengthen(by: number) {
-      height += by;
-      sizes.resize(document.body);
-    },
-  };
-}
-
-test("content drawn below the document that lengthens the page at its end focuses the target again, once", async () => {
-  const scroll = pageScroll();
-  const page = pageHeight();
-  await scroll.to(1_280);
-  const drawn = drawnRoot();
-  let focused = 0;
-  const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
-
-  try {
-    page.lengthen(70);
-    await nextFrame();
-    expect(focused).toBe(1);
-    await nextFrame();
-    expect(focused).toBe(1);
-  } finally {
-    stop();
-  }
-});
-
-test("a page lengthened below a focus that stopped short of its end leaves the target where the focus put it", async () => {
-  const scroll = pageScroll();
-  const page = pageHeight();
-  await scroll.to(500);
-  const drawn = drawnRoot();
-  let focused = 0;
-  const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
-
-  try {
-    page.lengthen(70);
-    await nextFrame();
-    expect(focused).toBe(0);
-  } finally {
-    stop();
-  }
-});
-
-test("a resize below the document that keeps the page's height leaves the target where the focus put it", async () => {
-  const scroll = pageScroll();
-  const page = pageHeight();
-  await scroll.to(1_280);
-  const drawn = drawnRoot();
-  let focused = 0;
-  const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
-
-  try {
-    page.lengthen(0);
-    await nextFrame();
-    expect(focused).toBe(0);
-  } finally {
-    stop();
-  }
-});
-
-test("content drawn below the document in its reading column, at the column's end, focuses the target again", async () => {
-  let height = 1_000;
-  const column = document.createElement("div");
-  column.style.overflowY = "auto";
-  Object.defineProperty(column, "scrollHeight", { configurable: true, get: () => height });
-  Object.defineProperty(column, "clientHeight", { configurable: true, get: () => 400 });
-  Object.defineProperty(column, "scrollTop", { configurable: true, get: () => 600 });
-  const drawn = document.createElement("div");
-  drawn.getBoundingClientRect = () => ({ height: 900, top: -600 }) as DOMRect;
-  const below = document.createElement("section");
-  column.append(drawn, below);
-  document.body.append(column);
-  let focused = 0;
-  const stop = refocusWhenSettled(() => (focused += 1), drawn);
-
-  try {
-    height += 70;
-    sizes.resize(below);
-    await nextFrame();
-    expect(focused).toBe(1);
-  } finally {
-    stop();
-    column.remove();
   }
 });
 

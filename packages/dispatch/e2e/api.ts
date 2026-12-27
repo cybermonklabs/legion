@@ -22,7 +22,7 @@ import {
   routeUrl,
 } from "../web/src/api/paths";
 import type { Actor, GatedStep } from "../web/src/api/types";
-import { harnessPorts } from "./harness-ports";
+import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -32,10 +32,6 @@ import {
   verifiedPersonOf,
   verifiedSessionCookies,
 } from "./verified-identity";
-
-export function baseUrlOf(env: NodeJS.ProcessEnv = process.env): string {
-  return env.PLAYWRIGHT_BASE_URL || `http://127.0.0.1:${harnessPorts(env).dispatch.port}`;
-}
 
 export const baseUrl = baseUrlOf();
 export const dashboardOrigin = new URL(baseUrl).origin;
@@ -366,14 +362,6 @@ export function getIssueAtCut(key: string, asOf: string, options: ApiOptions = {
   return get("/api/v1/issues/{key}", { params: { key }, query: { as_of: asOf } }, options);
 }
 
-export function getIssueStoredCount(key: string, options: ApiOptions = {}) {
-  return get(
-    "/api/v1/issues/{key}",
-    { params: { key }, query: { referenced_by_count: "stored" } },
-    options
-  );
-}
-
 export function getIssueDecisions(key: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}/decisions", { params: { key } }, options);
 }
@@ -650,14 +638,8 @@ async function postFile<P extends PathsOf<"post">>(
   return (await response.json()) as Result<P, "post">;
 }
 
-export type IssueUpload = Result<"/api/v1/issues/{key}/artifacts", "post">;
-
 export function uploadIssueFile(issue: string, input: FileUpload, login = "alice") {
   return postFile("/api/v1/issues/{key}/artifacts", { key: issue }, input, login);
-}
-
-export function removeTestArtifact(id: string, options: ApiOptions = {}) {
-  return post("/api/v1/artifacts/{id}/_test/remove", { params: { id } }, options);
 }
 
 export function uploadAgentFile(sessionID: string, input: FileUpload, login = "alice") {
@@ -1240,19 +1222,6 @@ export function slowWrites(
   options: ApiOptions = {}
 ) {
   return post("/api/v1/writes/_test/slow", { body: { delay_ms: delayMs, method, path } }, options);
-}
-
-export function markInsertSuggestion(
-  artifactID: string,
-  markId: string,
-  quote: string,
-  options: ApiOptions = {}
-) {
-  return post(
-    "/api/v1/artifacts/{id}/_test/suggestion-mark",
-    { body: { mark_id: markId, quote }, params: { id: artifactID } },
-    options
-  );
 }
 
 export function listQueuedMessages(options: ApiOptions = {}) {

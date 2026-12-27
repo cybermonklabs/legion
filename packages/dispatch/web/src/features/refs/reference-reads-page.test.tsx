@@ -9,12 +9,7 @@ import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { referenceTargetsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import {
-  MIN_REFETCH_INTERVAL_MS,
-  ownQuery,
-  type QueryOwner,
-  refreshQueries,
-} from "../../api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   ArtifactWithTrees,
   Ask,
@@ -1475,109 +1470,4 @@ test("the Conversation's own fetch of an ask a card gathers reads it alone after
     reads.mockRestore();
     getAsk.mockRestore();
   }
-});
-
-interface ThreadReader {
-  readonly enabled: boolean;
-  readonly gathers: boolean;
-  readonly name: string;
-}
-
-function ThreadRead({ enabled }: { enabled: boolean }): ReactNode {
-  useAskThreadRead({ ask: Q2_ASK, enabled, getAskThread });
-  return null;
-}
-
-async function threadRefreshRequests(
-  readers: readonly ThreadReader[],
-  refresh: (client: QueryClient) => void
-): Promise<{ several: string[][]; single: string[] }> {
-  const client = appClient();
-  const key = ["ask-thread", Q2_ASK.id];
-  client.setQueryData(key, askRead(Q2_ASK));
-  const answered = askRead(Q2_ASK, ["after the refresh"]);
-  const reads = spyOn(api, "getReferenceReads").mockImplementation(
-    async (paths) =>
-      ({
-        items: paths.map((read) => ({ body: answered, read, status: 200 })),
-        limit: paths.length,
-        offset: 0,
-        total: paths.length,
-      }) as never
-  );
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(answered);
-  const view = render(
-    <QueryClientProvider client={client}>
-      <PageReadTogether page="/issues/CORE-1/conversation">
-        {readers.map(({ enabled, gathers, name }) =>
-          gathers ? (
-            <MarginReadTogether gathered key={name}>
-              <ThreadRead enabled={enabled} />
-            </MarginReadTogether>
-          ) : (
-            <ThreadRead enabled={enabled} key={name} />
-          )
-        )}
-      </PageReadTogether>
-    </QueryClientProvider>
-  );
-  try {
-    await afterLoaderTurn();
-    expect(reads).not.toHaveBeenCalled();
-    expect(getAsk).not.toHaveBeenCalled();
-    await act(async () => refresh(client));
-    await waitFor(() => expect(client.getQueryData<AskRead>(key)?.replies).toHaveLength(1));
-    await afterLoaderTurn();
-    return {
-      several: reads.mock.calls.map(([paths]) => [...paths]),
-      single: getAsk.mock.calls.map(([id]) => id),
-    };
-  } finally {
-    view.unmount();
-    client.clear();
-    await afterLoaderTurn();
-    reads.mockRestore();
-    getAsk.mockRestore();
-  }
-}
-
-const eventRefresh = (client: QueryClient) =>
-  refreshQueries(client, [{ queryKey: ["ask-thread", Q2_ASK.id] }]);
-const CARD: ThreadReader = { enabled: true, gathers: true, name: "card" };
-const SECOND_CARD: ThreadReader = { enabled: true, gathers: true, name: "second card" };
-const CONVERSATION: ThreadReader = { enabled: true, gathers: false, name: "conversation" };
-
-test("an event's refresh of a thread every enabled reader gathers goes in one read of several", async () => {
-  expect(await threadRefreshRequests([CARD, SECOND_CARD], eventRefresh)).toEqual({
-    several: [[Q2_ASK_READ]],
-    single: [],
-  });
-  const offScreen: ThreadReader = { ...CONVERSATION, enabled: false };
-  expect(await threadRefreshRequests([offScreen, CARD], eventRefresh)).toEqual({
-    several: [[Q2_ASK_READ]],
-    single: [],
-  });
-});
-
-for (const [order, readers] of [
-  ["the gathering card drew last", [CONVERSATION, CARD]],
-  ["the reader of its own drew last", [CARD, CONVERSATION]],
-] as const) {
-  test(`an event's refresh of a thread one enabled reader reads alone is a single read: ${order}`, async () => {
-    expect(await threadRefreshRequests(readers, eventRefresh)).toEqual({
-      several: [],
-      single: [Q2_ASK.id],
-    });
-  });
-}
-
-test("an owner's read of a thread no enabled reader draws runs the options the thread holds", async () => {
-  let owner: QueryOwner | undefined;
-  const held: ThreadReader = { ...CARD, enabled: false };
-  const requests = await threadRefreshRequests([held], (client) => {
-    owner = ownQuery(client, ["ask-thread", Q2_ASK.id], () => undefined);
-    owner.read();
-  });
-  owner?.stop();
-  expect(requests).toEqual({ several: [[Q2_ASK_READ]], single: [] });
 });

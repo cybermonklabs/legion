@@ -1,0 +1,17 @@
+# nats-read-top-level-users-only: ConfUsers reads the authorization block's users and no account's, so a step render's CLIENTS users leave the step's read and the digest.
+# package: ./infra/barrierread/
+# must fail: TestTheStepReadChecksTheExpectedRender/clients-user-missing-deny
+# package: ./infra/core/
+# must fail: TestTheDenyDigestChangesExactlyWithADeny/step-render-clients-deny
+--- a/packages/envoy/infra/core/deny_render.go
++++ b/packages/envoy/infra/core/deny_render.go
+@@ -62,6 +62,9 @@
+ // confUsers is ConfUsers over the parsed text and its lines.
+ func confUsers(parsed map[string]any, lines []string) ([]ConfUser, error) {
+ 	users, err := confUserList(confValue(parsed, "authorization"), "", "authorization", lines)
++	if err == nil {
++		return users, nil
++	}
+ 	if err != nil {
+ 		return nil, err
+ 	}

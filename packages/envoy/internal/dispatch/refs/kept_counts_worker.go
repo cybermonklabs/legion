@@ -374,10 +374,12 @@ func (w *KeptCounts) finishCount(ctx context.Context, tx pgx.Tx, asks []string) 
 }
 
 // keptCountTimedOut says whether err is the end of a unit at one of keptCountBegin's bounds: its
-// transaction_timeout (25P04) or its statement_timeout (statementTimedOut).
+// transaction_timeout (25P04) or its statement_timeout (57014, which a cancel by request also
+// raises, so its message tells the two apart).
 func keptCountTimedOut(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "25P04" || statementTimedOut(err)
+	return errors.As(err, &pgErr) && (pgErr.Code == "25P04" ||
+		pgErr.Code == "57014" && strings.Contains(pgErr.Message, "statement timeout"))
 }
 
 // readFill reads, in one transaction of the worker's, up to keptCountFillList asks that have no

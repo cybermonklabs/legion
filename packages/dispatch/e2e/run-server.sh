@@ -276,10 +276,6 @@ if [ -n "${DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY:-}" ]; then
   delivery_reconcile_env+=(DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY="$DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY")
 fi
 
-backlink_hold_env=()
-if [ -n "${DISPATCH_TEST_BACKLINK_HOLD_ISSUES:-}" ]; then
-  backlink_hold_env=(DISPATCH_TEST_BACKLINK_HOLD_ISSUES="$DISPATCH_TEST_BACKLINK_HOLD_ISSUES")
-fi
 process_heartbeat_env=()
 if [ -n "${DISPATCH_TEST_PROCESS_HEARTBEAT:-}" ]; then
   process_heartbeat_env=(DISPATCH_TEST_PROCESS_HEARTBEAT="$DISPATCH_TEST_PROCESS_HEARTBEAT")
@@ -339,31 +335,6 @@ if [ -n "$nats_urls" ]; then
   nats_env=(NATS_URLS="$nats_urls")
 else
   nats_env=(DISPATCH_NATS_DISABLED=1)
-fi
-
-server_test_env=()
-if [ -n "${DISPATCH_E2E_SERVER_TEST_ENV:-}" ]; then
-  while IFS= read -r entry; do
-    [ -z "$entry" ] && continue
-    case "$entry" in
-      DISPATCH_TEST_HOOKS=*)
-        echo "run-server.sh: DISPATCH_E2E_SERVER_TEST_ENV may not override DISPATCH_TEST_HOOKS: $entry" >&2
-        exit 1
-        ;;
-      DISPATCH_TEST_*=*)
-        entry_name="${entry%%=*}"
-        if ! [[ "$entry_name" =~ ^DISPATCH_TEST_[A-Z0-9_]+$ ]]; then
-          echo "run-server.sh: invalid DISPATCH_TEST_* name in DISPATCH_E2E_SERVER_TEST_ENV: $entry" >&2
-          exit 1
-        fi
-        server_test_env+=("$entry")
-        ;;
-      *)
-        echo "run-server.sh: DISPATCH_E2E_SERVER_TEST_ENV accepts only DISPATCH_TEST_* settings, got: $entry" >&2
-        exit 1
-        ;;
-    esac
-  done <<< "$DISPATCH_E2E_SERVER_TEST_ENV"
 fi
 
 push_key="${DISPATCH_E2E_PUSH_VAPID_KEY:-}"
@@ -426,7 +397,6 @@ exec "${listen[@]}" env \
   "${nats_env[@]}" \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
-  "${backlink_hold_env[@]}" \
   "${process_heartbeat_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
@@ -441,7 +411,6 @@ exec "${listen[@]}" env \
   DISPATCH_TEST_ROSTER_UNCACHED=1 \
   DISPATCH_TEST_SETTLE_DELAY="$settle_delay" \
   DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl" \
-  "${server_test_env[@]}" \
   DISPATCH_WEB_DIST="$web_dist" \
   ENVOY_URL="http://127.0.0.1:$fake_envoy_port" \
   ENVOY_ACCOUNT_TOKEN_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fake-listener-account-token" \

@@ -15,11 +15,15 @@ import {
 } from "../__tests__/live-socket-harness";
 import { runningPage } from "../__tests__/running-page";
 import type { SocketRoundTrip } from "../lib/timing-contract";
-import { ApiError, isDeliveryNotConfigured } from "./client";
+import { ApiError } from "./client";
 import { type ReloadReason, subscribeReload } from "./event-compatibility";
 import {
+  type AgentHandlers,
   createLiveSocket,
+  type EventsHandlers,
   LIVE_SOCKET_STUCK_MS,
+  type LiveSocket,
+  type LiveSocketState,
   liveFeedUp,
   liveSocketFor,
   onLiveFeedBack,
@@ -27,13 +31,6 @@ import {
   reconnectDelayMs,
   useLiveSocketPill,
 } from "./live-socket";
-import type {
-  AgentHandlers,
-  BacklinkCountHandlers,
-  EventsHandlers,
-  LiveSocket,
-  LiveSocketState,
-} from "./live-socket-types";
 import { refreshQueries } from "./query-refresh";
 import type {
   DeliveryLiveBody,
@@ -375,15 +372,18 @@ test("an error frame rejects the query with an ApiError carrying the code", asyn
     socket.receive({
       type: "error",
       sub,
-      code: "DELIVERY_NOT_CONFIGURED",
-      message: "delivery is not configured",
+      code: "INVALID_QUERY",
+      message: "query does not parse",
     });
     await settle();
     const result = observer.getCurrentResult();
     expect(result.status).toBe("error");
     expect(result.error).toBeInstanceOf(ApiError);
-    expect(isDeliveryNotConfigured(result.error)).toBe(true);
-    expect((result.error as ApiError).message).toBe("delivery is not configured");
+    expect(result.error).toMatchObject({
+      code: "INVALID_QUERY",
+      message: "query does not parse",
+      status: 400,
+    });
 
     void observer.refetch();
     await settle();
@@ -511,7 +511,6 @@ test("heartbeats keep a quiet socket from being replaced, and 46 s with no frame
     expect(socket.closedWith).toBeUndefined();
     expect(sockets.sockets).toHaveLength(1);
     expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)).toEqual(body);
-    expect(live.state().changedAt).toBe("2026-10-01T00:00:00Z");
 
     jest.setSystemTime(start + 106_000);
     document.dispatchEvent(new Event("visibilitychange"));
@@ -523,38 +522,16 @@ test("heartbeats keep a quiet socket from being replaced, and 46 s with no frame
   }
 });
 
-test("state is open with the last change time, reconnecting since <t>, or closed", async () => {
+test("state is open, reconnecting since <t>, or closed", async () => {
   jest.useFakeTimers();
   const start = Date.parse("2026-10-12T10:00:00Z");
   jest.setSystemTime(start);
-  expect(live.state()).toEqual({
-    state: "closed",
-    since: null,
-    stuck: false,
-    changedAt: null,
-    verdict: null,
-  });
+  expect(live.state()).toEqual({ state: "closed", since: null, stuck: false });
 
   const { unsubscribe } = observe();
   const { socket, sub } = await opened();
-  socket.receive(snapshot(sub, "40", "2026-10-12T09:58:00Z"));
-  expect(live.state()).toEqual({
-    state: "open",
-    since: null,
-    stuck: false,
-    changedAt: "2026-10-12T09:58:00Z",
-    verdict: null,
-  });
-  socket.receive(merged(sub));
-  expect(live.state().changedAt).toBe("2026-10-01T00:01:00Z");
-
-  const verdict = {
-    type: "freshness" as const,
-    freshness: { ...body.freshness, last_error: "rate limited" },
-    stale: ["prs"],
-  };
-  socket.receive(verdict);
-  expect(live.state().verdict).toEqual({ freshness: verdict.freshness, stale: ["prs"] });
+  socket.receive(snapshot(sub));
+  expect(live.state()).toEqual({ state: "open", since: null, stuck: false });
 
   jest.setSystemTime(start + 5_000);
   socket.drop(1006);
@@ -563,40 +540,6 @@ test("state is open with the last change time, reconnecting since <t>, or closed
   unsubscribe();
   await settle();
   expect(live.state().state).toBe("closed");
-});
-
-test("for each run a delta upserts, an open drill-down's run is read again", async () => {
-  const { unsubscribe } = observe();
-  let runReads = 0;
-  const run = new QueryObserver(queryClient, {
-    queryKey: ["delivery", "run", 42],
-    queryFn: async () => {
-      runReads += 1;
-      return { id: 42, url: "", jobs: [] };
-    },
-  });
-  const stopRun = run.subscribe(() => {});
-  try {
-    const { socket, sub } = await opened();
-    socket.receive(snapshot(sub));
-    await settle();
-    expect(runReads).toBe(1);
-
-    socket.receive(merged(sub));
-    await settle();
-    expect(runReads).toBe(1);
-    socket.receive({
-      ...merged(sub, "42"),
-      items: { runs: { upsert: [{ id: 42 } as never], remove: [] } },
-      counts: {},
-      revs: { items: { runs: { "42": "cccccccccccccccc" } } },
-    });
-    await settle();
-    expect(runReads).toBe(2);
-  } finally {
-    stopRun();
-    unsubscribe();
-  }
 });
 
 test("refreshQueries neither cancels nor invalidates a live query on its first load", async () => {
@@ -1422,181 +1365,6 @@ test("an agent error frame reaches onUnavailable and is not retried", () => {
     expect(agent.seen).toHaveLength(1);
   } finally {
     stopAgent();
-    stopFeed();
-  }
-});
-
-function backlinkCountView() {
-  const counts: (number | null | undefined)[] = [];
-  const refusals: { code: string; message: string }[] = [];
-  return {
-    counts,
-    refusals,
-    handlers: {
-      onFrame: (count: number | null | undefined) => {
-        counts.push(count);
-      },
-      onRefused: (code: string, message: string) => {
-        refusals.push({ code, message });
-      },
-    } satisfies BacklinkCountHandlers,
-  };
-}
-
-function backlinkSubscription(socket: FakeLiveSocket, issue: string) {
-  const frame = socket
-    .subscribes()
-    .filter((sent) => sent.view.kind === "backlink_count" && sent.view.issue === issue)
-    .at(-1);
-  if (frame === undefined) throw new Error(`no backlink_count subscription for ${issue} was sent`);
-  return frame;
-}
-
-test("a backlink_count frame calls its subscription's handler", () => {
-  const first = backlinkCountView();
-  const second = backlinkCountView();
-  const stopFeed = live.subscribeEvents(eventFeed().handlers);
-  const stopFirst = live.subscribeBacklinkCount("ACME-1", first.handlers);
-  const stopSecond = live.subscribeBacklinkCount("ACME-2", second.handlers);
-  try {
-    const socket = sockets.latest();
-    socket.open();
-    const one = backlinkSubscription(socket, "ACME-1");
-    const two = backlinkSubscription(socket, "ACME-2");
-    expect(one.view).toEqual({ kind: "backlink_count", issue: "ACME-1" });
-    expect(one).not.toHaveProperty("resume");
-    expect(one.sub).not.toBe(two.sub);
-
-    socket.receive({ type: "backlink_count", sub: one.sub, issue: "ACME-1", count: 3 });
-    expect([first.counts.length, second.counts.length]).toEqual([1, 0]);
-    socket.receive({ type: "backlink_count", sub: one.sub, issue: "ACME-1" });
-    socket.receive({ type: "backlink_count", sub: two.sub, issue: "ACME-2", count: null });
-    expect(first.counts).toEqual([3, undefined]);
-    expect(second.counts).toEqual([null]);
-    expect(first.refusals).toEqual([]);
-
-    stopFirst();
-    expect(socket.unsubscribes()).toEqual([{ type: "unsubscribe", sub: one.sub }]);
-    socket.receive({ type: "backlink_count", sub: one.sub, issue: "ACME-1" });
-    expect(first.counts).toHaveLength(2);
-    expect(socket.closedWith).toBeUndefined();
-  } finally {
-    stopSecond();
-    stopFirst();
-    stopFeed();
-  }
-});
-
-test("a backlink_count view refused NOT_FOUND is unsubscribed once, reported and never sent again", () => {
-  jest.useFakeTimers();
-  const feed = eventFeed();
-  const count = backlinkCountView();
-  const stopFeed = live.subscribeEvents(feed.handlers);
-  const stopCount = live.subscribeBacklinkCount("ACME-1", count.handlers);
-  try {
-    const socket = sockets.latest();
-    socket.open();
-    startFeed(socket, "10");
-    const { sub } = backlinkSubscription(socket, "ACME-1");
-    const refusal = { code: "NOT_FOUND", message: "no issue ACME-1" };
-    socket.receive({ type: "error", sub, ...refusal });
-    expect(socket.unsubscribes()).toEqual([{ type: "unsubscribe", sub }]);
-    expect(count.refusals).toEqual([refusal]);
-    expect(count.counts).toEqual([]);
-
-    expect(socket.closedWith).toBeUndefined();
-    const event = { id: 11, type: "issue.updated" } as unknown as LiveEventFrame["event"];
-    const events = socket.subscribed("events").sub;
-    socket.receive({ type: "event", sub: events, id: "11", event });
-    expect(feed.events).toEqual([{ id: "11", event }]);
-
-    restart(socket);
-    const next = sockets.latest();
-    next.open();
-    expect(next.subscribes().map((frame) => frame.view.kind)).toEqual(["events"]);
-    jest.advanceTimersByTime(10_000);
-    expect(next.subscribes().map((frame) => frame.view.kind)).toEqual(["events"]);
-    stopCount();
-    expect(socket.unsubscribes()).toEqual([{ type: "unsubscribe", sub }]);
-    expect(next.unsubscribes()).toEqual([]);
-    expect(count.refusals).toHaveLength(1);
-  } finally {
-    stopCount();
-    stopFeed();
-  }
-});
-
-test("a backlink_count view refused INVALID_FRAME is kept for the next socket, which sends it again", () => {
-  jest.useFakeTimers();
-  const feed = eventFeed();
-  const count = backlinkCountView();
-  const stopFeed = live.subscribeEvents(feed.handlers);
-  const stopCount = live.subscribeBacklinkCount("ACME-1", count.handlers);
-  try {
-    const socket = sockets.latest();
-    socket.open();
-    startFeed(socket, "10");
-    const { sub } = backlinkSubscription(socket, "ACME-1");
-    const sent = socket.sent.length;
-    socket.receive({
-      type: "error",
-      sub,
-      code: "INVALID_FRAME",
-      message: "unknown view kind backlink_count",
-    });
-
-    expect(socket.closedWith).toBeUndefined();
-    jest.advanceTimersByTime(10_000);
-    expect(sockets.sockets).toHaveLength(1);
-    expect(socket.sent).toHaveLength(sent);
-    const event = { id: 11, type: "issue.updated" } as unknown as LiveEventFrame["event"];
-    const events = socket.subscribed("events").sub;
-    socket.receive({ type: "event", sub: events, id: "11", event });
-    expect(feed.events).toEqual([{ id: "11", event }]);
-
-    restart(socket);
-    const next = sockets.latest();
-    next.open();
-    expect(next.subscribes().map((frame) => frame.view.kind)).toEqual(["events", "backlink_count"]);
-    expect(backlinkSubscription(next, "ACME-1")).toEqual({
-      type: "subscribe",
-      sub,
-      view: { kind: "backlink_count", issue: "ACME-1" },
-    });
-    next.receive({ type: "backlink_count", sub, issue: "ACME-1", count: 4 });
-    expect(count.counts).toEqual([4]);
-    expect(count.refusals).toEqual([]);
-  } finally {
-    stopCount();
-    stopFeed();
-  }
-});
-
-test("leaving a backlink_count view refused INVALID_FRAME sends no unsubscribe", () => {
-  jest.useFakeTimers();
-  const count = backlinkCountView();
-  const stopFeed = live.subscribeEvents(eventFeed().handlers);
-  const stopCount = live.subscribeBacklinkCount("ACME-1", count.handlers);
-  try {
-    const socket = sockets.latest();
-    socket.open();
-    const { sub } = backlinkSubscription(socket, "ACME-1");
-    socket.receive({
-      type: "error",
-      sub,
-      code: "INVALID_FRAME",
-      message: "unknown view kind backlink_count",
-    });
-    expect(count.refusals).toEqual([]);
-    stopCount();
-    expect(socket.unsubscribes()).toEqual([]);
-
-    restart(socket);
-    const next = sockets.latest();
-    next.open();
-    expect(next.subscribes().map((frame) => frame.view.kind)).toEqual(["events"]);
-  } finally {
-    stopCount();
     stopFeed();
   }
 });

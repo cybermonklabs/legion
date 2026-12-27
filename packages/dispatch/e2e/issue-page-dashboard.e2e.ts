@@ -67,13 +67,13 @@ import {
   olderOf,
   phaseLink,
   ROLE_WORDS,
+  roleWordsOf,
   roundsTrack,
   shellPollsOf,
   shellRoutesOf,
   TILES,
   testIdOf,
   trackBeforePress,
-  untilCountStored,
   waitingOf,
 } from "./dashboard-support";
 import {
@@ -99,7 +99,6 @@ import { withIssuePage } from "./issue-page-option";
 import { expectHeaderDrawn, waitingCount } from "./issue-page-p";
 import { decisionsBody } from "./issue-page-q";
 import { expectThreadsDrawn, openedRecord } from "./issue-page-threads";
-import { untilCountSettled } from "./live-socket-watch";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
@@ -126,9 +125,7 @@ function seeded(): Promise<DashboardSeed> {
 
 async function seededRounds(): Promise<{ readonly key: string; readonly rounds: RoundIds }> {
   const key = await seedPhaseIssue(SEEDED_LEGION);
-  const rounds = await writeRounds(key);
-  await untilCountStored(key);
-  return { key, rounds };
+  return { key, rounds: await writeRounds(key) };
 }
 
 function viewOn(page: Page): Locator {
@@ -308,7 +305,7 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
         .map(
           (role) =>
             new RegExp(
-              `^${literal(role.role)}\\b[\\s\\S]*\\b${ROLE_WORDS[role.state] ?? "in another state"}$`,
+              `^${literal(role.role)}\\b[\\s\\S]*\\b${roleWordsOf({ state: role.state, in_turn: role.inTurn })}$`,
               "i"
             )
         )
@@ -677,7 +674,6 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seeded, async (page, seed) => {
-    await untilCountSettled(seed.key);
     const reads = await watchLoad(page);
     await expectNothingLater(page, reads, () => gotoIssue(page, presetPath(seed.key, "spec")));
     const control = await page.context().newPage();
@@ -712,9 +708,7 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
     ).toEqual([]);
     expect(
       beyondShell(reads.requests, shellRoutesOf(shell), shellPolls)
-        .filter(
-          (sent) => !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard"), "stored")
-        )
+        .filter((sent) => !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard")))
         .map((sent) => `${sent.method} ${sent.path}`),
       "the press on Dashboard sent reads R8 does not name"
     ).toEqual([]);
