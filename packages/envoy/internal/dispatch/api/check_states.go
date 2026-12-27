@@ -898,16 +898,12 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 		for row, pr := range subject.byPR {
 			givenUp := false
 			if !pr.isFormer && !pr.latest.IsZero() {
-				rows, err := c.pool.Query(ctx, `
+				answers, err := duty.CollectFenced(ctx, c.pool, pgx.RowTo[bool], `
 					update pull_request_heads
 					set ci_record_expires_at = case when ci_record_expires_at <= now() then ci_record_expires_at
 						else greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3) end
 					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
 					returning coalesce(ci_gave_up_sha = head_sha, false)`, row.repo, row.number, pr.latest, subject.head)
-				if err != nil {
-					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
-				}
-				answers, err := pgx.CollectRows(rows, pgx.RowTo[bool])
 				if err != nil {
 					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
 				}
@@ -924,19 +920,26 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 	return nil
 }
 
+type fencedStatements struct{ *store.Pool }
+
+func (s fencedStatements) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	return duty.ExecFenced(ctx, s.Pool, sql, arguments...)
+}
+
 func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
+	statements := fencedStatements{c.pool}
 	var asks []delivery.CIWholeRead
 	for _, subject := range wholeReads {
 		for _, row := range subject.reads.ask {
 			asks = append(asks, delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head})
 		}
 	}
-	if err := delivery.RequestCIWholeReads(ctx, c.pool, asks); err != nil {
+	if err := delivery.RequestCIWholeReads(ctx, statements, asks); err != nil {
 		return err
 	}
 	for _, subject := range wholeReads {
 		for _, row := range subject.reads.clear {
-			if err := delivery.ClearCIWholeRead(ctx, c.pool, row.repo, row.number, subject.head); err != nil {
+			if err := delivery.ClearCIWholeRead(ctx, statements, row.repo, row.number, subject.head); err != nil {
 				return fmt.Errorf("clear the request for a whole read of %s#%d at %s: %w", row.repo, row.number, subject.head, err)
 			}
 		}

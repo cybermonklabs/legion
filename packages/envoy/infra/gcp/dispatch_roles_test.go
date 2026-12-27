@@ -190,6 +190,7 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 		{"listener name", `roles[1] "dispatch-listener": name is reserved`, func(a *gcp.DispatchArgs) { a.Roles[1].Name = "dispatch-listener" }},
 		{"front door name", `roles[1] "dispatch-tailnet": name is reserved`, func(a *gcp.DispatchArgs) { a.Roles[1].Name = "dispatch-tailnet" }},
 		{"merge window name", `roles[1] "dispatch-merge-window": name is reserved`, func(a *gcp.DispatchArgs) { a.Roles[1].Name = "dispatch-merge-window" }},
+		{"migrate Job name", `roles[1] "migrate-dispatch": name is reserved`, func(a *gcp.DispatchArgs) { a.Roles[1].Name = "migrate-dispatch" }},
 		{"api name differs from hostname", `roles[0] "dispatch-api": the api entry must be named "dispatch"`, func(a *gcp.DispatchArgs) { a.Roles[0].Name = "dispatch-api" }},
 		{"empty role list", `roles[1] "dispatch-worker": roles must contain at least one role word`, func(a *gcp.DispatchArgs) { a.Roles[1].Roles = nil }},
 		{"empty word", `roles[1] "dispatch-worker": roles[0]: empty role word`, func(a *gcp.DispatchArgs) { a.Roles[1].Roles = []string{""} }},

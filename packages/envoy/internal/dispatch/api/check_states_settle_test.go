@@ -660,6 +660,70 @@ func TestASettleOfAHolderThatLostItsLeaseStoresNothing(t *testing.T) {
 	}
 }
 
+func TestASettleThatLosesItsLeaseWritesNothingMoreOfAHeadsRow(t *testing.T) {
+	t.Parallel()
+	const headAsked = `update pull_request_heads set ci_read_whole_sha = head_sha where repo = $1 and number = 70`
+	for _, row := range []struct {
+		name, column     string
+		suiteFacts       bool
+		asked            bool
+		lostAfterCompute bool
+	}{
+		{"when its CI record expires", "ci_record_expires_at", true, false, true},
+		{"a request for a whole read", "ci_read_whole_sha", false, false, false},
+		{"the clear of a request", "ci_read_whole_sha", true, true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{})
+			owner, name := ciSettlementOwner, ciSettlementName
+			rig.listener.actionsRun(owner, name, 70, eachHeadH1, checkStatesJob, 901, 501, "completed", "success", ciRunStartedAt, ciRunCompletedAt)
+			if row.suiteFacts {
+				rig.listener.workflowRun(owner, name, 70, eachHeadH1, 501, ciWorkflowPath, "pull_request", 7501, 1, ciAttemptStartedAt)
+			}
+			writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+			if row.asked {
+				rig.exec(t, headAsked, ciJobRepository)
+			}
+			held := func() string {
+				t.Helper()
+				var value string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(`+row.column+`::text, '') from pull_request_heads
+					where repo = $1 and number = 70`, ciJobRepository).Scan(&value); err != nil {
+					t.Fatal(err)
+				}
+				return value
+			}
+			before, lease := held(), checkStatesLeasePrefix+rig.issue
+			if row.lostAfterCompute {
+				rig.settler.hooks.afterCompute = func(string) {
+					if _, err := duty.AdvanceGeneration(t.Context(), rig.database.Pool, lease); err != nil {
+						t.Error(err)
+					}
+				}
+			} else {
+				rig.exec(t, `create function lose_lease() returns trigger language plpgsql as $$ begin
+					update duty_lease_generations set generation = generation + 1 where name = tg_argv[0]; return null; end $$`)
+				rig.exec(t, `create trigger lose_lease after update of ci_record_expires_at on pull_request_heads
+					for each row execute function lose_lease('`+lease+`')`)
+			}
+			if _, failed, _ := rig.settler.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue); !failed {
+				t.Fatal("the settle that lost its lease did not fail")
+			}
+			if after := held(); after != before {
+				t.Fatalf("the settle that lost its lease moved %s from %q to %q", row.column, before, after)
+			}
+
+			rig.exec(t, `drop trigger if exists lose_lease on pull_request_heads`)
+			rig.owe(t, rig.issue)
+			settleBy(t, rig, rig.newSettler(t, "check states of a second process"))
+			if after := held(); after == before {
+				t.Fatalf("the next holder's settle left %s at %q, want it moved", row.column, before)
+			}
+		})
+	}
+}
+
 func TestTheSettlerReadsNoCIRecordWithoutAMarkInLegacyMode(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{})

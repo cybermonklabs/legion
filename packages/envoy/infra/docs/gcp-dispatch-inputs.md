@@ -881,11 +881,12 @@ With `migrateStep` the migrate Job takes it too, since it shares the app's envir
 In a listed project, a closed issue cannot have an open descendant, even in another project.
 Dispatch refuses a close over an open descendant and a create or move that would put an open issue below a closed issue in a listed project.
 Reopening an issue also reopens its closed ancestors in listed projects.
-Before a release serves, Dispatch [repairs existing trees](../../../../docs/site/src/content/docs/dispatch/server/processes.md#parent-status-repair) without changing their links: the migrate Job does it with `migrateStep`, and the app's start without it; with `migrateStep` each app pod repairs again once it is ready.
+Before a release serves, Dispatch [repairs existing trees](../../../../docs/site/src/content/docs/dispatch/server/processes.md#parent-status-repair) without changing their links: the migrate Job does it with `migrateStep`, and the app's start without it; with `migrateStep` each pod that runs `worker` repairs again once it is ready, as every app pod does without `roles`.
 
 List a project only after it requires proven sessions and each Legion daemon that writes to it can read the rule's refusals and accepts an architect's `todo` for an unstarted child.
 Use a Dispatch image that reads the setting.
-During an update that adds a project, a pod of the earlier list can close a newly listed issue over an open one until it stops; the next pod's start, or the next migrate Job, repairs it.
+During an update that adds a project, a pod of the earlier list can close a newly listed issue over an open one until it stops; the next pod's start repairs it, and with `migrateStep` the next migrate Job or the next start of a pod that runs `worker`.
+With `roles` and `migrateStep`, the `api` pods roll after the `worker` pods, so a tree that an old `api` pod breaks after the new `worker` pods repaired waits for that next Job or start.
 Pulumi preview rejects a malformed project key, including an entry with surrounding whitespace or a comma.
 Dispatch checks at startup, and the migrate Job before its passes, that each listed project exists.
 An empty list renders no variable, and changing the list replaces the app's pods.
@@ -1147,7 +1148,8 @@ fails before any request, and its log line names the project and both URLs. Afte
 daemon moves, change its entry's `stateUrl` with its setting. The CSI driver writes the files when
 a pod starts, and the component's cluster turns on no Secret Manager rotation, so a new token
 version reaches Dispatch only when its pods restart: after a rotation, restart the project's
-daemon, which reads `state_token_file` at boot, and then roll the Dispatch app Deployment. Between
+daemon, which reads `state_token_file` at boot, and then restart the Dispatch app Deployment, or with
+`roles` the Deployment of each entry that runs `worker`, the one role that reads the daemon. Between
 the two restarts, Dispatch's whole reads of that daemon answer 403. The component refuses a key
 that is no Dispatch project key, a key named twice, a `stateUrl` that a Legion daemon setting
 cannot hold (an absolute http(s) URL with a host and no path, user, query or fragment), and an

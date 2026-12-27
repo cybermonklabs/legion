@@ -212,8 +212,8 @@ live stream and delivery hub can skip an event a new pod commits out of id order
 release at one replica, which recreates the pod, and raise the count afterwards.
 Adding a project to `parentStatusRuleProjects` makes a crossing too: a process whose list lacks
 the project still takes writes that break the rule there until it stops, and the next start
-repairs them; with `migrateStep`, the next migrate Job does too, and each app pod once it is
-ready.
+repairs them; with `migrateStep`, the next migrate Job does, and each pod that runs `worker` once it
+is ready, as every app pod does without `roles`.
 Each process closes a client connection after its next response once the connection is 60
 seconds old, so after a roll the front door's and the in-cluster callers' keep-alive connections
 spread onto the pods that have just come up.
@@ -299,6 +299,11 @@ value:
   new key to the App and writing it to the Secret Manager secret SecretSync copies, restarting the
   app, and only then deleting the old key from the App: GitHub accepts every key the App holds,
   and a pod keeps signing with the key it booted with until it restarts.
+
+With `roles`, `deployment/<hostname>` is only the entry that runs `api`, and every entry's pods read
+these secrets at boot. Restart the Deployment of each entry, and wait for each one
+(`kubectl -n <namespace> rollout status deployment/<entry>`) before you delete the old key:
+otherwise the other entries keep signing with a key that is gone.
 
 The front door reads none of these. A region change replaces the component's networked
 resources. Keep `deletionProtection` enabled outside deliberate teardown-and-rebuild work:

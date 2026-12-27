@@ -123,11 +123,13 @@ Before applying split-role entries with the read login, pin `envoyImage` to a se
 The component plugin and server image release independently; a server image that requires schema credentials whenever the URL is set refuses the API entry's environment.
 Set neither top-level `replicas` nor `appPdbMinAvailable` with `roles`.
 `clusterOnly` refuses `roles`.
+The first apply that adds `roles` starts the other entries' pods while the old app pods still run every role, and the connection budget counts only the new entries' pods.
+Keep room in the instance's `max_connections` for the old pods' demand until they stop.
 
 Each entry takes:
 
 - `name`: a unique DNS label, at most 63 characters, used for the Deployment and its `app` label.
-  Do not use the listener, tailnet front door or merge window Deployment's name.
+  Do not use the listener, tailnet front door or merge window Deployment's name, or the migrate Job's, `migrate-<hostname>`.
 - `roles`: a nonempty list of distinct words `api`, `rooms` and `worker`, or `all` by itself.
   Run `api` and `rooms` together in exactly one entry, named `<hostname>`.
   At least one entry must run `worker`.

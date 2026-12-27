@@ -86,7 +86,7 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 		}
 		seen[entry.Name] = struct{}{}
 		switch entry.Name {
-		case s.hostname + "-listener", s.hostname + "-tailnet", dispatchMergeWindowName(s):
+		case s.hostname + "-listener", s.hostname + "-tailnet", dispatchMergeWindowName(s), dispatchMigrateJobName(s):
 			return nil, refuse("name is reserved for another workload")
 		}
 		mask, badWord, err := roles.ParseWords(slices.Values(entry.Roles))
