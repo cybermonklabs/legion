@@ -82,13 +82,19 @@ func firstWaiting(bands []BandEntries, waiting []string) string {
 }
 
 func (data Loaded) inRankOrder(keys []string) []string {
+	return sortedKeys(keys, func(a, b string) int { return int(CompareRanked(data.ranked[a], data.ranked[b])) })
+}
+
+func (data Loaded) inAdmissionOrder(keys []string) []string {
+	return sortedKeys(keys, func(a, b string) int { return int(CompareAdmission(data.admission(a), data.admission(b))) })
+}
+
+func sortedKeys(keys []string, compare func(a, b string) int) []string {
 	ordered := slices.Clone(keys)
 	if ordered == nil {
 		ordered = []string{}
 	}
-	slices.SortFunc(ordered, func(a, b string) int {
-		return int(CompareAdmission(data.admission(a), data.admission(b)))
-	})
+	slices.SortFunc(ordered, compare)
 	return ordered
 }
 
@@ -129,7 +135,7 @@ func ReadProjectOrder(ctx context.Context, tx pgx.Tx, project string) (ProjectOr
 	if data.Unread != nil {
 		return ProjectOrder{Revision: revision, Unread: data.Unread}, nil
 	}
-	return ProjectOrder{Revision: revision, Keys: data.inRankOrder(keys)}, nil
+	return ProjectOrder{Revision: revision, Keys: data.inAdmissionOrder(keys)}, nil
 }
 
 type RankLink struct {

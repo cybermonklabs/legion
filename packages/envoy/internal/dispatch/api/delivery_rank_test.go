@@ -448,7 +448,8 @@ func TestAClosedIssueLeavesTheOrder(t *testing.T) {
 // issue before the issue in todo, whatever their creation order. A rank of its own still decides
 // first; an active issue with an unmet blocker takes no turn from the issue in todo, and takes it
 // back when that blocker is done; and two issues that carry no rank keep the order of their
-// creation.
+// creation. The general delivery-rank endpoint is no admission: it keeps ordering one rank by own
+// rank, as its route text says, so it answers the older issue in todo first.
 func TestTheCommittedOrderPlacesAnEligibleActiveIssueBeforeTheTodoOfItsRank(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -458,6 +459,16 @@ func TestTheCommittedOrderPlacesAnEligibleActiveIssueBeforeTheTodoOfItsRank(t *t
 		`update issues set status = 'todo' where key = any($1)`, []string{higher, waiting})
 	patchRankOrderIssue(t, handler, active, map[string]any{"status": "in_progress"})
 	requirePublishedOrder(t, handler, database, "the start of "+active, "CORE", 1, higher, active, waiting)
+	general := dispatchRequest(t, handler, http.MethodPost, "/api/v2/delivery-rank", map[string]any{"issues": []string{active, waiting}}, "alice")
+	read := decodeBody[deliveryRankOrder](t, general)
+	var ranked []string
+	for _, entry := range read.Order {
+		ranked = append(ranked, entry.Issue)
+	}
+	if general.Code != http.StatusOK || !slices.Equal(ranked, []string{waiting, active}) {
+		t.Errorf("POST /api/v2/delivery-rank of %s and %s answered %d with the order %v, want [%s %s]: one board rank by own rank, the older first, as the route says; R48's tie-break belongs to the committed order alone (body %s)",
+			active, waiting, general.Code, ranked, waiting, active, general.Body.String())
+	}
 
 	blocker := rankOrderIssues(t, handler, database, "SIDE", "b")[0]
 	patchRankOrderIssue(t, handler, active, map[string]any{"needs_add": []string{blocker}})

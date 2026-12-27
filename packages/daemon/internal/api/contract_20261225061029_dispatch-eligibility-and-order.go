@@ -19,7 +19,8 @@ package api
 // `dispatch_blocker` carries no `heldBy`, optional at every contract too. `admission.blocked.*.cycle` is served at no
 // contract any more, since the daemon cannot see a child blocked by its own ancestor without the
 // blocker keys; it was optional, so a caller below this entry reads the row without it, as it read
-// every row that named no cycle (20261220050804's entry no longer records the key).
+// every row that named no cycle. Released entry 20261220050804 still records its addition, and this
+// entry records its removal, under the frozen-contract rule.
 // `issues.*.waitingLine.priority` is served at no contract any more: the line is ordered by
 // Dispatch's committed order, in which an issue's priority has no part, so the daemon has no value
 // to put there. It was optional and absent under board rank alone, the only setting this release

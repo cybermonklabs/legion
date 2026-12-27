@@ -4,7 +4,10 @@ body: |-
   the project's delivery-rank revision and appends a quiet `project.updated` whose `changed` is
   `[rank_order]` and whose `rank_order` is `{revision, keys}`, a write that leaves it as it was
   appends nothing, and `GET /api/v2/projects/{key}/rank-order` answers the order and revision at
-  the read.
+  the read. At one rank the committed order puts an eligible active issue before every other issue
+  of that rank, then the rest by own rank, so the order is the same whatever order the issues are
+  read in; the general delivery-rank endpoints still order one rank by own rank. An order Dispatch
+  cannot read answers 200 `{project, revision, unread: {code, reason}}`.
 time: 2026-12-25T06:23:26Z
 custom:
   Issue: INFRA-3570

@@ -115,7 +115,7 @@ func outboxRows(t *testing.T, h *harness, issue string) map[string]int {
 
 func todoChild(key string, waits ...string) dispatch.Issue {
 	parent := releaseRoot
-	return dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "todo", Parent: &parent, LastSeq: 7, BlockedBy: waits,
+	return dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "todo", Parent: &parent, LastSeq: 7,
 		Eligible: new(len(waits) == 0)}
 }
 

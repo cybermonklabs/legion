@@ -256,7 +256,7 @@ func TestReleaseAdoptsAQueuedRootThatWaitsOnAnUnfinishedIssueAndAnswersItHeld(t 
 	}
 	a.shows(adoptionChild, "todo", adoptionTree, 2, true)
 	shown := a.statuses.issues[adoptionChild]
-	shown.BlockedBy, shown.Eligible = []string{blocker}, new(false)
+	shown.Eligible = new(false)
 	a.statuses.issues[adoptionChild] = shown
 
 	recorder := a.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": a.architect.grant(t), "issues": []string{adoptionChild}}, nil)
@@ -592,7 +592,7 @@ func TestReleaseHoldsAClosedTreesMemberOnTheBlockersItsOwnReadShowed(t *testing.
 	}
 	a.shows(member, "todo", adoptionTree, 2, true)
 	shown := a.statuses.issues[member]
-	shown.BlockedBy, shown.Eligible = []string{blocker}, new(false)
+	shown.Eligible = new(false)
 	a.statuses.issues[member] = shown
 
 	recorder := a.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": a.architect.grant(t), "issues": []string{member}}, nil)
@@ -646,7 +646,7 @@ func TestReleaseHoldsAnAdoptedRootOnTheBlockersItsOwnReadShowed(t *testing.T) {
 	}
 	a.shows(adoptionChild, "todo", adoptionTree, 2, true)
 	shown := a.statuses.issues[adoptionChild]
-	shown.BlockedBy, shown.Eligible = []string{blocker}, new(false)
+	shown.Eligible = new(false)
 	a.statuses.issues[adoptionChild] = shown
 
 	recorder := a.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": a.architect.grant(t), "issues": []string{adoptionChild}}, nil)
