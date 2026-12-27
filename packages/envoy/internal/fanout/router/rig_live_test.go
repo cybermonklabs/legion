@@ -434,6 +434,17 @@ func (w *world) directMail(t *testing.T, sid string) uint64 {
 	return w.publish(t, &natsgo.Msg{Subject: contracts.AgentSubject(project, sid), Data: []byte(`{"test":"direct"}`)})
 }
 
+// wakeLane is the lane fan-out stores a wake of the tests' project on: its private one, since the
+// owners read every project as private (privateProjects).
+func wakeLane(t *testing.T) string {
+	t.Helper()
+	lane, err := listenerwire.ProjectWakeSubject(project, true)
+	if err != nil {
+		t.Fatalf("the private wake lane of %s: %v", project, err)
+	}
+	return lane
+}
+
 // messagesOn is every message stream holds on subject, oldest first, read at the stream's leader.
 func (w *world) messagesOn(t *testing.T, stream, subject string) []bus.SubjectMessage {
 	t.Helper()

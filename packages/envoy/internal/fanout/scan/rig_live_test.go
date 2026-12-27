@@ -402,6 +402,17 @@ func (w *world) directMail(t *testing.T, sid string) uint64 {
 	return w.publish(t, w.writer, &natsgo.Msg{Subject: contracts.AgentSubject(project, sid), Data: []byte(`{"test":"direct"}`)})
 }
 
+// wakeLane is the lane fan-out stores a wake of the tests' project on: its private one, since the
+// arms read every project as private (privateProjects).
+func wakeLane(t *testing.T) string {
+	t.Helper()
+	lane, err := listenerwire.ProjectWakeSubject(project, true)
+	if err != nil {
+		t.Fatalf("the private wake lane of %s: %v", project, err)
+	}
+	return lane
+}
+
 // notice publishes as the role-service stand-in so the fixture crosses its real account grant.
 func (w *world) notice(t *testing.T, sid string) uint64 {
 	t.Helper()
