@@ -427,7 +427,7 @@ func TestARenewalFailureRecordIsKeyedByHolderAndPrunedPastTheLiveWindow(t *testi
 	roles := countRoleReads(t, rig.reg)
 
 	recorded := rig.clock.Now()
-	rig.reg.RecordRenewalFailures(holder, cause)
+	rig.reg.RecordRenewalFailures(holder, nil, cause)
 	if cause.calls != 0 {
 		t.Errorf("recording failures formatted the shared cause %d times, want none", cause.calls)
 	}
@@ -446,7 +446,7 @@ func TestARenewalFailureRecordIsKeyedByHolderAndPrunedPastTheLiveWindow(t *testi
 
 	rig.clock.Set(recorded.Add(2 * window))
 	otherRecorded := rig.clock.Now()
-	rig.reg.RecordRenewalFailures(other, cause)
+	rig.reg.RecordRenewalFailures(other, nil, cause)
 	requireRenewalFailure(t, rig.reg, otherRole, other, otherRecorded, cause)
 	if _, err := rig.reg.ReapRoleClaims(ctx, alive, 0, window); err != nil {
 		t.Fatalf("the role claim reaper's pass: %v", err)

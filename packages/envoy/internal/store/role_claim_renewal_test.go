@@ -12,6 +12,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -583,6 +584,9 @@ func TestARenewalAsksItsRuleOnceForEachRoleItWeighs(t *testing.T) {
 		if err != nil || !slices.Equal(renewal.Unjudged, []string{role}) || len(renewal.Set) != 0 || len(renewal.Renewed) != 0 || len(renewal.Superseded) != 0 {
 			t.Fatalf("the renewal stating %s's epoch under a rule that cannot be read answered %+v with %v, want %s unjudged alone and no error", role, renewal, err, role)
 		}
+		if !errors.Is(renewal.RuleErr, errRuleUnread) {
+			t.Errorf("the renewal answered the rule's error as %v, want %v", renewal.RuleErr, errRuleUnread)
+		}
 		if after := storedRoleClaim(t, reg, role); after.Revision != granted.Revision {
 			t.Fatalf("the unjudged renewal moved the claim from revision %d to %d, want it written by none", granted.Revision, after.Revision)
 		}
@@ -633,6 +637,112 @@ func TestARenewalAsksItsRuleOnceForEachRoleItWeighs(t *testing.T) {
 			})
 		}
 	})
+}
+
+type lostUpdateAnswer struct {
+	jetstream.KeyValue
+	lands bool
+	tried *RoleClaim
+}
+
+func (kv lostUpdateAnswer) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	tried, err := DecodeRoleClaim(value)
+	if err != nil {
+		return 0, err
+	}
+	*kv.tried = tried
+	if kv.lands {
+		if _, err := kv.KeyValue.Update(ctx, key, value, revision); err != nil {
+			return 0, err
+		}
+	}
+	return 0, bus.ErrRequestLostWithConnection
+}
+
+func TestARenewalWhoseAnswerWasLostAcceptsTheClaimItTriedToWriteAlone(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "renewal-lost-answer"
+		holder = "ses_renewal_lost_answer"
+		winner = "ses_renewal_lost_answer_winner"
+	)
+	grant := func(session, instance string) func(*testing.T, *Registry, RoleClaim) {
+		return func(t *testing.T, reg *Registry, _ RoleClaim) {
+			t.Helper()
+			claimRoleAs(t, reg, session, "example-host", role, instance)
+		}
+	}
+	grantAtTheTriedEpoch := func(session string) func(*testing.T, *Registry, RoleClaim) {
+		return func(t *testing.T, reg *Registry, tried RoleClaim) {
+			t.Helper()
+			standing := RoleClaim{HolderSessionID: session, ClaimedAt: tried.ClaimedAt, ClientInstanceID: roleClaimInstance, GrantID: formatEpochGrantID(tried.HolderEpoch(), "0123456789abcdef0123456789abcdef")}
+			data, err := encodeRoleClaim(standing)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := reg.roleKV.Legacy().Put(role, data); err != nil {
+				t.Fatalf("store %s's grant of %s: %v", session, role, err)
+			}
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		lands   bool
+		then    []func(*testing.T, *Registry, RoleClaim)
+		refused bool
+	}{
+		{name: "the write landed", lands: true},
+		{name: "the write did not land"},
+		{name: "the write landed, and the same process lost the role and took it back", lands: true, refused: true,
+			then: []func(*testing.T, *Registry, RoleClaim){grant(winner, roleClaimSecondInstance), grant(holder, roleClaimInstance)}},
+		{name: "the write did not land, and another session was granted the role at the epoch it tried", refused: true,
+			then: []func(*testing.T, *Registry, RoleClaim){grantAtTheTriedEpoch(winner)}},
+		{name: "the write did not land, and the same session was granted the role again at the epoch it tried", refused: true,
+			then: []func(*testing.T, *Registry, RoleClaim){grantAtTheTriedEpoch(holder)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reg, _ := renewableRoleClaim(t, role, holder, "")
+			ctx := testwait.Context(t)
+			before := storedRoleClaim(t, reg, role)
+			stated := NewHolderStatement(HolderEpochs{role: before.HolderEpoch()}, nil)
+			following := Interest{SessionID: holder, Topics: []string{contracts.RoleTopicPrefix + role}}
+			var tried RoleClaim
+			answering := reg.roleKV
+			reg.roleKV = bus.NewKeyValue(answering.Legacy(), lostUpdateAnswer{KeyValue: answering.WatchHandle(), lands: row.lands, tried: &tried}, answering.Streams())
+			first, err := reg.RenewRoleClaims(ctx, holder, roleClaimInstance, following, 0, nil, stated)
+			reg.roleKV = answering
+			if !errors.Is(err, bus.ErrRequestLostWithConnection) || len(first.Renewed) != 0 || tried.HolderEpoch() <= before.HolderEpoch() {
+				t.Fatalf("UNKNOWN: the first renewal answered %+v with %v and tried to write %+v over epoch %d, not a lost answer to a raised epoch, so the row tests nothing", first, err, tried, before.HolderEpoch())
+			}
+			for _, then := range row.then {
+				then(t, reg, tried)
+			}
+			standing := storedRoleClaim(t, reg, role)
+			if landed := standing.HolderEpoch() == tried.HolderEpoch() && standing.GrantID == tried.GrantID; len(row.then) == 0 && landed != row.lands {
+				t.Fatalf("UNKNOWN: after the first renewal the claim is %+v, want the write landed %t, so the row tests nothing", standing, row.lands)
+			}
+
+			second, err := reg.RenewRoleClaims(ctx, holder, roleClaimInstance, following, 0, nil, stated.JudgedBy(first))
+
+			after := storedRoleClaim(t, reg, role)
+			if row.refused {
+				if want := []SupersededRenewal{{Role: role, HolderEpoch: standing.HolderEpoch()}}; err != nil || !slices.Equal(second.Superseded, want) {
+					t.Errorf("the request's second renewal answered %+v with %v, want %+v refused: the standing claim is not the one its first renewal tried to write", second, err, want)
+				}
+				if !reflect.DeepEqual(after, standing) {
+					t.Errorf("the refused renewal left %+v, want %+v unwritten", after, standing)
+				}
+				return
+			}
+			if err != nil || len(second.Superseded) != 0 || !slices.Equal(second.Renewed, []string{role}) {
+				t.Errorf("the request's second renewal answered %+v with %v, want %s renewed: its own write refuses nothing it stated", second, err, role)
+			}
+			if after.HolderSessionID != holder || after.ClientInstanceID != roleClaimInstance || row.lands && after.HolderEpoch() != tried.HolderEpoch() {
+				t.Errorf("after the second renewal the claim is %+v, want %s's process holding it, at epoch %d where the first write landed", after, holder, tried.HolderEpoch())
+			}
+		})
+	}
 }
 
 func TestNoRegistrationRenewsAClaimItsHolderHandedBack(t *testing.T) {

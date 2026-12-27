@@ -29,7 +29,7 @@ func (a RoleReleaseAuthority) frees(claim RoleClaim, sessionID string) bool {
 	return a.Force || claim.HeldByProcess(a.ClientInstanceID)
 }
 
-func (a RoleReleaseAuthority) statementOf(role string) (roleEpochStatement, error) {
+func (a RoleReleaseAuthority) statementOf(role, sessionID string) (roleEpochStatement, error) {
 	stated := a.Stated.of(role)
 	if !stated.named || a.Rule == nil {
 		return stated, nil
@@ -39,7 +39,7 @@ func (a RoleReleaseAuthority) statementOf(role string) (roleEpochStatement, erro
 	case err != nil:
 		return roleEpochStatement{}, fmt.Errorf("weigh the holder epoch stated for role %s: %w", DiagnosticName(role), err)
 	case !holds:
-		return roleEpochStatement{}, nil
+		stated.shown = func(_ context.Context, holder string) bool { return holder == sessionID }
 	}
 	return stated, nil
 }
@@ -72,7 +72,7 @@ func (r *Registry) releaseRoleClaims(ctx context.Context, sessionID string, topi
 }
 
 func (r *Registry) releaseRoleClaim(ctx context.Context, sessionID, role string, release RoleReleaseAuthority) (bool, error) {
-	stated, err := release.statementOf(role)
+	stated, err := release.statementOf(role, sessionID)
 	if err != nil {
 		return false, err
 	}
@@ -217,27 +217,22 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 	if !answered || err != nil {
 		return nil, nil, fmt.Errorf("list the role bucket's keys to release %s's claims: %w", sessionID, err)
 	}
-	named := release.Stated.namedRoles()
-	for scannedIndex, namedIndex := 0, 0; scannedIndex < len(claims) || namedIndex < len(named); {
-		var role string
-		var scanned *scannedRoleClaim
-		if scannedIndex < len(claims) && (namedIndex == len(named) || claims[scannedIndex].Role <= named[namedIndex]) {
-			scanned = &claims[scannedIndex]
-			role = scanned.Role
-			scannedIndex++
-		} else {
-			role = named[namedIndex]
-		}
-		if namedIndex < len(named) && named[namedIndex] == role {
-			namedIndex++
-		}
+	found := make(map[string]*scannedRoleClaim, len(claims))
+	roles := release.Stated.namedRoles()
+	for i := range claims {
+		found[claims[i].Role] = &claims[i]
+		roles = append(roles, claims[i].Role)
+	}
+	slices.Sort(roles)
+	for _, role := range slices.Compact(roles) {
 		if slices.Contains(weighed, role) {
 			continue
 		}
-		stated, err := release.statementOf(role)
+		stated, err := release.statementOf(role, sessionID)
 		if err != nil {
 			return nil, nil, err
 		}
+		scanned := found[role]
 		if scanned == nil {
 			continue
 		}

@@ -12,12 +12,25 @@ body: |-
   asks whether the request may see the claim's holder before it is compared with the claim's
   epoch, once for each holder in a request and within its own bound, so a lower and a higher
   stated epoch cost the same read and get the same answer when the session bucket's leader
-  stalls. A registration whose unchanged path renewed and whose admission fence then failed
-  weighs a role that path renewed against the later of the stated epoch and the epoch that
-  renewal landed at, so its own adoption of the claim passes and a grant made after it is
-  refused as superseded; a role that path refused is answered again with nothing written, and
-  its refusal is logged once. The log line of a renewal refused as superseded names the refusing
-  claim's `holder_epoch` again.
+  stalls. A registration whose unchanged path renewed and whose admission fence then failed never
+  refuses the claim its own first renewal wrote, also where the answer of that write was lost: it
+  knows that claim by its session, grant and epoch, so its own adoption passes and a grant made
+  after it is refused as superseded, one to the same process included. A role that path refused is
+  answered again with nothing written, and its refusal is logged once. The log line of a renewal
+  refused as superseded names the refusing claim's `holder_epoch` again.
+
+  `POST /v1/interests/unsubscribe` compares a stated holder epoch with every claim of the
+  request's own session, also where a project rule refuses the role to the request's token. There
+  it used to drop the stated epoch, so an unsubscribe could release the session's claim, or mark it
+  handed back, with an older epoch, a claim that a later process of the session took included. A
+  claim of another session, and a free role, still get the answer of a request that states no
+  epoch, so the answer tells the token nothing about them.
+
+  A registration refused after its renewal ran records a failed renewal only for the roles that
+  renewal could not judge. It used to record one for every role of the session, so for a short time
+  after the claim's live window a second process of the session was refused, with a wrong cause, a
+  role that the first had just renewed. The listener no longer keeps a session's stated epochs in
+  memory after the registration that stated them.
 
   Unsubscribing a role lane keeps lanes of other full claim keys even when their role suffixes
   match, so removing `PRIV.lead` no longer removes a kept `PUB.lead` lane; genuine aliases of one
@@ -32,15 +45,13 @@ body: |-
   native and TypeScript readers do. `envoy-listener raise-holder-epochs` names each role whose
   raise failed on standard error, and exits 1 when it cannot write its result line.
 
-  The notice the relay sends in place of a role message too large to relay carries that
-  message's `holder_epoch`. An edge listener's relay socket passes a notice only when it is byte
-  for byte the notice its own build makes, so while the relay and the edge socket run builds on
-  either side of this change, in either direction or in a rollback, the edge answers each such
-  notice `nak` and the relay sends it again: a delay, not a loss, which ends once both run one
-  build. The session's later messages go on beside such notices until the edge holds 16 of the
-  session's frames unanswered, its limit in flight; its next message then waits until one of
-  them clears. The notice of a message with no
-  `holder_epoch` is the same in both builds.
+  The notice the relay sends in place of a role message too large to relay carries that message's
+  `holder_epoch`. An edge listener's relay socket passes that notice and the one that a build before
+  this change makes, and once an edge refuses a message's notice as `notice_not_canonical`, the
+  relay sends that message's notice in the earlier form. So while a relay and an edge socket run
+  builds on either side of this change, in either direction or in a rollback, an edge of
+  `legion-envoy-v45.0.0` or later refuses a message's notice at most once for each relay that sends
+  it, and the session's later messages are not held.
 time: 2026-12-23T09:14:02Z
 custom:
     Issue: INFRA-7348

@@ -128,7 +128,7 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 				}
 			case "renewRoleClaim":
 				call = func() error {
-					_, _, err := reg.renewRoleClaim(r.ctx, role, holder, instance, 0, roleEpochStatement{})
+					_, err := reg.renewRoleClaim(r.ctx, role, holder, instance, 0, roleEpochStatement{})
 					return err
 				}
 			case "deleteInterestAt", "putInterestAt":

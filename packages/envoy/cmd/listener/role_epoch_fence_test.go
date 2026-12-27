@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
@@ -168,10 +171,17 @@ func TestAnUnchangedHeartbeatWhoseFenceFailsIsWeighedAgainOnTheFullPath(t *testi
 		run  func(*testing.T)
 	}{
 		{"the request's own adoption refuses nothing it stated", fenceRowOwnAdoption},
+		{"the request's own adoption whose answer was lost refuses nothing it stated", fenceRowLostAdoption},
 		{"a renewal that failed leaves the epoch to the full path", fenceRowFailedRenewal},
 		{"a refusal stays refused", fenceRowRefused},
 		{"a claim granted inside the fence's read after the renewal is refused superseded", fenceRowLaterGrant},
 		{"a dropped renewal is judged against the claim the full path reads", fenceRowDroppedRenewal},
+		{"a full path that fails records no failure of a role the unchanged path renewed", func(t *testing.T) {
+			fenceRowFailedFullPath(t, "epoch_renewed_then_failed", 0, false)
+		}},
+		{"a full path that fails records no failure of a role the unchanged path refused", func(t *testing.T) {
+			fenceRowFailedFullPath(t, "epoch_refused_then_failed", 1, true)
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -219,29 +229,15 @@ func (f *fenceFailure) claimedByItsProcess(t *testing.T) store.RoleClaim {
 func (f *fenceFailure) claimedNamingNoProcess(t *testing.T, standIn string) store.RoleClaim {
 	t.Helper()
 	f.c.keep(t, f.s)
-	granted := mustGrantEpochRole(t, f.registry, standIn, "", f.role)
-	granted.HolderSessionID = f.s.id
-	record, err := json.Marshal(granted)
-	if err != nil {
-		t.Fatalf("encode %s's claim: %v", f.role, err)
-	}
-	if _, err := registryRoleKV(t, f.registry).Put(f.role, record); err != nil {
-		t.Fatalf("store %s's claim for %s: %v", f.role, f.s.id, err)
-	}
-	testwait.Eventually(t, "the role claim copy to name "+f.s.id+"'s claim of "+f.role, func() bool {
-		held, err := f.registry.RolesHeldBy(f.s.id)
-		return err == nil && slices.Contains(held, f.role)
-	})
-	before := epochLeaderClaim(t, f.registry, f.role)
-	if before.HolderSessionID != f.s.id || before.ClientInstanceID != "" || before.HolderEpoch() == 0 ||
-		slices.Contains(epochRecordTopics(t, f.registry, f.s.id), epochLane(f.role)) {
-		t.Fatalf("UNKNOWN: the leader holds %+v for %s and %s's record names %v, not a claim of %s naming no process at an epoch that no row names, so the row tests nothing",
-			before, f.role, f.s.id, epochRecordTopics(t, f.registry, f.s.id), f.s.id)
-	}
-	return before
+	return mustStoreUnlanedEpochClaim(t, f.registry, standIn, f.s.id, "", f.role)
 }
 
 func (f *fenceFailure) heartbeat(t *testing.T, what string, stated uint64, atRead func(n int)) (subscribeAnswer, []supersededRenewalLogLine) {
+	t.Helper()
+	return f.heartbeatAnswered(t, what, stated, wantFullPath, atRead)
+}
+
+func (f *fenceFailure) heartbeatAnswered(t *testing.T, what string, stated uint64, want causeWant, atRead func(n int)) (subscribeAnswer, []supersededRenewalLogLine) {
 	t.Helper()
 	var fenced atomic.Bool
 	f.reads.arm(f.s.id, func(_ context.Context, n int) error {
@@ -257,7 +253,7 @@ func (f *fenceFailure) heartbeat(t *testing.T, what string, stated uint64, atRea
 	fullBefore, unchangedBefore := f.c.a.registrations(t)
 	linesBefore := len(supersededRenewalLines(t, f.c.a, f.s.id))
 
-	answer := f.c.registerBody(t, f.s, f.s.body.with("holder_epochs", map[string]uint64{f.role: stated}), what, wantFullPath)
+	answer := f.c.registerBody(t, f.s, f.s.body.with("holder_epochs", map[string]uint64{f.role: stated}), what, want)
 
 	f.reads.disarm()
 	fullAfter, unchangedAfter := f.c.a.registrations(t)
@@ -280,6 +276,54 @@ func fenceRowOwnAdoption(t *testing.T) {
 	}
 	if after := epochLeaderClaim(t, f.registry, f.role); after.HolderSessionID != f.s.id || after.ClientInstanceID != holdingProcess || after.HolderEpoch() <= before.HolderEpoch() {
 		t.Errorf("after %s the leader holds %+v for %s, want %s's claim naming %s at the epoch its adoption raised above %d", what, after, f.role, f.s.id, holdingProcess, before.HolderEpoch())
+	}
+	if len(lines) != 0 {
+		t.Errorf("%s wrote the lines %q, want none: the request's own adoption refuses nothing it stated", what, lines)
+	}
+}
+
+type lostClaimWriteAnswer struct {
+	jetstream.KeyValue
+	role   string
+	losing *atomic.Bool
+	lost   *atomic.Int64
+}
+
+func (kv lostClaimWriteAnswer) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	stored, err := kv.KeyValue.Update(ctx, key, value, revision)
+	if err != nil || key != kv.role || !kv.losing.Load() {
+		return stored, err
+	}
+	kv.lost.Add(1)
+	return 0, bus.ErrRequestLostWithConnection
+}
+
+func fenceRowLostAdoption(t *testing.T) {
+	f := newFenceFailure(t, "epoch_lost_adoption", "notifications.team.lost-adoption", "epoch-lost-adoption")
+	before := f.claimedNamingNoProcess(t, "ses_epoch_lost_adoption_stand_in")
+	var losing atomic.Bool
+	var lost atomic.Int64
+	swapRegistryRoleHandle(t, f.registry, func(old bus.KeyValue) bus.KeyValue {
+		return bus.NewKeyValue(old.Legacy(), lostClaimWriteAnswer{KeyValue: old.WatchHandle(), role: f.role, losing: &losing, lost: &lost}, old.Streams())
+	})
+	var adopted atomic.Uint64
+	what := "the heartbeat stating " + f.role + "'s epoch before its adoption, whose write lands and loses its answer and whose fence fails"
+
+	answer, lines := f.heartbeat(t, what, before.HolderEpoch(), func(n int) {
+		losing.Store(n == 1)
+		if n == 2 {
+			adopted.Store(epochLeaderClaim(t, f.registry, f.role).HolderEpoch())
+		}
+	})
+
+	if lost.Load() != 1 || adopted.Load() <= before.HolderEpoch() {
+		t.Fatalf("UNKNOWN: %s lost %d answers and left the claim at epoch %d before its fence, not one adoption landed above %d with its answer lost, so the row tests nothing", what, lost.Load(), adopted.Load(), before.HolderEpoch())
+	}
+	if refusals := heartbeatRefusals(t, what, answer); len(refusals) != 0 {
+		t.Errorf("%s answered role_refusals %+v, want none: the request's own adoption refuses nothing it stated", what, refusals)
+	}
+	if after := epochLeaderClaim(t, f.registry, f.role); after.HolderSessionID != f.s.id || after.ClientInstanceID != holdingProcess || after.HolderEpoch() != adopted.Load() {
+		t.Errorf("after %s the leader holds %+v for %s, want %s's claim naming %s at the epoch %d its adoption raised", what, after, f.role, f.s.id, holdingProcess, adopted.Load())
 	}
 	if len(lines) != 0 {
 		t.Errorf("%s wrote the lines %q, want none: the request's own adoption refuses nothing it stated", what, lines)
@@ -462,6 +506,73 @@ func fenceRowDroppedRenewal(t *testing.T) {
 	if len(lines) != 1 || lines[0].Level != "INFO" || lines[0].HolderEpoch == nil || *lines[0].HolderEpoch != took.HolderEpoch() {
 		t.Errorf("%s wrote the lines %q, want one at INFO, the full path's, carrying holder_epoch %d", what, lines, took.HolderEpoch())
 	}
+}
+
+type refusingWritesWhile struct {
+	jetstream.KeyValue
+	refusing *atomic.Bool
+}
+
+var errRefusedEntryWrite = errors.New("injected failure of a session entry write")
+
+func (kv refusingWritesWhile) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	if kv.refusing.Load() {
+		return 0, errRefusedEntryWrite
+	}
+	return kv.KeyValue.Put(ctx, key, value)
+}
+
+func (kv refusingWritesWhile) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if kv.refusing.Load() {
+		return 0, errRefusedEntryWrite
+	}
+	return kv.KeyValue.Create(ctx, key, value, opts...)
+}
+
+func (kv refusingWritesWhile) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if kv.refusing.Load() {
+		return 0, errRefusedEntryWrite
+	}
+	return kv.KeyValue.Update(ctx, key, value, revision)
+}
+
+func fenceRowFailedFullPath(t *testing.T, name string, below uint64, superseded bool) {
+	f := newFenceFailure(t, name, "notifications.team."+strings.ReplaceAll(name, "_", "-"), strings.ReplaceAll(name, "_", "-"))
+	before := f.claimedByItsProcess(t)
+	var refusing atomic.Bool
+	swapSessionHandle(t, f.c.a.deps.consumers, f.c.a.harness.sessions, func(old bus.KeyValue) bus.KeyValue {
+		return bus.NewKeyValue(old.Legacy(), refusingWritesWhile{KeyValue: old.WatchHandle(), refusing: &refusing}, old.Streams())
+	})
+	what := fmt.Sprintf("the heartbeat stating epoch %d for %s, whose fence fails and whose full path cannot write the session's entry", before.HolderEpoch()-below, f.role)
+
+	_, lines := f.heartbeatAnswered(t, what, before.HolderEpoch()-below, causeWant{path: causeFull, status: http.StatusServiceUnavailable}, func(n int) { refusing.Store(n >= 2) })
+
+	refusing.Store(false)
+	after := epochLeaderClaim(t, f.registry, f.role)
+	if renewed := after.Revision != before.Revision; renewed == superseded || (len(lines) != 0) != superseded {
+		t.Fatalf("UNKNOWN: %s left the claim at revision %d from %d and wrote the lines %q, want its unchanged path to refuse it %t, so the row tests nothing", what, after.Revision, before.Revision, lines, superseded)
+	}
+	if failure, failed := f.registry.RenewalFailedWithin(f.role, f.s.id, time.Hour); failed {
+		t.Errorf("%s recorded a failed renewal of %s: %v; want none, since the unchanged path renewed or refused it", what, f.role, failure.Err)
+	}
+}
+
+func TestAKeptRegistrationHoldsNoStatedHolderEpochs(t *testing.T) {
+	t.Parallel()
+	f := newFenceFailure(t, "epoch_kept_registration", "notifications.team.kept-registration", "epoch-kept-registration")
+	before := f.claimedByItsProcess(t)
+	f.s.body = f.s.body.with("title", "a title that sends the heartbeat to the full path")
+
+	f.c.registerBody(t, f.s, f.s.body.with("holder_epochs", map[string]uint64{f.role: before.HolderEpoch()}), "the full registration stating "+f.role+"'s epoch", wantFullPath)
+
+	kept, _ := f.c.a.deps.consumers.registrations.get(f.s.id)
+	if kept == nil {
+		t.Fatalf("UNKNOWN: the listener keeps no registration of %s, so the test proves nothing", f.s.id)
+	}
+	if kept.body.HolderEpochs != nil {
+		t.Errorf("the kept registration of %s holds the stated epochs %v, want none: no later request reads them", f.s.id, kept.body.HolderEpochs)
+	}
+	f.c.registerBody(t, f.s, f.s.body.with("holder_epochs", map[string]uint64{f.role: before.HolderEpoch()}), "the heartbeat after it stating the same epoch", wantUnchangedPath)
 }
 
 type supersededRenewalLogLine struct {

@@ -526,7 +526,7 @@ func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (
 	return plan, refused, nil
 }
 
-func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, registry *store.Registry, sessions *session.SessionRegistry, machineID string, err error) {
+func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, registry *store.Registry, sessions *session.SessionRegistry, machineID string, weighed *store.RoleRenewal, err error) {
 	if h.private != nil {
 		h.logger.Warn("listener could not read which projects are private, which the registration needs; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
@@ -534,7 +534,7 @@ func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.Respo
 		h.logger.Warn("edge listener could not read the repositories of the session's projects; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
 	}
-	registry.RecordRenewalFailures(h.sessionID, err)
+	registry.RecordRenewalFailures(h.sessionID, weighed, err)
 	h.renewThroughOutage(ctx, sessions, machineID)
 	if h.private != nil {
 		privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)

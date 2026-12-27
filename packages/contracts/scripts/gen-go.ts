@@ -1736,9 +1736,18 @@ function renderEnvelope(schema: Schema) {
   const types = Math.max(
     ...keys.map((key) => envelopeKind(schema.properties[key], req, key).length)
   );
+  const minimumChecked = (key: string) => {
+    const prop = schema.properties[key];
+    return (
+      !req.has(key) &&
+      prop.type === "integer" &&
+      prop.minimum !== undefined &&
+      !prop["x-go-type"]
+    );
+  };
   const body = keys
     .flatMap((key) => [
-      ...(key === "format" || key === "holder_epoch"
+      ...(key === "format" || minimumChecked(key)
         ? [`\tIgnored${name(key)} ignoredEnvelopeKey \`json:"${key.toUpperCase()},omitzero"\``]
         : []),
       envelopeField(key, schema.properties[key], req, wide, types),
@@ -1762,14 +1771,11 @@ function renderEnvelope(schema: Schema) {
     })
     .join("\n");
   const optionalMinimumChecks = keys
-    .flatMap((key) => {
-      const prop = schema.properties[key];
-      if (req.has(key) || prop.type !== "integer" || prop.minimum === undefined) return [];
-      if (prop["x-go-type"]) return [];
+    .filter(minimumChecked)
+    .map((key) => {
+      const { minimum } = schema.properties[key];
       const field = `e.${name(key)}`;
-      return [
-        `\tif ${field} != nil && *${field} < ${prop.minimum} {\n\t\treturn fmt.Errorf("${key} must be at least ${prop.minimum}")\n\t}`,
-      ];
+      return `\tif ${field} != nil && *${field} < ${minimum} {\n\t\treturn fmt.Errorf("${key} must be at least ${minimum}")\n\t}`;
     })
     .join("\n");
   const propertyChecks = keys

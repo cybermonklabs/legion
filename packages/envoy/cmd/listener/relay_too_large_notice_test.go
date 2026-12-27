@@ -121,13 +121,13 @@ func TestATooLargeNoticeNamesEachFieldItCutAndNoOther(t *testing.T) {
 		msg := bus.SessionMessage{StreamSeq: 7, Subject: row.stored, Data: marshalListenerEnvelope(t, row.item)}
 		room := int64(1 << 20)
 		if row.bare {
-			first, _, err := relayTooLargeNotice(msg, "stream", 1<<20+1, 1<<20, room, relayNoticeTestIssuedAt)
+			first, _, err := newTooLargeMessage(msg, "stream", 1<<20+1, 1<<20, relayNoticeTestIssuedAt).fitting(room)
 			if err != nil {
 				t.Fatalf("%s: the first build: %v", row.name, err)
 			}
 			room = int64(len(first)) - 1
 		}
-		data, returned, err := relayTooLargeNotice(msg, "stream", 1<<20+1, 1<<20, room, relayNoticeTestIssuedAt)
+		data, returned, err := newTooLargeMessage(msg, "stream", 1<<20+1, 1<<20, relayNoticeTestIssuedAt).fitting(room)
 		if err != nil {
 			t.Fatalf("%s: %v", row.name, err)
 		}
@@ -158,7 +158,7 @@ func TestATooLargeNoticePastItsRoomIsBuiltBareAndABareOnePastItIsRefused(t *test
 	item.SourceSession, item.Role, item.Payload, item.HolderEpoch = "ses_bare_sender", "bare-role", `{"repo":"acme/widgets"}`, &epoch
 	msg := bus.SessionMessage{StreamSeq: 9, Subject: agent, Data: marshalListenerEnvelope(t, item)}
 	build := func(room int64) ([]byte, error) {
-		data, _, err := relayTooLargeNotice(msg, "stream", 1<<20+1, 1<<20, room, relayNoticeTestIssuedAt)
+		data, _, err := newTooLargeMessage(msg, "stream", 1<<20+1, 1<<20, relayNoticeTestIssuedAt).fitting(room)
 		return data, err
 	}
 

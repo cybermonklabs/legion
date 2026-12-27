@@ -44,8 +44,8 @@ func TestAnEdgeSessionGetsTheTooLargeNoticeOfAGitHubEventOnlyForItsProjectsRepos
 			item := listenerTestEnvelope(subject, "notice-of-"+id.New())
 			item.Source = "github"
 			item.Payload = fmt.Sprintf(`{"kind":"pr","action":"opened","repo":%q}`, row.owner+"/"+row.repo)
-			notice, payload, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: 3, Subject: subject, Data: marshalListenerEnvelope(t, item)},
-				"stream", 1<<20+1, 1<<20, 1<<20, relayNoticeTestIssuedAt)
+			notice, payload, err := newTooLargeMessage(bus.SessionMessage{StreamSeq: 3, Subject: subject, Data: marshalListenerEnvelope(t, item)},
+				"stream", 1<<20+1, 1<<20, relayNoticeTestIssuedAt).fitting(1 << 20)
 			if err != nil {
 				t.Fatalf("build the notice: %v", err)
 			}

@@ -46,7 +46,11 @@ type relayTooLargePayload struct {
 
 func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID string, refusal *bus.MessageTooLargeError) error {
 	room := refusal.MaxPayload - (refusal.Size - int64(len(frame.Data)))
-	notice, payload, err := relayTooLargeNotice(msg, streamID, refusal.Size, refusal.MaxPayload, room, contracts.NowMillis())
+	message := newTooLargeMessage(msg, streamID, refusal.Size, refusal.MaxPayload, contracts.NowMillis())
+	if m.edgeRefusedNotice(sessionID, streamID, msg.StreamSeq) {
+		message = message.beforeHolderEpoch()
+	}
+	notice, payload, err := message.fitting(room)
 	if err != nil {
 		return errors.Join(refusal, err)
 	}
@@ -67,16 +71,15 @@ func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID str
 	return nil
 }
 
-func relayTooLargeNotice(msg bus.SessionMessage, streamID string, frameSize, maxPayload, room, issuedAt int64) ([]byte, relayTooLargePayload, error) {
-	message := newTooLargeMessage(msg, streamID, frameSize, maxPayload, issuedAt)
-	full, err := message.fullNotice()
+func (m tooLargeMessage) fitting(room int64) ([]byte, relayTooLargePayload, error) {
+	full, err := m.fullNotice()
 	if err != nil {
 		return nil, relayTooLargePayload{}, err
 	}
 	if int64(len(full.data)) <= room {
 		return full.data, full.payload, nil
 	}
-	bare, err := message.bareNotice()
+	bare, err := m.bareNotice()
 	if err != nil {
 		return nil, relayTooLargePayload{}, err
 	}
@@ -105,6 +108,11 @@ func newTooLargeMessage(msg bus.SessionMessage, streamID string, frameSize, maxP
 	return tooLargeMessage{msg: msg, held: heldNoticeTexts(original, msg.Subject, msg.Data), seq: seq,
 		noticeID:  keyedEventID(relayTooLargeReason + "\x00" + streamID + "\x00" + seq),
 		frameSize: frameSize, maxPayload: maxPayload, issuedAt: issuedAt}
+}
+
+func (m tooLargeMessage) beforeHolderEpoch() tooLargeMessage {
+	m.held.holderEpoch = nil
+	return m
 }
 
 func (m tooLargeMessage) fullNotice() (relayNoticeForm, error) {

@@ -3147,7 +3147,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		topicRefusal, err := hold.refusal(ctx, body.Topics)
 		if err != nil {
-			hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, err)
+			hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, nil, err)
 			return
 		}
 		if topicRefusal != nil {
@@ -3174,14 +3174,14 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		epochs, statedNames, err := statedEpochs(body.HolderEpochs, hold.roleRule())
 		if err != nil {
-			hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, err)
+			hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, nil, err)
 			return
 		}
 		stated := store.NewHolderStatement(epochs, holderShown(r, d, body.SessionID))
 		if d.consumers != nil {
 			unlock, err := d.consumers.registrationLocks.lockWithin(ctx, body.SessionID)
 			if err != nil {
-				d.registry.RecordRenewalFailures(body.SessionID, err)
+				d.registry.RecordRenewalFailures(body.SessionID, nil, err)
 				refusals.writeStoreError(ctx, w, r, refusedStoreUnavailable, err, http.StatusServiceUnavailable)
 				return
 			}
@@ -3232,12 +3232,13 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		defer notice.refused(logger)
 		move := d.consumers.registrationMove(body.SessionID)
 		defer move.refused()
+		var weighed *store.RoleRenewal
 		answerFailure := func(err error) {
 			if holdOutage(err) {
-				hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, err)
+				hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, weighed, err)
 				return
 			}
-			d.registry.RecordRenewalFailures(body.SessionID, err)
+			d.registry.RecordRenewalFailures(body.SessionID, weighed, err)
 			var entryErr *sessionEntryWriteError
 			if errors.As(err, &entryErr) {
 				logger.Error("listener session registry put failed", slog.String("session_id", body.SessionID), slog.String("error", entryErr.cause.Error()))
@@ -3274,8 +3275,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				d.afterRegistrationUnlock(body.SessionID)
 			}
 			answer, _, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
+			weighed = &renewal
 			if len(renewal.Unjudged) > 0 {
-				hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, unjudgedRoles(renewal.Unjudged))
+				hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, weighed, unjudgedRoles(renewal))
 				return
 			}
 			fenceCtx, cancelFence := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
@@ -3316,8 +3318,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			d.afterRegistrationUnlock(body.SessionID)
 		}
 		answer, uncaptured, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
+		weighed = &renewal
 		if len(renewal.Unjudged) > 0 {
-			hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, unjudgedRoles(renewal.Unjudged))
+			hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, weighed, unjudgedRoles(renewal))
 			return
 		}
 		verifiedPod := brokerToken && caller.PersonPod && caller.SandboxUID != ""
@@ -3394,8 +3397,8 @@ func holderShown(r *http.Request, d *listenerDeps, sessionID string) store.Holde
 	}
 }
 
-func unjudgedRoles(unjudged []string) error {
-	return fmt.Errorf("weigh the holder epochs stated for roles %s: %w", store.DiagnosticNames(unjudged), errPrivateProjectsUnknown)
+func unjudgedRoles(renewal store.RoleRenewal) error {
+	return fmt.Errorf("weigh the holder epochs stated for roles %s: %w", store.DiagnosticNames(renewal.Unjudged), renewal.RuleErr)
 }
 
 func roleEffectRefusals(superseded []string, names map[string]string) []listenerwire.RoleEffectRefusal {

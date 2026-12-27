@@ -174,7 +174,7 @@ func TestALaneHoldersReadBoundsControllerRoleDiagnostics(t *testing.T) {
 			if text := err.Error(); len(text) > 256 || !strings.Contains(text, "legion-project") {
 				t.Errorf("the controller diagnostic has %d bytes and text %q, want bounded role context", len(text), text)
 			}
-			reg.RecordRenewalFailures(holder, err)
+			reg.RecordRenewalFailures(holder, nil, err)
 			failure := requireRenewalFailure(t, reg, held, holder, reg.now(), row.cause)
 			if text := failure.Err.Error(); len(text) > 512 {
 				t.Errorf("the retained renewal diagnostic has %d bytes, want bounded shared context", len(text))

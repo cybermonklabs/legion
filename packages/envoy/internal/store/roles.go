@@ -577,7 +577,7 @@ func (rule RoleRule) refuses(roleKey string) bool {
 type HolderStatement struct {
 	epochs  HolderEpochs
 	shown   HolderShown
-	floors  map[string]uint64
+	own     map[string]RoleClaim
 	refused map[string]uint64
 }
 
@@ -595,24 +595,15 @@ func (s HolderStatement) Epoch(roleKey string) uint64 {
 
 // JudgedBy is s as the request's next renewal weighs it once renewal, a renewal under s
 // (Registry.RenewRoleClaims), has weighed the epochs s states. Each role renewal refused is refused
-// again with the epoch renewal answered for it, and its claim is neither read nor written. Each
-// role renewal renewed that s names an epoch for is weighed against the later of the stated epoch
-// and the epoch of the claim renewal's write left: an adoption raises the claim's epoch past the
-// one stated, so the request's own write refuses nothing it stated, while a claim granted after
-// that write carries a later epoch still and is refused as superseded. Every other role s names -
-// one whose renewal failed or was dropped, and one outside renewal's set - is weighed against the
-// stated epoch, as under s.
+// again with the epoch renewal answered for it, and its claim is neither read nor written. Every
+// other role s names is weighed against the stated epoch, as under s, except that the claim
+// renewal's own write of the role stored is not refused: an adoption raises the claim's epoch past
+// the one stated, so the request's own write refuses nothing it stated. That holds whether the
+// write was answered or its answer was lost, which leaves unknown whether it landed. The claim is
+// the request's own where it carries the session, the grant and the epoch the write sent, so a
+// claim granted after that write, to the same process too, is refused as superseded.
 func (s HolderStatement) JudgedBy(renewal RoleRenewal) HolderStatement {
-	judged := HolderStatement{epochs: s.epochs, shown: s.shown}
-	for role, landed := range renewal.landed {
-		if s.epochs[role] == 0 {
-			continue
-		}
-		if judged.floors == nil {
-			judged.floors = make(map[string]uint64, len(renewal.landed))
-		}
-		judged.floors[role] = landed
-	}
+	judged := HolderStatement{epochs: s.epochs, shown: s.shown, own: renewal.sent}
 	if len(renewal.Superseded) > 0 {
 		judged.refused = make(map[string]uint64, len(renewal.Superseded))
 		for _, superseded := range renewal.Superseded {
@@ -630,8 +621,8 @@ func (s HolderStatement) Refused(roleKey string) bool {
 }
 
 func (s HolderStatement) of(roleKey string) roleEpochStatement {
-	epoch := max(s.epochs[roleKey], s.floors[roleKey])
-	return roleEpochStatement{epoch: epoch, named: epoch != 0, shown: s.shown}
+	epoch := s.epochs[roleKey]
+	return roleEpochStatement{epoch: epoch, named: epoch != 0, shown: s.shown, own: s.own[roleKey]}
 }
 
 func (s HolderStatement) namedRoles() []string {
@@ -641,7 +632,6 @@ func (s HolderStatement) namedRoles() []string {
 			roles = append(roles, role)
 		}
 	}
-	slices.Sort(roles)
 	return roles
 }
 
@@ -649,6 +639,11 @@ type roleEpochStatement struct {
 	epoch uint64
 	named bool
 	shown HolderShown
+	own   RoleClaim
+}
+
+func (s roleEpochStatement) sent(claim RoleClaim) bool {
+	return claim.HolderSessionID == s.own.HolderSessionID && claim.HolderEpoch() == s.own.HolderEpoch() && claim.sameGrant(s.own)
 }
 
 func (s roleEpochStatement) supersededBy(ctx context.Context, claim RoleClaim) bool {
@@ -658,7 +653,7 @@ func (s roleEpochStatement) supersededBy(ctx context.Context, claim RoleClaim) b
 	if s.shown != nil && !s.shown(ctx, claim.HolderSessionID) {
 		return false
 	}
-	return s.epoch < claim.HolderEpoch()
+	return s.epoch < claim.HolderEpoch() && !s.sent(claim)
 }
 
 func (s roleEpochStatement) readClaim(ctx context.Context, r *Registry, role string) (RoleClaim, error) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -2290,6 +2291,106 @@ func TestAReleaseWhoseRuleCannotBeReadLeavesAStatedRoleStanding(t *testing.T) {
 	})
 }
 
+func TestAReleaseUnderARuleThatRefusesTheRoleComparesTheSessionsOwnClaimAlone(t *testing.T) {
+	t.Parallel()
+	const role, holder, other = "release-rule-refused", "ses_release_rule_refused", "ses_release_rule_refused_other"
+	refusing := func(string) (bool, error) { return false, nil }
+	stating := func(authority RoleReleaseAuthority, epoch uint64) RoleReleaseAuthority {
+		authority.Rule = refusing
+		if epoch != 0 {
+			authority.Stated = NewHolderStatement(HolderEpochs{role: epoch}, func(context.Context, string) bool { return true })
+		}
+		return authority
+	}
+	for _, path := range claimReleasePaths {
+		for _, act := range []struct {
+			name      string
+			authority RoleReleaseAuthority
+		}{
+			{"by the claim's process", releasedByItsProcess},
+			{"naming no process", RoleReleaseAuthority{}},
+		} {
+			t.Run(path.name+" "+act.name, func(t *testing.T) {
+				t.Parallel()
+				t.Run("the session's own claim, stated older, is refused as superseded and stands", func(t *testing.T) {
+					t.Parallel()
+					reg, _ := claimForRelease(t, path, role, holder, roleClaimInstance)
+					before := storedRoleClaim(t, reg, role)
+
+					removal, err := reg.Remove(context.Background(), holder, path.topics(role), stating(act.authority, before.HolderEpoch()-1), nil)
+
+					if err != nil || !slices.Equal(removal.Superseded, []string{role}) {
+						t.Errorf("%s stating epoch %d for %s answered %+v with %v, want %s superseded", path.name, before.HolderEpoch()-1, role, removal, err, role)
+					}
+					if after := storedRoleClaim(t, reg, role); !reflect.DeepEqual(after, before) {
+						t.Errorf("after %s the claim is %+v, want %+v neither freed nor marked", path.name, after, before)
+					}
+				})
+				t.Run("another session's claim, stated older, answers as with no statement", func(t *testing.T) {
+					t.Parallel()
+					reg, _ := claimForRelease(t, path, role, holder, roleClaimInstance)
+					before := storedRoleClaim(t, reg, role)
+					remove := func(epoch uint64) InterestRemoval {
+						t.Helper()
+						if _, err := reg.Upsert(Interest{SessionID: other, MachineID: "example-host"}, append([]string{releaseKeptTopic}, path.topics(role)...)); err != nil {
+							t.Fatalf("register %s's interests: %v", other, err)
+						}
+						removal, err := reg.Remove(context.Background(), other, path.topics(role), stating(act.authority, epoch), nil)
+						if err != nil {
+							t.Fatalf("%s's %s stating epoch %d: %v", other, path.name, epoch, err)
+						}
+						return removal
+					}
+
+					if unstated, stated := remove(0), remove(before.HolderEpoch()-1); !reflect.DeepEqual(stated, unstated) {
+						t.Errorf("%s over another session's claim answered %+v with an older epoch and %+v with none, want one answer: a role the rule hides tells nothing", path.name, stated, unstated)
+					}
+					if after := storedRoleClaim(t, reg, role); !reflect.DeepEqual(after, before) {
+						t.Errorf("after %s's %s the claim is %+v, want %s's %+v untouched", other, path.name, after, holder, before)
+					}
+				})
+			})
+		}
+		t.Run(path.name+" stating the claim's epoch frees the session's own claim", func(t *testing.T) {
+			t.Parallel()
+			reg, _ := claimForRelease(t, path, role, holder, roleClaimInstance)
+
+			removal, err := reg.Remove(context.Background(), holder, path.topics(role), stating(releasedByItsProcess, storedRoleClaim(t, reg, role).HolderEpoch()), nil)
+
+			if err != nil || len(removal.Superseded) != 0 {
+				t.Errorf("%s stating %s's own epoch answered %+v with %v, want nothing refused", path.name, role, removal, err)
+			}
+			assertClaimFreed(t, reg, role)
+		})
+	}
+}
+
+func TestAHandBackUnderARuleThatRefusesTheRoleLeavesALaterProcesssClaimUnmarked(t *testing.T) {
+	t.Parallel()
+	const role, holder = "release-rule-later-process", "ses_release_rule_later_process"
+	path := claimReleasePaths[0]
+	reg, advance := claimForRelease(t, path, role, holder, roleClaimInstance)
+	stated := storedRoleClaim(t, reg, role).HolderEpoch()
+	advance(time.Second)
+	claimRoleAs(t, reg, holder, "example-host", role, roleClaimSecondInstance)
+	later := storedRoleClaim(t, reg, role)
+	if later.ClientInstanceID != roleClaimSecondInstance || later.HolderEpoch() <= stated {
+		t.Fatalf("UNKNOWN: the later process's claim is %+v, not one above epoch %d, so the test proves nothing", later, stated)
+	}
+
+	removal, err := reg.Remove(context.Background(), holder, path.topics(role), RoleReleaseAuthority{
+		Stated: NewHolderStatement(HolderEpochs{role: stated}, nil),
+		Rule:   func(string) (bool, error) { return false, nil },
+	}, nil)
+
+	if err != nil || !slices.Equal(removal.Superseded, []string{role}) {
+		t.Errorf("the hand-back stating the earlier process's epoch %d answered %+v with %v, want %s superseded", stated, removal, err, role)
+	}
+	if after := storedRoleClaim(t, reg, role); !reflect.DeepEqual(after, later) {
+		t.Errorf("after the hand-back the claim is %+v, want the later process's %+v unmarked", after, later)
+	}
+}
+
 func TestAReleaseBoundsTheStatedRoleInAnUnreadRuleDiagnostic(t *testing.T) {
 	t.Parallel()
 	role := "PRIV." + strings.Repeat("lead", 1024)
@@ -2297,7 +2398,7 @@ func TestAReleaseBoundsTheStatedRoleInAnUnreadRuleDiagnostic(t *testing.T) {
 	_, err := (RoleReleaseAuthority{
 		Stated: NewHolderStatement(HolderEpochs{role: 1}, nil),
 		Rule:   func(string) (bool, error) { return false, cause },
-	}).statementOf(role)
+	}).statementOf(role, "ses_unread_rule")
 	if !errors.Is(err, cause) {
 		t.Fatalf("the diagnostic lost its rule's cause: %v", err)
 	}

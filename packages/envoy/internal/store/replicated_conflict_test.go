@@ -123,9 +123,9 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		claim(t, holder, roleClaimInstance, role)
 		race := raceRoles(t, cluster, reg)
 
-		landed, _, err := reg.renewRoleClaim(ctx, role, holder, roleClaimInstance, 0, roleEpochStatement{})
-		if err != nil || landed != 0 {
-			t.Fatalf("renewRoleClaim = %d, %v; want the renewal dropped, landing no epoch, and no error", landed, err)
+		renewed, err := reg.renewRoleClaim(ctx, role, holder, roleClaimInstance, 0, roleEpochStatement{})
+		if err != nil || renewed.sent != nil || renewed.dropped == nil {
+			t.Fatalf("renewRoleClaim = %+v, %v; want the renewal dropped, answering no claim it sent, and no error", renewed, err)
 		}
 		if race.Lost() != 1 {
 			t.Fatalf("%d renewals lost the race, want 1", race.Lost())
