@@ -29,12 +29,15 @@ worker() {
     done
   done
 }
-for id in 1 2; do worker fifthstep '^TestTheFifthStepWaitsForTheHighestRecordWrittenOrKept$' "$id" & done
-for id in 1 2; do worker tworeplicas '^TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour$' "$id" & done
-for id in 1 2; do worker young '^TestAKeyStoredYoungAtAReusedRevision(AfterARestore|UnderTheSameIdentity)IsNotDeleted$' "$id" & done
-worker between '^TestACollectionStepAcrossAWriterHoldBetweenTheProofAndTheFourthStepLeavesTheContext$' 1 &
-worker afterfifth '^TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnectionAfterTheFifthStepsWait$' 1 &
-worker interleaved '^TestTwoInterleavedReplicasDeleteADueCreationHeadWithinTwoPairsOfPasses$' 1 &
-worker hourly '^(TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave|TestAContextWrittenEveryFewMinutesStillLosesItsDueText)$' 1 &
+worker bound '^TestAReadThatReachesItsBoundEndsAndSaysSo$' 1 &
+worker zero '^TestAReaderWhosePendingStaysZeroAnswersBoundEnded$' 1 &
+worker nomatch '^TestAReaderWithNoMatchingCopyEndsAtAnUnrelatedTailWithoutAFrame$' 1 &
+worker merged '^TestAMergedOrStoredReadOfAnUnlandedHeadAnswersUnavailable$' 1 &
+worker paths '^TestEachLandingWaitCountsUnderThePathThatWaits$' 1 &
+worker ownrecord '^TestCollectionWaitsForItsOwnRecordBeforeDeletingTheHead$' 1 &
+worker heldretire '^TestARetirementWhoseRecordIsHeldAnswersNoSuccessBeforeItLands$' 1 &
+worker naked '^TestAnOwnerRetirementRequestWhoseRecordCannotLandIsNakedUntilItLands$' 1 &
+worker lookup '^TestDispatchsLookupThatCannotPlaceAHeadAnswersUnavailableAndWritesNothing$' 1 &
+worker audit '^TestDispatchsRemovalRetryLogsACommitWhoseFirstTryDidNotSeeItLand$' 1 &
 wait
 cat "$out"/*.results | awk '{k=$1 " " $2; runs[k]++; if ($3 != 0) failed[k]++} END {for (k in runs) print "PAIR " k " runs=" runs[k] " failed=" failed[k]+0}' | sort | tee "$out/summary.txt"
