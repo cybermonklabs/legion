@@ -27,8 +27,11 @@ type exportsRecord struct {
 	Failed string `json:"failed,omitempty"`
 }
 
+// keysetRecord is the keys of one binary's tests. Binary is the key it was stored under, so that
+// a record of another binary, or one that names no binary at all, is seen and made again.
 type keysetRecord struct {
 	Format int       `json:"format"`
+	Binary string    `json:"binary"`
 	Tests  []TestKey `json:"tests"`
 	Groups []Group   `json:"groups,omitempty"`
 }

@@ -206,7 +206,7 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	ks := &keysetRecord{Format: recordFormat, Tests: g.Keys(), Groups: g.Groups()}
+	ks := &keysetRecord{Format: recordFormat, Binary: binary, Tests: g.Keys(), Groups: g.Groups()}
 	if b, err := encode(ks); err == nil {
 		r.put(ctx, binary, b)
 	}
@@ -288,7 +288,7 @@ func (r *run) storedKeys(ctx context.Context, key string) (*keysetRecord, bool) 
 		return nil, false
 	}
 	var ks keysetRecord
-	if err := decode(b, &ks); err != nil || ks.Format != recordFormat {
+	if err := decode(b, &ks); err != nil || ks.Format != recordFormat || ks.Binary != key {
 		return nil, false
 	}
 	return &ks, true
