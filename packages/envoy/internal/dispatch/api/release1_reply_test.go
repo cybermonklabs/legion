@@ -15,31 +15,42 @@ import (
 // as that release would let it, and another session may not.
 //
 // The later release's rows are written by SQL, comments_one_owner dropped in the test's own
-// database: two direct posts to S that it carried from messages into comments (a comment with no
+// database: three direct posts to S that it carried from messages into comments (a comment with no
 // issue and no document and a message of one id), each with its mention, its comment attempt 1,
 // the message attempt 1 it mirrored and its comment intent addressed to S, both attempts pending
-// and naming no session; and the comment side it mirrored of a message of this build to S on an
-// issue, with a mention of S and its comment attempt 1, under the message's attempt 1 and its
-// message intent addressed to S, both attempts pending and naming no session.
+// and naming no session; and two mirrored messages of this build to S on an issue, each with a
+// mention of S and its comment attempt 1 under the message's attempt 1 and its message intent
+// addressed to S, both attempts pending and naming no session.
 //
-// Another session T is refused each first: 403 ACCEPT_FORBIDDEN on the first post's accept, 403
-// REPLY_FORBIDDEN on the second post's message reply and on the mirror's comment reply. Then S's
-// accept is taken, 200, and the attempt reads accepted by S; and S's two replies are taken, 201,
-// and each attempt reads sent to S with the reply.
+// Another session T is refused each first, 403 ACCEPT_FORBIDDEN on the first post's accept and 403
+// REPLY_FORBIDDEN on each reply and each error callback, and each attempt then reads as it was.
+// Then S's accept is taken (200, accepted by S), S's two replies are taken (201, sent to S with the
+// reply), and S's two error callbacks are taken (200, failed by S with the refusal).
 func TestAReleaseOneAttemptsAddresseeIsAnsweredOnBothSides(t *testing.T) {
 	t.Parallel()
-	const addressee, other = "ses_release1_addressee", "ses_release1_other"
+	const addressee, other, refusal = "ses_release1_addressee", "ses_release1_other", "No active model."
 	rig := newRoleRouteRepliesPending(t)
 	seed := sweepRig{t: t, database: rig.database}
 	seed.exec(`alter table comments drop constraint comments_one_owner`)
-	accepted := seed.unpinnedCarriedDirectPost(addressee, "Take this as your turn.")
-	answered := seed.unpinnedCarriedDirectPost(addressee, "Please answer on the message side.")
-	mirrored := seed.unpinnedMirroredMessage(rig.issue, addressee)
+	type storedAttempt struct{ session, state, reply string }
+	untouched := storedAttempt{state: model.DeliveryStatePending}
+	messageSide := func(id string) storedAttempt {
+		session, state, reply := rig.messageAttempt(t, model.Message{ID: id})
+		return storedAttempt{session, state, deref(reply)}
+	}
+	commentSide := func(id string) storedAttempt {
+		session, state, reply := rig.commentAttempt(t, mentionedCommentRead{ID: id})
+		return storedAttempt{deref(session), state, deref(reply)}
+	}
 
+	accepted := seed.unpinnedCarriedDirectPost(addressee, "Take this as your turn.")
 	if response := acceptDelivery(t, rig.handler, accepted, 1, other); response.Code != http.StatusForbidden ||
 		responseCode(t, response) != "ACCEPT_FORBIDDEN" {
 		t.Errorf("another session's accept of the later release's message attempt: status=%d body=%s, want 403 ACCEPT_FORBIDDEN",
 			response.Code, response.Body.String())
+	}
+	if got := messageSide(accepted); got != untouched {
+		t.Errorf("after another session's accept the attempt reads %+v, want it as it was", got)
 	}
 	if response := acceptDelivery(t, rig.handler, accepted, 1, addressee); response.Code != http.StatusOK {
 		t.Errorf("the addressee's accept of the later release's message attempt: status=%d body=%s, want 200",
@@ -49,45 +60,51 @@ func TestAReleaseOneAttemptsAddresseeIsAnsweredOnBothSides(t *testing.T) {
 		t.Errorf("the addressee's accept answered %+v, want attempt 1 pending and accepted by %s with the post's body", got, addressee)
 	}
 
-	messageReply := func(session string) *httptest.ResponseRecorder {
-		return bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+answered+"/reply", map[string]any{
-			"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1, "body": "Answered by " + session,
-		})
-	}
-	if response := messageReply(other); response.Code != http.StatusForbidden || responseCode(t, response) != "REPLY_FORBIDDEN" {
-		t.Errorf("another session's message reply to the later release's attempt: status=%d body=%s, want 403 REPLY_FORBIDDEN",
-			response.Code, response.Body.String())
-	}
-	if response := messageReply(addressee); response.Code != http.StatusCreated {
-		t.Errorf("the addressee's message reply to the later release's attempt: status=%d body=%s, want 201",
-			response.Code, response.Body.String())
-	} else {
-		reply := decodeBody[roleRouteMessageReply](t, response)
-		if session, state, replyID := rig.messageAttempt(t, model.Message{ID: answered}); session != addressee ||
-			state != model.DeliveryStateSent || replyID == nil || *replyID != reply.ID {
-			t.Errorf("the answered message attempt reads session %q state %q reply %v, want sent to %s with reply %s",
-				session, state, replyID, addressee, reply.ID)
-		}
-	}
-
-	commentReply := func(session string) *httptest.ResponseRecorder {
-		return bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+mirrored+"/reply", map[string]any{
-			"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1, "body": "Answered by " + session,
-		})
-	}
-	if response := commentReply(other); response.Code != http.StatusForbidden || responseCode(t, response) != "REPLY_FORBIDDEN" {
-		t.Errorf("another session's comment reply to the later release's mirror: status=%d body=%s, want 403 REPLY_FORBIDDEN",
-			response.Code, response.Body.String())
-	}
-	if response := commentReply(addressee); response.Code != http.StatusCreated {
-		t.Errorf("the addressee's comment reply to the later release's mirror: status=%d body=%s, want 201",
-			response.Code, response.Body.String())
-	} else {
-		reply := decodeBody[mentionedCommentRead](t, response)
-		if session, state, replyID := rig.commentAttempt(t, mentionedCommentRead{ID: mirrored}); session == nil ||
-			*session != addressee || state != model.DeliveryStateSent || replyID == nil || *replyID != reply.ID {
-			t.Errorf("the answered mirror attempt reads session %v state %q reply %v, want sent to %s with reply %s",
-				session, state, replyID, addressee, reply.ID)
+	for _, side := range []struct {
+		name, route string
+		post        func() string
+		read        func(id string) storedAttempt
+	}{
+		{"message", "messages", func() string {
+			return seed.unpinnedCarriedDirectPost(addressee, "Please answer on the message side.")
+		}, messageSide},
+		{"comment", "comments", func() string { return seed.unpinnedMirroredMessage(rig.issue, addressee) }, commentSide},
+	} {
+		for _, callback := range []struct {
+			member, text, state string
+			status              int
+		}{
+			{"body", "Answered by " + addressee, model.DeliveryStateSent, http.StatusCreated},
+			{"error", refusal, model.DeliveryStateFailed, http.StatusOK},
+		} {
+			what := "the " + callback.member + " on the " + side.name + " side"
+			post := side.post()
+			send := func(session string) *httptest.ResponseRecorder {
+				return bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/"+side.route+"/"+post+"/reply", map[string]any{
+					"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1, callback.member: callback.text,
+				})
+			}
+			if response := send(other); response.Code != http.StatusForbidden || responseCode(t, response) != "REPLY_FORBIDDEN" {
+				t.Errorf("another session's callback, %s: status=%d body=%s, want 403 REPLY_FORBIDDEN", what, response.Code, response.Body.String())
+			}
+			if got := side.read(post); got != untouched {
+				t.Errorf("after another session's callback, %s, the attempt reads %+v, want it as it was", what, got)
+			}
+			response := send(addressee)
+			if response.Code != callback.status {
+				t.Errorf("the addressee's callback, %s: status=%d body=%s, want %d", what, response.Code, response.Body.String(), callback.status)
+				continue
+			}
+			answer := decodeBody[struct {
+				ID    string `json:"id"`
+				Error string `json:"error"`
+			}](t, response)
+			if want := (storedAttempt{addressee, callback.state, answer.ID}); side.read(post) != want {
+				t.Errorf("after the addressee's callback, %s, the attempt reads %+v, want %+v", what, side.read(post), want)
+			}
+			if callback.member == "error" && answer.Error != refusal {
+				t.Errorf("the addressee's callback, %s, answered the error %q, want %q", what, answer.Error, refusal)
+			}
 		}
 	}
 }

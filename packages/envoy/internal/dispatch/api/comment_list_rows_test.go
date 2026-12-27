@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -459,46 +460,34 @@ func restoreCommentList(t *testing.T, served *server, list restoredCommentList, 
 			t.Fatalf("restore %s: %s: %v", list.target, statement, err)
 		}
 	}
-	exec(`set local session_replication_role = replica`)
-	for _, trigger := range commentListTriggers {
-		exec(`alter table ` + trigger.table + ` disable trigger ` + trigger.name)
-	}
-	exec(`delete from comments where id = any($1::uuid[])`, gone)
-	exec(`create temporary table dumped_watermarks on commit drop as select * from comment_watermarks`)
-	exec(`create temporary table dumped_marks on commit drop as select * from comment_list_marks`)
-	exec(`truncate comment_watermarks, comment_list_marks`)
-	exec(`insert into comment_watermarks select * from dumped_watermarks`)
-	exec(`insert into comment_list_marks select * from dumped_marks`)
-	exec(`delete from comment_list_marks where `+list.column+` = $1 and seq > $2`, list.value, history.watermark)
-	exec(`insert into comment_list_marks (`+list.column+`, comment_id, seq)
+	if err := storetest.WithoutTriggers(ctx, tx, commentListTables, func() error {
+		exec(`delete from comments where id = any($1::uuid[])`, gone)
+		exec(`create temporary table dumped_watermarks on commit drop as select * from comment_watermarks`)
+		exec(`create temporary table dumped_marks on commit drop as select * from comment_list_marks`)
+		exec(`truncate comment_watermarks, comment_list_marks`)
+		exec(`insert into comment_watermarks select * from dumped_watermarks`)
+		exec(`insert into comment_list_marks select * from dumped_marks`)
+		exec(`delete from comment_list_marks where `+list.column+` = $1 and seq > $2`, list.value, history.watermark)
+		exec(`insert into comment_list_marks (`+list.column+`, comment_id, seq)
 		select $1::`+list.columnType+`, h.comment_id, h.seq from unnest($2::uuid[], $3::bigint[]) as h(comment_id, seq)
 		where not exists (select 1 from comment_list_marks m where m.`+list.column+` = $1::`+list.columnType+` and m.comment_id = h.comment_id)`,
-		list.value, history.marked, history.seqs)
-	exec(`update comment_watermarks set seq = $2 where `+list.column+` = $1`, list.value, history.watermark)
-	for _, write := range also {
-		write(exec)
-	}
-	for _, trigger := range commentListTriggers {
-		exec(`alter table ` + trigger.table + ` enable always trigger ` + trigger.name)
+			list.value, history.marked, history.seqs)
+		exec(`update comment_watermarks set seq = $2 where `+list.column+` = $1`, list.value, history.watermark)
+		for _, write := range also {
+			write(exec)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("restore %s: %v", list.target, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the restore of %s: %v", list.target, err)
 	}
 }
 
-var commentListTriggers = []struct{ table, name string }{
-	{"comments", "comments_watermark"},
-	{"comment_mentions", "comment_mentions_watermark"},
-	{"comment_deliveries", "comment_deliveries_watermark"},
-	{"comment_watermarks", "comment_watermarks_guard"},
-	{"comment_list_marks", "comment_list_marks_guard"},
-	{"comments", "comments_scope_marks"},
-	{"asks", "asks_scope_marks"},
-	{"messages", "messages_scope_marks"},
-	{"artifacts", "artifacts_scope_marks"},
-	{"graph_nodes", "graph_nodes_scope_marks_insert"},
-	{"graph_nodes", "graph_nodes_scope_marks_delete"},
-	{"graph_nodes", "graph_nodes_scope_marks_update"},
+var commentListTables = []string{
+	"comments", "comment_mentions", "comment_deliveries", "comment_watermarks", "comment_list_marks",
+	"asks", "messages", "artifacts", "graph_nodes",
 }
 
 func restoreEvents(list restoredCommentList, history commentListHistory) func(exec func(statement string, args ...any)) {

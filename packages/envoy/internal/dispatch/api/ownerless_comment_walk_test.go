@@ -615,7 +615,10 @@ func (walk *ownerlessWalk) listAnswers(t *testing.T) {
 			tourRecipient, answers.Code, at, walk.post, walk.reply, answers.Body.String())
 	}
 	for _, control := range walk.thread.controls {
-		if !slices.ContainsFunc(listed.Items, func(item displaymodel.SessionAnswerWithTrees) bool { return item.ID == control.id }) {
+		if !slices.ContainsFunc(listed.Items, func(item displaymodel.SessionAnswerWithTrees) bool {
+			encoded, err := json.Marshal(item)
+			return item.ID == control.id && err == nil && strings.Contains(string(encoded), control.marker)
+		}) {
 			t.Errorf("GET /api/v1/agents/%s/answers lists no item of %s %s, which mentions the session: %.3000s",
 				tourRecipient, control.name, control.id, answers.Body.String())
 		}

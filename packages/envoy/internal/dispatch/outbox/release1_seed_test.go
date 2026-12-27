@@ -698,19 +698,17 @@ func laterPostsAtSize(t *testing.T, db *store.Store, size int) {
 	author := laterJSON(t, laterAuthor)
 	ctx := context.Background()
 	err := storetest.WithoutStatementTimeout(ctx, db.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `select set_config('session_replication_role', 'replica', true)`); err != nil {
-			return fmt.Errorf("turn the triggers off: %w", err)
-		}
-		for _, insert := range []struct{ rows, statement string }{
-			{"comments", `
+		return storetest.WithoutTriggers(ctx, tx, []string{"comments", "messages", "events"}, func() error {
+			for _, insert := range []struct{ rows, statement string }{
+				{"comments", `
 				insert into comments (issue_key, author, body)
 				select $1, $2, 'A comment the plan is read beside, ' || n
 				from generate_series(1, $3::int - (select count(*) from comments)::int) n`},
-			{"messages", `
+				{"messages", `
 				insert into messages (issue_key, author, body)
 				select $1, $2, 'A message the plan is read beside, ' || n
 				from generate_series(1, $3::int - (select count(*) from messages)::int) n`},
-			{"events", `
+				{"events", `
 				insert into events (issue_key, seq, type, actor, payload, notify, published_at)
 				select $1, 1000000 + (select count(*) from events) + row_number() over (order by c.id), 'comment.created', $2,
 				       jsonb_build_object('id', c.id::text), false, now()
@@ -718,12 +716,13 @@ func laterPostsAtSize(t *testing.T, db *store.Store, size int) {
 				where c.body like 'A comment the plan is read beside, %'
 				  and not exists (select 1 from events e where e.type = 'comment.created' and e.payload ->> 'id' = c.id::text)
 				limit greatest($3::int - (select count(*) from events)::int, 0)`},
-		} {
-			if _, err := tx.Exec(ctx, insert.statement, relayIssue, author, size); err != nil {
-				return fmt.Errorf("%s: %w", insert.rows, err)
+			} {
+				if _, err := tx.Exec(ctx, insert.statement, relayIssue, author, size); err != nil {
+					return fmt.Errorf("%s: %w", insert.rows, err)
+				}
 			}
-		}
-		return nil
+			return nil
+		})
 	})
 	if err != nil {
 		t.Fatalf("seed the posts up to %d rows: %v", size, err)

@@ -3252,9 +3252,11 @@ func OwedMentionAttemptSQL(row string) string {
 }
 
 // OwnerlessCommentSQL is true of the comments row named alias when it has no issue and no
-// document: a post the later release writes to one session, which this build answers no route of,
-// resolves no node of and sends nothing of. Each Dispatch statement that tells such a comment
-// apart spells it here, so none of them can come to a different answer.
+// document: a post the later release writes to one session, which this build answers no comment
+// route of, resolves no node of and sends no comment attempt or intent of (a carried direct
+// message's own message attempt that no comment intent names stays this build's to send). Each
+// Dispatch statement that tells such a comment apart spells it here, so none of them can come to a
+// different answer.
 func OwnerlessCommentSQL(alias string) string {
 	return `(` + alias + `.issue_key is null and ` + alias + `.artifact_id is null)`
 }
