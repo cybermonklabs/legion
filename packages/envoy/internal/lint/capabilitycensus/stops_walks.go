@@ -823,10 +823,10 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.issueAskStatesAtCall", Form: atCallForm, Ordinal: 1}: {"docs.Service.WriteIssueAskStates", "docs.Ledger.Commit", "docs.Ledger.CommitReading",
 		"api.specFormResult.refusal", "api.specFormRefusal.heldFrom"},
 	{Function: "api.server.closeChecksAtCall", Form: atCallForm, Ordinal: 1}: {"api.closeChecksRefusal", "api.server.confirmCloseCheckRead",
-		"api.storedCheckVersionTree", "cievents.Serving", "api.server.readLineWordsAndCIServing", "docs.Service.Text", "docs.Service.TextWithBlocks", "docs.ReadStoredVersion",
+		"api.storedCheckVersionTree", "api.server.readLineWordsAndCIServing", "docs.Service.Text", "docs.Service.TextWithBlocks", "docs.ReadStoredVersion",
 		"pmdoc.ParseRendering", "pmdoc.RenderWithBlockOffsets"},
 	{Function: "api.server.closeChecksAtCall", Form: atCallForm, Ordinal: 2}: {"api.closeChecksRefusal", "api.server.confirmCloseCheckRead",
-		"api.storedCheckVersionTree", "cievents.Serving", "api.server.readLineWordsAndCIServing", "docs.Service.Text", "docs.Service.TextWithBlocks", "docs.ReadStoredVersion",
+		"api.storedCheckVersionTree", "api.server.readLineWordsAndCIServing", "docs.Service.Text", "docs.Service.TextWithBlocks", "docs.ReadStoredVersion",
 		"pmdoc.ParseRendering", "pmdoc.RenderWithBlockOffsets", "versions.Text", "versions.Stored.Tree"},
 	{Function: "api.laterStepConflictAtCall", Form: atCallForm, Ordinal: 1}: {"api.parentStatusConflictOf"},
 	{Function: "api.server.judgeIssueCreate", Form: atCallForm, Ordinal: 1}: {"api.nearCopyRefusal"},
@@ -961,12 +961,10 @@ var atCallReasons = map[string]string{
 		"writes",
 	"api.suggestionMarkRefusal": "the anchor's mark is found in the live document, which only the call itself reads",
 	"api.storedCheckVersionTree": "it reads the stored Verification version a check result was recorded against, as the close's read of " +
-		"its check results reaches it on the call's own pool (readIssueChecks), which only the call reads",
-	"cievents.Serving": "it reads which CI lane serves the close's check results (ci_lane_serving), as the close's read of its checks' CI " +
-		"evidence reaches it on the call's own pool, which only the call reads",
-	"api.server.readLineWordsAndCIServing": "it reads the project keys and CI serving selection as the close's check results read GitHub-derived " +
-		"state on the call's own pool after closeChecksAtCall; its SELECT's FROM is ci_lane_serving, a view that selects one scalar coalesce with " +
-		"no outer FROM (20261223055238_ci_lane_controls.up.sql), so no input or stored control state makes it answer no row",
+		"its check results reaches it on the call's own pool (discoverIssueChecksView), which only the call reads",
+	"api.server.readLineWordsAndCIServing": "it reads the project keys and which CI lane serves the close's check results, on the call's own pool, " +
+		"which only the call reads; its SELECT's FROM is ci_lane_serving, a view that selects one scalar coalesce with no outer FROM " +
+		"(20261223055238_ci_lane_controls.up.sql), so no input or stored control state makes it answer no row",
 	"versions.Text": "the close with no approved Verification reads the live document service before stored result annotations read the " +
 		"selected plan's version; the approved branch reads that version on the capability transaction before its outside-state boundary",
 	"versions.Stored.Tree": "the close with no approved Verification reads the live document service before stored result annotations parse " +

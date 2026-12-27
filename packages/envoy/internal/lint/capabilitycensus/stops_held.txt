@@ -1317,6 +1317,7 @@ notfound api.server.prepareCarryResult	api.storedCheckVersionTree 404 NOT_FOUND	
 notfound api.server.prepareResultCarry	api.storedCheckVersionTree 404 NOT_FOUND	1
 notfound api.server.readFreshResultRequest	api.storedCheckVersionTree 404 NOT_FOUND	1
 notfound api.server.readFreshResultRequest	cievents.Serving 404 NOT_FOUND	1
+notfound api.server.readLineWordsAndCIServing	api.server.readLineWordsAndCIServing 404 NOT_FOUND	1
 notfound api.server.recordResultUnderOwnerLocks	api.insertCheckResult 404 NOT_FOUND	1
 notfound api.server.recordResultUnderOwnerLocks	api.storedCheckVersionTree 404 NOT_FOUND	1
 notfound api.server.settleIssueBeforeClose	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
@@ -1326,7 +1327,6 @@ notfound api.server.settleIssueBeforeClose	docs.readLiveDeletes 404 NOT_FOUND	1
 notfound api.socketProjectCredential.canReadRoom	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound api.specFormRestoreReason	api.specFormRefusal.heldToAskReaders 404 NOT_FOUND	1
 notfound api.storedCheckVersionTree	api.storedCheckVersionTree 404 NOT_FOUND	1
-notfound cievents.Serving	cievents.Serving 404 NOT_FOUND	1
 notfound docs.CarryUploadedApproval	docs.reviewedArtifact 404 NOT_FOUND	1
 notfound docs.CarryUploadedApproval	docs.stateBeforeRetraction 404 NOT_FOUND	1
 notfound docs.CarryUploadedApproval	versions.scanStored 404 NOT_FOUND	1

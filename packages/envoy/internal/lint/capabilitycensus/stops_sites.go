@@ -80,9 +80,9 @@ var walkStops = map[string]WalkStop{
 		"read (a fork's forkPoint) scheduled it, and followUpSettlement logs a failed one and arms it again (retrySettle), so no refusal beneath it is " +
 		"the call's answer"},
 	"api.drainingWriter.begin": {Kind: Holds, Reason: "the drain replaces an answer to a body past the route's limit (BodyLimit) with that limit's 413, " +
-		"except a 401, which bodyBoundKeepsStatus preserves. Only the limited-token gate answers 401 before body decoding; judgeBodyDrain asks " +
-		"that gate first and preserves the same status through bodyBoundKeepsStatus, then holds the body to bodyBoundOf's same limit and refusal. " +
-		"An upload's step comes in a capability request held to a JSON body's limit, below an upload's"},
+		"except a 401, which bodyBoundKeepsStatus preserves. For a caller that the capability route has authenticated, only the limited-token gate " +
+		"answers 401 before body decoding; judgeBodyDrain asks that gate first and preserves the same status through bodyBoundKeepsStatus, then " +
+		"holds the body to bodyBoundOf's same limit and refusal. An upload's step comes in a capability request held to a JSON body's limit, below an upload's"},
 }
 
 const noGoingMutationReason = "only serveGoingWrite installs goingMutationKey on its internal command-run request; a planned step stands for " +
