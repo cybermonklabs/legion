@@ -1092,8 +1092,7 @@ test.each(["turn", "state", "session", "abort", "deadline", "aborted-completion"
     let session = SESSION
     let writes = 0
     if (change === "deadline") jest.useFakeTimers()
-    const awaitFact: typeof waitSettled =
-      change === "deadline" ? settledInRealTime : waitSettled
+    const awaitFact: typeof waitSettled = change === "deadline" ? settledInRealTime : waitSettled
     try {
       const terminal = terminalStop({
         sessionId: () => session,

@@ -2026,8 +2026,7 @@ test.each(["turn", "deadline"] as const)(
     const resume = Promise.withResolvers<void>()
     let writes = 0
     if (change === "deadline") jest.useFakeTimers()
-    const awaitFact: typeof waitSettled =
-      change === "deadline" ? settledInRealTime : waitSettled
+    const awaitFact: typeof waitSettled = change === "deadline" ? settledInRealTime : waitSettled
     try {
       const mod = fakeMod({
         "command.run": () => ({ stopped: true }),
