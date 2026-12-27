@@ -124,12 +124,16 @@ until_true() {
   fail "timed out after ${limit}s ($polls polls) waiting for $what"
 }
 
+# This file's own directory, read without a fork: every command substitution here runs at each
+# source, and on a loaded host each fork can take seconds.
+case ${BASH_SOURCE[0]} in */*) rig_lib_dir=${BASH_SOURCE[0]%/*} ;; *) rig_lib_dir=. ;; esac
+
 # shellcheck source-path=SCRIPTDIR source=loopback-dsn.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/loopback-dsn.sh
+. "$rig_lib_dir/loopback-dsn.sh"
 
 
 # shellcheck source-path=SCRIPTDIR source=port-file.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/port-file.sh
+. "$rig_lib_dir/port-file.sh"
 
 exec_env_read=
 read_exec_env() {
@@ -221,7 +225,7 @@ start_kept() {
 }
 
 # shellcheck source-path=SCRIPTDIR source=report-port.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/report-port.sh
+. "$rig_lib_dir/report-port.sh"
 
 report_address() {
   local _match
@@ -336,4 +340,5 @@ provision_fixture_buckets() {
 }
 
 # shellcheck source-path=SCRIPTDIR source-path=SCRIPTDIR/lib source=process-tree.sh
-. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/process-tree.sh
+. "$rig_lib_dir/process-tree.sh"
+unset rig_lib_dir
