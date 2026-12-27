@@ -394,3 +394,34 @@ func TestAWriteWaitsForItsOwnersLockWithNoTransactionID(t *testing.T) {
 		}
 	}
 }
+
+// The warm-up runs before a connection's first write, beside every other writer. A row that it kept
+// would be an agent that does not exist, and a lock could close a cycle with a truncate.
+func TestWarmingAConnectionLeavesNoLockAndNoRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newAncestryRig(t)
+	tx, err := freshConnection(t, rig.database).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `select kept_values_begin(), kept_values_warm()`); err != nil {
+		t.Fatal(err)
+	}
+	var locks []string
+	var debts, activity int
+	if err := tx.QueryRow(ctx, `
+		select (select coalesce(array_agg(coalesce(c.relname || ' ', '') || l.locktype || ' ' || l.mode), '{}')
+				from pg_locks l left join pg_class c on c.oid = l.relation
+				where l.pid = pg_backend_pid()
+					and (l.locktype in ('advisory', 'tuple')
+						or l.locktype = 'relation' and l.mode <> 'AccessShareLock' and c.relpersistence <> 't')),
+			(select count(*) from pg_temp.comment_hydration_changed) + (select count(*) from pg_temp.comment_hydration_marks)
+				+ (select count(*) from pg_temp.comment_hydration_affected) + (select count(*) from pg_temp.comment_hydration_identities),
+			(select count(*) from agent_activity)`).Scan(&locks, &debts, &activity); err != nil {
+		t.Fatal(err)
+	}
+	if len(locks) != 0 || debts != 0 || activity != 0 {
+		t.Errorf("the warm connection holds the locks %q, %d debts and %d activity rows, want none", locks, debts, activity)
+	}
+}

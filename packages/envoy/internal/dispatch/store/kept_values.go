@@ -21,10 +21,12 @@ const setUpKeptValues = `
 	end $$;
 	select pg_catalog.to_regclass('pg_temp.comment_hydration_due') is not null`
 
-// setUpForWrites is the pool's PrepareConn. It readies a connection once, in a transaction of its
-// own, before the first transaction that begin opens on it to write. The triggers would otherwise
-// make the tables inside that write, while every other writer of its issue waits for its lock. They
-// still do for a connection that this does not reach or could not ready.
+const warmKeptValues = `select public.kept_values_warm()`
+
+// setUpForWrites is the pool's PrepareConn. It readies a connection once, in transactions of its
+// own, before the first transaction that begin opens on it to write. The connection would otherwise
+// make the tables and plan their settlement inside that write, while every other writer of its issue
+// waits for its lock. It still does where this does not reach it or could not ready it.
 func setUpForWrites(ctx context.Context, conn *pgx.Conn) (bool, error) {
 	if forWrites, _ := ctx.Value(forWritesKey{}).(bool); !forWrites {
 		return true, nil
@@ -34,15 +36,18 @@ func setUpForWrites(ctx context.Context, conn *pgx.Conn) (bool, error) {
 		return true, nil
 	}
 	results, err := conn.PgConn().Exec(ctx, setUpKeptValues).ReadAll()
+	if err == nil {
+		if last := results[len(results)-1]; len(last.Rows) != 1 || string(last.Rows[0][0]) != "t" {
+			return true, nil
+		}
+		custom[keptValuesSetUpKey] = true
+		_, err = conn.PgConn().Exec(ctx, warmKeptValues).ReadAll()
+	}
 	if err != nil {
 		if conn.IsClosed() {
 			return false, nil
 		}
-		slog.Warn("dispatch: a connection's tables of the kept list values were not made ahead of its first write, which makes them itself", "error", err)
-		return true, nil
-	}
-	if last := results[len(results)-1]; len(last.Rows) == 1 && string(last.Rows[0][0]) == "t" {
-		custom[keptValuesSetUpKey] = true
+		slog.Warn("dispatch: a connection was not readied for the kept list values ahead of its first write, which does that itself", "error", err)
 	}
 	return true, nil
 }

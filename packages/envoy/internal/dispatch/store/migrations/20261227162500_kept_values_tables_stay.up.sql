@@ -22,6 +22,26 @@
 -- kept_values_begin only through the triggers, after its lock, and the server calls it once for each
 -- new connection, in a transaction of its own, before the connection's first write
 -- (store.setUpForWrites).
+--
+-- A new connection also plans the settlement's statements, which takes longer than its first write
+-- does. The server has it plan them in the same place, with kept_values_warm, which runs the
+-- settlement on a comment and a session that do not exist. The commit that makes the tables
+-- discards the plans that read them, so the server calls it in the next transaction. All that it
+-- does rolls back at its end, but plans do not roll back.
+create function public.kept_values_warm() returns void language plpgsql
+  set plan_cache_mode = force_generic_plan as $$
+declare
+  nothing text := pg_catalog.gen_random_uuid()::text;
+begin
+  insert into pg_temp.comment_hydration_changed (identity, dependents) values ('comment/' || nothing, true);
+  perform public.comment_hydration_discover(true);
+  perform public.comment_hydration_refresh();
+  perform public.agent_activity_refresh(array[nothing]);
+  raise exception 'the kept values are warm' using errcode = 'KVW01';
+exception when sqlstate 'KVW01' then
+  null;
+end $$;
+
 create function public.kept_values_begin() returns void language plpgsql as $$
 begin
   if coalesce(pg_catalog.current_setting('dispatch.kept_values_begun', true), '') = 'on' then

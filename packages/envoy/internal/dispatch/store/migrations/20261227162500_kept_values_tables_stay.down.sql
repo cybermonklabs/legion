@@ -69,3 +69,4 @@ begin
 end $$;
 
 drop function public.kept_values_begin();
+drop function public.kept_values_warm();
