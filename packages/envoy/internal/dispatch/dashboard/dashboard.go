@@ -96,7 +96,8 @@ type asset struct {
 // under its key (`assets/<relative path>` or `source-maps/<relative path>`), the build's row, and
 // the build's link to each file. Its transaction holds lockName shared, so publishes run together
 // and a prune waits for them. A build already stored with all its files only has its retention
-// time renewed, and no file of it is read or sent. A file another build stored first is linked,
+// time renewed and a lower stored build floor raised to store.BuildFloor, and no file of it is
+// read or sent. A file another build stored first is linked,
 // not written; one stored with other bytes than this build's is a content-hash collision, logged
 // at ERROR naming its path, and the stored bytes are kept. Two files named for an asset rather
 // than their own bytes are exceptions when that asset is stored with this build's bytes
@@ -136,11 +137,11 @@ func Publish(ctx context.Context, pool *store.Pool, distDir string) (Published, 
 	}); err != nil {
 		return Published{}, fmt.Errorf("read build %s's assets: %w", build, err)
 	}
-	// The protocol is the only server fact written here: a publish must name a supported owner lock
-	// protocol, and the column's default 0 is refused.
 	if _, err := tx.Exec(ctx, `
-		insert into dashboard_builds (build, entry, owner_lock_protocol) values ($1, $2, $3)
-		on conflict (build) do update set last_started_at = now()`, build, entry, store.OwnerLockProtocol); err != nil {
+		insert into dashboard_builds (build, entry, owner_lock_protocol, build_floor) values ($1, $2, $3, $4)
+		on conflict (build) do update set last_started_at = now(),
+			build_floor = greatest(dashboard_builds.build_floor, excluded.build_floor)`,
+		build, entry, store.OwnerLockProtocol, store.BuildFloor); err != nil {
 		return Published{}, fmt.Errorf("record build %s: %w", build, err)
 	}
 	var missing []asset

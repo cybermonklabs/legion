@@ -48,8 +48,8 @@ func TestServerProcessesListsOnlyLiveRowsOldestFirst(t *testing.T) {
 				t.Fatalf("GET %s: %+v, want all three live processes oldest first: %+v", target, body, want)
 			}
 			for _, item := range decodeBody[page[map[string]json.RawMessage]](t, response).Items {
-				if len(item) != 2 || item["id"] == nil || item["commit"] == nil {
-					t.Fatalf("GET %s exposed %v, want only id and commit", target, item)
+				if len(item) != 3 || item["id"] == nil || item["commit"] == nil || item["build_floor"] == nil {
+					t.Fatalf("GET %s exposed %v, want only id, commit and build_floor", target, item)
 				}
 			}
 		})
@@ -116,5 +116,47 @@ func TestServerProcessesWithNothingLiveRequiresACredential(t *testing.T) {
 				t.Fatalf("GET %s: items %s, want []", target, items)
 			}
 		})
+	}
+}
+
+type answeredProcessFloor struct {
+	ID         string      `json:"id"`
+	Commit     string      `json:"commit"`
+	BuildFloor json.Number `json:"build_floor"`
+}
+
+func TestServerProcessesAnswersEachProcesssStoredBuildFloor(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	below := registerServerProcess(t, database, "below", 3*time.Minute, pastTheRun)
+	base := registerServerProcess(t, database, "base", 2*time.Minute, pastTheRun)
+	planted := registerServerProcess(t, database, "planted", time.Minute, pastTheRun)
+	for instance, floor := range map[string]int{base: 1, planted: 7} {
+		if _, err := database.Pool.Exec(t.Context(), `update server_processes set build_floor = $2 where instance = $1::uuid`, instance, floor); err != nil {
+			t.Fatalf("store build floor %d for process %s: %v", floor, instance, err)
+		}
+	}
+	all := []answeredProcessFloor{{below, "below", "0"}, {base, "base", "1"}, {planted, "planted", "7"}}
+	for _, version := range []string{"v1", "v2"} {
+		for _, row := range []struct {
+			query         string
+			items         []answeredProcessFloor
+			limit, offset int
+		}{
+			{"", all, len(all), 0},
+			{"?limit=1&offset=2", all[2:], 1, 2},
+		} {
+			t.Run(version+row.query, func(t *testing.T) {
+				target := "/api/" + version + "/server-processes" + row.query
+				response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+				if response.Code != http.StatusOK {
+					t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
+				}
+				body := decodeBody[page[answeredProcessFloor]](t, response)
+				if !slices.Equal(body.Items, row.items) || body.Total != len(all) || body.Limit != row.limit || body.Offset != row.offset {
+					t.Fatalf("GET %s: %+v, want items %+v, total %d, limit %d, offset %d", target, body, row.items, len(all), row.limit, row.offset)
+				}
+			})
+		}
 	}
 }

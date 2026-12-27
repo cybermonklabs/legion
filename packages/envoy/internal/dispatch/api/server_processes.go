@@ -7,8 +7,9 @@ import (
 )
 
 type serverProcess struct {
-	ID     string `json:"id"`
-	Commit string `json:"commit"`
+	ID         string `json:"id"`
+	Commit     string `json:"commit"`
+	BuildFloor int    `json:"build_floor"`
 }
 
 type serverProcessesQuery struct {
@@ -26,7 +27,7 @@ func (s *server) listServerProcesses(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]serverProcess, len(live))
 	for index, process := range live {
-		items[index] = serverProcess{ID: process.ID, Commit: process.Commit}
+		items[index] = serverProcess{ID: process.ID, Commit: process.Commit, BuildFloor: process.BuildFloor}
 	}
 	WriteJSON(w, http.StatusOK, pageOf(items, v2Query[serverProcessesQuery](r).pageQuery))
 }

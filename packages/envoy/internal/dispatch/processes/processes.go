@@ -21,7 +21,8 @@
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
 // records whether the process takes the Legion daemons' observations from their state events
 // (LegionStateIntake, migration 20261118212431), which the Legion intake reads before it takes a
-// project's starting point (EarlierLegionIntake). Four registration tables hold
+// project's starting point (EarlierLegionIntake), and the build's floor (store.BuildFloor), which
+// Live returns as the row stores it. Four registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -138,6 +139,7 @@ type Process struct {
 	SchemaCreatable        int
 	EmbedderIdentity       string
 	FileStore              bool
+	BuildFloor             int
 	KeywordSpecVectors     int
 	ExcerptsOwedByDocument bool
 }
@@ -156,7 +158,7 @@ func (p Process) Build() string { return "commit " + cmp.Or(p.Commit, "unstamped
 
 const selectLive = `
 	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
-		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
+		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false), build_floor,
 		coalesce((select k.keyword_spec_vectors from server_process_keyword_spec_vectors k where k.instance = server_processes.instance), 0),
 		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance)
 	from server_processes
@@ -304,7 +306,7 @@ func collectLive(rows pgx.Rows) ([]Process, error) {
 	for rows.Next() {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
-			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.KeywordSpecVectors,
+			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.BuildFloor, &p.KeywordSpecVectors,
 			&p.ExcerptsOwedByDocument); err != nil {
 			return nil, fmt.Errorf("read the live server processes: %w", err)
 		}
@@ -584,8 +586,8 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				legion_state_intake, going_run_shape)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($15::integer, 0))
+				legion_state_intake, going_run_shape, build_floor)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($15::integer, 0), $16)
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
 		), ranks as (
@@ -610,7 +612,8 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do update set read_since = excluded.read_since`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, mergeableReadSince, RankLockOrder, instance.GoingRunShape); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, mergeableReadSince, RankLockOrder, instance.GoingRunShape,
+		store.BuildFloor); err != nil {
 		return nil, err
 	}
 	return nil, nil

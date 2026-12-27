@@ -101,3 +101,66 @@ func TestDashboardBuildsWithNothingLive(t *testing.T) {
 		t.Fatalf("anonymous: %d, want 401", code)
 	}
 }
+
+type answeredEntryFloor struct {
+	Entry      string      `json:"entry"`
+	Serving    bool        `json:"serving"`
+	BuildFloor json.Number `json:"build_floor"`
+}
+
+func TestDashboardBuildsV2AnswersTheLowestStoredBuildFloorOfEachLiveEntry(t *testing.T) {
+	t.Parallel()
+	const above, below, shared = "/assets/index-above.js", "/assets/index-below.js", "/assets/index-shared.js"
+	handler, database, _ := newTestServer(t, testServerOptions{dashboardEntry: shared})
+	publishBuild(t, database, "below", below)
+	for _, build := range []struct {
+		build, entry string
+		floor        int
+	}{
+		{"above", above, 7},
+		{"shared-higher", shared, 5},
+		{"shared-lower", shared, 3},
+		{"shared-gone", shared, 1},
+	} {
+		publishBuild(t, database, build.build, build.entry)
+		if _, err := database.Pool.Exec(t.Context(), `update dashboard_builds set build_floor = $2 where build = $1`, build.build, build.floor); err != nil {
+			t.Fatalf("store build floor %d for build %s: %v", build.floor, build.build, err)
+		}
+	}
+	for _, build := range []string{"below", "above", "shared-higher", "shared-lower", "shared-lower"} {
+		registerProcess(t, database, build, -pastTheRun.Seconds())
+	}
+	registerProcess(t, database, "shared-gone", processes.LiveWindow.Seconds()+60)
+
+	requireAnswer := func(query string, limit, offset int, want ...answeredEntryFloor) {
+		t.Helper()
+		target := "/api/v2/dashboard-builds" + query
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
+		}
+		body := decodeBody[page[answeredEntryFloor]](t, response)
+		if !slices.Equal(body.Items, want) || body.Total != 3 || body.Limit != limit || body.Offset != offset {
+			t.Errorf("GET %s: %+v, want items %+v, total 3, limit %d, offset %d", target, body, want, limit, offset)
+		}
+		for _, item := range decodeBody[page[map[string]json.RawMessage]](t, response).Items {
+			if len(item) != 3 {
+				t.Errorf("GET %s exposed %v, want only entry, serving and build_floor", target, item)
+			}
+		}
+	}
+	requireAnswer("", defaultListLimit, 0,
+		answeredEntryFloor{above, false, "7"}, answeredEntryFloor{below, false, "0"}, answeredEntryFloor{shared, true, "3"})
+	requireAnswer("?limit=1&offset=2", 1, 2, answeredEntryFloor{shared, true, "3"})
+
+	if _, err := database.Pool.Exec(t.Context(), `
+		update server_processes set heartbeat_at = now() - make_interval(secs => $1) where dashboard_build = 'shared-lower'`,
+		processes.LiveWindow.Seconds()+60); err != nil {
+		t.Fatalf("age the processes of the lower build: %v", err)
+	}
+	requireAnswer("?limit=1&offset=2", 1, 2, answeredEntryFloor{shared, true, "5"})
+
+	if code, body, _ := getDashboardBuildsAs(t, handler, "cookie"); code != http.StatusOK || body.Serving != shared || !slices.Equal(body.Live, []string{above, below, shared}) {
+		t.Errorf("GET /api/v1/dashboard/builds: %d %+v, want serving %s and the three live entries", code, body, shared)
+	}
+}

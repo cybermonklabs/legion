@@ -401,8 +401,9 @@ type dashboardBuildsV2Query struct {
 }
 
 type dashboardBuildV2 struct {
-	Entry   string `json:"entry"`
-	Serving bool   `json:"serving"`
+	Entry      string `json:"entry"`
+	Serving    bool   `json:"serving"`
+	BuildFloor int    `json:"build_floor"`
 }
 
 func (s *server) listDashboardBuildsV2(w http.ResponseWriter, r *http.Request) {
@@ -415,8 +416,8 @@ func (s *server) listDashboardBuildsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	builds := make([]dashboardBuildV2, len(entries))
-	for index, entry := range entries {
-		builds[index] = dashboardBuildV2{Entry: entry, Serving: entry == s.deps.DashboardEntry}
+	for index, live := range entries {
+		builds[index] = dashboardBuildV2{Entry: live.Entry, Serving: live.Entry == s.deps.DashboardEntry, BuildFloor: live.BuildFloor}
 	}
 	WriteJSON(w, http.StatusOK, pageOf(builds, v2Query[dashboardBuildsV2Query](r).pageQuery))
 }

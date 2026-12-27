@@ -24,6 +24,11 @@ type dashboardBuilds struct {
 	Live    []string `json:"live"`
 }
 
+type liveDashboardEntry struct {
+	Entry      string
+	BuildFloor int
+}
+
 func (s *server) getDashboardBuilds(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -33,23 +38,27 @@ func (s *server) getDashboardBuilds(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, dashboardBuilds{Serving: s.deps.DashboardEntry, Live: entries})
+	live := make([]string, len(entries))
+	for index, entry := range entries {
+		live[index] = entry.Entry
+	}
+	WriteJSON(w, http.StatusOK, dashboardBuilds{Serving: s.deps.DashboardEntry, Live: live})
 }
 
-func (s *server) liveDashboardEntries(ctx context.Context) ([]string, error) {
+func (s *server) liveDashboardEntries(ctx context.Context) ([]liveDashboardEntry, error) {
 	builds, err := processes.LiveDashboardBuilds(ctx, s.deps.Store.Pool)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select entry from dashboard_builds
+		select entry, min(build_floor) from dashboard_builds
 		where build = any($1::text[]) and entry <> ''
 		group by entry
 		order by entry collate "C"`, builds)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[liveDashboardEntry])
 }
 
 func (s *server) retiredBuild(ctx context.Context, build string) (live string, retired bool, err error) {
