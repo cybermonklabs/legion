@@ -2428,3 +2428,98 @@ func TestACloseWakeThatKeepsTheRoomLeavesNewerStoredCredit(t *testing.T) {
 		requireSameIssueRoom(t, service, artifactID, room, closes, carol)
 	}
 }
+
+func TestARoomLoadDuringASocketsIssueReadReadsTheIssueItself(t *testing.T) {
+	t.Parallel()
+	for _, earlierSocket := range []bool{false, true} {
+		t.Run(fmt.Sprintf("earlierSocket=%t", earlierSocket), func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocuments(t, database, 1)[0]
+			service, server := newHeldAppendsService(t, database)
+			var alice *docstest.Peer
+			if earlierSocket {
+				alice = connectWithScope(t, server.URL, artifactID, "alice", "read-write", "Room cap probe.\n")
+			} else {
+				state := service.lockState(artifactID)
+				state.unsettled = true
+				state.recordIssueLocked(issueRead{open: true, at: time.Now()})
+				service.unlockState(artifactID, state)
+			}
+			parked, release := parkSocketBeforeIssueRecord(service, artifactID)
+			var once sync.Once
+			letGo := func() { once.Do(func() { close(release) }) }
+			testcleanup.Add(t, letGo)
+			if !earlierSocket {
+				writeIssueClosed(t, database, "DOC-1", true)
+			}
+			dialed := connectBrowserAsync(server.URL, artifactID, "bob")
+			awaitSocketParked(t, parked)
+			if earlierSocket {
+				alice.Close()
+				waitFor(t, roomWait(t), "the waiting socket to hold the room's record alone", func() bool {
+					state := service.lockExistingState(artifactID)
+					if state == nil {
+						return false
+					}
+					defer service.unlockState(artifactID, state)
+					return state.admitting == 1 && len(state.connected) == 0
+				})
+				if err := service.Evict(context.Background(), artifactID); err != nil {
+					t.Fatalf("evict the room the earlier socket left: %v", err)
+				}
+				writeIssueClosed(t, database, "DOC-1", true)
+			}
+			requireRecordOpen(t, service, artifactID)
+			if err := service.warmLiveDocument(withOwnerVerified(context.Background()), artifactID); err != nil {
+				t.Fatalf("load the room while the socket reads its issue: %v", err)
+			}
+			if !recordReadsClosed(service, artifactID) {
+				t.Fatal("the room load took an issue read older than the waiting socket's admission")
+			}
+			letGo()
+			requireScopeAndText(t, awaitConnectedBrowser(t, dialed, "bob"), "bob", "readonly", "Room cap probe.\n")
+		})
+	}
+}
+
+func TestASocketsRoomLoadIgnoresAnOlderReadOnTheRecordThatReplacedItsOwn(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocuments(t, database, 1)[0]
+	service, server := newHeldAppendsService(t, database)
+	older := time.Now()
+	parked, release := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	var once sync.Once
+	letGo := func() { once.Do(func() { close(release) }) }
+	testcleanup.Add(t, letGo)
+	authorize := service.srv.Authorize
+	service.srv.Authorize = func(r *http.Request) (websocket.ConnectionConfig, bool) {
+		config, ok := authorize(r)
+		if ok && first.CompareAndSwap(false, true) {
+			close(parked)
+			<-release
+		}
+		return config, ok
+	}
+	dialed := connectBrowserAsync(server.URL, artifactID, "alice")
+	awaitSocketParked(t, parked)
+	state := service.lockExistingState(artifactID)
+	if state == nil {
+		t.Fatal("the registered socket holds no record")
+	}
+	service.handOverFailedRoomLocked(artifactID, state)
+	state.mu.Unlock()
+	successor := service.lockExistingState(artifactID)
+	if successor == nil || successor == state {
+		t.Fatal("the failed room's record was not replaced, so nothing here is tested")
+	}
+	successor.recordIssueLocked(issueRead{open: false, at: older})
+	service.unlockState(artifactID, successor)
+	letGo()
+	requireScopeAndText(t, awaitConnectedBrowser(t, dialed, "alice"), "alice", "read-write", "Room cap probe.\n")
+	if recordReadsClosed(service, artifactID) {
+		t.Fatal("the socket's room load took a read older than the socket's own from the record that replaced its record")
+	}
+}

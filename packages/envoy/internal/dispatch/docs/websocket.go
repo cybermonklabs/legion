@@ -390,7 +390,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		return err
 	}
 	s.warmRoomAppends()
-	issue, admitted := s.admittedIssueRead(room)
+	issue, admitted := s.admittedIssueRead(ctx, room)
 	if !admitted {
 		if issue, err = s.readIssue(ctx, rooms, room); err != nil {
 			return err

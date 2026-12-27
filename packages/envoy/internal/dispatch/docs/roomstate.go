@@ -440,13 +440,17 @@ func (state *roomState) recordIssueLocked(read issueRead) {
 	state.closed, state.closedRead = !read.open, read.at
 }
 
-func (s *Service) admittedIssueRead(room string) (issueRead, bool) {
+func (s *Service) admittedIssueRead(ctx context.Context, room string) (issueRead, bool) {
+	connection, _ := ctx.Value(connectionContextKey{}).(*connectionState)
+	if connection == nil {
+		return issueRead{}, false
+	}
 	state := s.lockExistingState(room)
 	if state == nil {
 		return issueRead{}, false
 	}
 	defer s.unlockState(room, state)
-	if state.admitting == 0 || state.closedRead.IsZero() {
+	if state != connection.held {
 		return issueRead{}, false
 	}
 	return issueRead{open: !state.closed, at: state.closedRead}, true

@@ -1930,13 +1930,7 @@ func (s *Service) closeRefusedAppend(room string, instance *roomInstance, refusa
 		return
 	}
 	if refusal == appendCloseIssue {
-		state := s.lockExistingState(room)
-		closed := false
-		if state != nil {
-			closed = state.closed
-			s.unlockState(room, state)
-		}
-		if !closed {
+		if !s.roomClosed(room) {
 			s.log().Info("dispatch: closing a document room whose issue closed before this process heard of it", "room", room)
 		}
 	}
@@ -2128,9 +2122,10 @@ func (s *Service) setRoomIssueOpen(ctx context.Context, room string, read issueR
 		reopened  bool
 	)
 	current := change.open == read.open
+	closes := change.changed || len(change.revoked) > 0
 	if current {
 		if change.open {
-			if state.lastActor == nil && (change.changed || len(change.revoked) > 0) {
+			if closes && state.lastActor == nil {
 				reopened, reopenSeq = true, state.creditSeq.Load()
 			}
 		} else {
@@ -2142,10 +2137,10 @@ func (s *Service) setRoomIssueOpen(ctx context.Context, room string, read issueR
 	if reopened {
 		s.restoreLastActor(ctx, room, reopenSeq)
 	}
-	if current && !change.open && (change.changed || len(change.revoked) > 0) {
+	if closes && current && !change.open {
 		s.persistClosedLastActor(ctx, room, snapshot)
 	}
-	if change.changed || len(change.revoked) > 0 {
+	if closes {
 		s.closeRoomForIssue(ctx, room)
 		change.cancel()
 		if !notified {

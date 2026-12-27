@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -78,11 +77,17 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 				if kind.kind == "issue" && shape.status != "" && shape.field != "meaningJoined" {
 					candidates = "meaning_issue_filtered_candidates"
 				}
-				countQuery := func(statement, source string, types []string) string {
+				countQuery := func(statement, source string) string {
 					before, _, found := strings.Cut(statement, "kinds as (select * from (")
 					if !found {
 						t.Fatal("statement has no kinds CTE")
 					}
+					connection, err := fixture.database.Pool.Acquire(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer connection.Release()
+					types := statementTypes(t, connection, statement)
 					typed := make([]string, len(types))
 					for at, name := range types {
 						typed[at] = "$" + strconv.Itoa(at+1) + "::" + name
@@ -92,14 +97,10 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 )
 select count(*) from ` + source
 				}
-				page := []string{"text", "text", "bigint", "text", "text", "bigint", "bigint", "int", "vector", "double precision", "text"}
-				mainTypes := append(slices.Clone(page), "text", "text", "text[]", "text", "text", "timestamptz", "jsonb")
-				liveTypes := append(slices.Clone(page), "text[]", "text", "text", "timestamptz", "jsonb", "jsonb",
-					"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]", "bigint")
 				liveArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, arguments...)
 				liveArguments[searchMeaningSeenParam+1] = string(liveArguments[searchMeaningSeenParam+1].([]byte))
 				mainCountArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, mainArguments...)
-				liveCount, mainCount := countQuery(live, candidates, liveTypes), countQuery(main, "meaning_"+kind.kind+"_candidates", mainTypes)
+				liveCount, mainCount := countQuery(live, candidates), countQuery(main, "meaning_"+kind.kind+"_candidates")
 				indexName := searchMeaningArmIndexes[kind.kind]
 				requireWalk(t, liveCount, liveArguments, indexName)
 				count := func(statement string, countArguments []any, settings []string) int64 {
