@@ -27,7 +27,7 @@ A token removed from `people` by a logout, or by a sign-in that did not revoke i
 If a sign-in logs that it replaced a refresh token the pool did not revoke, sign that person out at the pool; the retirement pass cannot find the replaced token.
 
 Rotate `DISPATCH_SIGNING_KEY` in three steps, rolling each to every process before the next:
-(a) add the new key second; (b) move it first; (c) remove the old key no sooner than the session cookie's lifetime after (b), as given by `auth.SessionMaxAgeSeconds`.
+(a) add the new key second; (b) move it first; (c) remove the old key no sooner than the session cookie's lifetime after (b), as given by `auth.SessionMaxAgeSeconds`; a linked GitHub account whose tokens Dispatch did not refresh after (b) must then be linked again.
 This overlap lets a process accept cookies from peers still on the preceding step.
 Do not first rotate in the release that introduces key sets, or roll back to a release that reads the set as one key while several keys are configured: that signs people out.
 A sealed `v1:` refresh token names no key, so its format stays byte for byte what earlier releases read and write.

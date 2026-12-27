@@ -3,7 +3,7 @@ title: Node and tuple store census
 ---
 
 Run `envoy-dispatch census --store` to compare the node and tuple store with the tables that project it.
-Exit 1 means the report refuses; it is not a failure to take the census, which exits 2.
+Exit 1 means that the report refuses, or that the database holds no store of this build and nothing was read, as the verdict line then says; a census that failed exits 2.
 An address past the store's bound is no part of the store on purpose: the census leaves it out of both comparisons and counts it as `addresses_past_bound` on the kind's line, on a `census: project past_bound` line of the kind, or on both.
 
 A document creation that can reuse a physically removed document's address must append `artifact.created` with the new row's id, because the census tells the two rows apart by that id and not by their times.

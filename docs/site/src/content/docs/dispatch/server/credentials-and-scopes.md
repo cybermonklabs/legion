@@ -11,7 +11,7 @@ The `dispatch` command with token files that calls a Kubernetes Service name sig
 The broker's proxy signs the public origin also where it sends the request to `BROKER_PROXY_PRIVATE_UPSTREAM`.
 A socket's repeated credential check cannot replay the upgrade's single-use proof.
 That check spends none of the source address's introspection bucket, so a stranger who empties a shared proxy's bucket cannot close open sockets.
-A session named only in a request body is not proof of its author, so take the session of a broker-token write from the credential.
+A session named only in a request body is not proof of its author, so take the session of a broker-token write from the credential; for a run report that the project's daemon sends, Dispatch requires the session of the run's launch instead.
 A session that is itself the actor carries `proven: true` only where its credential proves it.
 
 Do not copy a sign-in's file unless you intend to give its holder that sign-in's authority.
@@ -57,7 +57,7 @@ The person whose token, sign-in or login it is has to send each of the first thr
   Taking the account out also refuses, from their next call, the launcher credential of every machine of that account and of every person's sign-in that the machine's identity made; it ends no device-grant login and no `dispatch login` sign-in there, and already-issued access tokens stay valid until they expire (at most `BROKER_ACCESS_TOKEN_SECONDS`).
   Where it is the last account of its service, and `BROKER_SERVICES` names no other, the broker no longer knows that service: it serves no secret that the service owns, it refuses to everybody each secret whose `requesters` tag names the service, and it does not start while a profile in `BROKER_PROFILES_FILE` lists the service as a requester or `BROKER_RESTRICTED_POD_SERVICES` names it.
   Where it is the last account `BROKER_VM_SERVICES` lists, take out `BROKER_SIGNIN_DEVICE_AUDIENCE` too, and `BROKER_GOOGLE_OIDC_AUDIENCE` unless a `google:` entry of `BROKER_API_ACCOUNTS` or a `google:` edge listener of `BROKER_NATS_SERVICES` still needs it, or the broker may not start (`config.Load`).
-  Wait for the issued tokens to expire: removing an identity's exchange entry prevents new trades but does not revoke tokens already issued.
+  Wait for the issued tokens to expire: taking an identity out of the settings revokes no token already issued.
 
 A rate limit GitHub already answered still ends at its own time, whichever undo is taken.
 
@@ -67,7 +67,7 @@ Keep a results job behind the broker's proxy placeholder, because the job must n
 
 For a deployment recorder, configure `BROKER_EXCHANGE_DEPLOY_WORKFLOWS` for the reusable recorder, not a direct job in the caller workflow.
 The [broker configuration reference](/legion/broker/reference/config/) gives the entry's required identity fields.
-Grant its verified caller service and fixed session the repository and program pairs it records through `DISPATCH_DEPLOY_RECORDER_ROWS` in the [Dispatch configuration reference](/legion/dispatch/reference/configuration/).
+Give the recorder a fixed session with no `=`, since no row can name one that holds it, and grant its verified caller service and that session the repository and program pairs it records through `DISPATCH_DEPLOY_RECORDER_ROWS` in the [Dispatch configuration reference](/legion/dispatch/reference/configuration/).
 For the permitted routes, read the `DeploysScope` declarations under [`internal/dispatch/api`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api); the generated [HTTP API reference](/legion/dispatch/reference/api/) and [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) give their contracts.
 
 ## Approve-only tokens
@@ -84,7 +84,8 @@ An agent token is not a substitute, whatever scopes it holds; see the current-si
 
 ## Project scope
 
-A write to a project's object by a credential that names one project is refused where its target resolves to no project, or to nothing.
+A write to a project's object by a broker token of project scope `named`, or of results alone, that names one project is refused where its target resolves to no project, or to nothing.
+A personal token that lists one project, or a person's own broker token, is not refused there.
 The project check gives a missing target and an out-of-list private target one refusal, so the refusal itself does not disclose that private object.
 Check the body's project, parent and dependency targets before resolving an imported issue or running a near-copy check, so a rejected private target neither exposes an existing issue nor leaves a check record.
 The check also comes before a `PATCH` settles the documents of an issue that it closes, so a key that the body adds gets one answer, private or missing, whatever else the body holds.

@@ -14,8 +14,8 @@ The sweep skips a delivery whose GUID the bucket cannot hold as a key, because a
 A delivery that waits for its next request can have left the part of the listing that a sweep reads, so the sweep reads its own index of due deliveries too.
 While it owes older pages, the server's sweeps take turns between the newest attempts and those pages, so that neither takes the whole listing budget sweep after sweep.
 A page whose next link has no readable cursor is an error, so that a listing that was cut short does not pass for a whole one.
-Dispatch's redelivery sweep stops asking for a failed delivery 72 hours after the first failed attempt it saw for it, since GitHub keeps a delivery 72 hours, or when GitHub answers the redelivery request 404 (it no longer has the delivery).
-The redelivery bucket drops a record 72 hours after its last write, because GitHub no longer has the delivery by then.
+Dispatch's redelivery sweep stops asking for a failed delivery 72 hours after the first failed attempt it saw for it, since GitHub.com keeps a delivery 72 hours (GitHub Enterprise Server keeps one 7 days), or when GitHub answers the redelivery request 404 (it no longer has the delivery).
+The redelivery bucket drops a record 72 hours after its last write, because GitHub.com no longer has the delivery by then.
 Each process sends its redelivery requests a second apart, as GitHub asks of a large number of POSTs.
 Rate-limited answers set a wait of the sweep's own, under a scope of its own in `github_rate_limits`, so that token mints and installation lookups wait only as long as GitHub asked.
 Both waits end by the database's clock, so that processes whose own clocks differ agree on when a wait ends.

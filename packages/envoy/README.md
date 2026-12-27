@@ -35,7 +35,7 @@ A command that needs one gets it at run time through `agent-secrets <NAME> -- <c
 - `cmd/`: the programs above and the development, test and operator tools.
 
 - `internal/`: the implementation packages, some of which `infra/` imports.
-  Packages the daemon imports, such as `listenerwire`, sit at the module's root (`ARCHITECTURE.md`, "Invariants").
+  Packages the daemon imports, such as `listenerwire`, sit outside `internal/`, most of them at the module's root (`ARCHITECTURE.md`, "Invariants").
 
 - `internal/contracts`, `listenerwire` and `internal/dispatch/pmdoc`: their `*generated.go` files, which `packages/contracts/scripts/gen-go.ts` writes.
 
