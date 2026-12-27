@@ -207,9 +207,14 @@ func (c *checkout) load(opt golist.Options) *golist.Binary {
 
 func (c *checkout) run(e *Engine) *Result {
 	c.t.Helper()
-	res, err := e.Run(context.Background(), c.load(golist.Options{Tags: c.tags}))
+	return runOn(c.t, e, c.load(golist.Options{Tags: c.tags}))
+}
+
+func runOn(t *testing.T, e *Engine, bin *golist.Binary) *Result {
+	t.Helper()
+	res, err := e.Run(context.Background(), bin)
 	if err != nil {
-		c.t.Fatal(err)
+		t.Fatal(err)
 	}
 	return res
 }
@@ -1650,6 +1655,7 @@ func TestBazelsCCodeIsKeyedOnlyFromAnAuditedModuleThatNoFileOfTheRepositoryCanSt
 	const cgo = "package third\n\nimport \"C\"\n\nfunc N() int { return 1 }\n"
 	audited := func(module string) string { return module }
 	code := func(c string) map[string]string { return map[string]string{"third.go": cgo, "third.c": c} }
+	kept := store.NewMemory()
 	for name, c := range map[string]struct {
 		files, repo map[string]string
 		list        func(string) string
@@ -1720,11 +1726,10 @@ func TestBazelsCCodeIsKeyedOnlyFromAnAuditedModuleThatNoFileOfTheRepositoryCanSt
 				list = audited
 			}
 			auditedC = append(slices.Clone(saved), list(bin.Packages[i].Module))
-			e := engine()
-			e.NeedGraph = false
-			developer := checkout.run(e)
+			e := &Engine{Store: kept, Analyser: "test", Settings: []string{name}}
+			developer := runOn(t, e, bin)
 			e.BazelRoot = checkout.dir
-			ci := checkout.run(e)
+			ci := runOn(t, e, bin)
 			if ci.Stats.KeysFromStore {
 				t.Error("the first Bazel run reused keys computed for the go command")
 			}
@@ -1781,6 +1786,7 @@ func TestCScanFindsEveryIncludeThatAPreprocessorCould(t *testing.T) {
 // Each case of this test gives auditedC a list of its own, as the Bazel C test above does, so it
 // runs alone too.
 func TestNativeAssemblyNeedsAnAuditedModuleAndEveryConditionalIncludeMustPass(t *testing.T) {
+	kept := store.NewMemory()
 	for name, c := range map[string]struct {
 		files  map[string]string
 		listed bool
@@ -1822,10 +1828,9 @@ func TestNativeAssemblyNeedsAnAuditedModuleAndEveryConditionalIncludeMustPass(t 
 					}
 				}
 			}
-			e := engine()
-			e.NeedGraph = false
+			e := &Engine{Store: kept, Analyser: "test", Settings: []string{name}}
 			for i := range 2 {
-				for name, key := range byName(checkout.run(e)) {
+				for name, key := range byName(runOn(t, e, bin)) {
 					if c.want == "" && len(key) != 64 || c.want != "" && !strings.Contains(key, c.want) {
 						t.Errorf("run %d: %s has %q, want %q (empty means keyed)", i, name, key, c.want)
 					}

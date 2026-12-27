@@ -152,7 +152,7 @@ The command:
 ## What no key shows
 
 - the headers in the C compiler's own include directories, those it searches with no `CPATH` or `*INCLUDE_PATH` variable set, such as `/usr/include` with libc's `stdio.h` and the kernel's `linux/futex.h`, and the compiler itself. In `ci` they are those of the toolchain that `MODULE.bazel` pins, and `MODULE.bazel` is in every key. The Go toolchain's `textflag.h` and `funcdata.h` are fixed by the Go version, and `go_asm.h` is made from the package's own Go code;
-- whether a header exists, which a dependency's `__has_include` can ask without including it;
+- what a dependency's `__has_include` changes in the compiled code without changing which files are read, such as a macro that it sets: no key holds the preprocessed text. Where the go command builds the code and the answer changes which file is read, the key moves; `ci` does not ask the compiler, so no key shows the answer there;
 - the text of a compiled Go file that a test reads with no word of it in its own package, as through a helper of another package that lists a directory, or `os.ReadDir(".")`: the keys hold its declarations as the test uses them (`source.go`). And what a test reads that Bazel does not give it, such as the environment that it takes from the machine;
 - source positions and the bytes of the test binary. An edit that only moves lines changes no key, not even that of a test that reads line numbers through `runtime.Caller` or hashes its own binary;
 - the list of tests and examples that `testing.M` holds, which a `TestMain` could read only by reflection into private fields;
