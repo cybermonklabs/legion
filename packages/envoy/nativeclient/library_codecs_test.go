@@ -1012,25 +1012,3 @@ func TestTheLibraryCodecsOfAPositionItReads(t *testing.T) {
 		}
 	}
 }
-
-// roleClaimVectors is the role claim's shared vector file.
-var roleClaimVectors = filepath.Join("..", "..", "contracts", "fixtures", "role-claim.json")
-
-// grantedClaim is an answer of roleClaimVectors that decodes, a lease grant: its name, its text,
-// and the value the vector says it decodes to.
-type grantedClaim struct {
-	Name    string `json:"name"`
-	JSON    string `json:"json"`
-	Decoded *struct {
-		Holder struct {
-			Session          string `json:"session"`
-			ClientInstanceID string `json:"client_instance_id"`
-		} `json:"holder"`
-		HolderGeneration uint64 `json:"holder_generation"`
-		HolderEpoch      uint64 `json:"holder_epoch"`
-		Projects         map[string]struct {
-			HandledPosition uint64 `json:"handled_position"`
-			ExpiryFloor     uint64 `json:"expiry_floor"`
-		} `json:"projects"`
-	} `json:"decoded"`
-}

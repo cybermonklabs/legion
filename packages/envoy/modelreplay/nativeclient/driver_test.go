@@ -591,10 +591,6 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 		// The adapter's alone: one cancels a staged change request, which the replay never stages,
 		// and the other tells the host a count of withheld items, which the model holds none of. The
 		// model has no step for either, so the replay answers neither.
-	case client.SendRoleCatchup, client.SendReceipt, client.ReadLease:
-		// The model holds no role mailbox (its README, "What it leaves out"), and no context the
-		// replay configures holds a role.
-		return nil, fmt.Errorf("a role effect, and the model holds no role mailbox: %+v", e)
 	default:
 		return nil, fmt.Errorf("an effect the model has no counterpart of: %+v", e)
 	}
