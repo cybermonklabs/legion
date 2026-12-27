@@ -10,6 +10,7 @@ import {
   type NativeHeaders,
   ROLE_SERVICE_FRAME_MAX_BYTES,
   type RoleCatchupRequest,
+  STORED_READ_PAGE_MAX_ITEMS,
 } from "@legion/contracts/envoy-native";
 import { until } from "@legion/test-fixtures/wait";
 import type { Msg, NatsConnection } from "@nats-io/nats-core";
@@ -277,6 +278,16 @@ describe("the canonical held role", () => {
     }
     const { roles } = holding();
     expect(() => roles.hold({ role: ROLE, claim: claim(-1) })).toThrow(RangeError);
+  });
+
+  test("a role page of one frame more than a role catch-up request may ask for is refused under a live buffer that holds it, and a page of the most it may ask for is taken", () => {
+    const most = STORED_READ_PAGE_MAX_ITEMS;
+    const bound = { frames: 2 * most, bytes: 1 << 20 };
+    const page = { ...TWO_FRAMES.page, frames: most };
+    expect(() => holding(10, { bound, page: { ...page, frames: most + 1 } })).toThrow(
+      `the role page's frame bound ${most + 1} is not from 1 to ${most}`
+    );
+    expect(() => holding(10, { bound, page })).not.toThrow();
   });
 });
 

@@ -1332,7 +1332,7 @@ const NAMED_CASES: Readonly<Record<NamedCodecSwap, NamedCase>> = {
   "role-claim.json#answers": {
     file: "native-roles-retention.test.ts",
     row: "role retention cases (14, ",
-    rows: 5,
+    rows: 9,
     label: "case 14 of native-roles-retention.test.ts, through holdRole and the start's roles,",
     timeoutMs: 20_000,
     failure: /"outcome"/,
