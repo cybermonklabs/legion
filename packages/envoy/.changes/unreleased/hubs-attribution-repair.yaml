@@ -1,10 +1,4 @@
 kind: Fixed
 body: |
-  Dispatch reads pull-request attribution through a public contract backed by the existing parser.
-  Row locks whose answers are consumed retain the ordinary timeout.
   The expected-skip policy identifies the restored-corpus search measurement.
-  The readiness test observes its dedicated event backend queuing behind the sweep backend.
-  The fake GitHub's complete commit list ends at the pull request's advertised head.
-  Stored-format answers retain the decisions reader's document metadata, and the stream fixture declares its source route.
-  Merge-bot runtime fixtures supply the pull-request CI run required before staging.
 time: 2026-12-26T14:00:00Z
