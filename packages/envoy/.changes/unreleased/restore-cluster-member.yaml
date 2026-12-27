@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Cluster snapshot restores in test support send the first upload message through each member until one accepts it, then keep that member for the remaining data. Restores no longer depend on another member learning the upload subject before the first chunk is sent.
+custom:
+  Issue: restore-cluster-member
