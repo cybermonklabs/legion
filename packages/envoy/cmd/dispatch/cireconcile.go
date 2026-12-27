@@ -38,7 +38,7 @@ func (r *registeredInstance) get() string {
 }
 
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
-	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, conditional *githubapp.ConditionalReads,
+	passTimeout time.Duration, instance *registeredInstance, counted *githubrate.Counter, conditional *githubapp.ConditionalReads,
 	requests *cistore.VerifyWatch, recordClock clock.Clock) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
@@ -76,7 +76,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		VerdictAppID: verdict,
 		Logger:       slog.Default(),
 		Pace:         cireconcile.RequestPace,
-		PassTimeout:  interval,
+		PassTimeout:  passTimeout,
 		Instance:     instance.get,
 	}, nil
 }
@@ -85,8 +85,8 @@ func ciRecordReaders(client *bus.Client, settlerOpts ...cistore.ReaderOption) (w
 	return cistore.NewClientReader(client), cistore.NewClientReader(client, append([]cistore.ReaderOption{cistore.WithSettlerLookup()}, settlerOpts...)...)
 }
 
-func startCIRecordRevisions(ctx context.Context, client *bus.Client) *cistore.RecordRevisions {
-	revisions := cistore.NewRecordRevisions(client, clock.Real())
+func startCIRecordRevisions(ctx context.Context, client *bus.Client, lastRetry time.Duration) *cistore.RecordRevisions {
+	revisions := cistore.NewRecordRevisions(client, clock.Real(), cistore.WithRevisionsLastRetry(lastRetry))
 	go revisions.Run(ctx)
 	return revisions
 }

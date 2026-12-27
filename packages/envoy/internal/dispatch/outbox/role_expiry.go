@@ -16,14 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
 const maxRoleKeeps = roleholder.MaxRoleKeeps
 
-const keptExpiryReadEvery = 30 * time.Second
+// KeptExpiryReadEvery is how often the expiry pass runs by itself while nothing wakes the holder,
+// unless Deps.KeptExpiryEvery sets another period; it is also how long the stream's identity read
+// and the prune of ended kept deliveries are kept, which no period changes.
+const KeptExpiryReadEvery = 30 * time.Second
 
 const (
 	expiryKept        = "kept"
@@ -47,7 +49,7 @@ func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (fai
 	if o.deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false
 	}
-	if !o.keptDeliveriesPrunedAt.IsZero() && time.Since(o.keptDeliveriesPrunedAt) < keptExpiryReadEvery {
+	if !o.keptDeliveriesPrunedAt.IsZero() && time.Since(o.keptDeliveriesPrunedAt) < KeptExpiryReadEvery {
 		return false
 	}
 	prune, cancel := context.WithTimeout(ctx, recordTimeout)
@@ -466,7 +468,7 @@ func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, rec
 		}
 		switch {
 		case record.failed:
-			retryAfter = append(retryAfter, new(retry.Delay(record.held.failures+1)))
+			retryAfter = append(retryAfter, new(deps.retryDelay(record.held.failures+1)))
 		case record.delay > 0:
 			retryAfter = append(retryAfter, new(record.delay))
 		default:

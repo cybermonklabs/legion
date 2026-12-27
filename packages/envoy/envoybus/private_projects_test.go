@@ -67,7 +67,7 @@ func (h privateProjectsHub) environment(name string) (string, bool) {
 
 func (h privateProjectsHub) writer(t *testing.T, name string) *envoybus.PrivateProjects {
 	t.Helper()
-	writer, err := envoybus.ConnectPrivateProjects(name, []string{h.server.URL()}, h.environment)
+	writer, err := envoybus.ConnectPrivateProjects(name, []string{h.server.URL()}, h.environment, 0)
 	require.NoError(t, err)
 	t.Cleanup(writer.Close)
 	testwait.Eventually(t, "the "+name+" writer's connection", writer.Connected)
@@ -518,4 +518,27 @@ func TestARefusedWritersBackoffIsAMinute(t *testing.T) {
 	require.ErrorIs(t, err, bus.ErrCopiedBucketGrantBackoff, "a Sync inside the backoff asked the server")
 	require.True(t, strings.Contains(err.Error(), "asks again in 1m0s") || strings.Contains(err.Error(), "asks again in 59s"),
 		"the backoff left after a refusal is not a minute: %v", err)
+}
+
+func TestTheWritersClientReadsTheStreamsSubjectsAgainAtThePeriodItIsGiven(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	watch := testnats.Connect(t, hub.server.AdminURL)
+	t.Cleanup(watch.Close)
+	reads := make(chan *nats.Msg, 64)
+	sub, err := watch.ChanSubscribe("$JS.API.STREAM.INFO."+bus.Stream, reads)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	require.NoError(t, watch.Flush())
+	writer, err := envoybus.ConnectPrivateProjects("reread", []string{hub.server.URL()}, hub.environment, 50*time.Millisecond)
+	require.NoError(t, err)
+	t.Cleanup(writer.Close)
+	bound := time.After(5 * time.Second)
+	for read := 1; read <= 3; read++ {
+		select {
+		case <-reads:
+		case <-bound:
+			t.Fatalf("the writer's client read the stream's subjects %d times in 5s, want 3 at a 50ms period: it rereads at the bus's default (%s)", read-1, bus.StreamSubjectsRefresh)
+		}
+	}
 }

@@ -116,6 +116,7 @@ func (s *mergeStateSubscribers) MovedRepository(p mergestate.PullRequest) (merge
 
 type mergeStateReadiness struct {
 	listener atomic.Pointer[mergestate.Listener]
+	retryMax time.Duration
 }
 
 func (s *mergeStateReadiness) Observe(ctx context.Context, event string, body map[string]any) error {
@@ -148,6 +149,6 @@ func (s *mergeStateReadiness) run(ctx context.Context, listener *mergestate.List
 			return
 		case <-timer.C:
 		}
-		delay = min(2*delay, time.Minute)
+		delay = min(2*delay, s.retryMax)
 	}
 }

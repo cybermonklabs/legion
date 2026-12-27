@@ -1,0 +1,25 @@
+# gazelle:ignore
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "language",
+    testonly = True,
+    srcs = [
+        "access.go",
+        "calls.go",
+        "dispatch_edges.go",
+        "evidence_edges.go",
+        "extra.go",
+        "initializers.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/lint/storesites/testdata/storeauditfixture/language",
+    visibility = ["//packages/envoy/internal/lint/storesites:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/lint/storesites/testdata/storeauditfixture/generichelper",
+        "//packages/envoy/internal/lint/storesites/testdata/storeauditfixture/promoted",
+        "//packages/envoy/internal/lint/storesites/testdata/storeauditfixture/shadowed",
+        "//packages/envoy/internal/siterecord",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

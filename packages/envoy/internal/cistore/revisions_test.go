@@ -2,6 +2,7 @@ package cistore
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -478,7 +480,11 @@ func TestRecordRevisionsStartOverOnABucketRecreatedWithNoConnectionEvent(t *test
 // A reconnect in place, on the same *nats.Conn, has the watch read unwatched until it has scanned
 // the bucket again, and then watched at a later generation with the same version, since no record
 // changed.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestRecordRevisionsScanAgainAfterAReconnectInPlace(t *testing.T) {
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
 	url := testnats.URL(t)
 	key := RevisionKey(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 	putFirst(t, ciBucketOn(t, testnats.Connect(t, url)), key)
@@ -501,6 +507,15 @@ func TestRecordRevisionsScanAgainAfterAReconnectInPlace(t *testing.T) {
 	if client.Connection() != connection {
 		t.Fatal("the reconnect replaced the client's connection, want a reconnect in place")
 	}
+	attachments := 0
+	for _, record := range logs.Records() {
+		if record.Message == "cistore: the CI record revision watch attached" {
+			attachments++
+		}
+	}
+	if attachments != 1 {
+		t.Fatalf("while the scan after the reconnect was held the watch had logged %d attachments, want 1, its first scan's", attachments)
+	}
 	if _, gap, watched := revisions.Revisions([]string{key}); watched || gap <= attached {
 		t.Fatalf("while the scan after the reconnect was held the watch read generation %d, watched %t; want unwatched past %d", gap, watched, attached)
 	}
@@ -514,6 +529,129 @@ func TestRecordRevisionsScanAgainAfterAReconnectInPlace(t *testing.T) {
 	})
 	if generation <= attached || after != before {
 		t.Fatalf("the watch attached again at generation %d with version %s; want past %d with %s, since no record changed", generation, after, attached, before)
+	}
+	testwait.Until(t, "the watch to log its second attachment after the reconnect", func() (int, bool) {
+		count := 0
+		for _, record := range logs.Records() {
+			if record.Message == "cistore: the CI record revision watch attached" {
+				count++
+			}
+		}
+		return count, count == 2
+	})
+}
+
+func TestRecordRevisionsAskAgainForAMissingBucketWithinTheLastRetry(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		options []RevisionsOption
+		waits   []time.Duration
+	}{
+		{name: "the default",
+			waits: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second}},
+		{name: "WithRevisionsLastRetry", options: []RevisionsOption{WithRevisionsLastRetry(5 * time.Second)},
+			waits: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second, 5 * time.Second}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			conn := testnats.Connect(t, url)
+			t.Cleanup(conn.Close)
+			ctx := testnats.Context(t)
+			opens, err := conn.SubscribeSync(ciStreamRead)
+			if err != nil {
+				t.Fatalf("subscribe to the opens of the CI bucket: %v", err)
+			}
+			if err := conn.FlushWithContext(ctx); err != nil {
+				t.Fatalf("flush the subscription to the opens of the CI bucket: %v", err)
+			}
+			fake := clocktest.New(time.Now())
+			runRevisions(t, NewRecordRevisions(bustest.Client(t, url), fake, row.options...))
+			if _, err := opens.NextMsgWithContext(ctx); err != nil {
+				t.Fatalf("receive the first open of the missing bucket: %v", err)
+			}
+			for i, want := range row.waits {
+				armed := fake.AwaitArmed(t, fmt.Sprintf("the wait before retry %d", i+1), 1)
+				if got := armed[0].Sub(fake.Now()); len(armed) != 1 || got != want {
+					t.Fatalf("retry %d waits %s with %d timers armed, want %s with 1 armed", i+1, got, len(armed), want)
+				}
+				if err := conn.FlushWithContext(ctx); err != nil {
+					t.Fatalf("flush before retry %d: %v", i+1, err)
+				}
+				if queued, _, err := opens.Pending(); err != nil || queued != 0 {
+					t.Fatalf("before advancing retry %d, %d unexpected opens were queued (%v)", i+1, queued, err)
+				}
+				fake.Advance(want)
+				if _, err := opens.NextMsgWithContext(ctx); err != nil {
+					t.Fatalf("receive the open of retry %d: %v", i+1, err)
+				}
+			}
+		})
+	}
+}
+
+func TestRecordRevisionsKeepTheirProbeAndCacheWindowsWithALastRetry(t *testing.T) {
+	t.Parallel()
+	const (
+		wantProbeWindow  = 2 * time.Second
+		wantForgetWindow = time.Hour
+	)
+	url := testnats.URL(t)
+	conn := bustest.Connect(t, url)
+	s := openStore(t, conn)
+	run := suiteRun("build", 7, contracts.GithubActionsAppID, "100")
+	if err := s.Record(context.Background(), run); err != nil {
+		t.Fatalf("record %s/%s#%s: %v", run.Owner, run.Repo, run.Number, err)
+	}
+	_, putAt := bucketEntry(t, conn, Key(run.Owner, run.Repo, run.Number, run.SHA))
+	fake := clocktest.New(putAt.Add(45 * time.Minute))
+	client := bustest.Client(t, url)
+	revisions := runRevisions(t, NewRecordRevisions(client, fake, WithRevisionsLastRetry(5*time.Second)))
+	key := RevisionKey(run.Owner, run.Repo, run.Number, run.SHA)
+	testwait.Until(t, "the watch to attach", func() (struct{}, bool) {
+		_, _, watched := revisions.Revisions([]string{key})
+		return struct{}{}, watched
+	})
+	armed := fake.AwaitArmed(t, "the watch's probe and forget timers", 2)
+	if len(armed) != 2 || armed[0].Sub(fake.Now()) != wantProbeWindow || armed[1].Sub(fake.Now()) != wantForgetWindow {
+		t.Fatalf("armed timers at %v from %s, want %s and %s", armed, fake.Now(), wantProbeWindow, wantForgetWindow)
+	}
+	reader, err := OpenReader(client.Connection(), client.JS(), WithSettlerLookup(), WithReaderClock(fake))
+	if err != nil {
+		t.Fatalf("open the settler's reader: %v", err)
+	}
+	fake.Advance(wantProbeWindow - time.Nanosecond)
+	if _, held, err := reader.Head(testnats.Context(t), run.Owner, run.Repo, run.Number, run.SHA); err != nil || !held {
+		t.Fatalf("before the probe the settler's read answered held %t (%v), want the record under 1h MaxAge", held, err)
+	}
+	setMaxAge(t, conn, 30*time.Minute)
+	if _, _, watched := revisions.Revisions([]string{key}); !watched {
+		t.Fatal("a nanosecond before the 2s probe the watch already stopped reading watched")
+	}
+	fake.Advance(time.Nanosecond)
+	probedMaxAge(t, revisions, 30*time.Minute, 0)
+	afterProbe := fake.AwaitArmed(t, "the re-armed probe timer", 2)
+	if len(afterProbe) != 2 || afterProbe[0].Sub(fake.Now()) != wantProbeWindow {
+		t.Fatalf("after the probe, armed timers at %v from %s, want next probe in %s", afterProbe, fake.Now(), wantProbeWindow)
+	}
+	if _, _, watched := revisions.Revisions([]string{key}); watched {
+		t.Fatal("right after the MaxAge probe the watch answered watched, want unwatched for 2s")
+	}
+	fake.Advance(wantProbeWindow - 2*time.Nanosecond)
+	if _, held, err := reader.Head(testnats.Context(t), run.Owner, run.Repo, run.Number, run.SHA); err != nil || !held {
+		t.Fatalf("within 2s of priming under 1h, the settler's read answered held %t (%v), want the cached 1h MaxAge", held, err)
+	}
+	fake.Advance(time.Nanosecond)
+	if _, _, watched := revisions.Revisions([]string{key}); watched {
+		t.Fatal("a nanosecond short of 2s after the MaxAge probe the watch answered watched, want unwatched")
+	}
+	fake.Advance(time.Nanosecond)
+	if _, _, watched := revisions.Revisions([]string{key}); !watched {
+		t.Fatal("2s after the MaxAge probe the watch still answered unwatched, want watched")
+	}
+	if _, held, err := reader.Head(testnats.Context(t), run.Owner, run.Repo, run.Number, run.SHA); err != nil || held {
+		t.Fatalf("2s after the reader primed under 1h, its read answered held %t (%v), want no record under 30m MaxAge", held, err)
 	}
 }
 
