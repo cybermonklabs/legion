@@ -4797,7 +4797,6 @@ function InboxBody({
     subject: InboxListRow | undefined,
     credentialElementTiming?: string
   ): ReactNode => {
-    const list = <IndependentReadTogether>{listColumn}</IndependentReadTogether>;
     const readingView = mode === "reading" && subject !== undefined;
     // Keep the divider between selections while a row is available to the pane.
     const showPaneDivider = subject !== undefined || presented.current.length !== 0;
@@ -4892,7 +4891,7 @@ function InboxBody({
                       gridTemplateRows: "minmax(0, 1fr)",
                     }}
                   >
-                    {list}
+                    {listColumn}
                     {showPaneDivider ? (
                       <PaneDivider
                         columns={columnsRef}
@@ -4909,7 +4908,7 @@ function InboxBody({
                   </div>
                 ) : (
                   <>
-                    <div hidden={readingView}>{list}</div>
+                    <div hidden={readingView}>{listColumn}</div>
                     {readingView ? (
                       phonePage ? (
                         <PhoneReadingView
@@ -5040,7 +5039,11 @@ function InboxBody({
     return (
       <>
         {headerLineOf(mode === "reading" && emptySubject !== undefined)}
-        {page(empty, emptySubject, credentialElementTiming)}
+        {page(
+          <IndependentReadTogether>{empty}</IndependentReadTogether>,
+          emptySubject,
+          credentialElementTiming
+        )}
         {failureOnly && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
@@ -5177,7 +5180,7 @@ function InboxBody({
         "aria-label": "Inbox list",
         className: `focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
           mode === "columns"
-            ? "-ml-4 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-4"
+            ? "-ml-6 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-6"
             : phonePage
               ? ""
               : "pb-[var(--inbox-selection-bar-top,0px)]"
@@ -5258,7 +5261,7 @@ function InboxBody({
   return (
     <>
       {headerLineOf(mode === "reading" && selectedRow !== undefined)}
-      {page(list, selectedRow)}
+      {page(<IndependentReadTogether>{list}</IndependentReadTogether>, selectedRow)}
     </>
   );
 }

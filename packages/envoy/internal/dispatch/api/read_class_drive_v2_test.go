@@ -70,6 +70,11 @@ func init() {
 	copyRead("/priorities/{id}/acts", "/priorities/{id}/history", "/priorities/$priority/acts")
 	copyRead("/search-coverage", "/search/coverage", "/search-coverage")
 	copyRead("/projects/{key}/issues", "/issues", "/projects/$project/issues")
+	for _, route := range []string{"GET /api/v2/issues", "GET /api/v2/projects/{key}/issues"} {
+		drive := readRowDrives[route]
+		drive.statement = statementOf(`\bwith\s+recursive\s+candidates\s+as\s+materialized\b`)
+		readRowDrives[route] = drive
+	}
 	copyRead("/projects/{key}/near-copy-checks", "/near-copy-checks", "/projects/$project/near-copy-checks")
 	copyRead("/references", "/references", "/references?to=$issueRef&after=0")
 	copyRead("/related-check-stats", "/related-checks", "/related-check-stats")
@@ -105,6 +110,11 @@ func init() {
 	read("/issues/{key}/handoffs", "/issues/$issue/handoffs", `\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)
 	read("/issues/{key}/messages", "/issues/$issue/messages", `\bfrom\s+messages\b`)
 	read("/issues/{key}/pull-requests", "/issues/$pullRequestIssue/pull-requests", `\bfrom\s+pull_request_heads\s+h\b`)
+	readRowDrives["GET /api/v2/me/inbox/dismissed"] = rowDrive{
+		target: "/api/v2/me/inbox/dismissed?kind=reply,agent", statement: statementOf(`\bfrom\s+user_threads\s+u\b`),
+		volatile: []volatileMember{{"as_of", readTime}},
+	}
+	read("/me/inbox/dismissed/{kind}/{id}", "/me/inbox/dismissed/reply/$comment", `\bselect\s+t\.muted\s+from\b`)
 	read("/me/marks", "/me/marks?kind=issue", `\bfrom\s+user_issue_state\b`)
 	read("/me/marks/{kind}/{id}", "/me/marks/document/$notes", `\bfrom\s+user_document_reads\b`)
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)

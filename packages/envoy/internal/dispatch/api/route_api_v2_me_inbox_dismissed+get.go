@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type dismissedInboxQuery struct {
@@ -18,7 +17,7 @@ type dismissedInboxQuery struct {
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/inbox/dismissed", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/me/inbox/dismissed", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  declaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's dismissed Reply and Agent threads in Done (the person scope), newest dismissal first. " +
@@ -33,7 +32,6 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusOK, Response: displaymodel.MyRepliesResponse{},
 			NoETag: "as_of is the time of the snapshot readMyReplies reads in.",
 		},
-		OAuthScopes: routeScopeSet{model.ScopePerson},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			{Condition: apicode.QueryOwnersConflict, Code: apicode.InvalidQuery},

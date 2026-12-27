@@ -53,6 +53,7 @@ type driveWorld struct {
 	untiedReadOnly                                     string
 	values                                             map[string]string
 	entries                                            *clocktest.Fake
+	reportRead                                         stepReportRead
 }
 
 func (w *driveWorld) fill(t *testing.T, target string) string {
@@ -70,6 +71,7 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveRig(t)
 	world.seed(t)
+	world.seedReportReads(t)
 	awaitSettledDocuments(t, world.raw)
 	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
 	awaitSettledDocuments(t, world.raw)
@@ -267,20 +269,14 @@ func idOf(t *testing.T, what string, response *httptest.ResponseRecorder) string
 	return id
 }
 
-func (w *driveWorld) stoppedGoingRun(t *testing.T) string {
+func (w *driveWorld) seedReportReads(t *testing.T) {
 	t.Helper()
-	send := func(method, target string, body any, want int) *httptest.ResponseRecorder {
-		t.Helper()
-		response := httptest.NewRecorder()
-		w.rig.handler.ServeHTTP(response, brokerRequest(t, method, target, body, "Bearer "+w.personalWriter, ""))
-		if response.Code != want {
-			t.Fatalf("seed %s %s as P's personal token: status=%d body=%s, want %d", method, target, response.Code, response.Body.String(), want)
-		}
-		return response
-	}
-	run := idOf(t, "command-bar run", send(http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "What does the drive read?"}, http.StatusCreated))
-	send(http.MethodPut, "/api/v2/going-runs/"+run+"/state", map[string]any{"state": "stopped"}, http.StatusOK)
-	return run
+	issue := decodeBody[tourIssue](t, w.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": driveProject, "title": "The drive reads an accepted step report", "force": true,
+	}, http.StatusCreated))
+	w.reportRead = seedStepReportForWorker(t, w.rig, issue.Key, `{"summary":"The step report belongs to the machine login."}`, driveSession,
+		tourCaller{Token: w.writer, Broker: w.caller})
+	w.values["reportIssue"], w.values["reportRun"], w.values["reportReceipt"] = issue.Key, w.reportRead.Run, w.reportRead.ID
 }
 
 const driveSpec = "# The drive\n\n" +
@@ -381,7 +377,10 @@ func (w *driveWorld) seed(t *testing.T) {
 
 	remark := createThreadComment(t, w.rig.handler, issue.Key, map[string]any{"body": "A remark on the drive."}, alice)
 	w.values["comment"] = remark.ID
-	createThreadComment(t, w.rig.handler, issue.Key, map[string]any{"body": "P's reply to the remark.", "in_reply_to": remark.ID}, ada)
+	reply := createThreadComment(t, w.rig.handler, issue.Key, map[string]any{"body": "P's reply to the remark.", "reply_to": remark.ID}, ada)
+	if reply.ReplyTo == nil || *reply.ReplyTo != remark.ID {
+		t.Fatalf("the drive's reply has parent %v, want comment %s", reply.ReplyTo, remark.ID)
+	}
 	createThreadComment(t, w.rig.handler, issue.Key, map[string]any{
 		"body": "A comment on the cut.", "anchor": map[string]any{"artifact": "spec", "quote": "before the cut"},
 	}, alice)
@@ -446,7 +445,7 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.as(t, ada, http.MethodPut, "/api/v1/me/documents/"+notes.Artifact.ID+"/read", map[string]any{"version": 1}, http.StatusOK)
 	putAgentState(t, w.rig.handler, ada, driveSession, map[string]any{"pinned": true})
 
-	w.values["goingRun"] = w.stoppedGoingRun(t)
+	w.values["goingRun"] = stoppedGoingRun(t, w.rig.handler, w.personalWriter)
 
 	verification := ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n" +
 		afterMergeAndDefaultChecks

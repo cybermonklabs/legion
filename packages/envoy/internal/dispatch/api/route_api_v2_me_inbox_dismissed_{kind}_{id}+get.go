@@ -18,7 +18,7 @@ type inboxMuteStatus struct {
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/inbox/dismissed/{kind}/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/me/inbox/dismissed/{kind}/{id}", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightFiltered,
 		Read:  readNoHistory,
 		Description: "Read whether one of the caller's Inbox thread marks is muted. kind is reply or agent. " +
@@ -26,9 +26,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"belong to the caller's own direct message to an agent. A missing or inaccessible mark answers 404.",
 		Handler:  s.getInboxMuteStatus,
 		Resource: "dismissed", Kind: kindItem, Key: "{kind}/{id}",
-		Shape:       routeShape{Status: http.StatusOK, Response: inboxMuteStatus{}},
-		OAuthScopes: routeScopeSet{model.ScopePerson},
-		IDs:         &idRoute{Reason: "the caller's visible Reply mark or own direct Agent mark"},
+		Shape: routeShape{Status: http.StatusOK, Response: inboxMuteStatus{}},
+		IDs:   &idRoute{Reason: "the caller's visible Reply mark or own direct Agent mark"},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, threadMissingRefusal,
 			{Condition: apicode.MarkKindUnknown, Code: apicode.InvalidKind},

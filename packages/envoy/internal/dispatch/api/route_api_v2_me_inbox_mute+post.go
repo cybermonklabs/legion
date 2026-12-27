@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/me/inbox/mute", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/me/inbox/mute", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Description: "Mute the caller's named Reply or Agent threads. Send threads (reply:<thread id> or " +
 			"agent:<root message id>) and seen_replies keyed by those ids. A Reply entry takes its version. " +
@@ -24,7 +24,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Kind:                kindCollection,
 		Body:                requestBody{Kind: bodyJSON, Type: inboxMuteRequest{}},
 		Shape:               routeShape{Status: http.StatusOK, Response: inboxDismissResponse{}},
-		OAuthScopes:         v2PersonScope,
 		Scope:               scopeSession,
 		RefuseNewKeyedWrite: s.refuseNewInboxMute,
 		Refusals: []apicode.Refusal{

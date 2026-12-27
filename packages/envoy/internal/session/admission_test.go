@@ -14,12 +14,8 @@ import (
 func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(reg.StopWatch)
-	js, err := client.Conn.JetStream()
+	reg := givenUpRegistry(t, client)
+	js, err := jetStreamUntilGiveUp(t, client.Conn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,12 +177,7 @@ func TestRegistrationRoundTripsTheLargestAdmissionFields(t *testing.T) {
 
 func TestTheSharedRecordWriteBoundaryStampsOnlyAChangedUpdatedAt(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(reg.StopWatch)
+	reg := givenUpRegistry(t, setupNATS(t))
 	kv := reg.watcher.KV()
 	const key = "ses_write_boundary"
 	for _, writer := range []string{"merge", "rewrite"} {

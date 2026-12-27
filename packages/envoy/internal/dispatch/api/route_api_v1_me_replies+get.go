@@ -4,13 +4,12 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/me/replies",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerPerson},
 	Sight:   sightUntilPrivate,
 	Description: "The caller's Inbox threads, of the kinds ?kind= names: reply (the default) lists the threads they take part in by writing or being mentioned, in projects they can read. " +
 		"It leaves out an open ask waiting on the caller, except that state=dismissed keeps its muted thread so the caller can restore it. " +
@@ -26,9 +25,8 @@ var _ = declareRoute(routeDecl{
 		"Agent rows and project-document rows do not carry the gate. An ask's thread row carries ask_type: " +
 		"decision for a document ask block, approval for an approval request, otherwise question. The " +
 		"Inbox Type filter draws the thread by that type. A muted dismissal carries muted: true.",
-	Handler:     (*server).listMyReplies,
-	Successor:   successorIs(http.MethodGet, "/me/threads"),
-	OAuthScopes: routeScopeSet{model.ScopePerson},
-	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: displaymodel.MyRepliesResponse{}, Params: myRepliesQuery{}},
+	Handler:   (*server).listMyReplies,
+	Successor: successorIs(http.MethodGet, "/me/threads"),
+	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
+	Shape:     routeShape{Status: http.StatusOK, Response: displaymodel.MyRepliesResponse{}, Params: myRepliesQuery{}},
 })

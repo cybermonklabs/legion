@@ -1,0 +1,17 @@
+# nats-reader-drops-one-read: READER_MAILBOXES imports no STREAM.INFO, one of the seven reads.
+# package: ./infra/core/
+# must fail: TestEachReaderAccountReadsItsStoreAccountOnly/mailboxes
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -297,7 +297,10 @@
+ 			if account == JetStreamAccount {
+ 				reads = append(reads, natsgrant.StepDown().Publish...)
+ 			}
+-			for _, read := range reads {
++			for i, read := range reads {
++				if account == storeAccounts[1] && i == 3 {
++					continue
++				}
+ 				b.service(account, ReaderAccount(account), read, readResponse)
+ 			}
+ 		}
