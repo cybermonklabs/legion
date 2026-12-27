@@ -110,7 +110,10 @@ tool_harness_test(
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
-    tools = ["git"],
+    tools = [
+        "git",
+        "jq",
+    ],
 )
 
 all_files()
