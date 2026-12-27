@@ -166,20 +166,21 @@ func (h *headBatchRig) seed(room int, statuses map[string]cistore.Status) {
 
 func headBatchSuite(id int64, sha, conclusion string) github.CheckSuite {
 	return github.CheckSuite{
-		ID: github.Ptr(id), HeadSHA: github.Ptr(sha), App: &github.App{ID: github.Ptr(int64(15368))},
-		Status: github.Ptr("completed"), Conclusion: github.Ptr(conclusion), UpdatedAt: &github.Timestamp{Time: headBatchTime},
+		ID: new(id), HeadSHA: new(sha), App: &github.App{ID: new(int64(15368))},
+		Status: new("completed"), Conclusion: new(conclusion), UpdatedAt: &github.Timestamp{Time: headBatchTime},
 	}
 }
 
 func headBatchStatus(name, state string) github.RepoStatus {
-	return github.RepoStatus{Context: github.Ptr(name), State: github.Ptr(state), CreatedAt: &github.Timestamp{Time: headBatchTime}}
+	return github.RepoStatus{Context: new(name), State: new(state), CreatedAt: &github.Timestamp{Time: headBatchTime}}
 }
 
 func TestHeadEvidenceBatchUsesOneWriteAfterCheckRuns(t *testing.T) {
+	t.Parallel()
 	h := newHeadBatchRig(t)
 	answer := headAnswer{runs: []github.CheckRun{{
-		ID: github.Ptr(int64(17)), Name: github.Ptr("build"), HeadSHA: github.Ptr(headSHA),
-		Status: github.Ptr("completed"), Conclusion: github.Ptr("success"),
+		ID: new(int64(17)), Name: new("build"), HeadSHA: new(headSHA),
+		Status: new("completed"), Conclusion: new("success"),
 	}}}
 	for i := range 12 {
 		answer.suites = append(answer.suites, headBatchSuite(int64(100+i), headSHA, "success"))
@@ -210,6 +211,7 @@ func TestHeadEvidenceBatchUsesOneWriteAfterCheckRuns(t *testing.T) {
 }
 
 func TestHeadEvidenceBatchDoesNotRetryItemsAfterStorageFailure(t *testing.T) {
+	t.Parallel()
 	h := newHeadBatchRig(t)
 	h.calls.before = func(call int) error {
 		if call == 1 {
@@ -230,8 +232,10 @@ func TestHeadEvidenceBatchDoesNotRetryItemsAfterStorageFailure(t *testing.T) {
 }
 
 func TestHeadEvidenceBatchSizeFallbackPreservesItemOrdering(t *testing.T) {
+	t.Parallel()
 	for _, order := range []string{"large first", "large last"} {
 		t.Run(order, func(t *testing.T) {
+			t.Parallel()
 			h := newHeadBatchRig(t)
 			h.seed(1200, nil)
 			large := headBatchSuite(100, headSHA, strings.Repeat("x", 2048))
@@ -254,6 +258,7 @@ func TestHeadEvidenceBatchSizeFallbackPreservesItemOrdering(t *testing.T) {
 }
 
 func TestHeadEvidenceBatchCombinedSizeFallsBackWithoutLosingFittingPeers(t *testing.T) {
+	t.Parallel()
 	h := newHeadBatchRig(t)
 	h.seed(1800, nil)
 	answer := headAnswer{statuses: []github.RepoStatus{headBatchStatus("ci/small", "success")}}
@@ -271,11 +276,12 @@ func TestHeadEvidenceBatchCombinedSizeFallsBackWithoutLosingFittingPeers(t *test
 }
 
 func TestHeadEvidenceBatchAtBoundRestoresStatusesAfterSuiteDropsThem(t *testing.T) {
+	t.Parallel()
 	h := newHeadBatchRig(t)
 	old := cistore.Status{Context: "ci/large", State: "success", Description: strings.Repeat("x", 2000), CreatedAt: headBatchTime.Format(time.RFC3339)}
 	h.seed(100, map[string]cistore.Status{old.Context: old})
 	large := headBatchStatus(old.Context, "success")
-	large.Description = github.Ptr(old.Description)
+	large.Description = new(old.Description)
 	changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{
 		suites:   []github.CheckSuite{headBatchSuite(100, headSHA, "success")},
 		statuses: []github.RepoStatus{large, headBatchStatus("ci/small", "success")},
@@ -290,12 +296,13 @@ func TestHeadEvidenceBatchAtBoundRestoresStatusesAfterSuiteDropsThem(t *testing.
 }
 
 func TestHeadEvidenceBatchCombinedStatusSizeKeepsFittingItemsWithoutOverflow(t *testing.T) {
+	t.Parallel()
 	h := newHeadBatchRig(t)
 	h.seed(2800, nil)
 	first := headBatchStatus("ci/first", "failure")
-	first.Description = github.Ptr(strings.Repeat("x", 1500))
+	first.Description = new(strings.Repeat("x", 1500))
 	second := headBatchStatus("ci/second", "failure")
-	second.Description = github.Ptr(strings.Repeat("x", 1500))
+	second.Description = new(strings.Repeat("x", 1500))
 	changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{
 		suites:   []github.CheckSuite{headBatchSuite(100, headSHA, "success")},
 		statuses: []github.RepoStatus{first, second, headBatchStatus("ci/small", "success")},
@@ -310,12 +317,14 @@ func TestHeadEvidenceBatchCombinedStatusSizeKeepsFittingItemsWithoutOverflow(t *
 }
 
 func TestHeadEvidenceBatchRefusedStatusPreservesPeersInBothOrders(t *testing.T) {
+	t.Parallel()
 	for _, first := range []bool{true, false} {
 		t.Run(fmt.Sprint(first), func(t *testing.T) {
+			t.Parallel()
 			h := newHeadBatchRig(t)
 			h.seed(1200, nil)
 			large := headBatchStatus("ci/large", "failure")
-			large.Description = github.Ptr(strings.Repeat("x", 2000))
+			large.Description = new(strings.Repeat("x", 2000))
 			small := headBatchStatus("ci/small", "success")
 			statuses := []github.RepoStatus{large, small}
 			if !first {
@@ -337,6 +346,7 @@ func TestHeadEvidenceBatchRefusedStatusPreservesPeersInBothOrders(t *testing.T) 
 }
 
 func TestHeadEvidenceBatchKeepsAnotherCommitSuiteOnItsOwnRecord(t *testing.T) {
+	t.Parallel()
 	h := newHeadBatchRig(t)
 	const otherSHA = "0123456789abcdef0123456789abcdef01234567"
 	changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{
@@ -354,6 +364,7 @@ func TestHeadEvidenceBatchKeepsAnotherCommitSuiteOnItsOwnRecord(t *testing.T) {
 }
 
 func TestHeadEvidenceBatchInvalidStatusesDoNotRejectValidPeers(t *testing.T) {
+	t.Parallel()
 	h := newHeadBatchRig(t)
 	answer := headAnswer{
 		suites:   []github.CheckSuite{headBatchSuite(100, headSHA, "success")},
@@ -379,12 +390,13 @@ func TestHeadEvidenceBatchInvalidStatusesDoNotRejectValidPeers(t *testing.T) {
 }
 
 func TestHeadEvidenceBatchWithNoValidItemsCallsNoStorage(t *testing.T) {
+	t.Parallel()
 	h := newHeadBatchRig(t)
 	baseline := newHeadBatchRig(t)
 	for _, answer := range []headAnswer{
 		{},
 		{statuses: []github.RepoStatus{headBatchStatus("", "success"), headBatchStatus("ci/pending", "pending")}},
-		{suites: []github.CheckSuite{{ID: github.Ptr(int64(100)), HeadSHA: github.Ptr(headSHA), Status: github.Ptr("in_progress")}}},
+		{suites: []github.CheckSuite{{ID: new(int64(100)), HeadSHA: new(headSHA), Status: new("in_progress")}}},
 	} {
 		empty := answer
 		empty.suites, empty.statuses = nil, nil
@@ -401,6 +413,7 @@ func TestHeadEvidenceBatchWithNoValidItemsCallsNoStorage(t *testing.T) {
 }
 
 func TestHeadEvidenceBatchReappliesAfterWebhookWinsCompareAndSwap(t *testing.T) {
+	t.Parallel()
 	h := newHeadBatchRig(t)
 	h.seed(5000, nil)
 	var webhookErr error
