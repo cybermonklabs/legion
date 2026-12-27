@@ -225,9 +225,9 @@ func workTable() []workRow {
 // workParts holds the rows of workTable, by name, that each of
 // TestTheWorkOfAJudgmentGrowsInProportionToItsTextPart1 to Part5 runs. Bazel runs each part in a
 // test process of its own (BUILD.bazel's COUNTED), since every wait of one process ends at one
-// instant, its deadline less testwait's margin, and the counted children of the whole table, four
-// at once, need longer than that. The parts hold about equal work at the slowest times measured,
-// with the nine heaviest rows at most two to a part; a new row goes in the part with the least.
+// instant, its deadline less testwait's margin, and the counted children of the whole table need
+// longer than that. A new row goes in the part with the least work, and no part holds more than
+// two of the heaviest rows.
 var workParts = [5][]string{
 	{
 		"many short lines",
