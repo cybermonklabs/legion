@@ -199,7 +199,6 @@ func TestWindowSnapshotReadsEachEffectiveRankAcrossProjects(t *testing.T) {
 	h.BlockedBy("BETA-95", "ACME-90")
 	h.BlockedBy("OTHER-1", "ACME-60")
 	h.Done("OTHER-1")
-	// The fan-out rows feed the rank reader, not the search or embedding workers.
 	h.Exec(`alter table issues disable trigger issues_embeddings_enqueue,
 		disable trigger search_coverage_issues_rows`)
 	h.Dependents("ACME-70", "FAN", deliveryrank.MaxClosure+1)
