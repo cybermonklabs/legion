@@ -138,7 +138,7 @@ var legionCommands = [][]string{
 	{"issue"}, {"issue", "status"}, {"issue", "confirm-pod-release"}, {"issue", "pod-release-records"},
 	{"restart"},
 	{"claims"}, {"claims", "spawn"}, {"claims", "deliver"},
-	{"claims", "stop"}, {"claims", "retry"}, {"claims", "compact"},
+	{"claims", "stop"}, {"claims", "retry"}, {"claims", "resume"}, {"claims", "compact"},
 	{"claims", "release-names"}, {"claims", "close"}, {"claims", "list"},
 	{"project"}, {"project", "pause"}, {"project", "release"}, {"project", "resume"}, {"project", "set-p0-bound"}, {"project", "clear-p0-bound"},
 	{"sessions"}, {"sessions", "import"},
