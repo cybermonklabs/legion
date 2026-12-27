@@ -1,0 +1,99 @@
+name: Measure crossing filesystem isolation
+run-name: Measure crossing filesystem isolation at 89e74796
+
+on:
+  push:
+    branches: [legion/infra-7486-crossing-isolation-measurement]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  crossing-isolation:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    env:
+      TESTED_SHA: 89e74796da2c088abbab42eab9db8fe2e6000de8
+      TESTED_TREE: 53cb241dd99b198036196cdf9892918969bc3c77
+      COMPARISON_BASE: b63ca0b831bec030ebca294a6666d6e6c734ffc3
+    steps:
+      - name: Free disk space
+        run: |
+          printf 'PROOF_OUT=%s/crossing-isolation-evidence\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          df -h /
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Check out measurement workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: measurement-runner
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Preserve measurement outside tested workspace
+        run: |
+          mv "$GITHUB_WORKSPACE/measurement-runner" "$RUNNER_TEMP/crossing-measurement-runner"
+          mkdir -p "$PROOF_OUT"
+          cp "$RUNNER_TEMP/crossing-measurement-runner/.github/workflows/crossing-isolation.yaml" "$PROOF_OUT/workflow.yaml"
+          cp "$RUNNER_TEMP/crossing-measurement-runner/.github/scripts/crossing-isolation.py" "$PROOF_OUT/driver.py"
+          printf '%s\n' "$GITHUB_SHA" > "$PROOF_OUT/workflow-commit.txt"
+
+      - name: Check out frozen product source and complete history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 89e74796da2c088abbab42eab9db8fe2e6000de8
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify frozen product inputs
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$TESTED_TREE"
+          test "$(git rev-parse --is-shallow-repository)" = false
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git merge-base --all "$TESTED_SHA" "$COMPARISON_BASE")" = "$COMPARISON_BASE"
+
+      - name: Set up the tested pinned tools and Linux sandbox
+        uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+
+      - name: Measure only the owned hostile-splitter fixture
+        timeout-minutes: 20
+        run: |
+          bazel shutdown
+          python3 -I "$RUNNER_TEMP/crossing-measurement-runner/.github/scripts/crossing-isolation.py" \
+            --source "$TESTED_SHA" --tree "$TESTED_TREE" --comparison-base "$COMPARISON_BASE" \
+            --workflow "$GITHUB_SHA" --out "$PROOF_OUT" \
+            --scratch "$RUNNER_TEMP/crossing-isolation-source"
+
+      - name: Shut down the measurement Bazel server
+        if: always()
+        run: |
+          if [ -d "$RUNNER_TEMP/crossing-isolation-source" ]; then
+            cd "$RUNNER_TEMP/crossing-isolation-source"
+            bazel shutdown
+          fi
+
+      - name: Upload complete measurement evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: crossing-isolation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/crossing-isolation-evidence/
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: error
