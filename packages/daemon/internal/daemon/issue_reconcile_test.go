@@ -73,7 +73,7 @@ func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Iss
 	}
 	summary := d.listed[at]
 	return dispatch.Issue{Key: summary.Key, Project: "CAPTURE", Title: summary.Title, Status: summary.Status, Parent: summary.Parent, Rank: summary.Rank,
-		Labels: summary.Labels, HandedOver: summary.HandedOver, LastSeq: summary.LastSeq, ResolvedRepo: summary.ResolvedRepo,
+		Labels: summary.Labels, HandedOver: summary.HandedOver, LastSeq: summary.LastSeq, ResolvedRepo: summary.ResolvedRepo, Eligible: summary.Eligible,
 		Links: slices.Clone(d.links[key]), LinksKnown: true}, nil
 }
 

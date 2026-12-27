@@ -10,8 +10,9 @@ package api
 // (the order the line takes), and gains `revision`: the revision of Dispatch's committed order the
 // daemon last took (`dispatch_issues.order_revision`, record.Store.RankOrderRevision), absent before
 // the daemon has taken an order. `readAt` and `unread`, the status of the decision read this release
-// ends, are no longer sent; a caller below this entry is served them null, as an earlier daemon
-// served them before its first read (withRetiredRankRead), and is served the state without
+// ends, are served at no contract any more: a retired field is not served empty, and every
+// reader's schema takes both as optional, so a caller below this entry reads the rank without them,
+// as the frozen-contract rule in contract_shapes_test.go allows; it is served the state without
 // `revision` (withoutRankRevision, this entry's band). `admission.blocked.*.blockedBy` names open
 // children only: a row of an issue that waits on blockers Dispatch reports unfinished carries no
 // `blockedBy`, which is optional at every contract, and its `admission.held.*` row of reason
@@ -37,7 +38,6 @@ func init() {
 		bands: []stateNarrowing{
 			{contract: dispatchEligibilityAndOrderContract, state: withoutRankRevision, dropped: "admission.rank.revision"},
 		},
-		standIns:      []standIn{{contract: dispatchEligibilityAndOrderContract, state: withRetiredRankRead}},
 		endedSettings: []string{"blocker_merge_ends_wait"},
 	})
 }

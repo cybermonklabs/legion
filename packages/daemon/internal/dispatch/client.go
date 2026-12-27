@@ -155,8 +155,8 @@ func (c *HTTPClient) RankOrder(ctx context.Context, project string) (RankOrder, 
 	if err := c.request(ctx, http.MethodGet, "/api/v2/projects/"+url.PathEscape(project)+"/rank-order", nil, &response); err != nil {
 		return RankOrder{}, err
 	}
-	if response.Project != project || response.Keys == nil {
-		return RankOrder{}, fmt.Errorf("Dispatch answered the committed order of %s for %q with keys %v", project, response.Project, response.Keys)
+	if response.Project != project || (response.Unread == nil) == (response.Keys == nil) || (response.Unread != nil && response.Unread.Code == "") {
+		return RankOrder{}, fmt.Errorf("Dispatch answered the committed order of %s for %q with keys %v and unread %+v", project, response.Project, response.Keys, response.Unread)
 	}
 	return response, nil
 }

@@ -46,6 +46,12 @@ func TestRankOrderReadsDispatchsCommittedOrderOfTheProject(t *testing.T) {
 			reply: `{"project":"LEGION","revision":8,"keys":[]}`,
 			want:  RankOrder{Project: "LEGION", Revision: 8, Keys: []string{}},
 		},
+		{
+			name:  "an order Dispatch cannot read",
+			reply: `{"project":"LEGION","revision":9,"unread":{"code":"RANK_BOUND","reason":"the delivery rank dependency closure contains a cycle"}}`,
+			want: RankOrder{Project: "LEGION", Revision: 9,
+				Unread: &RankOrderUnread{Code: "RANK_BOUND", Reason: "the delivery rank dependency closure contains a cycle"}},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -64,12 +70,14 @@ func TestRankOrderReadsDispatchsCommittedOrderOfTheProject(t *testing.T) {
 	}
 }
 
-func TestRankOrderRefusesAnAnswerForAnotherProjectOrWithNullKeys(t *testing.T) {
+func TestRankOrderRefusesAnAnswerForAnotherProjectOrWithNeitherKeysNorUnread(t *testing.T) {
 	for _, tc := range []struct{ name, reply string }{
 		{"another project", `{"project":"OTHER","revision":7,"keys":["OTHER-1"]}`},
 		{"no project", `{"revision":7,"keys":["LEGION-1"]}`},
 		{"null keys", `{"project":"LEGION","revision":7,"keys":null}`},
 		{"no keys", `{"project":"LEGION","revision":7}`},
+		{"keys and unread", `{"project":"LEGION","revision":7,"keys":["LEGION-1"],"unread":{"code":"RANK_BOUND","reason":"a bound"}}`},
+		{"unread with no code", `{"project":"LEGION","revision":7,"unread":{"reason":"a bound"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -253,10 +261,10 @@ func TestASummaryAsAnIssueKeepsItsLabelsAndCreationTime(t *testing.T) {
 	parent := "LEGION-1"
 	created := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 	summary := IssueSummary{Key: "LEGION-2", CreatedAt: created, Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
-		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3", "LEGION-6"},
+		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets",
 		Eligible: new(false), ClaimedBy: "session:architect"}
 	want := Issue{Key: "LEGION-2", CreatedAt: created, Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
-		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3", "LEGION-6"},
+		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets",
 		Eligible: new(false), Claim: &Claim{Kind: "session", ID: "architect"}}
 	if got := summary.Issue(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the summary as an Issue = %#v, want %#v", got, want)
@@ -387,7 +395,7 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 		Labels:    []string{"backend"}, PrimaryArtifactID: "f0160abb-0a50-477b-9061-c1854b55f653",
 		VerificationArtifactID: "b137fdfe-0d4b-49d8-aaf3-7a16bce8ae89", LastSeq: 7,
 		Resolved: &ResolvedPriority{Priority: &level, From: "ACME-2"}, ResolvedRepo: "acme/widgets",
-		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{}, LinksKnown: true,
+		Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{}, LinksKnown: true,
 	}
 	rowBody := issueRowFixture(t, http.StatusOK, "row.json")
 	detailV2Body := issueRowFixture(t, http.StatusOK, "detail-v2.json")
@@ -759,7 +767,7 @@ func TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
 		t.Fatalf("set status: %v", err)
 	}
 	if written.Key != "LEGION-4" || written.Status != "testing" || written.LastSeq != 12 || written.Parent == nil || *written.Parent != "LEGION-1" ||
-		!written.HandedOver || written.ResolvedRepo != "acme/widgets" || len(written.BlockedBy) != 1 || written.Claim != nil || written.ClaimUnread {
+		!written.HandedOver || written.ResolvedRepo != "acme/widgets" || written.Claim != nil || written.ClaimUnread {
 		t.Fatalf("written issue = %#v, want LEGION-4 as the PATCH answered it, at sequence 12", written)
 	}
 }

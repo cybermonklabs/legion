@@ -36,7 +36,6 @@ func servedFields(t *testing.T, body []byte) Issue {
 		Labels       []string `json:"labels"`
 		LastSeq      int64    `json:"last_seq"`
 		ResolvedRepo string   `json:"resolved_repo"`
-		BlockedBy    []string `json:"blocked_by"`
 		Claim        any      `json:"claim"`
 	}
 	if err := json.Unmarshal(body, &served); err != nil {
@@ -46,7 +45,7 @@ func servedFields(t *testing.T, body []byte) Issue {
 		t.Fatalf("%s shows a claim, which servedFields does not read", body)
 	}
 	return Issue{Key: served.Key, Project: served.Project, Status: served.Status, Parent: served.Parent, Rank: served.Rank, Priority: served.Priority,
-		Labels: served.Labels, HandedOver: CarriesLegionLabel(served.Labels), LastSeq: served.LastSeq, ResolvedRepo: served.ResolvedRepo, BlockedBy: served.BlockedBy}
+		Labels: served.Labels, HandedOver: CarriesLegionLabel(served.Labels), LastSeq: served.LastSeq, ResolvedRepo: served.ResolvedRepo}
 }
 
 func TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes(t *testing.T) {

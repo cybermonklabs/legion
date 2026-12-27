@@ -148,12 +148,13 @@ func issueChanges(before, after *record.Issue) []issueChange {
 func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 	return dispatch.IssueSummary{Key: issue.Key, CreatedAt: issue.CreatedAt, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,
 		HandedOver: issue.HandedOver, Priority: issue.Priority, Resolved: issue.Resolved, Labels: issue.Labels,
-		PrimaryArtifactID: issue.PrimaryArtifactID, LastSeq: issue.LastSeq, RankRevision: issue.RankRevision, ResolvedRepo: issue.ResolvedRepo,
-		BlockedBy: issue.BlockedBy, Eligible: issue.Eligible, ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread}
+		PrimaryArtifactID: issue.PrimaryArtifactID, LastSeq: issue.LastSeq, ResolvedRepo: issue.ResolvedRepo,
+		Eligible: issue.Eligible, ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread}
 }
 
 func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, keys []string) issueReconcileOwed {
 	var issues []dispatch.IssueSummary
+	var order *intake.RankOrder
 	var left issueReconcileOwed
 	if keys == nil {
 		listing, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
@@ -166,7 +167,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 			return issueReconcileOwed{all: true}
 		}
 		issues = listed
-		if err := w.readRankOrder(ctx); err != nil {
+		if order, err = w.committedOrder(ctx); err != nil {
 			if ctx.Err() == nil {
 				w.log.Warn("workflow: the issue reconcile could not read Dispatch's committed order; it reads it again", "cause", cause, "error", err)
 			}
@@ -238,7 +239,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 	}
 	if len(behind) == 0 {
 		w.log.Debug("workflow: the issue reconcile found every record it read level with Dispatch", "cause", cause, "read", len(issues))
-		return left
+		return w.relistedOrder(ctx, cause, order, left)
 	}
 	gapReads := slices.Sorted(maps.Keys(behind))
 	for at, key := range gapReads {
@@ -292,7 +293,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		}
 	}
 	if len(behind) == 0 {
-		return left
+		return w.relistedOrder(ctx, cause, order, left)
 	}
 	var watch listingWatch
 	watch.reads = reads
@@ -309,7 +310,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 			level[summary.Key] = true
 		}
 		return true
-	}, false, &watch); err != nil {
+	}, false, order, &watch); err != nil {
 		if ctx.Err() == nil {
 			w.log.Warn("workflow: the issue reconcile's apply did not commit; it reads Dispatch again", "cause", cause, "issues", slices.Sorted(maps.Keys(behind)), "error", err)
 		}
@@ -346,6 +347,16 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 			w.log.Warn(issueRepairedLine, "issue", key, "field", change.field, "recorded", change.before, "now", change.after,
 				"dispatch", summary.Status, "sequence", summary.LastSeq, "cause", cause, "repairs_total", w.issueRepairs.Add(1))
 		}
+	}
+	return left
+}
+
+func (w *workflowRuntime) relistedOrder(ctx context.Context, cause string, order *intake.RankOrder, left issueReconcileOwed) issueReconcileOwed {
+	if err := w.applyRankOrder(ctx, order); err != nil {
+		if ctx.Err() == nil {
+			w.log.Warn("workflow: the issue reconcile could not apply Dispatch's committed order; it reads it again", "cause", cause, "error", err)
+		}
+		left.all = true
 	}
 	return left
 }

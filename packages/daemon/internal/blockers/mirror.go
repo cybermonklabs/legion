@@ -126,16 +126,25 @@ func Observed(project string, summary dispatch.IssueSummary) intake.IssueStatus 
 		parent = *summary.Parent
 	}
 	return intake.IssueStatus{Key: summary.Key, Project: project, Status: summary.Status, Eligible: summary.Eligible,
-		Seq: summary.LastSeq, RankRevision: summary.RankRevision, ClaimedBy: summary.ClaimedBy, ClaimKnown: !summary.ClaimUnread, Parent: parent,
+		Seq: summary.LastSeq, ClaimedBy: summary.ClaimedBy, ClaimKnown: !summary.ClaimUnread, Parent: parent,
 		Labels: summary.Labels, Rank: summary.Rank}
 }
 
-func Reconcile(ctx context.Context, tx pgx.Tx, store record.Store, project string, summaries []dispatch.IssueSummary) error {
+// Reconcile writes a listing of the project's issues, and Dispatch's committed order read with it
+// when order is not nil, into the copy of Dispatch in tx, so that admission decides on both
+// together.
+func Reconcile(ctx context.Context, tx pgx.Tx, store record.Store, project string, summaries []dispatch.IssueSummary, order *intake.RankOrder) error {
 	mirror := NewMirror(store, project)
 	for _, summary := range summaries {
 		if err := mirror.put(ctx, tx, readingOf(Observed(project, summary))); err != nil {
 			return fmt.Errorf("mirror the boot listing of %s: %w", summary.Key, err)
 		}
+	}
+	if order == nil {
+		return nil
+	}
+	if _, err := mirror.Apply(ctx, tx, *order); err != nil {
+		return fmt.Errorf("mirror Dispatch's committed order of %s at revision %d: %w", order.Project, order.Revision, err)
 	}
 	return nil
 }

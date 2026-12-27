@@ -137,7 +137,7 @@ func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
 func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
 	r.t.Helper()
 	if issue.Eligible == nil {
-		issue.Eligible = new(len(issue.BlockedBy) == 0)
+		issue.Eligible = new(true)
 	}
 	r.dispatch.issue = issue
 	event := intake.OwnStatusWrite(issue, "", "")

@@ -99,7 +99,7 @@ func TestLineByOrderPlacesTheOrderedFirstAndTheRestByKey(t *testing.T) {
 		{"LEGION-33", PartStarting, 4},
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("LineByOrder = %+v, want %+v: the returned part as it came, then the starting issues Dispatch's order places, by place, then the rest by key", got, want)
+		t.Fatalf("LineByOrder = %+v, want %+v: the returned part as it came, then the starting issues Dispatch's order places, by place, then the rest by issue number", got, want)
 	}
 	for _, tc := range []struct {
 		a, b   string
@@ -116,6 +116,43 @@ func TestLineByOrderPlacesTheOrderedFirstAndTheRestByKey(t *testing.T) {
 	} {
 		if got := OrderedBefore(tc.a, tc.b, place); got != tc.before {
 			t.Errorf("OrderedBefore(%s, %s) = %t, want %t", tc.a, tc.b, got, tc.before)
+		}
+	}
+}
+
+// R58: a free slot goes to the next eligible issue by committed rank, or creation order without
+// rank. With no order stored, and for each key the order does not place, the line goes by project
+// and then issue number, which Dispatch takes from the project's counter as it creates the issue,
+// never by the key's string: LEGION-9 before LEGION-10. A key that is not <project>-<number> is a
+// fault and comes after every numbered key.
+func TestTheLineOrdersWhatNoOrderPlacesByIssueNumber(t *testing.T) {
+	t.Parallel()
+	entry := func(key string) LineEntry { return LineEntry{Issue: Issue{Key: key}, Part: PartStarting} }
+	line := []LineEntry{entry("LEGION-100"), entry("legion-7"), entry("LEGION-10"), entry("OTHER-2"), entry("LEGION-9"), entry("LEGION-11")}
+	for _, tc := range []struct {
+		name   string
+		places map[string]int
+		want   []string
+	}{
+		{"no order stored", map[string]int{}, []string{"LEGION-9", "LEGION-10", "LEGION-11", "LEGION-100", "OTHER-2", "legion-7"}},
+		{"an order that places one key", map[string]int{"LEGION-100": 0}, []string{"LEGION-100", "LEGION-9", "LEGION-10", "LEGION-11", "OTHER-2", "legion-7"}},
+	} {
+		if got := keysOf(WaitingIssues(LineByOrder(line, placesOf(tc.places)))); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: the starting part of the line = %v, want %v: the placed keys first, then project and issue number, Dispatch's creation order (R58), not the keys' string order, and a key of no number last",
+				tc.name, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		a, b   string
+		before bool
+	}{
+		{"LEGION-9", "LEGION-10", true},
+		{"LEGION-10", "LEGION-9", false},
+		{"legion-7", "LEGION-100", false},
+		{"LEGION-100", "legion-7", true},
+	} {
+		if got := OrderedBefore(tc.a, tc.b, placesOf(nil)); got != tc.before {
+			t.Errorf("OrderedBefore(%s, %s) with no order = %t, want %t", tc.a, tc.b, got, tc.before)
 		}
 	}
 }

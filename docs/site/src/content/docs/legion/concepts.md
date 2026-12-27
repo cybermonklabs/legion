@@ -473,8 +473,13 @@ Dispatch publishes the order with a new revision whenever a write changes it (`r
 `project.updated`), and the daemon reads it again at boot and after a gap in its event stream
 (`GET /api/v2/projects/{key}/rank-order`); it asks for no decision and re-reads nothing on a timer.
 In the line, the issues whose work came back stand first, oldest first, then the new starts in
-Dispatch's committed order; an issue the order does not name yet stands after the ones it names, by
-key.
+Dispatch's committed order; an issue the order does not name yet stands after the ones it names, in
+creation order: by its issue number within its project, which Dispatch takes from the project's
+counter as it creates the issue, so `LEGION-9` stands before `LEGION-10`.
+The daemon takes the order before its boot or a relist admits anything.
+Where Dispatch answers that it cannot read the order (a `blocked_by` cycle, or a dependency closure
+past its bound), the daemon logs the code and reason, keeps the order it took last, and goes on;
+with no order taken yet, every new start stands in that creation order.
 A P0 start needs no free regular slot.
 The order takes no slot back from work that runs.
 The daemon passes over an issue while it waits on another issue, and a blocked issue holds up no
@@ -488,8 +493,9 @@ priority (0 for P0 to 3 for P3, or null for none).
 It also carries `resolvedPriority` (the priority Dispatch resolves for it, 0 to 3 or null, absent
 when Dispatch sent none) and `priorityFrom` (the issue key it inherits from, absent when the
 priority is its own or none).
-`admission.rank` shows the order the line takes (`order`), with `setting` `board_rank_alone`; its
-`readAt` and `unread` are null.
+`admission.rank` shows the order the line takes (`order`), with `setting` `board_rank_alone`, and
+`revision`, the revision of Dispatch's committed order the daemon last took (absent before the
+first); it carries no `readAt` or `unread`, at any contract.
 Each waiting issue carries `waitingLine`: `place`, `length`, `part` (`returned` or `starting`), and `kind`.
 `partPlace` and `partLength` count within the same part.
 `holdsSlot` says whether the issue already holds a slot.

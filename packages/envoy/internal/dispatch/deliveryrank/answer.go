@@ -103,9 +103,9 @@ var UnorderedStatuses = []string{"done", "triage", "icebox", "backlog"}
 // ProjectOrder is a project's committed delivery-rank order: Keys, its issues of no status of
 // UnorderedStatuses, in the order CompareAdmission gives them (each rank the highest of its own
 // and of each issue of any project it blocks through unfinished blocked_by links, and at one rank
-// an eligible active issue before one in todo, as R48 asks), and Revision, the project's
-// delivery-rank revision. Unread says why the order cannot be read, as Load says it, and then Keys
-// is nil.
+// an eligible active issue before every other issue of that rank, as R48 asks), and Revision, the
+// project's delivery-rank revision. Unread says why the order cannot be read, as Load says it, and
+// then Keys is nil.
 type ProjectOrder struct {
 	Revision int64
 	Keys     []string

@@ -903,7 +903,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 				return false
 			}
 			return true
-		}, false, nil)
+		}, false, nil, nil)
 	}
 	if err != nil {
 		w.putBackSilenced(taken)

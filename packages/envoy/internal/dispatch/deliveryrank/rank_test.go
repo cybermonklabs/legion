@@ -128,6 +128,49 @@ func TestCompareAdmission(t *testing.T) {
 	}
 }
 
+// R48 and R58 hold whatever order the issues arrive in. Three issues that inherit one rank from
+// the issue they block make a cycle under a rule that orders only an eligible active issue against
+// one in todo: CORE-3 (eligible, active) before CORE-1 (todo) by standing, CORE-1 before CORE-2
+// (active, not eligible) by own rank, and CORE-2 before CORE-3 by own rank. slices.SortFunc needs
+// one order, so every input order must give the same committed order, with the eligible active
+// issue first at its rank and the rest by own rank.
+func TestTheCommittedOrderIsOneOrderForEveryInputOrder(t *testing.T) {
+	dependent := own("CORE-4", "a", 3)
+	data := Loaded{ranked: map[string]Ranked{}, standing: map[string]Standing{}}
+	put := func(base Base, standing Standing) {
+		data.ranked[base.Issue] = Ranked{Own: base, Effective: dependent}
+		data.standing[base.Issue] = standing
+	}
+	put(dependent, Standing{Todo: true})
+	put(own("CORE-1", "b", 0), Standing{Todo: true, Eligible: true})
+	put(own("CORE-2", "c", 1), Standing{Active: true})
+	put(own("CORE-3", "d", 2), Standing{Active: true, Eligible: true})
+	want := []string{"CORE-3", "CORE-4", "CORE-1", "CORE-2"}
+	inputs := permutations([]string{"CORE-1", "CORE-2", "CORE-3", "CORE-4"})
+	if len(inputs) != 24 {
+		t.Fatalf("%d input orders of four issues, want 24: the test sorted nothing", len(inputs))
+	}
+	for _, keys := range inputs {
+		if got := data.inRankOrder(keys); !slices.Equal(got, want) {
+			t.Errorf("the committed order of the input %v = %v, want %v: the eligible active CORE-3 first at its rank (R48), then the rest by own rank (R58), the same for every input order",
+				keys, got, want)
+		}
+	}
+}
+
+func permutations(keys []string) [][]string {
+	if len(keys) <= 1 {
+		return [][]string{slices.Clone(keys)}
+	}
+	var all [][]string
+	for i, key := range keys {
+		for _, rest := range permutations(slices.Concat(keys[:i], keys[i+1:])) {
+			all = append(all, append([]string{key}, rest...))
+		}
+	}
+	return all
+}
+
 func buildTestLoaded(bases ...Base) Loaded {
 	data := Loaded{ranked: map[string]Ranked{}, readSet: ReadSet{
 		Issues: map[string]int64{"CORE-1": 11}, Projects: map[string]int64{"CORE": 1},

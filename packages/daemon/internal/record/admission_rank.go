@@ -12,10 +12,9 @@ const (
 )
 
 type AdmissionRank struct {
-	Setting    RankSetting `json:"setting,omitempty"`
-	Order      []string    `json:"order"`
-	Revision   int64       `json:"revision,omitempty"`
-	LegacyRead bool        `json:"-"`
+	Setting  RankSetting `json:"setting,omitempty"`
+	Order    []string    `json:"order"`
+	Revision int64       `json:"revision,omitempty"`
 }
 
 func (r AdmissionRank) MarshalJSON() ([]byte, error) {
@@ -23,12 +22,5 @@ func (r AdmissionRank) MarshalJSON() ([]byte, error) {
 	if r.Order == nil {
 		r.Order = []string{}
 	}
-	if !r.LegacyRead {
-		return json.Marshal(wire(r))
-	}
-	return json.Marshal(struct {
-		wire
-		ReadAt *struct{} `json:"readAt"`
-		Unread *struct{} `json:"unread"`
-	}{wire: wire(r)})
+	return json.Marshal(wire(r))
 }

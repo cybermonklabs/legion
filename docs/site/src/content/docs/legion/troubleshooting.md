@@ -500,9 +500,12 @@ Check, in order:
    `admission.rank.order` carries and `admission.rank.revision` names the revision of.
    Returned work stands before new starts, oldest first.
    An issue's priority has no part in that order, so no issue's `waitingLine` carries a priority.
-   Check the `rank:` line of `legion state` if the daemon starts nothing from the line: it reads
-   `rank: Dispatch's committed order, revision N`, or `none yet` before the daemon has taken one,
-   and the daemon starts no issue from the line until it has.
+   Check the `rank:` line of `legion state` if the line's order looks wrong: it reads
+   `rank: Dispatch's committed order, revision N`, or `none yet` before the daemon has taken one.
+   With no order taken, or for an issue the order does not name yet, new starts stand by issue
+   number within the project (`LEGION-9` before `LEGION-10`). Where Dispatch cannot read the
+   order, the daemon logs `Dispatch cannot read the project's committed order` with its code and
+   reason and keeps the order it took last.
 
 5. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
    When a person or another session already holds that claim, the root's architect starts nothing

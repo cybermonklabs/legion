@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -31,6 +32,21 @@ func ProjectToken(project string) (string, error) {
 func IsIssueKey(key string) bool { return issueKey.MatchString(key) }
 
 func IsProjectKey(key string) bool { return projectKey.MatchString(key) }
+
+// IssueNumber splits an issue key into its project and its issue number, which Dispatch takes from
+// the project's one counter as it creates the issue, so the number is the issue's place in its
+// project's creation order. ok is false for a key that is not <project>-<number>.
+func IssueNumber(key string) (project string, number int, ok bool) {
+	parts := issueKey.FindStringSubmatch(key)
+	if parts == nil {
+		return "", 0, false
+	}
+	number, err := strconv.Atoi(parts[2])
+	if err != nil {
+		return "", 0, false
+	}
+	return parts[1], number, true
+}
 
 func ProjectOfKey(key string) string {
 	project, _, _ := strings.Cut(key, "-")

@@ -204,9 +204,7 @@ type IssueSummary struct {
 	Labels            []string
 	PrimaryArtifactID string
 	LastSeq           int64
-	RankRevision      *int64
 	ResolvedRepo      string
-	BlockedBy         []string
 	Eligible          *bool
 	ClaimedBy         string
 	ClaimUnread       bool
@@ -218,7 +216,7 @@ func (s IssueSummary) Issue() Issue {
 		claim = &Claim{Kind: kind, ID: id}
 	}
 	return Issue{Key: s.Key, CreatedAt: s.CreatedAt, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
-		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy,
+		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, ResolvedRepo: s.ResolvedRepo,
 		Eligible: s.Eligible, Claim: claim, ClaimUnread: s.ClaimUnread}
 }
 
@@ -235,11 +233,9 @@ type Issue struct {
 	PrimaryArtifactID      string
 	VerificationArtifactID string
 	LastSeq                int64
-	RankRevision           *int64
 	Priority               *int
 	Resolved               *ResolvedPriority
 	ResolvedRepo           string
-	BlockedBy              []string
 	Eligible               *bool
 	Claim                  *Claim
 	ClaimUnread            bool
@@ -637,10 +633,20 @@ const (
 	ChangeMoved   = "moved"
 )
 
+// RankOrder is Dispatch's committed delivery-rank order of a project at Revision. Unread is set,
+// and Keys is nil, when Dispatch cannot read the order (a blocked_by cycle, or a dependency
+// closure past its bound).
 type RankOrder struct {
-	Project  string   `json:"project"`
-	Revision int64    `json:"revision"`
-	Keys     []string `json:"keys"`
+	Project  string           `json:"project"`
+	Revision int64            `json:"revision"`
+	Keys     []string         `json:"keys"`
+	Unread   *RankOrderUnread `json:"unread,omitempty"`
+}
+
+// RankOrderUnread is why Dispatch cannot read a project's committed order, as it gives it.
+type RankOrderUnread struct {
+	Code   string `json:"code"`
+	Reason string `json:"reason"`
 }
 
 var ErrEventBeyondHorizon = errors.New("Dispatch's event log answered no event at or above the requested id within its safe horizon")

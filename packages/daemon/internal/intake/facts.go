@@ -29,16 +29,15 @@ import (
 type Fact interface{ namedIssue() (string, bool) }
 
 type DispatchIssue struct {
-	Key          string
-	CreatedAt    time.Time
-	Seq          int64
-	RankRevision *int64
-	Type         string
-	Status       string
-	Title        string
-	Parent       string
-	Rank         string
-	HandedOver   bool
+	Key        string
+	CreatedAt  time.Time
+	Seq        int64
+	Type       string
+	Status     string
+	Title      string
+	Parent     string
+	Rank       string
+	HandedOver bool
 
 	Priority record.Priority
 
@@ -152,7 +151,7 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 		parent = *issue.Parent
 	}
 	links, linksKnown := DetailLinks(issue)
-	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
+	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
 		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Eligible: issue.Eligible, ClaimedBy: issue.Claim.Holder(),
 		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true}
@@ -184,7 +183,7 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	if issue.Parent != nil {
 		parent = *issue.Parent
 	}
-	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
+	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
 		ResolvedRepo: issue.ResolvedRepo, Eligible: issue.Eligible, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread}
 }
@@ -584,13 +583,12 @@ func (p DispatchConsumerPosition) Reached(target int64) bool {
 type IssueStatus struct {
 	Key string
 
-	Project      string
-	Status       string
-	Eligible     *bool
-	Seq          int64
-	RankRevision *int64
-	ClaimedBy    string
-	ClaimKnown   bool
+	Project    string
+	Status     string
+	Eligible   *bool
+	Seq        int64
+	ClaimedBy  string
+	ClaimKnown bool
 
 	Parent string
 

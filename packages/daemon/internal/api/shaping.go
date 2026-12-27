@@ -1158,15 +1158,6 @@ func withoutRankRevision(state State) (State, bool) {
 	return state, true
 }
 
-func withRetiredRankRead(state State) State {
-	if rank := state.Admission.Rank; rank != nil {
-		read := *rank
-		read.LegacyRead = true
-		state.Admission.Rank = &read
-	}
-	return state
-}
-
 func withLegacyRootRank(issue Issue) Issue {
 	if line := issue.WaitingLine; line != nil && line.LegacyRootRank != "" {
 		view := *line

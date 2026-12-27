@@ -19,10 +19,8 @@ type issueSummaryResponse struct {
 	PriorityFrom      *string           `json:"priority_from"`
 	Labels            []string          `json:"labels"`
 	LastSeq           int64             `json:"last_seq"`
-	RankRevision      *int64            `json:"rank_revision"`
 	CreatedAt         IssueCreationTime `json:"created_at"`
 	ResolvedRepo      *string           `json:"resolved_repo"`
-	BlockedBy         []string          `json:"blocked_by"`
 	Eligible          *bool             `json:"eligible"`
 	Claim             *claimResponse    `json:"claim"`
 	PrimaryArtifactID string            `json:"primary_artifact_id"`
@@ -42,9 +40,7 @@ func (r issueSummaryResponse) summary() IssueSummary {
 		Labels:            r.Labels,
 		PrimaryArtifactID: r.PrimaryArtifactID,
 		LastSeq:           r.LastSeq,
-		RankRevision:      r.RankRevision,
 		ResolvedRepo:      deref(r.ResolvedRepo),
-		BlockedBy:         r.BlockedBy,
 		Eligible:          r.Eligible,
 		ClaimedBy:         r.Claim.holder(),
 		ClaimUnread:       r.Claim.unread(),
@@ -66,9 +62,7 @@ type issueResponse struct {
 	PrimaryArtifactID      string            `json:"primary_artifact_id"`
 	VerificationArtifactID string            `json:"verification_artifact_id"`
 	LastSeq                int64             `json:"last_seq"`
-	RankRevision           *int64            `json:"rank_revision"`
 	ResolvedRepo           *string           `json:"resolved_repo"`
-	BlockedBy              []string          `json:"blocked_by"`
 	Eligible               *bool             `json:"eligible"`
 	Claim                  *claimResponse    `json:"claim"`
 	ExternalLinks          []IssueLink       `json:"external_links"`
@@ -90,9 +84,7 @@ func (r issueResponse) issue() Issue {
 		PrimaryArtifactID:      r.PrimaryArtifactID,
 		VerificationArtifactID: r.VerificationArtifactID,
 		LastSeq:                r.LastSeq,
-		RankRevision:           r.RankRevision,
 		ResolvedRepo:           deref(r.ResolvedRepo),
-		BlockedBy:              r.BlockedBy,
 		Eligible:               r.Eligible,
 		Claim:                  r.Claim.claim(),
 		ClaimUnread:            r.Claim.unread(),

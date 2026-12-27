@@ -193,7 +193,7 @@ func (w *workflowRuntime) observedIssue(key string, issue dispatch.Issue, readin
 		readings[key] = intake.ObservedIssue(issue)
 	}
 	return intake.IssueStatus{Key: key, Project: issue.Project, Status: issue.Status, Eligible: issue.Eligible,
-		Seq: issue.LastSeq, RankRevision: issue.RankRevision, ClaimedBy: issue.Claim.Holder(), ClaimKnown: !issue.ClaimUnread, Parent: parent,
+		Seq: issue.LastSeq, ClaimedBy: issue.Claim.Holder(), ClaimKnown: !issue.ClaimUnread, Parent: parent,
 		Labels: issue.Labels, Rank: issue.Rank}, true
 }
 

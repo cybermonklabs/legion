@@ -422,14 +422,12 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Title            string                     `json:"title"`
 			Parent           *string                    `json:"parent"`
 			Rank             string                     `json:"rank"`
-			RankRevision     *int64                     `json:"rank_revision"`
 			Priority         json.RawMessage            `json:"priority"`
 			ResolvedPriority json.RawMessage            `json:"resolved_priority"`
 			PriorityFrom     *string                    `json:"priority_from"`
 			Changed          []string                   `json:"changed"`
 			Labels           []string                   `json:"labels"`
 			ResolvedRepo     json.RawMessage            `json:"resolved_repo"`
-			BlockedBy        []string                   `json:"blocked_by"`
 			Eligible         *bool                      `json:"eligible"`
 			Claim            json.RawMessage            `json:"claim"`
 			ExternalLinks    json.RawMessage            `json:"external_links"`
@@ -467,7 +465,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if issue.WriteID != "" {
 			writeSeq = event.Seq
 		}
-		return DispatchIssue{Key: event.IssueKey, CreatedAt: issue.CreatedAt.Time, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
+		return DispatchIssue{Key: event.IssueKey, CreatedAt: issue.CreatedAt.Time, Seq: event.Seq, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),

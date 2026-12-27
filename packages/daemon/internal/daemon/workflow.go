@@ -428,14 +428,15 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 			w.listedSeqs[summary.Key] = summary.LastSeq
 		}
 	}
-	refused, leftOut, err := w.reconcileListing(ctx, issues, nil, true, nil)
+	order, err := w.committedOrder(ctx)
+	if err != nil {
+		return err
+	}
+	refused, leftOut, err := w.reconcileListing(ctx, issues, nil, true, order, nil)
 	if err != nil {
 		return err
 	}
 	w.oweListedWrites(leftOut)
-	if err := w.readRankOrder(ctx); err != nil {
-		return err
-	}
 	if len(refused) != 0 {
 		w.log.Info("workflow: the boot's listing was older than an issue fact the daemon had applied for these issues, so it recorded nothing of them; each waits for its next event or the next boot",
 			"issues", refused)
@@ -443,17 +444,29 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 	return nil
 }
 
-func (w *workflowRuntime) readRankOrder(ctx context.Context) error {
+func (w *workflowRuntime) committedOrder(ctx context.Context) (*intake.RankOrder, error) {
 	order, err := w.dispatch.RankOrder(ctx, w.dispatchProject)
 	if err != nil {
-		return fmt.Errorf("read Dispatch's committed order of %s: %w", w.dispatchProject, err)
+		return nil, fmt.Errorf("read Dispatch's committed order of %s: %w", w.dispatchProject, err)
+	}
+	if unread := order.Unread; unread != nil {
+		w.log.Warn("workflow: Dispatch cannot read the project's committed order, so admission keeps the order it took last, and orders what that order does not place by issue number",
+			"project", order.Project, "revision", order.Revision, "code", unread.Code, "reason", unread.Reason)
+		return nil, nil
+	}
+	return &intake.RankOrder{Project: order.Project, Revision: order.Revision, Keys: order.Keys}, nil
+}
+
+func (w *workflowRuntime) applyRankOrder(ctx context.Context, order *intake.RankOrder) error {
+	if order == nil {
+		return nil
 	}
 	id := fmt.Sprintf("rank-order:%s:%d", order.Project, order.Revision)
-	_, err = intake.ApplyFact(ctx, w.pool, "dispatch", id, intake.RankOrder{Project: order.Project, Revision: order.Revision, Keys: order.Keys}, w.handlers...)
+	_, err := intake.ApplyFact(ctx, w.pool, "dispatch", id, *order, w.handlers...)
 	return err
 }
 
-func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool, watch *listingWatch) ([]string, map[string]listedWriteOwed, error) {
+func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool, order *intake.RankOrder, watch *listingWatch) ([]string, map[string]listedWriteOwed, error) {
 	held, err := w.catchUpListedOwnWrites(ctx, issues)
 	if err != nil {
 		return nil, nil, err
@@ -562,7 +575,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				})
 			}
 		}
-		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, scope); err != nil {
+		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, scope, order); err != nil {
 			return err
 		}
 		if boot {

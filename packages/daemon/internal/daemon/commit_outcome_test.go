@@ -110,7 +110,7 @@ func newReconcileRig(t *testing.T) *reconcileRig {
 }
 
 func (r *reconcileRig) reconcile(ctx context.Context) error {
-	_, _, err := r.w.reconcileListing(ctx, r.listing, func(map[string]*record.Issue, dispatch.IssueSummary) bool { return true }, false, nil)
+	_, _, err := r.w.reconcileListing(ctx, r.listing, func(map[string]*record.Issue, dispatch.IssueSummary) bool { return true }, false, nil, nil)
 	return err
 }
 

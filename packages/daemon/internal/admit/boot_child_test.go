@@ -101,7 +101,7 @@ func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 			admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			seedLiveTree(t, pool)
 			inTx(t, pool, func(tx pgx.Tx) {
-				if err := blockers.Reconcile(context.Background(), tx, record.NewStore(), testProject, bootListing(tc.labelled)); err != nil {
+				if err := blockers.Reconcile(context.Background(), tx, record.NewStore(), testProject, bootListing(tc.labelled), nil); err != nil {
 					t.Fatalf("mirror the boot listing as the daemon's boot does before its admission reads it: %v", err)
 				}
 			})
@@ -222,7 +222,7 @@ func TestTheBootReadHoldsATodoChildThatWaitsOnUnfinishedWork(t *testing.T) {
 	seedMirror(t, pool, bootChild, "todo", blocker)
 	root := bootRoot
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: bootChild, ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &root, Rank: "B", BlockedBy: []string{blocker}, LastSeq: 7},
+		{Key: bootChild, ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &root, Rank: "B", LastSeq: 7},
 	}, 10, 10, true)
 
 	got := issue(t, pool, bootChild)

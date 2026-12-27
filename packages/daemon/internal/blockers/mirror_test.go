@@ -174,7 +174,7 @@ func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 		}, want: read},
 		{name: "a listing that does not report the eligibility", key: "LEGION-915", read: func(tx pgx.Tx) error {
 			return Reconcile(context.Background(), tx, records, testProject, []dispatch.IssueSummary{{Key: "LEGION-915", Status: "todo",
-				Parent: &parent, Rank: "UUU", Labels: labels, LastSeq: 20, BlockedBy: unmet}})
+				Parent: &parent, Rank: "UUU", Labels: labels, LastSeq: 20}})
 		}, want: unreported},
 		{name: "the release's read", key: "LEGION-914", read: apply(intake.ChildAdoption{Tree: parent, Children: []intake.AdoptedChild{
 			{Issue: "LEGION-914", Parent: parent, Status: "todo", Eligible: new(len(unmet) == 0), Seq: 20}}}), want: released},
