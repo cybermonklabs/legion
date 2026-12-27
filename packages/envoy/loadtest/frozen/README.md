@@ -82,6 +82,7 @@ The smoke fixture also checks the shaped payload, declared arguments, resources,
 - `python3 -B tests/bucket-collect-test.py`
 - `python3 -B tests/project-input-test.py`
 - `bash tests/poller-log-test.sh`
+- `bash tests/poller-race-test.sh`
 - `bash tests/smoke-test.sh`
 - `bash stub/stub-test.sh`
 - `bash tests/poller-patterns-test.sh`

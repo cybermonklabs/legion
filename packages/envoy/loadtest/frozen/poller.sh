@@ -112,6 +112,12 @@ delete_job() {
 }
 
 while :; do
+  # What the submitter wrote is read once, before the list, and its end first. A Job submitted after
+  # the list is not on it: a pass that judged it by that list would take it for one the manager no
+  # longer holds, and delete it while it runs.
+  submitted_all=false
+  [ ! -f "$RUN/submitter.done" ] || submitted_all=true
+  mapfile -t entries < <(submitted_jobs)
   if ! listed=$(manager get jobs -l "${SELECTOR:-infra-7290-frozen-run=$LABEL}" -o json 2>> "$LOG"); then
     say "cannot list the manager's Jobs; trying again"
     sleep "$POLL_SECONDS"
@@ -119,11 +125,11 @@ while :; do
   fi
   declare -A item=()
   # One jq for the whole list: each submitted Job's name, then its object, on lines of their own.
-  while read -r name && read -r json; do item[$name]=$json; done < <(jq -rc --argjson names "$(submitted_jobs | jq -s 'map(.job)')" \
+  while read -r name && read -r json; do item[$name]=$json; done < <(jq -rc --argjson names "$(printf '%s\n' "${entries[@]}" | jq -s 'map(.job)')" \
     '.items[] | select(.metadata.name as $n | $names | index($n)) | (.metadata.name, .)' <<< "$listed")
   pending=0
   # The manager records first, for every ended Job, before any log is read.
-  while read -r entry; do
+  for entry in "${entries[@]}"; do
     job=$(jq -r .job <<< "$entry")
     dir=$RUN/keep/$job
     if [ -f "$RUN/ends/$job.json" ]; then
@@ -142,9 +148,9 @@ while :; do
         '{conditions: $t, ended_at: $at, ended_epoch: $e, started_at: $s}' | write_atomic "$dir/ended.json"
       say "ended $job $type at $at; record kept"
     fi
-  done < <(submitted_jobs)
+  done
   # Then each ended Job's log, its evidence, its end file and its delete.
-  while read -r entry; do
+  for entry in "${entries[@]}"; do
     job=$(jq -r .job <<< "$entry")
     dir=$RUN/keep/$job
     [ -f "$RUN/ends/$job.json" ] && continue
@@ -166,9 +172,9 @@ while :; do
     log=$(keep_log "$job" "$entry")
     keep_evidence "$job" "$entry"
     finish "$job" "$entry" "$(jq -r .conditions "$dir/ended.json")" "$log"
-  done < <(submitted_jobs)
+  done
   unset item
-  if [ "$pending" = 0 ] && [ -f "$RUN/submitter.done" ]; then
+  if [ "$pending" = 0 ] && [ "$submitted_all" = true ]; then
     say "poller done: every Job has its end file"
     exit 0
   fi
