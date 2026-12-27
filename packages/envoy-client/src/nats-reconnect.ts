@@ -1,6 +1,6 @@
 import type { NatsConnection } from "@nats-io/nats-core";
 
-/** The most that `reconnectAfterFlush` waits for the server, unless its caller has less time. */
+/** The most that a caller of `reconnectAfterFlush` with no less time lets it wait. */
 export const RECONNECT_FLUSH_MS = 5_000;
 
 const FLUSHES = 3;
@@ -9,11 +9,13 @@ const FLUSHES = 3;
  * Reconnects `connection` once the server has taken what it published, or after `boundMs`:
  * nats.js destroys the socket of a forced reconnect with all that still waits in it. A further
  * flush covers what was published during the one before, up to three in all, so a stream that
- * never pauses does not hold the reconnect back. A connection that is down is not waited for.
+ * never pauses does not hold the reconnect back. A connection that is down is not waited for, and
+ * none is reconnected that came back by itself in the meantime (`wanted`).
  */
 export async function reconnectAfterFlush(
   connection: Pick<NatsConnection, "flush" | "reconnect" | "stats">,
-  boundMs: number = RECONNECT_FLUSH_MS
+  boundMs: number,
+  wanted: () => boolean
 ): Promise<void> {
   const late = Promise.withResolvers<false>();
   const timer = setTimeout(() => late.resolve(false), boundMs);
@@ -32,7 +34,7 @@ export async function reconnectAfterFlush(
   } finally {
     clearTimeout(timer);
   }
-  await connection.reconnect();
+  if (wanted()) await connection.reconnect();
 }
 
 function isDown(connection: object): boolean {

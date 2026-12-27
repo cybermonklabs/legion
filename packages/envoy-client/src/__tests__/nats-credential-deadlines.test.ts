@@ -316,6 +316,45 @@ describe("followNatsCredential", () => {
     expect(rig.stoppedReader()).toBe(true);
   });
 
+  test("a connection that closes while its flush is unanswered rejects at once, and is not reconnected", async () => {
+    const credential = await switched();
+    const rig = controlledConnection(credential);
+    const flushing = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    (rig.connection as { flush: () => Promise<void> }).flush = () => {
+      flushing.resolve();
+      return answer.promise;
+    };
+    const following = followNatsCredential(rig.connection, credential);
+    await flushing.promise;
+    rig.close();
+    await expect(following).rejects.toThrow(
+      "the NATS connection closed before it came back as the new session"
+    );
+    answer.resolve();
+    await turn();
+    expect(rig.reconnects()).toBe(0);
+  });
+
+  test("a connection that comes back by itself during the flush is not reconnected again", async () => {
+    const credential = await switched();
+    const rig = controlledConnection(credential);
+    const flushing = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    (rig.connection as { flush: () => Promise<void> }).flush = () => {
+      flushing.resolve();
+      return answer.promise;
+    };
+    const following = followNatsCredential(rig.connection, credential);
+    await flushing.promise;
+    credential.authenticator("nonce-again");
+    rig.push("reconnect");
+    await following;
+    answer.resolve();
+    await turn();
+    expect(rig.reconnects()).toBe(0);
+  });
+
   test("a connection that never comes back rejects 8 s after the token lands, and stops its reader", async () => {
     const credential = await switched();
     const rig = controlledConnection(credential);

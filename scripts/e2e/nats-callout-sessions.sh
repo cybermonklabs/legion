@@ -728,7 +728,7 @@ connection_of() {
 }
 token_ends_at() {
   curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024" |
-    jq -r --arg u "session/$1" --argjson life "$token_seconds" '[.connections[]? | select(.authorized_user == $u) | .start | sub("\\.[0-9]+"; "") | fromdate] | min + $life | floor'
+    jq -r --arg u "session/$1" --argjson life "$token_seconds" '[.connections[]? | select(.authorized_user == $u) | .start | sub("\\.[0-9]+"; "") | fromdate] | if length == 0 then empty else min + $life | floor end'
 }
 outlived() {
   [ "$(date +%s)" -gt "$(($2 + 2))" ] && admitted_as "$1"
@@ -751,7 +751,9 @@ if [ "$packed" = true ]; then
   done
   for label in omp claude "${codex_labels[@]}"; do
     session=$(session_of "$label")
-    if ! wait_for 75 renewed_since "$session" "${connected[$label]}"; then
+    if [ -z "${connected[$label]}" ] || [ -z "${token_ends[$label]}" ]; then
+      failed "token-renewed ($label)" "the hub listed no connection of session/$session to renew"
+    elif ! wait_for 75 renewed_since "$session" "${connected[$label]}"; then
       failed "token-renewed ($label)" "the hub still lists connection ${connected[$label]} of session/$session after 75 s"
     elif ! wait_for 75 outlived "$session" "${token_ends[$label]}"; then
       failed "token-renewed ($label)" "the hub lists no connection admitted as session/$session once the token of connection ${connected[$label]} had ended"

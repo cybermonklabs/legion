@@ -9,11 +9,13 @@ body: |-
   one's failure decides, and only the same refusal twice in a row closes a connection for good. A
   reconnect for a renewed token, or for a session switch, first waits until the server has taken
   what the connection published, for at most 5 seconds.
-  A failure of a dial or a connection leads to the same act as before, with two exceptions. A
+  A failure of a dial or a connection leads to the same act as before, with three exceptions. A
   `ws://` server address, or an inbox prefix with a wildcard, is refused at once, where it was
   dialed for 25 seconds first; so is a `wss://` address that holds a second address. A server that
   reports an authentication timeout on a live connection and leaves it open is dialed again, where
-  the old client kept the connection.
+  the old client kept the connection. An `INFO` that cannot be read fails its dial at once, where the
+  old client waited out the dial: so a session with a second address or server hears a refusal from
+  that one too, and one with no broker token no longer closes for good on it.
   The text of a connection error changes: a refused connection reads `connection refused`, where
   it read `CONNECTION_REFUSED`. The way back is the release before this one.
 time: 2026-12-12T02:12:34Z

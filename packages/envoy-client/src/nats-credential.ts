@@ -527,7 +527,9 @@ export function keepNatsCredential(
       await credential.renew(AbortSignal.timeout(TRADE_DEADLINE_MS));
       landed = Date.now();
       if (stopped) return;
-      if (credential.needsReconnect()) await reconnectAfterFlush(connection);
+      if (credential.needsReconnect()) {
+        await reconnectAfterFlush(connection, RECONNECT_FLUSH_MS, credential.needsReconnect);
+      }
     } catch (error) {
       if (stopped) return;
       if (error instanceof SessionMovedError) {
@@ -660,12 +662,15 @@ export async function followNatsCredential(
   const reconnectMs = Math.max(0, Math.min(FOLLOW_RECONNECT_MS, bound - (Date.now() - started)));
   const flushMs = Math.min(RECONNECT_FLUSH_MS, reconnectMs / 4);
   const deadline = AbortSignal.timeout(reconnectMs);
+  let following = true;
+  const reconnect = () =>
+    reconnectAfterFlush(connection, flushMs, () => following && credential.needsReconnect());
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const back = (async () => {
     for await (const status of statuses) {
       if (status.type !== "reconnect") continue;
       if (!credential.needsReconnect()) return;
-      reconnectAfterFlush(connection, flushMs).catch(() => {});
+      reconnect().catch(() => {});
     }
     throw new LoggableError(
       "the NATS connection's status ended before it came back as the new session"
@@ -683,14 +688,13 @@ export async function followNatsCredential(
     );
   if (deadline.aborted) expire();
   else deadline.addEventListener("abort", expire, { once: true });
+  const outcome = Promise.race([back, closed, late.promise]);
   try {
-    await reconnectAfterFlush(connection, flushMs);
-    await Promise.race([back, closed, late.promise]);
+    await Promise.race([reconnect(), outcome]);
+    await outcome;
   } finally {
+    following = false;
     deadline.removeEventListener("abort", expire);
     statuses.stop?.();
-    back.catch(() => {});
-    closed.catch(() => {});
-    late.promise.catch(() => {});
   }
 }

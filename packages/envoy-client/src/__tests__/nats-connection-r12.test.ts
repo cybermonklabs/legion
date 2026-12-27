@@ -112,9 +112,10 @@ test("a WSS session cannot fall back to a TCP or cleartext WebSocket server", ()
   }
 });
 
-test("a WSS address that nats.js would dial at another host is refused", () => {
+test("a WSS address that nats.js would dial at another address is refused", () => {
   for (const server of [
     "wss://hub.example/relay?origin=https://other.example/",
+    "wss://hub.example/relay?origin=https://hub.example/other",
     "wss://hub.example/a://other.example/x",
   ]) {
     const dialed = () =>
@@ -125,6 +126,18 @@ test("a WSS address that nats.js would dial at another host is refused", () => {
       });
     expect(dialed).toThrow("must hold no second address");
     expect(natsDialedAddress(server)).toBeUndefined();
+  }
+});
+
+test("a server address is dialed without the space around it", () => {
+  for (const address of ["wss://hub.example/relay?a=b", "nats://hub.example:4222"]) {
+    const { servers } = natsConnectionOptions({
+      servers: [`\n ${address} \n`],
+      name: "test",
+      credential: { kind: "seed", seed },
+    });
+    expect(servers).toEqual([address]);
+    expect(natsDialedAddress(`\n ${address} \n`)?.host).toBe("hub.example");
   }
 });
 

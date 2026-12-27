@@ -62,8 +62,8 @@ function checkWssServer(server: string): void {
   let url: URL;
   let dialed: URL;
   try {
-    url = new URL(server.trim());
-    dialed = new URL(wsUrlParseFn(server.trim()));
+    url = new URL(server);
+    dialed = new URL(wsUrlParseFn(server));
   } catch {
     throw new LoggableError("a NATS WebSocket server address is invalid");
   }
@@ -72,7 +72,11 @@ function checkWssServer(server: string): void {
       "a NATS WebSocket server must use WSS without URL credentials or a fragment"
     );
   }
-  if (dialed.host !== url.host) {
+  if (
+    dialed.host !== url.host ||
+    dialed.pathname !== url.pathname ||
+    dialed.search !== url.search
+  ) {
     throw new LoggableError("a NATS WebSocket server address must hold no second address");
   }
 }
@@ -82,15 +86,16 @@ export function natsConnectionOptions(input: {
   readonly name: string;
   readonly credential: NatsCredential;
 }): WsConnectionOptions {
-  const websocket = input.servers.some((server) => WSS_SERVER.test(server.trim()));
+  const servers = input.servers.map((server) => server.trim());
+  const websocket = servers.some((server) => WSS_SERVER.test(server));
   if (websocket) {
-    if (input.servers.some((server) => !WSS_SERVER.test(server.trim()))) {
+    if (servers.some((server) => !WSS_SERVER.test(server))) {
       throw new LoggableError("NATS WebSocket servers cannot be mixed with other transports");
     }
-    for (const server of input.servers) checkWssServer(server);
+    for (const server of servers) checkWssServer(server);
   }
   return {
-    servers: [...input.servers],
+    servers,
     ...(websocket ? { wssOnly: true, ignoreClusterUpdates: true } : {}),
     name: input.name,
     ...natsAuthOptions(input.credential),
@@ -189,9 +194,10 @@ export function brokerRedialDelays(
   };
 }
 
-export function natsDialedAddress(server: string): { host: string; port: number } | undefined {
+export function natsDialedAddress(setting: string): { host: string; port: number } | undefined {
+  const server = setting.trim();
   try {
-    const websocket = WSS_SERVER.test(server.trim());
+    const websocket = WSS_SERVER.test(server);
     if (websocket) checkWssServer(server);
     const list = new Servers({
       urlParseFn: websocket ? wsUrlParseFn : (entry: string) => entry,
