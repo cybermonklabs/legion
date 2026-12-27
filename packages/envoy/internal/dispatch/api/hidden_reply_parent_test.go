@@ -15,7 +15,10 @@ import (
 
 func TestAReplyWhoseParentIsHiddenNamesNoParent(t *testing.T) {
 	t.Parallel()
-	const path = "/api/v1/agents/" + recipientInOpen + "/messages"
+	const (
+		path       = "/api/v1/agents/" + recipientInOpen + "/messages"
+		parentText = "The vault's build passed."
+	)
 	broker := ciphertokentest.NewStubBroker(t)
 	rig := newMessageRecipientRig(t, messageRecipientOptions{broker: broker, relay: true})
 	caller := newBrokerCaller(t)
@@ -33,7 +36,7 @@ func TestAReplyWhoseParentIsHiddenNamesNoParent(t *testing.T) {
 	awaitRelayAndOutboxIdle(t, rig.database)
 	answered := httptest.NewRecorder()
 	rig.handler.ServeHTTP(answered, caller.presenting(t, http.MethodPost, "/api/v1/messages/"+asked+"/reply", "a-worker-of-the-vault", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": recipientInOpen}, "attempt": 1, "body": "The vault's build passed.",
+		"actor": map[string]any{"kind": "session", "id": recipientInOpen}, "attempt": 1, "body": parentText,
 	}))
 	parent := requireCreatedMessage(t, answered).ID
 	reply := requireCreatedMessage(t, rig.person(recipientInsider).send(t, http.MethodPost, path, map[string]any{
@@ -94,8 +97,8 @@ func TestAReplyWhoseParentIsHiddenNamesNoParent(t *testing.T) {
 	for _, place := range places {
 		t.Run(place.name, func(t *testing.T) {
 			outside := place.read(t, recipientOutside, model.Viewer{Person: recipientOutside, Open: true, AnyPrivate: true, Sees: []string{"OPEN"}})
-			if !strings.Contains(outside, reply) || strings.Contains(outside, parent) {
-				t.Errorf("an outsider reads %s, want the reply %s without its parent %s", outside, reply, parent)
+			if !strings.Contains(outside, reply) || strings.Contains(outside, parent) || strings.Contains(outside, parentText) {
+				t.Errorf("an outsider reads %s, want the reply %s without its parent %s and the parent's text", outside, reply, parent)
 			}
 			inside := place.read(t, recipientInsider, model.Viewer{Person: recipientInsider, Open: true, AnyPrivate: true, Sees: []string{"OPEN", "VAULT"}})
 			if !strings.Contains(inside, reply) || !strings.Contains(inside, parent) {

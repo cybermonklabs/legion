@@ -135,19 +135,12 @@ func openTextSearchStore(t *testing.T) *Store {
 func TestATextSearchFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 	t.Parallel()
 	database := openTextSearchStore(t)
-	for _, reader := range []struct {
+	type searchReader struct {
 		name   string
 		viewer Viewer
 		want   []string
-	}{
-		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, []string{"copied", "hidden", "open", "owned", "unfilled"}},
-		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, []string{"open", "owned", "unfilled"}},
-		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, []string{"open"}},
-		{"a person who is a party of a row with no project", Viewer{Person: "carol"}, []string{"owned"}},
-		{"the reader of a reserved item", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"open", "owned", "reserved"}},
-		{"a session of one project", Viewer{Sees: []string{"SEEDB"}, Session: "text-search-session"}, []string{"hidden"}},
-		{"no viewer", Viewer{}, nil},
-	} {
+	}
+	gives := func(reader searchReader) {
 		for _, table := range textSearchTables {
 			t.Run(reader.name+"/"+table.name, func(t *testing.T) {
 				want := slices.DeleteFunc(slices.Clone(reader.want), func(label string) bool {
@@ -167,6 +160,21 @@ func TestATextSearchFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 			})
 		}
 	}
+	everyProject := Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}
+	unreserved := []string{"copied", "hidden", "open", "owned", "unfilled"}
+	for _, reader := range []searchReader{
+		{"a full member of the private project", everyProject, unreserved},
+		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, []string{"open", "owned", "unfilled"}},
+		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, []string{"open"}},
+		{"a person who is a party of a row with no project", Viewer{Person: "carol"}, []string{"owned"}},
+		{"the reader of a reserved item", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"open", "owned", "reserved"}},
+		{"a session of one project", Viewer{Sees: []string{"SEEDB"}, Session: "text-search-session"}, []string{"hidden"}},
+		{"no viewer", Viewer{}, nil},
+	} {
+		gives(reader)
+	}
+	changeRow(t, database, `update projects set visibility = 'public' where key = 'SEEDB'`)
+	gives(searchReader{"a full member while everything is public", everyProject, unreserved})
 }
 
 func TestATextSearchFunctionTakesItsLimitAfterThePolicy(t *testing.T) {
