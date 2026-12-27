@@ -391,22 +391,20 @@ func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
+	var held bool
+	if err := s.deps.Store.Pool.QueryRow(r.Context(),
+		`select exists(select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !held {
+		s.writeHandlerError(w, r, pgx.ErrNoRows)
+		return
+	}
 	read, err := issuesStepTasks(r.Context(), s.deps.Store.Pool, []string{key})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	if !slices.ContainsFunc(read[key].Tasks, func(task model.StepTask) bool { return len(task.Steps) > 0 }) {
-		var held bool
-		if err := s.deps.Store.Pool.QueryRow(r.Context(),
-			`select exists(select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if !held {
-			s.writeHandlerError(w, r, pgx.ErrNoRows)
-			return
-		}
 	}
 	WriteJSON(w, http.StatusOK, read[key])
 }
