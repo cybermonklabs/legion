@@ -161,8 +161,8 @@ jobs:
             local -a args=()
             raw=$(jq -er --arg f "$family" '
               (.[$f] | select(type == "object")) as $e
-              | ($e.npm // []) as $npm
-              | ($e.patch_paths // []) as $patch
+              | $e.npm as $npm
+              | $e.patch_paths as $patch
               | ($e.paths | select(type == "array" and length > 0)) as $paths
               | select(($npm | type == "array") and ($patch | type == "array"))
               | [($npm[] | "--npm", .), ($patch[] | "--patch-path", .), "--", $paths[]]

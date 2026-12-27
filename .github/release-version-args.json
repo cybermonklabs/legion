@@ -100,6 +100,7 @@
     ]
   },
   "legion": {
+    "npm": [],
     "patch_paths": [
       "packages/daemon/internal/prompts/roles/",
       "packages/pi-shared/src/role-skills.json",
@@ -205,6 +206,7 @@
     ]
   },
   "legion_envoy": {
+    "npm": [],
     "patch_paths": [
       "scripts/third-party-notices.ts",
       "scripts/go-third-party-notices.sh",

@@ -53,8 +53,8 @@ def load_version_args():
 def version_args(family):
     entry = load_version_args()[family]
     return [
-        *(item for name in entry.get("npm", ()) for item in ("--npm", name)),
-        *(item for path in entry.get("patch_paths", ()) for item in ("--patch-path", path)),
+        *(item for name in entry["npm"] for item in ("--npm", name)),
+        *(item for path in entry["patch_paths"] for item in ("--patch-path", path)),
         "--",
         *entry["paths"],
     ]
@@ -1486,7 +1486,7 @@ class ReleaseWorkflowsTest(unittest.TestCase):
         for family, (prefix, _, _, uses_args, _) in FAMILIES.items():
             if uses_args:
                 entry = load_version_args()[family]
-                self.assertTrue(set(entry.get("patch_paths", ())) <= set(entry["paths"]), family)
+                self.assertTrue(set(entry["patch_paths"]) <= set(entry["paths"]), family)
                 self.assertEqual(inputs[prefix], version_args(family))
         self.assertTrue({f"fixture-dependency/{target}/" for target in ("linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64")} <= set(inputs["envoy-infra-v"]))
         self.assertEqual(Counter(row[1:] for row in run.ledger("consume")), Counter([
