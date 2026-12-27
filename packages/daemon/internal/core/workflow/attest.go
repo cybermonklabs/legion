@@ -860,20 +860,29 @@ func mergedImplementations(tasks []Task, t Task) []string {
 }
 
 // taskAuthors are the agents that wrote an implementation of the task: the agent of each of its
-// implementing steps. A step that only prepares a branch writes none of it and is no author, and
-// an agent a step does not name cannot be read as one.
-func taskAuthors(tasks []Task, id string) []string {
+// implementing steps. A step that only prepares a branch writes none of it and is no author. It
+// reports known false where the task has no implementing step, or where one of them names no
+// agent: a list that silently dropped an unnamed writer would read as a complete one, and then
+// clear the one agent it could not name.
+func taskAuthors(tasks []Task, id string) (authors []string, known bool) {
 	input, ok := taskOf(tasks, id)
 	if !ok {
-		return nil
+		return nil, false
 	}
-	var authors []string
+	wrote := false
 	for _, step := range input.Line {
-		if step.Implements && step.Agent != "" && !slices.Contains(authors, step.Agent) {
+		if !step.Implements {
+			continue
+		}
+		wrote = true
+		if step.Agent == "" {
+			return nil, false
+		}
+		if !slices.Contains(authors, step.Agent) {
 			authors = append(authors, step.Agent)
 		}
 	}
-	return authors
+	return authors, wrote
 }
 
 // attestingAgent is the agent of the step an attestation was made at, which is the agent that
@@ -892,8 +901,10 @@ func attestingAgent(tasks []Task, a Attestation) string {
 // holds no such pass, so the merge waits for one, and losing the last check that gave one puts the
 // merge back behind this: R24's requirement is not waived by cancelling the check that answered
 // it. An attestation whose step names no agent establishes nobody, so it is no independent pass
-// either: the absence of an identity is not an independent identity. Only a plan that attests
-// nothing reaches no merge gate at all, which is R19's third group and the one waiver.
+// either: the absence of an identity is not an independent identity, and neither is an author list
+// that names nobody or drops a writer it could not name. Only a plan that attests nothing reaches
+// no merge gate at all, which is R19's third group and the one waiver. A plan with no checker
+// registers under R14 and waits here.
 //
 // An attestation by an author of the work still covers that work for everything else the gate
 // asks, and only fails to answer this one, so where another pass of the same work stands from an
@@ -901,10 +912,10 @@ func attestingAgent(tasks []Task, a Attestation) string {
 func independentlyAttested(s State, t Task) bool {
 	for _, id := range mergedImplementations(s.Tasks, t) {
 		input, ok := taskOf(s.Tasks, id)
-		if !ok {
+		authors, known := taskAuthors(s.Tasks, id)
+		if !ok || !known {
 			return false
 		}
-		authors := taskAuthors(s.Tasks, id)
 		stands := slices.ContainsFunc(s.Evidence, func(a Attestation) bool {
 			agent := attestingAgent(s.Tasks, a)
 			return a.Task == id && agent != "" && !slices.Contains(authors, agent) &&
