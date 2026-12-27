@@ -129,6 +129,9 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 			partial(33, "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Query whose SQL the rule cannot read, so cannot tell from a write"),
 			partial(39, "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Query whose SQL the rule cannot read, so cannot tell from a write"),
 			partial(46, "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip whose SQL the rule cannot read, so cannot tell from a write"),
+			partial(48, "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			partial(50, "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Query whose SQL the rule cannot read, so cannot tell from a write"),
+			partial(52, "a bare write: with incoming as (select 1) update notes set seen = true"),
 		)
 	}
 	slices.Sort(want)

@@ -44,4 +44,12 @@ func (s *server) partialQueries(w http.ResponseWriter, r *http.Request) {
 	var batch pgx.Batch
 	batch.Queue(p.prefix() + " where id = $1")
 	_ = s.pool.SendBatchInOneTrip(ctx, &batch)
+	moved := "\nWITH incoming as (select 1) " + p.prefix()
+	_ = s.pool.Query(ctx, moved)
+	joinedTail := seenNotes("with incoming as (select 1) " + p.clause())
+	_ = s.pool.Query(ctx, joinedTail)
+	whole := "with incoming as (select 1) " + partialPrefix()
+	_ = s.pool.Query(ctx, whole)
+	read := "with incoming as (select 1) select id from notes"
+	_ = s.pool.Query(ctx, read)
 }

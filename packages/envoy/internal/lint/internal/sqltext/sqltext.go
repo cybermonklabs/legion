@@ -68,18 +68,20 @@ func (r *Result) Text(expression ast.Expr) (text string, ok bool) {
 // BuiltText follows local bindings and actual return values of functions in the package. Its text
 // joins every alternative the expression may hold with semicolons, so it is an aggregate to search,
 // not necessarily one executable query. As in Text, a concatenation drops a part known only at run
-// time: a parameter, a field, or the result of a method or of another package. Unlike Text, it leaves
-// the aggregate unread where an alternative drops its first part, which holds the statement's verb.
-// Cyclic, escaped or unsupported own bindings leave the aggregate unread. Exhausted step, alternative
-// and byte budgets discard the aggregate and stop expansion.
+// time: a parameter, a field, or the result of a method or of another package. Unlike Text, it
+// answers false beside the text where that part may hold the statement's verb: where it comes
+// first, and anywhere in a statement that starts with "with". Cyclic, escaped or unsupported own
+// bindings leave the aggregate unread. Exhausted step, alternative and byte budgets discard the
+// aggregate and stop expansion.
 func (r *Result) BuiltText(expression ast.Expr) (string, bool) {
 	r.builders.Do(func() { r.sources = r.fold.textSources(r.Files) })
 	evaluation := &textEvaluation{sources: r.sources, active: map[types.Object]bool{}, work: maxTextWork, bytes: maxTextBytes}
 	value := evaluation.text(expression, nil)
-	if value.dropsHead() || !evaluation.retain(value.size+2*len(value.texts)) {
+	if value.unknown || !evaluation.retain(value.size+2*len(value.texts)) {
 		return "", false
 	}
-	return strings.Join(value.texts, "; "), true
+	mayHideVerb := value.headless || value.gapped && slices.ContainsFunc(value.texts, withClause.MatchString)
+	return strings.Join(value.texts, "; "), !mayHideVerb
 }
 
 func (r *Result) In(node ast.Node) []Statement {
@@ -464,11 +466,14 @@ type textValue struct {
 	unknown  bool
 	refused  bool
 	headless bool
+	gapped   bool
 }
 
 func (v textValue) dropsHead() bool { return v.unknown || v.headless }
 
 func blank(text string) bool { return strings.TrimSpace(text) == "" }
+
+var withClause = regexp.MustCompile(`(?i)^\s*with\b`)
 
 var refusedText = textValue{unknown: true, refused: true}
 
@@ -519,6 +524,7 @@ func (e *textEvaluation) either(value, part textValue) textValue {
 		unknown:  value.unknown || part.unknown,
 		refused:  value.refused || part.refused,
 		headless: value.headless || part.headless,
+		gapped:   value.gapped || part.gapped,
 	}
 }
 
@@ -627,6 +633,7 @@ func (e *textEvaluation) concatenation(node *ast.BinaryExpr, parameters map[*typ
 	}
 	refused := left.refused || right.refused
 	headless := left.dropsHead() || right.dropsHead() && slices.ContainsFunc(left.texts, blank)
+	gapped := left.unknown || left.gapped || right.unknown || right.gapped
 	if len(left.texts) == 0 && len(right.texts) == 0 {
 		return textValue{unknown: true, refused: refused}
 	}
@@ -644,7 +651,7 @@ func (e *textEvaluation) concatenation(node *ast.BinaryExpr, parameters map[*typ
 	if count > maxAlternatives || !e.spend(count) || !e.retain(size) {
 		return e.exhaust()
 	}
-	value := textValue{texts: make([]string, 0, count), size: size, unknown: refused, refused: refused, headless: headless}
+	value := textValue{texts: make([]string, 0, count), size: size, unknown: refused, refused: refused, headless: headless, gapped: gapped}
 	for _, before := range left.texts {
 		for _, after := range right.texts {
 			value.texts = append(value.texts, before+after)
