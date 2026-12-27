@@ -68,6 +68,8 @@ func (s *KeySpellings) add(key string) {
 	s.segments[strings.Clone(segments)] = struct{}{}
 }
 
+// Of answers each spelling of this owner and repo that the keys of the read hold, which differs
+// from the arguments in case alone. It yields nothing when no key names them.
 func (s KeySpellings) Of(owner, repo string) iter.Seq2[string, string] {
 	wanted := cievidence.Segment(owner) + "." + cievidence.Segment(repo)
 	return func(yield func(owner, repo string) bool) {
