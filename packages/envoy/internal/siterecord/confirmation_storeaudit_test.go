@@ -173,6 +173,17 @@ func awaitEnded(t *testing.T, path string) ([]record, map[uint64]string) {
 	return resolved(t, path)
 }
 
+func requireNoResponseOwner(t *testing.T, c *connection) {
+	t.Helper()
+	requests.Lock()
+	defer requests.Unlock()
+	for _, r := range requests.responders {
+		if r.connection == c {
+			t.Errorf("request %d still owns a response path, want none on its connection", r.id)
+		}
+	}
+}
+
 func framesHold(r record, function string) bool {
 	for _, f := range r.Frames {
 		if strings.HasSuffix(f.Function, "."+function) {
@@ -955,6 +966,125 @@ func TestAClosingFenceTakesARequestQueuedOnANewerSocketAsItReads(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // t.Setenv in recorderFile changes the process-wide recorder destination.
+func TestAClosingFenceFollowsTheReplacementOfAClosedSocket(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		late bool
+	}{
+		{"queued before the closed socket is read", false},
+		{"queued as the replacement is read", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			path := recorderFile(t)
+			uri := startRefusing(t)
+			ctx := testwait.Context(t)
+			conn, dialer := tracedConnection(t, uri, asUser(uri, "reader"), nats.ReconnectWait(10*time.Millisecond), nats.ErrorHandler(quiet))
+			state := connectionFor(conn)
+			replaced := dialer.source()
+			replaced.Closed = true
+			newest := reconnected(t, conn, dialer)
+			opened, sending := make(chan struct{}), make(chan struct{})
+			send := sync.OnceFunc(func() { close(sending) })
+			t.Cleanup(send)
+			js := tracedContext(t, conn, nats.ClientTrace{RequestSent: func(string, []byte) {
+				close(opened)
+				<-sending
+			}})
+			returned := make(chan error, 1)
+			go func() {
+				_, err := js.StreamNameBySubject("refused", nats.Context(ctx))
+				returned <- err
+			}()
+			testwait.Receive(t, "the request to open", opened)
+			queue := func() {
+				send()
+				testwait.Until(t, "the request to queue on the replacement", func() (int, bool) {
+					count := len(eligibleCandidates(state, newest.Socket))
+					return count, count == 1
+				})
+			}
+			if !row.late {
+				queue()
+			}
+			var looks atomic.Int64
+			state.transport.Snapshot = func() Source {
+				look := looks.Add(1)
+				if look == 1 {
+					return replaced
+				}
+				if look == 2 && row.late {
+					queue()
+				}
+				return newest
+			}
+			Closing(conn)
+			conn.Close()
+			send()
+			if err := testwait.Receive(t, "the cut-off request to return", returned); !errors.Is(err, nats.ErrConnectionClosed) {
+				t.Fatalf("the cut-off request returned %v, want the closed connection's error", err)
+			}
+			awaitEnded(t, path)
+			requireNoResponseOwner(t, state)
+			lines := recorderLines(t, path)
+			if len(lines) != 2 || lines[1].Event != "confirmed" || lines[1].LocalAddr != newest.LocalAddr ||
+				lines[1].RemoteAddr != newest.RemoteAddr || newest.LocalAddr == replaced.LocalAddr {
+				t.Fatalf("recorded %+v, want the STREAM.NAMES confirmed on the replacement %s", lines, newest.LocalAddr)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // t.Setenv in recorderFile changes the process-wide recorder destination.
+func TestClosingALostConnectionWaitsForNoReceipt(t *testing.T) {
+	path := recorderFile(t)
+	_, uri := testnats.Start(t)
+	ctx := testwait.Context(t)
+	conn, dialer := tracedConnection(t, uri, nats.ReconnectWait(time.Hour))
+	state := connectionFor(conn)
+	opened, sending := make(chan struct{}), make(chan struct{})
+	send := sync.OnceFunc(func() { close(sending) })
+	t.Cleanup(send)
+	js := tracedContext(t, conn, nats.ClientTrace{RequestSent: func(string, []byte) {
+		close(opened)
+		<-sending
+	}})
+	returned := make(chan error, 1)
+	go func() {
+		_, err := js.StreamInfo("lost", nats.Context(ctx))
+		returned <- err
+	}()
+	testwait.Receive(t, "the request to open", opened)
+	state.transport.Snapshot = func() Source {
+		source := dialer.source()
+		source.Closed = true
+		return source
+	}
+	dialer.kick()
+	testwait.Until(t, "the connection to lose its socket", func() (bool, bool) {
+		reconnecting := conn.IsReconnecting()
+		return reconnecting, reconnecting
+	})
+	began := time.Now()
+	Closing(conn)
+	if took := time.Since(began); took >= time.Second {
+		t.Fatalf("Closing took %s on a lost connection, want no wait for its request's receipt", took)
+	}
+	if _, ends := resolved(t, path); len(ends) != 0 {
+		t.Fatalf("Closing ended %v on a lost connection, want its request left to the close", ends)
+	}
+	conn.Close()
+	candidates, ends := awaitEnded(t, path)
+	if len(candidates) != 1 || ends[candidates[0].ID] != "dropped" {
+		t.Fatalf("candidates %+v ending %v, want the unsent request dropped by the close", candidates, ends)
+	}
+	requireNoResponseOwner(t, state)
+	send()
+	if err := testwait.Receive(t, "the unsent request to return", returned); !errors.Is(err, nats.ErrConnectionClosed) {
+		t.Fatalf("the unsent request returned %v, want the closed connection's error", err)
+	}
+}
+
 // TestTheRecorderLetsAClosedConnectionGo: the recorder holds no connection past its close, whether
 // or not it knows the connection's socket. It fails where a closed connection stays in the
 // recorder's table until the process ends.
@@ -1509,6 +1639,135 @@ func TestRepeatedRequestPathsHaveOnlyTheirNewestResponseOwner(t *testing.T) {
 			}
 		})
 	}
+}
+
+func handleStreamInfo(t *testing.T, uri string, handle nats.MsgHandler) {
+	t.Helper()
+	responder, err := nats.Connect(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(responder.Close)
+	if _, err := responder.Subscribe("$JS.API.STREAM.INFO.same", handle); err != nil {
+		t.Fatal(err)
+	}
+	if err := responder.Flush(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func respondWithStream(request *nats.Msg) error {
+	return request.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"same"}}`))
+}
+
+func TestAnUnrecordedSendTakesTheResponsePathOfAPendingRequest(t *testing.T) {
+	path := recorderFile(t)
+	_, uri := testnats.StartConfig(t, "", nil, true)
+	base, cancelBase := context.WithTimeout(testwait.Context(t), time.Minute)
+	defer cancelBase()
+	recorded, cancelRecorded := context.WithCancel(base)
+	defer cancelRecorded()
+	handleStreamInfo(t, uri, func(request *nats.Msg) {
+		if recorded.Err() == nil {
+			cancelRecorded()
+		} else if err := respondWithStream(request); err != nil {
+			t.Errorf("answer the unrecorded request: %v", err)
+		}
+	})
+	conn, _ := tracedConnection(t, uri)
+	state := connectionFor(conn)
+	read := unwrappedStreamRead(t, conn)
+	for i, send := range []struct {
+		name string
+		ctx  context.Context
+		want error
+	}{
+		{"recorded", recorded, context.Canceled},
+		{"unrecorded", base, nil},
+	} {
+		if i == 1 {
+			if err := os.Unsetenv(sitesVariable); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := read(send.ctx); !errors.Is(err, send.want) {
+			t.Fatalf("the %s request returned %v, want %v", send.name, err, send.want)
+		}
+		if candidates, ends := resolved(t, path); len(candidates) != 1 || len(ends) != 0 {
+			t.Fatalf("after the %s request, candidates %+v ended %v, want only the canceled one, pending", send.name, candidates, ends)
+		}
+	}
+	t.Setenv(sitesVariable, path)
+	conn.Close()
+	candidates, ends := awaitEnded(t, path)
+	if len(candidates) != 1 || ends[candidates[0].ID] != "dropped" {
+		t.Fatalf("candidates %+v ended %v, want the canceled request dropped by the close", candidates, ends)
+	}
+	requireNoResponseOwner(t, state)
+}
+
+//nolint:paralleltest // t.Setenv in recorderFile changes the process-wide recorder destination.
+func TestTwoGoroutinesOfOneClosureTakeTheirOwnReplies(t *testing.T) {
+	path := recorderFile(t)
+	_, uri := testnats.StartConfig(t, "", nil, true)
+	requested := make(chan *nats.Msg, 2)
+	handleStreamInfo(t, uri, func(request *nats.Msg) { requested <- request })
+	conn, _ := tracedConnection(t, uri)
+	state := connectionFor(conn)
+	held, sending := make(chan struct{}), make(chan struct{})
+	send := sync.OnceFunc(func() { close(sending) })
+	t.Cleanup(send)
+	var sent atomic.Int64
+	js, err := conn.JetStream(LegacyTrace(conn, []nats.JSOpt{nats.ClientTrace{RequestSent: func(string, []byte) {
+		if sent.Add(1) == 2 {
+			close(held)
+			<-sending
+		}
+	}}})...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := legacyStreamRead(js)
+	ctx := testwait.Context(t)
+	returned := make(chan error, 2)
+	request := func() {
+		_, err := read(ctx)
+		returned <- err
+	}
+	go request()
+	first := testwait.Receive(t, "the first goroutine's request", requested)
+	go request()
+	testwait.Receive(t, "the second goroutine's request to open", held)
+	var paths []string
+	requests.Lock()
+	for _, r := range requests.open {
+		if r.connection == state {
+			paths = append(paths, r.response.frames)
+		}
+	}
+	requests.Unlock()
+	if len(paths) != 2 || paths[0] == "" || paths[0] != paths[1] {
+		t.Fatalf("the open requests have the frames %q, want two equal paths", paths)
+	}
+	if err := respondWithStream(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the first goroutine's request to return", returned); err != nil {
+		t.Fatalf("the first goroutine's request returned %v, want its stream", err)
+	}
+	send()
+	if err := respondWithStream(testwait.Receive(t, "the second goroutine's request", requested)); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the second goroutine's request to return", returned); err != nil {
+		t.Fatalf("the second goroutine's request returned %v, want its stream", err)
+	}
+	conn.Close()
+	candidates, ends := awaitEnded(t, path)
+	if len(candidates) != 2 || ends[candidates[0].ID] != "confirmed" || ends[candidates[1].ID] != "confirmed" {
+		t.Fatalf("candidates %+v ended %v, want each request confirmed by its own reply", candidates, ends)
+	}
+	requireNoResponseOwner(t, state)
 }
 
 func reconnected(t *testing.T, conn *nats.Conn, dialer *socketDialer) Source {

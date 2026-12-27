@@ -117,7 +117,25 @@ func checkRecord(manifest *BuildManifest, digest string, list storesites.List, r
 	return checkReport(list, p, run, record.Report)
 }
 
+func checkHubStores(run RunSelection, stores []string) error {
+	for i, store := range stores {
+		if store == "" || i > 0 && stores[i-1] >= store {
+			return fmt.Errorf("the hub's stores are not sorted unique names: %q", stores)
+		}
+	}
+	switch {
+	case run.Scenario == ScenarioEmpty && len(stores) != 0:
+		return fmt.Errorf("the empty hub holds stores: %q", stores)
+	case run.Scenario == ScenarioMissing && slices.Contains(stores, run.Variant):
+		return fmt.Errorf("the hub holds the store %s whose absence the run requires", run.Variant)
+	}
+	return nil
+}
+
 func checkSkip(list storesites.List, release storesites.Release, p storesites.Process, run RunSelection, skip Skip) error {
+	if err := checkHubStores(run, skip.Stores); err != nil {
+		return err
+	}
 	switch skip.Reason {
 	case SkipSameGrant:
 		if run.Grant != GrantLessAbsent || run.Scenario == ScenarioOwn {
@@ -165,6 +183,12 @@ func checkReport(list storesites.List, p storesites.Process, run RunSelection, r
 	case len(report.Operations) == 0:
 		return errors.New("the run shows no store request, so it holds the other build's to nothing")
 	}
+	if err := checkHubStores(run, report.Stores); err != nil {
+		return err
+	}
+	if setting, ok := TimingSettings[p.Command[0]]; ok && (len(report.Timing) != 1 || report.Timing[setting] != PeriodCap.String()) {
+		return fmt.Errorf("the rig's timing settings are %v, want only %s=%s", report.Timing, setting, PeriodCap)
+	}
 	for i, operation := range report.Operations {
 		if err := operation.Validate(); err != nil {
 			return fmt.Errorf("the run's store requests do not decode: %w", err)
@@ -193,12 +217,23 @@ func checkReport(list storesites.List, p storesites.Process, run RunSelection, r
 		if err := checkStart(start, report.Build, required, barrier); err != nil {
 			return fmt.Errorf("start %d: %w", i+1, err)
 		}
+		if report.Build == Tagged && i == 0 && slices.Contains(events, "reconnect") &&
+			!slices.ContainsFunc(start.Gates, func(gate RecorderGate) bool { return gate.Event == "reconnect" }) {
+			return errors.New("the tagged start drove reconnect without a recorder gate")
+		}
 	}
 	if len(events) > 0 {
 		start := report.Starts[0]
 		completed, err := time.Parse(time.RFC3339Nano, start.EventsCompleted)
 		if err != nil {
 			return fmt.Errorf("the start gives no completion time of its events: %w", err)
+		}
+		ended, err := time.Parse(time.RFC3339Nano, start.Ended)
+		if err != nil {
+			return fmt.Errorf("the start gives no end time: %w", err)
+		}
+		if completed.After(ended) {
+			return errors.New("events completed after the start ended")
 		}
 		if start.Observation.Barrier == BarrierEvents {
 			reached, err := time.Parse(time.RFC3339Nano, start.Observation.Reached)
@@ -239,6 +274,10 @@ func checkStart(start StartReport, build Build, required RunRequirements, barrie
 	}
 	served := start.ServedAfter != ""
 	switch {
+	case required.Read && served && !start.ReadinessRead:
+		return errors.New("the start served without the required readiness observation")
+	case required.Read && served && build == Untagged && start.ReadinessReads <= 0:
+		return errors.New("the untagged start served without a readiness read")
 	case observed.Plan.Window < least.Window:
 		return fmt.Errorf("the start plans a window of %s after its barrier %s, less than the run's %s", observed.Plan.Window, barrier, least.Window)
 	case served && observed.Plan.Serving < least.Serving:
@@ -255,8 +294,15 @@ func checkStart(start StartReport, build Build, required RunRequirements, barrie
 		if served && observed.Served < observed.Plan.Serving {
 			return fmt.Errorf("the start ran on %s after its serving point, less than %s", observed.Served, observed.Plan.Serving)
 		}
-		if observed.Plan.Retries && (len(start.Retries) == 0 || slices.ContainsFunc(start.Retries, func(p RetryProgress) bool { return !p.Complete() })) {
-			return fmt.Errorf("the start ended before two retries of its driven event: %+v", start.Retries)
+		if observed.Plan.Retries {
+			if len(start.Retries) == 0 || len(start.Retries) != len(required.RetryEvents) {
+				return fmt.Errorf("the start shows %d retry proofs for its driven events %q", len(start.Retries), required.RetryEvents)
+			}
+			for i, event := range required.RetryEvents {
+				if kind, _ := EventRetry(event); !start.Retries[i].CompleteFor(kind) {
+					return fmt.Errorf("the start ended before two retries of its driven event %s: %+v", event, start.Retries[i])
+				}
+			}
 		}
 	}
 	if build != Tagged && len(start.Gates) > 0 {
@@ -302,8 +348,12 @@ func comparePair(untagged, tagged ReportRecord) error {
 		switch {
 		case a.Exited != b.Exited || a.Exited && a.ExitCode != b.ExitCode:
 			return fmt.Errorf("start %d ended otherwise: by itself %t with code %d, and %t with %d", i+1, a.Exited, a.ExitCode, b.Exited, b.ExitCode)
+		case a.Observation.Barrier != BarrierNamed && (a.ServedAfter != "") != (b.ServedAfter != ""):
+			return fmt.Errorf("one build's run served at start %d and the other's did not", i+1)
 		case a.Observation.Barrier != b.Observation.Barrier || a.Observation.Plan != b.Observation.Plan:
 			return fmt.Errorf("start %d was observed otherwise: %+v after %s, and %+v after %s", i+1, a.Observation.Plan, a.Observation.Barrier, b.Observation.Plan, b.Observation.Barrier)
+		case (a.ServedAfter != "") != (b.ServedAfter != ""):
+			return fmt.Errorf("start %d was observed serving in one build alone, so its serving phase has no corresponding evidence in the other", i+1)
 		case a.ReadinessRead != b.ReadinessRead:
 			return fmt.Errorf("one build's run read the readiness probe at start %d and the other's did not", i+1)
 		}

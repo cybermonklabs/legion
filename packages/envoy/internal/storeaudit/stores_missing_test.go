@@ -27,7 +27,7 @@ func eachNeededStoreMissingAloneIsNamed(t testing.TB, name, store string, b buil
 	res := c.execute(t, list, acc, r, c.fillNeeded(t, list, acc, name, r.settings, store))
 	judgeRun(t, res)
 	judgeNoWrites(t, res)
-	for _, problem := range slices.Concat(unnamedStarts(res, r.missing), shortHolds(res.Starts, r.untilHold)) {
+	for _, problem := range slices.Concat(unnamedStarts(res, r.missing), shortHolds(res.Starts, r.required.Hold)) {
 		t.Errorf("%s %s on the hub that lacks %s: %s", name, b, store, problem)
 	}
 	if b == storeaudit {
@@ -36,7 +36,7 @@ func eachNeededStoreMissingAloneIsNamed(t testing.TB, name, store string, b buil
 		}
 		return
 	}
-	if r.repeats {
+	if r.required.Serving > 0 {
 		for _, problem := range repeatProblems(res.Starts, store) {
 			t.Errorf("%s %s on the hub that lacks %s: %s", name, b, store, problem)
 		}
@@ -54,22 +54,22 @@ func missingAloneRun(t testing.TB, list storesites.List, p storesites.Process, s
 	r.names = func(line string) bool { return namesMissing(line, r.missing) }
 	r.until = func(out string) bool { return slices.ContainsFunc(namingLines(out, namesOf(store)), r.names) }
 	r.grant = grantRelease + ", alone: a run of a store missing alone takes no reduced-grant run"
-	if r.unread && !r.mustServe {
+	if !r.required.Serves {
 		r.serving = r.window(list)
 	}
 	_, why := holdAfterNaming(t, list, p, r.settings, store)
-	r.notes = []string{fmt.Sprintf("each start runs on %s after the line that names %s: %s", r.untilHold, store, why)}
-	if len(r.retryEvents) > 0 {
+	r.notes = []string{fmt.Sprintf("each start runs on %s after the line that names %s: %s", r.required.Hold, store, why)}
+	if len(r.required.RetryEvents) > 0 {
 		r.notes[0] = fmt.Sprintf("each start runs on after the line that names %s until %s; its window, %s from serving, stretches to the outbox's next attempt before that line and to the event's next two retries after it; elapsed hold and attempts are in each start's report", store, why, r.window(list))
 	}
-	if r.unread {
+	if !r.required.Read {
 		note := "no readiness read: the process opens the missing store at its start"
-		if !r.mustServe {
+		if !r.required.Serves {
 			note += ", and may stop"
 		}
 		r.notes = append(r.notes, note)
 	}
-	if r.repeats && r.mustServe {
+	if r.required.Serving > 0 && r.required.Serves {
 		r.notes = append(r.notes, fmt.Sprintf("each start runs on from its serving point for two log periods of %s at least, until two lines from there name %s", logPeriod, store))
 	}
 	return r
@@ -107,7 +107,11 @@ func holdAfterNaming(t testing.TB, list storesites.List, p storesites.Process, r
 	if err != nil {
 		t.Fatal(err)
 	}
-	if repeated := repeatedEventsReaching(t, list, p.Name, run, store); len(repeated) > 0 {
+	repeated, err := audit.RepeatedEventsReaching(list, p.Name, run, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repeated) > 0 {
 		var why []string
 		for _, event := range repeated {
 			why = append(why, retryDescription(event))

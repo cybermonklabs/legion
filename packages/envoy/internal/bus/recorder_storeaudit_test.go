@@ -6,14 +6,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/siterecord"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -136,4 +139,102 @@ func TestADrainOfALostConnectionWaitsForNoFence(t *testing.T) {
 	if got := requestEnd(t, sites); got != "dropped" {
 		t.Fatalf("the request on the lost connection ended %s, want dropped", got)
 	}
+}
+
+func snapshotDialer(t *testing.T) (*severableDialer, func() siterecord.Source) {
+	t.Helper()
+	dialer := newSeverableDialer(func(context.Context, string, string) (net.Conn, error) {
+		socket, peer := net.Pipe()
+		t.Cleanup(func() { _ = peer.Close() })
+		return socket, nil
+	})
+	t.Cleanup(dialer.sever)
+	return dialer, recorderTransport(&nats.Conn{Opts: nats.Options{CustomDialer: dialer}}).Snapshot
+}
+
+func dialSnapshotSocket(t *testing.T, dialer *severableDialer) *severableConn {
+	t.Helper()
+	conn, err := dialer.Dial("tcp", "hub")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	return conn.(*severableConn)
+}
+
+func waitsForMutexIn(id uint64, function string) bool {
+	trace, _ := goroutinetest.Trace(id)
+	return strings.Contains(trace, "[sync.Mutex.Lock") && strings.Contains(trace, function)
+}
+
+func TestASnapshotReadsTheNewestSocketTogetherWithItsClose(t *testing.T) {
+	t.Parallel()
+	dialer, snapshot := snapshotDialer(t)
+	replaced := dialSnapshotSocket(t, dialer)
+	replaced.mu.Lock()
+	release := sync.OnceFunc(replaced.mu.Unlock)
+	defer release()
+	ids := make(chan uint64, 1)
+	snapshots := make(chan siterecord.Source, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		snapshots <- snapshot()
+	}()
+	reading := testwait.Receive(t, "the snapshot to start", ids)
+	testwait.Until(t, "the snapshot to wait for the first socket's state", func() (bool, bool) {
+		waiting := waitsForMutexIn(reading, "recorderTransport.")
+		return waiting, waiting
+	})
+	installed := make(chan net.Conn, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		conn, err := dialer.Dial("tcp", "hub")
+		if err != nil {
+			t.Errorf("dial the replacement: %v", err)
+		}
+		installed <- conn
+	}()
+	dialing := testwait.Receive(t, "the replacement's dial to start", ids)
+	var newest net.Conn
+	testwait.Until(t, "the replacement's dial to end, or to wait for the snapshot", func() (bool, bool) {
+		select {
+		case newest = <-installed:
+			return true, true
+		default:
+			return false, waitsForMutexIn(dialing, "(*severableDialer).Dial(")
+		}
+	})
+	replaced.closed = true
+	release()
+	if got := testwait.Receive(t, "the snapshot", snapshots); newest != nil && got.Closed {
+		t.Fatal("the snapshot read the replaced socket's close after its replacement was dialed")
+	}
+	if newest == nil {
+		newest = testwait.Receive(t, "the replacement's dial", installed)
+	}
+	if got := snapshot(); got.Socket != newest || got.Closed {
+		t.Fatalf("the snapshot is %+v, want the open replacement", got)
+	}
+}
+
+func TestASnapshotReportsOnlyTheNewestSocketsClose(t *testing.T) {
+	t.Parallel()
+	dialer, snapshot := snapshotDialer(t)
+	want := func(after string, newest *severableConn, closed bool) {
+		t.Helper()
+		if got := snapshot(); got.Socket != newest || got.Closed != closed {
+			t.Fatalf("after %s the snapshot is %+v, want its newest socket with closed %t", after, got, closed)
+		}
+	}
+	first := dialSnapshotSocket(t, dialer)
+	want("the first dial", first, false)
+	_ = first.Close()
+	want("the first socket's close", first, true)
+	second := dialSnapshotSocket(t, dialer)
+	want("the replacement's dial", second, false)
+	_ = second.Close()
+	want("the replacement's close", second, true)
+	third := dialSnapshotSocket(t, dialer)
+	want("the third dial", third, false)
+	dialer.sever()
+	want("the sever", third, true)
 }

@@ -5,6 +5,7 @@ load("@rules_go//go:def.bzl", "GoArchive")
 MODULE = "github.com/sjawhar/envoy/"
 RECORDER = MODULE + "internal/siterecord"
 NATIVE = "github.com/nats-io/nats.go"
+NATIVE_ADDED = "storeaudit_native.go"
 _PACKAGES = "packages/envoy/"
 
 GeneratedSourcesInfo = provider(fields = {
@@ -182,7 +183,7 @@ def native_compile(info, mode, observed = False):
     """Returns the canonical compile receipt of a native importer in mode, with the NATS root's sources by file name."""
     receipt = _compilation(info, mode)
     if info.importpath == NATIVE:
-        receipt["srcs"] = [file.basename for file in info.srcs] + (["storeaudit_native.go"] if observed else [])
+        receipt["srcs"] = [file.basename for file in info.srcs] + ([NATIVE_ADDED] if observed else [])
     return json.encode(receipt)
 
 def _build_options_impl(target, ctx):

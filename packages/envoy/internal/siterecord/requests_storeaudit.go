@@ -30,8 +30,8 @@ type Source struct {
 }
 
 // Transport reads a connection's dialed sockets without nats.go's connection lock, which a stalled
-// write holds for up to its write deadline. Snapshot reads the newest socket, Resolve the socket that a
-// native receipt names, and Timeout bounds each fence.
+// write holds for up to its write deadline. Snapshot reads the newest socket and that socket's state as
+// one, Resolve the socket that a native receipt names, and Timeout bounds each fence.
 type Transport struct {
 	Snapshot func() Source
 	Resolve  func(net.Conn) Source
@@ -578,16 +578,13 @@ func callingResponsePath() responsePath {
 }
 
 func ownResponse(r *candidate) {
-	if r == nil {
-		return
-	}
 	path := callingResponsePath()
 	if path == (responsePath{}) {
 		return
 	}
 	requests.Lock()
 	defer requests.Unlock()
-	if r.terminal {
+	if r == nil || r.terminal {
 		delete(requests.responders, path)
 		return
 	}
@@ -709,7 +706,8 @@ func Denied(conn *nats.Conn) {
 // Closing fences each candidate queued on conn's newest socket and returns once the fence ends, so a
 // close that then cuts off its wait leaves it confirmed. While another goroutine's open candidate has
 // an empty receipt, Closing first waits for it, up to the transport's Timeout. A candidate still
-// without a receipt stays open, and the close drops it.
+// without a receipt stays open, and the close drops it. A socket that reads closed is read once more,
+// since a reconnect may have replaced it; a connection still down gets no wait and no fence.
 func Closing(conn *nats.Conn) {
 	if conn == nil || os.Getenv(sitesVariable) == "" {
 		return
@@ -718,6 +716,9 @@ func Closing(conn *nats.Conn) {
 	end := time.Now().Add(c.transport.Timeout)
 	for {
 		source := c.source()
+		if source.Socket == nil || source.Closed {
+			source = c.source()
+		}
 		if source.Socket == nil || source.Closed {
 			return
 		}

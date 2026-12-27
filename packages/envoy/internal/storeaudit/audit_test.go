@@ -559,7 +559,6 @@ func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t testing.TB, name, grant strin
 	acc := c.account(t)
 	r, fill := c.withGrant(t, list, acc, selectedRun(t, list, audit.ScenarioEmpty, name, "", grant, b), nil)
 	r.serving = r.window(list)
-	r.unread = true
 	floor, notes := waitFloor(t, list, p, r.settings, nil)
 	r.floor, r.notes = floor, append(r.notes, notes...)
 	res := c.execute(t, list, acc, r, fill)
@@ -725,7 +724,6 @@ func theControlsSeeEachGatedWrite(t testing.TB, name, grant string, b build) {
 	}
 	c := clusterOfShard(t)
 	r.serving = r.window(list)
-	r.unread = true
 	acc := c.account(t)
 	r, fill := c.withGrant(t, list, acc, r, c.fillControl(t, list, acc, name, r.settings))
 	res := c.execute(t, list, acc, r, fill)

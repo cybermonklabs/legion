@@ -39,14 +39,17 @@ func recorderTransport(conn *nats.Conn) siterecord.Transport {
 	return siterecord.Transport{Timeout: connectTimeout, Resolve: resolve, Snapshot: func() siterecord.Source {
 		dialer.mu.Lock()
 		dialed, severed := dialer.newest, dialer.severed
-		dialer.mu.Unlock()
 		newest := dialed.Value()
 		if newest == nil {
+			dialer.mu.Unlock()
 			return siterecord.Source{Closed: severed || dialed != weak.Pointer[severableConn]{}}
 		}
-		source := resolve(newest)
-		source.Closed = source.Closed || severed
-		return source
+		newest.mu.Lock()
+		failed, closed := newest.writeFailed, newest.closed
+		newest.mu.Unlock()
+		dialer.mu.Unlock()
+		return siterecord.Source{Socket: newest, LocalAddr: newest.socket.LocalAddr().String(), RemoteAddr: newest.socket.RemoteAddr().String(),
+			WriteFailed: failed, Closed: closed || severed}
 	}}
 }
 

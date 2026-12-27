@@ -16,9 +16,15 @@ import (
 
 func productionAttributionRequiresBazelPrerequisites(t *testing.T) {
 	if want := os.Getenv("ENVOY_TEST_INDEX_ROUTE_CHILD"); want != "" {
-		_, err := attributor(t, "envoy-listener")
-		if (err != nil) != (want == "refuse") {
-			t.Fatalf("production attribution error = %v, expected %s", err, want)
+		consumers := map[string]error{}
+		_, consumers["attribution"] = attributor(t, "envoy-listener")
+		for _, b := range builds {
+			_, consumers[string(b)+" build identity"] = buildIdentity(t, "envoy-listener", b, os.Args[0])
+		}
+		for consumer, err := range consumers {
+			if (err != nil) != (want == "refuse") {
+				t.Errorf("production %s error = %v, expected %s", consumer, err, want)
+			}
 		}
 		return
 	}
@@ -95,6 +101,14 @@ func productionAttributionRequiresBazelPrerequisites(t *testing.T) {
 			return err
 		})
 	})
+	for _, b := range builds {
+		t.Run("native importer identity "+string(b), func(t *testing.T) {
+			nativeImportersBindTheirOwnBuild(t, files, func(files audit.AttributionFiles) error {
+				_, err := verifyBuildIdentity(files, target, b, executable)
+				return err
+			})
+		})
+	}
 	changed := t.TempDir()
 	if err := os.WriteFile(filepath.Join(changed, "go.mod"), []byte("module changed\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -118,6 +132,14 @@ func productionAttributionRequiresBazelPrerequisites(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	rebound, err := audit.ReadBuildManifest(manifestFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaveOutTaggedImporter(t, rebound)
+	if err := audit.WriteBuildManifest(filepath.Join(workspace, "rebound.json"), rebound); err != nil {
+		t.Fatal(err)
+	}
 	encoded, err := json.Marshal([]map[string]any{{"command": "envoy-listener", "binaries": []map[string]any{
 		{"flags": []string{}, "path": "_main/envoy-listener"},
 		{"flags": []string{"-tags", "storeaudit"}, "path": "_main/envoy-listener"},
@@ -136,6 +158,7 @@ func productionAttributionRequiresBazelPrerequisites(t *testing.T) {
 		{"no manifest", runfiles, "_main", "_main/index.json", "_main/map.json", "", string(encoded), "refuse"},
 		{"map outside runfiles", runfiles, "_main", "_main/index.json", mapFile, "_main/manifest.json", string(encoded), "refuse"},
 		{"two maps of one root", runfiles, "_main", "_main/index.json", "_main/map.json _main/map.json", "_main/manifest.json", string(encoded), "refuse"},
+		{"rebound manifest omits tagged importer", runfiles, "_main", "_main/index.json", "_main/map.json", "_main/rebound.json", string(encoded), "refuse"},
 		{"declared symlink runfiles", runfiles, "_main", "_main/index.json", "_main/map.json", "_main/manifest.json", string(encoded), "accept"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

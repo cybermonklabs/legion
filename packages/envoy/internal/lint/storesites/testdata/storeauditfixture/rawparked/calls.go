@@ -80,14 +80,14 @@ func settled(recorded siterecord.Request, reply *nats.Msg, err error) (*nats.Msg
 func requests(conn *nats.Conn) []request {
 	first := func(native, observed context.Context, _ <-chan struct{}) (*nats.Msg, error) {
 		recorded := siterecord.Raw(observed, conn, "$JS.API.STREAM.INFO.S")
-		reply, err := conn.RequestWithContext(native, "$JS.API.STREAM.INFO.S", nil)
+		reply, err := conn.RequestWithContext(native, "$JS.API.STREAM.INFO.S", []byte("first"))
 		return settled(recorded, reply, err)
 	}
 	unrelated := func(value string) string { return value }
 	_ = unrelated("separating-literal")
 	second := func(native, observed context.Context, _ <-chan struct{}) (*nats.Msg, error) {
 		recorded := siterecord.Raw(observed, conn, "$JS.API.STREAM.INFO.S")
-		reply, err := conn.RequestWithContext(native, "$JS.API.STREAM.INFO.S", nil)
+		reply, err := conn.RequestWithContext(native, "$JS.API.STREAM.INFO.S", []byte("second"))
 		return settled(recorded, reply, err)
 	}
 	return []request{
@@ -95,38 +95,38 @@ func requests(conn *nats.Conn) []request {
 		{"second", second},
 		{"Publish", func(_, observed context.Context, released <-chan struct{}) (*nats.Msg, error) {
 			recorded := siterecord.Raw(observed, conn, "$JS.API.STREAM.INFO.S")
-			err := conn.Publish("$JS.API.STREAM.INFO.S", nil)
+			err := conn.Publish("$JS.API.STREAM.INFO.S", []byte("publish"))
 			recorded.Published()
 			<-released
 			return settled(recorded, nil, err)
 		}},
 		{"PublishRequest", func(_, observed context.Context, released <-chan struct{}) (*nats.Msg, error) {
 			recorded := siterecord.Raw(observed, conn, "$JS.API.STREAM.INFO.S")
-			err := conn.PublishRequest("$JS.API.STREAM.INFO.S", "unread", nil)
+			err := conn.PublishRequest("$JS.API.STREAM.INFO.S", "unread", []byte("publish-request"))
 			recorded.Published()
 			<-released
 			return settled(recorded, nil, err)
 		}},
 		{"PublishMsg", func(_, observed context.Context, released <-chan struct{}) (*nats.Msg, error) {
 			recorded := siterecord.Raw(observed, conn, "$JS.API.STREAM.INFO.S")
-			err := conn.PublishMsg(&nats.Msg{Subject: "$JS.API.STREAM.INFO.S"})
+			err := conn.PublishMsg(&nats.Msg{Subject: "$JS.API.STREAM.INFO.S", Data: []byte("publish-msg"), Header: nats.Header{"X-Entry": {"publish-msg"}}})
 			recorded.Published()
 			<-released
 			return settled(recorded, nil, err)
 		}},
 		{"Request", func(_, observed context.Context, _ <-chan struct{}) (*nats.Msg, error) {
 			recorded := siterecord.Raw(observed, conn, "$JS.API.STREAM.INFO.S")
-			reply, err := conn.Request("$JS.API.STREAM.INFO.S", nil, time.Hour)
+			reply, err := conn.Request("$JS.API.STREAM.INFO.S", []byte("request"), time.Hour)
 			return settled(recorded, reply, err)
 		}},
 		{"RequestMsg", func(_, observed context.Context, _ <-chan struct{}) (*nats.Msg, error) {
 			recorded := siterecord.Raw(observed, conn, "$JS.API.STREAM.INFO.S")
-			reply, err := conn.RequestMsg(&nats.Msg{Subject: "$JS.API.STREAM.INFO.S"}, time.Hour)
+			reply, err := conn.RequestMsg(&nats.Msg{Subject: "$JS.API.STREAM.INFO.S", Data: []byte("request-msg"), Header: nats.Header{"X-Entry": {"request-msg"}}}, time.Hour)
 			return settled(recorded, reply, err)
 		}},
 		{"RequestMsgWithContext", func(native, observed context.Context, _ <-chan struct{}) (*nats.Msg, error) {
 			recorded := siterecord.Raw(observed, conn, "$JS.API.STREAM.INFO.S")
-			reply, err := conn.RequestMsgWithContext(native, &nats.Msg{Subject: "$JS.API.STREAM.INFO.S"})
+			reply, err := conn.RequestMsgWithContext(native, &nats.Msg{Subject: "$JS.API.STREAM.INFO.S", Data: []byte("request-msg-with-context"), Header: nats.Header{"X-Entry": {"request-msg-with-context"}}})
 			return settled(recorded, reply, err)
 		}},
 	}

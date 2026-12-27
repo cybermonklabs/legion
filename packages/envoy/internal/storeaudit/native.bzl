@@ -2,7 +2,7 @@
 
 load("@rules_go//go:def.bzl", "GoArchive", "GoInfo", "go_context", "go_rule")
 load("//bazel/go:defs.bzl", "go_tagged_test", "go_test_part")
-load(":index.bzl", "NATIVE", "NativeSourcesInfo", "archive_closure")
+load(":index.bzl", "NATIVE", "NATIVE_ADDED", "NativeSourcesInfo", "archive_closure")
 
 _COPY = """set -eu
 while IFS="$(printf '\\t')" read -r from to; do
@@ -16,7 +16,7 @@ def native_files(ctx, info, native):
     directory = ctx.label.name + ".native"
     sources = []
     lines = []
-    for name in [file.basename for file in info.srcs] + ["storeaudit_native.go"]:
+    for name in [file.basename for file in info.srcs] + [NATIVE_ADDED]:
         out = ctx.actions.declare_file(directory + "/" + name)
         sources.append(out)
         lines.append("%s/%s\t%s\n" % (native.tree.path, name, out.path))

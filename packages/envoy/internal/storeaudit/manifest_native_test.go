@@ -73,6 +73,20 @@ func nativeArchives(b audit.Build) []audit.BuildArchive {
 	return archives
 }
 
+func leaveOutTaggedImporter(t *testing.T, m *audit.BuildManifest) {
+	t.Helper()
+	m.Inputs.Roots[0].TaggedImporters = m.Inputs.Roots[0].TaggedImporters[:1]
+	m.Roots[0].TaggedArchives = m.Roots[0].TaggedArchives[:1]
+	prelink, err := audit.PrelinkIdentity(m.Inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Prelink = prelink
+	if err := m.Validate(); err != nil {
+		t.Fatalf("the rebound manifest is incoherent: %v", err)
+	}
+}
+
 func nativeImportersBindTheirOwnBuild(t *testing.T, files audit.AttributionFiles, load func(audit.AttributionFiles) error) {
 	changed := func(t *testing.T, change func(*testing.T, *audit.BuildManifest)) error {
 		t.Helper()
@@ -132,15 +146,7 @@ func nativeImportersBindTheirOwnBuild(t *testing.T, files audit.AttributionFiles
 		{"the tagged importer has other source bytes", func(_ *testing.T, m *audit.BuildManifest) {
 			m.Roots[0].TaggedArchives[1].Sources[1].SHA256 = strings.Repeat("9", 64)
 		}},
-		{"a rebound manifest leaves out the tagged importer", func(t *testing.T, m *audit.BuildManifest) {
-			m.Inputs.Roots[0].TaggedImporters = m.Inputs.Roots[0].TaggedImporters[:1]
-			m.Roots[0].TaggedArchives = m.Roots[0].TaggedArchives[:1]
-			prelink, err := audit.PrelinkIdentity(m.Inputs)
-			if err != nil {
-				t.Fatal(err)
-			}
-			m.Prelink = prelink
-		}},
+		{"a rebound manifest leaves out the tagged importer", leaveOutTaggedImporter},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if err := changed(t, row.change); err == nil {

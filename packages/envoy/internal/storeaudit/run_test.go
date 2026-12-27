@@ -51,17 +51,11 @@ type run struct {
 	during       func(t testing.TB, start int, s *started)
 	sample       func(t testing.TB)
 	withoutAdded bool
-	unread       bool
-	mustServe    bool
-	repeats      bool
 	floor        time.Duration
 	until        func(out string) bool
-	untilHold    time.Duration
 	missing      map[string]missingMessage
 	lacks        string
 	names        func(line string) bool
-	retryEvents  []string
-	drives       func(event string) bool
 	notes        []string
 }
 
@@ -76,9 +70,7 @@ func selectedRun(t testing.TB, list storesites.List, scenario, process, variant,
 	if err != nil {
 		t.Fatal(err)
 	}
-	return run{selected: selected, required: required, process: p, settings: selected.Settings, hub: selected.Hub, build: b, serving: 90 * time.Second,
-		unread: !required.Read, mustServe: required.Serves, repeats: required.Serving > 0, untilHold: required.Hold, retryEvents: required.RetryEvents,
-		drives: func(event string) bool { return slices.Contains(required.Events, event) }}
+	return run{selected: selected, required: required, process: p, settings: selected.Settings, hub: selected.Hub, build: b, serving: 90 * time.Second}
 }
 
 func productionRun(p storesites.Process, hub string, b build, switched bool) run {
@@ -173,7 +165,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		Cluster: fmt.Sprintf("%s, whose start began %s after the test binary did and was ready %s later, its meta leader elected %s after its members were ready",
 			c.name, c.began.Sub(binaryBegan).Round(time.Millisecond), c.ready.Sub(c.began).Round(time.Millisecond), c.Elected.Round(time.Millisecond)),
 		Account: acc.name, Grant: grant, Writes: map[string][]string{}, Fill: fill, Notes: r.notes},
-		written: map[string]map[storeVerb]bool{}, startsServe: !r.unread || r.mustServe, readsJudged: !r.unread, floor: r.floor}
+		written: map[string]map[storeVerb]bool{}, startsServe: r.required.Serves, readsJudged: r.required.Read, floor: r.floor}
 	if r.floor > 0 {
 		res.Floor = r.floor.String()
 	}
@@ -240,7 +232,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			until = func() bool { return r.until(s.Output.String()) }
 		}
 		var servingUntil func() bool
-		if r.unread && !r.mustServe {
+		if !r.required.Serves {
 			servingUntil = until
 		}
 		var served time.Time
@@ -257,7 +249,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		}
 		stop := make(chan struct{})
 		var reads <-chan readinessReads
-		if !served.IsZero() && !r.unread {
+		if !served.IsZero() && r.required.Read {
 			reads = l.readiness(t, s, stop)
 			report.ReadinessRead = true
 		}
@@ -324,7 +316,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 				if retries == nil {
 					continue
 				}
-				if !namedAt.IsZero() && pollRetries() && time.Since(namedAt) >= r.untilHold {
+				if !namedAt.IsZero() && pollRetries() && time.Since(namedAt) >= r.required.Hold {
 					break window
 				}
 				if until, ok := retries.holdUntil(t, proof, namedAt); ok && until.After(end) {
@@ -344,10 +336,10 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 					checks = nil
 					continue
 				}
-				if r.untilHold <= 0 {
+				if r.required.Hold <= 0 {
 					break window
 				}
-				wait.Reset(r.untilHold)
+				wait.Reset(r.required.Hold)
 				check.Stop()
 				checks = nil
 			}
@@ -370,7 +362,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 				}
 			}
 		}
-		if r.repeats && !served.IsZero() {
+		if r.required.Serving > 0 && !served.IsZero() {
 			deadline := served
 			if namedAt.After(served) {
 				deadline = namedAt
@@ -380,7 +372,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 				return s.exited() || (err == nil && len(named) >= 2 && time.Since(served) >= 2*logPeriod)
 			})
 		}
-		if r.repeats && served.IsZero() && !s.exited() && l.serves(s) {
+		if r.required.Serving > 0 && served.IsZero() && !s.exited() && l.serves(s) {
 			t.Errorf("%s start %d serves on the hub that lacks %s, a store the rig takes no start to serve without (startNeeds)", r.process.Name, i+1, r.lacks)
 		}
 		if !namedAt.IsZero() {
@@ -411,7 +403,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		observed.Reached, observed.Lasted = reached.UTC().Format(time.RFC3339Nano), s.ended.Sub(reached)
 		if !served.IsZero() {
 			observed.Served = s.ended.Sub(served)
-			if r.repeats {
+			if r.required.Serving > 0 {
 				report.ServedFor = observed.Served.Round(time.Millisecond).String()
 			}
 		}
@@ -716,7 +708,7 @@ func (c *cluster) drive(t testing.TB, list storesites.List, acc *runAccount, r r
 	t.Helper()
 	var drove driven
 	for _, event := range list.Events {
-		if event.Process != r.process.Name || (r.drives != nil && !r.drives(event.Name)) {
+		if event.Process != r.process.Name || !slices.Contains(r.required.Events, event.Name) {
 			continue
 		}
 		var steps string

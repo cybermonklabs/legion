@@ -61,10 +61,10 @@ body: |-
   Missing, stale, cross-root or mismatched artifacts fail without a direct-Go or static fallback.
   Recovery relays preserve non-nil panics; after a legacy nil panic occurs, a relay that recovers nil
   records `legacy_nil_panic` and exits nonzero, invalidating that run rather than inventing evidence.
-  Stored reports and justified skips retain their manifest, root, pre-link and binary identities.
-  A process-free comparator checks complete paired runs, required serving and event phases,
-  post-event observation windows, missing-store retry holds, registered readiness floors and
-  operation sets.
+  Stored reports and justified skips verify their declared root artifacts before using manifest,
+  root, pre-link and binary identities. A process-free comparator checks complete paired runs,
+  required serving and event phases, post-event observation windows, missing-store retry kinds
+  and holds, registered readiness floors and operation sets.
 time: 2026-12-21T22:21:05Z
 custom:
     Issue: INFRA-9444

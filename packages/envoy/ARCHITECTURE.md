@@ -165,6 +165,7 @@ The three share one module, which pins their dependency versions, and one image;
   A receipt alone proves no delivery, generated origin or Raw subject.
   A reply or fence can confirm only a candidate with a receipt, using that receipt's socket endpoints.
   Traced responses consume the current goroutine's exact native-path owner, which each send replaces independently of publication arming and candidate settlement.
+  Transport snapshots read the newest socket and its closed/write-failure state coherently; socket address methods run outside transport locks.
   A successful fence also requires the same current socket and no write failure.
   The audit judges writes from untagged processes independently and matches each server observation once.
   Every confirmed record also needs a distinct server observation.
@@ -174,6 +175,7 @@ The three share one module, which pins their dependency versions, and one image;
   A launched callable uses the same captured token for adoption and invocation, and attribution requires their joins to identify the same original launch.
   Stored reports and justified skips bind to the manifest and their own finished binary, and a process-free comparator checks complete paired inventories, settings, grants, observation windows and run-wide operation sets.
   The rig and comparator share run-derived serving, event, retry and observation minima, so symmetric reports cannot omit a required phase or weaken its plan.
+  A serving probe stopped by a missing-store naming line proves no later serving outcome; paired comparison still requires corresponding observed phases and windows.
   Event-relative windows begin after driven work completes, except a missing-store naming barrier may precede completion of the event it diagnoses.
   The `ci` job runs the code rule, generated fixture proofs, the audit's tests that run no process and nine untagged per-merge process runs.
   Other process runs carry `manual`, so those fast runs alone are not the whole audit.

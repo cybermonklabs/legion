@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	audit "github.com/sjawhar/envoy/internal/storeaudit"
-	"github.com/sjawhar/envoy/internal/storesites"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -170,33 +169,8 @@ func (o *retryObserver) read(t testing.TB, proof []audit.RetryProgress, output s
 	return proof
 }
 
-type retryKind int
-
-const (
-	noRetry retryKind = iota
-	outboxRetry
-	redeliveryRetry
-)
-
-var eventRetries = map[string]retryKind{
-	"role-routed-outbox":   outboxRetry,
-	"ci-verification-read": noRetry,
-	"ci-state-recreated":   noRetry,
-	"ci-copy-reference":    redeliveryRetry,
-	"reconnect":            noRetry,
-}
-
-func repeatedEventsReaching(t testing.TB, list storesites.List, process string, settings storesites.Settings, store string) []string {
-	t.Helper()
-	repeated, err := audit.RepeatedEventsReaching(list, process, settings, store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return repeated
-}
-
 func retryDescription(event string) string {
-	if eventRetries[event] == redeliveryRetry {
+	if kind, _ := audit.EventRetry(event); kind == audit.RedeliveryRetry {
 		return fmt.Sprintf("event:%s: two redeliveries after naming, each a MSG.GET of the missing store the hub sees", event)
 	}
 	return fmt.Sprintf("event:%s: two persisted retries of the same event after naming, each after a line of its own that names the missing store", event)
@@ -212,22 +186,21 @@ type retryWatch interface {
 
 func (c *cluster) watchRetries(t testing.TB, acc *runAccount, marks []int, r run, database string) retryWatch {
 	t.Helper()
-	if len(r.retryEvents) == 0 {
+	events := r.required.RetryEvents
+	if len(events) == 0 {
 		return nil
 	}
-	kind := eventRetries[r.retryEvents[0]]
-	for _, event := range r.retryEvents[1:] {
-		if eventRetries[event] != kind {
-			t.Fatalf("the events %v that open %s again retry in more than one way", r.retryEvents, r.lacks)
-		}
+	if len(events) != 1 {
+		t.Fatalf("the retry observer needs one event, got %v for %s", events, r.lacks)
 	}
+	kind, _ := audit.EventRetry(events[0])
 	switch kind {
-	case outboxRetry:
+	case audit.OutboxRetry:
 		return newRetryObserver(t, database, r.lacks, r.names)
-	case redeliveryRetry:
+	case audit.RedeliveryRetry:
 		return newRedeliveryObserver(c, acc, marks, r.lacks, r.names)
 	}
-	t.Fatalf("the events %v that open %s again do not retry", r.retryEvents, r.lacks)
+	t.Fatalf("the events %v that open %s again do not retry", events, r.lacks)
 	return nil
 }
 

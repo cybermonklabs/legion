@@ -57,10 +57,9 @@ const (
 // grant can show one in; the first hub's Apply is held to each key of a configuration as the server
 // answers it; a readiness read that waits for its answer delays no read after it; a driven session's
 // consumer is no bind of the process; and the stored reports of two builds are compared on their
-// bound identities, complete runs, the phases and least windows the register requires of each run,
-// whatever both reports claim, and whole sets of requests, never repetition counts. One
-// row starts a nats-server of its own, for the lines a real server writes. Each row fails where its
-// judgment is removed.
+// bound identities, complete runs, hub constraints, timing, phase evidence and least windows the
+// register requires of each run, whatever both reports claim, and whole sets of requests, never
+// repetition counts. One row starts a nats-server of its own, for the lines a real server writes.
 func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 	t.Run("production Bazel prerequisites", productionAttributionRequiresBazelPrerequisites)
 	if os.Getenv("ENVOY_TEST_INDEX_ROUTE_CHILD") != "" {
@@ -315,10 +314,10 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		for _, name := range audit.Switched {
 			p := processNamed(t, list, name)
 			for _, store := range audit.MissingAloneStores(list, p) {
-				must := missingAloneRun(t, list, p, store, untagged).mustServe
+				must := missingAloneRun(t, list, p, store, untagged).required.Serves
 				for _, b := range builds {
 					r := missingAloneRun(t, list, p, store, b)
-					if says := strings.Contains(strings.Join(r.notes, "\n"), "may stop"); says != (r.unread && !must) {
+					if says := strings.Contains(strings.Join(r.notes, "\n"), "may stop"); says != (!r.required.Read && !must) {
 						t.Errorf("%s %s without %s: the notes %q say that a start may stop: %t, where each untagged start must serve: %t", name, b, store, r.notes, says, must)
 					}
 				}
@@ -331,10 +330,8 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			p := processNamed(t, list, name)
 			for _, store := range audit.MissingAloneStores(list, p) {
 				r := missingAloneRun(t, list, p, store, untagged)
-				got := storedPhases{serves: !r.unread || r.mustServe, read: !r.unread, hold: r.untilHold, event: strings.Join(r.retryEvents, " ")}
-				if r.repeats {
-					got.serving = 2 * logPeriod
-				}
+				got := storedPhases{serves: r.required.Serves, read: r.required.Read, hold: r.required.Hold,
+					serving: r.required.Serving, event: strings.Join(r.required.RetryEvents, " ")}
 				want := storedMissing[name][store]
 				want.event, _, _ = strings.Cut(want.event, ":")
 				if got != want {
@@ -734,7 +731,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		}
 	})
 	t.Run("persisted retry evidence", func(t *testing.T) {
-		proof := audit.RetryProgress{EventID: 42, Initial: 4, Final: 4}
+		proof := audit.RetryProgress{EventID: 42, Initial: 4, Final: 4, NamedAt: "2026-12-24T04:57:01.875Z"}
 		if proof.Complete() {
 			t.Fatal("the naming attempt counted as a retry")
 		}
@@ -794,7 +791,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				p := audit.RetryProgress{EventID: 3, Final: row.attempts[len(row.attempts)-1].number}
+				p := audit.RetryProgress{EventID: 3, Final: row.attempts[len(row.attempts)-1].number, NamedAt: named[0].Format(time.RFC3339Nano)}
 				countRetries(&p, row.attempts, named)
 				if p.Initial != row.initial || p.Failures != len(row.ordinals) || !slices.Equal(p.Ordinals, row.ordinals) {
 					t.Fatalf("counted %+v, want the naming attempt %d and the retries %v", p, row.initial, row.ordinals)
@@ -829,8 +826,8 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		if _, err := namingMoment(failure, store, names); err == nil {
 			t.Fatal("an undated naming line supplied retry timing")
 		}
-		if got := repeatedEventsReaching(t, list, p.Name, settings, store); !slices.Equal(got, []string{"role-routed-outbox"}) {
-			t.Fatalf("repeated events = %v", got)
+		if got, err := audit.RepeatedEventsReaching(list, p.Name, settings, store); err != nil || !slices.Equal(got, []string{"role-routed-outbox"}) {
+			t.Fatalf("repeated events = %v (%v)", got, err)
 		}
 	})
 	t.Run("relay redeliveries after a restart", func(t *testing.T) {
@@ -864,6 +861,9 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 					t.Fatal(err)
 				}
 				var p audit.RetryProgress
+				if len(lines) > 0 {
+					p.NamedAt = lines[0].at.Format(time.RFC3339Nano)
+				}
 				countRedeliveries(&p, row.gets, lines)
 				if p.Initial != row.initial || !slices.Equal(p.Ordinals, row.ordinals) {
 					t.Fatalf("counted %+v, want the naming read %d and the redeliveries %v", p, row.initial, row.ordinals)
@@ -877,8 +877,8 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		if _, err := relayNamingLines(textForm, names); err == nil {
 			t.Fatal("a naming line in another form than the listener's gave a time")
 		}
-		if got := repeatedEventsReaching(t, list, p.Name, settings, store); !slices.Equal(got, []string{"ci-copy-reference"}) {
-			t.Fatalf("repeated events = %v", got)
+		if got, err := audit.RepeatedEventsReaching(list, p.Name, settings, store); err != nil || !slices.Equal(got, []string{"ci-copy-reference"}) {
+			t.Fatalf("repeated events = %v (%v)", got, err)
 		}
 	})
 	t.Run("a relay GET counts at the time its member traced it", func(t *testing.T) {
@@ -910,7 +910,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			traced(get, namedAt.Add(relayRedeliveryMax)),
 		}
 		o := &redeliveryObserver{store: store, names: names, ingress: func(testing.TB) []streamObservation { return observed }, startedAt: namedAt.Add(-time.Minute)}
-		proof := o.read(t, []audit.RetryProgress{{}}, relayLineAsWritten+"\n")
+		proof := o.baseline(t, relayLineAsWritten+"\n")
 		if got := proof[0]; got.Initial != 1 || !slices.Equal(got.Ordinals, []int{2, 3}) || !got.Complete() {
 			t.Fatalf("counted %+v from GETs traced before and after the naming line, want the naming read 1 and the redeliveries 2 and 3", got)
 		}
@@ -988,6 +988,59 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		}
 		if status, err := s.probe("/stalls", "", 300*time.Millisecond); err == nil {
 			t.Fatalf("the probe of an answer whose body never ends passed with %d", status)
+		}
+	})
+	t.Run("a naming line does not suppress the corresponding serving probe", func(t *testing.T) {
+		for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable} {
+			t.Run(strconv.Itoa(status), func(t *testing.T) {
+				requests := make(chan struct{}, 1)
+				target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					select {
+					case requests <- struct{}{}:
+					default:
+					}
+					w.WriteHeader(status)
+				}))
+				t.Cleanup(target.Close)
+				l := &launch{process: storesites.Process{ServingPoint: "/healthz"}}
+				s := &started{Process: &cmdtest.Process{Exited: make(chan struct{})},
+					port: target.Listener.Addr().(*net.TCPAddr).Port, began: time.Now()}
+				_, served := l.servingPoint(t, s, time.Second, func() bool { return true })
+				if served != (status == http.StatusOK) {
+					t.Fatalf("serving observation = %t for endpoint status %d", served, status)
+				}
+				select {
+				case <-requests:
+				default:
+					t.Fatal("the naming stop suppressed the endpoint probe")
+				}
+			})
+		}
+	})
+	t.Run("the naming probe keeps the remaining serving bound", func(t *testing.T) {
+		requests := make(chan struct{}, 1)
+		target := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			select {
+			case requests <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+		}))
+		t.Cleanup(target.Close)
+		l := &launch{process: storesites.Process{ServingPoint: "/healthz"}}
+		s := &started{Process: &cmdtest.Process{Exited: make(chan struct{})},
+			port: target.Listener.Addr().(*net.TCPAddr).Port, began: time.Now()}
+		began := time.Now()
+		if _, served := l.servingPoint(t, s, 100*time.Millisecond, func() bool { return true }); served {
+			t.Fatal("the blocked endpoint was observed serving")
+		}
+		if elapsed := time.Since(began); elapsed > time.Second {
+			t.Fatalf("the 100ms serving bound took %s", elapsed)
+		}
+		select {
+		case <-requests:
+		default:
+			t.Fatal("the naming stop suppressed the bounded endpoint probe")
 		}
 	})
 	t.Run("a start that never serves is given up on before the binary's alarm", func(t *testing.T) {
@@ -1290,8 +1343,12 @@ var storedMissing = map[string]map[string]storedPhases{
 }
 
 func storedMissingStart(process string, phases storedPhases, reached string) audit.StartReport {
-	start := audit.StartReport{ReadinessRead: phases.read, Observation: audit.Observation{Barrier: audit.BarrierNamed, Reached: reached,
-		Plan: audit.ObservationPlan{Window: phases.hold, Serving: phases.serving, Retries: phases.event != ""}, Lasted: phases.hold}}
+	start := audit.StartReport{Began: "2026-12-26T10:00:00Z", Ended: "2026-12-26T10:00:15Z",
+		ReadinessRead: phases.read, Observation: audit.Observation{Barrier: audit.BarrierNamed, Reached: reached,
+			Plan: audit.ObservationPlan{Window: phases.hold, Serving: phases.serving, Retries: phases.event != ""}, Lasted: phases.hold}}
+	if start.ReadinessRead {
+		start.ReadinessReads = 2
+	}
 	if phases.serves {
 		start.ServedAfter, start.Observation.Served = "300ms", 8*time.Second
 	}
@@ -1308,13 +1365,14 @@ func storedMissingStart(process string, phases storedPhases, reached string) aud
 func storedReport(run audit.RunSelection, b build, identity audit.BuildIdentity, stores []string) *audit.Report {
 	const reached = "2026-12-26T10:00:05Z"
 	report := &audit.Report{Process: run.Process, Build: b, Identity: identity, Command: []string{"envoy-listener"}, Settings: run.Settings,
-		Hub: run.Hub, Grant: run.Grant, Timing: map[string]string{"PERIOD_CAP": "3s"}, Stores: stores, Complete: true,
+		Hub: run.Hub, Grant: run.Grant, Stores: stores, Complete: true,
 		Operations: []audit.StoreOperation{{Verb: storesites.VerbNames}, {Store: "KV_envoy_sessions", Verb: storesites.VerbInfo}}}
 	if run.Process == storesites.Dispatch {
 		report.Command = []string{"envoy-dispatch"}
 	}
+	report.Timing = map[string]string{audit.TimingSettings[report.Command[0]]: audit.PeriodCap.String()}
 	window := audit.ObservationPlan{Window: 6 * time.Second}
-	start := audit.StartReport{ServedAfter: "300ms", ReadinessRead: true,
+	start := audit.StartReport{ServedAfter: "300ms", ReadinessRead: true, ReadinessReads: 2,
 		Observation: audit.Observation{Barrier: audit.BarrierServing, Reached: reached, Plan: window, Lasted: 6 * time.Second, Served: 7 * time.Second}}
 	switch run.Scenario {
 	case audit.ScenarioEmpty:
@@ -1325,16 +1383,19 @@ func storedReport(run audit.RunSelection, b build, identity audit.BuildIdentity,
 		phases := storedMissing[run.Process][run.Variant]
 		start = storedMissingStart(run.Process, phases, reached)
 		report.Starts = []audit.StartReport{start, start}
+		report.Starts[1].Retries = slices.Clone(start.Retries)
 		if phases.event != "" {
 			report.Events, report.Starts[0].EventsCompleted = []string{phases.event}, reached
 		}
 		return report
 	}
+	start.Began, start.Ended = "2026-12-26T10:00:00Z", "2026-12-26T10:00:15Z"
 	report.Starts = []audit.StartReport{start, start}
 	if run.Scenario == audit.ScenarioOwn {
 		report.Starts[1].Observation.Plan.Window = 24 * time.Second
 		report.Starts[1].Observation.Lasted = 24 * time.Second
 		report.Starts[1].Observation.Served = 25 * time.Second
+		report.Starts[1].Ended = "2026-12-26T10:00:35Z"
 	}
 	if start.ServedAfter != "" {
 		report.Events = slices.Clone(storedEvents[run.Process])
@@ -1422,7 +1483,14 @@ func boundStoredReports(t *testing.T) {
 					continue
 				}
 				identity := audit.BuildIdentity{ManifestSHA256: digest, Prelink: manifest.Prelink, Root: root, BinarySHA256: storedBinaries[root][b]}
-				records[run.ID][b] = &audit.ReportRecord{Run: run, Report: storedReport(run, b, identity, slices.Clone(full))}
+				stores := slices.Clone(full)
+				switch run.Scenario {
+				case audit.ScenarioEmpty:
+					stores = nil
+				case audit.ScenarioMissing:
+					stores = slices.DeleteFunc(stores, func(store string) bool { return store == run.Variant })
+				}
+				records[run.ID][b] = &audit.ReportRecord{Run: run, Report: storedReport(run, b, identity, stores)}
 			}
 		}
 		return records
@@ -1470,6 +1538,9 @@ func boundStoredReports(t *testing.T) {
 		{"the same set in another order", list, func(r stored) { slices.Reverse(r.report(first, storeaudit).Operations) }, ""},
 		{"a reduced grant that loses nothing, skipped in both", list, func(r stored) { r.skip(reduced, audit.SkipSameGrant, full, builds...) }, ""},
 		{"a control with no write to see, skipped in both", gateless, func(r stored) { r.skip(control, audit.SkipNoGatedWrite, nil, builds...) }, ""},
+		{"a control skip holds unsorted stores", gateless, func(r stored) {
+			r.skip(control, audit.SkipNoGatedWrite, []string{"KV_z", "KV_a"}, builds...)
+		}, control},
 
 		{"a run with no record in a build", list, func(r stored) { delete(r[first], storeaudit) }, first + " storeaudit: the run left 0 records"},
 		{"the run beside the one without the added settings with no record", list, func(r stored) { delete(r[beside], untagged) }, beside + " untagged: the run left 0 records"},
@@ -1550,7 +1621,7 @@ func boundStoredReports(t *testing.T) {
 		{"another grant", list, func(r stored) { r.report(first, storeaudit).Grant = grantLessAbsent }, "the run's grant is"},
 		{"another hub", list, func(r stored) { r.report(first, storeaudit).Hub = appliedHub }, "the run's hub is"},
 		{"a hub of other stores", list, func(r stored) { r.report(first, storeaudit).Stores = full[1:] }, "the hubs held other stores"},
-		{"another cap on the periods", list, func(r stored) { r.report(first, storeaudit).Timing = map[string]string{"PERIOD_CAP": "5s"} }, "timing settings differ"},
+		{"another cap on the periods", list, func(r stored) { r.report(first, storeaudit).Timing = map[string]string{"ENVOY_PERIOD_CAP": "5s"} }, first + " storeaudit"},
 		{"an event one build did not drive", list, func(r stored) {
 			report := r.report(first, storeaudit)
 			report.Events = report.Events[:1]
@@ -1570,7 +1641,7 @@ func boundStoredReports(t *testing.T) {
 		{"a control's restart that served in one build", list, func(r stored) {
 			restart := &r.report(control, storeaudit).Starts[1]
 			restart.ServedAfter, restart.Observation.Barrier, restart.Observation.Served = "300ms", audit.BarrierServing, 7*time.Second
-		}, "start 2 was observed otherwise"},
+		}, "one build's run served at start 2"},
 		{"windows from the serving point, before the driven events ended, in both", list, func(r stored) {
 			both(r, first, func(report *audit.Report) {
 				report.Starts[0].Observation.Barrier = audit.BarrierServing
@@ -1656,7 +1727,7 @@ func boundStoredReports(t *testing.T) {
 		}, ""},
 		{"a driven event retried once in both", list, func(r stored) {
 			both(r, missing, func(report *audit.Report) {
-				report.Starts[0].Retries = []audit.RetryProgress{{EventID: 3, Initial: 1, Final: 2, Failures: 1}}
+				report.Starts[0].Retries[0].Failures = 1
 			})
 		}, "before two retries"},
 		{"a missing store named before its driven event completed", list, func(r stored) {
@@ -1735,7 +1806,8 @@ func boundStoredReports(t *testing.T) {
 			observed := &r.report(empty, storeaudit).Starts[1]
 			observed.Exited, observed.Observation.Lasted = false, 6*time.Second
 		}, "start 2 ended otherwise"},
-		{"a start whose readiness one build did not read", list, func(r stored) { r.report(first, storeaudit).Starts[1].ReadinessRead = false }, "read the readiness probe at start 2"},
+		{"a start whose readiness one build did not read", list, func(r stored) { r.report(first, storeaudit).Starts[1].ReadinessRead = false }, first + " storeaudit"},
+		{"a control's readiness observation differs", list, func(r stored) { r.report(control, storeaudit).Starts[1].ReadinessRead = true }, "read the readiness probe at start 2"},
 		{"a recorder's gate inside the window", list, func(r stored) {
 			r.report(first, storeaudit).Starts[0].Gates[0].Opened = "2026-12-26T10:00:06Z"
 		}, "not an interval before the start's window"},
@@ -1758,6 +1830,191 @@ func boundStoredReports(t *testing.T) {
 			}
 		})
 	}
+	t.Run("shared requirement mutations", func(t *testing.T) {
+		const relay = "missing/webhook-listener/ENVOY_CI_COPIES/release"
+		compare := func(records stored) error {
+			var all []audit.ReportRecord
+			for _, run := range records {
+				for _, record := range run {
+					all = append(all, *record)
+				}
+			}
+			return audit.CompareReports(manifest, list, release, all)
+		}
+		if err := compare(complete()); err != nil {
+			t.Fatalf("valid companion reports: %v", err)
+		}
+		for _, row := range []struct {
+			name   string
+			change func(stored)
+			accept bool
+		}{
+			{"periodic window at six seconds", func(r stored) {
+				both(r, first, func(report *audit.Report) {
+					report.Starts[1].Observation.Plan.Window, report.Starts[1].Observation.Lasted = 6*time.Second, 6*time.Second
+				})
+			}, true},
+			{"periodic plan one nanosecond below six seconds", func(r stored) {
+				both(r, first, func(report *audit.Report) { report.Starts[1].Observation.Plan.Window = 6*time.Second - time.Nanosecond })
+			}, false},
+			{"periodic observation one nanosecond below six seconds", func(r stored) {
+				both(r, first, func(report *audit.Report) { report.Starts[1].Observation.Lasted = 6*time.Second - time.Nanosecond })
+			}, false},
+			{"two log periods at six seconds", func(r stored) {
+				both(r, waits, func(report *audit.Report) { report.Starts[1].Observation.Served = 6 * time.Second })
+			}, true},
+			{"two log period plan one nanosecond below six seconds", func(r stored) {
+				both(r, waits, func(report *audit.Report) {
+					report.Starts[1].Observation.Plan.Serving = 6*time.Second - time.Nanosecond
+				})
+			}, false},
+			{"two log period observation one nanosecond below six seconds", func(r stored) {
+				both(r, waits, func(report *audit.Report) { report.Starts[1].Observation.Served = 6*time.Second - time.Nanosecond })
+			}, false},
+			{"outbox proof has a stream sequence", func(r stored) {
+				both(r, missing, func(report *audit.Report) { report.Starts[0].Retries[0].StreamSeq = 2 })
+			}, false},
+			{"outbox proof substitutes redelivery identity", func(r stored) {
+				both(r, missing, func(report *audit.Report) {
+					proof := &report.Starts[0].Retries[0]
+					proof.EventID, proof.StreamSeq = 0, 2
+				})
+			}, false},
+			{"redelivery proof has an event identity", func(r stored) {
+				both(r, relay, func(report *audit.Report) { report.Starts[0].Retries[0].EventID = 3 })
+			}, false},
+			{"redelivery proof substitutes outbox identity", func(r stored) {
+				both(r, relay, func(report *audit.Report) {
+					proof := &report.Starts[0].Retries[0]
+					proof.EventID, proof.StreamSeq = 3, 0
+				})
+			}, false},
+			{"retry proof has no naming time", func(r stored) {
+				both(r, missing, func(report *audit.Report) { report.Starts[0].Retries[0].NamedAt = "" })
+			}, false},
+			{"retry proof has a malformed naming time", func(r stored) {
+				both(r, relay, func(report *audit.Report) { report.Starts[0].Retries[0].NamedAt = "not a time" })
+			}, false},
+			{"retry proof is absent", func(r stored) {
+				both(r, missing, func(report *audit.Report) { report.Starts[0].Retries = nil })
+			}, false},
+			{"retry proof is duplicated", func(r stored) {
+				both(r, missing, func(report *audit.Report) {
+					report.Starts[0].Retries = append(slices.Clone(report.Starts[0].Retries), report.Starts[0].Retries[0])
+				})
+			}, false},
+			{"required readiness observation absent in both builds", func(r stored) {
+				both(r, first, func(report *audit.Report) { report.Starts[1].ReadinessRead = false })
+			}, false},
+			{"required readiness observation absent while naming", func(r stored) {
+				both(r, missing, func(report *audit.Report) { report.Starts[1].ReadinessRead = false })
+			}, false},
+			{"untagged readiness count is zero", func(r stored) {
+				r.report(first, untagged).Starts[1].ReadinessReads = 0
+			}, false},
+			{"tagged readiness count is zero", func(r stored) {
+				r.report(first, storeaudit).Starts[1].ReadinessReads = 0
+			}, true},
+			{"tagged readiness flag absent despite positive count", func(r stored) {
+				r.report(first, storeaudit).Starts[1].ReadinessRead = false
+			}, false},
+			{"legacy timing key in both builds", func(r stored) {
+				both(r, first, func(report *audit.Report) { report.Timing = map[string]string{"PERIOD_CAP": "3s"} })
+			}, false},
+			{"wrong timing value in both builds", func(r stored) {
+				both(r, first, func(report *audit.Report) { report.Timing["ENVOY_PERIOD_CAP"] = "5s" })
+			}, false},
+			{"no timing setting in both builds", func(r stored) {
+				both(r, first, func(report *audit.Report) { report.Timing = nil })
+			}, false},
+			{"extra timing key in both builds", func(r stored) {
+				both(r, first, func(report *audit.Report) { report.Timing["PERIOD_CAP"] = "3s" })
+			}, false},
+			{"other program timing key in both builds", func(r stored) {
+				both(r, first, func(report *audit.Report) { report.Timing = map[string]string{"DISPATCH_PERIOD_CAP": "3s"} })
+			}, false},
+			{"Dispatch timing value is wrong in both builds", func(r stored) {
+				both(r, missing, func(report *audit.Report) { report.Timing["DISPATCH_PERIOD_CAP"] = "5s" })
+			}, false},
+			{"tagged reconnect gate absent", func(r stored) {
+				r.report(first, storeaudit).Starts[0].Gates = nil
+			}, false},
+			{"tagged gate belongs to another event", func(r stored) {
+				r.report(first, storeaudit).Starts[0].Gates[0].Event = "ci-copy-reference"
+			}, false},
+			{"empty hub holds a store in both reports", func(r stored) {
+				both(r, empty, func(report *audit.Report) { report.Stores = []string{"ENVOY_NOTIFICATIONS"} })
+			}, false},
+			{"missing hub holds its absent store in both reports", func(r stored) {
+				both(r, missing, func(report *audit.Report) {
+					report.Stores = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(report.Stores), "KV_envoy_sessions"))))
+				})
+			}, false},
+			{"report stores are unsorted in both builds", func(r stored) {
+				both(r, first, func(report *audit.Report) { slices.Reverse(report.Stores) })
+			}, false},
+			{"report stores are duplicated in both builds", func(r stored) {
+				both(r, first, func(report *audit.Report) { report.Stores = append(report.Stores, report.Stores[len(report.Stores)-1]) })
+			}, false},
+			{"valid same grant skips", func(r stored) {
+				r.skip(reduced, audit.SkipSameGrant, full, builds...)
+			}, true},
+			{"same grant skip stores are unsorted", func(r stored) {
+				stores := slices.Clone(full)
+				slices.Reverse(stores)
+				both(r, first, func(report *audit.Report) { report.Stores = slices.Clone(stores) })
+				r.skip(reduced, audit.SkipSameGrant, stores, builds...)
+			}, false},
+			{"same grant skip stores are duplicated", func(r stored) {
+				stores := append(slices.Clone(full), full[len(full)-1])
+				both(r, first, func(report *audit.Report) { report.Stores = slices.Clone(stores) })
+				r.skip(reduced, audit.SkipSameGrant, stores, builds...)
+			}, false},
+			{"empty hub same grant skip holds stores", func(r stored) {
+				const run = "empty/webhook-listener/release"
+				both(r, run, func(report *audit.Report) { report.Stores = slices.Clone(full) })
+				r.skip("empty/webhook-listener/less-absent", audit.SkipSameGrant, full, builds...)
+			}, false},
+			{"named event completion after the barrier but before the end", func(r stored) {
+				both(r, missing, func(report *audit.Report) { report.Starts[0].EventsCompleted = "2026-12-26T10:00:06Z" })
+			}, true},
+			{"named event completion at the end", func(r stored) {
+				both(r, missing, func(report *audit.Report) { report.Starts[0].EventsCompleted = "2026-12-26T10:00:15Z" })
+			}, true},
+			{"named event completion after the end", func(r stored) {
+				both(r, missing, func(report *audit.Report) { report.Starts[0].EventsCompleted = "2026-12-26T10:00:15.000000001Z" })
+			}, false},
+			{"named event completion has no end time", func(r stored) {
+				both(r, missing, func(report *audit.Report) { report.Starts[0].Ended = "" })
+			}, false},
+			{"optional named phases both unobserved", func(r stored) {
+				both(r, "missing/webhook-listener/KV_envoy_sessions/release", func(report *audit.Report) {
+					report.Starts[1].ServedAfter, report.Starts[1].Observation.Served = "", 0
+				})
+			}, true},
+			{"optional named phases both observed", func(r stored) {
+				both(r, "missing/webhook-listener/KV_envoy_sessions/release", func(report *audit.Report) {
+					report.Starts[1].ServedAfter = "300ms"
+					report.Starts[1].Observation.Served = 8 * time.Second
+				})
+			}, true},
+			{"optional named serving phase lacks corresponding evidence", func(r stored) {
+				r.report("missing/webhook-listener/KV_envoy_sessions/release", storeaudit).Starts[1].ServedAfter = "300ms"
+			}, false},
+			{"optional serving on a control differs", func(r stored) {
+				start := &r.report(control, storeaudit).Starts[1]
+				start.ServedAfter, start.Observation.Barrier, start.Observation.Served = "300ms", audit.BarrierServing, 7*time.Second
+			}, false},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				records := complete()
+				row.change(records)
+				if err := compare(records); (err == nil) != row.accept {
+					t.Fatalf("comparison = %v, accept = %t", err, row.accept)
+				}
+			})
+		}
+	})
 	t.Run("two records of one run", func(t *testing.T) {
 		held := complete()
 		var records []audit.ReportRecord
@@ -1886,6 +2143,17 @@ func buildManifestBindsFiles(t *testing.T) {
 	}
 	if err := read.VerifyArtifacts(root, index, mapped, original, tagged); err != nil {
 		t.Fatalf("the build's own files are refused: %v", err)
+	}
+	files := audit.AttributionFiles{Index: index, Map: mapped, Manifest: path, Original: original, Tagged: tagged}
+	for _, b := range builds {
+		binary, want := original, originalDigest
+		if b == storeaudit {
+			binary, want = tagged, taggedDigest
+		}
+		identity, err := verifyBuildIdentity(files, root, b, binary)
+		if err != nil || identity.BinarySHA256 != want {
+			t.Fatalf("%s identity from a digest-bound non-semantic index = %+v (%v)", b, identity, err)
+		}
 	}
 	identity, err := read.Identity(root, storeaudit, tagged)
 	if err != nil || identity.BinarySHA256 != taggedDigest || identity.Root != root {

@@ -50,25 +50,50 @@ func program(t testing.TB, name string, b build) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: name, Dir: moduleRoot, Target: target, Flags: buildFlags(b)})
 }
 
-var buildManifest = sync.OnceValues(func() (*audit.BuildManifest, error) {
-	root, path := os.Getenv("TEST_SRCDIR"), filepath.FromSlash(os.Getenv("ENVOY_STOREAUDIT_MANIFEST"))
-	if root == "" || os.Getenv("ENVOY_TEST_BINARIES") == "" || !filepath.IsLocal(path) {
-		return nil, fmt.Errorf("an audit run requires its Bazel target's build manifest, which ENVOY_STOREAUDIT_MANIFEST names, and prebuilt binaries")
+var verifiedRoots sync.Map
+
+func verifyRoot(files audit.AttributionFiles, root string) (*audit.BuildManifest, error) {
+	manifest, err := audit.ReadBuildManifest(files.Manifest)
+	if err != nil {
+		return nil, err
 	}
-	return audit.ReadBuildManifest(filepath.Join(root, path))
-})
+	if err := manifest.VerifyArtifacts(root, files.Index, files.Map, files.Original, files.Tagged); err != nil {
+		return nil, err
+	}
+	return manifest, nil
+}
+
+func verifiedRoot(files audit.AttributionFiles, root string) (*audit.BuildManifest, error) {
+	load, _ := verifiedRoots.LoadOrStore(root, sync.OnceValues(func() (*audit.BuildManifest, error) {
+		return verifyRoot(files, root)
+	}))
+	return load.(func() (*audit.BuildManifest, error))()
+}
+
+func verifyBuildIdentity(files audit.AttributionFiles, root string, b build, binary string) (audit.BuildIdentity, error) {
+	manifest, err := verifyRoot(files, root)
+	if err != nil {
+		return audit.BuildIdentity{}, err
+	}
+	return manifest.Identity(root, b, binary)
+}
+
+func buildIdentity(t testing.TB, command string, b build, binary string) (audit.BuildIdentity, error) {
+	t.Helper()
+	root, files, err := attributionFiles(t, command)
+	if err != nil {
+		return audit.BuildIdentity{}, err
+	}
+	manifest, err := verifiedRoot(files, root)
+	if err != nil {
+		return audit.BuildIdentity{}, err
+	}
+	return manifest.Identity(root, b, binary)
+}
 
 func builtAs(t testing.TB, p storesites.Process, b build, binary string) audit.BuildIdentity {
 	t.Helper()
-	manifest, err := buildManifest()
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := audit.CommandRoot(p.Command)
-	if err != nil {
-		t.Fatal(err)
-	}
-	identity, err := manifest.Identity(root, b, binary)
+	identity, err := buildIdentity(t, p.Command[0], b, binary)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,23 +432,30 @@ func (l *launch) servingPoint(t testing.TB, s *started, bound time.Duration, sto
 	var after time.Duration
 	served := false
 	testwait.Holds(time.Until(end), 100*time.Millisecond, func() bool {
-		if !time.Now().Before(end) || s.exited() || (stop != nil && stop()) {
+		if !time.Now().Before(end) || s.exited() {
 			return true
 		}
-		if l.serves(s) {
+		if l.servesWithin(s, min(2*time.Second, time.Until(end))) {
 			after, served = time.Since(s.began), true
 		}
-		return served
+		return served || stop != nil && stop()
 	})
 	return after, served
 }
 
 func (l *launch) serves(s *started) bool {
+	return l.servesWithin(s, 2*time.Second)
+}
+
+func (l *launch) servesWithin(s *started, timeout time.Duration) bool {
+	if timeout <= 0 {
+		return false
+	}
 	bearer := ""
 	if l.process.ServingPoint == "/v1/sessions" {
 		bearer = l.apiToken
 	}
-	status, err := s.probe(l.process.ServingPoint, bearer, 2*time.Second)
+	status, err := s.probe(l.process.ServingPoint, bearer, timeout)
 	return err == nil && status == http.StatusOK
 }
 

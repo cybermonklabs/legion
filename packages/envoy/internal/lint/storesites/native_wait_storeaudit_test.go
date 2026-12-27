@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -46,19 +47,66 @@ type waitingFixture struct {
 	records string
 }
 
+type nativeWireMessage struct {
+	Subject string
+	Data    []byte
+	Header  nats.Header
+	Reply   string
+}
+
+func captureNativeWireMessage(t *testing.T, message *nats.Msg, replies bool, inboxes map[string]bool) nativeWireMessage {
+	t.Helper()
+	reply := message.Reply
+	if replies {
+		if !strings.HasPrefix(reply, "_INBOX.") || inboxes[reply] {
+			t.Fatalf("request on %s has reply %q, want a distinct _INBOX. subject", message.Subject, reply)
+		}
+		inboxes[reply] = true
+		reply = "inbox"
+	}
+	header := maps.Clone(message.Header)
+	for key, values := range header {
+		header[key] = slices.Clone(values)
+		slices.Sort(header[key])
+	}
+	return nativeWireMessage{Subject: message.Subject, Data: bytes.Clone(message.Data), Header: header, Reply: reply}
+}
+
+func settleNativeWire(t *testing.T, hub *testnats.Server, server *nats.Conn) {
+	t.Helper()
+	testwait.Until(t, "the fixture's connection to close at the server", func() (struct{}, bool) {
+		connections, err := hub.Connz()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return struct{}{}, connections.NumConns == 1
+	})
+	if err := server.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	if err := server.Barrier(func() { close(done) }); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the responder's wire callbacks to finish", done)
+}
+
 var rawRequests = []struct {
 	name, method string
 	ordinal      int
 	replies      bool
+	data         string
+	header       nats.Header
+	reply        string
 }{
-	{"first", "RequestWithContext", 0, true},
-	{"second", "RequestWithContext", 1, true},
-	{"Publish", "Publish", 0, false},
-	{"PublishRequest", "PublishRequest", 0, false},
-	{"PublishMsg", "PublishMsg", 0, false},
-	{"Request", "Request", 0, true},
-	{"RequestMsg", "RequestMsg", 0, true},
-	{"RequestMsgWithContext", "RequestMsgWithContext", 0, true},
+	{"first", "RequestWithContext", 0, true, "first", nil, "inbox"},
+	{"second", "RequestWithContext", 1, true, "second", nil, "inbox"},
+	{"Publish", "Publish", 0, false, "publish", nil, ""},
+	{"PublishRequest", "PublishRequest", 0, false, "publish-request", nil, "unread"},
+	{"PublishMsg", "PublishMsg", 0, false, "publish-msg", nats.Header{"X-Entry": {"publish-msg"}}, ""},
+	{"Request", "Request", 0, true, "request", nil, "inbox"},
+	{"RequestMsg", "RequestMsg", 0, true, "request-msg", nats.Header{"X-Entry": {"request-msg"}}, "inbox"},
+	{"RequestMsgWithContext", "RequestMsgWithContext", 0, true, "request-msg-with-context", nats.Header{"X-Entry": {"request-msg-with-context"}}, "inbox"},
 }
 
 func rawKey(method string, ordinal int) []register.SiteKey {
@@ -67,6 +115,55 @@ func rawKey(method string, ordinal int) []register.SiteKey {
 
 func TestGeneratedNativeWaitConfirmsOnlyWhatWasSent(t *testing.T) {
 	fixture := loadGeneratedFixture(t, "runner")
+	root, err := fixture.Manifest.Root(fixture.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalArchives := make([]string, len(root.OriginalArchives))
+	for i, archive := range root.OriginalArchives {
+		originalArchives[i] = archive.ImportPath
+	}
+	taggedArchives := make([]string, len(root.TaggedArchives))
+	for i, archive := range root.TaggedArchives {
+		taggedArchives[i] = archive.ImportPath
+	}
+	for _, population := range []struct {
+		name  string
+		paths []string
+	}{{"original", originalArchives}, {"tagged", taggedArchives}} {
+		for _, path := range []string{"github.com/nats-io/nats.go", "github.com/nats-io/nats.go/jetstream"} {
+			if !slices.Contains(population.paths, path) {
+				t.Fatalf("runner root %s has no %s archive of %s", fixture.Root, population.name, path)
+			}
+		}
+	}
+	requireImporter := func(build string, receipts []string) {
+		t.Helper()
+		found := false
+		for _, receipt := range receipts {
+			var compile struct {
+				ImportPath string `json:"importpath"`
+			}
+			if err := json.Unmarshal([]byte(receipt), &compile); err != nil {
+				t.Fatalf("decode runner's %s native importer: %v", build, err)
+			}
+			found = found || compile.ImportPath == "github.com/nats-io/nats.go/jetstream"
+		}
+		if !found {
+			t.Fatalf("runner root %s has no %s JetStream importer", fixture.Root, build)
+		}
+	}
+	foundInput := false
+	for _, input := range fixture.Manifest.Inputs.Roots {
+		if input.Root == fixture.Root {
+			foundInput = true
+			requireImporter("original", input.OriginalImporters)
+			requireImporter("tagged", input.TaggedImporters)
+		}
+	}
+	if !foundInput {
+		t.Fatalf("runner manifest inputs have no root %s", fixture.Root)
+	}
 	closed := nats.ErrConnectionClosed.Error()
 	for _, style := range []struct {
 		name, suffix  string
@@ -115,16 +212,30 @@ func TestGeneratedNativeWaitConfirmsOnlyWhatWasSent(t *testing.T) {
 		})
 		t.Run(style.name+"/a request cut off in its wait is confirmed whatever its entry and its literal's number", func(t *testing.T) {
 			t.Parallel()
+			var original []nativeWireMessage
 			for _, tagged := range []bool{false, true} {
-				_, url := testnats.StartConfig(t, "", nil, true)
+				hub, url := testnats.StartConfig(t, "", nil, true)
 				arrived := make(chan *nats.Msg, 2*len(rawRequests))
-				serve(t, url, streamInfoOfS, func(message *nats.Msg) { arrived <- message })
+				server := serve(t, url, streamInfoOfS, func(message *nats.Msg) { arrived <- message })
+				inboxes := map[string]bool{}
+				var sent []nativeWireMessage
+				receive := func(phase string, i int) *nats.Msg {
+					request := rawRequests[i]
+					message := testwait.Receive(t, "the "+phase+" "+request.name+" to reach the server", arrived)
+					wire := captureNativeWireMessage(t, message, request.replies, inboxes)
+					want := nativeWireMessage{Subject: streamInfoOfS, Data: []byte(request.data), Header: request.header, Reply: request.reply}
+					if !reflect.DeepEqual(wire, want) {
+						t.Fatalf("%s sent %+v, want %+v", request.name, wire, want)
+					}
+					sent = append(sent, wire)
+					return message
+				}
 				run := startWaiting(t, fixture, tagged, url, "cutoff"+style.suffix)
 				run.expect(t, waitPhase{Phase: "ready"})
 				run.send(t, "answered")
 				released := map[string]string{}
-				for _, request := range rawRequests {
-					message := testwait.Receive(t, "the answered "+request.name+" to reach the server", arrived)
+				for i, request := range rawRequests {
+					message := receive("answered", i)
 					returned := waitPhase{Phase: "returned", Name: request.name}
 					released[request.name] = ""
 					if request.replies {
@@ -135,9 +246,9 @@ func TestGeneratedNativeWaitConfirmsOnlyWhatWasSent(t *testing.T) {
 					}
 					run.expect(t, returned)
 				}
-				for _, request := range rawRequests {
+				for i := range rawRequests {
 					run.send(t, "next")
-					testwait.Receive(t, "the waiting "+request.name+" to reach the server", arrived)
+					receive("waiting", i)
 				}
 				run.send(t, "closing")
 				run.expect(t, waitPhase{Phase: "closing", Subscriptions: style.subscriptions})
@@ -150,6 +261,15 @@ func TestGeneratedNativeWaitConfirmsOnlyWhatWasSent(t *testing.T) {
 				run.send(t, "finish")
 				run.requireReturned(t, released)
 				run.stop(t)
+				settleNativeWire(t, hub, server)
+				if extra := len(arrived); extra != 0 {
+					t.Fatalf("the fixture sent %d extra wire messages", extra)
+				}
+				if !tagged {
+					original = sent
+				} else if !reflect.DeepEqual(sent, original) {
+					t.Fatalf("generated wire messages %+v differ from original %+v", sent, original)
+				}
 				if !tagged {
 					run.requireNoRecords(t)
 					continue
@@ -181,9 +301,12 @@ func TestGeneratedListingPagesKeepTheirOwnRequests(t *testing.T) {
 		return register.SiteKey{Package: fixtureLibraries + "rawparked", Function: "listings", Call: call, Store: store}
 	}
 	fixture := loadGeneratedFixture(t, "runner")
+	var original []nativeWireMessage
 	for _, tagged := range []bool{false, true} {
-		_, url := testnats.StartConfig(t, "", nil, true)
-		serve(t, url, "$JS.API.STREAM.>", func(message *nats.Msg) {
+		hub, url := testnats.StartConfig(t, "", nil, true)
+		arrived := make(chan *nats.Msg, 10)
+		server := serve(t, url, "$JS.API.STREAM.>", func(message *nats.Msg) {
+			arrived <- message
 			answer := `{"config":{"name":"S"}}`
 			if message.Subject == streamNames {
 				answer = `{"total":2,"offset":0,"limit":1,"streams":["S"]}`
@@ -198,6 +321,21 @@ func TestGeneratedListingPagesKeepTheirOwnRequests(t *testing.T) {
 		run.expect(t, waitPhase{Phase: "returned", Name: "listings", Result: "S T S T"})
 		run.expect(t, waitPhase{Phase: "finished"})
 		run.stop(t)
+		settleNativeWire(t, hub, server)
+		inboxes := map[string]bool{}
+		var sent []nativeWireMessage
+		for range 5 {
+			message := testwait.Receive(t, "a listing request to reach the server", arrived)
+			sent = append(sent, captureNativeWireMessage(t, message, true, inboxes))
+		}
+		if extra := len(arrived); extra != 0 {
+			t.Fatalf("the listings sent %d extra wire messages", extra)
+		}
+		if !tagged {
+			original = sent
+		} else if !reflect.DeepEqual(sent, original) {
+			t.Fatalf("generated listing requests %+v differ from original %+v", sent, original)
+		}
 		if !tagged {
 			run.requireNoRecords(t)
 			continue
@@ -217,15 +355,20 @@ func TestGeneratedListingPagesKeepTheirOwnRequests(t *testing.T) {
 	}
 }
 
-func serve(t *testing.T, url, subject string, handle nats.MsgHandler) {
+func serve(t *testing.T, url, subject string, handle nats.MsgHandler) *nats.Conn {
 	t.Helper()
-	server := testnats.Connect(t, url)
+	server, err := nats.Connect(url, nats.NoReconnect())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.Close)
 	if _, err := server.Subscribe(subject, handle); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
+	return server
 }
 
 func startWaiting(t *testing.T, fixture *generatedFixture, tagged bool, url, mode string) *waitingFixture {

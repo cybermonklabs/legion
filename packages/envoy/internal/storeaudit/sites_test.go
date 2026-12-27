@@ -287,15 +287,15 @@ const modulePath = "github.com/sjawhar/envoy"
 
 var attributors sync.Map
 
-func attributor(t testing.TB, command string) (*audit.Attributor, error) {
+func attributionFiles(t testing.TB, command string) (string, audit.AttributionFiles, error) {
 	t.Helper()
 	runfiles := os.Getenv("TEST_SRCDIR")
 	if runfiles == "" || os.Getenv("TEST_WORKSPACE") == "" || os.Getenv("ENVOY_TEST_BINARIES") == "" {
-		return nil, errors.New("production store attribution requires the Bazel audit target's declared semantic index, source map, manifest and prebuilt binaries")
+		return "", audit.AttributionFiles{}, errors.New("production store attribution requires the Bazel audit target's declared semantic index, source map, manifest and prebuilt binaries")
 	}
 	root, err := audit.CommandRoot([]string{command})
 	if err != nil {
-		return nil, err
+		return "", audit.AttributionFiles{}, err
 	}
 	declared := func(path string) (string, error) {
 		if path = filepath.FromSlash(path); !filepath.IsLocal(path) {
@@ -305,36 +305,45 @@ func attributor(t testing.TB, command string) (*audit.Attributor, error) {
 	}
 	var files audit.AttributionFiles
 	if files.Index, err = declared(os.Getenv("ENVOY_STOREAUDIT_INDEX")); err != nil {
-		return nil, err
+		return "", audit.AttributionFiles{}, err
 	}
 	for _, named := range strings.Fields(os.Getenv("ENVOY_STOREAUDIT_MAPS")) {
 		path, err := declared(named)
 		if err != nil {
-			return nil, err
+			return "", audit.AttributionFiles{}, err
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return nil, err
+			return "", audit.AttributionFiles{}, err
 		}
 		var generated storesites.GeneratedMap
 		if err := json.Unmarshal(data, &generated); err != nil {
-			return nil, err
+			return "", audit.AttributionFiles{}, err
 		}
 		if generated.Root != root {
 			continue
 		}
 		if files.Map != "" {
-			return nil, fmt.Errorf("the audit target declares two source maps for %s", root)
+			return "", audit.AttributionFiles{}, fmt.Errorf("the audit target declares two source maps for %s", root)
 		}
 		files.Map = path
 	}
 	if files.Map == "" {
-		return nil, fmt.Errorf("the audit target declares no source map for %s", root)
+		return "", audit.AttributionFiles{}, fmt.Errorf("the audit target declares no source map for %s", root)
 	}
 	if files.Manifest, err = declared(os.Getenv("ENVOY_STOREAUDIT_MANIFEST")); err != nil {
-		return nil, err
+		return "", audit.AttributionFiles{}, err
 	}
 	files.Original, files.Tagged = program(t, command, untagged), program(t, command, storeaudit)
+	return root, files, nil
+}
+
+func attributor(t testing.TB, command string) (*audit.Attributor, error) {
+	t.Helper()
+	root, files, err := attributionFiles(t, command)
+	if err != nil {
+		return nil, err
+	}
 	load, _ := attributors.LoadOrStore(root, sync.OnceValues(func() (*audit.Attributor, error) {
 		list, err := storesites.Load()
 		if err != nil {

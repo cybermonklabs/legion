@@ -178,9 +178,24 @@ type RetryProgress struct {
 	Ordinals  []int  `json:"retry_attempt_ordinals"`
 }
 
-// Complete is whether the store was named again in two retries after the naming attempt.
+// Complete is whether the proof establishes two retries of one known kind after its naming attempt.
 func (p RetryProgress) Complete() bool {
-	return (p.EventID != 0 || p.StreamSeq != 0) && p.Initial > 0 && p.Final >= p.Initial+2 && p.Failures >= 2
+	return p.CompleteFor(OutboxRetry) || p.CompleteFor(RedeliveryRetry)
+}
+
+// CompleteFor is whether the proof establishes two retries of kind after a timestamped naming attempt.
+func (p RetryProgress) CompleteFor(kind RetryKind) bool {
+	if _, err := time.Parse(time.RFC3339Nano, p.NamedAt); err != nil ||
+		p.Initial <= 0 || p.Final < p.Initial+2 || p.Failures < 2 {
+		return false
+	}
+	switch kind {
+	case OutboxRetry:
+		return p.EventID > 0 && p.StreamSeq == 0
+	case RedeliveryRetry:
+		return p.StreamSeq > 0 && p.EventID == 0
+	}
+	return false
 }
 
 // The barriers an observation window follows.
