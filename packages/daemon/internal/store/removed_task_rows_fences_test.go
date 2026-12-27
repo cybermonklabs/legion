@@ -121,7 +121,7 @@ func removedTaskArchiveFixture(t *testing.T) (*Store, map[string][]string) {
 			 '2026-12-24T01:02:10.234567Z', '{"payload_summary":"task","payload":{"saved":true},"dedupe_key":"task-key"}')`)
 	want := map[string][]string{
 		"daemon_task_writes_removed": rowsAsText(t, st, `select to_jsonb(o)::text from outbox o where id = 840101`),
-		"task_branch_rows_removed": rowsAsText(t, st, `select to_jsonb(o)::text from outbox o where id = 840102`),
+		"task_branch_rows_removed":   rowsAsText(t, st, `select to_jsonb(o)::text from outbox o where id = 840102`),
 	}
 	for _, table := range removedTaskArchives {
 		if len(want[table]) != 1 {
