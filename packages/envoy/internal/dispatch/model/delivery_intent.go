@@ -70,11 +70,12 @@ type DeliveryIntent struct {
 	CreatedAt time.Time
 	SettledAt *time.Time
 	// PastBound is no column of delivery_intents: the outbox reads it from the database's clock
-	// when it selects an intent, and the relay checks the clock again before sending.
+	// when it selects an intent, and the relay checks the clock again before sending. The relay
+	// also sets it on an intent that it cannot decode IntentMaxRetryAge after its commit.
 	PastBound bool
 }
 
-// GivesUp reports whether the intent had reached its bound when the outbox read it.
+// GivesUp reports whether the relay ends the intent without a send (PastBound).
 func (intent DeliveryIntent) GivesUp() bool {
 	return intent.PastBound
 }
