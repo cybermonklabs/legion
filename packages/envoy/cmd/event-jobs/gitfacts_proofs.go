@@ -426,7 +426,7 @@ func (l *leanLexer) next(interpolated bool) leanToken {
 }
 
 func (l *leanLexer) mayBeRawName() bool {
-	return l.last == leanBar || l.last == leanModifier ||
+	return l.afterField || l.afterLoose || l.last == leanBar || l.last == leanModifier ||
 		l.last == leanMinus && (l.beforeLast == leanListStart || l.beforeLast == leanBar)
 }
 
@@ -477,9 +477,13 @@ func (l *leanLexer) read(interpolated bool) leanToken {
 	width, closed := leanNameWidth(text)
 	if width == 0 {
 		for _, operator := range leanOperators {
-			if bytes.HasPrefix(text, []byte(operator.text)) {
-				return of(operator.kind, len(operator.text))
+			if !bytes.HasPrefix(text, []byte(operator.text)) {
+				continue
 			}
+			if operator.kind == leanTacticStart && l.mayBeRawName() {
+				return of(leanUncertain, len(operator.text))
+			}
+			return of(operator.kind, len(operator.text))
 		}
 		_, width = utf8.DecodeRune(text)
 		return of(leanOther, width)
@@ -490,13 +494,10 @@ func (l *leanLexer) read(interpolated bool) leanToken {
 		return of(leanUncertain, width)
 	case l.afterField:
 		return of(leanOther, width)
+	case kind != leanName && kind != leanModifier && l.mayBeRawName():
+		return of(leanUncertain, width)
 	case l.afterLoose:
-		if kind == leanName || kind == leanModifier || kind == leanTacticStart {
-			return of(leanOther, width)
-		}
-		return of(leanUncertain, width)
-	case kind == leanPlaceholder && l.mayBeRawName():
-		return of(leanUncertain, width)
+		return of(leanOther, width)
 	case kind == leanAdmit && l.last == leanTacticStart:
 		return of(leanPlaceholder, width)
 	case kind == leanAdmit:

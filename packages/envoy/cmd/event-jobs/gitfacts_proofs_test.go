@@ -338,6 +338,10 @@ func TestLeanPlaceholdersAreUncertainWhenTheMessageIsUnclear(t *testing.T) {
 		"admit after an escaped by":                          "«by» admit",
 		"admit after a longer name":                          "termination_by admit",
 		"a constructor":                                      "inductive T where\n| sorry : T",
+		"a constructor named by":                             "inductive T : Type 1 where\n| by admit : («admit» = Nat) → T",
+		"a constructor named by after a modifier":            "inductive T where\n| protected by admit : T",
+		"a constructor named by after an attribute":          "inductive T where\n| @[simp] by admit : T",
+		"an erased attribute named by":                       "attribute [-by] a",
 		"a constructor with a binder":                        "inductive T where\n| sorry (n : Nat) : T",
 		"a constructor with no type":                         "inductive T | a | sorry",
 		"a constructor after its comment":                    "inductive T where\n| /-- a -/ sorry : T",
@@ -519,17 +523,63 @@ func TestLeanPlaceholdersNeverCountARawIdentifier(t *testing.T) {
 	}
 }
 
+func TestLeanPlaceholdersNeverReadOnFromAWordInANamesPlace(t *testing.T) {
+	t.Parallel()
+	words := []string{"<;>", "fun", "do", "let", "if", "match", "at", "with"}
+	words = slices.AppendSeq(words, maps.Keys(leanNameKinds))
+	words = slices.AppendSeq(words, maps.Keys(leanFormArguments))
+	settled := map[string]bool{"(f x).": true, "x |>.": true}
+	for _, place := range []string{"inductive T where\n| ", "inductive T where\n| /-- a -/ ", "inductive T where\n| protected ", "inductive T where\n| @[simp] ",
+		"attribute [-", "attribute [-simp, -", "`(Lean.Parser.Command.eraseAttr| -", "(f x).", "x |>.", "(."} {
+		t.Run(place, func(t *testing.T) {
+			t.Parallel()
+			for _, word := range words {
+				kind, special := leanNameKinds[word]
+				_, form := leanFormArguments[word]
+				readsOn := word == "<;>" || form || special && kind != leanModifier && kind != leanAdmit && kind != leanPlaceholder
+				for _, blank := range []string{" ", "\n  ", " /- a -/ "} {
+					text := place + word + blank + "admit : T"
+					if got, certain := leanPlaceholders([]byte(text)); certain && got != 0 {
+						t.Errorf("placeholders of %q, where admit is a name, = %d, certain; want 0 or an uncertain count", text, got)
+					}
+					text = place + word + blank + "x := by simp; exact sorry"
+					got, certain := leanPlaceholders([]byte(text))
+					if certain && got != 1 && word != "sorry" {
+						t.Errorf("placeholders of %q = %d, certain; want 1 or an uncertain count", text, got)
+					}
+					if readsOn && (!settled[place] || word == "<;>") && certain {
+						t.Errorf("placeholders of %q, where %s may be a name, = %d, certain; want an uncertain count", text, word, got)
+					}
+					text = place + word + blank + `"{sorry}"`
+					if got, certain := leanPlaceholders([]byte(text)); certain && got != 0 {
+						t.Errorf("placeholders of %q, where the string may hold no code, = %d, certain; want 0 or an uncertain count", text, got)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestGitFactsRecordsNoFallingCountFromADeclaredName(t *testing.T) {
 	t.Parallel()
 	const a, b = "Linux/lib/a/A/Proof.lean", "Linux/lib/b/B/Proof.lean"
-	for word, declaration := range map[string]string{"sorry": "inductive T where\n  | @ : T\n", "admit": "def @ := 1\n"} {
-		t.Run(word, func(t *testing.T) {
+	for name, declaration := range map[string]struct {
+		text, word string
+		after      *uint32
+	}{
+		"a constructor":                      {"inductive T where\n  | @ : T\n", "sorry", countOf(0)},
+		"a definition":                       {"def @ := 1\n", "admit", countOf(0)},
+		"a binder of a constructor named by": {"inductive T : Type 1 where\n| by @ : («@» = Nat) → T\n", "admit", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			declared := func(name string) string { return strings.ReplaceAll(declaration, "@", name) + proofText("A", 0) }
-			h := newProofHistory(t, proofRepo, map[string]string{a: declared(word), b: proofText("B", 1)})
+			declared := func(name string) string {
+				return strings.ReplaceAll(declaration.text, "@", name) + proofText("A", 0)
+			}
+			h := newProofHistory(t, proofRepo, map[string]string{a: declared(declaration.word), b: proofText("B", 1)})
 			sha := h.landed("Rename a declaration and prove B (#5)", map[string]string{a: declared("done"), b: proofText("B", 0)})
 			wantProofs(t, h.only(3, sha), "incomplete",
-				proofFile{OldPath: a, NewPath: a, Status: "modified", After: countOf(0)},
+				proofFile{OldPath: a, NewPath: a, Status: "modified", After: declaration.after},
 				proofFile{OldPath: b, NewPath: b, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1})
 		})
 	}
