@@ -23,12 +23,13 @@ import (
 
 // The columns mergeStateApp counts requests in.
 const (
-	appMints           = "mints"
-	appListings        = "GET /installation/repositories"
-	appInstallations   = "GET /app/installations"
-	appLookups         = "App-scope installation lookups"
-	appQueries         = "POST /graphql"
-	appPreEventQueries = "queries with a token minted before the event"
+	appMints            = "mints"
+	appListings         = "GET /installation/repositories"
+	appInstallations    = "GET /app/installations"
+	appLookups          = "App-scope installation lookups"
+	appQueries          = "POST /graphql"
+	appPreEventQueries  = "queries with a token minted before the event"
+	appPreEventListings = "listings with a token minted before the event"
 )
 
 // mergeStateApp is GitHub for one installation of the App, 7 on acme, over HTTP. Each token it mints
@@ -43,6 +44,7 @@ type mergeStateApp struct {
 	minted       int
 	preEvent     int
 	unauthorized map[string]bool
+	failListings int
 	counts       map[string]int
 	inside       func()
 }
@@ -135,6 +137,14 @@ func (a *mergeStateApp) answer(r *http.Request) (int, string, func()) {
 			minted, time.Now().Add(time.Hour).UTC().Format(time.RFC3339)), nil
 	case route == "GET /installation/repositories":
 		a.counts[appListings]++
+		var minted int
+		if _, err := fmt.Sscanf(token, "ghs_%d", &minted); err == nil && minted <= a.preEvent {
+			a.counts[appPreEventListings]++
+		}
+		if a.failListings > 0 {
+			a.failListings--
+			return http.StatusBadGateway, `{"message":"Server Error"}`, nil
+		}
 		inside := a.inside
 		a.inside = nil
 		rows := []map[string]string{}
@@ -445,5 +455,98 @@ func TestMergeStateResolverRESTOverSixHours(t *testing.T) {
 	}
 	if counted[appListings] > mainResolverListings {
 		t.Fatalf("six hours listed the installation's repositories %d times, want at most main's %d", counted[appListings], mainResolverListings)
+	}
+}
+
+// TestMergeStateRetryInAnotherProcessListsWithATokenMintedAfterTheEvent: a topic's listing after an
+// `added` event that GitHub fails after the mint, in one Dispatch process, is retried by another
+// process whose installation token predates the event; that retry lists with a token minted after
+// the event, so the topic resolves.
+func TestMergeStateRetryInAnotherProcessListsWithATokenMintedAfterTheEvent(t *testing.T) {
+	t.Parallel()
+	app, base := newMergeStateApp(t, "other")
+	topic := mergestate.PullRequest{Owner: "acme", Repo: "newrepo", Number: "5", TopicOnly: true}
+	rig := newMergeStateRig(t, base, mergeStateSessions{topic: {"s1"}})
+	first, second := rig.reader, rig.newReader()
+	step := func(reader *mergestate.Reader) {
+		if rig.now.Sub(rig.start)%mergestate.ScanInterval == 0 {
+			if err := rig.listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reader.Pass(t.Context())
+		rig.now = rig.now.Add(mergestate.PassInterval)
+	}
+	step(second)
+	if counted := app.snapshot(); counted[appMints] != 1 || counted[appListings] != 1 {
+		t.Fatalf("UNKNOWN: the second process's first pass minted %d times and listed %d times, want 1 and 1 so it caches a token", counted[appMints], counted[appListings])
+	}
+	for rig.now.Sub(rig.start) < time.Hour {
+		step(second)
+	}
+	app.event("newrepo")
+	app.change(func(a *mergeStateApp) { a.failListings = 100 })
+	rig.observe("installation_repositories", repositoriesAdded("newrepo"))
+	before := app.snapshot()
+	step(first)
+	app.change(func(a *mergeStateApp) { a.failListings = 0 })
+	if delta := app.since(before); delta[appMints] != 1 || delta[appListings] == 0 || rig.record(topic).Resolved {
+		t.Fatalf("UNKNOWN: the first process's pass after the event minted %d times and listed %d times, resolved %t; want 1 mint and failed listings",
+			delta[appMints], delta[appListings], rig.record(topic).Resolved)
+	}
+	for range time.Minute / mergestate.PassInterval {
+		step(second)
+	}
+	delta := app.since(before)
+	if delta[appPreEventListings] != 0 || !rig.record(topic).Resolved {
+		t.Fatalf("within a minute the second process listed with a token minted before the event %d times, and the topic is resolved %t; want 0 and resolved",
+			delta[appPreEventListings], rig.record(topic).Resolved)
+	}
+}
+
+// TestMergeStateCanonicalRecordAResolutionWritesIsReadWithATokenMintedAfterTheEvent: a pull request
+// record that one Dispatch process's fresh resolution of a woken topic writes is read by another
+// process whose installation token predates the `added` event; that read uses a token minted after
+// the event.
+func TestMergeStateCanonicalRecordAResolutionWritesIsReadWithATokenMintedAfterTheEvent(t *testing.T) {
+	t.Parallel()
+	app, base := newMergeStateApp(t, "other")
+	topic := mergestate.PullRequest{Owner: "acme", Repo: "newrepo", Number: "5", TopicOnly: true}
+	canonical := mergestate.PullRequest{Owner: "acme", Repo: "newrepo", Number: "5"}
+	rig := newMergeStateRig(t, base, mergeStateSessions{topic: {"s1"}})
+	first, second := rig.reader, rig.newReader()
+	step := func(reader *mergestate.Reader) {
+		if rig.now.Sub(rig.start)%mergestate.ScanInterval == 0 {
+			if err := rig.listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reader.Pass(t.Context())
+		rig.now = rig.now.Add(mergestate.PassInterval)
+	}
+	for rig.now.Sub(rig.start) < time.Hour {
+		step(second)
+	}
+	if counted := app.snapshot(); counted[appMints] != 1 || counted[appListings] != 1 {
+		t.Fatalf("UNKNOWN: the second process's first hour minted %d times and listed %d times, want 1 and 1 so it caches a token", counted[appMints], counted[appListings])
+	}
+	app.event("newrepo")
+	rig.observe("installation_repositories", repositoriesAdded("newrepo"))
+	step(first)
+	if _, _, err := rig.bucket.Get(mergestate.Key(canonical)); err != nil || !rig.record(topic).Resolved {
+		t.Fatalf("UNKNOWN: the first process's pass after the event resolved the topic %t and wrote the pull request's record (error %v); want both",
+			rig.record(topic).Resolved, err)
+	}
+	before := app.snapshot()
+	for range time.Minute / mergestate.PassInterval {
+		step(second)
+	}
+	delta := app.since(before)
+	if delta[appQueries] == 0 {
+		t.Fatal("UNKNOWN: the second process never read the pull request")
+	}
+	if delta[appPreEventQueries] != 0 || rig.record(canonical).Owed {
+		t.Fatalf("within a minute the second process queried with a token minted before the event %d times, and the pull request is owed %t; want 0 and read",
+			delta[appPreEventQueries], rig.record(canonical).Owed)
 	}
 }
