@@ -439,16 +439,16 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 
 func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEvent) ([]queuedLiveEvent, error) {
 	last := frames[len(frames)-1]
-	sent := make([]int64, len(frames))
+	ids := make([]int64, len(frames))
 	for i, frame := range frames {
-		sent[i] = frame.position
+		ids[i] = frame.position
 	}
 	rows, err := d.server.readEventRows(systemLogRead(withHeldViewer(d.ctx, *model.ServerViewer)), model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
-		  and (e.type <> '`+agentMarkEvent+`' and e.type not in `+workflowRecordTypesSQL+` or e.id = any($4::bigint[]))
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
-		order by e.id asc limit cardinality($4::bigint[]) + 1
-	`, after, last.position, last.createdAt, sent)
+		  and e.id = any($4)
+		order by e.id asc
+	`, after, last.position, last.createdAt, ids)
 	if err != nil {
 		return nil, err
 	}

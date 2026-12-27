@@ -38,6 +38,6 @@ if not result: print(f'== NOTHING RAN in {package}'); print(''.join(build)[-6000
 extra = [l for l in ''.join(build).splitlines() if 'storetest: FAIL' in l or 'panic' in l]
 print('\n'.join('PACKAGE ' + l[:500] for l in extra[:60]))
 PY
-done <"$root/.measure/tests.tsv"
+done <"$root/${LISTED_TESTS:-.measure/tests.tsv}"
 echo ran >>"$LEGION_E2E_CASE_RECEIPTS"
 exit "$status"

@@ -291,24 +291,10 @@ func listingReadsOf(source issueListingSource, seed string, limited bool) listin
 	return reads
 }
 
-// issueInheritedValues reads what each issue that subjects selects states and inherits. The function reads as its
-// owner, past the policy on priority_nodes, so a request that the policy shows no strategic priority gets none here.
-func issueInheritedValues(subjects string) string {
-	return `(
-		select v.issue_key, v.priority, v.priority_source,
-		       case when known.priorities then v.ids else '{}' end as ids,
-		       case when known.priorities then v.revision else 0 end as revision,
-		       case when known.priorities then v.inherited else '{}' end as inherited,
-		       case when known.priorities then v.origins else '{}' end as origins
-		from dispatch_issue_inherited_values(array(` + subjects + `), ` + asof.CutArgument + `) v
-		cross join (
-			select not (select public.dispatch_request_role()) or (select public.dispatch_viewer_open()) as priorities
-		) known
-	)`
-}
-
 func issueInheritedValuesTerm(name, subjects string) string {
-	return name + ` as materialized ` + issueInheritedValues(subjects)
+	return name + ` as materialized (
+		select * from dispatch_issue_inherited_values(array(` + subjects + `), ` + asof.CutArgument + `)
+	)`
 }
 
 func issuePriorityValuesTerm(values, resolved string) string {
@@ -549,7 +535,7 @@ func issueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias st
 			and not $15::boolean and ` + issueListProjectFilter + ` and ` + issueListOpenFilter + `
 	), advancing as (
 		select c.issue_key as key, (c.ids || c.inherited) && $11::text[] as named
-		from ` + issueInheritedValues(`select key from advances_candidates`) + ` c
+		from dispatch_issue_inherited_values(array(select key from advances_candidates), ` + asof.CutArgument + `) c
 		where cardinality(c.ids) > 0 or cardinality(c.inherited) > 0
 	)`
 		origins = inheritedAdvancesOriginTerms("advances_origin_keys")
@@ -630,7 +616,7 @@ func advancesOriginTerms(relations, keys string, seen func(alias string) string)
 func inheritedAdvancesOriginTerms(keys string) string {
 	return `advances_origins as (
 		select c.issue_key as key, unnest(c.origins) as priority
-		from ` + issueInheritedValues(`select key from `+keys) + ` c
+		from dispatch_issue_inherited_values(array(select key from ` + keys + `), ` + asof.CutArgument + `) c
 	)`
 }
 

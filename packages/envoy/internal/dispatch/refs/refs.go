@@ -164,10 +164,14 @@ func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpt
 // unheldReference leaves out the references that stand already. Postgres runs a before-insert trigger for each row
 // proposed to an insert before it finds the row's conflict, and most references of an edited text stand unchanged. The
 // owner's lock, which every writer of a source's references holds, keeps a reference found here until the write ends.
+//
+// Every comparison of a text's links with those that stand is a `not in`: Postgres answers it from a hash table,
+// however many rows it expects. The generic plan of a prepared statement expects ten entries of an array parameter, and
+// may compare every pair of a `not exists`. A `not in` finds nothing beside a null, and no value compared here is null.
 const unheldReference = `
-	where not exists (
-		select 1 from refs held
-		where held.from_kind = $1 and held.from_id = $2 and held.to_kind = target.kind and held.to_id = target.id)`
+	where (target.kind, target.id) not in (
+		select standing.to_kind, standing.to_id from refs standing
+		where standing.from_kind = $1 and standing.from_id = $2)`
 
 const insertReferencesStatement = `
 	insert into refs (from_kind, from_id, to_kind, to_id, created_at)
@@ -225,10 +229,7 @@ func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*
 		b.Queue("clear references", `
 		delete from refs
 		where from_kind = $1 and from_id = $2 and to_kind = any($5)
-		  and not exists (
-		    select 1 from unnest($3::text[], $4::text[]) as target(kind, id)
-		    where target.kind = refs.to_kind and target.id = refs.to_id
-		  )
+		  and (to_kind, to_id) not in (select target.kind, target.id from unnest($3::text[], $4::text[]) as target(kind, id))
 	`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
 		if len(r.kinds) > 0 {
 			if blockIDs == nil {

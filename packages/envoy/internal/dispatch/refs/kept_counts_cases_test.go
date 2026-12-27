@@ -948,6 +948,20 @@ func TestTheKeptCountsManifestIsTheMigrations(t *testing.T) {
 	}
 }
 
+func TestTheStoredCountReaderIsTheMigrations(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	var body string
+	if err := database.Pool.QueryRow(t.Context(),
+		`select prosrc from pg_proc where oid = 'public.dispatch_kept_ask_counts_v1(text[], text, jsonb)'::regprocedure`).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if want := keptStoredCountBody(keptStoredCountChecks()); strings.TrimSpace(body) != strings.TrimSpace(want) {
+		t.Fatalf("dispatch_kept_ask_counts_v1 accepts a stored count by another rule than the worker stores it under: "+
+			"its migration has to hold the text of keptStoredCountBody\nstored:\n%s\nwant:\n%s", body, want)
+	}
+}
+
 func TestTheGraphTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
 	t.Parallel()
 	pending := keptChecks{noPendingCheck: true}

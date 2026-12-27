@@ -242,6 +242,7 @@ The three share one module, which pins their dependency versions, and one image;
   Recovered Define and background Rewrite runs build restricted model context from the subject's recorded project alone, after rechecking the requesting person's current access.
   A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` that its route declares (`OwnerRules`), and any undeclared rule is refused at run time.
   Raw ancestor traversal is owner-only; the request-readable inheritance function returns derived values for currently readable subjects and withholds inaccessible source identities.
+  It names a strategic priority only where the policy on `priority_nodes` shows it.
   A request's own climb ends at a parent it cannot see, so each read that resolves a priority takes the value from above that parent through that function (`refs.IssuePriorityReadTerms`), and the request pool refuses a statement that calls it on a route that does not declare `OwnerReadsIssueInheritance`.
   Under a policy, an index serves a request only for a leakproof comparison, so a request computes a key before it compares it, and it searches text through owner-run functions that return readable keys alone (the store's README, "A policy also changes which index a request can search").
   Stored issue project ownership, not an issue-key prefix, decides visibility when projecting refusals and publishing derived effects.
