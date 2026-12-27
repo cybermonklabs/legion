@@ -40,6 +40,7 @@ func startFromScript(t *testing.T, script, configPath string, serverArgs []strin
 
 	fs := flag.NewFlagSet("nats-server", flag.ContinueOnError)
 	opts, err := natsserver.ConfigureOptions(fs, append([]string{"--config", configPath}, serverArgs...), nil, nil, nil)
+	natsserver.FlagSnapshot = nil
 	require.NoError(t, err)
 	opts.NoSigs, opts.Port = true, natsserver.RANDOM_PORT
 	s, err := natsserver.NewServer(opts)

@@ -14,10 +14,11 @@ import (
 )
 
 const (
-	awsCliImage       = rendering.AwsCliImage
-	defaultWebDist    = "/srv/dispatch-web"
-	backupKeyPrefix   = "dispatch"
-	backupWaitMinutes = 30
+	awsCliImage             = rendering.AwsCliImage
+	defaultWebDist          = "/srv/dispatch-web"
+	backupKeyPrefix         = "dispatch"
+	databaseTaskWaitMinutes = 30
+	databaseTaskTimeout     = "40m"
 )
 
 func (b *dispatchBuild) fargateDefinition(part string, t fargateTask, volumes ecs.TaskDefinitionVolumeArray,
@@ -109,7 +110,7 @@ func (b *dispatchBuild) newRestore() error {
 	b.restoreTask, err = b.fargateDefinition("restore-task", fargateTask{
 		family: b.s.physical("restore"), cpu: "256", memory: "512", executionRoleArn: b.roles.restore.Arn, taskRoleArn: task.Arn,
 		containerDefinitions: definitions, tags: b.tags("-restore"),
-	}, nil, waits)
+	}, nil, append(waits, b.bootstrap))
 	return err
 }
 
@@ -296,7 +297,7 @@ func (b *dispatchBuild) newBackup() error {
 	b.backupTask, err = b.fargateDefinition("backup-task", fargateTask{
 		family: s.physical("backup"), cpu: "256", memory: "1024", executionRoleArn: b.roles.backup.Arn, taskRoleArn: task.Arn,
 		containerDefinitions: definitions, tags: b.tags("-backup"),
-	}, scratchVolumes(volume), []pulumi.Resource{attachment, read, write})
+	}, scratchVolumes(volume), []pulumi.Resource{attachment, read, write, b.bootstrap})
 	if err != nil {
 		return err
 	}
@@ -352,8 +353,8 @@ func (b *dispatchBuild) newBackup() error {
 		return err
 	}
 	firstRun, err := b.runOnce("backup-first-run", b.backupTask, logs,
-		onceTask{containerName: upload, exitContainer: upload, otherContainers: []string{dump}, waitMinutes: backupWaitMinutes},
-		"40m", pulumi.Array{b.backupTask.Arn},
+		onceTask{containerName: upload, exitContainer: upload, otherContainers: []string{dump}, waitMinutes: databaseTaskWaitMinutes},
+		databaseTaskTimeout, pulumi.Array{b.backupTask.Arn},
 		pulumi.DependsOn(append([]pulumi.Resource{b.backupTask, b.service}, b.secretPolicies...)), b.keptPolicies())
 	if err != nil {
 		return err

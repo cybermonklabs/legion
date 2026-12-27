@@ -94,6 +94,11 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
+exports_files(
+    ["compose-refusal.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
 # keep
 exports_files(
     ["compose-2.12.2_test.sh"],
