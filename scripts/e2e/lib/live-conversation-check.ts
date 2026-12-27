@@ -159,7 +159,6 @@ const excludedMarkers = [
   "<local-command-stdout>",
   "<local-command-stderr>",
   "/conversation-typed ",
-  "/conversation-controller-start ",
   "/conversation-claim",
   "/conversation-vibe ",
 ];

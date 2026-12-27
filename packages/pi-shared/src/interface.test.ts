@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { logger } from "@oh-my-pi/pi-utils";
 import { matchInjectedUserTurn, noteInjectedUserTurn } from "./injected-user-turns";
 import {
@@ -17,7 +17,6 @@ import {
   type LegionRoleClaimInstance,
   legionRoleClaimBridge,
 } from "./role-claim-bridge";
-import { clearStartupTurn, markStartupTurnPending, markStartupTurnSent } from "./startup-turn";
 
 const store = globalThis as typeof globalThis & { [key: symbol]: unknown };
 
@@ -44,7 +43,6 @@ function foreignInterface(version: number, from: string): EnvoyPluginInterface {
     },
     injectedUserTurns: new Map(),
     bootstrappedSession: { file: undefined },
-    startupTurn: undefined,
   };
 }
 
@@ -62,7 +60,6 @@ beforeEach(() => {
 afterEach(() => {
   stopSink();
   resetEnvoyPluginInterfaceForTests();
-  setSystemTime();
 }, 210_000);
 
 describe("the Envoy plugin interface", () => {
@@ -155,37 +152,5 @@ describe("the Envoy plugin interface", () => {
     );
     expect(Symbol.keyFor(LEGION_PLUGIN_LOADED_KEY)).toBe("legion.pi-legion.loaded");
     expect(Symbol.keyFor(LEGACY_LEGION_LOADED_KEY)).toBe("legion.pi-envoy.legion-loaded");
-  });
-
-  test("carries the startup-turn mark unsent, then sent, cleared only by the session it names and only at this build's version", () => {
-    publishEnvoyPluginInterface("file:///plugins/pi-envoy/dist/envoy.js");
-    const iface = envoyPluginInterface();
-    expect(iface.startupTurn).toBeUndefined();
-
-    markStartupTurnPending("ses_controller");
-    expect(iface.startupTurn).toEqual({ session: "ses_controller", sentAt: undefined });
-    clearStartupTurn("ses_task_subagent");
-    expect(iface.startupTurn).toEqual({ session: "ses_controller", sentAt: undefined });
-
-    const sentAt = Date.now();
-    setSystemTime(new Date(sentAt));
-    try {
-      markStartupTurnSent("ses_controller");
-    } finally {
-      setSystemTime();
-    }
-    expect(iface.startupTurn).toEqual({ session: "ses_controller", sentAt });
-
-    clearStartupTurn("ses_controller");
-    expect(iface.startupTurn).toBeUndefined();
-
-    const foreign = foreignInterface(
-      ENVOY_PLUGIN_INTERFACE_VERSION + 1,
-      "file:///plugins/pi-envoy-next/dist/envoy.js"
-    );
-    foreign.startupTurn = { session: "ses_controller", sentAt: undefined };
-    store[ENVOY_PLUGIN_INTERFACE_KEY] = foreign;
-    clearStartupTurn("ses_controller");
-    expect(foreign.startupTurn).toEqual({ session: "ses_controller", sentAt: undefined });
   });
 });
