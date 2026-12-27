@@ -309,8 +309,12 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 
 	want, err := natsgrant.Session("ses_wss")
 	require.NoError(t, err)
-	for _, address := range []string{server.ClientURL(), server.WebsocketURL() + "/"} {
-		t.Run(address, func(t *testing.T) {
+	for _, row := range []struct{ name, address string }{
+		{"over TCP", server.ClientURL()},
+		{"over WSS", server.WebsocketURL() + "/"},
+	} {
+		address := row.address
+		t.Run(row.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
 			var nonce, signed string
 			opts := []natsgo.Option{natsgo.UserJWT(func() (string, error) { return "-", nil }, func(challenge []byte) ([]byte, error) {

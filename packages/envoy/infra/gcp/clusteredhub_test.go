@@ -28,7 +28,7 @@ func clusteredArgs() *gcp.ClusteredNatsHubArgs {
 		Kubeconfig:         pulumi.String(kubeconfig),
 		Namespace:          "envoy",
 		Name:               "envoy-nats",
-		ServiceName:        "envoy-nats",
+		ServiceName:        "example-nats",
 		NatsImage:          natsImage,
 		ReloaderImage:      reloaderImage,
 		ExporterImage:      exporterImage,
@@ -103,7 +103,7 @@ func TestClusteredNatsHubOutputs(t *testing.T) {
 		}
 		require.ElementsMatch(t, types, m.Types())
 		want := map[string]any{
-			"serviceUrl": "nats://envoy-nats.envoy.svc.cluster.local:4222",
+			"serviceUrl": "nats://example-nats.envoy.svc.cluster.local:4222",
 			"podSelector": map[string]string{
 				"app.kubernetes.io/name": "nats", "app.kubernetes.io/instance": "envoy-nats", "app.kubernetes.io/component": "nats",
 			},
@@ -292,7 +292,7 @@ func TestClusteredNatsHubResolvesTheListenerEnvironment(t *testing.T) {
 		"PORT=9020",
 		"ENVOY_LISTEN_HOST=0.0.0.0",
 		"ENVOY_ALLOWED_HOSTS=envoy-hub.example-tailnet.ts.net,envoy.example.com",
-		"NATS_URLS=nats://envoy-nats.envoy.svc.cluster.local:4222",
+		"NATS_URLS=nats://example-nats.envoy.svc.cluster.local:4222",
 		"ENVOY_ALLOW_REMOTE_NATS=1",
 	}
 	for _, row := range []struct {
