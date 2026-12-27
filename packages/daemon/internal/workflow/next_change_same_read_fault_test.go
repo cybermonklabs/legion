@@ -122,13 +122,6 @@ func (s *sameReadFaultStore) OpenDefects(ctx context.Context, tx pgx.Tx, issue s
 
 const sameReadExternalChild = "LEGION-301"
 
-func (s *sameReadFaultStore) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
-	if key == sameReadExternalChild && s.fails("external_child_Issue") {
-		return nil, s.err
-	}
-	return s.Store.Issue(ctx, tx, key)
-}
-
 func (s *sameReadFaultStore) Defects(ctx context.Context, tx pgx.Tx, issue string) ([]record.Defect, error) {
 	if issue == waitRoot && s.fails("Defects") {
 		return nil, s.err
@@ -255,7 +248,7 @@ func sameReadInitialErrors(t *testing.T) {
 }
 
 func sameReadRefreshErrors(t *testing.T) {
-	for _, call := range []string{"TreeIssues", "NewestCheckRead", "ProductionChecksOf", "OpenDefects", "external_child_Issue"} {
+	for _, call := range []string{"TreeIssues", "NewestCheckRead", "ProductionChecksOf", "OpenDefects"} {
 		t.Run(call, func(t *testing.T) { sameReadFault(t, "PutDefect", call) })
 	}
 }

@@ -262,8 +262,14 @@ func openChildHoldsTheClose(t *testing.T, otherRoot bool) {
 	}
 
 	mirrorChild(t, pool, restingNeverLet, basisAncestor, "icebox", 2)
+	refusedWith(t, closeRootNow(t, pool, "close-held-by-a-child-in-icebox", basisAncestor), signOffChildOpen, restingNeverLet+" (icebox)")
+	if got := phaseOf(t, pool, basisAncestor); got != phase.Admitted {
+		t.Fatalf("the ancestor after the close refused over its child in icebox = %s; want it still admitted", got)
+	}
+
+	mirrorChild(t, pool, restingNeverLet, basisAncestor, record.DoneStatus, 3)
 	if result := closeRootNow(t, pool, "close-accepted", basisAncestor); result.Refusal != nil {
-		t.Fatalf("the close once the child is in icebox = %+v, want it accepted", result.Refusal)
+		t.Fatalf("the close once the child is done = %+v, want it accepted", result.Refusal)
 	}
 	if got := phaseOf(t, pool, basisAncestor); got != phase.Done {
 		t.Fatalf("the ancestor after the close = %s, want done", got)

@@ -80,6 +80,9 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated", Status: "icebox", Title: waitChild, Parent: waitRoot, Rank: "V"})
 		holdsItsWait(t, rig, waitRoot)
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "icebox"}}, passing("c-after", waitRootMerge)))
+		holdsItsWait(t, rig, waitRoot)
+		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V"})
+		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done"}}, passing("c-after", waitRootMerge)))
 		closedOnChecks(t, rig, waitRoot)
 	})
 
@@ -273,7 +276,8 @@ var closeDoorSites = map[string]string{
 	"labelRemoved: leave(labelRemovedLeave)":                    "b: an authorized writer removed the label",
 	"leaveHolding: leave(status)":                               "b: a leave that does not impose a stop",
 	"leaveHolding: stopLeaving(status)":                         "b: a leave that imposes a stop",
-	"stopReached: stopLeaving(status)":                          "b: a stop supplied by another project",
+	"stopReached: stopLeaving(receivedLeave(fact.Cause))":       "b: a stop supplied by another project",
+	"stopReached: ApplyStop":                                    "b: mark and release an issue that already stands in done here while Dispatch shows it open",
 	"stopLeaving: ApplyStop":                                    "b: apply a stop before leaving its issue",
 	"stopLeaving: leave(status)":                                "b: leave the issue that the stop named",
 	"verificationPark: ApplyStop":                               "b: keep the parked issue's phase while stopping what runs below it",
@@ -287,10 +291,10 @@ var closeDoorSites = map[string]string{
 	`closeRoot: leave("done")`:                                  "b: a root close is refused after the merge",
 	"leaveStoppedMember: endTaskWithLeave":                      "b: end the task of a member its root's stop reaches",
 	"stopMembers: leaveStoppedMember":                           "b: end the run of a reached member",
-	"ApplyStop: stopMembers(root, members)":                     "b: stop members in the named issue's own tree",
-	"ApplyStop: stopMembers(tree.root, tree.members)":           "b: stop members of a separate tree",
-	"ApplyStop: stopMembers(tree.root, []record.Issue{…})":      "b: release a separate root with no new leave",
-	"ApplyStop: leave(status)":                                  "b: leave a separate tree reached by the stop",
+	"applyStop: stopMembers(root, members)":                     "b: stop members in the named issue's own tree",
+	"stopTrees: stopMembers(tree.root, tree.members)":           "b: stop members of a separate tree",
+	"stopTrees: stopMembers(tree.root, []record.Issue{…})":      "b: release a separate root with no new leave",
+	"stopTrees: leave(status)":                                  "b: leave a separate tree reached by the stop",
 	"LeaveUnslotted: leave(root.Status)":                        "n: cannot leave an unslotted root in verifying",
 	"endChange: endTasks(phase.Verifying, record.DoneStatus)":   "n: put the issue back in verifying",
 	"finishAttested: moveTask(phase.Done, record.TaskDone)":     "n: mark a task done at the merge gate, never close from verifying",
