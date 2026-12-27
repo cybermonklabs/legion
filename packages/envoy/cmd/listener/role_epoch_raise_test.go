@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os/exec"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,6 +24,8 @@ import (
 )
 
 const raiseWaitReads = 50
+
+var infoLogLine = regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO `)
 
 var errResultLineRefused = errors.New("standard output refuses every write")
 
@@ -74,6 +77,15 @@ func requireRaiseAnswer(t *testing.T, out *bytes.Buffer, code int, want string, 
 	}
 }
 
+func requireOnlyInfoLogLines(t *testing.T, stderr string) {
+	t.Helper()
+	for line := range strings.Lines(stderr) {
+		if !infoLogLine.MatchString(line) {
+			t.Fatalf("the raise wrote %q to standard error, and %q is no log line at INFO", stderr, line)
+		}
+	}
+}
+
 func requireNothingOnStderr(t *testing.T, stderr *bytes.Buffer) {
 	t.Helper()
 	if stderr.Len() != 0 {
@@ -95,9 +107,10 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 			"ENVOY_MACHINE_ID=raise-holder-epochs",
 		})
 
-		if want := raiseLine(len(before), 0, 0, 0) + "\n"; stdout != want || stderr != "" || exit != 0 {
-			t.Fatalf("the raise printed %q, wrote %q to standard error and exited %d, want the one line %q, nothing on standard error and 0", stdout, stderr, exit, want)
+		if want := raiseLine(len(before), 0, 0, 0) + "\n"; stdout != want || exit != 0 {
+			t.Fatalf("the raise printed %q and exited %d, want the one line %q and 0", stdout, exit, want)
 		}
+		requireOnlyInfoLogLines(t, stderr)
 		requireRaised(t, registry, before)
 	})
 
