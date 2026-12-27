@@ -135,7 +135,7 @@ func scopedReadGroupOf(read scopedRead) (scopedReadGroup, bool) {
 	}
 	switch rel {
 	case "me/inbox", "inbox", "me/replies", "me/threads", "me/answers",
-		"agents/{session_id}/messages", "broadcasts/{id}",
+		"agents/{session_id}/comments", "agents/{session_id}/messages", "broadcasts/{id}",
 		"people/{login}/nodes", "nodes",
 		"issues/{key}", "issues/{key}/decisions":
 		return scopedReadGroupInboxAndPersonal, true

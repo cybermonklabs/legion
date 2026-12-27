@@ -250,7 +250,7 @@ type intentLane struct {
 // relayDueIntents is the holder's intent pass (plan v9 W4), run beside the scan under the hold
 // (intentPasses) and as the only pass of the relay-only loop when Deps.Publisher == nil:
 //  1. Where adopt, it runs the adoption (adoptOldBuildAttempts), which intentPasses asks for once
-//     in adoptEvery and not in every pass: it reads both attempt tables, mostly to find nothing.
+//     in adoptEvery and not in every pass: it reads every pending attempt, mostly to find nothing.
 //  2. It relays each pending, due intent that is not its event's to send - or every pending, due
 //     intent when relayOnly (Deps.Publisher == nil) - read in (event_owner, event_seq, event_id)
 //     order, under D2's newest rule, behind every earlier pending intent of its owner and target

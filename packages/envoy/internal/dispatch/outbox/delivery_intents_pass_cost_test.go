@@ -19,7 +19,8 @@ import (
 // Deps.IntentStore).
 const (
 	// adoptionRead is readOwedAttempts, the adoption's read of the attempts an older build left:
-	// its union of both attempt tables, ordered by the created_at the union selects eleventh.
+	// its union of the mentions' attempts and the carried posts', ordered by the created_at the
+	// union selects eleventh.
 	adoptionRead = "order by 11"
 	// passRead is loadDuePassIntents, the pass's read of the intents due now, which no other
 	// statement of this package tests D2's newest rule in.
@@ -28,11 +29,11 @@ const (
 
 // TestAnOrdinaryPassRunsNoAdoptionRead: the adoption is not what an ordinary pass costs. Every
 // batch that got as far as its record wakes the pass (publishBatch), and so does every insert of
-// intents, so a deployment under load runs passes constantly; the adoption's read goes over the
-// pending rows of both attempt tables and the posts behind them, and finds something only where a
-// build before the delivery intents left an attempt behind. So it runs at the hold's first pass,
-// where what such a build left is already there to be found, and afterwards once in adoptEvery:
-// this test's clock stands still, so no later pass owes it.
+// intents, so a deployment under load runs passes constantly; the adoption's read goes over every
+// pending attempt and the posts behind them, and finds something only where a build before the
+// delivery intents left an attempt behind. So it runs at the hold's first pass, where what such a
+// build left is already there to be found, and afterwards once in adoptEvery: this test's clock
+// stands still, so no later pass owes it.
 func TestAnOrdinaryPassRunsNoAdoptionRead(t *testing.T) {
 	t.Parallel()
 	const session = "s-pass-cost"

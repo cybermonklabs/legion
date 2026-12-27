@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -448,18 +449,28 @@ func TestSteadyWakesDoNotPutOffTheAdoption(t *testing.T) {
 	}
 }
 
-// slowAdoptionRead is a statementTracer under which each adoption's read takes took of timers.
+// slowAdoptionRead is a statementTracer under which each adoption's read takes took of timers, and
+// fails while failing holds: pgx runs a statement under the context its tracer answers. A relay's
+// own statements name each table the adoption's read names, so a table taken away would fail both.
 type slowAdoptionRead struct {
 	statementTracer
-	timers *clocktest.Fake
-	took   time.Duration
+	timers  *clocktest.Fake
+	took    time.Duration
+	failing atomic.Bool
 }
 
 func (s *slowAdoptionRead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, adoptionRead) {
-		s.timers.StepWall(s.took)
+	ctx = s.statementTracer.TraceQueryStart(ctx, conn, data)
+	if !strings.Contains(data.SQL, adoptionRead) {
+		return ctx
 	}
-	return s.statementTracer.TraceQueryStart(ctx, conn, data)
+	s.timers.StepWall(s.took)
+	if s.failing.Load() {
+		ended, end := context.WithCancel(ctx)
+		end()
+		return ended
+	}
+	return ctx
 }
 
 // TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend: a pass whose adoption fails relays nothing. So
@@ -474,18 +485,11 @@ func TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend(t *testing.T) {
 	old := seedMessageAttempt(t, rig.database, oldSession, 2*model.DeliveryClaimLapse)
 	due := seedMessageAttempt(t, rig.database, newSession, 2*model.DeliveryClaimLapse)
 
-	// The adoption's read names artifacts, and the relay of a message does not.
-	rename := func(from, to string) {
-		t.Helper()
-		if _, err := rig.database.Pool.Exec(t.Context(), `alter table `+from+` rename to `+to); err != nil {
-			t.Fatalf("rename %s: %v", from, err)
-		}
-	}
-	rename("artifacts", "artifacts_away")
-
 	timers := clocktest.New(time.Time{})
+	reads := &slowAdoptionRead{timers: timers, took: 30 * time.Second}
+	reads.failing.Store(true)
 	deps := rig.deps(t)
-	deps.IntentStore = tracedStore(t, rig.database, &slowAdoptionRead{timers: timers, took: 30 * time.Second})
+	deps.IntentStore = tracedStore(t, rig.database, reads)
 	outbox := New(deps)
 	outbox.clock = timers
 	failed := make(chan struct{})
@@ -521,7 +525,7 @@ func TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend(t *testing.T) {
 		t.Fatalf("the old attempt has the intents %+v while the adoption cannot read, want none", got)
 	}
 
-	rename("artifacts_away", "artifacts")
+	reads.failing.Store(false)
 	timers.StepWall(adoptRetry - retry.BaseDelay)
 	outbox.signalIntents()
 	waitFor(t, "the old attempt to be adopted adoptRetry after the failure", func() bool {

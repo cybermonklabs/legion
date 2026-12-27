@@ -13,14 +13,21 @@
 -- comment, and a comment that is gone is let through, and the drain deletes its row as before.
 -- The statement after it deletes each such row that stands.
 --
--- `create trigger` takes SHARE ROW EXCLUSIVE on search_items, which holds the drain's and the
--- fill's writes and no read until commit. The delete reads the comments that have neither an
--- issue nor a document and probes search_items' primary key for each; every comment the release
--- before this one writes has one or the other, so it finds no row to delete on a database that no
--- later build wrote. Half a second, shorter than deadlock_timeout, makes this migration give up
--- first with 55P03, having applied nothing, and the runner tries it again within its retry budget
--- (internal/pgmigrate/doc.go). Rolling back past it is an image rollback alone.
+-- The delete writes search_items, and the word counts of its rows (20261219040000) are exact only
+-- while every writer takes the search items lock (store.lockSearchItemsQuery) before it writes. So
+-- the migration takes that lock first, which waits for the batch of the drain, of the fill or of
+-- the counts' walk that holds it. No batch then runs until commit.
+--
+-- `create trigger` takes SHARE ROW EXCLUSIVE on search_items, which holds no read. The delete
+-- reads the comments that have neither an issue nor a document and probes search_items' primary key
+-- for each; every comment the release before this one writes has one or the other, so it finds no
+-- row to delete on a database that no later build wrote. Half a second, shorter than
+-- deadlock_timeout, makes this migration give up first with 55P03, having applied nothing, and the
+-- runner tries it again within its retry budget (internal/pgmigrate/doc.go). Rolling back past it is
+-- an image rollback alone.
 set local lock_timeout = '500ms';
+
+select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0);
 
 create function search_items_comment_owner() returns trigger language plpgsql as $$
 begin

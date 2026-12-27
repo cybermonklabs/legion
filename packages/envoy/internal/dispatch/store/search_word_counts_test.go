@@ -499,6 +499,7 @@ func TestTheWordCountsHoldThroughTheFillTheWorkerAndTheWalk(t *testing.T) {
 	requireWordCount(t, database, "SRCH", "quokka", 1)
 	requireWordCount(t, database, "SRCH", "axolotl", 1)
 	requireWordCount(t, database, "SRCH", "okapi", 1)
+	requireWordCount(t, database, "SRCH", "gecko", 1)
 
 	seedSearchItemsExec(t, database, "a comment whose body is removed",
 		`update comments set body = '', edited_at = now() where id = $1`, fixture.issueComment)
@@ -511,7 +512,8 @@ func TestTheWordCountsHoldThroughTheFillTheWorkerAndTheWalk(t *testing.T) {
 	}{
 		{"a comment's deletion", `delete from comments where id = $1`, []any{fixture.documentComment}},
 		{"an ask's deletion", `delete from asks where id = $1`, []any{fixture.issueAsk}},
-		{"a message's deletion", `delete from messages where id = $1`, []any{fixture.issueMessage}},
+		{"a message's deletion", `update messages set body = '', deleted_at = now(), deleted_by = author where id = $1`,
+			[]any{fixture.issueMessage}},
 		{"a document's deletion", `delete from artifact_versions where artifact_id = $1`, []any{fixture.issueDocument}},
 		{"an issue's deletion", `delete from issues where key = 'SRCH-2'`, nil},
 	} {
@@ -525,6 +527,7 @@ func TestTheWordCountsHoldThroughTheFillTheWorkerAndTheWalk(t *testing.T) {
 		drain(step.name)
 	}
 	requireWordCount(t, database, "SRCH", "quokka", 0)
+	requireWordCount(t, database, "SRCH", "gecko", 0)
 
 	recountWordCounts(t, database, "SRCH")
 	for batch := 0; ; batch++ {
