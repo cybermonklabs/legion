@@ -179,6 +179,13 @@ EDITS = {
         "a theorem that no longer holds",
         [replace("Garden/Num.lean", "def triple (n : Nat) : Nat := n + double n", "def triple (n : Nat) : Nat := n + double n + 1")],
     ),
+    "odd-name": (
+        "a new module whose name is no plain word",
+        [
+            write("Garden/Far-away.lean", "import Garden.Num\n\ntheorem Garden.far : double 1 = 2 := rfl\n"),
+            replace("Garden.lean", "import Garden.Fast\n", "import Garden.Fast\nimport Garden.«Far-away»\n"),
+        ],
+    ),
     "typo": ("an import that is not there", [replace("Garden/Fast.lean", "import Garden.Num\n", "import Garden.Nun\n")]),
     "gone": ("a module that others import is gone", [remove("Garden/Hint.lean")]),
     "other-library": (

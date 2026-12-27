@@ -21,6 +21,8 @@ structure Source where
   sha256 : Lake.Sha256
   size : Nat
   imports : Array Import
+  /-- An import that several packages have. `lake build` compares what they have. -/
+  shared? : Option Name
   isModule : Bool
 
 /-- What one module sees, and how it is compiled. -/
@@ -96,10 +98,7 @@ def Project.unsupported? (p : Project) (s : Source) : Option String :=
     some "its library needs targets that `lake build` builds first, and this plug-in builds modules alone"
   else if let some file := [m.oleanFile, m.cFile].find? fun file => (FilePath.mk (p.name file)).isAbsolute then
     some s!"its package is at {m.pkg.dir} and would write {file}, and the engine keeps only files below the project"
-  else if p.ws.packages.size == 1 then none
-  else s.imports.findSome? fun i =>
-    if (p.ws.findModules i.module).size ≤ 1 then none
-    else some s!"several packages have {i.module}, which it imports, and only `lake build` compares them"
+  else s.shared?.map fun i => s!"several packages have {i}, which it imports, and only `lake build` compares them"
 
 /-- A file or directory that the library of `s` needs and that is not there. `lake build` fails then. -/
 def Project.missing? (p : Project) (s : Source) : IO (Option FilePath) := do
@@ -207,7 +206,9 @@ def Project.readSource (p : Project) (m : Lake.Module) : IO Source := do
     if s.sha256 == sha256 then return s
   let text ← IO.FS.readFile m.leanFile
   let header ← Lean.parseImports' text m.leanFile.toString
-  return {module := m, sha256, size := text.utf8ByteSize, imports := header.imports, isModule := header.isModule}
+  let shared? := if p.ws.packages.size == 1 then none else
+    header.imports.find? (fun i => (p.ws.findModules i.module).size > 1) |>.map (·.module)
+  return {module := m, sha256, size := text.utf8ByteSize, imports := header.imports, shared?, isModule := header.isModule}
 
 /-- The source of `m` as it is now. -/
 def Project.current (p : Project) (m : Name) : IO Source := do

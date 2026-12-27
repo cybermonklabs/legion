@@ -27,7 +27,7 @@ import edits
 HERE = pathlib.Path(__file__).resolve().parent
 PARTS = (".olean", ".olean.server", ".olean.private", ".ilean", ".ir", ".ir.sig", ".c")
 # a line of the engine about a unit: what became of it, its name, and why
-UNIT = re.compile(r"(kept|restored|ran|failed|no run)\s+([\w.]+)(.*)")
+UNIT = re.compile(r"(kept|restored|ran|failed|no run)\s+([\w.«»-]+)(.*)")
 ERROR = re.compile(r"(?:\./)?(Garden\S*\.lean:\d+:\d+: .*)")
 # a module that is not there, as the engine and Lake each say it
 NO_MODULE = re.compile(r"toolchain is named (Garden[\w.]*\w)|no such file or directory \(error code: 2\)\s+file: \S*?(Garden\S*)\.lean")
