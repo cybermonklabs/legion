@@ -346,7 +346,7 @@ func scratchLateRefresh(t *testing.T, store *telemetrytest.Store) {
 	if strings.Count(statement, mark) != 1 {
 		t.Fatalf("the refresh's statement holds %d marks", strings.Count(statement, mark))
 	}
-	late := strings.Replace(statement, mark, "(SELECT max(through) FROM events.issue_timeline_rows WHERE (SELECT count() FROM (SELECT sleepEachRow(1) FROM numbers(6) SETTINGS max_block_size = 1)) = 6) AS mark", 1)
+	late := strings.Replace(statement, mark, "(SELECT max(through) FROM events.issue_timeline_rows WHERE (SELECT sum(slept) FROM (SELECT sleepEachRow(1) AS slept FROM numbers(6) SETTINGS max_block_size = 1)) = 0) AS mark", 1)
 	for _, statement := range []string{"DROP VIEW events." + timelineRefresh + " SYNC", late} {
 		if err := schema.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -377,7 +377,11 @@ func scratchSplit(t *testing.T, store *telemetrytest.Store, f *timelineFixture) 
 		got := store.Query(t, telemetrytest.Admin, scratchStatus)
 		return got, got != "Running" && got != "Scheduling"
 	})
-	t.Logf("FORCED before the rest: %s", store.Query(t, telemetrytest.Admin, "SELECT count(), max(through) FROM events.issue_timeline_rows"))
+	rows := store.Query(t, telemetrytest.Admin, "SELECT count(), max(through) FROM events.issue_timeline_rows")
+	t.Logf("FORCED before the rest: %s", rows)
+	if strings.Contains(t.Name(), "WithNoWait") && strings.HasPrefix(rows, "0\t") {
+		t.Fatal("FORCED the late refresh stored nothing: the order was not made")
+	}
 	f.publish = rest
 	f.send(store)
 	t.Logf("FORCED the oldest change of TL-2: %s", store.Query(t, telemetrytest.Admin, "SELECT min(changed_at) FROM events.timeline_changes WHERE issue_key = 'TL-2'"))
