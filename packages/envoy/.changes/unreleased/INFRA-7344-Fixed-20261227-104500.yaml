@@ -5,6 +5,7 @@ body: |-
   so the session got neither that mention nor any later copy of the same issue or document.
   A Retry of such a mention failed too.
   An attempt whose frame can never be built now fails with its receipt 24 hours after its write, and the later copies go out.
+  So does an attempt of a comment or a message that the server cannot decode, but with no receipt: an ERROR line in the log names it.
 time: 2026-12-27T10:45:00Z
 custom:
   Issue: INFRA-7344

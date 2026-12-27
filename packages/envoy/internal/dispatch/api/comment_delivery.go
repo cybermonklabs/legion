@@ -524,55 +524,43 @@ func (s *server) commentFrameEvent(ctx context.Context, q queryer, comment model
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return created, err
 	}
-	sides := []model.Comment{comment}
-	if _, err := hydrateCommentSides(ctx, q, nil, sides); err != nil {
-		return model.Event{}, fmt.Errorf("load the mentions and attempts of comment %s: %w", comment.ID, err)
+	mentions, err := s.loadCommentMentions(ctx, q, []string{comment.ID})
+	if err != nil {
+		return model.Event{}, fmt.Errorf("load the mentions of comment %s: %w", comment.ID, err)
 	}
-	comment = sides[0]
+	comment.Mentions = mentions[comment.ID]
 	artifactName, err := s.commentArtifactName(ctx, q, comment)
 	if err != nil {
 		return model.Event{}, fmt.Errorf("load the document comment %s is anchored in: %w", comment.ID, err)
 	}
-	var thread commentEventThread
-	if comment.ReplyTo != nil {
-		thread.ThreadRootID = *comment.ReplyTo
-	}
+	owner := ownerOf(comment.IssueKey, comment.ArtifactID)
+	thread := commentThreadTarget{ReplyTo: comment.ReplyTo}
+	var waitingOn string
+	var sessions []string
 	if comment.AskID != nil {
-		if err := q.QueryRow(ctx, `select question from asks where id = $1`, *comment.AskID).Scan(&thread.AskQuestion); err != nil {
+		if thread, err = s.describeAsk(ctx, q, owner, comment.AskID); err != nil {
 			return model.Event{}, fmt.Errorf("load the ask comment %s is in the thread of: %w", comment.ID, err)
 		}
+		followers, err := asks.Followers(ctx, q, *comment.AskID)
+		if err != nil {
+			return model.Event{}, err
+		}
+		sessions = askSessions(followers, thread.AskAuthorSession, comment.Author)
+		if thread.AskMoved || comment.Turn != nil {
+			waitingOn = thread.waitingOnAfter(comment.Turn)
+		}
 	}
-	payload, err := s.commentEventPayload(ctx, q, &comment, artifactName, thread, model.ReferenceChanges{})
+	payload, err := s.commentEventPayload(ctx, q, &comment, artifactName, thread.eventThread(waitingOn), model.ReferenceChanges{})
 	if err != nil {
 		return model.Event{}, err
 	}
-	event := ownerOf(comment.IssueKey, comment.ArtifactID).event("comment.created", comment.Author, payload)
-	event.CreatedAt, event.Project = comment.CreatedAt, payload.ProjectKey
-	if comment.IssueKey != nil {
-		if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, *comment.IssueKey).Scan(&event.Project); err != nil {
-			return model.Event{}, fmt.Errorf("load the project of comment %s's issue: %w", comment.ID, err)
-		}
+	payload.AskSessions = sessions
+	event := owner.event("comment.created", comment.Author, payload)
+	event.CreatedAt = comment.CreatedAt
+	if event.Project, _, err = graphstore.ScopeOf(ctx, q, comment.IssueKey, comment.ArtifactID); err != nil {
+		return model.Event{}, err
 	}
 	return event, nil
-}
-
-func (s *server) loadMentionRetryEvent(ctx context.Context, q queryer, comment model.Comment, target string) (*int64, int64, error) {
-	created, err := s.loadCommentCreatedEvent(ctx, q, comment)
-	if err == nil {
-		return &created.ID, int64(created.Seq), nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, 0, err
-	}
-	var id *int64
-	var seq int64
-	if err := q.QueryRow(ctx, `
-		select event_id, coalesce(event_seq, 0) from delivery_intents
-		where post_kind = $1 and post_id = $2 and target = $3 and attempt = 1
-	`, model.IntentPostComment, comment.ID, target).Scan(&id, &seq); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, 0, err
-	}
-	return id, seq, nil
 }
 
 func commentEventOwner(comment model.Comment) (column, id string) {

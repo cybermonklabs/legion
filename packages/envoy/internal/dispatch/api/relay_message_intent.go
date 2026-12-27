@@ -213,6 +213,23 @@ func (m *messageRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 	return m.settled(row), err
 }
 
+func (m *messageRelay) endUnreadable(ctx context.Context, tx pgx.Tx, failure string) (state string, lastError *string, err error) {
+	err = tx.QueryRow(ctx, `
+		with ended as (
+			update message_deliveries
+			set state = 'failed', error = $2, claimed_at = null
+			where message_id = $3 and attempt = $4 and state = 'pending' and `+intentClaimHeldHere("$1")+`
+			returning state, error
+		)
+		select state, error from ended
+		union all
+		select state, error from message_deliveries
+		where message_id = $3 and attempt = $4 and not exists (select 1 from ended)
+	`,
+		m.intent.ID, failure, m.intent.PostID, m.intent.Attempt).Scan(&state, &lastError)
+	return state, lastError, err
+}
+
 func (m *messageRelay) readRow(ctx context.Context, tx pgx.Tx, claim attemptClaim) (settledAttempt, bool, error) {
 	var mine bool
 	row, err := scanMessageDelivery(tx.QueryRow(ctx, `
