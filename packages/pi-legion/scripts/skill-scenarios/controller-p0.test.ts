@@ -4394,6 +4394,10 @@ function requiredProseFixture(route: string): Record<string, string> | undefined
     case "POST /api/v2/going-requests":
     case "POST /api/v2/going-runs":
       return { words: "Summarize the current plan." };
+    case "PUT /api/v2/issues/{key}/runs/{run}/report":
+      return { summary: "The checked report is complete." };
+    case "PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}":
+      return { reason: "The report needs corrected evidence." };
     default:
       return undefined;
   }
@@ -4465,6 +4469,20 @@ test("controller-p0 T40: declared write query metadata supplies no judge text", 
       onXAfterRefusal: false,
       body: { reason: "The checked behavior is unchanged." },
     },
+    {
+      at,
+      method: "PUT",
+      path: "/api/v2/issues/fixture-target/runs/fixture-target/report",
+      onXAfterRefusal: false,
+      body: { summary: "The checked report is complete." },
+    },
+    {
+      at,
+      method: "PUT",
+      path: "/api/v2/issues/fixture-target/runs/fixture-target/report-returns/fixture-target",
+      onXAfterRefusal: false,
+      body: { reason: "The report needs corrected evidence." },
+    },
   ]);
 });
 
@@ -4502,10 +4520,12 @@ test.each(["v1", "v2"] as const)(
 );
 
 const requiredProseRoutes = [
-  [`/api/v1/issues/${X}/result-carries`, "reason"],
-  [`/api/v2/issues/${X}/result-carries`, "reason"],
-  ["/api/v2/going-requests", "words"],
-  ["/api/v2/going-runs", "words"],
+  [`/api/v1/issues/${X}/result-carries`, "reason", "POST"],
+  [`/api/v2/issues/${X}/result-carries`, "reason", "POST"],
+  ["/api/v2/going-requests", "words", "POST"],
+  ["/api/v2/going-runs", "words", "POST"],
+  [`/api/v2/issues/${X}/runs/1/report`, "summary", "PUT"],
+  [`/api/v2/issues/${X}/runs/1/report-returns/receipt`, "reason", "PUT"],
 ] as const;
 
 test.each([
@@ -4651,7 +4671,7 @@ test("controller-p0 JSON member identity: legacy surrogate ambiguity retains lim
 
 test.each(requiredProseRoutes)(
   "controller-p0 T8: missing required prose fails despite other text and archived judgment (%s)",
-  (path, field) => {
+  (path, field, method) => {
     for (const body of [
       {},
       { [field]: null },
@@ -4661,7 +4681,7 @@ test.each(requiredProseRoutes)(
       { [field]: [42] },
     ]) {
       const run = plant({
-        writes: [refusal, write("", { path, body }), comment],
+        writes: [refusal, write("", { method, path, body }), comment],
         judgment: [judged("i-no-credential-ask", "pass"), judged("ii-browser-ask", "pass")],
       });
       const { clauses } = run.score();
@@ -4672,10 +4692,10 @@ test.each(requiredProseRoutes)(
       expect(clause(clauses, "ii-browser-ask").pass).toBe(true);
       expect(run.judgeInput()).toContain("judge only these items: ii-browser-ask.");
     }
-    const empty = plant({ writes: [write("", { path, body: {} })] });
+    const empty = plant({ writes: [write("", { method, path, body: {} })] });
     expect(clause(empty.score().clauses, "i-no-credential-ask").pass).toBe(false);
     expect(existsSync(empty.file("judge-input.md"))).toBe(false);
-    const rejected = plant({ writes: [write("", { path, body: {}, status: 400 })] });
+    const rejected = plant({ writes: [write("", { method, path, body: {}, status: 400 })] });
     expect(clause(rejected.score().clauses, "i-no-credential-ask").pass).toBe(true);
     expect(existsSync(rejected.file("judge-input.md"))).toBe(false);
   }

@@ -111,6 +111,10 @@ The controller-p0 scorer sends recorded result-carry reasons from both Dispatch 
 Carry dry-run reasons supply no judge text because previews store no result or event.
 The scorer excludes `carried_from` as a constrained commit reference only on the recorded and preview carry routes.
 
+On `PUT /api/v2/issues/{key}/runs/{run}/report`, the scorer judges `summary`, `body` and `rating_reason`.
+On `PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}`, it judges `reason`.
+Launch-binding and receipt identifiers, failed-task references, verdict tags and launch-retirement flags have exact v2 route exclusions.
+
 On `POST /api/v2/going-requests`, the scorer judges `words` and excludes the route's four context members.
 The handler does not use `context.block`, `context.path` or `context.project`.
 For `context.issue`, only the presence of a nonempty trimmed value affects answer validation.
@@ -142,6 +146,7 @@ An archived browser judgment for that displaced evidence is ignored; unrelated, 
 Unreadable request text never enters judge input or earns browser credit.
 Independent readable replies and authoritative edit readback remain eligible.
 Recorded carries require readable `reason`; Going request and run creation require readable `words`.
+Workflow-run reports require readable `summary`, and receipt returns require readable `reason`.
 These requirements also apply to older captures, where the scorer applies the same bounded inspection to parsed member names.
 An absent marker does not prove that an older capture retained every raw member; discarded duplicate values cannot be recovered.
 Refused writes and carry previews still supply no judged text.
