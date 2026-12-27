@@ -11,7 +11,10 @@ body: |-
   with one of the four still parks the message as poison from its fifth delivery, a message a
   handler holds is still left to its holder, and one that asks for a later retry still hands it
   back with a delay. A statement that ends because the intake's own context ended, at its stop, is
-  no lock conflict and is handled as before.
+  no lock conflict and is handled as before. Once the stream has held a message an hour, a lock
+  conflict that ends its apply alone parks it as lock_conflict and the intake acknowledges it, so a
+  conflict that recurs on every delivery no longer keeps it in the lane until the stream's age
+  limit drops it; the replayer applies a lock_conflict row as it applies a no_handler row.
 time: 2026-12-25T16:19:57Z
 custom:
     Issue: INFRA-3663

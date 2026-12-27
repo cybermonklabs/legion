@@ -24,30 +24,36 @@ import (
 // its publish time. CanHold and Hold are the intake's for a live message: a handler that holds it
 // calls its Message's AfterCommit, which registers the work through Hold with the message's id and
 // the handler's effect, so the work's NakWithDelay can drop that claim. A message with neither, one
-// the intake read from a parked row, cannot be held.
+// the intake read from a parked row, cannot be held. ParkLockConflict is the intake's for a message
+// the stream has held so long that a lock conflict ending its apply is taken to recur: ApplyAlone
+// parks it lock_conflict for the replayer instead of returning the conflict.
 type Raw struct {
-	Subject     string
-	Data        []byte
-	Stream      string
-	StreamEpoch int64
-	StreamSeq   uint64
-	PublishedAt time.Time
-	CanHold     func() bool
-	Hold        func(id, effect string, work func(HeldMessage))
+	Subject          string
+	Data             []byte
+	Stream           string
+	StreamEpoch      int64
+	StreamSeq        uint64
+	PublishedAt      time.Time
+	CanHold          func() bool
+	Hold             func(id, effect string, work func(HeldMessage))
+	ParkLockConflict bool
 }
 
 // The reasons a message is parked in ci_event_parked (D6): undecodable, no handler in this build
-// for its kind (a repair's by its payload's kind), and poison (a handler's ErrPoison, or a write
-// Postgres refused with a data or integrity error, with the error text kept).
+// for its kind (a repair's by its payload's kind), poison (a handler's ErrPoison, or a write
+// Postgres refused with a data or integrity error, with the error text kept), and lock_conflict (a
+// lock conflict ended its apply alone with its Raw's ParkLockConflict set). The replayer applies
+// no_handler and lock_conflict rows again.
 const (
-	ParkedUndecodable = "undecodable"
-	ParkedNoHandler   = "no_handler"
-	ParkedPoison      = "poison"
+	ParkedUndecodable  = "undecodable"
+	ParkedNoHandler    = "no_handler"
+	ParkedPoison       = "poison"
+	ParkedLockConflict = "lock_conflict"
 )
 
 // ParkedReasons are every reason a message is parked with: ci_event_parked's reason check holds
 // exactly these.
-var ParkedReasons = []string{ParkedUndecodable, ParkedNoHandler, ParkedPoison}
+var ParkedReasons = []string{ParkedUndecodable, ParkedNoHandler, ParkedPoison, ParkedLockConflict}
 
 // Outcome is what the intake does with a live message once its batch commits.
 type Outcome int
@@ -328,7 +334,8 @@ func decodeRaw(raw Raw) decoded {
 // ended the statement and where a cancel request did), also inside a handler's ErrPoison or its
 // Held, and behind the 25P02 a statement the handler ran after the conflict answers. ApplyAlone
 // rolls it back to the message's savepoint and returns it, as ApplyBatch does, so the caller hands
-// the message back.
+// the message back, unless raw's ParkLockConflict is set: then it parks the message lock_conflict
+// with the error text, and the replayer applies it later.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
 	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
 }
@@ -388,6 +395,12 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 		}
 		result.Outcome, result.Err = HandBackLater, applyErr
 		return result, nil
+	case parkAny && raw.ParkLockConflict && lockConflict(ctx, applyErr):
+		if err := savepoint.Rollback(ctx); err != nil {
+			return result, err
+		}
+		result.Parked, result.Err = ParkedLockConflict, applyErr
+		return parkOn(ctx, tx, msg, raw.Data, result)
 	case !lockConflict(ctx, applyErr) && (parkAny || poisonous(applyErr)):
 		if err := savepoint.Rollback(ctx); err != nil {
 			return result, err

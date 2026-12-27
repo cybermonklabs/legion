@@ -660,3 +660,60 @@ func TestALockConflictInARepairAnswersNeedsMessageLeavesTheRowAtTheAttemptCap(t 
 		t.Errorf("the repair answer's row at the attempt cap is now %+v (held %t), want %+v: the batch rolls back, leaving it as it was", after, ok, before)
 	}
 }
+
+// A message whose Raw has ParkLockConflict set (the intake sets it on a delivery applied alone once
+// the stream has held the message an hour) is parked lock_conflict when a lock conflict ends its
+// apply alone, and committed with none of its writes, so the server can drop it; the replayer
+// applies it once the conflict has ended. The same message applied in a batch is handed back, not
+// parked. Mutants: ApplyAlone returns the conflict whatever ParkLockConflict says (nothing is
+// parked; fails); the replayer reads no_handler rows alone (the row stays parked; fails).
+func TestALockConflictOnTheParkingDeliveryIsParkedForTheReplayer(t *testing.T) {
+	t.Parallel()
+	for i, conflict := range lockConflicts {
+		t.Run(conflict.name, func(t *testing.T) {
+			t.Parallel()
+			pool := storetest.Open(t).Pool
+			ctx := t.Context()
+			seq := uint64(i + 1)
+			id := "delivery-parked-" + conflict.code
+			raw := deliveryRaw(t, fakeKind, applyEpoch, seq, id, `{}`)
+			raw.ParkLockConflict = true
+			registry := NewRegistry(failingFirst("ci_fake_parked_conflict", &handlerCalls{}, raising(conflict.code)))
+			batchRegistry := NewRegistry(Handler{Kind: fakeKind, Effect: "ci_fake_batch_conflict", Version: 1,
+				Apply: func(ctx context.Context, tx pgx.Tx, _ Message) (Applied, error) {
+					return Applied{}, raising(conflict.code)(ctx, tx)
+				}})
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, batchErr := ApplyBatch(ctx, tx, batchRegistry, []Raw{raw})
+			_ = tx.Rollback(ctx)
+			if !store.ReadSQLState(batchErr).Is(conflict.code) {
+				t.Errorf("the batch that %s ended with ParkLockConflict set = %v; want SQLSTATE %s returned", conflict.name, batchErr, conflict.code)
+			}
+			result, err := applyAlone(t, pool, registry, raw)
+			if err != nil || result.Parked != ParkedLockConflict {
+				t.Fatalf("the apply alone that %s ended on the parking delivery = %+v, %v; want it parked %s and committed",
+					conflict.name, result, err, ParkedLockConflict)
+			}
+			row, ok := readParked(t, pool, applyEpoch, seq)
+			if !ok || row.reason != ParkedLockConflict || row.delivery != id {
+				t.Fatalf("the parked row = %+v (held %t), want reason %s for %s", row, ok, ParkedLockConflict, id)
+			}
+			if n := claimsOf(t, pool, id); n != 0 {
+				t.Errorf("the parked message holds %d claims, want 0: its savepoint rolled back", n)
+			}
+			outcome, err := NewReplayer(registry, nil).Batch(ctx, pool, time.Now())
+			if err != nil || outcome.Applied[fakeKind] != 1 {
+				t.Fatalf("the replay of the lock_conflict row = %+v, %v; want it applied once", outcome, err)
+			}
+			if _, ok := readParked(t, pool, applyEpoch, seq); ok {
+				t.Errorf("the lock_conflict row is still parked after the replay applied it")
+			}
+			if n := claimsOf(t, pool, id); n != 1 {
+				t.Errorf("the replayed message holds %d claims, want 1", n)
+			}
+		})
+	}
+}

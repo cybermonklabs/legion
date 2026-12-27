@@ -383,6 +383,105 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 	}
 }
 
+// A message whose apply a deadlock (40P01) ends on every delivery is handed back unacknowledged,
+// alone from its fifth delivery, and parks no row while the intake's clock reads it less than an
+// hour after the stream stored it: at the stream's own time, and at 59 minutes. Once the clock reads
+// it an hour old, an apply alone that the deadlock ends parks it lock_conflict and the broker no
+// longer holds it; when the deadlock stops, the replayer applies it once, and every other message
+// is applied once. The hour is the test's own, not read from the intake. Mutants: the intake never
+// sets ParkLockConflict (message 7 is not parked at the hour; fails); the intake sets it from a
+// message's fifth delivery whatever its age (message 7 is parked at the stream's own time; fails);
+// the intake sets it from 30 deliveries (message 7 is not parked at the hour; fails); the replayer
+// reads no_handler rows alone (the lock_conflict row is never applied; fails).
+func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourOld(t *testing.T) {
+	t.Parallel()
+	const parkAge = time.Hour
+	var conflicting atomic.Bool
+	conflicting.Store(true)
+	var mu sync.Mutex
+	var offsets []int64
+	var r *ciRig
+	calls := &recordingCI{}
+	r = newCIRig(t, writingRegistry(calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+		if msg.ID != "delivery-7" || !conflicting.Load() {
+			return nil
+		}
+		mu.Lock()
+		offsets = append(offsets, r.tuning.offset.Load())
+		mu.Unlock()
+		_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
+		return err
+	}), ciRigOptions{})
+	r.rowsTable()
+	appliesAt := func(offset time.Duration) int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, at := range offsets {
+			if at == int64(offset) {
+				n++
+			}
+		}
+		return n
+	}
+	last := r.publishDeliveries(ciTestKind, 10)
+	epoch := r.streamEpoch()
+	r.start()
+	for _, step := range []struct {
+		name    string
+		offset  time.Duration
+		applies int
+	}{
+		{"at the stream's own time, past its fifth delivery", 0, 7},
+		{"at 59 minutes", parkAge - time.Minute, 3},
+	} {
+		r.tuning.offset.Store(int64(step.offset))
+		testwait.Until(t, fmt.Sprintf("%d failed applies of message 7 %s", step.applies, step.name), func() (int, bool) {
+			if _, ok := r.parked(epoch, 7); ok {
+				return 0, true
+			}
+			n := appliesAt(step.offset)
+			return n, n >= step.applies
+		})
+		if parked, ok := r.parked(epoch, 7); ok {
+			t.Fatalf("message 7 a deadlock ends every time is parked %s as %+v, want it handed back", step.name, parked)
+		}
+		if info := r.consumer(); info.AckFloor.Stream >= 7 {
+			t.Fatalf("%s, the durable's ack floor is %d, want below 7: message 7 is still unacknowledged", step.name, info.AckFloor.Stream)
+		}
+		if _, err := r.js.GetMsg(bus.Stream, 7); err != nil {
+			t.Fatalf("%s, the broker holds no message 7 (%v), want it unacknowledged", step.name, err)
+		}
+	}
+	r.tuning.offset.Store(int64(parkAge))
+	parked := testwait.Until(t, "message 7 to be parked an hour after the stream stored it", func() (ciParked, bool) {
+		row, ok := r.parked(epoch, 7)
+		return row, ok
+	})
+	if parked.reason != cievents.ParkedLockConflict || !strings.Contains(parked.errText, "the injected 40P01") {
+		t.Errorf("message 7 is parked as %+v, want reason %s with the deadlock's text", parked, cievents.ParkedLockConflict)
+	}
+	r.awaitAckFloor(last)
+	conflicting.Store(false)
+	testwait.Until(t, "the replayer to apply message 7's lock_conflict row", func() (ciParked, bool) {
+		row, ok := r.parked(epoch, 7)
+		return row, !ok
+	})
+	stored := map[string]int{}
+	rows := r.rows()
+	for _, row := range rows {
+		stored[row.delivery]++
+	}
+	for i := range int(last) {
+		if id := fmt.Sprintf("delivery-%d", i+1); stored[id] != 1 {
+			t.Errorf("%s stored %d rows, want 1: %v", id, stored[id], stored)
+		}
+	}
+	if len(rows) != int(last) {
+		t.Errorf("%d rows stored, want one per published message, %d", len(rows), last)
+	}
+}
+
 func TestAMessageOfAKindWithNoHandlerIsParkedWithItsPayload(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.NewRegistry(), ciRigOptions{})

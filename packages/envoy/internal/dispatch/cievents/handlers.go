@@ -217,11 +217,12 @@ func NewReplayer(registry *Registry, publish func(ctx context.Context, item cont
 	return &Replayer{registry: registry, publish: publish, attempts: map[string]int{}}
 }
 
-// Due reports whether a no_handler row of a kind the registry handles is parked and due at now, and
-// sets the gauge of attempts (Attempts) to the most attempts of a retried row of each such kind. It
-// is one statement of two index-only probes per kind, each reading one index entry whatever the
-// backlog: the kind's earliest not_before from ci_event_parked_due (kind, not_before, ...), and its
-// most attempts from ci_event_parked_retried (kind, attempts) where attempts > 0.
+// Due reports whether a no_handler or lock_conflict row of a kind the registry handles is parked
+// and due at now, and sets the gauge of attempts (Attempts) to the most attempts of a retried row
+// of each such kind. It is one statement of two index-only probes per kind, each reading one index
+// entry whatever the backlog: the kind's earliest not_before from ci_event_parked_due (kind,
+// not_before, ...), and its most attempts from ci_event_parked_retried (kind, attempts) where
+// attempts > 0.
 func (r *Replayer) Due(ctx context.Context, q store.Queryer, now time.Time) (bool, error) {
 	kinds := r.registry.Kinds()
 	most := map[string]int{}
@@ -229,9 +230,9 @@ func (r *Replayer) Due(ctx context.Context, q store.Queryer, now time.Time) (boo
 	if len(kinds) > 0 {
 		rows, err := q.Query(ctx, `select k.kind,
 				coalesce((select min(p.not_before) from ci_event_parked p
-					where p.reason = 'no_handler' and p.kind = k.kind) <= $2, false),
+					where p.reason in ('no_handler', 'lock_conflict') and p.kind = k.kind) <= $2, false),
 				coalesce((select max(p.attempts) from ci_event_parked p
-					where p.reason = 'no_handler' and p.kind = k.kind and p.attempts > 0), 0)
+					where p.reason in ('no_handler', 'lock_conflict') and p.kind = k.kind and p.attempts > 0), 0)
 			from unnest($1::text[]) as k(kind)`, kinds, now)
 		if err != nil {
 			return false, err
@@ -322,7 +323,7 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (
 func dueRows(ctx context.Context, tx pgx.Tx, kinds []string, now time.Time) ([]parkedRow, error) {
 	rows, err := tx.Query(ctx, `select stream_epoch, stream_seq, kind, subject, payload, published_at, attempts
 		from ci_event_parked
-		where reason = 'no_handler' and kind = any($1) and not_before <= $2
+		where reason in ('no_handler', 'lock_conflict') and kind = any($1) and not_before <= $2
 		order by stream_epoch, stream_seq
 		limit $3
 		for update skip locked`, kinds, now, ReplayBatchSize)

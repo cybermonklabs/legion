@@ -14,6 +14,7 @@ const (
 	ciFetchWait          = 5 * time.Second
 	ciRetryLaterDelay    = time.Minute
 	ciRepeatedDeliveries = 5
+	ciConflictParkAge    = time.Hour
 	ciFailureBackoff     = time.Second
 	ciFailureBackoffCap  = 30 * time.Second
 )
