@@ -111,14 +111,15 @@ func UpgradeCheckVersions(check string) []int64 {
 // relation and column it names is either needed or guarded. A needed one is anything whose
 // absence leaves the class unable to say what the store holds, including a column that only
 // narrows which rows it counts. Where no migration pending before the class's own version could
-// build it, the check is then unknown with the schema code, which stops the upgrade. Where one
-// could, the class is not read here and marks nothing: the transaction of each guarded version
-// before its own reads a refusing class again, and its own transaction stops the boot if the
-// class still cannot be read. A guarded one is a column or relation whose absence means a
-// migration of this upgrade has already taken every row the class could count, so the class
-// counts nothing and is not listed. A column that only narrows the class would, under guarded,
-// turn "the store cannot say" into "there is nothing to lose", so a class takes guarded only with
-// a test that its rows are gone once the column is.
+// build it, or where the store can already hold rows the class will count once a pending
+// migration builds it (a held issue before hold.person's columns exist), the check is then unknown
+// with the schema code, which stops the upgrade. Otherwise the class is not read here and marks
+// nothing: the transaction of each guarded version before its own reads a refusing class again,
+// and its own transaction stops the boot if the class still cannot be read. A guarded one is a
+// column or relation whose absence means a migration of this upgrade has already taken every row
+// the class could count, so the class counts nothing and is not listed. A column that only
+// narrows the class would, under guarded, turn "the store cannot say" into "there is nothing to
+// lose", so a class takes guarded only with a test that its rows are gone once the column is.
 func PrecheckUpgrade(ctx context.Context, q UpgradePrecheckReader, project string) UpgradePrecheck {
 	applied, recorded, err := appliedVersions(ctx, q)
 	switch {
@@ -739,7 +740,7 @@ func suspensionCheck(ctx context.Context, q UpgradePrecheckReader, applied map[i
 	for _, class := range classes {
 		switch {
 		case !workflow || !columns.holds(class.needs...):
-			if code == "" && class.version <= firstPending {
+			if code == "" && (class.version <= firstPending || class.rowsBeforeBuilt) {
 				code = PrecheckErrorSchema
 			}
 			continue

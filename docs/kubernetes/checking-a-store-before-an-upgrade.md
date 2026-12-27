@@ -96,7 +96,8 @@ The checks:
 - `suspension_preservation` reads each class of every guarded migration the store does not record, and refuses on the six whose rows carry a stop or a hold that the upgrade would lose: `claim.suspended.operator`, `claim.suspended.controller`, `claim.suspended.kept_phase_task`, `claim.retired.stop_marked`, `claim.retired.start_outlived` and `hold.person`, counting only the rows of issues still in the workflow.
   Every other class, and the out-of-workflow rows of those six, go to `reported`.
   A class that cannot be read because no migration pending before its own could build the table or column it reads makes the check `unknown` with `schema`.
-  A class whose table or column such a migration can still build is not read and not listed: the daemon's boot reads a refusing one again in the transaction of each guarded migration before its own, and stops at its own migration where it still cannot read it.
+  So does `hold.person` on a store before `20261207052831`: it cannot be read until `20261207052831` and the migrations before it that build its columns run, and those migrations carry a held issue the store holds now into the rows it counts, so the daemon's boot checks it in the transaction of each guarded migration, from `20261218200127` on.
+  A class whose table or column such a migration builds empty, or with a value no refusing class counts, is not read and not listed: the daemon's boot reads a refusing one again in the transaction of each guarded migration before its own, and stops at its own migration where it still cannot read it.
 
 ## What to do with the answer
 

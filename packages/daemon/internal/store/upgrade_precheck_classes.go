@@ -6,13 +6,14 @@ import (
 )
 
 type upgradeClass struct {
-	version int64
-	name    string
-	refuses bool
-	reads   []string
-	needs   []string
-	guarded []string
-	rows    string
+	version         int64
+	name            string
+	refuses         bool
+	rowsBeforeBuilt bool
+	reads           []string
+	needs           []string
+	guarded         []string
+	rows            string
 }
 
 const upgradeClassCount = `with counted(issue) as (
@@ -32,7 +33,7 @@ const uncommittedIdleRelease = `m.kind <> 'unowned' and not m.committed
 	and not exists (select 1 from pod_releases p where p.issue_release_id = m.id)`
 
 var upgradeClasses = []upgradeClass{{
-	version: versionObsoleteHolds, name: "hold.person", refuses: true,
+	version: versionObsoleteHolds, name: "hold.person", refuses: true, rowsBeforeBuilt: true,
 	reads: []string{"issues", "plan_tasks"},
 	needs: []string{"issues.key", "issues.issue_state", "issues.phase", "issues.status", "issues.hold_reason",
 		"issues.generation", "plan_tasks.issue", "plan_tasks.generation", "plan_tasks.state", "plan_tasks.hold_reason"},

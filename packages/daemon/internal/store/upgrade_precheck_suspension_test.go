@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -189,6 +191,100 @@ func TestAColumnAPendingMigrationCanStillBuildMarksOnlyItsOwnClassUnread(t *test
 				t.Fatalf("with %s a class read after it reports %+v; want its two notes", row.name, notes)
 			}
 		})
+	}
+}
+
+func columnHeld(t *testing.T, st *Store, relation, column string) bool {
+	t.Helper()
+	return slices.Equal(rowsAsText(t, st, `select count(*)::text from information_schema.columns
+		where table_schema = current_schema() and table_name = $1 and column_name = $2`, relation, column), []string{"1"})
+}
+
+func suspensionClassesRead(t *testing.T, st *Store, classes ...upgradeClass) upgradeCheckOutcome {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("begin the read of the suspension classes: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	applied, _, err := appliedVersions(ctx, tx)
+	if err != nil {
+		t.Fatalf("read the recorded versions: %v", err)
+	}
+	firstPending, err := firstPendingVersion(applied)
+	if err != nil {
+		t.Fatalf("read the first pending version: %v", err)
+	}
+	columns, err := readColumns(ctx, tx, precheckRelations)
+	if err != nil {
+		t.Fatalf("read the columns: %v", err)
+	}
+	return suspensionCheck(ctx, tx, applied, columns, classes, true, firstPending)
+}
+
+// A refusing class whose rows the store already holds before a pending migration builds the
+// columns it reads cannot be read yet, and it keeps the check unknown with the schema code: a held
+// issue before 20261207052831_step_runs adds issues.issue_state is a person's hold, and once the
+// real migrations before hold.person's own version have run, the class counts it. A clean answer
+// would have told the operator nothing could be lost.
+func TestAHeldIssueBeforeItsClassCanBeReadLeavesThePrecheckUnknown(t *testing.T) {
+	t.Parallel()
+	const building = 20261207052831
+	class := classNamed(t, "hold.person")
+	st := storeBefore(t, building-1)
+	if columnHeld(t, st, "issues", "issue_state") || !slices.Contains(class.needs, "issues.issue_state") {
+		t.Fatalf("before %d the store holds issues.issue_state, or %s does not need it, so this store cannot show the class unread", building, class.name)
+	}
+	execAll(t, st, issueRow(classIssue, "in_progress", "held", "", ""))
+
+	precheck := precheckRead(t, st, precheckProject)
+
+	if check := checkStatus(t, precheck, CheckSuspensionPreservation); check.Status != UpgradeUnknown || check.Code() != PrecheckErrorSchema {
+		t.Fatalf("with a held issue before %d the preservation check is %q with code %q; want %q with %q",
+			building, check.Status, check.Code(), UpgradeUnknown, PrecheckErrorSchema)
+	}
+	if _, err := st.migrate(t.Context(), migrationsThrough(t, int(class.version)-1)); err != nil {
+		t.Fatalf("run the migrations before %d: %v", class.version, err)
+	}
+	if counted := countClassRows(t, st, class); counted.inWorkflow == 0 || !slices.Equal(counted.issues, []string{classIssue}) {
+		t.Fatalf("after the migrations before %d, %s counts %+v; want rows of the held issue %s", class.version, class.name, counted, classIssue)
+	}
+}
+
+// A refusing class whose column a pending migration builds with values no such class counts reads
+// clean before that migration: a suspended claim before 0038_claim_suspended_by gets the value
+// unknown, which neither the operator's nor the controller's class counts, so once the real
+// migrations before their own version have run they count nothing. The whole check on that store
+// is still unknown, because hold.person cannot be read there.
+func TestASuspendedClaimBeforeItsReasonColumnLeavesTheClassesOfAStopperClean(t *testing.T) {
+	t.Parallel()
+	const building = 38
+	classes := []upgradeClass{classNamed(t, "claim.suspended.operator"), classNamed(t, "claim.suspended.controller")}
+	st := storeBefore(t, building-1)
+	if columnHeld(t, st, "claims", "suspended_by") {
+		t.Fatalf("before %d the store holds claims.suspended_by, so this store cannot show the classes unread", building)
+	}
+	execAll(t, st, issueRow(classIssue, "in_progress", "implementing", "", ""),
+		claimSeed(claimOf(classIssue), classIssue, "suspended", "", ""))
+
+	if read := suspensionClassesRead(t, st, classes...); read.check.Status != UpgradeClean || len(read.findings) != 0 {
+		t.Fatalf("before %d the classes of a stopper read %q with %+v; want them clean", building, read.check.Status, read.findings)
+	}
+	if check := checkStatus(t, precheckRead(t, st, precheckProject), CheckSuspensionPreservation); check.Status != UpgradeUnknown || check.Code() != PrecheckErrorSchema {
+		t.Fatalf("before %d the whole preservation check is %q with code %q; want %q with %q from hold.person",
+			building, check.Status, check.Code(), UpgradeUnknown, PrecheckErrorSchema)
+	}
+	if _, err := st.migrate(t.Context(), migrationsThrough(t, int(versionSuspensionRemoved)-1)); err != nil {
+		t.Fatalf("run the migrations before %d: %v", versionSuspensionRemoved, err)
+	}
+	if got := rowsAsText(t, st, `select state || ' ' || suspended_by from claims`); !slices.Equal(got, []string{"suspended unknown"}) {
+		t.Fatalf("after the migrations before %d the claim stands %v; want it suspended with the value 0038 gives it", versionSuspensionRemoved, got)
+	}
+	for _, class := range classes {
+		if counted := countClassRows(t, st, class); counted.inWorkflow+counted.outOfWorkflow != 0 {
+			t.Fatalf("after the migrations before %d, %s counts %+v; want nothing", versionSuspensionRemoved, class.name, counted)
+		}
 	}
 }
 
