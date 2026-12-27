@@ -189,7 +189,7 @@ func (s *server) gateRunReport(route apiRoute, next http.HandlerFunc) http.Handl
 		switch {
 		case !writer.provesReportSession():
 			s.writeHandlerError(w, r, errReportSession)
-		case keyPath != "" && !writer.provesProjectDaemon(legionProjectOf(r.PathValue(keyPath))):
+		case rule.Kind == callerReportDaemon && !writer.provesProjectDaemon(legionProjectOf(r.PathValue(keyPath))):
 			s.refuseCaller(w, r, rule)
 		default:
 			next(w, r)
