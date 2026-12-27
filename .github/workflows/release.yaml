@@ -536,6 +536,10 @@ jobs:
           filter: blob:none
           persist-credentials: false
       - uses: ./.github/actions/install-changie
+      - uses: ./.github/actions/worker-notice-sources
+        id: worker_notices
+        with:
+          source-directory: .release-source
       - *legion_version
       - *plugin_versions
       - name: Read the worker image version
@@ -552,10 +556,6 @@ jobs:
         run: |
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$RELEASE_SHA")
           printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/worker-notice-sources
-        id: worker_notices
-        with:
-          source-directory: .release-source
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: |

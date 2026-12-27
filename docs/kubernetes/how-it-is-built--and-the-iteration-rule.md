@@ -2,7 +2,7 @@
 
 Production builds run in `release.yaml` on pushes to `main`.
 The build exports an image archive without registry credentials.
-The workflow supplies the notice preparation action.
+The workflow runs its notice preparation action before the selected checkout's release planning scripts.
 The selected worker Dockerfile and its pins determine the notice sources.
 If the Dockerfile uses the named notice context, the action stages it from the selected checkout with Bazel's repository cache.
 For a test image, the action verifies the selected checkout's Bazel pin against the official release if it differs from the workflow's pin.

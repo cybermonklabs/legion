@@ -33,6 +33,8 @@ runs:
         fi
     - uses: ./.github/actions/setup-bazel
       if: steps.recipe.outputs.mode == 'staged'
+      env:
+        CI_TOOLS_MANIFEST: ${{ github.workspace }}/.github/ci-tools.yaml
       with:
         restore-repository-cache: 'false'
     - name: Restore the worker notice repository cache
@@ -57,39 +59,48 @@ runs:
         set -euo pipefail
         bazel=bazel
         if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
-          bazel="$BAZELISK_HOME/downloads/sha256/$BAZELISK_VERIFY_SHA256/bin/bazel"
-          if ! cmp -s .bazelversion "$GITHUB_WORKSPACE/.bazelversion" ||
-             ! cmp -s .github/ci-tools.yaml "$GITHUB_WORKSPACE/.github/ci-tools.yaml"; then
-            source "$GITHUB_WORKSPACE/.github/scripts/ci-tools.sh"
-            case "$(uname -m)" in
-              x86_64) row=bazel; machine=x86_64 ;;
-              aarch64 | arm64) row=bazel-aarch64; machine=arm64 ;;
-              *) echo '::error::No Bazel pin for this runner architecture.' >&2; exit 1 ;;
-            esac
-            manifest="$PWD/.github/ci-tools.yaml"
-            version=$(PYTHONSAFEPATH=1 CI_TOOLS_MANIFEST="$manifest" ci_tools_field "$row" version)
-            digest=$(PYTHONSAFEPATH=1 CI_TOOLS_MANIFEST="$manifest" ci_tools_digest "$row")
-            if [[ ! "$version" =~ ^[0-9][A-Za-z0-9._-]*$ || "$version" != "$(tr -d '[:space:]' < .bazelversion)" ||
-                  ! "$digest" =~ ^[a-f0-9]{64}$ ]]; then
-              echo '::error::The selected checkout must pin the same Bazel version in .bazelversion and .github/ci-tools.yaml, with a SHA-256 checksum.' >&2
+          case "$(uname -m)" in
+            x86_64) row=bazel; machine=x86_64 ;;
+            aarch64 | arm64) row=bazel-aarch64; machine=arm64 ;;
+            *) echo '::error::No Bazel pin for this runner architecture.' >&2; exit 1 ;;
+          esac
+          pins=$(python3 -P - "$row" "$GITHUB_WORKSPACE" <<'PY'
+        from pathlib import Path
+        import re
+        import sys
+        import yaml
+
+        def pin(root):
+            tools = yaml.safe_load((root / ".github/ci-tools.yaml").read_text())["tools"]
+            [tool] = [item for item in tools if item["name"] == sys.argv[1]]
+            version, digest = tool["version"], tool["digest"]
+            if not (isinstance(version, str) and re.fullmatch(r"[0-9][A-Za-z0-9._-]*", version)
+                    and version == (root / ".bazelversion").read_text().strip()
+                    and isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest)):
+                sys.exit("::error::Pin the same Bazel version in .bazelversion and .github/ci-tools.yaml with a SHA-256 checksum.")
+            return version, digest
+
+        print(*pin(Path.cwd()), *pin(Path(sys.argv[2])))
+        PY
+          )
+          read -r version digest trusted_version trusted_digest <<< "$pins"
+          bazel="$RUNNER_TEMP/bazelisk/downloads/sha256/$trusted_digest/bin/bazel"
+          if [[ "$version" != "$trusted_version" || "$digest" != "$trusted_digest" ]]; then
+            url="https://releases.bazel.build/$version/release/bazel-$version-linux-$machine"
+            checksum=$(curl --fail --silent --show-error --location --max-time 30 "$url.sha256")
+            if [[ "${checksum%%[[:space:]]*}" != "$digest" ]]; then
+              echo '::error::The selected Bazel checksum does not match the official release.' >&2
               exit 1
             fi
-            if [[ "$version" != "$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/.bazelversion")" || "$digest" != "$BAZELISK_VERIFY_SHA256" ]]; then
-              url="https://releases.bazel.build/$version/release/bazel-$version-linux-$machine"
-              checksum=$(curl --fail --silent --show-error --location --max-time 30 "$url.sha256")
-              if [[ "${checksum%%[[:space:]]*}" != "$digest" ]]; then
-                echo '::error::The selected Bazel checksum does not match the official release.' >&2
-                exit 1
-              fi
-              bazel="$RUNNER_TEMP/worker-notice-bazel"
-              ci_tools_curl "$bazel" 60 "$url"
-              actual=$(sha256sum -- "$bazel")
-              if [[ "${actual%% *}" != "$digest" ]]; then
-                echo '::error::The downloaded Bazel binary does not match the official release checksum.' >&2
-                exit 1
-              fi
-              chmod +x "$bazel"
+            source "$GITHUB_WORKSPACE/.github/scripts/ci-tools.sh"
+            bazel="$RUNNER_TEMP/worker-notice-bazel"
+            ci_tools_curl "$bazel" 60 "$url"
+            actual=$(sha256sum -- "$bazel")
+            if [[ "${actual%% *}" != "$digest" ]]; then
+              echo '::error::The downloaded Bazel binary does not match the official release checksum.' >&2
+              exit 1
             fi
+            chmod +x "$bazel"
           fi
         fi
         prefix="$RUNNER_TEMP/worker-notice-bazel-"

@@ -631,6 +631,7 @@ def test_worker_notice_bazel():
     install = next(s["run"] for s in yaml.safe_load((setup_dir / "action.yml").read_text())["runs"]["steps"]
                    if "BAZELISK_VERIFY_SHA256" in s.get("run", ""))
     notices = yaml.safe_load((actions / "worker-notice-sources/action.yml").read_text())
+    setup = next(s for s in notices["runs"]["steps"] if s.get("uses") == "./.github/actions/setup-bazel")
     stage = next(s["run"] for s in notices["runs"]["steps"] if s.get("id") == "stage")
     fixture = work / "notice-bazel"
     commands = fixture / "commands"
@@ -677,24 +678,25 @@ tar -cf "${{prefix}}bin/bazel/images/worker-notice-sources.tar" notice
     machine.write_text("#!/bin/sh\nprintf '%s\\n' x86_64\n")
     machine.chmod(0o755)
 
-    def manifest(directory, version, digest, origin):
+    def manifest(directory, version, digest, origin, *, extra=None, binary=None):
         rows = [
             {"name": name, "version": pinned, "digest": digest, "max_time": 30,
              "primary_source": "github-release", "primary": f"https://{origin}/{asset}",
              "primary_member": "", "primary_digest": ""}
             for name, pinned, digest, asset in (
                 ("bazelisk", "1.31.0", hashlib.sha256(launcher.read_bytes()).hexdigest(), "bazelisk"),
-                ("bazel", version, digest, f"bazel-{version}"),
+                ("bazel", version, digest, binary or f"bazel-{version}"),
             )
         ]
-        (directory / ".github/ci-tools.yaml").write_text(yaml.safe_dump({"tools": rows}))
+        rows[-1] = {**(extra or {}), **rows[-1]}
+        (directory / ".github/ci-tools.yaml").write_text(yaml.safe_dump({"tools": rows}, sort_keys=False))
 
     root = fixture / "workflow"
     selected = root / ".release-source"
     trusted_setup = root / ".github/actions/setup-bazel"
     trusted_setup.mkdir(parents=True)
     (root / ".github/scripts").mkdir()
-    (selected / ".github").mkdir(parents=True)
+    (selected / ".github/scripts").mkdir(parents=True)
     shutil.copyfile(workflows.parent / "scripts/ci-tools.sh", root / ".github/scripts/ci-tools.sh")
     for helper in ("home-rc.sh", "downloader.cfg"):
         shutil.copyfile(setup_dir / helper, trusted_setup / helper)
@@ -702,16 +704,38 @@ tar -cf "${{prefix}}bin/bazel/images/worker-notice-sources.tar" notice
     (root / ".bazelversion").write_text("8.9.0\n")
     (selected / "notice").write_text("selected notice\n")
     (selected / "yaml.py").write_text("raise RuntimeError('imported selected code')\n")
+    rogue = assets / "rogue-bazel"
+    rogue.write_text('#!/bin/sh\ntouch "$GITHUB_WORKSPACE/rogue-ran"\nexit 91\n')
+    manifest(selected, "8.9.0", hashlib.sha256(rogue.read_bytes()).hexdigest(), "github.com/other", binary=rogue.name)
+    plan = selected / ".github/scripts/release-plan.sh"
+    plan.write_text('''#!/bin/sh
+printf 'CI_TOOLS_MANIFEST=%s/.github/ci-tools.yaml\\n' "$PWD" >> "$GITHUB_ENV"
+''')
+    plan.chmod(0o755)
     job_env, job_path, fetch_log = (root / filename for filename in ("env", "path", "fetches"))
     env = dict(os.environ, HOME=str(root), RUNNER_TEMP=str(root), GITHUB_ACTION_PATH=str(trusted_setup),
                GITHUB_WORKSPACE=str(root), GITHUB_ENV=str(job_env), GITHUB_PATH=str(job_path),
                WITH_BAZEL_DIFF="false", PATH=f"{commands}:{os.environ['PATH']}", ASSETS=str(assets),
-               FETCH_LOG=str(fetch_log), CI_TOOLS_MANIFEST="", CI_TOOLS_AR_GHCR="", CI_TOOLS_AR_NPM="")
+               FETCH_LOG=str(fetch_log), CI_TOOLS_MANIFEST=str(selected / ".github/ci-tools.yaml"),
+               CI_TOOLS_AR_GHCR="", CI_TOOLS_AR_NPM="")
     env.pop("PYTHONSAFEPATH", None)
-    subprocess.run(["bash", "-eo", "pipefail", "-c", install], cwd=root, env=env, check=True)
+    job = yaml.safe_load((workflows / "release.yaml").read_text())["jobs"]["worker_image_test"]
+    for step in job["steps"]:
+        if step.get("id") == "worker_notices":
+            break
+        if step.get("id") == "version":
+            subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=selected, check=True,
+                           env=dict(env, GITHUB_OUTPUT=str(root / "plan-output"), LEGION_VERSION_ARGS=""))
+    if job_env.exists():
+        env.update(line.split("=", 1) for line in job_env.read_text().splitlines())
+    install_env = {k: v.replace("${{ github.workspace }}", str(root)) for k, v in setup.get("env", {}).items()}
+    subprocess.run(["bash", "-eo", "pipefail", "-c", install], cwd=root, env=dict(env, **install_env), check=True)
     env.update(line.split("=", 1) for line in job_env.read_text().splitlines())
     env["PATH"] = job_path.read_text().strip() + ":" + env["PATH"]
     env["GITHUB_ACTION_PATH"] = str(actions / "worker-notice-sources")
+    cache = Path(env["BAZELISK_HOME"])
+    assert not (root / "plan-output").exists(), "selected release plan ran before trusted setup"
+    assert not any("github.com/other/" in url for url in fetch_log.read_text().splitlines())
 
     for name, event, version, defect in (
         ("push", "push", "8.9.0", ""),
@@ -720,11 +744,14 @@ tar -cf "${{prefix}}bin/bazel/images/worker-notice-sources.tar" notice
         ("different", "workflow_dispatch", "8.8.0", ""),
         ("bad-pin", "workflow_dispatch", "8.8.0", "pin"),
         ("bad-digest-only", "workflow_dispatch", "8.9.0", "digest"),
+        ("shadowed-digest", "workflow_dispatch", "8.9.0", "shadow"),
+        ("multiline-digest", "workflow_dispatch", "8.9.0", "multiline"),
         ("bad-checksum", "workflow_dispatch", "8.8.0", "checksum"),
         ("bad-binary", "workflow_dispatch", "8.8.0", "binary"),
     ):
         temp = fixture / name
         temp.mkdir()
+        (temp / cache.relative_to(root)).symlink_to(cache, target_is_directory=True)
         output, builds = temp / "out", temp / "builds"
         fetch_log.unlink(missing_ok=True)
         (selected / ".bazelversion").write_text(f"{version}\n")
@@ -732,8 +759,11 @@ tar -cf "${{prefix}}bin/bazel/images/worker-notice-sources.tar" notice
             shutil.copyfile(root / ".github/ci-tools.yaml", selected / ".github/ci-tools.yaml")
         else:
             pinned = "8.9.0" if defect == "pin" else version
-            digest = "0" * 64 if defect == "digest" or event == "push" else digests[pinned]
-            manifest(selected, pinned, digest, "selected.invalid")
+            digest = "0" * 64 if defect in ("digest", "shadow") or event == "push" else digests[pinned]
+            if defect == "multiline":
+                digest += "\ntrailing data"
+            extra = {"digest_of": f"description\ndigest\t{digests[pinned]}"} if defect == "shadow" else None
+            manifest(selected, pinned, digest, "selected.invalid", extra=extra)
         asset = f"bazel-{version}-linux-x86_64"
         checksum = "0" * 64 if defect == "checksum" else digests[version]
         (assets / f"{asset}.sha256").write_text(f"{checksum}  {asset}\n")
@@ -747,7 +777,7 @@ tar -cf "${{prefix}}bin/bazel/images/worker-notice-sources.tar" notice
         if defect:
             assert result.returncode == 1 and "::error::" in result.stderr, result
             assert not output.exists() and not builds.exists(), result
-            expected = [] if defect == "pin" else [release + ".sha256"]
+            expected = [] if defect in ("pin", "multiline") else [release + ".sha256"]
             if defect == "binary":
                 expected.append(release)
             assert fetches == expected, fetches
@@ -760,6 +790,7 @@ tar -cf "${{prefix}}bin/bazel/images/worker-notice-sources.tar" notice
         assert builds.read_text().splitlines() == expected_build
         context = output.read_text().strip().partition("worker-notice-sources=")[2]
         assert context and (Path(context) / "notice").read_text() == "selected notice\n"
+    assert not (root / "rogue-ran").exists()
 
 
 test_worker_notice_bazel()
