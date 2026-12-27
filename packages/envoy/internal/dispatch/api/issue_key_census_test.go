@@ -38,52 +38,14 @@ const issueKeyPathType = "path"
 
 const issueKeyMarkRoute = http.MethodPatch + " /api/v2/me/marks/{kind}/{id}"
 
-func TestEveryWriteThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *testing.T) {
+// The two tests below send each write that takes an issue key the next key of a project, which no
+// issue has yet, while another transaction holds that key's owner lock. Each write answers without
+// waiting for the lock and stores nothing under the key. One test covers the wildcards of the
+// routes' paths and the other the fields of their bodies; together they cover the census.
+func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *testing.T) {
 	t.Parallel()
-	tour := newRouteTour(t)
-	census := readIssueKeyCensus(t)
-	wanted := issueKeyRows(t, tour.served, census)
-	naming := keyColumnsCount(t, tour.database)
-	covered := map[string]bool{}
-	// unbornKey is the first key of project from its next number on that no row names: a fixture
-	// can store an issue of a project without numbering it (seedLegionIssue).
-	unbornKey := func(t *testing.T, project string) string {
-		t.Helper()
-		var next int64
-		if err := tour.database.Pool.QueryRow(context.Background(), `select next_number from projects where key = $1`, project).Scan(&next); err != nil {
-			t.Fatalf("read %s's next issue number: %v", project, err)
-		}
-		for ; ; next++ {
-			if key := fmt.Sprintf("%s-%d", project, next); naming(t, key) == 0 {
-				return key
-			}
-		}
-	}
-	run := func(t *testing.T, served *server, row issueKeyRow, route apiRoute, request tourRequest, unborn string) {
-		t.Helper()
-		covered[row.name()] = true
-		awaitBackgroundWrites(t, served)
-		hold := lockstep.HoldOwner(t, tour.database, &lockstep.Hold{Name: unborn + "'s owner lock"}, store.IssueOwner(unborn))
-		answered, backend := sendAlone(t, served.deps, tour.request(t, route, request, ""))
-		what := row.name() + " naming " + unborn
-		answer := requireAnsweredWhileHeld(t, hold, backend, answered, what)
-		var refusal struct {
-			Code  string `json:"code"`
-			Error string `json:"error"`
-		}
-		_ = json.Unmarshal(answer.Body.Bytes(), &refusal)
-		code, message := refusal.Code, refusal.Error
-		switch {
-		case answer.Code != row.status || row.code != "" && code != row.code:
-			t.Fatalf("%s answered %d %s, want %d %s", what, answer.Code, answer.Body.String(), row.status, row.code)
-		case row.namesKey && !strings.Contains(message, unborn):
-			t.Fatalf("%s answered %d %s, whose message does not name %s", what, answer.Code, answer.Body.String(), unborn)
-		}
-		if written := naming(t, unborn); written != 0 {
-			t.Fatalf("%s left %d rows naming %s, want none", what, written, unborn)
-		}
-		hold.Release()
-	}
+	issues := newUnbornIssues(t)
+	tour := issues.tour
 	// A /api/v1 route that the server mounts from the same row as its /api/v2 one, with no row of
 	// its own below, is sent the request of the /api/v2 route's step.
 	twins := map[string]bool{}
@@ -105,7 +67,7 @@ func TestEveryWriteThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *t
 					}
 					param = "id"
 				}
-				unborn := unbornKey(t, projectOfKey(t, request.Path[param]))
+				unborn := issues.key(t, projectOfKey(t, request.Path[param]))
 				request.Path = maps.Clone(request.Path)
 				request.Path[param] = unborn
 				row := issueKeyRow{route: route.Method + " " + route.Pattern, field: "{" + param + "}", status: http.StatusNotFound}
@@ -114,7 +76,7 @@ func TestEveryWriteThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *t
 						row.code = missing.Code.Name()
 					}
 				}
-				run(t, tour.served, row, route, request, unborn)
+				issues.run(t, tour.served, row, route, request, unborn)
 				twin := route.Method + " /api/v1" + step.Pattern
 				if twins[twin] {
 					return
@@ -122,10 +84,10 @@ func TestEveryWriteThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *t
 				for _, v1 := range tour.served.routes() {
 					if v1.Method+" "+v1.Pattern == twin {
 						twins[twin] = true
-						unborn = unbornKey(t, projectOfKey(t, unborn))
+						unborn = issues.key(t, projectOfKey(t, unborn))
 						request.Path[param] = unborn
 						row.route = twin
-						run(t, tour.served, row, v1, request, unborn)
+						issues.run(t, tour.served, row, v1, request, unborn)
 					}
 				}
 			})
@@ -134,10 +96,17 @@ func TestEveryWriteThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *t
 	for _, row := range issueKeyV1PathRows() {
 		t.Run(row.name(), func(t *testing.T) {
 			route := tour.mountedRoute(t, row.route)
-			unborn := unbornKey(t, tour.project(t))
-			run(t, tour.served, row, route, row.setup(t, tour, unborn), unborn)
+			unborn := issues.key(t, tour.project(t))
+			issues.run(t, tour.served, row, route, row.setup(t, tour, unborn), unborn)
 		})
 	}
+	issues.requireCensusCovered(t, true)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *testing.T) {
+	t.Parallel()
+	issues := newUnbornIssues(t)
+	tour := issues.tour
 	reviewRow := issueKeyRow{
 		route: "PUT /api/v2/going-runs/{id}/plan-review", field: "rows[].values{}",
 		status: http.StatusBadRequest, code: "GOING_PLAN_REVIEW_INPUT",
@@ -152,7 +121,7 @@ func TestEveryWriteThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *t
 			}),
 		})
 		plan := w.readPlan(t, path)
-		unborn := unbornKey(t, projectOfKey(t, issue.Key))
+		unborn := issues.key(t, projectOfKey(t, issue.Key))
 		ticked := true
 		input := goingReviewInput{
 			Decision: "approve", Plan: plan.Number, Version: plan.Version,
@@ -161,7 +130,7 @@ func TestEveryWriteThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *t
 				Values: map[string]json.RawMessage{"blocked_by": commandJSON(t, []string{unborn})},
 			}},
 		}
-		run(t, w.server, reviewRow, tour.mountedRoute(t, reviewRow.route), tourRequest{
+		issues.run(t, w.server, reviewRow, tour.mountedRoute(t, reviewRow.route), tourRequest{
 			Path: map[string]string{"id": plan.Run}, As: tourCaller{Cookie: w.aliceCookie}, Body: input,
 		}, unborn)
 		if kept := w.readPlan(t, path); kept.State != "waiting" || kept.Version != plan.Version ||
@@ -187,19 +156,85 @@ func TestEveryWriteThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *t
 			if project == "" {
 				project = tour.project(t)
 			}
-			unborn := unbornKey(t, project)
+			unborn := issues.key(t, project)
 			body := tourBodyMap(t, request.Body)
 			row.mutate(body, unborn)
 			request.Body = body
-			run(t, tour.served, row, route, request, unborn)
+			issues.run(t, tour.served, row, route, request, unborn)
 		})
 	}
+	issues.requireCensusCovered(t, false)
+}
+
+type unbornIssues struct {
+	tour    *routeTour
+	naming  func(t *testing.T, key string) int64
+	covered map[string]bool
+}
+
+func newUnbornIssues(t *testing.T) *unbornIssues {
+	t.Helper()
+	tour := newRouteTour(t)
+	return &unbornIssues{tour: tour, naming: keyColumnsCount(t, tour.database), covered: map[string]bool{}}
+}
+
+// key is the first key of project from its next number on that no row names: a fixture can store an
+// issue of a project without numbering it (seedLegionIssue).
+func (u *unbornIssues) key(t *testing.T, project string) string {
+	t.Helper()
+	var next int64
+	if err := u.tour.database.Pool.QueryRow(context.Background(), `select next_number from projects where key = $1`, project).Scan(&next); err != nil {
+		t.Fatalf("read %s's next issue number: %v", project, err)
+	}
+	for ; ; next++ {
+		if key := fmt.Sprintf("%s-%d", project, next); u.naming(t, key) == 0 {
+			return key
+		}
+	}
+}
+
+// run sends row's request naming unborn while another transaction holds unborn's owner lock.
+func (u *unbornIssues) run(t *testing.T, served *server, row issueKeyRow, route apiRoute, request tourRequest, unborn string) {
+	t.Helper()
+	u.covered[row.name()] = true
+	awaitBackgroundWrites(t, served)
+	hold := lockstep.HoldOwner(t, u.tour.database, &lockstep.Hold{Name: unborn + "'s owner lock"}, store.IssueOwner(unborn))
+	answered, backend := sendAlone(t, served.deps, u.tour.request(t, route, request, ""))
+	what := row.name() + " naming " + unborn
+	answer := requireAnsweredWhileHeld(t, hold, backend, answered, what)
+	var refusal struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(answer.Body.Bytes(), &refusal)
+	code, message := refusal.Code, refusal.Error
+	switch {
+	case answer.Code != row.status || row.code != "" && code != row.code:
+		t.Fatalf("%s answered %d %s, want %d %s", what, answer.Code, answer.Body.String(), row.status, row.code)
+	case row.namesKey && !strings.Contains(message, unborn):
+		t.Fatalf("%s answered %d %s, whose message does not name %s", what, answer.Code, answer.Body.String(), unborn)
+	}
+	if written := u.naming(t, unborn); written != 0 {
+		t.Fatalf("%s left %d rows naming %s, want none", what, written, unborn)
+	}
+	hold.Release()
+}
+
+// requireCensusCovered holds the rows that ran to the census's rows of the routes' paths, or to its
+// rows of their bodies.
+func (u *unbornIssues) requireCensusCovered(t *testing.T, paths bool) {
+	t.Helper()
+	wanted := issueKeyRows(t, u.tour.served, readIssueKeyCensus(t))
+	maps.DeleteFunc(wanted, func(name string, _ bool) bool {
+		_, field, _ := strings.Cut(name[strings.Index(name, " ")+1:], " ")
+		return strings.HasPrefix(field, "{") != paths
+	})
 	for _, name := range slices.Sorted(maps.Keys(wanted)) {
-		if !covered[name] {
+		if !u.covered[name] {
 			t.Errorf("no row ran for %s, which the census records as taking an issue key", name)
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(covered)) {
+	for _, name := range slices.Sorted(maps.Keys(u.covered)) {
 		if !wanted[name] {
 			t.Errorf("a row ran for %s, which the census does not record as taking an issue key", name)
 		}

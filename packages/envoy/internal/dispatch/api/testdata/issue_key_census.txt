@@ -1,7 +1,7 @@
 # Each JSON path of each request type a write route of Dispatch's server declares, and each wildcard
 # of a write route's path (type "path", by the literal segment before it): "issue" where the route
-# takes it as an issue key, "none" for every other. TestEveryWriteThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock
-# reads it and holds a row for each "issue".
+# takes it as an issue key, "none" for every other. issue_key_census_test.go reads it and holds a
+# row for each "issue".
 api.acceptDeliveryInput actor.act.agent none
 api.acceptDeliveryInput actor.act.run none
 api.acceptDeliveryInput actor.act.scopes[] none
