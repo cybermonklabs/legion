@@ -378,15 +378,23 @@ var autofillOptions = []string{"fill", "fill-first", "fill-verbose"}
 // generatedText refuses a call whose text gh writes itself from the clone's commits or tags. The
 // shared leak check reads the text a call names, never the text gh writes (pr create's autofill,
 // release create's --notes-from-tag), and gh sends that text without a push the pre-push check reads.
+// Under --web, gh puts --title and --body in the browser's address for --fill-verbose, but the text
+// it wrote from the commits for --fill and --fill-first, whatever --title and --body say.
 func generatedText(command []string, parsed ghArgs) error {
 	switch strings.Join(command, " ") {
 	case "pr create":
+		web := parsed.booleans["web"]
 		bodyFiles := parsed.values["body-file"]
-		body := len(parsed.values["body"]) != 0 || len(bodyFiles) != 0 && bodyFiles[len(bodyFiles)-1] != ""
+		explicit := len(parsed.values["title"]) != 0 && (len(parsed.values["body"]) != 0 || len(bodyFiles) != 0 && bodyFiles[len(bodyFiles)-1] != "")
 		for _, name := range autofillOptions {
-			if parsed.booleans[name] && (len(parsed.values["title"]) == 0 || !body || parsed.booleans["web"]) {
+			switch {
+			case !parsed.booleans[name]:
+			case web && name != "fill-verbose":
+				return fmt.Errorf("%q with --web has gh put the title and body it writes from the clone's commits in the browser's address, in place of --title and --body, which the leak guard never reads, so it sends nothing; "+
+					"drop %q and pass the text explicitly with --title and --body or --body-file, so the guard reads it", "--"+name, "--"+name)
+			case !web && !explicit:
 				return fmt.Errorf("%q has gh write the pull request's title and body from the clone's commits, which the leak guard never reads, so it sends nothing; "+
-					"pass the text explicitly with --title and --body or --body-file, without --web, so the guard reads it", "--"+name)
+					"pass the text explicitly with --title and --body or --body-file, so the guard reads it", "--"+name)
 			}
 		}
 	case "release create":

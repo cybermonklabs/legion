@@ -346,10 +346,13 @@ naming an owner the bundle does not hold is refused as above.
 It refuses the same way, before gh runs: `--editor`/`-e` on any command, because gh runs the
 editor after the leak guard has read the call and posts what it wrote; `gh gist edit`, which opens
 an editor unless a file is named; `--fill`/`-f`, `--fill-first` or `--fill-verbose` on `gh pr
-create` without both `--title` and `--body` or `--body-file`, or with `--web`, and
-`--notes-from-tag` on `gh release create`, because gh writes that title, body or notes from the
-clone's commits or tag, which the leak guard never reads; `gh agent-task`, which sends the token
-to the Copilot API host
+create` without `--web` unless both `--title` and `--body` or `--body-file` are given, because gh
+writes the missing title or body from the clone's commits, which the leak guard never reads;
+`--fill`/`-f` or `--fill-first` on `gh pr create` with `--web`, because gh then puts the title and
+body it wrote from the commits in the browser's address in place of `--title` and `--body`
+(`--fill-verbose` puts only the given text there); `--notes-from-tag` on `gh release create`,
+because gh writes the notes from the clone's tag annotation or commit message; `gh agent-task`,
+which sends the token to the Copilot API host
 GitHub names; `gh auth login`, `logout`, `refresh` and `switch`, which write the gh directory the
 daemon alone writes; `gh auth setup-git`, which writes git's global configuration, a file the git
 `legion gh` runs never reads; `--recurse-submodules` on any command (`gh pr checkout`'s), which
