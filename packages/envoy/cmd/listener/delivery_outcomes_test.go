@@ -2702,7 +2702,7 @@ func privateRefusalRow(reason string) func(t *testing.T) {
 		if reason == withheldPrivateProject {
 			data = routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, "")
 		}
-		if verdict := (&sessionRelays{sessions: rig.deps.sessions, private: rig.private}).privateWithholds(storedScope(sessionID, own, data)); verdict.action != frameDrop || verdict.reason != reason {
+		if verdict := (&sessionRelays{sessions: rig.deps.sessions, private: rig.private}).privateWithholds(sessionID, bus.SessionMessage{Subject: own, Data: data}); verdict.action != frameDrop || verdict.reason != reason {
 			t.Fatalf("UNKNOWN: the row's frame is judged {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, reason)
 		}
 		if _, err := rig.harness.client.JS().Publish(own, data); err != nil {

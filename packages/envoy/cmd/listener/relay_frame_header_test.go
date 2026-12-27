@@ -91,8 +91,10 @@ func TestTheScopeSubjectFitsTheRelaysFrame(t *testing.T) {
 		{"a hand-over copy whose origin is a predecessor's no-project agent subject", agent, contracts.AgentSubject(contracts.NoProject, previous), agent, contracts.AgentSubject(contracts.NoProject, previous)},
 		{"a drained role copy whose origin is a project agent subject", agent, contracts.AgentSubject("ACME", previous), agent, contracts.AgentSubject("ACME", previous)},
 		{"a message on the session's agent subject", agent, "", agent, ""},
-		{"a hand-over copy whose origin is a three-token agent subject", agent, contracts.LegacyAgentSubject(previous), agent, ""},
-		{"a role forward, its origin the role subject", agent, contracts.RoleTopicPrefix + "ACME.reviewer", agent, ""},
+		{"a hand-over copy whose origin is a three-token agent subject", agent, contracts.LegacyAgentSubject(previous), agent, contracts.LegacyAgentSubject(previous)},
+		{"a role forward whose origin role subject names a project", agent, contracts.RoleTopicPrefix + "ACME.reviewer", agent, contracts.RoleTopicPrefix + "ACME.reviewer"},
+		{"a drained role copy whose origin is a project's kept lane", agent, bus.KeptRoleSubject("ACME.reviewer"), agent, bus.KeptRoleSubject("ACME.reviewer")},
+		{"a role forward whose origin role subject names no project", agent, contracts.RoleTopicPrefix + "reviewer", agent, ""},
 		{"a message on a project agent subject whose origin header is no listener's", contracts.AgentSubject("ACME", session), native.NoticePrefix + "ACME." + previous, contracts.AgentSubject("ACME", session), ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -123,5 +125,48 @@ func TestTheScopeSubjectFitsTheRelaysFrame(t *testing.T) {
 		if got, want := bus.RelayFrameHeaderBytes(stored), bus.RelayFrameHeaderBytesOf(shown, scope); got != want {
 			t.Errorf("the bound of a frame stored on %s with no origin is %d bytes, want the %d its shown and scope subjects take", stored, got, want)
 		}
+	}
+}
+
+// TestTheRelayNamesEachOriginItJudgesACopyBy holds the scope subjects to every kind of subject a
+// listener's forward or keep can name as a message's origin: the relay names the origin to the edge
+// socket exactly where the copy is judged by a project or a session that the origin names, the
+// socket reads it back, and the room the listener leaves for it is what it takes.
+func TestTheRelayNamesEachOriginItJudgesACopyBy(t *testing.T) {
+	t.Parallel()
+	const session, previous = "ses_scope_set", "ses_scope_set_previous"
+	agent := contracts.LegacyAgentSubject(session)
+	origins := []string{
+		contracts.LegacyAgentSubject(previous), contracts.AgentSubject(contracts.NoProject, previous), contracts.AgentSubject("ACME", previous),
+		"notifications.dispatch.agent.ACME." + previous, "notifications.dispatch.agent._." + previous,
+		native.GithubMergeStatePrefix + previous + ".acme.pub.1", native.BrokerWakePrefix + previous, native.NoticePrefix + "ACME." + previous,
+	}
+	for _, role := range []string{"reviewer", "ACME.reviewer", "legion-acme-acme-5-tester", "_.legion-acme-acme-5-tester", "PUB.legion-acme-acme-5-tester", "ACME." + strings.Repeat("r", 200)} {
+		origins = append(origins, contracts.RoleTopicPrefix+role, bus.KeptRoleSubject(role), bus.KeptRoleForSubject(2*time.Hour, role))
+	}
+	named := 0
+	for _, origin := range origins {
+		judged := len(contracts.SubjectProjects(origin)) > 0 || sessionNamedBy(origin) != ""
+		shown, scope := bus.RelayFrameSubjects(agent, origin)
+		want := ""
+		if judged {
+			want = origin
+			named++
+		}
+		if shown != agent || scope != want {
+			t.Errorf("a copy whose origin is %s is shown under %s with scope %q, want %s and %q", origin, shown, scope, agent, want)
+			continue
+		}
+		if stored, read, writes := bus.RelayFrameCopy(shown, scope); judged && (!writes || stored != agent || read != origin) {
+			t.Errorf("the socket reads scope %s back as a copy on %q of origin %q (%t), want %s and that origin", scope, stored, read, writes, agent)
+		}
+		written := bus.RelayFrameHeader(shown, relayFrameMost, strings.Repeat("f", bus.StreamIDBytes), relayFrameMost, relayFrameLatest, true, longestRelayGapReason())
+		bus.MarkRelayScope(written, scope)
+		if got, room := bus.MessageBytes(&natsgo.Msg{Header: written}), bus.RelayFrameHeaderBytesOf(shown, scope); got != room {
+			t.Errorf("the largest header of a frame with scope %q takes %d bytes, and the listener leaves %d", scope, got, room)
+		}
+	}
+	if named == 0 || named == len(origins) {
+		t.Fatalf("UNKNOWN: %d of %d origins are named: the table holds only one kind", named, len(origins))
 	}
 }

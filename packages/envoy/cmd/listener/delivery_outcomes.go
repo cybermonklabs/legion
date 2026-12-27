@@ -35,7 +35,7 @@ var deliveryOutcomeValues = []string{outcomeSent, outcomeReceived, outcomeDone, 
 
 const refusalTooLarge = "too_large"
 
-var deliveryRefusalReasons = []string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown, withheldPrivateProject, withheldFrameUnread, withheldAnotherSessionForm, bus.LaneRefusedHeaderBlock, bus.LaneRefusedDirectGet, bus.LaneRefusedMessageID}
+var deliveryRefusalReasons = append([]string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown, withheldPrivateProject, withheldFrameUnread, withheldAnotherSessionForm}, bus.LaneRefusals()...)
 
 const (
 	expiryKeptHour      = "kept_hour"

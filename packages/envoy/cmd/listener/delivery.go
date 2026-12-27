@@ -368,7 +368,7 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			return
 		}
 		if message.consumerCopy {
-			decideConsumerCopy(cfg, message, item, agentSubjectSession(message.msg.Subject), nil)
+			decideConsumerCopy(cfg, message, item, agentSubjectSession(message.subject), nil)
 			return
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
@@ -377,8 +377,8 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			formDelivery(cfg, message, item, form.Session)
 			return
 		}
-		if message.mode == durableDelivery && strings.HasPrefix(message.msg.Subject, contracts.AgentTopicPrefix) && item.Topic != message.msg.Subject {
-			storedForwardDelivery(cfg, message, item, agentSubjectSession(message.msg.Subject))
+		if message.mode == durableDelivery && strings.HasPrefix(message.subject, contracts.AgentTopicPrefix) && item.Topic != message.subject {
+			storedForwardDelivery(cfg, message, item, agentSubjectSession(message.subject))
 			return
 		}
 		switch {

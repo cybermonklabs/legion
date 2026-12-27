@@ -2101,7 +2101,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
 		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
-	verdict, taken := m.judgeFrame(callCtx, run.sessionID, msg, laneRead{}, func() bool {
+	verdict, taken := m.judgeFrame(callCtx, run.sessionID, msg, laneRead{judged: true}, func() bool {
 		return m.reserveProbeTakeover(run, frame)
 	})
 	if taken.handled {
@@ -2411,7 +2411,7 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bu
 	if underForm && formOf != sessionID {
 		return frameDrops(withheldAnotherSessionForm), roleFrameResult{}
 	}
-	if reserve == nil && bus.OnEnvoyLane(msg.Subject) {
+	if bus.OnEnvoyLane(msg.Subject) {
 		if verdict := read.verdict(); verdict.action != framePass {
 			return verdict, roleFrameResult{}
 		}
@@ -2433,18 +2433,14 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bu
 }
 
 func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
-	if m.repositories == nil && m.private == nil {
-		return framePasses()
-	}
-	scope := copyScopeOf(sessionID, msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin, msg.Data)
 	if m.repositories == nil {
-		return m.privateWithholds(scope)
+		return m.privateWithholds(sessionID, msg)
 	}
 	projects, admitted := m.delivery.admissions.of(sessionID)
 	if !admitted {
 		return frameHolds()
 	}
-	return edgeFrameVerdict(m.repositories, projects, scope)
+	return edgeFrameVerdict(m.repositories, projects, messageScope(sessionID, msg))
 }
 
 func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) bool {

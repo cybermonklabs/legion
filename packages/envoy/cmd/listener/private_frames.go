@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/store"
@@ -35,17 +36,18 @@ func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name; another_session_form, a copy on a per-session form that names another session or none")
 }
 
-func (m *sessionRelays) privateWithholds(scope copyScope) frameVerdict {
+func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
 	if m.private == nil {
 		return framePasses()
 	}
 	var held sessionScope
-	if entry, err := m.sessions.Get(scope.reader); err == nil {
+	if entry, err := m.sessions.Get(sessionID); err == nil {
 		held = entryScope(entry)
 		if held.known && !entry.BrokerToken && len(entry.Projects) == 0 {
 			return framePasses()
 		}
 	}
+	scope := messageScope(sessionID, msg)
 	named, unread, issue := privateFrameProjects(scope)
 	if len(named) == 0 && unread == "" {
 		return framePasses()
@@ -107,10 +109,10 @@ func privateFrameProjects(scope copyScope) (named []string, unread string, issue
 	}
 	agent := strings.HasPrefix(scope.subject, contracts.AgentTopicPrefix)
 	if !agent {
-		named = topicNamedProjects(scope.subject)
+		named = contracts.SubjectProjects(scope.subject)
 	}
 	if scope.origin != scope.subject {
-		named = append(named, topicNamedProjects(scope.origin)...)
+		named = append(named, contracts.SubjectProjects(scope.origin)...)
 	}
 	if agent || scope.isForm {
 		if scope.roleErr != nil {
@@ -125,7 +127,7 @@ func privateFrameProjects(scope copyScope) (named []string, unread string, issue
 			return nil, withheldFrameUnread, issue
 		}
 		if scope.isForm || !strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
-			named = append(named, topicNamedProjects(topic)...)
+			named = append(named, contracts.SubjectProjects(topic)...)
 		}
 		roles := []string{scope.frame.role}
 		if mark != "" {
@@ -137,7 +139,7 @@ func privateFrameProjects(scope copyScope) (named []string, unread string, issue
 			}
 		}
 	} else {
-		named = append(named, topicNamedProjects(scope.topic)...)
+		named = append(named, contracts.SubjectProjects(scope.topic)...)
 	}
 	if scope.sourceErr != nil {
 		return nil, frameKeyWithheld(scope.sourceErr).reason, issue

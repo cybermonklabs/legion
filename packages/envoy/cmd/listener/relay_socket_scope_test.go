@@ -141,11 +141,11 @@ func TestTheSocketRefusesAScopeSubjectItCannotTrustAndOwesItsGap(t *testing.T) {
 					h["ENVOY-SCOPE-SUBJECT"] = []string{form}
 				}, scopeSubjectRefusal},
 				{"empty", agent, func(h natsgo.Header) { h[scopeSubjectHeader] = []string{""} }, scopeSubjectRefusal},
-				{"a subject that is neither a form nor a project agent subject", agent, func(h natsgo.Header) {
+				{"a subject no listener's forward was first published on", agent, func(h natsgo.Header) {
 					h[scopeSubjectHeader] = []string{"notifications.dispatch.issue." + relaySocketProject + "-1.comment.created"}
 				}, scopeSubjectRefusal},
-				{"a three-token agent subject", agent, func(h natsgo.Header) {
-					h[scopeSubjectHeader] = []string{contracts.LegacyAgentSubject("ses_scope_refused_previous")}
+				{"a role subject that names no project", agent, func(h natsgo.Header) {
+					h[scopeSubjectHeader] = []string{contracts.RoleTopicPrefix + "reviewer"}
 				}, scopeSubjectRefusal},
 				{"a form's prefix naming no session", agent, func(h natsgo.Header) { h[scopeSubjectHeader] = []string{native.NoticePrefix + relaySocketProject} }, scopeSubjectRefusal},
 				{"the frame's own Envoy-Subject", projectAgent, func(h natsgo.Header) { h[scopeSubjectHeader] = []string{projectAgent} }, scopeSubjectRefusal},

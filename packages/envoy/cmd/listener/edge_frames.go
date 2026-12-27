@@ -134,7 +134,7 @@ func edgeSubjectVerdict(repositories *edgeRepositories, projects []string, scope
 		return repositories.relayVerdict(projects, subject, scope.data)
 	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
-		if !scope.ownAgentSubject(projects) {
+		if !scope.agentSubjectIsOwn(projects) {
 			return frameDrops(withheldProjectNotHeld)
 		}
 		return ownSubjectFrameVerdict(projects, scope)
@@ -260,7 +260,7 @@ func dispatchFrameWithheld(scope copyScope, projects []string) (frameVerdict, bo
 	switch {
 	case scope.directErr != nil:
 		return frameKeyWithheld(scope.directErr), true
-	case scope.direct && (scope.ownAgentSubject(projects) || scope.ownDispatchForm()):
+	case scope.direct && (scope.agentSubjectIsOwn(projects) || scope.ownDispatchForm()):
 		return frameDrops(withheldProjectNotHeld), false
 	}
 	return frameDrops(withheldDispatchProjectUnread), true

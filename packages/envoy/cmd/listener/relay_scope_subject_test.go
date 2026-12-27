@@ -200,6 +200,29 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 		}
 	})
 
+	t.Run("a role message's copy whose origin is a project's role subject or kept lane", func(t *testing.T) {
+		t.Parallel()
+		rig := newRelayScopeRig(t)
+		role := relaySocketProject + ".reviewer"
+		for _, row := range []struct{ name, origin, socket string }{
+			{"subject_apart", contracts.RoleTopicPrefix + role, relaySocketOtherProject},
+			{"subject_held", contracts.RoleTopicPrefix + role, relaySocketProject},
+			{"lane_apart", bus.KeptRoleSubject(role), relaySocketOtherProject},
+			{"lane_held", bus.KeptRoleSubject(role), relaySocketProject},
+		} {
+			session := "ses_scope_role_" + row.name
+			client, tap := rig.open(t, session, []string{relaySocketProject, relaySocketOtherProject}, []string{row.socket})
+			own := contracts.LegacyAgentSubject(session)
+			item := listenerTestEnvelope(own, "scope-role-"+id.New())
+			rig.store(t, own, item, natsgo.Header{native.HeaderOriginSubject: {row.origin}})
+			if row.socket == relaySocketProject {
+				requireHosted(t, client, item.EventID)
+				continue
+			}
+			rig.requireWithheldAtTheSocket(t, client, tap, session, item.EventID, row.origin)
+		}
+	})
+
 	t.Run("a hand-over copy of a direct message on the predecessor's Dispatch form", func(t *testing.T) {
 		t.Parallel()
 		rig := newRelayScopeRig(t)

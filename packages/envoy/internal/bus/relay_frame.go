@@ -88,9 +88,9 @@ func MarkRelayScope(header nats.Header, scope string) {
 // RelayHeaderSubject, and the scope subject it names in RelayHeaderScopeSubject, "" for none.
 // origin is the copy's first-read subject: stored, or the Envoy-Origin-Subject that KeepOf trusts on
 // it. A copy on a per-session form is shown under the agent subject of the session the form names,
-// with the form as its scope subject. A copy whose trusted origin is a per-session form or a
-// project or no-project agent subject is shown under stored, with that origin as its scope
-// subject. Any other copy is shown under stored and names none.
+// with the form as its scope subject. A copy whose trusted origin is a per-session form, an agent
+// subject, or a role subject or kept role lane that names a project is shown under stored, with that
+// origin as its scope subject. Any other copy is shown under stored and names none.
 func RelayFrameSubjects(stored, origin string) (shown, scope string) {
 	if form, ok := contracts.PerSessionFormOf(stored); ok {
 		return contracts.LegacyAgentSubject(form.Session), stored
@@ -102,19 +102,25 @@ func RelayFrameSubjects(stored, origin string) (shown, scope string) {
 }
 
 func isRelayScopeSubject(subject string) bool {
+	if strings.ContainsAny(subject, "*>") {
+		return false
+	}
 	if _, ok := contracts.PerSessionFormOf(subject); ok {
 		return true
+	}
+	if _, _, kept := ParseKeptRoleSubject(subject); kept || strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
+		return len(contracts.SubjectProjects(subject)) > 0
 	}
 	rest, agent := strings.CutPrefix(subject, contracts.AgentTopicPrefix)
 	if !agent || IsTaskSubagentAgentTopic(subject) {
 		return false
 	}
 	token, session, scoped := strings.Cut(rest, ".")
-	if !scoped || session == "" || strings.ContainsAny(session, ".*>") {
-		return false
+	if !scoped {
+		return token != ""
 	}
 	project, _, _ := contracts.SubjectProject(subject)
-	return token == contracts.NoProject || project == token
+	return session != "" && !strings.Contains(session, ".") && project == token
 }
 
 // RelayFrameCopy is the inverse of RelayFrameSubjects: the stored subject and the origin of the copy

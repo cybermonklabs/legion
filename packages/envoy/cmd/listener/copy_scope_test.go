@@ -18,10 +18,6 @@ func storedScope(reader, subject string, data []byte) copyScope {
 	return copyScopeOf(reader, subject, subject, data)
 }
 
-func relayScope(reader string, msg bus.SessionMessage) copyScope {
-	return copyScopeOf(reader, msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin, msg.Data)
-}
-
 func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 	t.Parallel()
 	const with, without, previous = "ses_scope_judge_with", "ses_scope_judge_without", "ses_scope_judge_previous"
@@ -141,7 +137,7 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 			for _, reader := range []string{with, without} {
 				subject, header, data := row.copyOf(reader)
 				scope := copyScopeOf(reader, subject, bus.KeepOf(subject, header).Origin, data)
-				privately := relays.privateWithholds(scope)
+				privately := relays.privateWithholds(reader, bus.SessionMessage{Subject: subject, Header: header, Data: data})
 				edge := edgeFrameVerdict(repositories, projects[reader], scope)
 				wantPass := reader == with || row.withoutPasses
 				if (privately.action == framePass) != (wantPass || row.privatePassesOwnAgentSubject) || (edge.action == framePass) != wantPass {

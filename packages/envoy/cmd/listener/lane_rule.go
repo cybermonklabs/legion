@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -28,17 +29,14 @@ func newLaneRefusedCounter(met *metrics.Registry) *metrics.Counter {
 }
 
 func laneRefusal(reason string) bool {
-	switch reason {
-	case bus.LaneRefusedHeaderBlock, bus.LaneRefusedDirectGet, bus.LaneRefusedMessageID:
-		return true
-	}
-	return false
+	return slices.Contains(bus.LaneRefusals(), reason)
 }
 
 type laneRead struct {
 	stored bus.StoredMessage
 	err    error
 	read   bool
+	judged bool
 }
 
 func laneReadAt(ctx context.Context, reader storedReader, subject string, seq uint64) laneRead {
@@ -50,6 +48,9 @@ func laneReadAt(ctx context.Context, reader storedReader, subject string, seq ui
 }
 
 func (read laneRead) verdict() frameVerdict {
+	if read.judged {
+		return framePasses()
+	}
 	if !read.read || read.err != nil {
 		return frameGivesBack()
 	}

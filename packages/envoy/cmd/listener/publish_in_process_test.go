@@ -600,7 +600,7 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 		t.Fatalf("publish the message: %v", err)
 	}
 	carried := nextInProcessMessage(t, carrier, "the carrier for the durable message")
-	message := deliveryMessage{data: carried.Data, mode: durableDelivery, msg: carried}
+	message := deliveryMessage{data: carried.Data, mode: durableDelivery, subject: carried.Subject, msg: carried}
 
 	rig.requireLeader(t)
 	heard := rig.hear(t, subject)

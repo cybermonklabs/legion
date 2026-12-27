@@ -8,7 +8,9 @@ body: |-
   consumer filters on them with no follow, and the durable path holds and wakes that session.
   A source-envoy broker wake or notice is not handed to its Legion daemon.
   A successor's hand-over and a takeover carry a form's copy: each sweep lists the four lanes once and
-  reads a form only for a session that the list names. The relay withholds another
+  reads a form only for a session that the list names. A person's direct message of no project whose
+  form's copy is handed over reaches the successor under the private-project and edge rules too, by
+  the session that the copy's origin names. The relay withholds another
   session's form (`another_session_form`) and shows the session its own copy under its agent
   subject. A copy the listener makes of a form's message names that form in
   `Envoy-Origin-Subject`, which no route takes from a caller. Where such a copy does not fit the

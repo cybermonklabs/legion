@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -40,7 +41,7 @@ type copyScope struct {
 }
 
 func copyScopeOf(reader, subject, origin string, data []byte) copyScope {
-	scope := copyScope{reader: reader, session: subjectSession(subject), subject: subject, origin: origin, data: data}
+	scope := copyScope{reader: reader, session: sessionNamedBy(subject), subject: subject, origin: origin, data: data}
 	scope.form, scope.isForm = contracts.PerSessionFormOf(subject)
 	scope.topic, scope.topicNamed, scope.topicErr = exactFrameTopic(data)
 	scope.roleMark, _, scope.roleErr = exactFrameField(data, "role")
@@ -55,12 +56,28 @@ func copyScopeOf(reader, subject, origin string, data []byte) copyScope {
 	}
 	scope.owner, scope.child, scope.placed, scope.projectsErr = dispatchEventProjects(scope.event)
 	if scope.projectsErr == nil && scope.owner == "" && !scope.placed && scope.delivery != nil {
-		scope.direct, scope.directErr = dispatchDirectMessage(scope.event, scope.delivery, reader)
+		scope.direct, scope.directErr = scope.ownDirectMessage()
 	}
 	return scope
 }
 
-func subjectSession(subject string) string {
+func messageScope(reader string, msg bus.SessionMessage) copyScope {
+	return copyScopeOf(reader, msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin, msg.Data)
+}
+
+func (s copyScope) ownDirectMessage() (bool, error) {
+	direct, err := dispatchDirectMessage(s.event, s.delivery, s.reader)
+	if direct || err != nil || s.subject != contracts.LegacyAgentSubject(s.reader) {
+		return direct, err
+	}
+	first := sessionNamedBy(s.origin)
+	if first == "" || first == s.reader {
+		return false, nil
+	}
+	return dispatchDirectMessage(s.event, s.delivery, first)
+}
+
+func sessionNamedBy(subject string) string {
 	if form, ok := contracts.PerSessionFormOf(subject); ok {
 		return form.Session
 	}
@@ -86,13 +103,13 @@ func (s copyScope) ownSubject() bool {
 	return (s.session == s.reader && strings.HasPrefix(s.subject, contracts.AgentTopicPrefix)) || s.ownDispatchForm()
 }
 
-func (s copyScope) ownAgentSubject(projects []string) bool {
+func (s copyScope) agentSubjectIsOwn(projects []string) bool {
 	rest, agent := strings.CutPrefix(s.subject, contracts.AgentTopicPrefix)
 	if !agent || s.session != s.reader {
 		return false
 	}
 	project, _, scoped := strings.Cut(rest, ".")
-	return !scoped || s.origin != s.subject || slices.Contains(projects, project)
+	return !scoped || slices.Contains(projects, project)
 }
 
 func (s copyScope) topicIsOwn(projects []string) bool {
@@ -121,7 +138,7 @@ func (s copyScope) originVerdict(repositories *edgeRepositories, projects []stri
 	if form, ok := contracts.PerSessionFormOf(s.origin); ok {
 		return perSessionFormVerdict(repositories, projects, form.Kind, s.origin, s.data)
 	}
-	for _, project := range topicNamedProjects(s.origin) {
+	for _, project := range contracts.SubjectProjects(s.origin) {
 		if !slices.Contains(projects, project) {
 			return frameDrops(withheldProjectNotHeld)
 		}

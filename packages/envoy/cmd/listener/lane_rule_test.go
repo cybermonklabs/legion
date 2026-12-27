@@ -166,7 +166,7 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 		t.Parallel()
 		m := &sessionRelays{logger: logging.New("test")}
 		ctx := testwait.Context(t)
-		if verdict, taken := m.judgeFrame(ctx, session, frame, laneRead{}, func() bool { return true }); taken.handled || verdict.action != framePass {
+		if verdict, taken := m.judgeFrame(ctx, session, frame, laneRead{judged: true}, func() bool { return true }); taken.handled || verdict.action != framePass {
 			t.Fatalf("the probe's verdict on the session's own lane frame = {action %d, reason %q}, handled %t; want it passed on the loop's verdict", verdict.action, verdict.reason, taken.handled)
 		}
 		if verdict, taken := m.judgeFrame(ctx, session, frame, laneRead{}, nil); taken.handled || verdict.action != frameGiveBack {

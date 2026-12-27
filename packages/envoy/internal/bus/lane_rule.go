@@ -22,6 +22,11 @@ const (
 	LaneRefusedMessageID = "lane_message_id"
 )
 
+// LaneRefusals is every reason LaneMessageRefusal gives.
+func LaneRefusals() []string {
+	return []string{LaneRefusedHeaderBlock, LaneRefusedDirectGet, LaneRefusedMessageID}
+}
+
 var directGetHeaders = [...]string{nats.JSStream, nats.JSSubject, nats.JSSequence, nats.JSTimeStamp}
 
 // OnEnvoyLane reads a lane subject as native.LaneMessageIDAllowed reads one.
