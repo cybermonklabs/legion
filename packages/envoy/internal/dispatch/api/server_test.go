@@ -77,7 +77,7 @@ const apiTestParallelism = 8
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
 // the server's, stays on the server). Each merge-window harness's origin is a copy of
-// the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
+// the one built for the binary (mergewindowtest.Main). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. Once the tests end it removes the counted test binary that the walks of the list of terms
 // share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the

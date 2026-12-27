@@ -72,8 +72,7 @@ func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) 
 
 // Run is Main for a package whose tests also need another harness's Main, which runs the tests
 // itself, through testwait.Run: run runs the package's tests through that Main, which can make
-// origins while Run runs, as Main does:
-// func TestMain(m *testing.M) { os.Exit(mergewindowtest.Run(func() int { return storetest.Main(m) })) }.
+// origins while Run runs, as Main does.
 // A package can as well give Main to the other harness's Run, as the merge window's own tests do:
 // os.Exit(storetest.Run(func() int { return mergewindowtest.Main(m) })).
 //

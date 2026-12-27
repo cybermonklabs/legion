@@ -39,10 +39,15 @@ const LegacyImage = "docker.io/library/nats:2.10@sha256:5498ba57b9471840be3d15b0
 
 var Images = []struct{ Name, Ref string }{{"scratch", Image}, {"hub", HubImage}}
 
+type ownServer struct {
+	once sync.Once
+	uri  string
+}
+
 var own = struct {
 	sync.Mutex
-	urls map[string]string
-}{urls: map[string]string{}}
+	servers map[string]*ownServer
+}{servers: map[string]*ownServer{}}
 
 const ownUser = "testnats"
 
@@ -64,22 +69,24 @@ func URL(t testing.TB) string {
 	t.Helper()
 	name := t.Name()
 	own.Lock()
-	uri, held := own.urls[name]
-	own.Unlock()
-	if held {
-		return uri
+	server, held := own.servers[name]
+	if !held {
+		server = &ownServer{}
+		own.servers[name] = server
 	}
-	t.Cleanup(func() {
-		own.Lock()
-		defer own.Unlock()
-		delete(own.urls, name)
+	own.Unlock()
+	if !held {
+		t.Cleanup(func() {
+			own.Lock()
+			defer own.Unlock()
+			delete(own.servers, name)
+		})
+	}
+	server.once.Do(func() {
+		_, address := StartConfig(t, ownConfig, []string{"-js"}, false)
+		server.uri = fmt.Sprintf("nats://%s:%s@%s", ownUser, ownUser, strings.TrimPrefix(address, "nats://"))
 	})
-	_, address := StartConfig(t, ownConfig, []string{"-js"}, false)
-	uri = fmt.Sprintf("nats://%s:%s@%s", ownUser, ownUser, strings.TrimPrefix(address, "nats://"))
-	own.Lock()
-	defer own.Unlock()
-	own.urls[name] = uri
-	return uri
+	return server.uri
 }
 
 type unboundTB struct {

@@ -67,7 +67,7 @@ func TestCaptureConsumerListFixtures(t *testing.T) {
 		keepConsumerListFixture(t, "answered", consumerListFixture{
 			Source:        capturedConsumerList,
 			ServerVersion: conn.ConnectedServerVersion(),
-			Topology: fmt.Sprintf("One nats-server in this test process (the package's shared server, on a JetStream account of the test's own), "+
+			Topology: fmt.Sprintf("One nats-server in this test process, which only this test uses, "+
 				"holding the stream %s at one copy as its owner makes it (ConnectOwningStream), with the session consumer %s that "+
 				"SessionConsumers.Ensure made and the plain durable %s beside it; the list was asked from its start.", Stream, names[1], names[0]),
 			Request: request,
@@ -88,7 +88,7 @@ func TestCaptureConsumerListFixtures(t *testing.T) {
 		keepConsumerListFixture(t, "empty", consumerListFixture{
 			Source:        capturedConsumerList,
 			ServerVersion: conn.ConnectedServerVersion(),
-			Topology: fmt.Sprintf("One nats-server in this test process (the package's shared server, on a JetStream account of the test's own), "+
+			Topology: fmt.Sprintf("One nats-server in this test process, which only this test uses, "+
 				"holding the stream %s at one copy as its owner makes it (ConnectOwningStream), with a session consumer SessionConsumers.Ensure "+
 				"made and a plain listener durable, %d consumers in all; the list was asked at offset %d, 3 past its end.", Stream, listed.Total, offset),
 			Request: request,

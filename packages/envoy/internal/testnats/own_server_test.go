@@ -2,13 +2,18 @@ package testnats_test
 
 import (
 	"errors"
+	"os"
 	"slices"
+	"sync"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
 func TestATestReachesOnlyItsOwnServer(t *testing.T) {
 	outer := testnats.URL(t)
@@ -39,6 +44,18 @@ func TestATestReachesOnlyItsOwnServer(t *testing.T) {
 	if conn, err := natsgo.Connect(ended, natsgo.NoReconnect()); err == nil {
 		conn.Close()
 		t.Fatal("the address of a test that ended still answers another test")
+	}
+}
+
+func TestCallsOfOneTestAtOnceGetOneServer(t *testing.T) {
+	addresses := make([]string, 8)
+	var calls sync.WaitGroup
+	for i := range addresses {
+		calls.Go(func() { addresses[i] = testnats.URL(t) })
+	}
+	calls.Wait()
+	if distinct := slices.Compact(slices.Sorted(slices.Values(addresses))); len(distinct) != 1 {
+		t.Fatalf("calls of one test at once got the servers %v, want one", distinct)
 	}
 }
 
