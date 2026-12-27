@@ -2,6 +2,7 @@ package acpclient
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -70,6 +71,32 @@ func TestAnswersWaitForTheUpdatesBeforeThem(t *testing.T) {
 				t.Fatalf("the handler had %d updates when it returned, want 2", got)
 			}
 		})
+	}
+}
+
+// Prompt also waits for an extension notification that came before its answer.
+func TestAnAnswerWaitsForTheNotificationsBeforeIt(t *testing.T) {
+	t.Parallel()
+	h, held := newRecorder(), make(chan struct{})
+	h.extension = func(string, json.RawMessage) (any, *acp.RequestError) { <-held; return nil, nil }
+	c, a := connect(t, resumeAndLoad, nil, h)
+	s := newSession(t, c, a, "ses-1", "")
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Prompt(t.Context(), acp.PromptRequest{Prompt: []acp.ContentBlock{acp.TextBlock("go")}})
+		done <- err
+	}()
+	m := a.next(acp.AgentMethodSessionPrompt)
+	a.send(`{"jsonrpc":"2.0","method":"_omp/turn/end","params":{"sessionId":"ses-1"}}`)
+	a.reply(m.ID, acp.PromptResponse{StopReason: acp.StopReasonEndTurn})
+	select {
+	case err := <-done:
+		t.Fatalf("Prompt returned (%v) while the handler still had the notification", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(held)
+	if err := <-done; err != nil {
+		t.Fatalf("Prompt = %v", err)
 	}
 }
 

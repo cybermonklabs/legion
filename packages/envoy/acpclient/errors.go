@@ -22,7 +22,8 @@ var (
 	// takes them and the queue of backlogSize fills. None is dropped without it.
 	ErrBacklog = errors.New("acpclient: the agent sent updates faster than the handler took them")
 	// ErrLost answers a call where the connection ended before the agent answered. Whether the
-	// agent acted on the call is unknown: a message that was sent may be in the conversation. It
+	// agent acted on the call is unknown: a message that was sent may be in the conversation. An
+	// answer that comes at the moment of the end can be lost with it, and reads as this too. It
 	// wraps what Conn.Err says, and Conn.Done is closed when a caller reads it.
 	ErrLost = errors.New("acpclient: the connection ended before the agent answered")
 	// ErrNotSent answers a call whose ctx had ended before it began. The agent got nothing of it.
@@ -166,36 +167,54 @@ func named(name, err error) error {
 // writes the request before it looks at ctx, so where the agent has stopped reading its input,
 // send itself returns only when the connection ends.
 func request[T any](ctx context.Context, c *Conn, send func(context.Context) (T, error)) (T, error) {
-	var none T
 	if ctx.Err() != nil {
+		var none T
 		return none, stopped(ctx, ErrNotSent)
 	}
-	type answer struct {
-		value T
-		err   error
-	}
-	answered := make(chan answer, 1)
+	// The SDK answers a stopped request with the cause of its ctx. That can be an agent's answer to
+	// another call, which would then read as the answer to this one, so the SDK gets no cause.
+	sending, end := context.WithCancel(context.WithoutCancel(ctx))
+	unlink := context.AfterFunc(ctx, end)
+	replied := make(chan reply[T], 1)
 	go func() {
-		value, err := send(ctx)
-		answered <- answer{value, err}
+		defer end()
+		defer unlink()
+		value, err := send(sending)
+		replied <- reply[T]{value, err}
 	}()
+	r, ok := first(ctx, replied)
+	if !ok {
+		return r.value, stopped(ctx, nil)
+	}
+	return r.value, c.answer(ctx, r.err)
+}
+
+// reply is what a request of the SDK came back with.
+type reply[T any] struct {
+	value T
+	err   error
+}
+
+// first waits for the reply, and is false where ctx ends before it. Where both are there, the reply
+// is worth more than the stop.
+func first[T any](ctx context.Context, replied <-chan reply[T]) (reply[T], bool) {
 	select {
-	case a := <-answered:
-		return a.value, c.answer(ctx, a.err)
+	case r := <-replied:
+		return r, true
 	case <-ctx.Done():
 	}
-	// The agent can have answered at the same moment, and an answer is worth more than the stop.
 	select {
-	case a := <-answered:
-		return a.value, c.answer(ctx, a.err)
+	case r := <-replied:
+		return r, true
 	default:
-		return none, stopped(ctx, nil)
+		return reply[T]{}, false
 	}
 }
 
 // answer is err as the caller of a request reads it. The SDK makes a *acp.RequestError of its own
 // where the agent never answered: the caller's ctx ended, a write failed or the connection ended.
-// Only an answer of the agent stays one here.
+// None of those stays one here. What still can be one without the agent is a request that does not
+// encode, and an answer that does not decode.
 func (c *Conn) answer(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
@@ -226,14 +245,16 @@ func (c *Conn) lost() bool {
 	return true
 }
 
-// stopped joins to err why ctx ended, where it has.
+// stopped joins to err that ctx ended, where it has. The caller's own cause is there in words only.
+// It can be the error of another call, as errgroup makes it, and errors.Is and errors.As would then
+// find that call's answer in this one. A caller that wants it reads context.Cause.
 func stopped(ctx context.Context, err error) error {
 	reason := ctx.Err()
 	if reason == nil {
 		return err
 	}
 	if cause := context.Cause(ctx); cause != reason {
-		return errors.Join(err, reason, cause)
+		reason = fmt.Errorf("%w (%v)", reason, cause)
 	}
 	return errors.Join(err, reason)
 }

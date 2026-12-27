@@ -130,7 +130,8 @@ type Handler interface {
 	// Permission answers a tool permission request. No person is present.
 	Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error)
 	// Extension gets each request and notification whose method starts with "_". A request can come
-	// while another method of the handler runs. The answer to a notification goes nowhere.
+	// while another method of the handler runs. The answer to a notification goes nowhere, and its
+	// ctx never ends: what the agent sent before the connection ended is still given.
 	Extension(ctx context.Context, method string, params json.RawMessage) (any, *acp.RequestError)
 }
 
@@ -150,11 +151,6 @@ type Conn struct {
 
 	agent    acp.InitializeResponse
 	steering bool
-
-	// live ends with the connection. A turn runs on it, so a caller that stops waiting for
-	// Prompt does not stop the turn.
-	live     context.Context
-	liveDone context.CancelFunc
 
 	queue chan notification
 
@@ -179,15 +175,12 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 		log = slog.New(slog.DiscardHandler)
 	}
 
-	live, liveDone := context.WithCancel(context.WithoutCancel(ctx))
 	c := &Conn{
-		rw:       rw,
-		h:        o.Handler,
-		log:      log,
-		live:     live,
-		liveDone: liveDone,
-		queue:    make(chan notification, backlogSize),
-		ended:    make(chan struct{}),
+		rw:    rw,
+		h:     o.Handler,
+		log:   log,
+		queue: make(chan notification, backlogSize),
+		ended: make(chan struct{}),
 	}
 	c.cond = sync.NewCond(&c.mu)
 
@@ -425,7 +418,7 @@ func (c *Conn) read(params json.RawMessage) Update {
 		if update.Fault == FaultKind {
 			level = slog.LevelDebug
 		}
-		c.log.Log(c.live, level, "acpclient: an update this SDK cannot decode",
+		c.log.Log(context.Background(), level, "acpclient: an update this SDK cannot decode",
 			"fault", update.Fault.String(), "kind", update.Kind, "session", string(update.SessionID), "err", update.Err)
 	}
 	return update
@@ -464,12 +457,10 @@ func listsKind(kind string) bool {
 // deliver gives the handler each notification, in the order in which the agent sent them, until
 // split has closed the queue and the handler has had what it held.
 func (c *Conn) deliver() {
-	// What the queue holds when the connection ends is still given, so its ctx does not end then.
-	ctx := context.WithoutCancel(c.live)
 	for n := range c.queue {
 		if n.update != nil {
 			c.h.Update(*n.update)
-		} else if _, err := c.h.Extension(ctx, n.method, n.params); err != nil && err.Code != codeMethodNotFound {
+		} else if _, err := c.h.Extension(context.Background(), n.method, n.params); err != nil && err.Code != codeMethodNotFound {
 			c.log.Warn("acpclient: the handler refused a notification", "method", n.method, "err", err)
 		}
 		c.mu.Lock()
@@ -537,7 +528,7 @@ func (c *Conn) setErr(err error) {
 	c.mu.Unlock()
 }
 
-// end closes Done, once, with cause where nothing else named one, and ends every turn that waits.
+// end closes Done, once, with cause where nothing else named one.
 func (c *Conn) end(cause error) {
 	c.endOnce.Do(func() {
 		if cause == nil {
@@ -545,7 +536,6 @@ func (c *Conn) end(cause error) {
 		}
 		c.setErr(cause)
 		close(c.ended)
-		c.liveDone()
 	})
 }
 

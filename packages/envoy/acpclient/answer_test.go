@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -69,14 +70,20 @@ func everything() acp.AgentCapabilities {
 // that the agent did. In each case the agent has read the request and answers nothing.
 func TestACallWithNoAnswerSaysWhy(t *testing.T) {
 	t.Parallel()
-	why := errors.New("the caller's own reason")
 	for name, tc := range map[string]struct {
-		end        func(context.CancelCauseFunc, *agent)
-		want, also error
+		end   func(context.CancelCauseFunc, *agent)
+		want  error
+		words string
 	}{
-		"the caller stops it":              {func(stop context.CancelCauseFunc, _ *agent) { stop(nil) }, context.Canceled, nil},
-		"the caller stops it and says why": {func(stop context.CancelCauseFunc, _ *agent) { stop(why) }, context.Canceled, why},
-		"the connection ends":              {func(_ context.CancelCauseFunc, a *agent) { _ = a.conn.Close() }, ErrLost, nil},
+		"the caller stops it": {func(stop context.CancelCauseFunc, _ *agent) { stop(nil) }, context.Canceled, ""},
+		// As errgroup does, where the agent refused another call. Each code has a name of its own.
+		"the agent refused another call": {func(stop context.CancelCauseFunc, _ *agent) {
+			stop(&acp.RequestError{Code: -32002, Message: "another session is gone"})
+		}, context.Canceled, "another session is gone"},
+		"the agent has no such method for another call": {func(stop context.CancelCauseFunc, _ *agent) {
+			stop(&acp.RequestError{Code: -32601, Message: "another method"})
+		}, context.Canceled, "another method"},
+		"the connection ends": {func(_ context.CancelCauseFunc, a *agent) { _ = a.conn.Close() }, ErrLost, ""},
 	} {
 		for method, call := range calls {
 			t.Run(name+"/"+method, func(t *testing.T) {
@@ -100,16 +107,10 @@ func TestACallWithNoAnswerSaysWhy(t *testing.T) {
 					wantLost(t, c, err)
 					return
 				}
-				if !errors.Is(err, tc.want) || errors.Is(err, ErrNotSent) {
-					t.Errorf("the call = %v, want %v for a call that was under way", err, tc.want)
+				if errors.Is(err, ErrNotSent) {
+					t.Errorf("the call = %v, and it was under way", err)
 				}
-				if tc.also != nil && !errors.Is(err, tc.also) {
-					t.Errorf("the call = %v, and it lost the caller's reason", err)
-				}
-				var answered *acp.RequestError
-				if errors.As(err, &answered) {
-					t.Errorf("the call = %v, which reads as an answer of the agent: %v", err, answered)
-				}
+				wantStopped(t, err, tc.want, tc.words)
 			})
 		}
 	}
@@ -152,6 +153,23 @@ func TestAFailedWriteEndsTheConnection(t *testing.T) {
 	}
 }
 
+// wantStopped holds err to be a stop of the caller, with its cause in words and in no other way.
+func wantStopped(t *testing.T, err, reason error, words string) {
+	t.Helper()
+	if !errors.Is(err, reason) || !strings.Contains(err.Error(), words) {
+		t.Errorf("the call = %v, want %v with the words %q", err, reason, words)
+	}
+	var answered *acp.RequestError
+	if errors.As(err, &answered) {
+		t.Errorf("the call = %v, which reads as an answer of the agent: %v", err, answered)
+	}
+	for _, named := range []error{ErrNoSession, ErrNotOffered, ErrNoSteering, ErrBusy, ErrLost} {
+		if errors.Is(err, named) {
+			t.Errorf("the call = %v, which reads as %v", err, named)
+		}
+	}
+}
+
 // wantLost holds err to be a lost connection's, and Done and Err to say the same by then.
 func wantLost(t *testing.T, c *Conn, err error) {
 	t.Helper()
@@ -177,15 +195,14 @@ func TestACallWithAnEndedContextSendsNothing(t *testing.T) {
 			t.Parallel()
 			c, a := connect(t, everything(), steeringMeta(t), newRecorder())
 			s := newSession(t, c, a, "ses-1", "")
-			why := errors.New("the caller's own reason")
+			// The caller's cause is the agent's answer to another call, as errgroup makes it.
 			ctx, stop := context.WithCancelCause(t.Context())
-			stop(why)
+			stop(&acp.RequestError{Code: -32002, Message: "another call's answer"})
 			err := call(ctx, c, s)
-			for _, want := range []error{ErrNotSent, context.Canceled, why} {
-				if !errors.Is(err, want) {
-					t.Errorf("the call = %v, want it to read as %v", err, want)
-				}
+			if !errors.Is(err, ErrNotSent) {
+				t.Errorf("the call = %v, want ErrNotSent", err)
 			}
+			wantStopped(t, err, context.Canceled, "another call's answer")
 			a.quiet(100 * time.Millisecond)
 		})
 	}
@@ -220,4 +237,117 @@ func TestAnAnswerOfTheAgentStaysOne(t *testing.T) {
 	<-c.Done()
 	holds(t.Context(), refusal)
 	holds(t.Context(), failure)
+	holds(t.Context(), &acp.RequestError{Code: -32603, Message: "Internal error", Data: json.RawMessage(`{"error":"x","more":1}`)})
+}
+
+// The errors that the SDK makes for a call that the caller stopped are no answer of the agent. They
+// are written out here as acp-go-sdk v0.20.0 makes them, because the call itself can return first.
+func TestTheSDKsOwnErrorOfAStoppedCallIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	c, _ := connect(t, resumeAndLoad, nil, newRecorder())
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	for _, made := range []*acp.RequestError{
+		{Code: -32800, Message: "Request cancelled"},
+		{Code: -32603, Message: "Internal error", Data: json.RawMessage(`{"error":"context canceled"}`)},
+	} {
+		var answered *acp.RequestError
+		if err := c.answer(ctx, made); !errors.Is(err, context.Canceled) || errors.As(err, &answered) {
+			t.Errorf("answer(%v) = %v, want context.Canceled and no answer of the agent", made, err)
+		}
+	}
+}
+
+// A reply that is there when the caller stops is given to it.
+func TestAReplyIsWorthMoreThanTheStop(t *testing.T) {
+	t.Parallel()
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	for range 100 {
+		replied := make(chan reply[int], 1)
+		replied <- reply[int]{value: 7}
+		if r, ok := first(ctx, replied); !ok || r.value != 7 {
+			t.Fatalf("first = %+v, %t, and a reply was there", r, ok)
+		}
+	}
+}
+
+// The end of the connection does not stop the turn: nothing tells the agent to. The transport still
+// stands here when the package sees the end, as it does for a moment on every loss.
+func TestTheEndOfTheConnectionSendsNoCancel(t *testing.T) {
+	t.Parallel()
+	c, a := connect(t, everything(), nil, newRecorder())
+	s := newSession(t, c, a, "ses-1", "")
+	go func() {
+		_, _ = s.Prompt(t.Context(), acp.PromptRequest{Prompt: []acp.ContentBlock{acp.TextBlock("x")}})
+	}()
+	a.next(acp.AgentMethodSessionPrompt)
+	c.end(nil)
+	a.quiet(200 * time.Millisecond)
+	// The control: the agent still reads, so it would have seen one.
+	if err := s.Cancel(t.Context()); err != nil {
+		t.Fatalf("Cancel = %v", err)
+	}
+	a.next(acp.AgentMethodSessionCancel)
+}
+
+// Connect gives up as every other call does, and closes the connection.
+func TestConnectGivesUp(t *testing.T) {
+	t.Parallel()
+	reads := func(conn net.Conn) { _, _ = io.Copy(io.Discard, conn) }
+	soon := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.Background(), 100*time.Millisecond)
+	}
+	never := func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) }
+	ended := func() (context.Context, context.CancelFunc) {
+		ctx, stop := context.WithCancel(context.Background())
+		stop()
+		return ctx, stop
+	}
+	for name, tc := range map[string]struct {
+		ctx      func() (context.Context, context.CancelFunc)
+		agent    func(net.Conn)
+		want     error
+		answered bool
+	}{
+		"the agent never answers": {soon, reads, context.DeadlineExceeded, false},
+		"the agent never reads":   {soon, func(net.Conn) {}, context.DeadlineExceeded, false},
+		"the context had ended":   {ended, reads, ErrNotSent, false},
+		"the agent ends":          {never, func(conn net.Conn) { _, _ = conn.Read(make([]byte, 1<<16)); _ = conn.Close() }, ErrLost, false},
+		"the agent refuses": {never, func(conn net.Conn) {
+			lines := newLineScanner(conn)
+			lines.Scan()
+			var m message
+			_ = json.Unmarshal(lines.Bytes(), &m)
+			_, _ = conn.Write([]byte(`{"jsonrpc":"2.0","id":` + string(*m.ID) + `,"error":{"code":-32000,"message":"Authentication required"}}` + "\n"))
+		}, nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := tc.ctx()
+			defer cancel()
+			clientEnd, agentEnd := net.Pipe()
+			defer agentEnd.Close()
+			go tc.agent(agentEnd)
+			done := make(chan error, 1)
+			go func() {
+				_, err := Connect(ctx, clientEnd, Options{Handler: newRecorder()})
+				done <- err
+			}()
+			var err error
+			select {
+			case err = <-done:
+			case <-time.After(wait):
+				t.Fatalf("Connect did not return within %s", wait)
+			}
+			var answered *acp.RequestError
+			if err == nil || tc.want != nil && !errors.Is(err, tc.want) || errors.As(err, &answered) != tc.answered {
+				t.Errorf("Connect = %v, want %v, an answer of the agent: %t", err, tc.want, tc.answered)
+			}
+			_ = clientEnd.SetWriteDeadline(time.Now().Add(time.Second))
+			if _, err := clientEnd.Write([]byte("x")); !errors.Is(err, io.ErrClosedPipe) {
+				t.Errorf("a write after Connect failed = %v, want the connection closed", err)
+			}
+		})
+	}
 }

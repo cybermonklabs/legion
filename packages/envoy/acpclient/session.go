@@ -121,28 +121,23 @@ func (s *Session) Prompt(ctx context.Context, r acp.PromptRequest) (acp.PromptRe
 	}
 	r.SessionId = s.id
 
-	type answer struct {
-		resp acp.PromptResponse
-		err  error
-	}
-	answered := make(chan answer, 1)
+	// The request runs on a ctx that never ends, because the SDK sends session/cancel when it does.
+	// The end of the connection ends the wait without it.
+	replied := make(chan reply[acp.PromptResponse], 1)
 	go func() {
-		resp, err := s.c.csc.Prompt(s.c.live, r)
-		answered <- answer{resp: resp, err: err}
+		resp, err := s.c.csc.Prompt(context.WithoutCancel(ctx), r)
+		replied <- reply[acp.PromptResponse]{resp, err}
 	}()
-
-	select {
-	case a := <-answered:
-		// The request ran on the connection's own context, so only its end can have stopped it.
-		err := s.c.answer(context.Background(), a.err)
-		if hasReason(err, reasonBusy) {
-			err = named(ErrBusy, err)
-		}
-		// A failed turn sent updates too, so the wait comes before either answer.
-		return a.resp, errors.Join(err, s.c.settle(ctx))
-	case <-ctx.Done():
+	a, ok := first(ctx, replied)
+	if !ok {
 		return acp.PromptResponse{}, stopped(ctx, nil)
 	}
+	err := s.c.answer(context.WithoutCancel(ctx), a.err)
+	if hasReason(err, reasonBusy) {
+		err = named(ErrBusy, err)
+	}
+	// A failed turn sent updates too, so the wait comes before either answer.
+	return a.value, errors.Join(err, s.c.settle(ctx))
 }
 
 // Close sends session/close: the agent frees what it holds for the session, and the stored
