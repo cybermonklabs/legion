@@ -62,6 +62,7 @@ const (
 	KindModelReply       Kind = "model_reply"
 	KindModelCharge      Kind = "model_charge"
 	KindToolPlanned      Kind = "tool_planned"
+	KindLaunchReserved   Kind = "launch_reserved"
 	KindToolStarted      Kind = "tool_started"
 	KindToolResult       Kind = "tool_result"
 	KindCancelRequested  Kind = "cancel_requested"
@@ -92,7 +93,7 @@ const (
 // Valid reports whether k is one of the kinds above.
 func (k Kind) Valid() bool {
 	switch k {
-	case KindInput, KindTurnStarted, KindModelReply, KindModelCharge, KindToolPlanned, KindToolStarted, KindToolResult,
+	case KindInput, KindTurnStarted, KindModelReply, KindModelCharge, KindToolPlanned, KindLaunchReserved, KindToolStarted, KindToolResult,
 		KindCancelRequested, KindCompactRequested, KindWorkspaceSet, KindCancelApplied,
 		KindCompactionFailed, KindTurnEnded, KindCheckpoint, KindDocRevision, KindOutputChunk,
 		KindStopRequested, KindStopChildren, KindStopComplete, KindChildStopped, KindHoldSet,
