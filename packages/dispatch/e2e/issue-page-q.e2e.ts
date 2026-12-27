@@ -22,6 +22,7 @@ import {
   listComments,
   patchIssue,
 } from "./api";
+import { holdOpening } from "./conditions";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { seedDecisionsFilter, seedReviewList } from "./issue-layout-seed";
 import { asPlanner } from "./issue-layout-seed-support";
@@ -289,6 +290,7 @@ test("only a decision that changed a statement waits for review @phone", async (
         .toEqual([]);
     }
     if (phone) return;
+    await holdOpening(page, seeded.key);
     await page.setViewportSize(DESKTOP);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);

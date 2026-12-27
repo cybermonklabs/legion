@@ -24,6 +24,7 @@ import {
   queuedEnvelopesOf,
   replyToMessageDelivery,
 } from "./api";
+import { relayContext } from "./conditions";
 import { controlRow, listTrigger } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
 import { inboxList, inboxPane } from "./inbox-pane";
@@ -516,7 +517,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
   await setLiveSessions([running, stalled, unknown]);
   await setSessionState(stalled.session_id, "unresponsive");
   await setSessionSendState(stalled.session_id, "stopped");
-  const alice = await asUser(browser, "alice");
+  const alice = relayContext(await asUser(browser, "alice"));
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
@@ -610,6 +611,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
 
     await pickUnknownAlone();
     const queuedAnswer = answerTo(page, "POST", `/api/v1/agents/${unknown.session_id}/messages`);
+    await alice.hold(page, unknown.session_id);
     const queuedReadAnswer = nextMessageRead(page);
     await dialog.getByRole("button", { name: "Send" }).click();
     const queuedMessage = (await (await queuedAnswer).json()) as Message;
