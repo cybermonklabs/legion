@@ -488,6 +488,13 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
 	if podTaken(s, v.pod, podUID) {
 		return runtime.PodGone, nil
 	}
+	// PodGone for a pod no round covers, the controller's, means it is no round's to replace: its
+	// launch reads no round mark (roundCovers), so a mark there would be carried out by nothing.
+	if kind, err := podKindOf(s.Labels); err != nil {
+		return 0, fmt.Errorf("replace %s's pod: read what sandbox %s holds: %w", of, name, err)
+	} else if !roundCovers(kind) {
+		return runtime.PodGone, nil
+	}
 	decided := s.Annotations[roundDisplacedAnnotation] == podUID
 	replay := false
 	if op != "" {
