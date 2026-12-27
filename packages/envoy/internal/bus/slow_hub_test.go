@@ -81,9 +81,9 @@ func (request *slowRequest) drive(t *testing.T, fake *clocktest.Fake, start time
 }
 
 var slowHubDelays = []struct {
-	delay time.Duration
-	sends int
-}{{time.Second, 2}, {4 * time.Second, 3}, {8 * time.Second, 4}}
+	delay                  time.Duration
+	sends, sendsAfterARead int
+}{{time.Second, 2, 1}, {4 * time.Second, 3, 1}, {8 * time.Second, 4, 2}}
 
 func TestAStartOnASlowHubKeepsAndMakesClickHousesDurable(t *testing.T) {
 	t.Parallel()
@@ -112,21 +112,22 @@ func TestAStartOnASlowHubKeepsAndMakesClickHousesDurable(t *testing.T) {
 				if sends != row.sends {
 					t.Fatalf("the read was sent %d times before its answer, want %d", sends, row.sends)
 				}
-				creates := 0
+				creates, makes := 0, 0
 				if !stands {
-					_, creates = hub.creates.drive(t, fake, answered, min(3*row.delay, RequestTimeout), row.delay, ensured.ended)
+					creates, makes = row.sendsAfterARead, 1
+					hub.creates.drive(t, fake, answered, min(3*row.delay, RequestTimeout/2), row.delay, ensured.ended)
 				}
 				if _, err := ensured.await(t, "the start to go on with the slow hub's first answers"); err != nil {
 					t.Fatalf("a start on a hub that answers after %s = %v, want the durable", row.delay, err)
 				}
-				if asked := int(hub.creates.asked.Load()); asked != creates || creates > 1 {
-					t.Fatalf("creates sent = %d, want 1 for a durable that is missing and 0 for one that stands", asked)
+				if asked := int(hub.creates.asked.Load()); asked != creates {
+					t.Fatalf("creates sent = %d, want %d", asked, creates)
 				}
 				if _, err := hub.js.ConsumerInfo(Stream, ClickHouseDurable); err != nil {
 					t.Fatalf("read the durable after the start: %v", err)
 				}
-				if made := logs.recordsWithMsg(t, "created ClickHouse's durable"); len(made) != creates {
-					t.Fatalf("the start logged %d durables made, want %d", len(made), creates)
+				if made := logs.recordsWithMsg(t, "created ClickHouse's durable"); len(made) != makes {
+					t.Fatalf("the start logged %d durables made, want %d", len(made), makes)
 				}
 			})
 		}
@@ -244,5 +245,64 @@ func TestAKeeperPassMakesItsDurableOnASlowHubWithOneCreate(t *testing.T) {
 	}
 	if _, err := hub.js.ConsumerInfo(Stream, RetentionDurable); err != nil {
 		t.Fatalf("read the durable after the pass: %v", err)
+	}
+}
+
+func TestALostCreateOfClickHousesDurableAfterASlowReadIsSentAgain(t *testing.T) {
+	t.Parallel()
+	const delay = 4 * time.Second
+	start := time.Now()
+	fake := clocktest.New(start)
+	hub := startSlowHub(t, ClickHouseDurable)
+	client, logs := ownerBeforeItsRetention(t, hub.url, fake)
+	hub.slowDown(t, fake, delay, &hub.reads)
+	hub.creates.relay.Arm(1)
+
+	ensured := runCall(func() (struct{}, error) { return struct{}{}, client.EnsureClickHouseDurable(t.Context()) })
+	answered, _ := hub.reads.drive(t, fake, start, firstReadLimit, delay, ensured.ended)
+	awaitSent(t, hub.creates.relay, 1, "the create, which the relay drops")
+	moveToUnlessEnded(t, fake, answered.Add(RequestTimeout/2), "the time to send the create again", ensured.ended)
+	if _, err := ensured.await(t, "the start to go on with the second create"); err != nil {
+		t.Fatalf("a start whose first create was lost after a read of %s = %v, want the durable", delay, err)
+	}
+	if sends := hub.creates.relay.Sent(); sends != 2 {
+		t.Fatalf("creates sent = %d, want 2: the lost one and the one that answered", sends)
+	}
+	if made := logs.recordsWithMsg(t, "created ClickHouse's durable"); len(made) != 1 {
+		t.Fatalf("the start logged %d durables made, want 1", len(made))
+	}
+}
+
+func TestALostReadOfClickHousesDurableThatAnotherStartMadeIsSentAgain(t *testing.T) {
+	t.Parallel()
+	const delay = 4 * time.Second
+	start := time.Now()
+	fake := clocktest.New(start)
+	hub := startSlowHub(t, ClickHouseDurable)
+	client, logs := ownerBeforeItsRetention(t, hub.url, fake)
+	hub.slowDown(t, fake, delay, &hub.reads)
+	made := make(chan struct{})
+	hub.creates.relay.HoldNext(made)
+
+	ensured := runCall(func() (struct{}, error) { return struct{}{}, client.EnsureClickHouseDurable(t.Context()) })
+	answered, _ := hub.reads.drive(t, fake, start, firstReadLimit, delay, ensured.ended)
+	awaitSent(t, hub.creates.relay, 1, "the create, which the relay holds")
+	other := ClickHouseDurableConfig()
+	other.MaxAckPending++
+	if _, err := hub.js.AddConsumer(Stream, &other); err != nil {
+		t.Fatalf("make the durable as another start would: %v", err)
+	}
+	hub.reads.relay.Arm(1)
+	close(made)
+	awaitSent(t, hub.reads.relay, 1, "the read after the refused create, which the relay drops")
+	moveToUnlessEnded(t, fake, answered.Add(RequestTimeout/2), "the time to read the durable again", ensured.ended)
+	if _, err := ensured.await(t, "the start to go on with the second read"); err != nil {
+		t.Fatalf("a start whose read of another start's durable was lost = %v, want it to read again and go on", err)
+	}
+	if sends := hub.reads.relay.Sent(); sends != 2 {
+		t.Fatalf("reads sent after the create = %d, want 2: the lost one and the one that answered", sends)
+	}
+	if differs := logs.recordsWithMsg(t, "ClickHouse's durable differs from this build's declaration and is left as it is"); len(differs) != 1 {
+		t.Fatalf("the start logged the other settings %d times, want once", len(differs))
 	}
 }
