@@ -559,9 +559,12 @@ func cutScenarioCounts() asOfSyntheticCounts {
 }
 
 func cutScenarioFilled(t *testing.T) storetest.Filled {
-	corpus := cutReadsCorpusFilled(t, cutScenarioCounts(), true)
-	return storetest.Filled{Key: corpus.Key + ", original (cutScenarioFilled)", From: &corpus,
-		Fill: func(_ context.Context, database *store.Store) error {
+	corpus := cutReadsCorpusFilled(t, cutScenarioCounts(), true, false)
+	return storetest.Filled{Key: corpus.Key + ", original (cutScenarioFilled)",
+		Fill: func(ctx context.Context, database *store.Store) error {
+			if err := corpus.Fill(ctx, database); err != nil {
+				return err
+			}
 			fillCutScenario(t, database, false, 0)
 			return nil
 		}}
@@ -573,14 +576,23 @@ func fillCutScenario(t *testing.T, database *store.Store, crossing bool, every i
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 	handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
 	defer stop()
+	cutNow := func() asof.Cut {
+		awaitBackgroundWrites(t, served)
+		safeHorizon(t, served)
+		stop()
+		return cutReadsCutNowWith(t, database, fillOfflineTextVersionsPast)
+	}
 	written := cutScenarioWrites{documentAsk: cutReadsDocumentAsk(t, database, handler, served, embedder, project)}
 	if crossing {
-		written.cut, written.crossingMessage = cutReadsCrossingFixture(t, database, handler, embedder, project, every)
+		written.cut, written.crossingMessage = cutReadsCrossingFixture(t, database, handler, embedder, project, every, cutNow)
 	} else {
 		written.eventless = cutReadsEventlessIssue(t, database, handler, served, embedder, project)
-		written.cut = cutReadsCutNow(t, database)
+		written.cut = cutNow()
+		asOfSyntheticFinish(t, database, "128MB", 0)
 	}
-	stop()
+	if retiredGraphStands(t, database) {
+		t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
+	}
 	recordCutScenario(t, database, written)
 	return written
 }
@@ -1517,7 +1529,7 @@ unpaged_ranked as (
 	return statement
 }
 
-func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.Handler, embedder *fakeEmbedder, project string, every int) (asof.Cut, string) {
+func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.Handler, embedder *fakeEmbedder, project string, every int, cutNow func() asof.Cut) (asof.Cut, string) {
 	t.Helper()
 	if every > 0 {
 		seedCutChangedMessageWindows(t, database, embedder, project, every)
@@ -1554,7 +1566,7 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 	if rows != searchWindowCandidates+3 || exact != rows {
 		t.Fatalf("message %s has %d windows, %d with the original alternating block covers; want %d", message.ID, rows, exact, searchWindowCandidates+3)
 	}
-	cut := cutReadsCutNow(t, database)
+	cut := cutNow()
 	t.Logf("one_message_crosses_cap: message %s holds %d windows at a cosine of 0.999, against the window limit of %d, covering its blocks %q; the cut is %s",
 		message.ID, searchWindowCandidates+3, searchWindowCandidates, blocks, cut)
 	return cut, message.ID
@@ -1823,13 +1835,18 @@ func cutArmProblems(stage string, arm cutWalkArm) []cutRuleProblem {
 
 func cutReadsCutNow(t *testing.T, database *store.Store) asof.Cut {
 	t.Helper()
+	return cutReadsCutNowWith(t, database, fillTextVersionsPast)
+}
+
+func cutReadsCutNowWith(t *testing.T, database *store.Store, fill func(*testing.T, *store.Store, asof.Cut)) asof.Cut {
+	t.Helper()
 	ctx := t.Context()
 	var now time.Time
 	if err := database.Pool.QueryRow(ctx, "select clock_timestamp()").Scan(&now); err != nil {
 		t.Fatal(err)
 	}
 	cut := asof.CutAt(now)
-	fillTextVersionsPast(t, database, cut)
+	fill(t, database, cut)
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
 		t.Fatal(err)
 	}

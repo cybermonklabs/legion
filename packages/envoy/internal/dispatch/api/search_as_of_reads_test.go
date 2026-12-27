@@ -438,9 +438,6 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 		t.Fatalf("begin the load of the windows: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
-		t.Fatalf("turn the statement_timeout of the load of the windows off: %v", err)
-	}
 	var before int
 	if err := tx.QueryRow(ctx, `select count(*) from public.embeddings`).Scan(&before); err != nil {
 		t.Fatalf("count the rows of embeddings before the load of the windows: %v", err)
@@ -452,6 +449,9 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 		if _, err := tx.Exec(ctx, `truncate public.embeddings`); err != nil {
 			t.Fatalf("truncate embeddings before the load of the windows: %v", err)
 		}
+	}
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+		t.Fatalf("turn the statement_timeout of the load of the windows off: %v", err)
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows); err != nil {
 		t.Fatalf("load the windows: %v", err)
@@ -475,14 +475,14 @@ type cutReadsCorpus struct {
 
 func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
 	t.Helper()
-	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, ties)))
+	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, ties, true)))
 }
 
-func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) storetest.Filled {
+func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties, indexed bool) storetest.Filled {
 	return storetest.Filled{
-		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t (buildCutReadsCorpus)", counts, ties),
+		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t, indexed %t (buildCutReadsCorpus)", counts, ties, indexed),
 		Fill: func(_ context.Context, database *store.Store) error {
-			buildCutReadsCorpus(t, database, counts, cutReadsCorpusOptions{ties: ties})
+			buildCutReadsCorpus(t, database, counts, cutReadsCorpusOptions{ties: ties, unindexed: !indexed})
 			return nil
 		},
 	}
@@ -509,7 +509,7 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 }
 
 type cutReadsCorpusOptions struct {
-	ties, compact bool
+	ties, compact, unindexed bool
 }
 
 func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, options cutReadsCorpusOptions) {
@@ -550,7 +550,9 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
 		// Nothing serves the template while it fills, so the production rest would protect no readers.
 		fillOfflineTextVersionsPast(t, database, cut)
-		asOfSyntheticFinish(t, database, "128MB", 0)
+		if !options.unindexed {
+			asOfSyntheticFinish(t, database, "128MB", 0)
+		}
 		var retiredGraphPresent bool
 		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
 			where indexrelid = to_regclass('public.embeddings_cosine') and indrelid = 'public.embeddings'::regclass)`).Scan(&retiredGraphPresent); err != nil {
@@ -575,7 +577,11 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
 	if !options.compact {
-		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
+		maintenance := "vacuum analyze"
+		if options.unindexed {
+			maintenance += " public.embeddings, public.search_text_versions"
+		}
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, maintenance); err != nil {
 			t.Fatalf("vacuum the corpus database: %v", err)
 		}
 	}
