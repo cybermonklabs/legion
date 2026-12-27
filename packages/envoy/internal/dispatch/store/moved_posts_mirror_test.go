@@ -855,6 +855,12 @@ func mirrorPlanRows() []mirrorStep {
 				w.expect(t, "the reply's retained message attempts", `select string_agg(attempt || '=' || comment_target || ':' || comment_attempt,
 					',' order by attempt) from message_deliveries where message_id = '{R2}'`, "1=session:s1:1,2=session:s2:1")
 			}},
+		{name: "the same mention added by an edit", side: "comment", source: "comment_mentions", twin: "messages", writes: 0,
+			sql: []string{`insert into comment_mentions (comment_id, target, delivery, resolved_session_id, added_at)
+				values ('{R2}', 'session:s2', 'steer', 's2', now())`},
+			check: func(t *testing.T, w *mirrorWorld) {
+				w.expect(t, "the reply's message target", `select target from messages where id = '{R2}'`, "session:s1")
+			}},
 	}
 }
 

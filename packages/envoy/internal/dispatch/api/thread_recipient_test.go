@@ -2,9 +2,12 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -13,12 +16,14 @@ import (
 // TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith: a first post written to a session
 // keeps it as the target of its message shape, of a person's reply that names nobody and of a
 // Retry through the message route, and one written to nobody has none and nothing to retry there,
-// after an edit by either build gives the post another mention. So does a reply a base process
-// wrote to a session or to nobody, whose message keeps its target, while a reply release one wrote
-// has its one mention, an added one included. The comment's read marks the added mention alone with
-// added_at, and the edit's event carries no such member.
+// after an edit by either build gives the post another mention. A reply keeps the session it was
+// written to in the same way, on the message side of a moved thread too, whichever build wrote it.
+// One that release one wrote to nobody has the one mention an edit gave it, while a carried reply
+// and a session's answer have none, as their message does. The comment's read marks the added
+// mention alone with added_at, and the edit's event carries no such member.
 //
-// Production change that fails it: a reader that counts the mentions the post holds now.
+// Production change that fails it: a reader, or the mirror, that counts the mentions the post
+// holds now.
 func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -50,6 +55,22 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 		t.Helper()
 		return baseUnder(t, new(baseUnder(t, nil, nil)), target)
 	}
+	releaseOneReply := func(t *testing.T, target *string) string {
+		t.Helper()
+		input := map[string]any{"body": "Can this ship?", "reply_to": base(t, nil)}
+		if target != nil {
+			input["mentions"], input["delivery"] = []map[string]any{{"target": *target}}, "steer"
+		}
+		return decodeMentionedComment(t, postMentionedComment(t, rig.handler, rig.issue, input)).ID
+	}
+	answer := func(t *testing.T, _ *string) string {
+		t.Helper()
+		answered := bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+base(t, new(written))+"/reply", map[string]any{
+			"actor": map[string]any{"kind": "session", "id": directSession}, "attempt": 1, "body": "Can this ship?",
+		})
+		requireTaken(t, "answer the base's message", answered, http.StatusCreated)
+		return decodeBody[model.Message](t, answered).ID
+	}
 	route := func(t *testing.T, target *string) string {
 		t.Helper()
 		input := map[string]any{"body": "Can this ship?"}
@@ -78,35 +99,49 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		name   string
-		write  func(*testing.T, *string) string
-		target *string
-		edit   func(*testing.T, string)
-		reply  bool
+		name  string
+		write func(*testing.T, *string) string
+		// target is whom the post is written to, and want whom its message goes to after the edit.
+		target, want *string
+		edit         func(*testing.T, string)
+		reply        bool
+		// alone marks a post with no message side: one that starts a conversation on release one.
+		alone bool
 	}{
-		{name: "a base message to a session, edited on release one", write: base, target: new(written), edit: releaseOneEdit},
-		{name: "a base message to a session, edited on the base", write: base, target: new(written), edit: baseEdit},
+		{name: "a base message to a session, edited on release one", write: base, target: new(written), want: new(written), edit: releaseOneEdit},
+		{name: "a base message to a session, edited on the base", write: base, target: new(written), want: new(written), edit: baseEdit},
 		{name: "a base message to nobody, edited on release one", write: base, edit: releaseOneEdit},
 		{name: "a base message to nobody, edited on the base", write: base, edit: baseEdit},
-		{name: "a message route's post to a session, edited on release one", write: route, target: new(written), edit: releaseOneEdit},
-		{name: "a message route's post to nobody, edited on release one", write: route, edit: releaseOneEdit},
-		{name: "a base reply to a session, edited on release one", write: baseReply, target: new(written), edit: releaseOneEdit, reply: true},
-		{name: "a base reply to a session, edited on the base", write: baseReply, target: new(written), edit: baseEdit, reply: true},
+		{name: "a message route's post to a session, edited on release one", write: route, target: new(written), want: new(written), edit: releaseOneEdit, alone: true},
+		{name: "a message route's post to nobody, edited on release one", write: route, edit: releaseOneEdit, alone: true},
+		{name: "a base reply to a session, edited on release one", write: baseReply, target: new(written), want: new(written), edit: releaseOneEdit, reply: true},
+		{name: "a base reply to a session, edited on the base", write: baseReply, target: new(written), want: new(written), edit: baseEdit, reply: true},
 		{name: "a base reply to nobody, edited on release one", write: baseReply, edit: releaseOneEdit, reply: true},
 		{name: "a base reply to nobody, edited on the base", write: baseReply, edit: baseEdit, reply: true},
+		{name: "a release-one reply to a session, edited on release one", write: releaseOneReply, target: new(written), want: new(written), edit: releaseOneEdit, reply: true},
+		{name: "a release-one reply to a session, edited on the base", write: releaseOneReply, target: new(written), want: new(written), edit: baseEdit, reply: true},
+		{name: "a release-one reply to nobody, edited on release one", write: releaseOneReply, want: new(added), edit: releaseOneEdit, reply: true},
+		{name: "a release-one reply to nobody, edited on the base", write: releaseOneReply, want: new(added), edit: baseEdit, reply: true},
+		{name: "a session's answer, edited on the base", write: answer, edit: baseEdit, reply: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			want := deref(row.target)
+			want := deref(row.want)
 			post := row.write(t, row.target)
 			row.edit(t, post)
+
+			var side *string
+			err := rig.database.Pool.QueryRow(ctx, `select target from messages where id = $1`, post).Scan(&side)
+			if row.alone != errors.Is(err, pgx.ErrNoRows) || err != nil && !row.alone || deref(side) != want && !row.alone {
+				t.Errorf("the message side's target = %q (%v), want %q", deref(side), err, want)
+			}
 
 			single := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+rig.issue+"/messages/"+post, nil, "alice")
 			requireTaken(t, "read the post at its issue's message route", single, http.StatusOK)
 			if got := deref(decodeBody[messageRead](t, single).Message.Target); got != want {
-				t.Errorf("the issue's message route gives the target %q, want the one it was written with, %q", got, want)
+				t.Errorf("the issue's message route gives the target %q, want %q", got, want)
 			}
 			if got := targetOf(t, rig, post); got != want {
-				t.Errorf("the v2 message route gives the target %q, want the one it was written with, %q", got, want)
+				t.Errorf("the v2 message route gives the target %q, want %q", got, want)
 			}
 			listed := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+rig.issue+"/messages", nil, "alice")
 			requireTaken(t, "list the issue's messages", listed, http.StatusOK)
@@ -124,7 +159,7 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 			for _, mention := range decodeBody[commentRead](t, comment).Comment.Mentions {
 				marks[mention.Target] = mention.AddedAt != nil
 			}
-			if wantMentions := 1 + min(len(want), 1); len(marks) != wantMentions || !marks[added] || marks[written] {
+			if wantMentions := 1 + min(len(deref(row.target)), 1); len(marks) != wantMentions || !marks[added] || marks[written] {
 				t.Errorf("the comment's mentions marked added = %v, want %d mentions with %s alone marked", marks, wantMentions, added)
 			}
 
@@ -154,17 +189,85 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 			attempt := decodeBody[model.MessageDelivery](t, retried)
 			var target string
 			if err := rig.database.Pool.QueryRow(ctx, `
-				select target from comment_deliveries where comment_id = $1 and post_attempt = $2`, post, attempt.Attempt).Scan(&target); err != nil || target != written {
-				t.Errorf("the Retry's attempt goes to %q (%v), want %s", target, err, written)
+				select target from comment_deliveries where comment_id = $1 and post_attempt = $2`, post, attempt.Attempt).Scan(&target); err != nil || target != want {
+				t.Errorf("the Retry's attempt goes to %q (%v), want %s", target, err, want)
 			}
 		})
 	}
 }
 
-// targetOf is the target GET /api/v2/messages/{id} gives post, "" for none.
+// TestAMessageRoutesPostMentionsItsTargetAlone: a post through the message route goes to its target,
+// or to nobody where it has none, whichever sessions and roles its text names, and an edit there
+// gives it no mention. A person's reply that names nobody and a Retry go to the target, and the text
+// still names its people.
+//
+// Production change that fails it: a message route that takes the parties its text names, as a
+// comment route does.
+func TestAMessageRoutesPostMentionsItsTargetAlone(t *testing.T) {
+	t.Parallel()
+	rig := newDirectPostRig(t)
+	const target = "session:" + directSession
+	const named = "Ask [beta](dispatch://agent/" + outsideSession + ") and [the owner](dispatch://role/" + directRole + ")."
+	requirePartiesOf := func(t *testing.T, post, want string) {
+		t.Helper()
+		var mentions, attempts string
+		if err := rig.database.Pool.QueryRow(context.Background(), `
+			select coalesce((select string_agg(target, ' ' order by target) from comment_mentions where comment_id = $1), ''),
+			       coalesce((select string_agg(distinct target, ' ') from comment_deliveries where comment_id = $1), '')`, post).Scan(&mentions, &attempts); err != nil {
+			t.Fatalf("read the parties of %s: %v", post, err)
+		}
+		if mentions != want || attempts != want {
+			t.Errorf("the post mentions %q and has attempts at %q, want %q alone", mentions, attempts, want)
+		}
+	}
+	for _, row := range []struct{ name, target, edit string }{
+		{"to a session, edited at v1", target, "/api/v1/messages/"},
+		{"to a session, edited at v2", target, "/api/v2/messages/"},
+		{"to nobody, edited at v1", "", "/api/v1/messages/"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := map[string]any{"body": named}
+			if row.target != "" {
+				input["target"], input["delivery"] = row.target, "steer"
+			}
+			post := createIssueMessage(t, rig.handler, rig.issue, input, "alice")
+			requirePartiesOf(t, post.ID, row.target)
+
+			edited := dispatchRequest(t, rig.handler, http.MethodPatch, row.edit+post.ID, map[string]any{
+				"body": named + " And [gamma](dispatch://agent/" + directSession + "-gamma).",
+			}, "alice")
+			requireTaken(t, "edit the message", edited, http.StatusOK)
+			requirePartiesOf(t, post.ID, row.target)
+
+			reply := createIssueMessage(t, rig.handler, rig.issue, map[string]any{"body": "It is green now.", "in_reply_to": post.ID}, "alice")
+			if got := deref(reply.Target); got != row.target {
+				t.Errorf("a reply that names nobody has target %q, want %q", got, row.target)
+			}
+			requirePartiesOf(t, reply.ID, row.target)
+			if row.target == "" {
+				return
+			}
+			retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+post.ID+"/deliveries", map[string]any{"delivery": "btw"}, "alice")
+			requireTaken(t, "retry the message", retried, http.StatusCreated)
+			requirePartiesOf(t, post.ID, row.target)
+		})
+	}
+}
+
+// targetOf is the target that post has in the thread GET /api/v2/messages/{id} answers, "" for none.
 func targetOf(t *testing.T, rig *directPostRig, post string) string {
 	t.Helper()
 	read := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/messages/"+post, nil, "alice")
 	requireTaken(t, "read "+post+" at the v2 message route", read, http.StatusOK)
-	return deref(decodeBody[model.Message](t, read).Target)
+	thread := decodeBody[struct {
+		model.Message
+		Replies []model.Message `json:"replies"`
+	}](t, read)
+	for _, message := range append(thread.Replies, thread.Message) {
+		if message.ID == post {
+			return deref(message.Target)
+		}
+	}
+	t.Fatalf("the thread of %s holds no such message: %s", post, read.Body.String())
+	return ""
 }

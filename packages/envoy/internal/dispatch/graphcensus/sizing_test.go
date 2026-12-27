@@ -587,6 +587,9 @@ func seedSizedRelations(t *testing.T, database *store.Store, document, comment, 
 		{"give the message another mention by an edit", `
 			insert into comment_mentions (comment_id, target, delivery, added_at) values ($1::uuid, 'role:added', 'btw', now())`,
 			[]any{message}},
+		{"give the session's reply a mention by an edit", `
+			insert into comment_mentions (comment_id, target, delivery, added_at)
+			select id, 'role:added', 'btw', now() from messages where in_reply_to = $1::uuid`, []any{message}},
 		{"write the dismissal", `
 			insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('alice', $1::uuid, now())`,
 			[]any{message}},
