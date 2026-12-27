@@ -2364,8 +2364,8 @@ func TestARecordIsHeldToItsBoundAsItsSettlementLeavesIt(t *testing.T) {
 	for _, shared := range []bool{false, true} {
 		t.Run(fmt.Sprintf("beside another record %t", shared), func(t *testing.T) {
 			_, small := settle(t, shared, 0)
-			if published, size := settle(t, shared, maxRecordBytes-small-1); !published || size != maxRecordBytes-1 {
-				t.Fatalf("a record its settlement leaves at %d bytes of %d published %t", size, maxRecordBytes, published)
+			if published, size := settle(t, shared, maxRecordBytes-small); !published || size != maxRecordBytes {
+				t.Fatalf("a record its settlement leaves at %d bytes, its bound of %d, published %t", size, maxRecordBytes, published)
 			}
 			if published, _ := settle(t, shared, maxRecordBytes-small+1); published == shared {
 				t.Fatalf("a record one byte past its bound published %t, want only one that keeps no evidence to settle", published)
@@ -2628,18 +2628,110 @@ func TestADamagedRecordThatArrivesLateMakesTheHeadIncomplete(t *testing.T) {
 	}
 }
 
-func TestARecordMadeAgainDoesNotVouchForTheOneThatWent(t *testing.T) {
+func TestOnlyAListingMakesKnownWhatALostRecordHeld(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		generation       uint64
+		damaged, noticed bool
+		askedOther       bool
+	}{
+		{"an incomplete record made again", 1, false, true, false},
+		{"one made again that many events moved on", 9, false, true, false},
+		{"one listed before a review noticed", 9, false, false, false},
+		{"one listed under its own key before a review noticed", 1, false, false, true},
+		{"a damaged record made again", 9, true, true, false},
+		{"a damaged one listed before a review noticed", 1, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+			r.record(passedAppRun(h))
+			key := Key("Example-Org", "Example-Repo", h.number, h.sha)
+			if tc.damaged {
+				if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), key, []byte(`{"checks":[`)); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Until(t, "the copy to note the damaged record", func() (int, bool) {
+					n := len(r.store.siblings(h.key(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}))
+					return n, n == 1
+				})
+			} else {
+				siblingOf(t, r, func(st *State) { st.RunsWhole, st.Generation, st.Checks = false, 4, sameAppCheck() })
+			}
+			r.settle(h)
+			r.expire(key)
+			again, _ := siblingOf(t, r, func(st *State) { st.Generation, st.Checks, st.Others = tc.generation, sameAppCheck(), nil })
+			lint := appRun(h, "lint", 103, "success")
+			latest := func() Summary { return latestSettlements(t, r.pub)[h.owner+"/"+h.repo] }
+			if tc.noticed {
+				r.record(lint)
+				r.settle(h)
+				if sum := latest(); !reflect.DeepEqual(sum.RunCounts, &RunCounts{Unresolved: 2}) {
+					t.Fatalf("beside a new record under the lost one's key the head settled as %+v, want it still incomplete", sum.RunCounts)
+				}
+			}
+			asked, runs := h, []contracts.CIObservation{passedAppRun(h), lint}
+			if tc.askedOther {
+				asked = head{again.Owner, again.Repo, again.Number, again.SHA}
+				for i := range runs {
+					runs[i].Owner, runs[i].Repo = asked.owner, asked.repo
+				}
+			}
+			if changed, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), contracts.CIHead{Owner: asked.owner, Repo: asked.repo, Number: asked.number, SHA: asked.sha}, HeadListing{Runs: runs}); err != nil || !changed {
+				t.Fatalf("GitHub's whole listing changed the head: %t, %v", changed, err)
+			}
+			r.settle(h)
+			r.settle(h)
+			if sum := latest(); !reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 2}) {
+				t.Fatalf("GitHub's whole listing settled the head as %+v, want its two passes current", sum.RunCounts)
+			}
+		})
+	}
+}
+
+func TestTheSizeCheckedIsTheSizeAVerifiedSettlementLeaves(t *testing.T) {
+	st := reportingState(reportingCheck(101, "501", "failure", "2026-12-18T21:55:12Z", 1))
+	st.Generation, st.Others = 3, &OtherRecords{Partial: []string{"other"}}
+	sized := func(pad int) (State, int) {
+		published := st
+		published.Checks = map[string]Check{"test": st.Checks["test"]}
+		check := published.Checks["test"]
+		check.URL = strings.Repeat("x", pad)
+		published.Checks["test"] = check
+		published.Claim = &SettlementClaim{Generation: published.Generation, Hash: published.Hash(), Verify: true}
+		settled := published
+		settled.SettledHash, settled.SettledRunsHash = published.namesHash(), ""
+		if settled.SettledHash != published.Hash() {
+			settled.SettledRunsHash = published.Hash()
+		}
+		settled.SettledEmitted, settled.EmittedCount, settled.Claim = true, published.EmittedCount+1, nil
+		raw, err := encodeRecord(&settled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return published, len(raw)
+	}
+	_, small := sized(0)
+	for over, refused := range []bool{false, true} {
+		published, size := sized(maxRecordBytes - small + over)
+		if err := publicationBound("the record", contracts.Envelope{}, published); size != maxRecordBytes+over || errors.Is(err, bus.ErrTooLarge) != refused {
+			t.Fatalf("a verified settlement that leaves %d bytes of %d answered %v", size, maxRecordBytes, err)
+		}
+	}
+}
+
+func TestTheExpiryOfAnIncompleteRecordIsNotedAtOnce(t *testing.T) {
 	r := newMissedRig(t)
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	r.record(passedAppRun(h))
-	partial, _ := siblingOf(t, r, func(st *State) { st.RunsWhole, st.Generation = false, 4 })
+	partial, _ := siblingOf(t, r, func(st *State) { st.RunsWhole = false })
 	r.settle(h)
-	r.expire(Key(partial.Owner, partial.Repo, partial.Number, partial.SHA))
-	siblingOf(t, r, func(st *State) { st.Generation, st.Checks = 1, sameAppCheck() })
-	r.record(appRun(h, "lint", 103, "success"))
-	r.settle(h)
-	if sum := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; sum.RunCounts == nil || sum.RunCounts.Passed != 0 || sum.RunCounts.Unresolved == 0 {
-		t.Fatalf("beside a new record under the incomplete one's key the head settled as %+v, want it still incomplete", sum.RunCounts)
+	awaitRowAtStored(t, r.store, h)
+	runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+	r.expireRecord(partial)
+	runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); st.RunsWhole {
+		t.Fatal("the expiry of an incomplete record, with no other write, left the head's own run list whole")
 	}
 }
 

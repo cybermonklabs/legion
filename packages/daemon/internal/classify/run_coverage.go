@@ -52,12 +52,18 @@ func acceptedReport(pr record.PullRequest, in SettlementCandidate) *record.Check
 			}
 		}
 	}
-	told := map[int64]string{}
+	told := map[int64]record.CheckRunDetail{}
 	for _, run := range nameLevelRuns(pr.CheckRuns) {
-		told[run.ID] = run.Conclusion
+		told[run.ID] = run
 	}
 	hold(heldRuns(pr), func(record.CheckRunDetail) bool { return false })
-	hold(nameLevelRuns(stampedRuns(in)), func(run record.CheckRunDetail) bool { return run.Conclusion != "" && run.Conclusion != told[run.ID] })
+	hold(nameLevelRuns(stampedRuns(in)), func(run record.CheckRunDetail) bool {
+		prior := told[run.ID]
+		if run.Conclusion != "" {
+			return run.Conclusion != prior.Conclusion || run.Group != prior.Group
+		}
+		return (run.Group == record.GroupFailed || run.Group == record.GroupCancelled) && run.Group != prior.Group
+	})
 	if report.Unknown {
 		report.Hidden = byNameAndID(held)
 	} else {

@@ -313,7 +313,7 @@ While that attempt's membership or completion is incomplete, other recorded runs
 Once the attempt is complete and whole, its members include copied jobs from a partial rerun and exclude earlier attempts.
 A run of no recorded attempt is excluded only where it started before the newest attempt did; any other is unresolved, and holds the settlement while it is queued or running.
 A first attempt settles only once GitHub's own run count for its completed suite says that the record holds every member; a completed suite with no recorded count holds the settlement, and a supplied count of zero is complete where the record holds no run of it.
-Two runs of one name in a suite whose recorded facts show only attempt 1 both remain current.
+Where the recorded facts of a suite show only attempt 1, neither of two runs of one name in it replaces the other.
 Across workflow runs of one file and trigger event, a whole group of one check name replaces another only when every replacing start is strictly later than every replaced start and the replacing group has no skipped member.
 Missing, equal, or overlapping starts do not establish replacement; workflow run ids never establish execution order.
 Missing attempt or workflow-source facts leave ambiguous runs unresolved until later observations supply them.

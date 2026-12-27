@@ -2861,23 +2861,27 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 		if !state.Claim.sameHolder(published.Claim.ID, generation, published.Claim.ClaimedAt) {
 			return false, nil
 		}
-		state.EmittedCount++
-		if state.Generation == generation && state.Claim.Hash == state.Hash() {
-			state.SettledEmitted, state.Others, state.RunsWhole = true, published.Others, state.RunsWhole && published.RunsWhole
-			state.SettledDigest, state.SettledUnheld = published.SettledDigest, published.SettledUnheld
-			if state.Claim.Verify || state.resettles(state.Claim.Hash) {
-				state.verifiedAt(state.Claim.Hash)
-			} else {
-				state.unverify()
-			}
-			if !sameMergeWindowRuns(*state, published) {
-				rearm(state)
-			}
-		}
-		state.Claim = nil
+		state.settle(published)
 		return true, nil
 	})
 	return marked, err
+}
+
+func (s *State) settle(published State) {
+	s.EmittedCount++
+	if s.Generation == published.Generation && s.Claim.Hash == s.Hash() {
+		s.SettledEmitted, s.Others, s.RunsWhole = true, published.Others, s.RunsWhole && published.RunsWhole
+		s.SettledDigest, s.SettledUnheld = published.SettledDigest, published.SettledUnheld
+		if s.Claim.Verify || s.resettles(s.Claim.Hash) {
+			s.verifiedAt(s.Claim.Hash)
+		} else {
+			s.unverify()
+		}
+		if !sameMergeWindowRuns(*s, published) {
+			rearm(s)
+		}
+	}
+	s.Claim = nil
 }
 
 func sameMergeWindowRuns(a, b State) bool {

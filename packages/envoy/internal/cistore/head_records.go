@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -102,14 +101,16 @@ func namesHead(key string, st State, head contracts.CIHead) error {
 }
 
 // OtherRecords is what the head's other records were seen to hold beyond the head's own record, those that still took
-// observations (Live) apart from those that had overflowed (Stopped), and those whose runs were not all known, by key with
-// the generation they were seen at, the highest one for a record that could not be read (Partial). A record expires on its own, and its loss shows neither that a run ended nor that it was replaced, so what it
-// held keeps its part in every later report of the head (headReport). Only that report reads it: in State.Runs and
-// State.Suites it would move the name-level fields, the readiness rule and the hash that earlier builds read.
+// observations (Live) apart from those that had overflowed (Stopped), and the keys of those whose runs were not all known
+// (Partial). A record expires on its own, and its loss shows neither that a run ended nor that it was replaced, so what it
+// held keeps its part in every later report of the head (headReport). What was not known of it is known only once GitHub's
+// whole listing is written into this record (RecordHeadRuns): a record made anew under its key says nothing of the runs
+// that went. Only the report reads this evidence: in State.Runs and State.Suites it would move the name-level fields, the
+// readiness rule and the hash that earlier builds read.
 type OtherRecords struct {
-	Partial map[string]uint64 `json:"partial,omitempty"`
-	Live    RunEvidence       `json:"live,omitzero"`
-	Stopped RunEvidence       `json:"stopped,omitzero"`
+	Partial []string    `json:"partial,omitempty"`
+	Live    RunEvidence `json:"live,omitzero"`
+	Stopped RunEvidence `json:"stopped,omitzero"`
 }
 
 // RunEvidence is a set of check runs with the recorded facts that place them: what the projection of current runs reads.
@@ -147,6 +148,18 @@ func (o *OtherRecords) states(own State) (live, stopped []State) {
 		stopped = append(stopped, o.Stopped.of(own))
 	}
 	return live, stopped
+}
+
+func (o *OtherRecords) known(stillUnknown map[string]bool) *OtherRecords {
+	if o == nil {
+		return nil
+	}
+	left := *o
+	left.Partial = slices.DeleteFunc(slices.Clone(o.Partial), func(key string) bool { return !stillUnknown[key] })
+	if len(left.Partial) == 0 && left.Live.IsZero() && left.Stopped.IsZero() {
+		return nil
+	}
+	return &left
 }
 
 func (o *OtherRecords) equal(other *OtherRecords) bool {
@@ -246,10 +259,10 @@ func unmerged(st State, ids []checkRunID) []checkRunID {
 
 func (s *Store) headReport(key string, own State) (report headReport, shared bool, err error) {
 	siblings := s.siblings(key, own.head())
-	var told map[string]uint64
+	var told []string
 	if own.Others != nil {
 		told = own.Others.Partial
-		siblings = slices.AppendSeq(siblings, maps.Keys(told))
+		siblings = append(siblings, told...)
 	}
 	slices.Sort(siblings)
 	siblings = slices.Compact(siblings)
@@ -262,12 +275,12 @@ func (s *Store) headReport(key string, own State) (report headReport, shared boo
 	present := heldIDs(self)
 	remembered, stopped := own.Others.states(own)
 	var live, overflowed []State
-	partial := map[string]uint64{}
+	var partial []string
 	for _, sibling := range siblings {
 		st, held, err := s.headRecord(ctx, sibling, own.head())
 		switch {
 		case errors.Is(err, errUnreadRecord):
-			partial[sibling] = math.MaxUint64
+			partial = append(partial, sibling)
 			continue
 		case err != nil:
 			return headReport{}, false, err
@@ -275,14 +288,14 @@ func (s *Store) headReport(key string, own State) (report headReport, shared boo
 			s.mu.Lock()
 			s.clearUnreadLocked(sibling)
 			s.mu.Unlock()
-			if _, unknown := told[sibling]; unknown {
+			if slices.Contains(told, sibling) {
 				self.RunsWhole = false
 			}
 			continue
 		}
 		if !st.RunsWhole || st.Overflowed {
-			partial[sibling] = st.Generation
-		} else if at, unknown := told[sibling]; unknown && st.Generation <= at {
+			partial = append(partial, sibling)
+		} else if slices.Contains(told, sibling) {
 			self.RunsWhole = false
 		}
 		theirs, theirStopped := st.Others.states(own)
@@ -416,8 +429,9 @@ func (l HeadListing) of(head contracts.CIHead) error {
 
 // RecordHeadRuns folds a whole listing of one head into its requested record, each run ranked as RecordRuns ranks it,
 // and marks the record's run list whole (State.RunsWhole), also for a listing of no run. Where a record of the head under
-// any case spelling had an incomplete run list, the listing goes into each of them that has not overflowed, with the
-// workflow facts and job attempts the others hold; records of other spellings are otherwise unchanged. Each record is one
+// any case spelling had an incomplete run list, or remembers one (OtherRecords.Partial) that the listing makes known, the
+// listing goes into each of them that has not overflowed, with the workflow facts and job attempts the others hold;
+// records of other spellings are otherwise unchanged. A run that the listing leaves out is not retired. Each record is one
 // compare-and-swap. It reports whether any record changed; an error after a write leaves that write in place. One
 // RecordWait bounds the key scan, leader reads and writes together. A listing of another head is refused before any read
 // or write. A record under another spelling that cannot be read, or has no room for the listing, is passed over, and
@@ -435,10 +449,11 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, list
 		return false, err
 	}
 	var records []State
-	askedIncomplete := false
+	askedIncomplete, stillUnknown := false, map[string]bool{}
 	for _, found := range scanned {
 		st, held, err := s.headRecord(ctx, found.Key(), head)
 		if errors.Is(err, errUnreadRecord) && found.Key() != asked {
+			stillUnknown[found.Key()] = true
 			s.logger.Warn("checks listing passed over a record of the head", slog.String("key", found.Key()), slog.String("error", err.Error()))
 			continue
 		}
@@ -446,6 +461,7 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, list
 			return false, err
 		}
 		if !held || st.Overflowed {
+			stillUnknown[found.Key()] = held
 			continue
 		}
 		if found.Key() == asked {
@@ -459,6 +475,9 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, list
 	}
 	fold := s.marked(byRead, func(st *State) bool {
 		changed := takeFacts(st, known)
+		if others := st.Others.known(stillUnknown); !others.equal(st.Others) {
+			st.Others, changed = others, true
+		}
 		if !st.RunsWhole {
 			st.RunsWhole, st.SettledEmitted = true, false
 			bumpGeneration(st)
@@ -487,7 +506,7 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, list
 		if err := writeAsked(); err != nil {
 			return changed, err
 		}
-		if !slices.ContainsFunc(records, func(st State) bool { return !st.RunsWhole }) {
+		if !slices.ContainsFunc(records, func(st State) bool { return !st.RunsWhole || !st.Others.known(stillUnknown).equal(st.Others) }) {
 			return changed, nil
 		}
 	}

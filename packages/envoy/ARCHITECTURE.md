@@ -37,7 +37,7 @@ The three share one module, which pins their dependency versions, and one image;
   That evidence stays apart from the fields that earlier builds, the hash and the readiness rule read, and joins every later report as a present record would: a kept queued or running run still holds the head, also after a restart, and a kept run that no present record holds is unresolved until one holds it again or the projection replaces it.
   The loss of a record therefore settles nothing by itself; where that record was damaged, incomplete or overflowed, its runs were never all known, so the head's own census becomes incomplete.
   A record without room for that evidence overflows, as one past any other bound does, and nothing is dropped to make it fit.
-  The summary loop starts its passes once its copy of the bucket has loaded, since a head read beside records that are not there yet would be reported without them.
+  The summary loop makes no pass until its copy of the bucket has loaded, nor while that copy is too stale to serve, since a head read beside records that are not in it would be reported without them.
   Incomplete records cannot take the carried-head shortcut; an existing successful full-head reconciler listing, with the head's completed suites, goes into every record of a head that has an incomplete one, the incomplete ones last, so a write that fails leaves the listing owed.
   A webhook-owned head with an incomplete census requests that listing through the existing held-head backoff, even after a prior settlement or when the incomplete member is an unmarked case alias.
   Dispatch's legacy CI polling answers that request; after `ci-lane serve` stops the polling, nothing restores the listing, and the head's settlements stay incomplete.

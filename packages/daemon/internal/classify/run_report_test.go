@@ -421,11 +421,16 @@ func TestRunReportDetailOnlyChangeIsNews(t *testing.T) {
 
 func TestARunKeepsItsLatestKnownOutcome(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, listed, first, then, want string }{
-		{"a later failure by name", "success", "success", "failure", "failure"},
-		{"a later success by name", "failure", "failure", "success", "success"},
-		{"an unchanged success by name after a listed failure", "failure", "success", "success", "failure"},
-		{"no result by name after a listed failure", "failure", "success", "", "failure"},
+	for _, tc := range []struct {
+		name, listed, first, then, want string
+		explicit                        record.CheckRunGroup
+	}{
+		{"a later failure by name", "success", "success", "failure", "failure", ""},
+		{"a later success by name", "failure", "failure", "success", "success", ""},
+		{"an unchanged success by name after a listed failure", "failure", "success", "success", "failure", ""},
+		{"no result by name after a listed failure", "failure", "success", "", "failure", ""},
+		{"an explicit failure without a raw conclusion", "success", "success", "", "", record.GroupFailed},
+		{"an explicit cancellation without a raw conclusion", "success", "success", "", "", record.GroupCancelled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -442,6 +447,12 @@ func TestARunKeepsItsLatestKnownOutcome(t *testing.T) {
 			unknown := reportedCandidate("head", 2, "success")
 			unknown.Report.Details, unknown.Report.Unknown = nil, true
 			byName(&unknown, 101, tc.then)
+			switch tc.explicit {
+			case record.GroupFailed:
+				unknown.Failing = []string{"test"}
+			case record.GroupCancelled:
+				unknown.Cancelled = []string{"test"}
+			}
 			pr, _ = ApplyCheckSettlement(restartedReport(t, pr), unknown)
 			later := reportedCandidate("head", 3, "success")
 			later.Report.Details = later.Report.Details[1:]
@@ -449,6 +460,9 @@ func TestARunKeepsItsLatestKnownOutcome(t *testing.T) {
 			pr, _ = ApplyCheckSettlement(restartedReport(t, pr), later)
 			i := slices.IndexFunc(pr.Report.Details, func(run record.CheckRunDetail) bool { return run.ID == 101 })
 			group := map[string]record.CheckRunGroup{"success": record.GroupPassed, "failure": record.GroupFailed}[tc.want]
+			if tc.explicit != "" {
+				group = tc.explicit
+			}
 			if i < 0 || pr.Report.Details[i].Conclusion != tc.want || pr.Report.Details[i].Group != group || pr.Report.Details[i].Disposition != record.DispositionUnresolved {
 				t.Fatalf("run 101 left out of a later settlement is reported in %+v, want it unresolved with %s", pr.Report.Details, tc.want)
 			}

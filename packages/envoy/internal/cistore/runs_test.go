@@ -377,6 +377,53 @@ func TestHeadRunListingKeepsPartialAliasFailureVisible(t *testing.T) {
 	}
 }
 
+func TestAFailedCompleteAliasWriteLeavesIncompleteAliasesOwed(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	first := recordRunsCheck("build", 7, "completed", "success", "2026-11-19T15:35:00Z")
+	if err := s.Record(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	requested, _ := recordRunsStored(t, s)
+	partial, partialRevision := putRunCensusAlias(t, s, nil)
+	complete := requested
+	complete.Owner, complete.Repo = "EXAMPLE-ORG", "EXAMPLE-REPO"
+	raw, err := json.Marshal(complete)
+	if err != nil {
+		t.Fatal(err)
+	}
+	completeKey := Key(complete.Owner, complete.Repo, complete.Number, complete.SHA)
+	if _, err := s.watcher.KV().WatchHandle().Put(testnats.Context(t), completeKey, raw); err != nil {
+		t.Fatal(err)
+	}
+	rewriteAsEarlierBuild(t, s, func(*State) {})
+	writer := dispatchWriter(t, conn)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	attempted := false
+	writer.store.casHook = func(key string) {
+		if key == completeKey {
+			attempted = true
+			cancel()
+		}
+	}
+	added := recordRunsCheck("lint", 8, "completed", "failure", "2026-11-19T15:36:00Z")
+	if changed, err := writer.RecordHeadRuns(ctx, requested.head(), HeadListing{Runs: []contracts.CIObservation{first, added}}); changed || !errors.Is(err, context.Canceled) || !attempted {
+		t.Fatalf("a failed complete-record write answered changed=%t, err=%v, attempted=%t; incomplete records must remain owed", changed, err, attempted)
+	}
+	if after := getState(t, s, requested.Owner, requested.Repo, requested.Number, requested.SHA); after.RunsWhole {
+		t.Fatal("the requested incomplete record became whole before the complete alias accepted its listing")
+	}
+	if after := getState(t, s, partial.Owner, partial.Repo, partial.Number, partial.SHA); after.RunsWhole {
+		t.Fatal("an incomplete alias became whole before the complete alias accepted its listing")
+	}
+	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(partial.Owner, partial.Repo, partial.Number, partial.SHA))
+	if err != nil || entry.Revision() != partialRevision {
+		t.Fatalf("the failed complete-record write changed an incomplete alias: %v, %v", entry, err)
+	}
+}
+
 func TestARecordWithNoRoomKeepsNoListingFromTheHeadsOthers(t *testing.T) {
 	r := newMissedRig(t)
 	first := recordRunsCheck("build", 7, "completed", "success", "2026-11-19T15:35:00Z")
