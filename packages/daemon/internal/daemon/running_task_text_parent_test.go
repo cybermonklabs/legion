@@ -15,9 +15,9 @@ import (
 
 func lineAfterFence(t *testing.T, who, task, text string) string {
 	t.Helper()
-	_, after, found := strings.Cut(task, "\n"+text+"\n```\n")
+	_, after, found := strings.Cut(task, "\n```\n"+text+"\n```\n")
 	if !found {
-		t.Fatalf("the %s's start task %q has no closing fence after %q", who, task, text)
+		t.Fatalf("the %s's start task %q has no fenced task text %q", who, task, text)
 	}
 	return after
 }

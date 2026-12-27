@@ -198,6 +198,7 @@ func TestARetainedRetroStartStandsOnlyForTheTaskOfItsClaimsRun(t *testing.T) {
 
 func TestPendingDeliveryCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 	t.Parallel()
+	guidance := stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
 	for _, tc := range []struct {
 		name, stale, live string
 		reenter           bool
@@ -242,6 +243,10 @@ func TestPendingDeliveryCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 					t.Fatalf("%s lost its queued task before the send fence", token)
 				}
 				pending := *m.Claim().Pending
+				task := "Build task " + start.request.PlanTask + "."
+				if start.request.Task != task || pending.Task != task {
+					t.Fatalf("%s queued %q and holds %q before ready, want the raw task %q in both", token, start.request.Task, pending.Task, task)
+				}
 				conn := fake.NewConn()
 				rig.sup.deps.Conns.(*fake.Conns).Register(token, conn)
 				generation := m.Claim().Generation
@@ -265,8 +270,9 @@ func TestPendingDeliveryCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 					continue
 				}
 				testwait.Eventually(t, "live sibling's own delivery to be sent", func() bool { return len(conn.Prompts()) != 0 })
-				if sent := conn.Prompts(); len(sent) != 1 || sent[0].DeliveryID != pending.ID || sent[0].Message != start.request.Task {
-					t.Errorf("%s received %+v; want only its delivery %s with %q", token, sent, pending.ID, start.request.Task)
+				want := task + guidance
+				if sent := conn.Prompts(); len(sent) != 1 || sent[0].DeliveryID != pending.ID || sent[0].Message != want {
+					t.Errorf("%s received %+v; want only its delivery %s with %q", token, sent, pending.ID, want)
 				}
 			}
 		})

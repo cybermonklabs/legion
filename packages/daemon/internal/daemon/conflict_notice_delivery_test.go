@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,7 +46,7 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 	publisher.holdBy(func() string { return machine.Claim().Session })
 	drainAt(t, runner, 4*time.Minute, "the current phase owner holds the role")
 	_, delivered := publisher.snapshot()
-	if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != payload.Body {
+	if len(delivered) != 1 || delivered[0].topic != topic || !strings.HasPrefix(delivered[0].message, payload.Body) {
 		t.Fatalf("delivered %+v, want one saved conflict notice to the current tester", delivered)
 	}
 	if rows := roleMessageRows(t, pool, issue); len(rows) != 0 {

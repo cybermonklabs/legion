@@ -405,6 +405,7 @@ type Deps struct {
 	RoleCommits             plan.RoleCommits
 	DeliveryWaits           func(c Claim, reviews bool, source string) error
 	DeliveryHoldEnds        func(c Claim, source string)
+	CommentReviews          bool
 	FirstMessageKeepEnds    func(ctx context.Context, c Claim) (time.Time, error)
 	StepStands              func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	WaitHolds               func(ctx context.Context, c Claim, d Delivery) (bool, error)
@@ -544,7 +545,7 @@ type Machine struct {
 	unansweredPrompt      unansweredSend
 	asked                 askedTask
 	askConfirmed          string
-	askRetired            *Delivery
+	askRetired            *retiredAsk
 	unsaved               bool
 	owedWrite             *owedClaimWrite
 	rowState              ClaimState
@@ -2856,14 +2857,20 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 	}
 	backend := runtime.Of(spec.Backend)
 	claude := backend == runtime.BackendClaude
-	recorded := worksession.Launch{Backend: string(m.claim.recordedSessionBackend()), Role: string(m.claim.SessionRun.Role)}
+	recorded := worksession.Launch{Backend: string(m.claim.RecordedSessionBackend()), Role: string(m.claim.SessionRun.Role)}
 	next := worksession.Launch{Backend: string(backend), Role: string(spec.Role)}
 	if change := worksession.ChangeOfLaunch(recorded, next, claude); change != "" {
+		if change == worksession.BackendChanged &&
+			(recorded.Backend == string(runtime.BackendCodex) || backend == runtime.BackendCodex) {
+			m.claim.SessionRun.resetCodexHome(m.claim.Generation)
+		}
 		return m.startFresh(ctx, token, SessionLoss(change), nil,
 			"sessionBackend", recorded.Backend, "launchBackend", next.Backend,
 			"sessionRole", recorded.Role, "launchRole", next.Role)
 	}
 	switch {
+	case backend == runtime.BackendCodex && m.claim.SessionFile == "":
+		return runtime.Locator{}, wayFile, spec.Repository, errors.New("the recorded Codex thread needs its native transcript to resume")
 	case m.claim.SessionFile == "" && claude:
 		return m.startFresh(ctx, token, SessionLossClaudeNoFile, nil)
 	case m.claim.SessionFile == "":
@@ -2875,6 +2882,9 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.resumeProcess(ctx, spec)
+	if backend == runtime.BackendCodex {
+		return loc, wayFile, spec.Repository, err
+	}
 	switch {
 	case errors.Is(err, runtime.ErrSessionFileMissing):
 		return m.startFresh(ctx, token, SessionLossGone, err)
@@ -2943,6 +2953,9 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool, pre
 	spec.Generation, spec.BootToken = m.claim.Generation, token
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
+	if runtime.Of(spec.Backend) == runtime.BackendCodex {
+		spec.CodexFreshGeneration = m.claim.SessionRun.CodexFreshGeneration
+	}
 	spec.InPlaceOfResume = spec.InPlaceOfResume || m.lostCause == SessionLossResumeDirectoryUnknown
 	m.tryOn(spec.RoleProfile(), runtime.Of(spec.Backend))
 	if spec.PhaseCommits.Known {
@@ -2990,7 +3003,7 @@ func (m *Machine) LaunchProfileAt(generation uint64) string {
 	return ""
 }
 
-var errForgetUnwritten = errors.New("the forget of a session another role profile ran was not written")
+var errForgetUnwritten = errors.New("the session forget was not written before its replacement")
 
 func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLoss, answer error, fields ...any) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	line, kept := forgetLine(cause), ""
@@ -3006,7 +3019,7 @@ func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLos
 	if m.deps.SessionLost != nil {
 		m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: cause, detail: detail}})
 	}
-	if cause == SessionLossProfileChanged {
+	if cause == SessionLossProfileChanged || cause == SessionLossBackendChanged {
 		if err := m.persist(ctx); err != nil {
 			return runtime.Locator{}, wayNone, ghrepo.Repository{}, fmt.Errorf("%w: %w", errForgetUnwritten, err)
 		}
@@ -3083,6 +3096,15 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if err := m.prepareProcessStart(ctx, &spec); err != nil {
 		return runtime.Locator{}, err
+	}
+	if runtime.Of(spec.Backend) == runtime.BackendCodex {
+		if m.claim.SessionRun.CodexHomeGeneration == 0 {
+			m.claim.SessionRun.CodexHomeGeneration = spec.Generation
+			if err := m.persist(ctx); err != nil {
+				return runtime.Locator{}, fmt.Errorf("record the Codex claim's home before launch: %w", err)
+			}
+		}
+		spec.CodexHomeGeneration = m.claim.SessionRun.CodexHomeGeneration
 	}
 	m.sessionFrom = m.claim.Generation
 	loc, err := m.deps.Runtime.Spawn(ctx, spec)
@@ -3384,7 +3406,10 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 	c.AgentResumeGeneration = 0
 	c.TurnOutcomes = nil
 	c.ProviderErrorRun = 0
-	c.SessionRun = SessionRun{}
+	c.SessionRun = SessionRun{
+		CodexFreshGeneration: c.SessionRun.CodexFreshGeneration,
+		CodexHomeGeneration:  c.SessionRun.CodexHomeGeneration,
+	}
 }
 
 func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) error {
@@ -3461,6 +3486,9 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	}
 	m.staleRelaunch, m.turnRepoint = nil, nil
 	m.busyTurn = false
+	if m.claim.RecordedSessionBackend() == runtime.BackendCodex {
+		m.askConfirmed, m.askRetired = "", nil
+	}
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", false, "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false

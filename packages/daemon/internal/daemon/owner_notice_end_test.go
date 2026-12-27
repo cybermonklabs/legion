@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -333,6 +334,12 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	published := publisher.publishes()
 	if len(published) != 2 || published[1].topic != own || published[1].message != "owner-step on "+c.key {
 		t.Fatalf("once the child's own architect runs the outbox published %+v, want the owner-step on %s to %s", published, c.key, own)
+	}
+	for _, sent := range published {
+		got := sent.payload.(record.Notice).Reason
+		if !strings.HasPrefix(got, "Accept the widget.") || strings.Count(got, "`request_backward_move`") != 1 {
+			t.Fatalf("the saved owner-step lost its task or did not get one current acceptance instruction: %q", got)
+		}
 	}
 	if rows := outboxRows(t, c.pool); rows != 0 {
 		t.Fatalf("%d rows are left after the publish, want none", rows)
