@@ -213,8 +213,7 @@ async function onWorkerThread(task: WorkerTask, target: Worker = worker): Promis
 
 async function expireWorkerClock(
   target: Worker,
-  request: Extract<WorkerTask, { readonly kind: "resolve" }>,
-  recorded: TopLevelSession | undefined
+  request: Extract<WorkerTask, { readonly kind: "resolve" }>
 ): Promise<string> {
   const barrier = new BroadcastChannel(`envoy-session-clock-${crypto.randomUUID()}`);
   barrier.addEventListener("message", (event) => barrier.postMessage(event.data));
@@ -224,7 +223,6 @@ async function expireWorkerClock(
         ...request,
         kind: "clock-expire",
         barrier: barrier.name,
-        recorded,
       },
       target
     );
@@ -480,7 +478,7 @@ test("on a worker thread, a subagent reports no session when the main thread kee
   const target = worker;
   const failures: unknown[] = [];
   try {
-    const address = await expireWorkerClock(target, request, undefined);
+    const address = await expireWorkerClock(target, request);
     expect(address).toBe("");
   } catch (error) {
     failures.push(error);
@@ -497,7 +495,8 @@ test("on a worker thread, no thread but the main one answers, whatever a worker 
     await onWorkerThread({ kind: "record", sessionFile: undefined, sessionID: "" }, target);
     expect(await onWorkerThread(request, target)).toBe(A.id);
     resetEnvoySessionsForTests();
-    const address = await expireWorkerClock(target, request, A);
+    await onWorkerThread({ kind: "record", sessionFile: A.file, sessionID: A.id }, target);
+    const address = await expireWorkerClock(target, request);
     expect(address).toBe("");
   } catch (error) {
     failures.push(error);

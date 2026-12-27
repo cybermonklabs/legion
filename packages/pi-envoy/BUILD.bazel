@@ -124,8 +124,6 @@ bun_test(
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = None,
-    tags = ["x86_64"],
-    tools = ["omp"],
 )
 
 bun_test(

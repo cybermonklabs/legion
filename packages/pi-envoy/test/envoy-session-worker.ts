@@ -24,7 +24,6 @@ export type WorkerTask =
       readonly barrier: string;
       readonly transcript: string;
       readonly sessionID: string;
-      readonly recorded: { readonly file: string | undefined; readonly id: string } | undefined;
     }
   | { readonly kind: "reset" };
 
@@ -120,16 +119,6 @@ async function answer(request: WorkerRequest): Promise<string> {
         complete = true;
       };
       try {
-        resetEnvoySessionsForTests();
-        if (request.recorded !== undefined) {
-          recordEnvoySession({
-            previousKey: undefined,
-            sessionFile: request.recorded.file,
-            sessionID: request.recorded.id,
-            hostRoster: () => [],
-            owner: instance,
-          });
-        }
         jest.useFakeTimers();
         const resolution = resolveEnvoySession(request.transcript, request.sessionID);
         void resolution.then(finish, finish);
