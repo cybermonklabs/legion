@@ -168,7 +168,7 @@ fn an_answer_that_rests_on_one_that_depends_on_the_asker() {
         if *asked == below {
             asker.map_or(by_asker(), |asker| layer(asker, &[]))
         } else if *asked == above {
-            layer(asker.unwrap_or("nobody"), &[below.clone()])
+            layer(asker.unwrap_or("nobody"), std::slice::from_ref(&below))
         } else {
             yes(asked)
         }

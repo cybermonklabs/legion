@@ -85,7 +85,9 @@ While the standpoint and the answer for all are the same, the engine asks nothin
 ```
 
 Write one `ran` line for each unit as soon as it ends, and then `done` with the number of the request.
-Units with one `asker` come in one request; a unit without one comes alone.
+A request can hold any units that are ready.
+Those with one `asker` come together where they can.
+Your program lives until the engine ends, so it can keep workers warm between requests.
 
 - `ended` is `done`, `failed`, or `not_run` if another unit ended the process first.
   A unit that skipped itself is `done`, and not complete.

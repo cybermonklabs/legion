@@ -156,8 +156,8 @@ pub enum Named {
 pub struct Unit {
     /// Its name. It stays the same when its content changes.
     pub unit: String,
-    /// Who asks where an answer depends on who asks, such as a program that holds many tests. Units with one asker run in
-    /// one request. A unit without one runs alone, and none of its answers may depend on who asks.
+    /// Who asks where an answer depends on who asks, such as a program that holds many tests. Many units can have one
+    /// asker. For a unit without one, no answer may depend on who asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asker: Option<String>,
     /// One question that covers all that makes the view of the asker another one, such as the ordered list of what it can
@@ -214,7 +214,7 @@ pub enum Request {
     Run {
         /// The number of this request.
         id: u64,
-        /// They have one asker, and none of them needs another one of them.
+        /// Any units that are ready. None of them needs another one of them.
         units: Vec<Do>,
     },
 }

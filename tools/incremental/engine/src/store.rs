@@ -145,13 +145,14 @@ impl Store {
         &all[..all.len().min(LOOKED_AT)]
     }
 
-    /// Writes these records as one file. Their outputs must be in the store.
+    /// Writes these records as one file, newer than all that this store has. Their outputs must be in the store.
     pub fn write(&mut self, maker: &Rc<Maker>, records: Vec<Record>) -> Result<()> {
         if records.is_empty() {
             return Ok(());
         }
         let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-        let at_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
+        let newest = self.records.values().flatten().map(|record| record.at_ms).max();
+        let at_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX).max(newest.map_or(0, |newest| newest + 1));
         let (name, bytes) = file::write_records(&self.facts, maker, at_ms, &records);
         self.replace(&self.dir.join("records").join(&name), &bytes)?;
         for (place, record) in records.into_iter().enumerate() {

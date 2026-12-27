@@ -53,6 +53,10 @@ enum Told {
     Alone(QuestionNo),
 }
 
+/// A shared list by its name and the files that a unit used only in part: its notes without those files, and the questions
+/// in it that the engine answered itself.
+type SharedLists = HashMap<(String, Vec<String>), (Notes, Vec<QuestionNo>)>;
+
 /// What the engine heard of the units that run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Heard {
@@ -224,8 +228,11 @@ impl<'a> Engine<'a> {
         };
         let (today, mut from) = self.sources();
         let found = found(&mut from, number, full)?;
-        today.insert(asker, number, found);
-        Ok(())
+        if today.insert(asker, number, found) {
+            Ok(())
+        } else {
+            Err(Error::new(format!("the host found two answers to {}, so nothing holds", text(question))))
+        }
     }
 
     /// A note with what is found today.
@@ -536,7 +543,7 @@ impl<'a> Engine<'a> {
     /// Makes the records of these units, which all ended. What changed since they were decided makes a record
     /// incomplete, because nobody knows which of the two the run saw.
     fn finish(&mut self, units: Vec<String>) -> Result<()> {
-        let mut lists: HashMap<(String, Vec<String>), (Notes, Vec<QuestionNo>)> = HashMap::new();
+        let mut lists = SharedLists::new();
         for unit in units {
             let (ran, outputs) =
                 self.ran.remove(&unit).ok_or_else(|| Error::new(format!("nobody said how {unit} ended")))?;
@@ -550,12 +557,7 @@ impl<'a> Engine<'a> {
         if !standpoint || self.pending.len() >= PENDING { self.flush() } else { Ok(()) }
     }
 
-    fn record(
-        &mut self,
-        ran: Ran,
-        outputs: BTreeMap<String, Kept>,
-        lists: &mut HashMap<(String, Vec<String>), (Notes, Vec<QuestionNo>)>,
-    ) -> Result<Record> {
+    fn record(&mut self, ran: Ran, outputs: BTreeMap<String, Kept>, lists: &mut SharedLists) -> Result<Record> {
         let unit = ran.unit;
         let held = self.held.get(&unit).ok_or_else(|| Error::new(format!("nobody asked whether {unit} holds")))?;
         let (at, under, standpoint) = (held.at, held.number, held.standpoint);

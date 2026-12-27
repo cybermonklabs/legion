@@ -113,12 +113,17 @@ impl Today {
         self.found.clear();
     }
 
-    /// Takes an answer that somebody else found.
-    pub fn insert(&mut self, asker: Option<AskerNo>, question: QuestionNo, found: Found) {
+    /// Takes an answer that somebody else found. False where there is another answer to the same question already.
+    pub fn insert(&mut self, asker: Option<AskerNo>, question: QuestionNo, found: Found) -> bool {
         if asker.is_some() {
-            self.found.insert((None, question), Found { by_asker: true, ..Found::plain(Answer::Unknown) });
+            let for_all = Found { by_asker: true, ..Found::plain(Answer::Unknown) };
+            let for_all = self.found.entry((None, question)).or_insert(for_all);
+            if !for_all.by_asker {
+                return false;
+            }
         }
-        self.found.insert((asker, question), found);
+        let before = self.found.insert((asker, question), found.clone());
+        before.is_none_or(|before| (before.answer, before.by_asker) == (found.answer, found.by_asker))
     }
 
     /// The answer for all, if there is one already.
