@@ -44,7 +44,7 @@ func TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt(t *testing.T) {
 			returning id::text`, kind, target).Scan(&post); err != nil {
 			t.Fatalf("write the base's message: %v", err)
 		}
-		seedAttempts(t, database, "the base's pending attempt", `
+		seedExec(t, database, "the base's pending attempt", `
 			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
 			values ($1, 1, 'steer', 's1', 'pending', '{"kind":"user","id":"alice"}')`, post)
 		seedExec(t, database, "the base's intent", `
